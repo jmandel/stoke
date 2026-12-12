@@ -1,14 +1,14 @@
-// Import Connectathon 44 (with its SMART Imaging Access track) into a FHIR server
+// Import Connectathon 44 into a FHIR server
 // (docs/connectathon-design.md, "Data import"), straight to HAPI (not through the app's proxy).
 //
-//   bun scripts/import-connectathon.ts http://localhost:8090/fhir [--dry-run] [--validate-all] [--overwrite-edits] [--data <dir>]
+//   bun scripts/import-connectathon.ts http://localhost:8090/fhir [--dry-run] [--with-sia-example] [--validate-all] [--overwrite-edits] [--data <dir>]
 //   bun scripts/import-connectathon.ts https://… --yes      (anything not on localhost needs --yes)
 //
-// Reads data/connectathon/{event,tracks,templates,smart-imaging}.json (gitignored; --data, or the
+// Reads data/connectathon/{event,tracks,templates}.json (gitignored; --data, or the
 // nearest data/connectathon above this script). Writes, with fixed ids and PUT:
 //   - Group/cf-fhir hosts the event Composition and track pages (cf-<source page id>).
 //   - A template, one participation Questionnaire per track and leads as Practitioners.
-//   - A supplemental SMART Imaging example, its SIA tracker, test accounts and sign-ups.
+//   - With --with-sia-example only, smart-imaging.json adds an example track, tracker and sign-ups.
 // Every record carries the import-source extension (source page, import date). A resource is written only if
 // it differs from what the server has; each write goes in a transaction with a Provenance by u-importer, so
 // running the import twice writes nothing the second time. Excluded as credentials: PIQI's API keys and the
@@ -36,6 +36,7 @@ import { exampleParticipation } from "../src/connectathon/examples";
 const args = process.argv.slice(2);
 const BASE = (args.find((a) => !a.startsWith("--") && args[args.indexOf(a) - 1] !== "--data") ?? "").replace(/\/$/, "");
 const DRY = args.includes("--dry-run");
+const EXAMPLE = args.includes("--with-sia-example");
 if (!BASE) { console.error("usage: bun scripts/import-connectathon.ts <fhir-base> [--dry-run] [--data <dir>] [--yes]"); process.exit(2); }
 if (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(BASE) && !args.includes("--yes")) { console.error(`${BASE} is not on localhost; pass --yes to write to it.`); process.exit(2); }
 function findData(): string {
@@ -46,7 +47,7 @@ function findData(): string {
 }
 const DATA = findData();
 const load = (f: string) => JSON.parse(readFileSync(join(DATA, f), "utf8"));
-const eventJson = load("event.json"), tracksJson = load("tracks.json"), templates = load("templates.json"), smart = load("smart-imaging.json");
+const eventJson = load("event.json"), tracksJson = load("tracks.json"), templates = load("templates.json");
 const IMPORTED = tracksJson.importedAt ?? eventJson.importedAt ?? "2026-12-11";
 const IMPORTER = "u-importer";
 
@@ -75,7 +76,7 @@ const withSource = (r: any, s: Partial<ImportSource>) => ({ ...r, extension: [..
 
 // Practitioners: existing gh-* reused on an exact name match; otherwise cat-<name>.
 const existingByName = new Map<string, string>();
-for (const p of await searchAll("Practitioner?_count=500&_elements=id,name")) {
+for (const p of await searchAll("Practitioner?_count=500&_sort=_id&_elements=id,name")) {
   const n = p.name?.[0]?.text;
   if (n && p.id.startsWith("gh-")) existingByName.set(n.trim(), p.id);
 }
@@ -178,6 +179,8 @@ const catTemplate = await templateFor(CAT);
 
 const perTrackForms: Questionnaire[] = [];
 const responses: QuestionnaireResponse[] = [];
+const trackers: any[] = [];
+const tasks: any[] = [];
 const qrFields = (id: string, authored: string, author = IMPORTER) => ({ id, status: "completed" as const, authored, author: { reference: `Practitioner/${author}` } });
 function trackPage(id:string,title:string,sections:any[],date:string,source:Partial<ImportSource>, leads:string[] = []) {
   const c = pageComposition({id,title,sections,date,space:SPACE,parent:CAT,fromTemplate:catTemplate,author:IMPORTER});
@@ -198,63 +201,66 @@ for (const x of tracksJson.tracks) {
   trackPage(id, trackName(t.title), trackSections(t,{confluenceUrl:x.url}),pageDate(x.lastEditedAt),s0,leads);
 }
 
-// Additional example, separate from the 26 imported pages.
-// --- SMART Imaging Access (a Connectathon 44 track; its testing is a separate virtual session) ---
-assertNoCredentials(smart, "smart-imaging.json");
-const siaSrc = { url: "https://confluence.hl7.org/spaces/FHIRI/pages/513540505", pageId: "513540505", title: smart.name, note: "Drafted from smart-imaging.json (IG proposal 506659034, call notes 504660578-515408544)" };
-const siaTrack = smartImagingTrack(smart, eventJson.dates);
-trackPage(SIA_TRACK, siaTrack.title+" (example)",trackSections(siaTrack),pageDate(),siaSrc);
-const siaQPart = perTrackForms.at(-1)!;
-const example = (q: Questionnaire, e: { id: string; author: string; authored: string; values: any }) =>
-  withSource(responseFrom(q, e.values, { ...qrFields(e.id, e.authored, e.author), subject: { reference: `Composition/${SIA_TRACK}` } }), { note: "Example data authored by a demo account (not a real sign-up)" });
-for (const e of exampleParticipation()) responses.push(example(siaQPart, e));
+if (EXAMPLE) {
+  const smart = load("smart-imaging.json");
+  // Additional example, separate from the 26 imported pages.
+  // --- SMART Imaging Access (a Connectathon 44 track; its testing is a separate virtual session) ---
+  assertNoCredentials(smart, "smart-imaging.json");
+  const siaSrc = { url: "https://confluence.hl7.org/spaces/FHIRI/pages/513540505", pageId: "513540505", title: smart.name, note: "Drafted from smart-imaging.json (IG proposal 506659034, call notes 504660578-515408544)" };
+  const siaTrack = smartImagingTrack(smart, eventJson.dates);
+  trackPage(SIA_TRACK, siaTrack.title+" (example)",trackSections(siaTrack),pageDate(),siaSrc);
+  const siaQPart = perTrackForms.at(-1)!;
+  const example = (q: Questionnaire, e: { id: string; author: string; authored: string; values: any }) =>
+    withSource(responseFrom(q, e.values, { ...qrFields(e.id, e.authored, e.author), subject: { reference: `Composition/${SIA_TRACK}` } }), { note: "Example data authored by a demo account (not a real sign-up)" });
+  for (const e of exampleParticipation()) responses.push(example(siaQPart, e));
 
-// Issues in the SMART Imaging track space: decision items, GitHub issues, Dec 17 proposals.
-// Their tracker: key prefix SIA, on the shared Connectathon track workflow (an explicit tracker, separate from the space).
-const SIA_TRACKER = "tracker-sia";
-const issues: Issue[] = [];
-const issue = (n: number, f: Partial<Issue> & { summary: string; description: string; type: string; status: string; source?: string }): Issue => ({
-  id: `sia-${n}`, key: `SIA-${n}`, tracker: SIA_TRACKER, space: SPACE, done: false, priority: "urgent", labels: [], fields: {}, links: [],
-  created: `${IMPORTED}T00:00:00Z`, updated: `${IMPORTED}T00:00:00Z`, reporter: IMPORTER, modifiedBy: IMPORTER, ...f,
-});
-const gh: any[] = smart.openTechnicalIssues?.github || [];
-const ghN = (i: number) => 11 + i, propN = (i: number) => 11 + gh.length + i;
-(smart.decisionItems || []).forEach((d: any, i: number) => {
-  const decided = /decided/i.test(d.status ?? "");
-  issues.push(issue(i + 1, {
-    summary: d.decision, type: "decision", status: decided ? "inprogress" : "todo",
-    labels: ["decision"],
-    description: d.decision,
-    links: d.id === "D9" ? gh.map((_: any, k: number): IssueLink => ({ type: "relates to", target: `sia-${ghN(k)}` })) : [],
-  }));
-});
-gh.forEach((g: any, i: number) => {
-  issues.push(issue(ghN(i), {
-    summary: `#${g.number} ${g.title}`, type: "task", status: "todo", labels: ["github"], source: g.url,
-    description: [`GitHub issue [argonautproject/smart-imaging#${g.number}](${g.url}) (${g.state} on ${IMPORTED}).`, g.relatedPR ? `Related PR #${g.relatedPR.number}: ${g.relatedPR.title} (${g.relatedPR.state}).` : "", `Proposal for the Dec 17 call: SIA-${propN(i)}.`].filter(Boolean).join("\n\n"),
-  }));
-  const commit = `https://github.com/argonautproject/smart-imaging/commit/${g.commit}`;
-  issues.push(issue(propN(i), {
-    summary: `Dec 17 proposal for #${g.number}: ${g.title}`, type: "improvement", status: "inprogress", labels: ["dec-17-proposal"], source: commit,
-    description: [g.dec17Proposal, `Commit [${g.commit}](${commit}) on branch dec-17.`].join("\n\n"),
-    links: [{ type: "relates to", target: `sia-${ghN(i)}` }],
-  }));
-});
-const siaRecord = { id: SIA_TRACKER, key: "SIA", name: "SMART Imaging Access", counter: issues.length, workflow: CONNECTATHON.workflow.id, fieldSet: CONNECTATHON.fieldSet.id };
-const siaTracker = joinTracker(siaRecord, CONNECTATHON.workflow, CONNECTATHON.fieldSet);
-// The shared workflow, its forms and field set: written when missing (a server that ran scripts/migrate-workflows.ts has them, maybe changed in the app).
-const definitions: any[] = [];
-for (const r of [fieldSetToBasic(CONNECTATHON.fieldSet), workflowToBasic(CONNECTATHON.workflow), ...CONNECTATHON.forms]) if (!(await req("GET", `${r.resourceType}/${r.id}`)).ok) definitions.push(r);
-const trackers = [...definitions, trackerToBasic(siaRecord)];
-const tasks = issues.map((i) => withSource(issueToTask(i, siaTracker), i.source ? { url: i.source } : { note: "smart-imaging.json decision items" }));
-if (!groups[0].extension?.some((e:any)=>e.url===EXT.spaceTracker && e.valueReference?.reference==="Basic/"+SIA_TRACKER))
-  (groups[0].extension ??= []).push({url:EXT.spaceTracker,valueReference:{reference:"Basic/"+SIA_TRACKER}});
+  // Issues in the SMART Imaging track space: decision items, GitHub issues, Dec 17 proposals.
+  // Their tracker: key prefix SIA, on the shared Connectathon track workflow (an explicit tracker, separate from the space).
+  const SIA_TRACKER = "tracker-sia";
+  const issues: Issue[] = [];
+  const issue = (n: number, f: Partial<Issue> & { summary: string; description: string; type: string; status: string; source?: string }): Issue => ({
+    id: `sia-${n}`, key: `SIA-${n}`, tracker: SIA_TRACKER, space: SPACE, done: false, priority: "urgent", labels: [], fields: {}, links: [],
+    created: `${IMPORTED}T00:00:00Z`, updated: `${IMPORTED}T00:00:00Z`, reporter: IMPORTER, modifiedBy: IMPORTER, ...f,
+  });
+  const gh: any[] = smart.openTechnicalIssues?.github || [];
+  const ghN = (i: number) => 11 + i, propN = (i: number) => 11 + gh.length + i;
+  (smart.decisionItems || []).forEach((d: any, i: number) => {
+    const decided = /decided/i.test(d.status ?? "");
+    issues.push(issue(i + 1, {
+      summary: d.decision, type: "decision", status: decided ? "inprogress" : "todo",
+      labels: ["decision"],
+      description: d.decision,
+      links: d.id === "D9" ? gh.map((_: any, k: number): IssueLink => ({ type: "relates to", target: `sia-${ghN(k)}` })) : [],
+    }));
+  });
+  gh.forEach((g: any, i: number) => {
+    issues.push(issue(ghN(i), {
+      summary: `#${g.number} ${g.title}`, type: "task", status: "todo", labels: ["github"], source: g.url,
+      description: [`GitHub issue [argonautproject/smart-imaging#${g.number}](${g.url}) (${g.state} on ${IMPORTED}).`, g.relatedPR ? `Related PR #${g.relatedPR.number}: ${g.relatedPR.title} (${g.relatedPR.state}).` : "", `Proposal for the Dec 17 call: SIA-${propN(i)}.`].filter(Boolean).join("\n\n"),
+    }));
+    const commit = `https://github.com/argonautproject/smart-imaging/commit/${g.commit}`;
+    issues.push(issue(propN(i), {
+      summary: `Dec 17 proposal for #${g.number}: ${g.title}`, type: "improvement", status: "inprogress", labels: ["dec-17-proposal"], source: commit,
+      description: [g.dec17Proposal, `Commit [${g.commit}](${commit}) on branch dec-17.`].join("\n\n"),
+      links: [{ type: "relates to", target: `sia-${ghN(i)}` }],
+    }));
+  });
+  const siaRecord = { id: SIA_TRACKER, key: "SIA", name: "SMART Imaging Access", counter: issues.length, workflow: CONNECTATHON.workflow.id, fieldSet: CONNECTATHON.fieldSet.id };
+  const siaTracker = joinTracker(siaRecord, CONNECTATHON.workflow, CONNECTATHON.fieldSet);
+  // The shared workflow, its forms and field set: written when missing (a server that ran scripts/migrate-workflows.ts has them, maybe changed in the app).
+  const definitions: any[] = [];
+  for (const r of [fieldSetToBasic(CONNECTATHON.fieldSet), workflowToBasic(CONNECTATHON.workflow), ...CONNECTATHON.forms]) if (!(await req("GET", `${r.resourceType}/${r.id}`)).ok) definitions.push(r);
+  trackers.push(...definitions, trackerToBasic(siaRecord));
+  tasks.push(...issues.map((i) => withSource(issueToTask(i, siaTracker), i.source ? { url: i.source } : { note: "smart-imaging.json decision items" })));
+  if (!groups[0].extension?.some((e:any)=>e.url===EXT.spaceTracker && e.valueReference?.reference==="Basic/"+SIA_TRACKER))
+    (groups[0].extension ??= []).push({url:EXT.spaceTracker,valueReference:{reference:"Basic/"+SIA_TRACKER}});
+}
 
 // Practitioners last-minute: source = first track page they lead; note lists their tracks.
 // Page blocks (src/blocks/stamp.ts): each page's properties (typed by its template's declarations),
 // action items, references and mentions, exactly as the proxy derives them on a write.
 {
-  const accounts = [...(await searchAll("Practitioner?_count=1000&_elements=id,name,extension")), ...people.values()];
+  const accounts = [...(await searchAll("Practitioner?_count=1000&_sort=_id&_elements=id,name,extension")), ...people.values()];
   const byHandle = new Map<string, string>();
   for (const a of accounts) {
     const name = a.name?.[0]?.text?.trim();
@@ -281,8 +287,11 @@ const practitioners = [...people.values()].map(({ _source, ...p }) => withSource
 // Order matters for referential integrity: people, spaces, pages, forms, responses, issues.
 // The accounts the import writes as (u-importer) and the example sign-ups' authors: created when missing, never changed.
 const accounts = [
-  { id: IMPORTER, name: "Import Bot" }, { id: "u-joshbot", name: "jmandel-bot", login: "jmandel-bot" },
-  { id: "u-lloydbot", name: "lloydbot" }, { id: "u-you", name: "Demo User" },
+  { id: IMPORTER, name: "Import Bot" }, { id: "u-you", name: "Demo User" },
+  ...(EXAMPLE ? [
+    { id: "u-joshbot", name: "jmandel-bot", login: "jmandel-bot" },
+    { id: "u-lloydbot", name: "lloydbot" },
+  ] : []),
 ].map((a) => ({ resourceType: "Practitioner", id: a.id, active: true, name: [{ text: a.name }], ...(a.login ? { extension: [{ url: EXT.githubLogin, valueString: a.login }] } : {}) }));
 const missingAccounts: any[] = [];
 for (const a of accounts) if (!(await req("GET", `Practitioner/${a.id}`)).ok) missingAccounts.push(a);
@@ -352,10 +361,10 @@ console.log(`
 Imported (source ${DATA}, import date ${IMPORTED}) into ${BASE}:
   event Groups ${count("Group", (g) => g.code?.coding?.[0]?.code === "event")}, track Groups ${count("Group", (g) => g.code?.coding?.[0]?.code === "track")}
   Practitioners ${count("Practitioner")} new (${[...leadTracks.keys()].filter((id) => id.startsWith("gh-")).length} existing gh-* reused: ${[...leadTracks.keys()].filter((id) => id.startsWith("gh-")).join(", ")})
-  Compositions ${count("Composition")} (1 track page template, 1 event page, ${tracksJson.tracks.length + 1} track pages)
+  Compositions ${count("Composition")} (1 track page template, 1 event page, ${perTrackForms.length} track pages)
   Questionnaires ${count("Questionnaire")} (${perTrackForms.length} participation)
-  QuestionnaireResponses ${count("QuestionnaireResponse")} (${exampleParticipation().length} example sign-ups)
-  Tasks ${count("Task")} (${(smart.decisionItems || []).length} decisions, ${gh.length} GitHub issues, ${gh.length} Dec 17 proposals)
+  QuestionnaireResponses ${count("QuestionnaireResponse")} (${responses.length} example sign-ups)
+  Supplemental SIA tasks ${count("Task")}
   writes: ${tally.created} created, ${tally.updated} updated, ${tally.unchanged} unchanged${DRY ? " (dry run: would be)" : ""}
   ${Object.entries(byType).map(([k, v]) => `${k} ${v.created}/${v.updated}/${v.unchanged}`).join(", ")}  (created/updated/unchanged)${kept.length ? `\n  kept as edited in the app (--overwrite-edits to replace): ${kept.join(", ")}` : ""}`);
 process.exit(problems ? 1 : 0);
