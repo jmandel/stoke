@@ -192,6 +192,7 @@ const defs: ExtDef[] = [
   { url: CAT_EXT.formRole, title: "Connectathon form", description: "What this form is in the connectathon model: participation (a track's sign-up form). Responses to these forms follow per-role rules in the Stoke proxy.", context: "Questionnaire", max: "1", type: "code", binding: CS_FORM_ROLE },
   // wiki pages (src/wiki/model.ts)
   { url: EXT_PAGE.markdown, title: "Section Markdown", description: "The section's text as Markdown, the source the page is edited and rendered from. Composition.section.text is generated from it.", context: "Composition.section", max: "1", type: "markdown" },
+  { url: EXT_PAGE.sectionDisplay, title: "Section display", description: "How a page shows the section: `aside` puts it in the page's side column (beside the main column on wide screens, after it on phones), written in Markdown as `## Title {aside}`; the section's title is the heading without the marker. Clients may ignore it and show the section in order.", context: "Composition.section", max: "1", type: "code" },
   { url: EXT_PAGE.parent, title: "Parent page", description: "The page this page sits under in its space's page tree.", context: "Composition", max: "1", type: "Reference", targets: ["Composition"] },
   { url: EXT_PAGE.order, title: "Page order", description: "The page's place among its siblings in the page tree; lower comes first.", context: "Composition", max: "1", type: "decimal" },
   { url: EXT_PAGE.draftOf, title: "Draft of", description: "On a page's shared draft (status preliminary, id <page id>-draft): the page it is a draft of. Publishing copies the draft into the page as its next version; the draft stays as the shared working copy.", context: "Composition", max: "1", type: "Reference", targets: ["Composition"] },
@@ -397,6 +398,11 @@ const trackerSDs = [
     { name: "index", short: "Search token: system = <base>/field/<key>, code = the value lower case, words joined by hyphens (dates as YYYY-MM-DD); none for long text", min: 0, max: "1", type: "Coding" },
   ]),
 ];
+/** A space's shortcuts: the links its sidebar shows above its pages (a ported Confluence space's "Space shortcuts"). */
+const shortcutSD = complexSD(EXT.spaceShortcut, "Space shortcut", "A link the space's sidebar shows under the space, above its pages, in order (Confluence's space shortcuts). Repeats, one per link. A link to a page of the space is its Stoke path (/pages/<id>); others are absolute URLs.", "Group", "*", [
+  { name: "title", short: "The link's text", min: 1, max: "1", type: "string" },
+  { name: "url", short: "Where it goes: an absolute URL, or a Stoke path such as /pages/<id>", min: 1, max: "1", type: "url" },
+]);
 for (const el of trackerSDs.at(-1)!.differential.element) if (el.id === "Extension.extension:value.value[x]") el.type = ["string", "markdown", "date", "decimal", "uri"].map((code) => ({ code }));
 
 /** The tracker profile on Basic. */
@@ -493,7 +499,7 @@ const issueProfile = {
 const resources: any[] = [
   ...codeSystems, labelCs,
   ...codeSystems.map(valueSet), valueSet(labelCs),
-  ...defs.map(extensionSD), linkSD, createsIssueSD, importSourceSD, propertySD, actionSD, ...trackerSDs, issueProfile, trackerProfile, workflowProfile, fieldSetProfile,
+  ...defs.map(extensionSD), linkSD, createsIssueSD, importSourceSD, propertySD, actionSD, ...trackerSDs, shortcutSD, issueProfile, trackerProfile, workflowProfile, fieldSetProfile,
   transitionCs, valueSet(transitionCs), launchCs, valueSet(launchCs),
 ];
 // ---- agent pivots (docs/agent-pivots.md): agent tokens, agent Devices, "via agent", auth method ----

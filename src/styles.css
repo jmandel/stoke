@@ -535,7 +535,9 @@ textarea.input { resize: vertical; line-height: 20px; }
 .md-opt.hi { background: var(--blue-subtle); box-shadow: inset 2px 0 0 var(--blue); }
 .markdown a.issue-ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: var(--blue-subtle); border-radius: 3px; padding: 0 4px; white-space: nowrap; }
 .markdown a.issue-ref.is-done { text-decoration: line-through; color: var(--text-subtle); background: var(--bg-neutral); }
-.markdown a.mention { background: var(--purple-subtle); color: var(--purple-strong); border-radius: 3px; padding: 0 3px; font-weight: 500; }
+.markdown a.mention { background: var(--purple-subtle); color: var(--purple-strong); border-radius: 3px; padding: 0 3px; font-weight: 500; white-space: nowrap; }
+.mention-av { display: inline-block; width: 1.1em; height: 1.1em; border-radius: 50%; vertical-align: -0.18em; margin-right: 0.3em; object-fit: cover; color: #fff; font-size: inherit; line-height: 1.1em; text-align: center; overflow: hidden; }
+span.mention-av { font-size: 0.5em; width: 2.2em; height: 2.2em; line-height: 2.2em; vertical-align: -0.36em; margin-right: 0.6em; font-weight: 600; }
 .markdown input[type="checkbox"] { margin: 0 6px 0 0; vertical-align: -1px; }
 .markdown li:has(> input[type="checkbox"]) { list-style: none; margin-left: -18px; }
 .markdown details { border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 10px; margin-bottom: 10px; }
@@ -1162,6 +1164,18 @@ html[data-theme="dark"] .markdown img { border: 1px solid var(--border); border-
 .markdown li.task-item { list-style: none; margin-left: -1.3em; }
 .markdown li.task-item > input[type=checkbox] { margin: 0 6px 0 0; vertical-align: -1px; }
 .markdown li.task-item > input[type=checkbox]:not(:disabled) { cursor: pointer; }
+/* The side column (`## Title {aside}` sections): beside the main column when the page body is wide enough,
+   after it otherwise. The aside takes the margin, so a page with one has no outline, and may use more width. */
+.page-body:has(> .page-cols) { container-type: inline-size; }
+.wiki-prose.page-body:has(> .page-cols), .wiki-page:has(.page-cols) { max-width: none; }
+.issue-cols.single .issue-main:has(.page-cols) { max-width: calc(72ch + 360px); }
+.page-cols { margin: 0 0 12px; }
+.page-aside { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 4px; }
+.page-aside h2 { font-size: 17px; }
+@container (min-width: 760px) {
+  .page-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 32%); gap: 32px; align-items: start; }
+  .page-aside { border-top: 0; margin-top: 0; padding-top: 0; border-left: 1px solid var(--border); padding-left: 20px; }
+}
 /* The outline: right margin on wide screens only. */
 .wiki-with-outline { display: block; }
 .wiki-outline { display: none; }
@@ -1267,7 +1281,15 @@ html[data-theme="dark"] .markdown img { border: 1px solid var(--border); border-
 .side-subs { display: flex; flex-direction: column; gap: 1px; margin: 1px 0 4px 17px; border-left: 1px solid var(--border-strong); }
 .side-subs.d1 { margin-left: 34px; }
 .side-sub { font-size: 13px; padding: 4px 8px 4px 12px; border-radius: 0 var(--radius) var(--radius) 0; }
-.side-trail { display: flex; flex-direction: column; margin-top: 2px; }
+/* A space's shortcuts and page tree under it: dense rows of one height, a twisty the width of a glyph. */
+.side-label { font-size: 11px; font-weight: 700; color: var(--text-subtlest); text-transform: uppercase; letter-spacing: .04em; padding: 10px 8px 2px 12px; }
+.side-shortcuts, .side-tree { display: flex; flex-direction: column; }
+.side-tree-row { display: flex; align-items: center; min-width: 0; }
+.side-tree-row > .side-item { flex: 1; min-width: 0; padding-left: 2px; }
+.side-tree-twisty { flex: 0 0 18px; width: 18px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border: 0; background: none; color: var(--text-subtlest); font-size: 11px; cursor: pointer; padding: 0; margin-left: 4px; }
+button.side-tree-twisty:hover { color: var(--text); }
+@media (pointer: coarse) { .side-tree-twisty { flex-basis: 32px; width: 32px; height: 40px; margin-left: 0; font-size: 13px; } }
+.side-shortcuts .side-item { padding-left: 12px; }
 .side-page { font-size: 13px; padding: 3px 8px; min-height: 26px; font-weight: 400; border-radius: 0 var(--radius) var(--radius) 0; }
 .side-more { padding: 2px 8px; }
 .side-tracker { gap: 8px; }

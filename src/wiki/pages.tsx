@@ -14,7 +14,7 @@ import { usePageSpace } from "../forms/pages";
 import { useLive } from "../live/client";
 import { pageTarget } from "../agent/targets";
 import { eventSpaceOf, kindOfSpace } from "../connectathon/data";
-import { MarkdownSource } from "./Editor";
+import { MarkdownSource, TOGGLE_ASIDE_EVENT } from "./Editor";
 import { ancestorsOf, refreshOutline, useOutline, useTree } from "./outline";
 import { SpacePagesView } from "./PagesView";
 import { SpaceIssuesLink } from "../views/IssueList";
@@ -26,6 +26,7 @@ import { useEditing, useHere } from "../live/presenceClient";
 import { PresenceAvatars } from "../views/kit/Presence";
 import { sectionOf, sectionsToMarkdown, type Page, type PageType } from "./model";
 import { Outline, PageBody, PropertyRows, pagePropsOf } from "../blocks/PageBody";
+import { hasAside } from "../blocks/model";
 import { useEditorVocab } from "../blocks/useEditorVocab";
 import { propSchema } from "../blocks/properties";
 import { fhir } from "../fhir";
@@ -180,7 +181,7 @@ export function PageView({ id, landing }: { id: string; landing?: Space }) {
       {props.length > 0 && <dl className="cat-facts wiki-props"><PropertyRows values={props} space={space?.key} /></dl>}
       <div className="wiki-with-outline">
         <PageBody markdown={body} page={page} space={space?.key} />
-        <Outline markdown={body} />
+        {!hasAside(body) && <Outline markdown={body} />}
       </div>
       {children.length > 0 && (
         <nav className="wiki-children" aria-label="Pages under this one">
@@ -314,6 +315,7 @@ export function PageEditor({ id }: { id: string }) {
           <button role="tab" aria-selected={shown === "preview"} className={shown === "preview" ? "on" : ""} onClick={() => setView("preview")}>Preview</button>
           {wide && <button role="tab" aria-selected={shown === "both"} className={shown === "both" ? "on" : ""} onClick={() => setView("both")}>Side by side</button>}
         </div>
+        {shown !== "preview" && <button className="btn btn-sm" onMouseDown={(e) => e.preventDefault()} onClick={() => window.dispatchEvent(new Event(TOGGLE_ASIDE_EVENT))} title="Put the section the cursor is in into the side column, or back: {aside} after its ## heading (Ctrl+Alt+A)">Side column</button>}
         <div className="grow" />
         {/* Kept in place (only invisible) when there is nothing to discard, so publishing moves nothing on screen. */}
         <button className="link-btn small" onClick={discard} style={state.changed ? undefined : { visibility: "hidden" }} aria-hidden={!state.changed} tabIndex={state.changed ? undefined : -1}>Discard unpublished changes</button>
@@ -323,7 +325,7 @@ export function PageEditor({ id }: { id: string }) {
         <div className="wiki-pane wiki-pane-preview" aria-label="Preview">{shared.markdown.trim() ? <PageBody markdown={shared.markdown} page={page} space={space?.key} interactive={false} /> : <p className="muted wiki-prose">Nothing yet.</p>}</div>
       </div>
       <p className="muted small wiki-help">
-        <Link to="/help/pages">Syntax help</Link> · <code>##</code> headings make sections. Under <b>Roles</b> and <b>Scenarios</b> each <code>###</code> is one entry{kindOfSpace(space) === "track" ? " (they are the sign-up choices)" : ""}. <code>&lt;!-- … --&gt;</code> is a hint: kept here, never shown. Everyone editing this page types into the same draft, saved as you go; publishing makes it the page's next version.
+        <Link to="/help/pages">Syntax help</Link> · <code>##</code> headings make sections; <code>{"{aside}"}</code> after one puts its section in the side column. Under <b>Roles</b> and <b>Scenarios</b> each <code>###</code> is one entry{kindOfSpace(space) === "track" ? " (they are the sign-up choices)" : ""}. <code>&lt;!-- … --&gt;</code> is a hint: kept here, never shown. Everyone editing this page types into the same draft, saved as you go; publishing makes it the page's next version.
       </p>
     </div>
   );

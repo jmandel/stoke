@@ -4,7 +4,7 @@
 //
 // Conservative by design: "referenced" means /fhir/Binary/<id> appears anywhere in the current
 // version of any workspace resource (issues, comments, pages and their drafts, forms, responses,
-// spaces, sprints and filters), not only in the resource named by the image's securityContext,
+// spaces, sprints and filters, and accounts: a ported account's photo), not only in the resource named by the image's securityContext,
 // so an image copied into another issue is kept too. Any read that fails stops the sweep with
 // nothing deleted. Right before each delete, the resources written since the scan began are
 // searched again (`_lastUpdated`), so an image pasted during the sweep is kept; if that re-check
@@ -15,7 +15,7 @@
 import { binaryIdsIn } from "./model";
 
 /** Current versions of these types are searched for references. */
-export const SCAN_TYPES = ["Task", "Communication", "Composition", "Questionnaire", "QuestionnaireResponse", "Group", "Basic"];
+export const SCAN_TYPES = ["Task", "Communication", "Composition", "Questionnaire", "QuestionnaireResponse", "Group", "Basic", "Practitioner"];
 export const SWEEP_MIN_AGE_MS = 24 * 3600_000;
 export const SWEEP_EVERY_MS = 3600_000;
 

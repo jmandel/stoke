@@ -80,6 +80,8 @@ export const EXT = {
   projectDesc: `${NS}/StructureDefinition/project-description`,
   projectColor: `${NS}/StructureDefinition/project-color`,
   projectSource: `${NS}/StructureDefinition/project-source`,
+  /** On Group: a link the space's sidebar shows above its pages (complex: title, url), in order. */
+  spaceShortcut: `${NS}/StructureDefinition/space-shortcut`,
   githubLogin: `${NS}/StructureDefinition/github-login`,
   label: `${NS}/StructureDefinition/label`,
   query: `${NS}/StructureDefinition/query`,
@@ -265,7 +267,9 @@ export interface Issue {
   raw?: any;
 }
 
-export interface Space { id: string; versionId?: string; key: string; name: string; description: string; lead?: string; color: string; source?: string; trackers: string[]; members: string[]; raw?: any }
+export interface Space { id: string; versionId?: string; key: string; name: string; description: string; lead?: string; color: string; source?: string; trackers: string[]; members: string[]; shortcuts?: Shortcut[]; raw?: any }
+/** A link in a space's sidebar, above its pages (EXT.spaceShortcut). */
+export interface Shortcut { title: string; url: string }
 export interface User { id: string; name: string; login?: string; avatar?: string; email?: string }
 /** `issue` is the Task id when the comment is on an issue; `about` is the full partOf reference. */
 export interface Comment { id: string; issue: string; about: string; author?: string; body: string; created: string; raw?: any }
@@ -509,6 +513,9 @@ export function trackerToBasic(t: TrackerRecord): any {
   };
 }
 
+/** A space shortcut as its Group extension. */
+export const shortcutExt = (x: Shortcut) => ({ url: EXT.spaceShortcut, extension: [{ url: "title", valueString: x.title }, { url: "url", valueUrl: x.url }] });
+
 export function groupToSpace(g: any): Space {
   return {
     id: g.id,
@@ -521,6 +528,7 @@ export function groupToSpace(g: any): Space {
     source: ext(g, EXT.projectSource)?.valueUrl,
     trackers: exts(g, EXT.spaceTracker).map((e: any) => refIdOf(e.valueReference?.reference, "Basic")).filter(Boolean),
     members: (g.member || []).map((m: any) => m.entity?.reference?.replace("Practitioner/", "")).filter(Boolean),
+    shortcuts: exts(g, EXT.spaceShortcut).map((e: any) => ({ title: part(e, "title")?.valueString ?? "", url: part(e, "url")?.valueUrl ?? "" })).filter((x: Shortcut) => x.title && x.url),
     raw: g,
   };
 }
@@ -536,6 +544,7 @@ export function spaceToGroup(s: Space): any {
       ...(s.source ? [{ url: EXT.projectSource, valueUrl: s.source }] : []),
       ...(s.lead ? [{ url: EXT.projectLead, valueReference: { reference: `Practitioner/${s.lead}` } }] : []),
       ...s.trackers.map((t) => ({ url: EXT.spaceTracker, valueReference: { reference: `Basic/${t}` } })),
+      ...(s.shortcuts ?? []).map(shortcutExt),
     ],
     identifier: [{ system: SYS_SPACE_KEY, value: s.key }],
     type: "practitioner",

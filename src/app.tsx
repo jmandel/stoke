@@ -20,7 +20,7 @@ import { WorkflowPage, WorkflowsPage } from "./views/WorkflowPage";
 import { FormFill } from "./forms/Fill";
 import { Home, Inbox } from "./views/Home";
 import { spaceHome, spaceSections, spaceTabUrl, trackerUrl } from "./views/common";
-import { PageTrail } from "./wiki/outline";
+import { PageTree, SpaceShortcuts } from "./wiki/outline";
 import { FhirPage } from "./views/FhirPage";
 import { About } from "./views/About";
 import { HelpPages } from "./blocks/HelpPage";
@@ -322,7 +322,8 @@ function NavLinks({ mode, path, spaceKey, trackerKey, pageId }: NavProps) {
                 </Link>
                 {on && current && <div className={`side-subs d${depth}`}>
                   {spaceSections(current).map((t) => sub(spaceTabUrl(current.key, t.id), t.name, path === spaceTabUrl(current.key, t.id), t.icon))}
-                  {(pageId || path === spaceHome(current.key)) && <PageTrail space={current} pageId={pageId} />}
+                  <SpaceShortcuts space={current} />
+                  <PageTree space={current} pageId={pageId} />
                 </div>}
               </React.Fragment>
             );
