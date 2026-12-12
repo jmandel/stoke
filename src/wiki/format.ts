@@ -57,8 +57,9 @@ export function lineStyle(state: EditorState, prefix: string): TransactionSpec {
 }
 
 export function insertBlock(markdown: string, before: string, after: string) {
-  const gap = (s: string) => s === "" || s.endsWith("\n\n") ? "" : s.endsWith("\n") ? "\n" : "\n\n";
-  return gap(before) + markdown + (after === "" ? "\n\n" : gap(after.slice(0, 2).split("").reverse().join("")));
+  const lead = !before || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+  const tail = after.startsWith("\n\n") ? "" : after.startsWith("\n") ? "\n" : "\n\n";
+  return lead + markdown + tail;
 }
 
 export function issueKey(url: string) {
@@ -80,9 +81,14 @@ export function insertionPoint(view: EditorView, pick: Pick) {
   return {
     ...pick, kind: pick.kind as Picker, selected,
     apply(text: string, block = false) {
-      const a = sync.fromYPos(anchor).pos, b = sync.fromYPos(head).pos;
+      let a = sync.fromYPos(anchor).pos, b = sync.fromYPos(head).pos;
       const s = view.state;
       if (b < a || s.sliceDoc(a, b) !== selected) return false;
+      // Block insertions belong after the current paragraph. Never replace a
+      // selection with an unrelated live list, table, image or divider.
+      if (block && pick.from == null && !["callout", "warning", "code"].includes(pick.kind) && (a !== b || s.doc.lineAt(b).text.trim())) {
+        a = b = s.doc.lineAt(b).to;
+      }
       const insert = block && pick.from == null
         ? insertBlock(text, s.sliceDoc(Math.max(0, a - 2), a), s.sliceDoc(b, b + 2))
         : text;

@@ -30,6 +30,7 @@ export class GridWidget extends WidgetType {
     const tools = root.appendChild(document.createElement("div"));
     tools.className = "wr-grid-tools";
     const table = root.appendChild(document.createElement("table"));
+    table.style.minWidth = (this.grid.rule.length * 118) + "px";
     const title = tools.appendChild(document.createElement("span"));
     let row = 0, col = 0;
     const focus = (r: number, c: number) => {
@@ -41,7 +42,11 @@ export class GridWidget extends WidgetType {
     const edit = (r: number, c: number, op?: GridAction, text?: string) => {
       const { grid, start } = models.get(root)!;
       if (view.state.sliceDoc(start, start + grid.source.length) !== grid.source) return;
-      const edits = op ? gridEdits(grid, r, c, op) : [setCell(grid.rows[r][c], text!)];
+      const cell = grid.rows[r][c];
+      // Padding around a pipe is not content. Leave a trailing space in the
+      // focused input until the next word arrives rather than doubling it.
+      if (!op && cell.value === escapeCell(text!.trim())) return;
+      const edits = op ? gridEdits(grid, r, c, op) : [setCell(cell, text!.trim())];
       const changes = edits.map(({ from, to, insert }) => ({ from: start + from, to: start + to, insert }));
       if (changes.length) view.dispatch({ changes, userEvent: op ? "input.table" : "input.type" });
     };

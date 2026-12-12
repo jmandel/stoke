@@ -311,8 +311,8 @@ export function PageEditor({ id }: { id: string }) {
     if (await attempt("Could not discard the draft", () => s.discard().then(() => true))) { toast("Draft discarded", "success"); navigate(back); }
   };
   const editing = state.editors > 1 ? ` · ${state.editors} editing` : "";
-  const status = !state.online ? "Offline — your changes are kept on this device"
-    : state.error ? `Not saved: ${state.error}`
+  const status = state.error ? `Not saved: ${state.error}`
+    : !state.online ? "Offline — your changes are kept on this device"
     : state.saving || state.dirty ? `Unpublished changes · saving…${editing}`
     : state.changed ? `Unpublished changes · saved${editing}` : `No unpublished changes${editing}`;
   const shown = !wide && view === "both" ? "write" : view;
