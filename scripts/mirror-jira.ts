@@ -1,90 +1,76 @@
-// Mirror HL7 Jira projects into Stoke as read-only trackers (docs/confluence-port.md, "Jira").
+// Mirror HL7 Jira projects into Stoke as live trackers whose issues have a Stoke history
+// (docs/confluence-port.md "Jira", docs/workflows.md "Importing history").
 //
-//   bun scripts/mirror-jira.ts <hapi-base> --db <jira-data.db> [--projects FHIR,PSS] [--dry-run] [--limit N]
+//   bun scripts/mirror-jira.ts <hapi-base> --db <jira-data.db> [--projects FHIR,HTA,UP] [--mode bulk|replay]
+//       [--app <stoke base> --concurrency 8] [--keys FHIR-1,FHIR-2] [--limit N] [--dry-run]
 //   e.g. bun scripts/mirror-jira.ts http://localhost:18081/fhir --db ~/hobby/.agent-scratch/trackers/jira-data.db
+//        STOKE_IMPORT_SECRET=… bun scripts/mirror-jira.ts http://localhost:18081/fhir --db … --mode replay --app http://localhost:8000
 //
 // Reads the SQLite database Josh's fhir-community-search writes (`bun run jira:download`, table `issues`,
-// one JSON document per issue) and writes HAPI directly: a mirror's issues are read-only through the
-// proxy, and this is its import path.
-//  - One tracker per Jira project: Basic tracker-<key>, key prefix = the project key (keys stay as in
-//    Jira), read-only, source https://jira.hl7.org/projects/<KEY>; its states, resolutions and issue
-//    types are the ones its issues use (a done-category status has no board column), and its fields are
-//    the HL7 custom fields (Work Group, Specification, versions, artifacts, pages, vote…).
-//  - Each issue: Task jira-<key> in that tracker, owned by the space of its Work Group (WORK_GROUP_SPACE:
-//    a ported Confluence space), else by the fallback space (key JIRA, "HL7 Jira: other work groups").
-//    Description and comments are converted from Jira markup (src/port/jira.ts). Links to other
-//    mirrored issues are issue-links (stored on the side Jira stores them).
-//  - Comments: Communication jira-c-<hash of key, time and author>, sender = the mirrored account.
-//  - People: an existing account with the same name is reused (as the Confluence port does), else
-//    Practitioner jira-<username> (inactive, no sign-in).
-//  - Refresh: an issue is rewritten only when Jira's `updated` changed (kept in its import-source);
-//    an issue that left Jira gets the label removed-from-jira and is never deleted.
-//  - One Provenance per transaction (agent "HL7 Jira mirror"), naming every resource it wrote.
+// one JSON document per issue). Run scripts/migrate-workflows.ts first: it writes the shared workflows
+// (FHIR specification feedback, HTA, UTG proposal), their forms and the HL7 Jira field set.
+//  - One tracker per project: Basic tracker-<key>, key prefix = the project key (keys stay as in Jira),
+//    on its workflow and the HL7 field set, source https://jira.hl7.org/projects/<KEY>. Not read-only:
+//    after the import the issues are ordinary issues (triage, resolve, reopen them in Stoke).
+//  - Each issue is replayed (src/workflow/replay.ts): Create with the reporter at the created time, then
+//    each status change as the workflow's transition, its form answered with the values Jira had, by the
+//    person, at the time; then an edit for labels, links and fields Jira set outside its steps; comments at
+//    their own times. The snapshot has no change history, so the steps are synthesised (shortest allowed
+//    path, plausible times) and say so in their note and Provenance; a document with `changelog` is
+//    followed instead. Required form items Jira did not require then are waived and named in the
+//    Provenance; a move the workflow does not allow is reported, never forced.
+//  - Two modes, the same result: `replay` goes through the proxy ($create, $transition, PUT) with the
+//    import credential (STOKE_IMPORT_SECRET: Authorization: Bearer stoke-import.<secret>, X-Stoke-Acting-As,
+//    X-Stoke-Time), issues in parallel; `bulk` (default) runs the same engine here and writes the end state
+//    to HAPI directly: the Task's last version, every record, comment and Provenance, with the same ids
+//    and times (the Task's own version history is the one difference: one version instead of one per step).
+//  - Ids: Task jira-<key>; record jr-<key>-<hash of transition and time>; comment jira-c-<hash>.
+//  - People: an existing account with the same name is reused, else Practitioner jira-<username>
+//    (inactive, no sign-in); a change by nobody known is by jira-unknown.
+//  - Spaces: an issue is owned by the space of its Work Group (WORK_GROUP_SPACE), else JIRA.
+//  - Refresh (a re-run): an issue whose Jira `updated` and mirror version are those of its last import is
+//    skipped. A changed one is replayed from where Stoke has it: changelog entries newer than the last
+//    import, or (no changelog) the shortest allowed path to Jira's new state, and newer comments. If the
+//    issue was changed in Stoke since its import (a Provenance after it by a person who is not the
+//    importer), Stoke and Jira have diverged: the issue is reported and left alone. An issue that left
+//    Jira gets the label removed-from-jira and is never deleted.
 import { Database } from "bun:sqlite";
-import { createHash } from "crypto";
 import {
-  CS_KIND, EXT, SYS_SPACE_KEY, SYS_TRACKER_KEY, fieldExtension, fieldKey, issueToTask, taskSpaceId, trackerToBasic,
-  type FieldDef, type Issue, type IssueLink, type Priority, type Tracker, type TrackerResolution, type TrackerType, type WorkflowState,
+  CS_KIND, EXT, SYS_SPACE_KEY, basicToTracker, issueToTask, taskToIssue, trackerToBasic, type Issue,
 } from "../src/model";
 import { CAT_EXT_GROUP, importSourceExt } from "../src/connectathon/model";
 import { jiraToMarkdown } from "../src/port/jira";
-import { stampNarrative } from "../src/narrative";
+import { FHIR_FEEDBACK, HTA, UTG } from "../src/workflow/hl7";
+import type { Template } from "../src/workflow/templates";
+import {
+  JIRA, MIRROR_VERSION, Planner, draftTaskOf, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
+  type Facts, type People, type Plan, type Simulated,
+} from "../src/workflow/replay";
 
 const args = process.argv.slice(2);
 const HAPI = (args[0] ?? "").replace(/\/$/, "");
 const opt = (n: string) => (args.includes(n) ? args[args.indexOf(n) + 1] : undefined);
 const DB = opt("--db");
 const DRY = args.includes("--dry-run");
+const MODE = (opt("--mode") ?? "bulk") as "bulk" | "replay";
+const APP = opt("--app")?.replace(/\/$/, "");
+const CONC = Number(opt("--concurrency") ?? 8);
 const LIMIT = Number(opt("--limit") ?? 0);
-if (!HAPI || HAPI.startsWith("--") || !DB) { console.error("usage: bun scripts/mirror-jira.ts <hapi-base> --db <jira-data.db> [--projects FHIR,PSS] [--dry-run] [--limit N]"); process.exit(2); }
+const KEYS = opt("--keys")?.split(",").map((k) => k.trim().toUpperCase());
+const SECRET = process.env.STOKE_IMPORT_SECRET;
+if (!HAPI || HAPI.startsWith("--") || !DB) { console.error("usage: bun scripts/mirror-jira.ts <hapi-base> --db <jira-data.db> [--projects FHIR,HTA,UP] [--mode bulk|replay --app <stoke base>] [--keys K-1,K-2] [--limit N] [--dry-run]"); process.exit(2); }
 if (/stoke\.exe\.xyz/.test(HAPI)) throw new Error("Give HAPI itself (e.g. http://localhost:18081/fhir), never production");
-const JIRA = "https://jira.hl7.org";
-/** Bump when the mapping changes: every issue is rewritten once. */
-const MIRROR_VERSION = "mirror-jira v1";
+if (MODE === "replay" && (!APP || !SECRET)) throw new Error("--mode replay needs --app <stoke base> and STOKE_IMPORT_SECRET (the app's import credential)");
 const TODAY = new Date().toISOString().slice(0, 10);
 
-// ---------- what maps to what ----------
-/** Jira project names (JQL may say project = "FHIR Specification Feedback"). */
+/** Jira project names (JQL may say project = "FHIR Specification Feedback"), and each project's workflow. */
 const PROJECT_NAME: Record<string, string> = { FHIR: "FHIR Specification Feedback", PSS: "Project Scope Statement", UP: "UTG Proposals", HTA: "HL7 Terminology Authority" };
-/** HL7 work group codes (as Jira stores them) -> their names (what people write in JQL and see). */
-const WORK_GROUPS: Record<string, string> = {
-  "fhir-i": "FHIR Infrastructure", fm: "Financial Management", oo: "Orders & Observations", pc: "Patient Care", cds: "Clinical Decision Support",
-  cqi: "Clinical Quality Information", pher: "Public Health", pa: "Patient Administration", cgp: "Clinical Genomics", pharm: "Pharmacy",
-  vocab: "Terminology Infrastructure", brr: "Biomedical Research & Regulation", sd: "Structured Documents", security: "Security",
-  "au-fhir": "HL7 Australia FHIR", cic: "Clinical Interoperability Council", inm: "Infrastructure & Messaging", eu: "HL7 Europe", dev: "Devices",
-  cg: "Conformance", its: "Implementable Technology Specifications", ii: "Imaging Integration", mnm: "Modeling & Methodology", pe: "Patient Empowerment",
-  cbcc: "Community Based Collaborative Care", "us-realm": "US Realm Steering Committee", cimi: "Clinical Information Modeling Initiative",
-  pie: "Payer/Provider Information Exchange", ehr: "Electronic Health Records", fmg: "FHIR Management Group", hss: "Human & Social Services",
-  "au-core": "HL7 Australia Core", soa: "Services Oriented Architecture", hsi: "Health Standards Integration", tsmg: "Terminology Services Management Group",
-  director: "HL7 Director", cgit: "Cross-Group Projects", templates: "Templates", pubs: "Publishing", hta: "HL7 Terminology Authority",
-  cdamg: "CDA Management Group", fgb: "FHIR Governance Board",
-};
-/** Work group code -> the ported Confluence space (by space key) that owns its issues. */
-// (Only work groups whose Confluence space is ported; the rest go to FALLBACK until their space is.)
+const TEMPLATE: Record<string, Template> = { FHIR: FHIR_FEEDBACK, HTA, UP: UTG };
+/** Work group code -> the ported Confluence space (by space key) that owns its issues; the rest go to FALLBACK. */
 const WORK_GROUP_SPACE: Record<string, string> = { "fhir-i": "FHIRI", fmg: "FMG", sd: "SD", cdamg: "CDA" };
 const FALLBACK = { id: "jira-other", key: "JIRA", name: "HL7 Jira: other work groups" };
-/** The HL7 custom fields kept as tracker fields: doc property, label, type, multiple. */
-const FIELDS: [string, string, FieldDef["type"], boolean][] = [
-  ["work_group", "Work Group", "choice", false], ["specification", "Specification", "choice", true],
-  ["raised_in_version", "Raised in Version", "choice", true], ["applied_for_version", "Applied for Version", "choice", true],
-  ["related_artifacts", "Related Artifact(s)", "choice", true], ["related_pages", "Related Page(s)", "choice", true],
-  ["related_sections", "Related Section(s)", "text", false], ["related_url", "Related URL", "link", false],
-  ["selected_ballot", "Selected Ballot", "choice", true], ["grouping", "Grouping", "choice", true],
-  ["change_category", "Change Category", "choice", false], ["change_impact", "Change Impact", "choice", false],
-  ["resolution_description", "Resolution Description", "markdown", false], ["resolution_vote", "Resolution Vote", "text", false],
-  ["vote_date", "Vote Date", "date", false], ["proposal_type", "Proposal Type", "choice", false],
-];
-/** HL7 Jira's workflows in the order an issue moves through them (board columns follow it); any other status comes after. */
-const FLOW = ["Submitted", "Triaged", "Waiting for Input", "Resolved - change required", "Applied", "Published", "Resolved - No Change", "Deferred", "Duplicate",
-  "Environment Setup", "QC Review", "Proposal Draft", "Content Check", "Consensus Review", "Sent For Implementation", "Tabled", "Proposal Implemented", "Change Not Needed",
-  "Ready for Review", "In Progress", "Complete", "Closed", "Withdrawn"];
-const flow = (s: { name: string }) => { const k = FLOW.indexOf(s.name); return k < 0 ? FLOW.length : k; };
-const PRIORITY: Record<string, Priority> = { highest: "stat", blocker: "stat", critical: "stat", high: "asap", major: "asap", medium: "urgent", low: "routine", lowest: "routine", minor: "routine", trivial: "routine" };
-const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "none";
-/** Jira writes +0000; FHIR needs +00:00. */
-const fhirTime = (t?: string | null) => (t ? t.replace(/([+-]\d{2})(\d{2})$/, "$1:$2") : undefined);
-const asList = (v: any): string[] => (v == null ? [] : (Array.isArray(v) ? v : [v]).map((x) => (typeof x === "object" ? x?.key ?? x?.name ?? x?.value ?? JSON.stringify(x) : String(x))).filter((x) => x.trim()));
-const taskId = (key: string) => `jira-${key.toLowerCase()}`;
+const UNKNOWN = { id: "jira-unknown", name: "HL7 Jira (unknown person)" };
+const byNum = (k: string) => Number(k.split("-")[1] ?? 0);
 
 // ---------- HAPI ----------
 async function fhir(method: string, path: string, body?: any) {
@@ -111,21 +97,23 @@ async function all(path: string) {
 }
 const canon = (v: any): any => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => [k, canon(v[k])])) : v;
 const same = (a: any, b: any) => JSON.stringify(canon({ ...a, meta: undefined, text: undefined })) === JSON.stringify(canon({ ...b, meta: undefined, text: undefined }));
+const clean = (r: any) => JSON.parse(JSON.stringify(r).replace(/\\u0000/g, "")); // Postgres refuses NUL characters, which Jira text sometimes holds
 
 let txCount = 0, written = 0;
-async function writeBatch(resources: any[], why: string) {
-  if (!resources.length || DRY) { written += DRY ? resources.length : 0; return; }
+/** Write resources (PUT by id; Provenance POSTed) in one transaction, with one Provenance for the batch's direct writes when `why` is given. */
+async function writeBatch(resources: any[], why?: string) {
+  if (!resources.length) return;
+  if (DRY) { written += resources.length; return; }
   await fhir("POST", "", {
     resourceType: "Bundle", type: "transaction",
     entry: [
-      // Postgres refuses NUL characters, which Jira text sometimes holds.
-      ...resources.map((r) => ({ resource: JSON.parse(JSON.stringify(r).replace(/\\u0000/g, "")), request: { method: "PUT", url: `${r.resourceType}/${r.id}` } })),
-      { resource: {
-        resourceType: "Provenance", target: resources.map((r) => ({ reference: `${r.resourceType}/${r.id}` })), recorded: new Date().toISOString(),
+      ...resources.map((r) => (r.id ? { resource: clean(r), request: { method: "PUT", url: `${r.resourceType}/${r.id}` } } : { resource: clean(r), request: { method: "POST", url: r.resourceType } })),
+      ...(why ? [{ resource: {
+        resourceType: "Provenance", target: resources.filter((r) => r.id).map((r) => ({ reference: `${r.resourceType}/${r.id}` })), recorded: new Date().toISOString(),
         meta: { extension: [{ url: "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path", valueString: "target" }] },
         activity: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: "UPDATE", display: "revise" }] },
         reason: [{ text: `scripts/mirror-jira.ts: ${why}` }], agent: [{ who: { display: "HL7 Jira mirror" } }],
-      }, request: { method: "POST", url: "Provenance" } },
+      }, request: { method: "POST", url: "Provenance" } }] : []),
     ],
   });
   txCount++; written += resources.length;
@@ -134,243 +122,282 @@ async function writeBatch(resources: any[], why: string) {
 // ---------- read the export ----------
 const t0 = Date.now();
 const db = new Database(DB, { readonly: true });
-const projectOf = (key: string) => key.split("-")[0];
 const docs = new Map<string, any[]>();
 for (const row of db.query("SELECT key, data FROM issues ORDER BY key").iterate() as Iterable<{ key: string; data: string }>) {
-  const p = projectOf(row.key);
+  const p = row.key.split("-")[0];
   (docs.get(p) ?? docs.set(p, []).get(p)!).push(JSON.parse(row.data));
 }
-const wanted = opt("--projects")?.split(",").map((x) => x.trim().toUpperCase()) ?? [...docs.keys()];
+const wanted = opt("--projects")?.split(",").map((x) => x.trim().toUpperCase()) ?? [...docs.keys()].filter((p) => TEMPLATE[p]);
 for (const p of wanted) if (!docs.has(p)) console.warn(`project ${p} is not in ${DB}; export it first (fhir-community-search: bun run jira:download --project ${p})`);
-const byNum = (k: string) => Number(k.split("-")[1] ?? 0);
-for (const [p, ds] of docs) { ds.sort((a, b) => byNum(a.key) - byNum(b.key)); if (LIMIT) docs.set(p, ds.slice(-LIMIT)); }
+for (const p of wanted) if (!TEMPLATE[p]) throw new Error(`project ${p} has no workflow here (src/workflow/hl7.ts): ${Object.keys(TEMPLATE).join(", ")}`);
+for (const [p, ds] of docs) {
+  ds.sort((a, b) => byNum(a.key) - byNum(b.key));
+  docs.set(p, KEYS ? ds.filter((d) => KEYS.includes(d.key)) : LIMIT ? ds.slice(-LIMIT) : ds);
+}
 const projects = wanted.filter((p) => docs.has(p));
-console.log(`read ${projects.map((p) => `${p} ${docs.get(p)!.length}`).join(", ")} issues in ${Date.now() - t0} ms`);
+console.log(`read ${projects.map((p) => `${p} ${docs.get(p)!.length}`).join(", ")} issues in ${Date.now() - t0} ms (${MODE}${DRY ? ", dry run" : ""})`);
 
-// ---------- trackers ----------
-function trackerFor(p: string, ds: any[], old?: any): Tracker {
-  const states = new Map<string, WorkflowState>(), res = new Map<string, TrackerResolution>(), types = new Map<string, TrackerType>();
-  const options = new Map<string, Set<string>>();
-  for (const d of ds) {
-    if (d.status) {
-      const cat = d.status_category === "done" ? "done" : d.status_category === "new" ? "new" : "indeterminate";
-      if (!states.has(slug(d.status))) states.set(slug(d.status), { code: slug(d.status), name: d.status, category: cat, taskStatus: cat === "done" ? "completed" : cat === "new" ? "ready" : "in-progress", ...(cat !== "done" ? { column: d.status } : {}) });
-    }
-    if (d.resolution && !res.has(slug(d.resolution))) res.set(slug(d.resolution), { code: slug(d.resolution), name: d.resolution, taskStatus: /retract|withdraw|duplicate|not persuasive/i.test(d.resolution) ? "cancelled" : "completed" });
-    if (d.issue_type && !types.has(slug(d.issue_type))) types.set(slug(d.issue_type), { code: slug(d.issue_type), name: d.issue_type, pickable: true });
-    for (const [prop, , type] of FIELDS) if (type === "choice") for (const v of fieldValues(d, prop)) (options.get(prop) ?? options.set(prop, new Set()).get(prop)!).add(v);
-  }
-  const order = (s: WorkflowState) => ({ new: 0, indeterminate: 1, done: 2 })[s.category];
-  const oldCounter = old?.extension?.find((e: any) => e.url === EXT.trackerCounter)?.valueInteger ?? 0;
-  return {
-    id: `tracker-${p.toLowerCase()}`, key: p, name: PROJECT_NAME[p] ?? p, readOnly: true, source: `${JIRA}/projects/${p}`,
-    description: `Mirrored from HL7 Jira (${JIRA}/projects/${p}): read-only here; discuss and change issues in Jira.`,
-    counter: Math.max(oldCounter, ...ds.map((d) => byNum(d.key))),
-    states: [...states.values()].sort((a, b) => order(a) - order(b) || flow(a) - flow(b)),
-    resolutions: [...res.values()],
-    types: [...types.values()],
-    fields: FIELDS.filter(([prop]) => ds.some((d) => fieldValues(d, prop).length)).map(([prop, name, type, multiple]) => ({
-      key: fieldKey(name), name, type, multiple, ...(options.get(prop)?.size && options.get(prop)!.size <= 400 ? { options: [...options.get(prop)!].sort() } : {}),
-    })),
-  };
+// ---------- what the server has ----------
+for (const p of projects) {
+  const id = TEMPLATE[p].workflow.id;
+  if (!(await fhir("GET", `Basic/${id}`).catch(() => undefined))) throw new Error(`Basic/${id} (workflow ${TEMPLATE[p].workflow.name}) is missing: run scripts/migrate-workflows.ts first`);
 }
-function fieldValues(d: any, prop: string): string[] {
-  const vs = asList(d[prop]);
-  if (prop === "work_group") return vs.map((v) => WORK_GROUPS[v] ?? v);
-  if (prop === "vote_date") return vs.map((v) => v.slice(0, 10));
-  return vs;
-}
-
-// ---------- read the server ----------
 const existingTrackers = new Map((await all(`Basic?code=${encodeURIComponent(CS_KIND + "|tracker")}&_count=200`)).map((b: any) => [b.id, b]));
 const groups = await all(`Group?identifier=${encodeURIComponent(SYS_SPACE_KEY + "|")}&_count=500`);
 const groupByKey = new Map(groups.map((g: any) => [g.identifier.find((i: any) => i.system === SYS_SPACE_KEY).value as string, g]));
-const people = await all("Practitioner?_count=1000&_elements=id,name");
+const practs = await all("Practitioner?_count=1000&_elements=id,name");
+const nameOf = new Map<string, string>(practs.map((p: any) => [p.id, p.name?.[0]?.text ?? p.id]));
 const byName = new Map<string, string>();
 // Prefer accounts people use, then the Confluence port's imported ones.
-for (const pr of [...people].sort((a, b) => Number(a.id.startsWith("cf-") || a.id.startsWith("jira-")) - Number(b.id.startsWith("cf-") || b.id.startsWith("jira-")))) {
+for (const pr of [...practs].sort((a, b) => Number(a.id.startsWith("cf-") || a.id.startsWith("jira-")) - Number(b.id.startsWith("cf-") || b.id.startsWith("jira-")))) {
   const n = pr.name?.[0]?.text?.trim().toLowerCase();
   if (n && !byName.has(n)) byName.set(n, pr.id);
 }
-const existingIds = new Set(people.map((p: any) => p.id));
 
 // ---------- people ----------
 const newPeople = new Map<string, any>();
 const personId = new Map<string, string>();
-function person(u: any): string | undefined {
-  if (!u?.username && !u?.name) return undefined;
-  const k = (u.username ?? u.name).toLowerCase();
-  if (personId.has(k)) return personId.get(k);
-  const id = (u.name && byName.get(u.name.trim().toLowerCase())) ?? `jira-${slug(u.username ?? u.name)}`;
-  personId.set(k, id);
-  if (!existingIds.has(id) && !newPeople.has(id)) {
-    newPeople.set(id, {
-      resourceType: "Practitioner", id, active: false, name: [{ text: u.name ?? u.username }],
-      extension: [importSourceExt({ url: `${JIRA}/secure/ViewProfile.jspa?name=${encodeURIComponent(u.username ?? "")}`, title: u.name, imported: TODAY, note: "Imported HL7 Jira account (no sign-in)" })],
-    });
-  }
-  return id;
-}
-const handle = (username: string) => personId.get(username.toLowerCase()) ?? `jira-${slug(username)}`;
+const people: People = {
+  fallback: UNKNOWN.id,
+  id(u) {
+    if (!u?.username && !u?.name) return undefined;
+    const k = (u.username ?? u.name)!.toLowerCase();
+    if (personId.has(k)) return personId.get(k);
+    const id = (u.name && byName.get(u.name.trim().toLowerCase())) ?? `jira-${slug(u.username ?? u.name!)}`;
+    personId.set(k, id);
+    if (!nameOf.has(id) && !newPeople.has(id)) {
+      newPeople.set(id, {
+        resourceType: "Practitioner", id, active: false, name: [{ text: u.name ?? u.username }],
+        extension: [importSourceExt({ url: `${JIRA}/secure/ViewProfile.jspa?name=${encodeURIComponent(u.username ?? "")}`, title: u.name, imported: TODAY, note: "Imported HL7 Jira account (no sign-in)" })],
+      });
+      nameOf.set(id, u.name ?? u.username ?? id);
+    }
+    return id;
+  },
+  handle: (username: string) => personId.get(username.toLowerCase()) ?? `jira-${slug(username)}`,
+};
+if (!nameOf.has(UNKNOWN.id)) { newPeople.set(UNKNOWN.id, { resourceType: "Practitioner", id: UNKNOWN.id, active: false, name: [{ text: UNKNOWN.name }] }); nameOf.set(UNKNOWN.id, UNKNOWN.name); }
+const toMarkdown = (s: string | null | undefined) => jiraToMarkdown(s, { user: people.handle });
 
 // ---------- spaces ----------
-const spaceWrites: any[] = [];
 const fallback = groupByKey.get(FALLBACK.key) ?? {
   resourceType: "Group", id: FALLBACK.id, identifier: [{ system: SYS_SPACE_KEY, value: FALLBACK.key }], type: "practitioner", actual: true, name: FALLBACK.name,
   extension: [{ url: EXT.projectDesc, valueMarkdown: "Issues mirrored from HL7 Jira whose work group has no space here yet (and issues with no work group)." }, { url: EXT.projectColor, valueString: "#44546F" }, { url: EXT.projectSource, valueUrl: JIRA }],
 };
-const spaceOfWg = (wg?: string) => {
-  const key = wg ? WORK_GROUP_SPACE[wg] : undefined;
-  const g = key ? groupByKey.get(key) : undefined;
-  return g ?? fallback;
-};
-const mapping = new Map<string, { space: string; issues: number }>();
+const spaceOf = (f: Facts) => (f.workGroup && WORK_GROUP_SPACE[f.workGroup] && groupByKey.get(WORK_GROUP_SPACE[f.workGroup])) || fallback;
 
-// ---------- issues ----------
-const LINK: Record<string, IssueLink["type"]> = { duplicate: "duplicates", related: "relates to" };
-function issueFor(d: any, tr: Tracker, known: Set<string>, deferred: Set<string>): any {
-  const g = spaceOfWg(asList(d.work_group)[0]);
-  const fields: Record<string, string[]> = {};
-  for (const [prop, name, type] of FIELDS) {
-    if (!tr.fields.some((f) => f.name === name)) continue;
-    const vs = fieldValues(d, prop).map((v) => (type === "markdown" ? jiraToMarkdown(v, { user: handle }) : v));
-    if (vs.length) fields[fieldKey(name)] = vs;
-  }
-  const links: IssueLink[] = [];
-  let partial = false;
-  for (const l of d.links || []) {
-    if (l.derived || l.direction !== "out" || !l.key || l.key === d.key) continue;
-    const type: IssueLink["type"] = LINK[l.relation] ?? (/block/i.test(l.label ?? "") ? (/is blocked/i.test(l.label) ? "is blocked by" : "blocks") : /duplicat/i.test(l.label ?? "") ? "duplicates" : "relates to");
-    if (!known.has(l.key)) { if (docsByKey.has(l.key)) { partial = true; deferred.add(d.key); } continue; }
-    if (!links.some((x) => x.target === taskId(l.key) && x.type === type)) links.push({ type, target: taskId(l.key) });
-  }
-  const status = slug(d.status ?? "none");
-  const issue: Issue = {
-    id: taskId(d.key), key: d.key, tracker: tr.id, space: g.id, summary: d.summary ?? d.key,
-    description: jiraToMarkdown(d.description, { user: handle }), type: slug(d.issue_type ?? "issue"), status,
-    done: tr.states.find((s) => s.code === status)?.category === "done", resolution: d.resolution ? slug(d.resolution) : undefined,
-    priority: PRIORITY[(d.priority ?? "medium").toLowerCase()] ?? "urgent", assignee: person(d.assignee), reporter: person(d.reporter),
-    labels: asList(d.labels).map((x) => x.toLowerCase()), fields, rank: byNum(d.key), links,
-    created: fhirTime(d.created_at)!, updated: fhirTime(d.updated_at ?? d.created_at)!, resolved: fhirTime(d.resolved_at), source: d.url ?? `${JIRA}/browse/${d.key}`,
-  };
-  const t = issueToTask(issue, tr);
-  if (!issue.resolved && issue.done) delete t.executionPeriod.end;
-  t.extension.push(importSourceExt({ url: issue.source, title: d.key, lastEdited: issue.updated, imported: TODAY, note: `${MIRROR_VERSION}${partial ? " (links pending)" : ""}` }));
-  stampNarrative(t);
-  return t;
-}
-function commentsFor(d: any): any[] {
-  // Two comments by one person in the same second (a double post) get -2, -3… in Jira's order.
-  const used = new Map<string, number>();
-  return (d.comments || []).map((c: any) => {
-    const who = person(c.author);
-    const base = `jira-c-${createHash("sha1").update(`${d.key}|${c.created_at}|${c.author?.username ?? ""}`).digest("hex").slice(0, 20)}`;
-    const n = (used.get(base) ?? 0) + 1;
-    used.set(base, n);
-    const id = n === 1 ? base : `${base}-${n}`;
-    return {
-      resourceType: "Communication", id, status: "completed", partOf: [{ reference: `Task/${taskId(d.key)}` }],
-      ...(who ? { sender: { reference: `Practitioner/${who}` } } : {}), sent: fhirTime(c.created_at),
-      payload: [{ contentString: jiraToMarkdown(c.body, { user: handle }) || "(empty)" }],
-    };
-  });
-}
-const docsByKey = new Map<string, any>();
-for (const p of projects) for (const d of docs.get(p)!) docsByKey.set(d.key, d);
-
-// What the server has: each mirrored issue's import stamp (Jira's updated time and the mirror version).
-const stampOf = (t: any) => {
-  const e = (t.extension || []).find((x: any) => x.url === CAT_EXT_GROUP.importSource);
-  const v = (u: string) => e?.extension?.find((x: any) => x.url === u);
-  return `${v("last-edited")?.valueDateTime ?? ""}|${v("note")?.valueString ?? ""}`;
-};
-const summary: string[] = [];
-const BATCH = 80;
-// What the server holds of every mirrored project (links cross projects: an HTA issue may point at FHIR).
-const onServerOf = new Map<string, any[]>();
+// ---------- plan every issue ----------
+const allKeys = new Set<string>([...docs.values()].flat().map((d) => d.key));
+const serverTasks = new Map<string, any>();
 for (const p of projects) {
   const id = `tracker-${p.toLowerCase()}`;
-  onServerOf.set(p, existingTrackers.has(id) ? await all(`Task?tracker=Basic/${id}&_count=1000&_elements=identifier,extension,label`) : []);
+  if (existingTrackers.has(id)) for (const t of await all(`Task?tracker=Basic/${id}&_count=1000`)) serverTasks.set(t.id, t);
 }
-const serverStamp = new Map([...onServerOf.values()].flat().map((t: any) => [t.id, stampOf(t)]));
-const known = new Set<string>([...onServerOf.values()].flat().map((t: any) => t.identifier?.find((i: any) => i.system?.endsWith("issue-key"))?.value).filter(Boolean));
-/** Issues whose links name an issue written later (in this or a later project): written again at the end. */
-const deferredAll = new Map<string, Tracker>();
-let batch: any[] = [];
+for (const t of serverTasks.values()) { const k = t.identifier?.find((i: any) => i.system?.endsWith("issue-key"))?.value; if (k) allKeys.add(k); }
+const stampOf = (t: any) => {
+  const e = (t?.extension || []).find((x: any) => x.url === CAT_EXT_GROUP.importSource);
+  const v = (u: string) => e?.extension?.find((x: any) => x.url === u);
+  return { lastEdited: v("last-edited")?.valueDateTime as string | undefined, note: v("note")?.valueString as string | undefined };
+};
+/** Changed in Stoke since its import: a Provenance after the import by a person who is not the importer. */
+async function divergedSince(taskId: string, since: string): Promise<string | undefined> {
+  const ps = (await fhir("GET", `Provenance?target=Task/${taskId}&recorded=gt${encodeURIComponent(since)}&_elements=agent,recorded,activity&_count=100`)).entry?.map((e: any) => e.resource) ?? [];
+  const p = ps.find((x: any) => (x.agent || []).some((a: any) => a.who?.reference?.startsWith("Practitioner/") && !(a.extension || []).some((e: any) => e.valueCoding?.code === "import")));
+  return p ? `${p.activity?.text ?? p.activity?.coding?.[0]?.display ?? "changed"} at ${p.recorded}` : undefined;
+}
+
+const problemCounts = new Map<string, number>();
+const note = (p: string) => { const k = p.replace(/\b[A-Z]+-\d+\b/g, "<key>"); problemCounts.set(k, (problemCounts.get(k) ?? 0) + 1); };
+interface Job { project: string; pl: Planner; f: Facts; plan: Plan; from?: any; space: any; rank: number }
+const jobs: Job[] = [];
+const diverged: string[] = [];
+let unchanged = 0;
 for (const p of projects) {
-  const ds = docs.get(p)!;
-  const tr = trackerFor(p, ds, existingTrackers.get(`tracker-${p.toLowerCase()}`));
-  const trB = trackerToBasic(tr);
-  const t1 = Date.now();
-  if (!existingTrackers.has(tr.id) || !same(trB, existingTrackers.get(tr.id))) await writeBatch([trB], `tracker ${p}`);
-  const onServer = onServerOf.get(p)!;
-  const deferred = new Set<string>();
-  let changed = 0, comments = 0;
-  const flush = async () => { await writeBatch(batch, `${p} issues and comments`); batch = []; };
-  // First the people and spaces the issues will point at (HAPI checks every reference).
-  const spacesUsed = new Set<string>();
-  for (const d of ds) {
-    for (const u of [d.reporter, d.assignee, ...(d.comments || []).map((c: any) => c.author)]) person(u);
-    const wg = asList(d.work_group)[0];
-    const key = spaceOfWg(wg).identifier[0].value;
-    spacesUsed.add(key);
-    const label = `${wg ?? "(none)"} -> ${key}`;
-    const m = mapping.get(label) ?? { space: key, issues: 0 };
-    m.issues++; mapping.set(label, m);
+  const pl = new Planner(TEMPLATE[p], `tracker-${p.toLowerCase()}`, p);
+  for (const d of docs.get(p)!) {
+    const f = factsOf(d, people, toMarkdown);
+    const cur = serverTasks.get(f.taskId);
+    const st = stampOf(cur);
+    if (cur && st.note === MIRROR_VERSION && st.lastEdited === f.updated) { unchanged++; continue; }
+    // A refresh replays from where Stoke has the issue; an earlier mirror's snapshot (not replayed) is imported afresh.
+    const refresh = cur && st.note === MIRROR_VERSION;
+    if (refresh) {
+      const why = await divergedSince(f.taskId, st.lastEdited ?? cur.meta.lastUpdated);
+      if (why) { diverged.push(`${f.key}: ${why}`); continue; }
+    }
+    const plan = planIssue(pl, f, refresh ? { from: taskToIssue(cur), since: st.lastEdited } : {});
+    plan.problems.forEach(note);
+    jobs.push({ project: p, pl, f, plan, from: refresh ? cur : undefined, space: spaceOf(f), rank: byNum(f.key) });
   }
-  if (newPeople.size) {
-    const ps = [...newPeople.values()];
-    for (let i = 0; i < ps.length; i += 200) await writeBatch(ps.slice(i, i + 200), "mirrored Jira accounts");
-    console.log(`  ${ps.length} accounts ${DRY ? "would be " : ""}added`);
-    for (const id of newPeople.keys()) existingIds.add(id);
-    newPeople.clear();
-  }
-  // The spaces: the fallback, and every space that holds this tracker's issues lists the tracker.
-  for (const key of spacesUsed) {
-    const g = key === FALLBACK.key ? fallback : groupByKey.get(key);
-    if (!g) continue;
+}
+console.log(`${jobs.length} issues to write, ${unchanged} unchanged, ${diverged.length} changed in Stoke since their import (left alone), ${newPeople.size} new accounts; planned in ${Date.now() - t0} ms`);
+for (const x of diverged.slice(0, 20)) console.log(`  diverged: ${x}`);
+
+// ---------- people, spaces, trackers (direct: the import's own records) ----------
+const ps = [...newPeople.values()];
+for (let i = 0; i < ps.length; i += 200) await writeBatch(ps.slice(i, i + 200), "mirrored Jira accounts");
+const spaceWrites: any[] = [];
+for (const p of projects) {
+  const id = `tracker-${p.toLowerCase()}`;
+  const old = existingTrackers.get(id);
+  const tpl = TEMPLATE[p];
+  const counter = Math.max(old ? basicToTracker(old).counter : 0, ...[...allKeys].filter((k) => k.startsWith(`${p}-`)).map(byNum));
+  const next = trackerToBasic({ id, key: p, name: PROJECT_NAME[p] ?? p, counter, workflow: tpl.workflow.id, fieldSet: tpl.fieldSet.id, source: `${JIRA}/projects/${p}`,
+    description: `Mirrored from HL7 Jira (${JIRA}/projects/${p}), with each issue's history replayed as ${tpl.workflow.name} transitions. Issues can be worked on here; a refresh brings in what changed in Jira.` });
+  if (!old || !same(next, old)) await writeBatch([next], `tracker ${p}`);
+  // Every space that holds the tracker's issues lists it.
+  for (const g of new Set(jobs.filter((j) => j.project === p).map((j) => j.space))) {
     const uses = (g.extension || []).filter((e: any) => e.url === EXT.spaceTracker).map((e: any) => e.valueReference.reference);
-    if (uses.includes(`Basic/${tr.id}`) && g.meta) continue;
-    const next = { ...g, extension: [...(g.extension || []).filter((e: any) => e.url !== EXT.spaceTracker), ...[...uses, `Basic/${tr.id}`].filter((x, k, a) => a.indexOf(x) === k).map((reference) => ({ url: EXT.spaceTracker, valueReference: { reference } }))] };
-    spaceWrites.push(next);
-    if (key === FALLBACK.key) Object.assign(fallback, next, { meta: { versionId: "x" } }); else groupByKey.set(key, { ...next, meta: g.meta });
+    if (uses.includes(`Basic/${id}`) && g.meta) continue;
+    const { meta: _m, ...rest } = g;
+    const nextG = { ...rest, extension: [...(g.extension || []).filter((e: any) => e.url !== EXT.spaceTracker), ...[...uses, `Basic/${id}`].filter((x, k, a) => a.indexOf(x) === k).map((reference) => ({ url: EXT.spaceTracker, valueReference: { reference } }))] };
+    Object.assign(g, nextG, { meta: g.meta ?? { versionId: "new" } });
+    if (!spaceWrites.includes(g)) spaceWrites.push(g);
   }
-  if (spaceWrites.length) { await writeBatch(spaceWrites.map(({ meta: _m, ...g }) => g), "spaces that hold mirrored issues"); spaceWrites.length = 0; }
-  for (const d of ds) {
-    const t = issueFor(d, tr, known, deferred);
-    known.add(d.key);
-    if (serverStamp.get(t.id) === stampOf(t)) continue;
-    const cs = commentsFor(d);
-    changed++; comments += cs.length;
-    batch.push(t, ...cs);
-    if (batch.length >= BATCH) await flush();
-    if (changed % 2000 === 0) console.log(`  ${p}: ${changed} issues written (${Math.round((Date.now() - t1) / 1000)} s)`);
+}
+await writeBatch(spaceWrites.map(({ meta: _m, ...g }) => g), "spaces that hold mirrored issues");
+
+// ---------- issues ----------
+const issueIdOf = (k: string) => (allKeys.has(k) ? taskIdOf(k) : undefined);
+const endProblems = new Map<string, number>();
+let equal = 0;
+const t1 = Date.now();
+if (MODE === "bulk") await bulk(); else await replay();
+const secs = (Date.now() - t1) / 1000;
+
+// Issues that left Jira: noted with a label, never deleted.
+if (!LIMIT && !KEYS) {
+  const inJira = new Set([...docs.values()].flat().map((d) => taskIdOf(d.key)));
+  const gone = [...serverTasks.values()].filter((t) => !inJira.has(t.id) && !(t.extension || []).some((e: any) => e.url === EXT.label && e.valueCoding?.code === "removed-from-jira"));
+  for (let i = 0; i < gone.length; i += 80) await writeBatch(gone.slice(i, i + 80).map((t) => ({ ...t, extension: [...t.extension, { url: EXT.label, valueCoding: { system: "https://stoke.exe.xyz/fhir/CodeSystem/label", code: "removed-from-jira" } }] })), "issues removed from Jira");
+  if (gone.length) console.log(`${gone.length} issues noted as removed from Jira`);
+}
+
+console.log(`\n${jobs.length} issues in ${secs.toFixed(1)} s (${(jobs.length / Math.max(secs, 0.001)).toFixed(1)} issues/s); ${DRY ? "would write" : "wrote"} ${written} resources in ${txCount} transactions; total ${Math.round((Date.now() - t0) / 1000)} s`);
+console.log(`end state equal to Jira: ${equal} of ${jobs.length}`);
+if (problemCounts.size) { console.log("not replayable as Jira has it (the workflow does not allow it; reported, not forced):"); for (const [k, n] of [...problemCounts].sort((a, b) => b[1] - a[1]).slice(0, 40)) console.log(`  ${n} × ${k}`); }
+if (endProblems.size) { console.log("end-state differences:"); for (const [k, n] of [...endProblems].sort((a, b) => b[1] - a[1]).slice(0, 30)) console.log(`  ${n} × ${k}`); }
+
+function tally(f: Facts, issue: Issue | undefined) {
+  const d = endDiff(issue, f);
+  if (!d.length) equal++;
+  for (const x of d) { const k = x.replace(/:.*/, ""); endProblems.set(k, (endProblems.get(k) ?? 0) + 1); }
+}
+
+// ---------- bulk: the engine here, the end state straight to HAPI ----------
+async function bulk() {
+  const writtenIds = new Set<string>([...serverTasks.keys()]);
+  const later: any[] = [];
+  let batch: any[] = [];
+  const refsIn = (r: any) => [...JSON.stringify(r).matchAll(/"reference":"Task\/([A-Za-z0-9.-]+)"/g)].map((m) => m[1]);
+  const flush = async () => { await writeBatch(batch); batch = []; };
+  let n = 0;
+  for (const j of jobs) {
+    const sim: Simulated = simulate(j.pl, j.plan, { spaceId: j.space.id, trackerId: j.pl.tracker.id, names: (id) => nameOf.get(id) ?? id, issueIdOf, rank: j.rank }, TODAY, j.from);
+    sim.problems.filter((p) => !j.plan.problems.includes(p)).forEach(note);
+    tally(j.f, sim.result);
+    if (!sim.task) continue;
+    writtenIds.add(j.f.taskId);
+    // HAPI checks every reference: a link or a duplicate's record naming an issue written later goes in again at the end.
+    const res = [sim.task, ...sim.resources];
+    const pending = res.filter((r) => r.resourceType !== "Provenance" && refsIn(r).some((id) => !writtenIds.has(id)));
+    for (const r of res) {
+      if (!pending.includes(r)) { batch.push(r); continue; }
+      later.push(r);
+      batch.push(stripRefs(r, writtenIds));
+    }
+    if (batch.length >= 100) await flush();
+    if (++n % 5000 === 0) console.log(`  ${n} issues (${Math.round((Date.now() - t1) / 1000)} s)`);
   }
   await flush();
-  for (const key of deferred) deferredAll.set(key, tr);
-  // Issues that left Jira: noted with a label, never deleted.
-  const inJira = new Set(ds.map((d) => taskId(d.key)));
-  const gone = LIMIT ? [] : onServer.filter((t: any) => !inJira.has(t.id) && !(t.extension || []).some((e: any) => e.url === EXT.label && e.valueCoding?.code === "removed-from-jira"));
-  for (const t of gone) {
-    const full = await fhir("GET", `Task/${t.id}`);
-    full.extension.push({ url: EXT.label, valueCoding: { system: "https://stoke.exe.xyz/fhir/CodeSystem/label", code: "removed-from-jira" } });
-    batch.push(full);
-    if (batch.length >= BATCH) await flush();
+  for (let i = 0; i < later.length; i += 100) await writeBatch(later.slice(i, i + 100));
+  if (later.length) console.log(`  ${later.length} resources written again with links to issues written after them`);
+}
+/** A resource without the references HAPI cannot resolve yet (issue links, a duplicate's answer). */
+function stripRefs(r: any, have: Set<string>) {
+  const x = structuredClone(r);
+  const ok = (ref?: string) => !ref?.startsWith("Task/") || have.has(ref.slice(5));
+  if (x.resourceType === "Task") x.extension = x.extension.filter((e: any) => e.url !== EXT.link || ok(e.extension?.find((p: any) => p.url === "target")?.valueReference?.reference));
+  if (x.resourceType === "QuestionnaireResponse") {
+    const visit = (items: any[]) => { for (const it of items || []) { it.answer = (it.answer || []).map((a: any) => (a.valueReference && !ok(a.valueReference.reference) ? { valueString: a.valueReference.display } : a)); visit(it.item); } };
+    visit(x.item);
   }
-  await flush();
-  summary.push(`${p}: ${ds.length} issues in Jira, ${changed} ${DRY ? "would be written" : "written"} (${comments} comments), ${gone.length} noted as removed; ${Math.round((Date.now() - t1) / 1000)} s`);
-  console.log(summary.at(-1));
+  return x;
 }
-// Links to issues written after the one that names them: those issues again, now with every link
-// (only if that changes them: a link to an issue that is in no mirrored project stays out).
-let relinked = 0;
-for (const [key, tr] of deferredAll) {
-  const t = issueFor(docsByKey.get(key), tr, known, new Set());
-  if (serverStamp.get(t.id) === stampOf(t) && !DRY) continue;
-  batch.push(t); relinked++;
-  if (batch.length >= BATCH) { await writeBatch(batch, "forward links"); batch = []; }
+
+// ---------- replay: through the proxy, as the people who made each change ----------
+async function api(method: string, path: string, who: string, time: string, body?: any, ifMatch?: string) {
+  for (let tries = 0; ; tries++) {
+    const r = await fetch(`${APP}/fhir/${path}`, {
+      method, body: body ? JSON.stringify(body) : undefined,
+      headers: {
+        accept: "application/fhir+json", "content-type": "application/fhir+json", authorization: `Bearer stoke-import.${SECRET}`,
+        "x-stoke-acting-as": who, "x-stoke-time": time, ...(ifMatch ? { "if-match": ifMatch } : {}),
+      },
+    });
+    const t = await r.text();
+    if (r.ok) return { body: t ? JSON.parse(t) : null, etag: r.headers.get("etag") ?? undefined };
+    if ((r.status === 503 || r.status >= 500) && tries < 3) { await Bun.sleep(1000 * (tries + 1)); continue; }
+    throw new Error(`${method} ${path} as ${who} at ${time} -> ${r.status} ${t.slice(0, 600)}`);
+  }
 }
-await writeBatch(batch, "forward links");
-summary.push(`${relinked} issues rewritten with links to issues written after them`);
-console.log(`\nwork group -> space:\n${[...mapping].sort((a, b) => b[1].issues - a[1].issues).map(([k, m]) => `  ${k}: ${m.issues}`).join("\n")}`);
-console.log(`\n${summary.join("\n")}\n${DRY ? "would write" : "wrote"} ${written} resources in ${txCount} transactions, ${Math.round((Date.now() - t0) / 1000)} s`);
+function params(xs: Record<string, any>) {
+  return { resourceType: "Parameters", parameter: Object.entries(xs).filter(([, v]) => v != null).map(([name, v]) => (v?.resourceType ? { name, resource: v } : { name, valueString: String(v) })) };
+}
+async function pool<T>(items: T[], fn: (x: T) => Promise<void>) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(CONC, items.length) }, async () => { while (i < items.length) { const x = items[i++]; await fn(x); } }));
+}
+async function replay() {
+  if (DRY) return;
+  const failed: string[] = [];
+  const state = new Map<string, { task: any }>();
+  // Phase 1: every issue's Create, so every link and duplicate has its target when phase 2 names it.
+  await pool(jobs, async (j) => {
+    const step = j.plan.steps.find((s) => s.kind === "create");
+    if (!step) { if (j.from) state.set(j.f.taskId, { task: j.from }); return; }
+    try {
+      const r = await api("POST", "Task/$create", step.who, step.time, params({
+        tracker: j.pl.tracker.key, space: j.space.identifier.find((i: any) => i.system === SYS_SPACE_KEY).value, transition: step.transition,
+        key: j.f.key, id: j.f.taskId, recordId: step.recordId, issue: draftTaskOf(j.f, { rank: j.rank }, TODAY), questionnaireResponse: responseOf(j.pl, step),
+      }));
+      state.set(j.f.taskId, { task: r.body });
+      written += 2;
+    } catch (e) { failed.push(`${j.f.key} create: ${(e as Error).message.slice(0, 300)}`); }
+  });
+  // Phase 2: each issue's steps in time order (issues in parallel).
+  let n = 0;
+  await pool(jobs, async (j) => {
+    const s = state.get(j.f.taskId);
+    if (!s) return;
+    try {
+      for (const step of j.plan.steps) {
+        if (step.kind === "create") continue;
+        if (step.kind === "comment") {
+          const c = step.comment!;
+          await api("PUT", `Communication/${c.id}`, step.who, step.time, { resourceType: "Communication", id: c.id, status: "completed", partOf: [{ reference: `Task/${j.f.taskId}` }], sender: { reference: `Practitioner/${step.who}` }, sent: step.time, payload: [{ contentString: c.body }] });
+          written++;
+          continue;
+        }
+        if (step.kind === "edit") {
+          const i = taskToIssue(s.task);
+          const e = { ...step.edit!, links: step.edit!.links.filter((l) => issueIdOf(l.target.replace(/^jira-/, "").toUpperCase())) };
+          if (!needsEdit(i, e)) continue;
+          const tr = j.pl.tracker;
+          const next = issueToTask({ ...i, ...editedIssue(i, e), raw: s.task }, tr);
+          delete next.meta;
+          s.task = (await api("PUT", `Task/${j.f.taskId}`, step.who, step.time, next, `W/"${s.task.meta.versionId}"`)).body;
+          written++;
+          continue;
+        }
+        const r = await api("POST", `Task/${j.f.taskId}/$transition`, step.who, step.time,
+          params({ transition: step.transition, recordId: step.recordId, questionnaireResponse: responseOf(j.pl, step) }), `W/"${s.task.meta.versionId}"`);
+        s.task = r.body;
+        written += 2;
+      }
+    } catch (e) { failed.push(`${j.f.key}: ${(e as Error).message.slice(0, 300)}`); }
+    tally(j.f, taskToIssue(s.task));
+    if (++n % 500 === 0) console.log(`  ${n} issues replayed (${Math.round((Date.now() - t1) / 1000)} s)`);
+  });
+  if (failed.length) { console.log(`${failed.length} issues failed:`); for (const x of failed.slice(0, 30)) console.log(`  ${x}`); }
+}

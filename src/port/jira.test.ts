@@ -25,7 +25,8 @@ describe("Jira markup", () => {
 });
 
 const FHIR: Tracker = {
-  id: "tracker-fhir", key: "FHIR", name: "FHIR Specification Feedback", counter: 0, readOnly: true,
+  id: "tracker-fhir", key: "FHIR", name: "FHIR Specification Feedback", counter: 0, workflow: "workflow-fhir-feedback", fieldSet: "fields-hl7-jira", source: "https://jira.hl7.org/projects/FHIR",
+  workflowKey: "fhir-feedback", workflowName: "FHIR specification feedback", fieldSetName: "HL7 Jira fields", transitions: [], locked: [],
   states: ["Submitted", "Triaged", "Waiting for Input", "Resolved - change required", "Applied", "Published", "Deferred"].map((n, k) => ({ code: n.toLowerCase().replace(/[^a-z0-9]+/g, "-"), name: n, category: k < 4 ? "indeterminate" : "done", taskStatus: k < 4 ? "in-progress" : "completed" })),
   resolutions: [{ code: "persuasive", name: "Persuasive", taskStatus: "completed" }],
   types: ["Change Request", "Comment", "Question", "Technical Correction"].map((n) => ({ code: n.toLowerCase().replace(/ /g, "-"), name: n, pickable: true })),
