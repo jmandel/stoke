@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { selectUser, useWorkspace } from "../workspace";
-import { UserRound } from "lucide-react";
+import { useWorkspace } from "../workspace";
+
 export function useData<T>(id: string, fetch: (signal: AbortSignal) => Promise<T>) {
   const [state, set] = useState<{ id: string; data?: T; error?: string }>({ id: "" });
   const rev = useWorkspace((s) => s.revision),
@@ -32,51 +32,6 @@ export function Wait({ error }: { error?: string }) {
     </div>
   ) : (
     <span role="status" aria-label="Loading" className="spinner" />
-  );
-}
-export function Account({ options }: { options: string[][] }) {
-  const me = useWorkspace((s) => s.me),
-    users = useWorkspace((s) => s.users);
-  return (
-    <label className="pc-account">
-      <UserRound size={15} />
-      Local exercise
-      <select value={me} onChange={(e) => selectUser(e.target.value)} aria-label="Act as">
-        {!options.some(([id]) => id === me) && <option value={me}>{users.get(me)?.name || "Choose role"}</option>}
-        {options.map(([id, name]) => (
-          <option key={id} value={id}>
-            {name}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-export function Field({
-  name,
-  title,
-  short = false,
-  optional = false,
-  hint = "",
-  max = 4000,
-  value,
-}: {
-  name: string;
-  title: string;
-  short?: boolean;
-  optional?: boolean;
-  hint?: string;
-  max?: number;
-  value?: string;
-}) {
-  const attrs = { className: "input", name, maxLength: max, defaultValue: value, required: !optional };
-  return (
-    <label className="pc-field">
-      {title}
-      {optional && " · optional"}
-      {hint && <small className="muted">{hint}</small>}
-      {short ? <input {...attrs} /> : <textarea {...attrs} rows={3} />}
-    </label>
   );
 }
 export function date(s: string) {

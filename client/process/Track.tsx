@@ -1,102 +1,16 @@
 import { useState } from "react";
-import { ArrowLeft, Plus, Users } from "lucide-react";
+import { ArrowLeft, Users } from "lucide-react";
 import { all, read, write } from "../api";
 import { Link, go, identify, notify, useWorkspace } from "../workspace";
 import { Form } from "../issues/Form";
-import { EVENT } from "../../src/review/track";
-import { REVIEW, reviewSearch, pageIdOf, stages } from "../../src/review/model";
-import { taskToIssue } from "../../src/model";
 import type { Page } from "../../src/wiki/model";
 import type { QuestionnaireResponse } from "../../src/forms/model";
 import { eventPageOf, participantFromResponse, participantCount } from "../../src/connectathon/model";
 import { participationUrl, participationId } from "../../src/connectathon/questionnaires";
-import { Field, useData, Wait } from "./common";
+import { useData, Wait } from "./common";
 export function Track({ page }: { page: Page }) {
-  const enabled = useWorkspace((s) => s.trackers.some((t) => t.id === REVIEW));
-  if (page.id === EVENT && enabled) return <Event />;
   const event = eventPageOf(page.raw);
   return event?.startsWith("Composition/") ? <Roster key={page.id} page={page} event={event.slice(12)} /> : null;
-}
-function Event() {
-  const me = useWorkspace((s) => s.me);
-  const [show, toggle] = useState(!!me && new URLSearchParams(location.search).has("propose")),
-    [busy, wait] = useState(false),
-    [error, fail] = useState("");
-  const { data } = useData("event", async (signal) =>
-    (await all(reviewSearch + "&_elements=identifier,code,businessStatus,focus,lastModified,description", signal))
-      .map(taskToIssue)
-      .filter((i) => i.type === "track" || i.type === "report")
-      .sort((a, b) => b.updated.localeCompare(a.updated))
-      .filter((r, i, list) => list.findIndex((x) => x.type === r.type && pageIdOf(x) === pageIdOf(r)) === i)
-  );
-  async function submit(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const fields = Object.fromEntries(new FormData(e.currentTarget));
-    wait(true);
-    fail("");
-    try {
-      const result = await write("POST", "Task/$review", { action: "track", ...fields });
-      const id = result.entry[0].resource?.id || result.entry[0].response.location.split("/")[1];
-      useWorkspace.getState().refresh();
-      go("/pages/" + id);
-    } catch (e: any) {
-      fail(e.message);
-    } finally {
-      wait(false);
-    }
-  }
-  return (
-    <section className="pc-panel">
-      <div className="pc-strip">
-        <button
-          className="button primary small"
-          onClick={async () => {
-            if (me) toggle(!show);
-            else if (await identify()) go("/pages/" + EVENT + "?propose");
-          }}
-        >
-          <Plus size={15} />
-          Propose a track
-        </button>
-        <Link to="/reviews">Review queue</Link>
-        <span className="muted">Local exercise</span>
-      </div>
-      {show && (
-        <form className="pc-compose" onSubmit={submit}>
-          <h2>Create a track page</h2>
-          <p>
-            You’ll lead the track. After creating its page and sign-up form, send the proposal to event staff for
-            review.
-          </p>
-          <Field title="Track name" name="title" short max={200} />
-          <Field title="Sponsoring work group" name="sponsor" short max={200} />
-          <Field title="Specification" name="spec" short max={200} />
-          <Field title="Kickoff date, time and zone" name="kickoff" short max={200} />
-          <Field title="Scenario" name="scenario" short max={200} />
-          <Field title="What should participants test?" name="goal" />
-          <Field title="System roles" name="roles" hint="One role per line" max={1000} />
-          {error && <p role="alert">{error}</p>}
-          <button className="button primary" disabled={busy}>
-            Create track
-          </button>{" "}
-          <button type="button" className="button quiet" onClick={() => toggle(false)}>
-            Cancel
-          </button>
-        </form>
-      )}
-      {!!data?.length && (
-        <details>
-          <summary>Track proposals and reports · {data.length}</summary>
-          {data.map((r) => (
-            <div className="pc-entry" key={r.id}>
-              <Link to={"/pages/" + pageIdOf(r)}>{r.summary}</Link>
-              <Link to={"/reviews?key=" + r.key}>{stages[r.status]}</Link>
-            </div>
-          ))}
-        </details>
-      )}
-    </section>
-  );
 }
 function Roster({ page, event }: { page: Page; event: string }) {
   const me = useWorkspace((s) => s.me),
@@ -110,11 +24,13 @@ function Roster({ page, event }: { page: Page; event: string }) {
       read("Questionnaire/" + participationId(page.id), signal),
       all<QuestionnaireResponse>("QuestionnaireResponse?subject=" + subject + "&_count=200", signal),
     ]);
-    const responses = rows.filter(
-      (x) =>
-        x.questionnaire?.split("|")[0] === participationUrl(page.id) &&
-        !["entered-in-error", "stopped"].includes(x.status)
-    );
+    const responses = rows
+      .filter((x) => !participantFromResponse(x).example)
+      .filter(
+        (x) =>
+          x.questionnaire?.split("|")[0] === participationUrl(page.id) &&
+          !["entered-in-error", "stopped"].includes(x.status)
+      );
     return { q, responses, people: responses.map(participantFromResponse) };
   });
   const people = data?.people || [];
@@ -160,7 +76,7 @@ function Roster({ page, event }: { page: Page; event: string }) {
         <Link to={"/pages/" + event}>
           <ArrowLeft size={14} /> Event
         </Link>
-        {page.id === "smart-imaging-2027-01-track" && <Link to="/t/SIA">Track issues</Link>}
+
         <button className="button small" onClick={() => toggle(!open)} aria-expanded={open}>
           <Users size={15} />
           Participants {data && participantCount(people)}
@@ -220,7 +136,7 @@ function Roster({ page, event }: { page: Page; event: string }) {
                     </strong>{" "}
                     · {p.roles.map((r) => r.label).join(", ")}
                     <small>
-                      {users.get(p.author || "")?.name} {p.org} {p.example && " · Example"}
+                      {users.get(p.author || "")?.name} {p.org}
                     </small>
                   </div>
                   {p.author === me && (
