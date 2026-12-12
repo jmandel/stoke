@@ -220,6 +220,7 @@
 .shared-files .flex {gap:6px}
 .shared-files .flex>svg {color:var(--muted)}
 .shared-files .flex button {margin-left:auto}
-.shared-files>a {display:flex;align-items:center;gap:10px;padding:8px 0}
-.shared-files>a>span:first-of-type {flex:1;overflow-wrap:anywhere}
-.shared-files>a>small {white-space:nowrap}
+.shared-file {display:flex;align-items:center;gap:8px}
+.shared-file>a {flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:8px 0}
+.shared-file>a>span:first-of-type {flex:1;overflow-wrap:anywhere}
+.shared-file>a>small {white-space:nowrap}

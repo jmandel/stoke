@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Download, File, Paperclip, Plus, RefreshCw } from "lucide-react";
+import { Download, File, Paperclip, Plus, RefreshCw, X } from "lucide-react";
 import { MAX_IMAGE_BYTES, binaryUrl } from "../src/binary/model";
 import { onNotice, watchObject } from "../src/live/client";
 import { all, write } from "./api";
@@ -9,6 +9,7 @@ import { Avatar } from "./Avatar";
 interface FileRecord {
   id: string;
   title: string;
+  version?: string;
   url: string;
   size: number;
   added?: string;
@@ -74,6 +75,7 @@ function record(doc: any, subject: string): FileRecord[] {
   return [
     {
       id: doc.id,
+      version: doc.meta?.versionId,
       title: fileName(a.title || "attachment"),
       url: a.url,
       size: a.size || 0,
@@ -90,6 +92,7 @@ export function Attachments({ subject }: { subject: string }) {
 }
 
 function Files({ subject }: { subject: string }) {
+  const me = useWorkspace((s) => s.me);
   const chooser = useRef<HTMLInputElement>(null);
   const [files, show] = useState<FileRecord[]>([]);
   const [pending, uploading] = useState("");
@@ -125,6 +128,21 @@ function Files({ subject }: { subject: string }) {
     return () => ctrl.abort();
   }, [revision, subject]);
 
+  const remove = async (f: FileRecord) => {
+    if (!me || f.author !== me || !confirm("Remove “" + f.title + "” from this item?")) return;
+    try {
+      await write(
+        "DELETE",
+        "DocumentReference/" + f.id,
+        undefined,
+        f.version ? { "If-Match": 'W/"' + f.version + '"' } : {},
+      );
+      refresh((n) => n + 1);
+      notify("Removed " + f.title);
+    } catch (e) {
+      notify((e as Error).message, "error");
+    }
+  };
   const add = async (file?: File) => {
     if (!file || pending) return;
     const user = await identify();
@@ -170,6 +188,7 @@ function Files({ subject }: { subject: string }) {
           }}
         />
         <button
+          type="button"
           className="button quiet small"
           disabled={!!pending}
           title="One file up to 5 MB"
@@ -191,19 +210,32 @@ function Files({ subject }: { subject: string }) {
         </button>
       </div>
       {problem && (
-        <button className="button quiet small" title={problem} onClick={() => refresh((n) => n + 1)}>
+        <button type="button" className="button quiet small" title={problem} onClick={() => refresh((n) => n + 1)}>
           <RefreshCw size={14} />
           Retry loading attachments
         </button>
       )}
       {files.map((f) => (
-        <a key={f.id} title={"Download " + f.title} href={f.url} download={f.title}>
-          <File size={16} />
-          <span>{f.title}</span>
-          <small>{sizeLabel(f.size)}</small>
-          <Avatar id={f.author} size={20} />
-          <Download size={15} />
-        </a>
+        <div className="shared-file" key={f.id}>
+          <a title={"Download " + f.title} href={f.url} download={f.title}>
+            <File size={16} />
+            <span>{f.title}</span>
+            <small>{sizeLabel(f.size)}</small>
+            <Avatar id={f.author} size={20} />
+            <Download size={15} />
+          </a>
+          {me && me === f.author && (
+            <button
+              type="button"
+              className="icon-button"
+              title="Remove attachment"
+              aria-label={"Remove " + f.title}
+              onClick={() => remove(f)}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
       ))}
     </section>
   );
