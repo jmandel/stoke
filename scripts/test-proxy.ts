@@ -3,7 +3,7 @@
 // It creates and deletes test data, so run it only against a disposable copy.
 // usage: bun scripts/test-proxy.ts http://localhost:8103/fhir [http://localhost:8080/fhir (the FHIR server itself, for the expired-token check)]
 import { MAX_ANON } from "../src/live/server/subscriptions";
-import { CS_ISSUE_TYPE, CS_KIND, EXT, NS, STOKE_WORKFLOW, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, basicToTracker, issueToTask, trackerToBasic, type Issue, type Tracker } from "../src/model";
+import { CS_ISSUE_TYPE, CS_KIND, CS_TRANSITION, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, TRACKERS_QUERY, issueToTask, joinTrackers, trackerToBasic, type Issue, type Tracker } from "../src/model";
 import { EXT_FORM, ownerOf } from "../src/forms/model";
 import { mappingExtension } from "../src/forms/extract";
 import { requestInput, requestedForm } from "../src/forms/requests";
@@ -54,9 +54,9 @@ const provFor = async (ref: string) => (await req(null, "GET", `Provenance?targe
 // The checks use the SMART Imaging Access track (space SIA, whose issues are in the SIA tracker) and, for
 // "another space", the PCT track; they need one issue owned by PCT. Trackers and spaces are separate, so
 // that fixture issue may well be in the SIA tracker.
-const trackerOfKey = async (key: string) => basicToTracker((await req(null, "GET", `Basic?identifier=${encodeURIComponent(`${SYS_TRACKER_KEY}|${key}`)}`, undefined, { "cache-control": "no-cache" })).json.entry[0].resource);
+const trackerOfKey = async (key: string) => joinTrackers((await req(null, "GET", TRACKERS_QUERY, undefined, { "cache-control": "no-cache" })).json.entry.map((e: any) => e.resource)).trackers.find((t) => t.key === key)!;
 const SIA_T = await trackerOfKey("SIA");
-/** A new issue as the app writes it: no key (the proxy assigns it), the tracker and the owning space. */
+/** An issue as the app writes it (for edits): no key (the proxy assigns it), the tracker and the owning space. */
 const newIssue = (f: Partial<Issue> = {}, tr: Tracker = SIA_T) => {
   const t = issueToTask({
     id: "", key: "", tracker: tr.id, space: "smart-imaging-2027-01-track", summary: "proxy test issue", description: "", type: "task", status: "todo", done: false,
@@ -66,47 +66,80 @@ const newIssue = (f: Partial<Issue> = {}, tr: Tracker = SIA_T) => {
   return t;
 };
 const keyOfTask = (t: any) => t?.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value as string;
+/** The Create transition's form of each tracker (its canonical, from $populate). */
+const createForms = new Map<string, string>();
+/**
+ * Create an issue as the app does: POST Task/$create with the tracker's Create form answered (summary,
+ * type, priority, description) and the rest (parent, links, labels, rank, input/owner) in `issue`.
+ */
+async function createIssue(as: string | null, f: Partial<Issue> = {}, tr: Tracker = SIA_T, headers: Record<string, string> = {}, issue?: any) {
+  const space = f.space ?? "smart-imaging-2027-01-track";
+  if (!createForms.has(tr.id)) {
+    const pop = await req(A, "GET", `Task/$populate?tracker=${tr.key}&space=Group/${space}`);
+    const q = pop.json?.parameter?.find((x: any) => x.name === "questionnaire")?.resource;
+    if (!q) throw new Error(`no Create form for ${tr.key}: ${JSON.stringify(pop.json).slice(0, 300)}`);
+    createForms.set(tr.id, `${q.url}|${q.version}`);
+  }
+  const item = [
+    { linkId: "summary", answer: [{ valueString: f.summary ?? "proxy test issue" }] },
+    ...(f.type && f.type !== "fill-form" ? [{ linkId: "type", answer: [{ valueCoding: { code: f.type } }] }] : []),
+    { linkId: "priority", answer: [{ valueCoding: { code: f.priority ?? "routine" } }] },
+    ...(f.description ? [{ linkId: "description", answer: [{ valueString: f.description }] }] : []),
+  ];
+  const draft = issue ?? (f.parent || f.links?.length || f.labels?.length || f.rank ? newIssue(f, tr) : undefined);
+  return req(as, "POST", "Task/$create", {
+    resourceType: "Parameters", parameter: [
+      { name: "tracker", valueString: tr.key }, { name: "space", valueString: `Group/${space}` },
+      { name: "questionnaireResponse", resource: { resourceType: "QuestionnaireResponse", questionnaire: createForms.get(tr.id), status: "completed", item } },
+      ...(draft ? [{ name: "issue", resource: { ...draft, resourceType: "Task" } }] : []),
+    ],
+  }, headers);
+}
+/** Make a transition as the app does: $populate, answer, POST Task/<id>/$transition with If-Match. */
+async function transition(as: string | null, task: any, code: string, answers: Record<string, any[]> = {}, headers: Record<string, string> = {}) {
+  const pop = await req(as ?? A, "GET", `Task/${task.id}/$populate?transition=${code}`);
+  const qr = pop.json?.parameter?.find((x: any) => x.name === "response")?.resource ?? { resourceType: "QuestionnaireResponse", item: [] };
+  qr.status = "completed";
+  qr.item = [...(qr.item || []).filter((i: any) => !(i.linkId in answers)), ...Object.entries(answers).map(([linkId, answer]) => ({ linkId, answer }))];
+  return req(as, "POST", `Task/${task.id}/$transition`, { resourceType: "Parameters", parameter: [{ name: "transition", valueCode: code }, { name: "questionnaireResponse", resource: qr }] },
+    { "if-match": `W/"${task.meta?.versionId}"`, ...headers });
+}
 if (!(await req(null, "GET", "Task?space=Group/cat44-pct&_count=1&_elements=id", undefined, { "cache-control": "no-cache" })).json.entry?.length) {
-  const res = await req(A, "POST", "Task", newIssue({ summary: "proxy test fixture issue", space: "cat44-pct" }));
+  const res = await createIssue(A, { summary: "proxy test fixture issue", space: "cat44-pct" });
   if (res.status !== 201) throw new Error(`could not create the PCT fixture issue: ${JSON.stringify(res.json).slice(0, 500)}`);
 }
 
 // ---- what the app does ----
 console.log("# App writes still work");
 const n = (await trackerOfKey("SIA")).counter + 1;
-const task = { ...newIssue(), extension: [...newIssue().extension, { url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${B}` } }] };
-let r = await req(A, "POST", "", tx([
-  { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a001", resource: task, request: { method: "POST", url: "Task" } },
-]), { prefer: "return=representation" });
-expect("create issue: a Task POST without a key", r.status, 200, r.json);
-assert("transaction response has only the caller's entry", r.json.entry?.length === 1);
-const t1 = r.json.entry[0].resource;
+let r = await createIssue(A, { summary: "proxy test issue", type: "task" });
+expect("create issue: POST Task/$create with the Create form", r.status, 201, r.json);
+const t1 = r.json;
 assert("the proxy stamped the next key from the tracker's counter", keyOfTask(t1) === `SIA-${n}`, keyOfTask(t1));
 assert("…and the tracker's counter moved to it", (await trackerOfKey("SIA")).counter === n);
-assert("modified-by is stamped with the actor, not the body's value", t1.extension.find((e: any) => e.url === EXT.modifiedBy)?.valueReference?.reference === `Practitioner/${A}`);
+assert("modified-by is stamped with the actor", t1.extension.find((e: any) => e.url === EXT.modifiedBy)?.valueReference?.reference === `Practitioner/${A}`);
 let prov = await provFor(`Task/${t1.id}`);
-assert("Provenance for the create", prov.length === 1 && prov[0].target[0].reference === `Task/${t1.id}/_history/1` && prov[0].agent[0].who.reference === `Practitioner/${A}` && prov[0].activity.coding[0].code === "CREATE",
-  JSON.stringify(prov[0]?.target));
+assert("Provenance for the create names the Create transition and its record", prov.length === 1 && prov[0].target[0].reference === `Task/${t1.id}/_history/1` && prov[0].agent[0].who.reference === `Practitioner/${A}`
+  && prov[0].activity.coding[0].system === CS_TRANSITION && prov[0].activity.coding[0].code === "create" && /^QuestionnaireResponse\//.test(prov[0].target[1]?.reference ?? ""), JSON.stringify(prov[0]?.activity));
 assert("…and for the tracker's counter", (await provFor(`Basic/${SIA_T.id}`)).some((p: any) => p.agent[0].who.reference === `Practitioner/${A}` && p.activity.coding[0].code === "UPDATE"));
 {
-  // Two creates in one transaction take consecutive numbers; parallel creates never share one.
-  r = await req(A, "POST", "", tx([{ resource: newIssue({ summary: "pair 1" }), request: { method: "POST", url: "Task" } }, { resource: newIssue({ summary: "pair 2" }), request: { method: "POST", url: "Task" } }]), { prefer: "return=representation" });
-  expect("two creates in one transaction", r.status, 200, r.json);
-  assert("…take consecutive keys", keyOfTask(r.json.entry?.[0]?.resource) === `SIA-${n + 1}` && keyOfTask(r.json.entry?.[1]?.resource) === `SIA-${n + 2}`, `${keyOfTask(r.json.entry?.[0]?.resource)} ${keyOfTask(r.json.entry?.[1]?.resource)}`);
-  const pair = r.json.entry.map((e: any) => e.resource.id);
-  const par = await Promise.all(Array.from({ length: 4 }, (_, k) => req(A, "POST", "Task", newIssue({ summary: `race ${k}` }))));
+  const rec = (await req(null, "GET", `QuestionnaireResponse?subject=Task/${t1.id}`, undefined, { "cache-control": "no-cache" })).json.entry?.map((e: any) => e.resource) ?? [];
+  assert("the Create transition's record: a QuestionnaireResponse on the Task, by the actor", rec.length === 1 && rec[0].author?.reference === `Practitioner/${A}` && rec[0].extension?.some((e: any) => e.url === EXT.transitionRecord), JSON.stringify(rec[0]?.extension));
+  // Parallel creates never share a number.
+  const par = await Promise.all(Array.from({ length: 4 }, (_, k) => createIssue(A, { summary: `race ${k}` })));
   const keys = par.map((x) => keyOfTask(x.json));
   assert("4 creates at once: all made, 4 different keys", par.every((x) => x.status === 201) && new Set(keys).size === 4, keys.join(" "));
-  for (const id of [...pair, ...par.map((x) => x.json.id)]) await req(A, "DELETE", `Task/${id}`);
+  for (const x of par) await req(A, "DELETE", `Task/${x.json.id}`);
+  assert("deleting an issue deletes its transition records", !(await req(null, "GET", `QuestionnaireResponse?subject=Task/${par[0].json.id}`, undefined, { "cache-control": "no-cache" })).json.entry?.length);
 }
-expect("a create that names its own key is refused", (await req(A, "POST", "Task", { ...newIssue(), identifier: [{ system: SYS_ISSUE_KEY, value: "SIA-99999" }] })).status, 422);
-expect("a create without a tracker is refused", (await req(A, "POST", "Task", { ...newIssue(), extension: newIssue().extension.filter((e: any) => e.url !== EXT.issueTracker) })).status, 422);
-expect("a create without a space is refused", (await req(A, "POST", "Task", { ...newIssue(), extension: newIssue().extension.filter((e: any) => e.url !== EXT.issueSpace) })).status, 422);
-expect("a create in a space that does not exist is refused", (await req(A, "POST", "Task", newIssue({ space: "no-such-group" }))).status, 422);
-expect("a state the tracker does not have is refused", (await req(A, "POST", "Task", { ...newIssue(), businessStatus: { coding: [{ system: `${NS}/CodeSystem/workflow-state`, code: "nowhere" }] } })).status, 422);
-expect("a Task.status that does not match the state is refused", (await req(A, "POST", "Task", { ...newIssue(), status: "completed" })).status, 422);
-expect("a type the tracker does not have is refused", (await req(A, "POST", "Task", newIssue({ type: "change-request" }))).status, 422);
-expect("a field the tracker does not have is refused", (await req(A, "POST", "Task", newIssue({ fields: { workgroup: ["x"] } }))).status, 422);
+expect("a plain Task POST is refused (issues are created by the Create transition)", (await req(A, "POST", "Task", newIssue())).status, 403);
+expect("…inside a transaction too", (await req(A, "POST", "", tx([{ resource: newIssue(), request: { method: "POST", url: "Task" } }]))).status, 403);
+expect("a create without a tracker is refused", (await req(A, "POST", "Task/$create", { resourceType: "Parameters", parameter: [{ name: "space", valueString: "SIA" }] })).status, 422);
+expect("a create in a space that does not exist is refused", (await createIssue(A, { space: "no-such-group" })).status, 422);
+expect("a create whose type the workflow does not have is refused", (await createIssue(A, { type: "change-request" })).status, 422);
+expect("a create without its required summary is refused", (await createIssue(A, { summary: "" })).status, 422);
+expect("an importer's key from an ordinary account is refused", (await req(A, "POST", "Task/$create", { resourceType: "Parameters", parameter: [{ name: "tracker", valueString: "SIA" }, { name: "key", valueString: "SIA-99999" }] })).status, 403);
+expect("X-Stoke-Time (a past time) from an ordinary account is refused", (await createIssue(A, {}, SIA_T, { "x-stoke-time": "2020-01-01T00:00:00Z" })).status, 403);
 
 r = await req(B, "PUT", `Task/${t1.id}`, { ...t1, description: "edited by B" }, { "if-match": `W/"1"` });
 expect("edit Task (If-Match)", r.status, 200, r.json);
@@ -136,8 +169,19 @@ const filter = r.json;
 assert("filter author is stamped with the actor", filter.author?.reference === `Practitioner/${A}`);
 
 const cur0 = (await req(null, "GET", `Task/${t1.id}`)).json;
-r = await req(B, "POST", "", tx([{ resource: { ...cur0, status: "draft", businessStatus: { coding: [{ system: `${NS}/CodeSystem/workflow-state`, code: "backlog" }] } }, request: { method: "PUT", url: `Task/${t1.id}`, ifMatch: `W/"${cur0.meta.versionId}"` } }]));
-expect("complete-sprint style transaction of Task PUTs", r.status, 200, r.json);
+r = await req(B, "POST", "", tx([{ resource: { ...cur0, status: "in-progress", businessStatus: { coding: [{ system: `${NS}/CodeSystem/workflow-state`, code: "inprogress" }] } }, request: { method: "PUT", url: `Task/${t1.id}`, ifMatch: `W/"${cur0.meta.versionId}"` } }]));
+expect("a status change in a Task PUT is refused (it is a transition)", r.status, 403, r.json);
+r = await req(B, "PATCH", `Task/${t1.id}`, [{ op: "replace", path: "/status", value: "in-progress" }], { "content-type": "application/json-patch+json" });
+expect("…in a PATCH too", r.status, 403, r.json);
+r = await transition(B, cur0, "start", { note: [{ valueString: "starting" }] });
+expect("Start: POST Task/<id>/$transition", r.status, 200, r.json);
+assert("…the issue is in progress", r.json?.businessStatus?.coding?.[0]?.code === "inprogress" && r.json?.status === "in-progress");
+{
+  const p = (await provFor(`Task/${t1.id}`))[0];
+  assert("…its Provenance names the transition", p?.activity?.coding?.[0]?.code === "start" && /^Start by /.test(p?.reason?.[0]?.text ?? ""), p?.reason?.[0]?.text);
+  r = await transition(B, r.json, "reopen");
+  expect("Reopen from In progress is refused (it starts from Done)", r.status, 409, r.json);
+}
 const cur = (await req(null, "GET", `Task/${t1.id}`)).json;
 // An issue moves to another space; its key and tracker stay.
 {
@@ -236,20 +280,22 @@ expect("change a space's colour", (await req(B, "PUT", "Group/smart-imaging-2027
   expect("bump a tracker's counter by hand", (await req(B, "PUT", `Basic/${SIA_T.id}`, withCounter(SIA_T.counter + 50))).status, 403);
   expect("reset a tracker's counter", (await req(B, "PUT", `Basic/${SIA_T.id}`, withCounter(1))).status, 403);
   expect("change a tracker's key", (await req(B, "PUT", `Basic/${SIA_T.id}`, { ...trB, identifier: [{ system: SYS_TRACKER_KEY, value: "PWN" }] })).status, 403);
-  expect("make a tracker read-only", (await req(B, "PUT", `Basic/${SIA_T.id}`, { ...trB, extension: [...trB.extension, { url: EXT.trackerReadOnly, valueBoolean: true }] })).status, 403);
+  expect("give a tracker a source (mirror) by hand", (await req(B, "PUT", `Basic/${SIA_T.id}`, { ...trB, extension: [...trB.extension, { url: EXT.trackerSource, valueUrl: "https://jira.example.org/projects/SIA" }] })).status, 403);
+  expect("point a tracker at a workflow that does not exist", (await req(B, "PUT", `Basic/${SIA_T.id}`, { ...trB, extension: trB.extension.map((e: any) => (e.url === EXT.trackerWorkflow ? { ...e, valueReference: { reference: "Basic/no-such-workflow" } } : e)) })).status, 422);
+  expect("move a tracker with issues to a workflow without their states", (await req(B, "PUT", `Basic/${SIA_T.id}`, { ...trB, extension: trB.extension.map((e: any) => (e.url === EXT.trackerWorkflow ? { ...e, valueReference: { reference: "Basic/workflow-fhir-feedback" } } : e)) })).status, 409);
   r = await req(B, "PUT", `Basic/${SIA_T.id}`, { ...trB, code: { ...trB.code, text: `${trB.code.text} (renamed)` } }, { "if-match": `W/"${trB.meta.versionId}"` });
   expect("rename a tracker", r.status, 200, r.json);
   await req(B, "PUT", `Basic/${SIA_T.id}`, { ...r.json, code: trB.code }, { "if-match": `W/"${r.json.meta.versionId}"` });
   expect("delete a tracker with issues", (await req(B, "DELETE", `Basic/${SIA_T.id}`)).status, 409);
   const key = `PT${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-  const fresh: Tracker = { id: "", key, name: "Proxy test tracker", counter: 0, readOnly: false, ...STOKE_WORKFLOW };
+  const fresh = { id: "", key, name: "Proxy test tracker", counter: 0, workflow: "workflow-basic", fieldSet: "fields-none" };
   const { id: _i, ...body } = trackerToBasic(fresh);
   r = await req(B, "POST", "Basic", body);
   expect("create a tracker", r.status, 201, r.json);
   const made = r.json;
   expect("…the same key twice", (await req(B, "POST", "Basic", body)).status, 409);
   expect("…starting at a counter other than 0", (await req(B, "POST", "Basic", trackerToBasic({ ...fresh, id: "", key: `${key}X`, counter: 5 }))).status, 422);
-  expect("…a read-only (mirror) tracker", (await req(B, "POST", "Basic", trackerToBasic({ ...fresh, id: "", key: `${key}Y`, readOnly: true, source: "https://example.org" }))).status, 403);
+  expect("…a mirrored tracker (with a source)", (await req(B, "POST", "Basic", trackerToBasic({ ...fresh, id: "", key: `${key}Y`, source: "https://example.org" }))).status, 403);
   // A space may list it, in order; only trackers.
   const g = (await req(null, "GET", "Group/smart-imaging-2027-01-track", undefined, { "cache-control": "no-cache" })).json;
   r = await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...g, extension: [...g.extension, { url: EXT.spaceTracker, valueReference: { reference: `Basic/${made.id}` } }] }, { "if-match": `W/"${g.meta.versionId}"` });
@@ -260,23 +306,24 @@ expect("change a space's colour", (await req(B, "PUT", "Group/smart-imaging-2027
   expect("…and stops using it", r.status, 200, r.json);
   expect("delete a tracker without issues", (await req(B, "DELETE", `Basic/${made.id}`)).status, 200);
 }
-// A mirrored (read-only) tracker: its import writes HAPI directly; the proxy refuses every write to its issues.
-if (process.argv[3]) {
-  const HAPI = process.argv[3];
-  const put = (path: string, body: any) => fetch(`${HAPI}/${path}`, { method: "PUT", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" }, body: JSON.stringify(body) }).then((x) => x.json());
-  const mirror: Tracker = { id: "tracker-ptmirror", key: "PTMIRROR", name: "Proxy test mirror", counter: 1, readOnly: true, source: "https://jira.example.org/projects/PTMIRROR", ...STOKE_WORKFLOW };
-  await put(`Basic/${mirror.id}`, trackerToBasic(mirror));
-  const mt = await put("Task/pt-mirror-1", { ...newIssue({ summary: "mirrored issue" }, mirror), id: "pt-mirror-1", identifier: [{ system: SYS_ISSUE_KEY, value: "PTMIRROR-1" }] });
-  expect("edit a mirrored issue", (await req(B, "PUT", "Task/pt-mirror-1", { ...mt, description: "pwned" })).status, 403);
-  expect("patch a mirrored issue", (await req(B, "PATCH", "Task/pt-mirror-1", [{ op: "replace", path: "/description", value: "pwned" }], { "content-type": "application/json-patch+json" })).status, 403);
-  expect("delete a mirrored issue", (await req(B, "DELETE", "Task/pt-mirror-1")).status, 403);
-  expect("create an issue in a mirrored tracker", (await req(B, "POST", "Task", newIssue({}, mirror))).status, 403);
-  expect("comment on a mirrored issue", (await req(B, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: "Task/pt-mirror-1" }], payload: [{ contentString: "x" }] })).status, 403);
-  const mB = (await req(null, "GET", `Basic/${mirror.id}`)).json;
-  expect("rename a mirrored tracker", (await req(B, "PUT", `Basic/${mirror.id}`, { ...mB, code: { ...mB.code, text: "x" } })).status, 403);
-  await fetch(`${HAPI}/Task/pt-mirror-1`, { method: "DELETE" });
-  await fetch(`${HAPI}/Basic/${mirror.id}`, { method: "DELETE" });
-} else console.log("skip mirrored-tracker checks (pass the FHIR server's own base as the second argument)");
+// Workflows and field sets: shared; a mirrored one (with a source) is its import's; one in use can't be deleted.
+{
+  const wfB = (await req(null, "GET", "Basic/workflow-fhir-feedback")).json;
+  if (wfB?.resourceType === "Basic") {
+    expect("change a mirrored workflow (FHIR specification feedback)", (await req(B, "PUT", "Basic/workflow-fhir-feedback", { ...wfB, code: { ...wfB.code, text: "pwned" } })).status, 403);
+    const form = (await req(null, "GET", "Questionnaire/wf-fhir-feedback-triage")).json;
+    expect("change a mirrored workflow's form", (await req(B, "PUT", "Questionnaire/wf-fhir-feedback-triage", { ...form, title: "pwned" })).status, 403);
+  }
+  const basic = (await req(null, "GET", "Basic/workflow-connectathon-track", undefined, { "cache-control": "no-cache" })).json;
+  expect("delete a workflow trackers use", (await req(B, "DELETE", "Basic/workflow-connectathon-track")).status, 409);
+  const st = basic.extension.filter((e: any) => e.url === EXT.workflowState);
+  expect("remove a state issues are in with a plain PUT", (await req(B, "PUT", "Basic/workflow-connectathon-track", { ...basic, extension: basic.extension.filter((e: any) => e !== st[0]) })).status, 409);
+  const bad = { ...basic, extension: basic.extension.map((e: any) => (e.url === EXT.workflowTransition ? { ...e, extension: e.extension.map((x: any) => (x.url === "to" ? { url: "to", valueCode: "nowhere" } : x)) } : e)) };
+  expect("a transition to a state the workflow does not have", (await req(B, "PUT", "Basic/workflow-connectathon-track", bad)).status, 422);
+  const fs = (await req(null, "GET", "Basic/fields-connectathon-track")).json;
+  expect("delete a field set trackers use", (await req(B, "DELETE", "Basic/fields-connectathon-track")).status, 409);
+  expect("a field set field without a type", (await req(B, "PUT", "Basic/fields-connectathon-track", { ...fs, extension: [...fs.extension, { url: EXT.fieldSetField, extension: [{ url: "key", valueCode: "x" }, { url: "name", valueString: "X" }] }] })).status, 422);
+}
 expect("add a non-Practitioner member", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...proj2, member: [...(proj2.member || []), { entity: { reference: "Task/sia-1" } }] })).status, 403);
 expect("delete a space", (await req(B, "DELETE", "Group/smart-imaging-2027-01-track")).status, 403);
 expect("create a space", (await req(B, "POST", "Group", { ...proj2, id: undefined, meta: undefined, identifier: [{ system: SYS_SPACE_KEY, value: "PWN" }] })).status, 403);
@@ -392,13 +439,15 @@ const fillTask = (extra: any = {}) => ({
   ...newIssue({ summary: "Fill in: proxy test form", type: "fill-form", priority: "urgent", assignee: B, reporter: A }),
   input: requestInput(`${furl}|2`), ...extra,
 });
-r = await req(A, "POST", "", tx([{ resource: fillTask({ owner: undefined }), request: { method: "POST", url: "Task" } }]));
+const askFor = (extra: any = {}) => createIssue(A, { summary: "Fill in: proxy test form", type: "fill-form", priority: "urgent" }, SIA_T, {}, fillTask(extra));
+r = await askFor({ owner: undefined });
 expect("form request without an owner is refused", r.status, 422, r.json);
-r = await req(A, "POST", "", tx([{ resource: fillTask({ input: requestInput(`${NS}/Questionnaire/nope-${rnd}`) }), request: { method: "POST", url: "Task" } }]));
+r = await askFor({ input: requestInput(`${NS}/Questionnaire/nope-${rnd}`) });
 expect("form request for a form that does not exist is refused", r.status, 422, r.json);
-r = await req(A, "POST", "", tx([{ fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0f1", resource: fillTask(), request: { method: "POST", url: "Task" } }]), { prefer: "return=representation" });
-expect("ask someone to fill in a form (fill-form Task)", r.status, 200, r.json);
-const ask = r.json.entry[0].resource;
+r = await askFor();
+expect("ask someone to fill in a form (fill-form Task, by $create)", r.status, 201, r.json);
+const ask = r.json;
+assert("…it is a form request", ask?.code?.coding?.[0]?.code === "fill-form" && ask?.owner?.reference === `Practitioner/${B}`, JSON.stringify(ask?.code));
 const q2body = (extra: any = {}) => qrBody({ questionnaire: `${furl}|2`, status: "completed", extension: [{ url: EXT_FORM.request, valueReference: { reference: `Task/${ask.id}` } }], ...extra });
 expect("anonymous answer to a request is refused", (await req(null, "POST", "QuestionnaireResponse", q2body())).status, 403);
 // another form, same request -> refused
@@ -499,12 +548,32 @@ const SIA = "smart-imaging-2027-01-track";
 }
 {
   // A decision issue in the track space, created as the app does (a Task POST; the proxy assigns the key).
-  const dec = newIssue({ summary: "proxy test decision", type: "decision", space: SIA });
-  r = await req(A, "POST", "", tx([
-    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0d1", resource: dec, request: { method: "POST", url: "Task" } },
-  ]), { prefer: "return=representation" });
-  expect("create a decision issue in a track space", r.status, 200, r.json);
-  const d = r.json.entry?.[0]?.resource;
+  r = await createIssue(A, { summary: "proxy test decision", type: "decision", space: SIA });
+  expect("create a decision issue in a track space", r.status, 201, r.json);
+  let d = r.json;
+  // Decide is for the track's members: a non-member is refused, a member records the outcome.
+  const g = (await req(null, "GET", `Group/${SIA}`, undefined, { "cache-control": "no-cache" })).json;
+  const outsider = (g.member || []).some((m: any) => m.entity?.reference === `Practitioner/${B}`) ? "u-lloydbot" : B;
+  const decide = { outcome: [{ valueString: "Agreed" }], decision: [{ valueString: "Use WADO-RS" }], decidedon: [{ valueDate: "2027-01-12" }] };
+  if (!(g.member || []).some((m: any) => m.entity?.reference === `Practitioner/${outsider}`)) {
+    r = await transition(outsider, d, "decide", decide);
+    expect("Decide by someone who is not a member of the track", r.status, 403, r.json);
+  }
+  const member = (g.member || []).map((m: any) => m.entity?.reference?.replace("Practitioner/", "")).find(Boolean);
+  if (member) {
+    r = await transition(member, d, "decide", { outcome: [{ valueString: "Agreed" }] });
+    expect("Decide without the required decision", r.status, 422, r.json);
+    r = await transition(member, d, "decide", { ...decide, rationale: [{ valueString: "not asked when agreed" }] });
+    expect("Decide with an answer to a question it does not ask (rationale, shown only when not agreed)", r.status, 422, r.json);
+    r = await transition(member, d, "decide", decide);
+    expect("Decide by a member of the track", r.status, 200, r.json);
+    assert("…the outcome is in the issue's fields and it is resolved Decided", r.json?.status === "completed" && r.json?.statusReason?.coding?.[0]?.code === "decided"
+      && r.json?.extension?.some((e: any) => e.url === EXT.issueField && e.extension?.some((x: any) => x.valueString === "Use WADO-RS")), r.json?.statusReason?.coding?.[0]?.code);
+    if (r.status === 200) d = r.json;
+    const locked = { ...d, extension: d.extension.map((e: any) => (e.url === EXT.issueField && e.extension?.some((x: any) => x.url === "key" && x.valueCode === "decision") ? { ...e, extension: e.extension.map((x: any) => (x.url === "value" ? { url: "value", valueString: "rewritten" } : x)) } : e)) };
+    expect("edit a field only transitions change (the decision) directly", (await req(member, "PUT", `Task/${d.id}`, locked, { "if-match": `W/"${d.meta.versionId}"` })).status, 403);
+    expect("edit its summary directly (not locked)", (await req(member, "PUT", `Task/${d.id}`, { ...d, description: "proxy test decision, renamed" }, { "if-match": `W/"${d.meta.versionId}"` })).status, 200);
+  }
   const found = (await req(null, "GET", `Task?code=${encodeURIComponent(`${CS_ISSUE_TYPE}|decision`)}&space=Group/smart-imaging-2027-01-track&_elements=id`, undefined, { "cache-control": "no-cache" })).json;
   assert("Task?code=…|decision finds it", (found.entry || []).some((e: any) => e.resource.id === d?.id));
   if (d) expect("delete the decision issue", (await req(A, "DELETE", `Task/${d.id}`)).status, 200);
@@ -858,11 +927,9 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const rnd2 = Math.random().toString(36).slice(2, 7);
   // Fixtures, as A: an issue in SIA and an active form in SIA.
   const issueBody = (space = "smart-imaging-2027-01-track") => newIssue({ summary: "agent test issue", space });
-  r = await req(A, "POST", "", tx([
-    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0a1", resource: issueBody(), request: { method: "POST", url: "Task" } },
-  ]), { prefer: "return=representation" });
-  expect("fixture: an issue", r.status, 200, r.json);
-  const ti = r.json.entry[0].resource;
+  r = await createIssue(A, { summary: "agent test issue" });
+  expect("fixture: an issue", r.status, 201, r.json);
+  const ti = r.json;
   const fid2 = `pt-agent-form-${rnd2}`, furl2 = `${NS}/Questionnaire/${fid2}`;
   r = await req(A, "PUT", `Questionnaire/${fid2}`, {
     resourceType: "Questionnaire", id: fid2, url: furl2, version: "1", name: "AgentTestForm", title: "Agent test form", status: "active",
@@ -973,12 +1040,18 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
 
   // space: scope
   console.log("## space: scope");
-  r = await req(null, "POST", "", tx([
-    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0a2", resource: issueBody(), request: { method: "POST", url: "Task" } },
-  ]), { ...bearer(tSpace.token), prefer: "return=representation" });
-  expect("create an issue in its space (the proxy bumps the tracker's counter)", r.status, 200, r.json);
-  const ts = r.json.entry?.[0]?.resource;
-  expect("create an issue in another space", (await req(null, "POST", "Task", issueBody("cat44-pct"), bearer(tSpace.token))).status, 403);
+  r = await createIssue(null, { summary: "agent test issue" }, SIA_T, bearer(tSpace.token));
+  expect("create an issue in its space (the proxy bumps the tracker's counter)", r.status, 201, r.json);
+  const ts = r.json;
+  expect("create an issue in another space", (await createIssue(null, { summary: "agent test issue", space: "cat44-pct" }, SIA_T, bearer(tSpace.token))).status, 403);
+  {
+    r = await transition(null, ts, "start", {}, bearer(tSpace.token));
+    expect("a transition on an issue in its space", r.status, 200, r.json);
+    const p = (await provFor(`Task/${ts.id}`))[0];
+    assert("…its Provenance names the transition and the agent (via agent)", p?.activity?.coding?.[0]?.code === "start" && p?.agent?.some((a: any) => a.who?.reference?.startsWith("Device/")), JSON.stringify(p?.agent?.map((a: any) => a.who)));
+    const pct = (await req(null, "GET", "Task?space=Group/cat44-pct&_count=1", undefined, { "cache-control": "no-cache" })).json.entry?.[0]?.resource;
+    if (pct) expect("a transition on an issue in another space", (await transition(null, pct, "start", {}, bearer(tSpace.token))).status, 403);
+  }
   expect("comment on an issue in its space", (await req(null, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${ti.id}` }], payload: [{ contentString: "space agent" }] }, bearer(tSpace.token))).status, 201);
   expect("comment on an issue elsewhere", (await req(null, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${otherTask.id}` }], payload: [{ contentString: "x" }] }, bearer(tSpace.token))).status, 403);
   {
@@ -1053,12 +1126,10 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const LBL = (code: string) => ({ url: EXT.label, valueCoding: { system: `${NS}/CodeSystem/label`, code } });
   // HAPI caches identical searches for a minute; these must see the latest Provenance.
   const provFor = async (ref: string) => (await req(null, "GET", `Provenance?target=${ref}&_sort=-_lastUpdated`, undefined, { "cache-control": "no-cache" })).json.entry?.map((e: any) => e.resource) ?? [];
-  r = await req(A, "POST", "", tx([
-    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8a0f1", resource: newIssue({ summary: "patch test issue", rank: 1 }), request: { method: "POST", url: "Task" } },
-  ]), { prefer: "return=representation" });
-  expect("fixture: an issue", r.status, 200, r.json);
-  const tp = r.json.entry[0].resource;
-  r = await req(A, "POST", "Task", newIssue({ summary: "patch test issue 2", status: "backlog" }));
+  r = await createIssue(A, { summary: "patch test issue", rank: 1 });
+  expect("fixture: an issue", r.status, 201, r.json);
+  const tp = r.json;
+  r = await createIssue(A, { summary: "patch test issue 2" });
   expect("fixture: a second Task", r.status, 201, r.json);
   const tq = r.json;
 
@@ -1654,11 +1725,9 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const img = (contentType: string, data: string, ctx: string) => ({ resourceType: "Binary", contentType, securityContext: { reference: ctx }, data });
 
   // Fixtures, as A: an issue in SIA; a PCT issue for "another space".
-  r = await req(A, "POST", "", tx([
-    { fullUrl: "urn:uuid:7b0b4f43-58c6-4b6e-9d0b-5b0ad1a8b001", resource: newIssue({ summary: "image test issue" }), request: { method: "POST", url: "Task" } },
-  ]), { prefer: "return=representation" });
-  expect("fixture: an issue", r.status, 200, r.json);
-  const it = r.json.entry[0].resource;
+  r = await createIssue(A, { summary: "image test issue" });
+  expect("fixture: an issue", r.status, 201, r.json);
+  const it = r.json;
   const pct = (await req(null, "GET", "Task?space=Group/cat44-pct&_count=1")).json.entry[0].resource;
   const ctx = `Task/${it.id}`;
 

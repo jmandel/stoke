@@ -24,7 +24,7 @@
 // attester is not the importer) or with an open draft is left alone unless --overwrite-edits.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY, basicToTracker } from "../src/model";
+import { EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY, TRACKERS_QUERY, joinTrackers } from "../src/model";
 import { jqlColumns, translateJql } from "../src/port/jql";
 import { importSourceExt, CAT_EXT_GROUP } from "../src/connectathon/model";
 import { pageComposition, markdownToSections, draftIdOf } from "../src/wiki/model";
@@ -175,9 +175,9 @@ const imageTypeOf = (b: any): string | undefined => { try { return sniffImage(ne
 // A Jira key in a page is a live reference when its issue is mirrored; a JQL table is an issues list
 // when it translates against the mirrored trackers (src/port/jql.ts). Saved filters (filter = N) need
 // their JQL: --jira-filters <file.json> maps filter id -> JQL (fetched from Jira with the export).
-const trackers = (await searchAll(`Basic?code=${encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/kind|tracker")}&_count=200`)).map(basicToTracker);
+const trackers = joinTrackers(await searchAll(TRACKERS_QUERY)).trackers;
 const mirroredKeys = new Set<string>();
-for (const t of trackers.filter((x) => x.readOnly)) {
+for (const t of trackers.filter((x) => x.source)) {
   for (const task of await searchAll(`Task?tracker=Basic/${t.id}&_count=1000&_elements=identifier`)) {
     const k = task.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value;
     if (k) mirroredKeys.add(k);
@@ -186,7 +186,7 @@ for (const t of trackers.filter((x) => x.readOnly)) {
 const jiraFilters: Record<string, string> = opt("--jira-filters") ? JSON.parse(readFileSync(resolve(opt("--jira-filters")!), "utf8")) : {};
 const mirroredPeople = new Set((await searchAll("Practitioner?_count=1000&_elements=id")).map((x: any) => x.id).filter((id: string) => id.startsWith("jira-")));
 const jqlCtx = { trackers, filter: (id: string) => jiraFilters[id], user: (u: string) => { const id = `jira-${slug(u)}`; return mirroredPeople.has(id) ? id : undefined; } };
-console.log(`trackers ${trackers.map((t) => `${t.key}${t.readOnly ? " (mirror)" : ""}`).join(", ") || "none"}; ${mirroredKeys.size} mirrored issue keys; ${Object.keys(jiraFilters).length} saved Jira filters`);
+console.log(`trackers ${trackers.map((t) => `${t.key}${t.source ? " (mirror)" : ""}`).join(", ") || "none"}; ${mirroredKeys.size} mirrored issue keys; ${Object.keys(jiraFilters).length} saved Jira filters`);
 
 function contextFor(p: any, template = false): ConvertContext {
   return {

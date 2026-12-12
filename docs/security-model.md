@@ -30,12 +30,22 @@ Status: Dec 2026. "Pick any account" is a deliberately open identity layer. Ever
 | `token` | `Authorization: Bearer jft_<id>.<secret>`. The request acts as the token's owner, within its scope. | Verified |
 | `github` | A signed GitHub session cookie, when GitHub sign-in is configured. | Verified |
 | `picked` | `X-Stoke-Acting-As: <Practitioner id>`. Anyone may act as any existing account. | A claim |
+| `import` | `Authorization: Bearer stoke-import.<STOKE_IMPORT_SECRET>` with `X-Stoke-Acting-As` (the person who made a change elsewhere, a mirrored account included) and optionally `X-Stoke-Time`. Exists only when the server has `STOKE_IMPORT_SECRET`. | Server credential |
 
 - Without any of these the request is anonymous. The only write an anonymous request can make is a completed response to a public form.
 - A header naming no account is refused (401); it doesn't fall back to anonymous. A bad token is refused too.
 - Everything below this layer uses only this object. Token minting (`/auth/agent-tokens`) uses the same resolver:
   - A token can never mint or manage tokens.
   - With GitHub sign-in configured, only a GitHub-signed-in user can, and only for themselves.
+
+### Importing history
+
+The import credential replays another system's history (HL7 Jira) as if it had happened in Stoke: each change made by the person who made it, at the time they made it (`scripts/mirror-jira.ts` replay mode). Only this principal may:
+- write a past time: `X-Stoke-Time` sets `Provenance.recorded`, the record's `authored`, the Task's `lastModified` (and `authoredOn` on a create) and a comment's `sent`;
+- give a new issue its key and id on `$create` (`key`, `id`: FHIR-123 stays FHIR-123; the tracker's counter moves past it);
+- create or change a tracker with a `source`, and the workflows, field sets and forms that have one.
+
+Everything else runs as for the person named: the write rules, the workflow's transitions and who may make them. Its Provenance records the auth method `import`. Anyone else sending `X-Stoke-Time`, or a `key`/`id` on `$create`, is refused (403), agent tokens included; a wrong secret is refused (401). The secret is a server environment variable, like `SESSION_SECRET`; it is never minted through the app. Bulk mode writes HAPI directly instead, as the other admin scripts do.
 
 ## 3. Tokens and scope
 
@@ -76,10 +86,13 @@ See `docs/fhir-design.md`, "Architecture", and the comment block above `interfac
 - **Restore** (`PUT Type/id` with `X-Stoke-Restore-From: <n>`, no body) writes version n again under the same rules, stamped with the current actor.
 
 **Issues and trackers** (rules in `server.ts`, checks in `scripts/test-proxy.ts` "App writes" and "Refused")
-- Issue keys are minted by the proxy only: a new Task carries no key (one that names a key is refused), and the proxy bumps its tracker's counter under `If-Match` in the same transaction. Nobody else writes a counter: a tracker PUT or PATCH that changes it, its key, its source or its read-only flag is refused.
+- Issues are created only by their workflow's Create transition (`POST Task/$create`); a plain `POST Task` is refused. Issue keys are minted by the proxy only (the importer excepted, above), and the proxy bumps the tracker's counter under `If-Match` in the same transaction. Nobody else writes a counter: a tracker PUT or PATCH that changes it, its key or its source is refused.
+- An issue's state, `Task.status`, resolution, resolved time and the workflow's locked fields change only through `POST Task/<id>/$transition` (docs/workflows.md): a PUT, PATCH, restore or transaction entry that changes them is refused (403). The transition is checked against the workflow (allowed from the current state, 409 otherwise), who may make it (`anyone`, `members` or `leads` of the issue's space, 403 otherwise) and its form (every answer to a shown item, required items, choices; 422), and is written with its record and a Provenance in one transaction. A transition's record (a QuestionnaireResponse with `transition-record`) is written only by the proxy and never changed; deleting the issue deletes it.
+- An agent token makes transitions as its owner, inside its scope, judged on the Task write.
+- Workflows, field sets and transition forms: any account may create them or change a native one; a mirrored one (with a source) only the importer; one in use can't be deleted; a change that removes states issues are in needs `$update-workflow` with a mapping, which moves those issues in the same transaction.
 - An issue's tracker and key never change; its space may (any account, as for other issue fields), but only to an existing space, and a `space:` token can't move an issue out of its space (judged on the result).
-- A mirrored (read-only) tracker is written only by its import, which writes HAPI directly; through `/fhir`, every create, update, patch or delete of its issues, every comment on them, and every change to the tracker is refused (403). The mirror's import is an admin script with direct HAPI access (like the Confluence port), not a proxy role.
-- State, resolution, type and fields must be the issue's tracker's, and `Task.status` must match the state, so a client can't put an issue into a state its workflow doesn't have.
+- A mirrored tracker (one with a `source`) is an ordinary tracker: its issues are made, transitioned, edited and discussed in Stoke under the same rules; its source is provenance and the refresh's key. There is no read-only flag.
+- State, resolution and type must be the workflow's, fields the field set's, and `Task.status` must match the state, so a client can't put an issue into a state its workflow doesn't have.
 - Spaces may change only their members and the list of trackers they use (each a tracker Basic).
 
 **Wiki pages** (`Composition`, rules in `server.ts`, checks in `scripts/test-proxy.ts` "Wiki pages")
@@ -188,5 +201,7 @@ Rules in `src/binary/server.ts`; sweeper in `src/binary/sweep.ts`; checks in `sc
 - oversize and malformed bodies
 - each scope allowed and refused, including a transaction with one out-of-scope entry
 - the Provenance shape and auth method
+
+`scripts/test-workflows.ts` (a standalone suite against any Stoke base URL) checks every transition of the FHIR workflow, going back, roles, agent tokens in and out of scope, the import credential and its refusals, concurrent transitions, direct state edits, workflow changes with mappings, and the edge cases of forms (docs/workflows.md).
 
 Its "Images (Binary)" block checks each accepted type, SVG and type/bytes mismatches, oversize bodies, missing account and out-of-scope tokens, PUT, PATCH, transactions, conditional create, the serving headers, undo delete, the sweeper (including an image referenced between the scan and the delete) and the per-account rate limit. Unit tests cover the per-address and site-wide upload limits (`src/binary/server.test.ts`), the sweeper's re-check against a stand-in server, including a failed re-check (`src/binary/sweep.test.ts`), and the live router's bodies under the shared budget (`src/live/server/route-budget.test.ts`).

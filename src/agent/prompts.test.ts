@@ -6,8 +6,9 @@ import { compileQuery } from "../query";
 import { compositionToPage, markdownToSections, pageComposition } from "../wiki/model";
 import { TOKEN_PLACEHOLDER, parseScope, formatScope, scopeSummary, setVia, viaOf, tokenState, basicToToken, tokenToBasic } from "./model";
 import { consolePrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePrompt, responseSkeleton, searchPrompt, spacePrompt, aboutPrompt, type PromptContext } from "./prompts";
-import { STOKE_WORKFLOW, type Tracker } from "../model";
-const TR: Tracker = { id: "tr-sia", key: "SIA", name: "SIA", counter: 4, readOnly: false, ...STOKE_WORKFLOW };
+import { joinTracker, type Tracker } from "../model";
+import { CONNECTATHON } from "../workflow/templates";
+const TR: Tracker = joinTracker({ id: "tr-sia", key: "SIA", name: "SIA", counter: 4, workflow: CONNECTATHON.workflow.id, fieldSet: CONNECTATHON.fieldSet.id }, CONNECTATHON.workflow, CONNECTATHON.fieldSet);
 
 const O = "https://jf.test";
 const form = (): Questionnaire => ({ ...issueReport(), id: "sia-issue" });
@@ -96,16 +97,20 @@ describe("issue prompt", () => {
     const patches = [...p.matchAll(/```http\nPATCH[^\n]*\n[\s\S]*?\n\n(\[[\s\S]*?\n\])\n```/g)].map((m) => JSON.parse(m[1]));
     expect(patches.length).toBeGreaterThanOrEqual(4);
     expect(patches.some((ops) => ops.some((o: any) => o.op === "test" && o.path === "/priority" && o.value === "asap"))).toBe(true);
-    expect(patches.some((ops) => ops.some((o: any) => o.op === "test" && o.path === "/businessStatus/coding/0/code" && o.value === "todo"))).toBe(true);
+    expect(patches.some((ops) => ops.some((o: any) => o.path === "/businessStatus/coding/0/code"))).toBe(false);
     expect(p).toContain("409 from a PATCH means a `test` failed");
-    expect(p).not.toContain("If-Match: W/");
   });
   test("comment skeleton points at the Task", () => {
     const [c] = bodies(p);
     expect(c.resourceType).toBe("Communication");
     expect(c.partOf[0].reference).toBe("Task/t42");
   });
-  test("status mapping comes from the tracker", () => expect(p).toContain("inprogress (In Progress) → status in-progress"));
+  test("status changes are the workflow's transitions from the issue's state, made with $populate and $transition", () => {
+    expect(p).toContain("start (Start → In progress; anyone), decide (Decide → Done; members), finish (Done → Done; anyone)");
+    expect(p).toContain(`GET ${O}/fhir/Task/t42/$populate?transition=start`);
+    expect(p).toContain(`POST ${O}/fhir/Task/t42/$transition`);
+    expect(p).toContain('If-Match: W/"7"');
+  });
   test("site and FHIR pointers", () => { expect(p).toContain(`${O}/browse/SIA-4`); expect(p).toContain(`${O}/fhir/Task/t42`); });
 });
 
@@ -231,7 +236,7 @@ describe("onboarding prompt", () => {
     expect(p).toContain("Stoke is a workspace");
     expect(p).toContain(`${O}/llms.txt`);
     expect(p).toContain(`${O}/llms-full.txt?section=issues`);
-    expect(p).toContain("The issue SIA-4, “Fix it” in the tracker SIA (SIA), owned by the space SIA");
+    expect(p).toContain("The issue SIA-4, “Fix it” in the tracker SIA (SIA, workflow Connectathon track), owned by the space SIA");
     expect(p).toContain("State todo (Task.status ready), priority High, version 7");
   });
   test("carries the token, its scope and what it can't do", () => {

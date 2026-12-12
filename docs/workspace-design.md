@@ -26,10 +26,12 @@ Stoke becomes a workspace. Issues, forms and (later) calendar events are differe
 ## Trackers (Dec 2026)
 
 Decided by Josh as a clean break: no defaults that make the new model act like the old one, one migration (`scripts/migrate-trackers.ts`), the old coupling's code deleted.
-- A **tracker** is a Basic (code `tracker`): key prefix and counter, workflow states (each with its category, Task.status and board column), resolutions, issue types, custom fields; a mirror adds its source and read-only flag. Stoke's own trackers carry Stoke's workflow, written into each tracker when it is made (`STOKE_WORKFLOW`, used by the scripts that create trackers; the app always reads the tracker).
+- A **tracker** is a Basic (code `tracker`): key prefix and counter, and references to a shared **workflow** (states with category, Task.status and board column; resolutions; issue types; transitions, each a form) and a shared **field set** (custom fields); a mirror adds its source. Many trackers share one workflow, as Jira shares workflows across projects (docs/workflows.md, decided Dec 2026: every Connectathon track tracker on "Connectathon track", HL7's FHIR project on "FHIR specification feedback", Stoke's own on "Basic").
 - An **issue** belongs to one tracker (its key's) and is owned by one space; moving it to another space keeps its key.
 - **Create** picks the space, then the tracker: the space's first writable one by default, any writable tracker on request (mirrors take no new issues). Its type list is the tracker's.
-- **Issue page:** Tracker (linked to `/t/<KEY>`) with the key, Space (a picker that moves the issue), the tracker's fields; a mirrored issue is read-only, with "Discuss in Jira".
+- **Issue page:** Tracker (linked to `/t/<KEY>`) with the key, Space (a picker that moves the issue), the field set's fields; the transitions available from its state are named buttons in the header's action row ("Triage", "Resolve", "Defer"), each opening its form pre-filled with live validation; History shows each transition with its answers. A mirrored issue is an ordinary issue with "Discuss in Jira" as a link.
+- **Board:** moving a card to another column opens the transition into that column (a choice when several lead there; refused with a note when none does).
+- **Workflows** (`/workflows`, `/workflows/<key>`): the states, the transitions (from, to, who, form) and resolutions of each workflow, the trackers using it, and its forms, edited with the form builder (SDC expressions included; raw JSON for anything else). A change that removes states issues are in asks where to move them.
 - **Boards** are per space and tracker; the **Issues tab** lists a space's issues across trackers (open first; the 200 most recently changed done ones behind a toggle; very large mirrored spaces show 300 rows and a link to the rest in Search). **Backlog** and sprints cover the space's writable trackers.
 - **Tracker page** (`/t/<KEY>`): its key prefix and counter, source, the spaces using it with their boards, workflow, resolutions, types, fields and newest issues. Admin is minimal: a tracker changes through FHIR, under the proxy's rules.
 
@@ -41,7 +43,7 @@ One entry per kind describes everything the generic components need:
 |---|---|---|---|
 | resource | Task (issue profile) | Questionnaire | QuestionnaireResponse |
 | key / title | identifier issue-key / description | name or id / title | id / questionnaire title + author |
-| status | businessStatus: its tracker's states | draft, active, retired | in-progress, completed, amended |
+| status | businessStatus: its workflow's states, changed by transitions | draft, active, retired | in-progress, completed, amended |
 | people | owner, requester | publisher (Practitioner), contributors | author |
 | dates | authoredOn, lastModified, due | date | authored |
 | space | issue-space → Group (its tracker: issue-tracker → Basic) | useContext → Group | via its Questionnaire, or the form request it answers |
@@ -61,7 +63,7 @@ Generic pieces driven by the registry:
 - **Builder:** text, long text, number, decimal, date, date-time, boolean, choice (radio, dropdown, checkboxes via `repeats`), open-choice, URL, attachment-less. Also groups (sections), required, `enableWhen` (show-if), help text, item reorder, answer options or a ValueSet, preview, a draft → active → retired lifecycle, and new versions on edit once there are responses.
 - **Fill:** renders any R4 Questionnaire, with `enableWhen` / `enableBehavior` and required checks. It saves a QuestionnaireResponse (in-progress drafts, completed on submit). Public fill links are allowed when the form says so; anonymous responses are recorded by the proxy as "Anonymous" with a Provenance.
 - **Responses:** a table (one column per question), per-question summaries (counts for choices, a histogram for numbers, a list for text), CSV export, and validation of a response against its form with `$validate`.
-- **SDC pieces we implement ourselves** (HAPI has no SDC operations): `$extract` as a client/proxy mapping from a response to a Task, and the Task-based form request.
+- **SDC pieces we implement ourselves** (HAPI has no SDC operations): `$populate` and definition-based extraction for transition forms (docs/workflows.md; launch context, initialExpression, calculatedExpression, enableWhenExpression, answerExpression, with fhirpath.js in the browser and the proxy), the `form-creates-issue` mapping from a response to a Task, and the Task-based form request.
 
 ## Cross-integrations (this round)
 
