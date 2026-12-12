@@ -436,8 +436,11 @@ const MEMBER_ROLES = ["lead"];
 const RULES: Record<string, Rule> = {
   async Task(w, who, all, extra) {
     const r = w.resource, cur = w.current;
+    if (w.method === "DELETE" && !cur) return; // nothing there: HAPI answers as for any delete
     // The tracker (with its workflow and field set); the tracker and the key never change.
     const tr = await trackerFor(cur ?? r);
+    // State, resolution and the workflow's locked fields change only through a transition.
+    if (r && cur && !w.transition && !w.remap) workflows.checkDirectEdit(cur, r, tr, Boolean(w.importer));
     if (r && !cur && !w.creating) throw new Denied(403, `Issues are created by their workflow's Create transition: POST Task/$create {tracker, space, questionnaireResponse} (the form is the transition's; GET Task/$populate?tracker=${tr.key}&space=<key> pre-fills it)`);
     if (r) {
       if (cur && taskTrackerId(r) !== tr.id) throw new Denied(403, `An issue's tracker never changes (${keyOfTask(cur)} is in ${tr.key})`);
@@ -465,8 +468,6 @@ const RULES: Record<string, Rule> = {
         const k = e.extension?.find((x: any) => x.url === "key")?.valueCode;
         if (!tr.fields.some((f) => f.key === k)) throw new Denied(422, `${tr.key} has no field ${k ?? "(no key)"} (field set ${tr.fieldSetName}${tr.fields.length ? `: ${tr.fields.map((f) => f.key).join(", ")}` : ""})`, "invalid");
       }
-      // State, resolution and the workflow's locked fields change only through a transition.
-      if (cur && !w.transition && !w.remap) workflows.checkDirectEdit(cur, r, tr);
     }
     // Deleting an issue takes its transition records with it (their Provenance goes with the Task's).
     if (w.method === "DELETE") {

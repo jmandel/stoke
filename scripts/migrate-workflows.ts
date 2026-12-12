@@ -4,11 +4,11 @@
 //   bun scripts/migrate-workflows.ts <hapi-base> [--dry-run]
 //   e.g. bun scripts/migrate-workflows.ts http://localhost:8080/fhir --dry-run
 //
-//  - Writes the shipped workflows with one Questionnaire per transition, and their field sets
+//  - Writes the shipped workflows with one Questionnaire per transition (a changed form: its next version, the old one retired), and their field sets
 //    (src/workflow/templates.ts, hl7.ts): Basic, Connectathon track, FHIR specification feedback, HTA,
 //    UTG proposal. A native workflow (Basic, Connectathon track) or form changed in Stoke since is left
 //    as it is (reported); the mirrored ones (with a source) are the import's and are rewritten.
-//  - Points every tracker at a workflow and field set: HL7 Jira's FHIR, HTA and UP at theirs; a tracker
+//  - Points every tracker not yet on a shared workflow at one: HL7 Jira's FHIR, HTA and UP at theirs; a tracker
 //    used by a Connectathon track space at Connectathon track; any other at Basic. A tracker with custom
 //    fields of its own (not a mirror) gets a field set made from them (fields-<key>).
 //  - Removes the per-tracker copies (tracker-state, -resolution, -type, -field) and the read-only flag.
@@ -18,7 +18,7 @@
 //    Each issue moved gets a Provenance saying from what to what.
 // Compared by content (meta and narrative aside): re-running writes nothing.
 import {
-  CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, SYS_SPACE_KEY, basicToTracker, fieldSetToBasic, joinTracker, taskStatusOf, trackerToBasic, workflowToBasic,
+  CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, SYS_SPACE_KEY, basicToFieldSet, basicToTracker, basicToWorkflow, fieldSetToBasic, joinTracker, taskStatusOf, trackerToBasic, workflowToBasic,
   type FieldDef, type FieldSet, type Workflow,
 } from "../src/model";
 import { spaceKindOf } from "../src/connectathon/model";
@@ -29,7 +29,9 @@ import { stampNarrative } from "../src/narrative";
 const args = process.argv.slice(2);
 const HAPI = (args[0] ?? "").replace(/\/$/, "");
 const DRY = args.includes("--dry-run");
-if (!HAPI || HAPI.startsWith("--")) { console.error("usage: bun scripts/migrate-workflows.ts <hapi-base> [--dry-run]"); process.exit(2); }
+/** Write changed native templates (Basic, Connectathon track) too, as new versions of their forms. */
+const UPDATE_TEMPLATES = args.includes("--update-templates");
+if (!HAPI || HAPI.startsWith("--")) { console.error("usage: bun scripts/migrate-workflows.ts <hapi-base> [--dry-run] [--update-templates]"); process.exit(2); }
 if (/\.exe\.xyz/.test(HAPI)) throw new Error("Give HAPI itself (e.g. http://localhost:8080/fhir), not the public proxy");
 const ME = "scripts/migrate-workflows.ts";
 /** The per-tracker extensions this replaces. */
@@ -78,19 +80,26 @@ for (const t of templates) fieldSets.set(t.fieldSet.id, t.fieldSet);
 for (const fs of fieldSets.values()) {
   const next = fieldSetToBasic(fs), cur = basicsNow.get(fs.id);
   if (cur && same(next, cur)) continue;
-  if (cur && !fs.source) { notes.push(`field set ${fs.name}: changed in Stoke, left as it is`); continue; }
+  if (cur && !fs.source && !UPDATE_TEMPLATES) { notes.push(`field set ${fs.name}: differs from the template, left as it is (--update-templates writes it)`); continue; }
   writes.push({ resource: next, current: cur, why: `${cur ? "field set" : "new field set"} ${fs.name}` });
 }
 for (const t of templates) {
   const next = workflowToBasic(t.workflow), cur = basicsNow.get(t.workflow.id);
-  if (cur && !same(next, cur) && !t.workflow.source) notes.push(`workflow ${t.workflow.name}: changed in Stoke, left as it is`);
+  if (cur && !same(next, cur) && !t.workflow.source && !UPDATE_TEMPLATES) notes.push(`workflow ${t.workflow.name}: differs from the template, left as it is (--update-templates writes it)`);
   else if (!cur || !same(next, cur)) writes.push({ resource: next, current: cur, why: `${cur ? "workflow" : "new workflow"} ${t.workflow.name}` });
   for (const q of t.forms) {
-    const versions = (await fhir("GET", `Questionnaire?url=${encodeURIComponent(q.url!)}&_count=100`)).entry?.map((e: any) => e.resource) ?? [];
-    const curQ = versions.find((v: any) => v.id === q.id);
-    if (curQ && same(q, curQ)) continue;
-    if ((curQ || versions.length) && !t.workflow.source) { notes.push(`form ${q.title}: changed in Stoke (${versions.length} version${versions.length === 1 ? "" : "s"}), left as it is`); continue; }
-    writes.push({ resource: q, current: curQ, why: `${curQ ? "form" : "new form"} ${t.workflow.name}: ${q.title}` });
+    // A form's versions are separate resources with one url (each transition record names url|version):
+    // a changed template becomes the next version, and the one before is retired.
+    const versions = ((await fhir("GET", `Questionnaire?url=${encodeURIComponent(q.url!)}&_count=100`)).entry?.map((e: any) => e.resource) ?? [])
+      .sort((a: any, b: any) => Number(a.version) - Number(b.version));
+    const latest = versions.at(-1);
+    const content = (x: any) => ({ ...x, id: undefined, version: undefined, status: undefined, meta: undefined, text: undefined });
+    if (latest && same(content(q), content(latest)) && latest.status === "active") continue;
+    if (latest && !t.workflow.source && !UPDATE_TEMPLATES) { notes.push(`form ${q.title}: differs from the template (${versions.length} version${versions.length === 1 ? "" : "s"}), left as it is; --update-templates writes the template as a new version`); continue; }
+    if (!latest) { writes.push({ resource: q, why: `new form ${t.workflow.name}: ${q.title}` }); continue; }
+    const n = Number(latest.version) + 1;
+    writes.push({ resource: { ...latest, status: "retired" }, current: latest, why: `form ${t.workflow.name}: ${q.title} version ${latest.version} retired` });
+    writes.push({ resource: { ...q, id: `${q.id}-v${n}`.slice(0, 64), version: String(n) }, why: `form ${t.workflow.name}: ${q.title} version ${n}` });
   }
 }
 
@@ -105,6 +114,13 @@ for (const b of trackers) {
   const rec = basicToTracker(b);
   const key = rec.key;
   const source = ext(b, EXT.trackerSource)?.valueUrl as string | undefined;
+  // A tracker already on a shared workflow keeps it (a native tracker on the FHIR workflow, one made in the app).
+  if (rec.workflow) {
+    const wfB = basicsNow.get(rec.workflow), fsB = basicsNow.get(rec.fieldSet);
+    if (wfB && fsB) { plans.push({ tracker: b, template: { workflow: basicToWorkflow(wfB), forms: [], fieldSet: basicToFieldSet(fsB) }, fieldSet: basicToFieldSet(fsB), old: { states: [], resolutions: [] } }); continue; }
+    const t = templates.find((x) => x.workflow.id === rec.workflow);
+    if (t) { plans.push({ tracker: b, template: t, fieldSet: t.fieldSet, old: { states: [], resolutions: [] } }); continue; }
+  }
   const template = (source && MIRRORS[key]) || (usedByTrack(b.id) ? CONNECTATHON : BASIC);
   // Fields a native tracker defined for itself become its own field set.
   const ownFields: FieldDef[] = (b.extension || []).filter((e: any) => e.url === OLD.field).map((e: any) => ({

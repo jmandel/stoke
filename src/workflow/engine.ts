@@ -224,8 +224,14 @@ export interface TransitionInput {
   ctx: LaunchContext;
   /** Who makes it (Practitioner id) and when (ISO time). */
   who?: string; now: string;
+  /**
+   * The importer replays history made under another system's rules (HL7 Jira did not always require
+   * what the forms require now): unanswered required items are waived and named in `waived`, which the
+   * transition's Provenance records. Nothing else is waived: the move, choices and hidden items are checked.
+   */
+  waiveRequired?: boolean;
 }
-export interface TransitionResult { issue: Issue; errors: FillError[]; changes: Change[]; state: FillState; status: number; /** The response set the resolution (shown in the summary). */ resolved?: boolean }
+export interface TransitionResult { issue: Issue; errors: FillError[]; changes: Change[]; state: FillState; status: number; /** The response set the resolution (shown in the summary). */ resolved?: boolean; /** Required items left unanswered by the importer (waiveRequired). */ waived?: string[] }
 
 /** Where a transition may start: its from-states ("*": any state). */
 export const allowedFrom = (t: Transition, state: string) => t.from.includes(state) || t.from.includes("*");
@@ -248,7 +254,11 @@ export function applyTransition(x: TransitionInput): TransitionResult {
     id: "", key: "", tracker: tr.id, space: "", summary: "", description: "", type: tr.types.find((y) => y.pickable)?.code ?? tr.types[0]?.code ?? "",
     status: t.to, done: false, priority: "urgent", labels: [], fields: {}, links: [], rank: 0, created: x.now, updated: x.now, reporter: x.who, ...x.draft,
   };
-  const { state, errors } = checkResponse(x.q, x.qr, x.ctx);
+  const checked = checkResponse(x.q, x.qr, x.ctx);
+  const { state } = checked;
+  const isRequired = (e: FillError) => /” is required$/.test(e.message) || /^Answer at least one question in/.test(e.message);
+  const waived = x.waiveRequired ? checked.errors.filter(isRequired).map((e) => e.label) : [];
+  const errors = x.waiveRequired ? checked.errors.filter((e) => !isRequired(e)) : checked.errors;
   if (errors.length) return { issue: base, errors, changes: [], state, status: 422 };
   const ex = extractInto(base, x.q, state, x.ctx, tr);
   if (ex.errors.length) return { issue: base, errors: ex.errors, changes: [], state, status: 422 };
@@ -277,7 +287,7 @@ export function applyTransition(x: TransitionInput): TransitionResult {
   if (!issue.done) issue.resolved = undefined;
   issue.updated = x.now;
   if (x.who) issue.modifiedBy = x.who;
-  return { issue, errors: [], changes, state, status: 200, resolved: Boolean(t.resolution || (ex.setResolution && issue.resolution)) };
+  return { issue, errors: [], changes, state, status: 200, resolved: Boolean(t.resolution || (ex.setResolution && issue.resolution)), ...(waived.length ? { waived } : {}) };
 }
 
 /** The resolution and Coding helpers the proxy uses to write a record. */
@@ -285,7 +295,7 @@ export const resolutionCoding = (tr: Tracker, code: string) => ({ system: CS_RES
 export const typeCoding = (tr: Tracker, code: string) => ({ system: CS_ISSUE_TYPE, code, display: tr.types.find((t) => t.code === code)?.name ?? code });
 
 /** One line for Provenance and History: "Resolve by Lloyd: Persuasive with Modification". */
-export function transitionSummary(tr: Tracker, t: Transition, r: Pick<TransitionResult, "issue" | "resolved">, who: string) {
+export function transitionSummary(tr: Tracker, t: Transition, r: Pick<TransitionResult, "issue" | "resolved" | "waived">, who: string) {
   const res = r.resolved && r.issue.resolution ? tr.resolutions.find((x) => x.code === r.issue.resolution)?.name : undefined;
-  return `${t.name} by ${who}${res ? `: ${res}` : ""}`;
+  return `${t.name} by ${who}${res ? `: ${res}` : ""}${r.waived?.length ? ` (imported without ${r.waived.join(", ")}, which the source did not require)` : ""}`;
 }

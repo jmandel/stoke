@@ -82,6 +82,8 @@ export const FHIR_RESOLUTIONS: TrackerResolution[] = [
 ];
 const CHANGE = ["persuasive", "persuasive-with-modification", "not-persuasive-with-modification"];
 const NO_CHANGE = ["not-persuasive", "considered-question-answered", "considered-no-action-required"];
+/** Resolved - No Change also holds Considered for Future Use (76 issues in the snapshot). Retracted is the Withdraw transition's. */
+const NO_CHANGE_ALL = [...NO_CHANGE, "considered-for-future-use"];
 const NOT_PERSUASIVE = ["not-persuasive", "not-persuasive-with-modification"];
 const FHIR_TYPES: TrackerType[] = ["Change Request", "Technical Correction", "Question", "Comment"].map((name) => ({ code: slug(name), name, pickable: true }));
 const options = (codes: string[]) => codes.map((c) => ({ code: c, display: FHIR_RESOLUTIONS.find((r) => r.code === c)!.name }));
@@ -103,21 +105,22 @@ const voteItems = () => [
     item("voteagainst", "Against", "integer", { initial: issueField("voteagainst"), fills: "field:voteagainst" }),
     item("voteabstain", "Abstain", "integer", { initial: issueField("voteabstain"), fills: "field:voteabstain" }),
     fieldItem(F.votedate, { initial: `${issueField("votedate")} | today()` }),
+    item("votetext", "Vote as minuted", "string", { help: "Optional: the vote as the minutes word it, when that is not mover / seconder: for-against-abstain." }),
     item("resolutionvote", "Resolution Vote (as Jira writes it)", "string", {
       fills: "field:resolutionvote",
-      calculated: `iif(${answer("votemover")}.exists(), ${answer("votemover")} & ' / ' & ${answer("voteseconder")} & ': ' & ${answer("votefor")}.toString() & '-' & ${answer("voteagainst")}.toString() & '-' & ${answer("voteabstain")}.toString(), ${issueField("resolutionvote")})`,
+      calculated: `iif(${answer("votetext")}.exists(), ${answer("votetext")}, iif(${answer("votemover")}.exists(), ${answer("votemover")} & ' / ' & ${answer("voteseconder")} & ': ' & ${answer("votefor")}.toString() & '-' & ${answer("voteagainst")}.toString() & '-' & ${answer("voteabstain")}.toString(), ${issueField("resolutionvote")}))`,
     }),
   ],
 }));
-const changeChosen = `${answer("resolution")}.code in ${inList(CHANGE)}`;
+const changeChosen = `${answer("resolution")}.where(code in ${inList(CHANGE)}).exists()`;
 /** The disposition: Resolution, its description (required for the Not Persuasive kinds), category, impact, version. */
 const dispositionItems = (codes: string[], withChange: boolean) => [
   item("resolution", "Resolution", "choice", { required: true, fills: "Task.statusReason", options: options(codes), initial: `%issue.statusReason.coding.where(code in ${inList(codes)}).code` }),
   // R4 SDC has no conditional "required": two items fill the description, one required for the Not Persuasive kinds.
   item("resolutiondescription-required", "Resolution Description", "text", { required: true, fills: "field:resolutiondescription", initial: issueField("resolutiondescription"),
-    enableWhen: `${answer("resolution")}.code in ${inList(NOT_PERSUASIVE)}`, help: "Required for Not Persuasive dispositions: why, for the submitter." }),
+    enableWhen: `${answer("resolution")}.where(code in ${inList(NOT_PERSUASIVE)}).exists()`, help: "Required for Not Persuasive dispositions: why, for the submitter." }),
   item("resolutiondescription", "Resolution Description", "text", { fills: "field:resolutiondescription", initial: issueField("resolutiondescription"),
-    enableWhen: `(${answer("resolution")}.code in ${inList(NOT_PERSUASIVE)}).not()` }),
+    enableWhen: `${answer("resolution")}.where(code in ${inList(NOT_PERSUASIVE)}).exists().not()` }),
   ...(withChange ? [fieldItem(F.changecategory, { required: true, enableWhen: changeChosen }), fieldItem(F.changeimpact, { required: true, enableWhen: changeChosen }), fieldItem(F.appliedforversion, { enableWhen: changeChosen })] : []),
 ];
 
@@ -130,7 +133,7 @@ const T = (code: string, name: string, from: string[], to: string, who: "anyone"
 const fhirTransitions = [
   T("create", "Create", [], "submitted", "anyone", [
     item("summary", "Summary", "string", { required: true, fills: "Task.description", initial: "%issue.description" }),
-    item("type", "Type", "choice", { required: true, fills: "Task.code", options: FHIR_TYPES.map((t) => ({ code: t.code, display: t.name })), initial: "%issue.code.coding.code | 'change-request'" }),
+    item("type", "Type", "choice", { fills: "Task.code", options: FHIR_TYPES.map((t) => ({ code: t.code, display: t.name })), initial: "%issue.code.coding.code | 'change-request'" }),
     ...placeItems(true), fieldItem(F.raisedinversion), fieldItem(F.relatedsections), fieldItem(F.relatedurl),
     item("description", "Description", "text", { required: true, fills: "Task.note", initial: "%issue.note.text", help: "What is wrong or missing, and what you propose." }),
   ], { title: "Submit specification feedback" }),
@@ -143,7 +146,7 @@ const fhirTransitions = [
     { description: "Candidate resolution information without resolving or voting, for the work group to review." }),
   T("resolve-change", "Resolve: change required", OPEN, "resolved-change-required", "members", [...dispositionItems(CHANGE, true), ...voteItems(), noteItem()],
     { title: "Resolve (change required)", description: "Persuasive, Persuasive with Modification or Not Persuasive with Modification, as voted. Technical corrections may be approved without a vote." }),
-  T("resolve-no-change", "Resolve: no change", OPEN, "resolved-no-change", "members", [...dispositionItems(NO_CHANGE, false), ...voteItems(), noteItem()],
+  T("resolve-no-change", "Resolve: no change", OPEN, "resolved-no-change", "members", [...dispositionItems(NO_CHANGE_ALL, false), ...voteItems(), noteItem()],
     { title: "Resolve (no change)" }),
   T("defer", "Defer", [...OPEN, "resolved-change-required", "applied"], "deferred", "members", [
     item("resolutiondescription", "Resolution Description", "text", { fills: "field:resolutiondescription", initial: issueField("resolutiondescription") }), ...voteItems(), noteItem(),
@@ -184,7 +187,7 @@ function mirrorOnly(key: string, name: string, project: string, states: Workflow
   const ts = [
     { code: "create", name: "Create", from: [] as string[], to: states[0].code, who: "anyone" as const, items: [
       item("summary", "Summary", "string", { required: true, fills: "Task.description", initial: "%issue.description" }),
-      item("type", "Type", "choice", { required: true, fills: "Task.code", options: types.map((t) => ({ code: t.code, display: t.name })), initial: `%issue.code.coding.code | '${types[0].code}'` }),
+      item("type", "Type", "choice", { fills: "Task.code", options: types.map((t) => ({ code: t.code, display: t.name })), initial: `%issue.code.coding.code | '${types[0].code}'` }),
       fieldItem(F.workgroup), item("description", "Description", "text", { fills: "Task.note", initial: "%issue.note.text" }),
     ] },
     ...states.map((s) => ({

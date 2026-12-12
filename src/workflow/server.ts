@@ -180,38 +180,50 @@ export function workflowServer(d: WfDeps) {
       throw d.deny(409, `${t.name} is not available from ${stateOf(tr, issue.status)?.name ?? issue.status} (it starts from ${t.from.map((s) => stateOf(tr, s)?.name ?? s).join(", ")}); from here: ${here.join(", ") || "no transitions"}`, "business-rule");
     }
     const space = await d.readCached(`Group/${taskSpaceId(task)}`);
-    const no = mayMake(t, who, space);
+    // The importer replays what already happened elsewhere, under that system's permissions.
+    const no = p.method === "import" ? undefined : mayMake(t, who, space);
     if (no) throw d.deny(403, no);
+    const recordId = importerRecordId(body, p);
     const q = await formOf(t);
     const qr = responseFor(body, q);
     await resolveRefs(q, qr);
     const ctx = await launchContext(task, who, space);
     const now = p.time ?? new Date().toISOString();
-    const r = applyTransition({ tracker: tr, transition: t, q, qr, issue, ctx, who, now });
+    const r = applyTransition({ tracker: tr, transition: t, q, qr, issue, ctx, who, now, waiveRequired: p.method === "import" });
     if (r.errors.length) return json(outcomeOf(r.errors), r.status);
     const next = issueToTask({ ...r.issue, raw: task }, tr);
-    const qrUrl = `urn:uuid:${crypto.randomUUID()}`;
+    const qrUrl = recordId ? `QuestionnaireResponse/${recordId}` : `urn:uuid:${crypto.randomUUID()}`;
     const name = await d.practitionerName(who);
     const summary = transitionSummary(tr, t, r, name);
-    const rec = record(q, r.state, ctx, t, tr, issue.status, `Task/${taskId}`, who, now);
-    return d.send([
+    const rec = record(q, r.state, ctx, t, tr, issue.status, `Task/${taskId}`, who, now, recordId);
+    const res = await d.send([
       { method: "PUT", type: "Task", id: taskId, resource: next, ifMatch: `W/"${task.meta.versionId}"`, transition: activity(t, summary, qrUrl, p.time) },
-      { method: "POST", type: "QuestionnaireResponse", resource: rec, fullUrl: qrUrl, recording: true },
+      recordWrite(rec, qrUrl, recordId),
     ], p, true);
+    // Someone else changed the issue between our read and the write (HAPI's If-Match): say what it is now.
+    if (res.status === 409 || res.status === 412) {
+      const now = await d.read(`Task/${taskId}`);
+      const i = now && taskToIssue(now);
+      throw d.deny(409, `${issue.key} has changed: version ${now?.meta?.versionId} is current (status ${i?.status}), not ${task.meta.versionId}; reload it`, "conflict");
+    }
+    return res;
   }
 
   // ---------- $create ----------
   async function create(body: any, p: WfPrincipal): Promise<Response> {
     const who = p.practitioner;
     if (!who) throw d.deny(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before creating an issue", "login");
+    // The importer may give the key and id a mirrored issue has elsewhere; nobody else.
+    if ((arg(body, "key") || arg(body, "id")) && p.method !== "import") throw d.deny(403, "Only the importer gives a new issue its key or id; everyone else gets the next key of the tracker");
     const tr = await trackerByArg(arg(body, "tracker"));
     const space = await spaceByArg(arg(body, "space") ?? (await d.readCached(`Group?tracker=Basic/${tr.id}&_count=1`))?.entry?.[0]?.resource?.id);
     const t = pickTransition(tr, arg(body, "transition"), true);
-    const no = mayMake(t, who, space);
+    const no = p.method === "import" ? undefined : mayMake(t, who, space);
     if (no) throw d.deny(403, no);
     // The importer may give the key and id a mirrored issue has elsewhere.
     const key: string | undefined = arg(body, "key"), id: string | undefined = arg(body, "id");
     if ((key || id) && p.method !== "import") throw d.deny(403, "Only the importer gives a new issue its key or id; everyone else gets the next key of the tracker");
+    const recordId = importerRecordId(body, p);
     const draftTask = arg(body, "issue");
     if (draftTask && draftTask.resourceType !== "Task") throw d.deny(400, "issue (the parts of the new issue its form does not fill) is a Task", "invalid");
     const draft = draftTask ? taskToIssue({ ...draftTask, identifier: [] }) : undefined;
@@ -222,24 +234,36 @@ export function workflowServer(d: WfDeps) {
     const top = (await d.read(`Task?space=Group/${space.id}&_sort=-rank&_count=1&_elements=extension`))?.entry?.[0]?.resource;
     const rank = (top?.extension?.find((e: any) => e.url === EXT.rank)?.valueDecimal ?? 0) + 1;
     const base: Partial<Issue> = {
-      ...(draft ? { parent: draft.parent, links: draft.links, labels: draft.labels, assignee: draft.assignee, due: draft.due, sprint: draft.sprint, points: draft.points, raw: draftTask, ...(draftTask.code ? { type: draft.type } : {}), ...(draftTask.priority ? { priority: draft.priority } : {}) } : {}),
+      ...(draft ? { parent: draft.parent, links: draft.links, labels: draft.labels, assignee: draft.assignee, due: draft.due, sprint: draft.sprint, points: draft.points, raw: draftTask, source: draft.source, ...(draftTask.code ? { type: draft.type } : {}), ...(draftTask.priority ? { priority: draft.priority } : {}) } : {}),
       space: space.id, rank: draft?.rank || rank, created: now, updated: now, reporter: who,
     };
     const draftAsTask = issueToTask({ id: "", key: "", tracker: tr.id, summary: "", description: "", type: tr.types[0]?.code ?? "", status: t.to, done: false, priority: "urgent", labels: [], fields: {}, links: [], rank: 0, ...base } as Issue, tr);
     const ctx = await launchContext(draftAsTask, who, space);
-    const r = applyTransition({ tracker: tr, transition: t, q, qr, draft: base, ctx, who, now });
+    const r = applyTransition({ tracker: tr, transition: t, q, qr, draft: base, ctx, who, now, waiveRequired: p.method === "import" });
+    // A type no form offers (a form request, made by the app) comes from the draft.
+    if (draft && draftTask.code && tr.types.some((x) => x.code === draft.type && !x.pickable)) r.issue.type = draft.type;
     if (r.errors.length) return json(outcomeOf(r.errors), r.status);
     const task = issueToTask({ ...r.issue, id: "", key: key ?? "", raw: draftTask }, tr);
     delete task.id;
-    const taskUrl = `urn:uuid:${crypto.randomUUID()}`, qrUrl = `urn:uuid:${crypto.randomUUID()}`;
+    const taskUrl = `urn:uuid:${crypto.randomUUID()}`, qrUrl = recordId ? `QuestionnaireResponse/${recordId}` : `urn:uuid:${crypto.randomUUID()}`;
     const name = await d.practitionerName(who);
-    const rec = record(q, r.state, ctx, t, tr, undefined, id ? `Task/${id}` : taskUrl, who, now);
+    const rec = record(q, r.state, ctx, t, tr, undefined, id ? `Task/${id}` : taskUrl, who, now, recordId);
     return d.send([
       id ? { method: "PUT", type: "Task", id, resource: { ...task, id }, transition: activity(t, transitionSummary(tr, t, r, name), qrUrl, p.time), creating: true, importKey: key }
         : { method: "POST", type: "Task", resource: task, fullUrl: taskUrl, transition: activity(t, transitionSummary(tr, t, r, name), qrUrl, p.time), creating: true, importKey: key },
-      { method: "POST", type: "QuestionnaireResponse", resource: rec, fullUrl: qrUrl, recording: true },
+      recordWrite(rec, qrUrl, recordId),
     ], p, true);
   }
+  /** The importer may give a transition's record its own id (recordId), so a replay and a bulk import write the same resources. */
+  function importerRecordId(body: any, p: WfPrincipal): string | undefined {
+    const id = arg(body, "recordId");
+    if (id == null) return undefined;
+    if (p.method !== "import") throw d.deny(403, "Only the importer gives a transition's record its id");
+    if (!/^[A-Za-z0-9.-]{1,64}$/.test(String(id))) throw d.deny(400, "recordId is a resource id", "invalid");
+    return String(id);
+  }
+  const recordWrite = (rec: QuestionnaireResponse, url: string, id?: string) =>
+    id ? { method: "PUT", type: "QuestionnaireResponse", id, resource: rec, recording: true } : { method: "POST", type: "QuestionnaireResponse", resource: rec, fullUrl: url, recording: true };
 
   // ---------- $populate ----------
   /** The transition's form and its pre-filled response (SDC $populate), for an issue or a new one. */
@@ -265,14 +289,15 @@ export function workflowServer(d: WfDeps) {
 
   // ---------- rules ----------
   /** On a direct write of an issue (no transition): state, Task.status, resolution, resolved time and locked fields stay as they are. */
-  function checkDirectEdit(cur: any, r: any, tr: Tracker) {
+  function checkDirectEdit(cur: any, r: any, tr: Tracker, importer = false) {
     const a = taskToIssue(cur), b = taskToIssue(r);
     const here = tr.transitions.filter((t) => t.from.length && allowedFrom(t, a.status)).map((t) => `${t.code} (${t.name})`).join(", ");
     const via = `change it with a transition: POST Task/${cur.id}/$transition (from ${stateOf(tr, a.status)?.name ?? a.status}: ${here || "none"})`;
     if (a.status !== b.status || r.status !== cur.status) throw d.deny(403, `An issue's status changes only through its workflow; ${via}`);
     if (a.resolution !== b.resolution) throw d.deny(403, `An issue's resolution changes only through its workflow; ${via}`);
     if ((cur.executionPeriod?.end ?? null) !== (r.executionPeriod?.end ?? null)) throw d.deny(403, `When an issue was resolved is set by its transitions; ${via}`);
-    for (const k of tr.locked) {
+    // The importer sets fields the source set outside its workflow's steps (HL7 Jira: a category on a Not Persuasive issue); never the state or resolution.
+    for (const k of importer ? [] : tr.locked) {
       if (JSON.stringify(a.fields[k] ?? []) !== JSON.stringify(b.fields[k] ?? [])) throw d.deny(403, `${tr.fields.find((f) => f.key === k)?.name ?? k} is set by ${tr.workflowName}'s transitions, not edited directly; ${via}`);
     }
   }
@@ -304,6 +329,13 @@ export function workflowServer(d: WfDeps) {
       if (!/^[a-z][a-z0-9-]{1,40}$/.test(wf.key)) throw d.deny(422, `A workflow key is 2-41 lower-case letters, digits or hyphens (got ${wf.key})`, "invalid");
       if ((await d.read(`Basic?identifier=${encodeURIComponent(`${SYS_WORKFLOW_KEY}|${wf.key}`)}&_summary=count`))?.total) throw d.deny(409, `A workflow with key ${wf.key} already exists`, "duplicate");
     }
+    // Removing a state issues are in needs a mapping ($update-workflow moves them in the same transaction).
+    if (old && !w.mapping) {
+      const kept = new Set(wf.states.map((s) => s.code));
+      const gone = old.states.map((s) => s.code).filter((c) => !kept.has(c));
+      const used = gone.length ? await issuesInStates(w.id, gone) : {};
+      if (Object.keys(used).length) throw d.deny(409, `Issues are in states this change removes (${Object.entries(used).map(([s, n]) => `${s}: ${n}`).join(", ")}); move them with POST Basic/${w.id}/$update-workflow {workflow, map: [{from, to}]}`, "conflict");
+    }
     const TASK_STATUS = ["draft", "requested", "received", "accepted", "rejected", "ready", "cancelled", "in-progress", "on-hold", "failed", "completed", "entered-in-error"];
     const dup = (xs: string[]) => xs.find((x, k) => xs.indexOf(x) !== k);
     if (!wf.states.length || !wf.types.length) throw d.deny(422, "A workflow needs at least one state and one issue type", "invalid");
@@ -322,11 +354,6 @@ export function workflowServer(d: WfDeps) {
     if (!wf.transitions.some((t) => !t.from.length)) throw d.deny(422, "A workflow needs a Create transition (one with no from-states)", "invalid");
     const dd = dup(wf.states.map((s) => s.code)) ?? dup(wf.resolutions.map((x) => x.code)) ?? dup(wf.types.map((x) => x.code)) ?? dup(wf.transitions.map((t) => t.code));
     if (dd) throw d.deny(422, `${dd} appears twice in the workflow`, "invalid");
-    if (old && !w.mapping) {
-      const gone = old.states.map((s) => s.code).filter((c) => !codes.has(c));
-      const used = gone.length ? await issuesInStates(w.id, gone) : {};
-      if (Object.keys(used).length) throw d.deny(409, `Issues are in states this change removes (${Object.entries(used).map(([s, n]) => `${s}: ${n}`).join(", ")}); move them with POST Basic/${w.id}/$update-workflow {workflow, map: [{from, to}]}`, "conflict");
-    }
   }
 
   /** Write rule for a field set Basic. */

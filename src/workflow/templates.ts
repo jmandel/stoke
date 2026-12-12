@@ -30,7 +30,7 @@ const PRIORITY_OPTIONS = [{ code: "stat", display: "Highest" }, { code: "asap", 
 function createItems(types: TrackerType[], defaultType: string, extra: any[] = []) {
   return [
     item("summary", "Summary", "string", { required: true, fills: "Task.description", initial: "%issue.description" }),
-    item("type", "Type", "choice", { required: true, fills: "Task.code", options: types.filter((t) => t.pickable).map((t) => ({ code: t.code, display: t.name })), initial: `%issue.code.coding.code | '${defaultType}'` }),
+    item("type", "Type", "choice", { fills: "Task.code", options: types.filter((t) => t.pickable).map((t) => ({ code: t.code, display: t.name })), initial: `%issue.code.coding.code | '${defaultType}'` }),
     item("priority", "Priority", "choice", { fills: "Task.priority", options: PRIORITY_OPTIONS, initial: "%issue.priority | 'urgent'" }),
     item("description", "Description", "text", { fills: "Task.note", initial: "%issue.note.text" }),
     ...extra,
