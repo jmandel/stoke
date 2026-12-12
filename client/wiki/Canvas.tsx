@@ -1,0 +1,123 @@
+import React, { useEffect, useRef, useState } from "react";
+import { Compartment } from "@codemirror/state";
+import { EditorView, keymap, placeholder } from "@codemirror/view";
+import { defaultKeymap } from "@codemirror/commands";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { UndoManager } from "yjs";
+import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
+import { Bold, Code, ImagePlus, IndentDecrease, IndentIncrease, Italic, Link2, List, ListOrdered, Plus, Quote, Radio, Redo2, SquareCheck, Strikethrough, Table2, Undo2, type LucideIcon } from "lucide-react";
+import { visualProjection, type Pick } from "../../src/wiki/visual";
+import { insertionPoint, issueKey, lineStyle, toggleInline, type InsertionPoint } from "../../src/wiki/format";
+import { pastedGrid } from "../../src/wiki/table";
+import { keepScrollOnRemoteChanges } from "../../src/wiki/keepScroll";
+import type { CoSession } from "../../src/wiki/coedit";
+import { Insert } from "./Insert";
+
+export type Slot = Pick["kind"] | "choose" | "motion";
+export function Canvas({session:s,title,mode}:{session:CoSession;title:string;mode:"Write"|"Source"|"Preview"}) {
+  const host=useRef<HTMLDivElement>(null);
+  const editor=useRef<EditorView>(null);
+  const [projection]=useState(()=>new Compartment());
+  const [dialog, setDialog]=useState<{kind:Slot; point:InsertionPoint; image?:File}>();
+  const [style,setStyle]=useState("");
+  const [active,mark]=useState<string[]>([]);
+  const visual=mode==="Write";
+  const open=(kind:Slot,pick?:Pick,image?:File)=>{
+    const v=editor.current;
+    if (!v) return;
+    const point=insertionPoint(v,pick ?? {kind: kind==="choose"||kind==="motion" ? "action" : kind});
+    setDialog({kind,point,image});
+  };
+  const apply=(fn:(v:EditorView)=>void)=>{
+    const v=editor.current;
+    if(v){fn(v);v.focus();}
+  };
+  const inline=(prefix:string)=>(view:EditorView)=>{view.dispatch(toggleInline(view.state,prefix));return true;};
+  const line=(prefix:string)=>apply(v=>v.dispatch(lineStyle(v.state,style===prefix ? "" : prefix)));
+  const undo=(key:string)=>apply(v=>yUndoManagerKeymap.find(b=>b.key===key)?.run?.(v));
+  useEffect(()=>{
+    const manager=new UndoManager(s.text);
+    const selection=(v:EditorView)=>{
+      const range=v.state.selection.main;
+      const current=v.state.doc.lineAt(range.head);
+      setStyle(/^\s*(#{1,6} |> |- \[[xX ]\] |- |\d+\. )/.exec(current.text)?.[1].replace(/\d+\./,"1.").replace(/\[[xX]\]/,"[ ]") || "");
+      mark(["**","*","~~","`"].filter(m=>v.state.sliceDoc(Math.max(0,range.from-m.length),range.from)===m && v.state.sliceDoc(range.to,range.to+m.length)===m));
+    };
+    const paste=(e:ClipboardEvent|DragEvent,v:EditorView)=>{
+      const transfer="clipboardData" in e ? e.clipboardData : e.dataTransfer;
+      const file=transfer?.files[0];
+      const text=transfer?.getData("text/plain") || "";
+      if (file?.type.startsWith("image/")) {
+        if("clientX" in e) {
+          const pos=v.posAtCoords({x:e.clientX,y:e.clientY});
+          if(pos!=null)v.dispatch({selection:{anchor:pos}});
+        }
+        open("image",undefined,file);
+      } else if (host.current?.dataset.mode==="Write" && "clipboardData" in e) {
+        const grid=pastedGrid(text);
+        if(grid) insertionPoint(v,{kind:"table"}).apply(grid,true);
+        else if(issueKey(text.trim()))open("issue",{kind:"issue",url:text.trim()});
+        else return false;
+      } else return false;
+      e.preventDefault(); return true;
+    };
+    const v=new EditorView({parent:host.current!,doc:s.text.toString(),extensions:[
+      projection.of([]),EditorView.lineWrapping,
+      EditorView.contentAttributes.of({"aria-label":"Page content","aria-multiline":"true"}),
+      placeholder("Start writing or type / to insert a block"),
+      keymap.of([
+        {key:"Mod-b",run:inline("**")},{key:"Mod-i",run:inline("*")},
+        {key:"Mod-k",run:()=>{open("link");return true;}},
+        {key:"Mod-s",run:()=>{void s.checkpoint();return true;}},
+        {key:"/",run:v=>{
+          if(host.current?.dataset.mode!=="Write" || v.state.doc.lineAt(v.state.selection.main.head).text.trim())return false;
+          open("choose");return true;
+        }},
+        ...yUndoManagerKeymap,...defaultKeymap,
+      ]),
+      markdown({base:markdownLanguage}),
+      EditorView.domEventHandlers({paste,drop:paste}),
+      EditorView.updateListener.of(u=>{if(u.selectionSet||u.docChanged)selection(u.view);}),
+      yCollab(s.text,s.awareness,{undoManager:manager}),keepScrollOnRemoteChanges(()=>editor.current),
+    ]});
+    selection(v);editor.current=v;
+    return ()=>{editor.current=null;v.destroy();manager.destroy();};
+  },[s.text]);
+  useEffect(()=>{
+    if(mode==="Preview")return;
+    editor.current?.dispatch({effects:projection.reconfigure(visual?visualProjection(p=>open(p.kind,p)):[])});
+    editor.current?.requestMeasure();
+  },[mode]);
+  const tool=(label:string,Icon:LucideIcon,fn:()=>void,on?:boolean)=><button type="button" title={label} aria-label={label} aria-pressed={on} onMouseDown={e=>e.preventDefault()} onClick={fn}><Icon/></button>;
+  const format=(label:string,icon:LucideIcon,code:string)=>tool(label,icon,()=>apply(inline(code)),active.includes(code));
+  return <div className="folio-desk" hidden={mode==="Preview"}>
+    <div className="folio-tools" role="group" aria-label="Page tools">
+      {tool("Undo",Undo2,()=>undo("Mod-z"))}
+      {tool("Redo",Redo2,()=>undo("Mod-y"))}
+      <i/>
+      <select aria-label="Paragraph style" value={style.startsWith("#")?style:""} onChange={e=>line(e.target.value)}>
+        <option value="">Paragraph</option>
+        {[1,2,3,4,5,6].map(n=><option key={n} value={"#".repeat(n)+" "}>Heading {n}</option>)}
+      </select>
+      {format("Bold",Bold,"**")}{format("Italic",Italic,"*")}{format("Strike",Strikethrough,"~~")}{format("Code",Code,"`")}
+      <i/>
+      {tool("Bulleted list",List,()=>line("- "),style==="- ")}
+      {tool("Numbered list",ListOrdered,()=>line("1. "),style==="1. ")}
+      {tool("Checklist",SquareCheck,()=>line("- [ ] "),style==="- [ ] ")}
+      {tool("Quote",Quote,()=>line("> "),style==="> ")}
+      {tool("Outdent",IndentDecrease,()=>line("outdent"))}
+      {tool("Indent",IndentIncrease,()=>line("indent"))}
+      <i/>
+      {tool("Insert link",Link2,()=>open("link"))}
+      {tool("Insert table",Table2,()=>open("table"))}
+      {tool("Insert image",ImagePlus,()=>open("image"))}
+      {tool("Insert live list",Radio,()=>open("list"))}
+      <button onClick={()=>open("choose")} className="folio-insert"><Plus/>Insert</button>
+    </div>
+    <textarea rows={1} className="folio-title" placeholder="Page title" aria-label="Page title" value={title}
+      onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();editor.current?.focus();}}}
+      onChange={e=>s.setTitle(e.target.value.replace(/[\r\n]+/g," "))}/>
+    <div ref={host} data-mode={mode} className="folio-canvas"/>
+    {dialog && <Insert {...dialog} page={s.page} close={()=>{setDialog(undefined);requestAnimationFrame(()=>editor.current?.focus());}}/>}
+  </div>;
+}
