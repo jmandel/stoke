@@ -1,4 +1,4 @@
-import {useId, useState, type FormEvent} from 'react'
+import {useId, useLayoutEffect, useRef, useState, type FormEvent} from 'react'
 import {Plus,X} from 'lucide-react'
 import {answerText,applyCalculated,buildItems,canonicalOf,childItems,fillEnv,helpOf,instanceCount,instancePrefix,isEnabled,keyOf,optionsOf,optionAnswer,optionLabel,populateState,sameAnswer,stateFromResponse,toAnswer,validateState,valueOf,type Questionnaire,type QuestionnaireResponse,type Answer,type FillState,type QItem} from '../../src/forms/model'
 import {itemExpression,type LaunchContext} from '../../src/forms/sdc'
@@ -22,7 +22,29 @@ export function Form({questionnaire:q,response,context={},submitLabel='Submit',o
  const prefix=useId()
  const env=fillEnv(q,state,context)
  const errors=checking?validateState(q,state,env):[]
- function update(s:FillState){fail('');setState(applyCalculated(q,s,context))}
+ // A conditional section can disappear above the focused choice or shrink
+ // the available scroll range. Preserve the control's screen coordinates.
+ const anchor=useRef<{box:HTMLElement;input:HTMLSelectElement;top:number}|undefined>(undefined)
+ function update(s:FillState){
+   const input=document.activeElement
+   const box=input?.closest<HTMLElement>('.iq-form-sheet .iq-sheet-body')
+   if(box&&input instanceof HTMLSelectElement){
+     anchor.current={box,input,top:input.getBoundingClientRect().top}
+   }
+   fail('');setState(applyCalculated(q,s,context))
+ }
+ useLayoutEffect(()=>{
+   const saved=anchor.current
+   anchor.current=undefined
+   if(!saved||!saved.input.isConnected)return
+   const {box,input,top}=saved
+   const target=box.scrollTop+input.getBoundingClientRect().top-top
+   const form=input.form
+   if(form&&target+box.clientHeight>box.scrollHeight){
+     form.style.minHeight=(form.offsetHeight+Math.ceil(target+box.clientHeight-box.scrollHeight))+'px'
+   }
+   box.scrollTop=target
+ },[state])
  function renderQuestions(items:QItem[]|undefined,path=''):React.ReactNode{
  return items?.map(item=>{
  const {linkId,type,repeats}=item,key=keyOf(path,linkId),id=prefix+key

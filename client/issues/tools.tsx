@@ -1,16 +1,16 @@
-import {useEffect,useState,useRef,type ReactNode} from 'react'
+import {memo,useMemo,useEffect,useState,useRef,type ReactNode} from 'react'
 import {createPortal} from 'react-dom'
 import {X,Check,Search,ChevronRight,ChevronLeft,ArrowUp,ArrowDown,Plus,SquareTerminal,ListFilter} from 'lucide-react'
 import {type Issue} from '../../src/model'
 import {queryFields,type Clause,type Node} from '../../src/query'
-import {issueFields,suggest} from '../../src/querySuggest'
-import {useWorkspace} from '../workspace'
-import {parts,render,join,compile,name} from './query'
+import {issueFields,suggest,type Suggestion} from '../../src/querySuggest'
+import {useDirectory} from './useDirectory'
+import {atom,parts,render,join,compile,name} from './query'
 
-export function Sheet({title,close,children,width=490}:{title:string;close:()=>void;children:ReactNode;width?:number}){
+export function Sheet({title,close,children,width=490,className=""}:{className?:string;title:string;close:()=>void;children:ReactNode;width?:number}){
  const el=useRef<HTMLDialogElement>(null)
  useEffect(()=>{const n=el.current!;n.showModal(); return ()=>n.close()},[])
- return createPortal(<dialog className="iq-sheet" aria-label={title} ref={el} style={{width}} onCancel={e=>{e.preventDefault();close()}} onClick={e=>{if(e.target===el.current)close()}}>
+ return createPortal(<dialog className={"iq-sheet "+className} aria-label={title} ref={el} style={{width}} onCancel={e=>{e.stopPropagation();e.preventDefault();close()}} onClick={e=>{if(e.target===el.current)close()}}>
    <div><header><h2>{title}</h2><button className="icon-button" aria-label="Close" onClick={close}><X/></button></header>
    <div className="iq-sheet-body">{children}</div></div>
  </dialog>,document.body)
@@ -22,7 +22,7 @@ export function Columns({labels,initial,defaults,save,close}:{labels:Record<stri
  function move(i:number,delta:number){
  const next=ids.slice();next.splice(i+delta,0,...next.splice(i,1));set(next)
  }
- return <Sheet title="Choose columns" close={close}>
+ return <Sheet className="iq-columns-sheet" title="Choose columns" close={close}>
    <input type="search" autoFocus className="input" placeholder="Find a column" value={filter} onChange={e=>find(e.target.value)}/>
    <div className="iq-list">
     {(!filter&&ids.length>0)&&<><p className="eyebrow">Visible · {ids.length}</p>
@@ -38,8 +38,8 @@ export function Columns({labels,initial,defaults,save,close}:{labels:Record<stri
  </Sheet>
 }
 
-export function Filters({query,rows,run,advanced,toggle}:{query:string;rows:Issue[];run:(q:string)=>void;advanced:boolean;toggle:()=>void}){
- const d=useWorkspace()
+export const Filters=memo(function Filters({query,rows,run,advanced,toggle}:{query:string;rows:Issue[];run:(q:string)=>void;advanced:boolean;toggle:()=>void}){
+ const d=useDirectory()
  const [draft,set]=useState(query)
  const [needle,find]=useState('')
  const [edit,pick]=useState<{field:string;index?:number}>()
@@ -47,20 +47,37 @@ export function Filters({query,rows,run,advanced,toggle}:{query:string;rows:Issu
  const [cursor,at]=useState(-1)
  const [idx,hot]=useState(0)
  const input=useRef<HTMLTextAreaElement>(null)
- let terms:Node[]=[],order:ReturnType<typeof parts>['order']=[]
- let ast=true
- try{({terms,order}=parts(query))}catch{ast=false}
- const text=advanced||!ast
- const trackers=terms.flatMap(n=>n.kind==='clause'&&n.field==='tracker'&&n.op==='='?d.trackers.filter(t=>t.key===n.values[0]):[])
- const fields=queryFields(d.trackers)
+ const parsed=useMemo(()=>{try{return parts(query)}catch{return null}},[query])
+ const {terms,order}=parsed||{terms:[],order:[]}
+ const text=advanced||!parsed
+ const fields=useMemo(()=>queryFields(d.trackers),[d.trackers])
  const label=(k:string)=>fields.get(k)?.name||name(k)
- const vocab={spaces:d.spaces,trackers:trackers.length?trackers:d.trackers,users:Array.from(d.users.values(),u=>({name:u.name,login:u.login||u.id})),labels:[...new Set(rows.flatMap(i=>i.labels))],epics:rows}
- const suggestions=cursor<0?null:suggest(draft,cursor,vocab)
+ // Avoid mapping every practitioner and ranking all of their handles per keystroke.
+ const people=useMemo(()=>Array.from(d.users.values(),u=>({label:u.login||u.id,hint:u.name,key:(u.name+' '+(u.login||u.id)).toLowerCase()})),[d.users])
+ const vocab=useMemo(()=>{
+  const trackers=terms.flatMap(n=>n.kind==='clause'&&n.field==='tracker'&&n.op==='='?d.trackers.filter(t=>t.key===n.values[0]):[])
+  return {spaces:d.spaces,trackers:trackers.length?trackers:d.trackers,users:[],labels:[...new Set(rows.flatMap(i=>i.labels))],epics:rows}
+ },[terms,d.spaces,d.trackers,rows])
+ const fieldsFor=useMemo(()=>issueFields(d.trackers),[d.trackers])
+ const optionsFor=(q:string,at:number)=>suggest(q,at,vocab,{fields:fieldsFor,values:field=>{
+   if(!['assignee','reporter','involves','commenter','mentioned'].includes(field))return
+   const term=(q.slice(0,at).match(/(?:^|[=!,<(])\s*["']?([^"',()]*)$/)?.[1]||'').toLowerCase()
+   const matches:Suggestion[]=[{kind:'function',insert:'currentUser()',label:'currentUser()',hint:'you'}]
+   for(const p of people){
+     if(!term||p.key.includes(term))matches.push({kind:'value',insert:atom(p.label),label:p.label,hint:p.hint})
+     if(matches.length>=40)break
+   }
+   return matches
+ }})
+ const suggestions=cursor<0?null:optionsFor(draft,cursor)
  const complete=(i:number)=>{
   if(!suggestions?.items[i])return
-  const entry=suggestions.items[i].insert+' '
+  const insertion=suggestions.items[i].insert
+  let rest=draft.slice(suggestions.to)
+  if(draft[suggestions.from]==='"'&&rest.startsWith('"'))rest=rest.slice(1)
+  const entry=insertion+(!/^[\s,)]/.test(rest)?' ':'')
   const end=suggestions.from+entry.length
-  set(draft.slice(0,suggestions.from)+entry+draft.slice(suggestions.to)); at(-1)
+  set(draft.slice(0,suggestions.from)+entry+rest); at(-1);hot(0)
   requestAnimationFrame(()=>{input.current?.focus();input.current?.setSelectionRange(end,end)})
  }
  function apply(next:string){
@@ -76,24 +93,30 @@ export function Filters({query,rows,run,advanced,toggle}:{query:string;rows:Issu
    }
    apply(join(copy,order))
  }
- const fieldsFor=issueFields(d.trackers)
  const f=edit&&fieldsFor.find(x=>x.name===edit.field)
  const existing=edit?.index!=null?terms[edit.index]:undefined
  const tab=()=>{if(!text||draft===query||apply(draft))toggle()}
  return <div className="iq-filter">
   <div className="iq-filter-head">
    <div className="iq-mode"><button aria-pressed={!text} onClick={()=>text&&tab()}><ListFilter/>Filters</button><button aria-pressed={text} onClick={()=>!text&&tab()}><SquareTerminal/>Query</button></div>
-   {text?<><div className="iq-expression">
-    <textarea ref={input} className="input" autoFocus aria-label="Issue query" spellCheck={false} value={draft} onChange={e=>{set(e.target.value);at(e.target.selectionStart);hot(0);fail('')}} onBlur={()=>at(-1)} onKeyDown={e=>{
+   {text?<div className="iq-advanced"><div className="iq-expression">
+    <textarea ref={input} className="input" autoFocus aria-label="Issue query" spellCheck={false} value={draft} onChange={e=>{set(e.target.value);at(e.target.selectionStart);hot(0);fail('')}} onBlur={()=>at(-1)} onPointerDown={()=>at(-1)} onKeyDown={e=>{
+      if(e.nativeEvent.isComposing)return
+      if(['ArrowLeft','ArrowRight','Home','End','PageDown','PageUp'].includes(e.key))at(-1)
       if(e.key==='Escape'){at(-1);return}
-      if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();at(-1);apply(draft);return}
+      if(e.key==='Enter'&&!e.shiftKey){
+        e.preventDefault()
+        if(!e.metaKey&&!e.ctrlKey&&suggestions?.items[idx])complete(idx)
+        else {at(-1);apply(draft)}
+        return
+      }
       if(e.ctrlKey&&e.key===' '){e.preventDefault();at(e.currentTarget.selectionStart);return}
       if(!suggestions?.items.length)return
       if(e.key==='Tab'&&!e.shiftKey){e.preventDefault();complete(idx)}
       if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();hot((idx+(e.key==='ArrowDown'?1:-1)+Math.min(8,suggestions.items.length))%Math.min(8,suggestions.items.length))}
     }}/>
     {suggestions?.items.length?<div className="iq-complete">{suggestions.items.slice(0,8).map((o,i)=><button className="iq-option" aria-selected={i===idx} key={i} onMouseDown={e=>{e.preventDefault();complete(i)}}>{o.label}<small>{o.hint}</small></button>)}</div>:null}
-    </div><button className="button primary" onClick={()=>apply(draft)}>Run query</button></>:<>
+    </div><button className="button primary" title="Run query (Ctrl or ⌘ + Enter)" onClick={()=>{at(-1);apply(draft)}}>Run query</button></div>:<>
    <form className="iq-search" onSubmit={e=>{e.preventDefault();const s=needle.trim();if(!s)return;const keys=s.toUpperCase().split(/[\s,;]+/);change(keys.every(k=>/^[A-Z][A-Z0-9_]*-\d+$/.test(k))?{kind:'clause',field:'key',op:keys.length>1?'in':'=',values:keys}:{kind:'clause',field:'text',op:'~',values:[s]})}}>
     <Search/><input type="search" placeholder="Search text or paste issue keys" value={needle} onChange={e=>find(e.target.value)}/>{needle&&<button className="button quiet small">Search</button>}
    </form>
@@ -101,7 +124,7 @@ export function Filters({query,rows,run,advanced,toggle}:{query:string;rows:Issu
    <button className="button small" onClick={()=>pick({field:''})}><Plus/>Add filter</button>
    </>}
   </div>
-  {text&&query!==draft&&<small className="muted">Results show the last run. Tab completes a suggestion. Enter runs the query. <button className="button quiet small" onClick={()=>{set(query);fail('')}}>Discard</button></small>}
+  {text&&query!==draft&&<small className="muted iq-hint">Enter or Tab accepts a suggestion. Ctrl / ⌘ Enter runs the query. <button className="button quiet small" onClick={()=>{at(-1);set(query);fail('')}}>Discard</button></small>}
   {!text&&terms.length>0&&<div className="iq-chips">{terms.map((n,i)=>{
     const simple=n.kind==='clause'&&fieldsFor.some(x=>x.name===n.field)
     const title=render(n)
@@ -110,15 +133,15 @@ export function Filters({query,rows,run,advanced,toggle}:{query:string;rows:Issu
     </button><button aria-label={'Remove '+title} onClick={()=>change(undefined,i)}><X/></button></div>
   })}<button className="button quiet small" onClick={()=>apply(join([],order))}>Clear</button></div>}
   {error&&!edit&&<p role="alert">{error} · Last run still shown.</p>}
-  {edit&&<Sheet title={f?label(f.name):'Add filter'} close={()=>{pick(undefined);fail('')}}>
+  {edit&&<Sheet className="iq-filter-sheet" title={f?label(f.name):'Add filter'} close={()=>{pick(undefined);fail('')}}>
    {f?<ClausePicker key={f.name} field={f.name} ops={f.ops} clause={existing?.kind==='clause'?existing:undefined} back={edit.index==null?()=>pick({field:''}):undefined}
     sample={rows.flatMap(i=>i.fields[f.name]||[])}
-    options={s=>{const q=f.name+' '+f.ops[0]+' '+s;return suggest(q,q.length,vocab).items.filter(o=>['value','function'].includes(o.kind)&&o.label!=='"…"')}}
+    options={s=>{const q=f.name+' '+f.ops[0]+' '+s;return optionsFor(q,q.length).items.filter(o=>['value','function'].includes(o.kind)&&o.label!=='"…"')}}
     submit={n=>change(n,edit.index)}/>:<FieldSearch labels={fieldsFor.map(f=>[f.name,label(f.name)])} choose={field=>pick({field})}/>}
     {error&&<p role="alert">{error}</p>}
   </Sheet>}
  </div>
-}
+})
 
 function FieldSearch({labels,choose}:{labels:string[][];choose:(k:string)=>void}){
  const [q,set]=useState('')
