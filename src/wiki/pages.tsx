@@ -15,6 +15,7 @@ import { useLive } from "../live/client";
 import { pageTarget } from "../agent/targets";
 import { eventSpaceOf, kindOfSpace } from "../connectathon/data";
 import { MarkdownSource, TOGGLE_ASIDE_EVENT } from "./Editor";
+import { useScrollSync } from "./scrollSync";
 import { ancestorsOf, refreshOutline, useOutline, useTree } from "./outline";
 import { SpacePagesView } from "./PagesView";
 import { SpaceIssuesLink } from "../views/IssueList";
@@ -264,6 +265,7 @@ export function PageEditor({ id }: { id: string }) {
   usePageSpace(space?.key);
   useHere(page ? `Composition/${id}` : undefined, space?.key);
   useEditing(page && me ? `Composition/${id}` : undefined, "page", true);
+  const sync = useScrollSync(wide && view === "both"); // only side by side: as tabs, each pane keeps its own place
   useEffect(() => {
     const el = splitRef.current;
     if (!el) return;
@@ -321,8 +323,8 @@ export function PageEditor({ id }: { id: string }) {
         <button className="link-btn small" onClick={discard} style={state.changed ? undefined : { visibility: "hidden" }} aria-hidden={!state.changed} tabIndex={state.changed ? undefined : -1}>Discard unpublished changes</button>
       </div>
       <div ref={splitRef} className={`wiki-split show-${shown}`}>
-        <div className="wiki-pane wiki-pane-source"><MarkdownSource key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: Markdown`} onSave={() => s.checkpoint()} imageContext={`Composition/${page.id}`} vocab={vocab} /></div>
-        <div className="wiki-pane wiki-pane-preview" aria-label="Preview">{shared.markdown.trim() ? <PageBody markdown={shared.markdown} page={page} space={space?.key} interactive={false} /> : <p className="muted wiki-prose">Nothing yet.</p>}</div>
+        <div className="wiki-pane wiki-pane-source"><MarkdownSource key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: Markdown`} onSave={() => s.checkpoint()} imageContext={`Composition/${page.id}`} vocab={vocab} onView={sync.onView} onUpdate={sync.onUpdate} /></div>
+        <div className="wiki-pane wiki-pane-preview" aria-label="Preview" ref={sync.previewRef}>{shared.markdown.trim() ? <PageBody markdown={shared.markdown} page={page} space={space?.key} interactive={false} sourceLines /> : <p className="muted wiki-prose">Nothing yet.</p>}</div>
       </div>
       <p className="muted small wiki-help">
         <Link to="/help/pages">Syntax help</Link> · <code>##</code> headings make sections; <code>{"{aside}"}</code> after one puts its section in the side column. Under <b>Roles</b> and <b>Scenarios</b> each <code>###</code> is one entry{kindOfSpace(space) === "track" ? " (they are the sign-up choices)" : ""}. <code>&lt;!-- … --&gt;</code> is a hint: kept here, never shown. Everyone editing this page types into the same draft, saved as you go; publishing makes it the page's next version.

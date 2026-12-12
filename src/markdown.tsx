@@ -20,6 +20,7 @@ import { isPlaceholderImage } from "./binary/model";
 import { stateOf, statusLabel, type Issue, type Space, type Tracker } from "./model";
 import { AV_COLORS } from "./ui";
 import { externalHost, isLegacyHost } from "./port/links";
+import { renderWithSourceLines } from "./sourceLines";
 
 // External links open in a new tab; internal ones are handled by the click delegate below.
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
@@ -184,14 +185,18 @@ function useRefContext(space?: string, pageRef?: (ref: string) => string | undef
 
 /**
  * `pageRef` resolves [[Page#Section]] to a page id (wiki pages); `onRendered` runs after each render
- * with the root element (the page renderer ties checkboxes to action items there).
+ * with the root element (the page renderer ties checkboxes to action items there). `sourceLine`
+ * tags each top-level block with data-source-line (its line in `text`, mapped; src/sourceLines.ts).
  */
-export function Markdown({ text, className = "", space, pageRef, onRendered }: { text: string; className?: string; space?: string; pageRef?: (ref: string) => string | undefined; onRendered?: (root: HTMLElement) => void }) {
+export function Markdown({ text, className = "", space, pageRef, onRendered, sourceLine }: { text: string; className?: string; space?: string; pageRef?: (ref: string) => string | undefined; onRendered?: (root: HTMLElement) => void; sourceLine?: (line: number) => number }) {
   const ctx = useRefContext(space, pageRef);
   const data = useStore((s) => s.data);
   const tick = useRefTick();
   const ref = useRef<HTMLDivElement>(null);
-  const html = useMemo(() => DOMPurify.sanitize(makeMarked(ctx).parse(text || "") as string, { ADD_ATTR: ["target", "loading"] }), [text, ctx]);
+  const html = useMemo(() => {
+    const m = makeMarked(ctx);
+    return DOMPurify.sanitize(sourceLine ? renderWithSourceLines(m, text || "", sourceLine) : m.parse(text || "") as string, { ADD_ATTR: ["target", "loading"] });
+  }, [text, ctx, sourceLine]);
 
   // Decorate references with live issue state (summary tooltip, struck through when done).
   useEffect(() => {

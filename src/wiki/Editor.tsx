@@ -7,7 +7,7 @@
 // image go into the shared text, so every co-editor sees both.
 import React, { useEffect, useRef, useState } from "react";
 import { EditorState } from "@codemirror/state";
-import { EditorView, keymap, placeholder as placeholderExt } from "@codemirror/view";
+import { EditorView, keymap, placeholder as placeholderExt, type ViewUpdate } from "@codemirror/view";
 import { defaultKeymap } from "@codemirror/commands";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
@@ -74,7 +74,8 @@ const highlight = HighlightStyle.define([
 
 /** `imageContext`: what pasted images belong to (the page, "Composition/<page id>"). */
 /** `vocab`: what the page-block checks and completion know (src/blocks/editor.ts); read on each check. */
-export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, vocab }: { ytext: Y.Text; awareness: Awareness; label: string; onSave?: () => void; imageContext?: string; vocab?: EditorVocab }) {
+/** `onView` gets the editor once made (and null when it goes); `onUpdate` sees each update (scroll sync, src/wiki/scrollSync.ts). */
+export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, vocab, onView, onUpdate }: { ytext: Y.Text; awareness: Awareness; label: string; onSave?: () => void; imageContext?: string; vocab?: EditorVocab; onView?: (v: EditorView | null) => void; onUpdate?: (u: ViewUpdate) => void }) {
   const vocabRef = useRef(vocab);
   vocabRef.current = vocab;
   const host = useRef<HTMLDivElement>(null);
@@ -83,6 +84,10 @@ export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, 
   const context = useRef(imageContext);
   context.current = imageContext;
   const [uploading, setUploading] = useState<string | null>(null);
+  const viewCb = useRef(onView);
+  viewCb.current = onView;
+  const updateCb = useRef(onUpdate);
+  updateCb.current = onUpdate;
 
   useEffect(() => {
     const undoManager = new Y.UndoManager(ytext);
@@ -134,12 +139,14 @@ export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, 
           }),
           yCollab(ytext, awareness, { undoManager }),
           ...pageAssist(() => vocabRef.current),
+          EditorView.updateListener.of((u) => updateCb.current?.(u)),
         ],
       }),
     });
     const onToggle = () => toggleAside(v);
     window.addEventListener(TOGGLE_ASIDE_EVENT, onToggle);
-    return () => { window.removeEventListener(TOGGLE_ASIDE_EVENT, onToggle); v.destroy(); undoManager.destroy(); };
+    viewCb.current?.(v);
+    return () => { viewCb.current?.(null); window.removeEventListener(TOGGLE_ASIDE_EVENT, onToggle); v.destroy(); undoManager.destroy(); };
   }, [ytext, awareness]);
 
   return (
