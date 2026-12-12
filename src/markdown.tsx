@@ -107,8 +107,7 @@ function makeMarked(ctx: RefContext) {
           return id ? { type: "mention", raw: mm![0], id, login: mm![1] } : undefined;
         },
         renderer(t: any) {
-          const q = encodeURIComponent(`assignee = ${t.login} OR reporter = ${t.login} ORDER BY updated DESC`);
-          return `<a class="mention" data-user="${esc(t.id)}" href="/issues?q=${q}">@${esc(t.login)}</a>`;
+          return `<a class="mention" data-user="${esc(t.id)}" href="/people/${encodeURIComponent(t.id)}">@${esc(t.login)}</a>`;
         },
       },
     ],

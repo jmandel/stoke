@@ -29,6 +29,7 @@ import { MarkdownEditor } from "./views/MarkdownEditor";
 import { TokensPage } from "./agent/TokensPage";
 import { FormFillPage, FormPage, ResponsePage, SpaceForms, spaceFormsUrl } from "./forms/pages";
 import { Find } from "./views/Find";
+import { PersonPage } from "./views/PersonPage";
 import { eventSpaceOf, kindOfSpace, tracksOfEvent } from "./connectathon/data";
 import { isTrackApp } from "./connectathon/ui";
 import { TrackParticipants } from "./connectathon/TrackViews";
@@ -162,6 +163,7 @@ function App() {
   else if (match("/browse/:key", path)) page = <IssuePage issueKey={match("/browse/:key", path)!.key} />;
   else if (path === "/issues") page = <SearchView />;
   else if (trackerKey) page = <TrackerPage trackerKey={trackerKey} />;
+  else if (match("/people/:id", path)) page = <PersonPage id={match("/people/:id", path)!.id} />;
   else if (path === "/workflows") page = <WorkflowsPage />;
   else if (match("/workflows/:key", path)) page = <WorkflowPage workflowKey={match("/workflows/:key", path)!.key} />;
   else if (path === "/fhir") page = <FhirPage />;

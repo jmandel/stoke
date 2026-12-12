@@ -1446,3 +1446,6 @@ mark { background: var(--yellow-subtle, #fff3b0); color: inherit; border-radius:
 .fr-find { max-width: 260px; }
 .find .scope-chip { height: 28px; }
 .side-tracker > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.person-facts { margin: 6px 0 4px; }
+.person-link { color: inherit; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 2px; }
+.person-link:hover { text-decoration-color: currentColor; }

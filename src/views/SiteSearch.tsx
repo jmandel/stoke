@@ -82,7 +82,7 @@ export async function searchSite(q: string, per = 6, kinds: HitKind[] = HIT_KIND
   for (const p of resources(people)) {
     const name = p.name?.[0]?.text ?? [p.name?.[0]?.given?.join(" "), p.name?.[0]?.family].filter(Boolean).join(" ") ?? p.id;
     const login = getState().users.get(p.id)?.login;
-    out.push({ kind: "People", id: `u-${p.id}`, title: name, hint: login ? `@${login}` : undefined, context: "their issues", href: `/issues?q=${enc(`assignee = ${p.id} OR reporter = ${p.id} ORDER BY updated DESC`)}` });
+    out.push({ kind: "People", id: `u-${p.id}`, title: name, hint: login ? `@${login}` : undefined, context: "their page", href: `/people/${encodeURIComponent(p.id)}` });
   }
   return out;
 }
