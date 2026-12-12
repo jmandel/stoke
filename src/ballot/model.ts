@@ -110,8 +110,13 @@ export type Round = ReturnType<typeof project>;
 // A single small fixture. Refuse an incomplete search rather than show a partial tally.
 export const ballotSearch = "Task?tracker=Basic/"+BALLOT+"&_count=200";
 export async function loadBallot(read: (path: string)=>Promise<any>, round?: string): Promise<Round> {
+  return (await loadRounds(read))(round);
+}
+export async function loadRounds(read: (path:string)=>Promise<any>) {
   const [bundle, ...tasks] = await Promise.all([read(ballotSearch), ...FEEDBACK.map(id => read("Task/"+id))]);
   if (!bundle || bundle.resourceType !== "Bundle" || bundle.link?.some((l: any) => l.relation === "next") || tasks.some(t => t?.resourceType !== "Task"))
     throw new Error("The local ballot could not be read in full.");
-  return project((bundle.entry || []).map((e: any) => e.resource), tasks.map(taskToIssue), round);
+  const records=(bundle.entry || []).map((e:any)=>e.resource);
+  const feedback = tasks.map(taskToIssue);
+  return (round?:string) => project(records,feedback,round);
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { ArrowDown, ArrowUp, Plus, Trash2, Eye, ArrowLeft } from "lucide-react";
 import { NS } from "../../src/model";
 import type { QItem, Questionnaire, EnableWhen } from "../../src/forms/model";
@@ -51,7 +51,9 @@ function fresh(space?: string): Questionnaire {
   );
 }
 export function Builder({ source, space, next }: { source?: Questionnaire; space?: string; next?: number }) {
-  const { spaces, me, trackers } = useWorkspace();
+  const spaces = useWorkspace((s) => s.spaces),
+    me = useWorkspace((s) => s.me),
+    trackers = useWorkspace((s) => s.trackers);
   const draft = source?.status === "draft";
   const [q, set] = useState<Questionnaire>(() => {
     if (!source) return fresh(spaces.find((s) => s.id === space || s.key === space)?.id);
@@ -102,7 +104,7 @@ export function Builder({ source, space, next }: { source?: Questionnaire; space
   }
   function add(intoGroup?: string) {
     const linkId = uniqueLinkId(q, "q" + (questions(q).length + 1));
-    set(insertItem(q, { type: "string", linkId, text: "" }, { intoGroup }));
+    set((prev) => insertItem(prev, { type: "string", linkId, text: "" }, { intoGroup }));
     select(linkId);
     view(false);
   }
@@ -121,7 +123,7 @@ export function Builder({ source, space, next }: { source?: Questionnaire; space
             className="icon-button"
             disabled={!n}
             aria-label="Move up"
-            onClick={() => set(moveItem(q, i.linkId, -1))}
+            onClick={() => set((prev) => moveItem(prev, i.linkId, -1))}
           >
             <ArrowUp size={15} />
           </button>
@@ -129,7 +131,7 @@ export function Builder({ source, space, next }: { source?: Questionnaire; space
             className="icon-button"
             disabled={n === items.length - 1}
             aria-label="Move down"
-            onClick={() => set(moveItem(q, i.linkId, 1))}
+            onClick={() => set((prev) => moveItem(prev, i.linkId, 1))}
           >
             <ArrowDown size={15} />
           </button>
@@ -138,13 +140,15 @@ export function Builder({ source, space, next }: { source?: Questionnaire; space
             aria-label="Delete field"
             onClick={() => {
               if (!i.text || confirm("Remove this item and its dependent conditions?"))
-                set(removeItem(q, i.linkId).q);
+                set((prev) => removeItem(prev, i.linkId).q);
             }}
           >
             <Trash2 size={15} />
           </button>
         </div>
-        {focus === i.linkId && <Field q={q} i={i} change={(x) => set(updateItem(q, i.linkId, () => x))} />}
+        {focus === i.linkId && (
+          <Field q={q} i={i} change={(x) => set((prev) => updateItem(prev, i.linkId, () => x))} />
+        )}
         {fields(childItems(i))}
         {i.type === "group" && (
           <button className="button small" onClick={() => add(i.linkId)}>
@@ -154,6 +158,7 @@ export function Builder({ source, space, next }: { source?: Questionnaire; space
       </section>
     ));
   }
+  const rendered = useMemo(() => fields(q.item), [q.item, focus]);
   return (
     <>
       <div className="fm-line">
@@ -225,9 +230,11 @@ export function Builder({ source, space, next }: { source?: Questionnaire; space
           </label>
           <div className="fm-line">
             <h2>Questions</h2>
-            <span className="muted">{questions(q).length} fields</span>
+            <span className="muted">
+              {questions(q).length} {questions(q).length === 1 ? "field" : "fields"}
+            </span>
           </div>
-          {fields(q.item)}
+          {rendered}
           <button className="button" onClick={() => add()}>
             <Plus size={16} />
             Add question

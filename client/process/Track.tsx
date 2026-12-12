@@ -23,7 +23,7 @@ function Event() {
     [busy, wait] = useState(false),
     [error, fail] = useState("");
   const { data } = useData("event", async (signal) =>
-    (await all(reviewSearch, signal))
+    (await all(reviewSearch + "&_elements=identifier,code,businessStatus,focus,lastModified,description", signal))
       .map(taskToIssue)
       .filter((i) => i.type === "track" || i.type === "report")
       .sort((a, b) => b.updated.localeCompare(a.updated))
@@ -105,7 +105,7 @@ function Roster({ page, event }: { page: Page; event: string }) {
     [edit, setEdit] = useState<string>(me && new URLSearchParams(location.search).has("join") ? "new" : ""),
     [role, setRole] = useState("");
   const subject = "Composition/" + page.id;
-  const { data, error } = useData(page.id + "-" + page.versionId, async (signal) => {
+  const { data, error } = useData(open || edit ? page.id + "-" + page.versionId : "", async (signal) => {
     const [q, rows] = await Promise.all([
       read("Questionnaire/" + participationId(page.id), signal),
       all<QuestionnaireResponse>("QuestionnaireResponse?subject=" + subject + "&_count=200", signal),

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Check, ArrowUpRight, Vote } from "lucide-react";
 import { Link, go, notify, useWorkspace } from "../workspace";
 import { read, write } from "../api";
@@ -18,7 +18,7 @@ import {
   eligible,
   inWindow,
   resolved,
-  loadBallot,
+  loadRounds,
   focusOf,
 } from "../../src/ballot/model";
 import { Account, Field, Wait, useData } from "./common";
@@ -54,9 +54,14 @@ export function Ballot({ issue, children }: { issue?: Issue; children?: ReactNod
   const params = new URL(href, location.origin).searchParams;
   const id = issue ? "" : params.get("round") || "";
   const list = !!children && (params.has("q") || params.has("selectedIssue"));
-  const { data, error } = useData(visible && !list ? "ballot" + id : "", (signal) =>
-    loadBallot((p) => read(p, signal), id || undefined)
-  );
+  const rounds = useData(visible && !list ? "ballot" : "", (signal) => loadRounds((p) => read(p, signal)));
+  const { data, error } = useMemo(() => {
+    try {
+      return { data: rounds.data?.(id || undefined), error: rounds.error };
+    } catch (e: any) {
+      return { data: undefined, error: e.message };
+    }
+  }, [rounds.data, rounds.error, id]);
   const [busy, wait] = useState(false),
     [problem, fail] = useState("");
   if (issue?.tracker === BALLOT)

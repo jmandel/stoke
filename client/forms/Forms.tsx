@@ -1,5 +1,5 @@
 import { launch, match } from "./context";
-import { useState } from "react";
+import { useState, useMemo, memo } from "react";
 import { ArrowLeft, ClipboardList, Copy, Download, Plus, Settings2 } from "lucide-react";
 import { Link, go, identify, notify, useWorkspace } from "../workspace";
 import { all, read, write } from "../api";
@@ -38,7 +38,7 @@ const response = (x: QuestionnaireResponse) => "/responses/" + x.id;
 const valid = (id: string) => /^[a-zA-Z0-9.-]{1,64}$/.test(id) && id !== "." && id !== "..";
 const workflow = (q: Questionnaire) => q.extension?.some((e) => e.url === EXT_FORM.workflow);
 export default function Forms() {
-  const href = useWorkspace((s) => s.href);
+  const href = useWorkspace((s) => s.href.replace(/^(\/forms\/[^/?]+)\/responses$/, "$1"));
   const me = useWorkspace((s) => s.me);
   return (
     <article className="fm">
@@ -47,11 +47,13 @@ export default function Forms() {
   );
 }
 function Route() {
-  const { path: route, href, me } = useWorkspace();
+  const route = useWorkspace((s) => s.path),
+    href = useWorkspace((s) => s.href),
+    me = useWorkspace((s) => s.me);
   const [, kind, id, mode] = route.split("/");
   const params = new URL(href, location.origin).searchParams;
   const request = params.get("request");
-  const { data, error } = useData(id && id !== "new" ? href : "", async (signal) => {
+  const { data, error } = useData(id && id !== "new" ? kind + "/" + id + "?" + params : "", async (signal) => {
     if (!valid(id) || (request && !valid(request))) throw Error("Invalid identifier");
     const qr =
       kind === "responses" ? await read<QuestionnaireResponse>("QuestionnaireResponse/" + id, signal) : undefined;
@@ -166,23 +168,20 @@ function Route() {
           </Link>
         </div>
       )}
-      {mode === "responses" ? (
-        own ? (
-          <Results q={q} />
+      {mode === "responses" ? own ? <Results q={q} /> : <p>Choose the owner’s account to browse results.</p> : null}
+      <div hidden={mode === "responses"}>
+        {workflow(q) ? (
+          <p>Open this form through its issue transition.</p>
+        ) : formRoleOf(q) ? (
+          <p>Sign up from the associated track page.</p>
+        ) : q.status !== "active" ? (
+          <p>This version is {q.status} and closed to new responses.</p>
+        ) : !me && (!isPublic(q) || request) ? (
+          <SignIn />
         ) : (
-          <p>Choose the owner’s account to browse results.</p>
-        )
-      ) : workflow(q) ? (
-        <p>Open this form through its issue transition.</p>
-      ) : formRoleOf(q) ? (
-        <p>Sign up from the associated track page.</p>
-      ) : q.status !== "active" ? (
-        <p>This version is {q.status} and closed to new responses.</p>
-      ) : !me && (!isPublic(q) || request) ? (
-        <SignIn />
-      ) : (
-        <Answer q={q} request={request || undefined} />
-      )}
+          <Answer q={q} request={request || undefined} />
+        )}
+      </div>
     </>
   );
 }
@@ -195,10 +194,16 @@ function SignIn() {
 }
 function Directory() {
   const [search, set] = useState("");
-  const { spaces, me } = useWorkspace();
+  const spaces = useWorkspace((s) => s.spaces),
+    me = useWorkspace((s) => s.me);
   const [mine, toggle] = useState(false);
   const { data, error } = useData("forms", async (signal) =>
-    (await all<Questionnaire>("Questionnaire?_count=200&_sort=_id", signal))
+    (
+      await all<Questionnaire>(
+        "Questionnaire?_count=200&_sort=_id&_elements=title,publisher,extension,status,version,useContext,date",
+        signal
+      )
+    )
       .filter((q) => !workflow(q) && ownerOf(q) && !formRoleOf(q))
       .sort((a, b) => (b.date || "").localeCompare(a.date || ""))
   );
@@ -333,7 +338,8 @@ function Answers({ items }: { items?: QRItem[] }) {
   );
 }
 function Submission({ qr, q }: { qr: QuestionnaireResponse; q?: Questionnaire }) {
-  const { me, users } = useWorkspace();
+  const users = useWorkspace((s) => s.users),
+    me = useWorkspace((s) => s.me);
   const [edit, toggle] = useState(qr.status === "in-progress" && authorOf(qr) === me);
   const can =
     !!q &&
@@ -504,15 +510,23 @@ export function FormRequest({ issue }: { issue: import("../../src/model").Issue 
     </p>
   );
 }
-function Ask({ q }: { q: Questionnaire }) {
-  const { users } = useWorkspace();
+const Ask = memo(function Ask({ q }: { q: Questionnaire }) {
+  const users = useWorkspace((s) => s.users);
   const [person, pick] = useState(""),
     [busy, wait] = useState(false),
     [failure, fail] = useState("");
   const label = (u: { id: string; name: string }) => u.name + " · " + u.id;
-  const list = Array.from(users.values())
-    .filter((u) => label(u).toLowerCase().includes(person.toLowerCase()))
-    .slice(0, 40);
+  const directory = useMemo(
+    () => Array.from(users.values(), (u) => ({ u, search: label(u).toLowerCase() })),
+    [users]
+  );
+  const needle = person.toLowerCase();
+  const list: {id:string;name:string}[] = [];
+  for (const { u, search } of directory)
+    if (search.includes(needle)) {
+      list.push(u);
+      if (list.length === 40) break;
+    }
   async function send() {
     const id = list.find((u) => label(u) === person)?.id;
     if (!id) return fail("Select a person from the list.");
@@ -557,4 +571,4 @@ function Ask({ q }: { q: Questionnaire }) {
       {failure && <p role="alert">{failure}</p>}
     </details>
   );
-}
+});

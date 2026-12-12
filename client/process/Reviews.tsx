@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { ArrowLeft, ArrowUpRight, Clock3, FileText, Plus, Search } from "lucide-react";
 import { Link, go, notify, useWorkspace } from "../workspace";
 import { all, read, write } from "../api";
@@ -35,9 +35,17 @@ const expired = (r: Issue) => r.status === "poll" && Date.parse(f(r, "deadline")
 function pending(rows: Issue[], r: Issue) {
   return open(r) && !expired(r) ? children(rows, r).filter((x) => x.status === "requested") : [];
 }
-function useQueue(enabled = true) {
-  return useData(enabled ? "queue" : "", async (signal) =>
-    (await all(reviewSearch, signal))
+function useQueue(enabled = true, pageId = "") {
+  return useData(enabled ? "queue" + pageId : "", async (signal) =>
+    (
+      await all(
+        reviewSearch +
+          (pageId ? "&focus=Composition/" + pageId : "") +
+          "&_elements=identifier,code,status,extension,businessStatus,focus,partOf,lastModified,owner,requester,description,authoredOn" +
+          (pageId ? "" : ",note"),
+        signal
+      )
+    )
       .map(taskToIssue)
       .filter((r) => r.tracker === REVIEW)
       .sort((a, b) => b.updated.localeCompare(a.updated))
@@ -67,7 +75,7 @@ export function PageReview({ page }: { page: Page }) {
     !page.draftOf &&
     !page.home;
   const me = useWorkspace((s) => s.me);
-  const { data } = useQueue(enabled);
+  const { data } = useQueue(enabled, page.id);
   if (!enabled) return null;
   const items = roots(data || []).filter((r) => pageIdOf(r) === page.id);
   const track = trackPage(page);
@@ -138,23 +146,24 @@ function Queue({ rows }: { rows: Issue[] }) {
   const [tab, choose] = useState("All"),
     [query, find] = useState(""),
     [kind, setKind] = useState("");
-  const list = roots(rows)
-    .sort((a, b) => Number(open(b)) - Number(open(a)))
-    .filter(
-      (r) =>
-        (!kind || r.type === kind) &&
-        [
-          r.summary,
-          r.key,
-          f(r, "sponsor"),
-          f(r, "question"),
-          stages[r.status],
-          ...children(rows, r).map((x) => role(x.assignee)),
-        ]
-          .join(" ")
-          .toLowerCase()
-          .includes(query.toLowerCase())
-    );
+  const index = useMemo(() => {
+    const headings = roots(rows).sort((a, b) => Number(open(b)) - Number(open(a)));
+    return headings.map((r) => ({
+      r,
+      text: [
+        r.summary,
+        r.key,
+        f(r, "sponsor"),
+        f(r, "question"),
+        stages[r.status],
+        ...children(rows, r).map((x) => role(x.assignee)),
+      ]
+        .join(" ")
+        .toLowerCase(),
+    }));
+  }, [rows]);
+  const needle = query.toLowerCase();
+  const list = index.filter(({ r, text }) => (!kind || r.type === kind) && text.includes(needle)).map((x) => x.r);
   const tabs: Record<string, Issue[]> = {
     All: list,
     "Awaiting me": list.filter(
@@ -197,31 +206,9 @@ function Queue({ rows }: { rows: Issue[] }) {
           ))}
         </select>
       </div>
-      {tabs[tab].map((r) => {
-        const replies = children(rows, r),
-          n = replies.filter((x) => x.status !== "requested").length;
-        return (
-          <Link key={r.id} className="pc-ticket" to={url(r)}>
-            <span className="mono">{r.key}</span>
-            <div>
-              <strong>{title(r)}</strong>
-              <small>
-                {name(r)} · v{f(r, "revision")} · {f(r, "sponsor")}
-              </small>
-            </div>
-            <div>
-              <Status r={r} />
-              {!!replies.length && (
-                <small>
-                  {n} of {replies.length} replies
-                </small>
-              )}
-            </div>
-            <time>{date(r.updated)}</time>
-            <ArrowUpRight size={15} />
-          </Link>
-        );
-      })}
+      {tabs[tab].map((r) => (
+        <Ticket key={r.id} r={r} rows={rows} />
+      ))}
       {!tabs[tab].length && (
         <p className="muted">
           No matching requests. {tab === "Awaiting me" && !me && "Choose a role to see your reviews."}
@@ -230,6 +217,31 @@ function Queue({ rows }: { rows: Issue[] }) {
     </>
   );
 }
+const Ticket = memo(function Ticket({ r, rows }: { r: Issue; rows: Issue[] }) {
+  const replies = children(rows, r),
+    n = replies.filter((x) => x.status !== "requested").length;
+  return (
+    <Link key={r.id} className="pc-ticket" to={url(r)}>
+      <span className="mono">{r.key}</span>
+      <div>
+        <strong>{title(r)}</strong>
+        <small>
+          {name(r)} · v{f(r, "revision")} · {f(r, "sponsor")}
+        </small>
+      </div>
+      <div>
+        <Status r={r} />
+        {!!replies.length && (
+          <small>
+            {n} of {replies.length} replies
+          </small>
+        )}
+      </div>
+      <time>{date(r.updated)}</time>
+      <ArrowUpRight size={15} />
+    </Link>
+  );
+});
 function Detail({ r, rows }: { r: Issue; rows: Issue[] }) {
   const me = useWorkspace((s) => s.me);
   const [busy, wait] = useState(false),
