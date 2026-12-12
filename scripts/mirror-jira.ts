@@ -70,6 +70,12 @@ const CONC = Number(opt("--concurrency") ?? 8);
 const WRITERS = Number(opt("--writers") ?? 4);
 const EXPUNGE_EVERY = Number(opt("--expunge-every") ?? 2000);
 let replaced = 0, replacedTotal = 0;
+/**
+ * --fresh: every issue is written as a first import (its Task, records, comments and Provenance put again),
+ * whatever its stamp, and nothing is deleted. For a server whose earlier import's records and Provenance
+ * were already removed (e.g. by a delete-expunge of the importer's historical times); never on its own.
+ */
+const FRESH = args.includes("--fresh");
 const LIMIT = Number(opt("--limit") ?? 0);
 const KEYS = opt("--keys")?.split(",").map((k) => k.trim().toUpperCase());
 const SECRET = process.env.STOKE_IMPORT_SECRET;
@@ -96,6 +102,8 @@ async function fhir(method: string, path: string, body?: any) {
     const t = await r.text();
     if (r.ok) return t ? JSON.parse(t) : null;
     if (r.status >= 500 && tries < 3) { await Bun.sleep(2000 * (tries + 1)); continue; }
+    // Two transactions in flight deleting one old Provenance (an earlier mirror wrote one for many issues): the loser retries (a transaction is all or nothing).
+    if (r.status === 409 && /HAPI-0550|could not execute batch|HAPI-0389|ResourceVersionConflict/.test(t) && tries < 5) { await Bun.sleep(500 + Math.random() * 1500 * (tries + 1)); continue; }
     throw new Error(`${method} ${path.slice(0, 120)} -> ${r.status} ${t.slice(0, 800)}`);
   }
 }
@@ -246,7 +254,7 @@ async function divergedSince(taskId: string, since: string): Promise<string | un
 // Issues an earlier mirror version wrote are re-imported, unless someone other than the importer changed them in Stoke.
 const changedInStoke = new Map<string, string>();
 {
-  const older = [...serverTasks.values()].filter((t) => stampOf(t).note !== MIRROR_VERSION).map((t) => t.id);
+  const older = [...serverTasks.values()].filter((t) => FRESH || stampOf(t).note !== MIRROR_VERSION).map((t) => t.id);
   let k = 0;
   await Promise.all(Array.from({ length: 12 }, async () => { while (k < older.length) { const id = older[k++]; const why = await divergedSince(id, "1900-01-01T00:00:00Z"); if (why) changedInStoke.set(id, why); } }));
   if (older.length) console.log(`${older.length} issues from an earlier mirror version to re-import; ${changedInStoke.size} changed in Stoke (left alone)`);
@@ -274,9 +282,9 @@ for (const p of projects) {
     if (f.duplicateOf && !allKeys.has(f.duplicateOf)) { dupDropped.push(`${f.key} -> ${f.duplicateOf}`); f.duplicateOf = undefined; }
     const cur = serverTasks.get(f.taskId);
     const st = stampOf(cur);
-    if (cur && st.note === MIRROR_VERSION && st.lastEdited === f.updated) { unchanged++; continue; }
+    if (!FRESH && cur && st.note === MIRROR_VERSION && st.lastEdited === f.updated) { unchanged++; continue; }
     // A refresh replays from where Stoke has the issue; an earlier mirror's snapshot (not replayed) is imported afresh.
-    const refresh = cur && st.note === MIRROR_VERSION;
+    const refresh = !FRESH && cur && st.note === MIRROR_VERSION;
     if (cur && !refresh && changedInStoke.has(f.taskId)) { diverged.push(`${f.key}: ${changedInStoke.get(f.taskId)} (not re-imported)`); continue; }
     if (refresh) {
       const why = await divergedSince(f.taskId, st.lastEdited ?? cur.meta.lastUpdated);
@@ -284,7 +292,7 @@ for (const p of projects) {
     }
     const plan = planIssue(pl, f, refresh ? { from: taskToIssue(cur), since: st.lastEdited } : {});
     plan.problems.forEach(note);
-    jobs.push({ project: p, pl, f, plan, from: refresh ? cur : undefined, space: spaceOf(f), rank: byNum(f.key), replace: Boolean(cur && !refresh) });
+    jobs.push({ project: p, pl, f, plan, from: refresh ? cur : undefined, space: spaceOf(f), rank: byNum(f.key), replace: Boolean(cur && !refresh && !FRESH) });
   }
 }
 console.log(`${jobs.length} issues to write, ${unchanged} unchanged, ${diverged.length} changed in Stoke since their import (left alone), ${newPeople.size} new accounts; planned in ${Date.now() - t0} ms`);
