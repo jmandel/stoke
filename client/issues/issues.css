@@ -386,3 +386,6 @@
 .iq-reviewed-scope{padding:12px 15px;margin-bottom:12px;background:var(--soft);border-radius:6px}
 .iq-reviewed-scope .iq-line,.iq-scope-read .iq-line{flex-wrap:wrap}
 .iq-scope-read h2{margin-top:16px}
+.iq-replay h4 {margin:20px 0 0;font-size:13px}
+.iq-replay summary strong {color:var(--muted);font-weight:500}
+.iq-replay details>div {padding-left:14px;overflow-wrap:anywhere}

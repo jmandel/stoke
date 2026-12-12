@@ -1,3 +1,4 @@
+import { describeStep, issueHistory } from "./history";
 import { Rounds, ReviewContext } from "./Reviews";
 import { groupedReviews, reviewOf } from "../../src/workflow/review";
 import { pageInputs, parseSubmittedPage, isSubmittedVersion, type SubmittedPage } from "../../src/wiki/submission";
@@ -892,27 +893,14 @@ function Discussion({ issue: i }: { issue: Issue }) {
     useWorkspace((s) => s.href),
     location.origin,
   ).searchParams.get("comment");
-  const { data: records } = useData(target + "-records-" + history, async (s) => {
-    if (!history) return [];
+  const { data: records, error: historyError } = useData(history ? target + "-records" : "", async (s) => {
     const [changes, forms] = await Promise.all([
       all("Provenance?target=" + target + "&_count=200", s),
       all("QuestionnaireResponse?subject=" + target + "&_count=200", s),
     ]);
-    return changes.map((r) => {
-      const version = r.target
-        ?.find((x: any) => x.reference?.startsWith(target + "/_history/"))
-        ?.reference?.split("/")
-        .at(-1);
-      const ref = [...(r.entity || []).map((e: any) => e.what), ...(r.target || [])]
-        .find((x) => x?.reference?.startsWith("QuestionnaireResponse/"))
-        ?.reference?.split("/")[1];
-      return {
-        version,
-        label: r.reason?.[0]?.text || r.activity?.text || r.activity?.coding?.[0]?.display,
-        form: forms.find((f) => f.id === ref),
-      };
-    });
+    return issueHistory(target, changes, forms);
   });
+  const tracker = d.trackers.find(t => t.id === i.tracker);
   const { data: value, error } = useData(target + history, (s) =>
     history
       ? all(target + "/_history?_since=1970-01-01T00:00:00Z&_count=100", s)
@@ -1005,11 +993,13 @@ function Discussion({ issue: i }: { issue: Issue }) {
           placeholder="Filter by person, field, or transition"
         />
       )}
+      {history && historyError && <p role="alert">{historyError}</p>}
+      {history && (!value || !records) && !error && !historyError && <p role="status">Loading history…</p>}
       {value?.map((r, n) => {
         if (history) {
           const version = taskToIssue(r),
             prev = value[n + 1] && taskToIssue(value[n + 1]);
-          const event = records?.find((e) => e.version === version.versionId);
+          const event = records?.native.get(version.versionId || "");
           const person = user(d, version.modifiedBy || version.reporter);
           const keys = [
             "summary",
@@ -1036,7 +1026,7 @@ function Discussion({ issue: i }: { issue: Issue }) {
             return [{ label, from, to }];
           });
           const label =
-            (event?.form ? event?.label : undefined) || (!prev ? "Created issue" : changes.map((c) => c.label).join(", ") || "Edited issue");
+            (event?.form ? event?.label : undefined) || (!prev ? (i.id.startsWith("jira-") ? "Imported snapshot" : "Created issue") : changes.map((c) => c.label).join(", ") || "Edited issue");
           if (search && !(person + " " + label + " " + JSON.stringify(changes)).toLowerCase().includes(search.toLowerCase())) return null;
           return (
             <details key={version.versionId}>
@@ -1106,6 +1096,27 @@ function Discussion({ issue: i }: { issue: Issue }) {
           </section>
         );
       })}
+      {history && !!records?.imported.length && (
+        <div className="iq-replay">
+          <h4>Jira workflow history · {records.imported.length}</h4>
+          {records.imported.map(step => {
+            const {action, path} = describeStep(step, tracker);
+            const person = user(d, step.author);
+            if (search && ![person, action, path, step.code, JSON.stringify(step.form.item)].join(" ").toLowerCase().includes(search.toLowerCase())) return null;
+            return (
+              <details key={step.form.id}>
+                <summary>
+                  <b>{action}</b> · {path}
+                  {step.inferred && <strong> · Reconstructed</strong>}
+                  <br />
+                  <small>{person} · {step.form.authored && new Date(step.form.authored).toLocaleString()}</small>
+                </summary>
+                <Answers response={step.form} />
+              </details>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
