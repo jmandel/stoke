@@ -3,13 +3,14 @@ import Forms from "./forms/Forms";
 import React,{useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {Plus,PanelLeft,Search,Menu,Inbox,SquareTerminal,UserRound,X,Check,Ellipsis,CircleAlert} from "lucide-react";
-import {Link,useWorkspace,layer,identify,go,notify} from "./workspace";
+import {Link,useChrome,useWorkspace,layer,identify,go,notify} from "./workspace";
 import {SpaceTree,SpaceLanding,Spaces} from "./Spaces";
 import {Home,useTrail} from "./Home";
-import {Palette} from "./Palette";
+import {Palette,QuickFind,focusFind} from "./Palette";
 import {Auxiliary} from "./Auxiliary";
 import Issues from "./issues/Issues";
 import Wiki from "./wiki/Wiki";
+import {WorkInbox} from "./WorkInbox";
 import Reviews from "./process/Reviews";
 import logo from "../src/logo.svg";
 
@@ -20,9 +21,9 @@ function Masthead(){
   return <header className="masthead">
     <button className="nav-trigger" aria-label="Navigation" onClick={()=>layer("navigation")}><Menu/></button>
     <Link to="/" className="wordmark"><img src={logo} width="31" height="31" alt=""/>Stoke</Link>
-    <nav aria-label="Workspace">{([["Home","/","home"],["Spaces","/spaces","spaces s pages"],["Issues","/issues","issues t browse"],["Reviews","/reviews","reviews"]] as const).map(([label,path,parts])=>
+    <nav aria-label="Workspace">{([["Home","/","home"],["Spaces","/spaces","spaces s pages"],["Issues","/issues","issues t browse"],["Inbox","/inbox","inbox"]] as const).map(([label,path,parts])=>
       <Link key={path} to={path} aria-current={parts.split(" ").includes(selected)?"page":undefined}>{label}</Link>)}</nav>
-    <button className="find-trigger" aria-label="Find in Stoke" onClick={()=>layer("find")}><Search size={16}/><span>Find issues, pages, people…</span><kbd>{navigator.platform.includes("Mac")?"⌘ K":"Ctrl K"}</kbd></button>
+    <QuickFind/>
     <button className="create-trigger" aria-label="Create" onClick={()=>layer("create")}><Plus size={17}/><span>Create</span></button>
     <div className="utilities">
       <span className="demo" title="Local sandbox · all changes stay here">Demo</span>
@@ -34,7 +35,7 @@ function Masthead(){
   </header>;
 }
 function App(){
-  const {path,me,layer:overlay,loading,failure,spaces,activeSpace,notice,collapsed}=useWorkspace();
+  const {path,me,loading,failure,spaces,activeSpace,collapsed}=useWorkspace();
   const isWiki=path.startsWith("/pages/"),isSpace=path.startsWith("/s/");
   const space=spaces.find(s=>s.key===(isSpace?path.split("/")[2]:activeSpace));
   const [width,resize]=useState(Number(localStorage.getItem("stoke.rail"))||277);
@@ -46,9 +47,9 @@ function App(){
     const key=(e:KeyboardEvent)=>{
       if(e.defaultPrevented)return;
       if(document.querySelector("dialog[open],.modal-backdrop,[aria-modal=true]"))return;
-      if(e.key.toLowerCase()==="k"&&(e.ctrlKey||e.metaKey)){e.preventDefault();layer("find");return}
+      if(e.key.toLowerCase()==="k"&&(e.ctrlKey||e.metaKey)){e.preventDefault();focusFind();return}
       if((e.target as HTMLElement)?.closest("textarea,select,input,[contenteditable]")||e.ctrlKey||e.metaKey||e.altKey)return;
-      if(e.key==="/"){e.preventDefault();layer("find")}
+      if(e.key==="/"){e.preventDefault();focusFind()}
       if(e.key==="?")layer("help");
       if(e.key==="[")toggle();
       if(e.key==="c")layer("create");
@@ -58,7 +59,7 @@ function App(){
   const change=(n:number)=>{const w=Math.max(216,Math.min(460,n));resize(w);localStorage.setItem("stoke.rail",String(w))};
   const content=failure?<div className="empty"><p>{failure}</p><button className="button" onClick={()=>useWorkspace.getState().reload()}>Try again</button></div>:loading?<div className="empty"><span className="spinner"/></div>
     :path==="/"?<Home key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
-    :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/reviews"?<Reviews key={me}/>:<Auxiliary key={path+me}/>;
+    :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/inbox"?<WorkInbox key={me} me={me}/>:path==="/reviews"?<Reviews key={me}/>:<Auxiliary key={path+me}/>;
   return <>
     <Masthead/>
     <div className="surface">
@@ -70,8 +71,13 @@ function App(){
       </aside>}
       <main>{content}</main>
     </div>
-    {overlay&&<Palette key={overlay}/>}
-    {notice&&<div role="status" className="toast">{notice.kind==="error"?<CircleAlert size={17}/>:<Check size={17}/>}{notice.message}<button aria-label="Dismiss" onClick={()=>useWorkspace.setState({notice:undefined})}><X size={16}/></button></div>}
   </>;
 }
-createRoot(document.getElementById("root")!).render(<App/>);
+function Overlays(){
+  const {layer:overlay,notice}=useChrome();
+  return <>
+    {overlay&&<Palette key={overlay}/>}
+    {notice&&<div role="status" className="toast">{notice.kind==="error"?<CircleAlert size={17}/>:<Check size={17}/>}{notice.message}<button aria-label="Dismiss" onClick={()=>useChrome.setState({notice:undefined})}><X size={16}/></button></div>}
+  </>;
+}
+createRoot(document.getElementById("root")!).render(<><App/><Overlays/></>);

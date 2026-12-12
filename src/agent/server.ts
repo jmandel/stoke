@@ -139,11 +139,11 @@ export function agentAuth(d: Deps) {
       return;
     }
     // Images: held to the scope of what they belong to (securityContext); a form token uploads none.
-    if (w.type === "Binary") {
+    if (w.type === "Binary" || w.type === "DocumentReference") {
       if (s.kind === "form") throw refuse("it may not upload or delete images");
       const key = s.kind === "space" ? (await d.read(`Group/${s.id}`))?.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value : undefined;
       for (const r of [w.resource, w.current]) {
-        const ref: string = r?.securityContext?.reference ?? "";
+        const ref: string = (w.type === "Binary" ? r?.securityContext?.reference : r?.context?.related?.[0]?.reference) ?? "";
         if (!r) continue;
         const [t, id] = ref.split("/");
         const target = /^[A-Za-z]+\/[A-Za-z0-9.-]{1,64}$/.test(ref) ? await d.read(`${t}/${id}`) : undefined;

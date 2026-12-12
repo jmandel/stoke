@@ -1,0 +1,30 @@
+import React,{useEffect,useState} from "react";
+import {Link,identify,useWorkspace} from "./workspace";
+import {all} from "./api";
+import {actionsOf,ownerSystem} from "../src/blocks/checklist";
+import {IssueRows} from "./issues/Issues";
+
+export function WorkInbox({me}:{me:string}){
+  const [pages,setPages]=useState<any[]>(),[error,setError]=useState("");
+  const revision=useWorkspace(s=>s.revision);
+  useEffect(()=>{
+    if(!me)return;
+    const ac=new AbortController();
+    all("Composition?action-owner-done="+encodeURIComponent(ownerSystem(me)+"|false")+"&status=final,amended&_elements=id,title,extension",ac.signal)
+      .then(setPages).catch(e=>{if(!ac.signal.aborted)setError(e.message)});
+    return ()=>ac.abort();
+  },[me,revision]);
+  const items=pages?.flatMap(p=>actionsOf(p).filter(a=>a.owner===me&&!a.done).map(a=>({...a,page:p})));
+  return <article className="landing home"><h1>Inbox</h1>
+    {!me?<div className="empty"><button className="button" onClick={()=>identify()}>Choose an account to see your assignments</button></div>:<>
+      <section className="pulse"><h2>Open issues assigned to me</h2>
+        <IssueRows query="assignee = currentUser() AND done = false ORDER BY updated DESC" columns={["key","summary","status","updated"]} limit={20}/>
+      </section>
+      <section className="pulse"><h2>Action items on published pages</h2>
+        {error?<p role="alert">{error}</p>:!items?<span className="spinner"/>:items.length?items.map(a=>
+          <p key={a.page.id+a.id}><Link to={"/pages/"+a.page.id}>{a.text}</Link> <small>{a.page.title} {a.due}</small></p>
+        ):<p className="muted">No open page actions assigned to you.</p>}
+      </section>
+    </>}
+  </article>
+}

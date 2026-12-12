@@ -15,13 +15,14 @@ function Handoff({target,close}:{target:AgentTarget;close:()=>void}){
   const [task,setTask]=useState(""),[scope,setScope]=useState(""),[busy,setBusy]=useState(false);
   const [days,ttl]=useState(1);
   const me=useWorkspace(s=>s.me), owner=useWorkspace(s=>s.users.get(me)?.name);
+  const spaces=useWorkspace(s=>s.spaces);
   const label=("Agent · "+target.title).slice(0,60);
   const build=(token?:string)=>target.prompt({origin:location.origin,ownerName:owner,task,scope:scope||undefined,label,token,expires:new Date(Date.now()+days*86400000).toISOString()});
   async function copy(){
     setBusy(true);
     let grant:any;
     try{
-      if(scope&&!me){close();await identify();return}
+      if(scope&&!me){await identify();return}
       if(scope)grant=await request("POST","/auth/agent-tokens",{label,scope,expiresInDays:days});
       const prompt=build(grant?.token);
       if(grant && !prompt.includes(grant.token))throw new Error("This prompt supports read access only");
@@ -40,9 +41,10 @@ function Handoff({target,close}:{target:AgentTarget;close:()=>void}){
       <label>Access<select className="input" value={scope} onChange={e=>setScope(e.target.value)}>
         <option value="">Read only · no token</option>
         {target.scopes.map(x=><option key={x.value} value={x.value}>{x.name}</option>)}
-        {target.scopes.length>0&&<option value="account">My full account</option>}
+        {target.section==="query"&&!target.scopes.length&&spaces.map(s=><option key={s.id} value={"space:"+s.id}>Write in {s.name} ({s.key})</option>)}
+        {(target.scopes.length>0||target.section==="query")&&<option value="account">Write with my full account</option>}
       </select></label>
-      {scope&&<><p>{owner||"An account"} will authorize the agent to {scopeSummary(scope)}. Only share the copied token with a trusted agent.</p>
+      {scope&&<>{target.section==="query"&&<p>Search filters do not limit write access. The grant covers {scope==="account"?"your entire account":"the entire selected space"}.</p>}<p>{owner||"An account"} will authorize the agent to {scopeSummary(scope)}. Only share the copied token with a trusted agent.</p>
         <label>Expires after<select className="input" value={days} onChange={e=>ttl(+e.target.value)}>{[1,7,30].map(n=><option key={n} value={n}>{n} day{n>1?"s":""}</option>)}</select></label></>}
       <details><summary>Read the instructions</summary><pre>{build(scope?"[token created when copied]":undefined)}</pre></details>
       <div className="flex"><Link to="/agents" onClick={close}><KeyRound size={14}/> Agent access</Link><a href="/llms.txt" target="_blank" rel="noreferrer">Guide <ExternalLink size={12}/></a>

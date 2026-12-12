@@ -1,7 +1,7 @@
 import {Avatar} from "./Avatar";
 import React,{useEffect,useState,useRef} from "react";
 import {Search,Plus,ArrowUpRight,ArrowRight,ArrowLeft,LogOut,FilePenLine,ClipboardCheck,ChevronRight,X,SquareTerminal,UserRound,Settings2,BookOpen,KeyRound,Layers,CalendarDays,FileText,ListChecks,HelpCircle,Moon,Sun} from "lucide-react";
-import {useWorkspace,go,layer,selectUser,dismiss,identify,Link} from "./workspace";
+import {useChrome,useWorkspace,go,layer,selectUser,dismiss,identify,Link} from "./workspace";
 import {read} from "./api";
 import {taskToIssue} from "../src/model";
 import {SpaceMark} from "./SpaceMark";
@@ -47,22 +47,15 @@ async function find(q:string,signal:AbortSignal,scope:string):Promise<Entry[]>{
 }
 
 export function Palette(){
-  const {me,users,spaces,trackers,layer:mode,activeSpace,path}=useWorkspace();
-  const [q,type]=useState(""),[at,point]=useState(0),[hits,setHits]=useState<Entry[]>([]),[busy,load]=useState(false);
-  const [scope,narrow]=useState(activeSpace);
+  const {me,users,spaces,trackers,activeSpace,path}=useWorkspace();
+  const [q,type]=useState(""),[at,point]=useState(0);
+  const mode=useChrome(s=>s.layer);
   const user=users.get(me);
   const ref=useRef<HTMLDialogElement>(null);
-  const isSearch=mode==="find"||mode==="account"||mode==="spaces";
-  useEffect(()=>{
-    const dlg=ref.current!;dlg.showModal();return ()=>dlg.close();
+  const isSearch=mode==="account"||mode==="spaces";
+  React.useLayoutEffect(()=>{
+    const dlg=ref.current!;dlg.showModal();dlg.querySelector("input")?.focus();return ()=>dlg.close();
   },[]);
-  useEffect(()=>{
-    point(0);setHits([]);
-    if(mode!=="find"||!q.trim()){load(false);return}
-    load(true);const ctrl=new AbortController();
-    const timer=setTimeout(()=>find(q.trim(),ctrl.signal,scope).then(r=>{if(!ctrl.signal.aborted){setHits(r);load(false)}}),140);
-    return ()=>{clearTimeout(timer);ctrl.abort()};
-  },[q,mode,scope]);
   const matches=(s:string)=>s.toLowerCase().includes(q.toLowerCase());
   const links=spaces.filter(s=>matches(s.name+" "+s.key)).map(s=>item(s.name,"/s/"+s.key,s.key,<SpaceMark code={s.key}/>));
   const s=spaces.find(x=>x.key===activeSpace);
@@ -70,22 +63,21 @@ export function Palette(){
   const t=path.match(/^\/t\/([^/]+)/)?.[1];
   const signIn={title:"Choose account",icon:<UserRound/>,run:()=>layer("account")};
   const theme=document.documentElement.dataset.theme;
-  const entries:Entry[]=mode==="account"?[...users.values()].filter(u=>matches(u.name+" "+u.id+" "+(u.login||""))).sort((a,b)=>{
+  const people=React.useMemo(()=>mode==="account"?[...users.values()].filter(u=>matches(u.name+" "+u.id+" "+(u.login||""))).sort((a,b)=>{
     if(q.trim()){
       const rank=(u:typeof a)=>[u.login,u.id.replace(/^(cf|jira)-/,""),u.name].reduce((n,v)=>Math.min(n,!v?3:v.toLowerCase()===q.toLowerCase()?0:v.toLowerCase().startsWith(q.toLowerCase())?1:2),3);
       return rank(a)-rank(b)||Number(a.name.endsWith("-bot"))-Number(b.name.endsWith("-bot"))||a.name.localeCompare(b.name);
     }
-    const order=(id:string)=>["u-you","ballot-chair","ballot-alex","ballot-sam","ballot-maya"].indexOf(id);
+    const order=(id:string)=>["u-you"].indexOf(id);
     return (order(a.id)+1||99)-(order(b.id)+1||99)||a.name.localeCompare(b.name);
-  }).slice(0,60).map(u=>({title:u.name,detail:u.login?"@"+u.login:u.id.replace(/^(cf|jira)-/,""),icon:<Avatar user={u}/>,run:()=>selectUser(u.id)})):
-    mode==="spaces"?links:
-    mode==="find"?q.trim()?hits:[...links,...trackers.map(t=>item(t.name,"/t/"+t.key,t.key,<ListChecks/>))]:
+  }).slice(0,25).map(u=>({title:u.name,detail:u.login?"@"+u.login:u.id.replace(/^(cf|jira)-/,""),icon:<Avatar user={u}/>,run:()=>selectUser(u.id)})):
+    [],[users,q,mode]);
+  const entries:Entry[]=mode==="account"?people:mode==="spaces"?links:
     mode==="create"?[
       item("Issue",t?"/issues/new?tracker="+t:"/issues/new"+arg,t||s?.key,<ListChecks/>),
       item("Page","/pages/new"+arg,s?.name,<FileText/>),
       item("Meeting minutes","/pages/new"+arg+(s?"&":"?")+"minutes",s?.name,<CalendarDays/>),
       item("Form","/forms/new"+arg,s?.name,<FilePenLine/>),
-      item("Review request","/reviews",undefined,<ClipboardCheck/>),
     ]:mode==="profile"?[
       ...(user?[item(user.name,"/people/"+me,"My profile",<UserRound/>),{...signIn,title:"Switch account"}]:[signIn]),
       item("Agent access","/agents",undefined,<KeyRound/>),
@@ -93,10 +85,10 @@ export function Palette(){
       {title:"Keyboard shortcuts",icon:<HelpCircle/>,run:()=>layer("help")},
       ...(me?[{title:"Sign out",icon:<LogOut/>,run:()=>selectUser("")}]:[]),
     ]:mode==="help"?[
-      {title:"Find anything",detail:"Ctrl / ⌘ K",run:()=>layer("find")},{title:"Create",detail:"C",run:()=>layer("create")},
+      {title:"Find anything",detail:"Ctrl / ⌘ K",run:()=>{dismiss();requestAnimationFrame(focusFind)}},{title:"Create",detail:"C",run:()=>layer("create")},
       {title:"Toggle page tree",detail:"[",run:()=>{useWorkspace.setState(x=>({collapsed:!x.collapsed}));dismiss()}},
       {title:"Agent guide",external:"/llms.txt",icon:<SquareTerminal/>},item("Agent access","/agents",undefined,<KeyRound/>)
-    ]:[item("Home","/"),item("Spaces","/spaces"),item("Issues","/issues"),item("Reviews","/reviews"),item("Agent access","/agents")];
+    ]:[item("Home","/"),item("Spaces","/spaces"),item("Issues","/issues"),item("Inbox","/inbox"),item("Agent access","/agents")];
   const pick=async(entry?:Entry)=>{
     if(!entry)return;
     if(entry.run)return entry.run();
@@ -116,12 +108,78 @@ export function Palette(){
     <div className="palette-content">
       <header><h2>{title}</h2><button className="icon-button push" aria-label="Close" onClick={dismiss}><X size={17}/></button></header>
       {mode==="account"&&<p className="muted">Simulate a participant here. Changes stay in this local demo.</p>}
-      {isSearch&&<div className="find-field"><Search size={16}/><input autoFocus spellCheck={false} type="search" placeholder={mode==="find"?"Issue key, phrase, person or legacy URL":"Search by name"} value={q} onChange={e=>type(e.target.value)}/>{busy&&<span className="spinner"/>}</div>}
-      {mode==="find"&&scope&&<button className="button small" onClick={()=>narrow("")}>Within {scope} <X size={14}/></button>}
+      {isSearch&&<div className="find-field"><Search size={16}/><input autoFocus spellCheck={false} type="search" placeholder={"Search by name"} value={q} onChange={e=>{type(e.target.value);point(0)}}/></div>}
       <div className="palette-list">{entries.map((x,i)=><button key={i} className="palette-option" data-active={at===i} onMouseMove={()=>point(i)} onClick={()=>pick(x)}>
         {x.icon||icon}<span>{x.title}</span><small>{x.detail}</small></button>)}
-        {!busy&&!entries.length&&<p className="muted">No matches</p>}</div>
+        {!entries.length&&<p className="muted">No matches</p>}</div>
       {mode==="navigation"&&s&&<SpaceTree space={s}/>}
     </div>
   </dialog>
+}
+
+export function focusFind(){
+  const el=document.querySelector<HTMLInputElement>("#global-find");
+  el?.focus();el?.select();
+}
+export function QuickFind(){
+  const input=useRef<HTMLInputElement>(null);
+  const pending=useRef<AbortController|null>(null);
+  const [open,show]=useState(false),[at,point]=useState(0);
+  const [result,display]=useState<{q:string;hits:Entry[]}>({q:"",hits:[]});
+  const [busy,load]=useState(false);
+  const href=useWorkspace(s=>s.href);
+  const spaces=useWorkspace(s=>s.spaces),trackers=useWorkspace(s=>s.trackers);
+  const shortcuts=React.useMemo(()=>[
+    ...trackers.map(t=>item(t.name,"/t/"+t.key,t.key,<ListChecks/>)),
+    ...spaces.map(s=>item(s.name,"/s/"+s.key,s.key,<SpaceMark code={s.key}/>))
+  ].slice(0,12),[spaces,trackers]);
+  const entries=result.q?result.hits:shortcuts;
+  function close(){
+    pending.current?.abort();show(false);input.current?.blur();
+  }
+  useEffect(()=>{close();if(input.current)input.current.value="";return ()=>pending.current?.abort()},[href]);
+  function search(now=false){
+    pending.current?.abort();
+    const ctrl=pending.current=new AbortController();
+    const q=input.current!.value.trim();
+    point(0);load(!!q);
+    if(!q){display({q,hits:[]});return}
+    const timer=setTimeout(async()=>{
+      const hits=await find(q,ctrl.signal,"");
+      if(ctrl.signal.aborted)return;
+      if(now&&hits[0]?.to){close();go(hits[0].to);return}
+      display({q,hits});load(false);
+    },now?0:270);
+    ctrl.signal.addEventListener("abort",()=>clearTimeout(timer),{once:true});
+  }
+  return <div className="find-trigger" onClick={()=>input.current?.focus()}>
+    <Search size={16}/>
+    <input id="global-find" ref={input} role="combobox" aria-label="Find in Stoke" type="search" autoComplete="off" spellCheck={false}
+      placeholder="Find issues, pages, people…" aria-expanded={open} aria-controls="matches" aria-autocomplete="list"
+      aria-activedescendant={open&&!busy&&entries[at]?"match-"+at:undefined}
+      onFocus={()=>{show(true);search()}} onBlur={close} onInput={()=>search()}
+      onKeyDown={e=>{
+        if(e.nativeEvent.isComposing)return;
+        if(e.key==="Escape"){e.preventDefault();close()}
+        if(e.key==="Enter"){
+          e.preventDefault();
+          const q=e.currentTarget.value.trim();
+          const key=q.match(/^(?:https?:\/\/[^/]+\/browse\/)?([a-z][a-z0-9]*-\d+)(?:[?#].*)?$/i)?.[1];
+          if(key&&(busy||at===0)){close();go("/browse/"+key.toUpperCase());return}
+          if(busy||result.q!==q){search(true);return}
+          const to=entries[at]?.to;if(to){close();go(to)}
+        }
+        if(!busy&&entries.length&&["ArrowUp","ArrowDown"].includes(e.key)){
+          e.preventDefault();const n=(at+(e.key==="ArrowDown"?1:-1)+entries.length)%entries.length;
+          point(n);document.getElementById("match-"+n)?.scrollIntoView({block:"nearest"});
+        }
+      }}/>
+    <kbd>{navigator.platform.includes("Mac")?"⌘ K":"Ctrl K"}</kbd>
+    {open&&<div className="jump-options" id="matches" role="listbox" onMouseDown={e=>e.preventDefault()} onClick={e=>e.stopPropagation()}>
+      {busy?<p role="status">Searching…</p>:!entries.length?<p>No matches</p>:entries.map((x,i)=>
+        <Link key={i} id={"match-"+i} role="option" aria-selected={at===i} className="palette-option" data-active={at===i} to={x.to!} onClick={close}>
+          {x.icon}<span>{x.title}</span><small>{x.detail}</small>
+        </Link>)}
+    </div>}
+  </div>
 }

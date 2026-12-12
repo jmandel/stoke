@@ -7,18 +7,18 @@ import { setLiveEnabled,setLiveIdentity } from "../src/live/client";
 import { setPresenceIdentity } from "../src/live/presenceClient";
 import { preferenceId, pinsOf, pinResource } from "../src/preferenceModel";
 
-type Layer="account"|"find"|"create"|"profile"|"navigation"|"spaces"|"help";
+type Layer="account"|"create"|"profile"|"navigation"|"spaces"|"help";
 interface State{
   me:string; path:string; href:string; spaces:Space[]; trackers:Tracker[]; workflows:Workflow[]; fieldSets:FieldSet[]; users:Map<string,User>;
   loading:boolean; failure:string; revision:number; refresh:()=>void; reload:()=>Promise<void>;
   activeSpace:string; focusSpace:(key:string)=>void;
-  layer?:Layer; notice?:{message:string; kind:string};
+
   pins:string[]; collapsed:boolean;
 }
 const route=()=>({path:location.pathname,href:location.pathname+location.search});
 export const useWorkspace=create<State>((set,get)=>({
   ...route(), me:localStorage.getItem("stoke.person")||"", spaces:[],users:new Map(),trackers:[],workflows:[],fieldSets:[],
-  activeSpace:"",focusSpace:activeSpace=>set({activeSpace}),pins:[],collapsed:false,
+  activeSpace:"",focusSpace:activeSpace=>{if(get().activeSpace!==activeSpace)set({activeSpace})},pins:[],collapsed:false,
   loading:true,failure:"",revision:0, refresh:()=>set(s=>({revision:s.revision+1})),
   async reload(){
     try {
@@ -31,7 +31,8 @@ export const useWorkspace=create<State>((set,get)=>({
     } catch(e:any){set({loading:false,failure:e.message})}
   }
 }));
-export const layer=(layer?:Layer)=>useWorkspace.setState({layer});
+export const useChrome=create<{layer?:Layer;notice?:{message:string;kind:string}}>(()=>({}));
+export const layer=(layer?:Layer)=>useChrome.setState({layer});
 let awaiting:((id:string)=>void)[]=[];
 export async function identify():Promise<string>{
   if(useWorkspace.getState().me)return useWorkspace.getState().me;
@@ -43,9 +44,9 @@ export function dismiss(){
   awaiting.splice(0).forEach(done=>done(""));
 }
 export function selectUser(me:string) {
-  setActingAs(me);setLiveIdentity(me);setLiveEnabled(true);setPresenceIdentity(me,true);
+  layer(); setActingAs(me);setLiveIdentity(me);setLiveEnabled(true);setPresenceIdentity(me,true);
   localStorage.setItem("stoke.person",me);
-  useWorkspace.setState({me,pins:[],layer:undefined});
+  useWorkspace.setState({me,pins:[]});
   awaiting.splice(0).forEach(done=>done(me));
   if(me) void loadPins(me);
 }
@@ -69,8 +70,8 @@ export async function pin(key:string) {
 }
 let timer:ReturnType<typeof setTimeout>;
 export function notify(message:string,kind:"success"|"error"="success"){
-  clearTimeout(timer);useWorkspace.setState({notice:{message,kind}});
-  timer=setTimeout(()=>useWorkspace.setState({notice:undefined}),4500);
+  clearTimeout(timer);useChrome.setState({notice:{message,kind}});
+  timer=setTimeout(()=>useChrome.setState({notice:undefined}),4500);
 }
 function sync(){
   const next=route();

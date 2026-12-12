@@ -75,14 +75,14 @@ export function Home(){
   return <article className="landing home">
     <header className="heading"><div><div className="eyebrow">{Intl.DateTimeFormat("en-US",{weekday:"long",month:"long",day:"numeric"}).format(new Date())}</div>
       <h1>{account?"My work":"HL7 workspace"}</h1></div>
-      <div className="push flex"><Link to="/reviews" className="button"><ClipboardCheck size={16}/>Reviews</Link><AgentButton target={aboutTarget()}/></div>
+      <div className="push flex"><AgentButton target={aboutTarget()}/></div>
     </header>
     <div className="home-grid">
       <div>
         {recent.length>0&&<Journal title="Pick up where you left off" items={recent.slice(0,4)} icon={<History size={16}/>}/>}
         <section className="pulse">
           <div className="heading"><h2>Issues</h2><Link to="/issues" className="text-link">Open navigator <ArrowUpRight size={14}/></Link></div>
-          <div className="tabs">{Object.keys(views).map(x=><button key={x} onClick={()=>setMode(x)} aria-selected={x===mode}>{x}</button>)}</div>
+          {me&&<div className="tabs">{Object.keys(views).map(x=><button key={x} onClick={()=>setMode(x)} aria-selected={x===mode}>{x}</button>)}</div>}
           <IssueRows query={views[mode]} columns={["key","summary","status","updated"]} limit={8}/>
         </section>
         <Journal title="Recently published" items={rows.slice(0,6)} icon={<FileText size={16}/>}/>
