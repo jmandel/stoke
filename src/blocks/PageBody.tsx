@@ -4,7 +4,8 @@
 // so a page costs a fixed few searches, and lists refetch when what they show changes (one
 // site-activity Subscription for the tab, filtered by kind).
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fhir } from "../fhir";
+import { fhir, searchAll } from "../fhir";
+import { leanPagesQuery } from "../wiki/api";
 import { Link, navigate } from "../router";
 import { attempt, getState, requireAccount, useStore } from "../store";
 import { Avatar, Markdown, Spinner, fmtDate } from "../ui";
@@ -102,8 +103,10 @@ const titleLoads = new Map<string, { at: number; p: Promise<Map<string, string>>
 function loadTitles(spaceId: string): Promise<Map<string, string>> {
   const c = titleLoads.get(spaceId);
   if (c && Date.now() - c.at < 5_000) return c.p;
-  const p = fhir("GET", `Composition?subject=Group/${spaceId}&status=final,amended&_elements=id,title&_count=500`, undefined, {}, true)
-    .then((b: any) => new Map<string, string>((b.entry || []).map((x: any) => [String(x.resource.title ?? "").toLowerCase(), x.resource.id])));
+  // Every page of the space (a ported space has more than one page of 500).
+  // The same search as the space's page list (src/wiki/api.ts), so the two share one answer.
+  const p = searchAll(leanPagesQuery([spaceId]), true)
+    .then((rs) => new Map<string, string>(rs.map((r: any) => [String(r.title ?? "").toLowerCase(), r.id])));
   titleLoads.set(spaceId, { at: Date.now(), p });
   p.catch(() => titleLoads.delete(spaceId));
   return p;
