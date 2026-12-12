@@ -1,3 +1,23 @@
+# Shared workflows; every transition a form (Dec 2026)
+
+Design: docs/workflows.md. Josh's decision: shared workflow definitions (as Jira shares workflows), every transition a FHIR Questionnaire with SDC, a clean break (one migration, no shims). Correction (Josh): HL7 Jira is mirrored live, its history replayed as Stoke transitions; the read-only flag is gone.
+
+| Thread | Status |
+|---|---|
+| Model: workflow, field set and tracker Basics (tracker → workflow + field set + source); transitions with from, to, who (anyone / members / leads), form, fixed resolution, clears; transition records (QuestionnaireResponse with transition-record); fields as a shared field set (a Task profile per field set does not work in HAPI: re-slicing fails `$snapshot`, the key discriminator fails `$validate`) | done |
+| SDC with fhirpath.js in browser and proxy: launchContext (%issue, %user, %space), variable, initialExpression, calculatedExpression, enableWhenExpression, answerExpression, definition-based extraction, `$populate` | done; unit tests `src/workflow/*.test.ts` |
+| Proxy: `$transition`, `$create`, `$populate`, `$update-workflow` (state mapping); direct changes of state, resolution, resolved time and locked fields refused; plain POST Task refused; workflow, field set and form rules; import credential (`STOKE_IMPORT_SECRET`: past times, own keys, mirrored definitions) | done; test-proxy 695 checks pass, `scripts/test-workflows.ts` 18/18 stories (dev mode, test HAPI) |
+| Templates: Basic, Connectathon track, FHIR specification feedback (derived from HL7 documents and the snapshot; no change history in it), HTA, UTG proposal | done |
+| `scripts/migrate-workflows.ts` | done; rehearsed on the Dec 12 production dump: 73 resources in 1 s (5 field sets and workflows, 48 forms, SIA on Connectathon track, 16 issues; In Review → In progress for 4); second run writes nothing; smoke test all pages ok; a Start transition and a refused status PATCH on the copy |
+| Conformance: workflow and field-set profiles, workflow/transition/record extensions, transition and launch-context code systems, SearchParameters tracker-workflow, tracker-field-set, transition | done |
+| UI: transition buttons, transition dialog (pre-filled, live validation), board moves open the form, History with answers, `/workflows` admin with the form builder (SDC expressions), Create through the Create form | done; screenshots `~/hobby/.agent-scratch/workflows/shots/`; smoke test all pages ok |
+| Jira replay and bulk import (`scripts/mirror-jira.ts`, `src/workflow/replay.ts`): replay through the proxy with the import credential, bulk to HAPI, same resources (`scripts/test-replay.ts`, 18 of 18); resumable; unmirrored links dropped and counted; restricted issues never written; refresh replays what changed and reports issues also changed in Stoke | done on the June snapshot (synthesised histories: no changelogs in it); bulk all FHIR 902 s, replay 35 issues/s (docs/workflows.md) |
+| Real Jira histories: exporter with `expand=changelog` and every raw response kept compressed (`.scratch-workflows/fcs/jira/export-history.ts` in the worktree, on a scratch copy of fhir-community-search; cookies in memory from Josh's browser over CDP, 2 req/s, stops on a challenge, restricted issues stripped to keys) | blocked: the run against jira.hl7.org was refused by the permission check and needs Josh's explicit approval; a one-page probe matched what replay reads |
+| Confluence port: read-restricted pages (own or inherited) never ported, an export without restriction data refused, earlier-ported restricted pages deleted | done in `port-confluence.ts`; the re-port of stoke-port needs a re-export with `restrictions.read` (confluence.hl7.org refuses scripted requests) |
+| Open: Published with a no-change disposition (55), Applied with Retracted (10) and dispositions in Submitted or Waiting (~40) have no path in the FHIR workflow; Propose disposition always lands in Triaged; PSS has no workflow until its data is exported; who may make FHIR transitions is "members" of the issue's space, not Jira's work-group roles | open |
+| Production: deploy the app; `bun scripts/conformance.ts http://localhost:8080/fhir`; `bun scripts/migrate-workflows.ts http://localhost:8080/fhir --dry-run`, then without; `conformance.ts` again; restart the app (read cache) | open (coordinator) |
+
+
 # Trackers, separate from spaces; HL7 Jira mirror (Dec 2026)
 
 Design: docs/fhir-design.md "Trackers and spaces", docs/workspace-design.md "Trackers". Josh's decision: a clean break (no defaults that make the new model act like the old, no shims; one migration, old code deleted).

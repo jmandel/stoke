@@ -261,12 +261,14 @@ async function run() {
     r = await move(c.id, "resolve-change", { as: P.member, values: { resolution: "persuasive", changecategory: "Correction", changeimpact: "Non-substantive" },
       edit: (qr) => qr.item!.push({ linkId: "resolutiondescription-required", answer: [{ valueString: "not asked for Persuasive" }] }) });
     status("An answer to an item enableWhen hides (the required description for Persuasive) is refused, naming it", r, 422, /“Resolution Description” is not asked with these answers; leave it out/);
-    r = await move(c.id, "resolve-change", { as: P.member, values: { resolution: "persuasive" } });
-    status("Change Category and Change Impact are required for a change disposition", r, 422, /Change Category” is required.*Change Impact” is required/);
     r = await move(c.id, "resolve-change", { as: P.member, values: { changecategory: "Correction", changeimpact: "Non-substantive" },
       edit: (qr) => qr.item!.unshift({ linkId: "resolution", answer: [{ valueCoding: { system: CS_RESOLUTION, code: "not-persuasive" } }] }) });
     status("A no-change disposition is not a choice of Resolve (change required)", r, 422, /not one of the choices/);
     inState.set("triaged", c.id);
+    // Change Category and Impact are asked for change dispositions but optional: HL7 Jira has 2,318 and 3,239 resolved issues without them.
+    const d = await triaged("Technical correction approved without category", "FHIR Infrastructure");
+    r = await move(d.id, "resolve-change", { as: P.member, values: { resolution: "persuasive" } });
+    status("Change Category and Change Impact may be left empty (as in HL7 Jira)", r, 200);
   });
 
   await story("Resolve no change: each disposition (FHIR-54043 Consent.subject)", async () => {

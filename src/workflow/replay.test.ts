@@ -61,14 +61,14 @@ describe("synthesised history (no changelog)", () => {
     expect(sim.result!.links).toEqual([{ type: "duplicates", target: "jira-fhir-90001" }]);
   });
   test("A required item Jira did not require is waived and named", () => {
-    const { f, sim } = run({ ...base, key: "FHIR-90004", status: "Published", resolution: "Persuasive", updated_at: "2025-06-01T10:00:00.000+0000", resolved_at: "2025-05-01T10:00:00.000+0000", applied_for_version: ["R5"] });
+    const { f, sim } = run({ ...base, key: "FHIR-90004", status: "Published", resolution: "Persuasive", updated_at: "2025-06-01T10:00:00.000+0000", resolved_at: "2025-05-01T10:00:00.000+0000" });
     expect(endDiff(sim.result, f)).toEqual([]);
-    const resolve = sim.resources.find((r) => r.resourceType === "Provenance" && r.activity.coding[0].code === "resolve-change");
-    expect(resolve.reason[0].text).toContain("imported without Change Category, Change Impact, which the source did not require");
+    const apply = sim.resources.find((r) => r.resourceType === "Provenance" && r.activity.coding[0].code === "apply");
+    expect(apply.reason[0].text).toContain("imported without Applied for Version, which the source did not require");
   });
   test("A combination the workflow does not allow is reported, not forced", () => {
-    const { plan } = run({ ...base, key: "FHIR-90005", status: "Deferred", resolution: "Not Persuasive", updated_at: "2025-06-01T10:00:00.000+0000" });
-    expect(plan.problems).toEqual(["no allowed path Submitted -> Deferred (not-persuasive)"]);
+    const { plan } = run({ ...base, key: "FHIR-90005", status: "Published", resolution: "Not Persuasive", updated_at: "2025-06-01T10:00:00.000+0000" });
+    expect(plan.problems).toEqual(["no allowed path Submitted -> Published (not-persuasive)"]);
   });
 });
 

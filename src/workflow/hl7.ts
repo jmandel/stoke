@@ -121,7 +121,7 @@ const dispositionItems = (codes: string[], withChange: boolean) => [
     enableWhen: `${answer("resolution")}.where(code in ${inList(NOT_PERSUASIVE)}).exists()`, help: "Required for Not Persuasive dispositions: why, for the submitter." }),
   item("resolutiondescription", "Resolution Description", "text", { fills: "field:resolutiondescription", initial: issueField("resolutiondescription"),
     enableWhen: `${answer("resolution")}.where(code in ${inList(NOT_PERSUASIVE)}).exists().not()` }),
-  ...(withChange ? [fieldItem(F.changecategory, { required: true, enableWhen: changeChosen }), fieldItem(F.changeimpact, { required: true, enableWhen: changeChosen }), fieldItem(F.appliedforversion, { enableWhen: changeChosen })] : []),
+  ...(withChange ? [fieldItem(F.changecategory, { enableWhen: changeChosen }), fieldItem(F.changeimpact, { enableWhen: changeChosen }), fieldItem(F.appliedforversion, { enableWhen: changeChosen })] : []),
 ];
 
 const FHIR_KEY = "fhir-feedback";
@@ -149,8 +149,10 @@ const fhirTransitions = [
   T("resolve-no-change", "Resolve: no change", OPEN, "resolved-no-change", "members", [...dispositionItems(NO_CHANGE_ALL, false), ...voteItems(), noteItem()],
     { title: "Resolve (no change)" }),
   T("defer", "Defer", [...OPEN, "resolved-change-required", "applied"], "deferred", "members", [
+    // Jira's data: Deferred is Considered for Future Use (369), sometimes Not Persuasive (23) or Retracted (2).
+    item("resolution", "Resolution", "choice", { required: true, fills: "Task.statusReason", options: options(["considered-for-future-use", "not-persuasive", "retracted"]), initial: "'considered-for-future-use'" }),
     item("resolutiondescription", "Resolution Description", "text", { fills: "field:resolutiondescription", initial: issueField("resolutiondescription") }), ...voteItems(), noteItem(),
-  ], { resolution: "considered-for-future-use", description: "Considered for future use (FMG re-dispositions unapplied changes this way after a publication)." }),
+  ], { description: "Considered for future use (FMG re-dispositions unapplied changes this way after a publication)." }),
   T("duplicate", "Duplicate", [...OPEN, "resolved-change-required", "resolved-no-change", "applied", "deferred"], "duplicate", "anyone", [
     item("duplicateof", "Duplicate of", "reference", { required: true, fills: "Task.extension:issueLink", linkType: "duplicates", help: "The issue key, e.g. FHIR-12345." }),
     // Jira keeps an earlier disposition on a duplicate; a fresh one is resolved Duplicate.
