@@ -121,3 +121,7 @@ export function csv(issues: Issue[], columns: string[], d: Directory, labels: Re
     )
     .join("\r\n");
 }
+
+export const ballotQuery = (key: string) =>
+  "tracker = FHIR AND selectedballot = " + JSON.stringify(key) + " ORDER BY updated DESC";
+export const ballotFields = ["key", "summary", "status", "field:workgroup", "field:specification", "updated"];

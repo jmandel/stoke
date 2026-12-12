@@ -86,6 +86,7 @@ case "${1:-}" in
     bun scripts/demo-workflows.ts
     # Resolve page links after the complete set of tracker keys and accounts is known.
     bun scripts/port-confluence.ts "$hapi" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages-linked.json"
+    bun scripts/seed-ballot.ts
     bun scripts/seed-profile.ts
     bun scripts/seed-requests.ts
     verify

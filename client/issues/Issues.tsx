@@ -1,3 +1,4 @@
+import { Ballots } from "../process/Ballots";
 import { useShallow } from "zustand/react/shallow";
 import { useDirectory } from "./useDirectory";
 import { memo, useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -234,6 +235,7 @@ async function copy(path: string) {
 export function Issues() {
   const { path, href, me, loading } = useWorkspace(useShallow(({ path, href, me, loading }) => ({ path, href, me, loading })));
   if (loading) return <div className="spinner" />;
+  if (path === "/t/BALLOT") return <Ballots/>;
   if (path.startsWith("/browse/")) return <Detail key={path + me} code={path.slice(8)} />;
   if (path === "/issues/new") return <CreateIssue key={me + href} />;
   const params = new URL(href, location.origin).searchParams;
@@ -479,6 +481,7 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
         </Link>
       ))}
       <p className="eyebrow">Trackers</p>
+      <Link to="/t/BALLOT"><b>BALLOT</b><span>Balloting</span></Link>
       {[...trackers]
         .sort((a, b) => a.key.localeCompare(b.key))
         .map((t) => (

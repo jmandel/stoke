@@ -1,3 +1,4 @@
+import {protectedBallot} from "../../src/ballot/model";
 import { launch, match } from "./context";
 import { useState, useMemo, memo } from "react";
 import { ArrowLeft, ClipboardList, Copy, Download, Plus, Settings2 } from "lucide-react";
@@ -201,11 +202,11 @@ function Directory() {
   const { data, error } = useData("forms", async (signal) =>
     (
       await all<Questionnaire>(
-        "Questionnaire?_count=200&_sort=_id&_elements=title,publisher,extension,status,version,useContext,date",
+        "Questionnaire?_count=200&_sort=_id&_elements=url,meta,title,publisher,extension,status,version,useContext,date",
         signal
       )
     )
-      .filter((q) => !workflow(q) && ownerOf(q) && !formRoleOf(q))
+      .filter((q) => !protectedBallot(q) && !workflow(q) && ownerOf(q) && !formRoleOf(q))
       .sort((a, b) => (b.date || "").localeCompare(a.date || ""))
   );
   const list = data?.filter(

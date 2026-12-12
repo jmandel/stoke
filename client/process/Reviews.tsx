@@ -1,10 +1,10 @@
-import { ArrowUpRight, Files, Users, Search } from "lucide-react";
-import { useState } from "react";
+import { ArrowUpRight, Files, Users } from "lucide-react";
+import { useEffect } from "react";
 import { Link, useWorkspace, go } from "../workspace";
 import { IssueRows } from "../issues/Issues";
 import { compile, requestPath, viewPath } from "../issues/query";
-import { ballotQuery, ballotFields } from "./Ballot";
-import {useData} from "../useData";
+import { ballotQuery, ballotFields } from "../issues/query";
+import { useData } from "../useData";
 import { Wait } from "./common";
 import { all, read } from "../api";
 import { taskToIssue } from "../../src/model";
@@ -46,20 +46,23 @@ export default function Reviews() {
   const key = params.get("ballot") || "";
   const ballot = selected === "ballots";
   const tab = filters.find((f) => f.id === selected) || filters[0];
-  const [draft, setDraft] = useState("");
-  const { data: pages } = useData("review-documents", async (signal) => {
+  useEffect(() => {
+    if (ballot) go(/^BALLOT-\d+$/.test(key) ? viewPath(ballotQuery(key), ballotFields) : "/t/BALLOT", true);
+  }, [ballot, key]);
+  const { data: pages } = useData(ballot ? "" : "review-documents", async (signal) => {
     const ids = resources.flatMap(([, ids]) => ids.map((id) => "cf-" + id));
     const list = await all<{ id: string; title: string }>(
       "Composition?_id=" + ids.join(",") + "&_elements=title&_count=20",
-      signal
+      signal,
     );
     return new Map(list.map((p) => [p.id, p.title]));
   });
+  if (ballot) return null;
   return (
     <div className="pc-screen">
       <div className="eyebrow">HL7</div>
       <div className="pc-top">
-        <h1>Reviews</h1>
+        <h1>PSS reviews</h1>
         <Link className="button small" to="/t/PSS">
           PSS tracker <ArrowUpRight size={14} />
         </Link>
@@ -76,67 +79,17 @@ export default function Reviews() {
                 {t.label}
               </Link>
             ))}
-            <Link to="/reviews?view=ballots" aria-current={ballot ? "page" : undefined}>
-              Ballot feedback
-            </Link>
           </nav>
-          {ballot ? (
-            <>
-              <p className="muted">
-                Find FHIR issues by their Selected Ballot key. Open the issue to review its disposition and link to
-                the original ballot in Jira.
-              </p>
-              <form
-                className="pc-strip"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  go("/reviews?view=ballots&ballot=" + draft.trim().toUpperCase());
-                }}
-              >
-                <input
-                  className="input"
-                  required
-                  pattern="[Bb][Aa][Ll][Ll][Oo][Tt]-[0-9]+"
-                  aria-label="Ballot issue key"
-                  placeholder="BALLOT-100344"
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                />
-                <button className="button primary">
-                  <Search size={15} />
-                  Find feedback
-                </button>
-              </form>
-              {/^BALLOT-\d+$/.test(key) ? (
-                <>
-                  <h2 className="mono">{key}</h2>
-                  <IssueRows key={key} query={ballotQuery(key)} columns={ballotFields.slice(0, 4)} limit={12} />
-                </>
-              ) : (
-                <>
-                  <h2>US Quality Core</h2>
-                  {["BALLOT-100344", "BALLOT-100124"].map((k) => (
-                    <Link key={k} className="pc-resource" to={"/reviews?view=ballots&ballot=" + k}>
-                      <span className="mono">{k}</span> <ArrowUpRight size={14} />
-                    </Link>
-                  ))}
-                </>
-              )}
-            </>
+          <p className="muted">{tab.description}</p>
+          {tab.id === "approvals" ? (
+            <Approvals />
           ) : (
-            <>
-              <p className="muted">{tab.description}</p>
-              {tab.id === "approvals" ? (
-                <Approvals />
-              ) : (
-                <IssueRows
-                  key={tab.id}
-                  query={tab.query + " ORDER BY updated DESC"}
-                  columns={["key", "summary", "status", "updated"]}
-                  limit={12}
-                />
-              )}
-            </>
+            <IssueRows
+              key={tab.id}
+              query={tab.query + " ORDER BY updated DESC"}
+              columns={["key", "summary", "status", "updated"]}
+              limit={12}
+            />
           )}
         </div>
         <aside>
@@ -152,7 +105,7 @@ export default function Reviews() {
                       {pages.get("cf-" + id)}
                       <ArrowUpRight size={14} />
                     </Link>
-                  )
+                  ),
               )}
             </section>
           ))}
@@ -170,7 +123,7 @@ function Approvals() {
     const path = requestPath(compile(query, useWorkspace.getState()), 0, 100);
     const bundle = await read(
       path + "&_include=Task:part-of&_elements=identifier,status,description,partOf,lastModified,businessStatus",
-      signal
+      signal,
     );
     const open: Issue[] = [],
       projects = new Map<string, Issue>();

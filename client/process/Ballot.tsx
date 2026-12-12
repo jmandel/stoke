@@ -1,19 +1,18 @@
+import { BallotActions } from "./Ballots";
 import { ExternalLink, ListFilter } from "lucide-react";
 import type { Issue } from "../../src/model";
 import { Link } from "../workspace";
-import { viewPath } from "../issues/query";
+import { viewPath, ballotFields, ballotQuery } from "../issues/query";
 
 // Jira exports Selected Ballot identifiers on FHIR issues. They do not
 // include votes or the members' submissions from the BALLOT project.
-export const ballotQuery = (key: string) =>
-  "tracker = FHIR AND selectedballot = " + JSON.stringify(key) + " ORDER BY updated DESC";
-export const ballotFields = ["key", "summary", "status", "field:workgroup", "field:specification", "updated"];
 export function Ballot({ issue }: { issue: Issue }) {
   if (issue.tracker !== "tracker-fhir") return null;
   const keys = [...new Set(issue.fields.selectedballot?.filter((key) => /^BALLOT-\d+$/.test(key)))];
-  if (!keys.length) return null;
+  if (!keys.length) return <BallotActions issue={issue}/>;
   return (
     <section className="pc-panel" aria-label="Ballot feedback">
+      <BallotActions issue={issue}/>
       {keys.map((k) => (
         <div key={k} className="pc-strip">
           <Link to={viewPath(ballotQuery(k), ballotFields)} title={"Find all feedback linked to " + k}>

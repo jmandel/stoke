@@ -13,7 +13,7 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 - [x] Exercise separate FMG decisions on two IG proposal revisions and independent PSS group replies.
 - [ ] Publication beyond FMG referral and TSC polling.
 - [x] Verified in Chromium on Connectathon 44. A new track page appears in the directory on publication. Editing it again preserves sign-up. A freeform sibling page stays outside the directory.
-- [ ] Periodic ballot overlay and independent submission records. Exercise registered and unregistered voters, close, disposition, withdrawal and at-close evidence.
+- [x] Periodic ballot overlay and independent submission records. Exercise registered and unregistered voters, close, disposition, withdrawal and at-close evidence.
 - [x] Agent handoff across new routes, scoped writes, negative permission tests and verification through FHIR. Isolate outbound effects.
 - [ ] Independent quality pass on imported content, responsive design, accessibility, data integrity, runtime and documentation. Record actual measured evidence before completion.
 
@@ -26,7 +26,7 @@ Preserve working behavior and reusable primitives while redesigning interactions
 The 26 source track page IDs all have parent 498537691 in the FHIR space. The event and tracks use Composition/cf-<source ID>. The supplemental imaging example is opt-in. A track has a normal tree parent and an independent reference to its event. The event reference groups tracks and sign-ups. Publishing a track creates no review request. Report-outs can live on the track, on a sibling page or in shared event notes. Moving a page does not enroll it in a different event. Its sign-ups are QuestionnaireResponses with that Composition as subject. Each form stays in the host space. The index uses `count(responses where page = row)` and groups a batched FHIR search by subject. Track leads are Practitioner references. There is no space key per track. An independent tracker can still serve work on a track.
 
 - Import validated 60 pages, Questionnaires and responses with zero HAPI errors after defining track-event and track-lead on Composition. The default seed has 26 source tracks. The extra example track and four example sign-ups were removed from the demo. The first test load used the legacy importer, so 28 legacy Groups in the development instance have been marked inactive and their space keys removed. A new seed omits those Groups entirely.
-- The local browser tests have exercised two people editing different cells and retaining remote changes through undo, publishing and restoring versions, and two transitions on a real imported FHIR issue. The synthetic ballot exercise has been removed. The export includes ballot keys on 8,592 issues but lacks the individual BALLOT records. The UI links to the source ballot and the matching feedback.
+- The local browser tests have exercised two people editing different cells and retaining remote changes through undo, publishing and restoring versions, and two transitions on a real imported FHIR issue. The export includes ballot keys on 8,592 issues but lacks the individual BALLOT records. The UI links to the source ballot and the matching feedback.
 
 ## Current integration checks
 
@@ -73,3 +73,12 @@ Bulk import stores the current Task and a separate QuestionnaireResponse for eac
 - Of 134,380 source changes between different status labels, 103 lacked an exact destination and timestamp in the transition responses. The replay reached 87 of those destinations a few milliseconds later within a sequence of steps. The other 16 include migration between workflows. All 103 originals are retained as source Provenance. They do not grant new transitions.
 - The verification script `bun scripts/check-jira-history.ts` independently compares creation timestamps, comment counts per issue and instant, and status destinations per issue and instant. It does not compare comment text, complete author identities or every custom field edit.
 - Run `node scripts/check-issue-history.cjs` with playwright-core on NODE_PATH. FHIR-35153 exercises five steps and 40 ballot link events on desktop and mobile. FHIR-26198 exercises a reconstructed path and FHIR-25281 includes a state outside today's FHIR workflow.
+
+
+## Local ballot exercise and reset verification
+
+The [ballot evidence](ballot-evidence.md) separates historical links from simulation rules. Issues → BALLOT is the entry point. A tagged Questionnaire defines a round. Each member has a QuestionnaireResponse, with a separate frozen response at close. A close captures each cited Task revision. Later work group transitions change the choices available for removing a negative. They never change a member's vote.
+
+Run `node scripts/check-ballot.cjs` with Playwright Core and Chromium on the local demo. The test creates a temporary round and a copy of a feedback Task, signs up a member at mobile width, rejects an unregistered vote and direct response edit, uses a round-scoped token, checks Device and Practitioner attribution and rejects stale submission versions. It then verifies independent positions, close, work group resolution, withdrawal, retraction and finalization. The token is revoked. The demo round remains at registration. The seven-day period and coordinator controls belong to the exercise. No official roster, result, certification or recirculation is inferred from Jira.
+
+The isolated hard reset completed in 26m09s. The running shell predated two changes, so the Jira event import and simulated roster seed ran separately on the rehearsal instance followed by `scripts/workspace.sh --rehearsal check`. The check passed with 55,308 issues, 8,048 pages, 26 track associations, 715 PSS child links, 44,719 ballot link changes and 103 supplemental source moves. Repeat the entire current command together before closing the fresh seed milestone.
