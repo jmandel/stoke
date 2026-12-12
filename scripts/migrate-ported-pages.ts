@@ -2,11 +2,11 @@
 // re-run: scripts/port-confluence.ts refuses an export without read-restriction data (docs/confluence-port.md
 // §7 item 8), and the Dec 12 export has none. This re-converts ONLY the pages already on the server,
 // from the cached export, with the current converter, and updates them in place (same ids):
-//   - the Markdown: two-column layouts (`::: main` / `::: aside`), recently-updated as a short pages list
+//   - the Markdown: two-column layouts (`::: main` / `::: aside`), recently-updated as a pages list of the last 30 days, 10 at a time,
 //     with who and when, profile macros as mentions, links in deeper headings, and every other converter
 //     change since the port;
 //   - who and when: date = the last edit at the source, attester = the last editor at that time (what
-//     "Published by" and the `updated` / `published by` columns of pages lists show; the port wrote
+//     "Published by" and the `updated` / `updated by` columns of pages lists show; the port wrote
 //     the importer at the import date).
 // It writes nothing else: no new pages, accounts, comments or spaces (images a page now shows that the
 // server lacks are written, as the port would). A page the export marks read-restricted (its own

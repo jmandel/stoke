@@ -601,24 +601,30 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
       case "pagetreesearch": case "livesearch": case "search": note(`macro:${name}`, "dropped", "site search"); return [];
       case "contentbylabel": return contentByLabel(m);
       case "recently-updated": {
-        // The newest pages first, each with who last edited it and when (Composition.date and its
-        // attester: for a ported page, the last edit and editor at the source).
-        const max = Math.max(1, Math.min(100, Number(param(m, "max")) || 15));
+        // The newest pages of the last 30 days first, each with who last edited it and when
+        // (Composition.date and its attester: for a ported page, the last edit and editor at the
+        // source), ten at a time with "Show 10 more". Confluence's macro has no time parameter; its
+        // `max` (how many it shows) becomes the page size.
+        const max = Math.max(1, Math.min(100, Number(param(m, "max")) || 10));
         const sp = (param(m, "spaces") ?? param(m, "space") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
         const lost: string[] = [];
-        const lines: string[] = [];
-        if (!sp.length || sp.every((k) => k === "@self" || k === ctx.spaceKey)) lines.push("in this space");
+        const where: string[] = [];
+        if (!sp.length || sp.every((k) => k === "@self" || k === ctx.spaceKey)) where.push("in this space");
         else if (!sp.includes("@all")) {
           const ks = sp.map((k) => (k === "@self" ? ctx.spaceKey && ctx.space?.(ctx.spaceKey) : ctx.space?.(k)));
-          if (ks.every(Boolean)) lines.push(ks.length > 1 ? `space in (${ks.join(", ")})` : `space = ${ks[0]}`);
-          else { lines.push("in this space"); lost.push(`spaces ${sp.join(", ")}`); }
+          if (ks.every(Boolean)) where.push(ks.length > 1 ? `space in (${ks.join(", ")})` : `space = ${ks[0]}`);
+          else { where.push("in this space"); lost.push(`spaces ${sp.join(", ")}`); }
         }
+        where.push("updated > -30d");
         const labels = (param(m, "labels") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+        const lines = [where.join(" AND ")];
         if (labels.length) lines.push(labels.length > 1 ? `(${labels.map((l) => `Labels ~ "${l}"`).join(" OR ")})` : `Labels ~ "${labels[0]}"`);
         const types = (param(m, "types") ?? "page").split(",").map((x) => x.trim()).filter((x) => x && x !== "page");
         if (types.length) lost.push(`${types.join(", ")} (pages only)`);
+        const author = param(m, "author");
+        if (author) lost.push(`author ${author}`);
         note("macro:recently-updated", lost.length ? "approximate" : "exact", lost.length ? `not carried over: ${lost.join("; ")}` : undefined);
-        return [fence([...lines, "ORDER BY updated DESC", `limit ${max}`, "show title, published by, updated"].join("\n"), "pages")];
+        return [fence([...lines, "ORDER BY updated DESC", "show title, updated by, updated", `limit ${max}`].join("\n"), "pages")];
       }
       case "include": case "excerpt-include": case "include-page": {
         const pg = [...params(m).values()].map((x) => descendants(x, "ri:page")[0]).find(Boolean);

@@ -164,7 +164,7 @@ describe("macros", () => {
     expect(md(macro("warning", {}, "<p>danger</p>"))).toBe("> [!CAUTION]\n>\n> danger");
     expect(md(macro("panel", { title: "Box" }, "<p>in a box</p>"))).toBe("> **Box**\n>\n> in a box");
     // A live list in a panel follows it (a list inside a quote would be a code block).
-    expect(md(macro("panel", { title: "Recent" }, `<p>${macro("recently-updated", { max: "5" })}</p>`))).toBe("> **Recent**\n\n```pages\nin this space\nORDER BY updated DESC\nlimit 5\nshow title, published by, updated\n```");
+    expect(md(macro("panel", { title: "Recent" }, `<p>${macro("recently-updated", { max: "5" })}</p>`))).toBe("> **Recent**\n\n```pages\nin this space AND updated > -30d\nORDER BY updated DESC\nshow title, updated by, updated\nlimit 5\n```");
     expect(md(macro("info", {}, macro("children")))).toBe("```pages\nunder this page\nshow title\n```");
   });
   test("toc dropped (automatic outline); expand shown open", () => {
@@ -184,7 +184,7 @@ describe("macros", () => {
     expect(md(`<ac:layout>${section("two_right_sidebar", "<p>body</p>", macro("panel", { title: "Meetings" }, "<p>Mondays</p>"))}</ac:layout>`)).toBe("body\n\n## Meetings {aside}\n\n> Mondays");
     expect(md(`<ac:layout>${section("two_right_sidebar", "<p>body</p>", "<p>side</p>")}</ac:layout>`)).toBe("body\n\n## More {aside}\n\nside");
     // A panel holding only a live list: its title names the section.
-    expect(md(`<ac:layout>${section("two_right_sidebar", "<p>body</p>", macro("panel", { title: "Recent" }, `<p>${macro("recently-updated", { max: "3" })}</p>`))}</ac:layout>`)).toBe("body\n\n## Recent {aside}\n\n```pages\nin this space\nORDER BY updated DESC\nlimit 3\nshow title, published by, updated\n```");
+    expect(md(`<ac:layout>${section("two_right_sidebar", "<p>body</p>", macro("panel", { title: "Recent" }, `<p>${macro("recently-updated", { max: "3" })}</p>`))}</ac:layout>`)).toBe("body\n\n## Recent {aside}\n\n```pages\nin this space AND updated > -30d\nORDER BY updated DESC\nshow title, updated by, updated\nlimit 3\n```");
     // Three columns: the first stays, the others go aside (approximate).
     const three = `<ac:layout>${section("three_with_sidebars", "<p>a</p>", "<h2>B</h2><p>b</p>", "<p>c</p>")}</ac:layout>`;
     expect(md(three)).toBe("a\n\n## B {aside}\n\nb\n\n## More {aside}\n\nc");
@@ -202,12 +202,13 @@ describe("macros", () => {
     expect(md(`<ac:layout>${section("two_equal", inner, "<p>side</p>")}</ac:layout>`)).toBe("x\n\ny\n\n## More {aside}\n\nside");
     expect(md(`<table><tbody><tr><th>h</th></tr><tr><td>${inner}</td></tr></tbody></table>`)).toBe("| h |\n| --- |\n| x<br>y |");
   });
-  test("recently-updated -> a pages list, newest first, with who and when, limited", () => {
+  test("recently-updated -> a pages list of the last 30 days, newest first, with who and when, max as the page size", () => {
     const out = md(`<p>${macro("recently-updated", { types: "page, comment", max: "10", hideHeading: "true" })}</p>`);
-    expect(out).toBe("```pages\nin this space\nORDER BY updated DESC\nlimit 10\nshow title, published by, updated\n```");
-    expect(embedsOf(out)[0]).toMatchObject({ kind: "pages", limit: 10, order: "ORDER BY updated DESC", show: ["title", "published by", "updated"] });
+    expect(out).toBe("```pages\nin this space AND updated > -30d\nORDER BY updated DESC\nshow title, updated by, updated\nlimit 10\n```");
+    expect(embedsOf(out)[0]).toMatchObject({ kind: "pages", query: "in this space AND updated > -30d", limit: 10, order: "ORDER BY updated DESC", show: ["title", "updated by", "updated"] });
     expect(notes(macro("recently-updated", { types: "page, comment" }))[0]).toMatchObject({ grade: "approximate" });
-    expect(md(macro("recently-updated", { spaces: "FMG", labels: "minutes" }))).toBe("```pages\nspace = FMG\nLabels ~ \"minutes\"\nORDER BY updated DESC\nlimit 15\nshow title, published by, updated\n```");
+    expect(md(macro("recently-updated", {}))).toBe("```pages\nin this space AND updated > -30d\nORDER BY updated DESC\nshow title, updated by, updated\nlimit 10\n```");
+    expect(md(macro("recently-updated", { spaces: "FMG", labels: "minutes", max: "5" }))).toBe("```pages\nspace = FMG AND updated > -30d\nLabels ~ \"minutes\"\nORDER BY updated DESC\nshow title, updated by, updated\nlimit 5\n```");
   });
   test("profile macros -> mentions (the renderer shows avatar and name); deeper headings keep their links", () => {
     const p = (k: string, after = "") => `<p>${macro("profile", {}, "").replace("</ac:structured-macro>", `<ac:parameter ac:name="user"><ri:user ri:userkey="${k}" /></ac:parameter></ac:structured-macro>`)}${after}</p>`;

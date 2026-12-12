@@ -20,7 +20,7 @@
 //   Composition/cf-<pageId>     each page: the converted Markdown, its place in the tree, the
 //                               space home page as home; authors = creator and last editor, date = last edit,
 //                               attester = the last editor at the last edit (what "Published by" and
-//                               lists' `updated` / `published by` show)
+//                               lists' `updated` / `updated by` show)
 //   Composition/cf-tpl-<id>     each space template, as a wiki template
 //   Binary/cf-att-<id>          images the pages show (png, jpeg, gif, webp; at most 5 MB)
 //   Communication/cf-c-<id>     page comments (replies flattened, "In reply to …")
@@ -321,7 +321,7 @@ for (const p of cPages) {
   });
   c.author = [...authors.map((id) => ({ reference: `Practitioner/${id}` })), { reference: `Practitioner/${IMPORTER}` }];
   // Who last edited it at the source, and when: the page's "Published by" and the `updated` and
-  // `published by` of pages lists. (editedInApp below tells this from a publish in Stoke.)
+  // `updated by` of pages lists. (editedInApp below tells this from a publish in Stoke.)
   c.attester = [{ mode: "official", time: lastEdited ?? `${IMPORTED}T00:00:00Z`, party: { reference: `Practitioner/${editor?.id ?? IMPORTER}` } }];
   // The grade and its notes are in the opening comment and the port report, not on the page (the outline stays light).
   compositions.push(withSource(c, { url, pageId: p.id, lastEdited }));
