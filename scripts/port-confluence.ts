@@ -62,18 +62,8 @@ async function req(method: string, path: string, body?: any) {
   const json = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
   return { status: r.status, ok: r.ok, json };
 }
-/** Every result, by _offset pages in _id order (HAPI's next links stop after about 3,000 results). */
-async function searchAll(path: string) {
-  const out: any[] = [];
-  const count = Number(/[?&]_count=(\d+)/.exec(path)?.[1] ?? 1000);
-  for (let offset = 0; ; offset += count) {
-    const b = (await req("GET", `${path}${path.includes("?") ? "&" : "?"}_sort=_id&_offset=${offset}${/_count=/.test(path) ? "" : `&_count=${count}`}`)).json;
-    const rs = (b?.entry || []).map((e: any) => e.resource);
-    out.push(...rs);
-    if (rs.length < count) return out;
-  }
-}
-
+import {scanAll} from "../src/scan";
+const searchAll=(path:string)=>scanAll(path,async p=>(await req("GET",p)).json);
 // ---------- the export ----------
 const readDir = (d: string) => (existsSync(join(EXPORT, d)) ? readdirSync(join(EXPORT, d)).filter((f) => f.endsWith(".json")) : []);
 const load = (p: string) => JSON.parse(readFileSync(join(EXPORT, p), "utf8"));

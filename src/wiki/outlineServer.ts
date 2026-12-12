@@ -1,3 +1,4 @@
+import {scanAll} from "../scan";
 // A space's page outline, kept by the proxy (GET /fhir/Group/<id>/$outline): one light row per
 // published page or template (id, title, parent, order, last edited, labels, home, template), so the
 // Pages view, the reading trail, page titles for [[links]] and Find can draw and filter 1,445 pages at
@@ -56,17 +57,7 @@ export function outlineService(opts: { upstream: string }) {
     if (!r.ok) throw new Error(`HAPI ${r.status} for ${path.slice(0, 120)}`);
     return r.json();
   };
-  const scan = async (groupId: string, extra = "") => {
-    const out: any[] = [];
-    let path: string | undefined = `Composition?subject=Group/${groupId}&type=${encodeURIComponent(`${CS_WIKI}|wiki-page`)},${encodeURIComponent(`${CS_WIKI}|wiki-template`)}&status=final,amended&${LEAN}&_count=500${extra}`;
-    while (path) {
-      const b: any = await get(path);
-      out.push(...(b.entry || []).map((e: any) => e.resource));
-      const next = b.link?.find((l: any) => l.relation === "next")?.url;
-      path = next ? next.replace(/^.*?\/fhir\/?/, "") : undefined;
-    }
-    return out;
-  };
+  const scan=(groupId:string,extra="")=>scanAll(`Composition?subject=Group/${groupId}&type=${encodeURIComponent(`${CS_WIKI}|wiki-page`)},${encodeURIComponent(`${CS_WIKI}|wiki-template`)}&status=final,amended&${LEAN}&_count=500${extra}`,get);
   const maxDate = (cs: any[], prev: string) => cs.reduce((m, c) => (c.meta?.lastUpdated && c.meta.lastUpdated > m ? c.meta.lastUpdated : m), prev);
   const put = (groupId: string, o: SpaceOutline, c: any) => {
     const row = outlineRow(c);

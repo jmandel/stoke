@@ -95,22 +95,22 @@ const inList = (codes: string[]) => `(${codes.map((c) => `'${c}'`).join(" | ")})
 const placeItems = (required: boolean) => [
   fieldItem(F.workgroup, { required }), fieldItem(F.specification, { required }), fieldItem(F.relatedartifacts), fieldItem(F.relatedpages),
 ];
-/** The vote, pre-filled with the last vote recorded on the issue; Resolution Vote is computed from it in Jira's text form. */
+/** A vote belongs to one decision. Previous votes remain in the history. */
 const voteItems = () => [
-  item("vote", "Vote", "group", { help: "As recorded in the work group's minutes. Pre-filled with the last vote on this issue." }),
+  item("vote", "Vote", "group", { help: "Enter this decision’s vote from the work group minutes. Earlier votes remain in history." }),
 ].map((g) => ({
   ...g,
   item: [
     ...(g.item ?? []),
-    fieldItem(F.votemover), fieldItem(F.voteseconder),
-    item("votefor", "For", "integer", { initial: issueField("votefor"), fills: "field:votefor" }),
-    item("voteagainst", "Against", "integer", { initial: issueField("voteagainst"), fills: "field:voteagainst" }),
-    item("voteabstain", "Abstain", "integer", { initial: issueField("voteabstain"), fills: "field:voteabstain" }),
-    fieldItem(F.votedate, { initial: `${issueField("votedate")} | today()` }),
+    fieldItem(F.votemover, {initial:undefined}), fieldItem(F.voteseconder, {initial:undefined}),
+    item("votefor", "For", "integer", { fills: "field:votefor" }),
+    item("voteagainst", "Against", "integer", { fills: "field:voteagainst" }),
+    item("voteabstain", "Abstain", "integer", { fills: "field:voteabstain" }),
+    fieldItem(F.votedate, {initial:undefined}),
     item("votetext", "Vote as minuted", "string", { help: "Optional: the vote as the minutes word it, when that is not mover / seconder: for-against-abstain." }),
     item("resolutionvote", "Resolution Vote (as Jira writes it)", "string", {
       fills: "field:resolutionvote",
-      calculated: `iif(${answer("votetext")}.exists(), ${answer("votetext")}, iif(${answer("votemover")}.exists(), ${answer("votemover")} & ' / ' & ${answer("voteseconder")} & ': ' & ${answer("votefor")}.toString() & '-' & ${answer("voteagainst")}.toString() & '-' & ${answer("voteabstain")}.toString(), ${issueField("resolutionvote")}))`,
+      calculated: `iif(${answer("votetext")}.exists(), ${answer("votetext")}, iif(${answer("votemover")}.exists(), ${answer("votemover")} & ' / ' & ${answer("voteseconder")} & ': ' & ${answer("votefor")}.toString() & '-' & ${answer("voteagainst")}.toString() & '-' & ${answer("voteabstain")}.toString(), {}))`,
     }),
   ],
 }));

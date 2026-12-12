@@ -6,7 +6,8 @@ import { all, read, write } from "../api";
 import { AgentButton } from "../Agent";
 import { formTarget, responseTarget } from "../../src/agent/targets";
 import { Form } from "../issues/Form";
-import { useData, Wait, date } from "../process/common";
+import {useData} from "../useData";
+import { Wait, date } from "../process/common";
 import type { Questionnaire, QuestionnaireResponse, QRItem } from "../../src/forms/model";
 import {
   answerText,

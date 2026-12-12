@@ -1,7 +1,7 @@
 // One-off for an existing server: each tracker's own copy of a workflow becomes a reference to a shared
 // workflow and field set (docs/workflows.md). Run after migrate-trackers.ts and conformance.ts.
 //
-//   bun scripts/migrate-workflows.ts <hapi-base> [--dry-run]
+//   bun scripts/migrate-workflows.ts <hapi-base> [--dry-run] [--forms-only]
 //   e.g. bun scripts/migrate-workflows.ts http://localhost:8080/fhir --dry-run
 //
 //  - Writes the shipped workflows with one Questionnaire per transition (a changed form: its next version, the old one retired), and their field sets
@@ -29,9 +29,10 @@ import { stampNarrative } from "../src/narrative";
 const args = process.argv.slice(2);
 const HAPI = (args[0] ?? "").replace(/\/$/, "");
 const DRY = args.includes("--dry-run");
+const FORMS_ONLY = args.includes("--forms-only");
 /** Write changed native templates (Basic, Connectathon track) too, as new versions of their forms. */
 const UPDATE_TEMPLATES = args.includes("--update-templates");
-if (!HAPI || HAPI.startsWith("--")) { console.error("usage: bun scripts/migrate-workflows.ts <hapi-base> [--dry-run] [--update-templates]"); process.exit(2); }
+if (!HAPI || HAPI.startsWith("--")) { console.error("usage: bun scripts/migrate-workflows.ts <hapi-base> [--dry-run] [--forms-only] [--update-templates]"); process.exit(2); }
 if (/\.exe\.xyz/.test(HAPI)) throw new Error("Give HAPI itself (e.g. http://localhost:8080/fhir), not the public proxy");
 const ME = "scripts/migrate-workflows.ts";
 /** The per-tracker extensions this replaces. */
@@ -51,17 +52,8 @@ async function fhir(method: string, path: string, body?: any) {
     throw new Error(`${method} ${path.slice(0, 160)} -> ${r.status} ${t.slice(0, 800)}`);
   }
 }
-/** Every result, by _offset pages in _id order (HAPI's next links stop after about 3,000 results). */
-async function all(path: string) {
-  const out: any[] = [];
-  const count = 1000;
-  for (let offset = 0; ; offset += count) {
-    const b = await fhir("GET", `${path}${path.includes("?") ? "&" : "?"}_sort=_id&_offset=${offset}&_count=${count}`);
-    const rs = (b.entry || []).filter((e: any) => e.search?.mode !== "include").map((e: any) => e.resource);
-    out.push(...rs);
-    if (rs.length < count) return out;
-  }
-}
+import {scanAll} from "../src/scan";
+const all=(path:string)=>scanAll(path,p=>fhir("GET",p));
 const canon = (v: any): any => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => [k, canon(v[k])])) : v;
 const same = (a: any, b: any) => JSON.stringify(canon({ ...a, meta: undefined, text: undefined })) === JSON.stringify(canon({ ...b, meta: undefined, text: undefined }));
 const ext = (r: any, url: string) => (r.extension || []).find((e: any) => e.url === url);
@@ -144,7 +136,7 @@ for (const b of trackers) {
 const norm = (s?: string) => (s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 let moved = 0;
 const movedBy = new Map<string, number>();
-for (const plan of plans) {
+for (const plan of FORMS_ONLY ? [] : plans) {
   const wf: Workflow = plan.template.workflow;
   const tr = joinTracker({ ...basicToTracker(plan.tracker), workflow: wf.id, fieldSet: plan.fieldSet.id }, wf, plan.fieldSet);
   const stateFor = (code: string) => {
@@ -181,6 +173,7 @@ for (const plan of plans) {
 }
 
 // ---------- write ----------
+if(FORMS_ONLY)for(let i=writes.length-1;i>=0;i--)if(writes[i].resource.resourceType!=="Questionnaire")writes.splice(i,1);
 const kinds = (type: string) => writes.filter((w) => w.resource.resourceType === type).length;
 console.log(`read in ${Date.now() - t0} ms; ${DRY ? "would write" : "writing"}: ${kinds("Basic")} workflows, field sets and trackers, ${kinds("Questionnaire")} forms, ${moved} issues`);
 for (const w of writes.filter((x) => x.resource.resourceType !== "Task")) console.log(`  ${w.why}`);

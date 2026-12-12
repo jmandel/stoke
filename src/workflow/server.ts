@@ -13,6 +13,7 @@ import {
   CS_KIND, CS_STATE, CS_TRANSITION, EXT, ROLES, SYS_FIELD_SET_KEY, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY, basicToFieldSet, basicToTracker, basicToWorkflow, groupToSpace,
   fieldSystem, issueToTask, joinTracker, stateOf, taskSpaceId, taskToIssue, taskTrackerId, type FieldSet, type Issue, type Tracker, type Transition, type Workflow,
 } from "../model";
+import { previousNote } from "./context";
 import { EXT_FORM, buildItems, canonicalOf, populateState, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { CAT_EXT_GROUP } from "../connectathon/model";
 import { applyTransition, normalizedItems, transitionSummary, allowedFrom, definitionItems } from "./engine";
@@ -278,11 +279,17 @@ export function workflowServer(d: WfDeps) {
       task = { resourceType: "Task", status: "draft", intent: "order" };
     }
     const t = pickTransition(tr, arg(body, "transition"), !taskId);
-    const q = await formOf(t);
-    const ctx = await launchContext(task, p.practitioner, space);
+    const prior = async () => {
+      if(!taskId)return [];
+      const history=await d.read("QuestionnaireResponse?subject=Task/"+taskId+"&_sort=-authored&_count=20");
+      const previous=previousNote((history?.entry||[]).map((e:any)=>e.resource),tr.workflow,t.code);
+      return previous?[{name:"previousResponse",resource:previous}]:[];
+    };
+    if(String(arg(body,"previousOnly"))==="true")return json({resourceType:"Parameters",parameter:await prior()},200);
+    const [q,ctx,context]=await Promise.all([formOf(t),launchContext(task,p.practitioner,space),prior()]);
     const state = populateState(q, ctx);
     const qr: QuestionnaireResponse = { resourceType: "QuestionnaireResponse", questionnaire: canonicalOf(q), status: "in-progress", ...(taskId ? { subject: { reference: `Task/${taskId}` } } : {}), item: buildItems(q, state) };
-    return json({ resourceType: "Parameters", parameter: [{ name: "response", resource: qr }, { name: "questionnaire", resource: q }] }, 200);
+    return json({ resourceType: "Parameters", parameter: [{ name: "response", resource: qr }, { name: "questionnaire", resource: q }, ...context] }, 200);
   }
 
   // ---------- rules ----------

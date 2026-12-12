@@ -36,7 +36,7 @@ Every transition is a form; the form is how the required and optional data of th
 |---|---|
 | `launchContext` | every transition form declares `%issue` (the Task; for Create, the new issue as far as it is known), `%user` (the Practitioner) and `%space` (the space's Group) |
 | `variable` | Questionnaire and item level, evaluated in order |
-| `initialExpression` | pre-population: the Work Group, Specification and artifacts copy from the issue; the vote form starts from the last vote recorded on the issue; Vote Date defaults to `today()` |
+| `initialExpression` | The issue supplies the Work Group, Specification and artifacts. A new vote starts blank, including its date. |
 | `calculatedExpression` | kept equal to the expression, read-only; the proxy recomputes it and ignores what was sent (Resolution Vote, in Jira's "Mover / Seconder: 10-0-1" form, is computed from the structured vote) |
 | `enableWhenExpression`, R4 `enableWhen`, `enableBehavior` | shown only when true; `required` applies only to shown items |
 | `answerOption`, `answerValueSet`, `answerExpression` | choices; a choice answer must be one of them |
@@ -170,7 +170,7 @@ Transitions:
 
 Resolutions (dispositions): Persuasive, Persuasive with Modification, Not Persuasive with Modification (these lead to a change), Not Persuasive, Considered - Question answered, Considered - No action required, Considered for Future Use, Retracted, Duplicate, and the older Not Related and Won't Do. Jira's history writes some with old spellings ("Persuasive with Mod"); the import reads them as today's.
 
-The Resolve forms: Resolution, Resolution Description (required for Not Persuasive and Not Persuasive with Modification), Change Category and Change Impact (asked for change dispositions, optional), Applied for Version, and the vote (mover, seconder, for, against, abstain, date, pre-filled with the last vote on the issue; "Vote as minuted" for a vote that does not fit that shape; Resolution Vote computed from them in Jira's text form). Triage, Propose and Create pre-fill Work Group, Specification and related artifacts and pages. Reopen asks why and records the motion.
+The Resolve forms: Resolution, Resolution Description (required for Not Persuasive and Not Persuasive with Modification), Change Category and Change Impact (asked for change dispositions, optional), Applied for Version, and the vote (mover, seconder, for, against, abstain, date). Enter the decision from the minutes or use "Vote as minuted" for a vote that does not fit that shape. The form computes Resolution Vote (in Jira's text form). Triage, Propose and Create pre-fill Work Group, Specification and related artifacts and pages. Reopen asks why and records the motion.
 
 What the changelogs do not show: quorum rules ("We need 25 people to re-open"), and who was allowed which step (Jira's permission scheme; the export's transition samples list only what Josh's account may do).
 

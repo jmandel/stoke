@@ -108,17 +108,8 @@ async function fhir(method: string, path: string, body?: any) {
     throw new Error(`${method} ${path.slice(0, 120)} -> ${r.status} ${t.slice(0, 800)}`);
   }
 }
-/** Every result, by _offset pages in _id order (HAPI's next links stop after about 3,000 results). */
-async function all(path: string) {
-  const out: any[] = [];
-  const count = Number(/[?&]_count=(\d+)/.exec(path)?.[1] ?? 1000);
-  for (let offset = 0; ; offset += count) {
-    const b = await fhir("GET", `${path}${path.includes("?") ? "&" : "?"}_sort=_id&_offset=${offset}${/_count=/.test(path) ? "" : `&_count=${count}`}`);
-    const rs = (b.entry || []).map((e: any) => e.resource);
-    out.push(...rs);
-    if (rs.length < count) return out;
-  }
-}
+import {scanAll} from "../src/scan";
+const all=(path:string)=>scanAll(path,p=>fhir("GET",p));
 const canon = (v: any): any => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => [k, canon(v[k])])) : v;
 const same = (a: any, b: any) => JSON.stringify(canon({ ...a, meta: undefined, text: undefined })) === JSON.stringify(canon({ ...b, meta: undefined, text: undefined }));
 const clean = (r: any) => JSON.parse(JSON.stringify(r).replace(/\\u0000/g, "")); // Postgres refuses NUL characters, which Jira text sometimes holds

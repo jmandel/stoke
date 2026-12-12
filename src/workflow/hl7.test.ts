@@ -16,11 +16,10 @@ const triaged: Issue = {
 const vote = { votemover: "Javier Espina", voteseconder: "Elliot Silver", votefor: 10, voteagainst: 0, voteabstain: 1, votedate: "2026-06-01" };
 
 describe("FHIR specification feedback", () => {
-  test("Resolve pre-fills the last vote and computes Resolution Vote", () => {
-    const s = populateState(fq("resolve-change"), { issue: issueToTask(triaged, ftr) });
-    expect(s.answers["vote#0/votemover"]).toEqual([{ valueString: "Grahame Grieve" }]);
-    expect(s.answers["vote#0/votefor"]).toEqual([{ valueInteger: 12 }]);
-    expect(s.answers["vote#0/resolutionvote"]).toEqual([{ valueString: "Grahame Grieve / Gino Canessa: 12-0-0" }]);
+  test("Resolving again never signs a new response with the previous vote",()=>{
+    const state=populateState(fq("resolve-change"),{issue:issueToTask(triaged,ftr)});
+    for(const key of ["votemover","voteseconder","votefor","voteagainst","voteabstain","resolutionvote","votedate"])
+      expect(state.answers["vote#0/"+key]?.length??0).toBe(0);
   });
   test("Before a resolution is chosen the optional Resolution Description is shown, pre-filled", () => {
     const issue = { ...triaged, fields: { ...triaged.fields, resolutiondescription: ["Kept from before"] } };

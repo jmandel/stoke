@@ -1,3 +1,4 @@
+import {useData} from "../useData";
 import { useDirectory } from "./useDirectory";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -51,23 +52,6 @@ function guard(i: Issue) {
   if (!i.versionId) throw Error("Missing revision. Reload this issue before editing.");
   return { "If-Match": 'W/"' + i.versionId + '"' };
 }
-function useResource<T>(id: string, load: (signal: AbortSignal) => Promise<T>) {
-  const { revision, me } = useWorkspace(useShallow(({ revision, me }) => ({ revision, me })));
-  const [result, store] = useState<{ id: string; value?: T; error?: string }>();
-  useEffect(() => {
-    const ctrl = new AbortController();
-    load(ctrl.signal).then(
-      (value) => {
-        if (!ctrl.signal.aborted) store({ id, value });
-      },
-      (e) => {
-        if (!ctrl.signal.aborted) store({ id, error: e.message });
-      },
-    );
-    return () => ctrl.abort();
-  }, [id, revision, me]);
-  return result?.id === id ? result : { value: undefined, error: undefined };
-}
 async function issueByKey(key: string, signal?: AbortSignal) {
   const b = await read("Task?identifier=" + encodeURIComponent(key) + "&_count=2", signal);
   const r = b.entry?.find((e: any) => e.resource.identifier?.some((id: any) => id.value === key))?.resource;
@@ -117,7 +101,7 @@ function WorkflowForm({
     issue && move
       ? "Task/" + issue.id + "/$populate?transition=" + encodeURIComponent(move.code)
       : "Task/$populate?" + new URLSearchParams({ tracker: tracker.key, space: space.key });
-  const { value, error } = useResource(path, async (signal) => {
+  const { data: value, error } = useData(path, async (signal) => {
     const [p, person] = await Promise.all([read(path, signal), read("Practitioner/" + me, signal)]);
     const get = (name: string) => p.parameter.find((x: any) => x.name === name)?.resource;
     return { q: get("questionnaire"), qr: get("response"), previousResponse: get("previousResponse"), person };
@@ -292,7 +276,7 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
   const d = useDirectory();
   // A search hit already contains the full Task. Display it immediately
   // while validating its current version for editing.
-  const { value: loaded, error } = useResource(code, (s) => issueByKey(code, s));
+  const { data: loaded, error } = useData(code, (s) => issueByKey(code, s));
   const [saved, remember] = useState<Issue>();
   const i = saved?.key === code && (!loaded || Number(saved.versionId) > Number(loaded.versionId)) ? saved : loaded || snapshot;
   const [linksOpen, showLinks] = useState<boolean>();
@@ -505,7 +489,7 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
 
 function Reference({ type, id }: { type: string; id: string }) {
   const path = id.includes("/") ? id : "Task/" + id;
-  const { value, error } = useResource(path, (s) => read(path, s));
+  const { data: value, error } = useData(path, (s) => read(path, s));
   if (error || !value)
     return (
       <p>
@@ -718,7 +702,7 @@ function Discussion({ issue: i }: { issue: Issue }) {
     useWorkspace((s) => s.href),
     location.origin,
   ).searchParams.get("comment");
-  const { value: records } = useResource(target + "-records-" + history, async (s) => {
+  const { data: records } = useData(target + "-records-" + history, async (s) => {
     if (!history) return [];
     const [changes, forms] = await Promise.all([
       all("Provenance?target=" + target + "&_count=200", s),
@@ -739,7 +723,7 @@ function Discussion({ issue: i }: { issue: Issue }) {
       };
     });
   });
-  const { value, error } = useResource(target + history, (s) =>
+  const { data: value, error } = useData(target + history, (s) =>
     history
       ? all(target + "/_history?_since=1970-01-01T00:00:00Z&_count=100", s)
       : all("Communication?part-of=" + target + "&_sort=-sent&_count=100", s),
@@ -1201,7 +1185,7 @@ function Membership({ space, move }: { space: Space; move: Transition }) {
 }
 function ProposalNote({ issue: i, tracker: t }: { issue: Issue; tracker: Tracker }) {
   const edit = editProposal(t, i);
-  const { value } = useResource<QuestionnaireResponse | undefined>(i.id + "-" + i.versionId + "-" + edit?.code, async (signal) => {
+  const { data: value } = useData<QuestionnaireResponse | undefined>(i.id + "-" + i.versionId + "-" + edit?.code, async (signal) => {
     if (!edit) return;
     const request = await read("Task/" + i.id + "/$populate?transition=" + encodeURIComponent(edit.code) + "&previousOnly=true", signal);
     return request.parameter?.find((p: any) => p.name === "previousResponse")?.resource;
@@ -1557,7 +1541,7 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
   );
 }
 function FormOutline({ move: m, close }: { move: Transition; close: () => void }) {
-  const { value: q, error } = useResource(m.form, async (signal) => {
+  const { data: q, error } = useData(m.form, async (signal) => {
     const rows = await all<Questionnaire>("Questionnaire?url=" + encodeURIComponent(m.form.split("|")[0]) + "&_count=100", signal);
     const current = rows.filter((q) => q.status === "active").sort((a, b) => versionNumber(b) - versionNumber(a))[0];
     if (!current) throw Error("No active form for this action.");

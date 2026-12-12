@@ -7,7 +7,8 @@ import type { Page } from "../../src/wiki/model";
 import type { QuestionnaireResponse, Questionnaire } from "../../src/forms/model";
 import { eventPageOf, participantFromResponse, participantCount } from "../../src/connectathon/model";
 import { participationUrl, participationId, PP } from "../../src/connectathon/questionnaires";
-import { useData, Wait } from "./common";
+import {useData} from "../useData";
+import { Wait } from "./common";
 export function Track({ page }: { page: Page }) {
   const event = eventPageOf(page.raw);
   return event?.startsWith("Composition/") ? <Roster key={page.id} page={page} event={event.slice(12)} /> : null;

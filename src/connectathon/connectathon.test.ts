@@ -257,6 +257,7 @@ describe("splitFirstSentence", () => {
 
 // ---------- the SMART Imaging example sign-ups ----------
 describe.skipIf(!hasData)("SMART Imaging example sign-ups", () => {
+  if(!hasData)return;
   const qP = participationFromPage("sia", { title: "SMART Imaging Access", sections: trackSections(smartImagingTrack(smart)) });
   const parts = exampleParticipation().map((e) => participantFromResponse({ ...responseFrom(qP, e.values), id: e.id, authored: e.authored, author: { reference: `Practitioner/${e.author}` } }));
   test("4 example systems whose roles resolve to the form's options", () => {

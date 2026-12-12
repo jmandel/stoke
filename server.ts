@@ -21,6 +21,7 @@ import { participationFromPage } from "./src/connectathon/pages";
 import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, isDraft, isPageResource, pageTypeOf, publishedFrom, withNarrative } from "./src/wiki/model";
 import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
+import {scanAll} from "./src/scan";
 import { depsOf, readCache, type CacheWrite } from "./src/readCache";
 import { localPath } from "./src/localPath";
 import { MAX_IMAGE_BODY } from "./src/binary/model";
@@ -1122,9 +1123,11 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   if (r.status === 400 && /HAPI-1272/.test(JSON.stringify(res))) return fhirResponse(res, 409, headers);
   if (!r.ok) return fhirResponse(res, r.status, headers);
   // The read cache forgets what this transaction may have changed before anyone hears back (read-your-writes).
-  cache.wroteResources(cacheWrites(sent, res, checked));
+  const changes=cacheWrites(sent,res,checked);
+  cache.wroteResources(changes);
+  updateViews(changes);
   live.committed(sent, res, p); // live events: the one emit site, after the transaction succeeded
-  outlineCommitted(sent, res);
+
   if (single) primeCurrent(res.entry?.[0]?.resource);
   for (const w of writes) if (w.type === "Binary" && w.method === "DELETE") binary.expunge(w.id!); // an undone upload leaves no bytes behind
   if (!single) {
@@ -1157,40 +1160,29 @@ function directoryJson(): Promise<string> {
   if (fresh) return Promise.resolve(directory!.json!);
   if (!directory?.pending) {
     const pending = (async () => {
-      const out: any[] = [];
-      let path: string | undefined = "Practitioner?_count=1000&_sort=_id&_elements=meta,name,photo,extension,telecom";
-      while (path) {
-        const r = await fetch(`${UPSTREAM}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
-        if (!r.ok) throw new Error(`HAPI ${r.status}`);
-        const b: any = await r.json();
-        out.push(...(b.entry || []).filter((e:any)=>!e.resource.meta?.tag?.some((t:any)=>t.system==="urn:stoke:demo"&&t.code==="retired")).map((e: any) => practitionerToUser(e.resource)));
-        const next = b.link?.find((l: any) => l.relation === "next")?.url;
-        path = next ? next.replace(/^.*?\/fhir\/?/, "") : undefined;
-      }
-      return JSON.stringify(out);
+      const people=await scanAll("Practitioner?_count=1000&_elements=meta,name,photo,extension,telecom",read);
+      return JSON.stringify(people.filter(r=>!r.meta?.tag?.some((t:any)=>t.system==="urn:stoke:demo"&&t.code==="retired")).map(practitionerToUser));
     })();
     const prev = directory?.json;
     directory = { json: prev, at: directory?.at ?? 0, pending };
-    pending.then((json) => { directory = { json, at: Date.now() }; }, () => { directory = prev ? { json: prev, at: Date.now() } : undefined; });
+    pending.then((json) => { if(directory?.pending===pending)directory = { json, at: Date.now() }; }, () => { if(directory?.pending===pending)directory = prev ? { json: prev, at: Date.now() } : undefined; });
   }
   // A stale answer now beats a fresh one later; the first one has to wait.
   return directory.json !== undefined ? Promise.resolve(directory.json) : directory.pending!;
 }
 
-/** After a commit: the Compositions it wrote (with the ids HAPI gave) and deleted, for the outlines. A patch is re-read. */
-function outlineCommitted(tx: any, res: any) {
-  const written: any[] = [], deleted: string[] = [];
-  if ((tx.entry || []).some((e: any) => /^Practitioner\b/.test(String(e.request?.url ?? ""))) && directory) directory.at = 0; // re-read on the next ask
-  (tx.entry || []).forEach((e: any, k: number) => {
-    const m = /^Composition(?:\/([A-Za-z0-9.-]+))?$/.exec(String(e.request?.url ?? "").split("?")[0]);
-    if (!m) return;
-    const id = /Composition\/([^/]+)\/_history\//.exec(res?.entry?.[k]?.response?.location ?? "")?.[1] ?? m[1];
-    if (!id) return;
-    if (e.request.method === "DELETE") deleted.push(id);
-    else if (e.resource?.resourceType === "Composition" && e.request.method !== "PATCH") written.push({ ...e.resource, id });
-    else readCached(`Composition/${id}`, true).then((c) => c && outline.committed([c], []), () => {});
-  });
-  if (written.length || deleted.length) outline.committed(written, deleted);
+/** Both successful local transactions and external writes reach the same
+ * derived views. A missing patch body must be refreshed from HAPI. */
+function updateViews(changes:CacheWrite[]){
+  const written:any[]=[],deleted:string[]=[];
+  for(const {type,id,after} of changes){
+    if(type==="Practitioner"&&directory){directory=undefined}
+    if(type!=="Composition"||!id)continue;
+    if(!after)deleted.push(id);
+    else if(after.resourceType==="Composition")written.push({...after,id});
+    else readCached("Composition/"+id,true).then(r=>{if(r)outline.committed([r],[])},()=>{});
+  }
+  if(written.length||deleted.length)outline.committed(written,deleted);
 }
 
 /**
@@ -1212,7 +1204,7 @@ function cacheWrites(tx: any, res: any, checked: Write[]) {
     const url = String(e.request?.url ?? "");
     const type = url.split(/[/?]/)[0];
     const id = /([A-Z][A-Za-z]+)\/([^/]+)\/_history\//.exec(res?.entry?.[k]?.response?.location ?? "")?.[2] ?? url.split("/")[1];
-    let after = method === "DELETE" ? undefined : e.resource;
+    let after = method === "DELETE" ? undefined : res.entry?.[k]?.resource ?? e.resource ?? {};
     let unresolved = false;
     // Only a transaction that creates something has urn:uuid references to resolve (a co-edit save, a
     // PUT of a whole page, has none: no need to serialise it again here).
@@ -1883,6 +1875,7 @@ async function externalWrites(writes: { type: string; id: string; version: strin
   }));
   if (whole.size) cache.wrote(whole);
   if (precise.length) cache.wroteResources(precise);
+  updateViews(writes.map(w=>({type:w.type,id:w.id,after:w.method==="DELETE"?undefined:w.resource??{}})));
 }
 
 /**
