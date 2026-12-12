@@ -415,8 +415,9 @@ export async function runCompiled(c: Compiled, io: { get: (path: string) => Prom
   const ids = [...new Set(found.flat().map((r) => r.id as string))];
   if (!ids.length) return { bundle: { resourceType: "Bundle", type: "searchset", total: 0 }, merged: 0 };
   const q = mergedQuery(c, ids) + tail;
-  // HAPI refuses a search body over about 50 kB (HAPI-3069): about 3,300 mirrored ids (jira-fhir-12345), 1,400 UUIDs.
-  if (ids.length <= MAX_MERGED_IDS && q.length <= MAX_MERGED_CHARS) {
+  // HAPI refuses a search body over about 50 kB (HAPI-3069): about 3,000 mirrored ids (jira-fhir-12345), 1,300 UUIDs.
+  // The body is form-encoded on the way (each comma becomes %2C).
+  if (ids.length <= MAX_MERGED_IDS && q.length + 2 * ids.length <= MAX_MERGED_CHARS) {
     return { bundle: await (io.search ? io.search("Task", q.slice("Task?".length)) : io.get(q)), merged: ids.length };
   }
   if (c.fallback) return { bundle: await io.get(c.fallback + tail), fellBack: true };

@@ -83,7 +83,7 @@ test("OR: a union too long for HAPI's 50 kB search body is not sent (fallback, e
   if (c.fallback) expect((await runCompiled(c, io)).fellBack).toBe(true);
   else await expect(runCompiled(c, io)).rejects.toThrow("too many to merge");
   expect(posted.length).toBe(0);
-  // 2,800 such ids (45 kB) still merge.
-  ids.length = 2800;
-  expect((await runCompiled(c, io)).merged).toBe(2800);
+  // 2,500 such ids (40 kB, 45 kB form-encoded) still merge.
+  ids.length = 2500;
+  expect((await runCompiled(c, io)).merged).toBe(2500);
 });
