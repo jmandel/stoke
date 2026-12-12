@@ -163,6 +163,18 @@ export function joinTracker(t: TrackerRecord, wf: Workflow | undefined, fs: Fiel
   };
 }
 
+/** Trackers, workflows and field sets from a set of Basics (any order), the trackers joined. */
+export function joinTrackers(basics: any[]): { trackers: Tracker[]; workflows: Workflow[]; fieldSets: FieldSet[] } {
+  const kind = (b: any) => b?.code?.coding?.find((c: any) => c.system === CS_KIND)?.code;
+  const workflows = basics.filter((b) => kind(b) === "workflow").map(basicToWorkflow);
+  const fieldSets = basics.filter((b) => kind(b) === "field-set").map(basicToFieldSet);
+  const trackers = basics.filter((b) => kind(b) === "tracker").map(basicToTracker)
+    .map((t) => joinTracker(t, workflows.find((w) => w.id === t.workflow), fieldSets.find((f) => f.id === t.fieldSet)));
+  return { trackers, workflows, fieldSets };
+}
+/** The search that loads every tracker, workflow and field set (few). */
+export const TRACKERS_QUERY = `Basic?code=${encodeURIComponent(`${NS}/CodeSystem/kind|tracker,${NS}/CodeSystem/kind|workflow,${NS}/CodeSystem/kind|field-set`)}&_count=500`;
+
 export const stateOf = (tr: Pick<Workflow, "states"> | undefined, code: string) => tr?.states.find((s) => s.code === code);
 export const stateName = (tr: Pick<Workflow, "states"> | undefined, code: string) => stateOf(tr, code)?.name ?? code;
 export const resolutionName = (tr: Pick<Workflow, "resolutions"> | undefined, code?: string) => (code ? tr?.resolutions.find((r) => r.code === code)?.name ?? code : undefined);

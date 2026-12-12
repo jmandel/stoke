@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { fhir, FhirError, searchAll, setActingAs, update } from "./fhir";
 import { provenanceAgent, viaOf } from "./agent/model";
 import {
-  CS_KIND, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, backlogState, basicToTracker, groupToSpace, resolutionName, basicToSprint, commToComment, issueToTask, practitionerToUser,
+  CS_KIND, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, TRACKERS_QUERY, backlogState, joinTrackers, type FieldSet, type Workflow, groupToSpace, resolutionName, basicToSprint, commToComment, issueToTask, practitionerToUser,
   sprintToBasic, startState, statusLabel, taskSpaceId, taskToIssue, typeName, type Comment, type Issue, type Space, type Sprint, type Tracker, type User,
 } from "./model";
 import { FIELD_LABEL, applyEdit, bulkPatch, changedFields, fieldPatch, hasSetChanges, seenValue, setChanges, setOps, touchOps, unlinkPatch, type IssueField } from "./issuePatch";
@@ -33,8 +33,11 @@ interface State {
   users: Map<string, User>;
   spaces: Space[];
   spacesLoaded: boolean;
-  /** Every tracker (few: Stoke's own and the mirrors), loaded with the spaces. */
+  /** Every tracker (few: Stoke's own and the mirrors), joined with its workflow and field set, loaded with the spaces. */
   trackers: Tracker[];
+  /** Every workflow and field set (shared by trackers). */
+  workflows: Workflow[];
+  fieldSets: FieldSet[];
   /** Every sprint's id, name and space, for resolving names in queries. */
   sprintNames: { id: string; name: string; space: string }[];
   data: Record<string, SpaceData>;
@@ -52,6 +55,8 @@ let state: State = {
   spaces: [],
   spacesLoaded: false,
   trackers: [],
+  workflows: [],
+  fieldSets: [],
   sprintNames: [],
   data: {},
   me: localStorage.getItem("stoke.me") || "",
@@ -136,12 +141,12 @@ export async function loadBase() {
   set({
     users: new Map(practs.map((p) => [p.id, practitionerToUser(p)])),
     spaces: groups.map(groupToSpace).sort((a, b) => a.name.localeCompare(b.name)),
-    trackers: trackers.map(basicToTracker).sort((a, b) => a.key.localeCompare(b.key)),
+    ...(() => { const j = joinTrackers(trackers); return { trackers: j.trackers.sort((a, b) => a.key.localeCompare(b.key)), workflows: j.workflows, fieldSets: j.fieldSets }; })(),
     sprintNames: sprints.map(basicToSprint).map((s) => ({ id: s.id, name: s.name, space: s.space })),
     spacesLoaded: true,
   });
 }
-const trackersQuery = `Basic?code=${encodeURIComponent(CS_KIND + "|tracker")}&_count=200`;
+const trackersQuery = TRACKERS_QUERY;
 
 // ---------- lookups ----------
 export const trackerById = (id: string | undefined, s: State = state) => s.trackers.find((t) => t.id === id);
