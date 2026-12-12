@@ -8,7 +8,7 @@
 // import straight to HAPI) are caught by a quiet refresh: after REFRESH_MS a request answers from
 // memory and asks HAPI in the background for pages changed since the last look (`_lastUpdated=gt`);
 // a full rebuild every REBUILD_MS also drops pages deleted around the proxy.
-import { CS_WIKI, EXT_PAGE, isDraft, pageTypeOf } from "./model";
+import { CS_WIKI, EXT_PAGE, isDraft, meetingOf, pageTypeOf } from "./model";
 
 export interface OutlineRow {
   id: string; title: string; parent?: string; order?: number;
@@ -16,10 +16,10 @@ export interface OutlineRow {
   date?: string;
   /** Labels (the page's `Labels` property), lower case. */
   labels?: string[];
-  home?: true; template?: true;
+  home?: true; template?: true; meeting?: ReturnType<typeof meetingOf>;
 }
 const REFRESH_MS = 60_000, REBUILD_MS = 60 * 60_000;
-const LEAN = "_elements=title,type,category,subject,status,date,extension";
+const LEAN = "_elements=title,type,category,subject,status,date,extension,event";
 const ref = (r: string | undefined, type: string) => (r?.startsWith(`${type}/`) ? r.slice(type.length + 1).split("/")[0] : undefined);
 
 /** The outline row for a Composition, or undefined when it is no published page (a draft, another type, entered in error). */
@@ -37,6 +37,8 @@ export function outlineRow(c: any): OutlineRow | undefined {
   const order = ext(EXT_PAGE.order)?.valueDecimal;
   if (order != null) row.order = order;
   if (c.date) row.date = c.date;
+  const meeting = meetingOf(c);
+  if (meeting) row.meeting = meeting;
   if (labels.length) row.labels = labels;
   if ((c.category || []).some((cc: any) => (cc.coding || []).some((x: any) => x.code === "home"))) row.home = true;
   if (type === "wiki-template") row.template = true;

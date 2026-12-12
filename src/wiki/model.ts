@@ -25,11 +25,14 @@
 //   - hints are Markdown comments (<!-- … -->): kept in the source, never rendered.
 // sectionsToMarkdown(markdownToSections(md)) gives md back up to blank lines around headings.
 
+import type { Meeting } from "./minutes";
 import { NS } from "../model";
 import { narrativeOf, paragraphs, stripHints, type Block } from "../narrative";
 
 export const CS_WIKI = `${NS}/CodeSystem/wiki`;
 export const EXT_PAGE = {
+  /** On minutes only, the time zone of the local day in Composition.event.period. */
+  meetingZone: `${NS}/StructureDefinition/meeting-time-zone`,
   /** On a published version only. Cleared at each publish unless supplied explicitly. */
   summary: `${NS}/StructureDefinition/page-change-summary`,
   /** On Composition.section: the section's Markdown source (valueMarkdown). */
@@ -85,7 +88,7 @@ export interface Page {
   /** Group id of its space. */
   space?: string;
   sections: Section[];
-  parent?: string; order?: number; fromTemplate?: string;
+  parent?: string; order?: number; fromTemplate?: string; meeting?: Meeting;
   /** A draft: the page id it is a draft of. */
   draftOf?: string;
   /** Practitioner ids: everyone who wrote this page (a draft: its contributors). */
@@ -216,6 +219,13 @@ export function withNarrative(c: any): any {
   return { ...c, text, ...(c.section ? { section: c.section.map(fix) } : {}) };
 }
 
+export function meetingOf(c: any): Meeting | undefined {
+  const zone = c.extension?.find((e: any) => e.url === EXT_PAGE.meetingZone)?.valueString;
+  const series = c.event?.[0]?.code?.[0]?.text;
+  const day = c.event?.[0]?.period?.start;
+  return typeof zone === "string" && typeof series === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) ? { zone, series, day } : undefined;
+}
+
 export function compositionToPage(c: any): Page {
   const ext = (url: string) => (c.extension || []).find((e: any) => e.url === url);
   const attester = (c.attester || []).find((a: any) => a.mode === "official");
@@ -223,7 +233,7 @@ export function compositionToPage(c: any): Page {
     id: c.id, versionId: c.meta?.versionId, title: c.title ?? "", type: pageTypeOf(c) ?? "wiki-page",
     home: (c.category || []).some((cc: any) => code(cc) === "home"),
     status: c.status, space: refId(c.subject?.reference, "Group"),
-    sections: (c.section || []).map(fromFhirSection),
+    sections: (c.section || []).map(fromFhirSection), meeting: meetingOf(c),
     parent: refId(ext(EXT_PAGE.parent)?.valueReference?.reference, "Composition"),
     order: ext(EXT_PAGE.order)?.valueDecimal,
     fromTemplate: ext(EXT_PAGE.fromTemplate)?.valueUri,
@@ -237,19 +247,21 @@ export function compositionToPage(c: any): Page {
 
 export interface NewPage {
   id?: string; title: string; space: string; type?: PageType; home?: boolean; sections: Section[];
-  parent?: string; order?: number; fromTemplate?: string; author?: string; date?: string;
+  parent?: string; order?: number; fromTemplate?: string; meeting?: Meeting; author?: string; date?: string;
 }
 /** A new page (status final). The proxy stamps author, attester, date and the narrative. */
 export function pageComposition(p: NewPage): any {
   const extension = [
     ...(p.parent ? [{ url: EXT_PAGE.parent, valueReference: { reference: `Composition/${p.parent}` } }] : []),
     ...(p.order != null ? [{ url: EXT_PAGE.order, valueDecimal: p.order }] : []),
+    ...(p.meeting ? [{ url: EXT_PAGE.meetingZone, valueString: p.meeting.zone }] : []),
     ...(p.fromTemplate ? [{ url: EXT_PAGE.fromTemplate, valueUri: p.fromTemplate }] : []),
   ];
   const date = p.date ?? new Date().toISOString();
   return withNarrative({
     resourceType: "Composition", ...(p.id ? { id: p.id } : {}),
     ...(extension.length ? { extension } : {}),
+    ...(p.meeting ? { event: [{ code: [{ text: p.meeting.series }], period: { start: p.meeting.day } }] } : {}),
     status: "final",
     type: { coding: [{ system: CS_WIKI, code: p.type ?? "wiki-page", display: p.type === "wiki-template" ? "Wiki page template" : "Wiki page" }] },
     ...(p.home ? { category: [{ coding: [{ system: CS_WIKI, code: "home", display: "Space home page" }] }] } : {}),
