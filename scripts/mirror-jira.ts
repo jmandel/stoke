@@ -34,6 +34,11 @@
 //    issue was changed in Stoke since its import (a Provenance after it by a person who is not the
 //    importer), Stoke and Jira have diverged: the issue is reported and left alone. An issue that left
 //    Jira gets the label removed-from-jira and is never deleted.
+//  - Re-import (an issue a previous mirror version wrote, e.g. a history synthesised before the changelogs
+//    were exported): unless someone other than the importer ever changed it in Stoke (then it is reported
+//    and left alone), its old transition records and Provenance, and its comments' Provenance, are deleted in
+//    the transaction that writes the new history; deleted resources are expunged every --expunge-every
+//    issues (default 2000), so the database does not grow by the old history.
 //  - Restricted issues (a Jira security level: fields.security, or security / security_level in a
 //    flattened export) are dropped as they are read, before anything is planned or written: only their
 //    count is printed (keys go to --restricted-keys <file> if asked, never their content). Ones a server
@@ -63,6 +68,8 @@ const APP = opt("--app")?.replace(/\/$/, "");
 const CONC = Number(opt("--concurrency") ?? 8);
 /** Bulk mode: transactions in flight at once (HAPI and Postgres keep up with a few). */
 const WRITERS = Number(opt("--writers") ?? 4);
+const EXPUNGE_EVERY = Number(opt("--expunge-every") ?? 2000);
+let replaced = 0, replacedTotal = 0;
 const LIMIT = Number(opt("--limit") ?? 0);
 const KEYS = opt("--keys")?.split(",").map((k) => k.trim().toUpperCase());
 const SECRET = process.env.STOKE_IMPORT_SECRET;
@@ -115,16 +122,16 @@ async function writeBatch(resources: any[], why?: string) {
   await fhir("POST", "", {
     resourceType: "Bundle", type: "transaction",
     entry: [
-      ...resources.map((r) => (r.id ? { resource: clean(r), request: { method: "PUT", url: `${r.resourceType}/${r.id}` } } : { resource: clean(r), request: { method: "POST", url: r.resourceType } })),
+      ...resources.map((r) => (r.__delete ? { request: { method: "DELETE", url: r.__delete } } : r.id ? { resource: clean(r), request: { method: "PUT", url: `${r.resourceType}/${r.id}` } } : { resource: clean(r), request: { method: "POST", url: r.resourceType } })),
       ...(why ? [{ resource: {
-        resourceType: "Provenance", target: resources.filter((r) => r.id).map((r) => ({ reference: `${r.resourceType}/${r.id}` })), recorded: new Date().toISOString(),
+        resourceType: "Provenance", target: resources.filter((r) => r.id && !r.__delete).map((r) => ({ reference: `${r.resourceType}/${r.id}` })), recorded: new Date().toISOString(),
         meta: { extension: [{ url: "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path", valueString: "target" }] },
         activity: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: "UPDATE", display: "revise" }] },
         reason: [{ text: `scripts/mirror-jira.ts: ${why}` }], agent: [{ who: { display: "HL7 Jira mirror" } }],
       }, request: { method: "POST", url: "Provenance" } }] : []),
     ],
   });
-  txCount++; written += resources.length;
+  txCount++; written += resources.filter((r) => !r.__delete).length;
 }
 
 // ---------- read the export ----------
@@ -236,9 +243,17 @@ async function divergedSince(taskId: string, since: string): Promise<string | un
   return p ? `${p.activity?.text ?? p.activity?.coding?.[0]?.display ?? "changed"} at ${p.recorded}` : undefined;
 }
 
+// Issues an earlier mirror version wrote are re-imported, unless someone other than the importer changed them in Stoke.
+const changedInStoke = new Map<string, string>();
+{
+  const older = [...serverTasks.values()].filter((t) => stampOf(t).note !== MIRROR_VERSION).map((t) => t.id);
+  let k = 0;
+  await Promise.all(Array.from({ length: 12 }, async () => { while (k < older.length) { const id = older[k++]; const why = await divergedSince(id, "1900-01-01T00:00:00Z"); if (why) changedInStoke.set(id, why); } }));
+  if (older.length) console.log(`${older.length} issues from an earlier mirror version to re-import; ${changedInStoke.size} changed in Stoke (left alone)`);
+}
 const problemCounts = new Map<string, number>();
 const note = (p: string) => { const k = p.replace(/\b[A-Z]+-\d+\b/g, "<key>"); problemCounts.set(k, (problemCounts.get(k) ?? 0) + 1); };
-interface Job { project: string; pl: Planner; f: Facts; plan: Plan; from?: any; space: any; rank: number }
+interface Job { project: string; pl: Planner; f: Facts; plan: Plan; from?: any; space: any; rank: number; /** Written by an earlier mirror version: its old history goes. */ replace?: boolean }
 const jobs: Job[] = [];
 const dupDropped: string[] = [];
 const diverged: string[] = [];
@@ -262,13 +277,14 @@ for (const p of projects) {
     if (cur && st.note === MIRROR_VERSION && st.lastEdited === f.updated) { unchanged++; continue; }
     // A refresh replays from where Stoke has the issue; an earlier mirror's snapshot (not replayed) is imported afresh.
     const refresh = cur && st.note === MIRROR_VERSION;
+    if (cur && !refresh && changedInStoke.has(f.taskId)) { diverged.push(`${f.key}: ${changedInStoke.get(f.taskId)} (not re-imported)`); continue; }
     if (refresh) {
       const why = await divergedSince(f.taskId, st.lastEdited ?? cur.meta.lastUpdated);
       if (why) { diverged.push(`${f.key}: ${why}`); continue; }
     }
     const plan = planIssue(pl, f, refresh ? { from: taskToIssue(cur), since: st.lastEdited } : {});
     plan.problems.forEach(note);
-    jobs.push({ project: p, pl, f, plan, from: refresh ? cur : undefined, space: spaceOf(f), rank: byNum(f.key) });
+    jobs.push({ project: p, pl, f, plan, from: refresh ? cur : undefined, space: spaceOf(f), rank: byNum(f.key), replace: Boolean(cur && !refresh) });
   }
 }
 console.log(`${jobs.length} issues to write, ${unchanged} unchanged, ${diverged.length} changed in Stoke since their import (left alone), ${newPeople.size} new accounts; planned in ${Date.now() - t0} ms`);
@@ -353,6 +369,12 @@ async function bulk() {
     if (!sim.task) continue;
     batchIds.push(j.f.taskId);
     const own = new Set([...writtenIds, j.f.taskId]);
+    // A re-import: the earlier history goes in the same transaction (deletes are done before writes).
+    if (j.replace) {
+      batch.push({ __delete: `QuestionnaireResponse?subject=Task/${j.f.taskId}` }, { __delete: `Provenance?target=Task/${j.f.taskId}` });
+      for (const c of j.f.comments) batch.push({ __delete: `Provenance?target=Communication/${c.id}` });
+      replaced++; replacedTotal++;
+    }
     // HAPI checks every reference: a link or a duplicate's record naming an issue written later goes in again at the end.
     const res = [sim.task, ...sim.resources];
     const pending = res.filter((r) => r.resourceType !== "Provenance" && refsIn(r).some((id) => !own.has(id)));
@@ -363,9 +385,11 @@ async function bulk() {
     }
     if (batch.length >= 100) await flush();
     if (++n % 5000 === 0) console.log(`  ${n} issues planned and sent (${Math.round((Date.now() - t1) / 1000)} s)`);
+    if (replaced >= EXPUNGE_EVERY) { await flush(); await Promise.all(inflight); await expungeDeleted(); replaced = 0; }
   }
   await flush();
   await Promise.all(inflight);
+  if (replacedTotal) await expungeDeleted();
   // Every Task of the run is written now: the resources held back go in whole. A reference HAPI still
   // cannot resolve (an issue deleted meanwhile) is dropped from that one resource, never failing the rest.
   for (let i = 0; i < later.length; i += 100) {
@@ -382,6 +406,13 @@ async function bulk() {
     }
   }
   if (later.length) console.log(`  ${later.length} resources written again with links to issues written after them`);
+}
+/** Remove deleted resources for good (the old histories of re-imported issues), so the database does not keep them. */
+async function expungeDeleted() {
+  if (DRY) return;
+  for (const type of ["QuestionnaireResponse", "Provenance"]) {
+    await fhir("POST", `${type}/$expunge`, { resourceType: "Parameters", parameter: [{ name: "expungeDeletedResources", valueBoolean: true }, { name: "limit", valueInteger: 1000000 }] });
+  }
 }
 /** A resource without the references HAPI cannot resolve yet (issue links, a duplicate's answer). */
 function stripRefs(r: any, have: Set<string>, final = false) {

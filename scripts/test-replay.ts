@@ -181,6 +181,24 @@ async function refreshChecks() {
   ok(out.includes(`diverged: ${inStoke}:`), `${inStoke} reported as diverged`);
   const comms = await list(`Communication?part-of=Task/jira-${inJira.toLowerCase()}`);
   ok(comms.some((c: any) => c.payload?.[0]?.contentString?.includes("after the import")), `${inJira}: the newer comment arrived`);
+  // Issues an earlier mirror version wrote are re-imported in place: the old history goes, nothing is doubled.
+  const again = keys.slice(2, 4).map((k) => `jira-${k.toLowerCase()}`);
+  const count = async (id: string) => {
+    const comms = await list(`Communication?part-of=Task/${id}&_elements=id`);
+    const cp = (await Promise.all(comms.map((c: any) => list(`Provenance?target=Communication/${c.id}&_elements=id`)))).flat().length;
+    return `${(await list(`QuestionnaireResponse?subject=Task/${id}&_elements=id`)).length}/${(await list(`Provenance?target=Task/${id}&_elements=id`)).length}/${cp}`;
+  };
+  const before2 = await Promise.all(again.map(count));
+  for (const id of again) {
+    const t = await fhir("GET", `Task/${id}`);
+    for (const e of t.extension) if (e.url?.endsWith("import-source")) for (const x of e.extension) if (x.url === "note") x.valueString = "mirror-jira v1";
+    const r = await fetch(`${HAPI}/Task/${id}`, { method: "PUT", headers: { "content-type": "application/fhir+json" }, body: JSON.stringify(t) });
+    if (!r.ok) throw new Error(`stamping ${id}: ${r.status}`);
+  }
+  const out2 = await mirror("bulk");
+  ok(/2 issues to write/.test(out2), "issues an earlier mirror version wrote are re-imported");
+  const after2 = await Promise.all(again.map(count));
+  ok(JSON.stringify(before2) === JSON.stringify(after2), `their records and Provenance are replaced, not doubled (records/Provenance/comment Provenance ${before2.join(", ")} -> ${after2.join(", ")})`);
   // The import credential: X-Stoke-Time and an issue's key are the importer's alone.
   const asUser = await fetch(`${APP}/fhir/Task/${id}`, { method: "PUT", headers: { "content-type": "application/fhir+json", "x-stoke-acting-as": actor, "x-stoke-time": "2020-01-01T00:00:00Z" }, body: "{}" });
   ok(asUser.status === 403, `X-Stoke-Time without the import credential is refused (${asUser.status})`);

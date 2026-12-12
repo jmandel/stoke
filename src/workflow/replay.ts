@@ -30,7 +30,7 @@ import { stampNarrative } from "../narrative";
 
 export const JIRA = "https://jira.hl7.org";
 /** Bump when the mapping changes: every issue is planned again once. */
-export const MIRROR_VERSION = "mirror-jira v2";
+export const MIRROR_VERSION = "mirror-jira v3";
 export const SNAPSHOT_NOTE = "Synthesised from the HL7 Jira snapshot: Jira's change history was not exported, so this step is the shortest path the workflow allows to the issue's state, at a plausible time.";
 export const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "none";
 export const taskIdOf = (key: string) => `jira-${key.toLowerCase()}`;
