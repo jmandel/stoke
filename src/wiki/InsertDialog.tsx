@@ -65,8 +65,8 @@ export function InsertDialog(props: Props) {
         if (!/^[A-Z][A-Z0-9_]+-\d+$/.test(key)) return setError("Enter an issue key such as FHIR-123.");
         return apply(key);
       case "mention": case "action":
-        if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(handle)) return setError("Choose a username or account ID.");
-        return kind === "mention" ? apply("@" + handle + " ") : apply("- [ ] @" + handle + " " + get("action") + (get("date") ? " by " + get("date") : ""), true);
+        if ((kind === "mention" || handle) && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(handle)) return setError("Choose a username or account ID.");
+        return kind === "mention" ? apply("@" + handle + " ") : apply("- [ ] " + (handle ? "@" + handle : "Unassigned:") + " " + get("action") + (get("date") ? " by " + get("date") : ""), true);
       case "date": return apply(get("date"));
       case "properties": return apply("## Properties\n\n- " + get("prop") + ": " + get("value"), true);
       case "image": {
@@ -127,7 +127,7 @@ export function InsertDialog(props: Props) {
            {point.url && <label><input type="checkbox" checked={literal} onChange={(e) => setLiteral(e.target.checked)} /> Keep the original URL instead</label>}
          </>}
          {(kind === "action" || kind === "mention") && <>
-           <label>Person<input autoFocus className="input" placeholder="Name or login" value={person} required list="wr-users" onChange={(e) => setPerson(e.target.value)} /></label>
+           <label>{kind === "action" ? "Owner (leave blank for unassigned)" : "Person"}<input autoFocus className="input" placeholder="Name or login" value={person} required={kind === "mention"} list="wr-users" onChange={(e) => setPerson(e.target.value)} /></label>
            <datalist id="wr-users">{users.map((p) => <option key={p.id} value={p.login ?? p.id}>{p.name}</option>)}</datalist>
            {kind === "action" && <label>Action<input className="input" required name="action" defaultValue={selected} /></label>}
          </>}

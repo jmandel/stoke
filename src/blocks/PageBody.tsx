@@ -16,7 +16,7 @@ import { splitBlocks, splitAsides, stripAside, pageLinksStored, storedTarget, co
 import { renderBlocks, type Rendered, type Transcluded } from "./render";
 import { resultCsv, type Cell, type IO, type ResolveCtx, type Result } from "./resolve";
 import { propsOf, readProps, type PropValue } from "./properties";
-import { actionsOf, checklistItems } from "./checklist";
+import { actionsOf, checklistItems, isAction } from "./checklist";
 import { personLookup } from "./resolve";
 import { IssueList } from "../views/IssueList";
 import { loadOutline } from "../wiki/outline";
@@ -172,7 +172,7 @@ function Prose({ text, line, space, pageRef, raw, pageId, interactive }: { text:
     const stored = actionsOf(raw);
     boxes.forEach((box, i) => {
       const item = items[i];
-      const it = item?.owner ? stored.find((s) => s.text.replace(/\s+/g, " ").trim().toLowerCase() === item.text.replace(/\s+/g, " ").trim().toLowerCase()) : undefined;
+      const it = item && isAction(item) ? stored.find((s) => s.text.replace(/\s+/g, " ").trim().toLowerCase() === item.text.replace(/\s+/g, " ").trim().toLowerCase()) : undefined;
       box.closest("li")?.classList.add("task-item");
       if (!it || !interactive || !pageId) { box.disabled = true; return; }
       box.disabled = false;

@@ -8,7 +8,7 @@
 // The line in the page's Markdown is the only source of truth: an action item is not an issue
 // (no key, no workflow, no board). The first @handle that names an account is the owner; "by
 // <date>" (ISO, or "Jan 7, 2027") is the due date; the box is done or not. Plain "- [ ]" lines
-// without a person stay plain checkboxes. Lines inside code fences are text.
+// without a person stay plain checkboxes unless prefixed with “Unassigned:”. Lines inside code fences are text.
 //
 // Stored by the proxy as an `action-item` extension per item on the Composition (id, text, owner,
 // due, done, and index: a Coding system = <NS>/Practitioner/<owner>, code = done, which the
@@ -50,14 +50,32 @@ export function checklistItems(md: string, person: (handle: string) => string | 
     const text = m[4].trim();
     const by = BY.exec(text);
     const due = by ? parseWhen(by[1])?.day : undefined;
-    const owner = [...text.matchAll(/(?:^|[^\w`/])@([A-Za-z0-9][\w-]{0,38})/g)].map((x) => person(x[1])).find(Boolean);
+    const owner = explicitlyUnassigned(text) ? undefined : [...text.matchAll(/(?:^|[^\w`/])@([A-Za-z0-9][\w-]{0,38})/g)].map((x) => person(x[1])).find(Boolean);
     out.push({ line: i, raw: line, done: m[2] !== " ", text, ...(owner ? { owner } : {}), ...(due ? { due } : {}) });
   });
   return out;
 }
 
-/** Action items: checklist lines that name a person with an account. */
-export const actionItems = (md: string, person: (handle: string) => string | undefined) => checklistItems(md, person).filter((x) => x.owner);
+const explicitlyUnassigned = (text: string) => /^unassigned:\s+\S/i.test(text);
+export const isAction = (x: ChecklistItem) => Boolean(x.owner) || explicitlyUnassigned(x.text);
+
+/** A roster checkbox should not appear as an assignment in somebody’s Inbox,
+ * even when the author names a person with a handle. */
+export function actionItems(md: string, person: (handle: string) => string | undefined) {
+  const roster = new Set<number>();
+  let level = 0, fence = "";
+  md.split("\n").forEach((line, i) => {
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (mark) fence = fence ? (mark[1].startsWith(fence) ? "" : fence) : mark[1];
+    if (fence) return;
+    const heading = /^ {0,3}(#{1,6})\s+(.+)/.exec(line);
+    if (heading && (!level || heading[1].length <= level)) {
+      level = /^(attendance|attendees|roll call|apologies|regrets)\b/i.test(heading[2]) ? heading[1].length : 0;
+    }
+    if (level) roster.add(i);
+  });
+  return checklistItems(md, person).filter((x) => !roster.has(x.line) && isAction(x));
+}
 
 /** The line with its box set. */
 export const setDone = (line: string, done: boolean) => line.replace(ITEM, (_m, a, _b, c, d) => `${a}${done ? "x" : " "}${c}${d}`);
