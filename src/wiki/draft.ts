@@ -30,8 +30,12 @@ export async function saveDraft(page: Page, content: PageContent, base?: Page, l
   }));
 }
 
-export async function publishDraft(page: Page, draft: Page): Promise<Page> {
-  return compositionToPage(await fhir("POST", `Composition/${page.id}/$publish`, undefined, draft.versionId ? { "if-match": `W/"${draft.versionId}"` } : {}));
+export async function publishDraft(page: Page, draft: Page, summary?: string): Promise<Page> {
+  return compositionToPage(await fhir("POST", `Composition/${page.id}/$publish`, undefined, {
+    ...(draft.versionId ? { "if-match": `W/"${draft.versionId}"` } : {}),
+    ...(page.versionId ? { "x-stoke-page-version": page.versionId } : {}),
+    ...(summary?.trim() ? { "x-stoke-change-summary": encodeURIComponent(summary.trim().slice(0, 240)) } : {}),
+  }));
 }
 
 export async function discardDraft(draft: Page) {

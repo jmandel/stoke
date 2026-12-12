@@ -30,6 +30,8 @@ import { narrativeOf, paragraphs, stripHints, type Block } from "../narrative";
 
 export const CS_WIKI = `${NS}/CodeSystem/wiki`;
 export const EXT_PAGE = {
+  /** On a published version only. Cleared at each publish unless supplied explicitly. */
+  summary: `${NS}/StructureDefinition/page-change-summary`,
   /** On Composition.section: the section's Markdown source (valueMarkdown). */
   markdown: `${NS}/StructureDefinition/section-markdown`,
   /** On Composition: valueReference -> the parent page (a Composition). */
@@ -89,7 +91,7 @@ export interface Page {
   /** Practitioner ids: everyone who wrote this page (a draft: its contributors). */
   authors: string[];
   /** Who published this version, and when. */
-  publishedBy?: string; published?: string;
+  publishedBy?: string; published?: string; changeSummary?: string;
   date?: string; lastUpdated?: string;
   raw: any;
 }
@@ -228,6 +230,7 @@ export function compositionToPage(c: any): Page {
     draftOf: refId(ext(EXT_PAGE.draftOf)?.valueReference?.reference, "Composition"),
     authors: (c.author || []).map((a: any) => refId(a.reference, "Practitioner")).filter(Boolean),
     publishedBy: refId(attester?.party?.reference, "Practitioner"), published: attester?.time,
+    changeSummary: ext(EXT_PAGE.summary)?.valueString,
     date: c.date, lastUpdated: c.meta?.lastUpdated, raw: c,
   };
 }
@@ -288,12 +291,16 @@ export function draftComposition(page: any, content: PageContent, current?: any)
  * place in the tree; status amended; author = the page's authors plus the draft's contributors;
  * attester = the publisher, now.
  */
-export function publishedFrom(page: any, draft: any, publisher: string, now = new Date().toISOString()): any {
+export function publishedFrom(page: any, draft: any, publisher: string, now = new Date().toISOString(), summary?: string): any {
   const d = compositionToPage(draft);
   const authors = [...new Set([...(page.author || []), ...(draft.author || [])].map((a: any) => a.reference).filter(Boolean).concat(`Practitioner/${publisher}`))];
   const { meta: _m, ...rest } = page;
   return setContent({
     ...rest, status: "amended", date: now, author: authors.map((reference) => ({ reference })),
+    extension: [
+      ...(page.extension || []).filter((e: any) => e.url !== EXT_PAGE.summary),
+      ...(summary?.trim() ? [{ url: EXT_PAGE.summary, valueString: summary.trim().slice(0, 240) }] : []),
+    ],
     attester: [{ mode: "official", time: now, party: { reference: `Practitioner/${publisher}` } }],
   }, contentOf(d));
 }
