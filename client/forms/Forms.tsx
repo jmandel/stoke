@@ -385,6 +385,8 @@ function Submission({ qr, q }: { qr: QuestionnaireResponse; q?: Questionnaire })
   );
 }
 function Results({ q }: { q: Questionnaire }) {
+  const [show, setShow] = useState(false),
+    [limit, more] = useState(50);
   const users = useWorkspace((s) => s.users);
   const { data, error } = useData("results" + q.id, async (signal) =>
     (
@@ -394,10 +396,11 @@ function Results({ q }: { q: Questionnaire }) {
       )
     ).filter((r) => r.questionnaire === canonicalOf(q) && ["completed", "amended"].includes(r.status))
   );
+  const columns = useMemo(() => columnsFor([q]), [q]);
+  const rows = useMemo(() => rowsFor(data || []), [data]);
   const author = (qr: QuestionnaireResponse) => users.get(authorOf(qr) || "")?.name || authorOf(qr) || "Anonymous";
   if (!data) return <Wait error={error} />;
-  const columns = columnsFor([q]),
-    rows = rowsFor(data);
+
   function download() {
     const url = URL.createObjectURL(new Blob([toCsv(columns, rows, author)], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a");
@@ -410,7 +413,7 @@ function Results({ q }: { q: Questionnaire }) {
     <>
       <div className="fm-line">
         <h2>
-          {data.length} submissions · v{q.version}
+          {data.length} {data.length === 1 ? "submission" : "submissions"} · v{q.version}
         </h2>
         <button className="button small" disabled={!rows.length} onClick={download}>
           <Download size={14} />
@@ -419,35 +422,36 @@ function Results({ q }: { q: Questionnaire }) {
       </div>
       {!!rows.length && (
         <>
-          <details>
+          <details onToggle={(e) => setShow(e.currentTarget.open)}>
             <summary>Summary by question</summary>
-            {columns.map((c) => {
-              const s = summarize(c.item, rows);
-              return (
-                <div className="fm-read" key={c.linkId}>
-                  <strong>
-                    {c.label} · {s.answered} answered
-                  </strong>
-                  {s.kind === "counts" ? (
-                    s.bars.map((b) => (
-                      <div key={b.label}>
-                        {b.label} · {b.count}
-                      </div>
-                    ))
-                  ) : s.kind === "numbers" ? (
-                    <p>
-                      Mean {s.mean} · Median {s.median}
-                    </p>
-                  ) : s.kind === "dates" ? (
-                    <p>
-                      {s.first} – {s.last}
-                    </p>
-                  ) : (
-                    s.texts.slice(0, 5).map((t, n) => <p key={n}>{t.text}</p>)
-                  )}
-                </div>
-              );
-            })}
+            {show &&
+              columns.map((c) => {
+                const s = summarize(c.item, rows);
+                return (
+                  <div className="fm-read" key={c.linkId}>
+                    <strong>
+                      {c.label} · {s.answered} answered
+                    </strong>
+                    {s.kind === "counts" ? (
+                      s.bars.map((b) => (
+                        <div key={b.label}>
+                          {b.label} · {b.count}
+                        </div>
+                      ))
+                    ) : s.kind === "numbers" ? (
+                      <p>
+                        Mean {s.mean} · Median {s.median}
+                      </p>
+                    ) : s.kind === "dates" ? (
+                      <p>
+                        {s.first} – {s.last}
+                      </p>
+                    ) : (
+                      s.texts.slice(0, 5).map((t, n) => <p key={n}>{t.text}</p>)
+                    )}
+                  </div>
+                );
+              })}
           </details>
           <div className="fm-grid">
             <table>
@@ -461,7 +465,7 @@ function Results({ q }: { q: Questionnaire }) {
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r) => (
+                {rows.slice(0, limit).map((r) => (
                   <tr key={r.qr.id}>
                     <td>
                       <Link to={response(r.qr)}>{author(r.qr)}</Link>
@@ -475,6 +479,11 @@ function Results({ q }: { q: Questionnaire }) {
               </tbody>
             </table>
           </div>
+          {limit < rows.length && (
+            <button className="button" onClick={() => more(limit + 50)}>
+              Show more responses
+            </button>
+          )}
         </>
       )}
     </>
@@ -484,7 +493,7 @@ function Results({ q }: { q: Questionnaire }) {
 export function FormRequest({ issue }: { issue: import("../../src/model").Issue }) {
   const me = useWorkspace((s) => s.me);
   const canonical = issue.raw && isFillForm(issue.raw) ? requestedForm(issue.raw) : undefined;
-  const { data, error } = useData(canonical || "", async (signal) => {
+  const { data, error } = useData(issue.done ? "" : canonical || "", async (signal) => {
     const list = await versions(canonical!.split("|")[0], signal);
     return list.find((q) => canonicalOf(q) === canonical);
   });
@@ -521,7 +530,7 @@ const Ask = memo(function Ask({ q }: { q: Questionnaire }) {
     [users]
   );
   const needle = person.toLowerCase();
-  const list: {id:string;name:string}[] = [];
+  const list: { id: string; name: string }[] = [];
   for (const { u, search } of directory)
     if (search.includes(needle)) {
       list.push(u);

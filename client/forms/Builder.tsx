@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, memo } from "react";
 import { ArrowDown, ArrowUp, Plus, Trash2, Eye, ArrowLeft } from "lucide-react";
 import { NS } from "../../src/model";
 import type { QItem, Questionnaire, EnableWhen } from "../../src/forms/model";
@@ -17,7 +17,6 @@ import {
   isQuestion,
   optionLabel,
   valueOf,
-  optionAnswer,
   childItems,
 } from "../../src/forms/model";
 import {
@@ -111,41 +110,15 @@ export function Builder({ source, space, next }: { source?: Questionnaire; space
   function fields(items?: QItem[]): React.ReactNode {
     return items?.map((i, n) => (
       <section className={"fm-item" + (focus === i.linkId ? " chosen" : "")} key={i.linkId}>
-        <div className="fm-tools">
-          <button className="fm-select" onClick={() => select(i.linkId)}>
-            <span className="mono">{i.linkId}</span>
-            <span>
-              {i.text || "Untitled question"}
-              {i.required ? " *" : ""}
-            </span>
-          </button>
-          <button
-            className="icon-button"
-            disabled={!n}
-            aria-label="Move up"
-            onClick={() => set((prev) => moveItem(prev, i.linkId, -1))}
-          >
-            <ArrowUp size={15} />
-          </button>
-          <button
-            className="icon-button"
-            disabled={n === items.length - 1}
-            aria-label="Move down"
-            onClick={() => set((prev) => moveItem(prev, i.linkId, 1))}
-          >
-            <ArrowDown size={15} />
-          </button>
-          <button
-            className="icon-button"
-            aria-label="Delete field"
-            onClick={() => {
-              if (!i.text || confirm("Remove this item and its dependent conditions?"))
-                set((prev) => removeItem(prev, i.linkId).q);
-            }}
-          >
-            <Trash2 size={15} />
-          </button>
-        </div>
+        <ItemTools
+          linkId={i.linkId}
+          text={i.text}
+          required={i.required}
+          first={n === 0}
+          last={n === items.length - 1}
+          set={set}
+          select={select}
+        />
         {focus === i.linkId && (
           <Field q={q} i={i} change={(x) => set((prev) => updateItem(prev, i.linkId, () => x))} />
         )}
@@ -521,3 +494,59 @@ function Condition({ i, c, change }: { i: QItem; c: EnableWhen; change: (e: Enab
     />
   );
 }
+
+const ItemTools = memo(function ItemTools({
+  linkId,
+  text,
+  required,
+  first,
+  last,
+  set,
+  select,
+}: {
+  linkId: string;
+  text?: string;
+  required?: boolean;
+  first: boolean;
+  last: boolean;
+  set: React.Dispatch<React.SetStateAction<Questionnaire>>;
+  select: (id: string) => void;
+}) {
+  return (
+    <div className="fm-tools">
+      <button className="fm-select" onClick={() => select(linkId)}>
+        <span className="mono">{linkId}</span>
+        <span>
+          {text || "Untitled question"}
+          {required ? " *" : ""}
+        </span>
+      </button>
+      <button
+        className="icon-button"
+        disabled={first}
+        aria-label="Move up"
+        onClick={() => set((prev) => moveItem(prev, linkId, -1))}
+      >
+        <ArrowUp size={15} />
+      </button>
+      <button
+        className="icon-button"
+        disabled={last}
+        aria-label="Move down"
+        onClick={() => set((prev) => moveItem(prev, linkId, 1))}
+      >
+        <ArrowDown size={15} />
+      </button>
+      <button
+        className="icon-button"
+        aria-label="Delete field"
+        onClick={() => {
+          if (!text || confirm("Remove this item and its dependent conditions?"))
+            set((prev) => removeItem(prev, linkId).q);
+        }}
+      >
+        <Trash2 size={15} />
+      </button>
+    </div>
+  );
+});
