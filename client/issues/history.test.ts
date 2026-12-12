@@ -84,3 +84,17 @@ test("Jira links retain additions and removals independently of selection and wo
   expect(timeline.native.size).toBe(0);
   expect(issueHistory("Task/jira-fhir-2", log, []).links).toHaveLength(0);
 });
+
+import { sourceMoveRecord } from "../../src/workflow/source-move";
+test("an original Jira move can remain visible even if the active workflow lacks its state", () => {
+  const move = {
+    target: "Task/jira-fhir-25281",
+    at: "2019-12-06T00:58:06.050Z",
+    history: "123",
+    from: "To Do",
+    to: "Submitted",
+  };
+  const records = issueHistory(move.target, [sourceMoveRecord(move)], []);
+  expect(records.timeline).toEqual([{ at: move.at, original: move }]);
+  expect(records.imported.length).toBe(0);
+});

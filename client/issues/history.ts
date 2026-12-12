@@ -1,3 +1,4 @@
+import { readSourceMove, type SourceMove } from "../../src/workflow/source-move";
 import { readBallotLink } from "../../src/workflow/ballot-links";
 import { EXT, stateName, type Tracker } from "../../src/model";
 import { authorOf, type QuestionnaireResponse } from "../../src/forms/model";
@@ -6,6 +7,7 @@ import { authorOf, type QuestionnaireResponse } from "../../src/forms/model";
 // response, not the Task version, identifies an individual historical action.
 export function issueHistory(target: string, changes: any[], forms: QuestionnaireResponse[]) {
   const responses = new Map(forms.filter((r) => r.subject?.reference === target).map((r) => [r.id, r]));
+  const originals: SourceMove[] = [];
   const native = new Map<string, { label?: string; form?: QuestionnaireResponse }>();
   const imported = [],
     links = [];
@@ -21,6 +23,11 @@ export function issueHistory(target: string, changes: any[], forms: Questionnair
     imported.push({ form, author: authorOf(form), code: part("code"), from: part("from"), to: part("to"), inferred });
   }
   for (const r of changes) {
+    const original = readSourceMove(r);
+    if (original) {
+      if (original.target === target) originals.push(original);
+      continue;
+    }
     const link = readBallotLink(r);
     if (link) {
       if ("Task/jira-" + link.issue.toLowerCase() === target) links.push(link);
@@ -41,7 +48,11 @@ export function issueHistory(target: string, changes: any[], forms: Questionnair
   }
   imported.sort((a, b) => Date.parse(b.form.authored!) - Date.parse(a.form.authored!));
   links.sort((a, b) => b.at.localeCompare(a.at) || Number(b.history) - Number(a.history));
-  return { native, imported, links };
+  const timeline = [
+    ...imported.map((step) => ({ at: step.form.authored!, step })),
+    ...originals.map((original) => ({ at: original.at, original })),
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return { native, imported, links, timeline };
 }
 export function describeStep(step: ReturnType<typeof issueHistory>["imported"][number], tracker?: Tracker) {
   const action = tracker?.transitions.find((t) => t.code === step.code)?.name || step.code;

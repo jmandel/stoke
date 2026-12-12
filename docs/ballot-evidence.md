@@ -45,4 +45,4 @@ Until primary records are available, use clearly labelled local fixtures for the
 
 The demo keeps link additions and removals as FHIR Provenance on the feedback Task. The source timestamp, history ID and linked Jira key survive independently of the Selected Ballot field. Each event identifies Jira as the source system. It makes no assertion about voter identity. The link history appears under History on the issue.
 
-Run `bun scripts/import-ballot-links.ts --check` to compare every tagged event with the authorized snapshot. The seed and refresh commands import missing events and check the result. To preview the difference manually, omit the flag. Use `--apply` on an existing demo after mirroring the Jira Tasks. A stored event that conflicts with the snapshot is reported for inspection.
+Run `bun scripts/import-jira-events.ts --check` to compare every tagged event with the authorized snapshot. The seed and refresh commands import missing events and check the result. To preview the difference manually, omit the flag. Use `--apply` on an existing demo after mirroring the Jira Tasks. A stored event that conflicts with the snapshot is reported for inspection.

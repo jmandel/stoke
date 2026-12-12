@@ -23,7 +23,8 @@ Stop the foreground proxy with Ctrl+C before rebuilding. Start it again with `sc
 | `scripts/workspace.sh seed` | Start the local services and import into an empty workspace. |
 | `scripts/workspace.sh refresh` | Merge the exports into the existing workspace. Skip open wiki drafts, locally published pages and Jira issues that diverged locally. Import-managed definitions may change. |
 | **`scripts/workspace.sh reseed`** | **Delete all demo data** including drafts, accounts, local edits and history. Recreate Postgres and Lucene volumes, rotate the session secret, import from scratch and audit the result. A failed rebuild after deletion requires another import. |
-| `scripts/workspace.sh check` | Compare issue IDs, states, dispositions, PSS parent links, page IDs, spaces, parents and track associations with the source. |
+| `scripts/workspace.sh check` | Compare issue IDs, states, dispositions, PSS parent links, page IDs, spaces, parents, track associations, ballot links and original Jira moves against the source. |
+| `bun scripts/check-jira-history.ts` | Also scan every imported creation, comment timestamp and status destination. This deeper read-only check takes several minutes. |
 | `scripts/workspace.sh stop` and `scripts/workspace.sh up` | Stop and resume HAPI and Postgres with the same data. |
 | `scripts/workspace.sh reset-demo-only` | Discard the local demo without importing. |
 

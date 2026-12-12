@@ -33,7 +33,11 @@ const origin = "http://127.0.0.1:8798";
     await page.getByRole("button", { name: "History", exact: true }).click();
     await page.locator(".iq-replay summary").first().waitFor();
     assert.equal(await page.locator(".iq-replay summary strong").count(), 2);
-    console.log("Two reconstructed steps marked");
+    assert.match(await page.locator(".iq-source-change").innerText(), /Triaged → Applied/);
+    await page.goto(origin + "/browse/FHIR-25281");
+    await page.getByRole("button", { name: "History", exact: true }).click();
+    assert.match(await page.locator(".iq-source-change").innerText(), /To Do → Submitted/);
+    console.log("Original Jira changes preserved, including a retired state and a reconstructed path");
   } finally {
     await browser.close();
   }
