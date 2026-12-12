@@ -1,6 +1,8 @@
 // Wiki screens: a space's pages (/s/<KEY>/pages and the sidebar tree), a page (/pages/<id>), the
 // editor (/pages/<id>/edit) and "New page". See src/wiki/model.ts for the model.
 import { SpaceSelect } from "../views/CreateMenu";
+import { PageReview } from "../review/Reviews";
+import { ConnectathonPanel } from "../connectathon/Panel";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { Space } from "../model";
 import { Link, navigate, useLocation } from "../router";
@@ -178,6 +180,7 @@ export function PageView({ id, landing }: { id: string; landing?: Space }) {
       {writable && draft && (draft.title.trim() !== page.title.trim() || sectionsToMarkdown(draft.sections) !== sectionsToMarkdown(page.sections)) && (
         <p className="wiki-meta wiki-draft-note">Unpublished changes · <Link to={editHref(page)}>Open the editor</Link></p>
       )}
+      {!template && <><ConnectathonPanel page={page} /><PageReview page={page} /></>}
       {template && <p><button className="btn btn-sm" onClick={async () => { if (await requireAccount()) setNewFrom(true); }}>New page from this template</button></p>}
       {props.length > 0 && <dl className="cat-facts wiki-props"><PropertyRows values={props} space={space?.key} /></dl>}
       <div className="wiki-with-outline">
