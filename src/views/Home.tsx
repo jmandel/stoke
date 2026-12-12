@@ -98,7 +98,7 @@ function YourWork({ brief = false }: { brief?: boolean }) {
   return (
     <div className="your-work">
       <IssueList scope={`assignee = currentUser() AND done = false AND type != "Form request"`} terms="ORDER BY updated DESC" compact={{ title: "Assigned to you, open", size, empty: "Nothing open is assigned to you." }} />
-      <IssueList scope="assignee = currentUser() OR reporter = currentUser() OR commenter = currentUser()" terms="ORDER BY updated DESC" compact={{ title: "Recently updated, where you are involved", size, empty: "Nothing yet: issues you are assigned, reported or commented on show here." }} />
+      <IssueList scope="involves = currentUser()" terms="ORDER BY updated DESC" compact={{ title: "Recently updated, where you are involved", size, empty: "Nothing yet: issues you are assigned, reported or commented on show here." }} />
       {!brief && <>
         <section className="inbox-section"><h3 className="issue-list-title">Action items</h3><InboxActions me={me} groups={actions.groups} reload={actions.reload} /></section>
         <section className="inbox-section"><h3 className="issue-list-title">Forms to fill out</h3><FormsToFill me={me} /></section>

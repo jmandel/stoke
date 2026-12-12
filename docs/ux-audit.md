@@ -1,6 +1,6 @@
 # Collections in Stoke: audit and proposal (Dec 2026)
 
-Status: proposal for Josh. Nothing here is built. The Pages · Issues work so far sits as one WIP commit on this branch and is not deployed.
+Status: built Dec 12, 2026, after Josh approved the direction, with his adjustment: one core list, embedded only where it helps, each place keeping its own surroundings (a space's introduction, a tracker's description, an Inbox of your work). Deployed to stoke-port only. What was built is under "Built" at the end; the proposal below is kept as it was written.
 
 Screenshots: `~/hobby/.agent-scratch/nav/audit/` (every view below at 1440 and 412 px, stoke-port data) and `nav/before/` (1440, 412 and large-text 320 px, light and dark). Mockups with real FHIR-I data: http://woodear.angler-snares.ts.net:8796/ (the four `stoke-*` entries), with screenshots in `nav/shot-*.png`.
 
