@@ -71,15 +71,59 @@ async function searchAll(path: string) {
 // ---------- the export ----------
 const readDir = (d: string) => (existsSync(join(EXPORT, d)) ? readdirSync(join(EXPORT, d)).filter((f) => f.endsWith(".json")) : []);
 const load = (p: string) => JSON.parse(readFileSync(join(EXPORT, p), "utf8"));
-const cPages: any[] = readDir("pages").map((f) => load(`pages/${f}`)).sort((a, b) => (a.ancestors?.length ?? 0) - (b.ancestors?.length ?? 0) || a.id.localeCompare(b.id));
+const exportedPages: any[] = readDir("pages").map((f) => load(`pages/${f}`)).sort((a, b) => (a.ancestors?.length ?? 0) - (b.ancestors?.length ?? 0) || a.id.localeCompare(b.id));
+// Read-restricted pages are never ported (Josh's rule: an export made with a session that sees
+// restricted content, an HL7 Board member's, must leave nothing restricted in Stoke). A page is
+// restricted when it or any ancestor has a read restriction (users or groups). The export must say:
+// each page needs `restrictions.read` and its ancestors theirs (expand
+// restrictions.read.restrictions.user,restrictions.read.restrictions.group and the same under
+// ancestors.). Without that the port refuses to run. Only the excluded page ids and their count are
+// recorded (restricted-pages.json next to the report), never their content.
+const readRestricted = (x: any): boolean | undefined => {
+  const r = x?.restrictions?.read?.restrictions;
+  if (!r) return undefined;
+  const n = (v: any) => (Array.isArray(v) ? v.length : v?.results?.length ?? v?.size ?? 0);
+  return n(r.user) + n(r.group) > 0;
+};
+const exportedById = new Map(exportedPages.map((p) => [p.id, p]));
+const unknown = exportedPages.filter((p) => readRestricted(p) === undefined || (p.ancestors ?? []).some((a: any) => readRestricted(a) === undefined && readRestricted(exportedById.get(a.id)) === undefined));
+if (unknown.length && !args.includes("--dry-run")) {
+  console.error(`${unknown.length} of ${exportedPages.length} pages (or their ancestors) carry no read-restriction information; re-export with restrictions.read expanded (pages and ancestors). Nothing written.`);
+  process.exit(2);
+}
+const restricted = exportedPages.filter((p) => readRestricted(p) || (p.ancestors ?? []).some((a: any) => readRestricted(a) || readRestricted(exportedById.get(a.id))));
+const restrictedIds = new Set(restricted.map((p) => p.id));
+const cPages: any[] = exportedPages.filter((p) => !restrictedIds.has(p.id));
+console.log(`excluded ${restricted.length} read-restricted page${restricted.length === 1 ? "" : "s"} (own or inherited restrictions)${unknown.length ? `; ${unknown.length} pages have no restriction information (dry run only)` : ""}`);
+if (restricted.length) writeFileSync(resolve(REPORT ? join(REPORT, "..", "restricted-pages.json") : "restricted-pages.json"), JSON.stringify({ count: restricted.length, ids: [...restrictedIds] }, null, 1));
 const cSpaces: Record<string, any> = existsSync(join(EXPORT, "spaces.json")) ? load("spaces.json") : {};
 const cUsers = new Map<string, any>(readDir("users").map((f) => { const u = load(`users/${f}`); return [u.userKey ?? f.replace(/\.json$/, ""), u]; }));
-const cComments = new Map<string, any[]>(readDir("comments").map((f) => [f.replace(/\.json$/, ""), load(`comments/${f}`)]));
+const cComments = new Map<string, any[]>(readDir("comments").filter((f) => !restrictedIds.has(f.replace(/\.json$/, ""))).map((f) => [f.replace(/\.json$/, ""), load(`comments/${f}`)]));
 const cTemplates: { space: string; t: any }[] = readDir("templates").flatMap((f) => (load(`templates/${f}`) as any[]).map((t) => ({ space: f.replace(/\.json$/, ""), t })));
 const binIndex: any[] = existsSync(join(EXPORT, "binaries/index.json")) ? load("binaries/index.json") : [];
 const votes = new Map<string, Map<string, VoteResult>>(
   (existsSync(join(EXPORT, "views")) ? readdirSync(join(EXPORT, "views")).filter((f) => f.endsWith(".html")) : [])
     .map((f) => [f.replace(/\.html$/, ""), votesFromView(readFileSync(join(EXPORT, "views", f), "utf8"))]));
+
+// ---------- restricted pages already on the server: removed (an earlier port did not check) ----------
+{
+  const gone: string[] = [];
+  for (const id of restrictedIds) {
+    const ref = `Composition/cf-${id}`;
+    if (!(await req("GET", ref)).ok) continue;
+    gone.push(id);
+    if (DRY) continue;
+    const comments = await searchAll(`Communication?part-of=${ref}&_elements=id`);
+    const provs = await searchAll(`Provenance?target=${ref},${ref}-draft${comments.length ? "," + comments.map((c: any) => `Communication/${c.id}`).join(",") : ""}&_elements=id`);
+    const r = await req("POST", "", { resourceType: "Bundle", type: "transaction", entry: [
+      ...provs.map((x: any) => ({ request: { method: "DELETE", url: `Provenance/${x.id}` } })),
+      ...comments.map((c: any) => ({ request: { method: "DELETE", url: `Communication/${c.id}` } })),
+      { request: { method: "DELETE", url: `${ref}-draft` } }, { request: { method: "DELETE", url: ref } },
+    ] });
+    if (!r.ok) console.warn(`could not delete restricted page cf-${id}: ${JSON.stringify(r.json).slice(0, 200)}`);
+  }
+  if (gone.length) console.log(`${DRY ? "would delete" : "deleted"} ${gone.length} restricted page${gone.length === 1 ? "" : "s"} an earlier port wrote (ids in restricted-pages.json)`);
+}
 
 // ---------- spaces ----------
 const existingGroups = await searchAll("Group?_count=500&_elements=id,identifier");
