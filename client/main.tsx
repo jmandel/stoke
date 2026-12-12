@@ -1,0 +1,75 @@
+import React,{useEffect,useState} from "react";
+import {createRoot} from "react-dom/client";
+import {Plus,PanelLeft,Search,Menu,Inbox,SquareTerminal,UserRound,X,Check,Ellipsis,CircleAlert} from "lucide-react";
+import {Link,useWorkspace,layer,identify,go,notify} from "./workspace";
+import {SpaceTree,SpaceLanding,Spaces} from "./Spaces";
+import {Home,useTrail} from "./Home";
+import {Palette} from "./Palette";
+import {Auxiliary} from "./Auxiliary";
+import Issues from "./issues/Issues";
+import Wiki from "./wiki/Wiki";
+import Reviews from "./process/Reviews";
+import logo from "../src/logo.svg";
+
+function Masthead(){
+  const path=useWorkspace(s=>s.path), user=useWorkspace(s=>s.users.get(s.me));
+  const selected=path.match(/^\/(\w+)/)?.[1]||"home";
+  const initials=user?.name.split(" ").map(x=>x[0]).slice(0,2).join("");
+  return <header className="masthead">
+    <button className="nav-trigger" aria-label="Navigation" onClick={()=>layer("navigation")}><Menu/></button>
+    <Link to="/" className="wordmark"><img src={logo} width="31" height="31" alt=""/>Stoke</Link>
+    <nav aria-label="Workspace">{([["Home","/","home"],["Spaces","/spaces","spaces s pages"],["Issues","/issues","issues t browse"],["Reviews","/reviews","reviews"]] as const).map(([label,path,parts])=>
+      <Link key={path} to={path} aria-current={parts.split(" ").includes(selected)?"page":undefined}>{label}</Link>)}</nav>
+    <button className="find-trigger" aria-label="Find in Stoke" onClick={()=>layer("find")}><Search size={16}/><span>Find issues, pages, people…</span><kbd>{navigator.platform.includes("Mac")?"⌘ K":"Ctrl K"}</kbd></button>
+    <button className="create-trigger" aria-label="Create" onClick={()=>layer("create")}><Plus size={17}/><span>Create</span></button>
+    <div className="utilities">
+      <span className="demo" title="Local sandbox · all changes stay here">Demo</span>
+      <Link to="/agents" title="Agent access" aria-label="Agent access"><SquareTerminal size={18}/></Link>
+      <button className="person-trigger" onClick={()=>layer(user?"profile":"account")} aria-label={user?user.name:"Choose account"}>
+        {user?<span className="avatar">{initials}</span>:<><UserRound size={16}/><span>Choose account</span></>}
+      </button>
+    </div>
+  </header>;
+}
+function App(){
+  const {path,me,layer:overlay,loading,failure,spaces,activeSpace,notice,collapsed}=useWorkspace();
+  const isWiki=path.startsWith("/pages/"),isSpace=path.startsWith("/s/");
+  const space=spaces.find(s=>s.key===(isSpace?path.split("/")[2]:activeSpace));
+  const [width,resize]=useState(Number(localStorage.getItem("stoke.rail"))||277);
+  const hasRail=!!space&&(isSpace||isWiki)&&!path.endsWith("/edit")&&!path.endsWith("/new");
+  const toggle=()=>useWorkspace.setState(s=>({collapsed:!s.collapsed}));
+  useTrail();
+  useEffect(()=>{void useWorkspace.getState().reload()},[]);
+  useEffect(()=>{
+    const key=(e:KeyboardEvent)=>{
+      if(e.defaultPrevented)return;
+      if(document.querySelector("dialog[open],.modal-backdrop,[aria-modal=true]"))return;
+      if(e.key.toLowerCase()==="k"&&(e.ctrlKey||e.metaKey)){e.preventDefault();layer("find");return}
+      if((e.target as HTMLElement)?.closest("textarea,select,input,[contenteditable]")||e.ctrlKey||e.metaKey||e.altKey)return;
+      if(e.key==="/"){e.preventDefault();layer("find")}
+      if(e.key==="?")layer("help");
+      if(e.key==="[")toggle();
+      if(e.key==="c")layer("create");
+    };
+    document.addEventListener("keydown",key);return ()=>document.removeEventListener("keydown",key);
+  },[]);
+  const change=(n:number)=>{const w=Math.max(216,Math.min(460,n));resize(w);localStorage.setItem("stoke.rail",String(w))};
+  const content=failure?<div className="empty"><p>{failure}</p><button className="button" onClick={()=>useWorkspace.getState().reload()}>Try again</button></div>:loading?<div className="empty"><span className="spinner"/></div>
+    :path==="/"?<Home key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>
+    :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/reviews"?<Reviews key={me}/>:<Auxiliary key={path+me}/>;
+  return <>
+    <Masthead/>
+    <div className="surface">
+      {hasRail&&<aside className={"rail"+(collapsed?" mini":"")} style={{width:collapsed?40:width}}>
+        <button className="icon-button collapse" aria-label={collapsed?"Show page tree":"Hide page tree"} title="Toggle page tree  [" onClick={toggle}><PanelLeft size={16}/></button>
+        {!collapsed&&<><SpaceTree key={space.id} space={space}/><div className="grip" role="separator" tabIndex={0} aria-label="Resize navigation" aria-orientation="vertical" aria-valuenow={width} aria-valuemin={216} aria-valuemax={460}
+          onPointerDown={e=>{e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId)}} onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))change(e.clientX)}}
+          onKeyDown={e=>{if(e.key==="ArrowLeft"||e.key==="ArrowRight")change(width+(e.key==="ArrowLeft"?-15:15))}}/></>}
+      </aside>}
+      <main>{content}</main>
+    </div>
+    {overlay&&<Palette key={overlay}/>}
+    {notice&&<div role="status" className="toast">{notice.kind==="error"?<CircleAlert size={17}/>:<Check size={17}/>}{notice.message}<button aria-label="Dismiss" onClick={()=>useWorkspace.setState({notice:undefined})}><X size={16}/></button></div>}
+  </>;
+}
+createRoot(document.getElementById("root")!).render(<App/>);

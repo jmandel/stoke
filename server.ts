@@ -1123,7 +1123,7 @@ function directoryJson(): Promise<string> {
   if (!directory?.pending) {
     const pending = (async () => {
       const out: any[] = [];
-      let path: string | undefined = "Practitioner?_count=1000&_elements=name,photo,extension,telecom";
+      let path: string | undefined = "Practitioner?_count=1000&_sort=_id&_elements=name,photo,extension,telecom";
       while (path) {
         const r = await fetch(`${UPSTREAM}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
         if (!r.ok) throw new Error(`HAPI ${r.status}`);

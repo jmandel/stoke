@@ -6,13 +6,11 @@
     <title>Stoke</title>
     <meta name="description" content="A workspace that lives in FHIR." />
     <link rel="icon" type="image/svg+xml" href="./src/logo.svg" />
-    <link rel="stylesheet" href="./src/styles.css" />
-    <link rel="stylesheet" href="./src/foundation.css" />
-    <link rel="stylesheet" href="./src/workspace.css" />
-    <link rel="stylesheet" href="./src/views/issues.css" />
-    <link rel="stylesheet" href="./src/review/review.css" />
-    <link rel="stylesheet" href="./src/wiki/editor.css" />
-    <link rel="stylesheet" href="./src/ballot/ballot.css" />
+    <link rel="stylesheet" href="./client/design.css" />
+    <link rel="stylesheet" href="./client/shell.css" />
+    <link rel="stylesheet" href="./client/issues/issues.css" />
+    <link rel="stylesheet" href="./client/wiki/wiki.css" />
+    <link rel="stylesheet" href="./client/process/process.css" />
     <script>
       // Theme before first paint: stoke.theme is "light", "dark" or "system" (the default, which follows the OS).
       (function () {
@@ -29,6 +27,6 @@
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="./src/app.tsx"></script>
+    <script type="module" src="./client/main.tsx"></script>
   </body>
 </html>

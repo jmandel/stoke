@@ -6,6 +6,7 @@ import {go} from "./workspace";
 export function Markdown({text,className=""}:{text:string;className?:string}){
   const html=useMemo(()=>{
     const result=DOMPurify.sanitize(marked.parse(text||"",{async:false,gfm:true}) as string,{USE_PROFILES:{html:true},FORBID_TAGS:["style","form","iframe","button","object","video","source","audio","picture"],FORBID_ATTR:["style","srcset","autofocus"],RETURN_DOM_FRAGMENT:true});
+    if(!result)return "";
     for(const el of result.querySelectorAll("img")){
       if(!/^\/fhir\/Binary\/[\w.-]+$/.test(el.getAttribute("src")||""))el.replaceWith(document.createTextNode(el.alt||"[external image]"));
     }
