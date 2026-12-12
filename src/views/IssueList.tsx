@@ -17,6 +17,7 @@ import { BulkBar, commonIssueKeys, useListEntryKeys, useSelection } from "./Issu
 import { ColumnChooser, ListView, type Column } from "./kit/ListView";
 import { FhirOnly, useShowFhir } from "../settings";
 import { useLive } from "../live/client";
+import { EXT_TOTAL_AT_LEAST, MAX_WINDOW } from "../orSearch";
 
 export const DEFAULT_TERMS = "done = false ORDER BY updated DESC";
 const ORDER_RE = /\s*\bORDER\s+BY\s+([\s\S]*)$/i;
@@ -115,7 +116,7 @@ export function IssueList({ scope = "", terms: start = DEFAULT_TERMS, urlKey, co
   const writable = useStore(canWrite) && !compact;
   const [compiled, setCompiled] = useState<Compiled | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [page, setPage] = useState<{ rows: Issue[]; total?: number; next?: string; prev?: string; at: number } | null>(null);
+  const [page, setPage] = useState<{ rows: Issue[]; total?: number; atLeast?: number; next?: string; prev?: string; at: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [tick, setTick] = useState(0);
   const selection = useSelection(page?.rows.map((i) => i.id) ?? []);
@@ -134,11 +135,14 @@ export function IssueList({ scope = "", terms: start = DEFAULT_TERMS, urlKey, co
       else {
         const c = compileQuery(full, queryContext(ctx));
         setCompiled(c); setError(null);
-        bundle = (await runCompiled(c, { get: (p) => fhir("GET", p), all: (p) => searchAll(p), search: (t, p) => fhir("POST", `${t}/_search`, new URLSearchParams(p)) }, size)).bundle;
+        bundle = (await runCompiled(c, { get: (p) => fhir("GET", p), all: (p) => searchAll(p), search: (t, p) => fhir("POST", `${t}/_search`, new URLSearchParams(p)), or: true }, size)).bundle;
       }
       const link = (rel: string) => bundle.link?.find((l: any) => l.relation === rel)?.url?.replace(/^.*?\/fhir\/?/, "");
-      const at = path ? Number(/_getpagesoffset=(\d+)/.exec(path)?.[1] ?? 0) : 0;
-      setPage({ rows: (bundle.entry || []).map((e: any) => taskToIssue(e.resource)), total: bundle.total ?? page?.total, next: link("next"), prev: path ? link("previous") : undefined, at });
+      const at = path ? Number(/_(?:getpages)?offset=(\d+)/.exec(path)?.[1] ?? 0) : 0;
+      // An OR query over very many issues knows only a lower bound of its total (src/orSearch.ts).
+      const atLeast = bundle.extension?.find((e: any) => e.url === EXT_TOTAL_AT_LEAST)?.valueInteger;
+      const prev = path && at > 0 ? (link("previous") ?? (/_offset=/.test(path) ? path.replace(/_offset=\d+/, `_offset=${Math.max(0, at - size)}`) : undefined)) : undefined;
+      setPage({ rows: (bundle.entry || []).map((e: any) => taskToIssue(e.resource)), total: bundle.total ?? (atLeast ? undefined : page?.total), atLeast, next: link("next"), prev, at });
     } catch (e: any) { setError(e.message); setPage(null); }
     finally { setLoading(false); }
   };
@@ -154,7 +158,8 @@ export function IssueList({ scope = "", terms: start = DEFAULT_TERMS, urlKey, co
     setTerms(`${where} ORDER BY ${field} ${next}`.trim());
   };
   const open = (i: Issue) => setQuery("selectedIssue", i.key, false);
-  const total = page?.total;
+  const total = page?.total ?? page?.atLeast;
+  const approx = page?.total == null && page?.atLeast != null;
 
   if (compact?.hideEmpty && page && !page.rows.length) return null;
   if (compact) return (
@@ -163,7 +168,7 @@ export function IssueList({ scope = "", terms: start = DEFAULT_TERMS, urlKey, co
         {compact.title && <h3 className="issue-list-title">{compact.title}</h3>}
         {total != null && <span className="muted small">{total.toLocaleString()}</span>}
         <span className="grow" />
-        {total != null && total > (page?.rows.length ?? 0) && <Link className="small" to={searchUrl(full)}>All {total.toLocaleString()} →</Link>}
+        {total != null && total > (page?.rows.length ?? 0) && <Link className="small" to={searchUrl(full)}>All {approx ? "" : total.toLocaleString()} →</Link>}
         {total != null && total <= (page?.rows.length ?? 0) && total > 0 && <Link className="small muted" to={searchUrl(full)}>Open as a list</Link>}
       </div>
       {error ? <p className="banner-error small">{error}</p>
@@ -186,7 +191,7 @@ export function IssueList({ scope = "", terms: start = DEFAULT_TERMS, urlKey, co
       {compiled && <FhirOnly><CompiledQuery c={compiled} /></FhirOnly>}
       {error && <div className="banner-error">{error}</div>}
       <div className="results-head">
-        {loading && !page ? <Spinner /> : page && <span><b>{(total ?? page.rows.length).toLocaleString()}</b> issue{total === 1 ? "" : "s"}{total != null && total > page.rows.length ? <span className="muted">, {page.at + 1}–{page.at + page.rows.length}</span> : null}</span>}
+        {loading && !page ? <Spinner /> : page && <span><b>{approx ? "More than " : ""}{(total ?? page.rows.length).toLocaleString()}</b> issue{total === 1 ? "" : "s"}{total != null && total > page.rows.length ? <span className="muted">, {page.at + 1}–{page.at + page.rows.length}</span> : null}{approx && !page.next ? <span className="muted small"> · the first {MAX_WINDOW.toLocaleString()} can be paged; narrow the search for the rest</span> : null}</span>}
         {page && !loading && <StatusCounts scope={scope} where={where} order={order} ctx={ctx} onPick={(name) => setTerms(combine("", `${[withoutStatus(where), `status = "${name}"`].filter(Boolean).join(" AND ")}${order ? ` ORDER BY ${order}` : ""}`))} key={full + "|" + tick} />}
         <div className="grow" />
         {writable && <SaveSearch q={full} />}
@@ -349,7 +354,7 @@ function ExportMenu({ compiled, q }: { compiled: Compiled; q: string }) {
   const fhirOn = useShowFhir();
   const users = useStore((s) => s.users);
   const fetchAll = async () => {
-    const r = await runCompiled(compiled, { get: (p) => fhir("GET", p), all: (p) => searchAll(p), search: (t, p) => fhir("POST", `${t}/_search`, new URLSearchParams(p)) }, 500);
+    const r = await runCompiled(compiled, { get: (p) => fhir("GET", p), all: (p) => searchAll(p), search: (t, p) => fhir("POST", `${t}/_search`, new URLSearchParams(p)), or: true }, 500);
     const tasks = (r.bundle.entry || []).map((e: any) => e.resource);
     let next = r.bundle.link?.find((l: any) => l.relation === "next")?.url;
     while (next) {

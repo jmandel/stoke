@@ -1127,7 +1127,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const LBL = (code: string) => ({ url: EXT.label, valueCoding: { system: `${NS}/CodeSystem/label`, code } });
   // HAPI caches identical searches for a minute; these must see the latest Provenance.
   const provFor = async (ref: string) => (await req(null, "GET", `Provenance?target=${ref}&_sort=-_lastUpdated`, undefined, { "cache-control": "no-cache" })).json.entry?.map((e: any) => e.resource) ?? [];
-  r = await createIssue(A, { summary: "patch test issue", labels: ["patch-test"], points: 1 });
+  r = await createIssue(A, { summary: "patch test issue", points: 1 });
   expect("fixture: an issue", r.status, 201, r.json);
   const tp = r.json;
   r = await createIssue(A, { summary: "patch test issue 2" });

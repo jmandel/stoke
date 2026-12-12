@@ -47,8 +47,8 @@ export function findField(trackers: Tracker[], name: string): FieldDef | undefin
  */
 export interface Compiled { query: string; usesFilter: boolean; filter?: string; sort: string; branches?: string[]; fallback?: string }
 export const MAX_BRANCHES = 24;
-/** The merge is a POST body, so it can name every issue of a Connectathon-sized server (ids are UUIDs: ~37 bytes each). */
-export const MAX_MERGED_IDS = 5000;
+/** The browser-side merge (page blocks rendered on the server) is a POST body of ids: kept small (HAPI refuses large payloads, HAPI-3069). Lists use the proxy's Task/$or. */
+export const MAX_MERGED_IDS = 1000;
 export const mergedQuery = (c: Compiled, ids: string[]) => `Task?_id=${ids.join(",")}&_sort=${c.sort}`;
 
 type Tok = { t: "word" | "str" | "op" | "lp" | "rp" | "comma"; v: string };
@@ -401,9 +401,13 @@ export function compileQuery(src: string, ctx: QueryContext): Compiled {
  * Run a compiled query and return its first page. `all` must follow `next` links; `search` (when
  * given) runs a search as POST <Type>/_search with the parameters as a form body, for the merge.
  */
-export async function runCompiled(c: Compiled, io: { get: (path: string) => Promise<any>; all: (path: string) => Promise<any[]>; search?: (type: string, params: string) => Promise<any> }, page = 50): Promise<{ bundle: any; merged?: number; fellBack?: boolean }> {
+/** The proxy's OR search for a compiled query with branches: one page of their union. */
+export const orPath = (c: Compiled, page = 50, offset = 0) => `Task/$or?${(c.branches ?? []).map((b) => `branch=${encodeURIComponent(b)}`).join("&")}&_sort=${encodeURIComponent(c.sort)}&_count=${page}${offset ? `&_offset=${offset}` : ""}`;
+export async function runCompiled(c: Compiled, io: { get: (path: string) => Promise<any>; all: (path: string) => Promise<any[]>; search?: (type: string, params: string) => Promise<any>; or?: boolean }, page = 50): Promise<{ bundle: any; merged?: number; fellBack?: boolean }> {
   const tail = `&_count=${page}&_total=accurate`;
   if (!c.branches) return { bundle: await io.get(c.query + tail) };
+  // Through the proxy, the union is its job (src/orSearch.ts): no id list leaves the server.
+  if (io.or) return { bundle: await io.get(orPath(c, page)) };
   const found = await Promise.all(c.branches.map((b) => io.all(`${b}&_elements=id&_count=1000`)));
   const ids = [...new Set(found.flat().map((r) => r.id as string))];
   if (!ids.length) return { bundle: { resourceType: "Bundle", type: "searchset", total: 0 }, merged: 0 };

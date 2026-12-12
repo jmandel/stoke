@@ -31,6 +31,8 @@ import { countingFetch, noteCache, opsMetrics, routeKey, serverTiming, track, ty
 import { pageStamper, compositionMarkdown } from "./src/blocks/stamp";
 import { renderBlocks } from "./src/blocks/render";
 import { outlineService } from "./src/wiki/outlineServer";
+import { orSearch } from "./src/orSearch";
+import { MAX_BRANCHES } from "./src/query";
 import { spacesFromGroups, type IO } from "./src/blocks/resolve";
 import { actionsOf, tickInMarkdown } from "./src/blocks/checklist";
 import { renameRefs } from "./src/blocks/model";
@@ -1446,6 +1448,21 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       if (e instanceof Denied) return refuse(e.status, e.code, e.message);
       console.error("$populate failed:", (e as Error)?.message);
       return refuse(500, "exception", "The form could not be pre-filled");
+    }
+  }
+  // An OR query's union, paged here (src/orSearch.ts): Task/$or?branch=<search>&branch=…&_sort=&_count=&_offset=.
+  if (req.method === "GET" && url.pathname.replace(/^\/fhir\/?/, "") === "Task/$or") {
+    const branches = url.searchParams.getAll("branch");
+    if (!branches.length || branches.length > MAX_BRANCHES || branches.some((b) => !/^Task\?[^#]*$/.test(b) || /[?&]_(sort|count|elements|include|revinclude)=/.test(b))) return refuse(400, "invalid", "Task/$or takes 1 to 24 branch=Task?… searches (no _sort, _count or _elements of their own)");
+    const count = Math.max(1, Math.min(500, Number(url.searchParams.get("_count")) || 50));
+    const offset = Math.max(0, Number(url.searchParams.get("_offset")) || 0);
+    const sort = url.searchParams.get("_sort") || "-_lastUpdated";
+    try {
+      const out = await orSearch({ get: async (path) => { const r = await readCached(path); if (!r) throw new Error(`no answer for ${path.slice(0, 100)}`); return r; } }, branches, sort, count, offset);
+      return fhirResponse(out.bundle, 200, new Headers({ "content-type": "application/fhir+json" }));
+    } catch (e) {
+      console.error("$or failed:", (e as Error)?.message);
+      return refuse(500, "exception", `The search could not be run: ${(e as Error)?.message}`);
     }
   }
   if (req.method === "GET" && url.pathname.replace(/^\/fhir\/?/, "") === "Practitioner/$directory") {

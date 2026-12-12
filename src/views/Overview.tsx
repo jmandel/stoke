@@ -48,7 +48,7 @@ function PlainOverview({ space }: { space: Space }) {
       <div className="overview-intro">
         {space.description ? <Markdown text={space.description} space={space.key} className="overview-desc" /> : null}
         <p className="overview-facts small">
-          {space.lead && <><span className="muted">Lead</span> <UserName id={space.lead} /> · </>}
+          {space.lead && <><span className="muted">Lead</span> <UserName id={space.lead} link /> · </>}
           <span className="muted">{space.members.length.toLocaleString()} member{space.members.length === 1 ? "" : "s"}</span>
           <SpaceHomeLink space={space} />
         </p>

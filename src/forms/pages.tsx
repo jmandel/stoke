@@ -276,7 +276,7 @@ export function FormPage({ id }: { id: string }) {
       {q.status === "draft" && isOwner && <Field label="Status"><span className="field-static">{formLozenge(q.status)} <span className="muted small">Publish it in Build</span></span></Field>}
       {workflow && <Field label="Workflow"><Link to={`/workflows/${workflow.key}`} className="field-static">{workflow.name}</Link></Field>}
       {!wfId && <><Field label="Space">{space ? <Link to={spaceFormsUrl(space.key)} className="field-static"><span className="proj-avatar sm" style={{ background: space.color }}>{space.key.slice(0, 2)}</span> {space.name}</Link> : <span className="field-static muted">None</span>}</Field>
-      <Field label="Owner"><span className="field-static"><Avatar id={owner} size={24} /> <UserName id={owner} /></span></Field></>}
+      <Field label="Owner"><span className="field-static"><Avatar id={owner} size={24} /> <UserName id={owner} link /></span></Field></>}
       <Field label="Version"><span className="field-static">v{q.version} <VersionLinks q={q} /></span></Field>
       {mapping && <Field label="Creates issues"><span className="field-static">in {mapping.space ?? spaceKey ?? "this space"} · {becameIssues} so far</span></Field>}
       {!wfId && <Field label="Public link">

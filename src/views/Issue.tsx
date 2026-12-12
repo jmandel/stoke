@@ -152,7 +152,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
               </Picker>
               {writable && i.assignee !== me && <button className="link-btn small" onClick={() => save({ assignee: me })}>Assign to me</button>}
             </Field>
-            <Field label="Reporter"><span className="field-static"><Avatar id={i.reporter} size={24} /> <UserName id={i.reporter} /></span></Field>
+            <Field label="Reporter"><span className="field-static"><Avatar id={i.reporter} size={24} /> <UserName id={i.reporter} link /></span></Field>
             <Field label="Labels" {...fb("labels")}>
               <div className="row wrap gap-sm">
                 {i.labels.map((l) => <Label key={l} name={l} onRemove={writable ? () => save({ labels: i.labels.filter((x) => x !== l) }) : undefined} />)}
@@ -191,7 +191,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
           </div>
           <div className="dates muted small">
             <div>Created {fmtDate(i.created)} <span title={i.created}>({timeAgo(i.created)})</span></div>
-            <div>Updated {timeAgo(i.updated)}{i.modifiedBy && <> by <UserName id={i.modifiedBy} /><ViaAgent via={viaOf(i.raw)} /></>}</div>
+            <div>Updated {timeAgo(i.updated)}{i.modifiedBy && <> by <UserName id={i.modifiedBy} link /><ViaAgent via={viaOf(i.raw)} /></>}</div>
             {i.resolved && i.done && <div>Resolved {fmtDate(i.resolved)}</div>}
             {fhirOn ? <div className="mono">Task/{i.id} · version {i.versionId}</div> : <div>Version {i.versionId}</div>}
             {i.source && <a href={i.source} target="_blank" rel="noreferrer" className="source-link"><Icon name="external" size={12} /> {new URL(i.source).hostname === "github.com" ? "View on GitHub" : /jira/.test(new URL(i.source).hostname) ? "Discuss in Jira" : "Source"}</a>}

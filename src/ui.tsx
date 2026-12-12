@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import { createPortal } from "react-dom";
 import { PRIORITIES, stateOf, statusLabel, typeName, type Issue, type Priority } from "./model";
 import { trackerById, useStore } from "./store";
+import { Link } from "./router";
 
 // ---------- icons ----------
 // By type code: Stoke's types and the HL7 Jira ones; any other code gets the plain square with its initial.
@@ -124,9 +125,14 @@ export function Avatar({ id, size = 24, title }: { id?: string; size?: number; t
     </span>
   );
 }
-export function UserName({ id }: { id?: string }) {
+/** A person's page (src/views/PersonPage.tsx). */
+export const personUrl = (id: string) => `/people/${encodeURIComponent(id)}`;
+/** A person's name; `link` makes it a link to their page (not inside another link or button). */
+export function UserName({ id, link = false }: { id?: string; link?: boolean }) {
   const user = useStore((s) => (id ? s.users.get(id) : undefined));
-  return <>{user?.name ?? "Unassigned"}</>;
+  const name = user?.name ?? (id ? id : "Unassigned");
+  if (!link || !id) return <>{user?.name ?? "Unassigned"}</>;
+  return <Link to={personUrl(id)} className="person-link" onClick={() => {}}>{name}</Link>;
 }
 
 // ---------- lozenges ----------

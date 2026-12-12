@@ -179,7 +179,7 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
     <li key={x.key} className="cat-person">
       <Avatar id={x.author} size={32} />
       <div className="min0">
-        <div className="cat-person-name"><UserName id={x.author} />{showOrg && x.org ? <span className="cat-org"> · {x.org}</span> : null}
+        <div className="cat-person-name"><UserName id={x.author} link />{showOrg && x.org ? <span className="cat-org"> · {x.org}</span> : null}
           {x.systems.every((p) => p.example) && <span className="lozenge lozenge-new cat-example" title="Example data, not a real sign-up">Example</span>}</div>
         {x.systems.map((p) => (
           <div key={p.id} className="cat-system">

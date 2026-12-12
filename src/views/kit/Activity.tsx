@@ -105,7 +105,7 @@ export function Comments<T>({ kind, target, version, space, writable, withHistor
         <div key={c.id} className="comment">
           <Avatar id={c.author} size={32} />
           <div className="grow comment-body">
-            <div className="comment-head"><span><b><UserName id={c.author} /></b><ViaAgent via={viaOf(c.raw)} /></span> <span className="muted small" title={c.created}>{timeAgo(c.created)}</span>
+            <div className="comment-head"><span><b><UserName id={c.author} link /></b><ViaAgent via={viaOf(c.raw)} /></span> <span className="muted small" title={c.created}>{timeAgo(c.created)}</span>
               {Number(c.raw?.meta?.versionId) > 1 && <> <button className="link-btn muted small comment-edited" aria-expanded={versionsOf === c.id} onClick={() => setVersionsOf(versionsOf === c.id ? null : c.id)} title={`Edited ${timeAgo(c.raw.meta.lastUpdated)}; show every version`}>(edited)</button></>}
             </div>
             {edit?.id === c.id ? (
@@ -229,7 +229,7 @@ function outcomeOf(t: NonNullable<ProvInfo["transition"]>) {
 
 export function HistEntry({ kind, item: { versionId, at, who, changes, via }, prov: p, isNew, actions, record }: { kind: Kind; item: HistItem; prov?: ProvInfo; isNew?: boolean; actions?: React.ReactNode; record?: any }) {
   // Versions written by the import scripts carry no editor. An agent token's writes say so ("via agent").
-  const name = who ? <><UserName id={who} /><ViaAgent via={via ?? p?.via} /></> : "System (import)";
+  const name = who ? <><UserName id={who} link /><ViaAgent via={via ?? p?.via} /></> : "System (import)";
   const prov = p?.id;
   const meta = <span className="muted small">{timeAgo(at)} · v{versionId}<ProvLink id={prov} /></span>;
   const tag = isNew ? <span className="new-tag" title="Saved by someone else since you last looked">new</span> : null;
