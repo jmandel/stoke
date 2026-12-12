@@ -1,3 +1,4 @@
+import { PageIssues } from "../process/PageIssues";
 import { meetingsIn, recurrence } from "./meetings";
 import { Avatar } from "../Avatar";
 import { Attachments } from "../Attachments";
@@ -12,6 +13,7 @@ import {
   ChevronRight,
   FilePlus2,
   History,
+  ListChecks,
   Link2,
   MessageSquare,
   PencilLine,
@@ -51,13 +53,13 @@ export default React.memo(function Wiki() {
       </div>
     );
   return (
-    <ReadPage key={me + href} id={id} version={query.get("version")} showHistory={query.get("activity") === "history"} />
+    <ReadPage key={me + href} id={id} version={query.get("version")} activity={query.get("activity")} />
   );
 });
 
 const date = (iso?: string) =>
   iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
-function ReadPage({ id, version, showHistory }: { id: string; version: string | null; showHistory: boolean }) {
+function ReadPage({ id, version, activity }: { id: string; version: string | null; activity: string | null }) {
   const users = useWorkspace((s) => s.users);
   const current = useWorkspace((s) => s.me);
   const spaces = useWorkspace((s) => s.spaces);
@@ -66,7 +68,7 @@ function ReadPage({ id, version, showHistory }: { id: string; version: string | 
   const [draft, setDraft] = useState<Page>();
   const [comments, setComments] = useState<Comment[]>([]);
   const [error, fail] = useState("");
-  const [panel, open] = useState<"comments" | "versions" | null>(showHistory ? "versions" : null);
+  const [panel, open] = useState<"comments" | "versions" | "issues" | null>(activity === "history" ? "versions" : activity === "issues" ? "issues" : null);
   const [copied, setCopied] = useState(false);
   const [cycle, setCycle] = useState(0);
   const ref = "Composition/" + id;
@@ -258,6 +260,11 @@ function ReadPage({ id, version, showHistory }: { id: string; version: string | 
                   <History />
                   Version {page.versionId}
                 </button>
+                {!template && space && (
+                  <button aria-expanded={panel === "issues"} onClick={() => open(panel === "issues" ? null : "issues")}>
+                    <ListChecks /> Linked issues
+                  </button>
+                )}
                 {changed && <Link to={url + "/edit"}>Unpublished changes</Link>}
                 {today && !version && <Link to={"/pages/" + today.id}>Open today’s minutes</Link>}
                 {meeting && upcoming && !version && space && existing?.id !== today?.id && existing && (
@@ -305,11 +312,12 @@ function ReadPage({ id, version, showHistory }: { id: string; version: string | 
         </article>
         <aside className="folio-notes" hidden={!panel}>
           <header>
-            <h2>{panel === "versions" ? "Versions" : "Comments"}</h2>
+            <h2>{panel === "versions" ? "Versions" : panel === "issues" ? "Linked issues" : "Comments"}</h2>
             <button className="icon-button" aria-label="Close panel" onClick={() => open(null)}>
               <X />
             </button>
           </header>
+          {panel === "issues" && space && !template && !isDraft && <PageIssues page={page} space={space.key} />}
           {panel === "versions" && <Versions page={page} />}
           {!version && (
             <div hidden={panel !== "comments"}>

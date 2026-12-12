@@ -361,3 +361,5 @@
 @media(max-width:600px){.iq-linked-row{grid-template-columns:1fr auto}.iq-linked-row span:nth-child(2){grid-area:2/1/3/-1}}
 
 .iq-primary-moves{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.iq-source-page{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 14px;border-left:3px solid var(--accent);padding:8px 12px;margin-block:4px 12px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.iq-source-page a:first-of-type{font-weight:550}

@@ -37,3 +37,9 @@ See [workspace architecture](workspace-architecture.md) for the boundaries betwe
 - Remaining gaps include the missing ballot records, incomplete Confluence conversion and unavailable original attachment bytes. Review and publication processes need source-by-source validation. The demo makes no claim to implement HL7 membership policy.
 
 The replay uses a later resolution change from an empty value as evidence for a missing resolution clear on reopen. This restored five transition records across FHIR-24845 and FHIR-29877. The full audit matched the source statuses and dispositions for all 55,308 issues, using the initial Task version for one locally edited issue.
+
+### Linked issues and PSS
+
+- Chromium created an issue from version 1 of a disposable FHIR-I page with FMG responsible, published a revised draft, moved the issue to In Progress and reopened version 1 from the revised page's linked issues at 390 pixels. The proxy refused an edit dropping the submission. The test used the basic REQUEST workflow to exercise the link. This is not an FMG approval.
+- PSS replay now chooses transitions by issue type. All 1,087 source histories reached the expected final state. The issue detail shows linked requests and distinguishes an approval from a notification. The source does not prove a common review round.
+- Imported minutes recognition matched 1,120 pages using same-space templates. Local checks covered fixed issues, live agendas, two editors completing and publishing an action, and opening a separate navigator. The saved-view picker used a fixture.

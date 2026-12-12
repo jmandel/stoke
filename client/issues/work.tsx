@@ -1,3 +1,5 @@
+import { pageInputs, parseSubmittedPage, isSubmittedVersion, type SubmittedPage } from "../../src/wiki/submission";
+import { IssuePage, versionUrl } from "../process/PageIssues";
 import { useData } from "../useData";
 import { useDirectory } from "./useDirectory";
 import { useShallow } from "zustand/react/shallow";
@@ -92,7 +94,9 @@ function WorkflowForm({
   cancel,
   stage,
   creation,
+  page,
 }: {
+  page?: SubmittedPage;
   creation?: { type: string; transition: Transition; parent?: string };
   issue?: Issue;
   move?: Transition;
@@ -233,11 +237,15 @@ function WorkflowForm({
                           { name: "issueType", valueCode: creation.type },
                         ]
                       : []),
-                    ...(parent
+                    ...(parent || page
                       ? [
                           {
                             name: "issue",
-                            resource: { resourceType: "Task", status: "draft", intent: "order", partOf: [{ reference: "Task/" + parent.id }] },
+                            resource: {
+                              ...draft,
+                              ...(parent && { partOf: [{ reference: "Task/" + parent.id }] }),
+                              ...(page && pageInputs(page)),
+                            },
                           },
                         ]
                       : []),
@@ -254,18 +262,25 @@ export function CreateIssue() {
   const { trackers, spaces, me, refresh } = useDirectory();
   const href = useWorkspace((s) => s.href);
   const url = new URL(href, location.origin);
+  const fromPage = url.searchParams.has("page");
+  const page = fromPage ? parseSubmittedPage("Composition/" + url.searchParams.get("page") + "/_history/" + (url.searchParams.get("version") || "")) : undefined;
+  const submission = useData(page?.uri || "", async signal => {
+    const c = await read(page!.uri, signal);
+    if (!isSubmittedVersion(c, page!)) throw Error("Choose a published page version.");
+    return c;
+  });
   const eligible = trackers.filter((t) => t.transitions.some((x) => !x.from.length));
-  const [tracker, setT] = useState(url.searchParams.get("tracker") || "FHIR");
+  const [tracker, setT] = useState(url.searchParams.get("tracker") || (fromPage ? "" : "FHIR"));
   const [space, setS] = useState(url.searchParams.get("space") || "");
   const [issueType, setType] = useState(url.searchParams.get("type") || "");
   const [parent, setParent] = useState(url.searchParams.get("parent") || "");
-  const tr = eligible.find((t) => t.key === tracker) || eligible[0];
+  const tr = eligible.find((t) => t.key === tracker) || (fromPage ? undefined : eligible[0]);
   const typed = tr && createTransitions(tr).some((t) => t.issueTypes?.length);
   const options = typed ? tr.types.filter((t) => t.pickable && createTransitions(tr, t.code).length) : [];
   const chosen = options.find((t) => t.code === issueType) || options[0];
-  const creator = chosen && createTransitions(tr, chosen.code)[0];
+  const creator = tr && chosen && createTransitions(tr, chosen.code)[0];
   const child = tr?.key === "PSS" && creator?.code === "create-review";
-  const choices = spaces.filter((s) => s.trackers.includes(tr?.id));
+  const choices = spaces.filter((s) => tr && s.trackers.includes(tr.id));
   const sp = spaces.find((s) => s.key === space) || choices.find((s) => s.key === "FHIRI") || choices[0] || spaces[0];
   return (
     <div className="iq-create">
@@ -273,19 +288,27 @@ export function CreateIssue() {
         <Link to="/issues">Issues</Link> <ChevronRight /> New
       </div>
       <h1>Create issue</h1>
+      {fromPage && (!page || submission.error ? <p role="alert">{submission.error || "Invalid page version."}</p> :
+        <div className="iq-source-page">
+          <span>Submitted page</span>
+          <Link to={versionUrl(page)}>{submission.data?.title || "Page"} · Version {page.version}</Link>
+          <small>Later edits won’t change the submitted text.</small>
+        </div>
+      )}
       <div className="iq-fields">
         <label>
           Tracker
           <select
             className="input"
-            value={tr?.key}
+            value={tr?.key || ""}
             onChange={(e) => {
               setT(e.target.value);
-              setS("");
+              if (!fromPage) setS("");
               setType("");
               setParent("");
             }}
           >
+            {fromPage && <option value="" disabled>Choose a tracker</option>}
             {eligible.map((t) => (
               <option key={t.id} value={t.key}>
                 {t.key} · {t.name}
@@ -323,23 +346,24 @@ export function CreateIssue() {
           </label>
         )}
       </div>
-      {me && tr && sp ? (
+      {me && tr && sp && (!fromPage || submission.data) ? (
         <WorkflowForm
+          page={page}
           creation={creator ? { type: chosen.code, transition: creator, parent: child ? parent.trim() : undefined } : undefined}
           tracker={tr}
           space={sp}
-          cancel={() => go("/issues")}
+          cancel={() => go(page ? versionUrl(page) : "/issues")}
           done={(i) => {
             refresh();
             notify("Created " + i.key);
             go("/browse/" + i.key);
           }}
         />
-      ) : (
+      ) : !me ? (
         <button className="button primary" onClick={() => identify()}>
           Choose account to create
         </button>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -484,6 +508,7 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
       </header>
       {i.parent && <Reference type="Parent" id={i.parent} />}
       <h1>{i.summary}</h1>
+      <IssuePage task={i.raw} />
       <WorkflowBar issue={i} tracker={tr} space={sp} pick={pick} />
       {proposed && (
         <section className="iq-proposal">

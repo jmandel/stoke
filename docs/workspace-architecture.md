@@ -41,3 +41,11 @@ The demo adds explicit thresholds through 200,003. That gives headroom for the o
 HAPI already maintains a Lucene full-text index. First measure where relevant results disappear, how long each request takes and how ranking changes the top results. A browser candidate limit, slow text retrieval and incomplete pagination are separate problems.
 
 A second index would need to improve representative searches after tuning HAPI. It would also need a single documented operation shared with agents, the same visibility checks as normal reads, an initial verified scan, committed updates including deletes, recovery across downtime and a reproducible reset. Never load direct exports into that index or store user work there. The SQLite experiment stays outside the application until it earns that complexity.
+
+## A request about a published page
+
+A linked issue uses the chosen tracker's ordinary create form. The page author selects the tracker and responsible space independently. The browser and an agent pass a draft Task in the existing issue parameter of Task/$create. Task.focus points to the source Composition for the reverse lookup with Task?focus=Composition/<id>. A typed Task.input with code submitted-page holds the relative history URI as valueUri. HAPI can strip history suffixes from ordinary references. The proxy reads that revision, verifies it is published wiki text and supplies its title as focus.display. Each later edit and workflow transition retains the same submission.
+
+This identifies exactly what text a request concerns. Embedded queries and included pages can still change. It does not establish that the receiving group voted, that a quorum existed, or that every related issue belongs to one round. Preserve that evidence separately. In particular, never backfill a historical submission from the latest imported page just because a project ID matches.
+
+Run `node scripts/check-submission.cjs` with playwright-core available on NODE_PATH against the disposable demo. It creates and removes test resources, consumes one REQUEST key and leaves normal audit history.

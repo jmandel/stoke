@@ -235,7 +235,7 @@ export function Issues() {
   const { path, href, me, loading } = useWorkspace(useShallow(({ path, href, me, loading }) => ({ path, href, me, loading })));
   if (loading) return <div className="spinner" />;
   if (path.startsWith("/browse/")) return <Detail key={path + me} code={path.slice(8)} />;
-  if (path === "/issues/new") return <CreateIssue key={me} />;
+  if (path === "/issues/new") return <CreateIssue key={me + href} />;
   const params = new URL(href, location.origin).searchParams;
   const tracker = path.startsWith("/t/") ? path.slice(3) : undefined;
   const space = params.get("space") || undefined;
