@@ -1,13 +1,13 @@
 // Images on the proxy (docs/security-model.md, "Images"): the write rule for Binary, the
 // upload rate limit, and serving an image's bytes. server.ts wires these in.
 //  - POST Binary only, one at a time (never in a transaction, never conditional): contentType one
-//    of IMAGE_TYPES, and the decoded bytes must really be that type (magic numbers); at most
+//    of IMAGE_TYPES (checked against its bytes) or application/octet-stream for downloads. At most
 //    MAX_IMAGE_BYTES decoded; securityContext = an existing resource the image belongs to.
 //    The stored Binary is rebuilt from those three fields; nothing else from the body is kept.
 //  - Binaries are immutable: no PUT, no PATCH. The uploader may delete one within a day of the
 //    upload (undo); after that only the sweeper (src/binary/sweep.ts) deletes them.
 //  - GET Binary/<id> (or its _history/<v>) asking for anything but FHIR is answered with the raw
-//    bytes, under headers that keep a browser from treating them as anything but an image.
+//    bytes, under headers that keep a browser from treating them as an active document.
 import { IMAGE_CONTEXT_TYPES, MAX_IMAGE_BODY, MAX_IMAGE_BYTES, base64Size, isBase64, isImageType, sniffImage } from "./model";
 import { isDraft, isPageResource } from "../wiki/model";
 import { isTokenBasic } from "../agent/model";
@@ -33,33 +33,39 @@ export function binaryProxy(d: Deps) {
     return author?.who?.reference?.replace(/^Practitioner\//, "");
   }
 
+  const isUploader = async (id: string, who: string) => Boolean(who) && (await uploader(id)) === who;
+
   /** The write rule for Binary (see the top of this file). Rewrites w.resource to what is stored. */
   async function rule(w: BinaryWrite, who: string | undefined) {
     const name = `Binary${w.id ? `/${w.id}` : ""}`;
-    if (w.method === "PUT") throw d.deny(403, `Images are immutable: upload a new one (POST Binary) instead of changing ${name}${w.patch ? " (PATCH)" : ""}`);
+    if (w.method === "PUT") throw d.deny(403, `Files are immutable: upload a new one (POST Binary) instead of changing ${name}${w.patch ? " (PATCH)" : ""}`);
     if (w.method === "DELETE") {
       const cur = w.current;
       if (!cur) return; // nothing there: HAPI answers as for any delete
       const by = await uploader(w.id!);
-      if (!by || by !== who) throw d.deny(403, `Only the person who uploaded ${name} (${by ?? "nobody"}) can delete it; unused images are removed automatically`);
+      if (!by || by !== who) throw d.deny(403, `Only the person who uploaded ${name} (${by ?? "nobody"}) can delete it; unused files are removed automatically`);
       const age = Date.now() - Date.parse(cur.meta?.lastUpdated ?? 0);
-      if (!(age < UNDO_MS)) throw d.deny(403, `${name} was uploaded more than a day ago; it can't be deleted now (unused images are removed automatically)`);
+      if (!(age < UNDO_MS)) throw d.deny(403, `${name} was uploaded more than a day ago; it can't be deleted now (unused files are removed automatically)`);
       return;
     }
     if (w.ifNoneExist) throw d.deny(403, "Conditional create (If-None-Exist) is not allowed for Binary");
     const r = w.resource;
     const type = String(r.contentType ?? "");
-    if (!isImageType(type)) throw d.deny(415, `Binary.contentType must be one of image/png, image/jpeg, image/gif, image/webp (got ${type || "none"})`, "not-supported");
+    const download = type === "application/octet-stream";
+    if (!download && !isImageType(type)) throw d.deny(415, `Binary.contentType must be one of image/png, image/jpeg, image/gif, image/webp, application/octet-stream (got ${type || "none"})`, "not-supported");
     const data = typeof r.data === "string" ? r.data : "";
-    if (!data || !isBase64(data)) throw d.deny(400, "Binary.data must be the image, base64-encoded", "invalid");
+    if (!data || !isBase64(data)) throw d.deny(400, "Binary.data must contain a base64-encoded file", "invalid");
     const size = base64Size(data);
-    if (size > MAX_IMAGE_BYTES) throw d.deny(413, `Images are limited to ${MAX_IMAGE_BYTES} bytes (this one is ${size})`, "too-costly");
+    if (size > MAX_IMAGE_BYTES) throw d.deny(413, `Files are limited to ${MAX_IMAGE_BYTES} bytes (this one is ${size})`, "too-costly");
     const sniffed = sniffImage(Buffer.from(data.slice(0, 32), "base64"));
-    if (sniffed !== type) throw d.deny(415, `Binary.data is ${sniffed ? `a ${sniffed}` : "not an image of an accepted type"}, not ${type}`, "not-supported");
+    if (!download && sniffed !== type) throw d.deny(415, `Binary.data is ${sniffed ? `a ${sniffed}` : "not an image of an accepted type"}, not ${type}`, "not-supported");
     const ref = String(r.securityContext?.reference ?? "");
     const m = /^([A-Za-z]+)\/([A-Za-z0-9.-]{1,64})$/.exec(ref);
     if (!m || !(IMAGE_CONTEXT_TYPES as readonly string[]).includes(m[1])) {
       throw d.deny(422, `Binary.securityContext must name what the image belongs to: ${IMAGE_CONTEXT_TYPES.map((t) => `${t}/<id>`).join(", ")} (got ${ref || "none"})`, "invalid");
+    }
+    if (download && !["Task", "Composition"].includes(m[1])) {
+      throw d.deny(422, "A downloadable file belongs to a Task or Composition.", "invalid");
     }
     const target = await d.read(ref);
     if (!target) throw d.deny(422, `Binary.securityContext: ${ref} does not exist`, "invalid");
@@ -82,7 +88,7 @@ export function binaryProxy(d: Deps) {
     if (!r.ok) return new Response(r.status === 404 || r.status === 410 ? "Not found" : "Could not read the image", { status: r.status === 410 ? 404 : r.status, headers: { "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff", "access-control-allow-origin": "*" } });
     const b = await r.json();
     const bytes = Buffer.from(typeof b.data === "string" ? b.data : "", "base64");
-    // Only a real image of an accepted type is shown as one; anything else (none should exist) downloads.
+    // Serve only verified images inline. Octet-stream files always download, including image files.
     const image = isImageType(b.contentType) && sniffImage(bytes) === b.contentType;
     const etag = `W/"${b.meta?.versionId ?? "1"}"`;
     const headers = new Headers({
@@ -108,7 +114,7 @@ export function binaryProxy(d: Deps) {
     }).catch(() => {});
   }
 
-  return { rule, serve, expunge };
+  return { rule, serve, expunge, isUploader };
 }
 
 /** Token buckets by key: `capacity` units each, refilled at one unit per `refillMs`. */

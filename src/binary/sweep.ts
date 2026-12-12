@@ -1,4 +1,4 @@
-// The image sweeper (docs/security-model.md, "Images"): every hour, delete the Binaries older
+// The Binary sweeper (docs/security-model.md, "Images"): every hour, delete the Binaries older
 // than a day that no current resource refers to. People paste an image and then delete the
 // line, or cancel the edit; those uploads would otherwise stay forever.
 //
@@ -15,7 +15,7 @@
 import { binaryIdsIn } from "./model";
 
 /** Current versions of these types are searched for references. */
-export const SCAN_TYPES = ["Task", "Communication", "Composition", "Questionnaire", "QuestionnaireResponse", "Group", "Basic", "Practitioner"];
+export const SCAN_TYPES = ["Task", "Communication", "Composition", "DocumentReference", "Questionnaire", "QuestionnaireResponse", "Group", "Basic", "Practitioner"];
 export const SWEEP_MIN_AGE_MS = 24 * 3600_000;
 export const SWEEP_EVERY_MS = 3600_000;
 

@@ -63,3 +63,11 @@ test("without a new reference, unreferenced images are deleted as before", async
   expect(s.deleted.sort()).toEqual(["gone-1", "race-1"]);
   expect(s.kept).toEqual(["kept-1"]);
 });
+
+test("an attachment linked through a DocumentReference survives the orphan sweep", async () => {
+  reset();
+  state.resources.push({ type: "DocumentReference", text: "/fhir/Binary/race-1", lastUpdated: old });
+  const s = await sweepBinaries({ upstream, minAgeMs: 0, log: () => {} });
+  expect(s.deleted).toEqual(["gone-1"]);
+  expect(s.kept.sort()).toEqual(["kept-1", "race-1"]);
+});

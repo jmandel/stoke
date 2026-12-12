@@ -1,4 +1,5 @@
 import { Avatar } from "../Avatar";
+import { Attachments } from "../Attachments";
 import { Presence } from "./Presence";
 import { dayAt, seriesKey, nextWeek } from "../../src/wiki/minutes";
 import { useTree } from "../tree";
@@ -283,6 +284,7 @@ function ReadPage({ id, version, showHistory }: { id: string; version: string | 
               </div>
               {!version && !template && <Track page={page} />}
               <Document page={page} text={text} editable={!version} />
+              {!version && <Attachments subject={ref}/>}
               {!version && children.length > 0 && (
                 <nav className="folio-children" aria-label="Child pages">
                   <h2>
