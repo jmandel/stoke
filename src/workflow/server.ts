@@ -14,7 +14,8 @@ import {
   fieldSystem, issueToTask, joinTracker, stateOf, taskSpaceId, taskToIssue, taskTrackerId, type FieldSet, type Issue, type Tracker, type Transition, type Workflow,
 } from "../model";
 import { previousNote } from "./context";
-import { EXT_FORM, buildItems, canonicalOf, populateState, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
+import { changedReview, hasReviewData, readReviewRequest, reviewIdentifier, reviewInputs, type ReviewRound } from "./review";
+import { EXT_FORM, responseFrom, buildItems, canonicalOf, populateState, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { CAT_EXT_GROUP } from "../connectathon/model";
 import { applyTransition, normalizedItems, transitionSummary, allowedFrom, definitionItems } from "./engine";
 
@@ -213,12 +214,54 @@ export function workflowServer(d: WfDeps) {
 
   // ---------- $create ----------
   async function create(body: any, p: WfPrincipal): Promise<Response> {
+    if (["reviewRound", "reviewScope", "reviewGroup", "reviewQuestion"].some(k => param(body,k) || body?.[k] !== undefined))
+      return createReviews(body,p);
+    const writes = await prepareCreate(body,p);
+    return writes instanceof Response ? writes : d.send(writes,p,true);
+  }
+
+  // One request per selected Group. Use the normal Create Questionnaire,
+  // permissions, versioned answers and provenance for every Task. The
+  // workflow counter and all the replies' targets commit in one transaction.
+  async function createReviews(body:any,p:WfPrincipal):Promise<Response>{
+    if(!p.practitioner)throw d.deny(401,"Choose an account before requesting a review","login");
+    let request:ReturnType<typeof readReviewRequest>;
+    try{request=readReviewRequest(body)}catch(e:any){throw d.deny(422,e.message,"invalid")}
+    const parent=await d.read("Task/"+request.scope.id);
+    if(!parent)throw d.deny(404,"Scope statement unavailable","not-found");
+    const tr=await trackerOfTask(parent);
+    const scope=taskToIssue(parent);
+    if(tr.key!=="PSS"||scope.type!=="project-scope-statement")throw d.deny(422,"Choose a PSS scope statement","invalid");
+    if(scope.versionId!==request.scope.version)throw d.deny(409,"The scope has changed. Review the latest version before starting a round.","conflict");
+    const transition=createTransitions(tr,"pss-approval")[0];
+    if(!transition)throw d.deny(422,"This workflow has no approval request form","invalid");
+    const q=await formOf(transition);
+    const spaces=await Promise.all(request.groups.map(id=>spaceByArg("Group/"+id)));
+    const groups=spaces.map(g=>({id:g.id,name:groupToSpace(g).name}));
+    const round:ReviewRound={...request,groups};
+    const writes:any[]=[];
+    for(const [index,space] of spaces.entries()){
+      const group=groups[index];
+      const qr=responseFrom(q,{type:"pss-approval",summary:group.name+" review of "+scope.key,description:round.question});
+      const prepared=await prepareCreate({transition:transition.code,issueType:"pss-approval",
+        issue:{resourceType:"Task",status:"draft",intent:"order",partOf:[{reference:"Task/"+parent.id}],input:reviewInputs(round)},
+        questionnaireResponse:qr},p,{tr,space,q});
+      if(prepared instanceof Response)return prepared;
+      // The zero slot is shared by every retry, even with reordered or
+      // substituted groups. A duplicate fails the whole transaction.
+      const task=prepared[0], value=round.id+"-"+index;
+      task.resource.identifier.push({system:reviewIdentifier,value});
+      writes.push({...task,ifNoneExist:"identifier="+encodeURIComponent(reviewIdentifier+"|"+value)},prepared[1]);
+    }
+    return d.send(writes,p,false);
+  }
+  async function prepareCreate(body: any, p: WfPrincipal, review?:{tr:Tracker;space:any;q:Questionnaire}) {
     const who = p.practitioner;
     if (!who) throw d.deny(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before creating an issue", "login");
     // The importer may give the key and id a mirrored issue has elsewhere; nobody else.
     if ((arg(body, "key") || arg(body, "id")) && p.method !== "import") throw d.deny(403, "Only the importer gives a new issue its key or id; everyone else gets the next key of the tracker");
-    const tr = await trackerByArg(arg(body, "tracker"));
-    const space = await spaceByArg(arg(body, "space") ?? (await d.readCached(`Group?tracker=Basic/${tr.id}&_count=1`))?.entry?.[0]?.resource?.id);
+    const tr = review?.tr ?? await trackerByArg(arg(body, "tracker"));
+    const space = review?.space ?? await spaceByArg(arg(body, "space") ?? (await d.readCached(`Group?tracker=Basic/${tr.id}&_count=1`))?.entry?.[0]?.resource?.id);
     const canonical = arg(body,"questionnaireResponse")?.questionnaire?.split("|")[0];
     const candidates = createTransitions(tr,arg(body,"issueType")).filter(x=>x.form.split("|")[0]===canonical);
     const t = pickTransition(tr, arg(body, "transition") ?? (candidates.length===1 ? candidates[0].code : undefined), true);
@@ -231,8 +274,9 @@ export function workflowServer(d: WfDeps) {
     const recordId = importerRecordId(body, p);
     const draftTask = arg(body, "issue");
     if (draftTask && draftTask.resourceType !== "Task") throw d.deny(400, "issue (the parts of the new issue its form does not fill) is a Task", "invalid");
+    if (!review && hasReviewData(draftTask)) throw d.deny(422, "Use a review request to set the roster and submitted scope", "invalid");
     const draft = draftTask ? taskToIssue({ ...draftTask, identifier: [] }) : undefined;
-    const q = await formOf(t);
+    const q = review?.q ?? await formOf(t);
     const qr = responseFor(body, q);
     await resolveRefs(q, qr);
     const now = p.time ?? new Date().toISOString();
@@ -253,11 +297,11 @@ export function workflowServer(d: WfDeps) {
     const taskUrl = `urn:uuid:${crypto.randomUUID()}`, qrUrl = recordId ? `QuestionnaireResponse/${recordId}` : `urn:uuid:${crypto.randomUUID()}`;
     const name = await d.practitionerName(who);
     const rec = record(q, r.state, ctx, t, tr, undefined, id ? `Task/${id}` : taskUrl, who, now, recordId);
-    return d.send([
+    return [
       id ? { method: "PUT", type: "Task", id, resource: { ...task, id }, transition: activity(t, transitionSummary(tr, t, r, name), qrUrl, p.time), creating: true, importKey: key }
         : { method: "POST", type: "Task", resource: task, fullUrl: taskUrl, transition: activity(t, transitionSummary(tr, t, r, name), qrUrl, p.time), creating: true, importKey: key },
       recordWrite(rec, qrUrl, recordId),
-    ], p, true);
+    ];
   }
   /** The importer may give a transition's record its own id (recordId), so a replay and a bulk import write the same resources. */
   function importerRecordId(body: any, p: WfPrincipal): string | undefined {
@@ -309,6 +353,7 @@ export function workflowServer(d: WfDeps) {
   // ---------- rules ----------
   /** On a direct write of an issue (no transition): state, Task.status, resolution, resolved time and locked fields stay as they are. */
   function checkDirectEdit(cur: any, r: any, tr: Tracker, importer = false) {
+    if(changedReview(cur,r))throw d.deny(409,"The reviewed version, group, question and roster belong to the original request. Start a new review round to change them.","business-rule");
     const a = taskToIssue(cur), b = taskToIssue(r);
     const here = tr.transitions.filter((t) => t.from.length && allowedFrom(t, a.status,a.type)).map((t) => `${t.code} (${t.name})`).join(", ");
     const via = `change it with a transition: POST Task/${cur.id}/$transition (from ${stateOf(tr, a.status)?.name ?? a.status}: ${here || "none"})`;

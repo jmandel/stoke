@@ -367,3 +367,22 @@
 .iq-page-choice>div[aria-busy=true]{opacity:.65;pointer-events:none}
 .iq-page-choice>div>a{display:flex;align-items:baseline;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding:9px 5px;overflow-wrap:anywhere}
 .iq-page-choice small{white-space:nowrap;color:var(--muted)}
+.iq-round-form>div{height:min(89dvh,740px)}
+.iq-round-form .iq-sheet-body{flex:1;display:flex;flex-direction:column;gap:12px}
+.iq-round-form .iq-actions{margin-top:0}
+.iq-round-form .iq-actions span{margin-right:auto;font-size:13px}
+.iq-round-form textarea{max-height:24dvh}
+.iq-roster{display:flex;flex-wrap:wrap;gap:5px;max-height:12dvh;overflow:auto;flex:none}
+.iq-roster button{font:500 12px var(--mono);gap:5px;background:var(--soft);color:var(--accent);padding:4px 7px;border-radius:5px}
+.iq-group-options{overflow:auto;min-height:100px;flex:1;border-block:1px solid var(--line)}
+.iq-group-options label{display:flex;align-items:center;gap:10px;padding:8px;cursor:pointer}
+.iq-group-options label b{font:500 12px var(--mono);color:var(--subtle)}
+.iq-group-options label:is(:hover,:has(:checked)){background:var(--wash)}
+.iq-group-options input{accent-color:var(--accent)}
+.iq-round{padding:15px 0;margin:9px 0;border-bottom:1px solid var(--line)}
+.iq-round .iq-line:last-child{margin-top:10px}
+.iq-round .iq-more{margin:0}
+.iq-round p,.iq-reviewed-scope p{white-space:pre-wrap;font-size:14px;margin:9px 0;overflow-wrap:anywhere}
+.iq-reviewed-scope{padding:12px 15px;margin-bottom:12px;background:var(--soft);border-radius:6px}
+.iq-reviewed-scope .iq-line,.iq-scope-read .iq-line{flex-wrap:wrap}
+.iq-scope-read h2{margin-top:16px}

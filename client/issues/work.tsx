@@ -1,3 +1,5 @@
+import { Rounds, ReviewContext } from "./Reviews";
+import { groupedReviews, reviewOf } from "../../src/workflow/review";
 import { pageInputs, parseSubmittedPage, isSubmittedVersion, type SubmittedPage } from "../../src/wiki/submission";
 import { IssuePage, PageChoice, versionUrl } from "../process/PageIssues";
 import { useData } from "../useData";
@@ -354,6 +356,7 @@ export function CreateIssue() {
           <label>
             Parent scope statement
             <input className="input" placeholder="PSS key (optional)" value={parent} onChange={(e) => setParent(e.target.value.toUpperCase())} />
+            {chosen?.code==="pss-approval"&&<small>This creates a standalone request. To pin a scope version and roster, open {/^PSS-\d+$/.test(parent.trim())?<Link to={"/browse/"+parent.trim()}>{parent.trim()}</Link>:"the scope statement"} and choose Start review round.</small>}
           </label>
         )}
       </div>
@@ -523,6 +526,7 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
       {i.parent && <Reference type="Parent" id={i.parent} />}
       <h1>{i.summary}</h1>
       <IssuePage task={i.raw} />
+      <ReviewContext issue={i} />
       <WorkflowBar issue={i} tracker={tr} space={sp} pick={pick} />
       {proposed && (
         <section className="iq-proposal">
@@ -553,8 +557,10 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
           )}
           <FormRequest issue={i} />
           {scope && settled && <LinkedRequests issue={i} />}
-          <h3>Description</h3>
-          {i.description ? <Markdown text={i.description} /> : <p className="muted">No description.</p>}
+          {i.description!==reviewOf(i.raw)?.question&&<>
+            <h3>Description</h3>
+            {i.description ? <Markdown text={i.description} /> : <p className="muted">No description.</p>}
+          </>}
           {settled && (
             <>
               <Ballot issue={i} />
@@ -608,10 +614,11 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
  * establish the roster, a common review round or a reviewed revision. */
 function LinkedRequests({ issue }: { issue: Issue }) {
   const d = useDirectory();
-  const { data, error } = useData("linked-" + issue.id, async (signal) => {
+  const { data: children, error } = useData("linked-" + issue.id, async (signal) => {
     const rows = await all("Task?part-of=Task/" + issue.id + "&_count=100", signal);
     return rows.map(taskToIssue).sort((a, b) => Number(a.done) - Number(b.done) || a.key.localeCompare(b.key, undefined, { numeric: true }));
   });
+  const { separate: data, rounds } = groupedReviews(children ?? []);
   const approvals = data?.filter((i) => i.type === "pss-approval") ?? [];
   const waiting = approvals.filter((i) => i.status === "review");
   const outcomes = ["agreed", "disagreed", "opted-out", "done"]
@@ -619,28 +626,20 @@ function LinkedRequests({ issue }: { issue: Issue }) {
     .filter((x) => x.count);
   return (
     <section className="iq-linked">
-      <div className="iq-line">
-        <h3>Work group reviews</h3>
-        <span />
-        <Link
-          className="button quiet small"
-          to={"/issues/new?" + new URLSearchParams({ tracker: "PSS", type: "pss-approval", parent: issue.key })}
-        >
-          Request review
-        </Link>
-      </div>
+      <Rounds issue={issue} rounds={rounds} />
       {error ? (
         <p role="alert">{error}</p>
-      ) : !data ? (
+      ) : !children ? (
         <p className="muted">Loading requests…</p>
-      ) : (
+      ) : data.length > 0 && (
         <>
+          <h4>Requests without a recorded round</h4>
           <div className="iq-review-totals">
             <b>
               {approvals.length} linked approval{approvals.length === 1 ? "" : "s"}
             </b>
             {waiting.length > 0 && (
-              <Link to={viewPath("parent = " + issue.key + " AND type = pss-approval AND status = Review", ["key", "summary", "status"])}>
+              <Link to={viewPath("key IN ("+waiting.map(i=>i.key).join(", ")+")", ["key", "summary", "status"])}>
                 {waiting.length} awaiting response
               </Link>
             )}
@@ -664,7 +663,7 @@ function LinkedRequests({ issue }: { issue: Issue }) {
                   </Link>
                 ))}
               </div>
-              <Link className="iq-more" to={viewPath("parent = " + issue.key, ["key", "summary", "type", "status"])}>
+              <Link className="iq-more" to={viewPath("key IN ("+data.map(i=>i.key).join(", ")+")", ["key", "summary", "type", "status"])}>
                 All {data.length} linked issues
               </Link>
             </>
