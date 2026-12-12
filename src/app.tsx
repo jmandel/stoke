@@ -18,7 +18,7 @@ import { IssueModal, IssuePage } from "./views/Issue";
 import { TransitionDialogHost } from "./views/TransitionDialog";
 import { WorkflowPage, WorkflowsPage } from "./views/WorkflowPage";
 import { FormFill } from "./forms/Fill";
-import { Home, Inbox } from "./views/Home";
+import { Home, Inbox, Directory, useRecentWork } from "./views/Home";
 import { spaceHome, spaceSections, spaceTabUrl, trackerUrl } from "./views/common";
 import { PageTree, SpaceShortcuts } from "./wiki/outline";
 import { FhirPage } from "./views/FhirPage";
@@ -39,19 +39,11 @@ import { CREATE_KINDS, spacesInOrder, type CreateKind } from "./views/CreateMenu
 import logo from "./logo.svg";
 
 // ---------- shell ----------
-/**
- * Two modes, switched in the top bar: Pages (spaces, their pages and forms) and Issues (trackers and
- * their views). The URL decides the mode where it can (issues, trackers, boards, searches and workflows
- * are Issues; spaces, pages, forms and responses are Pages); Home, Inbox and the other site pages keep
- * the mode you were in. Each mode remembers where you were in it, for the switch back.
- */
 type Mode = "pages" | "issues";
-const MODE_KEY = "stoke.mode";
 function modeOf(path: string): Mode | undefined {
-  if (/^\/(browse|t|workflows)(\/|$)/.test(path) || path === "/issues") return "issues";
-  if (/^\/(s|pages|forms|responses)\//.test(path)) return "pages";
+  if (/^\/(browse|t|workflows|issues)(\/|$)/.test(path)) return "issues";
+  if (/^\/(s|spaces|pages|forms|responses)(\/|$)/.test(path)) return "pages";
 }
-const lastUrlKey = (m: Mode) => `stoke.last.${m}`;
 
 function App() {
   const { path, query, href } = useLocation();
@@ -89,16 +81,8 @@ function App() {
   useEffect(() => { if (redirect) navigate(redirect, true); }, [redirect]);
   useEffect(() => setNavOpen(false), [path]);
 
-  // The mode: the URL's, else the one you were in.
-  const urlMode = modeOf(path);
-  const [stickyMode, setStickyMode] = useState<Mode>(() => (localStorage.getItem(MODE_KEY) as Mode) || "pages");
-  useEffect(() => {
-    if (!urlMode || redirect) return;
-    setStickyMode(urlMode);
-    localStorage.setItem(MODE_KEY, urlMode);
-    sessionStorage.setItem(lastUrlKey(urlMode), href);
-  }, [href, urlMode, redirect]);
-  const mode = urlMode ?? stickyMode;
+  const mode = modeOf(path) ?? "pages";
+  useRecentWork(loaded && !redirect ? href : "");
 
   // Pages with global URLs (a form, a response, a page, an issue) tell the shell which space (and tracker) they are in.
   const pageSpace = useStore((s) => s.pageSpace);
@@ -133,24 +117,6 @@ function App() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  /** The switch: back to where you were in that mode; the first time, somewhere that fits what is on screen. */
-  const switchMode = (m: Mode) => {
-    setStickyMode(m);
-    localStorage.setItem(MODE_KEY, m);
-    if (m === mode && urlMode === m) return;
-    const s = getState();
-    const last = sessionStorage.getItem(lastUrlKey(m));
-    if (last) return navigate(last);
-    if (m === "issues") {
-      const sp = spaceByKey(sideKey, s);
-      const t = (sp && spaceTrackers(sp, s)[0]) ?? s.trackers[0];
-      if (t) navigate(trackerUrl(t.key, sp && sp.trackers.includes(t.id) ? sp.key : undefined));
-    } else {
-      const sp = spaceFilter ?? pageSpace;
-      navigate(sp ? spaceHome(sp) : "/");
-    }
-  };
-
   // A track space's own page: /s/<KEY>/participants.
   const appMatch = match("/s/:key/:app", path);
   const trackApp = appMatch && isTrackApp(appMatch.app) ? appMatch : null;
@@ -159,6 +125,7 @@ function App() {
   let page: React.ReactNode;
   if (!loaded || redirect) page = <div className="center-fill"><Spinner /></div>;
   else if (path === "/") page = <Home />;
+  else if (path === "/spaces" || path === "/issues/trackers") page = <Directory trackers={mode === "issues"} />;
   else if (path === "/inbox") page = <Inbox />;
   else if (match("/browse/:key", path)) page = <IssuePage issueKey={match("/browse/:key", path)!.key} />;
   else if (path === "/issues") page = <SearchView />;
@@ -185,12 +152,12 @@ function App() {
   const nav = { mode, path, spaceKey: sideKey, trackerKey: sideTracker, pageId: match("/pages/:id", path)?.id };
   return (
     <div className="app">
-      <TopBar mode={mode} onMode={switchMode} onCreate={(k) => openCreate(k, createSpace, createTracker)} createSignal={createMenu} onSearch={() => setPaletteOpen(true)} onHelp={() => setHelp(true)} onMenu={() => setNavOpen(true)} />
+      <TopBar mode={mode} onCreate={(k) => openCreate(k, createSpace, createTracker)} createSignal={createMenu} onSearch={() => setPaletteOpen(true)} onHelp={() => setHelp(true)} onMenu={() => setNavOpen(true)} />
       <div className="body">
         {!focused && <Sidebar {...nav} />}
         <main className="main">{page}{!focused && <SiteFooter />}</main>
       </div>
-      {navOpen && <NavDrawer {...nav} onMode={switchMode} onClose={() => setNavOpen(false)} />}
+      {navOpen && <NavDrawer {...nav} onClose={() => setNavOpen(false)} />}
       {selected && <IssueModal issueKey={selected} />}
       {creating && <CreateDialog kind={creating.kind} space={creating.space} tracker={creating.tracker} onClose={() => setCreating(null)} />}
       {paletteOpen && <Find spaceKey={sideKey ?? spaceFilter} onClose={() => setPaletteOpen(false)} onCreate={() => { setPaletteOpen(false); openCreate("issue", createSpace, createTracker); }} />}
@@ -211,18 +178,17 @@ function CreateDialog({ kind, space: key, tracker, onClose }: { kind: CreateKind
   return <NewFormDialog spaceId={space.id} onClose={onClose} />;
 }
 
-/** Pages | Issues: one segmented control; the mode on is filled and bold, not only coloured. */
-function ModeSwitch({ mode, onMode, className = "" }: { mode: Mode; onMode: (m: Mode) => void; className?: string }) {
-  return (
-    <div className={`mode-switch ${className}`} role="group" aria-label="Mode">
-      {(["pages", "issues"] as Mode[]).map((m) => (
-        <button key={m} className={mode === m ? "on" : ""} aria-pressed={mode === m} onClick={() => onMode(m)}>{m === "pages" ? "Pages" : "Issues"}</button>
-      ))}
-    </div>
-  );
+function Navigation({ drawer = false }: { drawer?: boolean }) {
+  const {path} = useLocation();
+  const section = modeOf(path);
+  return <nav className={drawer ? "primary-nav drawer-links" : "primary-nav"} aria-label="Workspace">
+    <Link to="/" aria-current={path === "/" ? "page" : undefined}>Home</Link>
+    <Link to="/spaces" aria-current={section === "pages" ? "page" : undefined}>Spaces</Link>
+    <Link to="/issues" aria-current={section === "issues" ? "page" : undefined}>Issues</Link>
+  </nav>;
 }
 
-function TopBar({ mode, onMode, onCreate, createSignal, onSearch, onHelp, onMenu }: { mode: Mode; onMode: (m: Mode) => void; onCreate: (k: CreateKind) => void; createSignal: number; onSearch: () => void; onHelp: () => void; onMenu: () => void }) {
+function TopBar({ mode, onCreate, createSignal, onSearch, onHelp, onMenu }: { mode: Mode; onCreate: (k: CreateKind) => void; createSignal: number; onSearch: () => void; onHelp: () => void; onMenu: () => void }) {
   // Create's first item is the mode's own kind.
   const kinds = mode === "issues" ? CREATE_KINDS : [...CREATE_KINDS.filter((k) => k.id !== "issue"), ...CREATE_KINDS.filter((k) => k.id === "issue")];
   return (
@@ -232,13 +198,14 @@ function TopBar({ mode, onMode, onCreate, createSignal, onSearch, onHelp, onMenu
         <img src={logo} width={28} height={28} alt="" />
         <span>Stoke</span>
       </Link>
-      <ModeSwitch mode={mode} onMode={onMode} className="topbar-mode" />
-      <button className="search-trigger" onClick={onSearch}><Icon name="search" /> <span>Search</span><kbd>⌘K</kbd></button>
+      <Navigation />
+      <button className="search-trigger" onClick={onSearch}><Icon name="search" /> <span>Find in Stoke</span><kbd>/</kbd></button>
       <MenuButton label="Create (c)" className="btn btn-primary create-btn" width={240} align="left" openSignal={createSignal}
         items={kinds.map((k) => ({ label: k.label, hint: k.hint, run: () => onCreate(k.id) }))}>
         <Icon name="plus" /> <span>Create</span>
       </MenuButton>
       <div className="grow" />
+      {location.port === "8798" && <span className="sandbox-label">Demo</span>}
       <StreamNotice />
       <AccountMenu onHelp={onHelp} />
     </header>
@@ -311,9 +278,9 @@ function NavLinks({ mode, path, spaceKey, trackerKey, pageId }: NavProps) {
       {item("/", "home", "Home")}
       {item("/inbox", "inbox", "Inbox")}
       {mode === "pages" ? <>
-        <div className="side-section">Spaces</div>
+        <div className="side-section"><Link to="/spaces">All spaces</Link></div>
         <nav className="side-spaces" aria-label="Spaces">
-          {spacesInOrder(spaces).map(({ space: x, depth }) => {
+          {spacesInOrder(spaces).filter(({space, depth}) => !depth || space.key === spaceKey).sort((a,b) => Number(b.space.key === spaceKey) - Number(a.space.key === spaceKey)).map(({ space: x, depth }) => {
             const on = x.key === spaceKey;
             return (
               <React.Fragment key={x.id}>
@@ -331,7 +298,7 @@ function NavLinks({ mode, path, spaceKey, trackerKey, pageId }: NavProps) {
         </nav>
       </> : <>
         {item("/issues", "search", "Search issues", path === "/issues" && !saved.some((f) => f.query === query.get("q")))}
-        <div className="side-section">Trackers</div>
+        <div className="side-section"><Link to="/issues/trackers">Trackers</Link></div>
         <nav className="side-spaces" aria-label="Trackers">
           {trackers.map((t) => {
             const on = t.key === trackerKey;
@@ -430,7 +397,7 @@ function Sidebar(nav: NavProps) {
 }
 
 /** The phone's navigation: the mode switch first, then the mode's list. */
-function NavDrawer({ onMode, onClose, ...nav }: NavProps & { onMode: (m: Mode) => void; onClose: () => void }) {
+function NavDrawer({ onClose, ...nav }: NavProps & { onClose: () => void }) {
   return (
     <Modal onClose={onClose} label="Navigation" drawer>
       <div className="drawer-head">
@@ -439,7 +406,7 @@ function NavDrawer({ onMode, onClose, ...nav }: NavProps & { onMode: (m: Mode) =
         <button className="icon-btn" onClick={onClose} aria-label="Close navigation"><Icon name="close" /></button>
       </div>
       <nav className="drawer-nav" aria-label="Main">
-        <ModeSwitch mode={nav.mode} onMode={onMode} className="drawer-mode" />
+        <Navigation drawer />
         <NavLinks {...nav} />
       </nav>
     </Modal>

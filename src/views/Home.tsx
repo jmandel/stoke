@@ -15,44 +15,111 @@ import { IssueList } from "./IssueList";
 /** A mention of you: in a comment (with the issue it is on), or on a published page. */
 interface Mention { at: string; c?: Comment; issue?: Issue; page?: { id: string; title: string; by?: string } }
 
-/** Home: a short "your work" (the Inbox has all of it), then every space and every tracker. */
+import { searchUrl, useSavedSearches } from "./IssueList";
+import { togglePin, usePreferences } from "../preferences";
+import { EXT_PAGE } from "../wiki/model";
+
+type Visit = {url:string; title:string; at:string};
+function recent(me:string): Visit[] {
+  try { return JSON.parse(sessionStorage.getItem("stoke.recent."+me) || "[]"); }
+  catch { return []; }
+}
+
+// The tab's back trail can contain sensitive searches. Keep it out of shared server logs.
+export function useRecentWork(url:string) {
+  const me = useStore(s=>s.me);
+  useEffect(()=>{
+    if (!/^\/(browse|pages|t|s|forms|responses)\/|^\/issues\?q=/.test(url)) return;
+    const remember = () => {
+      const title = new URL(url, location.origin).searchParams.get("q") || document.querySelector(".main h1")?.textContent?.trim();
+      if (!title || location.pathname + location.search !== url) return;
+      const list = [{url,title,at:new Date().toISOString()},...recent(me).filter(v=>v.url!==url)].slice(0,12);
+      try { sessionStorage.setItem("stoke.recent."+me,JSON.stringify(list)); } catch {}
+    };
+    const timer = setInterval(remember, 750);
+    const end = setTimeout(()=>clearInterval(timer), 12000);
+    return ()=>{clearInterval(timer); clearTimeout(end)};
+  },[url,me]);
+}
+
+function Pin({id,name}:{id:string;name:string}) {
+  const active = usePreferences().pins.includes(id);
+  const label = (active ? "Unpin " : "Pin ")+name;
+  return <button className="pin-control" aria-pressed={active} title={label} aria-label={label} onClick={()=>togglePin(id)}>{active ? "★" : "☆"}</button>;
+}
+
+function useDestinations() {
+  const spaces = useStore(s=>s.spaces), trackers = useStore(s=>s.trackers);
+  return [
+    ...spacesInOrder(spaces).map(({space:s,depth})=>({
+      id:"space:"+s.id, key:s.key, name:s.name, url:spaceHome(s.key), depth,
+      kind:depth ? "Track" : kindOfSpace(s)==="event" ? tracksOfEvent(spaces,s).length+" tracks" : "Work group"
+    })),
+    ...trackers.map(t=>({id:"tracker:"+t.id,key:t.key,name:t.name,url:trackerUrl(t.key),depth:0,kind:"Tracker"}))
+  ];
+}
+type Destination = ReturnType<typeof useDestinations>[number];
+function DestinationRow({d}:{d:Destination}) {
+  return <div className={"destination depth-"+d.depth}>
+    <Link to={d.url}><span className="dest-key">{d.key}</span><span>{d.name}</span><small>{d.kind}</small></Link>
+    <Pin id={d.id} name={d.name}/>
+  </div>;
+}
+export function Directory({trackers}:{trackers:boolean}) {
+  const [term,filter] = useState("");
+  const dirs = useDestinations().filter(d=>(d.kind==="Tracker")===trackers);
+  const shown = dirs.filter(d=>(d.key+" "+d.name+" "+d.kind).toLowerCase().includes(term.toLowerCase().trim()));
+  const title = trackers ? "Trackers" : "Spaces";
+  return <div className="page w-list desk">
+    <div className="page-head"><h1>{title}</h1>{trackers && <Link to="/issues">Search all issues →</Link>}</div>
+    <input type="search" className="dir-filter" aria-label={"Filter "+title} placeholder={"Filter "+title.toLowerCase()+" by name or key"} value={term} onChange={e=>filter(e.target.value)} />
+    {shown.map(d=><DestinationRow key={d.id} d={d}/>)}
+    {!shown.length && <p>No matches.</p>}
+  </div>;
+}
+
+function Drafts({me}:{me:string}) {
+  const [rows,setRows] = useState<Visit[]>();
+  const [error,fail] = useState(false);
+  useEffect(()=>{
+    let current=true;
+    fhir("GET","Composition?status=preliminary&author=Practitioner/"+encodeURIComponent(me)+"&_sort=-_lastUpdated&_count=50&_elements=id,title,meta,extension")
+      .then(b=>{
+        if (current) setRows((b.entry??[]).map(({resource:r}:any)=>{
+          const page = r.extension?.find((e:any)=>e.url===EXT_PAGE.draftOf)?.valueReference?.reference?.split("/")[1];
+          return {url:"/pages/"+(page||r.id)+"/edit", title:r.title||"Untitled", at:r.meta.lastUpdated};
+        }));
+      }).catch(()=>{if(current) fail(true)});
+    return ()=>{current=false};
+  },[me]);
+  return <section><h2>Shared drafts</h2>{error ? <p>Unable to load drafts.</p> : !rows ? <Spinner/> : rows.length ? <Visits rows={rows}/> : <p>No unpublished edits.</p>}</section>;
+}
+function Visits({rows}:{rows:Visit[]}) {
+  return <>{rows.map(v=><Link key={v.url} to={v.url} className="desk-link"><span className="ellipsis">{v.title}</span><small>{timeAgo(v.at)}</small></Link>)}</>;
+}
 export function Home() {
-  const all = useStore((s) => s.spaces);
-  const trackers = useStore((s) => s.trackers);
-  return (
-    <div className="page w-list home-page">
-      <div className="page-head"><h1>Home</h1></div>
-      <YourWork brief />
-      <p className="small"><Link to="/inbox">Everything in your Inbox →</Link></p>
-      <div className="home-cols">
-        <section>
-          <h2 className="section-h">Spaces</h2>
-          <ul className="space-list">
-            {spacesInOrder(all).map(({ space: p, depth }) => {
-              const n = kindOfSpace(p) === "event" ? tracksOfEvent(all, p).length : 0;
-              return (
-                <li key={p.id}>
-                  <Link to={spaceHome(p.key)} className={`space-row d${depth}`}>
-                    {depth === 0 && <span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span>}
-                    <span className="space-row-name ellipsis">{p.name}</span>
-                    {n > 0 && <span className="muted small nowrap">{n} track{n === 1 ? "" : "s"}</span>}
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
+  const me = useStore(s=>s.me), pins = usePreferences().pins;
+  const dirs = useDestinations();
+  const pinned = dirs.filter(d=>pins.includes(d.id));
+  const visits = recent(me);
+  const saved = useSavedSearches().filter(f=>(me && f.owner===me)||pins.includes("filter:"+f.id));
+  return <div className="page desk">
+    <div className="page-head"><h1>Home</h1><Link to="/inbox">Open inbox →</Link></div>
+    <div className="desk-grid">
+      <section><h2>{pinned.length ? "Pinned" : "Spaces and trackers"}<Link to="/spaces">Spaces</Link><Link to="/issues/trackers">Trackers</Link></h2>
+        {(pinned.length ? pinned : dirs.filter(d=>!d.depth && (d.kind!=="Tracker" || d.key==="FHIR"))).map(d=><DestinationRow key={d.id} d={d}/>)}
+        {visits.length>0 && <><h2>Recent in this tab</h2><Visits rows={visits.slice(0,6)}/></>}
+      </section>
+      <div>
+        <section><h2>Saved searches<Link to="/issues">Search issues →</Link></h2>
+          {saved.map(f=><Link className="desk-link" key={f.id} to={searchUrl(f.query)} title={f.query}>{f.name}</Link>)}
+          {!saved.length && <p>Save a query in Issues to keep it here.</p>}
         </section>
-        <section>
-          <h2 className="section-h">Trackers</h2>
-          <ul className="space-list">
-            {trackers.map((t) => (
-              <li key={t.id}><Link to={trackerUrl(t.key)} className="space-row d0"><span className="tracker-key">{t.key}</span><span className="space-row-name ellipsis">{t.name}</span></Link></li>
-            ))}
-          </ul>
-        </section>
+        {me && <Drafts me={me} key={me}/>}
       </div>
     </div>
-  );
+    <YourWork brief />
+  </div>;
 }
 
 /** The Inbox: your work in full (your issues, action items, forms to fill, mentions). */

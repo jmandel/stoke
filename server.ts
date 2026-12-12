@@ -1,11 +1,13 @@
 // Stoke server: serves the SPA, proxies /fhir to the FHIR server, and signs
 // users in with GitHub. All application data lives in the FHIR server.
+import { pinsOf, preferenceId, pinResource } from "./src/preferenceModel";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import index from "./index.html";
 import {
   CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, TRACKERS_QUERY, basicToTracker, groupToSpace, issueToTask, joinTrackers, startState,
   addInvolved, commentPeople, involvedOf, practitionerToUser, taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
 } from "./src/model";
+import { ballotServer, ballotProtected } from "./src/ballot/server";
 import { workflowServer } from "./src/workflow/server";
 import { EXT_FORM, isPublic, ownerOf, versionNumber } from "./src/forms/model";
 import { extractIssue, readMapping, typeFromAnswer } from "./src/forms/extract";
@@ -241,6 +243,7 @@ async function upstream(method: string, path: string, body?: any) {
 //    endpoints are https and must answer a handshake. Rules in src/live/server/subscriptions.ts.
 // Writes without an account are refused (401), except creating a QuestionnaireResponse.
 interface Write {
+  ballot?: boolean;
   method: "POST" | "PUT" | "DELETE"; type: string; id?: string; resource?: any; ifMatch?: string; ifNoneExist?: string; fullUrl?: string; current?: any;
   /** A PATCH: applied to `current` to make `resource` (the write is then a PUT of the result). */
   patch?: Patch;
@@ -535,6 +538,16 @@ const RULES: Record<string, Rule> = {
     // Every version involved must be a filter, a tracker, a workflow or a field set: a Basic of no kind
     // (the stored SubscriptionTopic Basics, say) can't be overwritten.
     const kinds = new Set([r, cur].filter(Boolean).map(kindOf));
+    if (kinds.has("workspace-preferences")) {
+      if (!who || w.method !== "PUT" || kinds.size !== 1 || w.id !== await preferenceId(who) ||
+          (cur && cur.author?.reference !== "Practitioner/" + who))
+        throw new Denied(403, "You can only update your own workspace preferences");
+      const pins = pinsOf(r);
+      if (pins.length !== (r.extension?.length ?? 0) || pins.length > 250 || new Set(pins).size !== pins.length)
+        throw new Denied(422, "Use up to 250 distinct workspace pins", "invalid");
+      w.resource = pinResource(w.id, who, pins);
+      return;
+    }
     if (kinds.has("workflow") || kinds.has("field-set")) {
       if (kinds.size > 1) throw new Denied(403, "A workflow or field set cannot become another kind of Basic");
       return kinds.has("workflow") ? workflows.workflowRule(w, Boolean(w.importer)) : workflows.fieldSetRule(w, Boolean(w.importer));
@@ -787,6 +800,7 @@ async function check(w: Write, who: string | undefined, all: Write[], extra: Ext
   if (!rule) throw new Denied(403, `${w.type} is read-only in Stoke (writable: ${Object.keys(RULES).join(", ")})`);
   if (!who && !(w.type === "QuestionnaireResponse" && w.method === "POST")) throw new Denied(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before making changes", "login");
   if (w.patch || w.restoreFrom) await computeResult(w);
+  if (!w.ballot && (ballotProtected(w.current) || ballotProtected(w.resource))) throw new Denied(403, "Use the ballot controls for these records");
   if (w.method !== "DELETE") {
     if (w.resource?.resourceType !== w.type) throw new Denied(400, `${w.method} ${w.type} needs a ${w.type} resource in the body`, "invalid");
     if (w.method === "PUT" && w.resource.id !== w.id) throw new Denied(400, `Resource id ${w.resource.id ?? "(missing)"} does not match ${w.type}/${w.id}`, "invalid");
@@ -905,6 +919,10 @@ const agents = agentAuth({
 });
 
 /** Workflows (src/workflow/server.ts): trackers joined with their workflow and field set, the rules for them, and $transition, $create, $populate, $update-workflow. */
+const ballots = ballotServer({
+  read, send: (writes, p) => send(writes as Write[], p as Principal, false),
+  deny: (status, message) => new Denied(status, message),
+});
 const workflows = workflowServer({
   read, readCached, practitionerName, deny: (status, message, code, path) => new Denied(status, message, code, path),
   send: (writes, p, single) => send(writes as Write[], p as Principal, single),
@@ -1567,9 +1585,10 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       }
     }
     // Workflows: transitions, creates, pre-filled forms, workflow changes that move issues (src/workflow/server.ts).
-    const wfOp = /^(?:Task\/([A-Za-z0-9.-]{1,64})\/\$(transition|populate)|Task\/\$(create|populate)|Basic\/([A-Za-z0-9.-]{1,64})\/\$(update-workflow))(?:\?.*)?$/.exec(path);
+    const wfOp = /^(?:Task\/([A-Za-z0-9.-]{1,64})\/\$(transition|populate)|Task\/\$(create|populate|ballot)|Basic\/([A-Za-z0-9.-]{1,64})\/\$(update-workflow))(?:\?.*)?$/.exec(path);
     if (req.method === "POST" && wfOp) {
       try {
+        if (wfOp[3] === "ballot") return await ballots.act(json, p);
         if (wfOp[2] === "transition") return await workflows.transition(wfOp[1], json, p, req.headers.get("if-match") ?? undefined);
         if (wfOp[2] === "populate" || wfOp[3] === "populate") return await workflows.populate(wfOp[1], json ?? Object.fromEntries(url.searchParams), p);
         if (wfOp[3] === "create") return await workflows.create(json, p);
@@ -1894,6 +1913,7 @@ const shellRoutes = shell ? Object.fromEntries(Object.entries(shell.routes).map(
 
 const server = Bun.serve({
   port: PORT,
+  ...(process.env.STOKE_DEMO === "1" && { hostname: "127.0.0.1" }),
   development: DEV,
   routes: {
     ...shellRoutes,

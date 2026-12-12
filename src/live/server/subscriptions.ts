@@ -188,6 +188,7 @@ export function subscriptions(d: Deps) {
   const live = (s: Sub) => s.status === "active" || s.status === "requested" || s.status === "error";
 
   function checkEndpoint(u: string | undefined): string | undefined {
+    if (process.env.STOKE_DEMO === "1") return "Outbound webhooks are disabled in the local demo. Use the event stream instead.";
     let url: URL;
     try { url = new URL(u ?? ""); } catch { return "a rest-hook Subscription needs channel.endpoint, an https:// URL"; }
     const host = url.hostname.replace(/^\[|\]$/g, "");
