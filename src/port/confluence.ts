@@ -394,7 +394,10 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
       buf = [];
     };
     for (const n of nodes) {
-      if (isBlock(n)) { flush(); out.push(...blockNode(n as Element)); }
+      // Confluence wraps block macros in formatting spans, especially in minutes.
+      // Route these through flow so the list can move a fence outside its item.
+      if (isEl(n) && n.name === "span" && kids(n).some(isBlock)) { flush(); out.push(...flow(kids(n))); }
+      else if (isBlock(n)) { flush(); out.push(...blockNode(n as Element)); }
       else buf.push(n);
     }
     flush();

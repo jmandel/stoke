@@ -87,6 +87,12 @@ describe("links", () => {
 });
 
 describe("tables", () => {
+  test("a span around a query inside nested agenda bullets keeps its live list", () => {
+    const text = md(`<ul><li>Agenda<ul><li><span>Discuss ${macro("jira", { jqlQuery: "project = FHIR" })}</span></li></ul></li></ul>`,
+      { ...ctx, jql: () => ({ query: "tracker = FHIR", show: ["key"], dropped: [] }) });
+    expect(text).toContain("Discuss");
+    expect(embedsOf(text).map(e => e.query)).toEqual(["tracker = FHIR"]);
+  });
   test("live lists survive inline and nested table cells in reading order", () => {
     const jira = (key:string) => macro("jira", { jqlQuery: key });
     const text = md(`<table><tr><th>Topic</th><th>Items</th></tr><tr><td>Review</td>
