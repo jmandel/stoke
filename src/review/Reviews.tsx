@@ -1,3 +1,4 @@
+import {trackPage, trackAuthor} from "./track";
 import React, { useEffect, useState } from "react";
 import { fhir, searchAll } from "../fhir";
 import { taskToIssue, type Issue } from "../model";
@@ -38,7 +39,10 @@ function PageRequests({page}:{page:Page}){
   const {rows,error}=useQueue("&focus=Composition/"+encodeURIComponent(page.id));
   const roots=rows.filter(i=>!i.parent&&pageIdOf(i)===page.id);
   return <div className="rv rv-line">
-    <Link to={"/reviews?page="+page.id}>Request review</Link>
+    {trackPage(page)?<>
+      <Link to={"/reviews?page="+page.id+"&kind=track"}>Request track acceptance</Link>
+      <Link to={"/reviews?page="+page.id+"&kind=report"}>Report results to FMG</Link>
+    </>:<Link to={"/reviews?page="+page.id}>Request review</Link>}
     {roots.map(i=><Link key={i.id} to={reviewHref(i)}>{i.key} · {stages[i.status]} v{f(i,"revision")}{f(i,"revision")!==page.versionId?" · Page edited since":""}</Link>)}
     {error&&<small>Review status unavailable</small>}
   </div>;
@@ -129,19 +133,22 @@ export function Reviews(){
 }
 interface Controls {me:string;busy:boolean;send:(cmd:ReviewCommand)=>Promise<void>}
 function RequestForm({page,me,busy,send}:Controls&{page:Page}){
-  const [kind,setKind]=useState<Kind>("ig");
-  const allowed=page.authors.includes(me)||page.publishedBy===me;
+  const track=trackPage(page);
+  const {query}=useLocation();
+  const [kind,setKind]=useState<Kind>(track?query.get("kind")==="report"?"report":"track":"ig");
+  const [level,setLevel]=useState("1");
+  const allowed=track?trackAuthor(page,me):page.authors.includes(me)||page.publishedBy===me;
   return <form className="rv-card" onSubmit={e=>{
     e.preventDefault();
     const fd=new FormData(e.currentTarget);
     const get=(k:string)=>String(fd.get(k)||"").trim();
     void send({action:"submit",page:page.id,revision:page.versionId!,kind,question:get("question"),sponsor:get("sponsor"),
-      ...(kind==="pss"?{groups:fd.getAll("group").map(String)}:kind==="ig"?{psslink:get("pss")}:{release:get("release"),approval:get("approval"),reconciliation:get("reconciliation")})});
+      ...(kind==="pss"?{groups:fd.getAll("group").map(String)}:kind==="ig"?{psslink:get("pss")}:kind==="report"?{report:{artifacts:get("artifacts"),systems:get("systems"),target:level,results:get("results"),evidence:get("evidence")}}:kind==="publication"?{release:get("release"),approval:get("approval"),reconciliation:get("reconciliation")}:{})});
   }}>
     <h2>Submit v{page.versionId} · <Link to={"/pages/"+page.id}>{page.title}</Link></h2>
     <p>Reviewers receive a fixed copy of the published text. References and embedded lists remain source text.</p>
     <label>Review process<select value={kind} onChange={e=>setKind(e.target.value as Kind)}>
-      {Object.entries(types).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+      {Object.entries(types).filter(([k])=>["track","report"].includes(k)===track).map(([k,v])=><option key={k} value={k}>{v}</option>)}
     </select></label>
     <label>Sponsor<input className="input" required name="sponsor" maxLength={120} defaultValue={page.id===practicePage?"FHIR Infrastructure":""}/></label>
     <label>Question for reviewers<textarea className="input" name="question" required maxLength={4000} defaultValue="Do you approve this revision?"/></label>
@@ -155,8 +162,16 @@ function RequestForm({page,me,busy,send}:Controls&{page:Page}){
       <label>Work group approval for this release<textarea className="input" name="approval" required placeholder="Meeting date, evidence and outcome"/></label>
       <label>Ballot reconciliation<textarea className="input" name="reconciliation" required placeholder="Scope, results and supporting references"/></label>
     </>}
-    {!allowed&&<p className="muted">{page.authors.includes(AUTHOR)?"Choose Project lead to submit this example.":"Only an author or publisher of this revision can submit it."}</p>}
-    <button className="btn btn-primary" disabled={!allowed||busy}>{busy?"Sending…":kind==="pss"?"Ask work groups":"Submit to FMG"}</button>
+    {kind==="report"&&<>
+      <p>Report actual test results separately from track acceptance and participant registration.</p>
+      <label>Artifacts and versions tested<textarea name="artifacts" className="input" maxLength={4000} required/></label>
+      <label>Systems that actually tested · one per line<textarea name="systems" className="input" maxLength={4000} required/></label>
+      <label>Scenarios, outcomes and outstanding issues<textarea name="results" className="input" maxLength={4000} required/></label>
+      <label>Target maturity level<select value={level} onChange={e=>setLevel(e.target.value)}>{[0,1,2,3,4,5].map(n=><option value={n} key={n}>FMM {n}</option>)}</select></label>
+      {Number(level)>=2&&<label>Evidence for three independent systems<textarea required name="evidence" className="input" maxLength={4000}/></label>}
+    </>}
+    {!allowed&&<p className="muted">{track?"Use the account that created this track. For imported tracks, choose Project lead to practice.":page.authors.includes(AUTHOR)?"Choose Project lead to submit this example.":"Only an author or publisher of this revision can submit it."}</p>}
+    <button className="btn btn-primary" disabled={!allowed||busy}>{busy?"Sending…":kind==="pss"?"Ask work groups":kind==="track"?"Submit to event staff":"Submit to FMG"}</button>
   </form>;
 }
 
@@ -175,6 +190,10 @@ function RequestDetail({root:r,childrenRows,source,me,busy,send}:Controls&{root:
         <div className="rv-compare"><div><b>Submitted</b><pre>{r.description}</pre></div>{changed&&<div><b>Current</b><pre>{sectionsToMarkdown(source.sections)}</pre></div>}</div>
       </details>
       <p><strong>{f(r,"question")}</strong></p>
+      {r.type==="report"&&<div>
+        <h3>Results · Target FMM {f(r,"target")}</h3>
+        {["artifacts","systems","results","evidence"].map((k,i)=>f(r,k)&&<p key={k} style={{whiteSpace:"pre-wrap"}}><strong>{["Artifacts","Systems","Test results","Evidence"][i]}</strong> · {f(r,k)}</p>)}
+      </div>}
       {r.type==="ig"&&(f(r,"psslink")?<Link to={"/browse/"+f(r,"psslink")}>{f(r,"psslink")}</Link>:<small>No PSS linked</small>)}
       {["release","approval","reconciliation","management","answer"].map((k,i)=>f(r,k)&&<p key={k}><b>{["Release","WG approval","Reconciliation","FMG decision","Decision evidence"][i]}</b> · {f(r,k)}</p>)}
       {waiting&&<>
@@ -186,7 +205,7 @@ function RequestDetail({root:r,childrenRows,source,me,busy,send}:Controls&{root:
         })}
       </>}
       {!r.done&&<p>Next · {r.status==="wg"||poll?waiting?.length?waiting.map(role).join(", "):"TSC · Ari":role(r.assignee)}</p>}
-      {r.done&&<Link to={"/reviews?page="+pageIdOf(r)}>Request another review on a newer revision</Link>}
+      {r.done&&<Link to={"/reviews?page="+pageIdOf(r)+"&kind="+r.type}>{r.type==="report"&&r.status==="returned"?"Submit revised results":"Request another review on a newer revision"}</Link>}
       <p><Link to={"/browse/"+r.key}>Discussion and history</Link></p>
     </div>
     {candidates.map(t=><form key={t.id} className="rv-card" onSubmit={e=>{
