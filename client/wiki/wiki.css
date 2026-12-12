@@ -177,3 +177,22 @@
   .folio-sheet {padding-bottom:48px}
   .folio-canvas .wr-grid-tools {opacity:1}
 }
+.folio-tick {display:flex;align-items:baseline;gap:3px}
+.folio-tick .markdown p {margin-bottom:4px}
+.folio-list header a {margin-left:auto;font-size:12px}
+.folio-list header a+button {margin-left:8px}
+.folio-credit .pc-strip {margin:0 0 0 auto}
+.folio-article .markdown table {display:table}
+.folio-article .markdown :is(ul,ol):has(>li>input[type=checkbox]) {padding-inline-start:0}
+.folio-canvas .cm-line:has(+.wr-grid) {line-height:5px}
+.folio-canvas .wr-grid-tools {height:24px}
+@container folio (max-width:670px) {
+  .folio-credit {gap:9px 13px;margin:12px 0 25px}
+  .folio-credit .pc-strip {margin-left:0}
+}
+.folio-article .markdown :is(h1,h2,h3,h4,h5,h6) {scroll-margin-top:calc(var(--topbar) + 24px)}
+.folio-children {display:grid;gap:5px;margin:38px 0}
+.folio-children h2 {font-size:16px;border-bottom:1px solid var(--line);margin:0 0 8px;padding-bottom:10px}
+.folio-children h2 span {font:12px var(--mono);color:var(--muted);margin-left:5px}
+.folio-children a {display:inline-flex;gap:6px;align-items:center;padding:4px 0}
+.folio-children a svg {color:var(--muted)}

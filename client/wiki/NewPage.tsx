@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { ArrowRight, CalendarDays, File, LayoutTemplate } from "lucide-react";
 import { fromTemplate, getPage, startPage } from "../../src/wiki/api";
-import { CS_WIKI, compositionToPage, markdownToSections, type Page } from "../../src/wiki/model";
+import { compositionToPage, markdownToSections } from "../../src/wiki/model";
 import { dayAt, meetingId, minutesText, seriesKey, agendaReferences, issueAgenda } from "../../src/wiki/minutes";
+import { useTree } from "../tree";
 import { all } from "../api";
 import { go, identify, Link, useWorkspace } from "../workspace";
 
@@ -18,30 +19,29 @@ export function NewPage({query}:{query:URLSearchParams}) {
   const [tpl, select]=useState(query.get("template") || "");
   const templateMode=query.get("type")==="wiki-template";
   const [choice, choose]=useState(tpl ? 2 : query.has("minutes") || query.get("type")==="minutes" ? 1 : 0);
-  const [templates, load]=useState<Page[]>([]);
-  const [title, name]=useState("");
-  const [day, date]=useState(()=>dayAt(Intl.DateTimeFormat().resolvedOptions().timeZone));
+  const tree=useTree(space?.id);
+  const templates=tree?.templates || [];
+  const [title, name]=useState(query.get("series") || "");
+  const [day, date]=useState(()=>query.get("day") || dayAt(Intl.DateTimeFormat().resolvedOptions().timeZone));
   const [agenda, setAgenda]=useState("");
   const [live, setLive]=useState(false);
   const [busy, wait]=useState(false);
   const [problem, fail]=useState("");
   const parent=query.get("parent") || undefined;
   const minutes=choice===1;
-  const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone=query.get("zone") || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const prior=minutes && tree?.latest.filter(row=>row.meeting && seriesKey(row.meeting.series)===seriesKey(title) && row.meeting.day<day)
+    .sort((a,b)=>b.meeting!.day.localeCompare(a.meeting!.day))[0];
   useEffect(()=>{
-    if (!space) return;
-    useWorkspace.getState().focusSpace(space.key);
-    const c=new AbortController();
-    const path="Composition?status=final,amended&subject=Group/"+space.id+"&type="+encodeURIComponent(CS_WIKI+"|wiki-template")+"&_count=100";
-    all(path,c.signal).then(r=>load(r.map(compositionToPage)),()=>load([]));
-    return ()=>c.abort();
-  },[space?.id]);
+    if (space) useWorkspace.getState().focusSpace(space.key);
+  },[space?.key]);
   const save=async(e:React.FormEvent)=>{
     e.preventDefault();
     if (!space || busy || !title.trim()) return;
     const me=await identify(); if (!me) return;
     wait(true); fail("");
     try {
+      if (minutes) dayAt(zone);
       const meeting=minutes ? {series:title.trim(),day,zone} : undefined;
       const id=meeting && meetingId(space.id, meeting);
       if (id && meeting) {
@@ -52,9 +52,10 @@ export function NewPage({query}:{query:URLSearchParams}) {
           go("/pages/"+old.id+"/edit"); return;
         }
       }
+      const previous=prior ? await getPage(prior.id) : undefined;
       const source=choice===2 ? await getPage(tpl) : undefined;
       if(source && (source.type!=="wiki-template" || source.status==="preliminary")) throw Error("Choose a published template.");
-      const initial = meeting ? minutesText(meeting,[agendaReferences(agenda),live ? issueAgenda : ""].filter(Boolean).join("\n\n")) : "";
+      const initial = meeting ? minutesText(meeting,[agendaReferences(agenda),live ? issueAgenda : ""].filter(Boolean).join("\n\n"),previous) : "";
       const page=await startPage({
         title:meeting ? day+" · "+meeting.series : title.trim(), space:space.id, author:me, parent, id, meeting,
         type:templateMode ? "wiki-template":"wiki-page",
@@ -78,9 +79,11 @@ export function NewPage({query}:{query:URLSearchParams}) {
         {templates.map(t=><option key={t.id} value={t.id}>{t.title}</option>)}
         {tpl && !templates.some(t=>t.id===tpl) && <option value={tpl}>{tpl}</option>}
       </select></label>}
-      <label>{minutes ? "Meeting series":"Title"}<input className="input" placeholder={minutes ? "Weekly work group call":"Give the page a name"} autoFocus required value={title} onChange={e=>name(e.target.value)}/></label>
+      <label>{minutes ? "Meeting series":"Title"}<input className="input" placeholder={minutes ? "Weekly work group call":"Give the page a name"} list={minutes?"folio-series":undefined} autoFocus required value={title} onChange={e=>name(e.target.value)}/></label>
       {minutes && <>
+        <datalist id="folio-series">{[...new Set(tree?.latest.flatMap(r=>r.meeting ? [r.meeting.series] : []))].map(series=><option key={series} value={series}/>)}</datalist>
         <label>Meeting date · {zone}<input type="date" required className="input" value={day} onChange={e=>date(e.target.value)}/></label>
+        {prior && <small>Includes the published version of <Link to={"/pages/"+prior.id}>{prior.title}</Link> for approval.</small>}
         <label>Agenda<textarea className="input" rows={3} placeholder="Paste topics or issue links, one per line" value={agenda} onChange={e=>setAgenda(e.target.value)}/></label>
         <label><input type="checkbox" checked={live} onChange={e=>setLive(e.target.checked)}/> Include open FHIR issues for this space</label>
       </>}

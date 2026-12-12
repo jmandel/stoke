@@ -1,3 +1,5 @@
+import { nextWeek } from "../../src/wiki/minutes";
+import { useTree } from "../tree";
 import { Track, PageReview } from "../process/Panels";
 import React, { useEffect, useState } from "react";
 import { ArrowLeft, Check, ChevronRight, FilePlus2, History, Link2, MessageSquare, PencilLine, RotateCcw, X } from "lucide-react";
@@ -63,6 +65,7 @@ function ReadPage({id, version, showHistory}: {id:string; version:string|null; s
     get().catch(e => { if (!c.signal.aborted) fail(e.message); });
     return () => c.abort();
   },[id,version,revision,current,cycle]);
+  const tree = useTree(page?.space);
   const space = spaces.find(s => s.id === page?.space);
   useEffect(() => { if (space) useWorkspace.getState().focusSpace(space.key); },[space?.key]);
   if (error) return <div className="folio-empty"><h1>Page unavailable</h1><p>{error}</p><Link to="/">Go home</Link></div>;
@@ -76,11 +79,12 @@ function ReadPage({id, version, showHistory}: {id:string; version:string|null; s
     try { await navigator.clipboard.writeText(location.href); setCopied(true); setTimeout(() => setCopied(false), 1900); }
     catch { notify("Copy the link from your browser’s address bar.", "error"); }
   };
+  const children = tree?.children.get(page.id) || [];
   const template = page.type === "wiki-template";
   return <div className="folio">
     <header className="folio-ribbon">
       <nav>{space && <><Link to={"/s/"+space.key}>{space.key}</Link><ChevronRight/><Link to={"/s/"+space.key+"/pages"}>{template ? "Templates" : "Pages"}</Link></>}
-        {page.parent && <><ChevronRight/><Link to={"/pages/"+page.parent}>Parent page</Link></>}
+        {page.parent && <><ChevronRight/><Link to={"/pages/"+page.parent}>{tree?.byId.get(page.parent)?.title || "Parent page"}</Link></>}
       </nav>
       <div>
         {!version && <AgentButton target={pageTarget({page, draft, space})}/>}
@@ -100,9 +104,16 @@ function ReadPage({id, version, showHistory}: {id:string; version:string|null; s
             <time>{date(page.published ?? page.lastUpdated ?? page.date)}</time>
             <button aria-label="Versions" title="Published versions" aria-expanded={panel==="versions"} onClick={()=>open(panel==="versions"? null : "versions")}><History/>Version {page.versionId}</button>
             {changed && <Link to={url+"/edit"}>Unpublished changes</Link>}
+            {page.meeting && !version && space && <Link to={"/pages/new?"+new URLSearchParams({space:space.key,minutes:"",series:page.meeting.series,day:nextWeek(page.meeting.day),zone:page.meeting.zone,...(page.parent?{parent:page.parent}:{})})}>Next meeting</Link>}
+            {!version && !template && <PageReview page={page}/>}
           </div>
-          {!version && !template && <><Track page={page}/><PageReview page={page}/></>}
-          <Document page={page} text={text}/>
+          {!version && !template && <Track page={page}/>}
+          <Document page={page} text={text} editable={!version}/>
+          {!version && children.length>0 && <nav className="folio-children" aria-label="Child pages">
+            <h2>Child pages <span>{children.length}</span></h2>
+            {children.map(child=><Link key={child.id} to={"/pages/"+child.id}><ChevronRight/>{child.title}</Link>)}
+          </nav>}
+          {!text.trim() && !children.length && <p className="muted">This page has no text.</p>}
         </>}
       </article>
       <aside className="folio-notes" hidden={!panel}>
