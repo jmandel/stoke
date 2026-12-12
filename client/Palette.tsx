@@ -6,12 +6,14 @@ import {read} from "./api";
 import {taskToIssue} from "../src/model";
 import {SpaceMark} from "./SpaceMark";
 import {rankMatches,type Match} from "./rank";
+import {currentOutline} from "./tree";
 import {SpaceTree} from "./Spaces";
 type Entry=Match&{title:string;detail?:string;icon?:React.ReactNode;to?:string;run?:()=>void;external?:string};
 const icon=<ArrowUpRight size={16}/>;
 const item=(title:string,to:string,detail?:string,icon?:React.ReactNode)=>({title,to,detail,icon});
-async function find(q:string,signal:AbortSignal):Promise<Entry[]>{
-  const {spaces,users,trackers,me,activeSpace}=useWorkspace.getState();
+async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,immediate:boolean):Promise<Entry[]>{
+  const {spaces,users,trackers,me,activeSpace,path}=useWorkspace.getState();
+  const here=activeSpace||path.match(/^\/s\/([^/]+)/)?.[1];
   const term=q.toLowerCase();
   const includes=(s:string)=>s.toLowerCase().includes(term);
 
@@ -26,6 +28,27 @@ async function find(q:string,signal:AbortSignal):Promise<Entry[]>{
   }
   if(term.length<2)return hits;
   if(key||id)return hits;
+  let recent:string[]=[];
+  try{recent=JSON.parse(sessionStorage.getItem("recent."+me)||"[]").map((x:any)=>x.href.split("?")[0].replace(/\/edit$/,""))}catch{}
+  const sorted=()=>rankMatches(hits,term,recent).slice(0,32);
+  const space=spaces.find(s=>s.key===here);
+  if(space){
+    const matches=currentOutline(space.id)?.search(term)??[];
+    for(const row of matches.slice(0,24)){
+      hits.push({...item(row.title,"/pages/"+row.id,space.key,<FileText/>),date:row.date,local:true});
+    }
+  }
+  let people=0;
+  for(const u of users.values())if(includes(u.name+" "+u.id+" "+(u.login||""))){
+    const direct=u.login?.toLowerCase()===term;
+    if(people++<24||direct)hits.push({...item(u.name,"/people/"+u.id,"Person",<Avatar user={u}/>),direct});
+  }
+  if(hits.length)suggest(sorted());
+  if(!immediate)await new Promise<void>(done=>{
+    const timer=setTimeout(done,100);
+    signal.addEventListener("abort",()=>{clearTimeout(timer);done()},{once:true});
+  });
+  if(signal.aborted)return [];
   const v=encodeURIComponent(q);
   const fetchMatches=async(url:string,count=8)=>{try{return (await read(url+"&_count="+count,signal)).entry?.map((e:any)=>e.resource)??[]}catch{return []}};
   const pagesUrl="Composition?type=wiki-page&status=amended,final&_elements=title,subject,date,author,attester&_sort=-date&";
@@ -45,20 +68,15 @@ async function find(q:string,signal:AbortSignal):Promise<Entry[]>{
   const addPage=(p:any)=>{
     const code=spaces.find(x=>"Group/"+x.id===p.subject?.reference)?.key;
     const byMe=p.author?.some(mine)||p.attester?.some((a:any)=>mine(a.party));
-    hits.push({...item(p.title,"/pages/"+p.id,code||"Page",<FileText/>),local:!!code&&code===activeSpace,date:p.date,mine:byMe});
+    hits.push({...item(p.title,"/pages/"+p.id,code||"Page",<FileText/>),local:!!code&&code===here,date:p.date,mine:byMe});
   };
   issues.forEach(addIssue);
   pages.forEach(addPage);
   own.forEach(addPage);
   for(const f of forms)hits.push({...item(f.title||f.id,"/forms/"+f.id,"Form",<FilePenLine/>),date:f.date});
-  for(const u of users.values())if(includes(u.name+" "+u.id+" "+(u.login||""))){
-    hits.push({...item(u.name,"/people/"+u.id,"Person",<Avatar user={u}/>),direct:u.login?.toLowerCase()===term});
-    if(hits.length>60)break;
-  }
-  let recent:string[]=[];
-  try{recent=JSON.parse(sessionStorage.getItem("recent."+me)||"[]").map((x:any)=>x.href.split("?")[0].replace(/\/edit$/,""))}catch{}
-  const sorted=()=>rankMatches(hits,term,recent).slice(0,32);
-  if(sorted().length>=8)return sorted();
+  const titles=sorted();
+  if(titles.length>=8)return titles;
+  if(titles.length)suggest(titles);
   const [moreIssues,morePages,comments]=await Promise.all([
     fetchMatches(issuesUrl+"_text="+v),fetchMatches(pagesUrl+"_text="+v),
     fetchMatches("Communication?_content="+v+"&_sort=-sent&_include=Communication:part-of")
@@ -169,21 +187,23 @@ export function QuickFind(){
     pending.current?.abort();
     const ctrl=pending.current=new AbortController();
     const q=input.current!.value.trim();
-    point(0);load(!!q);
-    if(!q){display({q,hits:[]});return}
+    point(0);load(!!q);display({q,hits:[]});
+    if(!q)return;
     const timer=setTimeout(async()=>{
-      const hits=await find(q,ctrl.signal);
+      const hits=await find(q,ctrl.signal,partial=>{
+        if(!ctrl.signal.aborted)display({q,hits:partial});
+      },now);
       if(ctrl.signal.aborted)return;
       if(now&&hits[0]?.to){close();go(hits[0].to);return}
       display({q,hits});load(false);
-    },now?0:270);
+    },now?0:30);
     ctrl.signal.addEventListener("abort",()=>clearTimeout(timer),{once:true});
   }
   return <div className="find-trigger" onClick={()=>input.current?.focus()}>
     <Search size={16}/>
     <input id="global-find" ref={input} role="combobox" aria-label="Find in Stoke" type="search" autoComplete="off" spellCheck={false}
       placeholder="Find issues, pages, people…" aria-expanded={open} aria-controls="matches" aria-autocomplete="list"
-      aria-activedescendant={open&&!busy&&entries[at]?"match-"+at:undefined}
+      aria-activedescendant={open&&entries[at]?"find-match-"+at:undefined}
       onFocus={()=>{show(true);search()}} onBlur={close} onInput={()=>search()}
       onKeyDown={e=>{
         if(e.nativeEvent.isComposing)return;
@@ -193,20 +213,23 @@ export function QuickFind(){
           const q=e.currentTarget.value.trim();
           const key=q.match(/^(?:https?:\/\/[^/]+\/browse\/)?([a-z][a-z0-9]*-\d+)(?:[?#].*)?$/i)?.[1];
           if(key&&(busy||at===0)){close();go("/browse/"+key.toUpperCase());return}
-          if(busy||result.q!==q){search(true);return}
+          if((busy&&!entries.length)||result.q!==q){search(true);return}
           const to=entries[at]?.to;if(to){close();go(to)}
         }
-        if(!busy&&entries.length&&["ArrowUp","ArrowDown"].includes(e.key)){
+        if(entries.length&&["ArrowUp","ArrowDown"].includes(e.key)){
+          // Once the user starts navigating, keep the visible ordering fixed.
+          pending.current?.abort();load(false);
           e.preventDefault();const n=(at+(e.key==="ArrowDown"?1:-1)+entries.length)%entries.length;
-          point(n);document.getElementById("match-"+n)?.scrollIntoView({block:"nearest"});
+          point(n);document.getElementById("find-match-"+n)?.scrollIntoView({block:"nearest"});
         }
       }}/>
     <kbd>{navigator.platform.includes("Mac")?"⌘ K":"Ctrl K"}</kbd>
     {open&&<div className="jump-options" id="matches" role="listbox" onMouseDown={e=>e.preventDefault()} onClick={e=>e.stopPropagation()}>
-      {busy?<p role="status">Searching…</p>:!entries.length?<p>No matches</p>:entries.map((x,i)=>
-        <Link key={i} id={"match-"+i} role="option" aria-selected={at===i} className="palette-option" data-active={at===i} to={x.to!} onClick={close}>
+      {!entries.length&&!busy?<p>No matches</p>:entries.map((x,i)=>
+        <Link key={x.to} id={"find-match-"+i} role="option" aria-selected={at===i} className="palette-option" data-active={at===i} to={x.to!} onClick={close}>
           {x.icon}<span>{x.title}</span><small>{x.mine?"Yours · ":""}{x.detail}{x.date?" · "+x.date.slice(0,10):""}</small>
         </Link>)}
+      {busy&&<p role="status">Searching…</p>}
     </div>}
   </div>
 }

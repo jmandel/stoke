@@ -32,6 +32,10 @@ export type Tree=ReturnType<typeof buildTree>;
 const trees=create<Record<string,Tree|undefined>>(()=>({}));
 const fetched=new Map<string,{at:number;revision:number}>();
 const loading=new Map<string,Promise<Tree>>();
+// Only search an outline the viewer already loaded for this workspace revision.
+export function currentOutline(id:string){
+  return fetched.get(id)?.revision===useWorkspace.getState().revision?trees.getState()[id]:undefined;
+}
 export function loadTree(id:string,force=false){
   const loaded=trees.getState()[id];
   const revision=useWorkspace.getState().revision;
