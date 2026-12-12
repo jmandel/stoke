@@ -66,3 +66,32 @@ for(const pass of [true,false])test("TSC publication vote "+(pass?"passes":"fail
   if(pass){ x.respond(AUTHOR,"published");expect(x.parent().status).toBe("published"); }
   else expect(()=>x.respond(AUTHOR,"published")).toThrow("403");
 });
+
+import { EVENT, STAFF, newTrackWrites, trackAuthor, reportProblem } from "./track";
+import { importSourceExt, TRACK_EVENT } from "../connectathon/model";
+
+test("track creation binds the lead, event and participation options to the same page",()=>{
+  const event={...page(),id:EVENT};
+  const template={...page(),id:"template",type:"wiki-template" as const};
+  const [draft,participation]=newTrackWrites({action:"track",title:"Devices",roles:"Viewer\nSender",goal:"Send a reading",
+    scenario:"Share results",spec:"Demo",kickoff:"Monday",sponsor:"Devices"},AUTHOR,"local-track",event,template,deny);
+  const created=compositionToPage({...draft.resource,meta:{versionId:"1"}});
+  expect(trackAuthor(created,AUTHOR)).toBe(true);
+  expect(trackAuthor(created,FMG)).toBe(false);
+  expect(participation.resource.item.filter((i:any)=>i.type==="choice").map((i:any)=>i.answerOption.length)).toEqual([2,1]);
+  expect(participation.resource.useContext[0].valueReference.reference).toBe("Group/fhir");
+  const imported=page();
+  imported.raw.extension=[{url:TRACK_EVENT,valueReference:{reference:"Composition/"+EVENT}}, importSourceExt({imported:"2026-12-12"})];
+  expect(trackAuthor(imported,AUTHOR)).toBe(true);
+  expect(()=>reviewPlan([],page(),{...base,kind:"track"},AUTHOR,deny)).toThrow("403");
+  const writes=reviewPlan([],imported,{...base,kind:"track"},AUTHOR,deny);
+  expect(taskToIssue(writes[0].resource).assignee).toBe(STAFF);
+  const report={target:"2",systems:"Alpha\nBeta\nalpha",results:"OK",artifacts:"Profiles",evidence:"Independent systems"};
+  expect(reportProblem(report)).toContain("three distinct");
+  expect(()=>reviewPlan([],imported,{...base,kind:"report",report},AUTHOR,deny)).toThrow("422");
+  report.systems="Alpha\nBeta\nGamma";
+  expect(reportProblem({...report,evidence:""})).toContain("independent");
+  const complete=reviewPlan([],imported,{...base,kind:"report",report},AUTHOR,deny);
+  expect(taskToIssue(complete[0].resource).assignee).toBe(FMG);
+  expect(complete[1].resource.item.find((i:any)=>i.linkId==="implementation").answer[0].valueString).toBe(report.evidence);
+});
