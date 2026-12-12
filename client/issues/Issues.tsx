@@ -270,7 +270,7 @@ function Navigator({q,offset,tracker,params}:{q:string;offset:number;tracker?:st
    <Filters query={q} key={q} rows={rows} run={run} advanced={advanced} toggle={switchMode}/>
    {error&&<p role="alert">{error} {data?'Showing your last successful search.':''}</p>}
    <div className="iq-tools">
-    <span role="status">{data?<><strong>{data.approx?'≥':''}{total.toLocaleString()}</strong> issues</>:busy?'Searching…':'No results'}</span>
+    <span role="status">{data?<><strong>{data.approx?'≥':''}{total.toLocaleString()}</strong> {total===1?'issue':'issues'}</>:busy?'Searching…':'No results'}</span>
     <button className="button small quiet" disabled={busy||!!error} onClick={()=>show('status')}><ChartNoAxesColumn/>By status</button>
     <button className="icon-button" title="Refresh" disabled={busy||!!selected.length} onClick={d.refresh}><RefreshCw/></button>
     <span className="iq-spacer"/>

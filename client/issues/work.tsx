@@ -5,6 +5,7 @@ import {Workflow,LockKeyhole,FileText,Check,ArrowRight,ChevronRight,ChevronDown,
 import {commToComment,issueToTask,PRIORITIES,stateName,taskToIssue,transitionsFrom,type Issue,type Space,type Tracker,type Transition} from '../../src/model'
 import {onNotice,watchObject} from '../../src/live/client'
 import {CAT_EXT_GROUP} from '../../src/connectathon/model'
+import {preferredActions,proposedAction} from '../../src/workflow/preferred'
 import {applyTransition} from "../../src/workflow/engine"
 import {answerText,questions,versionNumber,type Questionnaire,type QuestionnaireResponse} from '../../src/forms/model'
 import {issueTargetFor} from '../../src/agent/targets'
@@ -76,8 +77,9 @@ function WorkflowForm({issue,move,tracker,space,done,cancel,stage}:{issue?:Issue
   {move&&restriction(move,space,me)&&<p role="alert">{restriction(move,space,me)}</p>}
   {move&&issue&&<div className="iq-flow"><State i={issue}/><ArrowRight/>{stateName(tracker,move.to)}<small>{move.who==='anyone'?'':move.who+' only'}</small></div>}
   {proposal&&issue&&move&&<p className="iq-proposal-note">Saves a proposed disposition for work group review. The issue {issue.status===move.to?'remains in':'moves to'} <strong>{stateName(tracker,move.to)}</strong> and stays open.</p>}
+  {tracker.key==='FHIR'&&move?.code.startsWith('resolve-')&&<p className="iq-proposal-note">Confirm the disposition and enter the vote from the minutes below. Check the date and any previous vote before saving.</p>}
   <Form key={path} questionnaire={value.q} response={value.qr} context={{issue:issue?.raw||draft,user:value.person,space:space.raw}} onCancel={cancel}
-    submitLabel={stage?'Stage '+issue?.key:proposal?'Save proposal':move?.name||'Create issue'}
+    submitLabel={stage?'Stage '+issue?.key:proposal?'Save proposal':tracker.key==='FHIR'&&move?.code.startsWith('resolve-')?'Save resolution':move?.name||'Create issue'}
     onSubmit={async qr=>{
       if(me!==useWorkspace.getState().me)throw Error('Account changed. Reopen the form.')
       if((stage||proposal)&&issue&&move){
@@ -145,7 +147,7 @@ export function Detail({code,compact=false,snapshot}:{code:string;compact?:boole
  const editable=async()=>{if(await identify())setEdit(i)}
  const pick=async(move:Transition)=>{if(await identify())setMove({issue:i,move})}
  const showChildren=linksOpen??(tr.key==='PSS'&&!i.parent)
- const proposed=tr.key==='FHIR'&&!i.done&&!!i.resolution
+ const proposed=hasProposal(tr,i)
  const fields=tr.fields.filter(f=>i.fields[f.key]?.length&&!(proposed&&f.key==='resolutiondescription'))
  const facts=<aside className="iq-facts">
    <div className="iq-line"><h3>Details</h3></div>
@@ -174,6 +176,7 @@ export function Detail({code,compact=false,snapshot}:{code:string;compact?:boole
    {proposed&&<section className="iq-proposal">
     <h3>Proposed disposition <strong>{field(i,'resolution',d)}</strong></h3>
     {i.fields.resolutiondescription?.length?<Markdown text={i.fields.resolutiondescription.join('\n')}/>:<small>No resolution description provided.</small>}
+    <ProposalActions issue={i} tracker={tr} space={sp} pick={pick}/>
    </section>}
    <div className="iq-body"><div className="iq-story">
     {compact&&<><button className="iq-option" aria-expanded={info} onClick={()=>details(!info)}><UserRound/>{user(d,i.assignee)}<small>{info?'Hide details':'Show details'}</small><ChevronDown/></button>{info&&facts}</>}
@@ -412,6 +415,33 @@ function Answers({response}:{response:QuestionnaireResponse}){
 }
 
 type FlowProps={issue:Issue;tracker:Tracker;space?:Space;pick:(t:Transition)=>void}
+function hasProposal(t:Tracker,i:Issue){return t.key==='FHIR'&&!i.done&&!!i.resolution}
+function editProposal(t:Tracker,i:Issue){
+ const candidates=transitionsFrom(t,i.status).filter(m=>isProposal(t,m))
+ return candidates.find(m=>m.to===i.status)||candidates[0]
+}
+function Membership({space,move}:{space:Space;move:Transition}){
+ return <div className="iq-membership">
+   <span>{move.who==='leads'?'Only leads':'Members and leads'} of {space.name} can {move.code.startsWith('resolve-')?'resolve this issue':'take this action'}.</span>
+ </div>
+}
+function ProposalActions({issue:i,tracker:t,space,pick}:FlowProps){
+ const me=useWorkspace(s=>s.me)
+ const edit=editProposal(t,i)
+ const next=proposedAction(t,i)
+ const blocked=next&&(!me||!space||restriction(next,space,me))
+ return <>
+  <div className="iq-proposal-buttons">
+   {next&&<button className={'button small'+(blocked?'':' primary')} disabled={!!blocked} onClick={()=>pick(next)}>{blocked?<LockKeyhole/>:<ArrowRight/>}{next.name}</button>}
+   {edit&&<button className="button quiet small" onClick={()=>pick(edit)}><Edit3/>Edit proposal</button>}
+  </div>
+  {next&&blocked&&me&&space&&<Membership space={space} move={next}/>}
+  {(next?.code.startsWith('resolve-')||next?.code==='defer')&&<small>Review the disposition and record the work group’s vote from the minutes in the resolution form.{i.type==='technical-correction'?' Technical corrections may be approved without a vote.':''}</small>}
+  {next?.code==='duplicate'&&<small>Identify the original issue to mark this one as a duplicate.</small>}
+  {next?.code==='withdraw'&&<small>Withdrawal closes the issue as retracted.</small>}
+  {!next&&<small>This disposition has no direct resolution action. Edit the proposal or review the workflow.</small>}
+ </>
+}
 function WorkflowBar({issue:i,tracker:t,space,pick}:FlowProps){
  const me=useWorkspace(s=>s.me)
  const [open,show]=useState(false),[map,inspect]=useState(false)
@@ -420,11 +450,23 @@ function WorkflowBar({issue:i,tracker:t,space,pick}:FlowProps){
  const menuId=useId()
  const moves=transitionsFrom(t,i.status)
  const reason=(m:Transition)=>!space?'Responsible space unavailable':!me?'Choose an account first':restriction(m,space,me)
- const available=moves.filter(m=>!reason(m))
- const top=available.slice(0,2)
- const extra=moves.filter(m=>!top.includes(m))
+ const proposed=hasProposal(t,i)
+ const next=proposed?proposedAction(t,i):undefined
+ const edit=proposed?editProposal(t,i):undefined
+ const onCard=(m:Transition)=>m.code===next?.code||m.code===edit?.code
+ const top=preferredActions(t,i).filter(m=>!onCard(m))
+ const locked=top.find(m=>reason(m))
+ const extra=moves.filter(m=>!onCard(m)&&!top.some(x=>x.code===m.code))
  useEffect(()=>{
    if(!open)return
+   const popup=menu.current?.querySelector<HTMLElement>('[role=menu]')
+   if(popup){
+     const frame=popup.closest('.iq-preview')?.getBoundingClientRect()
+     const bounds=popup.getBoundingClientRect()
+     const dx=Math.max(0,(frame?.left||0)+12-bounds.left)+Math.min(0,(frame?.right||window.innerWidth)-12-bounds.right)
+     popup.style.transform='translateX('+dx+'px)'
+     popup.style.maxHeight='min(430px,'+Math.max(150,window.innerHeight-bounds.top-12)+'px)'
+   }
    const dismiss=(e:Event)=>{if(!menu.current?.contains(e.target as Element))show(false)}
    document.addEventListener('pointerdown',dismiss)
    document.addEventListener('focusin',dismiss)
@@ -433,13 +475,13 @@ function WorkflowBar({issue:i,tracker:t,space,pick}:FlowProps){
  },[open])
  function choose(m:Transition){show(false);inspect(false);pick(m)}
  function view(){show(false);inspect(true)}
- return <div className="iq-flow">
+ return <><div className="iq-flow">
   <State i={i}/>
   {!!moves.length&&<ArrowRight/>}
-  {top.map(m=><button className="button small" key={m.code} title={m.name+' → '+stateName(t,m.to)} onClick={()=>choose(m)}>{m.name}</button>)}
+  {top.map(m=><button className="button small" key={m.code} disabled={!!reason(m)} title={reason(m)||m.name+' → '+stateName(t,m.to)} onClick={()=>choose(m)}>{reason(m)&&<LockKeyhole/>}{m.name}</button>)}
   {!me&&!!moves.length&&<button className="button small" onClick={()=>identify()}>Choose account</button>}
   {extra.length>0&&<div className="iq-move-anchor" ref={menu}>
-    <button ref={anchor} className="button small quiet" aria-haspopup="menu" aria-expanded={open} aria-controls={open?menuId:undefined} onClick={()=>show(!open)} onKeyDown={e=>{if(e.key==='ArrowDown'){e.preventDefault();show(true)}}}>{top.length?'More actions':'Actions'}<ChevronDown/></button>
+    <button ref={anchor} className="button small quiet" aria-haspopup="menu" aria-expanded={open} aria-controls={open?menuId:undefined} onClick={()=>show(!open)} onKeyDown={e=>{if(e.key==='ArrowDown'){e.preventDefault();show(true)}}}>More actions<ChevronDown/></button>
     {open&&<div id={menuId} role="menu" aria-label="Workflow actions" className="iq-moves" onKeyDown={e=>{
       if(e.key==='Escape'){e.preventDefault();e.stopPropagation();show(false);anchor.current?.focus();return}
       if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return
@@ -456,6 +498,8 @@ function WorkflowBar({issue:i,tracker:t,space,pick}:FlowProps){
   <button className="button quiet small iq-map-button" onClick={view}><Workflow/>View workflow</button>
   {map&&<WorkflowMap issue={i} tracker={t} space={space} pick={choose} close={()=>inspect(false)}/>}
  </div>
+ {me&&space&&locked&&!proposed&&<Membership space={space} move={locked}/>}
+ </>
 }
 
 function WorkflowMap({issue:i,tracker:t,space,pick,close}:FlowProps&{close:()=>void}){

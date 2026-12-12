@@ -52,7 +52,7 @@
 .iq-table th svg.lucide {width:13px;height:13px}
 .iq-table :is(td,th):first-child {padding-left:var(--inset);padding-right:4px}
 .iq-table :is(td,th):last-child {padding-right:var(--inset)}
-.iq-table tbody tr {cursor:pointer;scroll-margin-top:37px}
+.iq-table tbody tr {cursor:pointer;scroll-margin-top:37px;content-visibility:auto;contain-intrinsic-size:auto 48px}
 .iq-table tbody tr:hover {background:var(--wash)}
 .iq-table tbody tr:is(:focus-visible,[aria-selected=true],.iq-current){background:var(--soft);outline:0}
 .iq-table tbody tr:is(:focus-visible,.iq-current) td:first-child {box-shadow:inset 3px 0 var(--accent)}
@@ -338,3 +338,7 @@
 .iq-form-sheet .iq-sheet-body>*{flex:none}
 .iq-form-sheet .iq-sheet-body>.iq-form{display:flex;flex-direction:column;flex:1 0 auto}
 .iq-form-sheet .iq-form>.iq-actions{margin-top:auto;bottom:-18px;padding-bottom:18px}
+.iq-proposal-buttons,.iq-membership{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;margin:12px 0}
+.iq-proposal-buttons button:disabled,.iq-flow button:disabled{opacity:.8;cursor:not-allowed;color:var(--subtle)}
+.iq-proposal small{display:block;color:var(--subtle);font-size:12.5px}
+.iq-proposal .iq-membership{padding-top:8px;border-top:1px solid var(--line)}
