@@ -24,7 +24,8 @@ import { SpaceIssuesLink } from "../views/IssueList";
 import { PAGE_KIND } from "./kinds";
 import { createPage, deletePage, editHref, fromTemplate, getPage, pageHref } from "./api";
 import { getDraft } from "./draft";
-import { useCoSession, type CoSession } from "./coedit";
+import { PublishReview, PublishedEdition, VersionsButton, RestoreReview } from "./Versions";
+import { useCoSession, type CoSession, type Publication } from "./coedit";
 import { useEditing, useHere } from "../live/presenceClient";
 import { PresenceAvatars } from "../views/kit/Presence";
 import { sectionOf, sectionsToMarkdown, type Page, type PageType } from "./model";
@@ -130,6 +131,12 @@ export function NewPageDialog({ space: initialSpace, type = "wiki-page", templat
 // ---------- /pages/<id> ----------
 /** A page; `landing`: it is shown as its space's landing view (/s/<KEY>), with the space's quiet link to its issues. */
 export function PageView({ id, landing }: { id: string; landing?: Space }) {
+  const version = useLocation().query.get("version");
+  if (version) return <PublishedEdition key={id + "/" + version} id={id} version={version} />;
+  return <CurrentPage key={id} id={id} landing={landing} />;
+}
+
+function CurrentPage({ id, landing }: { id: string; landing?: Space }) {
   const [page, setPage] = useState<Page | null>();
   const [draft, setDraft] = useState<Page>();
   const [newFrom, setNewFrom] = useState(false);
@@ -172,7 +179,7 @@ export function PageView({ id, landing }: { id: string; landing?: Space }) {
   const main = (
     <article className="wiki-page">
       <p className="wiki-meta">
-        {template && <>Template · </>}
+        {template && <>Template · </>}<VersionsButton page={page} /> · 
         {page.publishedBy ? `Published by ${names([page.publishedBy])}` : "Published"}{page.published || page.date ? ` · ${fmtDate((page.published ?? page.date)!.slice(0, 10))}` : ""}
         {page.home && space && !landing && <> · Home page of <Link to={spaceHome(space.key)}>{space.name}</Link></>}
         {landing && <> · <Link to={`/s/${landing.key}/pages`}>All pages</Link>{landing.trackers.length > 0 && <> · <SpaceIssuesLink space={landing} /></>}</>}
@@ -256,6 +263,7 @@ export function PageEditor({ id }: { id: string }) {
   // unmounted, so the cursor, scroll position and co-editing session stay put.
   const [view, setView] = useState<"both" | "write" | "source" | "preview">("write");
   const [wide, setWide] = useState(true);
+  const [review, setReview] = useState<Publication>();
   const splitRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => { getPage(id).then(setPage, () => setPage(null)); }, [id]);
@@ -281,11 +289,22 @@ export function PageEditor({ id }: { id: string }) {
   if (!page || !s || !state?.ready) return <div className="center-fill"><Spinner /></div>;
   const back = query.get("return") ?? pageHref(page);
   const close = async () => { await s.leave(); navigate(back); };
-  const publish = async () => {
+  const inspect = async () => {
     setBusy(true);
-    const p = await attempt("Could not publish", () => s.publish());
+    const snapshot = await attempt("Could not prepare review", () => s.review());
     setBusy(false);
-    if (p) { offerRenames(page, p); setPage(p); refreshPages(); } // a snapshot: everyone, this editor included, keeps editing
+    if (snapshot) setReview(snapshot);
+  };
+  const publish = async (summary: string) => {
+    if (!review) return;
+    setBusy(true);
+    const p = await attempt("Could not publish", () => s.publish(review, summary));
+    setBusy(false);
+    setReview(undefined);
+    if (p) {
+      offerRenames(review.page, p); setPage(p); refreshPages();
+      toast("Published version " + p.versionId, "success", { label: "Read page", run: () => navigate(pageHref(p)) });
+    }
   };
   const discard = async () => {
     if (!confirm("Discard the unpublished changes? The draft goes back to the published page for everyone editing it.")) return;
@@ -306,9 +325,11 @@ export function PageEditor({ id }: { id: string }) {
           <PresenceAvatars subject={`Composition/${page.id}`} />
           <span className={`small ${state.error ? "error-text" : "muted"}`} role="status" title="Readers see the published version until someone publishes" data-coedit={state.online ? (state.saving || state.dirty ? "saving" : "saved") : "offline"}>{status}</span>
           <button className="btn" onClick={close}>Close</button>
-          <button className="btn btn-primary" onClick={publish} disabled={!state.changed || busy} title={state.changed ? "Make this draft the page readers see" : "Nothing to publish: the draft is the published page"}>{busy ? "Publishing…" : "Publish"}</button>
+          <button className="btn btn-primary" onClick={inspect} disabled={!state.changed || busy} title={state.changed ? "Make this draft the page readers see" : "Nothing to publish: the draft is the published page"}>{busy ? "Saving…" : "Review changes"}</button>
         </div>
       </div>
+      {review && <PublishReview snapshot={review} stale={shared.markdown !== review.markdown || shared.title !== review.title} busy={busy} onClose={() => setReview(undefined)} onPublish={publish} />}
+      {query.get("restore") && <RestoreReview key={query.get("restore")} session={s} version={query.get("restore")!} />}
       {state.restore && (
         <p className="muted small wiki-edit-note" role="status">
           Unsaved text from this device ({timeAgo(new Date(state.restore.at).toISOString())}). <button className="link-btn" onClick={() => s.resolveCopy(true)}>Restore it</button> · <button className="link-btn" onClick={() => s.resolveCopy(false)}>Dismiss</button>

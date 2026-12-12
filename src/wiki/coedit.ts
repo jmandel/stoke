@@ -72,6 +72,8 @@ interface Base { ref: string; draft?: Page; page?: Page; title?: string; text?: 
 const refOf = (p: Page) => `Composition/${p.id}/_history/${p.versionId}`;
 const lineageOf = (p?: Page) => p?.raw?.extension?.find((e: any) => e.url === EXT_PAGE.lineage)?.valueString as string | undefined;
 
+/** A publication review pins both the published version and the shared draft. */
+export interface Publication { page: Page; draft: Page; markdown: string; title: string }
 export interface CoState {
   ready: boolean; online: boolean; saving: boolean; dirty: boolean; editors: number; leader: boolean;
   /** The Y.Doc was replaced (a different lineage): editors bind again. */
@@ -463,26 +465,47 @@ export class CoSession {
     this.post("checkpoint", { base: ref, hash: this.baseHash }).catch(() => {});
   }
 
-  /**
-   * Save, then publish that saved draft: a snapshot. The draft stays the shared working copy, so
-   * this editor and everyone else keep editing as before. Returns the page's new version.
-   */
-  async publish(): Promise<Page | undefined> {
-    for (let tries = 0; tries < 4; tries++) {
-      await this.checkpoint();
-      await this.ensureBase();
-      const draft = this.base.draft;
-      if (!draft) return undefined;
-      try {
-        const p = await publishDraft(this.page, draft);
-        this.setPage(p);
-        this.tick();
-        return p;
-      } catch (e) {
-        if (e instanceof FhirError && (e.status === 409 || e.status === 412)) { await this.refresh(); continue; }
-        throw e;
-      }
+  async review(): Promise<Publication> {
+    await this.checkpoint();
+    await this.ensureBase();
+    const page = await getPage(this.pageId);
+    this.setPage(page);
+    const draft = this.base.draft;
+    if (!draft || this.isDirty()) throw new Error("The draft is still changing. Review it again once it has saved.");
+    return { page, draft, title: this.title, markdown: this.text.toString() };
+  }
+
+  /** No automatic retry on a different revision. A changed draft or publication
+   * needs a fresh review. New edits after the snapshot stay in the shared draft. */
+  async publish(review: Publication, summary?: string): Promise<Page> {
+    if (review.markdown !== this.text.toString() || review.title !== this.title || review.page.id !== this.pageId) {
+      throw new Error("The draft changed. Review the latest changes before publishing.");
     }
+    try {
+      const p = await publishDraft(review.page, review.draft, summary);
+      this.setPage(p);
+      this.tick();
+      return p;
+    } catch (e) {
+      if (e instanceof FhirError && (e.status === 409 || e.status === 412)) {
+        await this.refresh();
+        throw new Error("A newer version is available. Review the changes again before publishing.");
+      }
+      throw e;
+    }
+  }
+
+  /** Apply a historical title and document to this session only. Preserve the
+   * current place in the tree and every intervening published version. */
+  restoreVersion(prior: Page, expected: { title: string; markdown: string }) {
+    if (prior.id !== this.pageId || expected.title !== this.title || expected.markdown !== this.text.toString()) {
+      throw new Error("The shared draft changed. Reopen the version before restoring.");
+    }
+    const edits = threeWay(expected.markdown, expected.markdown, toText(prior));
+    this.ydoc.transact(() => {
+      applyToText(this.text, edits);
+      this.setTitle(prior.title);
+    });
   }
 
   /** Discard the draft (everyone's unpublished changes) and leave; the others' leader merges it. */
