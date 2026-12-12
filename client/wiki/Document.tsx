@@ -96,8 +96,8 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
         Live {embed.kind}
         {data && !data.error && (
           <span>
-            {data.total.toLocaleString()}
-            {data.truncated && data.total === rows.length ? "+" : ""}
+            {data.approximate && "≥"}{data.total.toLocaleString()}
+            {!data.approximate && data.truncated && data.total === rows.length ? "+" : ""}
           </span>
         )}
         {browse && (

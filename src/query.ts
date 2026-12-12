@@ -11,10 +11,7 @@
 // OR of AND-only branches. Every AND-only branch is an ordinary search (AND across
 // parameters, OR inside a comma list):
 //  - one branch: a single search, sorted and paged by the server;
-//  - a few branches: one search per branch, run in parallel; the browser unions the
-//    ids and one `Task?_id=…&_sort=…` search sorts and pages them, sent as a form POST to
-//    `Task/_search` (hundreds of ids are too long for a URL). On HAPI this takes tens of
-//    milliseconds where the equivalent `_filter` took 1–10 s, and up to minutes under load;
+//  - a few branches use the proxy's Task/$or to merge and page the results;
 //  - more than MAX_BRANCHES: one FHIR `_filter` expression. A few clause kinds (chained
 //    sprint state, `_has` commenter, IS EMPTY, key, updated, resolved, due) have no
 //    `_filter` form on HAPI, so there they must sit at the top level, ANDed with the rest.
@@ -40,16 +37,9 @@ export function findField(trackers: Tracker[], name: string): FieldDef | undefin
   const k = fieldKey(name);
   for (const t of trackers) for (const f of t.fields) if (f.key === k || fieldKey(f.name) === k) return f;
 }
-/**
- * `query` is the search that runs. With `branches`, each branch runs first and `query`
- * shows the merge step (`mergedQuery` fills in the ids); `fallback` is the single
- * `_filter` search to use instead when the union is too large to list by id.
- */
+/** Use issueSearchPath for an executable URL, including branch unions. */
 export interface Compiled { query: string; usesFilter: boolean; filter?: string; sort: string; branches?: string[]; fallback?: string }
 export const MAX_BRANCHES = 24;
-/** The browser-side merge (page blocks rendered on the server) is a POST body of ids: kept small (HAPI refuses large payloads, HAPI-3069). Lists use the proxy's Task/$or. */
-export const MAX_MERGED_IDS = 1000;
-export const mergedQuery = (c: Compiled, ids: string[]) => `Task?_id=${ids.join(",")}&_sort=${c.sort}`;
 
 type Tok = { t: "word" | "str" | "op" | "lp" | "rp" | "comma"; v: string };
 function lex(s: string): Tok[] {
@@ -409,27 +399,11 @@ export function compileQuery(src: string, ctx: QueryContext): Compiled {
   return { query: `Task?_id=…&_sort=${sort}`, usesFilter: false, sort, branches: queries, fallback };
 }
 
-/**
- * Run a compiled query and return its first page. `all` must follow `next` links; `search` (when
- * given) runs a search as POST <Type>/_search with the parameters as a form body, for the merge.
- */
 /** The proxy's OR search for a compiled query with branches: one page of their union. */
 export const orPath = (c: Compiled, page = 50, offset = 0) => `Task/$or?${(c.branches ?? []).map((b) => `branch=${encodeURIComponent(b)}`).join("&")}&_sort=${encodeURIComponent(c.sort)}&_count=${page}${offset ? `&_offset=${offset}` : ""}`;
-export async function runCompiled(c: Compiled, io: { get: (path: string) => Promise<any>; all: (path: string) => Promise<any[]>; search?: (type: string, params: string) => Promise<any>; or?: boolean }, page = 50): Promise<{ bundle: any; merged?: number; fellBack?: boolean }> {
-  const tail = `&_count=${page}&_total=accurate`;
-  if (!c.branches) return { bundle: await io.get(c.query + tail) };
-  // Through the proxy, the union is its job (src/orSearch.ts): no id list leaves the server.
-  if (io.or) return { bundle: await io.get(orPath(c, page)) };
-  const found = await Promise.all(c.branches.map((b) => io.all(`${b}&_elements=id&_count=1000`)));
-  const ids = [...new Set(found.flat().map((r) => r.id as string))];
-  if (!ids.length) return { bundle: { resourceType: "Bundle", type: "searchset", total: 0 }, merged: 0 };
-  if (ids.length <= MAX_MERGED_IDS) {
-    const q = mergedQuery(c, ids) + tail;
-    return { bundle: await (io.search ? io.search("Task", q.slice("Task?".length)) : io.get(q)), merged: ids.length };
-  }
-  if (c.fallback) return { bundle: await io.get(c.fallback + tail), fellBack: true };
-  throw new Error(`${ids.length} issues match, too many to merge by id; narrow the query`);
-}
+/** A single stable paging contract for the navigator, live lists and agent handoff. */
+export const issueSearchPath = (c: Compiled, offset = 0, count = 50) =>
+  c.branches ? orPath(c, count, offset) : c.query + ",_id&_count=" + count + "&_offset=" + offset + "&_total=accurate";
 
 export const QUERY_EXAMPLES: { name: string; query: string }[] = [
   { name: "My open issues", query: `assignee = currentUser() AND done = false ORDER BY priority` },

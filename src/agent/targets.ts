@@ -1,7 +1,7 @@
 // What the agent menu hands over for each kind of object: its prompt builder, the token scopes
 // that fit it (narrowest first), its main request as curl and its /llms-full.txt section.
 // Pure; pages build one of these and pass it to <AgentMenu target={…} />.
-import type { Compiled } from "../query";
+import { issueSearchPath, type Compiled } from "../query";
 import type { Tracker } from "../model";
 import { EXT_FORM, formTitle, spaceOf, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { aboutPrompt, consolePrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePrompt, searchPrompt, spacePrompt, responseSkeleton, type FormPromptInput, type IssuePromptInput, type PagePromptInput, type PromptContext, type SpacePromptInput } from "./prompts";
@@ -110,7 +110,7 @@ export function pageTarget(x: PagePromptInput): AgentTarget {
 
 /** A query's results. `spaceId`: when the search is within one space. */
 export function searchTarget(x: { query: string; compiled: Compiled; total?: number; spaceKey?: string; spaceId?: string }): AgentTarget {
-  const first = x.compiled.branches?.[0] ?? x.compiled.query;
+  const first = issueSearchPath(x.compiled);
   return {
     what: "search results",
     title: "Search",

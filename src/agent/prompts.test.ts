@@ -126,7 +126,8 @@ describe("other prompts", () => {
     expect(one).toContain(`GET ${O}/fhir/Task?`);
     const q = "(tracker = SIA AND type = Bug) OR (tracker = B AND type = Story)";
     const two = searchPrompt({ origin: O }, { query: q, compiled: compileQuery(q, ctx) });
-    expect(two).toContain("Branch 1 of 2");
+    expect(two).toContain(`GET ${O}/fhir/Task/$or?branch=`);
+    expect(two).toContain("&branch=");
   });
   test("console and about", () => {
     expect(consolePrompt({ origin: O }, { path: "Task?_count=5" })).toContain(`GET ${O}/fhir/Task?_count=5`);

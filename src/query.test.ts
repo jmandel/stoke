@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { compileQuery, runCompiled } from "./query";
+import { compileQuery, issueSearchPath } from "./query";
 import { CS_STATE, NS, joinTracker, type Tracker } from "./model";
 import { BASIC } from "./workflow/templates";
 
@@ -60,20 +60,15 @@ test("text ~ inside OR runs as its own branch (it has no _filter form)", () => {
   expect(c.fallback).toBeUndefined();
 });
 
-test("OR: the branches' ids are merged by one search sent as POST Task/_search, however many there are", async () => {
-  const c = compileQuery(`tracker = SIA OR type = Bug ORDER BY key`, ctx);
-  const ids = Array.from({ length: 600 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
-  const posted: [string, string][] = [];
-  const r = await runCompiled(c, {
-    get: async () => { throw new Error("no GET for the merge"); },
-    all: async (p) => (p.includes("tr-sia") ? ids.slice(0, 400) : ids.slice(300)).map((id) => ({ id })),
-    search: async (type, params) => { posted.push([type, params]); return { resourceType: "Bundle", total: 600 }; },
-  });
-  expect(r.merged).toBe(600);
-  expect(r.fellBack).toBeUndefined();
-  expect(posted[0][0]).toBe("Task");
-  expect(new URLSearchParams(posted[0][1]).get("_id")!.split(",").length).toBe(600);
-  expect(new URLSearchParams(posted[0][1]).get("_count")).toBe("50");
+test("one paging path preserves both branches and requested sort", () => {
+  const c=compileQuery("tracker = SIA OR type = Bug ORDER BY key",ctx);
+  const path=new URL(issueSearchPath(c,100,20),"http://localhost/fhir/");
+  expect(path.pathname).toBe("/fhir/Task/$or");
+  expect(path.searchParams.getAll("branch")).toEqual(c.branches!);
+  expect(path.searchParams.get("_sort")).toBe("identifier");
+  expect(path.searchParams.get("_offset")).toBe("100");
+  expect(path.searchParams.get("_count")).toBe("20");
+  expect(issueSearchPath(compileQuery("type = Bug",ctx))).toContain("_sort=-modified,_id&");
 });
 
 test("field presence scopes the token to a single custom field's system", () => {

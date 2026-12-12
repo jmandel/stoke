@@ -10,7 +10,7 @@ import { ballotLinkTag } from "../workflow/ballot-links";
 import design from "../../docs/fhir-design.md" with { type: "text" };
 import { SEARCH_PARAMS } from "../../scripts/search-params";
 import { FIELDS } from "../querySuggest";
-import { compileQuery } from "../query";
+import { compileQuery, issueSearchPath, MAX_BRANCHES } from "../query";
 import { BASIC } from "../workflow/templates";
 import { FHIR_FEEDBACK } from "../workflow/hl7";
 import { CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, joinTracker, SYS_ISSUE_KEY, SYS_SOURCE, SYS_SPACE_KEY, SYS_TRACKER_KEY } from "../model";
@@ -108,7 +108,7 @@ function queryExamples(): string {
   return examples.map((q) => {
     try {
       const c = compileQuery(q, ctx);
-      const how = c.branches ? c.branches.map((b, k) => `    ${k + 1}. GET /fhir/${decodeURIComponent(b)}`).join("\n") + `\n    then GET /fhir/Task?_id=<the ids found>&_sort=${c.sort}` : `    GET /fhir/${decodeURIComponent(c.query)}`;
+      const how = `    GET /fhir/${issueSearchPath(c)}`;
       return `- ${q}\n${how}`;
     } catch (e: any) { return `- ${q}\n    (does not compile: ${e.message})`; }
   }).join("\n");
@@ -275,7 +275,7 @@ curl -s -X POST '${f}/Composition/<id>/$publish' -H 'If-Match: W/"<draft version
     "search-params": `Custom SearchParameters this server defines (scripts/search-params.ts):
 ${SEARCH_PARAMS.map((p) => `- ${p.base}?${p.code}= (${p.type}): ${p.description}. Expression: ${p.expression}`).join("\n")}`,
 
-    query: `The site's search box takes Stoke's query language and compiles it to FHIR searches (src/query.ts). AND-only queries become one search; OR runs as parallel plain searches whose ids are merged with one Task?_id=…&_sort=… search; more than 8 branches fall back to one _filter search. The compiled URLs are shown under the query box and copied into search prompts.
+    query: `The site's search box takes Stoke's query language and compiles it to FHIR searches (src/query.ts). Simple queries use one search. Task/$or merges overlapping branches and returns a paged searchset Bundle. Follow next links against the FHIR base. A total-at-least extension means a lower bound. The proxy exposes up to 1,000 OR matches. Narrow the query or use the equivalent _filter when available before claiming completeness. Above ${MAX_BRANCHES} branches the compiler uses _filter where supported.
 Fields: ${FIELDS.map((x) => `${x.name} (${x.hint}; ${x.ops.join(", ")})`).join("; ")}.
 \`text ~ "…"\` is full-text search: GET ${f}/Task?_text=… over the issue's narrative, which holds its summary and whole description. Case does not matter; every word must match the start of a word ("kick" finds "kickoff"); "a quoted phrase" matches in order; \`a | b\` matches either. \`summary ~\` matches characters anywhere in the summary (summary:contains).
 Full text beyond issues: wiki pages and forms carry all their text in their narrative too (Composition?_text=…&status=final,amended, Questionnaire?_text=…); comments are plain strings (Communication?_content=…); people by name (Practitioner?name:contains=…).

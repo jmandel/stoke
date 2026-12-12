@@ -1351,6 +1351,7 @@ const stampPage = pageStamper((path) => readCached(path));
  * accounts and spaces it needs are read the same way (one search each, cached until a write).
  */
 const renderIO: IO = {
+  async union(branches,sort,count) { return (await orSearch(renderIO,branches,sort,count,0)).bundle; },
   async get(path: string) {
     const deps = cacheOn ? depsOf(path) : undefined;
     const load = async () => { const r = await fetch(`${UPSTREAM}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } }); return { status: r.status, headers: [] as [string, string][], body: await r.text() }; };
@@ -1389,7 +1390,7 @@ async function renderPage(pageId: string, draft: boolean, p: Principal): Promise
         name: "embed", part: [
           { name: "kind", valueCode: embed.kind }, ...str("query", embed.body),
           ...result.searches.map((s) => ({ name: "search", valueString: `${PUBLIC_URL}/fhir/${s}` })),
-          { name: "total", valueInteger: result.total }, { name: "truncated", valueBoolean: result.truncated }, { name: "pageSize", valueInteger: embed.limit ?? PAGE_SIZE },
+          { name: "total", valueInteger: result.total }, ...(result.approximate?[{name:"totalIsLowerBound",valueBoolean:true}]:[]), { name: "truncated", valueBoolean: result.truncated }, { name: "pageSize", valueInteger: embed.limit ?? PAGE_SIZE },
           ...str("error", result.error), ...result.notes.map((n) => ({ name: "note", valueString: n })),
           ...result.columns.map((col) => ({ name: "column", valueString: col.label })),
           ...result.rows.map((row) => ({ name: "row", part: [

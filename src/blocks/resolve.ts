@@ -1,3 +1,4 @@
+import { EXT_TOTAL_AT_LEAST } from "../orSearch";
 // The live-list resolver (docs/page-blocks.md, "Live lists"): one list's query compiled to a FHIR
 // search, run, checked row by row and turned into cells. Shared by the page renderer in the
 // browser and by the proxy's Composition/<id>/$render, so agents get exactly what readers see. It
@@ -18,7 +19,7 @@
 // has (src/query.ts), sorted by the server; `in this space` works there too.
 import { CS_WIKI } from "../wiki/model";
 import { EXT, SYS_SPACE_KEY, PRIORITIES, CS_KIND, fieldKey, resolutionName, stateOf, statusLabel, taskSpaceId, taskToIssue, typeName, type Issue, type Tracker } from "../model";
-import { compileQuery, findField, parseQuery, pushNot, relDate, runCompiled, type Clause, type Node } from "../query";
+import { compileQuery, findField, parseQuery, pushNot, relDate, issueSearchPath, type Clause, type Node } from "../query";
 import { CAT_EXT_GROUP } from "../connectathon/model";
 import { propKey, propSystem, propsOf, propSortKey, propToken, type PropValue } from "./properties";
 import { actionsOf, ownerSystem } from "./checklist";
@@ -39,7 +40,11 @@ export interface ResolveCtx {
   me?: string;
 }
 /** Reads as the viewer: GET a FHIR path (relative to the base), returning the JSON. */
-export interface IO { get(path: string): Promise<any> }
+export interface IO {
+  get(path: string): Promise<any>;
+  /** Direct HAPI readers implement the proxy operation locally. */
+  union?(branches: string[], sort: string, count: number): Promise<any>;
+}
 
 /** Every result of a search, following next links, up to `max` resources (and whether there were more). */
 export async function fetchAll(io: IO, path: string, max = MAX_ROWS): Promise<{ resources: any[]; more: boolean }> {
@@ -232,7 +237,7 @@ export interface Column { id: string; label: string; count?: CountSpec }
 export interface Result {
   kind: EmbedKind; columns: Column[]; rows: Row[];
   /** How many matched (when known), and whether the list was cut at MAX_ROWS. */
-  total: number; truncated: boolean;
+  total: number; truncated: boolean; approximate?: boolean;
   /** The FHIR searches run, for the header. */
   searches: string[];
   /** Why the list could not be shown (an error in the query), or notes (unknown columns). */
@@ -899,8 +904,9 @@ async function resolveIssues(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result>
   const def = LIST_KINDS.issues;
   const src = [e.query, e.order].filter(Boolean).join(" ");
   const compiled = compileQuery(src, await issueQueryCtx(e.query, ctx, io));
-  const run = await runCompiled(compiled, { get: (p) => io.get(p), all: async (p) => (await fetchAll(io, p, 1000)).resources }, MAX_ROWS);
-  const issues: Issue[] = (run.bundle?.entry || []).map((x: any) => taskToIssue(x.resource));
+  const path = issueSearchPath(compiled, 0, MAX_ROWS);
+  const bundle = compiled.branches && io.union ? await io.union(compiled.branches, compiled.sort, MAX_ROWS) : await io.get(path);
+  const issues: Issue[] = (bundle?.entry || []).map((x: any) => taskToIssue(x.resource));
   const cf = columnsFor(e, def);
   const notes = [...cf.notes];
   // A column that is no issue field is a tracker's custom field (by key or name), or a mistake.
@@ -948,8 +954,13 @@ async function resolveIssues(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result>
     };
     return { id: i.id, ref: `Task/${i.id}`, href: `/browse/${i.key}`, cells: Object.fromEntries(columns.map((col) => [col.id, c(col)])) };
   });
-  const total = typeof run.bundle?.total === "number" ? run.bundle.total : rows.length;
-  return { kind: "issues", columns, rows, total, truncated: total > rows.length, searches: [...counted.searches, ...(compiled.branches ? [...compiled.branches, compiled.query] : [compiled.query])], notes: [...notes, ...counted.notes] };
+  const lower = bundle?.extension?.find((e:any)=>e.url===EXT_TOTAL_AT_LEAST)?.valueInteger;
+  const total = bundle?.total ?? lower ?? rows.length;
+  const approximate = lower != null;
+  if (approximate) notes.push("The total is a lower bound.");
+  return {kind:"issues", columns, rows, total, approximate, truncated:approximate || total>rows.length,
+    searches:[...counted.searches,path], notes:[...notes,...counted.notes]};
+
 }
 
 /** Resolve one live list. Never throws: an error in the query comes back as `error`. */

@@ -8,7 +8,7 @@
 import { transitionsFrom, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION, CS_STATE, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, type Tracker } from "../model";
 import { EXT_FORM, VALUE_KEY, canonicalOf, findItem, formTitle, isPublic, optionLabel, walkItems, type QItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { conditionText } from "../forms/tree";
-import type { Compiled } from "../query";
+import { issueSearchPath, type Compiled } from "../query";
 import { TOKEN_PLACEHOLDER, scopeSummary } from "./model";
 import { sectionUrl, type LlmsSection } from "./llms-sections";
 import { BP, CS_CHANNEL_TYPE, topicUrl } from "../live/topics";
@@ -485,10 +485,9 @@ export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
 // ---------- search results ----------
 export function searchPrompt(c: PromptContext, x: { query: string; compiled: Compiled; total?: number; spaceKey?: string }): string {
   const f = fhirBase(c), comp = x.compiled;
-  const plan = comp.branches
-    ? [...comp.branches.map((b, k) => request(c, "GET", `${f}/${b}`, { note: `Branch ${k + 1} of ${comp.branches!.length} (run all; collect the Task ids):` })),
-       request(c, "GET", `${f}/Task?_id=<the ids found, comma-separated>&_sort=${comp.sort}`, { note: "Then sort and page the union:" })]
-    : [request(c, "GET", `${f}/${comp.query}`, { note: "The query (follow the Bundle's next link for more pages):" })];
+  const plan = [request(c, "GET", `${f}/${issueSearchPath(comp)}`, {
+    note: "Follow Bundle next links. A total-at-least extension means the count is a lower bound. Report any partial results.",
+  })];
   return assemble(c, {
     section: "query", writes: true,
     about: `A search for issues, written in Stoke's query language and run as FHIR searches on Task.`,
@@ -500,7 +499,7 @@ export function searchPrompt(c: PromptContext, x: { query: string; compiled: Com
     ],
     requests: [
       ...plan,
-      ...(comp.fallback ? [request(c, "GET", `${f}/${comp.fallback}`, { note: "If the union is too large to list by id, this single _filter search returns the same issues (slower):" })] : []),
+      ...(comp.fallback ? [request(c, "GET", `${f}/${comp.fallback}`, { note: "For a union beyond the proxy window, use this equivalent _filter search and verify the count:" })] : []),
       request(c, "POST", `${f}/Communication`, { body: { resourceType: "Communication", status: "completed", partOf: [{ reference: "Task/<id>" }], payload: [{ contentString: "<your comment, Markdown>" }] }, auth: true, note: "Comment on a result:" }),
       patchRequest(c, `${f}/Task/<id>`, [{ op: "test", path: "/priority", value: "<priority as you read it>" }, { op: "replace", path: "/priority", value: "<new priority>" }], "Change a field of a result (JSON Patch: test the value you read, then set it):"),
     ],

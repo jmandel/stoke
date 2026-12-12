@@ -1,4 +1,4 @@
-import { parseQuery, compileQuery, orPath, type Node, type QueryContext, type Compiled } from "../../src/query";
+import { parseQuery, compileQuery, type Node, type QueryContext } from "../../src/query";
 import { PRIORITIES, NS, type Issue, type Tracker, type Space, type User, statusLabel, typeName, resolutionName } from "../../src/model";
 export const defaultFields = ["key", "summary", "status", "assignee", "priority", "updated"];
 export const openQuery = "done = false ORDER BY updated DESC";
@@ -50,8 +50,7 @@ export function compile(q: string, d: Directory) {
   if (!d.me && /\bcurrentuser\(\)/i.test(q)) throw Error("Choose an account to search your own work.");
   return compileQuery(q, ctx);
 }
-export const requestPath = (c: Compiled, offset: number, count: number) =>
-  c.branches ? orPath(c, count, offset) : c.query + ",_id&_count=" + count + "&_offset=" + offset + "&_total=accurate";
+export {issueSearchPath as requestPath} from "../../src/query";
 export const names: Record<string, string> = {
   key: "Key",
   summary: "Summary",
