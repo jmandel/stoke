@@ -322,7 +322,7 @@ function NavLinks({ mode, path, spaceKey, trackerKey, pageId }: NavProps) {
                 </Link>
                 {on && current && <div className={`side-subs d${depth}`}>
                   {spaceSections(current).map((t) => sub(spaceTabUrl(current.key, t.id), t.name, path === spaceTabUrl(current.key, t.id), t.icon))}
-                  {pageId && <PageTrail space={current} pageId={pageId} />}
+                  {(pageId || path === spaceHome(current.key)) && <PageTrail space={current} pageId={pageId} />}
                 </div>}
               </React.Fragment>
             );

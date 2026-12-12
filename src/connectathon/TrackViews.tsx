@@ -5,7 +5,7 @@ import React, { useEffect, useState } from "react";
 import type { Space } from "../model";
 import { Link } from "../router";
 import { attempt, getState, loadSpace, requireAccount, spaceData, toast, useStore } from "../store";
-import { SpaceIssueList } from "../views/IssueList";
+import { SpaceIssuesLink } from "../views/IssueList";
 import { Avatar, Icon, Markdown, Modal, Spinner, UserName } from "../ui";
 import { FormFill } from "../forms/Fill";
 import { deleteResponse } from "../forms/api";
@@ -128,7 +128,7 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
 
         {v?.others.map((s, i) => <React.Fragment key={i}><h2 className="cat-h2">{s.title}</h2><PageBody markdown={s.markdown} page={page} space={space.key} className="cat-body" /></React.Fragment>)}
 
-        <SpaceIssueList space={space} />
+        <p className="cat-footnote"><SpaceIssuesLink space={space} /></p>
 
 
         {page && (

@@ -17,6 +17,7 @@ import { eventSpaceOf, kindOfSpace } from "../connectathon/data";
 import { MarkdownSource } from "./Editor";
 import { ancestorsOf, refreshOutline, useOutline, useTree } from "./outline";
 import { SpacePagesView } from "./PagesView";
+import { SpaceIssuesLink } from "../views/IssueList";
 import { PAGE_KIND } from "./kinds";
 import { createPage, deletePage, editHref, fromTemplate, getPage, pageHref } from "./api";
 import { getDraft } from "./draft";
@@ -123,7 +124,8 @@ export function NewPageDialog({ space: initialSpace, type = "wiki-page", templat
 }
 
 // ---------- /pages/<id> ----------
-export function PageView({ id }: { id: string }) {
+/** A page; `landing`: it is shown as its space's landing view (/s/<KEY>), with the space's quiet link to its issues. */
+export function PageView({ id, landing }: { id: string; landing?: Space }) {
   const [page, setPage] = useState<Page | null>();
   const [draft, setDraft] = useState<Page>();
   const [newFrom, setNewFrom] = useState(false);
@@ -168,7 +170,8 @@ export function PageView({ id }: { id: string }) {
       <p className="wiki-meta">
         {template && <>Template · </>}
         {page.publishedBy ? `Published by ${names([page.publishedBy])}` : "Published"}{page.published || page.date ? ` · ${fmtDate((page.published ?? page.date)!.slice(0, 10))}` : ""}
-        {page.home && space && <> · Home page of <Link to={spaceHome(space.key)}>{space.name}</Link></>}
+        {page.home && space && !landing && <> · Home page of <Link to={spaceHome(space.key)}>{space.name}</Link></>}
+        {landing && <> · <Link to={`/s/${landing.key}/pages`}>All pages</Link>{landing.trackers.length > 0 && <> · <SpaceIssuesLink space={landing} /></>}</>}
       </p>
       {writable && draft && (draft.title.trim() !== page.title.trim() || sectionsToMarkdown(draft.sections) !== sectionsToMarkdown(page.sections)) && (
         <p className="wiki-meta wiki-draft-note">Unpublished changes · <Link to={editHref(page)}>Open the editor</Link></p>

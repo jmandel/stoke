@@ -406,13 +406,11 @@ function ExportMenu({ compiled, q }: { compiled: Compiled; q: string }) {
   );
 }
 
-/** A space's issues, on its home page under the space's own introduction: the list scoped to the space. */
-export function SpaceIssueList({ space, heading = "cat-h2" }: { space: Space; heading?: string }) {
+/**
+ * A quiet way from a space's home to its issues: the one list scoped to `space = KEY` (Issues mode).
+ * A space's home is its pages; a home page that wants issues on it uses an `issues` block.
+ */
+export function SpaceIssuesLink({ space }: { space: Space }) {
   if (!space.trackers.length) return null;
-  return (
-    <section className="space-issues" aria-label="Issues">
-      <h2 className={heading}>Issues</h2>
-      <IssueList scope={`space = ${space.key}`} urlKey="q" live={[space.key]} />
-    </section>
-  );
+  return <Link className="space-issues-link" to={searchUrl(`space = ${space.key} AND done = false ORDER BY updated DESC`)}>Issues in this space</Link>;
 }

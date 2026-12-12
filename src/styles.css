@@ -1355,3 +1355,4 @@ mark { background: var(--yellow-subtle, #fff3b0); color: inherit; border-radius:
   .results-table tbody td.summary-cell { flex-basis: 100%; order: -1; white-space: normal; }
   .results-table .sel-cell { display: none !important; }
 }
+.cat-footnote:empty { display: none; }

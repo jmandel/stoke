@@ -67,11 +67,13 @@ export const rowHref = (r: OutlineRow, space?: Space) => (r.home && space ? spac
 
 /**
  * While reading a page, in the sidebar under its space: where it sits. Its ancestors (each one line,
- * indented), then the page and the pages beside it; the page on screen is marked.
+ * indented), the page and the pages beside it (the page on screen marked), and the pages under it.
+ * On the space's landing view (no page id), its home page.
  */
-export function PageTrail({ space, pageId }: { space: Space; pageId: string }) {
+export function PageTrail({ space, pageId: asked }: { space: Space; pageId?: string }) {
   const t = useTree(space.id);
-  if (!t || !t.byId.has(pageId)) return null;
+  const pageId = asked ?? [...(t?.byId.values() ?? [])].find((r) => r.home)?.id;
+  if (!t || !pageId || !t.byId.has(pageId)) return null;
   const up = ancestorsOf(t, pageId);
   const me = t.byId.get(pageId)!;
   const beside = (t.kids.get(me.parent && t.byId.has(me.parent) ? me.parent : "") ?? []);
@@ -88,7 +90,7 @@ export function PageTrail({ space, pageId }: { space: Space; pageId: string }) {
     <div className="side-trail" aria-label="Where this page is">
       {up.map((r, k) => row(r, k))}
       {from > 0 && <span className="side-more muted small" style={{ paddingLeft: 10 + up.length * 12 }}>{from} more above</span>}
-      {shown.map((r) => row(r, up.length, r.id === pageId))}
+      {shown.map((r) => r.id === pageId ? <React.Fragment key={r.id}>{row(r, up.length, true)}{(t.kids.get(r.id) ?? []).slice(0, MAX).map((c) => row(c, up.length + 1))}{(t.kids.get(r.id) ?? []).length > MAX && <span className="side-more muted small" style={{ paddingLeft: 10 + (up.length + 1) * 12 }}>{(t.kids.get(r.id) ?? []).length - MAX} more under it</span>}</React.Fragment> : row(r, up.length))}
       {from + MAX < beside.length && <span className="side-more muted small" style={{ paddingLeft: 10 + up.length * 12 }}>{beside.length - from - MAX} more below</span>}
     </div>
   );

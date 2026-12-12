@@ -14,10 +14,12 @@ import { Icon, Spinner, fmtDate } from "../ui";
 import { SpaceHead } from "../views/common";
 import { ancestorsOf, rowHref, treeOf, useOutline, type OutlineRow, type Tree } from "./outline";
 import type { PageType } from "./model";
+import { SpaceIssuesLink } from "../views/IssueList";
 
 type Sort = "place" | "edited";
 
-export function SpacePagesView({ space, onNew }: { space: Space; onNew: (t: PageType) => void }) {
+/** `landing`: shown as the space's landing view (a space without a home page), with the quiet link to its issues. */
+export function SpacePagesView({ space, onNew, landing = false }: { space: Space; onNew: (t: PageType) => void; landing?: boolean }) {
   const rows = useOutline(space.id);
   const tree = useMemo(() => (rows ? treeOf(rows) : undefined), [rows]);
   const { query } = useLocation();
@@ -26,8 +28,11 @@ export function SpacePagesView({ space, onNew }: { space: Space; onNew: (t: Page
   const open = async (t: PageType) => { if (await requireAccount()) onNew(t); };
   return (
     <div className="page pages-page">
-      <SpaceHead space={space} current="pages" fhir={`Composition?subject=Group/${space.id}&_elements=title`}
-        actions={<button className="btn btn-primary" onClick={() => open("wiki-page")}><Icon name="plus" /> New page</button>} />
+      <SpaceHead space={space} current={landing ? "overview" : "pages"} fhir={`Composition?subject=Group/${space.id}&_elements=title`}
+        actions={<button className="btn btn-primary" onClick={() => open("wiki-page")}><Icon name="plus" /> New page</button>}>
+        {space.description && landing && <p className="muted">{space.description.split("\n")[0]}</p>}
+        {landing && space.trackers.length > 0 && <p className="small"><SpaceIssuesLink space={space} /></p>}
+      </SpaceHead>
       <div className="pages-bar">
         <input className="input pages-filter" type="search" placeholder={tree ? `Filter ${tree.byId.size.toLocaleString()} page${tree.byId.size === 1 ? "" : "s"} by title` : "Filter pages by title"} value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter pages by title" autoFocus />
         <div className="seg" role="group" aria-label="View">

@@ -321,7 +321,7 @@ Every row of "Changes, in order" is built, with Josh's adjustments, and deployed
 | # | Change | Where | Status |
 |---|---|---|---|
 | 1 | Page outline and the Pages view | `Group/<id>/$outline` (src/wiki/outlineServer.ts, kept from the proxy's writes, quietly refreshed for writes around it); `/s/<KEY>/pages` is a filterable tree with By kind (src/wiki/PagesView.tsx); a page's trail in the sidebar; the page view, New page, [[link]] titles and Find read the outline | done |
-| 2 | One issue list | src/views/IssueList.tsx on the tracker page, a space's home (under its introduction), Search, Inbox and Home sections, person pages, sub-tasks and `issues` blocks | done |
+| 2 | One issue list | src/views/IssueList.tsx on the tracker page, Search, Inbox and Home sections, person pages, sub-tasks and `issues` blocks | done |
 | 3 | Boards, backlogs, sprints, ranking, Reports removed | code deleted; the proxy refuses new sprints; `scripts/migrate-lists.ts` (stoke-port: 0 sprints; rank left inert on 51,574 issues; production read-only check: 0 sprints, 16 issues with rank, no saved filter uses either) | done |
 | 4 | Find | src/views/Find.tsx, a removable "in <space>" chip | done |
 | 5 | Pages by kind | the "By kind" view (minutes by series and month from titles and labels) | done; Confluence's last-edited date is the page's `date`, so "last edited" sorts work for ported pages |
@@ -332,6 +332,8 @@ Every row of "Changes, in order" is built, with Josh's adjustments, and deployed
 | + | OR queries | `Task/$or` (src/orSearch.ts): lean branch heads merged and paged in the proxy, pages read by id in chunks of 100; fixes HAPI-3069 | done |
 | + | `involves` | Task (assignee, reporter, stamped `issue-involved`: writers, commenters, mentioned) and Composition; `updated` is Task.lastModified so stamping never reorders; backfilled on stoke-port (42,252 issues) | done |
 | + | Person pages | `/people/<id>`; mentions and names link there | done |
+
+Follow-up (Josh): a space opens on its pages: its home page if it has one, else the tree; the embedded list on a space's home is gone, replaced by a quiet "Issues in this space" link to the list scoped to `space = KEY`; issues on a home page are an `issues` block, never inserted automatically.
 
 Measured on stoke-port through an SSH tunnel (scripts in `~/hobby/.agent-scratch/nav/`), in ms. Cold: first visit right after an app restart, empty browser cache (the 650 KB app bundle comes over the tunnel). Warm: the same page again, median of 3.
 

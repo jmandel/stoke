@@ -9,10 +9,10 @@ Stoke becomes a workspace. Issues, forms and (later) calendar events are differe
 ## Shell: Pages · Issues (Dec 2026, docs/ux-audit.md)
 
 - The top bar: logo, a **Pages | Issues** switch (the mode on is filled and bold), Search (Find), Create, account. The URL decides the mode where it can: issues, trackers, searches and workflows are Issues; spaces, pages, forms and responses are Pages. Home, Inbox, people and the site pages keep the mode you were in. Switching returns to where you last were in that mode. On a phone the drawer starts with the switch.
+- **A space opens on its pages** (`/s/<KEY>`), Confluence-style: its home page when it has one (the sidebar shows the pages under it), else the tree of its pages. Connectathon events and tracks are their home pages already. The space's issues are a quiet link, "Issues in this space" (the list scoped to `space = KEY`); a home page that wants them on it uses an `issues` block (never inserted automatically).
 - **Pages mode** sidebar: Home, Inbox, then the spaces (each event with its tracks under it). Under the space you are in: Participants (a track), Forms, Pages; while reading a page, where it sits (its ancestors and the pages beside it), from the space's outline.
 - **Issues mode** sidebar: Home, Inbox, Search issues, the trackers (key and name), then saved searches (yours, then others').
 - **One issue list** (`src/views/IssueList.tsx`) for every list of issues, with different surroundings where they help:
-  - a space's home (`/s/<KEY>`): the space's introduction, then its issues (`space = KEY`);
   - a tracker (`/t/<KEY>`, `?space=` to start narrowed): its description and workflow, then its issues (`tracker = KEY`);
   - Inbox and Home: compact sections (assigned to you and open; where you are involved), then action items, forms to fill and mentions;
   - a person (`/people/<id>`), an issue's sub-tasks (`parent = KEY`), Search (`/issues`), and `issues` blocks in pages.
