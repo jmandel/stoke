@@ -25,6 +25,7 @@ export function preferredActions(t: Tracker, i: Issue): Transition[] {
   const moves = transitionsFrom(t, i.status, i.type);
   // Show the complete sampled choice sets without ranking the outcomes.
   // Historical alternatives are still available through the action list.
+  if (t.workflowKey === "fmg" && moves.length <= 3) return moves;
   if (t.key === "PSS") {
     const destinations =
       i.status === "review" && i.type === "pss-approval"

@@ -6,6 +6,7 @@ import { igIndex, igTemplate, startProposal, proposalGaps } from "../../src/wiki
 import type { CoSession } from "../../src/wiki/coedit";
 import { read } from "../api";
 import { Link } from "../workspace";
+import { viewPath } from "../issues/query";
 import { Overlay } from "./Overlay";
 
 export function ProposalActions({ page, changed }: { page: Page; changed: boolean }) {
@@ -16,6 +17,10 @@ export function ProposalActions({ page, changed }: { page: Page; changed: boolea
           <FilePlus2 />
           Create new FHIR IG proposal
         </Link>
+        <Link to={viewPath('tracker = FMG AND type = "IG proposal" AND done = false', ["key","summary","status","due","updated"])}>
+          FMG queue
+        </Link>
+        <Link to="/pages/cf-474742968">Approvals log</Link>
         <Link to="/pages/cf-76162146">
           Proposal process and deadlines <ArrowRight />
         </Link>

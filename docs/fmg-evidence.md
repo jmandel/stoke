@@ -23,7 +23,7 @@ Keep the sponsor decision attached to the earlier evidence. Capture the revised 
 
 ## What Stoke can recover
 
-The local HAPI import has FMG minutes and the approvals log. Direct reads of Composition/cf-493126825, cf-468259969, cf-498542421 and cf-498543963 returned 404. Those pages are in the public export, outside the selected spaces. GRR is outside the four mirrored Jira projects.
+The expanded local HAPI import includes FMG minutes, the approvals log and all four records missing from the first import. Direct reads confirmed Composition/cf-493126825 in FHIR, cf-468259969 in CDS and cf-498542421 and cf-498543963 in TSC. GRR is outside the four mirrored Jira projects.
 
 There is also a source gap. [Template instructions 66939837](https://confluence.hl7.org/pages/viewpage.action?pageId=66939837) describe a form that appears after publishing. Page 468259969 stores a macro without answers. Imported [FMG 498544269](https://confluence.hl7.org/pages/viewpage.action?pageId=498544269) shows a missing-form notice. Counting distinct public, undeleted pages per macro in `body_storage` gives 37 STU, 19 informative, 6 unballoted STU update and 4 normative publication request pages. These counts say nothing about completion. Recover plugin data or obtain the original submission before claiming field parity.
 

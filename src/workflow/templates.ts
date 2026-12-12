@@ -39,7 +39,7 @@ function createItems(types: TrackerType[], defaultType: string, extra: any[] = [
 const resolutionItem = (rs: TrackerResolution[], initial: string) =>
   item("resolution", "Resolution", "choice", { required: true, fills: "Task.statusReason", options: rs.map((r) => ({ code: r.code, display: r.name })), initial: `'${initial}'` });
 
-function build(wf: Omit<Workflow, "transitions"> & { transitions: (Omit<Transition, "form"> & { title?: string; items: any[]; description?: string })[] }, fieldSet: FieldSet): Template {
+export function build(wf: Omit<Workflow, "transitions"> & { transitions: (Omit<Transition, "form"> & { title?: string; items: any[]; description?: string })[] }, fieldSet: FieldSet): Template {
   const workflow: Workflow = { ...wf, transitions: wf.transitions.map(({ items: _i, title: _t, description: _d, ...t }) => ({ ...t, form: formUrl(wf.key, t.code) })) };
   const forms = wf.transitions.map((t) => transitionForm(wf, t.code, t.title ?? t.name, t.items, t.description));
   return { workflow, forms, fieldSet };

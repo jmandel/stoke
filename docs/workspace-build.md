@@ -9,8 +9,9 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 - [x] Personal entry point, space directory, contextual tree, searchable tracker directory under Issues, cross-scope navigation, FHIR-backed pins and consistent shell. Test on desktop and mobile.
 - [x] Issue navigator with composable facets, textual queries, selection, history, bulk actions and saved searches. Run real triage end to end.
 - [x] Collaborative graphical publishing with structured blocks, attachments, co-edit verification, draft recovery, version comparison and restore. Test two people and an agent.
-- [ ] Template-driven minutes, freeform content, action follow-up and fixed or live issue agendas. Test in parallel tabs.
-- [ ] IG proposal review, independent PSS sign-offs, publication and track report review. Exercise actual workflow actions and handoffs.
+- [x] Template-driven minutes, freeform content, action follow-up and fixed or live issue agendas. Test in parallel tabs.
+- [x] Exercise separate FMG decisions on two IG proposal revisions and independent PSS group replies.
+- [ ] Publication beyond FMG referral, TSC polling, Connectathon track acceptance and report review.
 - [ ] Periodic ballot overlay and independent submission records. Exercise registered and unregistered voters, close, disposition, withdrawal and at-close evidence.
 - [x] Agent handoff across new routes, scoped writes, negative permission tests and verification through FHIR. Isolate outbound effects.
 - [ ] Independent quality pass on imported content, responsive design, accessibility, data integrity, runtime and documentation. Record actual measured evidence before completion.
@@ -43,3 +44,15 @@ The replay uses a later resolution change from an empty value as evidence for a 
 - Chromium created an issue from version 1 of a disposable FHIR-I page with FMG responsible, published a revised draft, moved the issue to In Progress and reopened version 1 from the revised page's linked issues at 390 pixels. The proxy refused an edit dropping the submission. The test used the basic REQUEST workflow to exercise the link. This is not an FMG approval.
 - PSS replay now chooses transitions by issue type. All 1,087 source histories reached the expected final state. The issue detail shows linked requests and distinguishes an approval from a notification. The source does not prove a common review round.
 - Imported minutes recognition matched 1,120 pages using same-space templates. Local checks covered fixed issues, live agendas, two editors completing and publishing an action, and opening a separate navigator. The saved-view picker used a fixture.
+
+## Seven-space import and FMG review
+
+The read-only audit found all 8,048 expected pages under the correct space and verified parent links within the imported set. All 26 original tracks have event references. The source comparison found all 55,308 issues with one local status or disposition change. All 715 expected PSS child links matched, without any conflicting parent.
+
+The converter graded 838 pages exact, 5,353 approximate and 1,857 lossy. It processed 28 templates and 1,360 comments. No original image bytes were present. Of 7,024 referenced issue keys, 6,914 resolved. Of 537 Jira tables, 100 translated exactly, 44 approximately and 393 remain unsupported. These are converter grades, not a visual or editorial audit.
+
+[FMG source cases](fmg-evidence.md) inform the demo workflow in `src/workflow/fmg.ts`. FMG is a new Stoke tracker attached to the FMG space. Keep it separate from PSS and from the historical approvals log. The workflow captures an FMG decision, any conditions, confirmation of follow-up and the handoff of a publication request to TSC. Returning a submission ends that request. A revised submission receives its own key and points to its own version. The source does not supply authoritative role lists. The local build allows signed-in users to record outcomes. The person entering minutes is distinct from the body voting. No messages go to FMG, TSC or publication staff.
+
+Run `node scripts/check-submission.cjs --fmg` with playwright-core on NODE_PATH. It verifies the queue from the proposal index, checks the submitted title and revision, returns an earlier revision and approves a later one. It also verifies a separate publication request with conditions and a recorded TSC referral. A missing submission or an attempt to reclassify an approval must fail. Test pages and Tasks are deleted. Like `node scripts/check-review.cjs` for PSS rounds, this consumes issue numbers and leaves audit records.
+
+The rehearsal started before the new FMG workflow was added. The targeted workflow installer ran separately on that server during the Jira replay. The next clean build will run it as part of the ordinary workflow migration.

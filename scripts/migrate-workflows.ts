@@ -23,6 +23,7 @@ import {
 } from "../src/model";
 import { spaceKindOf } from "../src/connectathon/model";
 import { BASIC, BASIC_FIELDS, CONNECTATHON, type Template } from "../src/workflow/templates";
+import { FMG } from "../src/workflow/fmg";
 import { FHIR_FEEDBACK, HTA, PSS, UTG } from "../src/workflow/hl7";
 import { stampNarrative } from "../src/narrative";
 
@@ -65,7 +66,11 @@ const writes: { resource: any; current?: any; why: string }[] = [];
 const notes: string[] = [];
 
 // ---------- the shipped workflows, forms and field sets ----------
-const templates: Template[] = [BASIC, CONNECTATHON, FHIR_FEEDBACK, HTA, UTG, PSS];
+// A targeted install leaves all other definitions and data untouched.
+const selected = args.find(a => a.startsWith("--template="))?.slice("--template=".length);
+const templates: Template[] = [BASIC, CONNECTATHON, FHIR_FEEDBACK, HTA, UTG, PSS, FMG]
+  .filter(t => selected == null || selected === t.workflow.key);
+if (!templates.length) throw Error("Unknown template " + selected);
 const basicsNow = new Map((await all(`Basic?code=${encodeURIComponent(`${CS_KIND}|workflow,${CS_KIND}|field-set,${CS_KIND}|tracker`)}`)).map((b: any) => [b.id, b]));
 const fieldSets = new Map<string, FieldSet>();
 for (const t of templates) fieldSets.set(t.fieldSet.id, t.fieldSet);
@@ -102,7 +107,7 @@ const MIRRORS: Record<string, Template> = { FHIR: FHIR_FEEDBACK, HTA, UP: UTG, P
 const usedByTrack = (id: string) => groups.some((g: any) => spaceKindOf(g) === "track" && (g.extension || []).some((e: any) => e.url === EXT.spaceTracker && e.valueReference?.reference === `Basic/${id}`));
 interface Plan { tracker: any; template: Template; fieldSet: FieldSet; old: { states: any[]; resolutions: any[] } }
 const plans: Plan[] = [];
-for (const b of trackers) {
+for (const b of selected ? [] : trackers) {
   const rec = basicToTracker(b);
   const key = rec.key;
   const source = ext(b, EXT.trackerSource)?.valueUrl as string | undefined;

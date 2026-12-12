@@ -2,7 +2,7 @@ import { Rounds, ReviewContext } from "./Reviews";
 import { groupedReviews, reviewOf } from "../../src/workflow/review";
 import { pageInputs, parseSubmittedPage, isSubmittedVersion, type SubmittedPage } from "../../src/wiki/submission";
 import { IssuePage, PageChoice, versionUrl } from "../process/PageIssues";
-import { useData } from "../useData";
+import { useData, useSnapshot } from "../useData";
 import { useDirectory } from "./useDirectory";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -120,7 +120,7 @@ function WorkflowForm({
           space: space.key,
           ...(creation ? { transition: creation.transition.code, issueType: creation.type } : {}),
         });
-  const { data: value, error } = useData(path, async (signal) => {
+  const { data: value, error } = useSnapshot(path, async (signal) => {
     const [p, person] = await Promise.all([read(path, signal), read("Practitioner/" + me, signal)]);
     const get = (name: string) => p.parameter.find((x: any) => x.name === name)?.resource;
     const q = get("questionnaire"), qr = get("response");
@@ -277,7 +277,7 @@ export function CreateIssue() {
   const url = new URL(href, location.origin);
   const fromPage = url.searchParams.has("page");
   const page = fromPage ? parseSubmittedPage("Composition/" + url.searchParams.get("page") + "/_history/" + (url.searchParams.get("version") || "")) : undefined;
-  const submission = useData(page?.uri || "", async signal => {
+  const submission = useSnapshot(page?.uri || "", async signal => {
     const c = await read(page!.uri, signal);
     if (!isSubmittedVersion(c, page!)) throw Error("Choose a published page version.");
     return c;
@@ -316,7 +316,10 @@ export function CreateIssue() {
             value={tr?.key || ""}
             onChange={(e) => {
               setT(e.target.value);
-              if (!fromPage) setS("");
+              const next = eligible.find(t => t.key === e.target.value);
+              const owners = spaces.filter(s => next && s.trackers.includes(next.id));
+              if (next?.requiresPage && owners.length === 1) setS(owners[0].key);
+              else if (!fromPage) setS("");
               setType("");
               setParent("");
             }}
@@ -778,7 +781,7 @@ function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker;
               ))}
             </select>
           </label>
-          {t.types.some((x) => x.pickable && x.code === current.type) && (
+          {!t.requiresPage && t.types.some((x) => x.pickable && x.code === current.type) && (
             <label>
               Type
               <select className="input" value={current.type} onChange={(e) => patch({ type: e.target.value })}>
@@ -815,7 +818,7 @@ function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker;
             <input placeholder="Issue key" className="input" value={link} onChange={(e) => connect(e.target.value)} />
           </label>
         </div>
-        <details>
+        {t.fields.some(f => !t.locked.includes(f.key)) && <details>
           <summary>Tracker fields</summary>
           {t.fields
             .filter((f) => !t.locked.includes(f.key))
@@ -844,7 +847,7 @@ function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker;
                 </label>
               );
             })}
-        </details>
+        </details>}
         {error && <p role="alert">{error}</p>}
         <div className="iq-actions">
           <button className="button quiet" type="button" onClick={close}>

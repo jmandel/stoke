@@ -32,6 +32,7 @@ The default Docker Compose project is `stoke-workspace` with HAPI on loopback po
 ## Explore the demo
 
 - Try [FHIR issues](http://127.0.0.1:8798/issues), [FHIR Infrastructure](http://127.0.0.1:8798/s/FHIRI) or [Connectathon 44](http://127.0.0.1:8798/pages/cf-498537691). Its 26 tracks are child pages in FHIR.
+- Open the [IG proposal index](http://127.0.0.1:8798/pages/cf-66928708), create a proposal from the imported template and submit its published version to the [FMG tracker](http://127.0.0.1:8798/t/FMG). This local tracker starts empty. Earlier approvals remain in the [imported log](http://127.0.0.1:8798/pages/cf-474742968).
 - [Agent instructions](http://127.0.0.1:8798/llms.txt) describe access through the proxy. Keep credentials local.
 - The seed covers Jira FHIR, HTA, UP and PSS plus Confluence FHIR-I, FMG, FHIR, BRR, CDS, HDH and TSC. The export has incomplete attachment data and lacks individual ballot records. See the [build log](docs/workspace-build.md) for known limitations.
 - Read the [PRD](docs/stoke-prd.md), [architecture](docs/workspace-architecture.md) and [workflow design](docs/workflows.md). The client is in `client/`, the proxy in `server.ts` and shared FHIR logic in `src/`.

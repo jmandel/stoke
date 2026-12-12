@@ -357,6 +357,9 @@ export function workflowServer(d: WfDeps) {
     const a = taskToIssue(cur), b = taskToIssue(r);
     const here = tr.transitions.filter((t) => t.from.length && allowedFrom(t, a.status,a.type)).map((t) => `${t.code} (${t.name})`).join(", ");
     const via = `change it with a transition: POST Task/${cur.id}/$transition (from ${stateOf(tr, a.status)?.name ?? a.status}: ${here || "none"})`;
+    // The evidence and decision on a submitted page belong to its original
+    // question. Reclassifying an approval must never authorize another use.
+    if (tr.requiresPage && a.type!==b.type) throw d.deny(409, "Submit a separate request for a different decision on this page.", "business-rule");
     if (!importer && a.type!==b.type && !supportsState(tr,b.status,b.type)) throw d.deny(409, `Type ${b.type} does not support state ${b.status}`, "business-rule");
     if (a.status !== b.status || r.status !== cur.status) throw d.deny(403, `An issue's status changes only through its workflow; ${via}`);
     if (a.resolution !== b.resolution) throw d.deny(403, `An issue's resolution changes only through its workflow; ${via}`);

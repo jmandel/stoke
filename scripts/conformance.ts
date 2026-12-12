@@ -25,6 +25,7 @@ import { EXT_PROP, PROP_TYPES } from "../src/blocks/properties";
 import { EXT_ACTION } from "../src/blocks/checklist";
 import { EXT_MENTION } from "../src/blocks/model";
 
+const workflowsOnly = process.argv.includes("--workflows-only");
 const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
 /** The issue fields a form's answers can fill (form-creates-issue, field.target). */
 const CS_ISSUE_FIELD = `${NS}/CodeSystem/issue-field`;
@@ -139,7 +140,7 @@ const codeSystems = [
 // Labels are free text that people type, so this code system is a fragment: it lists
 // the labels in use when this script last ran, and any other code is allowed too.
 const labelsInUse = new Set<string>();
-for (let url: string | undefined = `Task?_elements=extension&_count=1000`; url;) {
+for (let url: string | undefined = workflowsOnly ? undefined : `Task?_elements=extension&_count=1000`; url;) {
   const b: any = await fhir("GET", url.replace(/^.*?\/fhir\/?/, ""));
   for (const e of b.entry || []) for (const x of e.resource.extension || []) if (x.url === EXT.label && x.valueCoding?.code) labelsInUse.add(x.valueCoding.code);
   url = b.link?.find((l: any) => l.relation === "next")?.url;
@@ -608,7 +609,13 @@ resources.push(...topicResources);
 
 // Ask the server to generate a snapshot from each differential, then store it with the
 // snapshot, so validators that don't generate snapshots can use it too.
-for (const r of resources) {
+// Refresh only the definitions that depend on installed workflows. A fresh
+// install needs the search parameters before writing its first workflow.
+const workflowDefinitions = new Set([CS_ISSUE_TYPE, CS_STATE, CS_RESOLUTION, CS_TRANSITION, EXT.workflowPage, PROFILE_WORKFLOW]);
+const selected = workflowsOnly
+  ? resources.filter(r => workflowDefinitions.has(r.url))
+  : resources;
+for (const r of selected) {
   if (r.resourceType === "StructureDefinition") {
     await fhir("PUT", `StructureDefinition/${r.id}`, r);
     const withSnap = await fhir("POST", "StructureDefinition/$snapshot", { resourceType: "Parameters", parameter: [{ name: "definition", resource: r }] });
@@ -617,4 +624,4 @@ for (const r of resources) {
   await fhir("PUT", `${r.resourceType}/${r.id}`, r);
   console.log(`${r.resourceType}/${r.id}`);
 }
-console.log(`${resources.length} conformance resources ok`);
+console.log(`${selected.length} conformance resources ok`);
