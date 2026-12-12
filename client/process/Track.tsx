@@ -33,6 +33,7 @@ export function Track({ page }: { page: Page }) {
 }
 
 function Directory({ page }: { page: Page }) {
+  const space = useWorkspace((s) => s.spaces.find((item) => item.id === page.space));
   const [query, setQuery] = useState("");
   const [missing, filter] = useState(false);
   const { data, error } = useData(page.id, async (signal) => {
@@ -73,6 +74,11 @@ function Directory({ page }: { page: Page }) {
         <button className="button small" aria-pressed={missing} onClick={() => filter(!missing)}>
           Missing kickoff {tracks.filter((t) => !t.kickoff).length}
         </button>
+        {space && (
+          <Link className="button small" to={"/pages/new?space=" + encodeURIComponent(space.key) + "&parent=" + page.id + "&template=" + trackTemplateId(page.id)}>
+            <Plus size={14} /> New track page
+          </Link>
+        )}
       </div>
       {!data ? (
         <Wait error={error} />

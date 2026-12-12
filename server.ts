@@ -18,7 +18,7 @@ import { liveEvents } from "./src/live/server";
 import { llmsFull, llmsShort } from "./src/agent/llms";
 import { formRoleOf, participationId, type FormRole } from "./src/connectathon/questionnaires";
 import { TRACK_EVENT, TRACK_LEAD, eventPageOf, CAT_EXT_GROUP, spaceKindOf } from "./src/connectathon/model";
-import { participationFromPage } from "./src/connectathon/pages";
+import { participationFromPage, trackTemplateId } from "./src/connectathon/pages";
 import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, isDraft, isPageResource, pageTypeOf, publishedFrom, withNarrative } from "./src/wiki/model";
 import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
@@ -39,7 +39,7 @@ import { MAX_BRANCHES } from "./src/query";
 import { spacesFromGroups, type IO } from "./src/blocks/resolve";
 import { actionsOf, tickInMarkdown } from "./src/blocks/checklist";
 import { PAGE_SIZE, renameRefs } from "./src/blocks/model";
-import { renamePropLabel } from "./src/blocks/properties";
+import { propsOf, renamePropLabel } from "./src/blocks/properties";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -279,7 +279,7 @@ interface Write {
   time?: string;
 }
 /** A write the proxy adds to the caller's transaction (closing a form request, creating an issue, a tracker's counter: `counter` = its id). */
-interface Extra { resource?: any; request: { method: "POST" | "PUT" | "DELETE"; url: string; ifMatch?: string; ifNoneExist?: string }; fullUrl?: string; activity: "CREATE" | "UPDATE" | "DELETE"; counter?: string;
+interface Extra { resource?: any; request: { ifNoneMatch?: string; method: "POST" | "PUT" | "DELETE"; url: string; ifMatch?: string; ifNoneExist?: string }; fullUrl?: string; activity: "CREATE" | "UPDATE" | "DELETE"; counter?: string;
   /** Only the proxy's index stamps (issue-involved): no "via agent" mark changes, no new narrative. */
   indexOnly?: boolean }
 class Denied extends Error { constructor(public status: number, message: string, public code = "forbidden", public path?: string) { super(message); } }
@@ -713,8 +713,15 @@ const RULES: Record<string, Rule> = {
       const forged = [...(r.author || []).map((a: any) => a.reference), ...(r.attester || []).map((a: any) => a.party?.reference)].filter((x) => x && !known.has(x));
       if (forged.length) throw new Denied(403, `author and attester are set by the server; ${forged.join(", ")} did not write this ${draft ? "draft" : "page"}`);
     }
-    const trackMetadata = (x:any) => JSON.stringify((x?.extension??[]).filter((e:any)=>[TRACK_EVENT,TRACK_LEAD].includes(e.url)));
-    if (trackMetadata(r)!==trackMetadata(draft ? page : cur)) throw new Denied(403,"Use the track workflow to change event membership or leads");
+    // The first draft predates any event reference added at publication.
+    // Refresh server-owned fields from the page when that draft is reused.
+    const trackField = (e: any) => e.url === TRACK_EVENT || e.url === TRACK_LEAD;
+    const trackMetadata = (x: any) => JSON.stringify((x?.extension ?? []).filter(trackField));
+    if (trackMetadata(r) !== trackMetadata(draft ? page : cur)) {
+      if (!draft || !cur || trackMetadata(r) !== trackMetadata(cur))
+        throw new Denied(403, "Event and lead references are managed separately from page content");
+      r.extension = [...r.extension.filter((e: any) => !trackField(e)), ...(page.extension ?? []).filter(trackField)];
+    }
     // The page tree: a parent is another page of the same space, without cycles.
     const parentRef = r.extension?.find((e: any) => e.url === EXT_PAGE.parent)?.valueReference?.reference;
     if (parentRef) {
@@ -752,11 +759,31 @@ const RULES: Record<string, Rule> = {
     const stamped = await stampPage(r, cur ?? page);
     for (const k of Object.keys(r)) delete r[k];
     Object.assign(r, stamped);
-    // Publishing a track's home page: its sign-up form follows the page's roles and scenarios.
-    const trackId = eventPageOf(cur) ? cur.id : category(r).includes('|home"') && spaceKindOf(g) === "track" ? g.id : undefined;
+    // A new track is an ordinary child page made from its event's template.
+    // Keep its event reference stable if the published page later moves.
+    if (w.publishing && cur.status === "preliminary" && pageTypeOf(r) === "wiki-page" && parentRef) {
+      const eventId = refId(parentRef, "Composition");
+      const source = r.extension?.find((e: any) => e.url === EXT_PAGE.fromTemplate)?.valueUri;
+      if (eventId && source?.startsWith(`Composition/${trackTemplateId(eventId)}/_history/`)) {
+        const event = await readCached(parentRef);
+        const template = await read(source);
+        if (template?.subject?.reference === subject && pageTypeOf(template) === "wiki-template" &&
+            template.status !== "preliminary" && propsOf(event).some(p => p.key === "connectathon-number")) {
+          r.extension.push({ url: TRACK_EVENT, valueReference: { reference: parentRef } });
+        }
+      }
+    }
+    const trackId = eventPageOf(r) ? cur.id : category(r).includes('|home"') && spaceKindOf(g) === "track" ? g.id : undefined;
     if (w.publishing && trackId) {
-      const q = await read(`Questionnaire/${participationId(trackId)}`);
+      const url = `Questionnaire/${participationId(trackId)}`;
       const gen = participationFromPage(trackId, compositionToPage(r));
+      if (eventPageOf(r) && !eventPageOf(cur)) {
+        if (gen.id !== trackId + "-participation" || await read(url)) throw new Denied(409, "Track sign-up form identifier conflicts with another form", "conflict");
+        for (const context of gen.useContext ?? []) context.valueReference.reference = subject;
+        extra.push({ resource: gen, request: { method: "PUT", url, ifNoneMatch: "*" }, activity: "CREATE" });
+        return;
+      }
+      const q = await read(url);
       if (q && (JSON.stringify(q.item) !== JSON.stringify(gen.item) || q.title !== gen.title)) {
         const { meta: _m, ...rest } = q;
         extra.push({ resource: { ...rest, title: gen.title, name: gen.name, description: gen.description, item: gen.item }, request: { method: "PUT", url: `Questionnaire/${q.id}`, ifMatch: `W/"${q.meta.versionId}"` }, activity: "UPDATE" });
@@ -1787,6 +1814,9 @@ async function fromHapi(path: string, headers: Headers, method = "GET", body?: s
     const v = r.headers.get(h);
     if (v) out.set(h, v);
   }
+  // A $publish changes the page URL indirectly. Let the proxy invalidate reads,
+  // never let Chromium infer freshness from the age of Last-Modified.
+  out.set("cache-control", "private, no-cache");
   return fhirResponse(await r.text(), r.status, out);
 }
 

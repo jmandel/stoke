@@ -56,6 +56,8 @@ describe("participation form", () => {
     const p = participationFromPage("trk", { title: "T", sections: markdownToSections(md) });
     expect(p.item!.find((i) => i.linkId === PP.roles)!.answerOption!.map((o) => o.valueCoding!.display)).toEqual(["Client", "Server"]);
     expect(p.item!.find((i) => i.linkId === PP.scenarios)!.answerOption!.map((o) => o.valueCoding!.display)).toEqual(["Read a patient"]);
+    const blank = participationFromPage("trk", { title: "T", sections: trackTemplateSections({}) });
+    for (const key of [PP.roles, PP.scenarios]) expect(blank.item!.find(i => i.linkId === key)!.answerOption).toBeUndefined();
     const none = participationFromPage("trk", { title: "T", sections: markdownToSections("Just text\n\n## Notes\n\nNothing") });
     expect(none.item!.find((i) => i.linkId === PP.roles)!.type).toBe("string");
   });

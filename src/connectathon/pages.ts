@@ -239,5 +239,5 @@ export function keyDatesOf(p?: Page): PageKeyDate[] {
 // ---------- sign-up form ----------
 /** The track's participation form, from its page: the ### entries under Roles and Scenarios are the choices (free text without them). */
 export function participationFromPage(trackGroupId: string, p: Pick<Page, "title" | "sections">) {
-  return participationQuestionnaire(trackGroupId, p.title, entryNames(sectionOf(p, "roles")), entryNames(sectionOf(p, "scenarios")));
+  return participationQuestionnaire(trackGroupId, p.title, entryNames(sectionOf(p, "roles")).filter(n => n !== "Role name"), entryNames(sectionOf(p, "scenarios")).filter(n => n !== "Scenario name"));
 }

@@ -69,7 +69,7 @@ The following are product tests. Each includes an agent task that should work fr
 
 | Job | What a person should be able to do | What they could delegate |
 |---|---|---|
-| Run a Connectathon | Create the event and track spaces. Leads write scenarios freely. Staff accept tracks. Participants sign up per system using roles on the track. Leads submit structured results. FMG can return the evidence for clarification without reopening track acceptance. | Check every track for missing kickoff details, changed roles affecting sign-ups and missing evidence. Draft questions for the relevant leads. |
+| Run a Connectathon | A lead creates a child page under the event, writes scenarios and shares the link. Participants sign up per system. Leads write results wherever the group collects them. | Find tracks missing kickoff dates and summarize results from linked pages with citations. |
 | Develop an IG proposal | Coauthor the page above, link its PSS, submit, revise and retain a citable approved edition. | Compare the submitted text with the last approval and draft a summary for reviewers. |
 | Keep minutes and maintain a wiki | Write freely, reuse boilerplate, record attendance and quorum, cite decisions and carry open actions forward by reference. Keep a plain reference page indefinitely with no process at all. | Prepare an agenda from open requests and the last meeting. Keep proposed notes distinct from recorded decisions. |
 | Manage everyday work | File a bug, prioritize it, assign it, set a due date, ask another group for input and keep ownership. Transfer responsibility separately. Save a personal queue. | Find unanswered requests and show which ones have received comments since the request. Let the assignee judge whether the answer suffices. |

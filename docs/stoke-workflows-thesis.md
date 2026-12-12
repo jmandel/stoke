@@ -55,7 +55,7 @@ The local walkthrough uses invented data and interchangeable roles. The process 
 1. **Submit, then edit.** Send the IG proposal to FMG, change the text and compare. Open Group requests and return the old revision with a reason. Go back to the proposal.
 2. **Run a meeting.** Assign a pilot issue, ask another group a question, add a personal action and use Agent preview to prepare follow-up. Publish. Change the issue again and compare the live agenda with the saved copy.
 3. **Review a project.** Ask five groups to review a PSS. Reply from Group requests. Try a disagreement and start a second round. Check what survived.
-4. **Run a track.** Accept Home Monitoring with the missing kickoff visible. Register a third system and submit a report. Find FMG's review in Group requests. Return the report and check that the track remains accepted.
+4. **Run a track.** Publish a child page from the Connectathon 44 track template. Find it in the directory even without a kickoff date. Sign up two systems. Add results to the page or link to the event report.
 5. **Reconcile feedback.** Close the ballot as coordinator. Resolve one issue as Devices. Withdraw its negative as Alex. One negative remains and the original close record survives.
 6. **Publish.** Start from a separate release with prior evidence. Follow the WG decision into FMG review, a simulated TSC poll and publication. Try a failed poll as well.
 

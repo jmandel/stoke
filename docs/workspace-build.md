@@ -11,7 +11,8 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 - [x] Collaborative graphical publishing with structured blocks, attachments, co-edit verification, draft recovery, version comparison and restore. Test two people and an agent.
 - [x] Template-driven minutes, freeform content, action follow-up and fixed or live issue agendas. Test in parallel tabs.
 - [x] Exercise separate FMG decisions on two IG proposal revisions and independent PSS group replies.
-- [ ] Publication beyond FMG referral, TSC polling, Connectathon track acceptance and report review.
+- [ ] Publication beyond FMG referral and TSC polling.
+- [x] Verified in Chromium on Connectathon 44. A new track page appears in the directory on publication. Editing it again preserves sign-up. A freeform sibling page stays outside the directory.
 - [ ] Periodic ballot overlay and independent submission records. Exercise registered and unregistered voters, close, disposition, withdrawal and at-close evidence.
 - [x] Agent handoff across new routes, scoped writes, negative permission tests and verification through FHIR. Isolate outbound effects.
 - [ ] Independent quality pass on imported content, responsive design, accessibility, data integrity, runtime and documentation. Record actual measured evidence before completion.
