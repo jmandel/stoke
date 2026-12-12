@@ -128,6 +128,18 @@ A link in ported content points inside Stoke whenever Stoke holds its target; ot
 
 **In place.** `scripts/migrate-ported-pages.ts` re-converts ported pages with these rules and prints the counts (to pages, to issues, to searches, left external by host, and a sample of legacy links that did not resolve, with why); `scripts/migrate-links.ts` applies them to mirrored issues' descriptions, Markdown fields and comments. Both are idempotent, write to HAPI with If-Match and an import Provenance, and leave `Task.lastModified` alone.
 
+**On stoke-port (Dec 12; 1,753 ported pages, 55,308 mirrored issues).**
+
+| | Ported pages | Mirrored issue text (descriptions, Markdown fields, 103,729 comments) |
+|---|---|---|
+| Rewritten to a Stoke page | 2,329 | 177 |
+| Rewritten to a mirrored issue (chip) | 1,098 | 3,973 |
+| Rewritten to a Stoke issue search | 6 | 3 |
+| Resources changed | 1,753 pages re-converted (also the panel and recently-updated changes) | 1,421 issues, 2,097 comments |
+| Left external | 10,516: hl7.org 1,507, github.com 1,470, confluence.hl7.org 1,444, build.fhir.org 1,288, wiki.hl7.org 1,149, gforge.hl7.org 1,132, jira.hl7.org 996, chat.fhir.org 325, … | 73,395: hl7.org 21,336, build.fhir.org 15,775, github.com 11,428, confluence.hl7.org 5,761, chat.fhir.org 2,876, … |
+
+The legacy links left as written, checked against the full Confluence export (47,307 pages in fhir-community-search's `data.db`): in ported pages, 872 Confluence links go to pages that exist but are not ported here, 111 to pages not in the export (deleted or renamed, or a stray character such as a trailing non-breaking space), 332 to files, 129 to non-page URLs (drafts, `resumedraft.action`, SharePoint forms, a space's summary); 1,149 to wiki.hl7.org; 997 to Jira (659 saved filters, 160 JQL that does not translate, 17 issues not mirrored, the rest profiles and other Jira pages). In issue text: 5,193 to existing pages not ported, 254 not in the export, 193 files, 121 non-page URLs, 203 wiki.hl7.org, 129 Jira. One link is a known gap: a JQL URL written as plain text with an unencoded `(` is cut at the parenthesis. A second run of either migration changes nothing.
+
 ## 3. Fidelity reporting
 
 - **On each page**, a hint at the top (not shown to readers) says where it came from and what changed: `<!-- Ported from Confluence https://confluence.hl7.org/spaces/FHIRI/pages/513542178 (version 3, last edited by Corey Spears on 2026-12-07). Port: lossy: macro:jira ×19 (approximate); macro:jira-query (lossy); … -->`.
