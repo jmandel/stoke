@@ -1,6 +1,9 @@
 # Connectathon in the workspace: design
 
-Status: approved Dec 2026. Decisions: track and event pages are wiki pages (`Composition`, since Dec 11; they were form responses before); sign-ups are QuestionnaireResponses (no Device/Organization); demo sign-ups use jmandel-bot, lloydbot and Demo User systems in the SMART Imaging track, clearly marked as examples. Simplified in December 2026 to the screens below.
+**Current design.** See the [Stoke PRD](stoke-prd.md) and [build notes](workspace-build.md#connectathon-identity-and-current-evidence). A lead publishes a page under the event in the FHIR space. FMG can manage the pages through ordinary wiki editing. No approval state or formal report is required. A lead can write up results on the track, link a separate page or contribute to an event-wide report.
+
+## Earlier prototype
+ Decisions: track and event pages are wiki pages (`Composition`, since Dec 11; they were form responses before); sign-ups are QuestionnaireResponses (no Device/Organization); demo sign-ups use jmandel-bot, lloydbot and Demo User systems in the SMART Imaging track, clearly marked as examples. Simplified in December 2026 to the screens below.
 
 Evidence: `docs/connectathon-research.md`; data in `data/connectathon/` (Connectathon 44: 26 tracks from Confluence, 178 page gaps; SMART Imaging Access, now a 27th track; templates). Builds on the workspace design (spaces are `Group`, forms are `Questionnaire` / `QuestionnaireResponse`).
 

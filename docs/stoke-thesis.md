@@ -103,7 +103,7 @@ Keep trackers for shared queues, keys and workflow bindings. Give admins one edi
 
 The hard parts deserve early tests. Can a reviewer find the exact text, embedded material and file versions considered? Can a group protect its membership and act across space boundaries? Can a restricted answer stay out of search, caches, exports and agent reads? Can the list show every proposal even if review creation failed? Today's open identity and reads are prototype assumptions. Binding approvals and confidential work require stronger controls.
 
-**First build three small demonstrations side by side.** Run an ordinary issue queue from a meeting page. Submit a collaboratively edited proposal and change it during review. Run one track from sign-up through report review. Give a second client only a link and a limited grant for each. If each demonstration needs its own storage model, special inbox or separate agent API, revisit the design.
+**First build three small demonstrations side by side.** Run an ordinary issue queue from a meeting page. Submit a collaboratively edited proposal and change it during review. Publish a track page, sign up a system and add notes to the shared event report. Give a second client only a link and a limited grant for each. If each demonstration needs its own storage model, special inbox or separate agent API, revisit the design.
 
 ---
 
