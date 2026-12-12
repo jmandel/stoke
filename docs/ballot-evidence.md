@@ -39,3 +39,10 @@ The HJ space contains historical test runs on pages 97454842, 97471307, 10456920
 - **Reconciliation.** TC-43–46 and 50 distinguish retraction before disposition from withdrawal after disposition, with separate open and locked cases. TC-59–60 cover reporting and recalculation. [Administration, 19136740](https://confluence.hl7.org/pages/viewpage.action?pageId=19136740) describes the registration exchange and cutoff before administrative close. [Reconciliation, 76153170](https://confluence.hl7.org/pages/viewpage.action?pageId=76153170) describes the spreadsheet attached to the definition and transferred to Desktop.
 
 Until primary records are available, use clearly labelled local fixtures for the missing round, submissions and votes. Exercise them against real public feedback without attributing simulated choices to actual members. A hard reset can recreate those fixtures without changing the meaning of the imported history.
+
+
+## Inspect the imported record
+
+The demo keeps link additions and removals as FHIR Provenance on the feedback Task. The source timestamp, history ID and linked Jira key survive independently of the Selected Ballot field. Each event identifies Jira as the source system. It makes no assertion about voter identity. The link history appears under History on the issue.
+
+Run `bun scripts/import-ballot-links.ts --check` to compare every tagged event with the authorized snapshot. The seed and refresh commands import missing events and check the result. To preview the difference manually, omit the flag. Use `--apply` on an existing demo after mirroring the Jira Tasks. A stored event that conflicts with the snapshot is reported for inspection.

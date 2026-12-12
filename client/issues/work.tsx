@@ -901,6 +901,8 @@ function Discussion({ issue: i }: { issue: Issue }) {
     return issueHistory(target, changes, forms);
   });
   const tracker = d.trackers.find(t => t.id === i.tracker);
+  const links = records?.links.filter(link =>
+    ("ballot " + link.key + " " + (link.action === "add" ? "added" : "removed") + " " + link.history).toLowerCase().includes(search.trim().toLowerCase()));
   const { data: value, error } = useData(target + history, (s) =>
     history
       ? all(target + "/_history?_since=1970-01-01T00:00:00Z&_count=100", s)
@@ -990,7 +992,7 @@ function Discussion({ issue: i }: { issue: Issue }) {
           type="search"
           value={search}
           onChange={(e) => filter(e.target.value)}
-          placeholder="Filter by person, field, or transition"
+          placeholder="Filter by person, field, transition or ballot key"
         />
       )}
       {history && historyError && <p role="alert">{historyError}</p>}
@@ -1096,6 +1098,19 @@ function Discussion({ issue: i }: { issue: Issue }) {
           </section>
         );
       })}
+      {history && links && links.length > 0 && (
+        <details className="iq-ballot-log" key={search ? "match" : "all"} open={!!search}>
+          <summary><b>Ballot link history · {links.length} {links.length === 1 ? "change" : "changes"}</b></summary>
+          <p>Jira recorded these links on the issue. The export omits voter choices and current ballot records.</p>
+          {links.map(link => (
+            <div key={link.history + link.action + link.key} title={"Jira change " + link.history}>
+              <a href={"https://jira.hl7.org/browse/" + link.key} target="_blank" rel="noreferrer">{link.key}</a>
+              <span>{link.action === "add" ? "Added" : "Removed"}</span>
+              <time dateTime={link.at}>{new Date(link.at).toLocaleString()}</time>
+            </div>
+          ))}
+        </details>
+      )}
       {history && !!records?.imported.length && (
         <div className="iq-replay">
           <h4>Jira workflow history · {records.imported.length}</h4>

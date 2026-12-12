@@ -5,6 +5,7 @@
 // the query fields from src/querySuggest.ts (compiled with src/query.ts), the conformance resources
 // and Connectathon forms are listed live from the FHIR server, and the mapping tables and HAPI
 // limits are the sections of docs/fhir-design.md. Prose that has no other home is written here.
+import { ballotLinkTag } from "../workflow/ballot-links";
 import design from "../../docs/fhir-design.md" with { type: "text" };
 import { SEARCH_PARAMS } from "../../scripts/search-params";
 import { FIELDS } from "../querySuggest";
@@ -195,6 +196,8 @@ Errors come back as an OperationOutcome: 401 (no account / bad token), 403 (not 
 - Restore an earlier version: PUT ${f}/Task/<id> with header \`X-Stoke-Restore-From: <versionId>\` and no body. The write rules apply; the Provenance records the restore.
 - Create (needs a space or account scope): POST ${f}/Task/$create with the workflow's Create form answered (section workflows); a plain POST Task is refused. The proxy takes the next number from the tracker's counter (in the same transaction, under If-Match) and stamps the identifier <PREFIX>-<n>.
 - History: GET ${f}/Task/<id>/_history; who made each version: GET ${f}/Provenance?target=Task/<id> (a transition's Provenance has activity = the transition and its answers as a second target); the answers of each transition: GET ${f}/QuestionnaireResponse?subject=Task/<id>
+- A bulk Jira import can store many workflow steps against a single Task version. Read each completed transition response and its authored time. The note marks any reconstructed steps.
+- GET ${f}/Provenance?target=Task/<id>&_tag=${encodeURIComponent(ballotLinkTag.system + "|" + ballotLinkTag.code)} returns historical ballot links. Read activity.coding for add/remove, recorded for the source timestamp and entity.what.identifier for the BALLOT key and Jira change ID. These events cannot establish current membership, vote choice, withdrawal or result. Selected Ballot is a separate feedback field.
 - Issue types (Task.code, ${CS_ISSUE_TYPE}) are the workflow's: Basic and Connectathon track have epic, story, task, bug, improvement, subtask, fill-form (a form request) and decision (Connectathon decision items); FHIR specification feedback has change-request, technical-correction, question, comment.`,
 
     workflows: `A tracker's workflow is shared (a Basic with code ${CS_KIND}|workflow): its states (${EXT.workflowState}: code, name, category new/indeterminate/done, Task.status, board column), resolutions, issue types and transitions (${EXT.workflowTransition}: code, name, from (state codes; none = the Create transition; * = any), to, who (anyone / members / leads of the issue's space), form (a Questionnaire canonical), resolution (always set), clears). Every transition is a form: the Questionnaire defines what it asks, pre-fills from the issue and writes the answers back into it.
