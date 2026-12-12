@@ -57,18 +57,33 @@ export function outlineService(opts: { upstream: string }) {
     if (!r.ok) throw new Error(`HAPI ${r.status} for ${path.slice(0, 120)}`);
     return r.json();
   };
-  const scan=(groupId:string,extra="")=>scanAll(`Composition?subject=Group/${groupId}&type=${encodeURIComponent(`${CS_WIKI}|wiki-page`)},${encodeURIComponent(`${CS_WIKI}|wiki-template`)}&status=final,amended&${LEAN}&_count=500${extra}`,get);
+  // Bound offset scans to the start of this read. A continuing bulk import can
+  // otherwise insert new IDs ahead of each offset and repeat whole rows.
+  const scan=(groupId:string,until:string,extra="")=>scanAll(`Composition?subject=Group/${groupId}&type=${encodeURIComponent(`${CS_WIKI}|wiki-page`)},${encodeURIComponent(`${CS_WIKI}|wiki-template`)}&status=final,amended&${LEAN}&_count=500&_lastUpdated=le${encodeURIComponent(until)}${extra}`,get);
   const maxDate = (cs: any[], prev: string) => cs.reduce((m, c) => (c.meta?.lastUpdated && c.meta.lastUpdated > m ? c.meta.lastUpdated : m), prev);
   const put = (groupId: string, o: SpaceOutline, c: any) => {
     const row = outlineRow(c);
     if (row) { o.rows.set(row.id, row); spaceOf.set(row.id, groupId); } else if (c?.id) o.rows.delete(c.id);
     o.json = undefined;
   };
+  // Record writes that land after the cutoff, including deletions whose
+  // original space may not yet be known during a cold build.
+  const scans = new Set<Map<string, any>>();
+  async function snapshot(groupId: string, until: string, extra?: string) {
+    const changes = new Map<string, any>();
+    scans.add(changes);
+    try {
+      const cs = await scan(groupId, until, extra);
+      return { cs, changes };
+    } finally { scans.delete(changes); }
+  }
   async function build(groupId: string) {
     const t0 = Date.now();
-    const cs = await scan(groupId);
-    const o: SpaceOutline = { rows: new Map(), builtAt: Date.now(), checkedAt: Date.now(), since: maxDate(cs, "") };
-    for (const c of cs) put(groupId, o, c);
+    const until = new Date(t0).toISOString();
+    const {cs, changes} = await snapshot(groupId, until);
+    const o: SpaceOutline = { rows: new Map(), builtAt: Date.now(), checkedAt: Date.now(), since: maxDate(cs, "") || until };
+    for (const c of cs) if (!changes.has(c.id)) put(groupId, o, c);
+    for (const c of changes.values()) if (ref(c?.subject?.reference, "Group") === groupId) put(groupId, o, c);
     spaces.set(groupId, o);
     console.log(`outline Group/${groupId}: ${o.rows.size} pages in ${Date.now() - t0} ms`);
   }
@@ -76,8 +91,8 @@ export function outlineService(opts: { upstream: string }) {
   async function refresh(groupId: string, o: SpaceOutline) {
     o.checkedAt = Date.now();
     if (!o.since) return;
-    const cs = await scan(groupId, `&_lastUpdated=gt${encodeURIComponent(o.since)}`);
-    for (const c of cs) put(groupId, o, c);
+    const {cs, changes} = await snapshot(groupId, new Date(o.checkedAt).toISOString(), `&_lastUpdated=gt${encodeURIComponent(o.since)}`);
+    for (const c of cs) if (!changes.has(c.id)) put(groupId, o, c);
     o.since = maxDate(cs, o.since);
   }
   const builds = new Map<string, Promise<void>>();
@@ -103,13 +118,15 @@ export function outlineService(opts: { upstream: string }) {
     committed(written: any[], deleted: string[]) {
       for (const c of written) {
         const g = ref(c?.subject?.reference, "Group");
+        for (const changes of scans) changes.set(c.id, c);
+        const was = spaceOf.get(c.id);
         const o = g ? spaces.get(g) : undefined;
         if (o) put(g!, o, c);
         // A page moved to another space leaves the old one.
-        const was = spaceOf.get(c?.id);
         if (was && was !== g) { const old = spaces.get(was); if (old) { old.rows.delete(c.id); old.json = undefined; } }
       }
       for (const id of deleted) {
+        for (const changes of scans) changes.set(id, undefined);
         const g = spaceOf.get(id);
         const o = g ? spaces.get(g) : undefined;
         if (o) { o.rows.delete(id); o.json = undefined; }
