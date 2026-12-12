@@ -1,3 +1,4 @@
+import { coalescer, newestOf } from "./pollOnce";
 import { useSyncExternalStore } from "react";
 import { fhir, FhirError, searchAll, setActingAs, update } from "./fhir";
 import { provenanceAgent, viaOf } from "./agent/model";
@@ -243,7 +244,15 @@ const sprintOrder = (a: Sprint, b: Sprint) => {
  * returns new versions and deletions alike (a DELETE leaves a version with no resource);
  * sprints are few, so they are simply re-read.
  */
-export async function pollSpace(key: string) {
+const pollRun = coalescer();
+/**
+ * One poll per space at a time: a notice that arrives while one runs asks for one more after it (a burst
+ * of writes, such as a Jira mirror refresh of hundreds of issues, is many notices; each used to start its
+ * own walk through the history).
+ */
+export const pollSpace = (key: string): Promise<void> => pollRun(key, () => pollSpaceOnce(key));
+
+async function pollSpaceOnce(key: string) {
   const space = spaceByKey(key);
   if (!space) return;
   const id = space.id;
@@ -253,7 +262,6 @@ export async function pollSpace(key: string) {
   const issues = new Map(pd(id).issues);
   const seen = new Set<string>();
   const notes: string[] = [];
-  const live: any[] = [];
   for (const e of entries) { // newest first: the first entry per id is its current state
     const id = e.fullUrl?.match(/Task\/([^/]+)/)?.[1];
     if (!id || seen.has(id)) continue;
@@ -270,7 +278,6 @@ export async function pollSpace(key: string) {
       if (prev) { issues.delete(t.id); notes.push(`${prev.key} moved to ${spaceById(taskSpaceId(t))?.name ?? "another space"}`); }
       continue;
     }
-    live.push(t);
     if (prev && prev.versionId === t.meta?.versionId) continue;
     const next = taskToIssue(t);
     issues.set(id, next);
@@ -279,7 +286,9 @@ export async function pollSpace(key: string) {
   }
   const sprints = sprintRes.map(basicToSprint).sort(sprintOrder);
   const sprintNote = sprintChange(pd(id).sprints, sprints);
-  setPD(id, { issues, since: maxUpdated(live, d.since), ...(sprintNote !== null ? { sprints } : {}) });
+  // The next poll starts after everything read here, this space's or not (other spaces' changes are no news
+  // here, and reading them again on every notice is what made a busy server's history walks grow).
+  setPD(id, { issues, since: newestOf(entries, d.since), ...(sprintNote !== null ? { sprints } : {}) });
   if (sprintNote) notes.push(sprintNote);
   if (notes.length) toast(notes.length > 3 ? `${notes.length} changes: ${notes.slice(0, 2).join("; ")}; …` : notes.join("; "), "info");
 }

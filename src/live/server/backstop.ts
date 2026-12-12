@@ -31,16 +31,42 @@ export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Pro
     return r.ok ? r.json() : undefined;
   };
 
-  async function actorOf(f: Found): Promise<Actor> {
-    if (f.method === "DELETE") return { method: "server" };
-    const b = await read(`Provenance?target=${f.type}/${f.id}/_history/${f.version}&_count=1`).catch(() => undefined);
-    const p = b?.entry?.[0]?.resource;
+  /** Who wrote a version, from its Provenance (the author agent; a Device agent is the agent it acted through). */
+  function actorFrom(p: any): Actor {
     const author = p?.agent?.find((a: any) => a.type?.coding?.some((c: any) => c.code === "author"));
     const device = p?.agent?.find((a: any) => a.who?.reference?.startsWith("Device/"));
     const method = author?.extension?.find((e: any) => /auth-method$/.test(e.url))?.valueCoding?.code;
     return author
       ? { practitioner: author.who?.reference?.replace("Practitioner/", ""), method: method ?? "picked", ...(device ? { via: { device: device.who.reference.slice(7), label: device.who.display ?? "" } } : {}) }
       : { method: "server" };
+  }
+  /** Actors of versions seen in Provenance (Type/id/version), kept until the version is emitted or SEEN_MS passes. */
+  const actors = new Map<string, { actor: Actor; at: number }>();
+  function noteTargets(p: any) {
+    const actor = actorFrom(p);
+    for (const t of p?.target || []) {
+      const m = /([A-Za-z]+)\/([^/]+)\/_history\/([^/]+)$/.exec(t.reference ?? "");
+      const key = m && `${m[1]}/${m[2]}/${m[3]}`;
+      if (key && !actors.has(key)) actors.set(key, { actor, at: Date.now() });
+    }
+  }
+  /**
+   * The actors of versions due for emission: from the Provenance already read in this poll's history
+   * (a script writes one per transaction, in the same window), else looked up 50 versions a search
+   * (a bulk import used to cost one search per version: 116,000 during a 144,000-resource mirror).
+   */
+  async function actorsOf(due: Found[]) {
+    const want = due.filter((f) => f.method !== "DELETE" && !actors.has(`${f.type}/${f.id}/${f.version}`));
+    for (let i = 0; i < want.length; i += 50) {
+      const refs = want.slice(i, i + 50).map((f) => `${f.type}/${f.id}/_history/${f.version}`);
+      const b = await read(`Provenance?target=${refs.join(",")}&_count=200`).catch(() => undefined);
+      for (const e of b?.entry || []) noteTargets(e.resource);
+    }
+    return (f: Found): Actor => {
+      const key = `${f.type}/${f.id}/${f.version}`, a = actors.get(key)?.actor;
+      actors.delete(key);
+      return f.method === "DELETE" ? { method: "server" } : a ?? { method: "server" };
+    };
   }
 
   async function poll() {
@@ -55,6 +81,7 @@ export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Pro
           const m = /^([A-Za-z]+)\/([^/]+)\/_history\/([^/]+)$/.exec(e.request?.url ?? "");
           // A version the proxy did not write: the read cache forgets its type at once (any type).
           if (m && external && !seen.has(`${m[1]}/${m[2]}/${m[3]}`) && !told.has(`${m[1]}/${m[2]}/${m[3]}`)) { told.set(`${m[1]}/${m[2]}/${m[3]}`, Date.now()); external(m[1]); }
+          if (m?.[1] === "Provenance" && e.resource) noteTargets(e.resource);
           if (!m || SILENT_TYPES.has(m[1])) continue;
           found.push({ type: m[1], id: m[2], version: m[3], method: e.request.method, resource: e.resource });
         }
@@ -70,11 +97,13 @@ export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Pro
         if (pending.has(key)) { pending.delete(key); due.push(f); mark(key); }
         else pending.set(key, f);
       }
-      for (const f of due) await emit(f, await actorOf(f)).catch((e) => console.error("live: backstop emit failed:", e?.message));
+      const actor = await actorsOf(due);
+      for (const f of due) await emit(f, actor(f)).catch((e) => console.error("live: backstop emit failed:", e?.message));
       cursor = started;
       const old = Date.now() - SEEN_MS;
       for (const [k, t] of seen) if (t < old) seen.delete(k);
       for (const [k, t] of told) if (t < old) told.delete(k);
+      for (const [k, a] of actors) if (a.at < old || seen.has(k)) actors.delete(k);
     } catch (e) {
       console.error("live: backstop poll failed:", (e as Error)?.message);
     } finally { busy = false; }
