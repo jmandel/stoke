@@ -26,7 +26,8 @@ export function SpacePagesView({ space, onNew, landing = false }: { space: Space
   const tree = useMemo(() => (rows ? treeOf(rows) : undefined), [rows]);
   const { query } = useLocation();
   const view = query.get("view") === "kinds" ? "kinds" : "tree";
-  const [q, setQ] = useState("");
+  const q = query.get("q") ?? "";
+  const setQ = (s: string) => setQuery("q", s || undefined);
   const open = async (t: PageType) => { if (await requireAccount()) onNew(t); };
   return (
     <div className="page pages-page">
