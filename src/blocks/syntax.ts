@@ -50,7 +50,7 @@ export const SYNTAX: SyntaxSection[] = [
     items: [
       {
         id: "lists-block", title: "A list block",
-        text: `A code block named after a kind shows a live list. The body is a query: clauses joined with AND, OR and NOT, one per line or on one line (lines are joined with AND), an optional ORDER BY line, and an optional \`show\` line naming the columns. Every list can be sorted by clicking a column, filtered when it has many rows, and exported as CSV. It updates when what it shows changes. A page shows at most ${MAX_EMBEDS} lists, each at most ${MAX_ROWS} rows.`,
+        text: `A code block named after a kind shows a live list. The body is a query: clauses joined with AND, OR and NOT, one per line or on one line (lines are joined with AND), an optional ORDER BY line, an optional \`show\` line naming the columns, and an optional \`limit N\` line that shows only the first N rows (a short "recently updated" list). Every list can be sorted by clicking a column, filtered when it has many rows, and exported as CSV. It updates when what it shows changes. A page shows at most ${MAX_EMBEDS} lists, each at most ${MAX_ROWS} rows.`,
         example: "```issues\nspace = SIA AND status != Done\nORDER BY key\nshow key, summary, assignee, status\n```",
         fhir: "Each list is compiled to one FHIR search (the header shows it): clauses joined by AND at the top level that have a search parameter narrow the search; the whole query is then checked on each row. Issues compile to Task searches as in Search.",
       },
@@ -124,8 +124,20 @@ export const SYNTAX: SyntaxSection[] = [
     id: "prose", title: "Prose",
     items: [
       { id: "prose-callouts", title: "Callouts", text: "A quote starting with [!NOTE] or [!WARNING] is a callout. NOTE, TIP and IMPORTANT look plain; WARNING and CAUTION are marked ⚠.", example: "> [!NOTE]\n> Track leads: post your kickoff call here.\n\n> [!WARNING]\n> Never put credentials on a page." },
+      {
+        id: "prose-aside", title: "A side column: {aside}",
+        text: [
+          "Type `{aside}` at the end of a `##` heading (`## Co-Chairs {aside}`) to put that section in the page's side column. Sections without it, and the text before the first `##`, are the main column. Both keep the order you wrote them in.",
+          "Readers see, on a wide screen, the main column with the side column beside it on the right (a page with a side column has no outline); on a phone, the side column's sections after all the main ones, in their order. Another Markdown viewer shows the sections one after another, with `{aside}` as part of the heading.",
+          "Limits: it is one marker on whole `##` sections. There are no grids, widths or more columns, no columns inside a section, and nothing nests; a `###` heading belongs to its `##` section. The section's name (for `[[Page#Co-Chairs]]` and the outline) is the heading without `{aside}`.",
+          "In the editor, typing ` {` at the end of a `##` heading offers `{aside}`, and the Side column button (Ctrl+Alt+A, ⌘⌥A on a Mac) puts the section the cursor is in into the side column or back.",
+          "Worked example: the FHIR-I work group's home page, ported from Confluence, where the co-chairs, forums and recently updated pages sit beside the mission and call information.",
+        ].join("\n"),
+        example: "This is the space for the FHIR Infrastructure work group.\n\n## Mission\n\nThe FHIR Core Work Group is responsible for the core components of the FHIR specification.\n\n## Call Info\n\nZoom meeting id: 8583747934\n\n## Co-Chairs {aside}\n\n@jmandel\n\n## Recently updated {aside}\n\n```pages\nin this space\nORDER BY updated DESC\nlimit 5\nshow title, published by, updated\n```",
+        fhir: "A normal Composition.section whose title is the heading without the marker, with the extension <base>/StructureDefinition/section-display valueCode `aside`; the Markdown is in section-markdown as for any section. Markdown and sections round-trip it. Clients that do not know it show the section in order.",
+      },
       { id: "prose-outline", title: "Outline", text: "A page with three or more `##` sections gets an outline in the right margin on wide screens. Nothing to type." },
-      { id: "prose-mentions", title: "Mentions", text: "@login names a person; a published page that mentions someone shows in their Inbox under Mentions.", example: "Thanks @jmandel for the notes.", fhir: "Stamped as page-mention extensions; Composition?mentioned=Practitioner/<id>&status=final,amended." },
+      { id: "prose-mentions", title: "Mentions", text: "@login names a person, shown with their avatar and name; a published page that mentions someone shows in their Inbox under Mentions.", example: "Thanks @jmandel for the notes.", fhir: "Stamped as page-mention extensions; Composition?mentioned=Practitioner/<id>&status=final,amended." },
       { id: "prose-templates", title: "Templates and hints", text: "A template is a page that new pages start from (a copy). `<!-- … -->` is a hint: kept in the text, never shown to readers. In a template's Properties section the hint after a key is its type." },
     ],
   },

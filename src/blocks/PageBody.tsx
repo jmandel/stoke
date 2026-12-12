@@ -12,7 +12,7 @@ import { headingId } from "../markdown";
 import { useShowFhir } from "../settings";
 import { onNotice, watchKind } from "../live/client";
 import { EXT } from "../model";
-import { splitBlocks, pageLinksStored, storedTarget, countKindsOf, MAX_EMBEDS, type Embed, type EmbedKind } from "./model";
+import { splitBlocks, splitAsides, stripAside, pageLinksStored, storedTarget, countKindsOf, MAX_EMBEDS, type Block, type Embed, type EmbedKind } from "./model";
 import { renderBlocks, type Rendered, type Transcluded } from "./render";
 import { resultCsv, type Cell, type IO, type ResolveCtx, type Result } from "./resolve";
 import { propsOf, readProps, type PropValue } from "./properties";
@@ -44,7 +44,7 @@ const TOPIC_KIND: Record<EmbedKind, string> = { issues: "issue", pages: "page", 
 function useBlocks(md: string, raw: any, ctx: ResolveCtx, reader: IO = io) {
   const [out, setOut] = useState<Rendered>();
   const [tick, setTick] = useState(0);
-  const has = useMemo(() => splitBlocks(md).some((b) => b.type !== "md"), [md]);
+  const has = useMemo(() => splitBlocks(md).some((b) => b.type === "embed" || b.type === "transclude"), [md]);
   const kinds = useMemo(() => [...new Set(splitBlocks(md).flatMap((b) => (b.type === "embed" ? [b.embed.kind, ...countKindsOf(b.embed)].map((k) => TOPIC_KIND[k]) : b.type === "transclude" ? ["page"] : [])))], [md]);
   useEffect(() => {
     if (!has) { setOut(undefined); return; }
@@ -83,8 +83,12 @@ export function PageBody({ markdown, page, space, className = "wiki-prose", inte
 }) {
   const live = useResolveCtx(page && { id: page.draftOf ?? page.id, space: page.space, raw: page.raw });
   const ctx = sample?.ctx ?? live;
-  const out = useBlocks(markdown, page?.raw, ctx, sample?.io);
-  const blocks = useMemo(() => splitBlocks(markdown), [markdown]);
+  // `## … {aside}` sections form the side column. Blocks resolve in the order shown: main, then aside.
+  const cols = useMemo(() => splitAsides(markdown), [markdown]);
+  const shown = cols.aside ? `${cols.main}\n\n${cols.aside}` : markdown;
+  const out = useBlocks(shown, page?.raw, ctx, sample?.io);
+  const mainBlocks = useMemo(() => splitBlocks(cols.main), [cols.main]);
+  const asideBlocks = useMemo(() => splitBlocks(cols.aside), [cols.aside]);
   const known = useKnownTitles(sample ? undefined : page?.space);
   const stored = useMemo(() => pageLinksStored(page?.raw, EXT.link), [page?.raw]);
   const pageRef = useCallback((ref: string) => {
@@ -92,15 +96,27 @@ export function PageBody({ markdown, page, space, className = "wiki-prose", inte
     if (s?.startsWith("Composition/")) return s.slice(12);
     return known.get(ref.split("#")[0].trim().toLowerCase());
   }, [stored, known]);
-  let e = 0, t = 0;
+  // Each list and transclusion's place among the page's results, in the order they are written.
+  const index = useMemo(() => {
+    const m = new Map<Block, number>();
+    let e = 0, t = 0;
+    for (const b of [...mainBlocks, ...asideBlocks]) if (b.type === "embed") m.set(b, e++); else if (b.type === "transclude") m.set(b, t++);
+    return m;
+  }, [mainBlocks, asideBlocks]);
+  const one = (b: Block, k: number) => {
+    if (b.type === "md") return <Prose key={k} text={b.text} space={space} pageRef={pageRef} raw={page?.raw} pageId={page?.draftOf ?? page?.id} interactive={interactive && !page?.draftOf} />;
+    const i = index.get(b)!;
+    if (b.type === "embed") return i >= MAX_EMBEDS ? <p key={k} className="muted small">More than {MAX_EMBEDS} lists on one page: this one is not shown.</p> : issueBlock(b.embed, Boolean(sample)) ? <IssueList key={k} scope={b.embed.query} terms={b.embed.order ?? "ORDER BY updated DESC"} compact={{ size: b.embed.limit ?? 25, empty: "No issues match." }} columns={b.embed.show?.length ? b.embed.show : undefined} ctx={{ thisSpace: space }} /> : <EmbedList key={k} embed={b.embed} result={out?.embeds[i]?.result} />;
+    return <TranscludedBlock key={k} t={out?.transclusions[i]} refText={b.t.ref} space={space} />;
+  };
+  // Side by side on wide screens, the aside after the main column on phones (CSS container query).
+  if (!asideBlocks.length) return <div className={`page-body ${className}`}>{mainBlocks.map(one)}</div>;
   return (
     <div className={`page-body ${className}`}>
-      {blocks.map((b, k) => {
-        if (b.type === "md") return <Prose key={k} text={b.text} space={space} pageRef={pageRef} raw={page?.raw} pageId={page?.draftOf ?? page?.id} interactive={interactive && !page?.draftOf} />;
-        if (b.type === "embed") { const i = e++; return i >= MAX_EMBEDS ? <p key={k} className="muted small">More than {MAX_EMBEDS} lists on one page: this one is not shown.</p> : issueBlock(b.embed, Boolean(sample)) ? <IssueList key={k} scope={b.embed.query} terms={b.embed.order ?? "ORDER BY updated DESC"} compact={{ size: 25, empty: "No issues match." }} columns={b.embed.show?.length ? b.embed.show : undefined} ctx={{ thisSpace: space }} /> : <EmbedList key={k} embed={b.embed} result={out?.embeds[i]?.result} />; }
-        const i = t++;
-        return <TranscludedBlock key={k} t={out?.transclusions[i]} refText={b.t.ref} space={space} />;
-      })}
+      <div className="page-cols">
+        <div className="page-main">{mainBlocks.map(one)}</div>
+        <aside className="page-aside" aria-label="Side column">{asideBlocks.map(one)}</aside>
+      </div>
     </div>
   );
 }
@@ -157,7 +173,7 @@ function TranscludedBlock({ t, refText, space }: { t?: Transcluded; refText: str
   return (
     <div className="md-transclude">
       <p className="md-transclude-from">From {t.href ? <Link to={t.href}>{t.title}</Link> : t.title}{refText.includes("#") ? ` › ${refText.split("#").slice(1).join("#").trim()}` : ""}</p>
-      <Markdown text={(t.markdown ?? "").replace(/<!--[\s\S]*?-->/g, "")} space={space} />
+      <Markdown text={stripAside(t.markdown ?? "").replace(/<!--[\s\S]*?-->/g, "")} space={space} />
     </div>
   );
 }
@@ -299,7 +315,7 @@ export function outlineOf(markdown: string): { id: string; title: string }[] {
   for (const line of markdown.split("\n")) {
     if (/^\s{0,3}(`{3,}|~{3,})/.test(line)) fence = !fence;
     const m = !fence && /^\s{0,3}##(?!#)\s+(.*?)\s*#*\s*$/.exec(line);
-    if (m) { const title = m[1].replace(/[*_`]/g, ""); out.push({ id: headingId(title), title }); }
+    if (m) { const title = m[1].replace(/\s*\{aside\}\s*$/i, "").replace(/[*_`]/g, ""); out.push({ id: headingId(title), title }); }
   }
   return out;
 }

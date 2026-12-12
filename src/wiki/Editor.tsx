@@ -17,7 +17,17 @@ import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import type { Awareness } from "y-protocols/awareness";
 import { imageFiles, pasteImages, type ImageTarget } from "../binary/upload";
 import { placeholderInsert } from "../binary/model";
-import { pageAssist, type EditorVocab } from "../blocks/editor";
+import { pageAssist, toggleAsideAt, type EditorVocab } from "../blocks/editor";
+
+/** Move the section the cursor is in into the page's side column or back (`{aside}` on its heading). */
+const toggleAside = (view: EditorView) => {
+  const change = toggleAsideAt(view.state.doc.toString(), view.state.selection.main.head);
+  if (change) view.dispatch({ changes: change });
+  view.focus();
+  return true;
+};
+/** The editor page's Side column button asks the editor on screen to toggle (src/wiki/pages.tsx). */
+export const TOGGLE_ASIDE_EVENT = "stoke:toggle-aside";
 
 const theme = EditorView.theme({
   "&": { fontSize: "15px", color: "var(--text)", border: "1px solid var(--border-strong)", borderRadius: "4px", background: "var(--bg)", height: "100%" },
@@ -104,7 +114,7 @@ export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, 
       state: EditorState.create({
         doc: ytext.toString(),
         extensions: [
-          keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { save.current?.(); return true; } }, ...yUndoManagerKeymap, ...defaultKeymap]),
+          keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { save.current?.(); return true; } }, { key: "Mod-Alt-a", preventDefault: true, run: toggleAside }, ...yUndoManagerKeymap, ...defaultKeymap]),
           markdown(),
           syntaxHighlighting(highlight),
           EditorView.lineWrapping,
@@ -127,7 +137,9 @@ export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, 
         ],
       }),
     });
-    return () => { v.destroy(); undoManager.destroy(); };
+    const onToggle = () => toggleAside(v);
+    window.addEventListener(TOGGLE_ASIDE_EVENT, onToggle);
+    return () => { window.removeEventListener(TOGGLE_ASIDE_EVENT, onToggle); v.destroy(); undoManager.destroy(); };
   }, [ytext, awareness]);
 
   return (

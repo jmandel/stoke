@@ -134,12 +134,12 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
       ...PAGE_SCOPES,
       { name: "title", hint: "Page title", ops: ["=", "!=", "~"], param: titleParam("title") },
       { name: "text", hint: "Words anywhere in the page (full text)", ops: ["~"], param: (op, v) => (op === "~" ? `_text=${enc(v[0])}` : undefined) },
-      { name: "updated", hint: "Last published", ops: DATE, param: dateParam("_lastUpdated") },
+      { name: "updated", hint: "Last edited (Composition.date: the last publish; for a ported page, its last edit at the source)", ops: DATE, param: dateParam("date") },
       { name: "links", hint: "Pages that link to or show a page (`links = \"Title\"`, `links = row`)", ops: ["=", "!="], resolve: "page", param: eqParam("link-target", (id) => `Composition/${id}`) },
     ],
     columns: [
       { id: "title", label: "Title", hint: "Page title" }, { id: "space", label: "Space", hint: "The page's space" },
-      { id: "updated", label: "Updated", hint: "Last published" }, { id: "published by", label: "Published by", hint: "Who published this version" },
+      { id: "updated", label: "Updated", hint: "Last edited (Composition.date)" }, { id: "published by", label: "Published by", hint: "Who published this version (for a ported page, its last editor at the source)" },
       { id: "parent", label: "Parent", hint: "The page it sits under" },
     ],
     defaults: ["title", "updated"],
@@ -423,7 +423,7 @@ function pageSources(c: any, ctx: ResolveCtx): Source[] {
       const scope = pageScopeValues(field, b);
       if (scope) return scope;
       if (field === "title") return words(c.title);
-      if (field === "updated") return V([], { dates: [c.meta?.lastUpdated ?? ""] });
+      if (field === "updated") return V([], { dates: [c.date ?? c.meta?.lastUpdated ?? ""] });
       if (field === "text") return undefined; // full text: applied by the search
       if (field === "links") return V(linkTargets);
       const p = prop(field);
@@ -437,7 +437,7 @@ function pageSources(c: any, ctx: ResolveCtx): Source[] {
       switch (col.id) {
         case "title": return cell(b.title, { kind: "title", href: b.href });
         case "space": return b.space ? cell(b.space.key, { href: `/s/${b.space.key}` }) : none;
-        case "updated": return dateCell(c.meta?.lastUpdated);
+        case "updated": return dateCell(c.date ?? c.meta?.lastUpdated);
         case "published by": return peopleCell(ctx, publisher ? [publisher] : []);
         case "parent": return b.parent ? cell(b.parent, { href: `/pages/${b.parent}` }) : none;
         default: return col.id.startsWith("property:") ? propCell(ctx, prop(col.label)) : none;
@@ -609,14 +609,14 @@ function personSources(p: any, ctx: ResolveCtx): Source[] {
 }
 
 /** The search for a kind, from the parameters its top-level clauses give. `lean`: only what a count checks. */
-function searchFor(kind: EmbedKind, params: string[], lean = false): string {
+function searchFor(kind: EmbedKind, params: string[], lean = false, count = MAX_ROWS): string {
   // A count reads lean resources (a few elements each), so it asks for a whole page of them at once
   // (HAPI's largest, 1000) instead of following next links page by page (782 sign-ups were 5 round trips).
-  const q = (base: string, extra: string[]) => `${base}?${[...extra, ...params, `_count=${lean ? 1000 : MAX_ROWS}`].join("&")}`;
+  const q = (base: string, extra: string[]) => `${base}?${[...extra, ...params, `_count=${lean ? 1000 : count}`].join("&")}`;
   const pages = [`type=${enc(`${CS_WIKI}|wiki-page`)}`, "status=final,amended"];
   switch (kind) {
     // Only what lists show: the properties are stamped extensions, so the page bodies stay on the server.
-    case "pages": return q("Composition", [...pages, "_elements=id,title,subject,category,extension,attester"]);
+    case "pages": return q("Composition", [...pages, "_elements=id,title,subject,category,date,extension,attester"]);
     case "actions": return q("Composition", [...pages, ...(params.some((p) => p.startsWith("action-")) ? [] : ["action-done=true,false"]), "_elements=id,title,subject,category,extension"]);
     case "responses": return q("QuestionnaireResponse", lean ? ["_elements=questionnaire,subject,author,status,authored"] : ["_sort=-authored"]);
     case "forms": return q("Questionnaire", ["_elements=id,url,name,title,status,version,useContext,extension,meta"]);
@@ -630,7 +630,7 @@ function searchFor(kind: EmbedKind, params: string[], lean = false): string {
  * already resolved (a count column's `row` clauses, given every row's values); `lean`: a count's
  * smaller search (responses without their answers and forms).
  */
-async function fetchSources(kind: EmbedKind, root: Node | null, ctx: ResolveCtx, io: IO, opts: { preset?: Map<Clause, string[]>; max?: number; lean?: boolean } = {}) {
+async function fetchSources(kind: EmbedKind, root: Node | null, ctx: ResolveCtx, io: IO, opts: { preset?: Map<Clause, string[]>; max?: number; lean?: boolean; sort?: string } = {}) {
   const def = LIST_KINDS[kind];
   const field = (name: string) => def.fields.find((f) => f.name === name);
   // Resolve every name in the query (spaces, people, pages, templates, forms) once.
@@ -667,8 +667,10 @@ async function fetchSources(kind: EmbedKind, root: Node | null, ctx: ResolveCtx,
     if (!sp) throw new Error("A responses list needs a form (form = \"Name\"), a space or an author");
     params.push(`subject=${resolved.get(sp)!.map((id) => `Group/${id}`).join(",")}`);
   }
-  const search = searchFor(kind, params, opts.lean);
-  const { resources, more } = await fetchAll(io, search, opts.max ?? (kind === "people" ? 2000 : MAX_ROWS));
+  if (opts.sort) params.push(`_sort=${opts.sort}`);
+  const max = opts.max ?? (kind === "people" ? 2000 : MAX_ROWS);
+  const search = searchFor(kind, params, opts.lean, Math.min(MAX_ROWS, max));
+  const { resources, more } = await fetchAll(io, search, max);
   let sources: Source[];
   if (kind === "pages") sources = resources.filter((c) => !isDraftC(c)).flatMap((c) => pageSources(c, ctx));
   else if (kind === "actions") sources = resources.filter((c) => !isDraftC(c)).flatMap((c) => actionSources(c, ctx));
@@ -688,7 +690,12 @@ async function resolveGeneric(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result
   const def = LIST_KINDS[e.kind];
   const parsed = parseQuery([e.query, e.order].filter(Boolean).join(" "));
   const root = parsed.root ? pushNot(parsed.root) : null;
-  const { sources, resolved, search, more } = await fetchSources(e.kind, root, ctx, io);
+  // The server sorts pages by their last edit when the list does (a space's 1,445 pages are more
+  // than one list reads), and a `limit` reads only a little more than it shows.
+  const first = parsed.order[0];
+  const sort = e.kind === "pages" && first?.field.toLowerCase() === "updated" ? (first.dir === "desc" ? "-date" : "date") : undefined;
+  const max = e.limit ? Math.min(MAX_ROWS, Math.max(25, e.limit * 2)) : undefined;
+  const { sources, resolved, search, more } = await fetchSources(e.kind, root, ctx, io, { sort, max });
   const { columns, notes } = columnsFor(e, def);
   const matched = sources.filter((s) => check(root, s, resolved));
   const counted = await countColumns(e.kind, columns, matched.map((s) => (f?: string) => s.refs(f)), ctx, io);
@@ -697,6 +704,8 @@ async function resolveGeneric(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result
     cells: Object.fromEntries(columns.map((c) => [c.id, c.count ? counted.cell(c, k) : s.cell(c)])),
   }));
   sortRows(rows, parsed.order, columns, def);
+  // `limit N`: the first N rows, and no more is said (a "recently updated" list is meant to be short).
+  if (e.limit) return { kind: e.kind, columns, rows: rows.slice(0, e.limit), total: Math.min(rows.length, e.limit), truncated: false, searches: [...counted.searches, search], notes: [...notes, ...counted.notes] };
   return { kind: e.kind, columns, rows: rows.slice(0, MAX_ROWS), total: rows.length, truncated: more || rows.length > MAX_ROWS, searches: [...counted.searches, search], notes: [...notes, ...counted.notes] };
 }
 

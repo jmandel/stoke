@@ -13,6 +13,9 @@
 //                                   a checklist line naming a person: an action item, indexed on
 //                                   the page by the proxy (src/blocks/checklist.ts); the line stays
 //                                   the only source of truth
+//
+//   ## Co-chairs {aside}            a section in the page's side column (beside the main column on
+//                                   wide screens, after it on phones); see splitAsides
 import { NS } from "../model";
 
 export const EMBED_KINDS = ["issues", "pages", "responses", "forms", "people", "actions"] as const;
@@ -51,6 +54,8 @@ export interface Embed {
   line: number;
   /** Offsets of the show line's names, for the editor. */
   showSpans?: { name: string; from: number; to: number }[];
+  /** From a `limit N` line: show only the first N rows. */
+  limit?: number;
 }
 
 export interface Transclusion {
@@ -124,9 +129,9 @@ export function countSpec(col: string): CountSpec | undefined {
 export const countKindsOf = (e: Embed): EmbedKind[] => (e.show ?? []).flatMap((n) => { const c = countSpec(n); return c && isEmbedKind(c.kind) ? [c.kind] : []; });
 
 /** The body of a live list: its query lines, ORDER BY and show line. */
-export function parseEmbedBody(body: string, bodyFrom = 0): Pick<Embed, "query" | "order" | "show" | "showSpans"> {
+export function parseEmbedBody(body: string, bodyFrom = 0): Pick<Embed, "query" | "order" | "show" | "showSpans" | "limit"> {
   const parts: string[] = [];
-  let order: string | undefined, show: string[] | undefined, showSpans: Embed["showSpans"];
+  let order: string | undefined, show: string[] | undefined, showSpans: Embed["showSpans"], limit: number | undefined;
   let at = bodyFrom;
   for (const raw of body.split("\n")) {
     const line = raw.trim();
@@ -144,11 +149,12 @@ export function parseEmbedBody(body: string, bodyFrom = 0): Pick<Embed, "query" 
         off += piece.length + 1;
       }
     } else if (/^order\s+by\b/i.test(line)) order = line;
+    else if (/^limit\s+\d+$/i.test(line)) limit = Math.max(1, Number(line.split(/\s+/)[1]));
     else if (line && !line.startsWith("#") && !line.startsWith("//")) parts.push(line);
     at += raw.length + 1;
   }
   const query = parts.length <= 1 ? parts[0] ?? "" : parts.map((p) => `(${p})`).join(" AND ");
-  return { query, ...(order ? { order } : {}), ...(show ? { show, showSpans } : {}) };
+  return { query, ...(order ? { order } : {}), ...(show ? { show, showSpans } : {}), ...(limit ? { limit } : {}) };
 }
 
 /** A page's Markdown as prose, live lists and transclusions, in order. Other code fences are prose. */
@@ -195,6 +201,35 @@ export function splitBlocks(md: string): Block[] {
   flush();
   return out;
 }
+
+/** `## Title {aside}`: the section goes in the page's side column (src/wiki/model.ts ASIDE). */
+const H2_LINE = /^(\s{0,3}##(?!#)\s+.*?)\s*\{aside\}\s*$/i;
+const H2_ANY = /^\s{0,3}##(?!#)\s/;
+/**
+ * A page's Markdown as its main column and its side column: the `## … {aside}` sections, in source
+ * order, with the marker taken off their headings; everything else (the text before the first `##`
+ * and the unmarked sections) is the main column. Headings inside code fences do not count.
+ */
+export function splitAsides(md: string): { main: string; aside: string } {
+  if (!/\{aside\}/i.test(md)) return { main: md, aside: "" };
+  const main: string[] = [], aside: string[] = [];
+  let side = false, fence: string | undefined;
+  for (const line of md.split("\n")) {
+    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    if (f) fence = fence ? (line.trim().startsWith(fence) ? undefined : fence) : f[1].slice(0, 3);
+    if (!fence && !f && H2_ANY.test(line)) {
+      const m = H2_LINE.exec(line);
+      side = Boolean(m);
+      (side ? aside : main).push(m ? m[1] : line);
+      continue;
+    }
+    (side ? aside : main).push(line);
+  }
+  return { main: main.join("\n"), aside: aside.join("\n").trim() };
+}
+export const hasAside = (md: string) => splitAsides(md).aside !== "";
+/** The Markdown as one column (a transclusion, another viewer): `{aside}` taken off the headings. */
+export const stripAside = (md: string) => md.replace(/^([ \t]{0,3}##(?!#)[ \t]+.*?)[ \t]*\{aside\}[ \t]*$/gim, "$1");
 
 export const embedsOf = (md: string) => splitBlocks(md).flatMap((b) => (b.type === "embed" ? [b.embed] : []));
 export const transclusionsOf = (md: string) => splitBlocks(md).flatMap((b) => (b.type === "transclude" ? [b.t] : []));

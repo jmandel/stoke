@@ -30,7 +30,30 @@ export interface EditorVocab {
   helpHref: string;
 }
 
-const HELP = { lists: "#lists", counts: "#lists-counts", properties: "#properties", reuse: "#reuse", actions: "#actions", prose: "#prose" };
+const HELP = { lists: "#lists", counts: "#lists-counts", properties: "#properties", reuse: "#reuse", actions: "#actions", prose: "#prose", aside: "#prose-aside" };
+
+// ---------- the side column: `## Title {aside}` ----------
+const H2_HEAD = /^[ \t]{0,3}##(?!#)[ \t]+\S/;
+const ASIDE_END = /[ \t]*\{aside\}[ \t]*$/i;
+/**
+ * The edit that moves the section at `pos` into the side column or back: `{aside}` added to or taken
+ * off its `##` heading (the nearest one at or above `pos`, outside code). Undefined before the first heading.
+ */
+export function toggleAsideAt(md: string, pos: number): { from: number; to: number; insert: string } | undefined {
+  let at = 0, fence: string | undefined, head: { from: number; text: string } | undefined;
+  for (const line of md.split("\n")) {
+    if (at > pos) break;
+    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    if (f) fence = fence ? (line.trim().startsWith(fence) ? undefined : fence) : f[1].slice(0, 3);
+    else if (!fence && H2_HEAD.test(line)) head = { from: at, text: line };
+    at += line.length + 1;
+  }
+  if (!head) return undefined;
+  const m = ASIDE_END.exec(head.text);
+  if (m) return { from: head.from + m.index, to: head.from + head.text.length, insert: "" };
+  const end = head.text.replace(/[ \t]+$/, "").length;
+  return { from: head.from + end, to: head.from + head.text.length, insert: " {aside}" };
+}
 
 // ---------- finding things in the text ----------
 /** The Properties section's lines in the whole page text: [from, to) of the section body. */
@@ -89,7 +112,7 @@ export function checkPage(md: string, v: EditorVocab): Diagnostic[] {
     const fieldNames = e.kind === "issues" ? ISSUE_FIELDS.map((f) => f.name) : def.fields.map((f) => f.name);
     let at = e.bodyFrom;
     for (const line of e.body.split("\n")) {
-      if (!/^\s*(show|order\s+by)\b/i.test(line)) {
+      if (!/^\s*(show\b|order\s+by\b|limit\s+\d+\s*$)/i.test(line)) {
         for (const f of fieldTokens(line)) {
           const name = f.name.toLowerCase();
           if (fieldNames.includes(name) || ["under", "from", "in"].includes(name)) continue;
@@ -272,6 +295,11 @@ export function pageCompletion(v: () => EditorVocab) {
         return p ? { from: pos - (link[3] ?? "").length, options: p.sections.map((s) => ({ label: s, apply: `${s}]]`, detail: "section", type: "text", info: helpInfo(vocab, HELP.reuse) })) } : null;
       }
       return { from: pos - link[1].length, options: vocab.pages.map((p) => ({ label: p.title, apply: p.title, detail: "page", type: "text", info: helpInfo(vocab, HELP.reuse) })), validFor: /^[^\]#\n]*$/ };
+    }
+    // After a `##` heading: `{aside}` puts the section in the side column.
+    if (H2_HEAD.test(before) && pos === line.to && !ASIDE_END.test(line.text)) {
+      const typed = /[ \t](\{[a-z]*)$/i.exec(before);
+      if (typed || ctx.explicit) return { from: typed ? pos - typed[1].length : pos, options: [{ label: "{aside}", apply: typed ? "{aside}" : " {aside}", detail: "show this section in the side column", type: "keyword", info: helpInfo(vocab, HELP.aside) }] };
     }
     // The Properties section: declared keys, then their values.
     const range = propertiesRange(md);

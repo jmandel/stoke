@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { SYNTAX, llmsPagesSyntax } from "./syntax";
-import { EMBED_KINDS, splitBlocks } from "./model";
+import { EMBED_KINDS, splitAsides, splitBlocks } from "./model";
 import { PROP_TYPES } from "./properties";
 import { LIST_KINDS, joinFields } from "./resolve";
 
@@ -33,4 +33,10 @@ test("every property type is in both", () => {
 
 test("every list example parses as the block it shows", () => {
   for (const s of SYNTAX) for (const i of s.items) if (i.example?.startsWith("```")) expect(splitBlocks(i.example).some((b) => b.type === "embed")).toBe(true);
+});
+
+test("the side column ({aside}) and the limit line are in both, with the worked example", () => {
+  for (const doc of [help, agents]) for (const c of ["{aside}", "section-display", "FHIR-I", "phone", "limit N"]) expect(doc).toContain(c);
+  const ex = SYNTAX.flatMap((s) => s.items).find((i) => i.id === "prose-aside")!.example!;
+  expect(splitAsides(ex).aside).toContain("## Co-Chairs");
 });

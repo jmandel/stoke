@@ -28,7 +28,8 @@ show title, Leads, Kickoff
 ```
 ````
 
-- A fence whose info string is a list kind: `issues`, `pages`, `actions`, `responses`, `forms`, `people`. The body is the query language (`src/query.ts`): one clause per line or joined with AND/OR/NOT; lines are ANDed; an `ORDER BY` line; a `show` line of columns.
+- A fence whose info string is a list kind: `issues`, `pages`, `actions`, `responses`, `forms`, `people`. The body is the query language (`src/query.ts`): one clause per line or joined with AND/OR/NOT; lines are ANDed; an `ORDER BY` line; a `show` line of columns; a `limit N` line (only the first N rows, and the header says N: a short "recently updated" list).
+- **`updated` on pages is the page's last edit** (`Composition.date`: the last publish, or for a ported Confluence page its last edit there), searched with `date` and, when a list is ordered by it, sorted by the server (`_sort=-date`), so `in this space ORDER BY updated DESC limit 10` shows the ten newest of a 1,445-page space, not the newest of the first 200 read. `published by` is the attester (for a ported page, its last editor at the source).
 - Page-relative scopes are clauses: `under this page`, `in this space` (also `space = this space`), `from template "Name"`. `me` is the viewer.
 - **Issues lists and trackers.** `in this space` / `space = X` is the space that owns an issue; `tracker = FHIR` its tracker; the fields of a tracker's field set are fields (`workgroup = "FHIR Infrastructure"`) and columns (`show key, summary, status, Work Group`; any name of a field). The `tracker` column shows the key prefix. A ported Confluence JQL table is such a list (docs/confluence-port.md).
 - **What transitions record is queryable.** A transition writes its answers into the issue's fields (docs/workflows.md), so dispositions, impacts and votes are ordinary fields: `resolution = "Persuasive with Modification" AND changeimpact = Non-compatible`, columns `show key, resolution, Change Impact, Resolution Vote, Vote Date`, and counts `count(issues where space = row.space AND resolution = "Not Persuasive")`. `status` and `resolution` take any workflow's names; `done = true` is the category.
@@ -66,8 +67,9 @@ show title, Leads, Kickoff
 ## Prose
 
 - GitHub alerts: `> [!NOTE]` (also TIP, IMPORTANT) plain; `> [!WARNING]` (also CAUTION) marked ⚠ and tinted. The label and mark carry the meaning, not the hue.
-- Outline: pages with three or more `##` sections get "On this page" in the right margin at ≥ 1240 px; nothing on narrower screens.
-- Mentions: `page-mention` on published pages reach the Inbox's Mentions tab next to comment mentions.
+- Outline: pages with three or more `##` sections get "On this page" in the right margin at ≥ 1240 px; nothing on narrower screens, and nothing on a page with a side column.
+- Mentions: shown as the person's avatar (text height) and name, linking to their page; `page-mention` on published pages reach the Inbox's Mentions tab next to comment mentions.
+- **The side column (`## Title {aside}`).** The one layout construct. `{aside}` at the end of a `##` heading puts that section in the page's side column; unmarked sections and the text before the first `##` are the main column; both keep source order. Desktop: the side column sits right of the main column when the page body is at least 760 px wide (a container query: the editor's half-width preview stacks); phones: the aside sections follow all the main ones, in order. Other Markdown viewers show sections in order. Limits: whole `##` sections only; no widths, grids, more columns, columns inside a section or nesting. FHIR: a normal `Composition.section`, title without the marker, with `section-display` valueCode `aside` (`scripts/conformance.ts`); `markdownToSections` / `sectionsToMarkdown` round-trip it. Rendering: `splitAsides` (`src/blocks/model.ts`) splits the page's Markdown, `PageBody` lays out the two columns and resolves blocks in the order shown (main, then aside). A transclusion drops the marker (`stripAside`). Editor: ` {` at the end of a `##` heading offers `{aside}`; the editor's **Side column** button (Ctrl+Alt+A / ⌘⌥A) toggles it on the section at the cursor (`toggleAsideAt`). The worked example in the help is the ported FHIR-I home.
 
 ## The editor
 
