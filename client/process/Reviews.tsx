@@ -1,11 +1,13 @@
-import { ArrowUpRight, Files, Users, FileCheck, Search } from "lucide-react";
+import { ArrowUpRight, Files, Users, Search } from "lucide-react";
 import { useState } from "react";
 import { Link, useWorkspace, go } from "../workspace";
 import { IssueRows } from "../issues/Issues";
-import { viewPath } from "../issues/query";
+import { compile, requestPath, viewPath } from "../issues/query";
 import { ballotQuery, ballotFields } from "./Ballot";
-import { useData } from "./common";
-import { all } from "../api";
+import { useData, Wait } from "./common";
+import { all, read } from "../api";
+import { taskToIssue } from "../../src/model";
+import type { Issue } from "../../src/model";
 
 // Page titles come from the current imported Compositions. References are
 // Confluence content IDs, not guesses based on titles or work group names.
@@ -19,8 +21,7 @@ const filters = [
     id: "approvals",
     label: "Work group replies",
     query: 'tracker = PSS AND type = "PSS Approval" AND status = Review',
-    description:
-      "Open an approval to record the work group’s reply. Its parent links to the full project scope statement.",
+    description: "Open a project to read its scope statement. Choose a work group to record its reply.",
   },
   {
     id: "scope",
@@ -81,7 +82,8 @@ export default function Reviews() {
           {ballot ? (
             <>
               <p className="muted">
-                Find FHIR feedback linked to a Selected Ballot key in Jira. Individual votes live in Jira.
+                Find FHIR issues by their Selected Ballot key. Open the issue to review its disposition and link to
+                the original ballot in Jira.
               </p>
               <form
                 className="pc-strip"
@@ -123,25 +125,20 @@ export default function Reviews() {
           ) : (
             <>
               <p className="muted">{tab.description}</p>
-              <IssueRows
-                key={tab.id}
-                query={tab.query + " ORDER BY updated DESC"}
-                columns={["key", "summary", "status", "updated"]}
-                limit={12}
-              />
+              {tab.id === "approvals" ? (
+                <Approvals />
+              ) : (
+                <IssueRows
+                  key={tab.id}
+                  query={tab.query + " ORDER BY updated DESC"}
+                  columns={["key", "summary", "status", "updated"]}
+                  limit={12}
+                />
+              )}
             </>
           )}
         </div>
         <aside>
-          <h2>
-            <FileCheck size={16} /> Project scope
-          </h2>
-          <Link className="pc-resource" to="/browse/PSS-2769">
-            Surface Anatomy FHIR IG <span className="mono">PSS-2769</span>
-          </Link>
-          <Link className="pc-resource" to={viewPath("parent = PSS-2769 ORDER BY key ASC")}>
-            Work group approvals <ArrowUpRight size={14} />
-          </Link>
           {resources.map(([name, ids]) => (
             <section key={name}>
               <h2>
@@ -161,5 +158,64 @@ export default function Reviews() {
         </aside>
       </div>
     </div>
+  );
+}
+
+// Return the project scopes with their open approvals in one FHIR search.
+// Only matching approvals count toward the total. Included parents provide context.
+function Approvals() {
+  const query = filters[0].query + " ORDER BY updated DESC";
+  const { data, error } = useData("pss-approvals", async (signal) => {
+    const path = requestPath(compile(query, useWorkspace.getState()), 0, 100);
+    const bundle = await read(
+      path + "&_include=Task:part-of&_elements=identifier,status,description,partOf,lastModified,businessStatus",
+      signal
+    );
+    const open: Issue[] = [],
+      projects = new Map<string, Issue>();
+    for (const entry of bundle.entry || []) {
+      const issue = taskToIssue(entry.resource);
+      if (entry.search?.mode === "include") projects.set(issue.id, issue);
+      else open.push(issue);
+    }
+    const groups = new Map<string, Issue[]>();
+    for (const issue of open) {
+      const key = issue.parent || issue.id;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(issue);
+    }
+    return { projects, groups, total: bundle.total ?? open.length, shown: open.length };
+  });
+  if (!data) return <Wait error={error} />;
+  return (
+    <>
+      <Link className="pc-all" to={viewPath(query)}>
+        View all {data.total} in Issues <ArrowUpRight size={14} />
+      </Link>
+      {data.shown < data.total && <p>Showing the latest {data.shown} approvals.</p>}
+      {Array.from(data.groups, ([key, items]) => {
+        const parent = data.projects.get(key);
+        return (
+          <section className="pc-project" key={key}>
+            {parent && (
+              <Link className="pc-parent" to={"/browse/" + parent.key}>
+                <span className="mono">{parent.key}</span>
+                {parent.summary}
+              </Link>
+            )}
+            <div className="pc-responses">
+              {items.map((i) => (
+                <Link key={i.id} to={"/browse/" + i.key}>
+                  <span className="mono">{i.key}</span>
+                  {i.summary}
+                  <ArrowUpRight size={13} />
+                </Link>
+              ))}
+            </div>
+          </section>
+        );
+      })}
+      {!data.total && <p>No pending approvals.</p>}
+    </>
   );
 }
