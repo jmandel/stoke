@@ -32,7 +32,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, resolve } from "path";
 import { EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY, TRACKERS_QUERY, joinTrackers, shortcutExt } from "../src/model";
 import { jqlColumns, translateJql } from "../src/port/jql";
-import { importSourceExt, importSourceOf, CAT_EXT_GROUP } from "../src/connectathon/model";
+import { eventPageOf, withWikiPlacement, importSourceExt, importSourceOf, CAT_EXT_GROUP } from "../src/connectathon/model";
 import { pageComposition, markdownToSections, draftIdOf } from "../src/wiki/model";
 import { referencesOf, stampPage, isTemplate } from "../src/blocks/stamp";
 import { convertStorage, pageLevelGrade, portedPageMarkdown, summarizeNotes, votesFromView, shortcutsFromExport, GRADES, type Grade, type PortNote, type ConvertContext, type VoteResult } from "../src/port/confluence";
@@ -87,6 +87,7 @@ if (unknown.length && !args.includes("--dry-run")) {
   console.error(`${unknown.length} of ${exportedPages.length} pages (or their ancestors) carry no read-restriction information; re-export with restrictions.read expanded (pages and ancestors). Nothing written.`);
   process.exit(2);
 }
+if (exportedPages.some(p => p.space?.key === "HL7BM")) throw Error("Board exports cannot be ported");
 const restricted = exportedPages.filter((p) => readRestricted(p) || (p.ancestors ?? []).some((a: any) => readRestricted(a) || readRestricted(exportedById.get(a.id))));
 const restrictedIds = new Set(restricted.map((p) => p.id));
 const cPages: any[] = exportedPages.filter((p) => !restrictedIds.has(p.id));
@@ -383,10 +384,21 @@ for (const a of accounts) {
 }
 const handle = (h: string) => handleMap.get(h.trim().replace(/^@/, "").toLowerCase());
 const serverPages = await searchAll("Composition?_count=1000&_elements=id,title,subject,type,extension");
-const allPages = [...compositions, ...serverPages.filter((s) => !compositions.some((c) => c.id === s.id))];
+const eventRefs = new Set(serverPages.map(eventPageOf).filter(Boolean));
+const incomingById = new Map(compositions.map(c => [c.id, c]));
+const pagesByTitle = new Map<string, any[]>();
+const templatesByTitle = new Map<string, any[]>();
+for (const page of [...compositions, ...serverPages.filter(s => !incomingById.has(s.id))]) {
+  if (page.extension?.some((e: any) => e.url.endsWith("/draft-of"))) continue;
+  const template = isTemplate(page);
+  const index = template ? templatesByTitle : pagesByTitle;
+  const key = template ? page.title : (page.title ?? "").toLowerCase();
+  if (!index.has(key)) index.set(key, []);
+  index.get(key)!.push(page);
+}
 function linksFor(c: any, known?: Set<string>) {
   return referencesOf(c).flatMap((r) => {
-    const cands = allPages.filter((x) => !x.extension?.some((e: any) => e.url.endsWith("/draft-of")) && (r.kind === "template" ? isTemplate(x) && x.title === r.text : r.page ? !isTemplate(x) && (x.title ?? "").toLowerCase() === r.page.toLowerCase() : false));
+    const cands = (r.kind === "template" ? templatesByTitle.get(r.text) : r.page && pagesByTitle.get(r.page.toLowerCase())) || [];
     const hit = cands.find((x) => x.subject?.reference === c.subject?.reference) ?? cands[0];
     if (!hit || (known && !known.has(hit.id))) return [];
     return [{ type: r.type, target: `Composition/${hit.id}`, text: r.text }];
@@ -424,40 +436,59 @@ const tally: Record<string, { created: number; updated: number; unchanged: numbe
 const kept: string[] = [];
 const t0 = Date.now();
 
-async function current(r: any) { const cur = await req("GET", `${r.resourceType}/${r.id}`); return cur.ok ? cur.json : undefined; }
-/** Decide what to write for these resources; returns the pending writes. */
+async function current(type: string, id: string) {
+  const cur = await req("GET", type + "/" + id);
+  if (cur.status === 404 || cur.status === 410) return;
+  if (!cur.ok || cur.json?.resourceType !== type || !cur.json.meta?.versionId) {
+    throw Error("Cannot verify " + type + "/" + id + " (HTTP " + cur.status + ")");
+  }
+  return cur.json;
+}
+type Pending = { r: any; activity: "CREATE" | "UPDATE"; ifMatch?: string };
+/** Read a few resources concurrently, retaining export order in the transaction. */
 async function plan(rs: any[]) {
-  const out: { r: any; activity: "CREATE" | "UPDATE" }[] = [];
-  for (const r0 of rs) {
-    const r = clean(r0);
-    const t = (tally[r.resourceType] ??= { created: 0, updated: 0, unchanged: 0, kept: 0 });
-    const cur = await current(r);
-    if (cur && r.resourceType === "Composition" && !OVERWRITE) {
-      const draft = await req("GET", `Composition/${draftIdOf(r.id)}`);
-      if (editedInApp(cur) || draft.ok) { t.kept++; kept.push(`${r.resourceType}/${r.id}${draft.ok ? " (open draft)" : ""}`); continue; }
+  const out: Pending[] = [];
+  for (let start = 0; start < rs.length; start += 5) {
+    const batch = await Promise.all(rs.slice(start, start + 5).map(async r => {
+      const cur = await current(r.resourceType, r.id);
+      const draft = cur && r.resourceType === "Composition" && !OVERWRITE &&
+        await current("Composition", draftIdOf(r.id));
+      return { incoming: clean(r), cur, draft };
+    }));
+    for (const {incoming, cur, draft} of batch) {
+      let r = incoming;
+      const t = (tally[r.resourceType] ??= { created: 0, updated: 0, unchanged: 0, kept: 0 });
+      if (cur && r.resourceType === "Composition" && !OVERWRITE && (editedInApp(cur) || draft)) {
+        t.kept++;
+        kept.push(`${r.resourceType}/${r.id}${draft ? " (open draft)" : ""}`);
+        continue;
+      }
+      if (cur && r.resourceType === "Composition" && (eventPageOf(cur) || eventRefs.has("Composition/" + r.id))) {
+        r = withWikiPlacement(cur, r);
+      }
+      if (cur && r.resourceType === "Binary") { t.unchanged++; continue; } // images are immutable
+      // A space keeps what others gave it: the trackers it uses (a Jira mirror adds its tracker) and its members.
+      if (cur && r.resourceType === "Group" && r.id.startsWith("cf-")) {
+        r.extension = [...(r.extension || []).filter((e: any) => e.url !== EXT.spaceTracker), ...(cur.extension || []).filter((e: any) => e.url === EXT.spaceTracker)];
+        // Shortcuts come from the export; when it has none for this space, the space keeps its own.
+        if (!r.extension.some((e: any) => e.url === EXT.spaceShortcut)) r.extension.push(...(cur.extension || []).filter((e: any) => e.url === EXT.spaceShortcut));
+        if (cur.member?.length) r.member = cur.member;
+      }
+      if (cur && same(cur, r)) { t.unchanged++; continue; }
+      if (cur) t.updated++; else t.created++;
+      out.push({ r, activity: cur ? "UPDATE" : "CREATE", ifMatch: cur ? `W/"${cur.meta.versionId}"` : undefined });
     }
-    if (cur && r.resourceType === "Binary") { t.unchanged++; continue; } // images are immutable
-    // A space keeps what others gave it: the trackers it uses (a Jira mirror adds its tracker) and its members.
-    if (cur && r.resourceType === "Group" && r.id.startsWith("cf-")) {
-      r.extension = [...(r.extension || []).filter((e: any) => e.url !== EXT.spaceTracker), ...(cur.extension || []).filter((e: any) => e.url === EXT.spaceTracker)];
-      // Shortcuts come from the export; when it has none for this space, the space keeps its own.
-      if (!r.extension.some((e: any) => e.url === EXT.spaceShortcut)) r.extension.push(...(cur.extension || []).filter((e: any) => e.url === EXT.spaceShortcut));
-      if (cur.member?.length) r.member = cur.member;
-    }
-    if (cur && same(cur, r)) { t.unchanged++; continue; }
-    if (cur) t.updated++; else t.created++;
-    out.push({ r, activity: cur ? "UPDATE" : "CREATE" });
   }
   return out;
 }
-async function write(pending: { r: any; activity: "CREATE" | "UPDATE" }[], size = 50) {
+async function write(pending: Pending[], size = 50) {
   if (DRY) return;
   for (let i = 0; i < pending.length; i += size) {
     const chunk = pending.slice(i, i + size);
     const res = await req("POST", "", {
       resourceType: "Bundle", type: "transaction",
-      entry: chunk.flatMap(({ r, activity }) => [
-        { resource: r, request: { method: "PUT", url: `${r.resourceType}/${r.id}` } },
+      entry: chunk.flatMap(({ r, activity, ifMatch }) => [
+        { resource: r, request: { method: "PUT", url: `${r.resourceType}/${r.id}`, ifMatch } },
         { resource: provenance(`${r.resourceType}/${r.id}`, activity), request: { method: "POST", url: "Provenance" } },
       ]),
     });
@@ -470,8 +501,10 @@ async function write(pending: { r: any; activity: "CREATE" | "UPDATE" }[], size 
 await write(await plan([...people.values()]));
 await write(await plan([...keyChanges, ...groups]));
 const existing = new Set(serverPages.map((p) => p.id));
-const depthOf = (c: any) => { let d = 0, x = c; while (x) { const pid = (x.extension || []).find((e: any) => e.url.endsWith("/parent-page"))?.valueReference?.reference?.replace("Composition/", ""); x = pid ? compositions.find((y) => y.id === pid) : undefined; d++; if (d > 50) break; } return d; };
-const ordered = [...compositions].sort((a, b) => Number(isTemplate(b)) - Number(isTemplate(a)) || depthOf(a) - depthOf(b));
+const depthOf = (c: any) => { let d = 0, x = c; while (x) { const pid = (x.extension || []).find((e: any) => e.url.endsWith("/parent-page"))?.valueReference?.reference?.replace("Composition/", ""); x = pid ? incomingById.get(pid) : undefined; d++; if (d > 50) break; } return d; };
+const ordered = compositions.map(page => ({ page, depth: depthOf(page) }))
+  .sort((a, b) => Number(isTemplate(b.page)) - Number(isTemplate(a.page)) || a.depth - b.depth)
+  .map(row => row.page);
 const deferred: any[] = [];
 for (let i = 0; i < ordered.length; i += 50) {
   const chunk = ordered.slice(i, i + 50);

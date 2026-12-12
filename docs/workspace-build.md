@@ -28,10 +28,12 @@ The 26 source track page IDs all have parent 498537691 in the FHIR space. The ev
 
 ## Current integration checks
 
-See [workspace architecture](workspace-architecture.md) for the boundaries between FHIR, the proxy and the browser. The demo is served by `scripts/workspace.sh serve` after `up` and `seed`. Use `reset-demo-only` to discard the local HAPI volumes before reseeding. Stop the proxy before a reset.
+See [workspace architecture](workspace-architecture.md) for the boundaries between FHIR, the proxy and the browser. The demo is served by `scripts/workspace.sh serve` after `up` and `seed`. Use `refresh` for a merge and `check` for a read-only audit. Stop the proxy and use `reseed` to discard local data and rebuild. See the [demo instructions](../README.md).
 
-- Restored 715 PSS approval links to 139 parents. The repeat pass made no changes. Assignments, proposals and approvals retain their own workflows. The Inbox is a view.
+- Restored 715 PSS child links (699 approvals and 16 normative notifications) to 139 parents. The repeat pass made no changes. Assignments, proposals and approvals retain their own workflows. The Inbox is a view.
 - The HAPI paging probe returned 55,310 unique Tasks across 56 pages and 103,922 Communications across 104 pages on the populated demo. These include local test edits. The source import itself contains 55,308 Jira issues.
 - Chromium layout checks at 1366 and 390 pixels cover the global input, account chooser, space directory, agent access, workflow states, matrix and conditional disposition fields. The desktop check also filters the FHIR-I tree. The tests use GET requests only.
 - Run `CONNECTATHON_DATA="$HOME/hobby/jirafhir/data/connectathon" CONNECTATHON_FHIR=http://127.0.0.1:8196/fhir bun test src client` to include the local source extracts and HAPI validation tests.
-- Remaining gaps include the missing ballot records, incomplete Confluence conversion, unavailable original attachment bytes and a source disposition mismatch on FHIR-29877. Review and publication processes need source-by-source validation. The demo makes no claim to implement HL7 membership policy.
+- Remaining gaps include the missing ballot records, incomplete Confluence conversion and unavailable original attachment bytes. Review and publication processes need source-by-source validation. The demo makes no claim to implement HL7 membership policy.
+
+The replay uses a later resolution change from an empty value as evidence for a missing resolution clear on reopen. This restored five transition records across FHIR-24845 and FHIR-29877. The full audit matched the source statuses and dispositions for all 55,308 issues, using the initial Task version for one locally edited issue.

@@ -9,7 +9,7 @@ import { responseFrom } from "../forms/model";
 import { checkForm } from "../forms/tree";
 import { compositionToPage, entryNames, markdownToSections, pageComposition, sectionOf, sectionsToMarkdown, stripHints, type Page, type Section } from "../wiki/model";
 import { exampleParticipation } from "./examples";
-import { participantFromResponse, splitFirstSentence, type Track } from "./model";
+import { withWikiPlacement, TRACK_EVENT, eventPageOf, participantFromResponse, splitFirstSentence, type Track } from "./model";
 import { participationQuestionnaire, PP } from "./questionnaires";
 import { readProps, propSchema } from "../blocks/properties";
 import { eventSections, keyDatesOf, participationFromPage, trackPageView, trackSections, trackTemplateSections } from "./pages";
@@ -266,4 +266,17 @@ describe.skipIf(!hasData)("SMART Imaging example sign-ups", () => {
     for (const p of parts) for (const c of p.roles) expect(c.code).toBeTruthy();
     expect(new Set(parts.map((p) => p.org)).size).toBe(3);
   });
+});
+
+test("Confluence owns the tree while the event importer owns the track", () => {
+  const page = (parent: string, order: number) => pageComposition({
+    title: "Track", parent, order, space: "host", author: "lead", sections: [],
+  });
+  const track = page("event", 1);
+  track.extension.push({ url: TRACK_EVENT, valueReference: { reference: "Composition/event" } });
+  const placed = withWikiPlacement(track, page("new-parent", 7));
+  expect(compositionToPage(placed).parent).toBe("new-parent");
+  expect(compositionToPage(placed).order).toBe(7);
+  expect(eventPageOf(placed)).toBe("Composition/event");
+  expect(withWikiPlacement(track, placed)).toEqual(placed);
 });

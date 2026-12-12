@@ -1,3 +1,4 @@
+import { demoBase } from "./demo-target";
 // The normalized Jira documents omit the parent relation. Join the unrestricted
 // source records on Jira key and add just Task.partOf after the bulk mirror.
 // A missing or conflicting endpoint never turns into a guessed reference.
@@ -5,7 +6,7 @@ import { Database } from "bun:sqlite";
 import { gunzipSync } from "node:zlib";
 import { taskToIssue } from "../src/model";
 import { taskIdOf } from "../src/workflow/replay";
-const local = "http://127.0.0.1:8196/fhir";
+const local = demoBase;
 const dbPath =
   process.argv[2] ||
   (process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/jira/jira.db";
@@ -122,3 +123,4 @@ console.log({
   conflicts,
   changes: changes.length,
 });
+if (missing || conflicts || (dry && changes.length)) process.exitCode = 1;

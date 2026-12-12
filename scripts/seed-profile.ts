@@ -1,8 +1,9 @@
+import { demoBase } from "./demo-target";
 // Only identities independently known for this demo belong here. Never infer
 // a GitHub account from the spelling of a Confluence or Jira username.
 import { EXT } from "../src/model";
 import { sniffImage } from "../src/binary/model";
-const base="http://127.0.0.1:8196/fhir/";
+const base=demoBase+"/";
 const headers={accept:"application/fhir+json","content-type":"application/fhir+json"};
 for(const [id,login] of [["cf-jmandel","jmandel"]]){
   const result=await fetch(base+"Practitioner/"+id,{headers});

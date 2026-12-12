@@ -7,13 +7,26 @@ export TMPDIR="${STOKE_SCRATCH:-$HOME/hobby/.agent-scratch/stoke-build}"
 mkdir -p "$TMPDIR"
 data="${STOKE_EXPORTS:-$HOME/hobby/fhir-community-search/exports}"
 event="${STOKE_TRACK_DATA:-$HOME/hobby/jirafhir/data/connectathon}"
-hapi=http://127.0.0.1:8196/fhir
+project=stoke-workspace
+export STOKE_LOCAL_PORT=8196
+proxy=8798
+if [[ ${1:-} == --rehearsal ]]; then
+  shift
+  project=stoke-rehearsal
+  export STOKE_LOCAL_PORT=8197 STOKE_REHEARSAL=1
+  proxy=18879
+  export TMPDIR="$TMPDIR/rehearsal"
+  mkdir -p "$TMPDIR"
+else
+  unset STOKE_REHEARSAL
+fi
+hapi="http://127.0.0.1:$STOKE_LOCAL_PORT/fhir"
 compose() {
-  docker compose -p stoke-workspace -f deploy/docker-compose.yml -f deploy/demo.override.yml "$@"
+  docker --context default compose -p "$project" -f deploy/docker-compose.yml -f deploy/demo.override.yml "$@"
 }
 bootstrap() {
   compose up -d
-  [[ "$(compose port hapi 8080)" == "127.0.0.1:8196" ]] || exit 1
+  [[ "$(compose port hapi 8080)" == "127.0.0.1:$STOKE_LOCAL_PORT" ]] || exit 1
   for i in {1..120}; do
     if curl --noproxy '*' -fs -H 'Accept: application/fhir+json' "$hapi/metadata" >/dev/null; then return; fi
     sleep 2
@@ -21,29 +34,49 @@ bootstrap() {
   echo 'Demo HAPI not ready' >&2
   exit 1
 }
+discard() {
+  if (exec 3<>"/dev/tcp/127.0.0.1/$proxy") 2>/dev/null; then
+    echo "Stop the demo proxy on $proxy before discarding the database." >&2
+    exit 1
+  fi
+  echo "Discarding $project database and Lucene volumes"
+  compose down --volumes
+  rm -f "$TMPDIR/session-secret"
+}
+verify() {
+  bun scripts/check-workspace.ts
+  bun scripts/link-pss.ts "$data/jira/jira.db" --dry-run
+}
 case "${1:-}" in
   up) bootstrap ;;
   stop) compose stop ;;
-  reset-demo-only) compose down --volumes ;;
+  check) verify ;;
+  reset-demo-only) discard ;;
   serve)
-    export PORT=8798 PUBLIC_URL=http://127.0.0.1:8798 FHIR_UPSTREAM="$hapi" STOKE_DEMO=1
+    export PORT="$proxy" PUBLIC_URL="http://127.0.0.1:$proxy" FHIR_UPSTREAM="$hapi" STOKE_DEMO=1
     [[ -s "$TMPDIR/session-secret" ]] || openssl rand -hex 32 > "$TMPDIR/session-secret"
     export SESSION_SECRET="$(cat "$TMPDIR/session-secret")"
     unset GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET STOKE_IMPORT_SECRET
     exec bun server.ts ;;
-  seed)
-    [[ -r "$data/jira/jira.db" && -r "$data/confluence/data.db" && -r "$event/tracks.json" ]]
-    bootstrap
+  seed|refresh|reseed)
+    for file in "$data"/jira/{jira.db,jira.db.filters.json} "$data"/confluence/data.db "$data"/../confluence/export-port.ts "$event"/{tracks,event,templates}.json; do
+      [[ -r "$file" && -s "$file" ]] || { echo "Missing source file $file" >&2; exit 1; }
+    done
     out=$(mktemp -d "$TMPDIR/seed.XXXXXX")
     echo "Local seed log directory: $out"
-    if curl -fsS --noproxy '*' "$hapi/Group/cf-fhir" -o /dev/null 2>/dev/null; then
-      echo 'Already seeded. Use reset-demo-only for a fresh disposable instance.' >&2
+    spaces=$(bun -e 'import {demoSpaces} from "./scripts/demo-target";console.log(demoSpaces.join(","))')
+    bun "$data/../confluence/export-port.ts" --db "$data/confluence/data.db" --out "$out/port" --space "$spaces"
+    if [[ $1 == reseed ]]; then
+      discard
+    fi
+    bootstrap
+    if [[ $1 == seed ]] && curl -fsS --noproxy '*' "$hapi/Group/cf-fhir" -o /dev/null 2>/dev/null; then
+      echo 'Already seeded. Use refresh to merge or reseed to discard local data.' >&2
       exit 1
     fi
     bun scripts/conformance.ts "$hapi"
     bun scripts/migrate-workflows.ts "$hapi"
     bun scripts/import-connectathon.ts "$hapi" --data "$event"
-    bun "$data/../confluence/export-port.ts" --db "$data/confluence/data.db" --out "$out/port" --space FHIRI,FMG
     bun scripts/port-confluence.ts "$hapi" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages.json"
     bun scripts/mirror-jira.ts "$hapi" --db "$data/jira/jira.db" --projects FHIR,HTA,UP,PSS --mode bulk
     bun scripts/link-pss.ts "$data/jira/jira.db"
@@ -52,6 +85,7 @@ case "${1:-}" in
     bun scripts/port-confluence.ts "$hapi" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages-linked.json"
     bun scripts/seed-profile.ts
     bun scripts/seed-requests.ts
+    verify
     ;;
-  *) echo 'Usage: scripts/workspace.sh up|seed|serve|stop|reset-demo-only' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/workspace.sh [--rehearsal] up|seed|refresh|reseed|check|serve|stop|reset-demo-only' >&2; exit 2 ;;
 esac

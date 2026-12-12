@@ -1,6 +1,7 @@
+import { demoBase } from "./demo-target";
 import {trackerToBasic} from "../src/model";
 import {BASIC} from "../src/workflow/templates";
-const url="http://127.0.0.1:8196/fhir/Basic/tracker-request";
+const url=demoBase+"/Basic/tracker-request";
 const headers={accept:"application/fhir+json","content-type":"application/fhir+json"};
 const r=await fetch(url,{headers});
 if(r.status===404){

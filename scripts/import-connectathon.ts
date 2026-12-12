@@ -21,7 +21,7 @@ import { EXT, fieldSetToBasic, issueToTask, joinTracker, trackerToBasic, workflo
 import { CONNECTATHON } from "../src/workflow/templates";
 import { responseFrom, slug, type Questionnaire, type QuestionnaireResponse } from "../src/forms/model";
 import {
-  TRACK_EVENT, TRACK_LEAD, CAT_EXT_GROUP, importSourceExt, type ImportSource, type Lead, type Track,
+  withWikiPlacement, TRACK_EVENT, TRACK_LEAD, CAT_EXT_GROUP, importSourceExt, type ImportSource, type Lead, type Track,
 } from "../src/connectathon/model";
 import { FORM_DATE } from "../src/connectathon/questionnaires";
 import { eventSections, participationFromPage, trackSections, trackTemplateId, trackTemplateSections } from "../src/connectathon/pages";
@@ -124,6 +124,7 @@ const sameContent = (a: any, b: any) => same({ t: a.title, s: a.section }, { t: 
 function merge(r: any, cur: any) {
   if (!cur) return r;
   if (!OVERWRITE && r.resourceType === "Composition" && editedInApp(cur)) { kept.push(`${r.resourceType}/${r.id}`); return cur; }
+  if (r.resourceType === "Composition" && (r.id === CAT || cur.extension?.some((e: any) => e.url === TRACK_EVENT))) r = withWikiPlacement(r, cur);
   // A template whose headings and hints are as generated stays as it is (whatever its other metadata).
   if (r.resourceType === "Composition" && r.type?.coding?.[0]?.code === "wiki-template" && sameContent(cur, r)) return cur;
   const by = cur.extension?.find((e: any) => e.url === EXT.modifiedBy)?.valueReference?.reference;

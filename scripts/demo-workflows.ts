@@ -1,7 +1,8 @@
+import { demoBase } from "./demo-target";
 // The mirror supplies status histories but no authoritative group rosters.
 // Configure the four imported workflows on the disposable HAPI only. Normal
 // $transition checks, identity, agent scope, forms and history still apply.
-const root="http://127.0.0.1:8196/fhir/";
+const root=demoBase+"/";
 for(const workflow of ["fhir-feedback","pss","hta","utg-proposal"]){
  const url=root+"Basic/workflow-"+workflow;
  const response=await fetch(url,{redirect:"error",headers:{accept:"application/fhir+json"}});

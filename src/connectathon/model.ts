@@ -1,13 +1,7 @@
-// Connectathon on plain FHIR R4 (docs/connectathon-design.md):
-//
-//   Event          -> Group (a space) with Group.code = space-kind|event; its landing page is a wiki
-//                     page (Composition, subject = the event Group, category home; src/connectathon/pages.ts)
-//   Track          -> Group with Group.code = space-kind|track and extension part-of-event -> the event Group;
-//                     its landing page is a wiki page too (subject = the track Group)
-//   Ordinary space -> Group with no space-kind code
-//   Lead           -> Practitioner (telecom email); Group.member with extension member-role = lead
-//   Sign-up        -> QuestionnaireResponse to the track's Participation form (subject = track Group, author = Practitioner)
-//   Imported data  -> extension import-source on any resource: source page id / url, last edit, import date
+import { EXT_PAGE } from "../wiki/model";
+// Event and track pages share their host Group. Track Compositions carry
+// their event and lead references. Participation responses target the track
+// Composition. Group-based helpers below also read legacy imports.
 //
 // Track and EventPage are the typed views the import builds from the Confluence extraction
 // (src/connectathon/source.ts); src/connectathon/pages.ts turns them into page sections.
@@ -21,6 +15,14 @@ export type SpaceKind = "event" | "track";
 export const TRACK_EVENT = NS + "/StructureDefinition/track-event";
 export const TRACK_LEAD = NS + "/StructureDefinition/track-lead";
 export const eventPageOf = (c:any):string|undefined => c?.extension?.find((e:any)=>e.url===TRACK_EVENT)?.valueReference?.reference;
+/** The wiki import owns placement, even when a specialist importer supplies the body. */
+export function withWikiPlacement(content: any, tree: any) {
+  const placement = (e: any) => e.url === EXT_PAGE.parent || e.url === EXT_PAGE.order;
+  return { ...content, extension: [
+    ...(content.extension ?? []).filter((e: any) => !placement(e)),
+    ...(tree.extension ?? []).filter(placement),
+  ] };
+}
 export const CAT_EXT_GROUP = {
   /** On a track Group: valueReference -> the event Group it belongs to. */
   partOfEvent: `${NS}/StructureDefinition/part-of-event`,
