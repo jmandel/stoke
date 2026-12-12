@@ -6,6 +6,7 @@
 //   project = FHIR AND "Work Group" = "FHIR Infrastructure" AND status != Applied
 //   -> tracker = FHIR AND workgroup = "FHIR Infrastructure" AND status != Applied
 import { fieldKey, type Tracker } from "../model";
+import { WORK_GROUPS } from "../workflow/hl7";
 
 export interface JqlContext {
   trackers: Tracker[];
@@ -35,7 +36,7 @@ function lex(s: string): Tok[] {
     if (op) { out.push({ t: "op", v: op[1] }); i += op[1].length; continue; }
     // cf[11400] is one word; a function call keeps its arguments.
     const fn = /^[A-Za-z_][\w.]*\([^)]*\)/.exec(s.slice(i));
-    if (fn) { out.push({ t: "word", v: fn[0] }); i += fn[0].length; continue; }
+    if (fn && !/^(?:in|and|or|not)\(/i.test(fn[0])) { out.push({ t: "word", v: fn[0] }); i += fn[0].length; continue; }
     const w = /^[^\s(),=!~<>"']+/.exec(s.slice(i));
     if (!w) throw new Error(`Unexpected “${c}”`);
     out.push({ t: "word", v: w[0] }); i += w[0].length;
@@ -45,15 +46,16 @@ function lex(s: string): Tok[] {
 
 /** Jira field (name or cf[id]) -> what it is in Stoke. Custom fields map to the tracker field of that name. */
 const CUSTOM: Record<string, string> = {
+  "cf[12600]": "OSGVoter Requirement Met", "cf[10423]": "Proposal Type",
   "cf[11400]": "Work Group", "cf[11302]": "Specification", "cf[11402]": "Grouping", "cf[11301]": "Related Page(s)", "cf[11300]": "Related Artifact(s)",
   "cf[11808]": "Raised in Version", "cf[11807]": "Applied for Version", "cf[10902]": "Selected Ballot", "cf[10512]": "Change Category", "cf[10511]": "Change Impact",
 };
 const STANDARD: Record<string, string> = {
-  project: "tracker", issuetype: "type", type: "type", status: "status", resolution: "resolution", priority: "priority", assignee: "assignee", reporter: "reporter",
+  statuscategory: "statuscategory", project: "tracker", issuetype: "type", type: "type", status: "status", resolution: "resolution", priority: "priority", assignee: "assignee", reporter: "reporter",
   key: "key", issuekey: "key", id: "key", labels: "labels", label: "labels", summary: "summary", description: "text", text: "text", comment: "text",
   created: "created", createddate: "created", updated: "updated", updateddate: "updated", resolved: "resolved", resolutiondate: "resolved", due: "due", duedate: "due",
 };
-const ORDERABLE: Record<string, string> = { key: "key", created: "created", updated: "updated", priority: "priority", status: "status", due: "due", duedate: "due", summary: "summary", issuetype: "type", type: "type" };
+const ORDERABLE: Record<string, string> = { issue: "key", issuekey: "key", key: "key", created: "created", updated: "updated", priority: "priority", status: "status", due: "due", duedate: "due", summary: "summary", issuetype: "type", type: "type" };
 const PRIORITY: Record<string, string> = { highest: "Highest", high: "High", medium: "Medium", low: "Low", lowest: "Low", blocker: "Highest", critical: "Highest", major: "High", minor: "Low", trivial: "Low" };
 
 const norm = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, "");
@@ -66,6 +68,7 @@ export function translateJql(jql: string, ctx: JqlContext, depth = 0): JqlResult
   try { toks = lex(jql.trim()); } catch (e: any) { return { error: `cannot read the JQL: ${e.message}` }; }
   const dropped: string[] = [];
   let p = 0;
+  let inheritedOrder: string | undefined;
   const peek = () => toks[p];
   const kw = (k: string) => peek()?.t === "word" && peek().v.toUpperCase() === k;
   const fail = (why: string): never => { throw new Error(why); };
@@ -102,7 +105,11 @@ export function translateJql(jql: string, ctx: JqlContext, depth = 0): JqlResult
       const r = translateJql(sub!, ctx, depth + 1);
       if ("error" in r) fail(`filter ${id} (${sub}): ${r.error}`);
       const ok = r as Exclude<JqlResult, { error: string }>;
-      dropped.push(...ok.dropped);
+      // Only a standalone filter supplies the table sort. A caller may override it.
+      if (p === 3 && !peek()) {
+        inheritedOrder = ok.order;
+        dropped.push(...ok.dropped);
+      }
       return `(${ok.query})`;
     }
     const field = STANDARD[lower] ?? (CUSTOM[lower] ? `custom:${CUSTOM[lower]}` : undefined) ?? (fieldNamed(raw) ? `custom:${raw}` : undefined);
@@ -119,8 +126,9 @@ export function translateJql(jql: string, ctx: JqlContext, depth = 0): JqlResult
       op = not ? "is not empty" : "is empty";
     } else if (kw("WAS") || kw("CHANGED")) fail(`${raw} ${peek().v}: history operators have no Stoke form`);
     else { const t = toks[p++]; if (t?.t !== "op") fail(`no operator after ${raw}`); op = t!.v; }
+    const firstValue = p;
     const vs = op.includes("empty") ? [] : values();
-    if (vs.some((v) => /\(.*\)$/.test(v) && !/^currentuser\(\)$/i.test(v) && !/^now\(\)|^startofday\(\)$/i.test(v))) fail(`${raw} ${op} ${vs.join(", ")}: Jira functions have no Stoke form`);
+    if (toks.slice(firstValue, p).some(({ t, v }) => t === "word" && /\(.*\)$/.test(v) && !/^(?:currentuser|now|startofday)\(\)$/i.test(v))) fail(`${raw} ${op} ${vs.join(", ")}: Jira functions have no Stoke form`);
     const list = (f: string, xs: string[]) => {
       if (op === "is empty" || op === "is not empty") return `${f} ${op.toUpperCase()}`;
       if (op === "in" || op === "not in") return `${f} ${op.toUpperCase()} (${xs.map(q).join(", ")})`;
@@ -132,6 +140,9 @@ export function translateJql(jql: string, ctx: JqlContext, depth = 0): JqlResult
         const keys = vs.map((v) => { const ts = trackersNamed(v); if (!ts.length) fail(`project ${v} is not mirrored`); return ts[0].key; });
         return list("tracker", keys);
       }
+      case "statuscategory":
+        if (vs.length === 1 && /^done$/i.test(vs[0]) && (op === "=" || op === "!=")) return `done = ${op === "="}`;
+        return fail(`${raw} supports = Done or != Done`);
       case "status": return list("status", vs.map((v) => stateNamed(v)?.name ?? fail(`status “${v}” is not a status of the mirrored trackers`)));
       case "type": return list("type", vs.map((v) => typeNamed(v)?.name ?? fail(`issue type “${v}” is not one of the mirrored trackers'`)));
       case "resolution": {
@@ -151,8 +162,15 @@ export function translateJql(jql: string, ctx: JqlContext, depth = 0): JqlResult
       default: {
         const f = fieldNamed(field.slice(7));
         if (!f) fail(`${raw}: the mirrored trackers have no such field`);
-        if (op === "~" || op === "is empty" || op === "is not empty") fail(`${raw} ${op}: a field is compared with = or IN`);
-        return list(f!.key, vs.map(optionValue));
+        if (f!.type === "markdown" || !["=", "!=", "in", "not in", "is empty", "is not empty"].includes(op)) fail(`${raw} ${op}: unsupported field comparison`);
+        const query = list(f!.key, vs.map((v) => {
+          const code = optionValue(v);
+          // The Jira mirror expands work group codes to their display names.
+          return f!.key === "workgroup" ? WORK_GROUPS[code.toLowerCase()] ?? code : code;
+        }));
+        // Jira negative comparisons exclude issues with no value. A FHIR
+        // :not search alone would also match those issues.
+        return op === "!=" || op === "not in" ? `(${f!.key} IS NOT EMPTY AND ${query})` : query;
       }
     }
   };
@@ -165,7 +183,7 @@ export function translateJql(jql: string, ctx: JqlContext, depth = 0): JqlResult
   const expr = (): string => { const xs = [term()]; while (kw("OR")) { p++; xs.push(term()); } return xs.join(" OR "); };
   try {
     const query = peek() && !kw("ORDER") ? expr() : "";
-    let order: string | undefined;
+    let order = inheritedOrder;
     if (kw("ORDER")) {
       p += 2;
       const parts: string[] = [];
@@ -190,7 +208,8 @@ export function jqlColumns(columns: string | undefined, trackers: Tracker[]): { 
   const map: Record<string, string> = { key: "key", issuekey: "key", summary: "summary", status: "status", type: "type", issuetype: "type", priority: "priority", assignee: "assignee", reporter: "reporter", resolution: "resolution", created: "created", updated: "updated", due: "due", duedate: "due", labels: "labels" };
   const show: string[] = [], dropped: string[] = [];
   for (const c of (columns ?? "key,summary,status").split(/[,;]/).map((x) => x.trim()).filter(Boolean)) {
-    const ours = map[c.toLowerCase()] ?? trackers.flatMap((t) => t.fields).find((f) => fieldKey(f.name) === fieldKey(c) || f.key === fieldKey(c))?.name;
+    const name = CUSTOM[c.toLowerCase().replace(/^customfield_(\d+)$/, "cf[$1]")] ?? c;
+    const ours = map[c.toLowerCase()] ?? trackers.flatMap((t) => t.fields).find((f) => fieldKey(f.name) === fieldKey(name) || f.key === fieldKey(name))?.name;
     if (ours) { if (!show.includes(ours)) show.push(ours); } else dropped.push(c);
   }
   return { show: show.length ? show : ["key", "summary", "status"], dropped };

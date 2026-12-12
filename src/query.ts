@@ -352,9 +352,11 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
         throw new Error(`Unknown field “${c.field}”. Try tracker, space, status, resolution, type, priority, assignee, reporter, involves, commenter, labels, parent, key, text, summary, created, updated, resolved, due${custom.length ? `, or a tracker's field: ${custom.join(", ")}` : ""}.`);
       }
       if (f.type === "markdown") throw new Error(`${f.name} is long text; search it with text ~ "words"`);
-      if (missing) throw new Error(`${f.name} IS EMPTY can't be searched (FHIR's :missing can't tell one field's values from another's)`);
-      if (!eqLike) throw new Error(`${f.name} supports =, !=, IN, NOT IN`);
+      // Each field has its own token system. A system-only token matches any
+      // value for that field. :missing would test every custom field together.
       const sys = `${fieldSystem(f.key)}|`;
+      if (missing) return { params: [[missing === "true" ? "field:not" : "field", sys]], why: "IS EMPTY" };
+      if (!eqLike) throw new Error(`${f.name} supports =, !=, IN, NOT IN, IS EMPTY`);
       const vals = c.values.map((v) => (f.type === "date" ? relDate(v) : fieldToken(v)));
       const params: [string, string][] = neg ? vals.map((v) => ["field:not", `${sys}${v}`] as [string, string]) : [["field", vals.map((v) => `${sys}${v}`).join(",")]];
       return { params, why: `${f.name} (a tracker field)` };

@@ -41,7 +41,7 @@ const ISSUE_FIELDS: { name: string; hint: string; ops: string[] }[] = [
 export { ISSUE_FIELDS as FIELDS };
 /** The issue fields plus every tracker's custom fields (by key). */
 export function issueFields(trackers: Tracker[]): { name: string; hint: string; ops: string[] }[] {
-  return [...ISSUE_FIELDS, ...[...queryFields(trackers).values()].filter((f) => f.type !== "markdown").map((f) => ({ name: f.key, hint: `${f.name} (tracker field)`, ops: ["=", "!=", "in", "not in"] }))];
+  return [...ISSUE_FIELDS, ...[...queryFields(trackers).values()].filter((f) => f.type !== "markdown").map((f) => ({ name: f.key, hint: `${f.name} (tracker field)`, ops: ["=", "!=", "in", "not in", "is EMPTY", "is not EMPTY"] }))];
 }
 const uniq = <T,>(xs: T[], key: (x: T) => string) => { const seen = new Set<string>(); return xs.filter((x) => (seen.has(key(x)) ? false : (seen.add(key(x)), true))); };
 const ISSUE_ORDER_FIELDS = ["updated", "created", "priority", "status", "key", "summary", "type", "due"];

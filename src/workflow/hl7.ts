@@ -54,6 +54,7 @@ export const HL7_FIELDS: FieldSet = {
     f("voteabstain", "Abstentions", "number"),
     f("votedate", "Vote Date", "date"),
     f("proposaltype", "Proposal Type", "choice"),
+    f("osgvoterrequirementmet", "OSGVoter Requirement Met", "choice", false, ["Yes", "No"]),
   ],
 };
 const F = Object.fromEntries(HL7_FIELDS.fields.map((x) => [x.key, x])) as Record<string, FieldDef>;

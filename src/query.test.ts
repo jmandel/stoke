@@ -51,7 +51,6 @@ test("custom fields: by key or by name, on the field token", () => {
   expect(dec(compileQuery(`"Work Group" = fhir-i`, ctx).query)).toBe(`Task?field=${sys}fhir-i&_sort=-modified`);
   expect(dec(compileQuery(`tracker = FHIR AND workgroup = "FHIR Infrastructure" AND status != Published`, ctx).query))
     .toBe(`Task?tracker=Basic/tr-fhir&field=${sys}fhir-infrastructure&business-status:not=${CS_STATE}|published&_sort=-modified`);
-  expect(() => compileQuery(`workgroup is EMPTY`, ctx)).toThrow(/can't be searched/);
   expect(() => compileQuery(`colour = red`, ctx)).toThrow(/a tracker's field: workgroup, specification/);
 });
 
@@ -75,4 +74,12 @@ test("OR: the branches' ids are merged by one search sent as POST Task/_search, 
   expect(posted[0][0]).toBe("Task");
   expect(new URLSearchParams(posted[0][1]).get("_id")!.split(",").length).toBe(600);
   expect(new URLSearchParams(posted[0][1]).get("_count")).toBe("50");
+});
+
+test("field presence scopes the token to a single custom field's system", () => {
+  const token = NS + "/field/workgroup|";
+  expect(dec(compileQuery("workgroup is empty", ctx).query)).toBe(`Task?field:not=${token}&_sort=-modified`);
+  expect(dec(compileQuery("workgroup is not empty", ctx).query)).toBe(`Task?field=${token}&_sort=-modified`);
+  expect(compileQuery("workgroup is empty OR workgroup = CDS", ctx).branches?.map(dec))
+    .toEqual([`Task?field:not=${token}`, `Task?field=${token}cds`]);
 });

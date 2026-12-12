@@ -151,3 +151,9 @@ describe("HTA", () => {
     expect(endDiff(simulate(hpl, plan, { ...ctx, trackerId: "tracker-hta" }, "2026-12-12").result, f)).toEqual([]);
   });
 });
+
+test("UP voter requirement keeps explicit No distinct from no answer", () => {
+  const proposal = { ...base, key: "UP-1", project: "UP", status: "Consensus Review", updated_at: base.created_at };
+  expect(factsOf(proposal, people, md).end.fields.osgvoterrequirementmet).toBeUndefined();
+  expect(factsOf({ ...proposal, osg_voter_requirement_met: ["No"] }, people, md).end.fields.osgvoterrequirementmet).toEqual(["No"]);
+});

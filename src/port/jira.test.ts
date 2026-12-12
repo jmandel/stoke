@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { jiraToMarkdown } from "./jira";
 import { jqlColumns, translateJql } from "./jql";
+import { UTG } from "../workflow/hl7";
 import type { Tracker } from "../model";
 
 describe("Jira markup", () => {
@@ -66,5 +67,38 @@ describe("JQL", () => {
   test("columns", () => {
     expect(jqlColumns("key,summary,type,created,updated,due,assignee,reporter,priority,status,resolution", [FHIR]).show).toEqual(["key", "summary", "type", "created", "updated", "due", "assignee", "reporter", "priority", "status", "resolution"]);
     expect(jqlColumns("key,summary,Work Group,customfield_99", [FHIR])).toEqual({ show: ["key", "summary", "Work Group"], dropped: ["customfield_99"] });
+  });
+});
+
+test("Jira category, work group codes, and issue order follow the mirrored tracker", () => {
+  expect(ok('cf[11400] = "[brr]" AND statusCategory != Done ORDER BY issue').query)
+    .toBe('workgroup = "Biomedical Research & Regulation" AND done = false');
+  expect(ok('statusCategory = Done ORDER BY issuekey DESC').order).toBe("ORDER BY key DESC");
+  expect(ok('cf[11400] = "FHIR Infrastructure [fhir-i]"').query).toBe('workgroup = "FHIR Infrastructure"');
+  expect(jqlColumns("key,customfield_11400,cf[11402]", [FHIR]).show).toEqual(["key", "Work Group", "Grouping"]);
+  expect(translateJql("statusCategory = New", ctx)).toHaveProperty("error");
+});
+
+test("Jira negative field tests exclude missing values unless explicitly requested", () => {
+  expect(ok('Grouping NOT IN(Block, "Alpha (beta)") OR Grouping IS EMPTY').query)
+    .toBe('(grouping IS NOT EMPTY AND grouping NOT IN (Block, "Alpha (beta)")) OR grouping IS EMPTY');
+  expect(translateJql("Grouping in unknownFunction()", ctx)).toHaveProperty("error");
+});
+
+test("a standalone saved filter contributes its sort unless explicitly overridden", () => {
+  const local = { ...ctx, filter: () => "project = FHIR ORDER BY issue DESC" };
+  expect(translateJql("filter=1", local)).toMatchObject({ order: "ORDER BY key DESC" });
+  expect(translateJql("filter=1 ORDER BY updated", local)).toMatchObject({ order: "ORDER BY updated" });
+});
+
+test("UP consensus review retains unanswered and negative voter checks and reports unsupported sorting", () => {
+  const up = { ...FHIR, key: "UP", fields: UTG.fieldSet.fields, states: UTG.workflow.states };
+  const result = translateJql("filter = 14287", {
+    trackers: [up],
+    filter: () => 'project = UP AND status = Consensus-Review AND (cf[12600] IS EMPTY OR "OSGVoter Requirement Met" = No) ORDER BY "Proposal Type"',
+  });
+  expect(result).toMatchObject({
+    query: '(tracker = UP AND status = "Consensus Review" AND (osgvoterrequirementmet IS EMPTY OR osgvoterrequirementmet = No))',
+    dropped: ["ORDER BY Proposal Type"],
   });
 });

@@ -42,6 +42,7 @@ export const FIELD_PROPS: [string, string][] = [
   ["related_artifacts", "relatedartifacts"], ["related_pages", "relatedpages"], ["related_sections", "relatedsections"], ["related_url", "relatedurl"],
   ["selected_ballot", "selectedballot"], ["grouping", "grouping"], ["change_category", "changecategory"], ["change_impact", "changeimpact"],
   ["resolution_description", "resolutiondescription"], ["resolution_vote", "resolutionvote"], ["vote_date", "votedate"], ["proposal_type", "proposaltype"],
+  ["osg_voter_requirement_met", "osgvoterrequirementmet"],
 ];
 /** Jira's names for the fields, as a changelog item names them. */
 const FIELD_NAMES: Record<string, string> = {
@@ -49,6 +50,7 @@ const FIELD_NAMES: Record<string, string> = {
   "related artifact(s)": "relatedartifacts", "related page(s)": "relatedpages", "related section(s)": "relatedsections", "related url": "relatedurl",
   "selected ballot": "selectedballot", grouping: "grouping", "change category": "changecategory", "change impact": "changeimpact",
   "resolution description": "resolutiondescription", "resolution vote": "resolutionvote", "vote date": "votedate", "proposal type": "proposaltype",
+  "osgvoter requirement met": "osgvoterrequirementmet",
 };
 const PRIORITY: Record<string, Priority> = { highest: "stat", blocker: "stat", critical: "stat", high: "asap", major: "asap", medium: "urgent", low: "routine", lowest: "routine", minor: "routine", trivial: "routine" };
 export const fhirTime = (t?: string | null) => (t ? new Date(t.replace(/([+-]\d{2})(\d{2})$/, "$1:$2")).toISOString() : undefined);
