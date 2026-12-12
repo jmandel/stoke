@@ -181,7 +181,7 @@ function keyDateItem(d: KeyDate) {
 }
 
 /** The event page's track list: an ordinary live list of the pages made from the track template. */
-export const TRACK_LIST = "```pages\nfrom template \"Track page\"\nshow title, Leads, Kickoff, count(responses where space = row.space) as Sign-ups\n```";
+export const TRACK_LIST = "```pages\nfrom template \"Track page\"\nshow title, Leads, Kickoff, count(responses where page = row) as Sign-ups\n```";
 
 export function eventSections(e: EventPage): Section[] {
   const dates = e.datesAsWritten ?? [dayText(e.start), e.end && e.end !== e.start ? dayText(e.end) : ""].filter(Boolean).join(" – ");

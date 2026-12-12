@@ -68,7 +68,7 @@ function computeTrack(group: any, home: { page?: Page; draft?: Page }, qrs: Ques
 }
 
 /** A small loader: data, error and a reload that keeps showing the old data meanwhile. */
-function useLoader<T>(key: string | undefined, load: () => Promise<T>) {
+export function useLoader<T>(key: string | undefined, load: () => Promise<T>) {
   const [state, setState] = useState<{ key?: string; data?: T; error?: string }>({});
   const [tick, setTick] = useState(0);
   useEffect(() => {

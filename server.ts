@@ -7,6 +7,7 @@ import {
   CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, TRACKERS_QUERY, basicToTracker, groupToSpace, issueToTask, joinTrackers, startState,
   addInvolved, commentPeople, involvedOf, practitionerToUser, taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
 } from "./src/model";
+import { reviewServer, reviewProtected } from "./src/review/server";
 import { ballotServer, ballotProtected } from "./src/ballot/server";
 import { workflowServer } from "./src/workflow/server";
 import { EXT_FORM, isPublic, ownerOf, versionNumber } from "./src/forms/model";
@@ -17,7 +18,7 @@ import { VIA_TYPES, basicToToken, formatScope, isTokenBasic, setVia, tokenState 
 import { liveEvents } from "./src/live/server";
 import { llmsFull, llmsShort } from "./src/agent/llms";
 import { formRoleOf, participationId, type FormRole } from "./src/connectathon/questionnaires";
-import { CAT_EXT_GROUP, spaceKindOf } from "./src/connectathon/model";
+import { eventPageOf, CAT_EXT_GROUP, spaceKindOf } from "./src/connectathon/model";
 import { participationFromPage } from "./src/connectathon/pages";
 import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, isDraft, isPageResource, pageTypeOf, publishedFrom, withNarrative } from "./src/wiki/model";
 import { LINEAGE_RE } from "./src/live/doc";
@@ -244,6 +245,7 @@ async function upstream(method: string, path: string, body?: any) {
 // Writes without an account are refused (401), except creating a QuestionnaireResponse.
 interface Write {
   ballot?: boolean;
+  review?: boolean;
   method: "POST" | "PUT" | "DELETE"; type: string; id?: string; resource?: any; ifMatch?: string; ifNoneExist?: string; fullUrl?: string; current?: any;
   /** A PATCH: applied to `current` to make `resource` (the write is then a PUT of the result). */
   patch?: Patch;
@@ -725,9 +727,10 @@ const RULES: Record<string, Rule> = {
     for (const k of Object.keys(r)) delete r[k];
     Object.assign(r, stamped);
     // Publishing a track's home page: its sign-up form follows the page's roles and scenarios.
-    if (w.publishing && category(r).includes('|home"') && spaceKindOf(g) === "track") {
-      const q = await read(`Questionnaire/${participationId(g.id)}`);
-      const gen = participationFromPage(g.id, compositionToPage(r));
+    const trackId = eventPageOf(cur) ? cur.id : category(r).includes('|home"') && spaceKindOf(g) === "track" ? g.id : undefined;
+    if (w.publishing && trackId) {
+      const q = await read(`Questionnaire/${participationId(trackId)}`);
+      const gen = participationFromPage(trackId, compositionToPage(r));
       if (q && (JSON.stringify(q.item) !== JSON.stringify(gen.item) || q.title !== gen.title)) {
         const { meta: _m, ...rest } = q;
         extra.push({ resource: { ...rest, title: gen.title, name: gen.name, description: gen.description, item: gen.item }, request: { method: "PUT", url: `Questionnaire/${q.id}`, ifMatch: `W/"${q.meta.versionId}"` }, activity: "UPDATE" });
@@ -785,6 +788,11 @@ const RULES: Record<string, Rule> = {
       r.author = who ? { reference: `Practitioner/${who}` } : { display: "Anonymous" };
       r.extension = (r.extension || []).filter((e: any) => e.url !== EXT_FORM.responseIssue);
     }
+    if (role === "participation") {
+      const ref = r.subject?.reference ?? "";
+      const id = refId(ref,"Composition") || refId(ref,"Group");
+      if (!id || participationId(id) !== form.id || !(await readCached(ref))) throw new Denied(422,"Sign up on the track this form belongs to","invalid");
+    }
     if (!r.extension.length) delete r.extension;
     r.authored = new Date().toISOString();
     const ref = w.method === "POST" ? w.fullUrl! : `QuestionnaireResponse/${w.id}`;
@@ -800,6 +808,7 @@ async function check(w: Write, who: string | undefined, all: Write[], extra: Ext
   if (!rule) throw new Denied(403, `${w.type} is read-only in Stoke (writable: ${Object.keys(RULES).join(", ")})`);
   if (!who && !(w.type === "QuestionnaireResponse" && w.method === "POST")) throw new Denied(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before making changes", "login");
   if (w.patch || w.restoreFrom) await computeResult(w);
+  if (!w.review && (reviewProtected(w.current) || reviewProtected(w.resource))) throw new Denied(403, "Use the review controls for these records");
   if (!w.ballot && (ballotProtected(w.current) || ballotProtected(w.resource))) throw new Denied(403, "Use the ballot controls for these records");
   if (w.method !== "DELETE") {
     if (w.resource?.resourceType !== w.type) throw new Denied(400, `${w.method} ${w.type} needs a ${w.type} resource in the body`, "invalid");
@@ -919,6 +928,10 @@ const agents = agentAuth({
 });
 
 /** Workflows (src/workflow/server.ts): trackers joined with their workflow and field set, the rules for them, and $transition, $create, $populate, $update-workflow. */
+const reviews = reviewServer({
+  read, send: (writes, p) => send(writes as Write[], p as Principal, false),
+  deny: (status, message) => new Denied(status, message),
+});
 const ballots = ballotServer({
   read, send: (writes, p) => send(writes as Write[], p as Principal, false),
   deny: (status, message) => new Denied(status, message),
@@ -1180,10 +1193,16 @@ function cacheWrites(tx: any, res: any, checked: Write[]) {
  * publisher and everyone who wrote the draft since the page's last version (from the draft's
  * Provenance). Answers with the page.
  */
-async function publish(pageId: string, ifMatch: string | undefined, p: Principal): Promise<Response> {
+async function publish(pageId: string, ifMatch: string | undefined, p: Principal, headers: Headers): Promise<Response> {
   if (!p.practitioner) throw new Denied(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before publishing", "login");
   const page = await read(`Composition/${pageId}`);
   if (!page || !isPageResource(page) || isDraft(page)) throw new Denied(404, `Composition/${pageId} is not a wiki page`, "not-found");
+  const expected = headers.get("X-Stoke-Page-Version");
+  if (expected && expected !== page.meta?.versionId) throw new Denied(409,"The published page changed. Review the latest version before publishing.","conflict");
+  let summary: string;
+  try { summary = decodeURIComponent(headers.get("X-Stoke-Change-Summary") ?? "").trim(); }
+  catch { throw new Denied(400,"Invalid change summary encoding","invalid"); }
+  if (summary.length > 240) throw new Denied(422,"Change summary exceeds 240 characters","invalid");
   const draft = await read(`Composition/${draftIdOf(pageId)}`);
   if (!draft) throw new Denied(409, `Composition/${pageId} has no draft to publish (write Composition/${draftIdOf(pageId)} first)`, "conflict");
   const v = ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? ifMatch;
@@ -1194,7 +1213,7 @@ async function publish(pageId: string, ifMatch: string | undefined, p: Principal
   const provs = await readAll(`Provenance?target=Composition/${draft.id}&recorded=gt${encodeURIComponent(since)}&_elements=agent&_count=1000`);
   const contributors = [...new Set(provs.flatMap((r: any) => (r.agent || []).map((a: any) => refId(a.who?.reference, "Practitioner"))).filter(Boolean))] as string[];
   const res = await send([
-    { method: "PUT", type: "Composition", id: pageId, resource: publishedFrom(page, draft, p.practitioner), ifMatch: `W/"${page.meta.versionId}"`, publishing: { contributors, draft: `Composition/${draft.id}/_history/${draft.meta.versionId}` } },
+    { method: "PUT", type: "Composition", id: pageId, resource: publishedFrom(page, draft, p.practitioner, undefined, summary), ifMatch: `W/"${page.meta.versionId}"`, publishing: { contributors, draft: `Composition/${draft.id}/_history/${draft.meta.versionId}` } },
   ], p, true);
   if (res.ok) {
     live.docs.published(`Composition/${draft.id}`); // co-editors count again from here
@@ -1577,7 +1596,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     // Publishing a page's draft (src/wiki/draft.ts): the proxy writes the page from the draft.
     const pub = req.method === "POST" && /^Composition\/([A-Za-z0-9.-]{1,64})\/\$publish$/.exec(path);
     if (pub) {
-      try { return await publish(pub[1], req.headers.get("if-match") ?? undefined, p); } catch (e) {
+      try { return await publish(pub[1], req.headers.get("if-match") ?? undefined, p, req.headers); } catch (e) {
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         console.error("publish refused after an error:", (e as Error)?.message);
         if (upstreamDown(e)) { const r = refuse(503, "transient", "The FHIR server did not answer while the publish was checked; nothing was saved; try again in a few seconds"); r.headers.set("retry-after", "2"); return r; }
@@ -1585,9 +1604,10 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       }
     }
     // Workflows: transitions, creates, pre-filled forms, workflow changes that move issues (src/workflow/server.ts).
-    const wfOp = /^(?:Task\/([A-Za-z0-9.-]{1,64})\/\$(transition|populate)|Task\/\$(create|populate|ballot)|Basic\/([A-Za-z0-9.-]{1,64})\/\$(update-workflow))(?:\?.*)?$/.exec(path);
+    const wfOp = /^(?:Task\/([A-Za-z0-9.-]{1,64})\/\$(transition|populate)|Task\/\$(create|populate|ballot|review)|Basic\/([A-Za-z0-9.-]{1,64})\/\$(update-workflow))(?:\?.*)?$/.exec(path);
     if (req.method === "POST" && wfOp) {
       try {
+        if (wfOp[3] === "review") return await reviews.act(json, p);
         if (wfOp[3] === "ballot") return await ballots.act(json, p);
         if (wfOp[2] === "transition") return await workflows.transition(wfOp[1], json, p, req.headers.get("if-match") ?? undefined);
         if (wfOp[2] === "populate" || wfOp[3] === "populate") return await workflows.populate(wfOp[1], json ?? Object.fromEntries(url.searchParams), p);

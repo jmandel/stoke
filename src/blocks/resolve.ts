@@ -171,6 +171,7 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
     kind: "responses", resourceType: "QuestionnaireResponse", noun: "response", plural: "responses", free: "answer",
     fields: [
       { name: "form", hint: "Form, by name", ops: EQ, resolve: "form", param: eqParam("questionnaire") },
+      { name: "page", hint: "Page this response is about", ops: EQ, resolve: "page", param: eqParam("subject", (id) => `Composition/${id}`) },
       { name: "space", hint: "Space key (the response's subject or its form's space)", ops: EQ, resolve: "space" },
       { name: "author", hint: "Who answered", ops: EQ, resolve: "person", param: eqParam("author", (id) => `Practitioner/${id}`) },
       { name: "status", hint: "in-progress, completed, amended", ops: EQ, param: eqParam("status", (v) => v.toLowerCase()) },
@@ -512,11 +513,13 @@ function responseSources(qr: any, ctx: ResolveCtx, forms: any[]): Source[] {
         case undefined: return refs("response", [qr.id]);
         case "author": return refs("person", [author]);
         case "form": return url ? [{ type: "form", id: f?.id ?? url, url }] : [];
+        case "page": return refs("page", [qr.subject?.reference?.startsWith("Composition/") ? qr.subject.reference.slice(12) : undefined]);
         case "space": return refs("space", [qr.subject?.reference?.startsWith("Group/") ? qr.subject.reference.slice(6) : undefined]);
         default: return [];
       }
     },
     values(field) {
+      if (field === "page") return V([qr.subject?.reference?.startsWith("Composition/") ? qr.subject.reference.slice(12) : undefined]);
       if (field === "form") return V([url], { texts: [f?.title ?? ""] });
       if (field === "author") return V([author], { texts: [userName(ctx, author)] });
       if (field === "status") return V([qr.status]);
@@ -658,10 +661,10 @@ async function fetchSources(kind: EmbedKind, root: Node | null, ctx: ResolveCtx,
       params.push(`property=${vals.map((v, k) => `${enc(propSystem(propKey(c.field)))}|${enc(token(v, c.values[k]))}`).join(",")}`);
     }
   }
-  if (kind === "responses" && !params.some((p) => /^(questionnaire|author)=/.test(p))) {
+  if (kind === "responses" && !params.some((p) => /^(questionnaire|author|subject)=/.test(p))) {
     // Without a form or an author the search is every response on the server: narrow by space.
     const sp = tops.find((c) => c.field === "space" && isEq(c.op) && usable(c));
-    if (!sp) throw new Error("A responses list needs a form (form = \"Name\"), a space or an author");
+    if (!sp) throw new Error("A responses list needs a form (form = \"Name\"), a page, a space or an author");
     params.push(`subject=${resolved.get(sp)!.map((id) => `Group/${id}`).join(",")}`);
   }
   if (opts.sort) params.push(`_sort=${opts.sort}`);

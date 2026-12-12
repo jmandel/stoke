@@ -6,17 +6,9 @@
 //
 // Reads data/connectathon/{event,tracks,templates,smart-imaging}.json (gitignored; --data, or the
 // nearest data/connectathon above this script). Writes, with fixed ids and PUT:
-//   - per event: a "Track page" template (Composition/template-<event>-track, a wiki template in the
-//     event space, from templates.json) and the event's home page (Composition/page-<event>)
-//   - Group/cat44 (event); 26 track Groups (cat44-<slug>), each with its home page
-//     (Composition/page-<track>: a copy of the event's template filled with the Confluence content,
-//     from-template set) and a Participation (sign-up) form whose choices are the page's roles and scenarios
-//   - the demo accounts it writes as or for (u-importer, u-joshbot "jmandel-bot", u-lloydbot, u-you), only when missing
-//   - leads as Practitioners (cat-<name>; an existing gh-* Practitioner is reused only on an exact name match),
-//     added to their track Group as members with role lead
-//   - Group/smart-imaging-2027-01-track (SIA), a Connectathon 44 track that runs as its own virtual session on Jan 21
-//     2027: the drafted track page (a copy of the cat44 template), decision items D1-D10, GitHub issues #13/#22/#23 and their Dec 17 proposals as issues, and example
-//     sign-ups from the demo accounts (u-joshbot, u-lloydbot, u-you), each marked "Example data"
+//   - Group/cf-fhir hosts the event Composition and track pages (cf-<source page id>).
+//   - A template, one participation Questionnaire per track and leads as Practitioners.
+//   - A supplemental SMART Imaging example, its SIA tracker, test accounts and sign-ups.
 // Every record carries the import-source extension (source page, import date). A resource is written only if
 // it differs from what the server has; each write goes in a transaction with a Provenance by u-importer, so
 // running the import twice writes nothing the second time. Excluded as credentials: PIQI's API keys and the
@@ -29,15 +21,15 @@ import { EXT, fieldSetToBasic, issueToTask, joinTracker, trackerToBasic, workflo
 import { CONNECTATHON } from "../src/workflow/templates";
 import { responseFrom, slug, type Questionnaire, type QuestionnaireResponse } from "../src/forms/model";
 import {
-  CAT_EXT_GROUP, importSourceExt, leadMember, spaceKindCode, type ImportSource, type Lead, type Track,
+  TRACK_EVENT, TRACK_LEAD, CAT_EXT_GROUP, importSourceExt, type ImportSource, type Lead, type Track,
 } from "../src/connectathon/model";
 import { FORM_DATE } from "../src/connectathon/questionnaires";
-import { eventSections, homePage, participationFromPage, trackSections, trackTemplateId, trackTemplateSections } from "../src/connectathon/pages";
+import { eventSections, participationFromPage, trackSections, trackTemplateId, trackTemplateSections } from "../src/connectathon/pages";
 import { isTemplate, propsMarkdownOf, referencesOf, stampPage, templateIdOf } from "../src/blocks/stamp";
 import { propSchema } from "../src/blocks/properties";
 import { pageComposition } from "../src/wiki/model";
 import { stampNarrative } from "../src/narrative";
-import { assertNoCredentials, eventFromSource, smartImagingTrack, trackFromSource, trackKey, trackName } from "../src/connectathon/source";
+import { assertNoCredentials, eventFromSource, smartImagingTrack, trackFromSource, trackName } from "../src/connectathon/source";
 import { exampleParticipation } from "../src/connectathon/examples";
 
 // ---------- arguments ----------
@@ -103,32 +95,6 @@ function practitionerFor(l: Lead, track: string, page: { url: string; pageId: st
   return id;
 }
 
-const COLORS = { event: "#6E5DC6", track: "#1F845A" };
-function eventGroup(id: string, key: string, name: string, description: string, sourceUrl: string | undefined, s: Partial<ImportSource>) {
-  return {
-    resourceType: "Group", id,
-    extension: [
-      { url: EXT.projectDesc, valueMarkdown: description }, { url: EXT.projectColor, valueString: COLORS.event },
-      ...(sourceUrl ? [{ url: EXT.projectSource, valueUrl: sourceUrl }] : []), src(s),
-    ],
-    identifier: [{ system: SYS_SPACE_KEY, value: key }], type: "practitioner", actual: true, code: spaceKindCode("event"), name, member: [] as any[],
-  };
-}
-function trackGroup(id: string, key: string, name: string, eventId: string, t: Track, leads: string[], trackers: string[], sourceUrl: string | undefined, s: Partial<ImportSource>) {
-  return {
-    resourceType: "Group", id,
-    extension: [
-      ...(t.shortDescription ? [{ url: EXT.projectDesc, valueMarkdown: t.shortDescription }] : []), { url: EXT.projectColor, valueString: COLORS.track },
-      ...(sourceUrl ? [{ url: EXT.projectSource, valueUrl: sourceUrl }] : []),
-      ...(leads[0] ? [{ url: EXT.projectLead, valueReference: { reference: `Practitioner/${leads[0]}` } }] : []),
-      ...trackers.map((tr) => ({ url: EXT.spaceTracker, valueReference: { reference: `Basic/${tr}` } })),
-      { url: CAT_EXT_GROUP.partOfEvent, valueReference: { reference: `Group/${eventId}` } }, src(s),
-    ],
-    identifier: [{ system: SYS_SPACE_KEY, value: key }], type: "practitioner", actual: true, code: spaceKindCode("track"), name,
-    member: [...new Set(leads)].map(leadMember),
-  };
-}
-
 // ---------- writing ----------
 /** Drop empty strings, arrays and objects (FHIR does not allow them). */
 function clean(v: any): any {
@@ -176,7 +142,7 @@ function merge(r: any, cur: any) {
 }
 
 // --- pages ---
-const CAT = "cat44", SIA_TRACK = "smart-imaging-2027-01-track";
+const CAT = "cf-"+eventJson.confluencePageId, SPACE = "cf-fhir", SIA_TRACK = "smart-imaging-2027-01-track";
 const tplSource = { url: "https://confluence.hl7.org/spaces/FHIR/pages/498537691", note: `Built from templates.json (sources ${(templates.trackTemplate?.sources || []).join(", ")})` };
 const pages: any[] = [];
 const page = (c: any, s: Partial<ImportSource>) => { const r = withSource(c, s); pages.push(r); return r; };
@@ -190,7 +156,7 @@ const kickoffWindow = (() => {
 })();
 async function templateFor(eventId: string) {
   const id = trackTemplateId(eventId);
-  const t = page(pageComposition({ id, title: "Track page", space: eventId, type: "wiki-template", sections: trackTemplateSections(templates.trackTemplate, kickoffWindow), author: IMPORTER, date: FORM_DATE }), { ...tplSource, note: "Track page template (headings and hints from templates.json)" });
+  const t = page(pageComposition({ id, title: "Track page", space: SPACE, type: "wiki-template", sections: trackTemplateSections(templates.trackTemplate, kickoffWindow), author: IMPORTER, date: FORM_DATE }), { ...tplSource, note: "Track page template (headings and hints from templates.json)" });
   const cur = await req("GET", `Composition/${id}`);
   const v = cur.ok ? Number(cur.json.meta.versionId) : 0;
   tplVersion.set(eventId, cur.ok && (!OVERWRITE && editedInApp(cur.json) || sameContent(cur.json, clean(t))) ? v : v + 1);
@@ -202,39 +168,45 @@ const pageDate = (d?: string) => d ?? `${IMPORTED}T00:00:00Z`;
 assertNoCredentials(eventJson, "event.json");
 const cat44 = eventFromSource(eventJson);
 const catSrc = { url: eventJson.url, pageId: eventJson.confluencePageId, title: eventJson.confluenceTitle, lastEditedBy: eventJson.lastEditedBy, lastEdited: eventJson.lastEditedAt };
-const groups: any[] = [];
-groups.push(eventGroup(CAT, "CATXLIV", cat44.name, `${eventJson.dates?.asWritten}, ${eventJson.format}. Track index, key dates and dashboard for the ${tracksJson.tracks.length + 1} tracks.`, eventJson.url, catSrc));
-page(homePage(CAT, cat44.name, eventSections(cat44), { author: IMPORTER, date: pageDate() }), catSrc);
+const host = await req("GET", "Group/"+SPACE);
+const groups: any[] = [host.ok ? host.json : {
+  resourceType:"Group", id:SPACE, type:"practitioner", actual:true, name:"FHIR",
+  identifier:[{system:SYS_SPACE_KEY,value:"FHIR"}], extension:[{url:EXT.projectColor,valueString:"#156889"}],
+}];
+page(pageComposition({id:CAT, space:SPACE, title:cat44.name, sections:eventSections(cat44), author:IMPORTER, date:pageDate()}),catSrc);
 const catTemplate = await templateFor(CAT);
 
 const perTrackForms: Questionnaire[] = [];
 const responses: QuestionnaireResponse[] = [];
 const qrFields = (id: string, authored: string, author = IMPORTER) => ({ id, status: "completed" as const, authored, author: { reference: `Practitioner/${author}` } });
-const keys = new Set<string>();
+function trackPage(id:string,title:string,sections:any[],date:string,source:Partial<ImportSource>, leads:string[] = []) {
+  const c = pageComposition({id,title,sections,date,space:SPACE,parent:CAT,fromTemplate:catTemplate,author:IMPORTER});
+  c.extension.push({url:TRACK_EVENT,valueReference:{reference:"Composition/"+CAT}});
+  for(const lead of new Set(leads)) c.extension.push({url:TRACK_LEAD,valueReference:{reference:"Practitioner/"+lead}});
+  const q = participationFromPage(id,{title,sections});
+  for (const u of q.useContext ?? []) u.valueReference.reference = "Group/"+SPACE;
+  perTrackForms.push(withSource(q,{...source,note:"Generated from the track page's roles and scenarios"}));
+  return page(c,source);
+}
 for (const x of tracksJson.tracks) {
   assertNoCredentials(x, `track ${x.confluencePageId}`);
-  const [key, s] = trackKey(x);
-  if (keys.has(key)) throw new Error(`duplicate space key ${key}`);
-  keys.add(key);
-  const id = `${CAT}-${s}`;
+  const id = "cf-"+x.confluencePageId;
   const t = trackFromSource(x, templates);
   const src0 = { url: x.url, pageId: x.confluencePageId };
   const leads = t.leads.filter((l) => l.name.trim()).map((l) => practitionerFor(l, trackName(t.title), src0));
   const s0 = { url: x.url, pageId: x.confluencePageId, title: x.title, lastEditedBy: x.lastEditedBy, lastEdited: x.lastEditedAt };
-  groups.push(trackGroup(id, key, trackName(t.title), CAT, t, leads, [], x.url, s0));
-  const p = page(homePage(id, trackName(t.title), trackSections(t, { confluenceUrl: x.url }), { author: IMPORTER, date: pageDate(x.lastEditedAt), fromTemplate: catTemplate }), s0);
-  perTrackForms.push(withSource(participationFromPage(id, { title: p.title, sections: trackSections(t) }), { ...s0, note: "Generated from the track page's roles and scenarios" }));
+  trackPage(id, trackName(t.title), trackSections(t,{confluenceUrl:x.url}),pageDate(x.lastEditedAt),s0,leads);
 }
 
+// Additional example, separate from the 26 imported pages.
 // --- SMART Imaging Access (a Connectathon 44 track; its testing is a separate virtual session) ---
 assertNoCredentials(smart, "smart-imaging.json");
 const siaSrc = { url: "https://confluence.hl7.org/spaces/FHIRI/pages/513540505", pageId: "513540505", title: smart.name, note: "Drafted from smart-imaging.json (IG proposal 506659034, call notes 504660578-515408544)" };
 const siaTrack = smartImagingTrack(smart, eventJson.dates);
-const siaPage = page(homePage(SIA_TRACK, siaTrack.title, trackSections(siaTrack), { author: IMPORTER, date: pageDate(), fromTemplate: catTemplate }), siaSrc);
-const siaQPart = withSource(participationFromPage(SIA_TRACK, { title: siaPage.title, sections: trackSections(siaTrack) }), { ...siaSrc, note: "Generated from the drafted (proposed) roles and scenarios" });
-perTrackForms.push(siaQPart);
+trackPage(SIA_TRACK, siaTrack.title+" (example)",trackSections(siaTrack),pageDate(),siaSrc);
+const siaQPart = perTrackForms.at(-1)!;
 const example = (q: Questionnaire, e: { id: string; author: string; authored: string; values: any }) =>
-  withSource(responseFrom(q, e.values, { ...qrFields(e.id, e.authored, e.author), subject: { reference: `Group/${SIA_TRACK}` } }), { note: "Example data authored by a demo account (not a real sign-up)" });
+  withSource(responseFrom(q, e.values, { ...qrFields(e.id, e.authored, e.author), subject: { reference: `Composition/${SIA_TRACK}` } }), { note: "Example data authored by a demo account (not a real sign-up)" });
 for (const e of exampleParticipation()) responses.push(example(siaQPart, e));
 
 // Issues in the SMART Imaging track space: decision items, GitHub issues, Dec 17 proposals.
@@ -242,7 +214,7 @@ for (const e of exampleParticipation()) responses.push(example(siaQPart, e));
 const SIA_TRACKER = "tracker-sia";
 const issues: Issue[] = [];
 const issue = (n: number, f: Partial<Issue> & { summary: string; description: string; type: string; status: string; source?: string }): Issue => ({
-  id: `sia-${n}`, key: `SIA-${n}`, tracker: SIA_TRACKER, space: SIA_TRACK, done: false, priority: "urgent", labels: [], fields: {}, links: [],
+  id: `sia-${n}`, key: `SIA-${n}`, tracker: SIA_TRACKER, space: SPACE, done: false, priority: "urgent", labels: [], fields: {}, links: [],
   created: `${IMPORTED}T00:00:00Z`, updated: `${IMPORTED}T00:00:00Z`, reporter: IMPORTER, modifiedBy: IMPORTER, ...f,
 });
 const gh: any[] = smart.openTechnicalIssues?.github || [];
@@ -275,7 +247,8 @@ const definitions: any[] = [];
 for (const r of [fieldSetToBasic(CONNECTATHON.fieldSet), workflowToBasic(CONNECTATHON.workflow), ...CONNECTATHON.forms]) if (!(await req("GET", `${r.resourceType}/${r.id}`)).ok) definitions.push(r);
 const trackers = [...definitions, trackerToBasic(siaRecord)];
 const tasks = issues.map((i) => withSource(issueToTask(i, siaTracker), i.source ? { url: i.source } : { note: "smart-imaging.json decision items" }));
-groups.push(trackGroup(SIA_TRACK, "SIA", "SMART Imaging Access", CAT, siaTrack, [], [SIA_TRACKER], undefined, siaSrc));
+if (!groups[0].extension?.some((e:any)=>e.url===EXT.spaceTracker && e.valueReference?.reference==="Basic/"+SIA_TRACKER))
+  (groups[0].extension ??= []).push({url:EXT.spaceTracker,valueReference:{reference:"Basic/"+SIA_TRACKER}});
 
 // Practitioners last-minute: source = first track page they lead; note lists their tracks.
 // Page blocks (src/blocks/stamp.ts): each page's properties (typed by its template's declarations),

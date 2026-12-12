@@ -10,7 +10,8 @@ import {
   basicToWorkflow, type Workflow,
 } from "../src/model";
 import { CS_LAUNCH } from "../src/workflow/forms";
-import { CAT_EXT_GROUP, CS_SPACE_KIND } from "../src/connectathon/model";
+import { PIN } from "../src/preferenceModel";
+import { TRACK_EVENT, TRACK_LEAD, CAT_EXT_GROUP, CS_SPACE_KIND } from "../src/connectathon/model";
 import { CAT_EXT } from "../src/connectathon/questionnaires";
 import { EXT_FORM } from "../src/forms/model";
 import { CS_WIKI, EXT_PAGE, SECTION_CODES } from "../src/wiki/model";
@@ -96,6 +97,7 @@ const fragment = (cs: any) => ({ ...cs, content: "fragment" });
 const codeSystems = [
   // Spaces were Basic resources with code "project" until Dec 2026; they are Groups now.
   codeSystem(CS_KIND, "Kind of Basic resource", "What a Basic resource represents in Stoke, in Basic.code.", [
+    { code: "workspace-preferences", display: "Workspace preferences", definition: "Personal settings for the practitioner in Basic.author." },
     { code: "sprint", display: "Sprint", definition: "A sprint: subject is the space's Group; extensions hold its state, period and goal." },
     { code: "filter", display: "Saved filter", definition: "A saved search: code.text is its name, author its owner, and the query extension its query text." },
     { code: "tracker", display: "Tracker", definition: "A tracker (what Jira calls a project): identifier is its key prefix (issue keys are <prefix>-<n>), code.text its name; extensions hold the key counter, the workflow and field set it uses, and for a mirror its source. Issues name it with issue-tracker; spaces list the ones they use with space-tracker." },
@@ -186,6 +188,9 @@ const defs: ExtDef[] = [
   { url: EXT_FORM.responseIssue, title: "Issue created from this response", description: "The issue (Task) that submitting this response created, for a form with the form-creates-issue mapping. Written only by the Stoke proxy, in the same transaction that creates the Task.", context: "QuestionnaireResponse", max: "1", type: "Reference", targets: ["Task"] },
   { url: EXT_FORM.request, title: "Form request answered", description: "The form request (a Task with code fill-form) this response answers. R4 QuestionnaireResponse.basedOn allows only CarePlan and ServiceRequest, so the link to the Task is this extension. Submitting the response moves the Task to Done.", context: "QuestionnaireResponse", max: "1", type: "Reference", targets: ["Task"] },
   // Connectathon (docs/connectathon-design.md).
+  { url: PIN, title:"Workspace pin",description:"A destination pinned to the personal home page.",context:"Basic",max:"*",type:"string" },
+  { url: TRACK_EVENT,title:"Track event",description:"The event page of this track, independent of its location in the tree.",context:"Composition",max:"1",type:"Reference",targets:["Composition"] },
+  { url: TRACK_LEAD,title:"Track lead",description:"A lead of the Connectathon track.",context:"Composition",max:"*",type:"Reference",targets:["Practitioner"] },
   { url: CAT_EXT_GROUP.partOfEvent, title: "Part of event", description: "On a track's Group: the event (a Group with space-kind event) the track belongs to.", context: "Group", max: "1", type: "Reference", targets: ["Group"] },
   { url: CAT_EXT_GROUP.memberRole, title: "Member role", description: "A member's role in the space, e.g. lead for a connectathon track lead.", context: "Group.member", max: "*", type: "code", binding: CS_MEMBER_ROLE },
   { url: CAT_EXT_GROUP.organizationName, title: "Organization name", description: "The person's organization as written on the source page (a connectathon lead).", context: "Practitioner", max: "1", type: "string" },

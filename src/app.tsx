@@ -18,6 +18,7 @@ import { IssueModal, IssuePage } from "./views/Issue";
 import { TransitionDialogHost } from "./views/TransitionDialog";
 import { WorkflowPage, WorkflowsPage } from "./views/WorkflowPage";
 import { FormFill } from "./forms/Fill";
+import { Reviews } from "./review/Reviews";
 import { Home, Inbox, Directory, useRecentWork } from "./views/Home";
 import { spaceHome, spaceSections, spaceTabUrl, trackerUrl } from "./views/common";
 import { PageTree, SpaceShortcuts } from "./wiki/outline";
@@ -126,6 +127,7 @@ function App() {
   if (!loaded || redirect) page = <div className="center-fill"><Spinner /></div>;
   else if (path === "/") page = <Home />;
   else if (path === "/spaces" || path === "/issues/trackers") page = <Directory trackers={mode === "issues"} />;
+  else if (path === "/reviews") page = <Reviews />;
   else if (path === "/inbox") page = <Inbox />;
   else if (match("/browse/:key", path)) page = <IssuePage issueKey={match("/browse/:key", path)!.key} />;
   else if (path === "/issues") page = <SearchView />;
@@ -277,6 +279,7 @@ function NavLinks({ mode, path, spaceKey, trackerKey, pageId }: NavProps) {
     <>
       {item("/", "home", "Home")}
       {item("/inbox", "inbox", "Inbox")}
+      {item("/reviews", "check", "Reviews")}
       {mode === "pages" ? <>
         <div className="side-section"><Link to="/spaces">All spaces</Link></div>
         <nav className="side-spaces" aria-label="Spaces">

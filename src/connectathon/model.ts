@@ -18,6 +18,9 @@ import { PP } from "./questionnaires";
 
 export const CS_SPACE_KIND = `${NS}/CodeSystem/space-kind`;
 export type SpaceKind = "event" | "track";
+export const TRACK_EVENT = NS + "/StructureDefinition/track-event";
+export const TRACK_LEAD = NS + "/StructureDefinition/track-lead";
+export const eventPageOf = (c:any):string|undefined => c?.extension?.find((e:any)=>e.url===TRACK_EVENT)?.valueReference?.reference;
 export const CAT_EXT_GROUP = {
   /** On a track Group: valueReference -> the event Group it belongs to. */
   partOfEvent: `${NS}/StructureDefinition/part-of-event`,

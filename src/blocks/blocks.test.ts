@@ -368,6 +368,25 @@ describe("live lists: count columns", () => {
     const byTitle = new Map(r.rows.map((x) => [x.cells.title.text, x.cells["count:1"].text]));
     expect(many.every((f, n) => byTitle.get(f.title) === String(n % 3))).toBe(true);
   });
+  test("responses grouped by page use a single search even with a shared space", async () => {
+    const paths:string[] = [];
+    const base = io(paths);
+    const r = await resolveEmbed(embed('```pages\nfrom template "Track page"\nshow title, count(responses where page = row) as Sign-ups\n```'),ctx,{
+      async get(path:string) {
+        if (path.startsWith("QuestionnaireResponse?")) {
+          paths.push(path);
+          return {entry:qrs.map((qr,i)=>({resource:{...qr,subject:{reference:i===1?"Composition/t2":"Composition/t1"}}}))};
+        }
+        const bundle = await base.get(path);
+        if (path.startsWith("Composition?")) return {...bundle,entry:bundle.entry?.map((e:any)=>({resource:{...e.resource,subject:{reference:"Group/shared"}}}))};
+        return bundle;
+      }
+    });
+    expect(r.notes).toEqual([]);
+    expect(r.rows.map(row=>row.cells["count:1"].text).sort()).toEqual(["1","2"]);
+    expect(paths.filter(p=>p.startsWith("QuestionnaireResponse?"))).toHaveLength(1);
+    expect(paths.join(" ")).toContain("subject=Composition/t");
+  });
   test("sign-ups per track: one search for the whole list, grouped by row; sortable; in CSV", async () => {
     const log: string[] = [];
     const r = await resolveEmbed(embed('```pages\nfrom template "Track page"\nORDER BY Sign-ups DESC\nshow title, count(responses where space = row.space) as Sign-ups\n```'), ctx, io(log));

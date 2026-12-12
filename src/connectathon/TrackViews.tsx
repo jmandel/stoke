@@ -28,17 +28,18 @@ export function WithTrack({ space, children }: { space: Space; children: (t: Tra
   return <>{children(data, reload)}</>;
 }
 
-/** Sign up a system: the track's participation form, subject = the track Group. */
-export function SignUpDialog({ t, onClose, onDone, response }: { t: TrackBundle; onClose: () => void; onDone: () => void; response?: QuestionnaireResponse }) {
+type Roster = Pick<TrackBundle, "participants"|"participationQrs"|"forms"|"page"|"event"> & {group?:any};
+/** Page-based tracks use the same roster as legacy Group sign-ups. */
+export function SignUpDialog({ t, onClose, onDone, response }: { t: Roster; onClose: () => void; onDone: () => void; response?: QuestionnaireResponse }) {
   const me = useStore((s) => s.me);
   const q = t.forms.participation;
   return (
-    <Modal onClose={onClose} label={`Sign up for ${t.group.name}`} width={760}>
-      <div className="modal-head"><h2>{response ? "Edit sign-up" : `Sign up for ${t.group.name}`}</h2><button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
+    <Modal onClose={onClose} label={`Sign up for ${t.group?.name ?? t.page?.title}`} width={760}>
+      <div className="modal-head"><h2>{response ? "Edit sign-up" : `Sign up for ${t.group?.name ?? t.page?.title}`}</h2><button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
       <div className="modal-body">
         <p className="muted small">One response per system. Everyone in the space can see it, so leave credentials out.</p>
         {!q ? <p className="ff-notice error">This track has no participation form yet.</p> : (
-          <FormFill questionnaire={q} response={response} author={me} subject={`Group/${t.group.id}`} hideHeader allowDraft={false}
+          <FormFill questionnaire={q} response={response} author={me} subject={t.group ? `Group/${t.group.id}` : `Composition/${t.page!.id}`} hideHeader allowDraft={false}
             onSaved={(qr) => { if (qr.status !== "in-progress") { toast(response ? "Sign-up updated" : "Signed up", "success"); onDone(); } }} onCancel={onClose} />
         )}
       </div>
@@ -153,7 +154,7 @@ export function TrackParticipants({ space }: { space: Space }) {
  * and the roles each plays underneath), people from the same organization grouped under it, and
  * a "Testing as" filter ("who brings an Imaging FHIR Server?").
  */
-function Participants({ space, t, reload }: { space: Space; t: TrackBundle; reload: () => void }) {
+export function Participants({ space, t, reload }: { space?: Space; t: Roster; reload: () => void }) {
   const me = useStore((s) => s.me);
   const users = useStore((s) => s.users);
   const [dialog, setDialog] = useState<{ response?: QuestionnaireResponse } | null>(null);
@@ -194,7 +195,7 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
 
   return (
     <div className="page w-list cat-page-simple">
-      <TrackHead space={space} event={t.event} current="participants" t={t} title={space.name} />
+      {space && <TrackHead space={space} event={t.event} current="participants" t={t as TrackBundle} title={space.name} />}
       <div className="cat-prose">
         <div className="cat-signup">
           <button className="btn btn-primary" onClick={signUp}>Sign up</button>

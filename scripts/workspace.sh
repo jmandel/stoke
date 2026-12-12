@@ -34,12 +34,20 @@ case "${1:-}" in
     bootstrap
     out=$(mktemp -d "$TMPDIR/seed.XXXXXX")
     echo "Local seed log directory: $out"
+    if curl -fsS --noproxy '*' "$hapi/Group/cf-fhir" -o /dev/null 2>/dev/null; then
+      echo 'Already seeded. Use reset-demo-only for a fresh disposable instance.' >&2
+      exit 1
+    fi
     bun scripts/conformance.ts "$hapi"
     bun scripts/migrate-workflows.ts "$hapi"
     bun scripts/import-connectathon.ts "$hapi" --data "$event"
     bun "$data/../confluence/export-port.ts" --db "$data/confluence/data.db" --out "$out/port" --space FHIRI,FMG
     bun scripts/port-confluence.ts "$hapi" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages.json"
     bun scripts/mirror-jira.ts "$hapi" --db "$data/jira/jira.db" --projects FHIR,HTA,UP,PSS --mode bulk
+    # Resolve page links after the complete set of tracker keys and accounts is known.
+    bun scripts/port-confluence.ts "$hapi" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages-linked.json"
+    bun scripts/seed-ballot.ts
+    bun scripts/seed-review.ts
     ;;
   *) echo 'Usage: scripts/workspace.sh up|seed|serve|stop|reset-demo-only' >&2; exit 2 ;;
 esac
