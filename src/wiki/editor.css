@@ -1,32 +1,3 @@
-/* The source and visual surfaces share the editor, its scrolling viewport and
-   native selection. Only the projection and the controls above it differ. */
-.wiki-edit .wiki-split.show-write { max-width: none; }
-.wiki-edit .wiki-pane-source { display: flex; flex-direction: column; }
-.wiki-edit .wiki-source { flex: 1; min-height: 0; }
-.wiki-edit .wiki-source .cm-editor { border-top-left-radius: 0; border-top-right-radius: 0; }
-.wr-tools {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 6px;
-  background: var(--bg-sunken); border: 1px solid var(--border-strong); border-bottom: 0;
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-}
-.wr-tools button, .wr-tools select, .wr-grid-tools button {
-  padding: 5px 7px; min-width: 30px; height: 30px; background: none; color: var(--text-subtle);
-  display: inline-flex; align-items: center; justify-content: center; border: none;
-  font: inherit; border-radius: 4px; cursor: pointer;
-}
-.wr-tools select { max-width: 126px; font-size: 13px; padding: 0 3px; }
-.wr-tools option, .wr-tools optgroup { background: var(--bg); color: var(--text); }
-.wr-tools button:hover, .wr-tools select:hover, .wr-grid-tools button:enabled:hover { background: var(--bg-hover); color: var(--text); }
-.wr-tools b, .wr-tools s { font-size: 16px; }
-.wr-tools i:not(.wr-sep) { font: bold italic 18px Georgia, serif; }
-.wr-tools .wr-sep { border-left: 1px solid var(--border-strong); height: 20px; margin: 0 4px; }
-.wr-visual .cm-content { margin: 0 auto; padding: 26px clamp(4px, 3vw, 40px) 90px; max-width: 960px; width: 100%; }
-.wr-visual .cm-line { font-size: 16px; line-height: 1.6; }
-.wr-visual .cm-line.wr-heading { font-weight: 650; line-height: 1.4; color: var(--text); letter-spacing: -.02em; }
-.wr-visual .wr-heading > span { font-size: inherit; }
-.wr-visual .wr-h1 { font-size: 28px; }
-.wr-visual .wr-h2 { font-size: 22px; }
-.wr-visual .wr-h3 { font-size: 18px; }
 .wr-visual .wr-quote { border-left: 3px solid var(--blue-border); background: var(--blue-subtle); }
 .wr-visual .wr-alert { color: var(--blue-strong); font-size: 12px; font-weight: 700; }
 .wr-visual .wr-bullet { padding-left: 5px; font-weight: 700; }
@@ -71,12 +42,6 @@
 .wr-dialog .btn-subtle { text-align: left; justify-content: flex-start; }
 .wr-dialog .error-text { overflow-wrap: anywhere; }
 .wr-dialog .modal-foot { flex-wrap: wrap; }
-@media (max-width: 700px) {
-  .wr-tools { flex-wrap: nowrap; overflow-x: auto; }
-  .wr-tools select { flex: none; }
-  .wr-visual .cm-content { padding: 16px 0 64px; }
-  .wr-tools .wr-sep { display: none; }
-}
 .wr-diff { white-space: pre-wrap; overflow-wrap: anywhere; padding: 16px; background: var(--bg-sunken); font-size: 14px; line-height: 1.5; border: 1px solid var(--border); border-radius: 6px; }
 .wr-diff del { background: var(--red-subtle); color: var(--red-strong); }
 .wr-diff ins { background: var(--green-subtle); color: var(--green-strong); }
@@ -84,3 +49,163 @@
 .wr-unpublished { padding: 12px; border-radius: 6px; background: var(--bg-sunken); margin: 12px 0; }
 .wr-unpublished summary { cursor: pointer; }
 .wr-unpublished div { padding: 4px 0; }
+
+/* A single sheet of paper. Match the title and text measure from drafting through publication. */
+.wr-paper {
+  container: writer / inline-size;
+  --measure: 800px;
+  --gutter: clamp(18px, 5vw, 64px);
+  --entry: clamp(28px, 4vh, 54px);
+  color: var(--ink); background: var(--paper);
+  width: 100%; min-width: 0;
+}
+.wr-paper svg.lucide { width: 16px; height: 16px; }
+.wr-bar, .wr-actions, .wr-path, .wr-save, .wr-byline, .wr-footer, .wr-footer [role=tablist], .wr-thread-title {
+  display: flex; align-items: center; gap: 6px;
+}
+.wr-bar {
+  min-height: 55px; padding: 10px clamp(12px, 2.3vw, 36px); gap: 14px;
+  justify-content: space-between; border-bottom: 1px solid var(--line); background: var(--paper);
+}
+.wr-path, .wr-byline, .wr-save { color: var(--muted); font-size: 13px; }
+.wr-path { min-width: 0; overflow: hidden; white-space: nowrap; font-weight: 500; }
+.wr-path a { text-overflow: ellipsis; overflow: hidden; color: inherit; }
+.wr-path a:first-child { flex: none; color: var(--ink); font: 12px var(--mono); }
+.wr-path svg.lucide { width: 13px; opacity: .7; }
+.wr-actions { gap: 4px; flex: none; flex-wrap: wrap; }
+.wr-actions .btn.mark-btn.btn-sm:not(.btn-primary) { background: transparent; border: none; box-shadow: none; }
+.wr-actions .btn.mark-btn.btn-sm:not(.btn-primary):hover { background: var(--wash); }
+.wr-button, .wr-footer [role=tab], .wr-tools button, .wr-tools select, .wr-grid-tools button {
+  display: inline-flex; gap: 6px; flex: none; align-items: center; justify-content: center;
+  font: 530 13px/18px var(--sans); color: var(--text-subtle); background: none; border: none;
+  padding: 6px 9px; border-radius: 5px; min-height: 32px; cursor: pointer; white-space: nowrap;
+  transition: color .14s, background .14s;
+}
+.wr-button:hover, .wr-footer [role=tab]:hover, .wr-tools :is(button, select):hover, .wr-grid-tools button:enabled:hover {
+  background: var(--bg-neutral); color: var(--ink); text-decoration: none;
+}
+.wr-button[aria-expanded=true] { color: var(--accent); background: var(--blue-subtle); }
+.wr-button.wr-primary { background: #d63b18; color: white; font-weight: 600; padding-inline: 13px; margin-left: 4px; }
+.wr-button.wr-primary:hover { background: #ba3011; }
+.wr-button.wr-primary:disabled { background: var(--bg-neutral); color: var(--muted); cursor: default; }
+.wr-reader { display: flex; align-items: start; }
+.wr-sheet {
+  flex: 1; min-width: 0; margin-inline: auto; padding: var(--entry) var(--gutter) 104px;
+  max-width: calc(var(--measure) + var(--gutter) * 2);
+}
+.wr-paper .wr-title {
+  display: block; width: 100%; padding: 0; margin: 0; color: var(--ink);
+  font: 690 clamp(26px, 4.2cqi, 38px)/1.16 var(--sans); letter-spacing: -.044em;
+  text-wrap: pretty; overflow-wrap: anywhere;
+}
+.wr-byline { margin: 17px 0 35px; gap: 8px 13px; font-size: 12.5px; flex-wrap: wrap; }
+.wr-byline strong { font-weight: 560; color: var(--ink); margin-left: -6px; }
+.wr-byline time + button { color: var(--muted); }
+.wr-unpublished-link { display: inline-flex; align-items: center; gap: 2px; }
+.wr-paper .wiki-page, .wr-paper .wiki-prose { max-width: none; min-width: 0; }
+.wr-paper .wiki-prose, .wr-paper .page-body .markdown, .wr-visual .cm-line {
+  color: var(--ink); font: 410 16px/1.68 var(--sans); letter-spacing: -.011em; overflow-wrap: anywhere;
+}
+.wr-paper .page-body :is(h1,h2,h3,h4), .wr-visual .cm-line.wr-heading {
+  font-weight: 655; line-height: 1.32; letter-spacing: -.032em; color: var(--ink);
+}
+.wr-paper .page-body h1, .wr-visual .wr-h1 { font-size: 28px; }
+.wr-paper .page-body h2, .wr-visual .wr-h2 { font-size: 23px; }
+.wr-paper .page-body h3, .wr-visual .wr-h3 { font-size: 19px; }
+.wr-paper .page-body :is(h1,h2,h3) { margin: 32px 0 12px; scroll-margin-top: calc(var(--topbar) + 24px); }
+.wr-paper .page-body :is(p,ul,ol) { margin-bottom: 14px; }
+.wr-paper .page-body .markdown table { width: 100%; font-size: 14px; }
+.wr-paper .page-body .markdown th { background: var(--wash); text-align: start; }
+.wr-paper .page-body .markdown :is(th, td) { border-color: var(--line); padding: 10px 12px; }
+.wr-paper .wiki-children { border-top: 1px solid var(--line); padding-top: 22px; margin: 40px 0; }
+.wr-paper .wiki-children h2, .wr-paper .wiki-outline-h { color: var(--muted); font: 11px var(--mono); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 12px; }
+.wr-paper .wiki-children a { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+.wr-paper .wiki-outline { margin-top: 34px; padding-left: 18px; }
+.wr-paper .wiki-outline li { margin-bottom: 9px; }
+.wr-paper .wiki-outline a:hover { color: var(--accent); }
+@container writer (min-width: 970px) {
+  .wr-sheet:has(.wiki-outline), .wr-sheet:has(.page-cols), .wr-sheet:has(.list-block) { max-width: calc(var(--measure) + var(--gutter) * 2 + 238px); }
+}
+@container writer (max-width: 969px) {
+  .wr-sheet .wiki-with-outline { display: block; }
+  .wr-sheet .wiki-outline { display: none; }
+}
+.wr-reader:has(#wr-thread:not([hidden])) .wiki-with-outline { display: block; }
+.wr-reader:has(#wr-thread:not([hidden])) .wiki-outline { display: none; }
+#wr-thread {
+  border-left: 1px solid var(--line); padding: 22px; flex: 0 0 clamp(348px, 31cqi, 430px); background: var(--paper);
+  position: sticky; top: var(--topbar); height: calc(100dvh - var(--topbar)); overflow: auto; outline: none;
+  animation: wr-thread-in .17s ease-out;
+}
+.wr-thread-title { justify-content: space-between; font-weight: 630; font-size: 17px; letter-spacing: -.023em; }
+#wr-thread .tabs { margin-top: 10px; }
+#wr-thread .comments { font-size: 13px; }
+#wr-thread .comment-new > .grow { min-width: 0; }
+#wr-thread .comment-new .row { flex-wrap: wrap; }
+@keyframes wr-thread-in { from { opacity: 0; transform: translateX(12px); } }
+@container writer (max-width: 920px) {
+  #wr-thread { position: fixed; right: 0; z-index: 25; width: min(100%, 410px); box-shadow: var(--shadow-overlay); }
+}
+
+/* Draft controls stay put when the visual, source and preview panes switch. */
+.wr-paper.wiki-edit { display: flex; flex-direction: column; height: calc(100dvh - var(--topbar)); min-height: 460px; }
+.wr-save { padding: 0 9px; font-size: 12px; white-space: nowrap; }
+.wr-save[data-coedit=offline] { color: var(--orange-strong); }
+.wr-paper .wiki-edit-note { padding: 8px var(--gutter); margin: 0; background: var(--orange-subtle); }
+.wr-paper .wiki-split { flex: 1; height: auto; min-height: 0; gap: 0; max-width: none; }
+.wr-paper .wiki-pane-source { display: flex; flex-direction: column; }
+.wr-tools {
+  display: flex; align-items: center; justify-content: safe center; gap: 2px;
+  flex: none; padding: 6px 10px; overflow-x: auto; scrollbar-width: thin;
+  border-bottom: 1px solid var(--line); background: var(--wash);
+}
+.wr-tools button { padding: 6px; min-width: 31px; }
+.wr-tools select { font-size: 12.5px; padding: 0 4px; width: 105px; }
+.wr-tools select[aria-label="Insert content"] { width: 78px; color: var(--accent); font-weight: 600; }
+.wr-tools option, .wr-tools optgroup { background: var(--paper); color: var(--ink); }
+.wr-tools .wr-sep { border-left: 1px solid var(--border-strong); height: 18px; margin: 0 5px; }
+.wr-paper .wr-title-input {
+  border: none; border-radius: 0; background: none; resize: none; field-sizing: content; flex: none; max-height: 20vh;
+  margin: var(--entry) auto 0; padding-bottom: 4px; width: min(var(--measure), 100% - 2 * var(--gutter));
+}
+.wr-paper .wr-title-input:focus { outline: none; box-shadow: inset 0 -1px var(--blue-border); }
+.wr-paper .wiki-source { flex: 1; min-height: 0; }
+.wr-paper .wiki-source .cm-editor { border: 0; border-radius: 0; outline: none; }
+.wr-paper .wiki-source .cm-content {
+  width: 100%; margin-inline: auto; padding: 20px 0 80px;
+  max-width: min(var(--measure) + 24px, 100% - 2 * var(--gutter) + 24px);
+}
+.wr-paper .wiki-source .cm-line { padding-inline: 12px; }
+.wr-paper .wiki-source:not(.wr-visual) .cm-line { font: 14px/1.65 var(--mono); }
+.wr-visual .wr-heading > span { font-size: inherit; }
+.wr-visual .cm-line:has(> br:only-child) { line-height: 16px; }
+.wr-visual .cm-line.wr-heading:not(:first-child) { padding-top: 12px; }
+.wr-visual .wr-quote { border-color: var(--accent); background: var(--wash); margin-inline: 12px; }
+.wr-visual .wr-block { background: var(--wash); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 4px; }
+.wr-visual .wr-block:hover { border-color: var(--accent); }
+.wr-visual .wr-block small { font-size: 12px; }
+.wr-grid-tools { opacity: 0; transition: opacity .15s; }
+.wr-grid:is(:focus-within,:hover) .wr-grid-tools { opacity: 1; }
+.wr-grid-tools button { font-size: 12px; min-height: 28px; padding: 4px 6px; }
+.wr-grid :is(th,td) { border-color: var(--line); }
+.wr-grid textarea { resize: none; }
+.wr-paper .wiki-pane-preview { padding: var(--entry) var(--gutter) 80px; border: 0; border-radius: 0; }
+.wr-paper .wiki-pane-preview > * { max-width: var(--measure); margin-inline: auto; }
+.wr-paper .wiki-pane-preview > .page-body { margin-top: 24px; }
+.wr-paper .show-both { --gutter: 30px; }
+.wr-paper .show-both .wiki-pane-preview { border-left: 1px solid var(--line); }
+.wr-footer { border-top: 1px solid var(--line); padding: 0 18px; gap: 12px; }
+.wr-footer [role=tab] { border-radius: 0; border-block: 2px solid transparent; padding: 10px 9px; font-size: 12px; color: var(--muted); }
+.wr-footer [aria-selected=true] { border-top-color: var(--accent); color: var(--accent); font-weight: 600; }
+.wr-count { margin-left: auto; font: 11px var(--mono); color: var(--muted); }
+@container writer (max-width: 710px) {
+  .wr-path { display: none; }
+  .wr-bar { padding: 6px 10px; min-height: 48px; }
+  .wr-actions { width: 100%; gap: 2px; justify-content: flex-end; }
+  .wr-save { margin-right: auto; padding: 0 3px; }
+  .wr-button, .wr-button.wr-primary { padding: 6px 8px; font-size: 12px; }
+  .wr-footer { padding-inline: 6px; justify-content: space-between; }
+  .wr-count { display: none; }
+  .wr-grid-tools { opacity: 1; }
+  .wr-paper .wiki-prose, .wr-paper .page-body .markdown, .wr-visual .cm-line:not(.wr-heading) { font-size: 15px; }
+}

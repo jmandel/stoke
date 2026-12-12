@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { EditorView } from "@codemirror/view";
 import { yUndoManagerKeymap } from "y-codemirror.next";
-import { Icon } from "../ui";
+import { Bold, Code, Image, IndentDecrease, IndentIncrease, Italic, Link2, List, ListChecks, ListOrdered, ListTree, PanelRight, Quote, Redo2, SquareCheck, Strikethrough, Table2, Undo2 } from "lucide-react";
 import { lineStyle, toggleInline } from "./format";
 import type { OpenPicker, Picker } from "./visual";
 
-export function Toolbar({ view, open }: { view: EditorView; open: OpenPicker }) {
+export function Toolbar({ view, open, aside }: { view: EditorView; open: OpenPicker; aside: () => void }) {
   const [heading, setHeading] = useState("");
   useEffect(() => {
     const update = () => {
@@ -24,32 +24,32 @@ export function Toolbar({ view, open }: { view: EditorView; open: OpenPicker }) 
   const line = (s: string) => () => view.dispatch(lineStyle(view.state, s));
   const pick = (kind: Picker) => () => open({ kind });
   const undo = (redo: boolean) => () => yUndoManagerKeymap.find((k) => k.key === (redo ? "Mod-y" : "Mod-z"))?.run?.(view);
-  const svg = (d: string) => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={d} /></svg>;
+
   return (
     <div className="wr-tools" role="group" aria-label="Page formatting">
-      {tool("Undo (Ctrl+Z)", svg("M5 2 2 5l3 3M2 5h7a4 4 0 0 1 0 8H6"), undo(false))}
-      {tool("Redo (Ctrl+Shift+Z)", svg("m11 2 3 3-3 3m3-3H7a4 4 0 0 0 0 8h3"), undo(true))}
+      {tool("Undo (Ctrl+Z)", <Undo2 />, undo(false))}
+      {tool("Redo (Ctrl+Shift+Z)", <Redo2 />, undo(true))}
       <i className="wr-sep" />
       <select aria-label="Text style" value={heading} onChange={(e) => { line(e.target.value)(); setHeading(e.target.value); view.focus(); }}>
         <option value="">Normal text</option>
         {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={"#".repeat(n) + " "}>Heading {n}</option>)}
       </select>
-      {tool("Bold (Ctrl+B)", <b>B</b>, format("**"))}
-      {tool("Italic (Ctrl+I)", <i>I</i>, format("*"))}
-      {tool("Strikethrough", <s>S</s>, format("~~"))}
-      {tool("Inline code", svg("M5 4 1 8l4 4m6-8 4 4-4 4M9 2 7 14"), format("`"))}
+      {tool("Bold (Ctrl+B)", <Bold />, format("**"))}
+      {tool("Italic (Ctrl+I)", <Italic />, format("*"))}
+      {tool("Strikethrough", <Strikethrough />, format("~~"))}
+      {tool("Inline code", <Code />, format("`"))}
       <i className="wr-sep" />
-      {tool("Bulleted list", <Icon name="list" />, line("- "))}
-      {tool("Numbered list", svg("M6 3h8M6 8h8M6 13h8M1 3l1-1v4M1 10c.5-1 2-1 2 0L1 13h2"), line("1. "))}
-      {tool("Checklist", svg("M2 2h12v12H2zM5 8l2 2 4-5"), line("- [ ] "))}
-      {tool("Indent", svg("M2 2h12M2 14h12M9 6h5M9 10h5M2 5l3 3-3 3"), line("indent"))}
-      {tool("Outdent", svg("M2 2h12M2 14h12M9 6h5M9 10h5M5 5 2 8l3 3"), line("outdent"))}
-      {tool("Quote", "❝", line("> "))}
+      {tool("Bulleted list", <List />, line("- "))}
+      {tool("Numbered list", <ListOrdered />, line("1. "))}
+      {tool("Checklist", <SquareCheck />, line("- [ ] "))}
+      {tool("Indent", <IndentIncrease />, line("indent"))}
+      {tool("Outdent", <IndentDecrease />, line("outdent"))}
+      {tool("Quote", <Quote />, line("> "))}
       <i className="wr-sep" />
-      {tool("Insert link (Ctrl+K)", <Icon name="link" />, pick("link"), true)}
-      {tool("Insert table", svg("M1 2h14v12H1zM1 6h14M1 10h14M6 6v8"), pick("table"), true)}
-      {tool("Insert image", svg("M1 2h14v12H1zM1 12l5-5 7 7M10 6h1v1h-1z"), pick("image"), true)}
-      {tool("Insert a live list", <Icon name="live" />, pick("list"), true)}
+      {tool("Insert link (Ctrl+K)", <Link2 />, pick("link"), true)}
+      {tool("Insert table", <Table2 />, pick("table"), true)}
+      {tool("Insert image", <Image />, pick("image"), true)}
+      {tool("Insert a live list", <ListChecks />, pick("list"), true)}
       <select aria-label="Insert content" value="" onChange={(e) => open({ kind: e.target.value as Picker })}>
         <option value="" disabled>+ Insert</option>
         <optgroup label="Work">
@@ -62,8 +62,9 @@ export function Toolbar({ view, open }: { view: EditorView; open: OpenPicker }) 
           <option value="callout">Callout</option><option value="warning">Warning</option><option value="code">Code block</option><option value="rule">Divider</option>
         </optgroup>
       </select>
-      <div className="grow" />
-      {tool("Document outline", <Icon name="menu" />, pick("outline"), true)}
+      <i className="wr-sep" />
+      {tool("Toggle side column (Ctrl+Alt+A)", <PanelRight />, aside)}
+      {tool("Document outline", <ListTree />, pick("outline"), true)}
     </div>
   );
 }

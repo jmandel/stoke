@@ -7,17 +7,20 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { Space } from "../model";
 import { Link, navigate, useLocation } from "../router";
 import { attempt, canWrite, requireAccount, toast, useStore } from "../store";
-import { Icon, Markdown, Modal, Spinner, fmtDate, timeAgo } from "../ui";
-import { DetailLayout } from "../views/kit/Detail";
+import { Avatar, Icon, Modal, Spinner, fmtDate, timeAgo } from "../ui";
+import { ChevronRight, CircleHelp, CloudCheck, CloudOff, CloudUpload, Ellipsis, FileText, Link2, MessageSquare, PenLine, X } from "lucide-react";
+import { MenuButton } from "../views/kit/Menu";
+import { FhirMenu } from "../views/kit/PageHeader";
+import { copyText } from "../agent/client";
 import { Activity } from "../views/kit/Activity";
 import { LinkedItems } from "../views/kit/Links";
-import { spaceHome, SpaceHead, SpacePath } from "../views/common";
+import { spaceHome } from "../views/common";
 import { usePageSpace } from "../forms/pages";
 import { useLive } from "../live/client";
 import { AgentMenu } from "../agent/AgentMenu";
 import { pageTarget } from "../agent/targets";
 import { eventSpaceOf, kindOfSpace } from "../connectathon/data";
-import { MarkdownSource, TOGGLE_ASIDE_EVENT } from "./Editor";
+import { MarkdownSource } from "./Editor";
 import { useScrollSync } from "./scrollSync";
 import { ancestorsOf, refreshOutline, useOutline, useTree } from "./outline";
 import { SpacePagesView } from "./PagesView";
@@ -140,12 +143,16 @@ export function PageView({ id, landing }: { id: string; landing?: Space }) {
 function CurrentPage({ id, landing }: { id: string; landing?: Space }) {
   const [page, setPage] = useState<Page | null>();
   const [draft, setDraft] = useState<Page>();
-  const [newFrom, setNewFrom] = useState(false);
+  const [newFrom, setNewFrom] = useState<"template" | "child">();
+  const history = useLocation().query.get("activity") === "history";
+  const [discussion, setDiscussion] = useState(history);
+  useEffect(() => { if (history) setDiscussion(true); }, [history]);
   const writable = useStore(canWrite);
   const spaces = useStore((s) => s.spaces);
   const names = useNames();
   const space = spaces.find((s) => s.id === page?.space);
   usePageSpace(space?.key);
+  useHere(page ? `Composition/${id}` : undefined, space?.key);
   const tree = useTree(page?.space);
   const load = () => {
     getPage(id).then((p) => {
@@ -172,11 +179,18 @@ function CurrentPage({ id, landing }: { id: string; landing?: Space }) {
       toast("Page deleted", "success"); refreshPages(); navigate(space ? spacePagesUrl(space.key) : "/");
     }
   };
-  const crumbs = <>
-    {space && <><SpacePath space={space} /><Link to={spacePagesUrl(space.key)}>{template ? "Templates" : "Pages"}</Link><span className="crumb-sep" aria-hidden>›</span></>}
-    {ancestors.map((a) => <React.Fragment key={a.id}><Link to={pageHref(a)}>{a.title}</Link><span className="crumb-sep" aria-hidden>›</span></React.Fragment>)}
-    <span>{page.title}</span>
-  </>;
+  const openNew = async (kind: "template" | "child") => { if (await requireAccount()) setNewFrom(kind); };
+  const unpublished = writable && draft && (draft.title.trim() !== page.title.trim() || sectionsToMarkdown(draft.sections) !== sectionsToMarkdown(page.sections));
+  const subject = `Composition/${page.id}`;
+  const copy = () => copyText(location.origin + pageHref(page)).then(() => toast("Link copied", "success"), () => toast("Could not copy the link", "error"));
+  const live = page.status !== "preliminary";
+  const removable = writable && !page.home && !children.length;
+  const nestable = live && !template && space;
+  const date = page.published ?? page.date;
+  const scrollToDiscussion = () => {
+    setDiscussion(!discussion);
+    if (!discussion) requestAnimationFrame(() => document.getElementById("wr-thread")?.focus({ preventScroll: true }));
+  };
   const main = page.status === "preliminary" ? (
     <div className="stack pad-v">
       <b>Not published yet</b>
@@ -185,17 +199,16 @@ function CurrentPage({ id, landing }: { id: string; landing?: Space }) {
     </div>
   ) : (
     <article className="wiki-page">
-      <p className="wiki-meta">
-        {template && <>Template · </>}<VersionsButton page={page} /> · 
-        {page.publishedBy ? `Published by ${names([page.publishedBy])}` : "Published"}{page.published || page.date ? ` · ${fmtDate((page.published ?? page.date)!.slice(0, 10))}` : ""}
-        {page.home && space && !landing && <> · Home page of <Link to={spaceHome(space.key)}>{space.name}</Link></>}
-        {landing && <> · <Link to={`/s/${landing.key}/pages`}>All pages</Link>{landing.trackers.length > 0 && <> · <SpaceIssuesLink space={landing} /></>}</>}
-      </p>
-      {writable && draft && (draft.title.trim() !== page.title.trim() || sectionsToMarkdown(draft.sections) !== sectionsToMarkdown(page.sections)) && (
-        <p className="wiki-meta wiki-draft-note">Unpublished changes · <Link to={editHref(page)}>Open the editor</Link></p>
-      )}
+      <div className="wr-byline">
+        {page.publishedBy && <><Avatar id={page.publishedBy} size={23} /><strong>{names([page.publishedBy])}</strong></>}
+        {date && <time dateTime={date}>Published {fmtDate(date.slice(0, 10))}</time>}
+        <VersionsButton page={page} />
+        {page.home && space && !landing && <Link to={spaceHome(space.key)}>Home of {space.name}</Link>}
+        {landing && <><Link to={spacePagesUrl(landing.key)}>All pages</Link>{landing.trackers.length > 0 && <SpaceIssuesLink space={landing} />}</>}
+        {unpublished && <Link className="wr-unpublished-link" to={editHref(page)}>Unpublished changes <ChevronRight /></Link>}
+      </div>
       {!template && <><ConnectathonPanel page={page} /><PageReview page={page} /></>}
-      {template && <p><button className="btn btn-sm" onClick={async () => { if (await requireAccount()) setNewFrom(true); }}>New page from this template</button></p>}
+      {template && <p><button className="btn btn-sm" onClick={() => openNew("template")}>New page from this template</button></p>}
       {props.length > 0 && <dl className="cat-facts wiki-props"><PropertyRows values={props} space={space?.key} /></dl>}
       <div className="wiki-with-outline">
         <PageBody markdown={body} page={page} space={space?.key} />
@@ -203,19 +216,44 @@ function CurrentPage({ id, landing }: { id: string; landing?: Space }) {
       </div>
       {children.length > 0 && (
         <nav className="wiki-children" aria-label="Pages under this one">
-          <h2 className="cat-h2">Pages under this one</h2>
-          <ul className="wiki-tree">{children.map((c) => <li key={c.id}><Link to={pageHref(c)}>{c.title}</Link></li>)}</ul>
+          <h2>Child pages</h2>
+          {children.map((c) => <Link key={c.id} to={pageHref(c)}><FileText />{c.title}</Link>)}
         </nav>
       )}
-      <LinkedItems target={`Composition/${page.id}`} writable={writable} />
-      <Activity kind={PAGE_KIND} target={`Composition/${page.id}`} version={page.versionId} space={space?.key} writable={writable} />
+      <LinkedItems target={subject} writable={writable} />
     </article>
   );
   return (
-    <div className="page issue-page">
-      <DetailLayout kind={PAGE_KIND} item={page} crumbs={crumbs} title={<h1 className="wiki-title">{page.title}</h1>} main={main} onEdit={edit} onDelete={writable && !page.home && !children.length ? remove : undefined}
-        agent={pageTarget({ page, draft, space: space ? { key: space.key, name: space.name } : undefined })} />
-      {newFrom && space && <NewPageDialog space={space} template={page} onClose={() => setNewFrom(false)} />}
+    <div className="wr-paper">
+      <header className="wr-bar">
+        <nav className="wr-path" aria-label="Location">
+          {space && <><Link to={spaceHome(space.key)}>{space.key}</Link><ChevronRight /><Link to={spacePagesUrl(space.key)}>{template ? "Templates" : "Pages"}</Link></>}
+          {ancestors.map((a) => <React.Fragment key={a.id}><ChevronRight /><Link title={a.title} to={pageHref(a)}>{a.title}</Link></React.Fragment>)}
+        </nav>
+        <div className="wr-actions">
+          <PresenceAvatars subject={subject} space={space?.key} />
+          <AgentMenu target={pageTarget({ page, draft, space: space ? { key: space.key, name: space.name } : undefined })} />
+          <FhirMenu request={subject} />
+          <button className="wr-button" title="Copy link" aria-label="Copy link" onClick={copy}><Link2 /></button>
+          {live && <button className="wr-button" aria-label="Comments" aria-expanded={discussion} aria-controls="wr-thread" title="Comments and history" onClick={scrollToDiscussion}><MessageSquare /></button>}
+          {live && <button className="wr-button wr-primary" onClick={edit}><PenLine />Edit</button>}
+          {(nestable || removable) && <MenuButton label="Page options" className="wr-button" items={[
+            ...(nestable ? [{ label: "New child page", run: () => openNew("child") }] : []),
+            ...(removable ? [{ label: "Delete page", danger: true, run: remove }] : []),
+          ]}><Ellipsis /></MenuButton>}
+        </div>
+      </header>
+      <div className="wr-reader">
+        <div className="wr-sheet">
+          <h1 className="wr-title">{page.title}</h1>
+          {main}
+        </div>
+        {live && <aside hidden={!discussion} tabIndex={-1} id="wr-thread" aria-label="Discussion" onKeyDown={(e) => { if (e.key === "Escape" && e.target === e.currentTarget) setDiscussion(false); }}>
+          <div className="wr-thread-title">Discussion<button className="wr-button" aria-label="Close discussion" onClick={() => setDiscussion(false)}><X /></button></div>
+          <Activity kind={PAGE_KIND} target={subject} version={page.versionId} space={space?.key} writable={writable} />
+        </aside>}
+      </div>
+      {newFrom && space && <NewPageDialog space={space} template={newFrom === "template" ? page : undefined} parent={newFrom === "child" ? page.id : undefined} onClose={() => setNewFrom(undefined)} />}
     </div>
   );
 }
@@ -318,25 +356,32 @@ export function PageEditor({ id }: { id: string }) {
     if (!confirm("Discard the unpublished changes? The draft goes back to the published page for everyone editing it.")) return;
     if (await attempt("Could not discard the draft", () => s.discard().then(() => true))) { toast("Draft discarded", "success"); navigate(back); }
   };
-  const editing = state.editors > 1 ? ` · ${state.editors} editing` : "";
-  const status = state.error ? `Not saved: ${state.error}`
-    : !state.online ? "Offline — your changes are kept on this device"
-    : state.saving || state.dirty ? `Unpublished changes · saving…${editing}`
-    : state.changed ? `Unpublished changes · saved${editing}` : s.page.status === "preliminary" ? `New draft · saved${editing}` : `No unpublished changes${editing}`;
+  const saving = state.saving || state.dirty;
+  const status = state.error ? "Not saved" : !state.online ? "Saved on this device" : saving ? "Saving…" : state.changed || s.page.status === "preliminary" ? "Draft saved" : "Published";
   const shown = !wide && view === "both" ? "write" : view;
+  const modes = [["write", "Visual"], ["source", "Markdown"], ["preview", "Preview"], ["both", "Side by side"]] as const;
   return (
-    <div className="page wiki-edit">
-      <div className="crumbs">{space && <SpacePath space={space} />}{!page.home && <><Link to={pageHref(page)}>{page.title}</Link><span className="crumb-sep" aria-hidden>›</span></>}<span>Edit page</span></div>
-      <div className="wiki-edit-head">
-        <input className="input wiki-title-input" value={shared.title} onChange={(e) => s.setTitle(e.target.value)} aria-label="Page title" />
-        <div className="wiki-edit-actions">
+    <div className="wr-paper wiki-edit">
+      <header className="wr-bar">
+        <nav className="wr-path" aria-label="Location">
+          {space && <><Link to={spaceHome(space.key)}>{space.key}</Link><ChevronRight /></>}
+          <span>Shared draft</span>
+        </nav>
+        <div className="wr-actions wiki-edit-actions">
           <PresenceAvatars subject={`Composition/${page.id}`} />
+          <span className="wr-save" role="status" title="The draft is shared with collaborators. Readers see the published version." data-coedit={state.online ? (saving ? "saving" : "saved") : "offline"}>
+            {state.error || !state.online ? <CloudOff /> : saving ? <CloudUpload /> : <CloudCheck />}{status}{state.editors > 1 && ` · ${state.editors} editing`}
+          </span>
           <AgentMenu target={pageTarget({ page: s.page, draft: s.base?.draft, space: space ? { key: space.key, name: space.name } : undefined })} />
-          <span className={`small ${state.error ? "error-text" : "muted"}`} role="status" title="Readers see the published version until someone publishes" data-coedit={state.online ? (state.saving || state.dirty ? "saving" : "saved") : "offline"}>{status}</span>
-          <button className="btn" onClick={close}>Close</button>
-          <button className="btn btn-primary" onClick={inspect} disabled={!state.changed || busy} title={state.changed ? "Make this draft the page readers see" : "Nothing to publish: the draft is the published page"}>{busy ? "Saving…" : "Review changes"}</button>
+          <button className="wr-button" onClick={close}>Close</button>
+          <button className="wr-button wr-primary" onClick={inspect} disabled={!state.changed || busy} title={state.changed ? "Review this draft before publishing" : "This page has no changes to publish"}>{busy ? "Saving…" : "Review changes"}<ChevronRight /></button>
+          <MenuButton label="Draft options" className="wr-button" items={[
+            { label: "Writing pages", href: "/help/pages" },
+            ...(state.changed ? [{ label: "Discard unpublished changes", danger: true, run: discard }] : []),
+          ]}><Ellipsis /></MenuButton>
         </div>
-      </div>
+      </header>
+      {state.error && <p role="alert" className="error-text wiki-edit-note">{state.error}</p>}
       {review && <PublishReview snapshot={review} stale={shared.markdown !== review.markdown || shared.title !== review.title} busy={busy} onClose={() => setReview(undefined)} onPublish={publish} />}
       {query.get("restore") && <RestoreReview key={query.get("restore")} session={s} version={query.get("restore")!} />}
       {state.restore && (
@@ -344,27 +389,17 @@ export function PageEditor({ id }: { id: string }) {
           Unsaved text from this device ({timeAgo(new Date(state.restore.at).toISOString())}). <button className="link-btn" onClick={() => s.resolveCopy(true)}>Restore it</button> · <button className="link-btn" onClick={() => s.resolveCopy(false)}>Dismiss</button>
         </p>
       )}
-      <div className="wiki-view-row">
-        <div className="seg" role="tablist" aria-label="Editor view">
-          <button role="tab" aria-selected={shown === "write"} className={shown === "write" ? "on" : ""} onClick={() => setView("write")}>Visual</button>
-          <button role="tab" aria-selected={shown === "source"} className={shown === "source" ? "on" : ""} onClick={() => setView("source")}>Markdown</button>
-          <button role="tab" aria-selected={shown === "preview"} className={shown === "preview" ? "on" : ""} onClick={() => setView("preview")}>Preview</button>
-          {wide && <button role="tab" aria-selected={shown === "both"} className={shown === "both" ? "on" : ""} onClick={() => setView("both")}>Side by side</button>}
-        </div>
-        {shown !== "preview" && <button className="btn btn-sm" onMouseDown={(e) => e.preventDefault()} onClick={() => window.dispatchEvent(new Event(TOGGLE_ASIDE_EVENT))} title="Put the section the cursor is in into the side column, or back: {aside} after its ## heading (Ctrl+Alt+A)">Side column</button>}
-        <div className="grow" />
-        {/* Kept in place (only invisible) when there is nothing to discard, so publishing moves nothing on screen. */}
-        <button className="link-btn small" onClick={discard} style={state.changed ? undefined : { visibility: "hidden" }} aria-hidden={!state.changed} tabIndex={state.changed ? undefined : -1}>Discard unpublished changes</button>
-      </div>
       <div ref={splitRef} className={`wiki-split show-${shown === "source" ? "write" : shown}`}>
-        <div className="wiki-pane wiki-pane-source"><MarkdownSource page={page} space={space?.key} visual={shown === "write"} key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: ${shown === "write" ? "Visual editor" : "Markdown"}`} onSave={() => s.checkpoint()} imageContext={`Composition/${page.id}`} vocab={vocab} onView={sync.onView} onUpdate={sync.onUpdate} /></div>
-        <div className="wiki-pane wiki-pane-preview" aria-label="Preview" ref={sync.previewRef}>{shared.markdown.trim() ? <PageBody markdown={shared.markdown} page={page} space={space?.key} interactive={false} sourceLines /> : <p className="muted wiki-prose">Nothing yet.</p>}</div>
+        <div className="wiki-pane wiki-pane-source"><MarkdownSource heading={<textarea rows={1} className="wr-title wr-title-input" value={shared.title} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); splitRef.current?.querySelector<HTMLElement>(".cm-content")?.focus(); } }} onChange={(e) => s.setTitle(e.target.value.replace(/[\r\n]+/g, " "))} aria-label="Page title" placeholder="Untitled" />} page={page} space={space?.key} visual={shown === "write"} key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: ${shown === "write" ? "Visual editor" : "Markdown"}`} onSave={() => s.checkpoint()} imageContext={`Composition/${page.id}`} vocab={vocab} onView={sync.onView} onUpdate={sync.onUpdate} /></div>
+        <div className="wiki-pane wiki-pane-preview" aria-label="Preview" ref={sync.previewRef}><h1 className="wr-title">{shared.title}</h1>{shared.markdown.trim() ? <PageBody markdown={shared.markdown} page={page} space={space?.key} interactive={false} sourceLines /> : <p className="muted wiki-prose">Nothing yet.</p>}</div>
       </div>
-      {shown === "write" ? <p className="muted small wiki-help">
-        Edits are shared. Use Markdown for source details and unsupported formatting, or Preview to see live results. <Link to="/help/pages">Writing pages</Link>
-      </p> : <p className="muted small wiki-help">
-        <Link to="/help/pages">Syntax help</Link> · <code>##</code> headings make sections; <code>{"{aside}"}</code> after one puts its section in the side column. Under <b>Roles</b> and <b>Scenarios</b> each <code>###</code> is one entry{kindOfSpace(space) === "track" ? " (they are the sign-up choices)" : ""}. <code>&lt;!-- … --&gt;</code> is a hint: kept here, never shown. Everyone editing this page types into the same draft, saved as you go; publishing makes it the page's next version.
-      </p>}
+      <footer className="wr-footer">
+        <div role="tablist" aria-label="Editor view">
+          {modes.map(([mode, label]) => (mode !== "both" || wide) && <button key={mode} role="tab" aria-selected={shown === mode} onClick={() => setView(mode)}>{label}</button>)}
+        </div>
+        <span className="wr-count">{(shared.markdown.match(/\S+/g) ?? []).length.toLocaleString()} words</span>
+        <Link to="/help/pages" className="wr-button" title="Writing pages" aria-label="Writing pages"><CircleHelp /></Link>
+      </footer>
     </div>
   );
 }

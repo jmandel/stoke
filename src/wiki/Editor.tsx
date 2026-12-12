@@ -83,7 +83,7 @@ const highlight = HighlightStyle.define([
 /** `imageContext`: what pasted images belong to (the page, "Composition/<page id>"). */
 /** `vocab`: what the page-block checks and completion know (src/blocks/editor.ts); read on each check. */
 /** `onView` gets the editor once made (and null when it goes); `onUpdate` sees each update (scroll sync, src/wiki/scrollSync.ts). */
-export function MarkdownSource({ visual, page, space, ytext, awareness, label, onSave, imageContext, vocab, onView, onUpdate }: { visual: boolean; page: Page; space?: string; ytext: Y.Text; awareness: Awareness; label: string; onSave?: () => void; imageContext?: string; vocab?: EditorVocab; onView?: (v: EditorView | null) => void; onUpdate?: (u: ViewUpdate) => void }) {
+export function MarkdownSource({ heading, visual, page, space, ytext, awareness, label, onSave, imageContext, vocab, onView, onUpdate }: { heading: React.ReactNode; visual: boolean; page: Page; space?: string; ytext: Y.Text; awareness: Awareness; label: string; onSave?: () => void; imageContext?: string; vocab?: EditorVocab; onView?: (v: EditorView | null) => void; onUpdate?: (u: ViewUpdate) => void }) {
   const mode = useRef(new Compartment());
   const [view, setView] = useState<EditorView | null>(null);
   const [point, setPoint] = useState<InsertionPoint>();
@@ -197,7 +197,8 @@ export function MarkdownSource({ visual, page, space, ytext, awareness, label, o
 
   return (
     <>
-      {view && <Toolbar view={view} open={(pick) => open(view, pick)} />}
+      {view && <Toolbar view={view} aside={() => toggleAside(view)} open={(pick) => open(view, pick)} />}
+      {heading}
       <div className={visual ? "wiki-source wr-visual" : "wiki-source"} ref={host} />
       {point && view && <InsertDialog view={view} page={page} space={space} point={point} vocab={vocab} onClose={() => setPoint(undefined)} />}
       {uploading && <div className="wiki-upload small" role="status">{uploading}</div>}
