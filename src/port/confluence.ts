@@ -223,7 +223,12 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   }
   function inlineNode(n: ChildNode): string {
     const t = (n as any).type;
-    if (t === "text") return escapeText(decodeHTML((n as any).data).replace(/[\s ]+/g, " "), inCell > 0);
+    if (t === "text") {
+      // A URL typed as plain text (Confluence links it when shown): one that Stoke holds becomes its link here too.
+      const text = decodeHTML((n as any).data).replace(/[\s ]+/g, " ");
+      if (!/(?:confluence|jira)\.hl7\.org/i.test(text) || inHeading) return escapeText(text, inCell > 0);
+      return text.split(/(https?:\/\/(?:confluence|jira)\.hl7\.org[^\s<>"]*[^\s<>".,;:!?)\]])/i).map((part, i) => (i % 2 ? urlLink(part, "") ?? escapeText(part, inCell > 0) : escapeText(part, inCell > 0))).join("");
+    }
     if (t === "cdata") return escapeText(kidsText(n as any), inCell > 0);
     if (t === "comment") return "";
     const el = n as Element;
@@ -361,12 +366,13 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
         return u ? mention(u) : "";
       }
       case "auibutton": case "button-handy": {
-        const url = param(m, "url") ?? param(m, "link") ?? "", title = param(m, "title") ?? param(m, "name") ?? url;
+        const urlEl = params(m).get("url") ?? params(m).get("link");
+        const url = (urlEl && attr(descendants(urlEl, "a")[0], "href")) || (param(m, "url") ?? param(m, "link") ?? ""), title = param(m, "title") ?? param(m, "name") ?? url;
         const pg = [...params(m).values()].map((x) => child(x, "ri:page") ?? descendants(x, "ri:page")[0]).find(Boolean);
         note(`macro:${name}`, "approximate");
         // Buttons sit side by side with nothing between them: keep them apart.
         if (pg) return ` ${pageLink(pageRefOf(pg)!, title)} `;
-        return ` ${url ? `[${escapeText(title, inCell > 0)}](${url})` : escapeText(title, inCell > 0)} `;
+        return ` ${url ? urlLink(url, escapeText(title, inCell > 0)) ?? `[${escapeText(title, inCell > 0)}](${url})` : escapeText(title, inCell > 0)} `;
       }
       case "date": note("macro:date", "approximate"); return escapeText(param(m, "date") ?? "");
       default: return flattenBlocks(blockMacro(m));

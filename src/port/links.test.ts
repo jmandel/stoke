@@ -66,6 +66,8 @@ describe("rewriting", () => {
   test("the Jira mirror's text and the converter use the same rules", () => {
     expect(jiraToMarkdown("See [the home|https://confluence.hl7.org/display/FHIRI/Home] and [https://jira.hl7.org/browse/FHIR-123]", { links: r })).toBe("See [[Home]] and FHIR-123");
     const ctx = { spaceKey: "FHIRI", issueKey: (k: string) => k === "FHIR-123", pageById: (id: string) => (id === "66912524" ? "Tiny Target" : undefined), pagePath: (ref: any) => (ref.title === "Minutes" ? "/pages/cf-3" : undefined) };
+    expect(convertStorage('<p>Tracking: https://confluence.hl7.org/x/DAH9Aw and https://jira.hl7.org/browse/FHIR-123.</p>', ctx).markdown.trim()).toBe("Tracking: [[Tiny Target]] and FHIR-123.");
+    expect(convertStorage(`<p><ac:structured-macro ac:name="auibutton"><ac:parameter ac:name="title">Go</ac:parameter><ac:parameter ac:name="url"><a href="https://confluence.hl7.org/x/DAH9Aw">x</a></ac:parameter></ac:structured-macro></p>`, ctx).markdown.trim()).toBe("[[Tiny Target]]");
     expect(convertStorage('<p><a href="https://confluence.hl7.org/x/DAH9Aw">t</a> <a href="https://jira.hl7.org/browse/FHIR-123">https://jira.hl7.org/browse/FHIR-123</a> <a href="/display/FMG/Minutes">FMG minutes</a></p>', ctx).markdown.trim()).toBe("[[Tiny Target]] FHIR-123 [FMG minutes](/pages/cf-3)");
   });
 });
