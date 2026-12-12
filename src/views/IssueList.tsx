@@ -5,54 +5,39 @@
 // CSV, bulk edit, Save search), and, after the rows have drawn, a count per status of the scope's
 // tracker (click one to narrow to it). A compact list (Inbox, a page's `issues` block, a space's home)
 // has no query bar: a heading, its rows and "All N →" to the full list.
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { fhir, searchAll } from "../fhir";
-import { compileQuery, findField, runCompiled, type Compiled, type QueryContext } from "../query";
-import { CS_KIND, EXT, PRIORITIES, statusLabel, taskToIssue, typeName, type Issue, type Space, type Tracker } from "../model";
-import { Link, navigate, setQuery, useLocation } from "../router";
+import { compileQuery, findField, orPath, queryFields, type Compiled, type QueryContext } from "../query";
+import { CS_KIND, EXT, PRIORITIES, resolutionName, statusLabel, taskToIssue, typeName, type Issue, type Space, type Tracker } from "../model";
+import { Link, navigate, useLocation } from "../router";
 import { attempt, canWrite, findIssueById, getState, queryContext, spaceById, toast, trackerById, trackerByKey, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, MoreRows, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
-import { QueryEditor } from "./QueryEditor";
+import { IssueFilters } from "./IssueFilters";
+import { combine, conjunction, csvCell, literal, resolvePageQuery, splitOrder, statusBase, withOrder } from "./issueQuery";
+import { openResult } from "./ResultStepper";
+import { AgentMenu, searchTarget } from "../agent/AgentMenu";
+import { copyText } from "../agent/client";
+import { togglePin, usePreferences } from "../preferences";
+export { clauses, combine, splitOrder } from "./issueQuery";
 import { BulkBar, commonIssueKeys, useListEntryKeys, useSelection } from "./IssueActions";
-import { ColumnChooser, ListView, type Column } from "./kit/ListView";
+import { ListView, type Column } from "./kit/ListView";
 import { FhirOnly, useShowFhir } from "../settings";
 import { useLive } from "../live/client";
 import { EXT_TOTAL_AT_LEAST, MAX_WINDOW } from "../orSearch";
 
 export const DEFAULT_TERMS = "done = false ORDER BY updated DESC";
-const ORDER_RE = /\s*\bORDER\s+BY\s+([\s\S]*)$/i;
-/** "a AND b ORDER BY x" -> ["a AND b", "x"]. */
-export function splitOrder(q: string): [string, string] {
-  const m = q.match(ORDER_RE);
-  return [q.replace(ORDER_RE, "").trim(), m?.[1].trim() ?? ""];
-}
-/** The scope's clauses joined with the person's terms (each part kept whole when it has an OR). */
-export function combine(scope: string, terms: string): string {
-  const [where, order] = splitOrder(terms);
-  const parts = [scope.trim(), where].filter(Boolean).map((p) => (/\bOR\b/i.test(p) ? `(${p})` : p));
-  return `${parts.join(" AND ")}${order ? ` ORDER BY ${order}` : ""}`.trim();
-}
-/** A scope's clauses, for its chips: split on the top-level ANDs (outside quotes and parentheses). */
-export function clauses(scope: string): string[] {
-  const out: string[] = [];
-  let depth = 0, quoted = false, cur = "";
-  const words = scope.split(/(\s+AND\s+)/i);
-  for (const w of words) {
-    if (/^\s+AND\s+$/i.test(w) && !depth && !quoted) { if (cur.trim()) out.push(cur.trim()); cur = ""; continue; }
-    for (const ch of w) { if (ch === '"') quoted = !quoted; else if (!quoted && ch === "(") depth++; else if (!quoted && ch === ")") depth--; }
-    cur += w;
-  }
-  if (cur.trim()) out.push(cur.trim());
-  return out;
-}
-/** The full list of a query: Search. */
-export const searchUrl = (q: string) => `/issues?q=${encodeURIComponent(q)}`;
-/** The tracker whose states the counts show: the one the scope names (`tracker = X`), or the only one its space (`space = X`) uses. */
+export const searchUrl = (q: string, columns?: string[]) => "/issues?q=" + encodeURIComponent(q) + (columns?.length ? "&cols=" + encodeURIComponent(columns.join(",")) : "");
 function scopeTracker(scope: string): Tracker | undefined {
-  const m = scope.match(/\btracker\s*=\s*"?([\w-]+)"?/i);
-  if (m) return trackerByKey(m[1]);
-  const sp = scope.match(/\bspace\s*=\s*"?([\w-]+)"?/i);
-  const space = sp ? getState().spaces.find((x) => x.key.toLowerCase() === sp[1].toLowerCase()) : undefined;
+  let nodes;
+  try { nodes = conjunction(scope); } catch { return; }
+  const value = (field: string) => {
+    const node = nodes.find(n => n.kind === "clause" && n.field === field && n.op === "=");
+    return node?.kind === "clause" ? node.values[0] : undefined;
+  };
+  const tr = value("tracker");
+  if (tr) return trackerByKey(tr);
+  const key = value("space");
+  const space = getState().spaces.find(s => s.key.toLowerCase() === key?.toLowerCase());
   return space?.trackers.length === 1 ? trackerById(space.trackers[0]) : undefined;
 }
 
@@ -63,21 +48,23 @@ function SpaceKey({ id }: { id: string }) {
 }
 const td = (cls: string, x: React.ReactNode, title?: string) => <td className={cls} title={title}>{x}</td>;
 export const COLS: Column<Issue>[] = [
-  { id: "type", label: "T", name: "Type", sort: "type", cell: (i) => td("", <TypeIcon type={i.type} tracker={i.tracker} />) },
-  { id: "key", label: "Key", name: "Key", sort: "key", cell: (i) => td("mono nowrap", <span className={i.done ? "struck" : ""}>{i.key}</span>) },
+  { id: "type", label: "Type", name: "Type", sort: "type", cell: (i) => td("", <TypeIcon type={i.type} tracker={i.tracker} />) },
+  { id: "key", label: "Key", name: "Key", sort: "key", cell: (i) => td("mono nowrap", <a className="result-key" onClick={e=>{if(e.metaKey||e.ctrlKey||e.shiftKey)e.stopPropagation();else e.preventDefault();}} href={"/browse/"+i.key}>{i.key}</a>) },
   { id: "summary", label: "Summary", name: "Summary", sort: "summary", cell: (i) => td("summary-cell", i.summary) },
   { id: "space", label: "Space", name: "Space", cell: (i) => td("nowrap muted small", <SpaceKey id={i.space} />) },
   { id: "tracker", label: "Tracker", name: "Tracker", cell: (i) => td("nowrap muted small mono", trackerById(i.tracker)?.key ?? "") },
   { id: "assignee", label: "Assignee", name: "Assignee", cell: (i) => td("nowrap", <span className="row gap-sm"><Avatar id={i.assignee} size={20} /> <span className="hide-sm"><UserName id={i.assignee} /></span></span>) },
   { id: "reporter", label: "Reporter", name: "Reporter", cell: (i) => td("nowrap muted", <UserName id={i.reporter} />) },
-  { id: "priority", label: "P", name: "Priority", sort: "priority", cell: (i) => td("", <PriorityIcon p={i.priority} />) },
+  { id: "priority", label: "Pri", name: "Priority", sort: "priority", cell: (i) => td("", <PriorityIcon p={i.priority} />) },
   { id: "status", label: "Status", name: "Status", sort: "status", cell: (i) => td("", <StatusLozenge issue={i} />) },
+  { id: "resolution", label: "Disposition", name: "Disposition", cell: (i) => td("small", resolutionName(trackerById(i.tracker),i.resolution)??"—") },
+  { id: "resolved", label: "Resolved", name: "Resolved date", cell: (i) => td("nowrap muted small", i.resolved ? fmtDate(i.resolved) : "—") },
   { id: "labels", label: "Labels", name: "Labels", cell: (i) => td("", <span className="row wrap gap-sm">{i.labels.slice(0, 3).map((l) => <Label key={l} name={l} />)}</span>) },
   { id: "due", label: "Due", name: "Due date", sort: "due", cell: (i) => td("nowrap muted small", i.due ? fmtDate(i.due) : "") },
   { id: "created", label: "Created", name: "Created", sort: "created", cell: (i) => td("nowrap muted small", fmtDate(i.created)) },
   { id: "updated", label: "Updated", name: "Updated", sort: "updated", cell: (i) => td("nowrap muted small", timeAgo(i.updated), i.updated) },
 ];
-const DEFAULT_COLS = ["type", "key", "summary", "assignee", "priority", "status", "labels", "updated"];
+const DEFAULT_COLS = ["type", "key", "summary", "space", "status", "assignee", "priority", "updated"];
 const COMPACT_COLS = ["type", "key", "summary", "status", "assignee", "updated"];
 /** A column by id, or a tracker's custom field (`field:<key>`, or a field's name as a page block writes it). */
 function columnFor(id: string, trackers: Tracker[]): Column<Issue> | undefined {
@@ -85,7 +72,11 @@ function columnFor(id: string, trackers: Tracker[]): Column<Issue> | undefined {
   if (known) return known;
   const f = findField(trackers, id.replace(/^field:/, ""));
   if (!f) return;
-  return { id: `field:${f.key}`, label: f.name, name: f.name, cell: (i) => td("small", (i.fields[f.key] ?? []).join(", ")) };
+  return { id: `field:${f.key}`, label: f.name, name: f.name, cell: (i) => {
+    const v = i.fields[f.key]?.join(", ");
+    const has = trackerById(i.tracker)?.fields.some(x=>x.key===f.key);
+    return td("small", <span className="if-custom">{v || (has ? "—" : "N/A")}</span>, v || (has ? "Empty" : "Field unavailable in this tracker"));
+  } };
 }
 
 // ---------- the list ----------
@@ -106,151 +97,191 @@ export interface IssueListProps {
   live?: string[];
 }
 
+// HAPI's cached page links can expire or run out on large searches. Repeat a
+// stable, version-independent sort with an explicit offset for reproducible URLs.
+function fetchResults(c: Compiled, size: number, offset: number, quiet = false) {
+  const path = c.branches ? orPath(c, size, offset)
+    : c.query + ",_id&_total=accurate&_count=" + size + (offset ? "&_offset=" + offset : "");
+  return fhir("GET", path, undefined, {}, quiet);
+}
+type Page = { rows: Issue[]; total?: number; atLeast?: number; next: boolean; firstNext: boolean; compiled: Compiled };
+
 export function IssueList({ scope = "", terms: start = DEFAULT_TERMS, urlKey, compact, columns, ctx, live }: IssueListProps) {
-  const { query } = useLocation();
+  const { path, query } = useLocation();
   const [localTerms, setLocalTerms] = useState(start);
   useEffect(() => setLocalTerms(start), [start]);
   const terms = (urlKey ? query.get(urlKey) : null) ?? localTerms;
-  const setTerms = (t: string) => (urlKey ? setQuery(urlKey, t.trim() === start ? undefined : t.trim(), false) : setLocalTerms(t));
+  const offset = urlKey && /^\d{1,7}$/.test(query.get("offset") ?? "") ? Number(query.get("offset")) : 0;
+  const setTerms = (t: string) => {
+    if (!urlKey) { setLocalTerms(t); return; }
+    query.set(urlKey, t.trim()); // ?q= means all issues, even if the default is open only.
+    query.delete("offset");
+    navigate(path + "?" + query.toString());
+  };
+  const pageTo = (at: number) => {
+    if (at) query.set("offset", String(at)); else query.delete("offset");
+    navigate(path + "?" + query.toString());
+  };
   const full = combine(scope, terms);
+  const [where, order] = splitOrder(terms);
   const size = compact?.size ?? 50;
-  const spacesLoaded = useStore((s) => s.spacesLoaded);
-  const trackers = useStore((s) => s.trackers);
+  const spacesLoaded = useStore(s=>s.spacesLoaded);
+  const trackers = useStore(s=>s.trackers);
+  const me = useStore(s=>s.me);
+  const scopedTracker = scopeTracker(splitOrder(full)[0]);
   const writable = useStore(canWrite) && !compact;
-  const [compiled, setCompiled] = useState<Compiled | null>(null);
+  const canEdit = writable && !["BALLOT","REVIEW"].includes(scopedTracker?.key??"");
   const [error, setError] = useState<string | null>(null);
-  const [page, setPage] = useState<{ rows: Issue[]; total?: number; atLeast?: number; next?: string; prev?: string; at: number; firstNext?: string } | null>(null);
+  const [page, setPage] = useState<Page | null>(null);
   const [loading, setLoading] = useState(false);
   const [tick, setTick] = useState(0);
-  const selection = useSelection(page?.rows.map((i) => i.id) ?? []);
-  // The newest copy of each row: edits made here (bulk, the issue dialog) land in the store first.
-  useStore((s) => s.data);
-  const latest = (i: Issue) => { const l = findIssueById(i.id); return l && Number(l.versionId) >= Number(i.versionId) ? l : i; };
+  const selection = useSelection(page?.rows.map(i => i.id) ?? []);
+  useEffect(()=>selection.clear(), [full, offset, me]);
+  useStore(s=>s.data);
+  const latest = (i: Issue) => {
+    const l = findIssueById(i.id);
+    return l && Number(l.versionId) >= Number(i.versionId) ? l : i;
+  };
   const ctxKey = JSON.stringify(ctx ?? {});
-  if (!compact) useListEntryKeys(".results-table tbody tr");
-  useLive({ space: live?.length ? live.join(",") : undefined }, () => setTick((x) => x + 1));
-
-  const load = async (path?: string) => {
+  useListEntryKeys(compact ? ".no-issue-entry" : ".issue-navigator .results-table tbody tr");
+  const activeSpaces = useStore(s=>s.spaces);
+  const subscriptions = live?.length ? live.join(",") : !compact ? activeSpaces.map(s=>s.key).join(",") : undefined;
+  const refreshTimer = useRef<number>(0);
+  // Hold the working set steady while a batch or its preview is open. The
+  // transaction still checks every selected version against the server.
+  const [deferred,setDeferred]=useState(false);
+  const held = !!selection.sel.size || query.has("selectedIssue");
+  const refresh = () => {
+    if(held){ setDeferred(true); return; }
+    clearTimeout(refreshTimer.current);
+    refreshTimer.current = window.setTimeout(()=>setTick(x=>x+1), 350);
+  };
+  useEffect(()=>{
+    if(held)clearTimeout(refreshTimer.current);
+    else if(deferred){setDeferred(false);refresh();}
+  },[held,deferred]);
+  useEffect(()=>()=>clearTimeout(refreshTimer.current),[]);
+  useLive({ space: subscriptions }, refresh, compact ? undefined : refresh, 30000);
+  const request = useRef(0);
+  async function load(append = false) {
+    const id = ++request.current;
     setLoading(true);
+    setError(null);
     try {
-      let bundle: any;
-      if (path) bundle = await fhir("GET", path);
-      else {
-        const c = compileQuery(full, queryContext(ctx));
-        setCompiled(c); setError(null);
-        bundle = (await runCompiled(c, { get: (p) => fhir("GET", p), all: (p) => searchAll(p), search: (t, p) => fhir("POST", `${t}/_search`, new URLSearchParams(p)), or: true }, size)).bundle;
-      }
-      const link = (rel: string) => bundle.link?.find((l: any) => l.relation === rel)?.url?.replace(/^.*?\/fhir\/?/, "");
-      const at = path ? Number(/_(?:getpages)?offset=(\d+)/.exec(path)?.[1] ?? 0) : 0;
-      // An OR query over very many issues knows only a lower bound of its total (src/orSearch.ts).
+      const c = compileQuery(full, queryContext(ctx));
+      const at = append && page ? page.rows.length : offset;
+      const bundle = await fetchResults(c, size, at);
+      if(id!==request.current) return;
       const atLeast = bundle.extension?.find((e: any) => e.url === EXT_TOTAL_AT_LEAST)?.valueInteger;
-      const prev = path && at > 0 ? (link("previous") ?? (/_offset=/.test(path) ? path.replace(/_offset=\d+/, `_offset=${Math.max(0, at - size)}`) : undefined)) : undefined;
-      setPage({ rows: (bundle.entry || []).map((e: any) => taskToIssue(e.resource)), total: bundle.total ?? (atLeast ? undefined : page?.total), atLeast, next: link("next"), prev, at, firstNext: path ? page?.firstNext : link("next") });
-    } catch (e: any) { if (!getState().users.size && /No user/.test(e.message)) return; setError(e.message); setPage(null); }
-    finally { setLoading(false); }
-  };
-  // A compact list's "Show N more": the next page appended (its own next link), "Show fewer" back to the first.
-  const loadMore = async () => {
-    if (!page?.next) return;
-    setLoading(true);
-    try {
-      const bundle = await fhir("GET", page.next);
-      const next = bundle.link?.find((l: any) => l.relation === "next")?.url?.replace(/^.*?\/fhir\/?/, "");
-      setPage((p) => p && { ...p, rows: [...p.rows, ...(bundle.entry || []).map((e: any) => taskToIssue(e.resource))], next });
-    } catch (e: any) { setError(e.message); }
-    finally { setLoading(false); }
-  };
-  // Names of people resolve once the directory is in (it loads beside the page): a query naming someone waits for it.
-  const usersIn = useStore((s) => s.users.size > 0);
-  useEffect(() => { if (spacesLoaded) load(); }, [full, spacesLoaded, ctxKey, size, tick, usersIn]);
+      const next = !!bundle.link?.some((l: any) => l.relation === "next") || (bundle.total ?? atLeast ?? 0)>at+size;
+      const result: Issue[] = (bundle.entry || []).map((e: any) => taskToIssue(e.resource));
+      const more = next && !!result.length && (!c.branches || at+size<MAX_WINDOW);
+      setPage({
+        rows: append && page ? [...page.rows, ...result] : result,
+        total: bundle.total, atLeast, next:more, firstNext: append && page ? page.firstNext : more, compiled:c,
+      });
+    } catch (e: any) {
+      if(id!==request.current || (!getState().users.size && /No user/.test(e.message))) return;
+      setError(e.message);
+    } finally { if(id===request.current)setLoading(false); }
+  }
+  const usersIn = useStore(s=>s.users.size>0);
+  useEffect(() => { setPage(null); }, [full,offset,ctxKey,me]);
+  useEffect(() => {
+    if (spacesLoaded) load();
+    return () => { request.current++; };
+  }, [full, offset, me, spacesLoaded, ctxKey, size, tick, usersIn]);
 
-  const [cols, setCols] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("stoke.columns") ?? "") ?? DEFAULT_COLS; } catch { return DEFAULT_COLS; } });
-  const chosen = columns ?? (compact ? COMPACT_COLS : cols);
-  const shown = chosen.map((id) => columnFor(id, trackers)).filter((c): c is Column<Issue> => Boolean(c));
-  const [where, order] = splitOrder(terms);
+  const [cols, setCols] = useState<string[]>(() => {
+    try { const c=JSON.parse(localStorage.getItem("stoke.columns")??""); if(Array.isArray(c) && c.every(x=>typeof x==="string")) return c; } catch {}
+    return DEFAULT_COLS;
+  });
+  const allColumns = useMemo(()=>[...COLS,...[...queryFields(trackers).values()].map(f=>columnFor("field:"+f.key,trackers)!)], [trackers]);
+  const fromUrl = urlKey ? query.get("cols")?.split(",") : undefined;
+  const chosen = [...new Set(columns ?? (compact ? COMPACT_COLS : fromUrl ?? cols))];
+  const choose = (id:string) => {
+    const active = shown.map(c=>c.id);
+    const next = active.includes(id)?active.filter(k=>k!==id):[...active,id];
+    if(!next.length)return;
+    setCols(next);
+    if(urlKey) {
+      query.set("cols",next.join(","));
+      navigate(path+"?"+query.toString(), true);
+    }
+    localStorage.setItem("stoke.columns",JSON.stringify(next));
+  };
+  const shown = chosen.map(id=>columnFor(id,trackers)).filter((c):c is Column<Issue>=>!!c);
+  if(!shown.length) shown.push(...COLS.filter(c=>DEFAULT_COLS.includes(c.id)));
   const sort = currentOrder(order);
   const onSort = (field: string, dir: "asc" | "desc" | null) => {
     const next = dir ? (dir === "asc" ? "DESC" : "ASC") : ["created", "updated", "due"].includes(field) ? "DESC" : "ASC";
-    setTerms(`${where} ORDER BY ${field} ${next}`.trim());
+    setTerms(withOrder([where],field+" "+next));
   };
-  const open = (i: Issue) => setQuery("selectedIssue", i.key, false);
+  const rows = page?.rows.map(latest) ?? [];
+  const changed = page?.rows.some((r,j)=>r.versionId!==rows[j].versionId);
+  useEffect(()=>{if(changed&& !compact)refresh();},[changed]);
+  const selected = rows.filter(i=>selection.sel.has(i.id));
+  const open = (i: Issue) => openResult(i,rows,offset,page?.total);
+  const openAll = searchUrl(resolvePageQuery(full,ctx?.thisSpace),shown.map(c=>c.id));
   const total = page?.total ?? page?.atLeast;
   const approx = page?.total == null && page?.atLeast != null;
-
-  if (compact?.hideEmpty && page && !page.rows.length) return null;
+  if (compact?.hideEmpty && page && !rows.length) return null;
   if (compact) return (
     <section className="issue-list compact" aria-label={typeof compact.title === "string" ? compact.title : "Issues"}>
       <div className="issue-list-head">
         {compact.title && <h3 className="issue-list-title">{compact.title}</h3>}
-        {total != null && <span className="muted small">{total.toLocaleString()}</span>}
+        {total != null && <span className="muted small">{total.toLocaleString()}{approx?"+":""}</span>}
         <span className="grow" />
-        {total != null && total > (page?.rows.length ?? 0) && <Link className="small" to={searchUrl(full)}>All {approx ? "" : total.toLocaleString()} →</Link>}
-        {total != null && total <= (page?.rows.length ?? 0) && total > 0 && <Link className="small muted" to={searchUrl(full)}>Open as a list</Link>}
+        {page && <Link className="small" to={openAll}>{page.next?"Open all →":"Open as a list"}</Link>}
       </div>
       {error ? <p className="banner-error small">{error}</p>
         : !page ? <div className="issue-list-loading"><Spinner /></div>
-        : !page.rows.length ? <p className="muted small">{compact.empty ?? "None."}</p>
-        : <ListView className="results-table compact-table" rows={page.rows.map(latest)} columns={shown} rowId={(i) => i.id} rowLabel={(i) => i.key} onOpen={open} />}
-      {compact.more && page && <MoreRows step={size} rest={total != null ? Math.max(0, total - page.rows.length) : page.next ? undefined : 0} plus={approx} busy={loading} onMore={page.next ? loadMore : undefined}
-        onFewer={page.rows.length > size ? () => setPage((p) => p && { ...p, rows: p.rows.slice(0, size), next: p.firstNext }) : undefined} />}
+        : !rows.length ? <p className="muted small">{compact.empty ?? "None."}</p>
+        : <ListView className="results-table compact-table" rows={rows} columns={shown} rowId={i=>i.id} rowLabel={i=>i.key} onOpen={open} />}
+      {compact.more && page && <MoreRows step={size} rest={total != null ? Math.max(0,total-rows.length) : page.next ? undefined : 0} plus={approx} busy={loading} onMore={page.next ? ()=>load(true) : undefined}
+        onFewer={rows.length > size ? () => setPage(p=>p && {...p,rows:p.rows.slice(0,size),next:p.firstNext}) : undefined} />}
     </section>
   );
 
+  const compiled=page?.compiled;
+  const capped = compiled?.branches && (approx || (total??0)>MAX_WINDOW);
+  const pager = (offset>0||page?.next) && <>
+    <button className="btn btn-sm" disabled={!offset||loading} onClick={()=>pageTo(Math.max(0,offset-size))} aria-label="Previous page"><Icon name="left" size={13}/></button>
+    <button className="btn btn-sm" disabled={!page?.next||loading} onClick={()=>pageTo(offset+size)} aria-label="Next page"><Icon name="right" size={13}/></button>
+  </>;
   return (
-    <section className="issue-list" aria-label="Issues">
-      <div className="query-bar">
-        {clauses(scope).map((c, k) => (
-          <span key={k} className="scope-chip mono" title="Part of this list's scope">{c}
-            <button aria-label={`Remove ${c}: open the list without it`} title="Remove: open in Search without it" onClick={() => navigate(searchUrl(combine(clauses(scope).filter((_, j) => j !== k).join(" AND "), terms)))}><Icon name="close" size={12} /></button>
-          </span>
-        ))}
-        <Terms value={terms} onRun={setTerms} scope={scope} />
-      </div>
-      {compiled && <FhirOnly><CompiledQuery c={compiled} /></FhirOnly>}
-      {error && <div className="banner-error">{error}</div>}
+    <section className="issue-list issue-navigator" aria-label="Issues">
+      <IssueFilters scope={scope} terms={terms} rows={rows} tracker={scopedTracker} onRun={setTerms}
+        onScope={q=>navigate(searchUrl(q,shown.map(c=>c.id)))} />
+      {compiled && <FhirOnly><details><summary className="small muted">FHIR search plan</summary><CompiledQuery c={compiled} /></details></FhirOnly>}
+      {error && <div role="alert" className="banner-error">{error} {page&&"Showing the last successful refresh."} <button className="link-btn" onClick={()=>setTerms(start)}>Reset search</button></div>}
+      {page && <StatusCounts tracker={scopedTracker} scope={scope} where={where} ctx={ctx}
+        onPick={(clause)=>setTerms(withOrder([statusBase(where),clause],order))} key={full+"|"+tick} />}
       <div className="results-head">
-        {loading && !page ? <Spinner /> : page && <span><b>{approx ? "More than " : ""}{(total ?? page.rows.length).toLocaleString()}</b> issue{total === 1 ? "" : "s"}{total != null && total > page.rows.length ? <span className="muted">, {page.at + 1}–{page.at + page.rows.length}</span> : null}{approx && !page.next ? <span className="muted small"> · the first {MAX_WINDOW.toLocaleString()} can be paged; narrow the search for the rest</span> : null}</span>}
-        {page && !loading && <StatusCounts scope={scope} where={where} order={order} ctx={ctx} onPick={(name) => setTerms(combine("", `${[withoutStatus(where), `status = "${name}"`].filter(Boolean).join(" AND ")}${order ? ` ORDER BY ${order}` : ""}`))} key={full + "|" + tick} />}
-        <div className="grow" />
-        {writable && <SaveSearch q={full} />}
-        {page && page.rows.length > 0 && compiled && <ExportMenu compiled={compiled} q={full} />}
-        {page && page.rows.length > 0 && !columns && <ColumnChooser all={COLS} cols={cols} setCols={setCols} storageKey="stoke.columns" />}
+        {loading && <Spinner />}
+        {page && <span role="status"><b>{approx?"At least ":""}{(total??rows.length).toLocaleString()}</b> {total===1?"issue":"issues"}
+          {(offset>0||page.next) && rows.length>0 && <span className="muted"> · {offset+1}–{offset+rows.length} shown</span>}</span>}
+        {pager}
+        <span className="grow" />
+        <SavedMenu q={full} writable={writable} />
+        {page && !!rows.length && compiled && <ExportMenu compiled={compiled} q={full} rows={rows} selected={selected} columns={shown} capped={!!capped}/>}
+        {!columns&&<Picker options={allColumns.map(c=>({value:c.id,label:c.name}))} value={shown.map(c=>c.id)} multi className="btn btn-sm" placeholder="Find a column…" onPick={choose}>Columns <Icon name="chevron" size={12} /></Picker>}
+        {compiled && <AgentMenu target={searchTarget({query:full,compiled,total:page?.total})}/>}
       </div>
-      {page && page.rows.length > 0 && (
-        <ListView className="results-table" rows={page.rows.map(latest)} columns={shown} rowId={(i) => i.id} rowLabel={(i) => i.key}
-          onOpen={open} sort={sort} onSort={onSort} selection={writable ? selection : undefined} onRowKey={(e, i) => commonIssueKeys(e, i, () => open(i))} />
+      {deferred && <p className="muted small">Changes arrived. Results refresh after you close the issue or clear the selection.</p>}
+      {capped && <div className="muted small">Only the first {MAX_WINDOW.toLocaleString()} matches of this OR query are available. Narrow the query for a complete export.</div>}
+      {page && !!rows.length && (
+        <ListView className="results-table" rows={rows} columns={shown} rowId={(i) => i.id} rowLabel={(i) => i.key}
+          onOpen={open} sort={sort} onSort={onSort} selection={canEdit ? selection : undefined} onRowKey={(e, i) => commonIssueKeys(e, i, () => open(i))} />
       )}
-      {page && !page.rows.length && !loading && !error && <div className="empty-state"><h3>No issues match</h3></div>}
-      {(page?.prev || page?.next) && (
-        <div className="pager">
-          <button className="btn btn-sm" disabled={!page?.prev || loading} onClick={() => page?.prev && load(page.prev)}>← Previous</button>
-          <button className="btn btn-sm" disabled={!page?.next || loading} onClick={() => page?.next && load(page.next)}>Next {size} →</button>
-        </div>
-      )}
-      {writable && page && <BulkBar issues={page.rows.map(latest).filter((i) => selection.sel.has(i.id))} onClear={selection.clear}
-        onSaved={(saved) => { const by = new Map(saved.map((x) => [x.id, x])); setPage((p) => p && { ...p, rows: p.rows.map((x) => by.get(x.id) ?? x) }); }} />}
+      {page && !rows.length && !loading && !error && <div className="empty-state"><h3>{offset?"No more results":"No issues match"}</h3>
+        <button className="link-btn" onClick={()=>offset?pageTo(0):setTerms("")}>{offset?"Return to the first page":"Clear filters"}</button></div>}
+      {pager && <div className="pager"><span className="muted small">Page {Math.floor(offset/size)+1}</span>{pager}</div>}
+      {canEdit && page && !!selected.length && <BulkBar issues={selected} onClear={selection.clear}
+        onSaved={(saved) => { const by = new Map(saved.map((x) => [x.id, x])); setPage((p) => p && { ...p, rows: p.rows.map((x) => by.get(x.id) ?? x) }); refresh(); }} />}
     </section>
   );
 }
-
-/** The person's terms: the query editor (typeahead) with Enter to run. */
-function Terms({ value, onRun, scope }: { value: string; onRun: (q: string) => void; scope: string }) {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
-  const err = useMemo(() => { try { compileQuery(combine(scope, draft), queryContext()); return null; } catch (e: any) { return e.message as string; } }, [draft, scope]);
-  return (
-    <form className="terms" onSubmit={(e) => { e.preventDefault(); if (!err) onRun(draft); }}>
-      <QueryEditor value={draft} onChange={setDraft} invalid={Boolean(err)} onSubmit={() => { if (!err) onRun(draft); }} />
-      {err && draft !== value && <div className="query-hint"><span className="err">⚠ {err}</span></div>}
-    </form>
-  );
-}
-
-/** The terms without their status or done clauses (what the status counts count within). */
-function withoutStatus(where: string): string {
-  return clauses(where).filter((c) => !/^(status|done)\b/i.test(c)).join(" AND ");
-}
-
 function currentOrder(order: string): { field: string; dir: "asc" | "desc" } {
   const m = order.match(/^(\w+)(?:\s+(asc|desc))?/i);
   return m ? { field: m[1].toLowerCase(), dir: (m[2]?.toLowerCase() as any) ?? "asc" } : { field: "updated", dir: "desc" };
@@ -260,30 +291,30 @@ function currentOrder(order: string): { field: string; dir: "asc" | "desc" } {
  * How many of the list's issues are in each state of the scope's tracker (one count search per state,
  * in parallel, after the rows have drawn); a list across trackers counts open and done instead.
  */
-function StatusCounts({ scope, where, order: _o, ctx, onPick }: { scope: string; where: string; order: string; ctx?: Partial<QueryContext>; onPick: (state: string) => void }) {
-  const tr = scopeTracker(scope);
+function StatusCounts({ tracker: tr, scope, where, ctx, onPick }: { tracker?: Tracker; scope: string; where: string; ctx?: Partial<QueryContext>; onPick: (state: string) => void }) {
+
   const [counts, setCounts] = useState<{ name: string; n: number; done: boolean }[] | null>(null);
   useEffect(() => {
     let live = true;
-    const base = withoutStatus(where);
+    const base = statusBase(where);
     const groups = tr ? tr.states.map((s) => ({ name: s.name, clause: `status = "${s.name}"`, done: s.category === "done" })) : [{ name: "Open", clause: "done = false", done: false }, { name: "Done", clause: "done = true", done: true }];
     Promise.all(groups.map(async (g) => {
       try {
         const c = compileQuery(combine(scope, [base, g.clause].filter(Boolean).join(" AND ")), queryContext(ctx));
-        if (c.branches) return null;
-        const b = await fhir("GET", `${c.query.replace(/&_sort=[^&]*/, "")}&_summary=count`, undefined, {}, true);
-        return { name: g.name, n: b.total ?? 0, done: g.done };
+        if (c.branches && c.branches.length>4) return null;
+        const b = c.branches ? await fetchResults(c,1,0,true) : await fhir("GET", `${c.query.replace(/&_sort=[^&]*/, "")}&_summary=count`, undefined, {}, true);
+        return b.total==null?null:{ name: g.name, n: b.total, done: g.done };
       } catch { return null; }
     })).then((xs) => live && setCounts(xs.filter((x): x is { name: string; n: number; done: boolean } => Boolean(x))));
     return () => { live = false; };
-  }, [scope, where]);
+  }, [scope, where, tr]);
   if (!counts) return null;
   const shown = counts.filter((c) => c.n > 0);
   if (!shown.length) return null;
   return (
-    <span className="status-counts" aria-label="Issues by status">
+    <span className="status-counts" aria-label="Issues by status"><span className="small muted">By status</span>
       {shown.map((c) => (
-        <button key={c.name} className={`count-chip ${c.done ? "done" : ""}`} onClick={() => (tr ? onPick(c.name) : undefined)} disabled={!tr} title={tr ? `Only ${c.name}` : undefined}>
+        <button key={c.name} className={`count-chip ${c.done ? "done" : ""}`} onClick={() => onPick(tr ? "status = " + literal(c.name) : "done = " + c.done)} title={"Only " + c.name}>
           {c.name} <b>{c.n.toLocaleString()}</b>
         </button>
       ))}
@@ -301,7 +332,7 @@ function CompiledQuery({ c }: { c: Compiled }) {
   return (
     <div className="compiled">
       <div className="compiled-h" title="Each OR branch is a plain search (tens of ms on HAPI); the same query as one _filter search takes seconds">
-        <Icon name="fhir" size={14} /> {c.branches.length} FHIR searches, run in parallel and merged in the browser
+        <Icon name="fhir" size={14} /> {c.branches.length} FHIR searches merged by the proxy
       </div>
       {c.branches.map((b, k) => <a key={k} className="compiled-q mono" href={`/fhir/${b}`} target="_blank" rel="noreferrer">{k + 1}. GET /fhir/{decodeURIComponent(b)}</a>)}
     </div>
@@ -324,101 +355,158 @@ export function useSavedSearches(): SavedSearch[] {
     f(); savedListeners.add(f);
     return () => { savedListeners.delete(f); };
   }, []);
-  return list;
+  const {pins}=usePreferences();
+  return useMemo(()=>[...list].sort((a,b)=>Number(pins.includes("filter:"+b.id))-Number(pins.includes("filter:"+a.id))),[list,pins]);
 }
 export async function deleteSavedSearch(id: string) {
   if (await attempt("Could not delete the search", () => fhir("DELETE", `Basic/${id}`).then(() => true))) { await loadSavedSearches(true); savedListeners.forEach((f) => f()); }
 }
 
-function SaveSearch({ q }: { q: string }) {
-  const [open, setOpen] = useState(false);
-  const [name, setName] = useState("");
-  const me = useStore((s) => s.me);
-  const save = async () => {
-    setOpen(false);
-    const r = await attempt("Could not save the search", () => fhir("POST", "Basic", {
-      resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: name.trim() },
-      author: { reference: `Practitioner/${me}` }, extension: [{ url: EXT.query, valueString: q }],
-    }));
-    if (!r) return;
-    await loadSavedSearches(true); savedListeners.forEach((f) => f());
-    toast(`Saved “${name.trim()}”; it is in the sidebar`, "success");
+function SavedMenu({ q, writable }: { q:string; writable:boolean }) {
+  const saved=useSavedSearches();
+  const me=useStore(s=>s.me);
+  const { pins }=usePreferences();
+  const [mode,setMode]=useState<"browse"|"save"|null>(null);
+  const [source,setSource]=useState<SavedSearch>();
+  const [name,setName]=useState("");
+  const [filter,setFilter]=useState("");
+  const [busy,setBusy]=useState(false);
+  const start=(copy?:SavedSearch)=>{
+    setSource(copy); setName(copy?copy.name+" (copy)":""); setMode("save");
   };
+  const save=async()=>{
+    if(!name.trim()||busy)return;
+    setBusy(true);
+    try {
+      const r=await attempt("Could not save the search",()=>fhir("POST","Basic",{
+        resourceType:"Basic",code:{coding:[{system:CS_KIND,code:"filter"}],text:name.trim()},
+        author:{reference:"Practitioner/"+me},extension:[{url:EXT.query,valueString:source?.query||q||"ORDER BY updated DESC"}],
+      }));
+      if(!r)return;
+      await loadSavedSearches(true);
+      savedListeners.forEach(f=>f());
+      setMode(null);
+      toast("Saved “"+name.trim()+"”","success");
+    } finally { setBusy(false); }
+  };
+  const filtered=saved.filter(f=>(f.name+" "+f.query).toLowerCase().includes(filter.trim().toLowerCase()));
   return <>
-    <button className="btn btn-sm" onClick={() => { setName(""); setOpen(true); }}>Save search</button>
-    {open && (
-      <Modal onClose={() => setOpen(false)} label="Save search" width={520}>
-        <form onSubmit={(e) => { e.preventDefault(); if (name.trim()) save(); }}>
-          <div className="modal-head"><h2>Save search</h2></div>
-          <div className="modal-body form-grid">
-            <label htmlFor="f-name">Name</label>
-            <input id="f-name" autoFocus className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. FHIR-I: waiting for input" />
-            <label>Query</label>
-            <code className="filter-query">{q}</code>
-          </div>
-          <div className="modal-foot"><FhirOnly><span className="muted small">Stored as a FHIR Basic resource (code = filter)</span></FhirOnly><div className="grow" />
-            <button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button>
-            <button className="btn btn-primary" disabled={!name.trim()}>Save</button>
-          </div>
-        </form>
-      </Modal>
-    )}
+    {writable && <button className="btn btn-sm" onClick={()=>start()}>Save search</button>}
+    <button className="btn btn-sm" onClick={()=>{setMode("browse");setFilter("");}}>Saved</button>
+    {mode==="browse"&&<Modal onClose={()=>setMode(null)} label="Saved searches" width={760}>
+      <div className="modal-head"><h2>Saved searches</h2><span className="grow"/><button className="icon-btn" aria-label="Close" onClick={()=>setMode(null)}><Icon name="close"/></button></div>
+      <div className="modal-body">
+        <input className="input" autoFocus placeholder="Find by name or query" aria-label="Find saved search" value={filter} onChange={e=>setFilter(e.target.value)}/>
+        {filtered.map(f=>{
+          const id="filter:"+f.id;
+          const pinned=pins.includes(id);
+          return <div key={f.id} className="saved-search-row">
+            <div className="row wrap gap-sm">
+              <Link className="strong" to={searchUrl(f.query)} onClick={()=>setMode(null)}>{f.name}</Link>
+              {f.owner&&<span className="muted small"><UserName id={f.owner}/></span>}
+              <span className="grow"/>
+              {writable&&<button className="link-btn small" aria-pressed={pinned} onClick={()=>togglePin(id)}>{pinned?"Unpin":"Pin"}</button>}
+              <button className="link-btn small" onClick={()=>copyText(location.origin+searchUrl(f.query)).then(()=>toast("Live search link copied","success"),()=>toast("Could not copy the link","error"))}>Copy link</button>
+              {writable&&<button className="link-btn small" onClick={()=>start(f)}>Duplicate</button>}
+              {writable&&me===f.owner&&<button className="link-btn small" onClick={()=>{if(window.confirm("Delete “"+f.name+"” for everyone? Links to copies of the query will still work."))deleteSavedSearch(f.id);}}>Delete</button>}
+            </div>
+            <code className="filter-query muted small">{f.query}</code>
+          </div>;
+        })}
+        {!filtered.length&&<p className="muted">{saved.length?"No matching searches.":"No saved searches yet."}</p>}
+      </div>
+    </Modal>}
+    {mode==="save"&&<Modal onClose={()=>setMode(null)} label="Save search" width={540}>
+      <form onSubmit={e=>{e.preventDefault();save();}}>
+        <div className="modal-head"><h2>Save search</h2></div>
+        <div className="modal-body">
+          <label htmlFor="f-name">Name</label>
+          <input id="f-name" autoFocus required className="input" value={name} onChange={e=>setName(e.target.value)} placeholder="FHIR-I · Waiting for input"/>
+          <code className="filter-query">{source?.query||q||"All issues"}</code>
+          <p className="muted small">Visible to everyone in this workspace. Each viewer sees live results. Current-user filters follow the viewer.</p>
+        </div>
+        <div className="modal-foot"><span className="grow"/>
+          <button type="button" className="btn" onClick={()=>setMode(null)}>Cancel</button>
+          <button className="btn btn-primary" disabled={!name.trim()||busy}>{busy?"Saving…":"Save"}</button>
+        </div>
+      </form>
+    </Modal>}
   </>;
 }
 
-/** Download every result (all pages) as CSV, or as the FHIR Bundle of Tasks. */
-function ExportMenu({ compiled, q }: { compiled: Compiled; q: string }) {
-  const [busy, setBusy] = useState(false);
-  const fhirOn = useShowFhir();
-  const users = useStore((s) => s.users);
-  const fetchAll = async () => {
-    const r = await runCompiled(compiled, { get: (p) => fhir("GET", p), all: (p) => searchAll(p), search: (t, p) => fhir("POST", `${t}/_search`, new URLSearchParams(p)), or: true }, 500);
-    const tasks = (r.bundle.entry || []).map((e: any) => e.resource);
-    let next = r.bundle.link?.find((l: any) => l.relation === "next")?.url;
-    while (next) {
-      const b = await fhir("GET", next.replace(/^.*?\/fhir\//, ""));
-      tasks.push(...(b.entry || []).map((e: any) => e.resource));
-      next = b.link?.find((l: any) => l.relation === "next")?.url;
+function ExportMenu({compiled,q,rows,selected,columns,capped}: {
+  compiled:Compiled;q:string;rows:Issue[];selected:Issue[];columns:Column<Issue>[];capped:boolean;
+}) {
+  const [busy,setBusy]=useState(false);
+  const fhirOn=useShowFhir();
+  const users=useStore(s=>s.users);
+  const user=(id?:string)=>id?users.get(id)?.name??id:"";
+  const toValue=(i:Issue,k:string)=>{
+    const tr=trackerById(i.tracker);
+    switch(k) {
+      case "status":return statusLabel(tr,i);
+      case "type":return typeName(tr,i.type);
+      case "priority":return PRIORITIES.find(p=>p.id===i.priority)?.name;
+      case "assignee":return user(i.assignee);
+      case "reporter":return user(i.reporter);
+      case "resolution":return resolutionName(tr,i.resolution);
+      case "labels":return i.labels.join(" ");
+      case "space":return spaceById(i.space)?.key;
+      case "tracker":return tr?.key;
+      default:return k.startsWith("field:")?i.fields[k.slice(6)]?.join(", "):i[k as keyof Issue];
     }
-    return tasks;
   };
-  const download = (name: string, type: string, text: string) => {
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([text], { type }));
-    a.download = name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  };
-  const go = async (kind: string) => {
+  const go=async(kind:string)=>{
+    if(busy)return;
     setBusy(true);
     try {
-      const tasks = await fetchAll();
-      const stamp = new Date().toISOString().slice(0, 10);
-      if (kind === "bundle") {
-        download(`stoke-${stamp}.json`, "application/fhir+json", JSON.stringify({ resourceType: "Bundle", type: "searchset", total: tasks.length, link: [{ relation: "self", url: `${location.origin}${searchUrl(q)}` }], entry: tasks.map((t: any) => ({ fullUrl: `${location.origin}/fhir/Task/${t.id}`, resource: t })) }, null, 2));
-      } else {
-        const user = (id?: string) => (id ? users.get(id)?.name ?? id : "");
-        const csv = (v: any) => (/[",\n]/.test(String(v ?? "")) ? `"${String(v).replace(/"/g, '""')}"` : String(v ?? ""));
-        const rows = tasks.map(taskToIssue).map((i: Issue) => [
-          i.key, i.summary, typeName(trackerById(i.tracker), i.type), statusLabel(trackerById(i.tracker), i), PRIORITIES.find((p) => p.id === i.priority)?.name,
-          user(i.assignee), user(i.reporter), i.labels.join(" "), spaceById(i.space)?.key ?? "", i.points, i.created, i.updated, i.resolved, i.due, `${location.origin}/browse/${i.key}`,
-        ]);
-        const head = ["Key", "Summary", "Type", "Status", "Priority", "Assignee", "Reporter", "Labels", "Space", "Story points", "Created", "Updated", "Resolved", "Due", "URL"];
-        download(`stoke-${stamp}.csv`, "text/csv", [head, ...rows].map((r) => r.map(csv).join(",")).join("\r\n"));
+      const bundle=kind==="bundle";
+      const header=columns.some(c=>c.id==="key")?columns:[COLS[1],...columns];
+      const line=(cells:unknown[])=>cells.map(csvCell).join(",")+"\r\n";
+      const chunks:string[]=[line([...header.map(c=>c.name),"Version","URL"])];
+      const tasks:any[]=[];
+      const seen=new Set<string>();
+      function append(issues:Issue[]){
+        for(const i of issues) {
+          if(seen.has(i.id))throw Error("The results changed during export. Refresh and retry.");
+          seen.add(i.id);
+          if(bundle) tasks.push({fullUrl:location.origin+"/fhir/Task/"+i.id,resource:i.raw});
+          else chunks.push(line([...header.map(c=>toValue(i,c.id)),i.versionId,location.origin+"/browse/"+i.key]));
+        }
       }
-    } catch (e: any) {
-      toast(`Export failed: ${e.message}`, "error");
-    } finally {
-      setBusy(false);
-    }
+      if(kind==="selected")append(selected);
+      else if(kind==="page")append(rows);
+      else {
+        let total:number|undefined;
+        for(;;) {
+          const b=await fetchResults(compiled,500,seen.size,true);
+          total??=b.total;
+          if(total==null||total!==b.total)throw Error("Could not confirm the full result count. Narrow the query or export this page.");
+          const results=(b.entry??[]).map((e:any)=>taskToIssue(e.resource));
+          append(results);
+          if(seen.size===total)break;
+          if(!results.length||seen.size>total)throw Error("Not all matches were returned. No partial file was downloaded.");
+        }
+      }
+      const blob=bundle ? new Blob([JSON.stringify({resourceType:"Bundle",type:"searchset",total:seen.size,link:[{relation:"self",url:location.origin+searchUrl(q)}],entry:tasks})],{type:"application/fhir+json"}) : new Blob(chunks,{type:"text/csv;charset=utf-8"});
+      const a=document.createElement("a");
+      a.href=URL.createObjectURL(blob);
+      a.download=["stoke",kind,seen.size,new Date().toISOString().slice(0,10)].join("-")+(bundle?".json":".csv");
+      a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+      toast("Exported "+seen.size.toLocaleString()+" issues · "+(kind==="bundle"?"all":kind),"success");
+    }catch(e:any){toast("Export failed · "+e.message,"error");}
+    finally{setBusy(false);}
   };
-  return (
-    <Picker options={[{ value: "csv", label: "CSV (all results)" }, ...(fhirOn ? [{ value: "bundle", label: "FHIR Bundle (JSON)" }] : [])]} search={false} onPick={go} className="btn btn-sm">
-      {busy ? "Exporting…" : "CSV"} <Icon name="chevron" size={12} />
-    </Picker>
-  );
+  return <Picker options={[
+    ...(!capped?[{value:"all",label:"CSV · all matches"}]:[]),
+    {value:"page",label:"CSV · this page ("+rows.length+")"},
+    ...(selected.length?[{value:"selected",label:"CSV · selected ("+selected.length+")"}]:[]),
+    ...(fhirOn&&!capped?[{value:"bundle",label:"FHIR Bundle · all matches"}]:[]),
+  ]} onPick={go} className="btn btn-sm" placeholder="Export…">
+    {busy?"Exporting…":"Export"} <Icon name="chevron" size={12}/>
+  </Picker>;
 }
-
 /**
  * A quiet way from a space's home to its issues: the one list scoped to `space = KEY` (Issues mode).
  * A space's home is its pages; a home page that wants issues on it uses an `issues` block.

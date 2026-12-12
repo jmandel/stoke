@@ -82,7 +82,7 @@ export function QueryEditor({ value, onChange, onSubmit, invalid }: { value: str
       <div className="query-input-wrap">
         <div className="query-hl" ref={hlRef} aria-hidden>{highlight(value)}{"​"}</div>
         <textarea ref={ref} value={value} spellCheck={false} rows={1} aria-label="Query" aria-autocomplete="list" aria-expanded={show}
-          placeholder='tracker = SIA AND done = false ORDER BY priority'
+          placeholder='tracker = FHIR AND done = false ORDER BY priority'
           onChange={(e) => { onChange(e.target.value); setCursor(e.target.selectionStart); setOpen(true); }}
           onSelect={(e) => setCursor((e.target as HTMLTextAreaElement).selectionStart)}
           onClick={() => setOpen(true)}
@@ -98,8 +98,8 @@ export function QueryEditor({ value, onChange, onSubmit, invalid }: { value: str
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               // Enter picks a suggestion only once the user has started typing one; otherwise it runs the search.
-              const typing = sugg.to > sugg.from;
-              if (show && typing) accept(hi);
+              const typing = invalid && sugg.to > sugg.from;
+              if (show && typing && sugg.items[hi]) accept(hi);
               else { setOpen(false); onSubmit(); }
             }
           }} />

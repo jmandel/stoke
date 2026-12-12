@@ -12,6 +12,8 @@ import {
   fmtDate, timeAgo, useUserOptions,
 } from "../ui";
 import { epicColor } from "./common";
+import { BallotOverlay } from "../ballot/Ballot";
+import { closeResult, ResultStepper } from "./ResultStepper";
 import { IssueList } from "./IssueList";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { IssueQuickBar, useIsPhone } from "./IssueQuickBar";
@@ -46,10 +48,11 @@ function useIssue(issueKey: string) {
 
 export function IssueModal({ issueKey }: { issueKey: string }) {
   const { issue, missing } = useIssue(issueKey);
-  const close = () => setQuery("selectedIssue", undefined, false);
+  const close = () => closeResult(issueKey);
   return (
     <Modal onClose={close} label={issueKey} width={1100} className="issue-modal">
-      {issue ? <IssueDetail issue={issue} onClose={close} /> : missing ? <div className="pad">Issue {issueKey} not found. <button className="link-btn" onClick={close}>Close</button></div> : <div className="center-fill pad"><Spinner /></div>}
+      <ResultStepper issueKey={issueKey} />
+      {issue ? <IssueDetail key={issueKey} issue={issue} onClose={close} /> : missing ? <div className="pad">Issue {issueKey} not found. <button className="link-btn" onClick={close}>Close</button></div> : <div className="center-fill pad"><Spinner /></div>}
     </Modal>
   );
 }
@@ -72,7 +75,8 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const tr = useStore((s) => trackerById(i.tracker, s));
   const data = useStore((s) => spaceData(s, i.space));
   const me = useStore((s) => s.me);
-  const writable = useStore(canWrite);
+  const managed = tr?.key === "BALLOT" || tr?.key === "REVIEW";
+  const writable = useStore(canWrite) && !managed;
   const userOptions = useUserOptions();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const fhirOn = useShowFhir();
@@ -87,8 +91,8 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const cancelled = i.done && tr?.resolutions.find((r) => r.code === i.resolution)?.taskStatus === "cancelled";
   const category = stateOf(tr, i.status)?.category ?? "new";
   // The workflow's transitions from here: named buttons in the header, and the status menu.
-  const moves = tr ? transitionsFrom(tr, i.status) : [];
-  const save = (patch: Partial<Issue>) => writable ? saveIssue(i, patch) : requireAccount().then((ok) => (ok ? saveIssue(i, patch) : undefined));
+  const moves = tr && !managed ? transitionsFrom(tr, i.status) : [];
+  const save = (patch: Partial<Issue>) => managed ? Promise.resolve(undefined) : writable ? saveIssue(i, patch) : requireAccount().then((ok) => (ok ? saveIssue(i, patch) : undefined));
   const locked = (key: string) => Boolean(tr?.locked.includes(key));
   // Who last changed each field, and what others changed since this person last looked.
   const hb = useIssueBlame(i);
@@ -97,23 +101,24 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const fb = (f: BlameField) => ({ note: <BlameLine e={hb.blame.get(f)} changed={hb.changed.has(f)} />, changed: hb.changed.has(f), title: blameTitle(hb.blame.get(f), nameOf) });
 
   const crumbs = <>
-    {tr && <><Link to={trackerUrl(tr.key)} onClick={onClose} title={tr.name}>{tr.key}</Link><span className="crumb-sep" aria-hidden>›</span></>}
+    {tr && <><Link to={trackerUrl(tr.key)} title={tr.name}>{tr.key}</Link><span className="crumb-sep" aria-hidden>›</span></>}
     {[grandparent, parent].map((p) => p && <React.Fragment key={p.id}><span className="crumb-issue" onClick={() => setQuery("selectedIssue", p.key, false)}><TypeIcon type={p.type} tracker={p.tracker} size={14} /> {p.key}</span><span className="crumb-sep" aria-hidden>›</span></React.Fragment>)}
-    <span className="crumb-issue"><TypeIcon type={i.type} tracker={i.tracker} size={14} /> <Link to={`/browse/${i.key}`} onClick={onClose}>{i.key}</Link></span>
+    <span className="crumb-issue"><TypeIcon type={i.type} tracker={i.tracker} size={14} /> <Link to={`/browse/${i.key}`}>{i.key}</Link></span>
   </>;
   const title = writable ? <InlineText className="issue-title" value={i.summary} onSave={(v) => save({ summary: v })} multiline /> : <h1 className="issue-title">{i.summary}</h1>;
   // The space that owns the issue, under the title: a link to it and Move (the issue keeps its key).
   const spaceLine = (
     <p className="issue-space-line">
-      in {space ? <Link to={spaceHome(space.key)} onClick={onClose}>{space.name}</Link> : <span>{i.space}</span>}
+      in {space ? <Link to={spaceHome(space.key)}>{space.name}</Link> : <span>{i.space}</span>}
       {writable && <Picker options={spacesInOrder(spaces).map(({ space: s, depth }) => ({ value: s.id, label: `${depth ? "  " : ""}${s.name}`, hint: s.key }))} value={i.space} onPick={(v: string) => save({ space: v })} className="link-btn issue-move" width={320} placeholder="Move to a space">Move</Picker>}
       {hb.changed.has("space") && <BlameLine e={hb.blame.get("space")} changed />}
     </p>
   );
   const main = <>
           {spaceLine}
+          <BallotOverlay issue={i} />
           {hb.changed.has("summary") && <div className="title-changed"><BlameLine e={hb.blame.get("summary")} changed label="Summary" /></div>}
-          {phone && <IssueQuickBar issue={i} save={save} writable={writable} />}
+          {phone && !managed && <IssueQuickBar issue={i} save={save} writable={writable} />}
           {i.type === "fill-form" && <RequestPanel issue={i} />}
           <h3 className="section-h">Description <BlameLine e={hb.blame.get("description")} changed={hb.changed.has("description")} /> <EditingMarker subject={`Task/${i.id}`} space={space?.key} section="description" /></h3>
           <Description issue={i} writable={writable} onSave={(v) => save({ description: v })} />
@@ -146,6 +151,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
                   : <span className="field-static field-values">{(i.fields[f.key] ?? []).map((v, k) => <FieldValue key={k} type={f.type} value={v} />)}</span>}
               </Field>
             ))}
+            {tr?.key === "REVIEW" ? <Link to={"/reviews?key="+i.key}>Open review</Link> : managed ? <Link to="/t/BALLOT">Open ballot tracker</Link> : <>
             <Field label="Assignee" {...fb("assignee")}>
               <Picker options={userOptions} value={i.assignee} onPick={(v) => save({ assignee: v })} className="field-btn" width={300}>
                 <Avatar id={i.assignee} size={24} /> <UserName id={i.assignee} />
@@ -188,6 +194,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
             {(writable || i.due) && <Field label="Due date" {...fb("due")}>
               {writable ? <DueDate value={i.due} onSave={(due) => save({ due })} /> : <span>{fmtDate(i.due) || "None"}</span>}
             </Field>}
+            </>}
           </div>
           <div className="dates muted small">
             <div>Created {fmtDate(i.created)} <span title={i.created}>({timeAgo(i.created)})</span></div>

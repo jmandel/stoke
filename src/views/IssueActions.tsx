@@ -1,10 +1,13 @@
 // Keyboard and touch alternatives to drag and drop: a "…" actions menu on cards and rows,
 // j/k navigation, and the bulk-edit bar for multi-selected issues.
 import React, { useEffect, useRef, useState } from "react";
-import { PRIORITIES, backlogState, startState, stateOf, type Issue } from "../model";
-import { bulkUpdate, canWrite, getState, requireAccount, saveIssue, toast, trackerById, trackerOf, useStore } from "../store";
-import { Avatar, Icon, Picker, Popover, PriorityIcon, StatusLozenge, useUserOptions } from "../ui";
-import { FhirOnly, showFhir } from "../settings";
+import { BulkTransition, commonMoves } from "./BulkTransition";
+import { PRIORITIES, type Transition, type Issue } from "../model";
+import { bulkUpdate, canWrite, queryContext, getState, requireAccount, saveIssue, toast, trackerById, useStore } from "../store";
+import { Modal, Avatar, Icon, Picker, Popover, PriorityIcon, useUserOptions } from "../ui";
+import { AgentMenu, searchTarget } from "../agent/AgentMenu";
+import { compileQuery } from "../query";
+import { FhirOnly } from "../settings";
 // Generic list helpers live in the kit; re-exported for the issue views that already use them.
 export { SelectBox, moveFocus, useListEntryKeys, useSelection } from "./kit/ListView";
 
@@ -76,6 +79,7 @@ export function commonIssueKeys(e: React.KeyboardEvent, i: Issue, open: () => vo
   if (e.key === "Enter" || (e.key === " " && !e.shiftKey)) { e.preventDefault(); open(); return true; }
   if (e.key === "a" && !e.shiftKey) {
     e.preventDefault();
+    if (["REVIEW","BALLOT"].includes(trackerById(i.tracker)?.key??"")) return true;
     withAccount(() => {
       if (i.assignee === getState().me) return toast(`${i.key} is already assigned to you`);
       saveIssue(i, { assignee: getState().me }).then((r) => r && toast(`Assigned ${i.key} to you`, "success"));
@@ -96,32 +100,68 @@ export function BulkBar({ issues, onClear, onSaved }: { issues: Issue[]; onClear
   const me = useStore((s) => s.me);
   const userOptions = useUserOptions();
   const [busy, setBusy] = useState<string | null>(null);
+  const [batch,setBatch]=useState<{items:Issue[];move:Transition}>();
+  const [preview,setPreview]=useState<{what:string;items:Issue[];change:(i:Issue)=>Partial<Issue>; actor:string}>();
+  const [failed,setFailed]=useState(false);
   if (!issues.length) return null;
-  // A status changes only by a transition, with its form, one issue at a time: not in bulk.
+  const protectedIssues=issues.filter(i=>["REVIEW","BALLOT"].includes(trackerById(i.tracker)?.key??""));
+  if(protectedIssues.length)return <div className="bulk-bar"><span>{protectedIssues.length} selected items use their own review or ballot process. Deselect those before editing.</span><button className="btn" onClick={onClear}>Clear</button></div>;
+  const moves=commonMoves(issues);
   const labelsInSel = [...new Set(issues.flatMap((i) => i.labels))].sort();
-  const allLabels = [...new Set(Object.values(data).flatMap((d) => [...d.issues.values()].flatMap((i) => i.labels)))].sort();
+  const allLabels = [...new Set([...labelsInSel,...Object.values(data).flatMap((d) => [...d.issues.values()].flatMap((i) => i.labels))])].sort();
   const n = issues.length;
-  const run = (what: string, change: (i: Issue) => Partial<Issue>) => withAccount(async () => {
-    setBusy(what);
+  const fixed = "key IN (" + issues.map(i=>i.key).join(", ") + ")";
+  const target = searchTarget({query:fixed,compiled:compileQuery(fixed,queryContext()),total:n});
+  const versions = issues.map(i=>i.key+" · Task/"+i.id+"/_history/"+i.versionId).join("\n");
+  const run = (what: string, change: (i: Issue) => Partial<Issue>) => {
+    setFailed(false);
+    setPreview({what,change,items:issues,actor:me});
+  };
+  const apply = async () => {
+    if(!preview||busy||me!==preview.actor)return;
+    setBusy(preview.what);
     try {
-      const saved = await bulkUpdate(issues, change);
-      if (saved) {
-        toast(`Saved ${saved.length} issue${saved.length === 1 ? "" : "s"}${showFhir() ? " in one FHIR transaction" : ""} (${what})`, "success");
-        onSaved?.(saved);
-      }
-    } finally { setBusy(null); }
-  });
+      const saved=await bulkUpdate(preview.items,preview.change);
+      if (!saved) {setFailed(true);return;}
+      toast("Saved "+saved.length+" issues · "+preview.what,"success");
+      onSaved?.(saved);
+      setPreview(undefined);
+      onClear();
+    } catch(e:any){setFailed(true);toast(e.message,"error");}
+    finally {setBusy(null);}
+  };
+  const changed = preview?.items.filter(i=>issues.find(x=>x.id===i.id)?.versionId!==i.versionId);
   return (
     <div className="bulk-bar" role="region" aria-label="Bulk change">
       <b className="nowrap">{n} selected</b>
+      {batch&&<BulkTransition issues={batch.items} move={batch.move} finish={saved=>{
+        setBatch(undefined);
+        if(saved.length){onSaved?.(saved);onClear();}
+      }}/>}
+      {preview&&<Modal label="Review bulk edit" onClose={()=>{if(!busy)setPreview(undefined);}} width={610}>
+        <div className="modal-head"><h2>Review {preview.items.length} issues</h2></div>
+        <div className="modal-body">
+          <p><b>{preview.what}</b></p>
+          <p className="muted small">The server checks all versions and permissions together. A conflict prevents the entire edit.</p>
+          {!!changed?.length&&<p className="err" role="alert">Changed since preview · {changed.map(x=>x.key).join(", ")}</p>}
+          {failed&&<p className="err" role="alert">Could not confirm this edit. Refresh and check the current versions before retrying.</p>}
+          {preview.items.map(i=><div key={i.id} className="saved-search-row"><b>{i.key}</b> · v{i.versionId} · {i.summary}</div>)}
+        </div>
+        <div className="modal-foot">
+          <button onClick={()=>setPreview(undefined)} disabled={!!busy} className="btn">Cancel</button><span className="grow"/>
+          <button className="btn btn-primary" disabled={!!busy||!!changed?.length||failed||preview.actor!==me} onClick={apply}>{busy?"Saving…":"Apply edit"}</button>
+        </div>
+      </Modal>}
+      {moves.length>0&&<Picker options={moves.map(t=>({value:t,label:t.name}))} onPick={move=>setBatch({items:issues,move})} className="btn btn-sm" placeholder="Choose transition…">Transition <Icon name="chevron" size={12}/></Picker>}
       <Picker options={userOptions} onPick={(v) => run(`assignee → ${v ? getState().users.get(v)?.name ?? v : "Unassigned"}`, () => ({ assignee: v }))} className="btn btn-sm" width={300} title="Assign the selected issues">Assignee <Icon name="chevron" size={12} /></Picker>
-      <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} onPick={(p) => run(`priority → ${PRIORITIES.find((x) => x.id === p)!.name}`, () => ({ priority: p }))} search={false} className="btn btn-sm">Priority <Icon name="chevron" size={12} /></Picker>
+      <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} onPick={(p) => run(`priority → ${PRIORITIES.find((x) => x.id === p)!.name}`, () => ({ priority: p }))} className="btn btn-sm">Priority <Icon name="chevron" size={12} /></Picker>
       <Picker options={allLabels.map((l) => ({ value: l, label: l }))} onPick={(l) => run(`add label ${l}`, (i) => ({ labels: i.labels.includes(l) ? i.labels : [...i.labels, l] }))}
         onCreate={(t) => { const l = t.toLowerCase().replace(/\s+/g, "-"); run(`add label ${l}`, (i) => ({ labels: i.labels.includes(l) ? i.labels : [...i.labels, l] })); }} placeholder="Add a label…" className="btn btn-sm">+ Label</Picker>
       {labelsInSel.length > 0 && <Picker options={labelsInSel.map((l) => ({ value: l, label: l }))} onPick={(l) => run(`remove label ${l}`, (i) => ({ labels: i.labels.filter((x) => x !== l) }))} className="btn btn-sm">− Label</Picker>}
       {issues.some((i) => i.assignee !== me) && me && <button className="btn btn-sm" onClick={() => run("assignee → you", () => ({ assignee: getState().me }))}><Avatar id={me} size={18} title={false} /> Assign to me</button>}
+      <AgentMenu target={{...target,title:"Selection · "+n+" issues",what:"selected issues",prompt:c=>target.prompt(c)+"\n\nOnly these selected keys are in scope. The search returns current versions. I selected the following revisions. Before writing, compare each version and stop on changes.\n"+versions}}/>
       <div className="grow" />
-      {busy ? <span className="muted small" role="status">Saving {n}…</span> : <FhirOnly><span className="muted small hide-sm">One transaction Bundle, a PATCH per issue</span></FhirOnly>}
+      {busy ? <span className="muted small" role="status">Saving {n}…</span> : <FhirOnly><span className="muted small hide-sm">Version checks on each Task</span></FhirOnly>}
       <button className="btn btn-sm" onClick={onClear}>Clear</button>
     </div>
   );
