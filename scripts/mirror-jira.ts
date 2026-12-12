@@ -198,7 +198,14 @@ const fallback = groupByKey.get(FALLBACK.key) ?? {
 const spaceOf = (f: Facts) => (f.workGroup && WORK_GROUP_SPACE[f.workGroup] && groupByKey.get(WORK_GROUP_SPACE[f.workGroup])) || fallback;
 
 // ---------- plan every issue ----------
-const allKeys = new Set<string>([...docs.values()].flat().map((d) => d.key));
+// The issues this run writes, and the mirrored issues already on the server (any project): links and
+// duplicates may point at those; a link to anything else (a project not mirrored, a restricted issue) is dropped and counted.
+const allKeys = new Set<string>(projects.flatMap((p) => docs.get(p)!.map((d) => d.key)));
+const otherMirrored = new Set<string>();
+for (const [id, b] of existingTrackers) {
+  if (projects.some((p) => `tracker-${p.toLowerCase()}` === id) || !b.extension?.some((e: any) => e.url === EXT.trackerSource)) continue;
+  for (const t of await all(`Task?tracker=Basic/${id}&_count=1000&_elements=identifier`)) { otherMirrored.add(t.id); const k = t.identifier?.find((i: any) => i.system?.endsWith("issue-key"))?.value; if (k) allKeys.add(k); }
+}
 const serverTasks = new Map<string, any>();
 for (const p of projects) {
   const id = `tracker-${p.toLowerCase()}`;
@@ -273,6 +280,10 @@ await writeBatch(spaceWrites.map(({ meta: _m, ...g }) => g), "spaces that hold m
 
 // ---------- issues ----------
 const issueIdOf = (k: string) => (allKeys.has(k) ? taskIdOf(k) : undefined);
+// Links whose target is not mirrored: dropped, counted, keys to --dropped-links <file>.
+const droppedLinks = jobs.flatMap((j) => [...j.f.links.map((l) => l.key), ...(j.f.duplicateOf ? [j.f.duplicateOf] : [])].filter((k) => !allKeys.has(k)).map((k) => `${j.f.key} -> ${k}`));
+console.log(`${droppedLinks.length} links to issues that are not mirrored (another project, restricted, or gone) are left out`);
+if (opt("--dropped-links")) await Bun.write(opt("--dropped-links")!, droppedLinks.join("\n") + "\n");
 const endProblems = new Map<string, number>();
 let equal = 0;
 const t1 = Date.now();
@@ -301,7 +312,7 @@ function tally(f: Facts, issue: Issue | undefined) {
 // ---------- bulk: the engine here, the end state straight to HAPI ----------
 async function bulk() {
   // Issues HAPI has committed: a reference to any other (in a batch still in flight, or later) waits for the last pass.
-  const writtenIds = new Set<string>([...serverTasks.keys()]);
+  const writtenIds = new Set<string>([...serverTasks.keys(), ...otherMirrored]);
   const later: any[] = [];
   let batch: any[] = [], batchIds: string[] = [];
   const refsIn = (r: any) => [...JSON.stringify(r).matchAll(/"reference":"Task\/([A-Za-z0-9.-]+)"/g)].map((m) => m[1]);
@@ -335,12 +346,28 @@ async function bulk() {
   }
   await flush();
   await Promise.all(inflight);
-  for (let i = 0; i < later.length; i += 100) await writeBatch(later.slice(i, i + 100));
+  // Every Task of the run is written now: the resources held back go in whole. A reference HAPI still
+  // cannot resolve (an issue deleted meanwhile) is dropped from that one resource, never failing the rest.
+  for (let i = 0; i < later.length; i += 100) {
+    const b = later.slice(i, i + 100);
+    try { await writeBatch(b); } catch {
+      for (const r of b) {
+        try { await writeBatch([r]); } catch (e) {
+          const missing = /Resource Task\/([A-Za-z0-9.-]+) not found/.exec((e as Error).message)?.[1];
+          if (!missing) throw e;
+          droppedLinks.push(`${r.resourceType}/${r.id} -> Task/${missing} (not on the server)`);
+          await writeBatch([stripRefs(r, new Set([...writtenIds].filter((x) => x !== missing)), true)]);
+        }
+      }
+    }
+  }
   if (later.length) console.log(`  ${later.length} resources written again with links to issues written after them`);
 }
 /** A resource without the references HAPI cannot resolve yet (issue links, a duplicate's answer). */
-function stripRefs(r: any, have: Set<string>) {
+function stripRefs(r: any, have: Set<string>, final = false) {
   const x = structuredClone(r);
+  // Held back for the last pass: the stamp says so, so a run that stops before it re-imports this issue.
+  if (!final && x.resourceType === "Task") for (const e of x.extension || []) if (e.url === CAT_EXT_GROUP.importSource) for (const p of e.extension || []) if (p.url === "note") p.valueString = `${MIRROR_VERSION} (links pending)`;
   const ok = (ref?: string) => !ref?.startsWith("Task/") || have.has(ref.slice(5));
   if (x.resourceType === "Task") x.extension = x.extension.filter((e: any) => e.url !== EXT.link || ok(e.extension?.find((p: any) => p.url === "target")?.valueReference?.reference));
   if (x.resourceType === "QuestionnaireResponse") {
