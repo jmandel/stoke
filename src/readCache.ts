@@ -45,9 +45,11 @@ export interface CacheWrite { type: string; id?: string; before?: any; after?: a
  */
 export type Dep = "*" | { type: string; id?: string; match?: (r: any, id: string | undefined) => boolean; why?: string };
 
-interface Entry { value: Cached; bytes: number; at: number; deps: Dep[]; load?: () => Promise<Cached>; hits: number; lastHit: number }
+interface Entry { value: Cached; bytes: number; at: number; deps: Dep[]; load?: () => Promise<Cached>; hits: number; lastHit: number; refreshing?: boolean }
 /** An answer read this often within WARM_WINDOW_MS is fetched again at once when a write drops it. */
 const WARM_MIN_HITS = 3, WARM_WINDOW_MS = 120_000, WARM_MAX_PER_WRITE = 16;
+/** A hot answer this close to its lifetime's end is fetched again in the background on a hit, so readers never wait for its expiry. */
+const REFRESH_AHEAD_MS = 60_000;
 
 /** Types whose writes change the CapabilityStatement (metadata). */
 const META_TYPES = ["SearchParameter", "StructureDefinition", "OperationDefinition", "CapabilityStatement", "ImplementationGuide"];
@@ -203,7 +205,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
   let log: { seq: number; w: CacheWrite }[] = [];
   let seq = 0;
   let bytes = 0;
-  const stats = { hits: 0, misses: 0, coalesced: 0, bypassed: 0, stored: 0, evicted: 0, invalidations: 0, dropped: 0, warmed: 0, since: new Date().toISOString() };
+  const stats = { hits: 0, misses: 0, coalesced: 0, bypassed: 0, stored: 0, evicted: 0, invalidations: 0, dropped: 0, warmed: 0, refreshed: 0, since: new Date().toISOString() };
 
   /** The hit history of answers a write just dropped, until they are fetched again (bounded). */
   const warmHistory = new Map<string, { hits: number; lastHit: number }>();
@@ -262,6 +264,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
         // Hits in the recent window (decayed: older than the window starts over).
         e.hits = Date.now() - e.lastHit < WARM_WINDOW_MS ? e.hits + 1 : 1;
         e.lastHit = Date.now();
+        if (warmOn && e.load && !e.refreshing && e.hits >= WARM_MIN_HITS && Date.now() - e.at > ttl - REFRESH_AHEAD_MS) refreshAhead(key, e);
         return { value: e.value, how: "hit" };
       }
       drop(key);
@@ -289,6 +292,20 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
       if (inflight.get(key) === mine) inflight.delete(key);
       prune();
     }
+  }
+
+  /** Fetch a hot entry again before it expires; the new answer replaces it unless a write made it stale meanwhile. */
+  function refreshAhead(key: string, e: Entry) {
+    e.refreshing = true;
+    const from = seq;
+    e.load!().then((value) => {
+      const size = (value.body?.length ?? 0) * 2 + (value.gz?.byteLength ?? 0) + 200;
+      if (entries.get(key) !== e || value.status !== 200 || value.raw || size > maxEntryBytes || staleSince(e.deps, from)) return;
+      drop(key);
+      entries.set(key, { ...e, value, bytes: size, at: Date.now(), refreshing: false });
+      bytes += size;
+      stats.refreshed++;
+    }, () => {}).finally(() => { e.refreshing = false; });
   }
 
   /**

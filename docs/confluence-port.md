@@ -214,7 +214,7 @@ Of the 46 pages that were lossy only because of Jira, 4 are now approximate and 
 - three read-only trackers: FHIR (50,586 issues), HTA and UP;
 - 90,527 comments (87,896, 264 and 2,367) as Communications by 1,592 mirrored accounts;
 - 143,700 resources in 1,753 transactions, in 580 s;
-- a re-run writes nothing (31 s);
+- a re-run writes nothing (31 s; since load round 3, 2 s: a refresh reads from HAPI only the issues Jira changed since the newest one mirrored, by key, and the whole tracker only on a first run, after a `MIRROR_VERSION` change, when the counts say an issue left Jira, or with `--full`; a 200-issue refresh takes 9 s on the 2 vCPU clone under load, was 89 s);
 - the HAPI database grew from 130 MB to 1,775 MB.
 
 An issue's space comes from its Work Group:
@@ -241,6 +241,8 @@ Each tracker's states keep the order of HL7's workflow (Submitted, Triaged, Wait
 | full text | 95 ms | |
 | 100 chips by key | 143 ms | |
 | all 1,957 accounts | 390 ms | |
+
+A space's page list (sidebar tree, breadcrumbs, the Pages tab, `[[link]]` titles) asks for pages without their sections, one search shared by the list and the titles (FHIR-I: 1,445 pages, was three 8.7 MB requests per page view, too big to cache: 4.9 s cold).
 
 Because of the first row, a space loads its 1,000 most recently changed open issues and 200 done ones, and its Issues tab and board say how many more there are, with a link to Search. Searches page by `_offset` because HAPI's `next` links stop after about 3,000 results.
 

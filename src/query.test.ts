@@ -74,3 +74,16 @@ test("OR: the branches' ids are merged by one search sent as POST Task/_search, 
   expect(new URLSearchParams(posted[0][1]).get("_id")!.split(",").length).toBe(600);
   expect(new URLSearchParams(posted[0][1]).get("_count")).toBe("50");
 });
+
+test("OR: a union too long for HAPI's 50 kB search body is not sent (fallback, else a narrow-the-query error)", async () => {
+  const c = compileQuery(`tracker = SIA OR type = Bug ORDER BY key`, ctx);
+  const ids = Array.from({ length: 3600 }, (_, i) => `jira-fhir-${10000 + i}`); // ~54 kB of ids, under MAX_MERGED_IDS
+  const posted: string[] = [];
+  const io = { get: async (p: string) => ({ resourceType: "Bundle", total: 1, fellBackTo: p }), all: async () => ids.map((id) => ({ id })), search: async (_t: string, p: string) => { posted.push(p); return {}; } };
+  if (c.fallback) expect((await runCompiled(c, io)).fellBack).toBe(true);
+  else await expect(runCompiled(c, io)).rejects.toThrow("too many to merge");
+  expect(posted.length).toBe(0);
+  // 2,800 such ids (45 kB) still merge.
+  ids.length = 2800;
+  expect((await runCompiled(c, io)).merged).toBe(2800);
+});

@@ -15,6 +15,20 @@ Design: docs/fhir-design.md "Trackers and spaces", docs/workspace-design.md "Tra
 | Confluence port: real space keys (`--yield-key FHIRI=FHIRITEST` on stoke-port), mirrored keys as live references, JQL tables as issues lists (`src/port/jql.ts`), whole FHIR-I space (1,439 pages) exported in bulk | done |
 | Open: PSS and the saved filters behind `filter=23033` (46 FHIR-I minutes pages) need the live Jira export; a full refresh rewrites every issue (each open tab's live poll would then page through it); the 40k-issue fallback space JIRA has 5,159 open issues (a space loads its newest 1,000 open, cold 5.1 s for all 5,159 lean): split it by work group into more spaces once those are ported | open |
 
+# Load round 3: the HL7 Jira mirror and the FHIR-I port at load (Dec 2026)
+
+Same method as round 2 (stoke-loadgen against the 2 vCPU / 4 GB clone stoke-load; JFR, pg_stat_statements, per-route timings, CPU steal), on a fresh production dump plus the §4b data set: 52,300 Tasks (50,686 mirrored FHIR), 95,000 comments, 1,961 pages (1,445 in FHIR-I), 2,300 accounts; HAPI database 1.8 GB. The generator adds FHIR-I/JIRA browsing (Issues tab, boards, `/t/FHIR`, mirrored issues with long threads, ported minutes with chips and lists), tracker-field queries, count columns over big trackers, and a mirror refresh of 200 changed issues during runs. Results: `~/hobby/.agent-scratch/load3/PROGRESS3.md`.
+
+| Thread | Status |
+|---|---|
+| Space page lists without sections, titles from the same search (one cache entry; FHIR-I page views were three 8.7 MB requests, 4.9 s cold) | done |
+| Mirror refresh reads only Jira's changes (`--full` for the old whole-tracker read); 89 s -> 9 s for 200 issues under load | done |
+| Backstop: authors of outside writes from the Provenance in the same window (116,000 searches during the full mirror) | done; tests |
+| Live boards: one poll per space at a time; after a notice, the space's changes (`_lastUpdated=ge`) and named issues at a newer version, not every write since; a move notifies the space left | done; tests |
+| Read cache judges outside writes of issues, comments, pages and responses by resource (a refresh no longer empties every space's lists) | done |
+| Open: HAPI JSON parse/serialise is 62% of HAPI CPU (1,000-issue space loads, 200-row lists, `_total=accurate` counts over 50k); full-text (`_content` over 95k comments) 150-200 ms a search; the JIRA space's 1,000-issue list reloads after each refresh that touches it; the polling fallback still walks the whole type history | open |
+| Open: test-proxy needs a HAPI in this release's tracker model (the shared test HAPI now holds another agent's workflow model) | open |
+
 # Confluence port prototype (Dec 2026)
 
 Design and results: docs/confluence-port.md. A 552-page slice of confluence.hl7.org is ported into stoke-port.exe.xyz (private clone); since Dec 12 the whole FHIR-I space (1,753 pages in all).

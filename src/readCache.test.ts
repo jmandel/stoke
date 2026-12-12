@@ -277,3 +277,44 @@ describe("read cache", () => {
     expect(c.stats().hits + c.stats().misses).toBe(2);
   });
 });
+
+describe("read cache: refresh ahead", () => {
+  test("a hot answer near the end of its lifetime is fetched again in the background; readers keep getting answers at once", async () => {
+    const c = readCache({ ttlMs: 60_300 }); // refresh-ahead starts 60 s before expiry: here after 300 ms
+    const s = server("v1");
+    await c.get("k", T("Task"), s.load);
+    await Bun.sleep(350);
+    for (let i = 0; i < 2; i++) expect((await c.get("k", T("Task"), s.load)).value.body).toBe("v1");
+    s.set("v2");
+    expect((await c.get("k", T("Task"), s.load)).value.body).toBe("v1"); // the third hit: answered at once, re-fetch starts
+    await Bun.sleep(10);
+    expect(s.calls).toBe(2); // one background re-fetch, on the third hit
+    const r = await c.get("k", T("Task"), s.load);
+    expect(r.how).toBe("hit");
+    expect(r.value.body).toBe("v2");
+    expect(c.stats().refreshed).toBe(1);
+  });
+  test("a write while the re-fetch is out keeps the answer out (it may be stale)", async () => {
+    const c = readCache({ ttlMs: 60_300 });
+    let release!: () => void, calls = 0;
+    const load = async () => { calls++; if (calls === 2) await new Promise<void>((r) => { release = r; }); return ok(`v${calls}`); };
+    await c.get("k", T("Task"), load);
+    await Bun.sleep(350);
+    for (let i = 0; i < 3; i++) await c.get("k", T("Task"), load);
+    c.wrote(["Task"]);
+    release(); await Bun.sleep(10);
+    // Not the re-fetch's answer (v2, read before the write); the write's own warm-up fetches v3.
+    await Bun.sleep(10);
+    expect((await c.get("k", T("Task"), load)).value.body).not.toBe("v2");
+    expect(c.stats().refreshed).toBe(0);
+  });
+  test("a cold answer just expires", async () => {
+    const c = readCache({ ttlMs: 60_300 });
+    const s = server("v1");
+    await c.get("k", T("Task"), s.load);
+    await Bun.sleep(350);
+    await c.get("k", T("Task"), s.load);
+    await Bun.sleep(10);
+    expect(s.calls).toBe(1);
+  });
+});

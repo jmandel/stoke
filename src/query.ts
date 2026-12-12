@@ -47,8 +47,10 @@ export function findField(trackers: Tracker[], name: string): FieldDef | undefin
  */
 export interface Compiled { query: string; usesFilter: boolean; filter?: string; sort: string; branches?: string[]; fallback?: string }
 export const MAX_BRANCHES = 24;
-/** The merge is a POST body, so it can name every issue of a Connectathon-sized server (ids are UUIDs: ~37 bytes each). */
+/** At most this many ids in a merge (also capped by length, MAX_MERGED_CHARS: a POST body).  */
 export const MAX_MERGED_IDS = 5000;
+/** The longest merged search sent (HAPI answers 413 to a form body over about 50 kB). */
+export const MAX_MERGED_CHARS = 48_000;
 export const mergedQuery = (c: Compiled, ids: string[]) => `Task?_id=${ids.join(",")}&_sort=${c.sort}`;
 
 type Tok = { t: "word" | "str" | "op" | "lp" | "rp" | "comma"; v: string };
@@ -412,8 +414,9 @@ export async function runCompiled(c: Compiled, io: { get: (path: string) => Prom
   const found = await Promise.all(c.branches.map((b) => io.all(`${b}&_elements=id&_count=1000`)));
   const ids = [...new Set(found.flat().map((r) => r.id as string))];
   if (!ids.length) return { bundle: { resourceType: "Bundle", type: "searchset", total: 0 }, merged: 0 };
-  if (ids.length <= MAX_MERGED_IDS) {
-    const q = mergedQuery(c, ids) + tail;
+  const q = mergedQuery(c, ids) + tail;
+  // HAPI refuses a search body over about 50 kB (HAPI-3069): about 3,300 mirrored ids (jira-fhir-12345), 1,400 UUIDs.
+  if (ids.length <= MAX_MERGED_IDS && q.length <= MAX_MERGED_CHARS) {
     return { bundle: await (io.search ? io.search("Task", q.slice("Task?".length)) : io.get(q)), merged: ids.length };
   }
   if (c.fallback) return { bundle: await io.get(c.fallback + tail), fellBack: true };
