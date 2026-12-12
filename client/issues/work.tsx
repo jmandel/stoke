@@ -1,572 +1,1559 @@
-import {useDirectory} from './useDirectory'
-import {useShallow} from 'zustand/react/shallow'
-import {useEffect,useId,useRef,useState,type ReactNode} from 'react'
-import {Workflow,LockKeyhole,FileText,Check,ArrowRight,ChevronRight,ChevronDown,Edit3,ExternalLink,History,Link2,MessageSquare,UserRound} from 'lucide-react'
-import {commToComment,issueToTask,PRIORITIES,stateName,taskToIssue,transitionsFrom,type Issue,type Space,type Tracker,type Transition} from '../../src/model'
-import {onNotice,watchObject} from '../../src/live/client'
-import {CAT_EXT_GROUP} from '../../src/connectathon/model'
-import {preferredActions,proposedAction} from '../../src/workflow/preferred'
-import {applyTransition} from "../../src/workflow/engine"
-import {answerText,questions,versionNumber,type Questionnaire,type QuestionnaireResponse} from '../../src/forms/model'
-import {issueTargetFor} from '../../src/agent/targets'
-import {useWorkspace,Link,go,identify,notify} from '../workspace'
-import {all,read,write} from '../api'
-import {Avatar} from '../Avatar'
-import {FormRequest} from '../forms/Forms'
-import {AgentButton} from '../Agent'
-import {Markdown} from '../Markdown'
-import {Ballot} from '../process/Panels'
-import {Attachments} from '../Attachments'
-import {Form} from './Form'
-import {field,user} from './query'
-import {State,IssueRows} from './Issues'
-import {Sheet} from './tools'
+import { useDirectory } from "./useDirectory";
+import { useShallow } from "zustand/react/shallow";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  Workflow,
+  LockKeyhole,
+  FileText,
+  Check,
+  ArrowRight,
+  ChevronRight,
+  ChevronDown,
+  Edit3,
+  ExternalLink,
+  History,
+  Link2,
+  MessageSquare,
+  UserRound,
+} from "lucide-react";
+import {
+  commToComment,
+  issueToTask,
+  PRIORITIES,
+  stateName,
+  taskToIssue,
+  transitionsFrom,
+  type Issue,
+  type Space,
+  type Tracker,
+  type Transition,
+} from "../../src/model";
+import { onNotice, watchObject } from "../../src/live/client";
+import { CAT_EXT_GROUP } from "../../src/connectathon/model";
+import { preferredActions, proposedAction } from "../../src/workflow/preferred";
+import { applyTransition } from "../../src/workflow/engine";
+import { answerText, questions, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../../src/forms/model";
+import { issueTargetFor } from "../../src/agent/targets";
+import { useWorkspace, Link, go, identify, notify } from "../workspace";
+import { all, read, write } from "../api";
+import { Avatar } from "../Avatar";
+import { FormRequest } from "../forms/Forms";
+import { AgentButton } from "../Agent";
+import { Markdown } from "../Markdown";
+import { Ballot } from "../process/Panels";
+import { Attachments } from "../Attachments";
+import { Form } from "./Form";
+import { field, user } from "./query";
+import { State, IssueRows } from "./Issues";
+import { Sheet } from "./tools";
 
-function guard(i:Issue){
- if(!i.versionId)throw Error('Missing revision. Reload this issue before editing.')
- return {'If-Match':'W/"'+i.versionId+'"'}
+function guard(i: Issue) {
+  if (!i.versionId) throw Error("Missing revision. Reload this issue before editing.");
+  return { "If-Match": 'W/"' + i.versionId + '"' };
 }
-function useResource<T>(id:string,load:(signal:AbortSignal)=>Promise<T>){
- const {revision,me}=useWorkspace(useShallow(({revision,me})=>({revision,me})))
- const [result,store]=useState<{id:string;value?:T;error?:string}>()
- useEffect(()=>{
-  const ctrl=new AbortController()
-  load(ctrl.signal).then(value=>{if(!ctrl.signal.aborted)store({id,value})},e=>{if(!ctrl.signal.aborted)store({id,error:e.message})})
-  return ()=>ctrl.abort()
- },[id,revision,me])
- return result?.id===id?result:{value:undefined,error:undefined}
+function useResource<T>(id: string, load: (signal: AbortSignal) => Promise<T>) {
+  const { revision, me } = useWorkspace(useShallow(({ revision, me }) => ({ revision, me })));
+  const [result, store] = useState<{ id: string; value?: T; error?: string }>();
+  useEffect(() => {
+    const ctrl = new AbortController();
+    load(ctrl.signal).then(
+      (value) => {
+        if (!ctrl.signal.aborted) store({ id, value });
+      },
+      (e) => {
+        if (!ctrl.signal.aborted) store({ id, error: e.message });
+      },
+    );
+    return () => ctrl.abort();
+  }, [id, revision, me]);
+  return result?.id === id ? result : { value: undefined, error: undefined };
 }
-async function issueByKey(key:string,signal?:AbortSignal){
- const b=await read('Task?identifier='+encodeURIComponent(key)+'&_count=2',signal)
- const r=b.entry?.find((e:any)=>e.resource.identifier?.some((id:any)=>id.value===key))?.resource
- if(!r)throw Error('Issue unavailable. Check the key or choose a different account.')
- return taskToIssue(r)
+async function issueByKey(key: string, signal?: AbortSignal) {
+  const b = await read("Task?identifier=" + encodeURIComponent(key) + "&_count=2", signal);
+  const r = b.entry?.find((e: any) => e.resource.identifier?.some((id: any) => id.value === key))?.resource;
+  if (!r) throw Error("Issue unavailable. Check the key or choose a different account.");
+  return taskToIssue(r);
 }
-function params(parts:any[]){return {resourceType:'Parameters',parameter:parts}}
-const qrParam=(resource:QuestionnaireResponse)=>({name:'questionnaireResponse',resource})
-async function transition(i:Issue,move:Transition,qr:QuestionnaireResponse){
- return write('POST','Task/'+i.id+'/$transition',params([{name:'transition',valueCode:move.code},qrParam(qr)]),guard(i))
+function params(parts: any[]) {
+  return { resourceType: "Parameters", parameter: parts };
+}
+const qrParam = (resource: QuestionnaireResponse) => ({ name: "questionnaireResponse", resource });
+async function transition(i: Issue, move: Transition, qr: QuestionnaireResponse) {
+  return write("POST", "Task/" + i.id + "/$transition", params([{ name: "transition", valueCode: move.code }, qrParam(qr)]), guard(i));
 }
 
 // This is a preview of eligibility from the loaded Group. The server rechecks
 // both the membership and the selected task version at submission time.
-function restriction(move:Transition,space:Space|undefined,me:string){
- if(!space||move.who==='anyone')return ''
- const member=space.raw?.member?.find((m:any)=>m.entity?.reference==='Practitioner/'+me)
- const lead=space.lead===me||member?.extension?.some((x:any)=>x.url===CAT_EXT_GROUP.memberRole&&x.valueCode==='lead')
- if(lead||move.who==='members'&&member)return ''
- return move.name+' requires '+(move.who==='leads'?'a lead':'a member')+' of '+space.name+'.'
+function restriction(move: Transition, space: Space | undefined, me: string) {
+  if (!space || move.who === "anyone") return "";
+  const member = space.raw?.member?.find((m: any) => m.entity?.reference === "Practitioner/" + me);
+  const lead = space.lead === me || member?.extension?.some((x: any) => x.url === CAT_EXT_GROUP.memberRole && x.valueCode === "lead");
+  if (lead || (move.who === "members" && member)) return "";
+  return move.name + " requires " + (move.who === "leads" ? "a lead" : "a member") + " of " + space.name + ".";
 }
 
-function isProposal(t:Tracker,m:Transition){
- return t.key==='FHIR'&&/^propose(?:-|$)/.test(m.code)
+function isProposal(t: Tracker, m: Transition) {
+  return t.key === "FHIR" && /^propose(?:-|$)/.test(m.code);
 }
-function WorkflowForm({issue,move,tracker,space,done,cancel,stage}:{issue?:Issue;move?:Transition;tracker:Tracker;space:Space;done:(i:Issue)=>void;cancel:()=>void;stage?:(qr:QuestionnaireResponse)=>void}){
- const me=useWorkspace(s=>s.me)
- const path=issue&&move?'Task/'+issue.id+'/$populate?transition='+encodeURIComponent(move.code):'Task/$populate?'+new URLSearchParams({tracker:tracker.key,space:space.key})
- const {value,error}=useResource(path,async signal=>{
-   const [p,person]=await Promise.all([read(path,signal),read('Practitioner/'+me,signal)])
-   const get=(name:string)=>p.parameter.find((x:any)=>x.name===name)?.resource
-   return {q:get('questionnaire'),qr:get('response'),person}
- })
- if(error)return <p role="alert">{error}</p>
- if(!value)return <div className="spinner"/>
- const proposal=move&&isProposal(tracker,move)
- const draft={resourceType:'Task',status:'draft',intent:'order'}
- return <>
-  {move&&restriction(move,space,me)&&<p role="alert">{restriction(move,space,me)}</p>}
-  {move&&issue&&<div className="iq-flow"><State i={issue}/><ArrowRight/>{stateName(tracker,move.to)}<small>{move.who==='anyone'?'':move.who+' only'}</small></div>}
-  {proposal&&issue&&move&&<p className="iq-proposal-note">Saves a proposed disposition for work group review. The issue {issue.status===move.to?'remains in':'moves to'} <strong>{stateName(tracker,move.to)}</strong> and stays open.</p>}
-  {tracker.key==='FHIR'&&move?.code.startsWith('resolve-')&&<p className="iq-proposal-note">Confirm the disposition and enter the vote from the minutes below. Check the date and any previous vote before saving.</p>}
-  <Form key={path} questionnaire={value.q} response={value.qr} context={{issue:issue?.raw||draft,user:value.person,space:space.raw}} onCancel={cancel}
-    submitLabel={stage?'Stage '+issue?.key:proposal?'Save proposal':tracker.key==='FHIR'&&move?.code.startsWith('resolve-')?'Save resolution':move?.name||'Create issue'}
-    onSubmit={async qr=>{
-      if(me!==useWorkspace.getState().me)throw Error('Account changed. Reopen the form.')
-      if((stage||proposal)&&issue&&move){
-       const result=applyTransition({tracker,transition:move,q:value.q,qr,issue,who:me,now:new Date().toISOString(),ctx:{user:value.person,space:space.raw,issue:issue.raw}})
-       if(result.errors.length)throw Error(result.errors.map(e=>e.message).join(' · '))
-       if(proposal&&!result.changes.length&&!qr.item?.some(x=>x.linkId==='note'&&answerText(x.answer?.[0]).trim()))throw Error('This proposal is already saved. Change a field or add a note to save another version.')
-       if(stage){stage(qr);return}
+function WorkflowForm({
+  issue,
+  move,
+  tracker,
+  space,
+  done,
+  cancel,
+  stage,
+}: {
+  issue?: Issue;
+  move?: Transition;
+  tracker: Tracker;
+  space: Space;
+  done: (i: Issue) => void;
+  cancel: () => void;
+  stage?: (qr: QuestionnaireResponse) => void;
+}) {
+  const me = useWorkspace((s) => s.me);
+  const path =
+    issue && move
+      ? "Task/" + issue.id + "/$populate?transition=" + encodeURIComponent(move.code)
+      : "Task/$populate?" + new URLSearchParams({ tracker: tracker.key, space: space.key });
+  const { value, error } = useResource(path, async (signal) => {
+    const [p, person] = await Promise.all([read(path, signal), read("Practitioner/" + me, signal)]);
+    const get = (name: string) => p.parameter.find((x: any) => x.name === name)?.resource;
+    return { q: get("questionnaire"), qr: get("response"), person };
+  });
+  if (error) return <p role="alert">{error}</p>;
+  if (!value) return <div className="spinner" />;
+  const proposal = move && isProposal(tracker, move);
+  const draft = { resourceType: "Task", status: "draft", intent: "order" };
+  return (
+    <>
+      {move && restriction(move, space, me) && <p role="alert">{restriction(move, space, me)}</p>}
+      {move && issue && (
+        <div className="iq-flow">
+          <State i={issue} />
+          <ArrowRight />
+          {stateName(tracker, move.to)}
+          <small>{move.who === "anyone" ? "" : move.who + " only"}</small>
+        </div>
+      )}
+      {proposal && issue && move && (
+        <p className="iq-proposal-note">
+          Saves a proposed disposition for work group review. The issue {issue.status === move.to ? "remains in" : "moves to"}{" "}
+          <strong>{stateName(tracker, move.to)}</strong> and stays open.
+        </p>
+      )}
+      {tracker.key === "FHIR" && move?.code.startsWith("resolve-") && (
+        <p className="iq-proposal-note">
+          Confirm the disposition and enter the vote from the minutes below. Check the date and any previous vote before saving.
+        </p>
+      )}
+      <Form
+        key={path}
+        questionnaire={value.q}
+        response={value.qr}
+        context={{ issue: issue?.raw || draft, user: value.person, space: space.raw }}
+        onCancel={cancel}
+        submitLabel={
+          stage
+            ? "Stage " + issue?.key
+            : proposal
+              ? "Save proposal"
+              : tracker.key === "FHIR" && move?.code.startsWith("resolve-")
+                ? "Save resolution"
+                : move?.name || "Create issue"
+        }
+        onSubmit={async (qr) => {
+          if (me !== useWorkspace.getState().me) throw Error("Account changed. Reopen the form.");
+          if ((stage || proposal) && issue && move) {
+            const result = applyTransition({
+              tracker,
+              transition: move,
+              q: value.q,
+              qr,
+              issue,
+              who: me,
+              now: new Date().toISOString(),
+              ctx: { user: value.person, space: space.raw, issue: issue.raw },
+            });
+            if (result.errors.length) throw Error(result.errors.map((e) => e.message).join(" · "));
+            if (proposal && !result.changes.length && !qr.item?.some((x) => x.linkId === "note" && answerText(x.answer?.[0]).trim()))
+              throw Error("This proposal is already saved. Change a field or add a note to save another version.");
+            if (stage) {
+              stage(qr);
+              return;
+            }
+          }
+          const task =
+            issue && move
+              ? await transition(issue, move, qr)
+              : await write(
+                  "POST",
+                  "Task/$create",
+                  params([{ name: "tracker", valueString: tracker.key }, { name: "space", valueString: space.key }, qrParam(qr)]),
+                );
+          done(taskToIssue(task));
+        }}
+      />
+    </>
+  );
+}
+export function CreateIssue() {
+  const { trackers, spaces, me, refresh } = useDirectory();
+  const href = useWorkspace((s) => s.href);
+  const url = new URL(href, location.origin);
+  const eligible = trackers.filter((t) => t.transitions.some((x) => !x.from.length));
+  const [tracker, setT] = useState(url.searchParams.get("tracker") || "FHIR");
+  const [space, setS] = useState(url.searchParams.get("space") || "");
+  const tr = eligible.find((t) => t.key === tracker) || eligible[0];
+  const choices = spaces.filter((s) => s.trackers.includes(tr?.id));
+  const sp = spaces.find((s) => s.key === space) || choices.find((s) => s.key === "FHIRI") || choices[0] || spaces[0];
+  return (
+    <div className="iq-create">
+      <div className="iq-line">
+        <Link to="/issues">Issues</Link> <ChevronRight /> New
+      </div>
+      <h1>Create issue</h1>
+      <div className="iq-fields">
+        <label>
+          Tracker
+          <select
+            className="input"
+            value={tr?.key}
+            onChange={(e) => {
+              setT(e.target.value);
+              setS("");
+            }}
+          >
+            {eligible.map((t) => (
+              <option key={t.id} value={t.key}>
+                {t.key} · {t.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Responsible space
+          <select className="input" value={sp?.key} onChange={(e) => setS(e.target.value)}>
+            {[...choices, ...spaces.filter((s) => !choices.includes(s))].map((s) => (
+              <option key={s.id} value={s.key}>
+                {s.name} · {s.key}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {me && tr && sp ? (
+        <WorkflowForm
+          tracker={tr}
+          space={sp}
+          cancel={() => go("/issues")}
+          done={(i) => {
+            refresh();
+            notify("Created " + i.key);
+            go("/browse/" + i.key);
+          }}
+        />
+      ) : (
+        <button className="button primary" onClick={() => identify()}>
+          Choose account to create
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function Detail({ code, compact = false, snapshot }: { code: string; compact?: boolean; snapshot?: Issue }) {
+  const d = useDirectory();
+  // A search hit already contains the full Task. Display it immediately
+  // while validating its current version for editing.
+  const { value: loaded, error } = useResource(code, (s) => issueByKey(code, s));
+  const [saved, remember] = useState<Issue>();
+  const i = saved?.key === code && (!loaded || Number(saved.versionId) > Number(loaded.versionId)) ? saved : loaded || snapshot;
+  const [linksOpen, showLinks] = useState<boolean>();
+  // Skip secondary requests when stepping rapidly through the split preview.
+  const [settled, settle] = useState(!compact);
+  useEffect(() => {
+    if (!compact) return;
+    const timer = setTimeout(() => settle(true), 125);
+    return () => clearTimeout(timer);
+  }, [compact]);
+  useEffect(() => {
+    if (!i) return;
+    const target = "Task/" + i.id;
+    const off = watchObject(target);
+    const stop = onNotice((n) => {
+      if (n.slot === "gap" || (n.slot === "object" && n.refs.some((r) => r === target || r.startsWith(target + "/")))) d.refresh();
+    });
+    return () => {
+      stop();
+      off();
+    };
+  }, [i?.id]);
+  const [edit, setEdit] = useState<Issue>(),
+    [move, setMove] = useState<{ issue: Issue; move: Transition }>();
+  const [info, details] = useState(false);
+  if (error)
+    return (
+      <div className="iq-empty">
+        <p role="alert">{error}</p>
+        <Link to="/issues">Back to issues</Link>
+      </div>
+    );
+  if (!i) return <div className="spinner" />;
+  const tr = d.trackers.find((t) => t.id === i.tracker);
+  const sp = d.spaces.find((s) => s.id === i.space);
+  if (!tr) return <p>Tracker unavailable.</p>;
+  const path = "/browse/" + i.key;
+  const editable = async () => {
+    if (await identify()) setEdit(i);
+  };
+  const pick = async (move: Transition) => {
+    if (await identify()) setMove({ issue: i, move });
+  };
+  const showChildren = linksOpen ?? (tr.key === "PSS" && !i.parent);
+  const proposed = hasProposal(tr, i);
+  const fields = tr.fields.filter((f) => i.fields[f.key]?.length && !(proposed && f.key === "resolutiondescription"));
+  const facts = (
+    <aside className="iq-facts">
+      <div className="iq-line">
+        <h3>Details</h3>
+      </div>
+      <dl>
+        <dt>Assignee</dt>
+        <dd className="iq-person">
+          <Avatar id={i.assignee} size={21} />
+          {user(d, i.assignee)}
+        </dd>
+        <dt>Reporter</dt>
+        <dd className="iq-person">
+          <Avatar id={i.reporter} size={21} />
+          {i.reporter ? user(d, i.reporter) : "Unknown"}
+        </dd>
+        <dt>Priority</dt>
+        <dd>{field(i, "priority", d)}</dd>
+        <dt>Type</dt>
+        <dd>{field(i, "type", d)}</dd>
+        <dt>Space</dt>
+        <dd>{sp ? <Link to={"/s/" + sp.key}>{sp.name}</Link> : i.space}</dd>
+        <dt>Labels</dt>
+        <dd>{i.labels.join(", ") || "—"}</dd>
+        {i.resolution && !proposed && (
+          <>
+            <dt>Disposition</dt>
+            <dd>{field(i, "resolution", d)}</dd>
+          </>
+        )}
+        {["due", "created", "updated", "resolved"].map(
+          (k) =>
+            field(i, k, d) && (
+              <div className="iq-dl" key={k}>
+                <dt>{k}</dt>
+                <dd>{new Date(field(i, k, d)).toLocaleDateString()}</dd>
+              </div>
+            ),
+        )}
+      </dl>
+      {fields.length > 0 && (
+        <>
+          <h3>Tracker fields</h3>
+          <dl>
+            {fields.map((f) => (
+              <div key={f.key} className="iq-dl">
+                <dt>{f.name}</dt>
+                <dd>{f.type === "markdown" ? <Markdown text={i.fields[f.key].join("\n")} /> : i.fields[f.key].join(", ")}</dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
+      <a href={"/fhir/Task/" + i.id} target="_blank" rel="noreferrer" className="iq-more">
+        Task · version {i.versionId} <ExternalLink />
+      </a>
+    </aside>
+  );
+  return (
+    <article className={"iq-detail" + (compact ? " iq-mini" : "")}>
+      <header className="iq-line">
+        <Link to={"/t/" + tr.key}>{tr.key}</Link>
+        <ChevronRight />
+        <Link className="mono" to={path}>
+          {i.key}
+        </Link>
+        <span />
+        <button
+          className="icon-button"
+          title="Copy issue link"
+          onClick={() =>
+            navigator.clipboard.writeText(location.origin + path).then(
+              () => notify("Link copied"),
+              () => notify("Could not copy link", "error"),
+            )
+          }
+        >
+          <Link2 />
+        </button>
+        <button className="button small quiet" onClick={editable}>
+          <Edit3 /> Edit
+        </button>
+        <AgentButton
+          target={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, tracker: tr, spaceKey: sp?.key, spaceId: i.space })}
+        />
+      </header>
+      {i.parent && <Reference type="Parent" id={i.parent} />}
+      <h1>{i.summary}</h1>
+      <WorkflowBar issue={i} tracker={tr} space={sp} pick={pick} />
+      {proposed && (
+        <section className="iq-proposal">
+          <h3>
+            Proposed disposition <strong>{field(i, "resolution", d)}</strong>
+          </h3>
+          {i.fields.resolutiondescription?.length ? (
+            <Markdown text={i.fields.resolutiondescription.join("\n")} />
+          ) : (
+            <small>No resolution description provided.</small>
+          )}
+          <ProposalActions issue={i} tracker={tr} space={sp} pick={pick} />
+        </section>
+      )}
+      <div className="iq-body">
+        <div className="iq-story">
+          {compact && (
+            <>
+              <button className="iq-option" aria-expanded={info} onClick={() => details(!info)}>
+                <UserRound />
+                {user(d, i.assignee)}
+                <small>{info ? "Hide details" : "Show details"}</small>
+                <ChevronDown />
+              </button>
+              {info && facts}
+            </>
+          )}
+          <FormRequest issue={i} />
+          <h3>Description</h3>
+          {i.description ? <Markdown text={i.description} /> : <p className="muted">No description.</p>}
+          {settled && (
+            <>
+              <Ballot issue={i} />
+              <Attachments subject={"Task/" + i.id} />
+              <details open={showChildren} className="iq-links" onToggle={(e) => showLinks(e.currentTarget.open)}>
+                <summary>Links &amp; subtasks {i.links.length ? " · " + i.links.length : ""}</summary>
+                {showChildren && (
+                  <>
+                    {i.links.map((l, n) => (
+                      <Reference key={n} type={l.type} id={l.target} />
+                    ))}
+                    <IssueRows query={"parent = " + i.key} limit={6} />
+                  </>
+                )}
+              </details>
+              <Discussion issue={i} />
+            </>
+          )}
+        </div>
+        {!compact && facts}
+      </div>
+      {edit && <Edit issue={edit} tracker={tr} close={() => setEdit(undefined)} />}
+      {move && sp && (
+        <Sheet className="iq-form-sheet" width={630} title={move.move.name} close={() => setMove(undefined)}>
+          <WorkflowForm
+            issue={move.issue}
+            move={move.move}
+            tracker={tr}
+            space={sp}
+            cancel={() => setMove(undefined)}
+            done={(next) => {
+              const status = stateName(tr, next.status);
+              const result = next.status === move.issue.status ? "remains " + status : "moved to " + status;
+              remember(next);
+              setMove(undefined);
+              notify((isProposal(tr, move.move) ? "Proposal saved" : i.key + " updated") + " · " + result);
+              d.refresh();
+            }}
+          />
+        </Sheet>
+      )}
+    </article>
+  );
+}
+
+function Reference({ type, id }: { type: string; id: string }) {
+  const path = id.includes("/") ? id : "Task/" + id;
+  const { value, error } = useResource(path, (s) => read(path, s));
+  if (error || !value)
+    return (
+      <p>
+        {type} · {id}
+      </p>
+    );
+  if (value.resourceType !== "Task")
+    return (
+      <p>
+        {type} · <Link to={"/pages/" + value.id}>{value.title || id}</Link>
+      </p>
+    );
+  const i = taskToIssue(value);
+  return (
+    <p>
+      {type} ·{" "}
+      <Link to={"/browse/" + i.key}>
+        {i.key} {i.summary}
+      </Link>
+    </p>
+  );
+}
+
+function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker; close: () => void }) {
+  const d = useDirectory();
+  const [current, update] = useState(i),
+    [assignee, set] = useState(i.assignee || ""),
+    [busy, wait] = useState(false),
+    [error, fail] = useState("");
+  const [link, connect] = useState(""),
+    [labels, tag] = useState(i.labels.join(", "));
+  const patch = (p: Partial<Issue>) => update({ ...current, ...p });
+  async function save() {
+    if (busy) return;
+    wait(true);
+    try {
+      const owner = assignee.trim()
+        ? d.users.get(assignee) || [...d.users.values()].find((u) => u.name === assignee || u.login === assignee)
+        : undefined;
+      if (assignee.trim() && !owner) throw Error("Select a person from the directory or leave assignee blank.");
+      const next = {
+        ...current,
+        assignee: owner?.id,
+        labels: [
+          ...new Set(
+            labels
+              .split(",")
+              .map((x) => x.trim())
+              .filter(Boolean),
+          ),
+        ],
+        modifiedBy: d.me,
+        updated: new Date().toISOString(),
+      };
+      if (link.trim()) {
+        const target = await issueByKey(link.trim().toUpperCase());
+        if (target.id === i.id) throw Error("Choose a different issue.");
+        next.links = [...next.links, { target: target.id, type: "relates to" }];
       }
-      const task=issue&&move?await transition(issue,move,qr):await write('POST','Task/$create',params([{name:'tracker',valueString:tracker.key},{name:'space',valueString:space.key},qrParam(qr)]))
-      done(taskToIssue(task))
-    }}/>
- </>
-}
-export function CreateIssue(){
- const {trackers,spaces,me,refresh}=useDirectory()
- const href=useWorkspace(s=>s.href)
- const url=new URL(href,location.origin)
- const eligible=trackers.filter(t=>t.transitions.some(x=>!x.from.length))
- const [tracker,setT]=useState(url.searchParams.get('tracker')||'FHIR')
- const [space,setS]=useState(url.searchParams.get('space')||'')
- const tr=eligible.find(t=>t.key===tracker)||eligible[0]
- const choices=spaces.filter(s=>s.trackers.includes(tr?.id))
- const sp=spaces.find(s=>s.key===space)||choices.find(s=>s.key==='FHIRI')||choices[0]||spaces[0]
- return <div className="iq-create">
-  <div className="iq-line"><Link to="/issues">Issues</Link> <ChevronRight/> New</div>
-  <h1>Create issue</h1>
-  <div className="iq-fields">
-   <label>Tracker<select className="input" value={tr?.key} onChange={e=>{setT(e.target.value);setS('')}}>{eligible.map(t=><option key={t.id} value={t.key}>{t.key} · {t.name}</option>)}</select></label>
-   <label>Responsible space<select className="input" value={sp?.key} onChange={e=>setS(e.target.value)}>{[...choices,...spaces.filter(s=>!choices.includes(s))].map(s=><option key={s.id} value={s.key}>{s.name} · {s.key}</option>)}</select></label>
-  </div>
-  {me&&tr&&sp?<WorkflowForm tracker={tr} space={sp} cancel={()=>go('/issues')} done={i=>{refresh();notify('Created '+i.key);go('/browse/'+i.key)}}/>:<button className="button primary" onClick={()=>identify()}>Choose account to create</button>}
- </div>
-}
-
-export function Detail({code,compact=false,snapshot}:{code:string;compact?:boolean;snapshot?:Issue}){
- const d=useDirectory()
- // A search hit already contains the full Task. Display it immediately
- // while validating its current version for editing.
- const {value:loaded,error}=useResource(code,s=>issueByKey(code,s))
- const [saved,remember]=useState<Issue>()
- const i=saved?.key===code&&(!loaded||Number(saved.versionId)>Number(loaded.versionId))?saved:loaded||snapshot
- const [linksOpen,showLinks]=useState<boolean>()
- // Skip secondary requests when stepping rapidly through the split preview.
- const [settled,settle]=useState(!compact)
- useEffect(()=>{
-   if(!compact)return
-   const timer=setTimeout(()=>settle(true),125)
-   return ()=>clearTimeout(timer)
- },[compact])
- useEffect(()=>{
-   if(!i)return
-   const target='Task/'+i.id
-   const off=watchObject(target)
-   const stop=onNotice(n=>{if(n.slot==='gap'||n.slot==='object'&&n.refs.some(r=>r===target||r.startsWith(target+'/')))d.refresh()})
-   return ()=>{stop();off()}
- },[i?.id])
- const [edit,setEdit]=useState<Issue>(),[move,setMove]=useState<{issue:Issue;move:Transition}>()
- const [info,details]=useState(false)
- if(error)return <div className="iq-empty"><p role="alert">{error}</p><Link to="/issues">Back to issues</Link></div>
- if(!i)return <div className="spinner"/>
- const tr=d.trackers.find(t=>t.id===i.tracker)
- const sp=d.spaces.find(s=>s.id===i.space)
- if(!tr)return <p>Tracker unavailable.</p>
- const path='/browse/'+i.key
- const editable=async()=>{if(await identify())setEdit(i)}
- const pick=async(move:Transition)=>{if(await identify())setMove({issue:i,move})}
- const showChildren=linksOpen??(tr.key==='PSS'&&!i.parent)
- const proposed=hasProposal(tr,i)
- const fields=tr.fields.filter(f=>i.fields[f.key]?.length&&!(proposed&&f.key==='resolutiondescription'))
- const facts=<aside className="iq-facts">
-   <div className="iq-line"><h3>Details</h3></div>
-   <dl>
-     <dt>Assignee</dt><dd className="iq-person"><Avatar id={i.assignee} size={21}/>{user(d,i.assignee)}</dd>
-     <dt>Reporter</dt><dd className="iq-person"><Avatar id={i.reporter} size={21}/>{i.reporter?user(d,i.reporter):"Unknown"}</dd>
-     <dt>Priority</dt><dd>{field(i,'priority',d)}</dd>
-     <dt>Type</dt><dd>{field(i,'type',d)}</dd>
-     <dt>Space</dt><dd>{sp?<Link to={'/s/'+sp.key}>{sp.name}</Link>:i.space}</dd>
-     <dt>Labels</dt><dd>{i.labels.join(', ')||'—'}</dd>
-     {i.resolution&&!proposed&&<><dt>Disposition</dt><dd>{field(i,'resolution',d)}</dd></>}
-     {['due','created','updated','resolved'].map(k=>field(i,k,d)&&<div className="iq-dl" key={k}><dt>{k}</dt><dd>{new Date(field(i,k,d)).toLocaleDateString()}</dd></div>)}
-   </dl>
-   {fields.length>0&&<><h3>Tracker fields</h3><dl>{fields.map(f=><div key={f.key} className="iq-dl"><dt>{f.name}</dt><dd>{f.type==='markdown'?<Markdown text={i.fields[f.key].join('\n')}/>:i.fields[f.key].join(', ')}</dd></div>)}</dl></>}
-   <a href={'/fhir/Task/'+i.id} target="_blank" rel="noreferrer" className="iq-more">Task · version {i.versionId} <ExternalLink/></a>
- </aside>
- return <article className={'iq-detail'+(compact?' iq-mini':'')}>
-   <header className="iq-line"><Link to={'/t/'+tr.key}>{tr.key}</Link><ChevronRight/><Link className="mono" to={path}>{i.key}</Link><span/>
-    <button className="icon-button" title="Copy issue link" onClick={()=>navigator.clipboard.writeText(location.origin+path).then(()=>notify('Link copied'),()=>notify('Could not copy link','error'))}><Link2/></button>
-    <button className="button small quiet" onClick={editable}><Edit3/> Edit</button>
-    <AgentButton target={issueTargetFor({task:i.raw,key:i.key,summary:i.summary,tracker:tr,spaceKey:sp?.key,spaceId:i.space})}/>
-   </header>
-   {i.parent&&<Reference type="Parent" id={i.parent}/>}
-   <h1>{i.summary}</h1>
-   <WorkflowBar issue={i} tracker={tr} space={sp} pick={pick}/>
-   {proposed&&<section className="iq-proposal">
-    <h3>Proposed disposition <strong>{field(i,'resolution',d)}</strong></h3>
-    {i.fields.resolutiondescription?.length?<Markdown text={i.fields.resolutiondescription.join('\n')}/>:<small>No resolution description provided.</small>}
-    <ProposalActions issue={i} tracker={tr} space={sp} pick={pick}/>
-   </section>}
-   <div className="iq-body"><div className="iq-story">
-    {compact&&<><button className="iq-option" aria-expanded={info} onClick={()=>details(!info)}><UserRound/>{user(d,i.assignee)}<small>{info?'Hide details':'Show details'}</small><ChevronDown/></button>{info&&facts}</>}
-    <FormRequest issue={i}/><h3>Description</h3>{i.description?<Markdown text={i.description}/>:<p className="muted">No description.</p>}
-    {settled&&<><Ballot issue={i}/>
-    <Attachments subject={"Task/"+i.id}/>
-    <details open={showChildren} className="iq-links" onToggle={e=>showLinks(e.currentTarget.open)}><summary>Links &amp; subtasks {i.links.length?(' · '+i.links.length):''}</summary>
-      {showChildren&&<>{i.links.map((l,n)=><Reference key={n} type={l.type} id={l.target}/>)}
-      <IssueRows query={'parent = '+i.key} limit={6}/></>}
-    </details>
-    <Discussion issue={i}/></>}
-   </div>{!compact&&facts}</div>
-   {edit&&<Edit issue={edit} tracker={tr} close={()=>setEdit(undefined)}/>}
-   {move&&sp&&<Sheet className="iq-form-sheet" width={630} title={move.move.name} close={()=>setMove(undefined)}>
-    <WorkflowForm issue={move.issue} move={move.move} tracker={tr} space={sp} cancel={()=>setMove(undefined)} done={next=>{
-       const status=stateName(tr,next.status)
-       const result=next.status===move.issue.status?'remains '+status:'moved to '+status
-       remember(next);setMove(undefined)
-       notify((isProposal(tr,move.move)?'Proposal saved':i.key+' updated')+' · '+result)
-       d.refresh()
-    }}/>
-   </Sheet>}
- </article>
-}
-
-function Reference({type,id}:{type:string;id:string}){
- const path=id.includes('/')?id:'Task/'+id
- const {value,error}=useResource(path,s=>read(path,s))
- if(error||!value)return <p>{type} · {id}</p>
- if(value.resourceType!=='Task')return <p>{type} · <Link to={'/pages/'+value.id}>{value.title||id}</Link></p>
- const i=taskToIssue(value)
- return <p>{type} · <Link to={'/browse/'+i.key}>{i.key} {i.summary}</Link></p>
-}
-
-function Edit({issue:i,tracker:t,close}:{issue:Issue;tracker:Tracker;close:()=>void}){
- const d=useDirectory()
- const [current,update]=useState(i),[assignee,set]=useState(i.assignee||''),[busy,wait]=useState(false),[error,fail]=useState('')
- const [link,connect]=useState(''),[labels,tag]=useState(i.labels.join(', '))
- const patch=(p:Partial<Issue>)=>update({...current,...p})
- async function save(){
-  if(busy)return
-  wait(true)
-  try{
-   const owner=assignee.trim()?d.users.get(assignee)||[...d.users.values()].find(u=>u.name===assignee||u.login===assignee):undefined
-   if(assignee.trim()&&!owner)throw Error('Select a person from the directory or leave assignee blank.')
-   const next={...current,assignee:owner?.id,labels:[...new Set(labels.split(',').map(x=>x.trim()).filter(Boolean))],modifiedBy:d.me,updated:new Date().toISOString()}
-   if(link.trim()){
-    const target=await issueByKey(link.trim().toUpperCase())
-    if(target.id===i.id)throw Error('Choose a different issue.')
-    next.links=[...next.links,{target:target.id,type:'relates to'}]
-   }
-   await write('PUT','Task/'+i.id,issueToTask(next,t),guard(i))
-   notify('Saved '+i.key);close();d.refresh()
-  }catch(e:any){fail(e.message)}finally{wait(false)}
- }
- return <Sheet className="iq-form-sheet" title={'Edit '+i.key} width={670} close={close}>
-  <form className="iq-editor" onSubmit={e=>{e.preventDefault();save()}}>
-   <label>Summary<input className="input" required value={current.summary} onChange={e=>patch({summary:e.target.value})}/></label>
-   <label>Description<textarea rows={6} className="input" value={current.description} onChange={e=>patch({description:e.target.value})}/></label>
-   <div className="iq-fields">
-    <label>Assignee<PersonInput value={assignee} set={set}/></label>
-    <label>Responsible space<select className="input" value={current.space} onChange={e=>patch({space:e.target.value})}>{d.spaces.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
-    {t.types.some(x=>x.pickable&&x.code===current.type)&&<label>Type<select className="input" value={current.type} onChange={e=>patch({type:e.target.value})}>{t.types.filter(x=>x.pickable).map(x=><option key={x.code} value={x.code}>{x.name}</option>)}</select></label>}
-    <label>Priority<select className="input" value={current.priority} onChange={e=>patch({priority:e.target.value as Issue['priority']})}>{PRIORITIES.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-    <label>Due date<input className="input" type="date" value={current.due||''} onChange={e=>patch({due:e.target.value||undefined})}/></label>
-    <label>Labels, separated by commas<input className="input" value={labels} onChange={e=>tag(e.target.value)}/></label>
-    <label>Link related issue<input placeholder="Issue key" className="input" value={link} onChange={e=>connect(e.target.value)}/></label>
-   </div>
-   <details><summary>Tracker fields</summary>{t.fields.filter(f=>!t.locked.includes(f.key)).map(f=>{
-     const setValues=(v:string)=>patch({fields:{...current.fields,[f.key]:v.split('\n')}})
-     const v=current.fields[f.key]?.join('\n')||''
-     return <label key={f.key}>{f.name}{f.multiple?' · one per line':''}
-        {f.options?.length&&!f.multiple?<select className="input" value={v} onChange={e=>setValues(e.target.value)}><option value="">None</option>{f.options.map(o=><option key={o}>{o}</option>)}</select>:<textarea className="input" value={v} rows={f.multiple||f.type==='markdown'?3:1} onChange={e=>setValues(e.target.value)}/>}</label>
-   })}</details>
-   {error&&<p role="alert">{error}</p>}
-   <div className="iq-actions"><button className="button quiet" type="button" onClick={close}>Cancel</button><button className="button primary" disabled={busy}>Save changes</button></div>
-  </form>
- </Sheet>
-}
-function PersonInput({value,set}:{value:string;set:(x:string)=>void}){
- const users=useWorkspace(s=>s.users)
- return <><input className="input" type="search" list="iq-directory" value={value} onChange={e=>set(e.target.value)} placeholder="Unassigned"/>
- <datalist id="iq-directory">{[...users.values()].filter(u=>(u.name+' '+u.login+' '+u.id).toLowerCase().includes(value.toLowerCase())).slice(0,70).map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</datalist></>
-}
-
-function Discussion({issue:i}:{issue:Issue}){
- const d=useDirectory()
- const [history,set]=useState(false)
- const [message,type]=useState(''),[busy,wait]=useState(false),[editing,edit]=useState<any>()
- const target='Task/'+i.id
- const [search,filter]=useState('')
- const comment=new URL(useWorkspace(s=>s.href),location.origin).searchParams.get('comment')
- const {value:records}=useResource(target+'-records-'+history,async s=>{
-   if(!history)return []
-   const [changes,forms]=await Promise.all([all('Provenance?target='+target+'&_count=200',s),all('QuestionnaireResponse?subject='+target+'&_count=200',s)])
-   return changes.map(r=>{
-     const version=r.target?.find((x:any)=>x.reference?.startsWith(target+'/_history/'))?.reference?.split('/').at(-1)
-     const ref=[...(r.entity||[]).map((e:any)=>e.what),...(r.target||[])].find(x=>x?.reference?.startsWith('QuestionnaireResponse/'))?.reference?.split('/')[1]
-     return {version,label:r.reason?.[0]?.text||r.activity?.text||r.activity?.coding?.[0]?.display,form:forms.find(f=>f.id===ref)}
-   })
- })
- const {value,error}=useResource(target+history,s=>history?all(target+'/_history?_since=1970-01-01T00:00:00Z&_count=100',s):all('Communication?part-of='+target+'&_sort=-sent&_count=100',s))
- useEffect(()=>{
-   if(!history&&comment&&value)document.getElementById('comment-'+comment)?.scrollIntoView({block:'center'})
- },[!history&&comment&&!!value])
- async function send(){
-   if(!message.trim()||busy||!await identify())return
-   wait(true)
-   try{
-    const handles=Array.from(message.replace(/```[\s\S]*?```|`[^`]*`/g,"").matchAll(/(?:^|\s)@([\w.-]+)/g),m=>m[1].replace(/\.$/,"").toLowerCase())
-    const recipient=[...d.users.values()].filter(u=>handles.includes((u.login||u.id).toLowerCase())||handles.includes(u.id.toLowerCase())).map(u=>({reference:'Practitioner/'+u.id}))
-    await write(editing?'PUT':'POST',editing?'Communication/'+editing.id:'Communication',{resourceType:'Communication',status:'completed',sent:new Date().toISOString(),sender:{reference:'Practitioner/'+useWorkspace.getState().me},partOf:[{reference:target}],...editing,recipient,payload:[{contentString:message.trim()}]},editing?{'If-Match':'W/"'+editing.meta.versionId+'"'}:{})
-    edit(undefined);type('');d.refresh()
-   }catch(e:any){notify(e.message,'error')}finally{wait(false)}
- }
- return <div className="iq-notes">
-  <div className="iq-line"><button className="button quiet" aria-pressed={!history} onClick={()=>set(false)}><MessageSquare/>Discussion</button><button className="button quiet" aria-pressed={history} onClick={()=>set(true)}><History/>History</button></div>
-  {!history&&<><textarea id={"reply-"+i.id} className="input" placeholder="Add a comment, @mention someone…" rows={message?4:2} value={message} onChange={e=>type(e.target.value)}/>
-   {message&&<div className="iq-actions"><button className="button quiet" onClick={()=>{type('');edit(undefined)}}>Cancel</button><button className="button primary" disabled={busy} onClick={send}>{editing?'Save edit':'Post comment'}</button></div>}</>}
-  {error&&<p role="alert">{error}</p>}
-  {history&&<input className="input" type="search" value={search} onChange={e=>filter(e.target.value)} placeholder="Filter by person, field, or transition"/>}
-  {value?.map((r,n)=>{
-    if(history){
-     const version=taskToIssue(r),prev=value[n+1]&&taskToIssue(value[n+1])
-     const event=records?.find(e=>e.version===version.versionId)
-     const person=user(d,version.modifiedBy||version.reporter)
-     const keys=['summary','description','status','assignee','labels','priority','reporter','type','resolution','due','space','links',...new Set([...Object.keys(version.fields),...Object.keys(prev?.fields||{})].map(f=>'field:'+f))]
-     const text=(x:Issue,key:string)=>key==='description'?x.description:key==='links'?x.links.map(l=>l.type+' '+l.target).join(', '):field(x,key,d)
-     const changes=keys.flatMap(k=>{
-       const from=prev?text(prev,k):'',to=text(version,k)
-       if(from===to||!prev&&!to)return []
-       const label=d.trackers.find(t=>t.id===version.tracker)?.fields.find(f=>'field:'+f.key===k)?.name||k
-       return [{label,from,to}]
-     })
-     const label=(event?.form?event?.label:undefined)||(!prev?'Created issue':changes.map(c=>c.label).join(', ')||'Edited issue')
-     if(search&&!(person+' '+label+' '+JSON.stringify(changes)).toLowerCase().includes(search.toLowerCase()))return null
-     return <details key={version.versionId}><summary><b>v{version.versionId} · {label}</b><br/><small>{person} · {new Date(version.updated).toLocaleString()}</small></summary>
-      {changes.map(({from,to,label})=><p key={label}><strong>{label} </strong> {from&&<><del>{from}</del> → </>}{to||'Cleared'}</p>)}
-      {event?.form&&<details><summary>Submitted answers</summary><Answers response={event.form}/></details>}
-     </details>
+      await write("PUT", "Task/" + i.id, issueToTask(next, t), guard(i));
+      notify("Saved " + i.key);
+      close();
+      d.refresh();
+    } catch (e: any) {
+      fail(e.message);
+    } finally {
+      wait(false);
     }
-    const c=commToComment(r)
-    return <section key={c.id} className={comment===c.id?"iq-emphasis":""} id={'comment-'+c.id}><div className="iq-line"><Avatar id={c.author} size={22}/><b>{user(d,c.author)}</b><small>{new Date(c.created).toLocaleString()}</small><span/>
-     <button className="icon-button" title="Copy comment link" onClick={()=>navigator.clipboard.writeText(location.origin+'/browse/'+i.key+'?comment='+c.id).then(()=>notify('Link copied'),()=>notify('Could not copy link','error'))}><Link2/></button>{c.author===d.me&&<button className="button quiet small" onClick={()=>{edit(r);type(c.body);document.getElementById('reply-'+i.id)?.focus()}}>Edit</button>}</div><Markdown text={c.body}/></section>
-  })}
- </div>
+  }
+  return (
+    <Sheet className="iq-form-sheet" title={"Edit " + i.key} width={670} close={close}>
+      <form
+        className="iq-editor"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <label>
+          Summary
+          <input className="input" required value={current.summary} onChange={(e) => patch({ summary: e.target.value })} />
+        </label>
+        <label>
+          Description
+          <textarea rows={6} className="input" value={current.description} onChange={(e) => patch({ description: e.target.value })} />
+        </label>
+        <div className="iq-fields">
+          <label>
+            Assignee
+            <PersonInput value={assignee} set={set} />
+          </label>
+          <label>
+            Responsible space
+            <select className="input" value={current.space} onChange={(e) => patch({ space: e.target.value })}>
+              {d.spaces.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {t.types.some((x) => x.pickable && x.code === current.type) && (
+            <label>
+              Type
+              <select className="input" value={current.type} onChange={(e) => patch({ type: e.target.value })}>
+                {t.types
+                  .filter((x) => x.pickable)
+                  .map((x) => (
+                    <option key={x.code} value={x.code}>
+                      {x.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
+          <label>
+            Priority
+            <select className="input" value={current.priority} onChange={(e) => patch({ priority: e.target.value as Issue["priority"] })}>
+              {PRIORITIES.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Due date
+            <input className="input" type="date" value={current.due || ""} onChange={(e) => patch({ due: e.target.value || undefined })} />
+          </label>
+          <label>
+            Labels, separated by commas
+            <input className="input" value={labels} onChange={(e) => tag(e.target.value)} />
+          </label>
+          <label>
+            Link related issue
+            <input placeholder="Issue key" className="input" value={link} onChange={(e) => connect(e.target.value)} />
+          </label>
+        </div>
+        <details>
+          <summary>Tracker fields</summary>
+          {t.fields
+            .filter((f) => !t.locked.includes(f.key))
+            .map((f) => {
+              const setValues = (v: string) => patch({ fields: { ...current.fields, [f.key]: v.split("\n") } });
+              const v = current.fields[f.key]?.join("\n") || "";
+              return (
+                <label key={f.key}>
+                  {f.name}
+                  {f.multiple ? " · one per line" : ""}
+                  {f.options?.length && !f.multiple ? (
+                    <select className="input" value={v} onChange={(e) => setValues(e.target.value)}>
+                      <option value="">None</option>
+                      {f.options.map((o) => (
+                        <option key={o}>{o}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <textarea
+                      className="input"
+                      value={v}
+                      rows={f.multiple || f.type === "markdown" ? 3 : 1}
+                      onChange={(e) => setValues(e.target.value)}
+                    />
+                  )}
+                </label>
+              );
+            })}
+        </details>
+        {error && <p role="alert">{error}</p>}
+        <div className="iq-actions">
+          <button className="button quiet" type="button" onClick={close}>
+            Cancel
+          </button>
+          <button className="button primary" disabled={busy}>
+            Save changes
+          </button>
+        </div>
+      </form>
+    </Sheet>
+  );
+}
+function PersonInput({ value, set }: { value: string; set: (x: string) => void }) {
+  const users = useWorkspace((s) => s.users);
+  return (
+    <>
+      <input className="input" type="search" list="iq-directory" value={value} onChange={(e) => set(e.target.value)} placeholder="Unassigned" />
+      <datalist id="iq-directory">
+        {[...users.values()]
+          .filter((u) => (u.name + " " + u.login + " " + u.id).toLowerCase().includes(value.toLowerCase()))
+          .slice(0, 70)
+          .map((u) => (
+            <option key={u.id} value={u.id}>
+              {u.name}
+            </option>
+          ))}
+      </datalist>
+    </>
+  );
 }
 
-type BulkProps={items:Issue[];close:()=>void;finish:()=>void}
-export function Bulk({items,close,finish}:BulkProps){
- const d=useDirectory()
- const [mode,choose]=useState('label'),[value,set]=useState(''),[busy,wait]=useState(false),[error,fail]=useState('')
- const [review,inspect]=useState(false)
- const tracker=(i:Issue)=>d.trackers.find(t=>t.id===i.tracker)!
- const t=tracker(items[0])
- const moves=items.every(i=>i.tracker===t.id)?transitionsFrom(t,items[0].status).filter(m=>items.every(i=>transitionsFrom(t,i.status).some(o=>o.code===m.code))):[]
- const move=moves.find(m=>mode==='tx/'+m.code)
- const blocked=move?items.filter(i=>restriction(move,d.spaces.find(s=>s.id===i.space),d.me)):[]
- const person=value.trim()?d.users.get(value)||[...d.users.values()].find(u=>u.name===value||u.login===value):undefined
- const ready=mode==='priority'?!!value:mode==='assignee'?!value||!!person:!!value.trim()
- async function apply(){
- if(!ready||!d.me||busy)return
- wait(true)
- try{
- const entry=items.map(i=>{
-   const patch=mode==='label'?{labels:[...new Set([...i.labels,value.trim()])]}:mode==='priority'?{priority:value as Issue['priority']}:{assignee:person?.id}
-   const resource=issueToTask({...i,...patch,updated:new Date().toISOString(),modifiedBy:d.me},tracker(i))
-   return {resource,request:{method:'PUT',url:'Task/'+i.id,ifMatch:guard(i)['If-Match']}}
- })
- await write('POST','',{resourceType:'Bundle',type:'transaction',entry})
- notify('Updated '+items.length+' issues');finish()
- }catch(e:any){fail(e.message)}finally{wait(false)}
- }
- const operation=mode==='label'?'Add label':mode==='priority'?'Set priority':'Assign to'
- const preview=mode==='assignee'?person?.name||'Unassigned':mode==='priority'?PRIORITIES.find(p=>p.id===value)?.name:value
- if(move&&review)return <BatchTransition items={items} move={move} tracker={t} close={()=>inspect(false)} finish={finish}/>
- return <Sheet className="iq-form-sheet" title={'Review '+items.length+' issues'} close={()=>!busy&&close()} width={580}>
-   <div className="iq-editor">
-   {review?<p>{operation} · <b>{preview}</b>. All revisions and permissions are checked in one transaction.</p>:<>
-   <select className="input" aria-label="Bulk action" value={mode} onChange={e=>{choose(e.target.value);set('')}}>
-    <option value="label">Add label</option><option value="priority">Set priority</option><option value="assignee">Assign</option>
-    {moves.length>0&&<optgroup label="Shared transitions">{moves.map(m=><option key={m.code} value={'tx/'+m.code}>{m.name}</option>)}</optgroup>}
-   </select>
-   {move?<p>Review each form before submitting. {move.who!=='anyone'&&'Requires '+move.who+' access in each space.'}</p>:mode==='label'?<input className="input" placeholder="Label" value={value} onChange={e=>set(e.target.value)}/>:mode==='priority'?<select className="input" aria-label="New priority" value={value} onChange={e=>set(e.target.value)}><option value="">Select…</option>{PRIORITIES.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>:<PersonInput value={value} set={set}/>}
-   </>}
-   {!!blocked.length&&<p role="alert">Your current space roles may prevent this action on {blocked.map(i=>i.key).join(', ')}. The server checks each issue again at submission.</p>}
-   <div className="iq-list">{items.map(i=><div key={i.id} className="iq-line"><b>{i.key}</b><span>{i.summary}</span><small>v{i.versionId}</small></div>)}</div>
-   {error&&<p role="alert">{error}</p>}
-   <div className="iq-actions">
-   {review?<><button className="button quiet" disabled={busy} onClick={()=>inspect(false)}>Back</button><button className="button primary" disabled={busy||!ready} onClick={apply}>Apply to {items.length}</button></>:<button className="button primary" disabled={!move&&!ready} onClick={()=>inspect(true)}>{move?'Review forms':'Preview edit'}</button>}
-   </div></div>
- </Sheet>
-}
-function BatchTransition({items,close,finish,move,tracker}:BulkProps&{move:Transition;tracker:Tracker}){
- const d=useDirectory()
- const [step,set]=useState(0)
- const [drafts,save]=useState<Record<string,QuestionnaireResponse>>({})
- const [done,record]=useState<Record<string,string>>({}),[failed,report]=useState<Record<string,string>>({})
- const [busy,wait]=useState(false)
- const current=items[step]
- const space=current&&d.spaces.find(s=>s.id===current.space)
- const completed=Object.keys(done).length
- async function commit(){
- if(busy||!d.me)return
- wait(true)
- for(const i of items){
-   if(done[i.id])continue
-   if(d.me!==useWorkspace.getState().me)break
-   try{
-    const result=await transition(i,move,drafts[i.id])
-    record(prev=>({...prev,[i.id]:'Saved · v'+result.meta.versionId}))
-   }catch(e:any){report(prev=>({...prev,[i.id]:e.message}))}
- }
- wait(false)
- }
- function leave(){if(!busy){if(completed)finish();else close()}}
- return <Sheet className="iq-form-sheet" title={move.name+' · '+(current?(step+1)+' of '+items.length:completed+' saved')} close={leave} width={620}>
-  {current&&space?<><p><b>{current.key}</b> · {current.summary}</p>
-    <WorkflowForm key={current.id} issue={current} tracker={tracker} space={space} move={move} done={()=>{}} cancel={leave} stage={qr=>{save({...drafts,[current.id]:qr});set(step+1)}}/>
-   </>:current?<p role="alert">Unknown space. Clear selection and reload.</p>:<>
-   <p>Each change is checked and saved separately against the selected revision. A retry skips confirmed changes.</p>
-   <div className="iq-list">{items.map(i=><details key={i.id}>
-    <summary>{i.key} · v{i.versionId} · {done[i.id]||failed[i.id]||'Ready'}</summary>
-    <Answers response={drafts[i.id]}/>
-   </details>)}</div>
-   <div className="iq-actions">
-     <button className="button quiet" disabled={busy} onClick={leave}>{completed?'Finish':'Cancel'}</button>
-     {completed<items.length&&<button className="button primary" disabled={busy} onClick={commit}>{busy?'Saving…':Object.keys(failed).length?'Retry pending':'Submit '+items.length+' changes'}</button>}
-   </div>
-  </>}
- </Sheet>
-}
-function Answers({response}:{response:QuestionnaireResponse}){
- const lines=(items:QuestionnaireResponse['item']):ReactNode=>items?.map((x,i)=><div key={i}>{x.answer&&<p><strong>{x.text||x.linkId}</strong> · {x.answer.map(answerText).join(', ')}</p>}{lines(x.item)}{x.answer?.map((a,k)=><div key={k}>{lines(a.item)}</div>)}</div>)
- return <div>{lines(response.item)}<small>{response.questionnaire}</small></div>
+function Discussion({ issue: i }: { issue: Issue }) {
+  const d = useDirectory();
+  const [history, set] = useState(false);
+  const [message, type] = useState(""),
+    [busy, wait] = useState(false),
+    [editing, edit] = useState<any>();
+  const target = "Task/" + i.id;
+  const [search, filter] = useState("");
+  const comment = new URL(
+    useWorkspace((s) => s.href),
+    location.origin,
+  ).searchParams.get("comment");
+  const { value: records } = useResource(target + "-records-" + history, async (s) => {
+    if (!history) return [];
+    const [changes, forms] = await Promise.all([
+      all("Provenance?target=" + target + "&_count=200", s),
+      all("QuestionnaireResponse?subject=" + target + "&_count=200", s),
+    ]);
+    return changes.map((r) => {
+      const version = r.target
+        ?.find((x: any) => x.reference?.startsWith(target + "/_history/"))
+        ?.reference?.split("/")
+        .at(-1);
+      const ref = [...(r.entity || []).map((e: any) => e.what), ...(r.target || [])]
+        .find((x) => x?.reference?.startsWith("QuestionnaireResponse/"))
+        ?.reference?.split("/")[1];
+      return {
+        version,
+        label: r.reason?.[0]?.text || r.activity?.text || r.activity?.coding?.[0]?.display,
+        form: forms.find((f) => f.id === ref),
+      };
+    });
+  });
+  const { value, error } = useResource(target + history, (s) =>
+    history
+      ? all(target + "/_history?_since=1970-01-01T00:00:00Z&_count=100", s)
+      : all("Communication?part-of=" + target + "&_sort=-sent&_count=100", s),
+  );
+  useEffect(() => {
+    if (!history && comment && value) document.getElementById("comment-" + comment)?.scrollIntoView({ block: "center" });
+  }, [!history && comment && !!value]);
+  async function send() {
+    if (!message.trim() || busy || !(await identify())) return;
+    wait(true);
+    try {
+      const handles = Array.from(message.replace(/```[\s\S]*?```|`[^`]*`/g, "").matchAll(/(?:^|\s)@([\w.-]+)/g), (m) =>
+        m[1].replace(/\.$/, "").toLowerCase(),
+      );
+      const recipient = [...d.users.values()]
+        .filter((u) => handles.includes((u.login || u.id).toLowerCase()) || handles.includes(u.id.toLowerCase()))
+        .map((u) => ({ reference: "Practitioner/" + u.id }));
+      await write(
+        editing ? "PUT" : "POST",
+        editing ? "Communication/" + editing.id : "Communication",
+        {
+          resourceType: "Communication",
+          status: "completed",
+          sent: new Date().toISOString(),
+          sender: { reference: "Practitioner/" + useWorkspace.getState().me },
+          partOf: [{ reference: target }],
+          ...editing,
+          recipient,
+          payload: [{ contentString: message.trim() }],
+        },
+        editing ? { "If-Match": 'W/"' + editing.meta.versionId + '"' } : {},
+      );
+      edit(undefined);
+      type("");
+      d.refresh();
+    } catch (e: any) {
+      notify(e.message, "error");
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <div className="iq-notes">
+      <div className="iq-line">
+        <button className="button quiet" aria-pressed={!history} onClick={() => set(false)}>
+          <MessageSquare />
+          Discussion
+        </button>
+        <button className="button quiet" aria-pressed={history} onClick={() => set(true)}>
+          <History />
+          History
+        </button>
+      </div>
+      {!history && (
+        <>
+          <textarea
+            id={"reply-" + i.id}
+            className="input"
+            placeholder="Add a comment, @mention someone…"
+            rows={message ? 4 : 2}
+            value={message}
+            onChange={(e) => type(e.target.value)}
+          />
+          {message && (
+            <div className="iq-actions">
+              <button
+                className="button quiet"
+                onClick={() => {
+                  type("");
+                  edit(undefined);
+                }}
+              >
+                Cancel
+              </button>
+              <button className="button primary" disabled={busy} onClick={send}>
+                {editing ? "Save edit" : "Post comment"}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {history && (
+        <input
+          className="input"
+          type="search"
+          value={search}
+          onChange={(e) => filter(e.target.value)}
+          placeholder="Filter by person, field, or transition"
+        />
+      )}
+      {value?.map((r, n) => {
+        if (history) {
+          const version = taskToIssue(r),
+            prev = value[n + 1] && taskToIssue(value[n + 1]);
+          const event = records?.find((e) => e.version === version.versionId);
+          const person = user(d, version.modifiedBy || version.reporter);
+          const keys = [
+            "summary",
+            "description",
+            "status",
+            "assignee",
+            "labels",
+            "priority",
+            "reporter",
+            "type",
+            "resolution",
+            "due",
+            "space",
+            "links",
+            ...new Set([...Object.keys(version.fields), ...Object.keys(prev?.fields || {})].map((f) => "field:" + f)),
+          ];
+          const text = (x: Issue, key: string) =>
+            key === "description" ? x.description : key === "links" ? x.links.map((l) => l.type + " " + l.target).join(", ") : field(x, key, d);
+          const changes = keys.flatMap((k) => {
+            const from = prev ? text(prev, k) : "",
+              to = text(version, k);
+            if (from === to || (!prev && !to)) return [];
+            const label = d.trackers.find((t) => t.id === version.tracker)?.fields.find((f) => "field:" + f.key === k)?.name || k;
+            return [{ label, from, to }];
+          });
+          const label =
+            (event?.form ? event?.label : undefined) || (!prev ? "Created issue" : changes.map((c) => c.label).join(", ") || "Edited issue");
+          if (search && !(person + " " + label + " " + JSON.stringify(changes)).toLowerCase().includes(search.toLowerCase())) return null;
+          return (
+            <details key={version.versionId}>
+              <summary>
+                <b>
+                  v{version.versionId} · {label}
+                </b>
+                <br />
+                <small>
+                  {person} · {new Date(version.updated).toLocaleString()}
+                </small>
+              </summary>
+              {changes.map(({ from, to, label }) => (
+                <p key={label}>
+                  <strong>{label} </strong>{" "}
+                  {from && (
+                    <>
+                      <del>{from}</del> →{" "}
+                    </>
+                  )}
+                  {to || "Cleared"}
+                </p>
+              ))}
+              {event?.form && (
+                <details>
+                  <summary>Submitted answers</summary>
+                  <Answers response={event.form} />
+                </details>
+              )}
+            </details>
+          );
+        }
+        const c = commToComment(r);
+        return (
+          <section key={c.id} className={comment === c.id ? "iq-emphasis" : ""} id={"comment-" + c.id}>
+            <div className="iq-line">
+              <Avatar id={c.author} size={22} />
+              <b>{user(d, c.author)}</b>
+              <small>{new Date(c.created).toLocaleString()}</small>
+              <span />
+              <button
+                className="icon-button"
+                title="Copy comment link"
+                onClick={() =>
+                  navigator.clipboard.writeText(location.origin + "/browse/" + i.key + "?comment=" + c.id).then(
+                    () => notify("Link copied"),
+                    () => notify("Could not copy link", "error"),
+                  )
+                }
+              >
+                <Link2 />
+              </button>
+              {c.author === d.me && (
+                <button
+                  className="button quiet small"
+                  onClick={() => {
+                    edit(r);
+                    type(c.body);
+                    document.getElementById("reply-" + i.id)?.focus();
+                  }}
+                >
+                  Edit
+                </button>
+              )}
+            </div>
+            <Markdown text={c.body} />
+          </section>
+        );
+      })}
+    </div>
+  );
 }
 
-type FlowProps={issue:Issue;tracker:Tracker;space?:Space;pick:(t:Transition)=>void}
-function hasProposal(t:Tracker,i:Issue){return t.key==='FHIR'&&!i.done&&!!i.resolution}
-function editProposal(t:Tracker,i:Issue){
- const candidates=transitionsFrom(t,i.status).filter(m=>isProposal(t,m))
- return candidates.find(m=>m.to===i.status)||candidates[0]
+type BulkProps = { items: Issue[]; close: () => void; finish: () => void };
+export function Bulk({ items, close, finish }: BulkProps) {
+  const d = useDirectory();
+  const [mode, choose] = useState("label"),
+    [value, set] = useState(""),
+    [busy, wait] = useState(false),
+    [error, fail] = useState("");
+  const [review, inspect] = useState(false);
+  const tracker = (i: Issue) => d.trackers.find((t) => t.id === i.tracker)!;
+  const t = tracker(items[0]);
+  const moves = items.every((i) => i.tracker === t.id)
+    ? transitionsFrom(t, items[0].status).filter((m) => items.every((i) => transitionsFrom(t, i.status).some((o) => o.code === m.code)))
+    : [];
+  const move = moves.find((m) => mode === "tx/" + m.code);
+  const blocked = move
+    ? items.filter((i) =>
+        restriction(
+          move,
+          d.spaces.find((s) => s.id === i.space),
+          d.me,
+        ),
+      )
+    : [];
+  const person = value.trim() ? d.users.get(value) || [...d.users.values()].find((u) => u.name === value || u.login === value) : undefined;
+  const ready = mode === "priority" ? !!value : mode === "assignee" ? !value || !!person : !!value.trim();
+  async function apply() {
+    if (!ready || !d.me || busy) return;
+    wait(true);
+    try {
+      const entry = items.map((i) => {
+        const patch =
+          mode === "label"
+            ? { labels: [...new Set([...i.labels, value.trim()])] }
+            : mode === "priority"
+              ? { priority: value as Issue["priority"] }
+              : { assignee: person?.id };
+        const resource = issueToTask({ ...i, ...patch, updated: new Date().toISOString(), modifiedBy: d.me }, tracker(i));
+        return { resource, request: { method: "PUT", url: "Task/" + i.id, ifMatch: guard(i)["If-Match"] } };
+      });
+      await write("POST", "", { resourceType: "Bundle", type: "transaction", entry });
+      notify("Updated " + items.length + " issues");
+      finish();
+    } catch (e: any) {
+      fail(e.message);
+    } finally {
+      wait(false);
+    }
+  }
+  const operation = mode === "label" ? "Add label" : mode === "priority" ? "Set priority" : "Assign to";
+  const preview =
+    mode === "assignee" ? person?.name || "Unassigned" : mode === "priority" ? PRIORITIES.find((p) => p.id === value)?.name : value;
+  if (move && review) return <BatchTransition items={items} move={move} tracker={t} close={() => inspect(false)} finish={finish} />;
+  return (
+    <Sheet className="iq-form-sheet" title={"Review " + items.length + " issues"} close={() => !busy && close()} width={580}>
+      <div className="iq-editor">
+        {review ? (
+          <p>
+            {operation} · <b>{preview}</b>. All revisions and permissions are checked in one transaction.
+          </p>
+        ) : (
+          <>
+            <select
+              className="input"
+              aria-label="Bulk action"
+              value={mode}
+              onChange={(e) => {
+                choose(e.target.value);
+                set("");
+              }}
+            >
+              <option value="label">Add label</option>
+              <option value="priority">Set priority</option>
+              <option value="assignee">Assign</option>
+              {moves.length > 0 && (
+                <optgroup label="Shared transitions">
+                  {moves.map((m) => (
+                    <option key={m.code} value={"tx/" + m.code}>
+                      {m.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+            {move ? (
+              <p>Review each form before submitting. {move.who !== "anyone" && "Requires " + move.who + " access in each space."}</p>
+            ) : mode === "label" ? (
+              <input className="input" placeholder="Label" value={value} onChange={(e) => set(e.target.value)} />
+            ) : mode === "priority" ? (
+              <select className="input" aria-label="New priority" value={value} onChange={(e) => set(e.target.value)}>
+                <option value="">Select…</option>
+                {PRIORITIES.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <PersonInput value={value} set={set} />
+            )}
+          </>
+        )}
+        {!!blocked.length && (
+          <p role="alert">
+            Your current space roles may prevent this action on {blocked.map((i) => i.key).join(", ")}. The server checks each issue again at
+            submission.
+          </p>
+        )}
+        <div className="iq-list">
+          {items.map((i) => (
+            <div key={i.id} className="iq-line">
+              <b>{i.key}</b>
+              <span>{i.summary}</span>
+              <small>v{i.versionId}</small>
+            </div>
+          ))}
+        </div>
+        {error && <p role="alert">{error}</p>}
+        <div className="iq-actions">
+          {review ? (
+            <>
+              <button className="button quiet" disabled={busy} onClick={() => inspect(false)}>
+                Back
+              </button>
+              <button className="button primary" disabled={busy || !ready} onClick={apply}>
+                Apply to {items.length}
+              </button>
+            </>
+          ) : (
+            <button className="button primary" disabled={!move && !ready} onClick={() => inspect(true)}>
+              {move ? "Review forms" : "Preview edit"}
+            </button>
+          )}
+        </div>
+      </div>
+    </Sheet>
+  );
 }
-function Membership({space,move}:{space:Space;move:Transition}){
- return <div className="iq-membership">
-   <span>{move.who==='leads'?'Only leads':'Members and leads'} of {space.name} can {move.code.startsWith('resolve-')?'resolve this issue':'take this action'}.</span>
- </div>
+function BatchTransition({ items, close, finish, move, tracker }: BulkProps & { move: Transition; tracker: Tracker }) {
+  const d = useDirectory();
+  const [step, set] = useState(0);
+  const [drafts, save] = useState<Record<string, QuestionnaireResponse>>({});
+  const [done, record] = useState<Record<string, string>>({}),
+    [failed, report] = useState<Record<string, string>>({});
+  const [busy, wait] = useState(false);
+  const current = items[step];
+  const space = current && d.spaces.find((s) => s.id === current.space);
+  const completed = Object.keys(done).length;
+  async function commit() {
+    if (busy || !d.me) return;
+    wait(true);
+    for (const i of items) {
+      if (done[i.id]) continue;
+      if (d.me !== useWorkspace.getState().me) break;
+      try {
+        const result = await transition(i, move, drafts[i.id]);
+        record((prev) => ({ ...prev, [i.id]: "Saved · v" + result.meta.versionId }));
+      } catch (e: any) {
+        report((prev) => ({ ...prev, [i.id]: e.message }));
+      }
+    }
+    wait(false);
+  }
+  function leave() {
+    if (!busy) {
+      if (completed) finish();
+      else close();
+    }
+  }
+  return (
+    <Sheet
+      className="iq-form-sheet"
+      title={move.name + " · " + (current ? step + 1 + " of " + items.length : completed + " saved")}
+      close={leave}
+      width={620}
+    >
+      {current && space ? (
+        <>
+          <p>
+            <b>{current.key}</b> · {current.summary}
+          </p>
+          <WorkflowForm
+            key={current.id}
+            issue={current}
+            tracker={tracker}
+            space={space}
+            move={move}
+            done={() => {}}
+            cancel={leave}
+            stage={(qr) => {
+              save({ ...drafts, [current.id]: qr });
+              set(step + 1);
+            }}
+          />
+        </>
+      ) : current ? (
+        <p role="alert">Unknown space. Clear selection and reload.</p>
+      ) : (
+        <>
+          <p>Each change is checked and saved separately against the selected revision. A retry skips confirmed changes.</p>
+          <div className="iq-list">
+            {items.map((i) => (
+              <details key={i.id}>
+                <summary>
+                  {i.key} · v{i.versionId} · {done[i.id] || failed[i.id] || "Ready"}
+                </summary>
+                <Answers response={drafts[i.id]} />
+              </details>
+            ))}
+          </div>
+          <div className="iq-actions">
+            <button className="button quiet" disabled={busy} onClick={leave}>
+              {completed ? "Finish" : "Cancel"}
+            </button>
+            {completed < items.length && (
+              <button className="button primary" disabled={busy} onClick={commit}>
+                {busy ? "Saving…" : Object.keys(failed).length ? "Retry pending" : "Submit " + items.length + " changes"}
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </Sheet>
+  );
 }
-function ProposalActions({issue:i,tracker:t,space,pick}:FlowProps){
- const me=useWorkspace(s=>s.me)
- const edit=editProposal(t,i)
- const next=proposedAction(t,i)
- const blocked=next&&(!me||!space||restriction(next,space,me))
- return <>
-  <div className="iq-proposal-buttons">
-   {next&&<button className={'button small'+(blocked?'':' primary')} disabled={!!blocked} onClick={()=>pick(next)}>{blocked?<LockKeyhole/>:<ArrowRight/>}{next.name}</button>}
-   {edit&&<button className="button quiet small" onClick={()=>pick(edit)}><Edit3/>Edit proposal</button>}
-  </div>
-  {next&&blocked&&me&&space&&<Membership space={space} move={next}/>}
-  {(next?.code.startsWith('resolve-')||next?.code==='defer')&&<small>Review the disposition and record the work group’s vote from the minutes in the resolution form.{i.type==='technical-correction'?' Technical corrections may be approved without a vote.':''}</small>}
-  {next?.code==='duplicate'&&<small>Identify the original issue to mark this one as a duplicate.</small>}
-  {next?.code==='withdraw'&&<small>Withdrawal closes the issue as retracted.</small>}
-  {!next&&<small>This disposition has no direct resolution action. Edit the proposal or review the workflow.</small>}
- </>
-}
-function WorkflowBar({issue:i,tracker:t,space,pick}:FlowProps){
- const me=useWorkspace(s=>s.me)
- const [open,show]=useState(false),[map,inspect]=useState(false)
- const menu=useRef<HTMLDivElement>(null)
- const anchor=useRef<HTMLButtonElement>(null)
- const menuId=useId()
- const moves=transitionsFrom(t,i.status)
- const reason=(m:Transition)=>!space?'Responsible space unavailable':!me?'Choose an account first':restriction(m,space,me)
- const proposed=hasProposal(t,i)
- const next=proposed?proposedAction(t,i):undefined
- const edit=proposed?editProposal(t,i):undefined
- const onCard=(m:Transition)=>m.code===next?.code||m.code===edit?.code
- const top=preferredActions(t,i).filter(m=>!onCard(m))
- const locked=top.find(m=>reason(m))
- const extra=moves.filter(m=>!onCard(m)&&!top.some(x=>x.code===m.code))
- useEffect(()=>{
-   if(!open)return
-   const popup=menu.current?.querySelector<HTMLElement>('[role=menu]')
-   if(popup){
-     const frame=popup.closest('.iq-preview')?.getBoundingClientRect()
-     const bounds=popup.getBoundingClientRect()
-     const dx=Math.max(0,(frame?.left||0)+12-bounds.left)+Math.min(0,(frame?.right||window.innerWidth)-12-bounds.right)
-     popup.style.transform='translateX('+dx+'px)'
-     popup.style.maxHeight='min(430px,'+Math.max(150,window.innerHeight-bounds.top-12)+'px)'
-   }
-   const dismiss=(e:Event)=>{if(!menu.current?.contains(e.target as Element))show(false)}
-   document.addEventListener('pointerdown',dismiss)
-   document.addEventListener('focusin',dismiss)
-   menu.current?.querySelector<HTMLButtonElement>('[role=menuitem]:not(:disabled)')?.focus({preventScroll:true})
-   return ()=>{document.removeEventListener('pointerdown',dismiss);document.removeEventListener('focusin',dismiss)}
- },[open])
- function choose(m:Transition){show(false);inspect(false);pick(m)}
- function view(){show(false);inspect(true)}
- return <><div className="iq-flow">
-  <State i={i}/>
-  {!!moves.length&&<ArrowRight/>}
-  {top.map(m=><button className="button small" key={m.code} disabled={!!reason(m)} title={reason(m)||m.name+' → '+stateName(t,m.to)} onClick={()=>choose(m)}>{reason(m)&&<LockKeyhole/>}{m.name}</button>)}
-  {!me&&!!moves.length&&<button className="button small" onClick={()=>identify()}>Choose account</button>}
-  {extra.length>0&&<div className="iq-move-anchor" ref={menu}>
-    <button ref={anchor} className="button small quiet" aria-haspopup="menu" aria-expanded={open} aria-controls={open?menuId:undefined} onClick={()=>show(!open)} onKeyDown={e=>{if(e.key==='ArrowDown'){e.preventDefault();show(true)}}}>More actions<ChevronDown/></button>
-    {open&&<div id={menuId} role="menu" aria-label="Workflow actions" className="iq-moves" onKeyDown={e=>{
-      if(e.key==='Escape'){e.preventDefault();e.stopPropagation();show(false);anchor.current?.focus();return}
-      if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return
-      e.preventDefault()
-      const buttons=[...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
-      const active=buttons.indexOf(document.activeElement as HTMLButtonElement)
-      buttons[e.key==='Home'?0:e.key==='End'?buttons.length-1:(active+(e.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length].focus()
-    }}>
-     <p className="eyebrow">From {stateName(t,i.status)}</p>
-     {extra.map(m=><button role="menuitem" disabled={!!reason(m)} key={m.code} onClick={()=>choose(m)}><span>{m.name}<small>→ {stateName(t,m.to)}</small>{reason(m)&&<small>{reason(m)}</small>}</span>{reason(m)?<LockKeyhole/>:<ChevronRight/>}</button>)}
-     <button role="menuitem" onClick={view}><Workflow/>View workflow</button>
-    </div>}
-  </div>}
-  <button className="button quiet small iq-map-button" onClick={view}><Workflow/>View workflow</button>
-  {map&&<WorkflowMap issue={i} tracker={t} space={space} pick={choose} close={()=>inspect(false)}/>}
- </div>
- {me&&space&&locked&&!proposed&&<Membership space={space} move={locked}/>}
- </>
+function Answers({ response }: { response: QuestionnaireResponse }) {
+  const lines = (items: QuestionnaireResponse["item"]): ReactNode =>
+    items?.map((x, i) => (
+      <div key={i}>
+        {x.answer && (
+          <p>
+            <strong>{x.text || x.linkId}</strong> · {x.answer.map(answerText).join(", ")}
+          </p>
+        )}
+        {lines(x.item)}
+        {x.answer?.map((a, k) => <div key={k}>{lines(a.item)}</div>)}
+      </div>
+    ));
+  return (
+    <div>
+      {lines(response.item)}
+      <small>{response.questionnaire}</small>
+    </div>
+  );
 }
 
-function WorkflowMap({issue:i,tracker:t,space,pick,close}:FlowProps&{close:()=>void}){
- const me=useWorkspace(s=>s.me)
- const [focus,select]=useState(i.status),[example,preview]=useState<Transition>()
- const [matrix,diagram]=useState(false),[destination,limit]=useState('')
- const groups=[{name:'Creation',code:''},...t.states]
- const all=focus==='*'
- const from=(code:string)=>code?transitionsFrom(t,code):t.transitions.filter(m=>!m.from.length)
- const rows=groups.filter(s=>all||focus===s.code).flatMap(s=>from(s.code).filter(m=>!destination||destination===m.to).map(move=>({s,move})))
- function selectSource(code:string,to=''){select(code);limit(to);diagram(false)}
- return <Sheet className="iq-workflow" title={t.workflowName} width={960} close={close}>
-  <div className="iq-line iq-view-choice"><strong className="mono">{i.key}</strong><State i={i}/><span/><small>{t.states.length} states · {t.transitions.length} transitions</small>
-   <div className="iq-states"><button aria-pressed={!matrix} onClick={()=>diagram(false)}>Actions</button><button aria-pressed={matrix} onClick={()=>diagram(true)}>Matrix</button></div>
-  </div>
-  {matrix?<><p className="muted">Rows show the source, columns show the destination. Choose a count to inspect actions. The diagonal shows actions that keep the same state.</p>
-   <div className="iq-map iq-matrix"><table style={{minWidth:190+t.states.length*46}} aria-label="Transitions by source and destination">
-    <colgroup><col style={{width:190}}/>{t.states.map(s=><col key={s.code}/>)}</colgroup>
-    <thead><tr><th scope="col">From ↓ · To →</th>{t.states.map((s,n)=><th scope="col" key={s.code} title={s.name} aria-label={s.name}>{n+1}</th>)}</tr></thead>
-    <tbody>{[...t.states,groups[0]].map((s,n)=><tr key={s.code} className={s.code===i.status?'iq-here':''}>
-     <th scope="row">{s.code&&<span>{n+1}</span>}{s.name}</th>
-     {t.states.map(to=>{
-      const count=from(s.code).filter(m=>m.to===to.code).length
-      const title=s.name+' → '+to.name+' · '+count+(count===1?' action':' actions')
-      return <td key={to.code} className={s.code===to.code?'iq-loop':''}>{count?<button title={title} aria-label={title} onClick={()=>selectSource(s.code,to.code)}>{count}</button>:'·'}</td>
-     })}
-    </tr>)}</tbody>
-   </table></div>
-  </>:<>
-  <div className="iq-states iq-sources" aria-label="Source state">
-   <button aria-pressed={all} onClick={()=>selectSource('*')}>All states</button>
-   {groups.map(s=><button key={s.code} aria-pressed={focus===s.code} onClick={()=>selectSource(s.code)}>{s.name}{s.code===i.status&&<b>Current</b>}</button>)}
-  </div>
-  <div className="iq-map-help">{destination?<button onClick={()=>limit('')}>To {stateName(t,destination)} · Clear destination ×</button>:'Choose a source state. Only available actions in the current state can run. The server rechecks on submit.'}</div>
-  <div key={focus+'-'+destination} className="iq-map iq-map-rows">
-   <table><colgroup>{[18,28,20,20,14].map((w,k)=><col key={k} style={{width:w+'%'}}/>)}</colgroup>
-   <thead><tr><th>From</th><th>Action</th><th>To</th><th>Required role</th><th>Form</th></tr></thead>
-   <tbody>{rows.map(({s,move:m})=>{
-    const current=s.code===i.status
-    const role=m.who==='anyone'?'Signed in':m.who==='members'?'Member or lead':'Lead'
-    const blocked=!space?'Missing space':!me?'Choose an account':restriction(m,space,me)
-    return <tr key={s.code+'-'+m.code} className={current?'iq-here':''}>
-      <td>{s.name}</td><td>{current&&!blocked?<button className="button small" onClick={()=>pick(m)}>{m.name}<ArrowRight/></button>:m.name}</td>
-      <td>{stateName(t,m.to)}</td><td>{role}{current&&<small>{blocked||'Available'}</small>}</td>
-      <td><button className="button quiet small" title={'Inspect '+m.name+' form'} onClick={()=>preview(m)}><FileText/>Inspect</button></td>
-    </tr>
-   })}</tbody></table>
-   {!rows.length&&<p>No outgoing actions from this state.</p>}
-  </div>
-  </>}
-  {example&&<FormOutline move={example} close={()=>preview(undefined)}/>}
- </Sheet>
+type FlowProps = { issue: Issue; tracker: Tracker; space?: Space; pick: (t: Transition) => void };
+function hasProposal(t: Tracker, i: Issue) {
+  return t.key === "FHIR" && !i.done && !!i.resolution;
 }
-function FormOutline({move:m,close}:{move:Transition;close:()=>void}){
- const {value:q,error}=useResource(m.form,async signal=>{
-   const rows=await all<Questionnaire>('Questionnaire?url='+encodeURIComponent(m.form.split('|')[0])+'&_count=100',signal)
-   const current=rows.filter(q=>q.status==='active').sort((a,b)=>versionNumber(b)-versionNumber(a))[0]
-   if(!current)throw Error('No active form for this action.')
-   return current
- })
- return <Sheet className="iq-inspect" title={m.name} close={close}>
-   {error?<p role="alert">{error}</p>:!q?<div className="spinner"/>:<>
-     <p className="eyebrow">Questionnaire · version {q.version||1}</p><h3>{q.title}</h3>
-     {q.description&&<p>{q.description}</p>}
-     <p className="muted">The form may hide questions based on earlier answers. An asterisk marks required questions when shown.</p>
-     {questions(q).map(({item,sections})=><div className="iq-line" key={item.linkId}><span>{sections.length?sections.join(' / ')+' / ':''}{item.text||item.linkId}{item.required?' *':''}</span><small>{item.type}</small></div>)}
-     <a className="iq-more" href={'/fhir/Questionnaire/'+q.id} target="_blank" rel="noreferrer">FHIR definition <ExternalLink/></a>
-   </>}
- </Sheet>
+function editProposal(t: Tracker, i: Issue) {
+  const candidates = transitionsFrom(t, i.status).filter((m) => isProposal(t, m));
+  return candidates.find((m) => m.to === i.status) || candidates[0];
+}
+function Membership({ space, move }: { space: Space; move: Transition }) {
+  return (
+    <div className="iq-membership">
+      <span>
+        {move.who === "leads" ? "Only leads" : "Members and leads"} of {space.name} can{" "}
+        {move.code.startsWith("resolve-") ? "resolve this issue" : "take this action"}.
+      </span>
+    </div>
+  );
+}
+function ProposalActions({ issue: i, tracker: t, space, pick }: FlowProps) {
+  const me = useWorkspace((s) => s.me);
+  const edit = editProposal(t, i);
+  const next = proposedAction(t, i);
+  const blocked = next && (!me || !space || restriction(next, space, me));
+  return (
+    <>
+      <div className="iq-proposal-buttons">
+        {next && (
+          <button className={"button small" + (blocked ? "" : " primary")} disabled={!!blocked} onClick={() => pick(next)}>
+            {blocked ? <LockKeyhole /> : <ArrowRight />}
+            {next.name}
+          </button>
+        )}
+        {edit && (
+          <button className="button quiet small" onClick={() => pick(edit)}>
+            <Edit3 />
+            Edit proposal
+          </button>
+        )}
+      </div>
+      {next && blocked && me && space && <Membership space={space} move={next} />}
+      {(next?.code.startsWith("resolve-") || next?.code === "defer") && (
+        <small>
+          Review the disposition and record the work group’s vote from the minutes in the resolution form.
+          {i.type === "technical-correction" ? " Technical corrections may be approved without a vote." : ""}
+        </small>
+      )}
+      {next?.code === "duplicate" && <small>Identify the original issue to mark this one as a duplicate.</small>}
+      {next?.code === "withdraw" && <small>Withdrawal closes the issue as retracted.</small>}
+      {!next && <small>This disposition has no direct resolution action. Edit the proposal or review the workflow.</small>}
+    </>
+  );
+}
+function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
+  const me = useWorkspace((s) => s.me);
+  const [open, show] = useState(false),
+    [map, inspect] = useState(false);
+  const menu = useRef<HTMLDivElement>(null);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const moves = transitionsFrom(t, i.status);
+  const reason = (m: Transition) => (!space ? "Responsible space unavailable" : !me ? "Choose an account first" : restriction(m, space, me));
+  const proposed = hasProposal(t, i);
+  const next = proposed ? proposedAction(t, i) : undefined;
+  const edit = proposed ? editProposal(t, i) : undefined;
+  const onCard = (m: Transition) => m.code === next?.code || m.code === edit?.code;
+  const top = preferredActions(t, i).filter((m) => !onCard(m));
+  const locked = top.find((m) => reason(m));
+  const extra = moves.filter((m) => !onCard(m) && !top.some((x) => x.code === m.code));
+  useEffect(() => {
+    if (!open) return;
+    const popup = menu.current?.querySelector<HTMLElement>("[role=menu]");
+    if (popup) {
+      const frame = popup.closest(".iq-preview")?.getBoundingClientRect();
+      const bounds = popup.getBoundingClientRect();
+      const dx = Math.max(0, (frame?.left || 0) + 12 - bounds.left) + Math.min(0, (frame?.right || window.innerWidth) - 12 - bounds.right);
+      popup.style.transform = "translateX(" + dx + "px)";
+      popup.style.maxHeight = "min(430px," + Math.max(150, window.innerHeight - bounds.top - 12) + "px)";
+    }
+    const dismiss = (e: Event) => {
+      if (!menu.current?.contains(e.target as Element)) show(false);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    menu.current?.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus({ preventScroll: true });
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, [open]);
+  function choose(m: Transition) {
+    show(false);
+    inspect(false);
+    pick(m);
+  }
+  function view() {
+    show(false);
+    inspect(true);
+  }
+  return (
+    <>
+      <div className="iq-flow">
+        <State i={i} />
+        {!!moves.length && <ArrowRight />}
+        {top.map((m) => (
+          <button
+            className="button small"
+            key={m.code}
+            disabled={!!reason(m)}
+            title={reason(m) || m.name + " → " + stateName(t, m.to)}
+            onClick={() => choose(m)}
+          >
+            {reason(m) && <LockKeyhole />}
+            {m.name}
+          </button>
+        ))}
+        {!me && !!moves.length && (
+          <button className="button small" onClick={() => identify()}>
+            Choose account
+          </button>
+        )}
+        {extra.length > 0 && (
+          <div className="iq-move-anchor" ref={menu}>
+            <button
+              ref={anchor}
+              className="button small quiet"
+              aria-haspopup="menu"
+              aria-expanded={open}
+              aria-controls={open ? menuId : undefined}
+              onClick={() => show(!open)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  show(true);
+                }
+              }}
+            >
+              More actions
+              <ChevronDown />
+            </button>
+            {open && (
+              <div
+                id={menuId}
+                role="menu"
+                aria-label="Workflow actions"
+                className="iq-moves"
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    show(false);
+                    anchor.current?.focus();
+                    return;
+                  }
+                  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+                  e.preventDefault();
+                  const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+                  const active = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                  buttons[
+                    e.key === "Home"
+                      ? 0
+                      : e.key === "End"
+                        ? buttons.length - 1
+                        : (active + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length
+                  ].focus();
+                }}
+              >
+                <p className="eyebrow">From {stateName(t, i.status)}</p>
+                {extra.map((m) => (
+                  <button role="menuitem" disabled={!!reason(m)} key={m.code} onClick={() => choose(m)}>
+                    <span>
+                      {m.name}
+                      <small>→ {stateName(t, m.to)}</small>
+                      {reason(m) && <small>{reason(m)}</small>}
+                    </span>
+                    {reason(m) ? <LockKeyhole /> : <ChevronRight />}
+                  </button>
+                ))}
+                <button role="menuitem" onClick={view}>
+                  <Workflow />
+                  View workflow
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        <button className="button quiet small iq-map-button" onClick={view}>
+          <Workflow />
+          View workflow
+        </button>
+        {map && <WorkflowMap issue={i} tracker={t} space={space} pick={choose} close={() => inspect(false)} />}
+      </div>
+      {me && space && locked && !proposed && <Membership space={space} move={locked} />}
+    </>
+  );
+}
+
+function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & { close: () => void }) {
+  const me = useWorkspace((s) => s.me);
+  const [focus, select] = useState(i.status),
+    [example, preview] = useState<Transition>();
+  const [matrix, diagram] = useState(false),
+    [destination, limit] = useState("");
+  const groups = [{ name: "Creation", code: "" }, ...t.states];
+  const all = focus === "*";
+  const from = (code: string) => (code ? transitionsFrom(t, code) : t.transitions.filter((m) => !m.from.length));
+  const rows = groups
+    .filter((s) => all || focus === s.code)
+    .flatMap((s) =>
+      from(s.code)
+        .filter((m) => !destination || destination === m.to)
+        .map((move) => ({ s, move })),
+    );
+  function selectSource(code: string, to = "") {
+    select(code);
+    limit(to);
+    diagram(false);
+  }
+  return (
+    <Sheet className="iq-workflow" title={t.workflowName} width={960} close={close}>
+      <div className="iq-line iq-view-choice">
+        <strong className="mono">{i.key}</strong>
+        <State i={i} />
+        <span />
+        <small>
+          {t.states.length} states · {t.transitions.length} transitions
+        </small>
+        <div className="iq-states">
+          <button aria-pressed={!matrix} onClick={() => diagram(false)}>
+            Actions
+          </button>
+          <button aria-pressed={matrix} onClick={() => diagram(true)}>
+            Matrix
+          </button>
+        </div>
+      </div>
+      {matrix ? (
+        <>
+          <p className="muted">
+            Rows show the source, columns show the destination. Choose a count to inspect actions. The diagonal shows actions that keep the same
+            state.
+          </p>
+          <div className="iq-map iq-matrix">
+            <table style={{ minWidth: 190 + t.states.length * 46 }} aria-label="Transitions by source and destination">
+              <colgroup>
+                <col style={{ width: 190 }} />
+                {t.states.map((s) => (
+                  <col key={s.code} />
+                ))}
+              </colgroup>
+              <thead>
+                <tr>
+                  <th scope="col">From ↓ · To →</th>
+                  {t.states.map((s, n) => (
+                    <th scope="col" key={s.code} title={s.name} aria-label={s.name}>
+                      {n + 1}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {[...t.states, groups[0]].map((s, n) => (
+                  <tr key={s.code} className={s.code === i.status ? "iq-here" : ""}>
+                    <th scope="row">
+                      {s.code && <span>{n + 1}</span>}
+                      {s.name}
+                    </th>
+                    {t.states.map((to) => {
+                      const count = from(s.code).filter((m) => m.to === to.code).length;
+                      const title = s.name + " → " + to.name + " · " + count + (count === 1 ? " action" : " actions");
+                      return (
+                        <td key={to.code} className={s.code === to.code ? "iq-loop" : ""}>
+                          {count ? (
+                            <button title={title} aria-label={title} onClick={() => selectSource(s.code, to.code)}>
+                              {count}
+                            </button>
+                          ) : (
+                            "·"
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="iq-states iq-sources" aria-label="Source state">
+            <button aria-pressed={all} onClick={() => selectSource("*")}>
+              All states
+            </button>
+            {groups.map((s) => (
+              <button key={s.code} aria-pressed={focus === s.code} onClick={() => selectSource(s.code)}>
+                {s.name}
+                {s.code === i.status && <b>Current</b>}
+              </button>
+            ))}
+          </div>
+          <div className="iq-map-help">
+            {destination ? (
+              <button onClick={() => limit("")}>To {stateName(t, destination)} · Clear destination ×</button>
+            ) : (
+              "Choose a source state. Only available actions in the current state can run. The server rechecks on submit."
+            )}
+          </div>
+          <div key={focus + "-" + destination} className="iq-map iq-map-rows">
+            <table>
+              <colgroup>
+                {[18, 28, 20, 20, 14].map((w, k) => (
+                  <col key={k} style={{ width: w + "%" }} />
+                ))}
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>From</th>
+                  <th>Action</th>
+                  <th>To</th>
+                  <th>Required role</th>
+                  <th>Form</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(({ s, move: m }) => {
+                  const current = s.code === i.status;
+                  const role = m.who === "anyone" ? "Signed in" : m.who === "members" ? "Member or lead" : "Lead";
+                  const blocked = !space ? "Missing space" : !me ? "Choose an account" : restriction(m, space, me);
+                  return (
+                    <tr key={s.code + "-" + m.code} className={current ? "iq-here" : ""}>
+                      <td>{s.name}</td>
+                      <td>
+                        {current && !blocked ? (
+                          <button className="button small" onClick={() => pick(m)}>
+                            {m.name}
+                            <ArrowRight />
+                          </button>
+                        ) : (
+                          m.name
+                        )}
+                      </td>
+                      <td>{stateName(t, m.to)}</td>
+                      <td>
+                        {role}
+                        {current && <small>{blocked || "Available"}</small>}
+                      </td>
+                      <td>
+                        <button className="button quiet small" title={"Inspect " + m.name + " form"} onClick={() => preview(m)}>
+                          <FileText />
+                          Inspect
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {!rows.length && <p>No outgoing actions from this state.</p>}
+          </div>
+        </>
+      )}
+      {example && <FormOutline move={example} close={() => preview(undefined)} />}
+    </Sheet>
+  );
+}
+function FormOutline({ move: m, close }: { move: Transition; close: () => void }) {
+  const { value: q, error } = useResource(m.form, async (signal) => {
+    const rows = await all<Questionnaire>("Questionnaire?url=" + encodeURIComponent(m.form.split("|")[0]) + "&_count=100", signal);
+    const current = rows.filter((q) => q.status === "active").sort((a, b) => versionNumber(b) - versionNumber(a))[0];
+    if (!current) throw Error("No active form for this action.");
+    return current;
+  });
+  return (
+    <Sheet className="iq-inspect" title={m.name} close={close}>
+      {error ? (
+        <p role="alert">{error}</p>
+      ) : !q ? (
+        <div className="spinner" />
+      ) : (
+        <>
+          <p className="eyebrow">Questionnaire · version {q.version || 1}</p>
+          <h3>{q.title}</h3>
+          {q.description && <p>{q.description}</p>}
+          <p className="muted">The form may hide questions based on earlier answers. An asterisk marks required questions when shown.</p>
+          {questions(q).map(({ item, sections }) => (
+            <div className="iq-line" key={item.linkId}>
+              <span>
+                {sections.length ? sections.join(" / ") + " / " : ""}
+                {item.text || item.linkId}
+                {item.required ? " *" : ""}
+              </span>
+              <small>{item.type}</small>
+            </div>
+          ))}
+          <a className="iq-more" href={"/fhir/Questionnaire/" + q.id} target="_blank" rel="noreferrer">
+            FHIR definition <ExternalLink />
+          </a>
+        </>
+      )}
+    </Sheet>
+  );
 }
