@@ -313,3 +313,36 @@ Mode follows the URL as already built: issues, `/t/`, `/issues` and workflows ar
    - Recommend yes. The grade belongs in the port report, not on 1,437 pages.
 9. **Keep the Pages · Issues switch as described (Issues mode = the scoped list plus the trackers and saved searches)?**
    - Recommend yes.
+
+## Built (Dec 12, 2026)
+
+Every row of "Changes, in order" is built, with Josh's adjustments, and deployed to stoke-port (not production).
+
+| # | Change | Where | Status |
+|---|---|---|---|
+| 1 | Page outline and the Pages view | `Group/<id>/$outline` (src/wiki/outlineServer.ts, kept from the proxy's writes, quietly refreshed for writes around it); `/s/<KEY>/pages` is a filterable tree with By kind (src/wiki/PagesView.tsx); a page's trail in the sidebar; the page view, New page, [[link]] titles and Find read the outline | done |
+| 2 | One issue list | src/views/IssueList.tsx on the tracker page, a space's home (under its introduction), Search, Inbox and Home sections, person pages, sub-tasks and `issues` blocks | done |
+| 3 | Boards, backlogs, sprints, ranking, Reports removed | code deleted; the proxy refuses new sprints; `scripts/migrate-lists.ts` (stoke-port: 0 sprints; rank left inert on 51,574 issues; production read-only check: 0 sprints, 16 issues with rank, no saved filter uses either) | done |
+| 4 | Find | src/views/Find.tsx, a removable "in <space>" chip | done |
+| 5 | Pages by kind | the "By kind" view (minutes by series and month from titles and labels) | done; Confluence's last-edited date is the page's `date`, so "last edited" sorts work for ported pages |
+| 6 | Forms by space | Questionnaire `space` SearchParameter; responses filterable and paged (50) | done |
+| 7 | One row per kind | the issue list's table everywhere for issues; the outline row for pages | done for issues and pages; people and form rows unchanged |
+| 8 | Slimmer ported pages | no `Port` property; import-source keeps url, page id, last edit and import date (the port script and `migrate-lists.ts`); 1,804 pages on stoke-port | done |
+| + | Start-up | spaces and trackers gate the page; names from `Practitioner/$directory` (proxy memory) beside it | done |
+| + | OR queries | `Task/$or` (src/orSearch.ts): lean branch heads merged and paged in the proxy, pages read by id in chunks of 100; fixes HAPI-3069 | done |
+| + | `involves` | Task (assignee, reporter, stamped `issue-involved`: writers, commenters, mentioned) and Composition; `updated` is Task.lastModified so stamping never reorders; backfilled on stoke-port (42,252 issues) | done |
+| + | Person pages | `/people/<id>`; mentions and names link there | done |
+
+Measured on stoke-port through an SSH tunnel (scripts in `~/hobby/.agent-scratch/nav/`), in ms. Cold: first visit right after an app restart, empty browser cache (the 650 KB app bundle comes over the tunnel). Warm: the same page again, median of 3.
+
+| Page | Cold | Warm | Target |
+|---|---|---|---|
+| FHIRI space home with its issue list | 1,411 | 382 | < 500 warm |
+| FHIRI Pages tree (1,439 pages) | 918 | 296 | < 300 |
+| A FHIR-I minutes page | 1,070 | 316 | < 500 (was 11,343 settled) |
+| FHIR tracker list (51k issues) | 1,061 | 328 | < 500 |
+| Lloyd's `assignee OR reporter` (3,320 issues) | 2,070 | 305 | < 500 warm (was HAPI-3069) |
+| A person page | 961 | 293 | |
+| Find as you type (page titles, 4 letters) | | 19 to 37 | < 150 |
+
+Requests alone: `Task?involves=Practitioner/gh-lmckenzi` (7,311 issues) 465 ms cold, 72 ms warm; `Task/$or` for Lloyd 1,859 ms cold, 80 ms warm; `Group/cf-fhiri/$outline` from memory, 19 KB gzipped.
