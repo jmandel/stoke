@@ -10,9 +10,9 @@ import {
 import { reviewServer, reviewProtected } from "./src/review/server";
 import { ballotServer, ballotProtected } from "./src/ballot/server";
 import { workflowServer } from "./src/workflow/server";
-import { EXT_FORM, isPublic, ownerOf, versionNumber } from "./src/forms/model";
+import { EXT_FORM, canonicalOf, spaceOf, isPublic, ownerOf, versionNumber } from "./src/forms/model";
 import { extractIssue, readMapping, typeFromAnswer } from "./src/forms/extract";
-import { completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
+import { requestInput, completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
 import { agentAuth, type Agent } from "./src/agent/server";
 import { VIA_TYPES, basicToToken, formatScope, isTokenBasic, setVia, tokenState } from "./src/agent/model";
 import { liveEvents } from "./src/live/server";
@@ -383,22 +383,45 @@ async function countResponses(canonical: string) {
 }
 const STATUS_NEXT: Record<string, string[]> = { "in-progress": ["in-progress", "completed"], completed: ["amended"], amended: ["amended"] };
 
+async function requestForm(body:any,p:Principal) {
+  const who=p.practitioner;
+  if(!who)throw new Denied(401,"Choose an account first","login");
+  const {form,assignee,tracker="REQUEST"}=body??{};
+  if(![form,assignee].every(x=>typeof x==="string" && /^[A-Za-z0-9.-]{1,64}$/.test(x) && !/^\.+$/.test(x)))throw new Denied(422,"Provide the form and assignee ids","invalid");
+  const q=await read("Questionnaire/"+form);
+  if(!q || q.status!=="active" || formRoleOf(q) || q.extension?.some((e:any)=>e.url===EXT_FORM.workflow))throw new Denied(422,"Choose an active standalone questionnaire","invalid");
+  if(ownerOf(q)!==who)throw new Denied(403,"Only the form owner may request responses");
+  const space=spaceOf(q);
+  if(!space||!await read("Practitioner/"+assignee))throw new Denied(422,"Choose a space and participant","invalid");
+  const found=await read("Basic?identifier="+encodeURIComponent(SYS_TRACKER_KEY+"|"+tracker));
+  const id=found?.entry?.[0]?.resource?.id;
+  if(!id)throw new Denied(422,"No request tracker","invalid");
+  const tr=await workflows.loadTracker(id);
+  if(!tr.types.some(t=>t.code==="fill-form"))throw new Denied(422,"Tracker does not accept form requests","invalid");
+  const now=new Date().toISOString();
+  const resource=issueToTask({id:"",key:"",tracker:id,space,summary:q.title||q.name||q.id,description:"Please complete the requested form.",type:"fill-form",status:startState(tr),done:false,priority:"routine",labels:[],fields:{},links:[],reporter:who,assignee,created:now,updated:now},tr);
+  delete resource.id;
+  resource.input=requestInput(canonicalOf(q));
+  return send([{type:"Task",method:"POST",creating:true,resource}],p,true);
+}
+
 /**
  * A response to a form request (form-request extension -> a fill-form Task): the request must
  * ask for this form; once the response is submitted, the request moves to Done.
  */
-async function closeRequests(qr: any, qrRef: string, form: any, who: string | undefined, all: Write[], extra: Extra[]) {
+async function closeRequests(qr: any, previous:any, qrRef: string, form: any, who: string | undefined, all: Write[], extra: Extra[]) {
   const reqs = (qr.extension || []).filter((e: any) => e.url === EXT_FORM.request);
   if (reqs.length > 1) throw new Denied(422, "A response answers at most one form request", "invalid");
   for (const e of reqs) {
     const id = refId(e.valueReference?.reference, "Task");
     const t = id ? await read(`Task/${id}`) : undefined;
     if (!id || !t || !isFillForm(t)) throw new Denied(422, `form-request must point at a form request (a fill-form Task); ${e.valueReference?.reference ?? "nothing"} is not one`, "invalid");
-    const asked = requestedForm(t)?.split("|")[0];
-    if (asked !== form.url) throw new Denied(422, `Task/${id} asks for ${asked ?? "no form"}, not ${form.url}`, "invalid");
-    if (qr.status !== "completed") continue;
-    if (t.status === "completed" || t.status === "cancelled") continue;
-    if (all.some((w) => w.type === "Task" && w.id === id) || extra.some((x) => x.request.url === `Task/${id}`)) continue;
+    if(t.owner?.reference!=="Practitioner/"+who)throw new Denied(403,"Only the recipient may answer this request");
+    if(requestedForm(t)!==qr.questionnaire || canonicalOf(form)!==qr.questionnaire)throw new Denied(422,"Answer the exact questionnaire version requested","invalid");
+    if(previous && previous.status!=="in-progress")continue;
+    if(["completed","cancelled"].includes(t.status))throw new Denied(409,"This request is already closed","conflict");
+    if(qr.status!=="completed")continue;
+    if(all.some(w=>w.type==="Task"&&w.id===id)||extra.some(x=>x.request.url==="Task/"+id))throw new Denied(409,"One completion per form request","conflict");
     extra.push({ resource: completeRequest(t, await trackerFor(t), qrRef, who), request: { method: "PUT", url: `Task/${id}`, ifMatch: `W/"${t.meta.versionId}"` }, activity: "UPDATE" });
   }
 }
@@ -799,7 +822,9 @@ const RULES: Record<string, Rule> = {
     if (!r.extension.length) delete r.extension;
     r.authored = new Date().toISOString();
     const ref = w.method === "POST" ? w.fullUrl! : `QuestionnaireResponse/${w.id}`;
-    if (form) await closeRequests(r, ref, form, who, all, extra);
+    const requestOf=(x:any)=>x.extension?.find((e:any)=>e.url===EXT_FORM.request)?.valueReference?.reference;
+    if(cur && requestOf(r)!==requestOf(cur))throw new Denied(403,"A response cannot switch requests");
+    if (form) await closeRequests(r, cur, ref, form, who, all, extra);
     const submitted = r.status === "completed" && (!cur || cur.status === "in-progress");
     if (submitted && form && !r.extension?.some((e: any) => e.url === EXT_FORM.responseIssue)) await createIssueFrom(r, ref, form, who, extra);
   },
@@ -840,7 +865,7 @@ async function checkIfNoneExist(w: Write) {
   let id = "";
   try { id = m ? decodeURIComponent(m[1]) : ""; } catch {}
   const bar = id.indexOf("|");
-  const own = bar > 0 && (w.resource?.identifier || []).some((i: any) => i?.system === id.slice(0, bar) && i?.value === id.slice(bar + 1));
+  const own = bar > 0 && [w.resource?.identifier].flat().some((i: any) => i?.system === id.slice(0, bar) && i?.value === id.slice(bar + 1));
   if (!own) throw new Denied(403, `If-None-Exist is only identifier=<system>|<value>, naming an identifier of the resource being created (got ${w.ifNoneExist || "nothing"} on ${w.method} ${w.type})`);
   const found = await read(`${w.type}?identifier=${encodeURIComponent(id)}&_summary=count`);
   if (found?.total !== 0) throw new Denied(409, `${w.type} with identifier ${id} already exists`, "duplicate");
@@ -1607,9 +1632,10 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       }
     }
     // Workflows: transitions, creates, pre-filled forms, workflow changes that move issues (src/workflow/server.ts).
-    const wfOp = /^(?:Task\/([A-Za-z0-9.-]{1,64})\/\$(transition|populate)|Task\/\$(create|populate|ballot|review)|Basic\/([A-Za-z0-9.-]{1,64})\/\$(update-workflow))(?:\?.*)?$/.exec(path);
+    const wfOp = /^(?:Task\/([A-Za-z0-9.-]{1,64})\/\$(transition|populate)|Task\/\$(create|populate|ballot|review|request-form)|Basic\/([A-Za-z0-9.-]{1,64})\/\$(update-workflow))(?:\?.*)?$/.exec(path);
     if (req.method === "POST" && wfOp) {
       try {
+        if (wfOp[3] === "request-form") return await requestForm(json,p);
         if (wfOp[3] === "review") return await reviews.act(json, p);
         if (wfOp[3] === "ballot") return await ballots.act(json, p);
         if (wfOp[2] === "transition") return await workflows.transition(wfOp[1], json, p, req.headers.get("if-match") ?? undefined);

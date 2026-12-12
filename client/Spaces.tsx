@@ -42,7 +42,13 @@ export function SpaceTree({space}:{space:Space}){
   const tree=useTree(space.id), path=useWorkspace(s=>s.path);
   const active=path.match(/^\/pages\/([^/]+)/)?.[1];
   const [open,expand]=useState<Set<string>>(()=>new Set(JSON.parse(sessionStorage.getItem("branches."+space.id)??"[]")));
-  const [query,filter]=useState("");
+  const [query,setQuery]=useState("");
+  const [selected,select]=useState(-1);
+  const [scroll,offset]=useState(0);
+  const filter=(value:string)=>{
+    setQuery(value);select(-1);offset(0);
+    if(ref.current)ref.current.scrollTop=0;
+  };
   const [search,setSearch]=useState(false);
   const ref=useRef<HTMLDivElement>(null);
   useEffect(()=>{
@@ -64,10 +70,7 @@ export function SpaceTree({space}:{space:Space}){
   const shown=useMemo(()=>{
     if(!tree)return [];
     const result:{r:Row;depth:number;branch:boolean}[]=[];
-    if(query.trim()){
-      const words=query.toLowerCase().trim().split(/\s+/);
-      return tree.latest.filter(r=>words.every(w=>(r.title+" "+(r.labels??[]).join(" ")).toLowerCase().includes(w))).map(r=>({r,depth:0,branch:false}));
-    }
+    if(query.trim())return tree.search(query).map(r=>({r,depth:0,branch:false}));
     function walk(parent:string,depth:number){
       for(const r of tree!.children.get(parent)??[]){
         if(r.home){walk(r.id,depth);continue}
@@ -78,20 +81,49 @@ export function SpaceTree({space}:{space:Space}){
     }
     walk("",0);return result;
   },[tree,query,open]);
-  const home="/s/"+space.key;
+  // Filtering a year can match almost the whole archive on the first keystroke.
+  // Only matching rows have a fixed height. Leave expanded branches free to wrap.
+  const filtering=Boolean(query.trim()), height=52;
+  const [viewport,measure]=useState(800);
+  useEffect(()=>{
+    if(!ref.current)return;
+    const observer=new ResizeObserver(([entry])=>measure(entry.contentRect.height));
+    observer.observe(ref.current);return ()=>observer.disconnect();
+  },[]);
+  const start=filtering?Math.max(0,Math.floor(scroll/height)-3):0;
+  const end=filtering?Math.min(shown.length,Math.ceil((scroll+viewport)/height)+3):shown.length;
+  function move(i:number){
+    const el=ref.current;
+    if(!el||!shown.length)return;
+    const next=Math.max(0,Math.min(shown.length-1,i));
+    select(next);
+    if(next*height<el.scrollTop)el.scrollTop=next*height;
+    else if((next+1)*height>el.scrollTop+el.clientHeight)el.scrollTop=(next+1)*height-el.clientHeight;
+    offset(el.scrollTop);
+  }
+
   const create="/pages/new?space="+space.key+(active?"&parent="+active:"");
   return <div className="space-context">
-    <div className="space-id"><Link to={home} title={space.name+" home"}><SpaceMark code={space.key}/><b>{space.name}</b></Link><button className="icon-button" onClick={()=>layer("spaces")} title="Switch space"><ChevronsUpDown size={16}/></button></div>
+    <div className="space-id"><Link to={"/s/"+space.key} title={space.name+" home"}><SpaceMark code={space.key}/><b>{space.name}</b></Link><button className="icon-button" onClick={()=>layer("spaces")} title="Switch space"><ChevronsUpDown size={16}/></button></div>
     <Link className="tree-issues" to={issueUrl(space)}><ListChecks size={16}/>Issues in {space.key}<ArrowUpRight size={14}/></Link>
     <div className="tree-head"><span className="eyebrow">Pages</span>
       <button className="icon-button push" title="Find in these pages" aria-pressed={search} onClick={()=>{setSearch(!search);filter("")}}><Search size={15}/></button>
       <Link className="icon-button" title={active?"New child page":"New page"} to={create}><Plus size={17}/></Link>
     </div>
-    {search&&<input autoFocus type="search" className="input tree-filter" value={query} placeholder="Title or label" onChange={e=>filter(e.target.value)} onKeyDown={e=>{if(e.key==="Escape"){filter("");setSearch(false)}}}/>}
-    <div ref={ref} className="branches" role="tree" aria-label={space.name+" pages"} onKeyDown={e=>{
+    {search&&<input autoFocus type="search" className="input tree-filter" value={query} placeholder="Title or label" onChange={e=>filter(e.target.value)} onKeyDown={e=>{if(e.key==="Escape"){filter("");setSearch(false);return}
+      if(!filtering)return;
+      if(e.key==="Enter"&&shown.length){go("/pages/"+shown[Math.max(0,selected)].r.id);return}
+      const delta=({ArrowDown:1,ArrowUp:-1,PageUp:-Math.max(1,Math.floor(viewport/height)),PageDown:Math.max(1,Math.floor(viewport/height))} as Record<string,number>)[e.key];
+      if(delta){e.preventDefault();move(selected+delta)}
+}}/>}
+    {filtering&&<div className="match-count" role="status">{shown.length.toLocaleString()} {shown.length===1?"match":"matches"}</div>}
+    <div ref={ref} id="page-matches" className={"branches"+(filtering?" matching":"")} onScroll={e=>{if(filtering)offset(e.currentTarget.scrollTop)}} role="tree" aria-label={space.name+" pages"} onKeyDown={e=>{
       const el=(e.target as Element).closest<HTMLElement>("[data-node]");
       if(!el)return;
       const i=Number(el.dataset.node),node=shown[i],id=node.r.id;
+      if(filtering&&["ArrowDown","ArrowUp"].includes(e.key)){
+        e.preventDefault();move(i+(e.key==="ArrowDown"?1:-1));ref.current?.parentElement?.querySelector<HTMLInputElement>(".tree-filter")?.focus({preventScroll:true});return;
+      }
       const focus=(n:number)=>ref.current?.querySelector<HTMLElement>('[data-node="'+n+'"] a')?.focus();
       switch(e.key){
         case "ArrowDown":focus(i+1);break;
@@ -102,13 +134,15 @@ export function SpaceTree({space}:{space:Space}){
       }
       e.preventDefault();
     }}>
-    {shown.map(({r,depth,branch},i)=><div role="treeitem" aria-level={depth+1} aria-expanded={branch?open.has(r.id):undefined} data-node={i} key={r.id} className="branch" style={{paddingLeft:Math.min(depth,7)*13+3}}>
+    {filtering&&<div aria-hidden style={{height:start*height}}/>}
+    {shown.slice(start,end).map(({r,depth,branch},index)=>{const i=start+index;return <div role="treeitem" id={"match-"+i} aria-selected={filtering?i===selected:undefined} aria-setsize={filtering?shown.length:undefined} aria-posinset={filtering?i+1:undefined} aria-level={depth+1} aria-expanded={branch?open.has(r.id):undefined} data-node={i} key={r.id} className="branch" style={{paddingLeft:Math.min(depth,7)*13+3}}>
       {branch?<button aria-label={(open.has(r.id)?"Collapse ":"Expand ")+r.title} onClick={()=>toggle(r.id)}>{open.has(r.id)?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>:<span/>}
       <Link to={"/pages/"+r.id} aria-current={active===r.id?"page":undefined} title={tree?.path(r.id).map(x=>x.title).join(" / ")}>
         {branch?<Folder size={15}/>:pageIcon(r)}<span>{r.title}{query&&r.parent&&<small>{tree?.byId.get(r.parent)?.title}</small>}</span>
       </Link>
-    </div>)}
-    {!tree?<span className="spinner"/>:!shown.length&&<p className="muted">{query?"No matches":"No pages yet"}</p>}
+    </div>})}
+    {filtering&&<div aria-hidden style={{height:(shown.length-end)*height}}/>}
+    {!tree?<span className="spinner"/>:!filtering&&!shown.length&&<p className="muted">No pages yet</p>}
     </div>
     {!!space.shortcuts?.length&&<details className="space-links"><summary>Shortcuts</summary>{space.shortcuts.map((x,i)=>x.url.startsWith("/")?<Link key={i} to={x.url}>{x.title}</Link>:<a key={i} href={x.url} target="_blank" rel="noreferrer">{x.title}<ArrowUpRight size={12}/></a>)}</details>}
   </div>

@@ -78,3 +78,6 @@ code,pre,kbd,.mono{font-family:var(--mono);letter-spacing:-.018em}
 .markdown img{max-width:100%}
 .markdown blockquote{margin-inline:0;border-left:3px solid var(--strong);padding-left:16px;color:var(--subtle)}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation-duration:.01ms!important}}
+.avatar{flex:none;overflow:hidden}
+.avatar img{display:block;object-fit:cover}
+.palette-option .avatar{margin-right:2px}

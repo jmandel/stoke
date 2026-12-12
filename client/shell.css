@@ -100,3 +100,10 @@
  .home>.heading{align-items:flex-end}.home>.heading>.flex{gap:5px}
  .home>.heading .eyebrow{font-size:9px}
 }
+.match-count{font-size:11px;padding:0 6px 6px;color:var(--muted);font-variant-numeric:tabular-nums}
+.branches.matching{overflow-anchor:none;position:relative;padding-bottom:0}
+.matching .branch{margin:0;height:52px;min-height:52px;align-items:center}
+.matching .branch>span{width:3px}
+.matching .branch>a{align-items:center}
+.matching .branch>a>span,.matching .branch small{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.matching [aria-selected=true]{background:var(--soft);color:var(--accent)}

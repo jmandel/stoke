@@ -1,3 +1,4 @@
+import {Avatar} from "./Avatar";
 import React,{useEffect,useState,useRef} from "react";
 import {Search,Plus,ArrowUpRight,ArrowRight,ArrowLeft,LogOut,FilePenLine,ClipboardCheck,ChevronRight,X,SquareTerminal,UserRound,Settings2,BookOpen,KeyRound,Layers,CalendarDays,FileText,ListChecks,HelpCircle,Moon,Sun} from "lucide-react";
 import {useWorkspace,go,layer,selectUser,dismiss,identify,Link} from "./workspace";
@@ -41,7 +42,7 @@ async function find(q:string,signal:AbortSignal,scope:string):Promise<Entry[]>{
     const url=ref?.startsWith("Composition/")?"/pages/"+ref.slice(12):target?.resourceType==="Task"?"/browse/"+taskToIssue(target).key:"";
     if(url)hits.push(item(c.payload?.[0]?.contentString?.slice(0,105)||"Comment",url+"#"+c.id,"Comment",<FileText/>));
   }
-  if(!space)for(const u of [...users.values()].filter(u=>includes(u.name)).slice(0,5))hits.push(item(u.name,"/people/"+u.id,"Person",<UserRound/>));
+  if(!space)for(const u of [...users.values()].filter(u=>includes(u.name+" "+u.id+" "+(u.login||""))).slice(0,5))hits.push(item(u.name,"/people/"+u.id,"Person",<Avatar user={u}/>));
   return hits;
 }
 
@@ -70,15 +71,20 @@ export function Palette(){
   const signIn={title:"Choose account",icon:<UserRound/>,run:()=>layer("account")};
   const theme=document.documentElement.dataset.theme;
   const entries:Entry[]=mode==="account"?[...users.values()].filter(u=>matches(u.name+" "+u.id+" "+(u.login||""))).sort((a,b)=>{
+    if(q.trim()){
+      const rank=(u:typeof a)=>[u.login,u.id.replace(/^(cf|jira)-/,""),u.name].reduce((n,v)=>Math.min(n,!v?3:v.toLowerCase()===q.toLowerCase()?0:v.toLowerCase().startsWith(q.toLowerCase())?1:2),3);
+      return rank(a)-rank(b)||Number(a.name.endsWith("-bot"))-Number(b.name.endsWith("-bot"))||a.name.localeCompare(b.name);
+    }
     const order=(id:string)=>["u-you","ballot-chair","ballot-alex","ballot-sam","ballot-maya"].indexOf(id);
     return (order(a.id)+1||99)-(order(b.id)+1||99)||a.name.localeCompare(b.name);
-  }).slice(0,60).map(u=>({title:u.name,detail:u.login||u.id,icon:<UserRound/>,run:()=>selectUser(u.id)})):
+  }).slice(0,60).map(u=>({title:u.name,detail:u.login?"@"+u.login:u.id.replace(/^(cf|jira)-/,""),icon:<Avatar user={u}/>,run:()=>selectUser(u.id)})):
     mode==="spaces"?links:
     mode==="find"?q.trim()?hits:[...links,...trackers.map(t=>item(t.name,"/t/"+t.key,t.key,<ListChecks/>))]:
     mode==="create"?[
       item("Issue",t?"/issues/new?tracker="+t:"/issues/new"+arg,t||s?.key,<ListChecks/>),
       item("Page","/pages/new"+arg,s?.name,<FileText/>),
       item("Meeting minutes","/pages/new"+arg+(s?"&":"?")+"minutes",s?.name,<CalendarDays/>),
+      item("Form","/forms/new"+arg,s?.name,<FilePenLine/>),
       item("Review request","/reviews",undefined,<ClipboardCheck/>),
     ]:mode==="profile"?[
       ...(user?[item(user.name,"/people/"+me,"My profile",<UserRound/>),{...signIn,title:"Switch account"}]:[signIn]),
@@ -110,7 +116,7 @@ export function Palette(){
     <div className="palette-content">
       <header><h2>{title}</h2><button className="icon-button push" aria-label="Close" onClick={dismiss}><X size={17}/></button></header>
       {mode==="account"&&<p className="muted">Simulate a participant here. Changes stay in this local demo.</p>}
-      {isSearch&&<div className="find-field"><Search size={16}/><input autoFocus type="search" placeholder={mode==="find"?"Issue key, phrase, person or legacy URL":"Search by name"} value={q} onChange={e=>type(e.target.value)}/>{busy&&<span className="spinner"/>}</div>}
+      {isSearch&&<div className="find-field"><Search size={16}/><input autoFocus spellCheck={false} type="search" placeholder={mode==="find"?"Issue key, phrase, person or legacy URL":"Search by name"} value={q} onChange={e=>type(e.target.value)}/>{busy&&<span className="spinner"/>}</div>}
       {mode==="find"&&scope&&<button className="button small" onClick={()=>narrow("")}>Within {scope} <X size={14}/></button>}
       <div className="palette-list">{entries.map((x,i)=><button key={i} className="palette-option" data-active={at===i} onMouseMove={()=>point(i)} onClick={()=>pick(x)}>
         {x.icon||icon}<span>{x.title}</span><small>{x.detail}</small></button>)}

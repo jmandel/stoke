@@ -1,3 +1,5 @@
+import {Avatar} from "./Avatar";
+import Forms from "./forms/Forms";
 import React,{useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {Plus,PanelLeft,Search,Menu,Inbox,SquareTerminal,UserRound,X,Check,Ellipsis,CircleAlert} from "lucide-react";
@@ -26,7 +28,7 @@ function Masthead(){
       <span className="demo" title="Local sandbox · all changes stay here">Demo</span>
       <Link to="/agents" title="Agent access" aria-label="Agent access"><SquareTerminal size={18}/></Link>
       <button className="person-trigger" onClick={()=>layer(user?"profile":"account")} aria-label={user?user.name:"Choose account"}>
-        {user?<span className="avatar">{initials}</span>:<><UserRound size={16}/><span>Choose account</span></>}
+        {user?<Avatar user={user}/>:<><UserRound size={16}/><span>Choose account</span></>}
       </button>
     </div>
   </header>;
@@ -55,7 +57,7 @@ function App(){
   },[]);
   const change=(n:number)=>{const w=Math.max(216,Math.min(460,n));resize(w);localStorage.setItem("stoke.rail",String(w))};
   const content=failure?<div className="empty"><p>{failure}</p><button className="button" onClick={()=>useWorkspace.getState().reload()}>Try again</button></div>:loading?<div className="empty"><span className="spinner"/></div>
-    :path==="/"?<Home key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>
+    :path==="/"?<Home key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
     :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/reviews"?<Reviews key={me}/>:<Auxiliary key={path+me}/>;
   return <>
     <Masthead/>

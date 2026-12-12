@@ -50,6 +50,8 @@ case "${1:-}" in
     bun scripts/port-confluence.ts "$hapi" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages-linked.json"
     bun scripts/seed-ballot.ts
     bun scripts/seed-review.ts
+    bun scripts/seed-profile.ts
+    bun scripts/seed-requests.ts
     ;;
   *) echo 'Usage: scripts/workspace.sh up|seed|serve|stop|reset-demo-only' >&2; exit 2 ;;
 esac

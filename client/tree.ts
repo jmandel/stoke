@@ -21,7 +21,12 @@ export function buildTree(rows:Row[]){
     return trail;
   };
   const latest=[...byId.values()].sort((a,b)=>(b.date||"").localeCompare(a.date||""));
-  return {byId,path,children,latest,home:latest.find(r=>r.home),templates:rows.filter(p=>p.template)};
+  const index=latest.map(r=>({r,words:(r.title+" "+(r.labels||[]).join(" ")).toLowerCase()}));
+  function search(query:string){
+    const terms=query.trim().toLowerCase().split(/\s+/);
+    return index.filter(x=>terms.every(term=>x.words.includes(term))).map(x=>x.r);
+  }
+  return {byId,path,children,latest,search,home:latest.find(r=>r.home),templates:rows.filter(p=>p.template)};
 }
 export type Tree=ReturnType<typeof buildTree>;
 const trees=create<Record<string,Tree|undefined>>(()=>({}));

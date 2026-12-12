@@ -27,33 +27,12 @@ function Tokens(){
     </div>)}
   </article>
 }
-function ResponseItems({items}:{items:any[]}){
-  return <>{items?.map((x,i)=><section key={i}><h3>{x.text||x.linkId}</h3>
-    {x.answer?.map((a:any,j:number)=><React.Fragment key={j}><p>{String(answerText(a))}</p>{a.item&&<ResponseItems items={a.item}/>}</React.Fragment>)}
-    {x.item&&<ResponseItems items={x.item}/>}</section>)}</>
-}
-function Fill({id,response}:{id:string;response:boolean}){
-  const [data,set]=useState<any>(),[err,fail]=useState("");
-  useEffect(()=>{read((response?"QuestionnaireResponse/":"Questionnaire/")+id).then(set).catch(e=>fail(e.message))},[id]);
-  if(!data)return err?<p className="empty">{err}</p>:<div className="empty"><span className="spinner"/></div>;
-  return <article className="landing narrow">
-    <div className="heading"><h1>{response?"Submitted response":data.title}</h1><AgentButton target={response?responseTarget({response:data}):formTarget({form:data})}/></div>
-    {response?<ResponseItems items={data.item}/>:<>
-      {data.description&&<Markdown text={data.description}/>}
-      <Form questionnaire={data} onSubmit={async qr=>{
-        if(!await identify())return;
-        const result=await write("POST","QuestionnaireResponse",qr);
-        notify("Response submitted");go("/responses/"+result.id);
-      }}/>
-    </>}
-  </article>
-}
 export function Auxiliary(){
   const path=useWorkspace(s=>s.path);
   const [,kind,id]=path.split("/");
   const user=useWorkspace(s=>s.users.get(id));
   if(kind==="agents")return <Tokens/>;
   if(kind==="people"&&user)return <article className="landing"><div className="eyebrow">Participant</div><h1>{user.name}</h1><h2>Assigned issues</h2><IssueRows query={'assignee = "'+(user.login||user.id)+'" ORDER BY updated DESC'} limit={20}/></article>;
-  if(kind==="forms"||kind==="responses")return <Fill id={id} response={kind==="responses"}/>;
+
   return <article className="landing"><h1>Page unavailable</h1><Link to="/">Return home</Link></article>
 }
