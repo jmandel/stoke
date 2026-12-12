@@ -100,7 +100,7 @@ export function pageTarget(x: PagePromptInput): AgentTarget {
   return {
     what: `page “${x.page.title}”`,
     title: x.page.title,
-    scopes: x.page.space ? [{ value: `space:${x.page.space}`, name: `the space ${x.space?.name ?? x.page.space}` }] : [],
+    scopes: [{value:"draft:"+x.page.id, name:"this draft only"}, ...(x.page.space ? [{ value: `space:${x.page.space}`, name: `the whole space ${x.space?.name ?? x.page.space}` }] : [])],
     prompt: (c) => pagePrompt(c, x),
     curl: (o) => curlFor("GET", `${F(o)}/Composition/${x.page.id}`),
     section: "pages",

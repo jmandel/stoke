@@ -289,6 +289,7 @@ ${cat}`,
 
     "agent-tokens": `Agent tokens are made on the site (agent menu → Copy prompt, or ${o}/settings/agent-tokens) by the person you work for. The bearer string is ${TOKEN_PREFIX}<id>.<secret>; send it as \`Authorization: Bearer …\`.
 Scopes, enforced on every write:
+- draft:<page id> permits PUT of the shared draft Composition only. Its draft-of must refer to that exact published page. Use If-Match for an existing draft. It cannot publish, vote, upload files or edit other resources.
 - form:<Questionnaire url>: create and amend your own responses to that form (any version), plus $validate.
 - issue:<Task id>: update that Task (If-Match), add links from it, post and edit your own comments on it.
 - space:<Group id>: what the account may write, limited to resources in that space (its Tasks, comments on them, its forms and their responses, its wiki pages and their drafts, the counter bump that creates an issue).

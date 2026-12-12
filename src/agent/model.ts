@@ -50,16 +50,17 @@ export const TOKEN_PLACEHOLDER = "<YOUR_TOKEN>";
 
 export type Scope =
   | { kind: "form"; url: string }
+  | { kind: "draft"; id: string }
   | { kind: "issue"; id: string }
   | { kind: "space"; id: string }
   | { kind: "account" };
 
 export function parseScope(s: string): Scope | undefined {
   if (s === "account") return { kind: "account" };
-  const m = /^(form|issue|space):(.+)$/.exec(s ?? "");
+  const m = /^(form|issue|draft|space):(.+)$/.exec(s ?? "");
   if (!m) return;
   if (m[1] === "form") return /^https?:\/\/\S+$/.test(m[2]) && !m[2].includes("|") ? { kind: "form", url: m[2] } : undefined;
-  return /^[A-Za-z0-9.-]{1,64}$/.test(m[2]) ? { kind: m[1] as "issue" | "space", id: m[2] } : undefined;
+  return /^[A-Za-z0-9.-]{1,64}$/.test(m[2]) ? { kind: m[1] as "issue" | "space" | "draft", id: m[2] } : undefined;
 }
 export const formatScope = (s: Scope) => (s.kind === "account" ? "account" : s.kind === "form" ? `form:${s.url}` : `${s.kind}:${s.id}`);
 
@@ -69,6 +70,7 @@ export function scopeSummary(s: Scope | string): string {
   if (!x) return "unknown scope";
   switch (x.kind) {
     case "form": return `create and amend your own responses to the form ${x.url}`;
+    case "draft": return `edit only the shared draft of Composition/${x.id}, without publishing, deleting or voting`;
     case "issue": return `update Task/${x.id} (with If-Match), add links from it, and post or edit your own comments on it`;
     case "space": return `whatever your account may write, limited to resources in the space Group/${x.id}`;
     case "account": return "everything your account may write";

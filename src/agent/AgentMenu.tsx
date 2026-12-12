@@ -113,7 +113,8 @@ export function AgentPreview({ target, onClose }: { target: AgentTarget; onClose
   const [subscribe, setSubscribe] = useState<"" | "sse" | "rest-hook">(target.subscribe ? "sse" : "");
   const [presence, setPresence] = useState(false);
   useEffect(() => { if (scope === NO_TOKEN && subscribe === "rest-hook") setSubscribe("sse"); }, [scope]);
-  const built = useMemo(() => target.prompt(context(owner.name, scope, label.trim() || defaultLabel, days, undefined, subscribe || undefined, presence)), [target, owner.name, scope, label, days, subscribe, presence]);
+  const [task,setTask] = useState("");
+  const built = useMemo(() => target.prompt({task, ...context(owner.name, scope, label.trim() || defaultLabel, days, undefined, subscribe || undefined, presence)}), [task,target, owner.name, scope, label, days, subscribe, presence]);
   const [text, setText] = useState(built);
   const [edited, setEdited] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -161,6 +162,9 @@ export function AgentPreview({ target, onClose }: { target: AgentTarget; onClose
               <button className="btn btn-sm btn-primary" onClick={() => requireAccount()}><Icon name="user" /> Choose account</button>
             </div>
           )}
+          <label className="agent-field"><span className="field-label">What should your agent do?</span>
+            <textarea className="input" rows={3} value={task} disabled={edited} onChange={e=>setTask(e.target.value)} placeholder="Describe the task, or keep the suggested goal below."/>
+          </label>
           <div className="agent-settings">
             <label className="agent-field"><span className="field-label">Agent label</span>
               <input className="input" value={label} maxLength={60} onChange={(e) => setLabel(e.target.value)} disabled={scope === NO_TOKEN} aria-describedby="agent-label-hint" />
@@ -185,7 +189,7 @@ export function AgentPreview({ target, onClose }: { target: AgentTarget; onClose
                 <select className="select" value={subscribe} onChange={(e) => setSubscribe(e.target.value as typeof subscribe)}>
                   <option value="">No</option>
                   <option value="sse">Yes, as a stream it reads (SSE)</option>
-                  <option value="rest-hook" disabled={scope === NO_TOKEN}>Yes, POSTed to its HTTPS endpoint (rest-hook)</option>
+                  <option value="rest-hook" disabled={scope === NO_TOKEN || location.port==="8798"}>Yes, POSTed to its HTTPS endpoint (rest-hook)</option>
                 </select>
               </label>
             )}

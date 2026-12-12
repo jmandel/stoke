@@ -233,6 +233,8 @@ export function subscriptions(d: Deps) {
         "doc-update": only("doc", inSpace),
       };
       allowed = Boolean(key) && (await checks[topic]?.()) === true;
+    } else if (s.kind === "draft") {
+      allowed = topic === "object-activity" && await only("focus", v=>v==="Composition/"+s.id)();
     } else if (s.kind === "issue") {
       const isTask = (v: string) => v === `Task/${s.id}`;
       const checks: Record<string, () => Promise<boolean>> = {
@@ -248,6 +250,7 @@ export function subscriptions(d: Deps) {
     }
     if (allowed) return;
     const what = s.kind === "space" ? `the space Group/${s.id} (filter space=<its key>, or focus=<a resource in it>)`
+      : s.kind === "draft" ? `Composition/${s.id} (object-activity with focus=Composition/${s.id})`
       : s.kind === "issue" ? `Task/${s.id} (object-activity or comment-posted with focus=Task/${s.id})`
       : `the form ${s.url} (form-response-submitted with form=${s.url}, or object-activity on the form)`;
     return `The agent token's scope ${scope} allows Subscriptions only about ${what}; ${topic} with ${formatFilters(fs).join(" & ") || "no filters"} is outside it`;

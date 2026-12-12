@@ -27,6 +27,8 @@ case "${1:-}" in
   reset-demo-only) compose down --volumes ;;
   serve)
     export PORT=8798 PUBLIC_URL=http://127.0.0.1:8798 FHIR_UPSTREAM="$hapi" STOKE_DEMO=1
+    [[ -s "$TMPDIR/session-secret" ]] || openssl rand -hex 32 > "$TMPDIR/session-secret"
+    export SESSION_SECRET="$(cat "$TMPDIR/session-secret")"
     unset GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET STOKE_IMPORT_SECRET
     exec bun server.ts ;;
   seed)

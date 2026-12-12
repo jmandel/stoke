@@ -144,6 +144,7 @@ export function presenceService(d: Deps) {
     if (!s) return `The agent token's scope is not readable`;
     if (s.kind === "account") return;
     const type = subject.split("/")[0];
+    if (s.kind === "draft" && subject === "Composition/"+s.id) return;
     if (s.kind === "issue" && subject === `Task/${s.id}`) return;
     if (s.kind === "space") {
       if (subject === `Group/${s.id}`) return;

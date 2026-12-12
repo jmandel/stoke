@@ -1,3 +1,4 @@
+import { draftIdOf, EXT_PAGE, isDraft, isPageResource } from "../wiki/model";
 // Agent tokens on the proxy (docs/agent-pivots.md, "Tokens"): the /auth/agent-tokens
 // endpoints, bearer verification, the per-write scope check and the Provenance agents for a
 // token write. server.ts wires these in; everything else about writes stays in its RULES.
@@ -126,6 +127,17 @@ export function agentAuth(d: Deps) {
     if (w.method === "PUT" && !w.ifMatch && w.current) throw d.deny(428, `${what}: agent writes must send If-Match: W/"<versionId>" with the version they read`, "required");
     const s = a.scope;
     if (s.kind === "account") return;
+    if (s.kind === "draft") {
+      if (w.type !== "Composition" || w.method !== "PUT" || w.id !== draftIdOf(s.id) || !w.resource)
+        throw refuse("only edits to the specified shared draft are permitted");
+      for (const r of [w.current, w.resource]) {
+        if (!r) continue;
+        const targets = (r.extension ?? []).filter((e:any)=>e.url===EXT_PAGE.draftOf);
+        if (targets.length !== 1 || targets[0].valueReference?.reference !== "Composition/"+s.id)
+          throw refuse("draft-of must match the authorized page");
+      }
+      return;
+    }
     // Images: held to the scope of what they belong to (securityContext); a form token uploads none.
     if (w.type === "Binary") {
       if (s.kind === "form") throw refuse("it may not upload or delete images");
@@ -225,6 +237,10 @@ export function agentAuth(d: Deps) {
   }
   async function checkTarget(s: Scope): Promise<string | undefined> {
     if (s.kind === "form") return (await d.resolveForm(s.url)) ? undefined : `No form has the url ${s.url}`;
+    if (s.kind === "draft") {
+      const page = await d.read("Composition/"+s.id);
+      return page && isPageResource(page) && !isDraft(page) ? undefined : "Choose a published wiki page";
+    }
     if (s.kind === "issue") return (await d.read(`Task/${s.id}`)) ? undefined : `Task/${s.id} does not exist`;
     if (s.kind === "space") return (await d.read(`Group/${s.id}`)) ? undefined : `Group/${s.id} does not exist`;
   }
@@ -266,7 +282,7 @@ export function agentAuth(d: Deps) {
     const body: any = await req.json().catch(() => ({}));
     const label = String(body.label ?? DEFAULT_LABEL).trim().slice(0, 60) || DEFAULT_LABEL;
     const scope = parseScope(String(body.scope ?? ""));
-    if (!scope) return err(400, "scope must be form:<Questionnaire url>, issue:<Task id>, space:<Group id> or account");
+    if (!scope) return err(400, "scope must be draft:<page id>, form:<Questionnaire url>, issue:<Task id>, space:<Group id> or account");
     const bad = await checkTarget(scope);
     if (bad) return err(400, bad);
     const days = body.expiresInDays == null ? DEFAULT_LIFETIME_DAYS : Number(body.expiresInDays);

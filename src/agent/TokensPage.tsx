@@ -127,7 +127,7 @@ function TokenWrites({ device }: { device?: string }) {
 function CreateToken({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const spaces = useStore((s) => s.spaces);
   const [label, setLabel] = useState(() => localStorage.getItem("stoke.agentLabel") || DEFAULT_LABEL);
-  const [kind, setKind] = useState<"space" | "issue" | "form" | "account">("space");
+  const [kind, setKind] = useState<"draft" | "space" | "issue" | "form" | "account">("space");
   const [space, setSpace] = useState(spaces[0]?.id ?? "");
   const [value, setValue] = useState("");
   const [days, setDays] = useState(DEFAULT_LIFETIME_DAYS);
@@ -137,6 +137,7 @@ function CreateToken({ onClose, onCreated }: { onClose: () => void; onCreated: (
     setBusy(true);
     try {
       let scope = "account";
+      if (kind === "draft") scope = "draft:"+value.trim().replace(/^.*\/pages\//,"").split(/[?#]/)[0];
       if (kind === "space") scope = `space:${space}`;
       if (kind === "form") scope = `form:${value.trim()}`;
       if (kind === "issue") {
@@ -163,12 +164,13 @@ function CreateToken({ onClose, onCreated }: { onClose: () => void; onCreated: (
             <label htmlFor="t-label">Label</label><input id="t-label" className="input" value={label} maxLength={60} onChange={(e) => setLabel(e.target.value)} />
             <label htmlFor="t-kind">Scope</label>
             <select id="t-kind" className="select" value={kind} onChange={(e) => setKind(e.target.value as any)}>
-              <option value="space">One space</option><option value="issue">One issue</option><option value="form">One form</option><option value="account">My whole account</option>
+              <option value="space">One space</option><option value="draft">One page draft</option><option value="issue">One issue</option><option value="form">One form</option><option value="account">My whole account</option>
             </select>
             {kind === "space" && <><label htmlFor="t-space">Space</label><select id="t-space" className="select" value={space} onChange={(e) => setSpace(e.target.value)}>{spaces.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.key})</option>)}</select></>}
+            {kind === "draft" && <><label htmlFor="t-page">Page ID or URL</label><input id="t-page" className="input" value={value} onChange={e=>setValue(e.target.value)}/></>}
             {kind === "issue" && <><label htmlFor="t-issue">Issue key</label><input id="t-issue" className="input" value={value} placeholder="KEY-n" onChange={(e) => setValue(e.target.value)} /></>}
             {kind === "form" && <><label htmlFor="t-form">Form url</label><input id="t-form" className="input" value={value} placeholder="Questionnaire.url" onChange={(e) => setValue(e.target.value)} /></>}
-            <span /><span className="muted small">{kind === "account" ? scopeSummary("account") : kind === "space" ? scopeSummary(`space:${space}`) : kind === "issue" ? "update the issue and comment on it" : "create and amend your own responses to the form"}</span>
+            <span /><span className="muted small">{kind === "draft" ? "edit one shared draft without publishing" : kind === "account" ? scopeSummary("account") : kind === "space" ? scopeSummary(`space:${space}`) : kind === "issue" ? "update the issue and comment on it" : "create and amend your own responses to the form"}</span>
             <label htmlFor="t-days">Lifetime</label>
             <select id="t-days" className="select" value={days} onChange={(e) => setDays(Number(e.target.value))}>{[1, 7, 30, 90, 365].map((d) => <option key={d} value={d}>{d === 365 ? "1 year" : d === 1 ? "1 day" : `${d} days`}</option>)}</select>
           </div>
@@ -176,7 +178,7 @@ function CreateToken({ onClose, onCreated }: { onClose: () => void; onCreated: (
       </div>
       <div className="modal-foot"><div className="grow" />
         {made ? <><button className="btn" onClick={() => copyText(made.token).then(() => toast("Token copied", "success"))}><Icon name="copy" /> Copy token</button><button className="btn btn-primary" onClick={onClose}>Done</button></>
-          : <><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" onClick={create} disabled={busy || ((kind === "issue" || kind === "form") && !value.trim())}>{busy ? "Creating…" : "Create token"}</button></>}
+          : <><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" onClick={create} disabled={busy || ((kind === "draft" || kind === "issue" || kind === "form") && !value.trim())}>{busy ? "Creating…" : "Create token"}</button></>}
       </div>
     </Modal>
   );
