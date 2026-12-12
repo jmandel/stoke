@@ -8,8 +8,7 @@ import { viewPath } from "../issues/query";
 export const ballotQuery = (key: string) =>
   "tracker = FHIR AND selectedballot = " + JSON.stringify(key) + " ORDER BY updated DESC";
 export const ballotFields = ["key", "summary", "status", "field:workgroup", "field:specification", "updated"];
-export function Ballot({ issue, children }: { issue?: Issue; children?: React.ReactNode }) {
-  if (!issue) return <>{children}</>;
+export function Ballot({ issue }: { issue: Issue }) {
   if (issue.tracker !== "tracker-fhir") return null;
   const keys = [...new Set(issue.fields.selectedballot?.filter((key) => /^BALLOT-\d+$/.test(key)))];
   if (!keys.length) return null;

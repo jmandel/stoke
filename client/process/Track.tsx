@@ -4,9 +4,9 @@ import { all, read, write } from "../api";
 import { Link, go, identify, notify, useWorkspace } from "../workspace";
 import { Form } from "../issues/Form";
 import type { Page } from "../../src/wiki/model";
-import type { QuestionnaireResponse } from "../../src/forms/model";
+import type { QuestionnaireResponse, Questionnaire } from "../../src/forms/model";
 import { eventPageOf, participantFromResponse, participantCount } from "../../src/connectathon/model";
-import { participationUrl, participationId } from "../../src/connectathon/questionnaires";
+import { participationUrl, participationId, PP } from "../../src/connectathon/questionnaires";
 import { useData, Wait } from "./common";
 export function Track({ page }: { page: Page }) {
   const event = eventPageOf(page.raw);
@@ -21,19 +21,20 @@ function Roster({ page, event }: { page: Page; event: string }) {
   const subject = "Composition/" + page.id;
   const { data, error } = useData(open || edit ? page.id + "-" + page.versionId : "", async (signal) => {
     const [q, rows] = await Promise.all([
-      read("Questionnaire/" + participationId(page.id), signal),
+      read<Questionnaire>("Questionnaire/" + participationId(page.id), signal),
       all<QuestionnaireResponse>("QuestionnaireResponse?subject=" + subject + "&_count=200", signal),
     ]);
-    const responses = rows
-      .filter((x) => !participantFromResponse(x).example)
-      .filter(
-        (x) =>
-          x.questionnaire?.split("|")[0] === participationUrl(page.id) &&
-          !["entered-in-error", "stopped"].includes(x.status)
-      );
-    return { q, responses, people: responses.map(participantFromResponse) };
+    const responses = rows.filter(
+      (x) =>
+        x.questionnaire?.split("|")[0] === participationUrl(page.id) &&
+        !["entered-in-error", "stopped"].includes(x.status)
+    );
+    const published = { ...q, item: q.item?.filter((item) => item.linkId !== PP.example) };
+    const people = responses.map(participantFromResponse).filter((p) => !p.example);
+    return { q: published, responses, people };
   });
   const people = data?.people || [];
+  const count = participantCount(people);
   const roles = Array.from(new Set(people.flatMap((p) => p.roles.map((r) => r.label))));
   const existing = data?.responses.find((r) => r.id === edit);
   async function save(qr: QuestionnaireResponse) {
@@ -79,7 +80,7 @@ function Roster({ page, event }: { page: Page; event: string }) {
 
         <button className="button small" onClick={() => toggle(!open)} aria-expanded={open}>
           <Users size={15} />
-          Participants {data && participantCount(people)}
+          Participants
         </button>
         <button
           className="button primary small"
@@ -116,7 +117,10 @@ function Roster({ page, event }: { page: Page; event: string }) {
         ) : (
           <>
             <div className="pc-top">
-              <h2>Systems · {people.length}</h2>
+              <h2>
+                {count} {count === 1 ? "participant" : "participants"} · {people.length}{" "}
+                {people.length === 1 ? "system" : "systems"}
+              </h2>
               {!!roles.length && (
                 <select className="input" value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role">
                   <option value="">All roles</option>
