@@ -239,26 +239,38 @@ const sprintOrder = (a: Sprint, b: Sprint) => {
   return o[a.state] - o[b.state] || (a.start ?? "9").localeCompare(b.start ?? "9") || a.name.localeCompare(b.name, undefined, { numeric: true });
 };
 
-/**
- * Pull what others changed since our last look (live board). Type-level `Task/_history?_since=`
- * returns new versions and deletions alike (a DELETE leaves a version with no resource);
- * sprints are few, so they are simply re-read.
- */
 const pollRun = coalescer();
+/** Per space: the issues notices named since the last poll (id -> the version named), or "all" (a gap, a resume, the polling fallback). */
+type Named = Map<string, number>;
+const pollWant = new Map<string, Named | "all">();
 /**
- * One poll per space at a time: a notice that arrives while one runs asks for one more after it (a burst
- * of writes, such as a Jira mirror refresh of hundreds of issues, is many notices; each used to start its
- * own walk through the history).
+ * Pull what others changed since our last look (live board). One poll per space at a time: notices that
+ * arrive while one runs fold into one more after it (a burst of writes, such as a Jira mirror refresh of
+ * hundreds of issues, is many notices; each used to start its own walk through the history).
+ *  - After a notice naming issues (`focus`): the space's issues changed since (`Task?space=…&_lastUpdated=ge…`),
+ *    and any named issue that search did not return, read by id (deleted, or moved to another space).
+ *  - Otherwise (a gap in the stream, a resume, polling): type-level `Task/_history?_since=`, which returns
+ *    new versions and deletions alike (a DELETE leaves a version with no resource).
+ * Sprints are few, so they are simply re-read.
  */
-export const pollSpace = (key: string): Promise<void> => pollRun(key, () => pollSpaceOnce(key));
+export function pollSpace(key: string, focus?: string[]): Promise<void> {
+  const cur = pollWant.get(key);
+  if (!focus || cur === "all") pollWant.set(key, "all");
+  else {
+    const named: Named = cur ?? new Map();
+    for (const f of focus) { const m = /^Task\/([^/]+)(?:\/_history\/(\d+))?/.exec(f); if (m) named.set(m[1], Math.max(named.get(m[1]) ?? 0, Number(m[2] ?? Infinity))); }
+    pollWant.set(key, named);
+  }
+  return pollRun(key, async () => { const want = pollWant.get(key) ?? "all"; pollWant.delete(key); await pollSpaceOnce(key, want); });
+}
 
-async function pollSpaceOnce(key: string) {
+async function pollSpaceOnce(key: string, want: Named | "all") {
   const space = spaceByKey(key);
   if (!space) return;
   const id = space.id;
   const d = pd(id);
   if (!d.loaded || !d.since || !state.live) return;
-  const [entries, sprintRes] = await Promise.all([historySince(d.since), searchAll(sprintsQuery(id), true)]);
+  const [entries, sprintRes] = await Promise.all([want === "all" ? historySince(d.since) : changesIn(id, d.since, want), searchAll(sprintsQuery(id), true)]);
   const issues = new Map(pd(id).issues);
   const seen = new Set<string>();
   const notes: string[] = [];
@@ -286,11 +298,26 @@ async function pollSpaceOnce(key: string) {
   }
   const sprints = sprintRes.map(basicToSprint).sort(sprintOrder);
   const sprintNote = sprintChange(pd(id).sprints, sprints);
-  // The next poll starts after everything read here, this space's or not (other spaces' changes are no news
-  // here, and reading them again on every notice is what made a busy server's history walks grow).
+  // The next poll starts after everything read here.
   setPD(id, { issues, since: newestOf(entries, d.since), ...(sprintNote !== null ? { sprints } : {}) });
   if (sprintNote) notes.push(sprintNote);
   if (notes.length) toast(notes.length > 3 ? `${notes.length} changes: ${notes.slice(0, 2).join("; ")}; …` : notes.join("; "), "info");
+}
+
+/**
+ * A space's changes since `since`, as history-like entries (newest first): its issues changed since, then
+ * each issue a notice named (at a newer version than held here) that this search did not return, read by
+ * id (gone: a delete; elsewhere: moved out). Only this space's issues travel, not every write since.
+ */
+async function changesIn(groupId: string, since: string, named: Named) {
+  const changed = await searchAll(`Task?space=Group/${groupId}&_lastUpdated=ge${encodeURIComponent(since)}&_sort=-_lastUpdated&_count=200`, true);
+  const got = new Set(changed.map((t) => t.id));
+  const entries: any[] = changed.map((t) => ({ fullUrl: `Task/${t.id}`, resource: t }));
+  // A notice can come after a poll already read that version (the backstop names a bulk write's issues over
+  // several seconds): only issues held here at an older version than the one named are read again.
+  const others = [...named].filter(([x, v]) => !got.has(x) && pd(groupId).issues.has(x) && !(Number(pd(groupId).issues.get(x)!.versionId) >= v)).map(([x]) => x);
+  for (const x of await Promise.all(others.map((tid) => fhir("GET", `Task/${tid}`, undefined, {}, true).then((t) => ({ fullUrl: `Task/${tid}`, resource: t }), (e) => (e instanceof FhirError && (e.status === 404 || e.status === 410) ? { fullUrl: `Task/${tid}`, request: { method: "DELETE" } } : undefined))))) if (x) entries.push(x);
+  return entries;
 }
 
 async function historySince(since: string) {

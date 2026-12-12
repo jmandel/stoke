@@ -85,9 +85,10 @@ function App() {
   // Presence: on a space page the tab is "in" the space (its Group); object pages say more (DetailLayout).
   const spaceGroup = useStore((s) => (spaceKey ? s.spaces.find((p) => p.key === spaceKey)?.id : undefined));
   useHere(spaceGroup ? `Group/${spaceGroup}` : undefined, spaceKey, 0);
-  const refetchSpace = () => { if (liveKey) pollSpace(liveKey).catch(() => {}); };
-  // The board shows issues and sprints: comments and form changes in the space need no refetch here.
-  useLive({ space: liveKey }, (n) => { if (n.slot === "gap" || n.focus.some((f) => /^(Task|Basic)\//.test(f))) refetchSpace(); }, refetchSpace);
+  const refetchSpace = (focus?: string[]) => { if (liveKey) pollSpace(liveKey, focus).catch(() => {}); };
+  // The board shows issues and sprints: comments and form changes in the space need no refetch here. A
+  // notice names what changed, so only those (and the space's newer issues) are read; a gap reads all since.
+  useLive({ space: liveKey }, (n) => { if (n.slot === "gap") refetchSpace(); else if (n.focus.some((f) => /^(Task|Basic)\//.test(f))) refetchSpace(n.focus); }, () => refetchSpace());
   // Pages with global URLs (a form, a response) tell the shell which space they are in, for the sidebar.
   const pageSpace = useStore((s) => s.pageSpace);
   const sideKey = spaceKey ?? pageSpace;

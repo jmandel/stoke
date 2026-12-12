@@ -24,7 +24,7 @@ import { Bus, type Actor, type ChangeEvent, type MessageEvent } from "./bus";
 import { factsBuilder } from "./facts";
 import { subscriptions, outcome, type LivePrincipal } from "./subscriptions";
 import { streams } from "./stream";
-import { backstop, SILENT_TYPES, type Found } from "./backstop";
+import { backstop, SILENT_TYPES, type ExternalWrites, type Found } from "./backstop";
 import { computedEvents } from "./computed";
 import { presenceService, PresenceError } from "./presence";
 import { docService, DocError, type DocPrincipal } from "./docs";
@@ -42,7 +42,7 @@ export interface LiveDeps {
   /** Co-editing: why this principal may not write the doc (a wiki page's draft), or undefined. */
   mayWriteDoc: (p: DocPrincipal, doc: string) => Promise<string | undefined>;
   /** The backstop saw a version of this type that the proxy did not write (an admin script, the token routes). */
-  externalWrite?: (type: string) => void;
+  externalWrite?: ExternalWrites;
 }
 /** What server.ts's Principal carries that live events need. */
 export interface ProxyPrincipal { practitioner?: string; method?: string; tokenId?: string; scope?: string; agent?: { device: string; label: string } }

@@ -69,3 +69,16 @@ test("a version the proxy emitted is not emitted again, and a delete is the serv
   expect(emitted.map(([f]) => `${f.type}/${f.id}`)).toEqual(["Task/gone"]);
   expect(emitted[0][1]).toEqual({ method: "server" });
 });
+
+test("the read cache hears of every version the proxy did not write, once, at first sight (silent types too)", async () => {
+  const heard: Found[][] = [];
+  const b = backstop(base, async () => {}, (ws) => { heard.push(ws); });
+  const p = prov("p9", "jira-mirror", ["Task/t1/_history/2"]);
+  history = [version("Task", "t1", "2"), version("Provenance", "p9", "1", p), version("Task", "mine", "5")];
+  b.mark("Task", "mine", "5");
+  await b.poll();
+  await b.poll();
+  expect(heard.length).toBe(1);
+  expect(heard[0].map((f) => `${f.type}/${f.id}/${f.version}`).sort()).toEqual(["Provenance/p9/1", "Task/t1/2"]);
+  expect(heard[0].find((f) => f.type === "Task")?.resource).toEqual({ resourceType: "Task", id: "t1" });
+});

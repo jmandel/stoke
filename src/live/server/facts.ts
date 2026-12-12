@@ -52,6 +52,8 @@ export function factsBuilder(read: Read) {
       switch (type) {
         case "Task": {
           x.space = await groupKey(taskSpaceId(cur));
+          // Moved to another space: the space it left hears of it too (its live boards drop it).
+          if (r && prev && taskSpaceId(prev) && taskSpaceId(prev) !== taskSpaceId(r)) x.prevSpace = await groupKey(taskSpaceId(prev));
           x.issueType = cur.code?.coding?.find((c: any) => c.system === CS_ISSUE_TYPE)?.code;
           x.assignee = cur.owner?.reference?.replace("Practitioner/", "");
           x.owner = x.assignee;

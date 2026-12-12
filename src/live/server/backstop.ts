@@ -17,7 +17,10 @@ export const SILENT_TYPES = new Set(["Binary", "Provenance", "Subscription", "Au
 
 export interface Found { type: string; id: string; version: string; method: "POST" | "PUT" | "DELETE"; resource?: any }
 
-export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Promise<void>, external?: (type: string) => void) {
+/** Writes that bypassed the proxy, at first sight (any type, Provenance and the other silent ones too), for the read cache. */
+export type ExternalWrites = (writes: Found[]) => void | Promise<void>;
+
+export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Promise<void>, external?: ExternalWrites) {
   const seen = new Map<string, number>();
   const pending = new Map<string, Found>();
   const told = new Map<string, number>();
@@ -75,12 +78,13 @@ export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Pro
     const started = Date.now();
     try {
       const found: Found[] = [];
+      const fresh: Found[] = [];
       let b = await read(`_history?_since=${encodeURIComponent(new Date(cursor - OVERLAP_MS).toISOString())}&_count=500`);
       for (let pages = 0; b && pages < 20; pages++) {
         for (const e of b.entry || []) {
           const m = /^([A-Za-z]+)\/([^/]+)\/_history\/([^/]+)$/.exec(e.request?.url ?? "");
-          // A version the proxy did not write: the read cache forgets its type at once (any type).
-          if (m && external && !seen.has(`${m[1]}/${m[2]}/${m[3]}`) && !told.has(`${m[1]}/${m[2]}/${m[3]}`)) { told.set(`${m[1]}/${m[2]}/${m[3]}`, Date.now()); external(m[1]); }
+          // A version the proxy did not write: the read cache hears of it at once (any type).
+          if (m && external && !seen.has(`${m[1]}/${m[2]}/${m[3]}`) && !told.has(`${m[1]}/${m[2]}/${m[3]}`)) { told.set(`${m[1]}/${m[2]}/${m[3]}`, Date.now()); fresh.push({ type: m[1], id: m[2], version: m[3], method: e.request.method, resource: e.resource }); }
           if (m?.[1] === "Provenance" && e.resource) noteTargets(e.resource);
           if (!m || SILENT_TYPES.has(m[1])) continue;
           found.push({ type: m[1], id: m[2], version: m[3], method: e.request.method, resource: e.resource });
@@ -88,6 +92,7 @@ export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Pro
         const next = b.link?.find((l: any) => l.relation === "next")?.url;
         b = next ? await read(next.replace(/^.*?\/fhir\/?/, "")) : undefined;
       }
+      if (fresh.length) await external!(fresh.reverse());
       // Oldest first, so a create comes before its update.
       found.reverse();
       const due: Found[] = [];

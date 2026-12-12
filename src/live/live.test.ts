@@ -64,6 +64,10 @@ describe("topics", () => {
     expect(triggers("decision-decided", { ...done, prevColumn: "done" })).toBe(false);
     expect(triggers("issue-changed", done) && filtersAccept({ space: ["SIA"], status: ["done"] }, done)).toBe(true);
     expect(filtersAccept({ space: ["PCT"] }, done)).toBe(false);
+    // An issue moved from SIA to PCT: both spaces' boards hear of it.
+    const moved = facts({ space: "PCT", prevSpace: "SIA" });
+    expect(filtersAccept({ space: ["SIA"] }, moved) && filtersAccept({ space: ["PCT"] }, moved)).toBe(true);
+    expect(filtersAccept({ space: ["IPS"] }, moved)).toBe(false);
     const comment = facts({ type: "Communication", kind: "comment", action: "create", about: ["Task/t9"], mentioned: ["u-you"] });
     expect(triggers("comment-posted", comment) && filtersAccept({ focus: ["Task/t9"], mentioned: ["Practitioner/u-you"] }, comment)).toBe(true);
     const qr = facts({ type: "QuestionnaireResponse", kind: "response", action: "update", qrStatus: "completed", prevQrStatus: "in-progress", form: "https://x/Q/a" });

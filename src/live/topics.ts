@@ -134,6 +134,8 @@ export interface Facts {
   kind: Kind;
   /** Space key the resource belongs to, when it belongs to one. */
   space?: string;
+  /** An issue that moved: the space key it left (space filters match it too). */
+  prevSpace?: string;
   /** References this change is "about" besides itself: partOf, subject, the form (Questionnaire/<id>). */
   about: string[];
   issueType?: string; assignee?: string; column?: string; prevColumn?: string; owner?: string;
@@ -199,7 +201,7 @@ export function filtersAccept(fs: Filters, x: Facts): boolean {
     let ok: boolean;
     switch (name) {
       case "kind": ok = want.includes(x.kind); break;
-      case "space": ok = anyOf(want, [x.space]); break;
+      case "space": ok = anyOf(want, [x.space, x.prevSpace]); break;
       case "focus": ok = anyOf(want, [`${x.type}/${x.id}`, ...x.about]); break;
       case "type": ok = anyOf(want, [x.issueType]); break;
       case "assignee": ok = anyOf(want.map(bare), [x.assignee]); break;

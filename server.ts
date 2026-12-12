@@ -19,7 +19,7 @@ import { participationFromPage } from "./src/connectathon/pages";
 import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, isDraft, isPageResource, pageTypeOf, publishedFrom, withNarrative } from "./src/wiki/model";
 import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
-import { depsOf, readCache } from "./src/readCache";
+import { depsOf, readCache, type CacheWrite } from "./src/readCache";
 import { localPath } from "./src/localPath";
 import { MAX_IMAGE_BODY } from "./src/binary/model";
 import { type BodyLease, type UploadAdmission, binaryProxy, bodyBudget, readLimited, uploadLimits, uploadLimitsFromEnv } from "./src/binary/server";
@@ -1589,8 +1589,34 @@ const live = liveEvents({
   deny: (status, message, code) => new Denied(status, message, code),
   tokenActive: async (id) => { const b = await read(`Basic/${id}`); return Boolean(b && isTokenBasic(b) && tokenState(basicToToken(b)) === "active"); },
   mayWriteDoc: (p, doc) => mayWriteDoc(p as Principal, doc), // the principal route() was given
-  externalWrite: (type) => cache.wrote([type]), // the backstop saw a write that bypassed the proxy
+  externalWrite: (writes) => externalWrites(writes), // the backstop saw writes that bypassed the proxy
 });
+
+/** Types whose cached searches the read cache judges by resource (a write elsewhere leaves them be). */
+const PRECISE_EXTERNAL = new Set(["Task", "Communication", "Composition", "QuestionnaireResponse"]);
+/** More writes of a type than this in one backstop poll (a bulk import): forget the whole type. */
+const PRECISE_EXTERNAL_MAX = 300;
+/**
+ * Writes that bypassed the proxy (a Jira mirror refresh, admin scripts, the server's own token records).
+ * Issues, comments, pages and responses are judged by resource, with the version before read by id, so a
+ * 200-issue refresh no longer empties every cached issue list, comment thread and board in every space;
+ * anything else (and deletes, and bulk writes) forgets its whole type, as before.
+ */
+async function externalWrites(writes: { type: string; id: string; version: string; method: string; resource?: any }[]) {
+  const whole = new Set<string>(), precise: CacheWrite[] = [];
+  const per = new Map<string, number>();
+  for (const w of writes) per.set(w.type, (per.get(w.type) ?? 0) + 1);
+  await Promise.all(writes.map(async (w) => {
+    if (!PRECISE_EXTERNAL.has(w.type) || w.method === "DELETE" || !w.resource || (per.get(w.type) ?? 0) > PRECISE_EXTERNAL_MAX) { whole.add(w.type); return; }
+    const v = Number(w.version);
+    if (w.method === "POST" || v === 1) { precise.push({ type: w.type, id: w.id, after: w.resource }); return; }
+    const r = await fetch(`${UPSTREAM}/${w.type}/${w.id}/_history/${v - 1}`, { headers: { accept: "application/fhir+json" } }).catch(() => undefined);
+    const before = r?.ok ? await r.json().catch(() => undefined) : undefined;
+    if (before) precise.push({ type: w.type, id: w.id, before, after: w.resource }); else whole.add(w.type);
+  }));
+  if (whole.size) cache.wrote(whole);
+  if (precise.length) cache.wroteResources(precise);
+}
 
 /**
  * Co-editing (src/live/server/docs.ts): may `p` write this doc (a page's draft)? The same checks as
