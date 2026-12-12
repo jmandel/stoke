@@ -5,7 +5,7 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 ## Milestones and evidence
 
 - [x] Dedicated worktree, isolated Compose project and loopback HAPI on 8196. PRD and supporting design notes committed on branch.
-- [ ] Repeatable fresh seed and reset for FHIR-I, FMG, Connectathon 44, FHIR and other available Jira projects. Compare actual counts, references and history, verify restrictions and document losses.
+- [x] Repeatable fresh seed and reset for FHIR-I, FMG, Connectathon 44, FHIR and other available Jira projects. Compare actual counts, references and history, verify restrictions and document losses.
 - [x] Personal entry point, space directory, contextual tree, searchable tracker directory under Issues, cross-scope navigation, FHIR-backed pins and consistent shell. Test on desktop and mobile.
 - [x] Issue navigator with composable facets, textual queries, selection, history, bulk actions and saved searches. Run real triage end to end.
 - [x] Collaborative graphical publishing with structured blocks, attachments, co-edit verification, draft recovery, version comparison and restore. Test two people and an agent.
@@ -63,6 +63,12 @@ The demo uses the October 20 TSC case as one example. Any signed-in demo account
 The rehearsal began before these new transition definitions were added. For a disposable demo with older shipped FMG definitions, run `bun scripts/migrate-workflows.ts http://127.0.0.1:8196/fhir --template=fmg --update-templates` and restart its proxy. This updates definitions and versions changed forms, preserving existing submission history. Fresh seeds install the current definitions.
 
 
+### Tables in imported pages
+
+A structural scan of the seven-space snapshot found tables on 5,305 of 8,048 pages. Only 322 pages had tables inside tables. Of 664 child tables, 391 had a Confluence details macro among their ancestors. The CDS space accounted for 113 pages with nesting, of which 109 shared just three parents. This pattern is concentrated enough to address through import and template design. Keep ordinary grids easy to author. Prefer properties for key/value records, sections for independent grids and row-local controls for work that belongs to a row.
+
+The rehearsal converter keeps child tables as separate Markdown grids and checklists as editable blocks, referenced from the original cells. Converter grades changed to 838 exact, 5,572 approximate and 1,638 lossy. These grades describe conversion before the dedicated Connectathon importer takes precedence. Run `STOKE_REHEARSAL=1 bun scripts/check-imported-tables.ts /path/to/written-report.json` to check actual HAPI contents. It found 289 grids and 218 checklist groups on the affected pages. One of 264 pages failed, cf-504660034. The dedicated track representation lacks the generic converter's 35 checklist groups. A reference per checkbox would make this grid hard to read. Address checkboxes in their original rows and preserve the specialized export's redactions before switching that track to richer content.
+
 ### Imported live lists
 
 Page 441520961 in CDS uses Jira filter 14287 inside a table cell. The converter moves live lists out of the cell to keep them executable, with a numbered reference in the original location. The import report compares translated queries with the live blocks parsed back from the Composition and records pages exceeding the display limit. It cannot verify the correctness of the results by counting blocks.
@@ -85,7 +91,7 @@ The [ballot evidence](ballot-evidence.md) separates historical links from simula
 
 Run `node scripts/check-ballot.cjs` with Playwright Core and Chromium on the local demo. The test creates a temporary round and a copy of a feedback Task, signs up a member at mobile width, rejects an unregistered vote and direct response edit, uses a round-scoped token, checks Device and Practitioner attribution and rejects stale submission versions. It then verifies independent positions, close, work group resolution, withdrawal, retraction and finalization. The token is revoked. The demo round remains at registration. The seven-day period and coordinator controls belong to the exercise. No official roster, result, certification or recirculation is inferred from Jira.
 
-The isolated hard reset completed in 26m09s. The running shell predated two changes, so the Jira event import and simulated roster seed ran separately on the rehearsal instance followed by `scripts/workspace.sh --rehearsal check`. The check passed with 55,308 issues, 8,048 pages, 26 track associations, 715 PSS child links, 44,719 ballot link changes and 103 supplemental source moves. Repeat the entire current command together before closing the fresh seed milestone.
+The complete isolated `scripts/workspace.sh --rehearsal reseed` ran in 27m53s and exited successfully. It checked 55,308 issues, 8,048 pages, 26 track associations, 715 PSS child links and 44,719 ballot link changes. The independent `STOKE_REHEARSAL=1 bun scripts/check-jira-history.ts` scan matched creation times, 103,691 comment timestamps and 134,380 status changes, including 103 supplemental source moves. FMG definition updates and the table conversion below ran as subsequent updates on this same instance.
 
 ## Shared draft recovery
 

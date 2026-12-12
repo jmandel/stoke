@@ -160,7 +160,14 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   const hoisted: string[] = [];
   // Markdown tables cannot contain fenced blocks. Collect generated live lists
   // at the outer table, before inline conversion or nested tables flatten them.
-  let tableLists: string[] | undefined;
+  type Extra = { label: string; markdown: string };
+  let extras: Extra[] | undefined;
+  let listNumber = 0, tableNumber = 0, taskNumber = 0;
+  function afterTable(label: string, markdown = "") {
+    const slot = { label, markdown };
+    extras!.push(slot);
+    return slot;
+  }
   let styleNoted = false;
 
   const confluencePageUrl = (ref: PageRef) => `${cBase}/display/${encodeURIComponent(ref.spaceKey ?? ctx.spaceKey ?? "")}/${encodeURIComponent(ref.title).replace(/%20/g, "+")}`;
@@ -460,7 +467,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     }).join("\n") + (depth === 0 && hoisted.length ? `\n\n${hoisted.splice(0).join("\n\n")}` : "");
   }
   function taskList(el: Element): string {
-    return kidEls(el, "ac:task").map((t) => {
+    const tasks = kidEls(el, "ac:task").map((t) => {
       const done = kidsText(child(t, "ac:task-status") ?? t).trim() === "complete";
       const body = child(t, "ac:task-body");
       inTask++;
@@ -469,9 +476,12 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
       const [first = "", ...rest] = parts;
       const owner = /@[A-Za-z0-9]/.test(first);
       note(owner ? "task:action-item" : "task:checkbox", "exact");
-      if (inCell) note("task:in-table-cell", "lossy");
       return `- [${done ? "x" : " "}] ${first.replace(/\n/g, " ")}${rest.length ? "\n" + indent(rest.join("\n\n"), "  ") : ""}`;
     }).join("\n");
+    if (!tasks || !inCell || !extras) return tasks;
+    note("task:in-table-cell", "approximate", "Checklist follows the table");
+    afterTable("Checklist " + ++taskNumber, tasks);
+    return `See checklist ${taskNumber} below`;
   }
 
   // ----- layouts -----
@@ -538,8 +548,9 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     const collect = (n: Element) => { for (const c of kidEls(n)) { if (c.name === "tr") rows.push(c); else if (["thead", "tbody", "tfoot"].includes(c.name)) collect(c); } };
     collect(el);
     if (!rows.length) return [];
-    if (inCell) { note("table:nested", "lossy"); }
-    if (!inCell) tableLists = [];
+    if (!inCell) { extras = []; listNumber = 0; }
+    // Reserve the parent's place before traversing its own child tables.
+    const nested = inCell && extras ? afterTable("Table " + ++tableNumber) : undefined;
     const grid: { text: string; th: boolean }[][] = [];
     const pending: Map<number, { left: number; th: boolean }> = new Map();
     let merged = false, blocky = false;
@@ -571,17 +582,21 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     while (grid.length > 1 && grid[grid.length - 1].every((x) => !x.text)) grid.pop();
     if (merged) note("table:merged-cells", "approximate");
     if (blocky) note("table:block-content-in-cell", "approximate");
-    if (inCell) return [grid.map((r) => r.map((x) => x.text).filter(Boolean).join(" · ")).filter(Boolean).join(" / ")];
     // Two columns with the keys as header cells down the side: a key/value table, kept as a table.
     const headerRow = grid[0].every((x) => x.th || !x.text);
     if (!headerRow) note("table:no-header-row", "approximate");
     else note("table", "exact");
     const line = (r: { text: string }[]) => `| ${r.map((x) => x.text.replace(/\n/g, "<br>") || " ").join(" | ")} |`;
     const out = [line(grid[0]), `|${" --- |".repeat(width)}`, ...grid.slice(1).map(line)];
-    const lists = tableLists ?? [];
-    tableLists = undefined;
-    if (lists.length) note("table:live-lists", "approximate", "Live lists follow the table in cell order");
-    return [out.join("\n"), ...lists.flatMap((block, index) => [`**List ${index + 1}**`, block])];
+    if (nested) {
+      nested.markdown = out.join("\n");
+      note("table:nested", "approximate", "Inner table follows its parent");
+      return [`See ${nested.label.toLowerCase()} below`];
+    }
+    const blocks = extras ?? [];
+    extras = undefined;
+    if (listNumber) note("table:live-lists", "approximate", "Live lists follow the table in cell order");
+    return [out.join("\n"), ...blocks.flatMap(({ label, markdown }) => [`**${label}**`, markdown])];
   }
 
   // ----- block macros -----
@@ -589,9 +604,12 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   function plainBody(m: Element) { const b = child(m, "ac:plain-text-body"); return b ? kidsText(b) : ""; }
   function blockMacro(m: Element): string[] {
     const blocks = macroBlocks(m);
-    const lists = tableLists;
-    if (!lists) return blocks;
-    return blocks.map(block => EMBED_FENCE.test(block) ? `See list ${lists.push(block)} below` : block);
+    if (!extras) return blocks;
+    return blocks.map(block => {
+      if (!EMBED_FENCE.test(block)) return block;
+      afterTable("List " + ++listNumber, block);
+      return `See list ${listNumber} below`;
+    });
   }
   function macroBlocks(m: Element): string[] {
     const name = attr(m, "ac:name") ?? "";
@@ -852,11 +870,16 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
         const cells = kidEls(tr).filter((x) => x.name === "td" || x.name === "th");
         if (cells.length < 2) { leftover.push(tr); left++; continue; }
         const key = cleanKey(kidsText(cells[0]));
+        // Probe only scalar properties. Converting a rich value here and again
+        // as a leftover row would emit its checklist or child table twice.
+        if (!key || cells.length > 2 || descendants(cells[1], "table").length || descendants(cells[1], "ac:task-list").length) {
+          leftover.push(tr); left++; continue;
+        }
         inCell++;
         const bs = flow(kids(cells[1]));
-        const complex = bs.length > 3 || bs.some((b) => /^\|/m.test(b)) || descendants(cells[1], "table").length > 0;
+        const complex = bs.length > 3 || bs.some((b) => /^\|/m.test(b));
         inCell--;
-        if (!key || complex || cells.length > 2) { leftover.push(tr); left++; continue; }
+        if (complex) { leftover.push(tr); left++; continue; }
         const segs = bs.flatMap((b) => b.split(/\n|<br>/)).map((l) => l.replace(/^\s*([-*+]|\d+\.) /, "").replace(/^[•☐☑] /, "").trim()).filter((l) => l && !/^[,;.\s]*$/.test(l));
         const value = segs.reduce((acc, s) => (!acc ? s : /[:;,]$/.test(acc) ? `${acc} ${s}` : `${acc}; ${s}`), "").replace(/\s+/g, " ").trim();
         if (ctx.template && !value.replace(/<!--[\s\S]*?-->/g, "").trim()) {

@@ -103,6 +103,18 @@ describe("tables", () => {
     expect(text.match(/See list \d below/g)).toEqual(["See list 1 below", "See list 2 below", "See list 1 below"]);
     expect(text.split("\n").filter(line => line.startsWith("|")).join("")).not.toContain("tracker =");
   });
+  test("child tables and assigned checklists stay usable in reading order", () => {
+    const task = '<ac:task-list><ac:task><ac:task-status>complete</ac:task-status><ac:task-body><ac:link><ri:user ri:userkey="k-josh" /></ac:link> send notes <time datetime="2027-01-07" /></ac:task-body></ac:task></ac:task-list>';
+    const grid = (body: string) => `<table><tr><th>Topic</th><th>Notes</th></tr><tr><td>Review</td><td>${body}</td></tr></table>`;
+    const text = md(grid(grid(grid("a|b") + task)) + grid(task));
+    expect(text).toContain("| Review | See table 1 below |");
+    expect(text).toContain("See table 2 below<br>See checklist 1 below");
+    expect(text).toContain("| Review | a\\|b |");
+    expect(text.match(/\*\*(?:Table|Checklist) \d\*\*/g)).toEqual(["**Table 1**", "**Table 2**", "**Checklist 1**", "**Checklist 2**"]);
+    const items = actionItems(text, h => h === "jmandel" ? "gh-jmandel" : undefined);
+    expect(items).toHaveLength(2);
+    for (const item of items) expect(item).toMatchObject({owner:"gh-jmandel",done:true,due:"2027-01-07"});
+  });
   test("a table with a header row is a pipe table", () => {
     expect(md("<table><tbody><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>x|y</td></tr></tbody></table>"))
       .toBe("| A | B |\n| --- | --- |\n| 1 | x\\|y |");
