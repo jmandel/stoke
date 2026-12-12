@@ -65,6 +65,7 @@ export const EXT = {
   workflowResolution: `${NS}/StructureDefinition/workflow-resolution`,
   workflowType: `${NS}/StructureDefinition/workflow-type`,
   workflowTransition: `${NS}/StructureDefinition/workflow-transition`,
+  workflowPage: `${NS}/StructureDefinition/workflow-requires-page`,
   workflowLocked: `${NS}/StructureDefinition/workflow-locked-field`,
   workflowSource: `${NS}/StructureDefinition/workflow-source`,
   workflowDescription: `${NS}/StructureDefinition/workflow-description`,
@@ -137,6 +138,7 @@ export interface Workflow {
   key: string; name: string; description?: string;
   states: WorkflowState[]; resolutions: TrackerResolution[]; types: TrackerType[]; transitions: Transition[];
   /** Custom fields that change only through a transition (a direct edit is refused). Every other field, and summary, description, assignee, labels…, is edited freely. */
+  requiresPage?: boolean;
   locked: string[];
   /** Where it is mirrored from (https://jira.hl7.org): written by its import (scripts), never through the proxy. */
   source?: string;
@@ -157,13 +159,13 @@ export interface TrackerRecord {
   raw?: any;
 }
 /** A tracker with its workflow and field set joined in: what the app and the proxy work with. */
-export interface Tracker extends TrackerRecord, Pick<Workflow, "states" | "resolutions" | "types" | "transitions" | "locked">, Pick<FieldSet, "fields"> {
+export interface Tracker extends TrackerRecord, Pick<Workflow, "states" | "resolutions" | "types" | "transitions" | "locked" | "requiresPage">, Pick<FieldSet, "fields"> {
   workflowKey: string; workflowName: string; fieldSetName: string;
 }
 /** A tracker whose workflow or field set is missing joins with nothing in it (the app shows it; the proxy refuses its writes). */
 export function joinTracker(t: TrackerRecord, wf: Workflow | undefined, fs: FieldSet | undefined): Tracker {
   return {
-    ...t, states: wf?.states ?? [], resolutions: wf?.resolutions ?? [], types: wf?.types ?? [], transitions: wf?.transitions ?? [], locked: wf?.locked ?? [],
+    ...t, ...(wf?.requiresPage && { requiresPage: true }), states: wf?.states ?? [], resolutions: wf?.resolutions ?? [], types: wf?.types ?? [], transitions: wf?.transitions ?? [], locked: wf?.locked ?? [],
     fields: fs?.fields ?? [], workflowKey: wf?.key ?? "", workflowName: wf?.name ?? "(missing workflow)", fieldSetName: fs?.name ?? "(missing field set)",
   };
 }
@@ -425,6 +427,7 @@ export function basicToWorkflow(b: any): Workflow {
       ...(parts(e, "issueType").length ? { issueTypes: parts(e,"issueType").map((x:any)=>x.valueCode) } : {}),
       ...(parts(e, "clears").length ? { clears: parts(e, "clears").map((x: any) => x.valueCode) } : {}),
     })),
+    ...(ext(b, EXT.workflowPage)?.valueBoolean && { requiresPage: true }),
     locked: exts(b, EXT.workflowLocked).map((e: any) => e.valueCode),
     source: ext(b, EXT.workflowSource)?.valueUrl,
     raw: b,
@@ -450,6 +453,7 @@ export function workflowToBasic(w: Workflow): any {
         ...(t.issueTypes ?? []).map((c) => ({ url: "issueType", valueCode: c })),
         ...(t.clears ?? []).map((c) => ({ url: "clears", valueCode: c })),
       ] })),
+      ...(w.requiresPage ? [{url: EXT.workflowPage, valueBoolean: true}] : []),
       ...w.locked.map((k) => ({ url: EXT.workflowLocked, valueCode: k })),
       ...(w.source ? [{ url: EXT.workflowSource, valueUrl: w.source }] : []),
     ],

@@ -363,3 +363,7 @@
 .iq-primary-moves{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .iq-source-page{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 14px;border-left:3px solid var(--accent);padding:8px 12px;margin-block:4px 12px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 .iq-source-page a:first-of-type{font-weight:550}
+.iq-page-choice>div{min-height:12rem;margin-top:8px}
+.iq-page-choice>div[aria-busy=true]{opacity:.65;pointer-events:none}
+.iq-page-choice>div>a{display:flex;align-items:baseline;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding:9px 5px;overflow-wrap:anywhere}
+.iq-page-choice small{white-space:nowrap;color:var(--muted)}

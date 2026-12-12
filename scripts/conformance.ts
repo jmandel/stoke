@@ -175,6 +175,7 @@ const defs: ExtDef[] = [
   { url: EXT.trackerFieldSet, title: "Tracker field set", description: "The field set (a Basic with code field-set) of the tracker's issues; several trackers may share one.", context: "Basic", max: "1", type: "Reference", targets: ["Basic"] },
   { url: EXT.workflowSource, title: "Workflow source", description: "Where a mirrored workflow comes from (https://jira.hl7.org/projects/FHIR): it is maintained by its import, and the proxy refuses other changes to it and its forms.", context: "Basic", max: "1", type: "url" },
   { url: EXT.workflowDescription, title: "Workflow description", description: "What the workflow is for, in Markdown.", context: "Basic", max: "1", type: "markdown" },
+  { url: EXT.workflowPage, title: "Published page submission", description: "A new issue requires a specific published wiki revision as Task.input with its Composition as Task.focus.", context: "Basic", max: "1", type: "boolean" },
   { url: EXT.workflowLocked, title: "Workflow locked field", description: "A custom field (its key) that only the workflow's transitions change: a direct edit of it is refused. Repeats.", context: "Basic", max: "*", type: "code" },
   { url: EXT.fieldSetSource, title: "Field set source", description: "Where a mirrored field set comes from (https://jira.hl7.org): maintained by its import.", context: "Basic", max: "1", type: "url" },
   { url: EXT.fieldSetDescription, title: "Field set description", description: "What the field set is for, in Markdown.", context: "Basic", max: "1", type: "markdown" },
@@ -456,6 +457,7 @@ const basicProfile = (url: string, title: string, description: string, kind: str
 });
 const workflowProfile = basicProfile(PROFILE_WORKFLOW, "Workflow", "A workflow as a Basic, shared by trackers: states, resolutions, issue types, transitions (each a form) and the fields only transitions change.", "workflow", SYS_WORKFLOW_KEY, [
   ["state", EXT.workflowState, 1, "*"], ["resolution", EXT.workflowResolution, 0, "*"], ["type", EXT.workflowType, 1, "*"], ["transition", EXT.workflowTransition, 1, "*"],
+  ["requiresPage", EXT.workflowPage, 0, "1"],
   ["locked", EXT.workflowLocked, 0, "*"], ["source", EXT.workflowSource, 0, "1"], ["description", EXT.workflowDescription, 0, "1"],
 ]);
 const fieldSetProfile = basicProfile(PROFILE_FIELD_SET, "Field set", "A field set as a Basic, shared by trackers: custom field definitions.", "field-set", SYS_FIELD_SET_KEY, [

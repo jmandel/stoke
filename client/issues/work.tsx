@@ -1,5 +1,5 @@
 import { pageInputs, parseSubmittedPage, isSubmittedVersion, type SubmittedPage } from "../../src/wiki/submission";
-import { IssuePage, versionUrl } from "../process/PageIssues";
+import { IssuePage, PageChoice, versionUrl } from "../process/PageIssues";
 import { useData } from "../useData";
 import { useDirectory } from "./useDirectory";
 import { useShallow } from "zustand/react/shallow";
@@ -95,7 +95,9 @@ function WorkflowForm({
   stage,
   creation,
   page,
+  pageTitle,
 }: {
+  pageTitle?: string;
   page?: SubmittedPage;
   creation?: { type: string; transition: Transition; parent?: string };
   issue?: Issue;
@@ -119,7 +121,16 @@ function WorkflowForm({
   const { data: value, error } = useData(path, async (signal) => {
     const [p, person] = await Promise.all([read(path, signal), read("Practitioner/" + me, signal)]);
     const get = (name: string) => p.parameter.find((x: any) => x.name === name)?.resource;
-    return { q: get("questionnaire"), qr: get("response"), previousResponse: get("previousResponse"), person };
+    const q = get("questionnaire"), qr = get("response");
+    if (pageTitle && q.item?.some((x: any) => x.linkId === "summary" && x.type === "string")) {
+      const summary = qr.item?.find((x: any) => x.linkId === "summary");
+      if (!summary?.answer?.length) {
+        const answer = [{ valueString: pageTitle }];
+        if (summary) summary.answer = answer;
+        else (qr.item ??= []).push({ linkId: "summary", answer });
+      }
+    }
+    return { q, qr, previousResponse: get("previousResponse"), person };
   });
   if (error) return <p role="alert">{error}</p>;
   if (!value) return <div className="spinner" />;
@@ -166,7 +177,7 @@ function WorkflowForm({
               ? "Save proposal"
               : tracker.key === "FHIR" && move?.code.startsWith("resolve-")
                 ? "Save resolution"
-                : move?.name || "Create issue"
+                : move?.name || creation?.transition.name || "Create issue"
         }
         onSubmit={async (qr) => {
           if (me !== useWorkspace.getState().me) throw Error("Account changed. Reopen the form.");
@@ -346,9 +357,12 @@ export function CreateIssue() {
           </label>
         )}
       </div>
-      {me && tr && sp && (!fromPage || submission.data) ? (
+      {tr?.requiresPage && !fromPage && sp ? (
+        <PageChoice tracker={tr.key} space={sp.key} type={chosen?.code} />
+      ) : me && tr && sp && (!fromPage || submission.data) ? (
         <WorkflowForm
           page={page}
+          pageTitle={submission.data?.title}
           creation={creator ? { type: chosen.code, transition: creator, parent: child ? parent.trim() : undefined } : undefined}
           tracker={tr}
           space={sp}

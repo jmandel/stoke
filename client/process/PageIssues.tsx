@@ -1,7 +1,8 @@
+import {useEffect,useState} from "react";
 import { stateName, taskToIssue } from "../../src/model";
 import { type Page } from "../../src/wiki/model";
 import { submittedPage, type SubmittedPage } from "../../src/wiki/submission";
-import { all } from "../api";
+import { all, read } from "../api";
 import { useData } from "../useData";
 import { Link, useWorkspace } from "../workspace";
 
@@ -42,4 +43,33 @@ export function IssuePage({task}: {task:any}) {
     <Link to={versionUrl(v)}>{task.focus?.display || v.id} · Version {v.version}</Link>
     <Link to={"/pages/" + v.id + "?activity=issues"}>Current page</Link>
   </div>;
+}
+
+// Starting from a tracker instead of a page. The selected result carries
+// its observed version so a simultaneous publish never substitutes new text.
+export function PageChoice({tracker,space,type}:{tracker:string;space:string;type?:string}){
+ const [query,setQuery]=useState("");
+ const [term,search]=useState("");
+ const spaces=useWorkspace(s=>s.spaces);
+ useEffect(()=>{
+  const timer=setTimeout(()=>search(query.trim()),250);
+  return ()=>clearTimeout(timer);
+ },[query]);
+ const path="Composition?type=wiki-page&status=amended,final&_elements=title,subject,date,meta&_sort=-date&_count=12"+
+   (term ? "&title:contains="+encodeURIComponent(term) : "");
+ const {data,error}=useData(path,signal=>read(path,signal));
+ return <section className="iq-page-choice">
+  <label>Published page
+    <input type="search" className="input" placeholder="Find a published page by title" value={query} onChange={e=>setQuery(e.target.value)}/>
+  </label>
+  {error && <p role="alert">{error}</p>}
+  {data && !data.entry?.length && <p>No published pages found.</p>}
+  <div aria-busy={!data || term!==query.trim()}>
+  {data?.entry?.map(({resource:p}:any)=>{
+    const key=spaces.find(x=>"Group/"+x.id===p.subject?.reference)?.key;
+    const params=new URLSearchParams({tracker,space,...(type&&{type}),page:p.id,version:p.meta.versionId});
+    return <Link key={p.id} to={"/issues/new?"+params}><span>{p.title}</span><small>{key} · v{p.meta.versionId}</small></Link>;
+  })}
+  </div>
+ </section>
 }

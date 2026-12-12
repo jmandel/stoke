@@ -1,4 +1,4 @@
-import { submissionError } from "./src/wiki/submission";
+import { submittedPage, submissionError } from "./src/wiki/submission";
 // Stoke server: serves the SPA, proxies /fhir to the FHIR server, and signs
 // users in with GitHub. All application data lives in the FHIR server.
 import { pinsOf, preferenceId, pinResource } from "./src/preferenceModel";
@@ -471,6 +471,7 @@ const RULES: Record<string, Rule> = {
     if (r && cur && !w.transition && !w.remap) workflows.checkDirectEdit(cur, r, tr, Boolean(w.importer));
     if (r && !cur && !w.creating) throw new Denied(403, `Issues are created by their workflow's Create transition: POST Task/$create {tracker, space, questionnaireResponse} (the form is the transition's; GET Task/$populate?tracker=${tr.key}&space=<key> pre-fills it)`);
     if (r) {
+      if (!cur && tr.requiresPage && !submittedPage(r)) throw new Denied(422, "Choose the published page revision to submit with this issue.", "required");
       const submissionProblem = await submissionError(r, cur, read);
       if (submissionProblem) throw new Denied(422, submissionProblem, "invalid");
       if (cur && taskTrackerId(r) !== tr.id) throw new Denied(403, `An issue's tracker never changes (${keyOfTask(cur)} is in ${tr.key})`);
