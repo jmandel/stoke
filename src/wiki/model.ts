@@ -105,8 +105,8 @@ const refId = (ref: string | undefined, type: string) => (ref?.startsWith(`${typ
 
 // ---------- Markdown <-> sections ----------
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
-const H2 = /^\s{0,3}##(?!#)\s+(.*?)\s*#*\s*$/;
-const H3 = /^\s{0,3}###(?!#)\s+(.*?)\s*#*\s*$/;
+const H2 = /^\s{0,3}##(?!#)\s+(.*?)(?:\s+#+)?\s*$/;
+const H3 = /^\s{0,3}###(?!#)\s+(.*?)(?:\s+#+)?\s*$/;
 const trimBlank = (lines: string[]) => lines.join("\n").replace(/^\s*\n/, "").replace(/\s+$/, "");
 
 /** Split lines at headings matching `re`, ignoring headings inside fenced code. */
@@ -265,14 +265,47 @@ export function pageComposition(p: NewPage): any {
 /** What a draft holds that publishing copies into the page: title, sections, place in the tree. */
 export interface PageContent { title: string; sections: Section[]; parent?: string; order?: number }
 const TREE_EXTS = [EXT_PAGE.parent, EXT_PAGE.order];
-function setContent(c: any, x: PageContent) {
+/** Preserve non-editor fields (anchors, imported extensions, codings) on
+ * sections when rebuilding the Markdown projection. Reuse whole subtrees for
+ * unchanged sections. A custom subtree that cannot be identified is protected
+ * rather than silently detached from its content by the next autosave. */
+function preserveSections(before: any[], after: any[]): any[] {
+  const remaining = new Set(before);
+  const sameTitle = (x: any, y: any) => x.title === y.title;
+  const unknown = (x: any): boolean => Boolean(
+    Object.keys(x).some((k) => !["title", "text", "extension", "code", "section"].includes(k)) ||
+    x.extension?.some((e: any) => e.url !== EXT_PAGE.markdown && e.url !== EXT_PAGE.sectionDisplay) ||
+    x.code?.coding?.some((c: any) => c.system !== CS_WIKI) || x.section?.some(unknown)
+  );
+  if (!before.some(unknown)) return after;
+  const result = after.map((next, i) => {
+    const match = [...remaining].find((v) => sameTitle(v, next) && markdownOf(v) === markdownOf(next))
+      ?? [...remaining].find((v) => sameTitle(v, next))
+      ?? (before.length === after.length && remaining.has(before[i]) && markdownOf(before[i]) === markdownOf(next) ? before[i] : undefined);
+    if (!match) return next;
+    remaining.delete(match);
+    const extra = (match.extension || []).filter((e: any) => e.url !== EXT_PAGE.markdown && e.url !== EXT_PAGE.sectionDisplay);
+    const { extension, title, text, code, section, ...other } = match;
+    const children = preserveSections(section || [], next.section || []);
+    const out = { ...other, ...next };
+    if (extra.length) out.extension = [...(next.extension || []), ...extra];
+    if (code && sameTitle(match, next)) out.code = code;
+    if (children.length) out.section = children;
+    return out;
+  });
+  if ([...remaining].some(unknown)) {
+    throw new Error("This edit removes a section with extra FHIR metadata. Restore that heading or copy your text before closing.");
+  }
+  return result;
+}
+function setContent(c: any, x: PageContent, original = c.section) {
   const extension = [
     ...(c.extension || []).filter((e: any) => !TREE_EXTS.includes(e.url)),
     ...(x.parent ? [{ url: EXT_PAGE.parent, valueReference: { reference: `Composition/${x.parent}` } }] : []),
     ...(x.order != null ? [{ url: EXT_PAGE.order, valueDecimal: x.order }] : []),
   ];
   const { extension: _e, section: _s, ...rest } = c;
-  return withNarrative({ ...rest, ...(extension.length ? { extension } : {}), title: x.title, section: fhirSections(x.sections) });
+  return withNarrative({ ...rest, ...(extension.length ? { extension } : {}), title: x.title, section: preserveSections(original || [], fhirSections(x.sections)) });
 }
 export const contentOf = (p: Page): PageContent => ({ title: p.title, sections: p.sections, parent: p.parent, order: p.order });
 
@@ -296,13 +329,13 @@ export function publishedFrom(page: any, draft: any, publisher: string, now = ne
   const authors = [...new Set([...(page.author || []), ...(draft.author || [])].map((a: any) => a.reference).filter(Boolean).concat(`Practitioner/${publisher}`))];
   const { meta: _m, ...rest } = page;
   return setContent({
-    ...rest, status: "amended", date: now, author: authors.map((reference) => ({ reference })),
+    ...rest, status: page.status === "preliminary" ? "final" : "amended", date: now, author: authors.map((reference) => ({ reference })),
     extension: [
       ...(page.extension || []).filter((e: any) => e.url !== EXT_PAGE.summary),
       ...(summary?.trim() ? [{ url: EXT_PAGE.summary, valueString: summary.trim().slice(0, 240) }] : []),
     ],
     attester: [{ mode: "official", time: now, party: { reference: `Practitioner/${publisher}` } }],
-  }, contentOf(d));
+  }, contentOf(d), draft.section || []);
 }
 
 // ---------- reading coded sections ----------

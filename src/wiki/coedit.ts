@@ -206,7 +206,13 @@ export class CoSession {
     clearInterval(this.tickTimer);
     clearTimeout(this.refreshTimer);
     if (this.joined && this.state.leader && this.isDirty() && !this.discarded) {
-      if (hidden) this.keepaliveSave(); else await this.checkpoint().catch(() => {});
+      // Keep a recoverable local copy even when the browser closes before the
+      // first timer tick, the network fails, or a protected import cannot save.
+      this.localAt = 0;
+      this.writeCopy(true, Date.now());
+      if (hidden) {
+        try { this.keepaliveSave(); } catch { /* the local copy survives */ }
+      } else await this.checkpoint().catch(() => {});
     }
     if (this.joined) {
       const bytes = (() => { removeAwarenessStates(this.awareness, [this.ydoc.clientID], "leave"); return encodeAwarenessUpdate(this.awareness, [this.ydoc.clientID]); })();

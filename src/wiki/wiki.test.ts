@@ -135,3 +135,18 @@ describe("Composition", () => {
     expect(withNarrative(tampered).section[0].text.div).toContain("A short summary.");
   });
 });
+
+test("published changes name a single edition and preserve imported section metadata", () => {
+  const page = pageComposition({ id: "sample", title: "Review", space: "demo", sections: markdownToSections("## C#\n\nNotes\n\n## Agenda\n\nNext") });
+  const extra = { url: "https://example.org/annotation", valueString: "opaque" };
+  page.section[0].id = "stable-anchor";
+  page.section[0].extension.push(extra);
+  const edited = draftComposition(page, { title: "Review", sections: markdownToSections("## C#\n\nMore notes\n\n## Agenda\n\nNext") });
+  const version = publishedFrom(page, edited, "u", undefined, " Added details ");
+  expect(version.section[0].title).toBe("C#");
+  expect(version.section[0].id).toBe("stable-anchor");
+  expect(version.section[0].extension).toContainEqual(extra);
+  expect(compositionToPage(version).changeSummary).toBe("Added details");
+  expect(compositionToPage(publishedFrom(version, edited, "u")).changeSummary).toBeUndefined();
+  expect(() => draftComposition(page, { title: "Review", sections: markdownToSections("## Agenda\n\nNext") })).toThrow("extra FHIR metadata");
+});
