@@ -1,3 +1,22 @@
+# One list per kind; Pages · Issues (Dec 2026)
+
+Design: docs/ux-audit.md (audit, proposal, what was built), docs/workspace-design.md "Shell". Josh's decision: one issue-list core embedded where it helps, each place keeping its own surroundings; no boards, backlogs, sprints, ranking or Reports; pages from a light outline; index instead of app-side ORs.
+
+| Thread | Status |
+|---|---|
+| IssueList: scope chips, query terms, server-paged table, status counts, CSV, bulk edit, Save search; on the tracker page, a space's home, Search, Inbox, person pages, sub-tasks and `issues` blocks | done |
+| Boards, backlogs, sprints, ranking, Reports, the space Issues tab, Basic search mode, the old palette removed; old URLs redirect | done |
+| `Group/<id>/$outline` (proxy-kept); Pages view as a filterable tree and By kind; the reading trail; no whole-space page loads | done |
+| Find (⌘K) with a removable "in <space>" chip | done |
+| Start-up: spaces and trackers gate the page; `Practitioner/$directory` for names | done |
+| Forms by the `space` SearchParameter; responses filterable and paged | done |
+| OR queries paged by the proxy (`Task/$or`), HAPI-3069 fixed | done; test over 9,000 matches |
+| `involves` on Task (stamped `issue-involved`) and Composition; "updated" is Task.lastModified | done; backfill run on test HAPI and stoke-port |
+| Person pages (`/people/<id>`); mentions and names link there | done |
+| `scripts/migrate-lists.ts` (sprints, ported-page slimming, Questionnaire reindex) | done on stoke-port (0 sprints; 1,804 pages slimmed) |
+| Production: deploy; `conformance.ts`; `migrate-lists.ts --dry-run`, then with `--archive`; `backfill-involves.ts --dry-run`, then without; restart. Read-only check (Dec 12): 0 sprints, 16 issues with an inert rank, 3 saved filters (none uses sprint or rank) | open (coordinator) |
+| Open: a mirror re-import that rebuilds Tasks drops `issue-involved` (re-run the backfill after it); the issue page and New issue still load the space's 1,000 newest open issues for parent and label pickers; status counts are one search per state | open |
+
 # Shared workflows; every transition a form (Dec 2026)
 
 Design: docs/workflows.md. Josh's decision: shared workflow definitions (as Jira shares workflows), every transition a FHIR Questionnaire with SDC, a clean break (one migration, no shims). Correction (Josh): HL7 Jira is mirrored live, its history replayed as Stoke transitions; the read-only flag is gone.

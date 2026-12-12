@@ -146,10 +146,12 @@ export function IssueList({ scope = "", terms: start = DEFAULT_TERMS, urlKey, co
       const atLeast = bundle.extension?.find((e: any) => e.url === EXT_TOTAL_AT_LEAST)?.valueInteger;
       const prev = path && at > 0 ? (link("previous") ?? (/_offset=/.test(path) ? path.replace(/_offset=\d+/, `_offset=${Math.max(0, at - size)}`) : undefined)) : undefined;
       setPage({ rows: (bundle.entry || []).map((e: any) => taskToIssue(e.resource)), total: bundle.total ?? (atLeast ? undefined : page?.total), atLeast, next: link("next"), prev, at });
-    } catch (e: any) { setError(e.message); setPage(null); }
+    } catch (e: any) { if (!getState().users.size && /No user/.test(e.message)) return; setError(e.message); setPage(null); }
     finally { setLoading(false); }
   };
-  useEffect(() => { if (spacesLoaded) load(); }, [full, spacesLoaded, ctxKey, size, tick]);
+  // Names of people resolve once the directory is in (it loads beside the page): a query naming someone waits for it.
+  const usersIn = useStore((s) => s.users.size > 0);
+  useEffect(() => { if (spacesLoaded) load(); }, [full, spacesLoaded, ctxKey, size, tick, usersIn]);
 
   const [cols, setCols] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("stoke.columns") ?? "") ?? DEFAULT_COLS; } catch { return DEFAULT_COLS; } });
   const chosen = columns ?? (compact ? COMPACT_COLS : cols);
