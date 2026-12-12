@@ -30,13 +30,17 @@ export function buildTree(rows:Row[]){
 }
 export type Tree=ReturnType<typeof buildTree>;
 const trees=create<Record<string,Tree|undefined>>(()=>({}));
+const fetched=new Map<string,{at:number;revision:number}>();
 const loading=new Map<string,Promise<Tree>>();
 export function loadTree(id:string,force=false){
   const loaded=trees.getState()[id];
-  if(loaded&&!force)return Promise.resolve(loaded);
+  const revision=useWorkspace.getState().revision;
+  const cached=fetched.get(id);
+  if(loaded&&!force&&cached?.revision===revision&&Date.now()-cached.at<15_000)return Promise.resolve(loaded);
   const underway=loading.get(id);if(underway)return underway;
   const next=read<Row[]>("Group/"+id+"/$outline").then(rows=>{
     const tree=buildTree(rows);
+    fetched.set(id,{at:Date.now(),revision});
     trees.setState({[id]:tree});
     return tree;
   }).finally(()=>loading.delete(id));
@@ -46,6 +50,6 @@ export function loadTree(id:string,force=false){
 export function useTree(id?:string){
   const revision=useWorkspace(s=>s.revision);
   const tree=trees(s=>s[id||""]);
-  useEffect(()=>{if(id)void loadTree(id,true).catch(()=>{})},[revision,id]);
+  useEffect(()=>{if(id)void loadTree(id).catch(()=>{})},[revision,id]);
   return tree;
 }

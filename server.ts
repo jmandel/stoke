@@ -1158,12 +1158,12 @@ function directoryJson(): Promise<string> {
   if (!directory?.pending) {
     const pending = (async () => {
       const out: any[] = [];
-      let path: string | undefined = "Practitioner?_count=1000&_sort=_id&_elements=name,photo,extension,telecom";
+      let path: string | undefined = "Practitioner?_count=1000&_sort=_id&_elements=meta,name,photo,extension,telecom";
       while (path) {
         const r = await fetch(`${UPSTREAM}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
         if (!r.ok) throw new Error(`HAPI ${r.status}`);
         const b: any = await r.json();
-        out.push(...(b.entry || []).map((e: any) => practitionerToUser(e.resource)));
+        out.push(...(b.entry || []).filter((e:any)=>!e.resource.meta?.tag?.some((t:any)=>t.system==="urn:stoke:demo"&&t.code==="retired")).map((e: any) => practitionerToUser(e.resource)));
         const next = b.link?.find((l: any) => l.relation === "next")?.url;
         path = next ? next.replace(/^.*?\/fhir\/?/, "") : undefined;
       }

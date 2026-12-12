@@ -55,7 +55,7 @@ async function loadPins(me:string){
     const r=await read("Basic/"+await preferenceId(me));
     if(useWorkspace.getState().me===me)useWorkspace.setState({pins:pinsOf(r)});
     return r;
-  }catch(e){if(!(e instanceof ApiError && e.status===404))throw e}
+  }catch(e){if(!(e instanceof ApiError && [404,410].includes(e.status)))throw e}
 }
 export async function pin(key:string) {
   const me=await identify();if(!me)return;

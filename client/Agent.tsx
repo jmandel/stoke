@@ -13,7 +13,13 @@ export function AgentButton({target}:{target:AgentTarget}){
 }
 function Handoff({target,close}:{target:AgentTarget;close:()=>void}){
   const [task,setTask]=useState(""),[scope,setScope]=useState(""),[busy,setBusy]=useState(false);
-  const [days,ttl]=useState(1);
+  const [days,ttl]=useState(1),[preview,expand]=useState(false);
+  const dialog=React.useRef<HTMLDialogElement>(null);
+  React.useLayoutEffect(()=>{
+    const el=dialog.current!;
+    el.showModal();el.querySelector("textarea")?.focus();
+    return ()=>el.close();
+  },[]);
   const me=useWorkspace(s=>s.me), owner=useWorkspace(s=>s.users.get(me)?.name);
   const spaces=useWorkspace(s=>s.spaces);
   const label=("Agent · "+target.title).slice(0,60);
@@ -33,22 +39,22 @@ function Handoff({target,close}:{target:AgentTarget;close:()=>void}){
       notify(e.message,"error");
     }finally{setBusy(false)}
   }
-  return <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)close()}} onKeyDown={e=>{if(e.key==="Escape")close()}}>
-    <section className="dialog handoff" role="dialog" aria-modal="true" aria-label="Agent instructions">
+  return <dialog ref={dialog} onCancel={close} className="dialog handoff" aria-label="Agent instructions">
       <div className="flex"><SquareTerminal size={19}/><h2>Bring your agent</h2><button className="icon-button push" onClick={close} aria-label="Close"><X/></button></div>
+      <div className="handoff-body">
       <p className="muted">Copy instructions for your own agent to work with {target.what}. Nothing is sent to an AI service.</p>
       <label>Task<textarea className="input" autoFocus rows={3} placeholder="What would you like help with?" value={task} onChange={e=>setTask(e.target.value)}/></label>
       <label>Access<select className="input" value={scope} onChange={e=>setScope(e.target.value)}>
         <option value="">Read only · no token</option>
         {target.scopes.map(x=><option key={x.value} value={x.value}>{x.name}</option>)}
-        {target.section==="query"&&!target.scopes.length&&spaces.map(s=><option key={s.id} value={"space:"+s.id}>Write in {s.name} ({s.key})</option>)}
-        {(target.scopes.length>0||target.section==="query")&&<option value="account">Write with my full account</option>}
+        {!target.scopes.length&&spaces.map(s=><option key={s.id} value={"space:"+s.id}>Write in {s.name} ({s.key})</option>)}
+        <option value="account">Write with my full account</option>
       </select></label>
       {scope&&<>{target.section==="query"&&<p>Search filters do not limit write access. The grant covers {scope==="account"?"your entire account":"the entire selected space"}.</p>}<p>{owner||"An account"} will authorize the agent to {scopeSummary(scope)}. Only share the copied token with a trusted agent.</p>
         <label>Expires after<select className="input" value={days} onChange={e=>ttl(+e.target.value)}>{[1,7,30].map(n=><option key={n} value={n}>{n} day{n>1?"s":""}</option>)}</select></label></>}
-      <details><summary>Read the instructions</summary><pre>{build(scope?"[token created when copied]":undefined)}</pre></details>
+      <details onToggle={e=>expand(e.currentTarget.open)}><summary>Read the instructions</summary>{preview&&<pre>{build(scope?"[token created when copied]":undefined)}</pre>}</details>
+      </div>
       <div className="flex"><Link to="/agents" onClick={close}><KeyRound size={14}/> Agent access</Link><a href="/llms.txt" target="_blank" rel="noreferrer">Guide <ExternalLink size={12}/></a>
         <button className="button primary push" onClick={copy} disabled={busy}><Copy size={15}/>{scope?me?"Create token & copy":"Choose account":"Copy prompt"}</button></div>
-    </section>
-  </div>
+  </dialog>
 }

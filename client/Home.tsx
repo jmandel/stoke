@@ -55,7 +55,7 @@ export function Home(){
   const views:Record<string,string>={"Recent activity":"ORDER BY updated DESC",...(me?{"Assigned to me":"assignee = currentUser() AND done = false ORDER BY updated DESC","Reported by me":"reporter = currentUser() ORDER BY updated DESC"}:{})};
   useEffect(()=>{
     const ac=new AbortController(), signal=ac.signal;
-    read("Composition?status=amended,final&_sort=-date&_count=9&_elements=id,title,subject,date",signal).then(b=>setRows((b.entry||[]).map(({resource:r}:any)=>({title:r.title,href:"/pages/"+r.id,detail:spaces.find(s=>r.subject?.reference==="Group/"+s.id)?.name||"Page",at:r.date})))).catch(()=>{});
+    read("Composition?type=wiki-page&status=amended,final&_sort=-date&_count=9&_elements=id,title,subject,date",signal).then(b=>setRows((b.entry||[]).map(({resource:r}:any)=>({title:r.title,href:"/pages/"+r.id,detail:spaces.find(s=>r.subject?.reference==="Group/"+s.id)?.name||"Page",at:r.date})))).catch(()=>{});
     if(!me)return ()=>ac.abort();
     read("Composition?status=preliminary&author=Practitioner/"+me+"&_sort=-_lastUpdated&_count=80&_elements=title,meta,extension",signal).then(b=>{
       const items=new Map<string,Item>();

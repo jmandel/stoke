@@ -142,7 +142,7 @@
 .folio-choices button {flex:1;flex-direction:column;align-items:flex-start;padding:16px;border:1px solid var(--line);gap:20px;font-size:13px;min-width:110px}
 .folio-choices button svg.lucide {width:21px;height:21px}
 .folio-choices button:hover {border-color:var(--accent)}
-.folio-pop {width:min(615px,94vw);max-height:90dvh;padding:24px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:12px;box-shadow:0 24px 70px #09142729;animation:folio-enter .15s ease-out}
+.folio-pop {width:min(615px,94vw);margin:5dvh auto 0;scrollbar-gutter:stable;max-height:90dvh;padding:24px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:12px;box-shadow:0 24px 70px #09142729;animation:folio-enter .15s ease-out}
 .folio-pop::backdrop {background:#101c364c}
 .folio-pop label, .folio-new label {display:block;font:540 13px/1.5 var(--sans);min-width:0}
 .folio-pop label {margin-bottom:14px}

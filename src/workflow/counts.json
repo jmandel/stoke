@@ -1,0 +1,406 @@
+{
+  "FHIR/applied": {
+    "published": 21446,
+    "resolved-change-required": 576
+  },
+  "FHIR/applied/not-persuasive-with-modification": {
+    "published": 966,
+    "resolved-change-required": 30
+  },
+  "FHIR/applied/persuasive": {
+    "published": 10138,
+    "resolved-change-required": 308
+  },
+  "FHIR/applied/persuasive-with-modification": {
+    "published": 5049,
+    "resolved-change-required": 176
+  },
+  "FHIR/deferred": {
+    "triaged": 1441,
+    "resolved-change-required": 20
+  },
+  "FHIR/deferred/considered-for-future-use": {
+    "triaged": 1336,
+    "resolved-change-required": 18
+  },
+  "FHIR/draft": {
+    "submitted": 1
+  },
+  "FHIR/duplicate": {
+    "resolved-change-required": 22,
+    "triaged": 175
+  },
+  "FHIR/duplicate/duplicate": {
+    "resolved-change-required": 20,
+    "triaged": 164
+  },
+  "FHIR/published": {
+    "resolved-change-required": 23,
+    "applied": 4
+  },
+  "FHIR/ready-for-review": {
+    "submitted": 1
+  },
+  "FHIR/resolved-change-required": {
+    "triaged": 1088,
+    "applied": 25774
+  },
+  "FHIR/resolved-change-required/not-persuasive": {
+    "applied": 18,
+    "triaged": 16
+  },
+  "FHIR/resolved-change-required/not-persuasive-with-modification": {
+    "applied": 1335,
+    "triaged": 39
+  },
+  "FHIR/resolved-change-required/persuasive": {
+    "applied": 13161,
+    "triaged": 472
+  },
+  "FHIR/resolved-change-required/persuasive-with-modification": {
+    "applied": 6958,
+    "triaged": 285
+  },
+  "FHIR/resolved-no-change": {
+    "triaged": 154,
+    "resolved-change-required": 59
+  },
+  "FHIR/resolved-no-change/considered-question-answered": {
+    "triaged": 20,
+    "resolved-change-required": 18
+  },
+  "FHIR/resolved-no-change/not-persuasive": {
+    "triaged": 52,
+    "resolved-change-required": 29
+  },
+  "FHIR/resolved-no-change/retracted": {
+    "triaged": 29,
+    "resolved-change-required": 3
+  },
+  "FHIR/submitted": {
+    "triaged": 31707,
+    "waiting-for-input": 710,
+    "resolved-no-change": 319,
+    "resolved-change-required": 938,
+    "duplicate": 235,
+    "deferred": 1,
+    "to-do": 1
+  },
+  "FHIR/submitted/considered-for-future-use": {
+    "triaged": 30
+  },
+  "FHIR/submitted/not-persuasive": {
+    "triaged": 50
+  },
+  "FHIR/submitted/persuasive": {
+    "triaged": 352,
+    "resolved-no-change": 3,
+    "resolved-change-required": 45,
+    "waiting-for-input": 14
+  },
+  "FHIR/submitted/persuasive-with-modification": {
+    "triaged": 169,
+    "waiting-for-input": 2
+  },
+  "FHIR/to-do": {
+    "submitted": 9,
+    "triaged": 8
+  },
+  "FHIR/triaged": {
+    "resolved-no-change": 5801,
+    "duplicate": 1050,
+    "resolved-change-required": 25092,
+    "deferred": 1849,
+    "waiting-for-input": 3637,
+    "applied": 1612,
+    "ready-for-review": 1
+  },
+  "FHIR/triaged/considered-for-future-use": {
+    "deferred": 1237,
+    "waiting-for-input": 39,
+    "duplicate": 1,
+    "resolved-change-required": 2,
+    "resolved-no-change": 4
+  },
+  "FHIR/triaged/considered-no-action-required": {
+    "waiting-for-input": 13,
+    "resolved-no-change": 297,
+    "duplicate": 1
+  },
+  "FHIR/triaged/considered-question-answered": {
+    "resolved-no-change": 463,
+    "waiting-for-input": 39,
+    "duplicate": 1
+  },
+  "FHIR/triaged/duplicate": {
+    "duplicate": 119,
+    "resolved-no-change": 4,
+    "waiting-for-input": 7,
+    "resolved-change-required": 12
+  },
+  "FHIR/triaged/not-persuasive": {
+    "resolved-no-change": 2992,
+    "waiting-for-input": 97,
+    "duplicate": 34,
+    "resolved-change-required": 6
+  },
+  "FHIR/triaged/not-persuasive-with-modification": {
+    "resolved-change-required": 1277,
+    "waiting-for-input": 64,
+    "applied": 82,
+    "duplicate": 2,
+    "resolved-no-change": 1
+  },
+  "FHIR/triaged/persuasive": {
+    "resolved-change-required": 11130,
+    "waiting-for-input": 631,
+    "applied": 1034,
+    "resolved-no-change": 41,
+    "duplicate": 63,
+    "ready-for-review": 1
+  },
+  "FHIR/triaged/persuasive-with-modification": {
+    "resolved-change-required": 6538,
+    "applied": 451,
+    "waiting-for-input": 351,
+    "resolved-no-change": 13,
+    "duplicate": 34
+  },
+  "FHIR/triaged/retracted": {
+    "waiting-for-input": 7,
+    "resolved-no-change": 33,
+    "resolved-change-required": 1,
+    "duplicate": 1
+  },
+  "FHIR/tsc-exec": {
+    "submitted": 1
+  },
+  "FHIR/waiting-for-input": {
+    "triaged": 3965,
+    "resolved-no-change": 60,
+    "duplicate": 44,
+    "submitted": 210
+  },
+  "FHIR/waiting-for-input/considered-for-future-use": {
+    "triaged": 39
+  },
+  "FHIR/waiting-for-input/considered-question-answered": {
+    "triaged": 39
+  },
+  "FHIR/waiting-for-input/not-persuasive": {
+    "triaged": 97
+  },
+  "FHIR/waiting-for-input/not-persuasive-with-modification": {
+    "triaged": 61,
+    "duplicate": 1,
+    "resolved-no-change": 1
+  },
+  "FHIR/waiting-for-input/persuasive": {
+    "triaged": 639,
+    "resolved-no-change": 2,
+    "duplicate": 1
+  },
+  "FHIR/waiting-for-input/persuasive-with-modification": {
+    "triaged": 341,
+    "duplicate": 1
+  },
+  "HTA/closed": {
+    "in-progress": 3
+  },
+  "HTA/deferred": {
+    "in-progress": 1
+  },
+  "HTA/in-progress": {
+    "ready-for-review": 75,
+    "withdrawn": 6,
+    "deferred": 1
+  },
+  "HTA/ready-for-review": {
+    "complete": 76,
+    "closed": 5,
+    "deferred": 1
+  },
+  "HTA/resolved-change-required": {
+    "triaged": 3
+  },
+  "HTA/submitted": {
+    "in-progress": 96,
+    "triaged": 14,
+    "deferred": 1
+  },
+  "HTA/triaged": {
+    "ready-for-review": 29,
+    "waiting-for-input": 5,
+    "in-progress": 1,
+    "resolved-change-required": 2
+  },
+  "HTA/waiting-for-input": {
+    "ready-for-review": 3,
+    "triaged": 2
+  },
+  "HTA/withdrawn": {
+    "submitted": 1
+  },
+  "PSS/accepted": {
+    "in-review": 1
+  },
+  "PSS/agreed": {
+    "approved": 3,
+    "review": 38,
+    "disagreed": 1
+  },
+  "PSS/agreed/done": {
+    "approved": 3,
+    "review": 37
+  },
+  "PSS/approved": {
+    "in-review": 1,
+    "draft": 4,
+    "tsc-review": 1,
+    "wg-approval": 3,
+    "consensus-review": 4
+  },
+  "PSS/archive": {
+    "draft": 1
+  },
+  "PSS/consensus-review": {
+    "tsc-review": 174,
+    "wg-approval": 2,
+    "approved": 1,
+    "draft": 3
+  },
+  "PSS/disagreed": {
+    "review": 15,
+    "agreed": 2
+  },
+  "PSS/draft": {
+    "in-review": 5,
+    "qc-review": 142,
+    "wg-approval": 154,
+    "consensus-review": 2,
+    "archive": 7,
+    "approved": 8
+  },
+  "PSS/in-review": {
+    "tsc-exec": 3,
+    "triage": 144,
+    "draft": 1,
+    "qc-review": 2
+  },
+  "PSS/qc-review": {
+    "in-review": 138,
+    "consensus-review": 9,
+    "wg-approval": 1,
+    "approved": 1
+  },
+  "PSS/rejected": {
+    "disagreed": 1
+  },
+  "PSS/review": {
+    "done": 27,
+    "agreed": 702,
+    "opted-out": 14,
+    "disagreed": 16
+  },
+  "PSS/triage": {
+    "wg-final-check": 1,
+    "accepted": 137,
+    "tsc-exec": 3,
+    "in-review": 3
+  },
+  "PSS/tsc-exec": {
+    "approved": 1,
+    "in-review": 2,
+    "rejected": 1,
+    "accepted": 1,
+    "disagreed": 1
+  },
+  "PSS/tsc-review": {
+    "approved": 128,
+    "consensus-review": 39,
+    "agreed": 3,
+    "draft": 1
+  },
+  "PSS/wg-approval": {
+    "consensus-review": 127,
+    "draft": 13,
+    "approved": 5,
+    "qc-review": 12
+  },
+  "PSS/wg-final-check": {
+    "in-review": 1
+  },
+  "UP/change-not-needed": {
+    "content-check": 4,
+    "waiting-for-input": 1
+  },
+  "UP/consensus-review": {
+    "tabled": 15,
+    "sent-for-implementation": 176,
+    "proposal-draft": 83,
+    "withdrawn": 13,
+    "meeting-needed": 1,
+    "content-check": 13
+  },
+  "UP/content-check": {
+    "qc-review": 212,
+    "consensus-review": 281,
+    "proposal-draft": 62,
+    "sent-for-implementation": 14,
+    "change-not-needed": 4
+  },
+  "UP/environment-setup": {
+    "waiting-for-input": 42,
+    "proposal-draft": 500,
+    "change-not-needed": 20,
+    "consensus-review": 2,
+    "content-check": 2
+  },
+  "UP/meeting-needed": {
+    "withdrawn": 1
+  },
+  "UP/proposal-draft": {
+    "submitted": 702,
+    "withdrawn": 55,
+    "waiting-for-input": 16,
+    "change-not-needed": 5,
+    "content-check": 13
+  },
+  "UP/qc-review": {
+    "sent-for-implementation": 195,
+    "content-check": 17
+  },
+  "UP/queued-for-next-implementation": {
+    "proposal-implemented": 302
+  },
+  "UP/sent-for-implementation": {
+    "queued-for-next-implementation": 303,
+    "consensus-review": 7,
+    "proposal-implemented": 67,
+    "waiting-for-input": 1,
+    "content-check": 2,
+    "change-not-needed": 1
+  },
+  "UP/submitted": {
+    "content-check": 508,
+    "proposal-draft": 185,
+    "consensus-review": 4,
+    "triaged": 4,
+    "change-not-needed": 1
+  },
+  "UP/tabled": {
+    "consensus-review": 13,
+    "proposal-draft": 1
+  },
+  "UP/triaged": {
+    "content-check": 14,
+    "waiting-for-input": 1
+  },
+  "UP/waiting-for-input": {
+    "proposal-draft": 24,
+    "change-not-needed": 23
+  },
+  "UP/withdrawn": {
+    "change-not-needed": 1
+  }
+}

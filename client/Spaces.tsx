@@ -116,7 +116,7 @@ export function SpaceTree({space}:{space:Space}){
       const delta=({ArrowDown:1,ArrowUp:-1,PageUp:-Math.max(1,Math.floor(viewport/height)),PageDown:Math.max(1,Math.floor(viewport/height))} as Record<string,number>)[e.key];
       if(delta){e.preventDefault();move(selected+delta)}
 }}/>}
-    {filtering&&<div className="match-count" role="status">{shown.length.toLocaleString()} {shown.length===1?"match":"matches"}</div>}
+    {search&&<div className="match-count" role="status">{shown.length.toLocaleString()} {shown.length===1?"match":"matches"}</div>}
     <div ref={ref} id="page-matches" className={"branches"+(filtering?" matching":"")} onScroll={e=>{if(filtering)offset(e.currentTarget.scrollTop)}} role="tree" aria-label={space.name+" pages"} onKeyDown={e=>{
       const el=(e.target as Element).closest<HTMLElement>("[data-node]");
       if(!el)return;

@@ -5,45 +5,72 @@ import {useChrome,useWorkspace,go,layer,selectUser,dismiss,identify,Link} from "
 import {read} from "./api";
 import {taskToIssue} from "../src/model";
 import {SpaceMark} from "./SpaceMark";
-import {loadTree} from "./tree";
+import {rankMatches,type Match} from "./rank";
 import {SpaceTree} from "./Spaces";
-type Entry={title:string;detail?:string;icon?:React.ReactNode;to?:string;run?:()=>void;external?:string};
+type Entry=Match&{title:string;detail?:string;icon?:React.ReactNode;to?:string;run?:()=>void;external?:string};
 const icon=<ArrowUpRight size={16}/>;
 const item=(title:string,to:string,detail?:string,icon?:React.ReactNode)=>({title,to,detail,icon});
-async function find(q:string,signal:AbortSignal,scope:string):Promise<Entry[]>{
-  const {spaces,users,trackers}=useWorkspace.getState();
+async function find(q:string,signal:AbortSignal):Promise<Entry[]>{
+  const {spaces,users,trackers,me,activeSpace}=useWorkspace.getState();
   const term=q.toLowerCase();
   const includes=(s:string)=>s.toLowerCase().includes(term);
-  const space=spaces.find(x=>x.key===scope);
+
   const hits:Entry[]=[];
   const key=q.match(/^(?:https?:\/\/[^/]+\/browse\/)?([a-z][a-z0-9]*-\d+)(?:[?#].*)?$/i)?.[1]?.toUpperCase();
   if(key)hits.push(item(key,"/browse/"+key,"Open issue",<ListChecks/>));
   const id=q.match(/(?:\/pages\/|pageId=)(\d+)/)?.[1];
   if(id)hits.push(item("Confluence page "+id,"/pages/cf-"+id,"Imported page",<FileText/>));
-  if(!space){
+  {
     for(const s of spaces)if(includes(s.name+" "+s.key))hits.push(item(s.name,"/s/"+s.key,s.key,<SpaceMark code={s.key}/>));
     for(const t of trackers)if(includes(t.name+" "+t.key))hits.push(item(t.name,"/t/"+t.key,t.key+" tracker",<ListChecks/>));
   }
   if(term.length<2)return hits;
+  if(key||id)return hits;
   const v=encodeURIComponent(q);
-  const fetchMatches=async(url:string)=>{try{return (await read(url+"&_count=6",signal)).entry?.map((e:any)=>e.resource)??[]}catch{return []}};
-  const [issues,pages,forms,comments]=await Promise.all([
-    fetchMatches("Task?_text="+v+(space?"&space=Group/"+space.id:"")),
-    fetchMatches("Composition?_text="+v+"&status=amended,final&_elements=title,subject"+(space?"&subject=Group/"+space.id:"")),
-    space?[]:fetchMatches("Questionnaire?status=active&title:contains="+v),
-    space?[]:fetchMatches("Communication?_content="+v+"&_include=Communication:part-of"),
+  const fetchMatches=async(url:string,count=8)=>{try{return (await read(url+"&_count="+count,signal)).entry?.map((e:any)=>e.resource)??[]}catch{return []}};
+  const pagesUrl="Composition?type=wiki-page&status=amended,final&_elements=title,subject,date,author,attester&_sort=-date&";
+  const issuesUrl="Task?_elements=identifier,description,lastModified,owner,requester&_sort=-modified&";
+  const [issues,pages,forms,own]=await Promise.all([
+    fetchMatches(issuesUrl+"summary:contains="+v,16),
+    fetchMatches(pagesUrl+"title:contains="+v,24),
+    fetchMatches("Questionnaire?status=active&title:contains="+v+"&_elements=title,date"),
+    me?fetchMatches(pagesUrl+"title:contains="+v+"&author=Practitioner/"+me,5):[]
   ]);
-  for(const t of issues){const i=taskToIssue(t);if(i.key&&i.key!==key)hits.push(item(i.summary,"/browse/"+i.key,i.key,<ListChecks/>))}
-  for(const p of pages)hits.push(item(p.title,"/pages/"+p.id,spaces.find(x=>"Group/"+x.id===p.subject?.reference)?.key||"Page",<FileText/>));
-  for(const f of forms)hits.push(item(f.title||f.id,"/forms/"+f.id,"Form",<FilePenLine/>));
+  if(signal.aborted)return [];
+  const mine=(ref:any)=>!!me&&ref?.reference==="Practitioner/"+me;
+  const addIssue=(t:any)=>{
+    const i=taskToIssue(t);
+    if(i.key)hits.push({...item(i.summary,"/browse/"+i.key,i.key,<ListChecks/>),date:t.lastModified,mine:mine(t.owner)||mine(t.requester)});
+  };
+  const addPage=(p:any)=>{
+    const code=spaces.find(x=>"Group/"+x.id===p.subject?.reference)?.key;
+    const byMe=p.author?.some(mine)||p.attester?.some((a:any)=>mine(a.party));
+    hits.push({...item(p.title,"/pages/"+p.id,code||"Page",<FileText/>),local:!!code&&code===activeSpace,date:p.date,mine:byMe});
+  };
+  issues.forEach(addIssue);
+  pages.forEach(addPage);
+  own.forEach(addPage);
+  for(const f of forms)hits.push({...item(f.title||f.id,"/forms/"+f.id,"Form",<FilePenLine/>),date:f.date});
+  for(const u of users.values())if(includes(u.name+" "+u.id+" "+(u.login||""))){
+    hits.push({...item(u.name,"/people/"+u.id,"Person",<Avatar user={u}/>),direct:u.login?.toLowerCase()===term});
+    if(hits.length>60)break;
+  }
+  let recent:string[]=[];
+  try{recent=JSON.parse(sessionStorage.getItem("recent."+me)||"[]").map((x:any)=>x.href.split("?")[0].replace(/\/edit$/,""))}catch{}
+  const sorted=()=>rankMatches(hits,term,recent).slice(0,32);
+  if(sorted().length>=8)return sorted();
+  const [moreIssues,morePages,comments]=await Promise.all([
+    fetchMatches(issuesUrl+"_text="+v),fetchMatches(pagesUrl+"_text="+v),
+    fetchMatches("Communication?_content="+v+"&_sort=-sent&_include=Communication:part-of")
+  ]);
+  moreIssues.forEach(addIssue);morePages.forEach(addPage);
   for(const c of comments.filter((r:any)=>r.resourceType==="Communication")){
     const ref=c.partOf?.[0]?.reference;
     const target=comments.find((r:any)=>r.resourceType+"/"+r.id===ref);
     const url=ref?.startsWith("Composition/")?"/pages/"+ref.slice(12):target?.resourceType==="Task"?"/browse/"+taskToIssue(target).key:"";
     if(url)hits.push(item(c.payload?.[0]?.contentString?.slice(0,105)||"Comment",url+"#"+c.id,"Comment",<FileText/>));
   }
-  if(!space)for(const u of [...users.values()].filter(u=>includes(u.name+" "+u.id+" "+(u.login||""))).slice(0,5))hits.push(item(u.name,"/people/"+u.id,"Person",<Avatar user={u}/>));
-  return hits;
+  return sorted();
 }
 
 export function Palette(){
@@ -133,7 +160,7 @@ export function QuickFind(){
     ...trackers.map(t=>item(t.name,"/t/"+t.key,t.key,<ListChecks/>)),
     ...spaces.map(s=>item(s.name,"/s/"+s.key,s.key,<SpaceMark code={s.key}/>))
   ].slice(0,12),[spaces,trackers]);
-  const entries=result.q?result.hits:shortcuts;
+  const entries:Entry[]=result.q?result.hits:shortcuts;
   function close(){
     pending.current?.abort();show(false);input.current?.blur();
   }
@@ -145,7 +172,7 @@ export function QuickFind(){
     point(0);load(!!q);
     if(!q){display({q,hits:[]});return}
     const timer=setTimeout(async()=>{
-      const hits=await find(q,ctrl.signal,"");
+      const hits=await find(q,ctrl.signal);
       if(ctrl.signal.aborted)return;
       if(now&&hits[0]?.to){close();go(hits[0].to);return}
       display({q,hits});load(false);
@@ -178,7 +205,7 @@ export function QuickFind(){
     {open&&<div className="jump-options" id="matches" role="listbox" onMouseDown={e=>e.preventDefault()} onClick={e=>e.stopPropagation()}>
       {busy?<p role="status">Searching…</p>:!entries.length?<p>No matches</p>:entries.map((x,i)=>
         <Link key={i} id={"match-"+i} role="option" aria-selected={at===i} className="palette-option" data-active={at===i} to={x.to!} onClick={close}>
-          {x.icon}<span>{x.title}</span><small>{x.detail}</small>
+          {x.icon}<span>{x.title}</span><small>{x.mine?"Yours · ":""}{x.detail}{x.date?" · "+x.date.slice(0,10):""}</small>
         </Link>)}
     </div>}
   </div>

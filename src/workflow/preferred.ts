@@ -1,0 +1,34 @@
+import {transitionsFrom,type Issue,type Tracker,type Transition} from "../model";
+import counts from "./counts.json";
+
+// Only when there is an explicit proposal. Never infer the substance of a
+// decision from its frequency. These codes match the FHIR disposition forms.
+export function proposedAction(t:Tracker,i:Issue):Transition|undefined{
+  if(t.key!=="FHIR"||i.done||!i.resolution||!["submitted","triaged","waiting-for-input"].includes(i.status))return;
+  const byDisposition:Record<string,string>={
+    persuasive:"resolve-change","persuasive-with-modification":"resolve-change",
+    "not-persuasive-with-modification":"resolve-change","not-persuasive":"resolve-no-change",
+    "considered-question-answered":"resolve-no-change","considered-no-action-required":"resolve-no-change",
+    "considered-for-future-use":"defer",duplicate:"duplicate",retracted:"withdraw"
+  };
+  return transitionsFrom(t,i.status).find(m=>m.code===byDisposition[i.resolution!]);
+}
+
+// Changelogs measure movement between states. A form that edits in place
+// cannot be compared to those counts. Keep the proposal editor available.
+export function preferredActions(t:Tracker,i:Issue):Transition[]{
+  const moves=transitionsFrom(t,i.status);
+  const matching=proposedAction(t,i);
+  if(matching)return [matching];
+  if(t.key==="FHIR"&&i.status==="triaged")return moves.filter(m=>m.code==="propose");
+  const key=t.key+"/"+i.status;
+  const observed:Record<string,Record<string,number>>=counts;
+  const row=observed[key+"/"+i.resolution]??observed[key];
+  if(!row)return [];
+  const sum=Object.values(row).reduce((a,b)=>a+b,0);
+  // Only promote an unambiguous procedural step with a majority of the
+  // observed exits. Other workflows keep their full, unranked action menu.
+  const procedural=new Set(["triage","provide-input","apply","publish","request-input"]);
+  return moves.filter(m=>t.key==="FHIR"&&procedural.has(m.code)&&
+    (row[m.to]||0)>Math.max(30,sum/2)&&moves.filter(x=>x.to===m.to).length===1);
+}

@@ -47,6 +47,7 @@ case "${1:-}" in
     bun scripts/port-confluence.ts "$hapi" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages.json"
     bun scripts/mirror-jira.ts "$hapi" --db "$data/jira/jira.db" --projects FHIR,HTA,UP,PSS --mode bulk
     bun scripts/link-pss.ts "$data/jira/jira.db"
+    bun scripts/demo-workflows.ts
     # Resolve page links after the complete set of tracker keys and accounts is known.
     bun scripts/port-confluence.ts "$hapi" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages-linked.json"
     bun scripts/seed-profile.ts
