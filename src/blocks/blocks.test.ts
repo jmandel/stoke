@@ -10,8 +10,9 @@ import { renderBlocks } from "./render";
 import { checkPage, pageCompletion, type EditorVocab } from "./editor";
 import { CompletionContext } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
-import { CS_STATE, EXT, STOKE_WORKFLOW, type Tracker } from "../model";
-const TR: Tracker = { id: "tr-sia", key: "SIA", name: "SIA", counter: 2, readOnly: false, ...STOKE_WORKFLOW };
+import { CS_STATE, EXT, joinTracker, type Tracker } from "../model";
+import { BASIC } from "../workflow/templates";
+const TR: Tracker = joinTracker({ id: "tr-sia", key: "SIA", name: "SIA", counter: 2, workflow: BASIC.workflow.id, fieldSet: BASIC.fieldSet.id }, BASIC.workflow, BASIC.fieldSet);
 
 const users = [{ id: "u-anne", name: "Anne Example", login: "anne" }, { id: "u-bob", name: "Bob Builder", login: "bob" }];
 const person = (h: string) => users.find((u) => u.login === h.replace(/^@/, "") || u.name.toLowerCase() === h.toLowerCase())?.id;
