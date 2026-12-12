@@ -1,14 +1,14 @@
 // Mirror HL7 Jira projects into Stoke as live trackers whose issues have a Stoke history
 // (docs/confluence-port.md "Jira", docs/workflows.md "Importing history").
 //
-//   bun scripts/mirror-jira.ts <hapi-base> --db <jira-data.db> [--projects FHIR,HTA,UP] [--mode bulk|replay]
+//   bun scripts/mirror-jira.ts <hapi-base> --db <jira-export.db> [--db <another.db>] [--projects FHIR,HTA,UP,PSS] [--mode bulk|replay]
 //       [--app <stoke base> --concurrency 8] [--keys FHIR-1,FHIR-2] [--limit N] [--dry-run]
 //   e.g. bun scripts/mirror-jira.ts http://localhost:18081/fhir --db ~/hobby/.agent-scratch/trackers/jira-data.db
 //        STOKE_IMPORT_SECRET=… bun scripts/mirror-jira.ts http://localhost:18081/fhir --db … --mode replay --app http://localhost:8000
 //
 // Reads the SQLite database Josh's fhir-community-search writes (`bun run jira:download`, table `issues`,
 // one JSON document per issue). Run scripts/migrate-workflows.ts first: it writes the shared workflows
-// (FHIR specification feedback, HTA, UTG proposal), their forms and the HL7 Jira field set.
+// (FHIR specification feedback, HTA, UTG proposal, PSS), their forms and the HL7 Jira field set.
 //  - One tracker per project: Basic tracker-<key>, key prefix = the project key (keys stay as in Jira),
 //    on its workflow and the HL7 field set, source https://jira.hl7.org/projects/<KEY>. Not read-only:
 //    after the import the issues are ordinary issues (triage, resolve, reopen them in Stoke).
@@ -44,7 +44,7 @@ import {
 } from "../src/model";
 import { CAT_EXT_GROUP, importSourceExt } from "../src/connectathon/model";
 import { jiraToMarkdown } from "../src/port/jira";
-import { FHIR_FEEDBACK, HTA, UTG } from "../src/workflow/hl7";
+import { FHIR_FEEDBACK, HTA, PSS, UTG } from "../src/workflow/hl7";
 import type { Template } from "../src/workflow/templates";
 import {
   IMPORTER, JIRA, MIRROR_VERSION, Planner, draftTaskOf, isRestricted, stampDone, withFinalStamp, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
@@ -54,7 +54,9 @@ import {
 const args = process.argv.slice(2);
 const HAPI = (args[0] ?? "").replace(/\/$/, "");
 const opt = (n: string) => (args.includes(n) ? args[args.indexOf(n) + 1] : undefined);
-const DB = opt("--db");
+/** One or more exports (--db may repeat or list files with commas): a later file's copy of an issue wins. */
+const DBS = args.flatMap((a, i) => (args[i - 1] === "--db" ? a.split(",") : [])).map((x) => x.trim()).filter(Boolean);
+const DB = DBS.join(", ");
 const DRY = args.includes("--dry-run");
 const MODE = (opt("--mode") ?? "bulk") as "bulk" | "replay";
 const APP = opt("--app")?.replace(/\/$/, "");
@@ -71,7 +73,7 @@ const TODAY = new Date().toISOString().slice(0, 10);
 
 /** Jira project names (JQL may say project = "FHIR Specification Feedback"), and each project's workflow. */
 const PROJECT_NAME: Record<string, string> = { FHIR: "FHIR Specification Feedback", PSS: "Project Scope Statement", UP: "UTG Proposals", HTA: "HL7 Terminology Authority" };
-const TEMPLATE: Record<string, Template> = { FHIR: FHIR_FEEDBACK, HTA, UP: UTG };
+const TEMPLATE: Record<string, Template> = { FHIR: FHIR_FEEDBACK, HTA, UP: UTG, PSS };
 /** Work group code -> the ported Confluence space (by space key) that owns its issues; the rest go to FALLBACK. */
 const WORK_GROUP_SPACE: Record<string, string> = { "fhir-i": "FHIRI", fmg: "FMG", sd: "SD", cdamg: "CDA" };
 const FALLBACK = { id: "jira-other", key: "JIRA", name: "HL7 Jira: other work groups" };
@@ -127,15 +129,21 @@ async function writeBatch(resources: any[], why?: string) {
 
 // ---------- read the export ----------
 const t0 = Date.now();
-const db = new Database(DB, { readonly: true });
 const docs = new Map<string, any[]>();
 const restricted: string[] = [];
-for (const row of db.query("SELECT key, data FROM issues ORDER BY key").iterate() as Iterable<{ key: string; data: string }>) {
-  const d = JSON.parse(row.data);
-  if (isRestricted(d)) { restricted.push(row.key); continue; }
-  const p = row.key.split("-")[0];
-  (docs.get(p) ?? docs.set(p, []).get(p)!).push(d);
+const byKey = new Map<string, any>();
+for (const path of DBS) {
+  const db = new Database(path, { readonly: true });
+  for (const row of db.query("SELECT key, data FROM issues ORDER BY key").iterate() as Iterable<{ key: string; data: string }>) {
+    const d = JSON.parse(row.data);
+    if (isRestricted(d)) { restricted.push(row.key); byKey.delete(row.key); continue; }
+    byKey.set(row.key, d);
+  }
+  db.close();
 }
+for (const [key, d] of byKey) { const p = key.split("-")[0]; (docs.get(p) ?? docs.set(p, []).get(p)!).push(d); }
+const withHistory = [...byKey.values()].filter((d) => d.changelog?.histories?.length).length;
+console.log(`${byKey.size} issues from ${DBS.length} export${DBS.length === 1 ? "" : "s"}, ${withHistory} with Jira's change history (the rest are synthesised)`);
 console.log(`excluded ${restricted.length} restricted issues (a Jira security level)`);
 if (opt("--restricted-keys")) await Bun.write(opt("--restricted-keys")!, restricted.join("\n") + (restricted.length ? "\n" : ""));
 const wanted = opt("--projects")?.split(",").map((x) => x.trim().toUpperCase()) ?? [...docs.keys()].filter((p) => TEMPLATE[p]);

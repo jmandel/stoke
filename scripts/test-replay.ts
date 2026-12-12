@@ -14,7 +14,7 @@ import { join } from "path";
 const args = process.argv.slice(2);
 const opt = (n: string) => (args.includes(n) ? args[args.indexOf(n) + 1] : undefined);
 const HAPI = opt("--hapi")?.replace(/\/$/, ""), APP = opt("--app")?.replace(/\/$/, ""), DB = opt("--db");
-const N = Number(opt("--sample") ?? 20);
+const N = Number(opt("--sample") ?? 26);
 if (!HAPI || !APP || !DB || !process.env.STOKE_IMPORT_SECRET) { console.error("usage: STOKE_IMPORT_SECRET=… bun scripts/test-replay.ts --hapi <hapi> --app <stoke> --db <jira-data.db> [--sample 20]"); process.exit(2); }
 if (/stoke\.exe\.xyz/.test(HAPI + APP)) throw new Error("Never production");
 
@@ -40,6 +40,11 @@ const rows = [
 // A duplicate whose original is in the sample too.
 const dup = (src.query(`SELECT d.key, d.data, o.key AS okey, o.data AS odata FROM issues d JOIN issues o ON o.key = json_extract(d.data,'$.duplicate_of.key') WHERE d.key LIKE 'FHIR-%' AND json_extract(d.data,'$.status') = 'Duplicate' LIMIT 1`).get() as any);
 if (dup) rows.push({ key: dup.key, data: dup.data }, { key: dup.okey, data: dup.odata });
+// Issues whose Jira change history has backward moves (an export with changelogs): reopened and re-disposed, deferred and brought back, un-applied, a duplicate reopened.
+for (const k of (opt("--with") ?? "FHIR-3854,FHIR-8458,FHIR-15136,FHIR-6281,FHIR-20093,FHIR-55151").split(",")) {
+  const r = src.query("SELECT key, data FROM issues WHERE key = ?").get(k) as any;
+  if (r) rows.unshift(r);
+}
 const h = (created: string, who: string, items: any[]) => ({ created, author: { name: who, username: who.toLowerCase().replace(/ /g, "") }, items });
 const synthetic = {
   key: "FHIR-990010", url: "https://jira.hl7.org/browse/FHIR-990010", project: "FHIR", summary: "Made-up issue: reopened and re-voted", description: "For scripts/test-replay.ts.",
