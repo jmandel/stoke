@@ -97,9 +97,20 @@ export function fieldValuesOf(d: any, prop: string, toMarkdown: (s: string) => s
   return vs.map((v) => v.trim());
 }
 
+/**
+ * An issue with a Jira security level (visible only to some: HL7 Board, a work group's members) is never
+ * mirrored: nothing of it is read past this check. Jira puts it in fields.security {id, name}; a flattened
+ * export may call it security or security_level. The June 2026 snapshot has no such field.
+ */
+export function isRestricted(d: any): boolean {
+  const v = d?.fields?.security ?? d?.security ?? d?.security_level ?? d?.securityLevel;
+  return v != null && v !== "" && !(typeof v === "object" && !Object.keys(v).length);
+}
+
 const LINK: Record<string, IssueLink["type"]> = { duplicate: "duplicates", related: "relates to" };
 /** The facts of a Jira document: everything the plan needs, people already mapped to accounts. */
 export function factsOf(d: any, people: People, toMarkdown: (s: string | null | undefined) => string): Facts {
+  if (isRestricted(d)) throw new Error(`${d.key} has a Jira security level; restricted issues are never mirrored`);
   const fields: Record<string, string[]> = {};
   for (const [prop, key] of FIELD_PROPS) { const vs = fieldValuesOf(d, prop, (s) => toMarkdown(s)); if (vs.length) fields[key] = vs; }
   Object.assign(fields, voteFields(fields.resolutionvote?.[0]));

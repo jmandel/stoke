@@ -234,7 +234,7 @@ export function workflowServer(d: WfDeps) {
     const top = (await d.read(`Task?space=Group/${space.id}&_sort=-rank&_count=1&_elements=extension`))?.entry?.[0]?.resource;
     const rank = (top?.extension?.find((e: any) => e.url === EXT.rank)?.valueDecimal ?? 0) + 1;
     const base: Partial<Issue> = {
-      ...(draft ? { parent: draft.parent, links: draft.links, labels: draft.labels, assignee: draft.assignee, due: draft.due, sprint: draft.sprint, points: draft.points, raw: draftTask, source: draft.source, ...(draftTask.code ? { type: draft.type } : {}), ...(draftTask.priority ? { priority: draft.priority } : {}) } : {}),
+      ...(draft ? { parent: draft.parent, links: draft.links, labels: draft.labels, assignee: draft.assignee, due: draft.due, sprint: draft.sprint, points: draft.points, raw: draftTask, source: taskToIssue(draftTask).source, ...(draftTask.code ? { type: draft.type } : {}), ...(draftTask.priority ? { priority: draft.priority } : {}) } : {}),
       space: space.id, rank: draft?.rank || rank, created: now, updated: now, reporter: who,
     };
     const draftAsTask = issueToTask({ id: "", key: "", tracker: tr.id, summary: "", description: "", type: tr.types[0]?.code ?? "", status: t.to, done: false, priority: "urgent", labels: [], fields: {}, links: [], rank: 0, ...base } as Issue, tr);

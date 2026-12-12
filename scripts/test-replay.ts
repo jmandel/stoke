@@ -60,18 +60,20 @@ const synthetic = {
   ] },
 };
 const seen = new Set<string>();
+// A restricted issue (a Jira security level): never written, in either mode.
+const restrictedDoc = { ...synthetic, key: "FHIR-990011", url: "https://jira.hl7.org/browse/FHIR-990011", summary: "Restricted: must never be mirrored", changelog: undefined, fields: { security: { id: "10000", name: "HL7 Board" } } };
 const sample = [...rows.filter((r) => !seen.has(r.key) && seen.add(r.key)).slice(0, N), { key: synthetic.key, data: JSON.stringify(synthetic) }];
 const dir = mkdtempSync(join(tmpdir(), "stoke-replay-"));
 const dbPath = join(dir, "sample.db");
 const out = new Database(dbPath);
 out.run("CREATE TABLE issues (key TEXT PRIMARY KEY, data TEXT)");
-for (const r of sample) out.run("INSERT INTO issues VALUES (?, ?)", [r.key, r.data]);
+for (const r of [...sample, { key: restrictedDoc.key, data: JSON.stringify(restrictedDoc) }]) out.run("INSERT INTO issues VALUES (?, ?)", [r.key, r.data]);
 out.close();
 const keys = sample.map((r) => r.key);
 console.log(`sample: ${keys.join(", ")}`);
 
 // ---------- run, collect, clean ----------
-const groupsBefore = new Map((await list("Group")).map((g: any) => [g.id, g]));
+const groupsBefore = new Map<string, any>((await list("Group")).map((g: any) => [g.id, g]));
 const before = { people: new Set((await list("Practitioner?_elements=id")).map((p: any) => p.id)), groups: new Set(groupsBefore.keys()), tracker: Boolean(await fhir("GET", "Basic/tracker-fhir").catch(() => null)) };
 if (before.tracker) throw new Error("Basic/tracker-fhir exists on this HAPI already; use a server without the FHIR mirror");
 async function mirror(mode: string) {
@@ -135,7 +137,7 @@ let A: Map<string, Map<string, any>>, B: Map<string, Map<string, any>>;
 let checksFailed = 0;
 try {
   const t1 = Date.now();
-  console.log((await mirror("replay")).split("\n").filter((l) => /issues in|end state|×|failed|  [A-Z]+-\d+/.test(l)).join("\n"));
+  console.log((await mirror("replay")).split("\n").filter((l) => /excluded|issues in|end state|×|failed|  [A-Z]+-\d+/.test(l)).join("\n"));
   console.log(`replay ${Date.now() - t1} ms`);
   A = await collect();
 } finally { await clean(); }
@@ -145,6 +147,9 @@ try {
   console.log(`bulk ${Date.now() - t2} ms`);
   B = await collect();
   await refreshChecks();
+  const r = await fetch(`${HAPI}/Task/jira-fhir-990011`, { headers: { "cache-control": "no-cache" } });
+  console.log(`${r.status === 404 ? "pass" : "FAIL"} the restricted issue FHIR-990011 was not written (${r.status})`);
+  if (r.status !== 404) checksFailed++;
 } finally { await clean(); rmSync(dir, { recursive: true, force: true }); }
 
 /** A re-run writes nothing; a Jira change is brought in; an issue changed in Stoke since its import is left alone; the import credential is the importer's only. */
@@ -154,7 +159,7 @@ async function refreshChecks() {
   // Someone works on one issue in Stoke; Jira changes it and another.
   const [inStoke, inJira] = [keys[0], keys[1]];
   const id = `jira-${inStoke.toLowerCase()}`;
-  const actor = [...before.people][0];
+  const actor = String([...before.people][0]);
   const t = await fhir("GET", `Task/${id}`);
   const put = await fetch(`${APP}/fhir/Task/${id}`, { method: "PUT", headers: { "content-type": "application/fhir+json", "x-stoke-acting-as": actor, "if-match": `W/"${t.meta.versionId}"` }, body: JSON.stringify({ ...t, description: `${t.description} (edited in Stoke)` }) });
   ok(put.ok, `an edit in Stoke by ${actor} (${put.status})`);

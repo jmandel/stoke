@@ -34,6 +34,10 @@
 //    issue was changed in Stoke since its import (a Provenance after it by a person who is not the
 //    importer), Stoke and Jira have diverged: the issue is reported and left alone. An issue that left
 //    Jira gets the label removed-from-jira and is never deleted.
+//  - Restricted issues (a Jira security level: fields.security, or security / security_level in a
+//    flattened export) are dropped as they are read, before anything is planned or written: only their
+//    count is printed (keys go to --restricted-keys <file> if asked, never their content). Ones a server
+//    already holds are counted too, for deletion by hand.
 import { Database } from "bun:sqlite";
 import {
   CS_KIND, EXT, SYS_SPACE_KEY, basicToTracker, issueToTask, taskToIssue, trackerToBasic, type Issue,
@@ -43,7 +47,7 @@ import { jiraToMarkdown } from "../src/port/jira";
 import { FHIR_FEEDBACK, HTA, UTG } from "../src/workflow/hl7";
 import type { Template } from "../src/workflow/templates";
 import {
-  JIRA, MIRROR_VERSION, Planner, draftTaskOf, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
+  JIRA, MIRROR_VERSION, Planner, draftTaskOf, isRestricted, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
   type Facts, type People, type Plan, type Simulated,
 } from "../src/workflow/replay";
 
@@ -55,6 +59,8 @@ const DRY = args.includes("--dry-run");
 const MODE = (opt("--mode") ?? "bulk") as "bulk" | "replay";
 const APP = opt("--app")?.replace(/\/$/, "");
 const CONC = Number(opt("--concurrency") ?? 8);
+/** Bulk mode: transactions in flight at once (HAPI and Postgres keep up with a few). */
+const WRITERS = Number(opt("--writers") ?? 4);
 const LIMIT = Number(opt("--limit") ?? 0);
 const KEYS = opt("--keys")?.split(",").map((k) => k.trim().toUpperCase());
 const SECRET = process.env.STOKE_IMPORT_SECRET;
@@ -123,10 +129,15 @@ async function writeBatch(resources: any[], why?: string) {
 const t0 = Date.now();
 const db = new Database(DB, { readonly: true });
 const docs = new Map<string, any[]>();
+const restricted: string[] = [];
 for (const row of db.query("SELECT key, data FROM issues ORDER BY key").iterate() as Iterable<{ key: string; data: string }>) {
+  const d = JSON.parse(row.data);
+  if (isRestricted(d)) { restricted.push(row.key); continue; }
   const p = row.key.split("-")[0];
-  (docs.get(p) ?? docs.set(p, []).get(p)!).push(JSON.parse(row.data));
+  (docs.get(p) ?? docs.set(p, []).get(p)!).push(d);
 }
+console.log(`excluded ${restricted.length} restricted issues (a Jira security level)`);
+if (opt("--restricted-keys")) await Bun.write(opt("--restricted-keys")!, restricted.join("\n") + (restricted.length ? "\n" : ""));
 const wanted = opt("--projects")?.split(",").map((x) => x.trim().toUpperCase()) ?? [...docs.keys()].filter((p) => TEMPLATE[p]);
 for (const p of wanted) if (!docs.has(p)) console.warn(`project ${p} is not in ${DB}; export it first (fhir-community-search: bun run jira:download --project ${p})`);
 for (const p of wanted) if (!TEMPLATE[p]) throw new Error(`project ${p} has no workflow here (src/workflow/hl7.ts): ${Object.keys(TEMPLATE).join(", ")}`);
@@ -194,6 +205,9 @@ for (const p of projects) {
   if (existingTrackers.has(id)) for (const t of await all(`Task?tracker=Basic/${id}&_count=1000`)) serverTasks.set(t.id, t);
 }
 for (const t of serverTasks.values()) { const k = t.identifier?.find((i: any) => i.system?.endsWith("issue-key"))?.value; if (k) allKeys.add(k); }
+const heldRestricted = restricted.filter((k) => serverTasks.has(taskIdOf(k)));
+if (heldRestricted.length) console.log(`${heldRestricted.length} restricted issues are on this server already; delete them by hand (keys: --restricted-keys <file>)`);
+for (const k of restricted) allKeys.delete(k);
 const stampOf = (t: any) => {
   const e = (t?.extension || []).find((x: any) => x.url === CAT_EXT_GROUP.importSource);
   const v = (u: string) => e?.extension?.find((x: any) => x.url === u);
@@ -286,30 +300,41 @@ function tally(f: Facts, issue: Issue | undefined) {
 
 // ---------- bulk: the engine here, the end state straight to HAPI ----------
 async function bulk() {
+  // Issues HAPI has committed: a reference to any other (in a batch still in flight, or later) waits for the last pass.
   const writtenIds = new Set<string>([...serverTasks.keys()]);
   const later: any[] = [];
-  let batch: any[] = [];
+  let batch: any[] = [], batchIds: string[] = [];
   const refsIn = (r: any) => [...JSON.stringify(r).matchAll(/"reference":"Task\/([A-Za-z0-9.-]+)"/g)].map((m) => m[1]);
-  const flush = async () => { await writeBatch(batch); batch = []; };
+  const inflight = new Set<Promise<void>>();
+  const flush = async () => {
+    const [b, ids] = [batch, batchIds];
+    batch = []; batchIds = [];
+    const p = writeBatch(b).then(() => { for (const id of ids) writtenIds.add(id); });
+    inflight.add(p);
+    p.finally(() => inflight.delete(p));
+    if (inflight.size >= WRITERS) await Promise.race(inflight);
+  };
   let n = 0;
   for (const j of jobs) {
     const sim: Simulated = simulate(j.pl, j.plan, { spaceId: j.space.id, trackerId: j.pl.tracker.id, names: (id) => nameOf.get(id) ?? id, issueIdOf, rank: j.rank }, TODAY, j.from);
     sim.problems.filter((p) => !j.plan.problems.includes(p)).forEach(note);
     tally(j.f, sim.result);
     if (!sim.task) continue;
-    writtenIds.add(j.f.taskId);
+    batchIds.push(j.f.taskId);
+    const own = new Set([...writtenIds, j.f.taskId]);
     // HAPI checks every reference: a link or a duplicate's record naming an issue written later goes in again at the end.
     const res = [sim.task, ...sim.resources];
-    const pending = res.filter((r) => r.resourceType !== "Provenance" && refsIn(r).some((id) => !writtenIds.has(id)));
+    const pending = res.filter((r) => r.resourceType !== "Provenance" && refsIn(r).some((id) => !own.has(id)));
     for (const r of res) {
       if (!pending.includes(r)) { batch.push(r); continue; }
       later.push(r);
-      batch.push(stripRefs(r, writtenIds));
+      batch.push(stripRefs(r, own));
     }
     if (batch.length >= 100) await flush();
-    if (++n % 5000 === 0) console.log(`  ${n} issues (${Math.round((Date.now() - t1) / 1000)} s)`);
+    if (++n % 5000 === 0) console.log(`  ${n} issues planned and sent (${Math.round((Date.now() - t1) / 1000)} s)`);
   }
   await flush();
+  await Promise.all(inflight);
   for (let i = 0; i < later.length; i += 100) await writeBatch(later.slice(i, i + 100));
   if (later.length) console.log(`  ${later.length} resources written again with links to issues written after them`);
 }

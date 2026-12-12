@@ -121,6 +121,16 @@ describe("changelog history", () => {
   });
 });
 
+describe("restricted issues", () => {
+  test("an issue with a Jira security level is recognised and never planned", () => {
+    const { isRestricted } = require("./replay");
+    expect(isRestricted({ fields: { security: { id: "10000", name: "HL7 Board" } } })).toBe(true);
+    expect(isRestricted({ security_level: "Members" })).toBe(true);
+    expect(isRestricted({ work_group: ["security"] })).toBe(false);
+    expect(() => factsOf({ ...base, key: "FHIR-90099", status: "Submitted", updated_at: base.created_at, security: { id: "1", name: "Board" } }, people, md)).toThrow("restricted issues are never mirrored");
+  });
+});
+
 describe("HTA", () => {
   test("Move to <state>", () => {
     const hpl = new Planner(HTA, "tracker-hta", "HTA");
