@@ -1,12 +1,11 @@
-import React, { useEffect } from "react";
-import type { Space, Tracker } from "../model";
-import { Link, navigate } from "../router";
-import { FIRST_LOADED, OPEN_LOADED, loadScope, scopeKey, spaceByKey, trackerByKey, useStore, type Scope } from "../store";
+import React from "react";
+import type { Space } from "../model";
+import { Link } from "../router";
+import { useStore } from "../store";
 import { spaceTarget } from "../agent/targets";
 import type { AgentTarget } from "../agent/AgentMenu";
 import { eventSpaceOf, kindOfSpace } from "../connectathon/data";
 import { PageHeader } from "./kit/PageHeader";
-import { spacesInOrder } from "./CreateMenu";
 
 /** A space's landing page (its Overview). */
 export const spaceHome = (key: string) => `/s/${key}`;
@@ -57,74 +56,9 @@ export function SpaceHead({ space, current, actions, onEdit, agent, fhir, link, 
   );
 }
 
-// ---------- Issues mode: a tracker's views ----------
-/** A tracker's views: List (`/t/<KEY>`), Board, Backlog, Reports; `?space=<KEY>` narrows any of them to one space. */
-export type TrackerView = "list" | "board" | "backlog" | "reports";
-export const TRACKER_VIEWS: { id: TrackerView; name: string; icon: string }[] = [
-  { id: "board", name: "Board", icon: "board" },
-  { id: "backlog", name: "Backlog", icon: "backlog" },
-  { id: "list", name: "List", icon: "list" },
-  { id: "reports", name: "Reports", icon: "chart" },
-];
-export const trackerUrl = (key: string, view: TrackerView = "list", space?: string) =>
-  `/t/${key}${view === "list" ? "" : `/${view}`}${space ? `?space=${encodeURIComponent(space)}` : ""}`;
-
-/** A tracker view's tracker, space filter and loaded issues (loading them). */
-export function useTrackerScope(trackerKey: string, spaceKey?: string) {
-  const tracker = useStore((s) => trackerByKey(trackerKey, s));
-  const space = useStore((s) => spaceByKey(spaceKey, s));
-  const scope: Scope | undefined = tracker ? { tracker: tracker.id, space: space?.id } : undefined;
-  const key = scope ? scopeKey(scope) : "";
-  const data = useStore((s) => (key ? s.data[key] : undefined));
-  const ready = useStore((s) => s.spacesLoaded);
-  useEffect(() => { if (scope && ready) loadScope(scope); }, [key, ready]);
-  return { tracker, space, scope, data };
-}
-
-/** The spaces a tracker view can be narrowed to: those that use the tracker, then the one asked for. */
-export function useFilterSpaces(tracker: Tracker | undefined, current?: Space): Space[] {
-  const spaces = useStore((s) => s.spaces);
-  const using = tracker ? spaces.filter((s) => s.trackers.includes(tracker.id)) : [];
-  const ordered = spacesInOrder(spaces).map((x) => x.space).filter((s) => using.includes(s));
-  return current && !ordered.includes(current) ? [...ordered, current] : ordered;
-}
-
-/**
- * Every tracker view's header: the tracker's name with the shared action row, its key prefix and
- * source, and the space filter (All spaces, or one of the spaces that use it). The views themselves
- * are in the sidebar.
- */
-export function TrackerHead({ tracker, space, view, actions, children }: { tracker: Tracker; space?: Space; view: TrackerView; actions?: React.ReactNode; children?: React.ReactNode }) {
-  const choices = useFilterSpaces(tracker, space);
-  const name = TRACKER_VIEWS.find((v) => v.id === view)!.name;
-  return (
-    <div className="page-head tracker-head">
-      <PageHeader title={<h1>{tracker.name} <span className="muted tracker-view-name">· {name}</span></h1>} actions={actions}
-        fhir={`Task?tracker=Basic/${tracker.id}${space ? `&space=Group/${space.id}` : ""}&_sort=-_lastUpdated`} link={trackerUrl(tracker.key, view, space?.key)} />
-      <div className="tracker-meta">
-        {choices.length > 0 && (
-          <label className="space-filter">
-            <span className="muted">Space</span>
-            <select className="select" value={space?.key ?? ""} onChange={(e) => navigate(trackerUrl(tracker.key, view, e.target.value || undefined))}>
-              <option value="">All spaces</option>
-              {choices.map((s) => <option key={s.id} value={s.key}>{s.name}</option>)}
-            </select>
-          </label>
-        )}
-        <span className="muted small">Keys <span className="mono">{tracker.key}-n</span>{tracker.source && <> · from <a href={tracker.source} target="_blank" rel="noreferrer">{tracker.source.replace(/^https?:\/\//, "")}</a></>}</span>
-      </div>
-      {children}
-    </div>
-  );
-}
-
-/** A tracker view's note on what is loaded: the first answer while the rest load, or the most recently changed of a big tracker. */
-export function LoadedNote({ data }: { data?: { complete?: boolean; openTotal?: number } }) {
-  const total = data?.openTotal ?? 0;
-  if (data && !data.complete) return <p className="muted small loaded-note" role="status">The {FIRST_LOADED} most recently changed of {total.toLocaleString()} open issues; loading more…</p>;
-  if (total > OPEN_LOADED) return <p className="muted small loaded-note">The {OPEN_LOADED.toLocaleString()} most recently changed of {total.toLocaleString()} open issues.</p>;
-  return null;
-}
+// ---------- Issues mode ----------
+/** A tracker's page: what it is, and its issues (`?space=<KEY>` starts the list narrowed to a space). */
+export const trackerUrl = (key: string, space?: string) => `/t/${key}${space ? `?space=${encodeURIComponent(space)}` : ""}`;
 
 // Epic chips: hue varies, but lightness/text carry the meaning, not colour alone.
 const EPIC_COLORS = ["purple", "green", "yellow", "blue", "red", "orange"].map((h) => ({ background: `var(--${h}-subtle)`, color: `var(--${h}-strong)` }));

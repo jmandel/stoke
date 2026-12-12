@@ -153,7 +153,8 @@ for (const k of spaceKeys) {
   stokeKey.set(k, key);
 }
 const src = (s: Parameters<typeof importSourceExt>[0]) => importSourceExt(s);
-const withSource = (r: any, s: Omit<Parameters<typeof importSourceExt>[0], "imported">) => ({ ...r, extension: [...(r.extension || []).filter((e: any) => e.url !== CAT_EXT_GROUP.importSource), src({ imported: IMPORTED, ...s })] });
+// A page keeps only where it came from and when (url, page id, last edit, import date): titles, editors and port notes made every page heavy to list.
+const withSource = (r: any, s: Omit<Parameters<typeof importSourceExt>[0], "imported">) => ({ ...r, extension: [...(r.extension || []).filter((e: any) => e.url !== CAT_EXT_GROUP.importSource), src({ imported: IMPORTED, ...(r.resourceType === "Composition" ? { url: s.url, pageId: s.pageId, lastEdited: s.lastEdited } : s) })] });
 const groups = spaceKeys.map((k) => {
   const s = cSpaces[k] ?? cPages.find((p) => p.space.key === k)?.space ?? { key: k, name: k };
   const desc = (s.description?.plain?.value ?? "").trim();
@@ -294,10 +295,9 @@ for (const p of cPages) {
   const props = [...out.properties];
   for (const x of lp.properties) if (!props.some((y) => y.key.toLowerCase() === x.key.toLowerCase())) props.push(x);
   if (lp.rest.length) props.push({ key: "Labels", value: lp.rest.join(", ") });
-  props.push({ key: "Port", value: grade });
   const summary = summarize(notes);
   const hint = `<!-- Ported from Confluence ${url} (version ${p.version?.number ?? "?"}, last edited by ${(p.version?.by?.displayName ?? "unknown").replace(/--/g, "–")} on ${(lastEdited ?? "").slice(0, 10)}). Port: ${grade}${summary ? `: ${summary.replace(/--/g, "–").slice(0, 900)}` : ""} -->`;
-  const md = [hint, out.markdown.trim(), "## Properties", props.map((x) => `- ${x.key}: ${x.value}`).join("\n")].filter(Boolean).join("\n\n") + "\n";
+  const md = [hint, out.markdown.trim(), props.length ? "## Properties" : "", props.map((x) => `- ${x.key}: ${x.value}`).join("\n")].filter(Boolean).join("\n\n") + "\n";
   // Tree: the nearest ancestor that is imported (Confluence lists ancestors root first).
   const parent = [...(p.ancestors ?? [])].reverse().find((a: any) => pageIds.has(a.id))?.id;
   const authors = [...new Set([creator?.id, editor?.id].filter(Boolean))] as string[];
@@ -307,7 +307,8 @@ for (const p of cPages) {
   });
   c.author = [...authors.map((id) => ({ reference: `Practitioner/${id}` })), { reference: `Practitioner/${IMPORTER}` }];
   c.attester = [{ mode: "official", time: `${IMPORTED}T00:00:00Z`, party: { reference: `Practitioner/${IMPORTER}` } }];
-  compositions.push(withSource(c, { url, pageId: p.id, title: p.title, lastEditedBy: p.version?.by?.displayName, lastEdited, note: `Port ${grade}${summary ? `: ${summary}` : ""}`.slice(0, 2000) }));
+  // The grade and its notes are in the opening comment and the port report, not on the page (the outline stays light).
+  compositions.push(withSource(c, { url, pageId: p.id, lastEdited }));
   if (DUMP) writeFileSync(join(DUMP, `${p.id}.md`), `# ${p.title}\n\n${md}`);
   reports.push({ id: p.id, title: p.title, space: p.space.key, url, grade, notes, bytes: (p.body?.storage?.value ?? "").length, mdBytes: md.length, labels, attachments: attachmentsOf(p).length, comments: (cComments.get(p.id) ?? []).length });
 }

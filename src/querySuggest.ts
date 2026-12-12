@@ -9,7 +9,6 @@ export interface Vocab {
   trackers: Tracker[];
   users: { login: string; name: string }[];
   labels: string[];
-  sprints: { name: string; state: string; project: string }[];
   epics: { key: string; summary: string }[];
 }
 export type SuggestKind = "field" | "operator" | "value" | "keyword" | "function";
@@ -29,7 +28,6 @@ const ISSUE_FIELDS: { name: string; hint: string; ops: string[] }[] = [
   { name: "commenter", hint: "_has:Communication", ops: ["=", "in"] },
   { name: "mentioned", hint: "@-mentioned in a comment", ops: ["=", "in"] },
   { name: "labels", hint: "Label extension", ops: ["=", "!=", "in", "not in", "is EMPTY"] },
-  { name: "sprint", hint: "Sprint (Basic)", ops: ["=", "in", "is EMPTY", "is not EMPTY"] },
   { name: "parent", hint: "Epic / parent (chained part-of)", ops: ["=", "!=", "in", "not in", "is EMPTY"] },
   { name: "text", hint: "Words in the summary or description (full text)", ops: ["~"] },
   { name: "summary", hint: "Summary contains the characters", ops: ["~"] },
@@ -45,7 +43,7 @@ export function issueFields(trackers: Tracker[]): { name: string; hint: string; 
   return [...ISSUE_FIELDS, ...[...queryFields(trackers).values()].filter((f) => f.type !== "markdown").map((f) => ({ name: f.key, hint: `${f.name} (tracker field)`, ops: ["=", "!=", "in", "not in"] }))];
 }
 const uniq = <T,>(xs: T[], key: (x: T) => string) => { const seen = new Set<string>(); return xs.filter((x) => (seen.has(key(x)) ? false : (seen.add(key(x)), true))); };
-const ISSUE_ORDER_FIELDS = ["updated", "created", "priority", "status", "key", "summary", "type", "due", "rank"];
+const ISSUE_ORDER_FIELDS = ["updated", "created", "priority", "status", "key", "summary", "type", "due"];
 const OP_HINT: Record<string, string> = {
   "=": "equals", "!=": "not equal", "~": "contains text", in: "any of (…)", "not in": "none of (…)",
   "is EMPTY": "no value", "is not EMPTY": "has a value", ">=": "on or after", "<=": "on or before", ">": "after", "<": "before",
@@ -89,12 +87,6 @@ function issueValues(field: string, vocab: Vocab): Suggestion[] {
     case "assignee": case "reporter": case "commenter": case "mentioned":
       return [{ label: "currentUser()", insert: "currentUser()", hint: "you", kind: "function" as SuggestKind }, ...vocab.users.map((u) => v(u.login, u.name !== u.login ? u.name : undefined))];
     case "labels": case "label": return vocab.labels.map((l) => v(l));
-    case "sprint":
-      return [
-        { label: "openSprints()", insert: "openSprints()", hint: "active + future", kind: "function" as SuggestKind },
-        { label: "closedSprints()", insert: "closedSprints()", hint: "completed sprints", kind: "function" as SuggestKind },
-        ...vocab.sprints.map((s) => v(s.name, `${s.project} · ${s.state}`)),
-      ];
     case "parent": case "epic": case "key": return vocab.epics.map((e) => v(e.key, e.summary));
     case "due":
       return [["now()", "today"], ["7d", "within a week"], ["-1d", "yesterday"], [new Date().toISOString().slice(0, 10), "a date"]]
@@ -193,7 +185,7 @@ export function suggest(text: string, cursor: number, vocab: Vocab, opts: Sugges
   } else if (prev.kind === "op" || (up(prev) === "IN" ) || (insideIn() && (prev.kind === "lp" || prev.kind === "comma"))) {
     const f = clauseField();
     context = f ? `value for ${f}` : "value";
-    if (up(prev) === "IN") items = [{ label: "(", insert: "(", kind: "keyword" }, ...(f === "sprint" ? values(f, vocab).filter((x) => x.kind === "function") : [])];
+    if (up(prev) === "IN") items = [{ label: "(", insert: "(", kind: "keyword" }];
     else items = f ? values(f, vocab) : [];
   } else if (insideIn()) {
     context = "list";

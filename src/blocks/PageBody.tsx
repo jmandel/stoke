@@ -18,6 +18,8 @@ import { resultCsv, type Cell, type IO, type ResolveCtx, type Result } from "./r
 import { propsOf, readProps, type PropValue } from "./properties";
 import { actionsOf, checklistItems } from "./checklist";
 import { personLookup } from "./resolve";
+import { IssueList } from "../views/IssueList";
+import { loadOutline } from "../wiki/outline";
 
 // ---------- context and IO ----------
 const io: IO = { get: (path: string) => fhir("GET", path) };
@@ -65,6 +67,12 @@ function useBlocks(md: string, raw: any, ctx: ResolveCtx, reader: IO = io) {
   return out;
 }
 
+/**
+ * An `issues` block is the issue list (src/views/IssueList.tsx), as every list of issues is, unless it
+ * has count() columns or is the help page's sample (fixed data): those stay block tables.
+ */
+const issueBlock = (e: Embed, sample: boolean) => e.kind === "issues" && !sample && !(e.show ?? []).some((c) => /count\s*\(/i.test(c));
+
 // ---------- the body ----------
 export function PageBody({ markdown, page, space, className = "wiki-prose", interactive = true, sample }: {
   markdown: string; page?: { id: string; space?: string; raw?: any; draftOf?: string }; space?: string; className?: string;
@@ -89,7 +97,7 @@ export function PageBody({ markdown, page, space, className = "wiki-prose", inte
     <div className={`page-body ${className}`}>
       {blocks.map((b, k) => {
         if (b.type === "md") return <Prose key={k} text={b.text} space={space} pageRef={pageRef} raw={page?.raw} pageId={page?.draftOf ?? page?.id} interactive={interactive && !page?.draftOf} />;
-        if (b.type === "embed") { const i = e++; return i >= MAX_EMBEDS ? <p key={k} className="muted small">More than {MAX_EMBEDS} lists on one page: this one is not shown.</p> : <EmbedList key={k} embed={b.embed} result={out?.embeds[i]?.result} />; }
+        if (b.type === "embed") { const i = e++; return i >= MAX_EMBEDS ? <p key={k} className="muted small">More than {MAX_EMBEDS} lists on one page: this one is not shown.</p> : issueBlock(b.embed, Boolean(sample)) ? <IssueList key={k} scope={b.embed.query} terms={b.embed.order ?? "ORDER BY updated DESC"} compact={{ size: 25, empty: "No issues match." }} columns={b.embed.show?.length ? b.embed.show : undefined} ctx={{ thisSpace: space }} /> : <EmbedList key={k} embed={b.embed} result={out?.embeds[i]?.result} />; }
         const i = t++;
         return <TranscludedBlock key={k} t={out?.transclusions[i]} refText={b.t.ref} space={space} />;
       })}
@@ -97,16 +105,9 @@ export function PageBody({ markdown, page, space, className = "wiki-prose", inte
   );
 }
 
-/** One request per space for every block on the page (each prose block asks), shared for a few seconds. */
-const titleLoads = new Map<string, { at: number; p: Promise<Map<string, string>> }>();
+/** Page titles of a space (for [[links]]), from its outline: one light request per space, shared. */
 function loadTitles(spaceId: string): Promise<Map<string, string>> {
-  const c = titleLoads.get(spaceId);
-  if (c && Date.now() - c.at < 5_000) return c.p;
-  const p = fhir("GET", `Composition?subject=Group/${spaceId}&status=final,amended&_elements=id,title&_count=500`, undefined, {}, true)
-    .then((b: any) => new Map<string, string>((b.entry || []).map((x: any) => [String(x.resource.title ?? "").toLowerCase(), x.resource.id])));
-  titleLoads.set(spaceId, { at: Date.now(), p });
-  p.catch(() => titleLoads.delete(spaceId));
-  return p;
+  return loadOutline(spaceId).then((rows) => new Map(rows.map((r) => [r.title.toLowerCase(), r.id])));
 }
 
 /** Titles of the pages in a space (for [[links]] the proxy has not stored yet, as in the editor preview). */

@@ -219,7 +219,7 @@ export interface TransitionInput {
   tracker: Tracker; transition: Transition; q: Questionnaire; qr: QuestionnaireResponse;
   /** The issue as it is (undefined for a Create transition). */
   issue?: Issue;
-  /** For a Create transition: the new issue's space, rank, parent, links… (everything its form does not fill). */
+  /** For a Create transition: the new issue's space, parent, links… (everything its form does not fill). */
   draft?: Partial<Issue>;
   ctx: LaunchContext;
   /** Who makes it (Practitioner id) and when (ISO time). */
@@ -252,7 +252,7 @@ export function applyTransition(x: TransitionInput): TransitionResult {
   if (!to) return fail(422, `Workflow ${tr.workflowName} has no state ${t.to} (transition ${t.code})`);
   const base: Issue = x.issue ?? {
     id: "", key: "", tracker: tr.id, space: "", summary: "", description: "", type: tr.types.find((y) => y.pickable)?.code ?? tr.types[0]?.code ?? "",
-    status: t.to, done: false, priority: "urgent", labels: [], fields: {}, links: [], rank: 0, created: x.now, updated: x.now, reporter: x.who, ...x.draft,
+    status: t.to, done: false, priority: "urgent", labels: [], fields: {}, links: [], created: x.now, updated: x.now, reporter: x.who, ...x.draft,
   };
   const checked = checkResponse(x.q, x.qr, x.ctx);
   const { state } = checked;

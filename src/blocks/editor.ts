@@ -149,7 +149,7 @@ export function checkPage(md: string, v: EditorVocab): Diagnostic[] {
 // ---------- completion ----------
 const quote = (s: string) => (/^[\w.@()-]+$/.test(s) ? s : `"${s.replace(/"/g, '\\"')}"`);
 function vocabFor(v: EditorVocab): Vocab {
-  return { spaces: v.spaces, trackers: v.trackers, users: v.users.map((u) => ({ login: u.login ?? u.id, name: u.name })), labels: [], sprints: [], epics: [] };
+  return { spaces: v.spaces, trackers: v.trackers, users: v.users.map((u) => ({ login: u.login ?? u.id, name: u.name })), labels: [], epics: [] };
 }
 function helpInfo(v: EditorVocab, anchor: string, text?: string) {
   return () => {

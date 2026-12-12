@@ -5,7 +5,6 @@
 //   Tracker  -> Basic (code=tracker), identifier = key prefix; counter, -> workflow, -> field set
 //   Workflow -> Basic (code=workflow): states, resolutions, types, transitions (each a Questionnaire)
 //   Field set-> Basic (code=field-set): custom field definitions
-//   Sprint   -> Basic (code=sprint), subject = the space's Group
 //   User     -> Practitioner
 //   Issue    -> Task  (identifier = issue key, issue-tracker -> its tracker, issue-space -> the space that owns it)
 //   Comment  -> Communication (partOf = Task, or any other resource)
@@ -19,7 +18,6 @@ export const CS_ISSUE_TYPE = `${NS}/CodeSystem/issue-type`;
 export const CS_STATE = `${NS}/CodeSystem/workflow-state`;
 export const CS_LABEL = `${NS}/CodeSystem/label`;
 export const CS_LINK_TYPE = `${NS}/CodeSystem/link-type`;
-export const CS_SPRINT_STATE = `${NS}/CodeSystem/sprint-state`;
 /** Profile every issue Task conforms to (published by scripts/conformance.ts). */
 export const PROFILE_ISSUE = `${NS}/StructureDefinition/issue`;
 /** Profile of a tracker Basic. */
@@ -43,6 +41,7 @@ export const SYS_SOURCE = `${NS}/sid/source-url`;
 /** The index token's system for a custom field: <NS>/field/<key> (as page properties use <NS>/property/<key>). */
 export const fieldSystem = (key: string) => `${NS}/field/${key}`;
 export const EXT = {
+  /** Retired (Dec 2026: no sprints, no ranking): a write drops them; scripts/migrate-no-sprints.ts removes them. */
   sprint: `${NS}/StructureDefinition/sprint`,
   points: `${NS}/StructureDefinition/story-points`,
   rank: `${NS}/StructureDefinition/rank`,
@@ -81,9 +80,6 @@ export const EXT = {
   projectDesc: `${NS}/StructureDefinition/project-description`,
   projectColor: `${NS}/StructureDefinition/project-color`,
   projectSource: `${NS}/StructureDefinition/project-source`,
-  sprintGoal: `${NS}/StructureDefinition/sprint-goal`,
-  sprintState: `${NS}/StructureDefinition/sprint-state`,
-  sprintPeriod: `${NS}/StructureDefinition/sprint-period`,
   githubLogin: `${NS}/StructureDefinition/github-login`,
   label: `${NS}/StructureDefinition/label`,
   query: `${NS}/StructureDefinition/query`,
@@ -251,9 +247,7 @@ export interface Issue {
   labels: string[];
   /** Custom field values by field key, as written. */
   fields: Record<string, string[]>;
-  sprint?: string; // Basic id
   points?: number;
-  rank: number;
   parent?: string; // Task id (epic or parent issue)
   links: IssueLink[];
   created: string;
@@ -266,7 +260,6 @@ export interface Issue {
 }
 
 export interface Space { id: string; versionId?: string; key: string; name: string; description: string; lead?: string; color: string; source?: string; trackers: string[]; members: string[]; raw?: any }
-export interface Sprint { id: string; versionId?: string; space: string /* Group id */; name: string; goal?: string; state: "future" | "active" | "closed"; start?: string; end?: string; raw?: any }
 export interface User { id: string; name: string; login?: string; avatar?: string; email?: string }
 /** `issue` is the Task id when the comment is on an issue; `about` is the full partOf reference. */
 export interface Comment { id: string; issue: string; about: string; author?: string; body: string; created: string; raw?: any }
@@ -325,9 +318,7 @@ export function taskToIssue(t: any): Issue {
     labels: exts(t, EXT.label).map((e: any) => e.valueCoding?.code),
     fields,
     modifiedBy: ext(t, EXT.modifiedBy)?.valueReference?.reference?.replace("Practitioner/", ""),
-    sprint: ext(t, EXT.sprint)?.valueReference?.reference?.replace("Basic/", ""),
     points: ext(t, EXT.points)?.valueDecimal,
-    rank: ext(t, EXT.rank)?.valueDecimal ?? 0,
     parent: t.partOf?.[0]?.reference?.replace("Task/", ""),
     links: exts(t, EXT.link).map((e: any) => ({
       type: part(e, "type")?.valueCode,
@@ -361,9 +352,7 @@ export function issueToTask(i: Issue, tr: Tracker): any {
     { url: EXT.issueTracker, valueReference: { reference: `Basic/${i.tracker}` } },
     { url: EXT.issueSpace, valueReference: { reference: `Group/${i.space}` } },
     ...keepExt,
-    ...(i.sprint ? [{ url: EXT.sprint, valueReference: { reference: `Basic/${i.sprint}` } }] : []),
     ...(i.points != null ? [{ url: EXT.points, valueDecimal: i.points }] : []),
-    { url: EXT.rank, valueDecimal: i.rank },
     ...i.labels.map((l) => ({ url: EXT.label, valueCoding: { system: CS_LABEL, code: l } })),
     ...Object.entries(i.fields).flatMap(([k, vs]) => {
       const def = tr.fields.find((f) => f.key === k) ?? { key: k, type: "text" as const };
@@ -547,35 +536,6 @@ export function spaceToGroup(s: Space): any {
     actual: true,
     name: s.name,
     member: s.members.map((id) => ({ entity: { reference: `Practitioner/${id}` } })),
-  };
-}
-
-export function basicToSprint(b: any): Sprint {
-  const p = ext(b, EXT.sprintPeriod)?.valuePeriod;
-  return {
-    id: b.id,
-    versionId: b.meta?.versionId,
-    space: b.subject?.reference?.replace(/^Group\//, ""),
-    name: b.code?.text ?? "Sprint",
-    goal: ext(b, EXT.sprintGoal)?.valueString,
-    state: ext(b, EXT.sprintState)?.valueCode ?? "future",
-    start: p?.start,
-    end: p?.end,
-    raw: b,
-  };
-}
-
-export function sprintToBasic(s: Sprint): any {
-  return {
-    resourceType: "Basic",
-    ...(s.id ? { id: s.id } : {}),
-    code: { coding: [{ system: CS_KIND, code: "sprint" }], text: s.name },
-    subject: { reference: `Group/${s.space}` },
-    extension: [
-      ...(s.goal ? [{ url: EXT.sprintGoal, valueString: s.goal }] : []),
-      { url: EXT.sprintState, valueCode: s.state },
-      ...(s.start || s.end ? [{ url: EXT.sprintPeriod, valuePeriod: { ...(s.start ? { start: s.start } : {}), ...(s.end ? { end: s.end } : {}) } }] : []),
-    ],
   };
 }
 

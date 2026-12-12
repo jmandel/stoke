@@ -9,6 +9,8 @@ import { EXT_MENTION } from "../src/blocks/model";
 export interface SearchParamDef { id: string; base: string; code: string; type: string; expression: string; target?: string[]; description: string; component?: { id: string; expression: string }[] }
 export const SEARCH_PARAMS: SearchParamDef[] = [
   { id: "task-sprint", base: "Task", code: "sprint", type: "reference", expression: `Task.extension('${EXT.sprint}').value`, target: ["Basic"], description: "Sprint the issue is planned into" },
+  // Forms belong to a space by useContext (code workflow) -> the space's Group: Questionnaire?space=Group/<id>.
+  { id: "questionnaire-space", base: "Questionnaire", code: "space", type: "reference", expression: "Questionnaire.useContext.value.ofType(Reference)", target: ["Group"], description: "The space a form belongs to (useContext -> Group)" },
   { id: "task-summary", base: "Task", code: "summary", type: "string", expression: "Task.description", description: "Issue summary text" },
   { id: "task-note", base: "Task", code: "text", type: "string", expression: "Task.description | Task.note.text", description: "Summary or description text" },
   { id: "task-label", base: "Task", code: "label", type: "token", expression: `Task.extension('${EXT.label}').value`, description: "Issue label" },
@@ -43,7 +45,6 @@ export const SEARCH_PARAMS: SearchParamDef[] = [
   // done flag of one repeating extension together (in a probe, owner A open + owner B done matched
   // "A done"), so each item carries an index token instead.
   { id: "composition-action-owner-done", base: "Composition", code: "action-owner-done", type: "token", expression: `Composition.extension('${EXT_ACTION}').extension('index').value`, description: "Pages with an action item for this person in this state, in the same item: action-owner-done=<base>/Practitioner/<id>|false (open) or |true (done)" },
-  { id: "basic-sprint-state", base: "Basic", code: "sprint-state", type: "token", expression: `Basic.extension('${EXT.sprintState}').value`, description: "Sprint state (future, active, closed)" },
 ];
 
 export function searchParameter(sp: (typeof SEARCH_PARAMS)[number]) {

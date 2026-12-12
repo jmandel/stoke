@@ -21,7 +21,7 @@
 import { PRIORITIES, CS_STATE, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION, fieldKey, fieldSystem, fieldToken, type FieldDef, type Tracker } from "./model";
 
 export interface QueryContext {
-  me: string; userByName: (s: string) => string | undefined; sprintByName: (s: string) => string | undefined; issueIdByKey: (k: string) => string | undefined;
+  me: string; userByName: (s: string) => string | undefined; issueIdByKey: (k: string) => string | undefined;
   /** Every tracker: `tracker = FHIR`, and the names of states, resolutions, types and fields. */
   trackers: Tracker[];
   /** A space key -> its Group id (`space = FHIRI`). */
@@ -308,12 +308,7 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
       const filter = ids.every(Boolean) ? leafFor("part-of", ids.map((id) => `Task/${id}`)).filter : undefined;
       return { params: neg ? keys.map((k) => ["part-of:Task.identifier:not", k] as [string, string]) : [["part-of:Task.identifier", keys.join(",")]], filter, why: `${c.field} (chained search on the parent's key)` };
     }
-    case "sprint": {
-      const fnv = c.values.length === 1 ? c.values[0].toLowerCase() : "";
-      if (!neg && (fnv === "opensprints()" || fnv === "closedsprints()"))
-        return { params: [["sprint:Basic.sprint-state", fnv === "opensprints()" ? "active,future" : "closed"]], why: `sprint in ${c.values[0]} (chained search)` };
-      return leafFor("sprint", c.values.map((v) => { const id = ctx.sprintByName(v); if (!id) throw new Error(`No sprint named “${v}”`); return `Basic/${id}`; }));
-    }
+    case "sprint": throw new Error("Sprints were removed (Dec 2026); try status, assignee or updated");
     case "commenter":
       if (!eqLike || neg) throw new Error("commenter supports = and IN");
       return { params: [["_has:Communication:part-of:sender", c.values.map(user).join(",")]], why: "commenter (_has reverse chain)" };
@@ -344,7 +339,7 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
       const f = findField(ctx.trackers, c.field);
       if (!f) {
         const custom = [...queryFields(ctx.trackers).keys()];
-        throw new Error(`Unknown field “${c.field}”. Try tracker, space, status, resolution, type, priority, assignee, reporter, commenter, labels, sprint, parent, key, text, summary, created, updated, resolved, due${custom.length ? `, or a tracker's field: ${custom.join(", ")}` : ""}.`);
+        throw new Error(`Unknown field “${c.field}”. Try tracker, space, status, resolution, type, priority, assignee, reporter, commenter, labels, parent, key, text, summary, created, updated, resolved, due${custom.length ? `, or a tracker's field: ${custom.join(", ")}` : ""}.`);
       }
       if (f.type === "markdown") throw new Error(`${f.name} is long text; search it with text ~ "words"`);
       if (missing) throw new Error(`${f.name} IS EMPTY can't be searched (FHIR's :missing can't tell one field's values from another's)`);
@@ -359,7 +354,7 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
 
 export function compileQuery(src: string, ctx: QueryContext): Compiled {
   const { root, order } = parse(src);
-  const SORTS: Record<string, string> = { updated: "_lastUpdated", created: "authored-on", priority: "priority-order", status: "status-order", key: "identifier", summary: "summary", type: "code", due: "due", rank: "rank" };
+  const SORTS: Record<string, string> = { updated: "_lastUpdated", created: "authored-on", priority: "priority-order", status: "status-order", key: "identifier", summary: "summary", type: "code", due: "due" };
   const sort = (order.length ? order : [{ field: "updated", dir: "desc" as const }]).map((o) => {
     const f = SORTS[o.field];
     if (!f) throw new Error(`Can't ORDER BY ${o.field}; try ${Object.keys(SORTS).join(", ")}`);
@@ -424,7 +419,7 @@ export const QUERY_EXAMPLES: { name: string; query: string }[] = [
   { name: "My open issues", query: `assignee = currentUser() AND done = false ORDER BY priority` },
   { name: "Open bugs, highest first", query: `type = Bug AND done = false ORDER BY priority, updated DESC` },
   { name: "In flight", query: `status in ("In Progress", "In Review") ORDER BY updated DESC` },
-  { name: "Unassigned in open sprints", query: `sprint in openSprints() AND assignee is EMPTY AND done = false` },
+  { name: "Open and unassigned", query: `assignee is EMPTY AND done = false ORDER BY updated DESC` },
   { name: "Open SMART Imaging decisions", query: `tracker = SIA AND type = Decision AND done = false ORDER BY key` },
   { name: "SMART Imaging GitHub issues", query: `tracker = SIA AND labels = github` },
   { name: "Proposals in review, or anything mentioning DICOMweb", query: `(tracker = SIA AND status = "In Review") OR text ~ "DICOMweb"` },

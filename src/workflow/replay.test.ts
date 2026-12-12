@@ -5,7 +5,7 @@ import { FHIR_FEEDBACK, HTA } from "./hl7";
 const people: People = { id: (u) => (u?.username ? `jira-${u.username.toLowerCase()}` : undefined), handle: (u) => `jira-${u}`, fallback: "jira-unknown" };
 const md = (s: string | null | undefined) => s ?? "";
 const pl = new Planner(FHIR_FEEDBACK, "tracker-fhir", "FHIR");
-const ctx = { spaceId: "fhiri", trackerId: "tracker-fhir", names: (id: string) => id.replace(/^jira-/, ""), issueIdOf: (k: string) => taskIdOf(k), rank: 1 };
+const ctx = { spaceId: "fhiri", trackerId: "tracker-fhir", names: (id: string) => id.replace(/^jira-/, ""), issueIdOf: (k: string) => taskIdOf(k) };
 const lloyd = { name: "Lloyd McKenzie", username: "lloyd" }, grahame = { name: "Grahame Grieve", username: "grahame" };
 const base = {
   url: "https://jira.hl7.org/browse/FHIR-90001", project: "FHIR", summary: "Clarify Observation.value[x] cardinality", description: "It is unclear.",

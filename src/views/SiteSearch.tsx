@@ -35,14 +35,15 @@ export const issueHit = (i: Issue, q: string): Hit => ({
   kind: "Issues", id: `t-${i.id}`, title: i.summary, hint: i.key, snippet: i.description ? snippet(i.description, q) : undefined, href: `/browse/${i.key}`, done: i.done,
 });
 
-/** Run every search for `q` (at least 2 characters) in parallel; `per` results per kind. */
-export async function searchSite(q: string, per = 6, kinds: HitKind[] = HIT_KINDS): Promise<Hit[]> {
+/** Run every search for `q` (at least 2 characters) in parallel; `per` results per kind; `space` (a Group id) keeps issues and pages to one space. */
+export async function searchSite(q: string, per = 6, kinds: HitKind[] = HIT_KINDS, space?: string): Promise<Hit[]> {
   const v = enc(q.trim());
-  const want = (k: HitKind) => kinds.includes(k);
+  const want = (k: HitKind) => kinds.includes(k) && (!space || k === "Issues" || k === "Pages");
+  const inSpace = (param: string) => (space ? `&${param}=Group/${space}` : "");
   const spaceOfGroup = (ref?: string) => getState().spaces.find((s) => `Group/${s.id}` === ref);
   const [tasks, pages, comments, formsText, formsContent, people] = await Promise.all([
-    want("Issues") ? get(`Task?_text=${v}&_count=${per}&_sort=-_lastUpdated`) : [],
-    want("Pages") ? get(`Composition?_text=${v}&status=final,amended&_count=${per}&_sort=-_lastUpdated`) : [],
+    want("Issues") ? get(`Task?_text=${v}${inSpace("space")}&_count=${per}&_sort=-_lastUpdated&_elements=identifier,extension,status,statusReason,businessStatus,code,description,note,owner`) : [],
+    want("Pages") ? get(`Composition?_text=${v}${inSpace("subject")}&status=final,amended&_count=${per}&_sort=-_lastUpdated&_elements=title,subject,type,category,section,extension`) : [],
     want("Comments") ? get(`Communication?_content=${v}&_count=${per}&_sort=-sent&_include=Communication:part-of`) : [],
     want("Forms") ? get(`Questionnaire?_text=${v}&_count=${per * 2}&_sort=-_lastUpdated`) : [],
     want("Forms") ? get(`Questionnaire?_content=${v}&_count=${per * 2}&_sort=-_lastUpdated`) : [],
@@ -87,14 +88,14 @@ export async function searchSite(q: string, per = 6, kinds: HitKind[] = HIT_KIND
 }
 
 /** searchSite for `q`, debounced; `null` while the first answer is pending. */
-export function useSiteSearch(q: string, per = 6, kinds: HitKind[] = HIT_KINDS): Hit[] | null {
+export function useSiteSearch(q: string, per = 6, kinds: HitKind[] = HIT_KINDS, space?: string): Hit[] | null {
   const [hits, setHits] = useState<Hit[] | null>([]);
-  const key = kinds.join(",");
+  const key = kinds.join(",") + "|" + (space ?? "");
   useEffect(() => {
     const t = q.trim();
     if (t.length < 2) { setHits([]); return; }
     let live = true;
-    const timer = setTimeout(() => { setHits((h) => (h?.length ? h : null)); searchSite(t, per, kinds).then((x) => live && setHits(x)); }, 180);
+    const timer = setTimeout(() => { setHits((h) => (h?.length ? h : null)); searchSite(t, per, kinds, space).then((x) => live && setHits(x), () => live && setHits([])); }, 150);
     return () => { live = false; clearTimeout(timer); };
   }, [q, per, key]);
   return hits;

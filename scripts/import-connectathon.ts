@@ -242,7 +242,7 @@ for (const e of exampleParticipation()) responses.push(example(siaQPart, e));
 const SIA_TRACKER = "tracker-sia";
 const issues: Issue[] = [];
 const issue = (n: number, f: Partial<Issue> & { summary: string; description: string; type: string; status: string; source?: string }): Issue => ({
-  id: `sia-${n}`, key: `SIA-${n}`, tracker: SIA_TRACKER, space: SIA_TRACK, done: false, priority: "urgent", labels: [], fields: {}, links: [], rank: n,
+  id: `sia-${n}`, key: `SIA-${n}`, tracker: SIA_TRACKER, space: SIA_TRACK, done: false, priority: "urgent", labels: [], fields: {}, links: [],
   created: `${IMPORTED}T00:00:00Z`, updated: `${IMPORTED}T00:00:00Z`, reporter: IMPORTER, modifiedBy: IMPORTER, ...f,
 });
 const gh: any[] = smart.openTechnicalIssues?.github || [];

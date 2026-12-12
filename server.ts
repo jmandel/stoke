@@ -4,7 +4,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import index from "./index.html";
 import {
   CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, TRACKERS_QUERY, basicToTracker, groupToSpace, issueToTask, joinTrackers, startState,
-  taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
+  practitionerToUser, taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
 } from "./src/model";
 import { workflowServer } from "./src/workflow/server";
 import { EXT_FORM, isPublic, ownerOf, versionNumber } from "./src/forms/model";
@@ -30,6 +30,7 @@ import { stampNarrative } from "./src/narrative";
 import { countingFetch, noteCache, opsMetrics, routeKey, serverTiming, track, type ReqClass } from "./src/opsMetrics";
 import { pageStamper, compositionMarkdown } from "./src/blocks/stamp";
 import { renderBlocks } from "./src/blocks/render";
+import { outlineService } from "./src/wiki/outlineServer";
 import { spacesFromGroups, type IO } from "./src/blocks/resolve";
 import { actionsOf, tickInMarkdown } from "./src/blocks/checklist";
 import { renameRefs } from "./src/blocks/model";
@@ -178,7 +179,7 @@ async function upstream(method: string, path: string, body?: any) {
 //  - Communications (comments, on any resource): only the sender may edit or delete one,
 //    except that deleting the resource a comment is on deletes it in the same transaction.
 //    Nobody comments here on an issue of a read-only tracker (discuss it where it lives).
-//  - Basic: sprints are open to everyone; saved filters only to their author. Trackers: any
+//  - Basic: saved filters only to their author (sprints are gone: an old one may only be deleted). Trackers: any
 //    account may create one (a new key prefix, counter 0, not read-only, with states, resolutions
 //    and types) and change its name, description, workflow, types and fields; its key, counter,
 //    source and read-only flag never change through the proxy, a read-only tracker not at all, and
@@ -409,14 +410,11 @@ async function createIssueFrom(qr: any, qrRef: string, form: any, who: string | 
   if (!trackerId) throw new Denied(422, `The form creates issues in space ${key}, which uses no tracker`, "invalid");
   const tr = await workflows.loadTracker(trackerId);
   const issueKey = await mintKey(trackerId, extra);
-  // New issues go to the bottom of the backlog.
-  const top = (await read(`Task?space=Group/${g.id}&_sort=-rank&_count=1&_elements=extension`))?.entry?.[0]?.resource;
-  const rank = (top?.extension?.find((e: any) => e.url === EXT.rank)?.valueDecimal ?? 0) + 1;
   const now = new Date().toISOString();
   const type = typeFromAnswer(x.type, tr.types) ?? tr.types.find((t) => t.pickable)?.code ?? tr.types[0].code;
   const issue: Issue = {
     id: "", key: issueKey, tracker: tr.id, space: g.id, summary: x.summary, description: x.description, type, status: startState(tr),
-    done: false, priority: x.priority ?? "urgent", labels: x.labels, fields: {}, links: [], rank, created: now, updated: now, reporter: who, modifiedBy: who,
+    done: false, priority: x.priority ?? "urgent", labels: x.labels, fields: {}, links: [], created: now, updated: now, reporter: who, modifiedBy: who,
   };
   const task = issueToTask(issue, tr);
   delete task.id;
@@ -524,8 +522,8 @@ const RULES: Record<string, Rule> = {
   },
   async Basic(w, who) {
     const r = w.resource, cur = w.current;
-    // Every version involved must be a sprint, a filter or a tracker: a Basic of no kind (the stored
-    // SubscriptionTopic Basics, say) can't be overwritten by a sprint.
+    // Every version involved must be a filter, a tracker, a workflow or a field set: a Basic of no kind
+    // (the stored SubscriptionTopic Basics, say) can't be overwritten.
     const kinds = new Set([r, cur].filter(Boolean).map(kindOf));
     if (kinds.has("workflow") || kinds.has("field-set")) {
       if (kinds.size > 1) throw new Denied(403, "A workflow or field set cannot become another kind of Basic");
@@ -559,8 +557,8 @@ const RULES: Record<string, Rule> = {
       const author = refId(cur?.author?.reference, "Practitioner");
       if (cur && author !== who) throw new Denied(403, `Only the owner of a saved filter can change it (it belongs to ${author ?? "nobody"})`);
       if (r) r.author = { reference: `Practitioner/${who}` };
-    } else if (!(kinds.size === 1 && kinds.has("sprint"))) {
-      throw new Denied(403, `Basic resources must be a sprint, a saved filter, a tracker, a workflow or a field set (code ${CS_KIND}|sprint, |filter, |tracker, |workflow or |field-set)`);
+    } else if (!(kinds.size === 1 && kinds.has("sprint") && w.method === "DELETE")) {
+      throw new Denied(403, `Basic resources must be a saved filter, a tracker, a workflow or a field set (code ${CS_KIND}|filter, |tracker, |workflow or |field-set); sprints were removed`);
     }
   },
   async Group(w) {
@@ -1025,6 +1023,7 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   // The read cache forgets what this transaction may have changed before anyone hears back (read-your-writes).
   cache.wroteResources(cacheWrites(sent, res, checked));
   live.committed(sent, res, p); // live events: the one emit site, after the transaction succeeded
+  outlineCommitted(sent, res);
   if (single) primeCurrent(res.entry?.[0]?.resource);
   for (const w of writes) if (w.type === "Binary" && w.method === "DELETE") binary.expunge(w.id!); // an undone upload leaves no bytes behind
   if (!single) {
@@ -1040,6 +1039,57 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   const body = e.resource ?? e.response?.outcome ?? null;
   const status = parseInt(e.response?.status) || 200;
   return fhirResponse(body, status === 204 && body ? 200 : status, headers);
+}
+
+/** Page outlines per space (GET Group/<id>/$outline), kept from the pages this proxy writes. */
+const outline = outlineService({ upstream: UPSTREAM });
+/**
+ * Everyone's name, login and avatar for the shell (GET Practitioner/$directory): about 2,000 accounts
+ * on a mirrored server are two HAPI pages and 2 MB of JSON, so the proxy keeps the short form in
+ * memory (dropped when an account is written here; re-read after DIRECTORY_MS for imports around it).
+ */
+const DIRECTORY_MS = 5 * 60_000;
+/** The last answer (served while a newer one is read) and the read in flight. */
+let directory: { json?: string; at: number; pending?: Promise<string> } | undefined;
+function directoryJson(): Promise<string> {
+  const fresh = directory?.json !== undefined && Date.now() - directory.at < DIRECTORY_MS;
+  if (fresh) return Promise.resolve(directory!.json!);
+  if (!directory?.pending) {
+    const pending = (async () => {
+      const out: any[] = [];
+      let path: string | undefined = "Practitioner?_count=1000&_elements=name,photo,extension,telecom";
+      while (path) {
+        const r = await fetch(`${UPSTREAM}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
+        if (!r.ok) throw new Error(`HAPI ${r.status}`);
+        const b: any = await r.json();
+        out.push(...(b.entry || []).map((e: any) => practitionerToUser(e.resource)));
+        const next = b.link?.find((l: any) => l.relation === "next")?.url;
+        path = next ? next.replace(/^.*?\/fhir\/?/, "") : undefined;
+      }
+      return JSON.stringify(out);
+    })();
+    const prev = directory?.json;
+    directory = { json: prev, at: directory?.at ?? 0, pending };
+    pending.then((json) => { directory = { json, at: Date.now() }; }, () => { directory = prev ? { json: prev, at: Date.now() } : undefined; });
+  }
+  // A stale answer now beats a fresh one later; the first one has to wait.
+  return directory.json !== undefined ? Promise.resolve(directory.json) : directory.pending!;
+}
+
+/** After a commit: the Compositions it wrote (with the ids HAPI gave) and deleted, for the outlines. A patch is re-read. */
+function outlineCommitted(tx: any, res: any) {
+  const written: any[] = [], deleted: string[] = [];
+  if ((tx.entry || []).some((e: any) => /^Practitioner\b/.test(String(e.request?.url ?? ""))) && directory) directory.at = 0; // re-read on the next ask
+  (tx.entry || []).forEach((e: any, k: number) => {
+    const m = /^Composition(?:\/([A-Za-z0-9.-]+))?$/.exec(String(e.request?.url ?? "").split("?")[0]);
+    if (!m) return;
+    const id = /Composition\/([^/]+)\/_history\//.exec(res?.entry?.[k]?.response?.location ?? "")?.[1] ?? m[1];
+    if (!id) return;
+    if (e.request.method === "DELETE") deleted.push(id);
+    else if (e.resource?.resourceType === "Composition" && e.request.method !== "PATCH") written.push({ ...e.resource, id });
+    else readCached(`Composition/${id}`, true).then((c) => c && outline.committed([c], []), () => {});
+  });
+  if (written.length || deleted.length) outline.committed(written, deleted);
 }
 
 /**
@@ -1396,6 +1446,20 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       if (e instanceof Denied) return refuse(e.status, e.code, e.message);
       console.error("$populate failed:", (e as Error)?.message);
       return refuse(500, "exception", "The form could not be pre-filled");
+    }
+  }
+  if (req.method === "GET" && url.pathname.replace(/^\/fhir\/?/, "") === "Practitioner/$directory") {
+    try { return fhirResponse(await directoryJson(), 200, new Headers({ "content-type": "application/json", "cache-control": "no-cache" })); } catch (e) {
+      console.error("$directory failed:", (e as Error)?.message);
+      return refuse(503, "transient", "The account list could not be read");
+    }
+  }
+  // A space's page outline (src/wiki/outlineServer.ts): every page's title and place, from memory.
+  const outlineOp = req.method === "GET" && /^Group\/([A-Za-z0-9.-]{1,64})\/\$outline$/.exec(url.pathname.replace(/^\/fhir\/?/, ""));
+  if (outlineOp) {
+    try { return fhirResponse(await outline.json(outlineOp[1]), 200, new Headers({ "content-type": "application/json", "cache-control": "no-cache" })); } catch (e) {
+      console.error("$outline failed:", (e as Error)?.message);
+      return refuse(503, "transient", "The page outline could not be read");
     }
   }
   // Page blocks: $render (read-only, GET or POST) answers here; $tick and $rename are writes, below.

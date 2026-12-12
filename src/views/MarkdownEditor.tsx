@@ -73,7 +73,7 @@ export function MarkdownEditor({ value, onChange, onSubmit, onCancel, space, pla
     const issues = Object.values(data).flatMap((d) => [...d.issues.values()]);
     return issues
       .filter((i) => !trigger.q || i.key.toLowerCase().includes(trigger.q) || i.summary.toLowerCase().includes(trigger.q))
-      .sort((a, b) => Number(a.space !== spaceId) - Number(b.space !== spaceId) || Number(!a.key.toLowerCase().startsWith(trigger.q)) - Number(!b.key.toLowerCase().startsWith(trigger.q)) || b.rank - a.rank)
+      .sort((a, b) => Number(a.space !== spaceId) - Number(b.space !== spaceId) || Number(!a.key.toLowerCase().startsWith(trigger.q)) - Number(!b.key.toLowerCase().startsWith(trigger.q)) || b.updated.localeCompare(a.updated))
       .slice(0, 8)
       .map((i) => ({ insert: `${i.key} `, node: <><TypeIcon type={i.type} tracker={i.tracker} /> <b className="mono">{i.key}</b> <span className="ellipsis">{i.summary}</span></> }));
   }, [trigger, dismissed, users, data, spaceId]);

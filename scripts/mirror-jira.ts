@@ -230,7 +230,7 @@ async function divergedSince(taskId: string, since: string): Promise<string | un
 
 const problemCounts = new Map<string, number>();
 const note = (p: string) => { const k = p.replace(/\b[A-Z]+-\d+\b/g, "<key>"); problemCounts.set(k, (problemCounts.get(k) ?? 0) + 1); };
-interface Job { project: string; pl: Planner; f: Facts; plan: Plan; from?: any; space: any; rank: number }
+interface Job { project: string; pl: Planner; f: Facts; plan: Plan; from?: any; space: any }
 const jobs: Job[] = [];
 const dupDropped: string[] = [];
 const diverged: string[] = [];
@@ -252,7 +252,7 @@ for (const p of projects) {
     }
     const plan = planIssue(pl, f, refresh ? { from: taskToIssue(cur), since: st.lastEdited } : {});
     plan.problems.forEach(note);
-    jobs.push({ project: p, pl, f, plan, from: refresh ? cur : undefined, space: spaceOf(f), rank: byNum(f.key) });
+    jobs.push({ project: p, pl, f, plan, from: refresh ? cur : undefined, space: spaceOf(f) });
   }
 }
 console.log(`${jobs.length} issues to write, ${unchanged} unchanged, ${diverged.length} changed in Stoke since their import (left alone), ${newPeople.size} new accounts; planned in ${Date.now() - t0} ms`);
@@ -331,7 +331,7 @@ async function bulk() {
   };
   let n = 0;
   for (const j of jobs) {
-    const sim: Simulated = simulate(j.pl, j.plan, { spaceId: j.space.id, trackerId: j.pl.tracker.id, names: (id) => nameOf.get(id) ?? id, issueIdOf, rank: j.rank }, TODAY, j.from);
+    const sim: Simulated = simulate(j.pl, j.plan, { spaceId: j.space.id, trackerId: j.pl.tracker.id, names: (id) => nameOf.get(id) ?? id, issueIdOf }, TODAY, j.from);
     sim.problems.filter((p) => !j.plan.problems.includes(p)).forEach(note);
     tally(j.f, sim.result);
     if (!sim.task) continue;
@@ -415,7 +415,7 @@ async function replay() {
     try {
       const r = await api("POST", "Task/$create", step.who, step.time, params({
         tracker: j.pl.tracker.key, space: j.space.identifier.find((i: any) => i.system === SYS_SPACE_KEY).value, transition: step.transition,
-        key: j.f.key, id: j.f.taskId, recordId: step.recordId, issue: draftTaskOf(j.f, { rank: j.rank }, TODAY), questionnaireResponse: responseOf(j.pl, step),
+        key: j.f.key, id: j.f.taskId, recordId: step.recordId, issue: draftTaskOf(j.f, {}, TODAY), questionnaireResponse: responseOf(j.pl, step),
       }));
       state.set(j.f.taskId, { task: r.body });
       written += 2;

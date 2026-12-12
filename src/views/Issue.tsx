@@ -12,6 +12,7 @@ import {
   fmtDate, timeAgo, useUserOptions,
 } from "../ui";
 import { epicColor } from "./common";
+import { IssueList } from "./IssueList";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { IssueQuickBar, useIsPhone } from "./IssueQuickBar";
 import { Activity } from "./kit/Activity";
@@ -79,12 +80,10 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const [detailsOpen, setDetailsOpen] = useState(false); // phones collapse Details; wider screens always show it
   const all = data ? [...data.issues.values()] : [];
   // Sub-tasks hang off a standard issue; other issues off an epic.
-  const parentOptions = all.filter((x) => x.id !== i.id && x.parent !== i.id && (i.type === "subtask" ? x.type !== "epic" && x.type !== "subtask" : x.type === "epic")).sort((a, b) => b.rank - a.rank);
+  const parentOptions = all.filter((x) => x.id !== i.id && x.parent !== i.id && (i.type === "subtask" ? x.type !== "epic" && x.type !== "subtask" : x.type === "epic")).sort((a, b) => b.updated.localeCompare(a.updated));
   const parent = i.parent ? data?.issues.get(i.parent) : undefined;
   const grandparent = parent?.parent ? data?.issues.get(parent.parent) : undefined;
-  const children = all.filter((x) => x.parent === i.id).sort((a, b) => a.rank - b.rank);
   const allLabels = [...new Set(all.flatMap((x) => x.labels))].sort();
-  const sprints = (data?.sprints ?? []).filter((s) => s.state !== "closed" || s.id === i.sprint);
   const cancelled = i.done && tr?.resolutions.find((r) => r.code === i.resolution)?.taskStatus === "cancelled";
   const category = stateOf(tr, i.status)?.category ?? "new";
   // The workflow's transitions from here: named buttons in the header, and the status menu.
@@ -119,21 +118,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
           <h3 className="section-h">Description <BlameLine e={hb.blame.get("description")} changed={hb.changed.has("description")} /> <EditingMarker subject={`Task/${i.id}`} space={space?.key} section="description" /></h3>
           <Description issue={i} writable={writable} onSave={(v) => save({ description: v })} />
 
-          {(children.length > 0 || i.type === "epic") && (
-            <>
-              <h3 className="section-h">{i.type === "epic" ? "Child issues" : "Sub-tasks"} <span className="muted small">{children.filter((c) => c.done).length} of {children.length} done</span></h3>
-              {children.length > 0 && <div className="progress big"><div style={{ width: `${(children.filter((c) => c.done).length / children.length) * 100}%` }} /></div>}
-              <div className="child-list">
-                {children.map((c) => (
-                  <div key={c.id} className="child-row" onClick={() => setQuery("selectedIssue", c.key, false)}>
-                    <TypeIcon type={c.type} tracker={c.tracker} /> <span className={`mono small ${c.done ? "struck" : ""}`}>{c.key}</span>
-                    <span className="ellipsis grow">{c.summary}</span>
-                    <PriorityIcon p={c.priority} /><Avatar id={c.assignee} size={20} /><StatusLozenge issue={c} />
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
+          <IssueList scope={`parent = ${i.key}`} terms="ORDER BY created ASC" compact={{ title: i.type === "epic" ? "Child issues" : "Sub-tasks", size: 20, empty: "None yet.", hideEmpty: i.type !== "epic" }} columns={["type", "key", "summary", "priority", "assignee", "status"]} />
 
           <LinkedItems target={`Task/${i.id}`} self={i} writable={writable} />
           <Activity kind={ISSUE_KIND} target={`Task/${i.id}`} version={i.versionId} space={space?.key} writable={writable} lastSeen={hb.lastSeen}
@@ -184,11 +169,6 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
               </Field>
             )}
             {i.type !== "epic" && tr && <>
-            <Field label="Sprint" {...fb("sprint")}>
-              <Picker options={[{ value: undefined, label: "None (backlog)" }, ...sprints.map((s) => ({ value: s.id as string | undefined, label: s.name, hint: s.state }))]} value={i.sprint} onPick={(v) => save({ sprint: v })} className="field-btn">
-                {sprints.find((s) => s.id === i.sprint)?.name ?? <span className="muted">None</span>}
-              </Picker>
-            </Field>
             <Field label="Story points" {...fb("points")}>
               <Picker options={[0, 1, 2, 3, 5, 8, 13, 21].map((n) => ({ value: n as number | undefined, label: String(n) })).concat({ value: undefined, label: "None" })} value={i.points} onPick={(v) => save({ points: v })} search={false} className="field-btn" width={160}>
                 {i.points != null ? <span className="points">{i.points}</span> : <span className="muted">None</span>}
@@ -324,7 +304,7 @@ function AddChild({ issue }: { issue: Issue }) {
   if (!tr || !spaceKey) return null;
   if (!open) return <button className="btn btn-sm" onClick={() => setOpen(true)}><Icon name="plus" size={12} /> {epic ? "Add child issue" : "Create sub-task"}</button>;
   const fields: Partial<Issue> = epic ? { parent: issue.id }
-    : { parent: issue.id, ...(tr.types.some((t) => t.code === "subtask") ? { type: "subtask" } : {}), sprint: issue.sprint };
+    : { parent: issue.id, ...(tr.types.some((t) => t.code === "subtask") ? { type: "subtask" } : {}) };
   return (
     <input autoFocus className="input" placeholder={`${epic ? "Child issue" : "Sub-task"} summary, ↵ to create`} value={v} readOnly={busy} onChange={(e) => setV(e.target.value)} onBlur={() => !v && setOpen(false)}
       onKeyDown={async (e) => {
@@ -343,7 +323,7 @@ function LinkIssue({ issue }: { issue: Issue }) {
   const data = useStore((s) => spaceData(s, issue.space));
   const [type, setType] = useState<IssueLink["type"]>("relates to");
   const [open, setOpen] = useState(false);
-  const options = data ? [...data.issues.values()].filter((x) => x.id !== issue.id).sort((a, b) => b.rank - a.rank).map((x) => ({ value: x.id, label: x.summary, hint: x.key, icon: <TypeIcon type={x.type} tracker={x.tracker} /> })) : [];
+  const options = data ? [...data.issues.values()].filter((x) => x.id !== issue.id).sort((a, b) => b.updated.localeCompare(a.updated)).map((x) => ({ value: x.id, label: x.summary, hint: x.key, icon: <TypeIcon type={x.type} tracker={x.tracker} /> })) : [];
   // The link type only shows once you start linking: "This issue [blocks ▾] [Choose an issue]".
   if (!open) return <button className="btn btn-sm" onClick={() => setOpen(true)}><Icon name="link" size={12} /> Link issue</button>;
   return (

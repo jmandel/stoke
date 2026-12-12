@@ -11,18 +11,16 @@ import { setPresenceIdentity, useHere } from "./live/presenceClient";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, TypeIcon, useUserOptions } from "./ui";
 import { MenuButton, type MenuItem } from "./views/kit/Menu";
 import { setShowFhir, showFhir, useShowFhir } from "./settings";
-import { Board } from "./views/Board";
-import { Backlog } from "./views/Backlog";
 import { SearchView } from "./views/Search";
-import { TrackerList } from "./views/TrackerList";
+import { TrackerPage } from "./views/TrackerPage";
+import { IssueList, searchUrl, useSavedSearches, deleteSavedSearch, type SavedSearch } from "./views/IssueList";
 import { IssueModal, IssuePage } from "./views/Issue";
 import { TransitionDialogHost } from "./views/TransitionDialog";
 import { WorkflowPage, WorkflowsPage } from "./views/WorkflowPage";
 import { FormFill } from "./forms/Fill";
-import { Reports } from "./views/Reports";
 import { Home, Inbox } from "./views/Home";
-import { TRACKER_VIEWS, spaceHome, spaceSections, spaceTabUrl, trackerUrl, type TrackerView } from "./views/common";
-import { PageTree } from "./wiki/PageTree";
+import { spaceHome, spaceSections, spaceTabUrl, trackerUrl } from "./views/common";
+import { PageTrail } from "./wiki/outline";
 import { FhirPage } from "./views/FhirPage";
 import { About } from "./views/About";
 import { HelpPages } from "./blocks/HelpPage";
@@ -30,7 +28,7 @@ import { SpaceOverview } from "./views/Overview";
 import { MarkdownEditor } from "./views/MarkdownEditor";
 import { TokensPage } from "./agent/TokensPage";
 import { FormFillPage, FormPage, ResponsePage, SpaceForms, spaceFormsUrl } from "./forms/pages";
-import { HIT_KINDS, HitRow, issueHit, useSiteSearch } from "./views/SiteSearch";
+import { Find } from "./views/Find";
 import { eventSpaceOf, kindOfSpace, tracksOfEvent } from "./connectathon/data";
 import { isTrackApp } from "./connectathon/ui";
 import { TrackParticipants } from "./connectathon/TrackViews";
@@ -70,29 +68,25 @@ function App() {
     return () => window.removeEventListener("stoke:create", on);
   }, []);
 
-  useEffect(() => { loadAuth().then(loadBase).catch((e) => toast(`Could not reach ${showFhir() ? "the FHIR server" : "the server"}: ${e.message}`, "error")); }, []);
+  useEffect(() => { loadAuth(); loadBase().catch((e) => toast(`Could not reach ${showFhir() ? "the FHIR server" : "the server"}: ${e.message}`, "error")); }, []);
 
-  // Pages mode: /s/<KEY> (overview), /s/<KEY>/forms, /s/<KEY>/pages, /s/<KEY>/participants (tracks).
+  // Pages mode: /s/<KEY> (the space's home, with its issues), /s/<KEY>/forms, /s/<KEY>/pages, /s/<KEY>/participants (tracks).
   const spaceForms = match("/s/:key/forms", path);
   const spacePages = match("/s/:key/pages", path);
   const overview = match("/s/:key", path);
   const proj = spaceForms ?? spacePages ?? match("/s/:key/:app", path) ?? overview;
-  // Issues mode: /t/<KEY> (List), /t/<KEY>/board|backlog|reports, each with ?space=<KEY>.
-  const trackerView = match("/t/:key/:view", path);
-  const trackerHome = match("/t/:key", path);
-  const trackerKey = (trackerView ?? trackerHome)?.key;
-  const view: TrackerView | undefined = trackerHome ? "list" : TRACKER_VIEWS.find((v) => v.id === trackerView?.view && v.id !== "list")?.id;
+  // Issues mode: /t/<KEY> (the tracker and its issues; ?space=<KEY> to start narrowed to a space).
+  const trackerKey = match("/t/:key", path)?.key;
   const spaceFilter = trackerKey ? query.get("space") ?? undefined : undefined;
   // A form's fill page is what people are sent as a link: no sidebar, so it reads as a page of its own.
   const fillPage = match("/forms/:id/fill", path);
   // The page editor gets the whole frame (no sidebar), so Write and Preview fit side by side.
   const focused = Boolean(fillPage || match("/pages/:id/edit", path));
   const spaceKey = proj?.key;
-  // Old URLs (/p/<KEY>/…, a space's /issues views and /reports, aliases) go to the matching page.
+  // Old URLs (/p/<KEY>/…, a space's /issues views and /reports, boards, aliases) go to the matching page.
   const redirect = useStore((s) => (s.spacesLoaded ? canonicalUrl(path, query) : undefined));
   useEffect(() => { if (redirect) navigate(redirect, true); }, [redirect]);
   useEffect(() => setNavOpen(false), [path]);
-  useEffect(() => { if (spaceKey && loaded) loadSpace(spaceKey); }, [spaceKey, loaded]);
 
   // The mode: the URL's, else the one you were in.
   const urlMode = modeOf(path);
@@ -110,30 +104,14 @@ function App() {
   const pageTracker = useStore((s) => s.pageTracker);
   const sideKey = spaceKey ?? pageSpace;
   const sideTracker = trackerKey ?? pageTracker;
-  // The issues on screen: a tracker view's scope; on an issue page or an open issue, its space's; on a space page, the space's.
   const issueKey = match("/browse/:key", path)?.key ?? query.get("selectedIssue") ?? undefined;
-  const issueSpaceId = useStore((s) => (issueKey ? findIssueByKey(issueKey)?.space : undefined));
-  const trackerId = useStore((s) => (trackerKey ? trackerByKey(trackerKey, s)?.id : undefined));
-  const filterSpaceId = useStore((s) => spaceByKey(spaceFilter, s)?.id);
-  const onSpaceId = useStore((s) => spaceByKey(spaceKey, s)?.id) ?? issueSpaceId;
-  const liveScope = useMemo<Scope | undefined>(() => (trackerKey ? (trackerId ? { tracker: trackerId, space: filterSpaceId } : undefined) : onSpaceId ? { space: onSpaceId } : undefined), [trackerKey, trackerId, filterSpaceId, onSpaceId]);
-  const liveScopeKey = liveScope ? scopeKey(liveScope) : "";
-  // The spaces whose activity that scope needs: its space, or every space using its tracker.
-  const liveSpaces = useStore((s) => (liveScope?.space ? [spaceById(liveScope.space, s)?.key] : liveScope?.tracker ? trackerSpaces(liveScope.tracker, s).map((p) => p.key) : []).filter(Boolean).join(","));
-  // Refetch on a live notification (src/live/client.ts), polling only while the stream is down.
   const me = useStore((s) => s.me);
   const liveOn = useStore((s) => s.live);
   useEffect(() => { setLiveIdentity(me); setLiveEnabled(liveOn); setPresenceIdentity(me, liveOn); }, [me, liveOn]);
   // Presence: on a space page the tab is "in" the space (its Group); object pages say more (DetailLayout).
   const spaceGroup = useStore((s) => (spaceKey ? s.spaces.find((p) => p.key === spaceKey)?.id : undefined));
   useHere(spaceGroup ? `Group/${spaceGroup}` : undefined, spaceKey, 0);
-  const refetch = () => { if (liveScope) pollScope(liveScope).catch(() => {}); };
-  // Boards and lists show issues and sprints: comments and form changes need no refetch here.
-  useLive({ space: liveSpaces || undefined }, (n) => { if (n.slot === "gap" || n.focus.some((f) => /^(Task|Basic)\//.test(f))) refetch(); }, refetch);
   const spaceMissing = useStore((s) => Boolean(spaceKey && s.spacesLoaded && !s.spaces.some((p) => p.key === spaceKey)));
-  const spaceError = useStore((s) => spaceDataOf(s, spaceKey)?.error);
-  const trackerMissing = useStore((s) => Boolean(trackerKey && s.spacesLoaded && !trackerByKey(trackerKey, s)));
-  const scopeError = useStore((s) => (trackerKey && liveScopeKey ? s.data[liveScopeKey]?.error : undefined));
 
   // Create follows the mode: Issues puts a new issue in the tracker (and space) on screen, Pages a new page in the space.
   const createTracker = mode === "issues" ? sideTracker : undefined;
@@ -149,12 +127,10 @@ function App() {
       else if (e.key === "/") { e.preventDefault(); setPaletteOpen(true); }
       else if (e.key === "?") setHelp(true);
       else if (e.key === "[") window.dispatchEvent(new Event("stoke:toggle-sidebar"));
-      else if (trackerKey && e.key === "b") navigate(trackerUrl(trackerKey, "board", spaceFilter));
-      else if (trackerKey && e.key === "l") navigate(trackerUrl(trackerKey, "backlog", spaceFilter));
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [trackerKey, spaceFilter]);
+  }, []);
 
   /** The switch: back to where you were in that mode; the first time, somewhere that fits what is on screen. */
   const switchMode = (m: Mode) => {
@@ -167,7 +143,7 @@ function App() {
     if (m === "issues") {
       const sp = spaceByKey(sideKey, s);
       const t = (sp && spaceTrackers(sp, s)[0]) ?? s.trackers[0];
-      if (t) navigate(trackerUrl(t.key, "list", sp && sp.trackers.includes(t.id) ? sp.key : undefined));
+      if (t) navigate(trackerUrl(t.key, sp && sp.trackers.includes(t.id) ? sp.key : undefined));
     } else {
       const sp = spaceFilter ?? pageSpace;
       navigate(sp ? spaceHome(sp) : "/");
@@ -185,12 +161,7 @@ function App() {
   else if (path === "/inbox") page = <Inbox />;
   else if (match("/browse/:key", path)) page = <IssuePage issueKey={match("/browse/:key", path)!.key} />;
   else if (path === "/issues") page = <SearchView />;
-  else if (trackerKey && trackerMissing) page = <div className="empty-state"><h2>No tracker {trackerKey}</h2><Link to="/">Go home</Link></div>;
-  else if (trackerKey && scopeError) page = <div className="empty-state"><h2>Could not load {trackerKey}</h2><p className="muted">{scopeError}</p><button className="btn" onClick={() => liveScope && loadScope(liveScope, true)}>Try again</button></div>;
-  else if (trackerKey && view === "list") page = <TrackerList trackerKey={trackerKey} spaceKey={spaceFilter} />;
-  else if (trackerKey && view === "board") page = <Board trackerKey={trackerKey} spaceKey={spaceFilter} />;
-  else if (trackerKey && view === "backlog") page = <Backlog trackerKey={trackerKey} spaceKey={spaceFilter} />;
-  else if (trackerKey && view === "reports") page = <Reports trackerKey={trackerKey} spaceKey={spaceFilter} />;
+  else if (trackerKey) page = <TrackerPage trackerKey={trackerKey} />;
   else if (path === "/workflows") page = <WorkflowsPage />;
   else if (match("/workflows/:key", path)) page = <WorkflowPage workflowKey={match("/workflows/:key", path)!.key} />;
   else if (path === "/fhir") page = <FhirPage />;
@@ -203,14 +174,13 @@ function App() {
   else if (match("/pages/:id/edit", path)) page = <PageEditor id={match("/pages/:id/edit", path)!.id} />;
   else if (match("/pages/:id", path)) page = <PageView id={match("/pages/:id", path)!.id} />;
   else if (proj && spaceMissing) page = <div className="empty-state"><h2>Space {proj.key} not found</h2><p className="muted">No space has that key.</p><Link to="/">See all spaces</Link></div>;
-  else if (proj && spaceError) page = <div className="empty-state"><h2>Could not load {proj.key}</h2><p className="muted">{spaceError}</p><button className="btn" onClick={() => loadSpace(proj.key, true)}>Try again</button></div>;
   else if (overview) page = <SpaceOverview spaceKey={overview.key} />;
   else if (spaceForms) page = <SpaceForms spaceKey={spaceForms.key} />;
   else if (spacePages) page = <SpacePages spaceKey={spacePages.key} />;
   else if (trackApp && trackSpace) page = <TrackParticipants space={trackSpace} />;
   else page = <div className="empty-state"><h2>Page not found</h2><Link to="/">Go home</Link></div>;
 
-  const nav = { mode, path, spaceKey: sideKey, trackerKey: sideTracker, view, spaceFilter, pageId: match("/pages/:id", path)?.id };
+  const nav = { mode, path, spaceKey: sideKey, trackerKey: sideTracker, pageId: match("/pages/:id", path)?.id };
   return (
     <div className="app">
       <TopBar mode={mode} onMode={switchMode} onCreate={(k) => openCreate(k, createSpace, createTracker)} createSignal={createMenu} onSearch={() => setPaletteOpen(true)} onHelp={() => setHelp(true)} onMenu={() => setNavOpen(true)} />
@@ -221,7 +191,7 @@ function App() {
       {navOpen && <NavDrawer {...nav} onMode={switchMode} onClose={() => setNavOpen(false)} />}
       {selected && <IssueModal issueKey={selected} />}
       {creating && <CreateDialog kind={creating.kind} space={creating.space} tracker={creating.tracker} onClose={() => setCreating(null)} />}
-      {paletteOpen && <Palette onClose={() => setPaletteOpen(false)} onCreate={() => { setPaletteOpen(false); openCreate("issue", createSpace, createTracker); }} />}
+      {paletteOpen && <Find spaceKey={sideKey ?? spaceFilter} onClose={() => setPaletteOpen(false)} onCreate={() => { setPaletteOpen(false); openCreate("issue", createSpace, createTracker); }} />}
       {help && <Shortcuts onClose={() => setHelp(false)} />}
       {accountPrompt && <AccountChooser />}
       <TransitionDialogHost />
@@ -293,27 +263,17 @@ export const GithubMark = () => (
 );
 
 /**
- * Where an old or partial URL should go: /p/<KEY>/<view> (before spaces) and a space's Issues views
- * (/s/<KEY>/issues/…, /s/<KEY>/reports, before Issues mode) go to its first tracker's view narrowed to
- * the space; /t/<KEY>/list to /t/<KEY>; form and page aliases to their short URLs; /fhir-console to /fhir.
+ * Where an old or partial URL should go: a space's old Issues views (/s/<KEY>/issues…, /s/<KEY>/reports,
+ * /p/<KEY>/…: boards, backlogs and reports are gone) go to the space's home, which lists its issues;
+ * old tracker views (/t/<KEY>/board…) to the tracker; form and page aliases to their short URLs;
+ * /fhir-console to /fhir.
  */
 function canonicalUrl(path: string, query: URLSearchParams): string | undefined {
-  const s = getState();
   if (path === "/fhir-console") return "/fhir";
-  const toTracker = (key: string, view: TrackerView) => {
-    const sp = spaceByKey(key, s);
-    if (!sp) return spaceHome(key);
-    const t = trackerByKey(query.get("tracker") ?? "", s) ?? spaceTrackers(sp, s)[0];
-    return t ? trackerUrl(t.key, view, sp.key) : spaceHome(key);
-  };
-  const old = match("/p/:key/:view", path) ?? match("/p/:key", path);
-  if (old) return toTracker(old.key, ({ backlog: "backlog", issues: "list", reports: "reports" } as Record<string, TrackerView>)[old.view] ?? "board");
-  const issues = match("/s/:key/issues/:view", path) ?? match("/s/:key/issues", path);
-  if (issues) return toTracker(issues.key, TRACKER_VIEWS.find((v) => v.id === issues.view)?.id ?? "list");
-  const reports = match("/s/:key/reports", path);
-  if (reports) return toTracker(reports.key, "reports");
-  const list = match("/t/:key/list", path);
-  if (list) return trackerUrl(list.key, "list", query.get("space") ?? undefined);
+  const old = match("/p/:key/:view", path) ?? match("/p/:key", path) ?? match("/s/:key/issues/:view", path) ?? match("/s/:key/issues", path) ?? match("/s/:key/reports", path);
+  if (old) return spaceHome(old.key);
+  const tv = match("/t/:key/:view", path);
+  if (tv) return trackerUrl(tv.key, query.get("space") ?? undefined);
   // Form pages have short global URLs; /s/<KEY>/forms/<id> is an alias.
   const form = match("/s/:key/forms/:id", path);
   if (form) return `/forms/${encodeURIComponent(form.id)}`;
@@ -322,26 +282,28 @@ function canonicalUrl(path: string, query: URLSearchParams): string | undefined 
   if (pg) return `/pages/${encodeURIComponent(pg.id)}`;
 }
 
-interface NavProps { mode: Mode; path: string; spaceKey?: string; trackerKey?: string; view?: TrackerView; spaceFilter?: string; pageId?: string }
+interface NavProps { mode: Mode; path: string; spaceKey?: string; trackerKey?: string; pageId?: string }
 
 /**
  * The sidebar: Home and Inbox, then the mode's list. Pages: the spaces (each event with its tracks
- * under it); under the space you are in, its Participants (a track), Forms and Pages, with its page
- * tree. Issues: Search issues and the trackers; under the tracker you are in, Board, Backlog, List,
- * Reports (keeping the space filter) and its Workflow.
+ * under it); under the space you are in, its Participants (a track), Forms and Pages, and while
+ * reading a page, where it sits (its ancestors and the pages beside it). Issues: Search, the trackers,
+ * then saved searches.
  */
-function NavLinks({ mode, path, spaceKey, trackerKey, view, spaceFilter, pageId }: NavProps) {
+function NavLinks({ mode, path, spaceKey, trackerKey, pageId }: NavProps) {
   const spaces = useStore((s) => s.spaces);
   const trackers = useStore((s) => s.trackers);
-  const item = (to: string, icon: string, label: string) => {
-    const on = path === to;
-    return <Link key={to} to={to} className={`side-item ${on ? "active" : ""}`} aria-current={on ? "page" : undefined}><Icon name={icon} /> {label}</Link>;
-  };
-  /** An item under the current space or tracker. */
+  const me = useStore((s) => s.me);
+  const saved = useSavedSearches();
+  const { query } = useLocation();
+  const item = (to: string, icon: string, label: string, on = path === to) =>
+    <Link key={to} to={to} className={`side-item ${on ? "active" : ""}`} aria-current={on ? "page" : undefined}><Icon name={icon} /> {label}</Link>;
+  /** An item under the current space. */
   const sub = (to: string, label: string, on: boolean, icon: string) => (
     <Link key={to} to={to} className={`side-item side-sub ${on ? "active" : ""}`} aria-current={on ? "page" : undefined}><Icon name={icon} size={14} /> {label}</Link>
   );
   const current = spaces.find((x) => x.key === spaceKey);
+  const mine = saved.filter((f) => f.owner === me), others = saved.filter((f) => f.owner !== me);
   return (
     <>
       {item("/", "home", "Home")}
@@ -358,30 +320,38 @@ function NavLinks({ mode, path, spaceKey, trackerKey, view, spaceFilter, pageId 
                 </Link>
                 {on && current && <div className={`side-subs d${depth}`}>
                   {spaceSections(current).map((t) => sub(spaceTabUrl(current.key, t.id), t.name, path === spaceTabUrl(current.key, t.id), t.icon))}
-                  <PageTree space={current} pageId={pageId} />
+                  {pageId && <PageTrail space={current} pageId={pageId} />}
                 </div>}
               </React.Fragment>
             );
           })}
         </nav>
       </> : <>
-        {item("/issues", "search", "Search issues")}
+        {item("/issues", "search", "Search issues", path === "/issues" && !saved.some((f) => f.query === query.get("q")))}
         <div className="side-section">Trackers</div>
         <nav className="side-spaces" aria-label="Trackers">
           {trackers.map((t) => {
             const on = t.key === trackerKey;
             return (
-              <React.Fragment key={t.id}>
-                <Link to={trackerUrl(t.key)} className={`side-item side-space side-tracker d0 ${on ? "active" : ""}`} title={t.name}>
-                  <span className="tracker-key">{t.key}</span><span>{t.name}</span>
-                </Link>
-                {on && <div className="side-subs d0">
-                  {TRACKER_VIEWS.map((v) => sub(trackerUrl(t.key, v.id, spaceFilter), v.name, view === v.id, v.icon))}
-                  {sub(`/workflows/${t.workflowKey}`, "Workflow", path === `/workflows/${t.workflowKey}`, "workflow")}
-                </div>}
-              </React.Fragment>
+              <Link key={t.id} to={trackerUrl(t.key)} className={`side-item side-space side-tracker d0 ${on ? "active" : ""}`} aria-current={on && path === trackerUrl(t.key) ? "page" : undefined} title={t.name}>
+                <span className="tracker-key">{t.key}</span><span>{t.name}</span>
+              </Link>
             );
           })}
+          {[["Your saved searches", mine], ["Shared by others", others]].map(([title, list]: any) => list.length > 0 && (
+            <React.Fragment key={title}>
+              <div className="side-section">{title}</div>
+              {list.map((f: SavedSearch) => {
+                const on = path === "/issues" && query.get("q") === f.query;
+                return (
+                  <div key={f.id} className={`side-item side-saved ${on ? "active" : ""}`}>
+                    <Link to={searchUrl(f.query)} className="side-saved-link" title={f.query} aria-current={on ? "page" : undefined}>{f.name}</Link>
+                    {f.owner === me && <button className="icon-btn tiny" title={`Delete “${f.name}”`} aria-label={`Delete saved search ${f.name}`} onClick={() => { if (confirm(`Delete the saved search “${f.name}”?`)) deleteSavedSearch(f.id); }}><Icon name="trash" size={12} /></button>}
+                  </div>
+                );
+              })}
+            </React.Fragment>
+          ))}
         </nav>
       </>}
     </>
@@ -641,7 +611,6 @@ function CreateIssue({ defaultSpace, defaultTracker, onClose }: { defaultSpace?:
   const tr = choices.find((t) => t.id === trackerId) ?? choices[0];
   const [assignee, setAssignee] = useState<string | undefined>();
   const [labels, setLabels] = useState<string[]>([]);
-  const [sprint, setSprint] = useState<string | undefined>();
   const [parent, setParent] = useState<string | undefined>();
   const [points, setPoints] = useState("");
   const [another, setAnother] = useState(false);
@@ -658,12 +627,11 @@ function CreateIssue({ defaultSpace, defaultTracker, onClose }: { defaultSpace?:
   }, [tr?.id, pr?.id, round]);
   const issues = data && tr ? [...data.issues.values()].filter((i) => i.tracker === tr.id) : [];
   const allLabels = [...new Set(issues.flatMap((i) => i.labels))].sort();
-  const parents = issues.filter((i) => i.type !== "subtask").sort((a, b) => b.rank - a.rank);
-  const sprints = (data?.sprints ?? []).filter((s) => s.state !== "closed");
+  const parents = issues.filter((i) => i.type !== "subtask").sort((a, b) => b.updated.localeCompare(a.updated));
 
   const submit = async (qr: any) => {
     if (!tr || !pr) return;
-    const out = await createFromForm(tr, pr, qr, draftTask(tr, pr, { assignee, labels, sprint, parent, points: points ? Number(points) : undefined }));
+    const out = await createFromForm(tr, pr, qr, draftTask(tr, pr, { assignee, labels, parent, points: points ? Number(points) : undefined }));
     if ("errors" in out) {
       if (out.status === 422 || out.status === 400) return { errors: out.errors };
       throw new Error(out.errors.map((e) => e.message).join("; "));
@@ -679,7 +647,7 @@ function CreateIssue({ defaultSpace, defaultTracker, onClose }: { defaultSpace?:
       <div className="modal-body create-form">
         <div className="form-grid">
           <label>Space</label>
-          <Picker options={spaces.map((p) => ({ value: p.key, label: `${p.name} (${p.key})`, icon: <span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> }))} value={space} onPick={(v) => { setSpace(v); setTrackerId(undefined); setSprint(undefined); setParent(undefined); }} className="field-btn">
+          <Picker options={spaces.map((p) => ({ value: p.key, label: `${p.name} (${p.key})`, icon: <span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> }))} value={space} onPick={(v) => { setSpace(v); setTrackerId(undefined); setParent(undefined); }} className="field-btn">
             {pr && <span className="proj-avatar sm" style={{ background: pr.color }}>{pr.key.slice(0, 2)}</span>} {pr?.name}
           </Picker>
           <label>Tracker</label>
@@ -696,12 +664,6 @@ function CreateIssue({ defaultSpace, defaultTracker, onClose }: { defaultSpace?:
             {labels.map((l) => <Label key={l} name={l} onRemove={() => setLabels(labels.filter((x) => x !== l))} />)}
             <Picker options={allLabels.map((l) => ({ value: l, label: l }))} value={labels} multi onPick={(l) => setLabels(labels.includes(l) ? labels.filter((x) => x !== l) : [...labels, l])} onCreate={(t) => setLabels([...labels, t.toLowerCase().replace(/\s+/g, "-")])} className="field-btn subtle">+ Label</Picker>
           </div>
-          {sprints.length > 0 && <>
-            <label>Sprint</label>
-            <Picker options={[{ value: undefined, label: "Backlog (no sprint)" }, ...sprints.map((s) => ({ value: s.id as string | undefined, label: s.name, hint: s.state === "active" ? "active" : undefined }))]} value={sprint} onPick={setSprint} className="field-btn">
-              {sprints.find((s) => s.id === sprint)?.name ?? "Backlog (no sprint)"}
-            </Picker>
-          </>}
           {parents.length > 0 && <>
             <label>Parent</label>
             <Picker options={[{ value: undefined, label: "None" }, ...parents.map((e) => ({ value: e.id as string | undefined, label: e.summary, hint: e.key, icon: <TypeIcon type={e.type} tracker={e.tracker} /> }))]} value={parent} onPick={setParent} className="field-btn" width={360}>
@@ -719,83 +681,6 @@ function CreateIssue({ defaultSpace, defaultTracker, onClose }: { defaultSpace?:
           submitLabel="Create" onCancel={onClose} onSubmitResponse={submit} />}
         <label className="check-label"><input type="checkbox" checked={another} onChange={(e) => setAnother(e.target.checked)} /> Create another</label>
       </div>
-    </Modal>
-  );
-}
-
-// ---------- command palette ----------
-function Palette({ onClose, onCreate }: { onClose: () => void; onCreate: () => void }) {
-  const [q, setQ] = useState("");
-  const [hi, setHi] = useState(0);
-  const [byKey, setByKey] = useState<Issue[]>([]);
-  const spaces = useStore((s) => s.spaces);
-  const data = useStore((s) => s.data);
-  const key = q.trim().toUpperCase();
-  const isKey = /^[A-Z][A-Z0-9]*-\d+$/.test(key);
-  // Words: everything at once (src/views/SiteSearch.tsx). An issue key: straight to that issue.
-  const hits = useSiteSearch(isKey ? "" : q, 5);
-  useEffect(() => {
-    if (!isKey) { setByKey([]); return; }
-    let live = true;
-    searchAll(`Task?identifier=${encodeURIComponent(key)}`, true).then((rs) => live && setByKey(rs.map(taskToIssue))).catch(() => {});
-    return () => { live = false; };
-  }, [key, isKey]);
-  type Item = { id: string; label: React.ReactNode; hint?: string; run: () => void; group: string; hit?: boolean };
-  const items: Item[] = useMemo(() => {
-    const ql = q.trim().toLowerCase();
-    // Issues already loaded in the browser whose key or summary matches, before the server's full-text hits.
-    const local = Object.values(data).flatMap((d) => [...d.issues.values()])
-      .filter((i) => ql && (i.key.toLowerCase().startsWith(ql) || i.summary.toLowerCase().includes(ql)))
-      .slice(0, 5);
-    const seen = new Set([...byKey, ...local].map((i) => `t-${i.id}`));
-    const all = [...byKey.map((i) => issueHit(i, q)), ...local.map((i) => issueHit(i, q)), ...(hits ?? []).filter((h) => !seen.has(h.id))];
-    const out: Item[] = HIT_KINDS.flatMap((k) => all.filter((h) => h.kind === k).slice(0, k === "Issues" ? 8 : 5))
-      .map((h) => ({ id: h.id, group: h.kind, hit: true, label: <HitRow hit={h} q={q} />, run: () => navigate(h.href) }));
-    // Connectathon events and tracks first: straight to their landing pages.
-    const cat: Item[] = spaces.filter((p) => kindOfSpace(p)).map((p) => {
-        const ev = kindOfSpace(p) === "track" ? eventSpaceOf(spaces, p) : undefined;
-        return { id: `cat-${p.key} ${p.name} ${ev?.name ?? ""}`, group: kindOfSpace(p) === "event" ? "Events" : "Tracks", hint: p.key,
-          label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> <span className="ellipsis">{p.name}{ev ? <span className="muted"> · {ev.name}</span> : null}</span></>, run: () => navigate(spaceHome(p.key)) };
-      }).filter((x) => ql.length > 0 || x.group === "Events");
-    out.unshift(...cat.filter((x) => !ql || x.id.toLowerCase().includes(ql)).slice(0, 8));
-    const nav: Item[] = [
-      { id: "create", group: "Actions", label: <><Icon name="plus" /> New issue</>, run: onCreate },
-      { id: "filters", group: "Actions", label: <><Icon name="filter" /> Search & filters</>, run: () => navigate(`/issues${q ? `?q=${encodeURIComponent(`text ~ "${q.replace(/"/g, "")}" ORDER BY updated DESC`)}` : ""}`) },
-      ...(showFhir() ? [{ id: "fhir", group: "Actions", label: <><Icon name="fhir" /> FHIR</>, run: () => navigate("/fhir") }] : []),
-      ...spaces.filter((p) => kindOfSpace(p) !== "track").flatMap((p) => [
-        { id: `f-${p.key}`, group: "Spaces", label: <><span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> {p.name} · Forms</>, run: () => navigate(spaceFormsUrl(p.key)) },
-      ]),
-    ].filter((x) => !ql || String(x.id + " " + (x.label as any)?.props?.children?.toString()).toLowerCase().includes(ql) || x.group === "Actions");
-    return [...out, ...nav];
-  }, [q, hits, byKey, data, spaces]);
-  useEffect(() => setHi(0), [q]);
-  const run = (i: Item) => { onClose(); i.run(); };
-  let lastGroup = "";
-  return (
-    <Modal onClose={onClose} label="Search" width={640} className="palette">
-      <div className="palette-input"><Icon name="search" />
-        <input autoFocus placeholder="Search issues, pages, comments, forms, people…" aria-label="Search" value={q} onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "ArrowDown") { e.preventDefault(); setHi((h) => Math.min(items.length - 1, h + 1)); }
-            if (e.key === "ArrowUp") { e.preventDefault(); setHi((h) => Math.max(0, h - 1)); }
-            if (e.key === "Enter" && items[hi]) run(items[hi]);
-          }} />
-      </div>
-      <div className="palette-list">
-        {items.map((it, ix) => {
-          const head = it.group !== lastGroup ? <div className="palette-group" key={"g" + it.group}>{it.group}</div> : null;
-          lastGroup = it.group;
-          return (
-            <React.Fragment key={it.id}>
-              {head}
-              <div className={`palette-item ${it.hit ? "hit-item" : ""} ${ix === hi ? "hi" : ""}`} onMouseEnter={() => setHi(ix)} onClick={() => run(it)}>
-                {it.label}{!it.hit && <><span className="grow" />{it.hint && <span className="muted small mono">{it.hint}</span>}</>}
-              </div>
-            </React.Fragment>
-          );
-        })}
-      </div>
-      <div className="palette-foot muted small">{hits === null ? "Searching…" : "↑↓ to move · ↵ to open"}</div>
     </Modal>
   );
 }

@@ -15,9 +15,10 @@ import { useLive } from "../live/client";
 import { pageTarget } from "../agent/targets";
 import { eventSpaceOf, kindOfSpace } from "../connectathon/data";
 import { MarkdownSource } from "./Editor";
-import { refreshPageTree } from "./PageTree";
+import { ancestorsOf, refreshOutline, useOutline, useTree } from "./outline";
+import { SpacePagesView } from "./PagesView";
 import { PAGE_KIND } from "./kinds";
-import { createPage, deletePage, editHref, fromTemplate, getPage, listPages, pageHref, pageTree } from "./api";
+import { createPage, deletePage, editHref, fromTemplate, getPage, pageHref } from "./api";
 import { getDraft } from "./draft";
 import { useCoSession, type CoSession } from "./coedit";
 import { useEditing, useHere } from "../live/presenceClient";
@@ -31,25 +32,8 @@ import { FhirOnly } from "../settings";
 
 export const spacePagesUrl = (key: string) => `/s/${key}/pages`;
 
-// ---------- a space's pages, cached for the sidebar and the lists ----------
-const cache = new Map<string, Page[]>();
-const loading = new Set<string>();
-const listeners = new Set<() => void>();
-const notify = () => listeners.forEach((f) => f());
-/** Forget the cached page lists (after a create, publish or delete). */
-export function refreshPages() { cache.clear(); notify(); refreshPageTree(); }
-/** The published pages and templates of a space (Group id). */
-export function useSpacePages(groupId?: string): Page[] | undefined {
-  const [, force] = useState(0);
-  useEffect(() => { const f = () => force((x) => x + 1); listeners.add(f); return () => { listeners.delete(f); }; }, []);
-  const have = groupId ? cache.has(groupId) : true;
-  useEffect(() => {
-    if (!groupId || have || loading.has(groupId)) return;
-    loading.add(groupId);
-    listPages([groupId]).then((ps) => cache.set(groupId, ps), () => cache.set(groupId, [])).finally(() => { loading.delete(groupId); notify(); });
-  }, [groupId, have]);
-  return groupId ? cache.get(groupId) : undefined;
-}
+/** After a page is created, published, moved or deleted: the outlines (titles, tree) read again. */
+export function refreshPages() { refreshOutline(); }
 
 function useNames() {
   const users = useStore((s) => s.users);
@@ -62,49 +46,28 @@ function useNames() {
 // ---------- /s/<KEY>/pages ----------
 export function SpacePages({ spaceKey }: { spaceKey: string }) {
   const space = useStore((s) => s.spaces.find((x) => x.key === spaceKey));
-  const pages = useSpacePages(space?.id);
   const [dialog, setDialog] = useState<PageType | null>(null);
-  const open = async (t: PageType) => { if (await requireAccount()) setDialog(t); };
   if (!space) return null;
-  if (!pages) return <div className="center-fill"><Spinner /></div>;
-  const tree = pageTree(pages.filter((p) => p.type === "wiki-page"));
-  const templates = pages.filter((p) => p.type === "wiki-template").sort((a, b) => a.title.localeCompare(b.title));
-  const list = (ps: Page[], depth = 0): React.ReactNode => ps.length > 0 && (
-    <ul className={depth ? "wiki-tree sub" : "wiki-tree"}>
-      {ps.map((p) => <li key={p.id}><Link to={p.home ? spaceHome(space.key) : pageHref(p)}>{p.title}</Link>{p.home && <span className="muted small"> · home page</span>}{list(tree.children(p.id), depth + 1)}</li>)}
-    </ul>
-  );
-  return (
-    <div className="page w-list wiki-index">
-      <SpaceHead space={space} current="pages" fhir={`Composition?subject=Group/${space.id}`}
-        actions={<button className="btn btn-primary" onClick={() => open("wiki-page")}><Icon name="plus" /> New page</button>} />
-      <div className="wiki-prose">
-        {tree.roots.length ? list(tree.roots) : <p className="muted">No pages yet.</p>}
-        <h2 className="cat-h2">Templates</h2>
-        {templates.length > 0 ? (
-          <ul className="wiki-tree">{templates.map((t) => <li key={t.id}><Link to={pageHref(t)}>{t.title}</Link></li>)}</ul>
-        ) : <p className="muted">No templates. A template is a page that new pages start from (a copy).</p>}
-        <p><button className="link-btn" onClick={() => open("wiki-template")}>New template</button></p>
-      </div>
-      {dialog && <NewPageDialog space={space} type={dialog} onClose={() => setDialog(null)} />}
-    </div>
-  );
+  return <>
+    <SpacePagesView space={space} onNew={setDialog} />
+    {dialog && <NewPageDialog space={space} type={dialog} onClose={() => setDialog(null)} />}
+  </>;
 }
 
 // ---------- New page ----------
-/** Templates offered in a space: its own, and for a track its event's. */
+/** Templates offered in a space: its own, and for a track its event's (outline rows: a template's sections are read when it is used). */
 function useTemplates(space: Space) {
   const spaces = useStore((s) => s.spaces);
   const event = kindOfSpace(space) === "track" ? eventSpaceOf(spaces, space) : undefined;
-  const own = useSpacePages(space.id), ev = useSpacePages(event?.id);
-  return [...(own ?? []), ...(ev ?? [])].filter((p) => p.type === "wiki-template");
+  const own = useOutline(space.id), ev = useOutline(event?.id);
+  return [...(own ?? []), ...(ev ?? [])].filter((p) => p.template).map((p) => ({ ...p, space: own?.some((x) => x.id === p.id) ? space.id : event?.id }));
 }
 
 export function NewPageDialog({ space: initialSpace, type = "wiki-page", template: initial, parent: initialParent, onClose }: { space: Space; type?: PageType; template?: Page; parent?: string; onClose: () => void }) {
   const me = useStore((s) => s.me);
   const [spaceKey, setSpaceKey] = useState(initialSpace.key);
   const space = useStore((s) => s.spaces.find((x) => x.key === spaceKey)) ?? initialSpace;
-  const pages = (useSpacePages(space.id) ?? []).filter((p) => p.type === "wiki-page");
+  const pages = [...(useTree(space.id)?.byId.values() ?? [])].sort((a, b) => a.title.localeCompare(b.title));
   const templates = useTemplates(space);
   const [title, setTitle] = useState("");
   const [tpl, setTpl] = useState(initial?.id ?? "");
@@ -114,11 +77,10 @@ export function NewPageDialog({ space: initialSpace, type = "wiki-page", templat
   const submit = async () => {
     if (!title.trim() || busy) return;
     setBusy(true);
-    const t = templates.find((x) => x.id === tpl) ?? (initial?.id === tpl ? initial : undefined);
-    const p = await attempt(`Could not create the ${noun}`, () => createPage({
-      title: title.trim(), space: space.id, type, author: me, parent: parent || undefined,
-      ...(t ? fromTemplate(t) : { sections: [] }),
-    }));
+    const p = await attempt(`Could not create the ${noun}`, async () => {
+      const t = tpl ? (initial?.id === tpl ? initial : await getPage(tpl)) : undefined;
+      return createPage({ title: title.trim(), space: space.id, type, author: me, parent: parent || undefined, ...(t ? fromTemplate(t) : { sections: [] }) });
+    });
     setBusy(false);
     if (p) { refreshPages(); onClose(); navigate(editHref(p)); }
   };
@@ -170,7 +132,7 @@ export function PageView({ id }: { id: string }) {
   const names = useNames();
   const space = spaces.find((s) => s.id === page?.space);
   usePageSpace(space?.key);
-  const siblings = useSpacePages(page?.space);
+  const tree = useTree(page?.space);
   const load = () => {
     getPage(id).then((p) => {
       if (p.draftOf) { navigate(editHref({ id: p.draftOf }), true); return; }
@@ -186,9 +148,9 @@ export function PageView({ id }: { id: string }) {
   // Properties show as header rows (a template's are its declarations: shown as written, in the body).
   const props = template ? [] : pagePropsOf(page.raw, sectionOf(page, "properties")?.markdown);
   const body = sectionsToMarkdown(template ? page.sections : page.sections.filter((x) => x.code !== "properties"));
-  const children = siblings ? pageTree(siblings.filter((p) => p.type === "wiki-page")).children(page.id) : [];
-  const ancestors: Page[] = [];
-  for (let at = page.parent; at && ancestors.length < 6;) { const p = siblings?.find((x) => x.id === at); if (!p) break; ancestors.unshift(p); at = p.parent; }
+  // Where the page sits, from the space's outline (never the space's pages themselves).
+  const children = tree?.kids.get(page.id) ?? [];
+  const ancestors = tree ? ancestorsOf(tree, page.id).slice(-6) : [];
   const edit = async () => { if (await requireAccount()) navigate(editHref(page)); };
   const remove = async () => {
     if (!confirm(`Delete “${page.title}”, its draft and its comments? Its history is kept by the server.`)) return;

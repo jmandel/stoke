@@ -98,9 +98,6 @@ export function BulkBar({ issues, onClear, onSaved }: { issues: Issue[]; onClear
   const [busy, setBusy] = useState<string | null>(null);
   if (!issues.length) return null;
   // A status changes only by a transition, with its form, one issue at a time: not in bulk.
-  const spaces = [...new Set(issues.map((i) => i.space))];
-  const oneSpace = spaces.length === 1 ? data[spaces[0]] : undefined;
-  const sprints = (oneSpace?.sprints ?? []).filter((s) => s.state !== "closed");
   const labelsInSel = [...new Set(issues.flatMap((i) => i.labels))].sort();
   const allLabels = [...new Set(Object.values(data).flatMap((d) => [...d.issues.values()].flatMap((i) => i.labels)))].sort();
   const n = issues.length;
@@ -119,11 +116,6 @@ export function BulkBar({ issues, onClear, onSaved }: { issues: Issue[]; onClear
       <b className="nowrap">{n} selected</b>
       <Picker options={userOptions} onPick={(v) => run(`assignee → ${v ? getState().users.get(v)?.name ?? v : "Unassigned"}`, () => ({ assignee: v }))} className="btn btn-sm" width={300} title="Assign the selected issues">Assignee <Icon name="chevron" size={12} /></Picker>
       <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} onPick={(p) => run(`priority → ${PRIORITIES.find((x) => x.id === p)!.name}`, () => ({ priority: p }))} search={false} className="btn btn-sm">Priority <Icon name="chevron" size={12} /></Picker>
-      {oneSpace ? (
-        <Picker options={[{ value: undefined as string | undefined, label: "Backlog (no sprint)" }, ...sprints.map((s) => ({ value: s.id as string | undefined, label: s.name, hint: s.state === "active" ? "active" : undefined }))]}
-          onPick={(v) => run(`sprint → ${sprints.find((s) => s.id === v)?.name ?? "backlog"}`, () => ({ sprint: v }))}
-          className="btn btn-sm">Sprint <Icon name="chevron" size={12} /></Picker>
-      ) : <button className="btn btn-sm" disabled title="Sprints belong to one space; select issues from a single space">Sprint</button>}
       <Picker options={allLabels.map((l) => ({ value: l, label: l }))} onPick={(l) => run(`add label ${l}`, (i) => ({ labels: i.labels.includes(l) ? i.labels : [...i.labels, l] }))}
         onCreate={(t) => { const l = t.toLowerCase().replace(/\s+/g, "-"); run(`add label ${l}`, (i) => ({ labels: i.labels.includes(l) ? i.labels : [...i.labels, l] })); }} placeholder="Add a label…" className="btn btn-sm">+ Label</Picker>
       {labelsInSel.length > 0 && <Picker options={labelsInSel.map((l) => ({ value: l, label: l }))} onPick={(l) => run(`remove label ${l}`, (i) => ({ labels: i.labels.filter((x) => x !== l) }))} className="btn btn-sm">− Label</Picker>}

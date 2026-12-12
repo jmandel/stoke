@@ -99,7 +99,7 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
   ];
   return (
     <div className="page w-list forms-page">
-      <SpaceHead space={space} current="forms" fhir={`Questionnaire?context=Group/${space.id}&_sort=-_lastUpdated`}
+      <SpaceHead space={space} current="forms" fhir={`Questionnaire?space=Group/${space.id}&_sort=-_lastUpdated`}
         actions={<button className="btn btn-primary" onClick={() => requireAccount().then((ok) => ok && setCreating(true))}><Icon name="plus" /> New form</button>} />
       {error && <p className="ff-notice error" role="alert">Could not load forms: {error}</p>}
       {!forms ? <Spinner /> : !shown.length ? (
@@ -512,17 +512,14 @@ export function ResponsePage({ id }: { id: string }) {
 // ---------- form requests ----------
 /**
  * Ask someone to fill in a form: a fill-form issue (Task) in `space` (default: the form's space),
- * assigned to them, in the space's active sprint if there is one (so it is on the board), with
- * Task.input = the form's url|version. Resolves to the new issue, or undefined (the error is toasted).
- * The space's data must be loaded (loadSpace) for the sprint to be found.
+ * assigned to them, with Task.input = the form's url|version. Resolves to the new issue, or
+ * undefined (the error is toasted).
  */
 export async function requestFill(q: Questionnaire, opts: { assignee: string; space?: string; note?: string; due?: string }): Promise<Issue | undefined> {
   const space = opts.space ?? formSpaceKey(q);
   if (!space) throw new Error("The form has no space; pass opts.space");
-  await loadSpace(space);
-  const active = spaceDataOf(getState(), space)?.sprints.find((s) => s.state === "active");
   return createIssue(space, {
-    type: "fill-form", summary: `Fill in “${formTitle(q)}”`, assignee: opts.assignee, sprint: active?.id,
+    type: "fill-form", summary: `Fill in “${formTitle(q)}”`, assignee: opts.assignee,
     description: `${opts.note?.trim() ? `${opts.note.trim()}\n\n` : ""}Form: [${formTitle(q)}](/forms/${q.id}) (version ${q.version}).`,
     ...(opts.due ? { due: opts.due } : {}),
     raw: { input: requestInput(canonicalOf(q)) },
@@ -540,7 +537,6 @@ export function RequestDialog({ q, onClose, onDone }: { q: Questionnaire; onClos
   const [due, setDue] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => { loadSpace(space); }, [space]);
-  const active = data?.sprints.find((s) => s.state === "active");
   const submit = async () => {
     if (!who || busy) return;
     setBusy(true);
@@ -568,7 +564,6 @@ export function RequestDialog({ q, onClose, onDone }: { q: Questionnaire; onClos
             <label htmlFor="rq-due">Due</label>
             <input id="rq-due" className="input narrow" type="date" value={due} onChange={(e) => setDue(e.target.value)} />
           </div>
-          {active && <p className="muted small">It goes into the active sprint, {active.name}, so it shows on the board.</p>}
         </div>
         <div className="modal-foot">
           <div className="grow" />

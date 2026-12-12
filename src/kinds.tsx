@@ -103,7 +103,6 @@ function issueDiff(a: Issue, b: Issue): Change[] {
   const tr = trackerById(b.tracker, s);
   const user = (id?: string) => (id ? s.users.get(id)?.name ?? id : undefined);
   const spaceName = (id?: string) => (id ? s.spaces.find((x) => x.id === id)?.name ?? id : undefined);
-  const sprint = (id?: string) => (id ? s.sprintNames.find((x) => x.id === id)?.name ?? id : undefined);
   const issue = (id?: string) => (id ? findIssueById(id)?.key ?? id : undefined);
   const out: Change[] = [];
   const none = (x: any) => (x == null || x === "" ? "None" : String(x));
@@ -120,7 +119,6 @@ function issueDiff(a: Issue, b: Issue): Change[] {
   add("Priority", PRIORITIES.find((p) => p.id === a.priority)?.name, PRIORITIES.find((p) => p.id === b.priority)?.name);
   add("Type", typeName(tr, a.type), typeName(tr, b.type));
   for (const f of tr?.fields ?? []) add(f.name, (a.fields[f.key] ?? []).join(", "), (b.fields[f.key] ?? []).join(", "));
-  add("Sprint", sprint(a.sprint), sprint(b.sprint));
   add("Story points", a.points, b.points);
   list("Labels", a.labels, b.labels);
   add("Parent", issue(a.parent), issue(b.parent));
@@ -128,7 +126,6 @@ function issueDiff(a: Issue, b: Issue): Change[] {
   const link = (l: IssueLink) => `${l.type} ${issue(l.target)}`;
   list("Links", a.links.map(link), b.links.map(link));
   if (a.description !== b.description) out.push({ field: "Description", text: [a.description, b.description] });
-  if (a.rank !== b.rank && !out.length) out.push({ field: "Rank" });
   return out;
 }
 

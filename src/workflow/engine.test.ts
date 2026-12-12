@@ -10,7 +10,7 @@ const tx = (code: string) => CONNECTATHON.workflow.transitions.find((t) => t.cod
 const NOW = "2027-01-12T10:00:00Z";
 const base: Issue = {
   id: "sia-1", key: "SIA-1", tracker: tr.id, space: "sia", summary: "Use WADO-RS?", description: "", type: "decision", status: "inprogress", done: false,
-  priority: "urgent", labels: [], fields: {}, links: [], rank: 1, created: NOW, updated: NOW,
+  priority: "urgent", labels: [], fields: {}, links: [], created: NOW, updated: NOW,
 };
 const qrOf = (code: string, values: Record<string, any>): QuestionnaireResponse => responseFrom(form(code), values);
 

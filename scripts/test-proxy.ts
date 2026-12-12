@@ -60,7 +60,7 @@ const SIA_T = await trackerOfKey("SIA");
 const newIssue = (f: Partial<Issue> = {}, tr: Tracker = SIA_T) => {
   const t = issueToTask({
     id: "", key: "", tracker: tr.id, space: "smart-imaging-2027-01-track", summary: "proxy test issue", description: "", type: "task", status: "todo", done: false,
-    priority: "routine", labels: [], fields: {}, links: [], rank: 0, created: new Date().toISOString(), updated: new Date().toISOString(), ...f,
+    priority: "routine", labels: [], fields: {}, links: [], created: new Date().toISOString(), updated: new Date().toISOString(), ...f,
   }, tr);
   delete t.id;
   return t;
@@ -70,7 +70,7 @@ const keyOfTask = (t: any) => t?.identifier?.find((i: any) => i.system === SYS_I
 const createForms = new Map<string, string>();
 /**
  * Create an issue as the app does: POST Task/$create with the tracker's Create form answered (summary,
- * type, priority, description) and the rest (parent, links, labels, rank, input/owner) in `issue`.
+ * type, priority, description) and the rest (parent, links, labels, points, input/owner) in `issue`.
  */
 async function createIssue(as: string | null, f: Partial<Issue> = {}, tr: Tracker = SIA_T, headers: Record<string, string> = {}, issue?: any) {
   const space = f.space ?? "smart-imaging-2027-01-track";
@@ -86,7 +86,7 @@ async function createIssue(as: string | null, f: Partial<Issue> = {}, tr: Tracke
     { linkId: "priority", answer: [{ valueCoding: { code: f.priority ?? "routine" } }] },
     ...(f.description ? [{ linkId: "description", answer: [{ valueString: f.description }] }] : []),
   ];
-  const draft = issue ?? (f.parent || f.links?.length || f.labels?.length || f.rank ? newIssue(f, tr) : undefined);
+  const draft = issue ?? (f.parent || f.links?.length || f.labels?.length || f.points != null ? newIssue(f, tr) : undefined);
   return req(as, "POST", "Task/$create", {
     resourceType: "Parameters", parameter: [
       { name: "tracker", valueString: tr.key }, { name: "space", valueString: `Group/${space}` },
@@ -157,11 +157,12 @@ r = await req(A, "PUT", `Communication/${c1.id}`, { ...c1, payload: [{ contentSt
 expect("edit own comment", r.status, 200, r.json);
 const c1v2 = r.json;
 
-r = await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "sprint" }], text: "Proxy test sprint" }, subject: { reference: "Group/smart-imaging-2027-01-track" }, extension: [{ url: EXT.sprintState, valueCode: "future" }] });
-expect("create sprint", r.status, 201, r.json);
+r = await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "sprint" }], text: "Proxy test sprint" }, subject: { reference: "Group/smart-imaging-2027-01-track" } });
+expect("sprints are gone: creating one is refused", r.status, 403, r.json);
+// A Basic that is no tracker (a saved filter of B's), for the kind checks below.
+r = await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "Proxy test basic" }, extension: [{ url: EXT.query, valueString: "tracker = SIA" }] });
+expect("fixture: a saved filter", r.status, 201, r.json);
 const sprint = r.json;
-r = await req(A, "PUT", `Basic/${sprint.id}`, { ...sprint, extension: [{ url: EXT.sprintState, valueCode: "active" }] });
-expect("anyone may edit a sprint", r.status, 200, r.json);
 
 r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "proxy test filter" }, author: { reference: `Practitioner/${B}` }, extension: [{ url: EXT.query, valueString: "tracker = SIA" }] });
 expect("save filter", r.status, 201, r.json);
@@ -301,7 +302,7 @@ expect("change a space's colour", (await req(B, "PUT", "Group/smart-imaging-2027
   r = await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...g, extension: [...g.extension, { url: EXT.spaceTracker, valueReference: { reference: `Basic/${made.id}` } }] }, { "if-match": `W/"${g.meta.versionId}"` });
   expect("a space uses another tracker", r.status, 200, r.json);
   const g2 = r.json;
-  expect("…a space lists a sprint as a tracker", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...g2, extension: [...g2.extension, { url: EXT.spaceTracker, valueReference: { reference: `Basic/${sprint.id}` } }] })).status, 422);
+  expect("…a space lists a saved filter as a tracker", (await req(B, "PUT", "Group/smart-imaging-2027-01-track", { ...g2, extension: [...g2.extension, { url: EXT.spaceTracker, valueReference: { reference: `Basic/${sprint.id}` } }] })).status, 422);
   r = await req(B, "PUT", "Group/smart-imaging-2027-01-track", g, { "if-match": `W/"${g2.meta.versionId}"` });
   expect("…and stops using it", r.status, 200, r.json);
   expect("delete a tracker without issues", (await req(B, "DELETE", `Basic/${made.id}`)).status, 200);
@@ -328,7 +329,7 @@ expect("add a non-Practitioner member", (await req(B, "PUT", "Group/smart-imagin
 expect("delete a space", (await req(B, "DELETE", "Group/smart-imaging-2027-01-track")).status, 403);
 expect("create a space", (await req(B, "POST", "Group", { ...proj2, id: undefined, meta: undefined, identifier: [{ system: SYS_SPACE_KEY, value: "PWN" }] })).status, 403);
 expect("create a project as a Basic", (await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "project" }] }, identifier: [{ system: SYS_SPACE_KEY, value: "PWN" }] })).status, 403);
-expect("turn a sprint into a project", (await req(B, "PUT", `Basic/${sprint.id}`, { ...sprint, code: { coding: [{ system: CS_KIND, code: "project" }] } })).status, 403);
+expect("turn a saved filter into a project", (await req(B, "PUT", `Basic/${sprint.id}`, { ...sprint, code: { coding: [{ system: CS_KIND, code: "project" }] } })).status, 403);
 expect("Basic of another kind", (await req(B, "POST", "Basic", { resourceType: "Basic", code: { text: "anything" } })).status, 403);
 {
   const topic = (await req(null, "GET", "Basic/topic-presence")).json;
@@ -904,7 +905,7 @@ console.log("# Read cache");
 // ---- clean up, as the app's delete does ----
 console.log("# Clean up");
 expect("owner deletes own filter", (await req(A, "DELETE", `Basic/${filter.id}`)).status, 200);
-expect("delete sprint", (await req(B, "DELETE", `Basic/${sprint.id}`)).status, 200);
+expect("delete the fixture filter", (await req(B, "DELETE", `Basic/${sprint.id}`)).status, 200);
 r = await req(B, "POST", "", tx([{ request: { method: "DELETE", url: `Communication/${c1.id}` } }, { request: { method: "DELETE", url: `Task/${t1.id}` } }]));
 expect("delete issue with someone else's comment in one transaction", r.status, 200, r.json);
 assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length === 0);
@@ -1126,7 +1127,7 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   const LBL = (code: string) => ({ url: EXT.label, valueCoding: { system: `${NS}/CodeSystem/label`, code } });
   // HAPI caches identical searches for a minute; these must see the latest Provenance.
   const provFor = async (ref: string) => (await req(null, "GET", `Provenance?target=${ref}&_sort=-_lastUpdated`, undefined, { "cache-control": "no-cache" })).json.entry?.map((e: any) => e.resource) ?? [];
-  r = await createIssue(A, { summary: "patch test issue", rank: 1 });
+  r = await createIssue(A, { summary: "patch test issue", labels: ["patch-test"], points: 1 });
   expect("fixture: an issue", r.status, 201, r.json);
   const tp = r.json;
   r = await createIssue(A, { summary: "patch test issue 2" });
@@ -1162,10 +1163,10 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   r = await fp(A, `Task/${tp.id}`, [
     fpOp("add", "Task", { name: "extension", parts: extensionParts(LBL("fp-one")) }),
     fpOp("add", "Task", { name: "extension", parts: extensionParts(LBL("fp-two")) }),
-    fpOp("replace", `Task.extension.where(url = '${EXT.rank}').value`, { value: ["Decimal", 5.5] }),
+    fpOp("replace", `Task.extension.where(url = '${EXT.points}').value`, { value: ["Decimal", 5.5] }),
   ]);
   expect("FHIRPath Patch: add labels, replace a where()-filtered value", r.status, 200, r.json);
-  assert("…applied", r.json?.extension?.filter((e: any) => e.url === EXT.label).length === 2 && r.json.extension.find((e: any) => e.url === EXT.rank)?.valueDecimal === 5.5);
+  assert("…applied", r.json?.extension?.filter((e: any) => e.url === EXT.label).length === 2 && r.json.extension.find((e: any) => e.url === EXT.points)?.valueDecimal === 5.5);
   r = await fp(A, `Task/${tp.id}`, [fpOp("delete", `Task.extension.where(url = '${EXT.label}' and valueCoding.code = 'fp-one')`)]);
   expect("FHIRPath Patch: delete one label by value", r.status, 200, r.json);
   assert("…only that label is gone", r.json?.extension?.filter((e: any) => e.url === EXT.label).map((e: any) => e.valueCoding.code).join() === "fp-two");
@@ -1222,10 +1223,6 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   r = await fp(B, "Group/smart-imaging-2027-01-track", [fpOp("add", "Group", { name: "member", parts: [{ name: "entity", valueReference: { reference: "Practitioner/u-importer" } }] })]);
   expect("patch a space: add a member (allowed)", r.status, 200, r.json);
   if (r.status === 200) expect("…and remove it again", (await fp(B, "Group/smart-imaging-2027-01-track", [fpOp("delete", "Group.member.where(entity.reference = 'Practitioner/u-importer')")])).status, 200);
-  r = await req(B, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "sprint" }], text: "Patch test sprint" }, subject: { reference: "Group/smart-imaging-2027-01-track" }, extension: [{ url: EXT.sprintState, valueCode: "future" }] });
-  const sp = r.json;
-  expect("anyone patches a sprint", (await fp(A, `Basic/${sp.id}`, [fpOp("replace", `Basic.extension.where(url = '${EXT.sprintState}').value`, { value: ["Code", "active"] })])).status, 200);
-  expect("patch a sprint into another kind", (await jp(A, `Basic/${sp.id}`, [{ op: "replace", path: "/code/coding/0/code", value: "project" }])).status, 403);
   r = await req(A, "POST", "Basic", { resourceType: "Basic", code: { coding: [{ system: CS_KIND, code: "filter" }], text: "patch test filter" }, extension: [{ url: EXT.query, valueString: "tracker = SIA" }] });
   const fl = r.json;
   expect("someone else patches your filter", (await jp(B, `Basic/${fl.id}`, [{ op: "replace", path: "/code/text", value: "mine now" }])).status, 403);
@@ -1279,7 +1276,6 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
   console.log("## Clean up PATCH fixtures");
   for (const t of [tI, tS, tF].filter((x) => x?.id)) await fetch(`${ORIGIN}/auth/agent-tokens/${t.id}/revoke`, { method: "POST", headers: { "x-stoke-acting-as": A } });
   expect("delete the filter", (await req(A, "DELETE", `Basic/${fl.id}`)).status, 200);
-  expect("delete the sprint", (await req(A, "DELETE", `Basic/${sp.id}`)).status, 200);
   r = await req(A, "POST", "", tx([{ request: { method: "DELETE", url: `Communication/${cA.id}` } }, { request: { method: "DELETE", url: `Task/${tp.id}` } }, { request: { method: "DELETE", url: `Task/${tq.id}` } }]));
   expect("delete the issue and its comment", r.status, 200, r.json);
 }

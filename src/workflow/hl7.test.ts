@@ -10,7 +10,7 @@ const fq = (code: string) => FHIR_FEEDBACK.forms.find((q) => q.id === `wf-fhir-f
 const ft = (code: string) => FHIR_FEEDBACK.workflow.transitions.find((t) => t.code === code)!;
 const triaged: Issue = {
   id: "jira-fhir-55151", key: "FHIR-55151", tracker: "tracker-fhir", space: "fhiri", summary: "CapabilityStatement.fhirVersion has no escape valve", description: "", type: "change-request", status: "triaged", done: false,
-  priority: "urgent", labels: [], links: [], rank: 1, created: NOW, updated: NOW,
+  priority: "urgent", labels: [], links: [], created: NOW, updated: NOW,
   fields: { workgroup: ["FHIR Infrastructure"], specification: ["FHIR-core"], votemover: ["Grahame Grieve"], voteseconder: ["Gino Canessa"], votefor: ["12"], voteagainst: ["0"], voteabstain: ["0"], votedate: ["2026-03-16"] },
 };
 const vote = { votemover: "Javier Espina", voteseconder: "Elliot Silver", votefor: 10, voteagainst: 0, voteabstain: 1, votedate: "2026-06-01" };

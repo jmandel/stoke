@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FIELDS, suggest, type SuggestKind, type Vocab } from "../querySuggest";
-import { useStore } from "../store";
+import { spaceScope, useStore } from "../store";
 
 const KEYWORDS = new Set(["AND", "OR", "NOT", "IN", "IS", "EMPTY", "NULL", "ORDER", "BY", "ASC", "DESC"]);
 const FIELD_SET = new Set(FIELDS.map((f) => f.name));
@@ -31,26 +31,23 @@ export function QueryEditor({ value, onChange, onSubmit, invalid }: { value: str
   const trackers = useStore((s) => s.trackers);
   const users = useStore((s) => s.users);
   const data = useStore((s) => s.data);
-  const sprintNames = useStore((s) => s.sprintNames);
 
-  // Spaces named in the query scope label / sprint / epic suggestions (by Group id).
+  // Spaces named in the query scope label / epic suggestions (by Group id).
   const scope = useMemo(() => {
     const m = value.match(/space\s*(?:=|in)\s*\(?([^)]*?)(?:\)|\s+(?:AND|OR|ORDER)\b|$)/i);
     const named = m ? m[1].split(/[\s,"']+/).map((x) => spaces.find((p) => p.key.toUpperCase() === x.toUpperCase())?.id).filter((x): x is string => Boolean(x)) : [];
     return named.length ? named : spaces.map((p) => p.id);
   }, [value, spaces]);
   const vocab: Vocab = useMemo(() => {
-    const issues = Object.entries(data).filter(([k]) => scope.includes(k)).flatMap(([, d]) => [...d.issues.values()]);
-    const keyOf = (id: string) => spaces.find((p) => p.id === id)?.key ?? "";
+    const issues = scope.flatMap((id) => [...(data[spaceScope(id)]?.issues.values() ?? [])]);
     return {
       spaces: spaces.map((p) => ({ key: p.key, name: p.name })),
       trackers,
       users: [...users.values()].map((u) => ({ login: u.login ?? u.id, name: u.name })).sort((a, b) => a.name.localeCompare(b.name)),
       labels: [...new Set(issues.flatMap((i) => i.labels))].sort(),
-      sprints: sprintNames.filter((s) => scope.includes(s.space)).map((s) => ({ name: s.name, state: Object.values(data).flatMap((d) => d.sprints).find((x) => x.id === s.id)?.state ?? "", project: keyOf(s.space) })),
       epics: issues.filter((i) => i.type === "epic").map((i) => ({ key: i.key, summary: i.summary })),
     };
-  }, [spaces, trackers, users, data, scope, sprintNames]);
+  }, [spaces, trackers, users, data, scope]);
 
   const sugg = useMemo(() => suggest(value, cursor, vocab), [value, cursor, vocab]);
   useEffect(() => setHi(0), [sugg.from, sugg.context, value]);

@@ -36,9 +36,9 @@ export function match(pattern: string, path: string): Record<string, string> | n
   return out;
 }
 
-export function Link({ to, children, className, onClick, title }: { to: string; children: any; className?: string; onClick?: () => void; title?: string }) {
+export function Link({ to, children, className, onClick, title, style, "aria-current": current }: { to: string; children: any; className?: string; onClick?: () => void; title?: string; style?: Record<string, string | number>; "aria-current"?: "page" | boolean | undefined }) {
   return (
-    <a href={to} className={className} title={title}
+    <a href={to} className={className} title={title} style={style} aria-current={current}
       onClick={(e) => {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
         e.preventDefault();

@@ -231,13 +231,11 @@ export function workflowServer(d: WfDeps) {
     const qr = responseFor(body, q);
     await resolveRefs(q, qr);
     const now = p.time ?? new Date().toISOString();
-    const top = (await d.read(`Task?space=Group/${space.id}&_sort=-rank&_count=1&_elements=extension`))?.entry?.[0]?.resource;
-    const rank = (top?.extension?.find((e: any) => e.url === EXT.rank)?.valueDecimal ?? 0) + 1;
     const base: Partial<Issue> = {
-      ...(draft ? { parent: draft.parent, links: draft.links, labels: draft.labels, assignee: draft.assignee, due: draft.due, sprint: draft.sprint, points: draft.points, raw: draftTask, source: taskToIssue(draftTask).source, ...(draftTask.code ? { type: draft.type } : {}), ...(draftTask.priority ? { priority: draft.priority } : {}) } : {}),
-      space: space.id, rank: draft?.rank || rank, created: now, updated: now, reporter: who,
+      ...(draft ? { parent: draft.parent, links: draft.links, labels: draft.labels, assignee: draft.assignee, due: draft.due, points: draft.points, raw: draftTask, source: taskToIssue(draftTask).source, ...(draftTask.code ? { type: draft.type } : {}), ...(draftTask.priority ? { priority: draft.priority } : {}) } : {}),
+      space: space.id, created: now, updated: now, reporter: who,
     };
-    const draftAsTask = issueToTask({ id: "", key: "", tracker: tr.id, summary: "", description: "", type: tr.types[0]?.code ?? "", status: t.to, done: false, priority: "urgent", labels: [], fields: {}, links: [], rank: 0, ...base } as Issue, tr);
+    const draftAsTask = issueToTask({ id: "", key: "", tracker: tr.id, summary: "", description: "", type: tr.types[0]?.code ?? "", status: t.to, done: false, priority: "urgent", labels: [], fields: {}, links: [], ...base } as Issue, tr);
     const ctx = await launchContext(draftAsTask, who, space);
     const r = applyTransition({ tracker: tr, transition: t, q, qr, draft: base, ctx, who, now, waiveRequired: p.method === "import" });
     // A type no form offers (a form request, made by the app) comes from the draft.

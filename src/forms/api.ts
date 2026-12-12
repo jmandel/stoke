@@ -47,7 +47,8 @@ const byVersion = (a: Questionnaire, b: Questionnaire) => versionNumber(a) - ver
 
 /** The current version of every form (optionally only those in one space), most recently changed first. */
 export async function listForms(opts: { space?: string; status?: Questionnaire["status"][] } = {}): Promise<Questionnaire[]> {
-  const all = await searchAll<Questionnaire>("Questionnaire?_count=200&_sort=-_lastUpdated");
+  // A space's forms by their useContext (the `space` SearchParameter), not every form on the server.
+  const all = await searchAll<Questionnaire>(`Questionnaire?${opts.space ? `space=Group/${opts.space}&` : ""}_count=200&_sort=-_lastUpdated&_elements=url,version,name,title,status,useContext,extension,publisher,date,description,meta`);
   const latest = new Map<string, Questionnaire>();
   for (const q of all) {
     const k = q.url ?? `id:${q.id}`;

@@ -5,7 +5,7 @@
 // Safe to re-run: everything is a PUT with a fixed id.
 // usage: bun scripts/conformance.ts http://localhost:8080/fhir
 import {
-  CS_ISSUE_TYPE, CS_KIND, CS_LABEL, CS_LINK_TYPE, CS_RESOLUTION, CS_SPRINT_STATE, CS_STATE, EXT, FIELD_TYPES, NS,
+  CS_ISSUE_TYPE, CS_KIND, CS_LABEL, CS_LINK_TYPE, CS_RESOLUTION, CS_STATE, EXT, FIELD_TYPES, NS,
   CS_TRANSITION, PROFILE_FIELD_SET, PROFILE_ISSUE, PROFILE_TRACKER, PROFILE_WORKFLOW, ROLES, SYS_FIELD_SET_KEY, SYS_ISSUE_KEY, SYS_SOURCE, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY,
   basicToWorkflow, type Workflow,
 } from "../src/model";
@@ -133,11 +133,6 @@ const codeSystems = [
       { code: "category", description: "Status category: new, indeterminate or done", type: "code" },
     ] })),
   codeSystem(CS_LINK_TYPE, "Issue link type", "How two issues are linked, in the type part of the issue-link extension.", LINK_TYPES),
-  codeSystem(CS_SPRINT_STATE, "Sprint state", "Where a sprint is in its life cycle, in the sprint-state extension.", [
-    { code: "future", display: "Future", definition: "Planned, not started." },
-    { code: "active", display: "Active", definition: "In progress." },
-    { code: "closed", display: "Closed", definition: "Completed." },
-  ]),
 ];
 // Labels are free text that people type, so this code system is a fragment: it lists
 // the labels in use when this script last ran, and any other code is allowed too.
@@ -182,9 +177,6 @@ const defs: ExtDef[] = [
   { url: EXT.fieldSetDescription, title: "Field set description", description: "What the field set is for, in Markdown.", context: "Basic", max: "1", type: "markdown" },
   { url: EXT_FORM.workflow, title: "Form of a workflow", description: "On a Questionnaire: the workflow (a Basic with code workflow) one of whose transitions it is the form of. Anyone who may change the workflow may change the form (a new version, same url).", context: "Questionnaire", max: "1", type: "Reference", targets: ["Basic"] },
   { url: EXT.trackerDescription, title: "Tracker description", description: "What the tracker is for, in Markdown.", context: "Basic", max: "1", type: "markdown" },
-  { url: EXT.sprintGoal, title: "Sprint goal", description: "What the sprint aims to achieve.", context: "Basic", max: "1", type: "string" },
-  { url: EXT.sprintState, title: "Sprint state", description: "future, active or closed. Searchable as Basic?sprint-state=.", context: "Basic", max: "1", type: "code", binding: CS_SPRINT_STATE },
-  { url: EXT.sprintPeriod, title: "Sprint period", description: "Start and end dates of the sprint.", context: "Basic", max: "1", type: "Period" },
   { url: EXT.query, title: "Query", description: "The query text of a saved filter.", context: "Basic", max: "1", type: "string" },
   { url: EXT.githubLogin, title: "GitHub login", description: "The person's GitHub login, used for @mentions and the avatar.", context: "Practitioner", max: "1", type: "string" },
   // Forms (Questionnaire) and their responses.

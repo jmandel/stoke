@@ -7,7 +7,9 @@ import React from "react";
 import type { Space } from "../model";
 import { useStore } from "../store";
 import { Avatar, Icon, Markdown, UserName } from "../ui";
-import { SpaceIssuesSummary } from "./SpaceIssuesSummary";
+import { SpaceIssueList } from "./IssueList";
+import { useOutline } from "../wiki/outline";
+import { Link } from "../router";
 import { spaceTarget } from "../agent/AgentMenu";
 import { PageHeader } from "./kit/PageHeader";
 import { kindOfSpace } from "../connectathon/data";
@@ -22,6 +24,18 @@ export function SpaceOverview({ spaceKey }: { spaceKey: string }) {
   return space ? <PlainOverview space={space} /> : null;
 }
 
+/** " · Home page: FHIR-I WorkGroup Home · 1,445 pages": the space's own pages, from its outline. */
+function SpaceHomeLink({ space }: { space: Space }) {
+  const rows = useOutline(space.id);
+  if (!rows?.length) return null;
+  const home = rows.find((r) => r.home);
+  const pages = rows.filter((r) => !r.template).length;
+  return <>
+    {home && <> · <span className="muted">Home page</span> <Link to={`/pages/${home.id}`}>{home.title}</Link></>}
+    {" · "}<Link to={`/s/${space.key}/pages`}>{pages.toLocaleString()} page{pages === 1 ? "" : "s"}</Link>
+  </>;
+}
+
 function PlainOverview({ space }: { space: Space }) {
   return (
     <div className="page overview-page">
@@ -31,21 +45,15 @@ function PlainOverview({ space }: { space: Space }) {
           agent={spaceTarget({ group: space.raw ?? { id: space.id }, key: space.key, name: space.name })} />
         <p className="muted">Space {space.key}{space.source && <> · <a href={space.source} target="_blank" rel="noreferrer">Source <Icon name="external" size={12} /></a></>}</p>
       </div>
-      <div className="overview-cols">
-        <div className="overview-main">
-          {space.description ? <Markdown text={space.description} space={space.key} className="overview-desc" /> : <p className="muted">This space has no description.</p>}
-          <SpaceIssuesSummary space={space} heading="section-h" />
-        </div>
-        <aside className="overview-side">
-          <h3 className="section-h">Lead</h3>
-          <div className="row gap-sm"><Avatar id={space.lead} size={24} /> <UserName id={space.lead} /></div>
-          <h3 className="section-h">Members <span className="muted small">{space.members.length}</span></h3>
-          <p className="muted small">Group.member: everyone who reported, was assigned or commented here.</p>
-          <div className="overview-members">
-            {space.members.map((m) => <span key={m} className="overview-member" title={m}><Avatar id={m} size={20} /> <UserName id={m} /></span>)}
-          </div>
-        </aside>
+      <div className="overview-intro">
+        {space.description ? <Markdown text={space.description} space={space.key} className="overview-desc" /> : null}
+        <p className="overview-facts small">
+          {space.lead && <><span className="muted">Lead</span> <UserName id={space.lead} /> · </>}
+          <span className="muted">{space.members.length.toLocaleString()} member{space.members.length === 1 ? "" : "s"}</span>
+          <SpaceHomeLink space={space} />
+        </p>
       </div>
+      <SpaceIssueList space={space} heading="section-h" />
     </div>
   );
 }

@@ -416,7 +416,7 @@ export function stampTask(r: any, who: string, time: string, creating: boolean) 
 }
 
 export interface Simulated { task: any; resources: any[]; problems: string[]; result?: Issue }
-export interface SimContext { spaceId: string; trackerId: string; names: (id: string) => string; issueIdOf: (key: string) => string | undefined; rank: number }
+export interface SimContext { spaceId: string; trackerId: string; names: (id: string) => string; issueIdOf: (key: string) => string | undefined }
 /** Who writes an edit that only marks the import done (no field changed): the import's own account. */
 export const IMPORTER = { id: "jira-import", name: "HL7 Jira import" };
 
@@ -426,12 +426,12 @@ export function responseOf(pl: Planner, step: Step): QuestionnaireResponse {
   return responseFrom(pl.form(t), step.answers ?? {});
 }
 /** The Task a Create step sends as `issue` (what its form does not fill). */
-export function draftTaskOf(f: Facts, ctx: Pick<SimContext, "rank">, today: string): any {
+export function draftTaskOf(f: Facts, _ctx: unknown, today: string): any {
   return {
     resourceType: "Task", status: "draft", intent: "order", priority: f.priority,
     identifier: [{ system: "https://stoke.exe.xyz/fhir/sid/source-url", value: f.source }],
     // Stamped as still replaying until its last step (the edit) stamps it done: a run that stops halfway imports it again.
-    extension: [{ url: EXT.rank, valueDecimal: ctx.rank }, stampExt(f, today, `${MIRROR_VERSION} (replaying)`)],
+    extension: [stampExt(f, today, `${MIRROR_VERSION} (replaying)`)],
   };
 }
 /** The import stamp: Jira's updated time and the mirror version (what a refresh compares). */
@@ -499,8 +499,8 @@ export function simulate(pl: Planner, plan: Plan, ctx: SimContext, today: string
     if (step.kind === "create") {
       draftTask = draftTaskOf(f, ctx, today);
       const draft = taskToIssue({ ...draftTask, identifier: [] });
-      const base: Partial<Issue> = { parent: draft.parent, links: draft.links, labels: draft.labels, assignee: draft.assignee, due: draft.due, sprint: draft.sprint, points: draft.points, raw: draftTask, source: taskToIssue(draftTask).source, priority: draft.priority, space: ctx.spaceId, rank: draft.rank || ctx.rank, created: step.time, updated: step.time, reporter: step.who };
-      const draftAsTask = issueToTask({ id: "", key: "", tracker: tr.id, summary: "", description: "", type: tr.types[0]?.code ?? "", status: t.to, done: false, priority: "urgent", labels: [], fields: {}, links: [], rank: 0, ...base } as Issue, tr);
+      const base: Partial<Issue> = { parent: draft.parent, links: draft.links, labels: draft.labels, assignee: draft.assignee, due: draft.due, points: draft.points, raw: draftTask, source: taskToIssue(draftTask).source, priority: draft.priority, space: ctx.spaceId, created: step.time, updated: step.time, reporter: step.who };
+      const draftAsTask = issueToTask({ id: "", key: "", tracker: tr.id, summary: "", description: "", type: tr.types[0]?.code ?? "", status: t.to, done: false, priority: "urgent", labels: [], fields: {}, links: [], ...base } as Issue, tr);
       r = applyTransition({ tracker: tr, transition: t, q, qr, draft: base, ctx: { issue: draftAsTask, user: { resourceType: "Practitioner" } }, who: step.who, now: step.time, waiveRequired: true });
       if (r.errors.length) { problems.push(`${t.name}: ${r.errors.map((e) => e.message).join("; ")}`); break; }
     } else {
