@@ -1315,6 +1315,7 @@ button.side-tree-twisty:hover { color: var(--text); }
 .count-chip:hover:not(:disabled) { border-color: var(--text-subtle); color: var(--text); }
 .count-chip:disabled { cursor: default; }
 .pager { display: flex; gap: 8px; align-items: center; justify-content: center; padding: 12px 0; }
+.more-rows { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: baseline; padding: 6px 0 2px; }
 .issue-list.compact { margin: 0 0 20px; }
 .issue-list-head { display: flex; align-items: baseline; gap: 8px; margin: 18px 0 6px; }
 .issue-list-title { font-size: 15px; font-weight: 650; margin: 0; }

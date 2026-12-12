@@ -18,8 +18,7 @@
 // has (src/query.ts), sorted by the server; `in this space` works there too.
 import { CS_WIKI } from "../wiki/model";
 import { EXT, SYS_SPACE_KEY, PRIORITIES, CS_KIND, fieldKey, resolutionName, stateOf, statusLabel, taskSpaceId, taskToIssue, typeName, type Issue, type Tracker } from "../model";
-import { findField } from "../query";
-import { compileQuery, parseQuery, pushNot, runCompiled, type Clause, type Node } from "../query";
+import { compileQuery, findField, parseQuery, pushNot, relDate, runCompiled, type Clause, type Node } from "../query";
 import { CAT_EXT_GROUP } from "../connectathon/model";
 import { propKey, propSystem, propsOf, propSortKey, propToken, type PropValue } from "./properties";
 import { actionsOf, ownerSystem } from "./checklist";
@@ -101,7 +100,7 @@ const EQ = ["=", "!=", "in", "not in"], DATE = [">=", "<=", ">", "<", "="];
 const enc = (v: string) => encodeURIComponent(v).replace(/%2C/g, ",").replace(/%7C/g, "|").replace(/%2F/g, "/").replace(/%3A/g, ":");
 const PREFIX: Record<string, string> = { ">=": "ge", "<=": "le", ">": "gt", "<": "lt", "=": "eq" };
 const isEq = (op: string) => op === "=" || op === "in";
-const dateParam = (name: string) => (op: string, v: string[]) => (PREFIX[op] ? `${name}=${PREFIX[op]}${relDay(v[0])}` : undefined);
+const dateParam = (name: string) => (op: string, v: string[]) => (PREFIX[op] ? `${name}=${PREFIX[op]}${relDate(v[0])}` : undefined);
 const eqParam = (name: string, map: (v: string) => string = (v) => v) => (op: string, v: string[]) => (isEq(op) ? `${name}=${v.map((x) => enc(map(x))).join(",")}` : undefined);
 const titleParam = (name: string) => (op: string, v: string[]) => (op === "~" ? `${name}:contains=${enc(v[0])}` : op === "=" ? `${name}:exact=${enc(v[0])}` : undefined);
 
@@ -139,7 +138,7 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
     ],
     columns: [
       { id: "title", label: "Title", hint: "Page title" }, { id: "space", label: "Space", hint: "The page's space" },
-      { id: "updated", label: "Updated", hint: "Last edited (Composition.date)" }, { id: "published by", label: "Published by", hint: "Who published this version (for a ported page, its last editor at the source)" },
+      { id: "updated", label: "Updated", hint: "Last edited (Composition.date)" }, { id: "updated by", label: "Updated by", hint: "Who published the last edit (for a ported page, its last editor at the source)" },
       { id: "parent", label: "Parent", hint: "The page it sits under" },
     ],
     defaults: ["title", "updated"],
@@ -191,6 +190,7 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
       { name: "space", hint: "Space key", ops: EQ, resolve: "space" },
       { name: "status", hint: "draft, active, retired", ops: EQ, param: eqParam("status", (v) => v.toLowerCase()) },
       { name: "owner", hint: "Who owns it", ops: EQ, resolve: "person" },
+      { name: "updated", hint: "Last change (meta.lastUpdated)", ops: DATE, param: dateParam("_lastUpdated") },
     ],
     columns: [
       { id: "title", label: "Title", hint: "Form title" }, { id: "space", label: "Space", hint: "The form's space" },
@@ -240,12 +240,8 @@ export interface Result {
 
 const cell = (text: string, extra: Partial<Cell> = {}): Cell => ({ text, sort: extra.sort ?? text.toLowerCase(), ...extra });
 const none = cell("—", { sort: "" });
-function relDay(v: string): string {
-  const m = v.match(/^([-+]?)(\d+)([dwm])$/i);
-  if (m) { const n = Number(m[2]) * ({ d: 1, w: 7, m: 30 } as any)[m[3].toLowerCase()]; return new Date(Date.now() + (m[1] === "-" ? -n : n) * 864e5).toISOString().slice(0, 10); }
-  if (/^(now|today|startofday)(\(\))?$/i.test(v)) return new Date().toISOString().slice(0, 10);
-  return v;
-}
+/** A date or a window (`-30d`) as a day, or the value as written when it is neither (a comparison on a text property). */
+const relDay = (v: string): string => { try { return relDate(v); } catch { return v; } };
 const fmtDay = (iso?: string) => iso?.slice(0, 10) ?? "";
 const userName = (ctx: ResolveCtx, id?: string) => (id ? ctx.users.find((u) => u.id === id)?.name ?? id : "");
 const peopleCell = (ctx: ResolveCtx, ids: string[]) => (ids.length ? cell(ids.map((id) => userName(ctx, id)).join(", "), { kind: "people", people: ids }) : none);
@@ -438,7 +434,7 @@ function pageSources(c: any, ctx: ResolveCtx): Source[] {
         case "title": return cell(b.title, { kind: "title", href: b.href });
         case "space": return b.space ? cell(b.space.key, { href: `/s/${b.space.key}` }) : none;
         case "updated": return dateCell(c.date ?? c.meta?.lastUpdated);
-        case "published by": return peopleCell(ctx, publisher ? [publisher] : []);
+        case "updated by": return peopleCell(ctx, publisher ? [publisher] : []);
         case "parent": return b.parent ? cell(b.parent, { href: `/pages/${b.parent}` }) : none;
         default: return col.id.startsWith("property:") ? propCell(ctx, prop(col.label)) : none;
       }
@@ -560,6 +556,7 @@ function formSources(q: any, ctx: ResolveCtx): Source[] {
       if (field === "space") return V([sid, space?.key]);
       if (field === "status") return V([q.status]);
       if (field === "owner") return V([owner], { texts: [userName(ctx, owner)] });
+      if (field === "updated") return V([], { dates: [q.meta?.lastUpdated ?? ""] });
       return V([]);
     },
     cell(col) {
@@ -691,11 +688,11 @@ async function resolveGeneric(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result
   const parsed = parseQuery([e.query, e.order].filter(Boolean).join(" "));
   const root = parsed.root ? pushNot(parsed.root) : null;
   // The server sorts pages by their last edit when the list does (a space's 1,445 pages are more
-  // than one list reads), and a `limit` reads only a little more than it shows.
+  // than one list reads). `limit N` is the page size readers see first (PageBody's pager), not a cut:
+  // the rows read are the same, so "N more" and the filter cover them all.
   const first = parsed.order[0];
   const sort = e.kind === "pages" && first?.field.toLowerCase() === "updated" ? (first.dir === "desc" ? "-date" : "date") : undefined;
-  const max = e.limit ? Math.min(MAX_ROWS, Math.max(25, e.limit * 2)) : undefined;
-  const { sources, resolved, search, more } = await fetchSources(e.kind, root, ctx, io, { sort, max });
+  const { sources, resolved, search, more } = await fetchSources(e.kind, root, ctx, io, { sort });
   const { columns, notes } = columnsFor(e, def);
   const matched = sources.filter((s) => check(root, s, resolved));
   const counted = await countColumns(e.kind, columns, matched.map((s) => (f?: string) => s.refs(f)), ctx, io);
@@ -704,8 +701,6 @@ async function resolveGeneric(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result
     cells: Object.fromEntries(columns.map((c) => [c.id, c.count ? counted.cell(c, k) : s.cell(c)])),
   }));
   sortRows(rows, parsed.order, columns, def);
-  // `limit N`: the first N rows, and no more is said (a "recently updated" list is meant to be short).
-  if (e.limit) return { kind: e.kind, columns, rows: rows.slice(0, e.limit), total: Math.min(rows.length, e.limit), truncated: false, searches: [...counted.searches, search], notes: [...notes, ...counted.notes] };
   return { kind: e.kind, columns, rows: rows.slice(0, MAX_ROWS), total: rows.length, truncated: more || rows.length > MAX_ROWS, searches: [...counted.searches, search], notes: [...notes, ...counted.notes] };
 }
 

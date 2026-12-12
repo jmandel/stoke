@@ -4,7 +4,7 @@ import { parseWhen, parseWindow, propSchema, readProps, typeProp, propExtension,
 import { actionItems, assignIds, checklistItems, tickInMarkdown, actionExtension, actionsOf } from "./checklist";
 import { resolveEmbed, resultCsv, type IO, type ResolveCtx } from "./resolve";
 import { stampPage } from "./stamp";
-import { compileQuery, parseQuery } from "../query";
+import { compileQuery, parseQuery, relDate } from "../query";
 import { pageComposition, markdownToSections, sectionsToMarkdown, compositionToPage } from "../wiki/model";
 import { renderBlocks } from "./render";
 import { checkPage, pageCompletion, toggleAsideAt, type EditorVocab } from "./editor";
@@ -247,22 +247,41 @@ describe("live lists: the resolver", () => {
     const n = await resolveEmbed(embed("```pages\nin this space\n```"), { ...ctx, page: { id: "x", space: "g-sia" } }, fakeIO([]));
     expect(n.searches[0]).toContain("subject=Group/g-sia");
   });
-  test("recently updated: `updated` is the page's date (a ported page's last edit), sorted by the server, `limit` cuts", async () => {
+  test("recently updated: `updated` is the page's date (a ported page's last edit), sorted by the server; `limit` is the page size, not a cut; windows", async () => {
     const edited = [
       page("a", "Old", "g-sia", "x", { date: "2024-01-01T00:00:00Z" }),
-      page("b", "New", "g-sia", "x", { date: "2026-11-01T00:00:00Z" }),
+      page("b", "New", "g-sia", "x", { date: new Date(Date.now() - 2 * 864e5).toISOString() }),
       page("c", "Mid", "g-sia", "x", { date: "2025-06-01T00:00:00Z" }),
     ].map((c) => ({ ...c, meta: { lastUpdated: "2026-12-12T00:00:00Z" }, attester: [{ mode: "official", time: c.date, party: { reference: "Practitioner/u-bob" } }] }));
     const log: string[] = [];
     const io: IO = { async get(path) { log.push(path); return { entry: edited.map((resource) => ({ resource })) }; } };
-    const r = await resolveEmbed(embed("```pages\nin this space\nORDER BY updated DESC\nlimit 2\nshow title, published by, updated\n```"), { ...ctx, page: { id: "x", space: "g-sia" } }, io);
-    expect(r.rows.map((x) => [x.cells.title.text, x.cells["published by"].text, x.cells.updated.text])).toEqual([["New", "Bob Builder", "2026-11-01"], ["Mid", "Bob Builder", "2025-06-01"]]);
-    expect([r.total, r.truncated]).toEqual([2, false]);
+    const r = await resolveEmbed(embed("```pages\nin this space\nORDER BY updated DESC\nlimit 2\nshow title, updated by, updated\n```"), { ...ctx, page: { id: "x", space: "g-sia" } }, io);
+    expect(r.rows.map((x) => [x.cells.title.text, x.cells["updated by"].text])).toEqual([["New", "Bob Builder"], ["Mid", "Bob Builder"], ["Old", "Bob Builder"]]);
+    expect([r.total, r.truncated]).toEqual([3, false]);
     expect(log[0]).toContain("_sort=-date");
-    expect(log[0]).toContain("_count=25");
     expect(log[0]).toContain("_elements=id,title,subject,category,date,");
     const since = await resolveEmbed(embed("```pages\nupdated >= 2025-01-01\n```"), ctx, io);
     expect(since.searches[0]).toContain("date=ge2025-01-01");
+    // A window: the search asks for the day 30 days ago, and each row is checked against it too.
+    const day = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+    const recent = await resolveEmbed(embed("```pages\nin this space AND updated > -30d\nORDER BY updated DESC\nshow title, updated by, updated\nlimit 10\n```"), { ...ctx, page: { id: "x", space: "g-sia" } }, io);
+    expect(recent.searches[0]).toContain(`date=gt${day}`);
+    expect(recent.rows.map((x) => x.cells.title.text)).toEqual(["New"]);
+    const bad = await resolveEmbed(embed("```pages\nupdated > lately\n```"), ctx, io);
+    expect(bad.error).toContain("Not a date");
+  });
+  test("time windows in every unit, and on responses, forms and issues", async () => {
+    const ago = (days: number) => new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
+    expect(relDate("-30d")).toBe(ago(30));
+    expect(relDate("-2w")).toBe(ago(14));
+    expect(relDate("-1y")).toBe(ago(365));
+    expect(relDate("today")).toBe(ago(0));
+    expect(relDate("2026-01-31")).toBe("2026-01-31");
+    const log: string[] = [];
+    const io: IO = { async get(path) { log.push(path); return { entry: [] }; } };
+    const f = await resolveEmbed(embed("```forms\nupdated > -7d\n```"), ctx, io);
+    expect(f.searches[0]).toContain(`_lastUpdated=gt${ago(7)}`);
+    expect(compileQuery("created > -7d", { me: "u", userByName: () => undefined, issueIdByKey: () => undefined, trackers: [], spaceIdByKey: () => undefined }).query).toContain(`authored-on=gt${ago(7)}`);
   });
   test("actions: owner and done narrow together; rows are items with their page", async () => {
     const r = await resolveEmbed(embed("```actions\nowner = me AND done = false\n```"), ctx, fakeIO([]));
@@ -409,6 +428,10 @@ describe("live lists: count columns", () => {
     const off = toggleAsideAt(on, on.indexOf("Text"))!;
     expect(on.slice(0, off.from) + off.insert + on.slice(off.to)).toBe(md);
     expect(toggleAsideAt(md, 2)).toBeUndefined();
+  });
+  test("the editor offers time windows after a date field and an operator, on every kind", () => {
+    const offer = (md: string) => pageCompletion(() => vocab)(new CompletionContext(EditorState.create({ doc: md }), md.length, true))?.options.map((o) => o.label) ?? [];
+    for (const md of ["```pages\nin this space AND updated > ", "```forms\nupdated >= ", "```responses\nsubmitted > ", "```issues\ncreated > "]) expect(offer(md)).toEqual(expect.arrayContaining(["-30d", "-7d", "today"]));
   });
   test("the editor checks count columns as you type", () => {
     const md = '```pages\nfrom template "Track page"\nshow title, count(responses where space = row.space) as Sign-ups, count(responses where author = row.space), count(nope where x = row)\n```';

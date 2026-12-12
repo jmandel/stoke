@@ -1,7 +1,7 @@
 // Context-aware query typeahead: decides what can come next at the cursor
 // (field, operator, value, keyword, ORDER BY field) and ranks matching options.
 import { PRIORITIES, type Tracker } from "./model";
-import { queryFields } from "./query";
+import { DATE_WINDOWS, queryFields } from "./query";
 
 export interface Vocab {
   spaces: { key: string; name: string }[];
@@ -34,7 +34,7 @@ const ISSUE_FIELDS: { name: string; hint: string; ops: string[] }[] = [
   { name: "summary", hint: "Summary contains the characters", ops: ["~"] },
   { name: "key", hint: "Issue key", ops: ["=", "in"] },
   { name: "created", hint: "authored-on", ops: [">=", "<=", ">", "<", "="] },
-  { name: "updated", hint: "_lastUpdated", ops: [">=", "<=", ">", "<"] },
+  { name: "updated", hint: "Last change (Task.lastModified)", ops: [">=", "<=", ">", "<"] },
   { name: "resolved", hint: "executionPeriod", ops: [">=", "<=", "is EMPTY", "is not EMPTY"] },
   { name: "due", hint: "restriction.period.end", ops: ["<", "<=", ">", ">=", "is EMPTY", "is not EMPTY"] },
 ];
@@ -93,14 +93,16 @@ function issueValues(field: string, vocab: Vocab): Suggestion[] {
       return [["now()", "today"], ["7d", "within a week"], ["-1d", "yesterday"], [new Date().toISOString().slice(0, 10), "a date"]]
         .map(([l, h]) => ({ label: l, insert: l, hint: h, kind: (l.endsWith(")") ? "function" : "value") as SuggestKind }));
     case "created": case "updated": case "resolved":
-      return [["-1d", "since yesterday"], ["-7d", "last week"], ["-30d", "last 30 days"], ["-90d", "last 90 days"], ["startOfDay()", "today"], [new Date().toISOString().slice(0, 10), "a date"]]
-        .map(([l, h]) => ({ label: l, insert: l, hint: h, kind: (l.endsWith(")") ? "function" : "value") as SuggestKind }));
+      return dateValues();
     case "text": case "summary": return [{ label: '"…"', insert: '""', hint: "type words to search", kind: "value" }];
   }
   const f = queryFields(vocab.trackers).get(field);
   if (f?.options) return f.options.map((o) => v(o));
   return [];
 }
+
+/** Time windows and today's date, after a date field and an operator (every list kind's date fields). */
+export const dateValues = (): Suggestion[] => [...DATE_WINDOWS, [new Date().toISOString().slice(0, 10), "a date"]].map(([l, h]) => ({ label: l, insert: l, hint: h, kind: "value" as SuggestKind }));
 
 /** Suggestions for the cursor position. `from`/`to` is the span the chosen item replaces. */
 /**

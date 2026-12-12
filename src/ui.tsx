@@ -345,3 +345,20 @@ export const parseDate = (iso: string) => new Date(/^\d{4}-\d{2}-\d{2}$/.test(is
 export const fmtDate = (iso?: string) => (iso ? parseDate(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "");
 
 export function Spinner() { return <div className="spinner" aria-label="Loading" />; }
+
+/**
+ * The inline pager under a short list (page blocks, compact issue lists): "Show 10 more · 37 more",
+ * and "Show fewer" once opened past the first page. `rest`: rows not shown yet (undefined: unknown,
+ * more exist); `plus`: there are more than `rest` (the list was cut).
+ */
+export function MoreRows({ step, rest, plus, busy, onMore, onFewer }: { step: number; rest?: number; plus?: boolean; busy?: boolean; onMore?: () => void; onFewer?: () => void }) {
+  const more = onMore && (rest == null || rest > 0);
+  if (!more && !onFewer) return null;
+  return (
+    <div className="more-rows small">
+      {more && <button className="link-btn" disabled={busy} onClick={onMore}>Show {rest == null ? step : Math.min(step, rest)} more</button>}
+      {more && rest != null && <span className="muted">· {rest.toLocaleString()}{plus ? "+" : ""} more</span>}
+      {onFewer && <button className="link-btn" onClick={onFewer}>Show fewer</button>}
+    </div>
+  );
+}

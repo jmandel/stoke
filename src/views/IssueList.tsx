@@ -11,7 +11,7 @@ import { compileQuery, findField, runCompiled, type Compiled, type QueryContext 
 import { CS_KIND, EXT, PRIORITIES, statusLabel, taskToIssue, typeName, type Issue, type Space, type Tracker } from "../model";
 import { Link, navigate, setQuery, useLocation } from "../router";
 import { attempt, canWrite, findIssueById, getState, queryContext, spaceById, toast, trackerById, trackerByKey, useStore } from "../store";
-import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
+import { Avatar, Icon, Label, Modal, MoreRows, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
 import { QueryEditor } from "./QueryEditor";
 import { BulkBar, commonIssueKeys, useListEntryKeys, useSelection } from "./IssueActions";
 import { ColumnChooser, ListView, type Column } from "./kit/ListView";
@@ -96,8 +96,8 @@ export interface IssueListProps {
   terms?: string;
   /** Keep the terms in this URL parameter (a list that is the page itself), so a link reproduces it. */
   urlKey?: string;
-  /** A short list inside another page: a heading, `size` rows, "All N →". */
-  compact?: { title?: React.ReactNode; size?: number; empty?: string; hideEmpty?: boolean };
+  /** A short list inside another page: a heading, `size` rows, "All N →"; `more`: an inline "Show N more" (page blocks). */
+  compact?: { title?: React.ReactNode; size?: number; empty?: string; hideEmpty?: boolean; more?: boolean };
   /** Column ids (compact lists and page blocks choose theirs). */
   columns?: string[];
   /** Page-relative names for the query ("in this space" on a page). */
@@ -119,7 +119,7 @@ export function IssueList({ scope = "", terms: start = DEFAULT_TERMS, urlKey, co
   const writable = useStore(canWrite) && !compact;
   const [compiled, setCompiled] = useState<Compiled | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [page, setPage] = useState<{ rows: Issue[]; total?: number; atLeast?: number; next?: string; prev?: string; at: number } | null>(null);
+  const [page, setPage] = useState<{ rows: Issue[]; total?: number; atLeast?: number; next?: string; prev?: string; at: number; firstNext?: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [tick, setTick] = useState(0);
   const selection = useSelection(page?.rows.map((i) => i.id) ?? []);
@@ -145,8 +145,19 @@ export function IssueList({ scope = "", terms: start = DEFAULT_TERMS, urlKey, co
       // An OR query over very many issues knows only a lower bound of its total (src/orSearch.ts).
       const atLeast = bundle.extension?.find((e: any) => e.url === EXT_TOTAL_AT_LEAST)?.valueInteger;
       const prev = path && at > 0 ? (link("previous") ?? (/_offset=/.test(path) ? path.replace(/_offset=\d+/, `_offset=${Math.max(0, at - size)}`) : undefined)) : undefined;
-      setPage({ rows: (bundle.entry || []).map((e: any) => taskToIssue(e.resource)), total: bundle.total ?? (atLeast ? undefined : page?.total), atLeast, next: link("next"), prev, at });
+      setPage({ rows: (bundle.entry || []).map((e: any) => taskToIssue(e.resource)), total: bundle.total ?? (atLeast ? undefined : page?.total), atLeast, next: link("next"), prev, at, firstNext: path ? page?.firstNext : link("next") });
     } catch (e: any) { if (!getState().users.size && /No user/.test(e.message)) return; setError(e.message); setPage(null); }
+    finally { setLoading(false); }
+  };
+  // A compact list's "Show N more": the next page appended (its own next link), "Show fewer" back to the first.
+  const loadMore = async () => {
+    if (!page?.next) return;
+    setLoading(true);
+    try {
+      const bundle = await fhir("GET", page.next);
+      const next = bundle.link?.find((l: any) => l.relation === "next")?.url?.replace(/^.*?\/fhir\/?/, "");
+      setPage((p) => p && { ...p, rows: [...p.rows, ...(bundle.entry || []).map((e: any) => taskToIssue(e.resource))], next });
+    } catch (e: any) { setError(e.message); }
     finally { setLoading(false); }
   };
   // Names of people resolve once the directory is in (it loads beside the page): a query naming someone waits for it.
@@ -180,6 +191,8 @@ export function IssueList({ scope = "", terms: start = DEFAULT_TERMS, urlKey, co
         : !page ? <div className="issue-list-loading"><Spinner /></div>
         : !page.rows.length ? <p className="muted small">{compact.empty ?? "None."}</p>
         : <ListView className="results-table compact-table" rows={page.rows.map(latest)} columns={shown} rowId={(i) => i.id} rowLabel={(i) => i.key} onOpen={open} />}
+      {compact.more && page && <MoreRows step={size} rest={total != null ? Math.max(0, total - page.rows.length) : page.next ? undefined : 0} plus={approx} busy={loading} onMore={page.next ? loadMore : undefined}
+        onFewer={page.rows.length > size ? () => setPage((p) => p && { ...p, rows: p.rows.slice(0, size), next: p.firstNext }) : undefined} />}
     </section>
   );
 

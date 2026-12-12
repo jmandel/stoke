@@ -7,7 +7,7 @@ import { linter, type Diagnostic } from "@codemirror/lint";
 import { autocompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import type { Extension } from "@codemirror/state";
 import { parseQuery } from "../query";
-import { suggest, FIELDS as ISSUE_FIELDS, type Suggestion, type Vocab } from "../querySuggest";
+import { dateValues, suggest, FIELDS as ISSUE_FIELDS, type Suggestion, type Vocab } from "../querySuggest";
 import { EMBED_KINDS, countSpec, isEmbedKind, splitBlocks, splitTop, pageLinksOf, type Embed, type EmbedKind } from "./model";
 import { LIST_KINDS, planCount } from "./resolve";
 import { PROP_TYPES, didYouMean, propKey, propLines, propSchema, typeProp, type PropDef } from "./properties";
@@ -214,7 +214,9 @@ function listCompletion(e: Embed, ctx: CompletionContext, v: EditorVocab): Compl
     if (f === "template") return v.templates.map((x) => s(x.title));
     if (["owner", "author", "assignee", "reporter"].includes(f)) return [{ label: "me", insert: "me", hint: "you", kind: "function" }, ...v.users.map((u) => s(u.login ?? u.id, u.name))];
     if (f === "done") return [s("false", "open"), s("true", "done")];
+    if (def.fields.find((x) => x.name === f)?.ops.includes(">=")) return dateValues(); // updated, due, submitted: windows (-30d) and a date
     const d = (tpl ? tpl.schema : uniqueProps(v)).find((x) => x.key === propKey(f));
+    if (d?.type === "date" || d?.type === "date-time") return dateValues();
     if (d?.options) return d.options.map((o) => s(o));
     if (d?.type === "people") return v.users.map((u) => s(`@${u.login ?? u.id}`, u.name));
     return e.kind === "issues" ? undefined : [];

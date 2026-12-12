@@ -195,17 +195,23 @@ function branchesOf(n: Node): Clause[][] {
 }
 
 const norm = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, "");
-function relDate(v: string): string {
-  // -7d is a week ago, 7d a week from now.
-  const m = v.match(/^([-+]?)(\d+)([dwmh])$/i);
+/**
+ * A date or a time window, as a day: `2026-01-31`, `-30d` (30 days ago), `-2w`, `-3m` (months of 30
+ * days), `-1y`, `-12h`, `7d` (a week from now), `today` / `now()` / `startOfDay()`. Every list kind's
+ * date fields take these (`updated > -30d`).
+ */
+export function relDate(v: string): string {
+  const m = v.match(/^([-+]?)(\d+)([hdwmy])$/i);
   if (m) {
-    const n = Number(m[2]) * ({ h: 1 / 24, d: 1, w: 7, m: 30 } as any)[m[3].toLowerCase()];
+    const n = Number(m[2]) * ({ h: 1 / 24, d: 1, w: 7, m: 30, y: 365 } as any)[m[3].toLowerCase()];
     return new Date(Date.now() + (m[1] === "-" ? -n : n) * 864e5).toISOString().slice(0, 10);
   }
-  if (/^(now|startofday)\(\)$/i.test(v)) return new Date().toISOString().slice(0, 10);
-  if (!/^\d{4}-\d{2}(-\d{2})?/.test(v)) throw new Error(`Not a date: ${v} (use 2026-01-31 or -7d)`);
+  if (/^(now|today|startofday)(\(\))?$/i.test(v)) return new Date().toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}(-\d{2})?/.test(v)) throw new Error(`Not a date: ${v} (use 2026-01-31, or a window such as -30d)`);
   return v;
 }
+/** The time windows offered after a date field and an operator (autocomplete, the help). */
+export const DATE_WINDOWS: [string, string][] = [["-1d", "since yesterday"], ["-7d", "last 7 days"], ["-30d", "last 30 days"], ["-90d", "last 90 days"], ["-1y", "last year"], ["today", "today"]];
 
 const enc = (v: string) => encodeURIComponent(v).replace(/%2C/g, ",").replace(/%7C/g, "|").replace(/%2F/g, "/").replace(/%3A/g, ":");
 const fq = (v: string) => (/^[\w.|/:-]+$/.test(v) ? v : `"${v.replace(/"/g, '\\"')}"`);

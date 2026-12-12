@@ -24,8 +24,10 @@ export const isEmbedKind = (s: string): s is EmbedKind => (EMBED_KINDS as readon
 
 /** Most live lists one page renders (the rest show a note): bounds what one page view can cost. */
 export const MAX_EMBEDS = 12;
-/** Most rows one live list fetches and shows. */
+/** Most rows one live list fetches (the pager shows them a page at a time). */
 export const MAX_ROWS = 200;
+/** Rows a list shows before "Show N more" (`limit N` sets it). */
+export const PAGE_SIZE = 10;
 /** Most transclusions one page resolves (they do not nest). */
 export const MAX_TRANSCLUSIONS = 20;
 
@@ -54,7 +56,7 @@ export interface Embed {
   line: number;
   /** Offsets of the show line's names, for the editor. */
   showSpans?: { name: string; from: number; to: number }[];
-  /** From a `limit N` line: show only the first N rows. */
+  /** From a `limit N` line: the page size (rows shown before "Show N more"; default PAGE_SIZE). */
   limit?: number;
 }
 

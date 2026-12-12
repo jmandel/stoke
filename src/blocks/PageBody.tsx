@@ -7,12 +7,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { fhir } from "../fhir";
 import { Link, navigate } from "../router";
 import { attempt, getState, requireAccount, useStore } from "../store";
-import { Avatar, Markdown, Spinner, fmtDate } from "../ui";
+import { Avatar, Markdown, MoreRows, Spinner, fmtDate } from "../ui";
 import { headingId } from "../markdown";
 import { useShowFhir } from "../settings";
 import { onNotice, watchKind } from "../live/client";
 import { EXT } from "../model";
-import { splitBlocks, splitAsides, stripAside, pageLinksStored, storedTarget, countKindsOf, MAX_EMBEDS, type Block, type Embed, type EmbedKind } from "./model";
+import { splitBlocks, splitAsides, stripAside, pageLinksStored, storedTarget, countKindsOf, MAX_EMBEDS, PAGE_SIZE, type Block, type Embed, type EmbedKind } from "./model";
 import { renderBlocks, type Rendered, type Transcluded } from "./render";
 import { resultCsv, type Cell, type IO, type ResolveCtx, type Result } from "./resolve";
 import { propsOf, readProps, type PropValue } from "./properties";
@@ -106,7 +106,7 @@ export function PageBody({ markdown, page, space, className = "wiki-prose", inte
   const one = (b: Block, k: number) => {
     if (b.type === "md") return <Prose key={k} text={b.text} space={space} pageRef={pageRef} raw={page?.raw} pageId={page?.draftOf ?? page?.id} interactive={interactive && !page?.draftOf} />;
     const i = index.get(b)!;
-    if (b.type === "embed") return i >= MAX_EMBEDS ? <p key={k} className="muted small">More than {MAX_EMBEDS} lists on one page: this one is not shown.</p> : issueBlock(b.embed, Boolean(sample)) ? <IssueList key={k} scope={b.embed.query} terms={b.embed.order ?? "ORDER BY updated DESC"} compact={{ size: b.embed.limit ?? 25, empty: "No issues match." }} columns={b.embed.show?.length ? b.embed.show : undefined} ctx={{ thisSpace: space }} /> : <EmbedList key={k} embed={b.embed} result={out?.embeds[i]?.result} />;
+    if (b.type === "embed") return i >= MAX_EMBEDS ? <p key={k} className="muted small">More than {MAX_EMBEDS} lists on one page: this one is not shown.</p> : issueBlock(b.embed, Boolean(sample)) ? <IssueList key={k} scope={b.embed.query} terms={b.embed.order ?? "ORDER BY updated DESC"} compact={{ size: b.embed.limit ?? PAGE_SIZE, empty: "No issues match.", more: true }} columns={b.embed.show?.length ? b.embed.show : undefined} ctx={{ thisSpace: space }} /> : <EmbedList key={k} embed={b.embed} result={out?.embeds[i]?.result} />;
     return <TranscludedBlock key={k} t={out?.transclusions[i]} refText={b.t.ref} space={space} />;
   };
   // Side by side on wide screens, the aside after the main column on phones (CSS container query).
@@ -212,6 +212,10 @@ export function EmbedList({ embed, result, look }: { embed: Embed; result?: Resu
   const showFhir = useShowFhir();
   const [sort, setSort] = useState<{ col: string; dir: 1 | -1 } | null>(null);
   const [filter, setFilter] = useState("");
+  // Inline pages: the first `limit N` rows (default PAGE_SIZE), then "Show N more".
+  const step = embed.limit ?? PAGE_SIZE;
+  const [shown, setShown] = useState(step);
+  useEffect(() => setShown(step), [step, filter]);
   const host = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
   useEffect(() => {
@@ -241,7 +245,7 @@ export function EmbedList({ embed, result, look }: { embed: Embed; result?: Resu
   return (
     <section className="embed" ref={host} aria-label={`List of ${many}`}>
       <div className="embed-head">
-        <span className="embed-count">{!result ? `Loading ${many}…` : result.error ? `${many[0].toUpperCase()}${many.slice(1)}` : `${filter ? `${rows.length} of ` : ""}${result.total} ${result.total === 1 ? one : many}${result.truncated ? ` (first ${result.rows.length} shown; narrow the query)` : ""}`}</span>
+        <span className="embed-count">{!result ? `Loading ${many}…` : result.error ? `${many[0].toUpperCase()}${many.slice(1)}` : `${filter ? `${rows.length} of ` : ""}${result.total}${result.truncated ? "+" : ""} ${result.total === 1 ? one : many}${result.truncated ? ` (the first ${result.rows.length} are read; narrow the query for the rest)` : ""}`}</span>
         {result && !result.error && result.rows.length > 12 && <input className="input embed-filter" type="search" placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label={`Filter the ${many}`} />}
         <span className="grow" />
         {result && !result.error && result.rows.length > 0 && <button className="link-btn small" onClick={csv}>CSV</button>}
@@ -254,7 +258,7 @@ export function EmbedList({ embed, result, look }: { embed: Embed; result?: Resu
           {!rows.length ? <p className="muted small embed-empty">No {many} match.</p>
             : asRows ? (
               <ul className="embed-rows">
-                {rows.map((r) => (
+                {rows.slice(0, shown).map((r) => (
                   <li key={r.id} className={r.done ? "embed-done-row" : undefined}>
                     <div className="embed-row-title"><CellView c={r.cells[result.columns[0]?.id]} /></div>
                     {result.columns.length > 1 && <div className="embed-row-meta">{result.columns.slice(1).filter((c) => r.cells[c.id] && r.cells[c.id].text !== "—").map((c, i) => <span key={c.id} className={r.cells[c.id].kind === "count" ? "embed-meta-item embed-meta-count" : "embed-meta-item"}>{i > 0 && <span aria-hidden> · </span>}<span className={r.cells[c.id].kind === "count" ? undefined : "sr-only"}>{c.label}: </span><CellView c={r.cells[c.id]} /></span>)}</div>}
@@ -269,13 +273,14 @@ export function EmbedList({ embed, result, look }: { embed: Embed; result?: Resu
                     <button className="th-sort" onClick={() => setSort(dir === 1 ? { col: c.id, dir: -1 } : dir === -1 ? null : { col: c.id, dir: 1 })}>{c.label}{dir !== 0 && <span className="sort-arrow">{dir === 1 ? "▲" : "▼"}</span>}</button>
                   </th>;
                 })}</tr></thead>
-                <tbody>{rows.map((r) => (
+                <tbody>{rows.slice(0, shown).map((r) => (
                   <tr key={r.id} className={r.done ? "embed-done-row" : undefined} onClick={(ev) => { if (!(ev.target as HTMLElement).closest("a,button,input") && r.href.startsWith("/")) navigate(r.href); }}>
                     {result.columns.map((c) => <td key={c.id} className={c.count ? "num" : undefined}><CellView c={r.cells[c.id]} /></td>)}
                   </tr>
                 ))}</tbody>
               </table></div>
             )}
+          <MoreRows step={step} rest={Math.max(0, rows.length - shown)} plus={result.truncated && !filter} onMore={() => setShown((n) => n + step)} onFewer={shown > step && rows.length > step ? () => setShown(step) : undefined} />
         </>}
     </section>
   );

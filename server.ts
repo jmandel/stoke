@@ -35,7 +35,7 @@ import { orSearch } from "./src/orSearch";
 import { MAX_BRANCHES } from "./src/query";
 import { spacesFromGroups, type IO } from "./src/blocks/resolve";
 import { actionsOf, tickInMarkdown } from "./src/blocks/checklist";
-import { renameRefs } from "./src/blocks/model";
+import { PAGE_SIZE, renameRefs } from "./src/blocks/model";
 import { renamePropLabel } from "./src/blocks/properties";
 
 const PORT = Number(process.env.PORT ?? 8000);
@@ -1279,7 +1279,7 @@ async function renderPage(pageId: string, draft: boolean, p: Principal): Promise
         name: "embed", part: [
           { name: "kind", valueCode: embed.kind }, ...str("query", embed.body),
           ...result.searches.map((s) => ({ name: "search", valueString: `${PUBLIC_URL}/fhir/${s}` })),
-          { name: "total", valueInteger: result.total }, { name: "truncated", valueBoolean: result.truncated },
+          { name: "total", valueInteger: result.total }, { name: "truncated", valueBoolean: result.truncated }, { name: "pageSize", valueInteger: embed.limit ?? PAGE_SIZE },
           ...str("error", result.error), ...result.notes.map((n) => ({ name: "note", valueString: n })),
           ...result.columns.map((col) => ({ name: "column", valueString: col.label })),
           ...result.rows.map((row) => ({ name: "row", part: [
