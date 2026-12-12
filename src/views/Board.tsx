@@ -1,15 +1,14 @@
-// A space's board for one tracker: the columns are that tracker's (each column shows one or more of
-// its workflow states; a drop lands in the column's first state), the cards are the issues the space
-// owns in that tracker. A space that uses or holds issues of several trackers gets a tracker switch
-// (`?tracker=KEY`; the space's first tracker by default). Moving a card to another column is a
-// transition of the workflow: its form opens (one transition into that column), or a choice (several);
-// a column no transition reaches refuses the drop.
-import React, { useMemo, useRef, useState } from "react";
-import { boardColumns, stateOf, transitionsFrom, type Issue, type Tracker } from "../model";
-import { Link, setQuery, useLocation } from "../router";
-import { OPEN_LOADED, askTransition, attempt, canWrite, completeSprint, createIssue, moveIssue, saveIssue, spaceDataOf, spaceTrackers, trackerById, useStore } from "../store";
+// A tracker's board (/t/<KEY>/board, `?space=<KEY>` for one space): the columns are the tracker's
+// (each column shows one or more of its workflow states; a drop lands in the column's first state),
+// the cards its issues. A space with an active sprint shows only that sprint's issues. Moving a card
+// to another column is a transition of the workflow: its form opens (one transition into that
+// column), or a choice (several); a column no transition reaches refuses the drop.
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { boardColumns, stateOf, transitionsFrom, type Issue, type Sprint, type Tracker } from "../model";
+import { Link, setQuery } from "../router";
+import { askTransition, attempt, canWrite, completeSprint, createIssue, loadSpace, moveIssue, saveIssue, spaceById, spaceData, trackerById, trackerSpaces, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, fmtDate, parseDate } from "../ui";
-import { SpaceHeader, epicColor, useSpaceData } from "./common";
+import { LoadedNote, TrackerHead, epicColor, useTrackerScope } from "./common";
 import { ActionMenu, commonIssueKeys, focusIssueSoon, moveFocus, useListEntryKeys, withAccount, type MenuAction } from "./IssueActions";
 import { FhirOnly } from "../settings";
 
@@ -17,26 +16,17 @@ type GroupBy = "none" | "assignee" | "epic";
 /** Cards a column shows at most (per lane). */
 const CARDS = 100;
 
-/** The trackers a space's board can show: the ones it uses, then any other its issues are in. */
-export function useBoardTrackers(spaceKey: string): Tracker[] {
-  const space = useStore((s) => s.spaces.find((p) => p.key === spaceKey));
-  const data = useStore((s) => spaceDataOf(s, spaceKey));
-  const trackers = useStore((s) => s.trackers);
-  return useMemo(() => {
-    const used = spaceTrackers(space);
-    const held = new Set([...(data?.issues.values() ?? [])].map((i) => i.tracker));
-    return [...used, ...trackers.filter((t) => held.has(t.id) && !used.includes(t))];
-  }, [space, data, trackers]);
+/** The space a new issue made in a tracker view goes in: the filter's, or the tracker's only space. */
+export function useCreateSpace(tracker: Tracker | undefined, spaceKey?: string): string | undefined {
+  return useStore((s) => { if (spaceKey) return spaceKey; const using = tracker ? trackerSpaces(tracker.id, s) : []; return using.length === 1 ? using[0].key : undefined; });
 }
 
-export function Board({ spaceKey }: { spaceKey: string }) {
-  const { space, data } = useSpaceData(spaceKey);
-  const { query } = useLocation();
+export function Board({ trackerKey, spaceKey }: { trackerKey: string; spaceKey?: string }) {
+  const { tracker: tr, space, data } = useTrackerScope(trackerKey, spaceKey);
   const me = useStore((s) => s.me);
   const users = useStore((s) => s.users);
   const canEdit = useStore(canWrite);
-  const choices = useBoardTrackers(spaceKey);
-  const tr = choices.find((t) => t.key === query.get("tracker")) ?? choices[0];
+  const createSpace = useCreateSpace(tr, spaceKey);
   const writable = canEdit;
   const [text, setText] = useState("");
   const [who, setWho] = useState<string[]>([]);
@@ -52,10 +42,12 @@ export function Board({ spaceKey }: { spaceKey: string }) {
 
   const cols = tr ? boardColumns(tr) : [];
   const colOf = (i: Issue) => cols.findIndex((c) => c.states.some((s) => s.code === i.status));
-  const active = data?.sprints.find((s) => s.state === "active");
-  const all = data && tr ? [...data.issues.values()].filter((i) => i.tracker === tr.id) : [];
+  // A space with an active sprint shows that sprint's issues; one without shows all of them.
+  const activeBySpace = new Map((data?.sprints ?? []).filter((s) => s.state === "active").map((s) => [s.space, s]));
+  const active = activeBySpace.size === 1 ? [...activeBySpace.values()][0] : undefined;
+  const all = data ? [...data.issues.values()] : [];
   const epics = new Map(all.filter((i) => i.type === "epic").map((e) => [e.id, e]));
-  const inScope = all.filter((i) => i.type !== "epic" && colOf(i) >= 0 && (!active || i.sprint === active.id));
+  const inScope = all.filter((i) => i.type !== "epic" && colOf(i) >= 0 && (!activeBySpace.has(i.space) || i.sprint === activeBySpace.get(i.space)!.id));
   const assignees = [...new Set(inScope.map((i) => i.assignee).filter(Boolean) as string[])].sort((a, b) => (users.get(a)?.name ?? a).localeCompare(users.get(b)?.name ?? b));
   const visible = inScope.filter((i) =>
     (!text || i.summary.toLowerCase().includes(text.toLowerCase()) || i.key.toLowerCase().includes(text.toLowerCase())) &&
@@ -78,26 +70,22 @@ export function Board({ spaceKey }: { spaceKey: string }) {
     }));
   }, [visible, groupBy, users]);
 
-  if (!space || !data?.loaded) return <div className="center-fill"><Spinner /></div>;
+  if (!tr) return <div className="empty-state"><h2>No tracker {trackerKey}</h2><Link to="/">Go home</Link></div>;
+  if (!data?.loaded) return <div className="page w-list board-page"><TrackerHead tracker={tr} space={space} view="board" /><Spinner /></div>;
   // Calendar days from today to the sprint's last day, both local.
   const daysLeft = active?.end ? Math.round((parseDate(active.end.slice(0, 10)).getTime() - new Date().setHours(0, 0, 0, 0)) / 864e5) : undefined;
   const header = (
-    <SpaceHeader space={space} view="board"
+    <TrackerHead tracker={tr} space={space} view="board"
       actions={active && writable && <button className="btn" onClick={() => setCompleting(true)}>Complete sprint</button>}>
-      {choices.length > 1 && (
-        <nav className="seg" aria-label="Tracker">
-          {choices.map((t) => <button key={t.id} className={`seg-link ${t.id === tr?.id ? "on" : ""}`} aria-current={t.id === tr?.id ? "page" : undefined} onClick={() => setQuery("tracker", t.key)}>{t.key}</button>)}
-        </nav>
-      )}
       {active && (
         <div className="sprint-meta">
+          <span><b>{active.name}</b>{activeBySpace.size === 1 && !space ? <span className="muted"> · {spaceById(active.space)?.name}</span> : null}</span>
           {active.goal && <span><b>Goal:</b> {active.goal}</span>}
           {active.end && <span className="chip"><Icon name="clock" size={14} /> {daysLeft! > 0 ? `${daysLeft} day${daysLeft === 1 ? "" : "s"} remaining` : daysLeft === 0 ? "Ends today" : `ended ${fmtDate(active.end)}`}</span>}
         </div>
       )}
-    </SpaceHeader>
+    </TrackerHead>
   );
-  if (!tr) return <div className="page w-list board-page">{header}<p className="muted">{space.name} uses no tracker, so it has no board.</p></div>;
 
   /** The states column `c` shows: a move there keeps the issue's state if it is one of them, else is a transition into one. */
   const statesOf = (c: number) => cols[c].states.map((s) => s.code);
@@ -130,8 +118,8 @@ export function Board({ spaceKey }: { spaceKey: string }) {
     );
     if (me && i.assignee !== me) out.push({ group: "Assignee", label: "Assign to me", hint: "a", run: () => act(i.id, () => saveIssue(i, { assignee: me })) });
     if (i.assignee) out.push({ group: "Assignee", label: "Unassign", run: () => act(i.id, () => saveIssue(i, { assignee: undefined })) });
-    if (active && i.sprint) out.push({ group: "Sprint", label: "Move to backlog", run: () => withAccount(() => saveIssue(i, { sprint: undefined })) });
-    for (const s of data.sprints.filter((s) => s.state === "future")) out.push({ group: "Sprint", label: `Move to ${s.name}`, run: () => withAccount(() => saveIssue(i, { sprint: s.id })) });
+    if (activeBySpace.has(i.space) && i.sprint) out.push({ group: "Sprint", label: "Move to backlog", run: () => withAccount(() => saveIssue(i, { sprint: undefined })) });
+    for (const s of data.sprints.filter((s) => s.state === "future" && s.space === i.space)) out.push({ group: "Sprint", label: `Move to ${s.name}`, run: () => withAccount(() => saveIssue(i, { sprint: s.id })) });
     out.push({ group: "Issue", label: "Open", hint: "↵", run: () => setQuery("selectedIssue", i.key, false) });
     return out;
   };
@@ -170,7 +158,7 @@ export function Board({ spaceKey }: { spaceKey: string }) {
   return (
     <div className="page w-list board-page">
       {header}
-      {(data.openTotal ?? 0) > OPEN_LOADED && <p className="muted small">The {OPEN_LOADED.toLocaleString()} most recently changed of the space's {data.openTotal!.toLocaleString()} open issues.</p>}
+      <LoadedNote data={data} />
       <div className="toolbar">
         <div className="search-box"><Icon name="search" /><input placeholder="Search board" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search board" /></div>
         <div className="avatar-stack" role="group" aria-label="Filter by assignee">
@@ -239,11 +227,11 @@ export function Board({ spaceKey }: { spaceKey: string }) {
                       return out;
                     })()}
                     {items.length > shown.length && (
-                      <Link className="col-more small" to={`/issues?q=${encodeURIComponent(`space = ${space.key} AND tracker = ${tr.key} AND status in (${c.states.map((s) => (/^[\w.-]+$/.test(s.name) ? s.name : `"${s.name}"`)).join(", ")}) ORDER BY updated DESC`)}`}>
+                      <Link className="col-more small" to={`/issues?q=${encodeURIComponent(`tracker = ${tr.key}${space ? ` AND space = ${space.key}` : ""} AND status in (${c.states.map((s) => (/^[\w.-]+$/.test(s.name) ? s.name : `"${s.name}"`)).join(", ")}) ORDER BY updated DESC`)}`}>
                         {items.length - shown.length} more in Search
                       </Link>
                     )}
-                    {ck === 0 && lane.id === lanes[0].id && writable && <QuickCreate spaceKey={spaceKey} tracker={tr} sprint={active?.id} />}
+                    {ck === 0 && lane.id === lanes[0].id && writable && createSpace && <QuickCreate spaceKey={createSpace} tracker={tr} sprint={[...activeBySpace.values()].find((x) => spaceById(x.space)?.key === createSpace)?.id} />}
                   </div>
                 );
               })}
@@ -257,7 +245,7 @@ export function Board({ spaceKey }: { spaceKey: string }) {
           </div>
         )}
       </div>
-      {completing && active && <CompleteSprint spaceKey={spaceKey} sprintId={active.id} onClose={() => setCompleting(false)} />}
+      {completing && active && <CompleteSprint sprint={active} onClose={() => setCompleting(false)} />}
     </div>
   );
 }
@@ -325,12 +313,14 @@ function QuickCreate({ spaceKey, tracker, sprint }: { spaceKey: string; tracker:
   );
 }
 
-export function CompleteSprint({ spaceKey, sprintId, onClose }: { spaceKey: string; sprintId: string; onClose: () => void }) {
-  const data = useStore((s) => spaceDataOf(s, spaceKey))!;
-  const sprint = data.sprints.find((s) => s.id === sprintId)!;
-  const issues = [...data.issues.values()].filter((i) => i.sprint === sprintId && i.type !== "epic");
+/** Close a sprint: its unfinished issues (of every tracker the space uses) move to a future sprint or the backlog. */
+export function CompleteSprint({ sprint, onClose }: { sprint: Sprint; onClose: () => void }) {
+  const spaceKey = useStore((s) => spaceById(sprint.space, s)?.key) ?? "";
+  const data = useStore((s) => spaceData(s, sprint.space));
+  useEffect(() => { if (spaceKey) loadSpace(spaceKey); }, [spaceKey]);
+  const issues = [...(data?.issues.values() ?? [])].filter((i) => i.sprint === sprint.id && i.type !== "epic");
   const done = issues.filter((i) => i.done).length;
-  const future = data.sprints.filter((s) => s.state === "future");
+  const future = (data?.sprints ?? []).filter((s) => s.state === "future");
   const [dest, setDest] = useState<string>(future[0]?.id ?? "");
   const [busy, setBusy] = useState(false);
   return (

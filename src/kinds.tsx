@@ -11,7 +11,7 @@ import {
   CS_KIND, NS, PRIORITIES, PROFILE_ISSUE, PROFILE_TRACKER, PROFILE_WORKFLOW, basicToTracker, basicToWorkflow, resolutionName, stateName, statusLabel, taskToIssue, typeName, SYS_ISSUE_KEY, SYS_SPACE_KEY, groupToSpace,
   type Issue, type IssueLink, type Space, type Tracker, type TrackerRecord, type Workflow,
 } from "./model";
-import { getState, spaceById, trackerById } from "./store";
+import { findIssueById, getState, spaceById, trackerById } from "./store";
 import { StatusLozenge, TypeIcon, fmtDate } from "./ui";
 
 /** Ids of the kinds this round knows about. Forms and form responses are built by stream F/I. */
@@ -102,10 +102,9 @@ function issueDiff(a: Issue, b: Issue): Change[] {
   const s = getState();
   const tr = trackerById(b.tracker, s);
   const user = (id?: string) => (id ? s.users.get(id)?.name ?? id : undefined);
-  const data = s.data[b.space];
   const spaceName = (id?: string) => (id ? s.spaces.find((x) => x.id === id)?.name ?? id : undefined);
-  const sprint = (id?: string) => (id ? data?.sprints.find((x) => x.id === id)?.name ?? id : undefined);
-  const issue = (id?: string) => (id ? data?.issues.get(id)?.key ?? id : undefined);
+  const sprint = (id?: string) => (id ? s.sprintNames.find((x) => x.id === id)?.name ?? id : undefined);
+  const issue = (id?: string) => (id ? findIssueById(id)?.key ?? id : undefined);
   const out: Change[] = [];
   const none = (x: any) => (x == null || x === "" ? "None" : String(x));
   const add = (field: string, x: any, y: any) => { if (none(x) !== none(y)) out.push({ field, from: none(x), to: none(y) }); };

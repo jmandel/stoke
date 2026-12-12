@@ -1,15 +1,18 @@
 import React, { useRef, useState } from "react";
+import type { Space } from "../model";
 import { stateOf, transitionsFrom, type Issue, type Sprint, type Tracker } from "../model";
 import { setQuery } from "../router";
-import { askTransition, attempt, canWrite, createIssue, localDay, rankBetween, saveIssue, saveSprint, spaceTrackers, trackerById, trackerOf, useStore } from "../store";
+import { askTransition, attempt, canWrite, createIssue, localDay, rankBetween, saveIssue, saveSprint, spaceById, toast, trackerById, trackerOf, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, PriorityIcon, Spinner, StatusLozenge, TypeIcon, fmtDate } from "../ui";
-import { CompleteSprint } from "./Board";
-import { SpaceHeader, epicColor, useSpaceData } from "./common";
+import { CompleteSprint, useCreateSpace } from "./Board";
+import { LoadedNote, TrackerHead, epicColor, useTrackerScope } from "./common";
 import { ActionMenu, BulkBar, SelectBox, commonIssueKeys, focusIssueSoon, moveFocus, useListEntryKeys, useSelection, withAccount, type MenuAction } from "./IssueActions";
 import { FhirOnly } from "../settings";
 
-export function Backlog({ spaceKey }: { spaceKey: string }) {
-  const { space, data } = useSpaceData(spaceKey);
+export function Backlog({ trackerKey, spaceKey }: { trackerKey: string; spaceKey?: string }) {
+  const { tracker, space, data } = useTrackerScope(trackerKey, spaceKey);
+  const createSpace = useCreateSpace(tracker, spaceKey);
+  const spaces = useStore((s) => s.spaces);
   const writable = useStore(canWrite);
   const [text, setText] = useState("");
   const [epicFilter, setEpicFilter] = useState<string | null>(null);
@@ -23,26 +26,26 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
   const me = useStore((s) => s.me);
   useListEntryKeys(".backlog-sections .bl-row");
 
-  // The backlog and sprints plan the space's own work: issues of the trackers it uses. Planning changes the
-  // sprint only; the state changes by a transition (the card menu's Transition group).
-  const trackers = useStore((s) => s.trackers);
-  const createIn = useStore((s) => spaceTrackers(space, s)[0]);
-  const used = space?.trackers ?? [];
-  const all = data ? [...data.issues.values()].filter((i) => used.includes(i.tracker) && trackers.some((t) => t.id === i.tracker)) : [];
+  // The backlog and the sprints of the spaces in view (a sprint is a space's: it may hold issues of other
+  // trackers, which show in their own tracker's backlog). Planning changes the sprint only; the state
+  // changes by a transition (the card menu's Transition group).
+  const all = data ? [...data.issues.values()] : [];
+  const sprintSpaces = (data?.sprintSpaces ?? []).map((id) => spaces.find((x) => x.id === id)).filter((x): x is Space => Boolean(x));
   const epics = all.filter((i) => i.type === "epic").sort((a, b) => a.rank - b.rank);
   const epicMap = new Map(epics.map((e) => [e.id, e]));
   const match = (i: Issue) => i.type !== "epic" &&
     (!text || i.summary.toLowerCase().includes(text.toLowerCase()) || i.key.toLowerCase().includes(text.toLowerCase())) &&
     (!epicFilter || (epicFilter === "none" ? !i.parent : i.parent === epicFilter));
   const sprints = (data?.sprints ?? []).filter((s) => s.state !== "closed");
-  const hasActive = sprints.some((s) => s.state === "active");
+  const hasActive = (sp: string) => sprints.some((s) => s.state === "active" && s.space === sp);
   const sections: { id: string; sprint?: Sprint; issues: Issue[] }[] = [
     ...sprints.map((s) => ({ id: s.id, sprint: s, issues: all.filter((i) => i.sprint === s.id && match(i)) })),
     { id: "backlog", issues: all.filter((i) => !i.sprint && !i.done && match(i)) },
   ].map((s) => ({ ...s, issues: s.issues.sort((a, b) => a.rank - b.rank) }));
   const order = sections.flatMap((s) => (collapsed[s.id] ? [] : s.issues.map((i) => i.id)));
   const selection = useSelection(order);
-  if (!space || !data?.loaded) return <div className="center-fill"><Spinner /></div>;
+  if (!tracker) return null;
+  if (!data?.loaded) return <div className="page w-list backlog-page"><TrackerHead tracker={tracker} space={space} view="backlog" /><Spinner /></div>;
 
   const drop = (sectionId: string, list: Issue[]) => {
     const id = drag?.id ?? dragId.current;
@@ -54,6 +57,8 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
     if (!issue) return;
     const rest = list.filter((i) => i.id !== issue.id);
     const sprint = sectionId === "backlog" ? undefined : sectionId;
+    const target = sprints.find((x) => x.id === sprint);
+    if (target && target.space !== issue.space) { toast(`${target.name} is ${spaceById(target.space)?.name}'s sprint; ${issue.key} is in ${spaceById(issue.space)?.name}`, "error"); return; }
     const patch: Partial<Issue> = { rank: rankBetween(rest[index - 1], rest[index]), sprint };
     if (issue.sprint === sprint && issue.rank === patch.rank) return;
     saveIssue(issue, patch);
@@ -62,6 +67,8 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
   // Keyboard and menu alternatives to drag and drop. Ranks come from the unfiltered section.
   const sectionAll = (id: string) => all.filter((i) => i.type !== "epic" && (id === "backlog" ? !i.sprint && !i.done : i.sprint === id)).sort((a, b) => a.rank - b.rank);
   const sectionName = (id: string) => (id === "backlog" ? "Backlog" : sprints.find((s) => s.id === id)?.name ?? "sprint");
+  // Sprints of several spaces (a whole tracker): each says whose it is.
+  const sprintSpace = (sp: Sprint) => (sprintSpaces.length > 1 ? spaceById(sp.space)?.name : undefined);
   const act = (id: string, fn: () => unknown) => withAccount(() => { fn(); focusIssueSoon(id); });
   const place = (i: Issue, sectionId: string, where: "top" | "bottom") => {
     const rest = sectionAll(sectionId).filter((x) => x.id !== i.id);
@@ -72,7 +79,7 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
   const actionsFor = (i: Issue, secId: string): MenuAction[] => {
     const rest = sectionAll(secId).filter((x) => x.id !== i.id);
     return [
-      ...sections.filter((s) => s.id !== secId).map((s) => ({ group: "Move to", label: sectionName(s.id), run: () => place(i, s.id, "bottom") })),
+      ...sections.filter((s) => s.id !== secId && (!s.sprint || s.sprint.space === i.space)).map((s) => ({ group: "Move to", label: sectionName(s.id), run: () => place(i, s.id, "bottom") })),
       { group: "Position", label: `Top of ${sectionName(secId)}`, disabled: !rest.length || rest[0].rank > i.rank, run: () => place(i, secId, "top") },
       { group: "Position", label: `Bottom of ${sectionName(secId)}`, disabled: !rest.length || rest[rest.length - 1].rank < i.rank, run: () => place(i, secId, "bottom") },
       ...transitionsFrom(trackerOf(i), i.status).map((t) => ({ group: "Transition", label: t.name, hint: `to ${stateOf(trackerOf(i), t.to)?.name ?? t.to}`, run: () => askTransition(i, [t]) })),
@@ -98,8 +105,9 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
 
   return (
     <div className="page w-list backlog-page">
-      <SpaceHeader space={space} view="backlog"
-        actions={writable && <button className="btn" onClick={() => setEditing("new")}><Icon name="plus" /> Create sprint</button>} />
+      <TrackerHead tracker={tracker} space={space} view="backlog"
+        actions={writable && sprintSpaces.length > 0 && <button className="btn" onClick={() => setEditing("new")}><Icon name="plus" /> Create sprint</button>} />
+      <LoadedNote data={data} />
       <div className="toolbar">
         <div className="search-box"><Icon name="search" /><input placeholder="Search backlog" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search backlog" /></div>
         <button className={`btn btn-toggle ${showEpics ? "on" : ""}`} onClick={() => setShowEpics(!showEpics)} aria-pressed={showEpics}>Epics</button>
@@ -151,7 +159,7 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
                       onToggle={() => { const ids = sec.issues.map((i) => i.id); const allOn = ids.every((id) => selection.sel.has(id)); selection.set(allOn ? [...selection.sel].filter((id) => !ids.includes(id)) : [...new Set([...selection.sel, ...ids])]); }} />
                   )}
                   <button className="icon-btn" onClick={() => setCollapsed({ ...collapsed, [sec.id]: !isCollapsed })} aria-label={isCollapsed ? "Expand" : "Collapse"}><span className={`chev ${isCollapsed ? "" : "open"}`}><Icon name="right" size={14} /></span></button>
-                  <b>{sec.sprint ? sec.sprint.name : "Backlog"}</b>
+                  <b>{sec.sprint ? sec.sprint.name : "Backlog"}</b>{sec.sprint && sprintSpace(sec.sprint) && <span className="muted small">{sprintSpace(sec.sprint)}</span>}
                   {sec.sprint?.state === "active" && <span className="lozenge lozenge-indeterminate">Active</span>}
                   {sec.sprint && (sec.sprint.start || sec.sprint.end) && <span className="muted small">{fmtDate(sec.sprint.start)} – {fmtDate(sec.sprint.end)}</span>}
                   <span className="muted small">({sec.issues.length} issue{sec.issues.length === 1 ? "" : "s"})</span>
@@ -160,7 +168,7 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
                     <span className="cnt cnt-new">{byCat("new")}</span><span className="cnt cnt-ip">{byCat("indeterminate")}</span><span className="cnt cnt-done">{byCat("done")}</span>
                   </span>
                   {pts > 0 && <span className="points" title="Story points">{pts}</span>}
-                  {writable && sec.sprint?.state === "future" && !hasActive && <button className="btn btn-primary btn-sm" onClick={() => setEditing({ ...sec.sprint!, state: "active" })} disabled={!sec.issues.length}>Start sprint</button>}
+                  {writable && sec.sprint?.state === "future" && !hasActive(sec.sprint.space) && <button className="btn btn-primary btn-sm" onClick={() => setEditing({ ...sec.sprint!, state: "active" })} disabled={!sec.issues.length}>Start sprint</button>}
                   {writable && sec.sprint?.state === "active" && <button className="btn btn-sm" onClick={() => setCompleting(sec.sprint!.id)}>Complete sprint</button>}
                   {writable && sec.sprint && <button className="icon-btn" title="Edit sprint" onClick={() => setEditing(sec.sprint!)}><Icon name="edit" size={14} /></button>}
                 </div>
@@ -181,7 +189,7 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
                       return out;
                     })()}
                     {!sec.issues.length && <div className="bl-empty muted">{sec.sprint ? "Plan a sprint by dragging issues here." : "Your backlog is empty."}</div>}
-                    {writable && <InlineCreate spaceKey={spaceKey} sprint={sec.sprint?.id} tracker={createIn} />}
+                    {writable && (sec.sprint ? spaceById(sec.sprint.space)?.key : createSpace) && <InlineCreate spaceKey={(sec.sprint ? spaceById(sec.sprint.space)?.key : createSpace)!} sprint={sec.sprint?.id} tracker={tracker} />}
                   </div>
                 )}
               </section>
@@ -190,8 +198,8 @@ export function Backlog({ spaceKey }: { spaceKey: string }) {
         </div>
       </div>
       {writable && <BulkBar issues={selected} onClear={selection.clear} />}
-      {editing && <SprintEditor spaceId={space.id} sprint={editing === "new" ? undefined : editing} count={data.sprints.length} onClose={() => setEditing(null)} />}
-      {completing && <CompleteSprint spaceKey={spaceKey} sprintId={completing} onClose={() => setCompleting(null)} />}
+      {editing && <SprintEditor spaces={space ? [space] : sprintSpaces} sprint={editing === "new" ? undefined : editing} count={data.sprints.length} onClose={() => setEditing(null)} />}
+      {completing && sprints.find((x) => x.id === completing) && <CompleteSprint sprint={sprints.find((x) => x.id === completing)!} onClose={() => setCompleting(null)} />}
     </div>
   );
 }
@@ -255,7 +263,8 @@ function InlineCreate({ spaceKey, sprint, tracker }: { spaceKey: string; sprint?
   );
 }
 
-function SprintEditor({ spaceId, sprint, count, onClose }: { spaceId: string; sprint?: Sprint; count: number; onClose: () => void }) {
+function SprintEditor({ spaces, sprint, count, onClose }: { spaces: Space[]; sprint?: Sprint; count: number; onClose: () => void }) {
+  const [spaceId, setSpaceId] = useState(sprint?.space ?? spaces[0]?.id);
   const starting = sprint?.state === "active" && !sprint.start;
   const today = localDay();
   const twoWeeks = localDay(new Date(Date.now() + 14 * 864e5));
@@ -277,6 +286,10 @@ function SprintEditor({ spaceId, sprint, count, onClose }: { spaceId: string; sp
       }}>
         <div className="modal-head"><h2>{title}</h2></div>
         <div className="modal-body form-grid">
+          {!sprint && spaces.length > 1 && <>
+            <label htmlFor="s-space">Space</label>
+            <select id="s-space" className="input" value={spaceId} onChange={(e) => setSpaceId(e.target.value)}>{spaces.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
+          </>}
           <label htmlFor="s-name">Sprint name</label><input id="s-name" className="input" value={name} onChange={(e) => setName(e.target.value)} required />
           <label htmlFor="s-start">Start date</label><input id="s-start" className="input narrow" type="date" value={start} onChange={(e) => setStart(e.target.value)} />
           <label htmlFor="s-end">End date</label><input id="s-end" className="input narrow" type="date" value={end} onChange={(e) => setEnd(e.target.value)} />

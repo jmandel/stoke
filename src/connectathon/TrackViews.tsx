@@ -4,7 +4,8 @@
 import React, { useEffect, useState } from "react";
 import type { Space } from "../model";
 import { Link } from "../router";
-import { attempt, getState, loadSpace, requireAccount, toast, useStore } from "../store";
+import { attempt, getState, loadSpace, requireAccount, spaceData, toast, useStore } from "../store";
+import { SpaceIssuesSummary } from "../views/SpaceIssuesSummary";
 import { Avatar, Icon, Markdown, Modal, Spinner, UserName } from "../ui";
 import { FormFill } from "../forms/Fill";
 import { deleteResponse } from "../forms/api";
@@ -76,7 +77,7 @@ const names = (ids: string[]) => {
 };
 
 function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle; reload: () => void }) {
-  const issues = useStore((s) => s.data[space.id]?.issues);
+  const issues = useStore((s) => spaceData(s, space.id)?.issues);
   const [signup, setSignup] = useState(false);
   const page = t.page;
   const v = page ? trackPageView(page) : undefined;
@@ -126,6 +127,8 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
         </>}
 
         {v?.others.map((s, i) => <React.Fragment key={i}><h2 className="cat-h2">{s.title}</h2><PageBody markdown={s.markdown} page={page} space={space.key} className="cat-body" /></React.Fragment>)}
+
+        <SpaceIssuesSummary space={space} />
 
 
         {page && (

@@ -15,6 +15,7 @@ import { useLive } from "../live/client";
 import { pageTarget } from "../agent/targets";
 import { eventSpaceOf, kindOfSpace } from "../connectathon/data";
 import { MarkdownSource } from "./Editor";
+import { refreshPageTree } from "./PageTree";
 import { PAGE_KIND } from "./kinds";
 import { createPage, deletePage, editHref, fromTemplate, getPage, listPages, pageHref, pageTree } from "./api";
 import { getDraft } from "./draft";
@@ -36,7 +37,7 @@ const loading = new Set<string>();
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((f) => f());
 /** Forget the cached page lists (after a create, publish or delete). */
-export function refreshPages() { cache.clear(); notify(); }
+export function refreshPages() { cache.clear(); notify(); refreshPageTree(); }
 /** The published pages and templates of a space (Group id). */
 export function useSpacePages(groupId?: string): Page[] | undefined {
   const [, force] = useState(0);

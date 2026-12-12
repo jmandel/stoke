@@ -3,7 +3,7 @@ import { fhir, FhirError, fhirRequest, searchAll, setActingAs, update } from "./
 import { provenanceAgent, viaOf } from "./agent/model";
 import {
   CS_KIND, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, TRACKERS_QUERY, backlogState, joinTrackers, type FieldSet, type Workflow, groupToSpace, resolutionName, basicToSprint, commToComment, issueToTask, practitionerToUser,
-  sprintToBasic, statusLabel, taskSpaceId, taskToIssue, transitionsFrom, typeName, type Comment, type Issue, type Space, type Sprint, type Tracker, type Transition, type User,
+  sprintToBasic, statusLabel, taskSpaceId, taskTrackerId, taskToIssue, transitionsFrom, typeName, type Comment, type Issue, type Space, type Sprint, type Tracker, type Transition, type User,
 } from "./model";
 import type { Questionnaire, QuestionnaireResponse } from "./forms/model";
 import { definitionItems } from "./workflow/engine";
@@ -12,22 +12,36 @@ import { JSON_PATCH_TYPE, fhirPathPatch } from "./patch";
 import type { QueryContext } from "./query";
 
 /**
- * What the Issues app has loaded for one space, by its Group id: every open issue the space owns
- * (across trackers) and its most recently changed done ones (at most DONE_LOADED; `doneMore` when
- * there are more), and its sprints.
+ * What an Issues view shows is a scope: one tracker's issues (`/t/FHIR`), one tracker's in one space
+ * (`/t/FHIR?space=FHIRI`), or one space's across trackers (the space home, Create, the issue page). By
+ * ids; `scopeKey` names it in `data`.
  */
-/** `openTotal`: how many open issues the space owns (more than OPEN_LOADED: only the most recently changed are loaded). */
-interface SpaceData { issues: Map<string, Issue>; sprints: Sprint[]; loaded: boolean; since?: string; error?: string; doneMore?: boolean; openTotal?: number }
-/** Done issues a space keeps in memory (the newest first); older ones are found by search. */
+export interface Scope { tracker?: string; space?: string }
+export const scopeKey = (sc: Scope) => `${sc.tracker ?? "*"}|${sc.space ?? "*"}`;
+const scopeOf = (key: string): Scope => { const [t, sp] = key.split("|"); return { tracker: t === "*" ? undefined : t, space: sp === "*" ? undefined : sp }; };
+export const inScope = (sc: Scope, i: Pick<Issue, "tracker" | "space">) => (!sc.tracker || i.tracker === sc.tracker) && (!sc.space || i.space === sc.space);
+/** A space's own scope (every tracker), by Group id. */
+export const spaceScope = (spaceId: string) => scopeKey({ space: spaceId });
+/**
+ * What is loaded for one scope: every open issue in it (the OPEN_LOADED most recently changed, in a big
+ * mirrored tracker; the first FIRST_LOADED arrive first and the view shows them while the rest load,
+ * `complete` once they are in), its DONE_LOADED most recently changed done ones (`doneMore` when there are
+ * more), and the sprints of its spaces (`sprintSpaces`: the space, or every space using the tracker).
+ * `openTotal`: how many open issues the scope has.
+ */
+interface ScopeData { issues: Map<string, Issue>; sprints: Sprint[]; sprintSpaces: string[]; loaded: boolean; complete?: boolean; since?: string; error?: string; doneMore?: boolean; openTotal?: number }
+/** Done issues a scope keeps in memory (the newest first); older ones are found by search. */
 export const DONE_LOADED = 200;
-/** Open issues a space keeps in memory: all of them up to here; a bigger (mirrored) space loads its most recently changed. */
+/** Open issues a scope keeps in memory: all of them up to here; a bigger (mirrored) one loads its most recently changed. */
 export const OPEN_LOADED = 1000;
+/** Open issues of the first answer, shown while the rest load (1,000 lean Tasks of the 51k-issue FHIR tracker take 1-2 s cold). */
+export const FIRST_LOADED = 100;
 /**
  * What boards, backlogs and lists read of each issue: everything but the description (note) and the
  * narrative, which are most of a mirrored issue's bytes. HAPI marks such a copy SUBSETTED; the issue page
  * reads the whole Task before it shows or edits the description (isPartial).
  */
-const LIST_ELEMENTS = "identifier,extension,status,statusReason,businessStatus,code,priority,description,owner,requester,partOf,authoredOn,lastModified,executionPeriod,restriction,input,output";
+export const LIST_ELEMENTS = "identifier,extension,status,statusReason,businessStatus,code,priority,description,owner,requester,partOf,authoredOn,lastModified,executionPeriod,restriction,input,output";
 export const isPartial = (i: Issue) => Boolean(i.raw?.meta?.tag?.some((t: any) => t.code === "SUBSETTED"));
 interface Toast { id: number; text: string; kind: "info" | "error" | "success"; action?: { label: string; run: () => void } }
 
@@ -42,13 +56,16 @@ interface State {
   fieldSets: FieldSet[];
   /** Every sprint's id, name and space, for resolving names in queries. */
   sprintNames: { id: string; name: string; space: string }[];
-  data: Record<string, SpaceData>;
+  /** Loaded issues and sprints, by scopeKey. */
+  data: Record<string, ScopeData>;
   me: string;
   toasts: Toast[];
   live: boolean;
   accountPrompt: boolean;
   /** The space a page outside /s/<KEY> belongs to (a form's page), so the sidebar can show it. */
   pageSpace?: string;
+  /** The tracker of the issue on screen (an issue page), so the Issues sidebar can show it. */
+  pageTracker?: string;
   /** A transition someone started (a board drop, a status button): the dialog shows its form. */
   transitionAsk?: TransitionAsk;
   auth: { githubEnabled: boolean; user: { login: string; practitioner: string; name: string; avatar?: string } | null; loaded: boolean; canWrite: boolean; exeUser?: string };
@@ -164,8 +181,11 @@ export const trackerOf = (i: Pick<Issue, "tracker">) => {
   return t;
 };
 export function useTracker(id: string | undefined) { return useStore((s) => trackerById(id, s)); }
-/** A space's loaded issue data, by space key. */
-export const spaceDataOf = (s: State, key: string | undefined) => { const sp = spaceByKey(key, s); return sp ? s.data[sp.id] : undefined; };
+/** A space's loaded issue data (every tracker), by space key; spaceData by Group id. */
+export const spaceDataOf = (s: State, key: string | undefined) => { const sp = spaceByKey(key, s); return sp ? s.data[spaceScope(sp.id)] : undefined; };
+export const spaceData = (s: State, spaceId: string | undefined) => (spaceId ? s.data[spaceScope(spaceId)] : undefined);
+/** The spaces that use a tracker. */
+export const trackerSpaces = (trackerId: string, s: State = state) => s.spaces.filter((p) => p.trackers.includes(trackerId));
 /** The trackers a space uses, in its order (the first is Create's default). */
 export const spaceTrackers = (sp: Space | undefined, s: State = state) => (sp?.trackers ?? []).map((id) => trackerById(id, s)).filter((t): t is Tracker => Boolean(t));
 
@@ -197,69 +217,83 @@ export function setMe(id: string) {
 /** Every space: a Group with a space key (`identifier=system|` matches any value in that system). */
 const spacesQuery = `Group?identifier=${encodeURIComponent(SYS_SPACE_KEY + "|")}&_count=100`;
 
-/** A space's data, by Group id. */
-const pd = (id: string): SpaceData => state.data[id] ?? { issues: new Map(), sprints: [], loaded: false };
-function setPD(id: string, patch: Partial<SpaceData>) {
-  set((s) => ({ data: { ...s.data, [id]: { ...pd(id), ...patch } } }));
+/** A scope's data, by scopeKey. */
+const pd = (key: string): ScopeData => state.data[key] ?? { issues: new Map(), sprints: [], sprintSpaces: [], loaded: false };
+function setPD(key: string, patch: Partial<ScopeData>) {
+  set((s) => ({ data: { ...s.data, [key]: { ...pd(key), ...patch } } }));
 }
 const maxUpdated = (rs: any[], prev?: string) =>
   rs.reduce((m, r) => (r.meta?.lastUpdated && (!m || r.meta.lastUpdated > m) ? r.meta.lastUpdated : m), prev);
+/** The spaces whose sprints a scope shows: its space, or every space using its tracker. */
+const sprintSpacesOf = (sc: Scope) => (sc.space ? [sc.space] : sc.tracker ? trackerSpaces(sc.tracker).map((p) => p.id) : []);
+/**
+ * Tasks from a list, merged into a scope's issues: a whole copy already here (an issue page read it)
+ * beats the list's partial one of the same version. `fresh`: the first answer of a (re)load, after which
+ * only whole copies of what was there stay (issues read one by one that the load does not cover).
+ */
+function mergeTasks(key: string, tasks: any[], fresh: boolean) {
+  const d = pd(key);
+  const keep = fresh ? [...d.issues].filter(([, i]) => !isPartial(i)) : [...d.issues];
+  return new Map([...keep, ...tasks.map((t): [string, Issue] => { const had = d.issues.get(t.id); return [t.id, had && !isPartial(had) && had.versionId === t.meta?.versionId ? had : taskToIssue(t)]; })]);
+}
 
 const inflight = new Map<string, Promise<void>>();
 /**
- * Load a space's issues and sprints (the Issues app's data for that space), by space key: every open
- * issue it owns, across its trackers (the OPEN_LOADED most recently changed, in a big mirrored space), and
- * its DONE_LOADED most recently changed done ones.
+ * Load a scope's issues and sprints. The FIRST_LOADED most recently changed open issues come first (the
+ * view shows them), then, when there are more, the OPEN_LOADED most recently changed; the DONE_LOADED most
+ * recently changed done ones load alongside.
  */
-export function loadSpace(key: string, force = false): Promise<void> {
-  const space = spaceByKey(key);
-  if (!space) return Promise.resolve();
-  const id = space.id;
-  if (!force && (pd(id).loaded || inflight.has(id))) return inflight.get(id) ?? Promise.resolve();
+export function loadScope(sc: Scope, force = false): Promise<void> {
+  const key = scopeKey(sc);
+  if (!force && (pd(key).loaded || inflight.has(key))) return inflight.get(key) ?? Promise.resolve();
+  const filter = [sc.tracker && `tracker=Basic/${sc.tracker}`, sc.space && `space=Group/${sc.space}`].filter(Boolean).join("&");
+  const open = (n: number, total: boolean) => `Task?${filter}&status:not=completed,cancelled&_sort=-_lastUpdated&_count=${n}${total ? "&_total=accurate" : ""}&_elements=${LIST_ELEMENTS}`;
+  const sprintSpaces = sprintSpacesOf(sc);
   const p = (async () => {
-    setPD(id, { error: undefined });
-    const [openB, done, sprints] = await Promise.all([
-      fhir("GET", `Task?space=Group/${id}&status:not=completed,cancelled&_sort=-_lastUpdated&_count=${OPEN_LOADED}&_total=accurate&_elements=${LIST_ELEMENTS}`),
-      fhir("GET", `Task?space=Group/${id}&status=completed,cancelled&_sort=-_lastUpdated&_count=${DONE_LOADED}&_elements=${LIST_ELEMENTS}`),
-      searchAll(sprintsQuery(id)),
-    ]);
-    const doneTasks = (done.entry || []).map((e: any) => e.resource);
-    const open = (openB.entry || []).map((e: any) => e.resource);
-    const tasks = [...open, ...doneTasks];
-    setPD(id, {
-      // A whole copy already here (an issue page read it) beats the list's partial one of the same version.
-      // Issues read one by one (an issue page) that this load does not cover (an old done one, an open one past
-      // OPEN_LOADED) stay.
-      issues: new Map([...[...pd(id).issues].filter(([, i]) => !isPartial(i)), ...tasks.map((t): [string, Issue] => { const had = pd(id).issues.get(t.id); return [t.id, had && !isPartial(had) && had.versionId === t.meta?.versionId ? had : taskToIssue(t)]; })]),
-      sprints: sprints.map(basicToSprint).sort(sprintOrder),
-      loaded: true,
-      since: maxUpdated(tasks),
-      doneMore: Boolean(done.link?.some((l: any) => l.relation === "next")),
-      openTotal: openB.total ?? open.length,
+    setPD(key, { error: undefined });
+    const done = fhir("GET", `Task?${filter}&status=completed,cancelled&_sort=-_lastUpdated&_count=${DONE_LOADED}&_elements=${LIST_ELEMENTS}`);
+    const [first, sprints] = await Promise.all([fhir("GET", open(FIRST_LOADED, true)), sprintSpaces.length ? searchAll(sprintsQuery(sprintSpaces)) : Promise.resolve([])]);
+    const firstTasks = (first.entry || []).map((e: any) => e.resource);
+    const total: number = first.total ?? firstTasks.length;
+    setPD(key, {
+      issues: mergeTasks(key, firstTasks, true), sprints: sprints.map(basicToSprint).sort(sprintOrder), sprintSpaces,
+      loaded: true, complete: total <= FIRST_LOADED, since: maxUpdated(firstTasks, pd(key).since), openTotal: total,
     });
-  })().catch((e) => setPD(id, { error: e.message })).finally(() => inflight.delete(id));
-  inflight.set(id, p);
+    const doneIn = done.then((b) => {
+      const tasks = (b.entry || []).map((e: any) => e.resource);
+      setPD(key, { issues: mergeTasks(key, tasks, false), since: maxUpdated(tasks, pd(key).since), doneMore: Boolean(b.link?.some((l: any) => l.relation === "next")) });
+    });
+    if (total > FIRST_LOADED) {
+      const rest = ((await fhir("GET", open(OPEN_LOADED, false))).entry || []).map((e: any) => e.resource);
+      setPD(key, { issues: mergeTasks(key, rest, false), since: maxUpdated(rest, pd(key).since), complete: true });
+    }
+    await doneIn;
+  })().catch((e) => setPD(key, { error: e.message })).finally(() => inflight.delete(key));
+  inflight.set(key, p);
   return p;
 }
-const sprintsQuery = (groupId: string) => `Basic?code=${encodeURIComponent(CS_KIND + "|sprint")}&subject=Group/${groupId}&_count=200`;
+/** A space's own scope (every tracker it holds issues of), by space key. */
+export function loadSpace(spaceKey: string, force = false): Promise<void> {
+  const space = spaceByKey(spaceKey);
+  return space ? loadScope({ space: space.id }, force) : Promise.resolve();
+}
+const sprintsQuery = (groupIds: string[]) => `Basic?code=${encodeURIComponent(CS_KIND + "|sprint")}&subject=${groupIds.map((g) => `Group/${g}`).join(",")}&_count=200`;
 const sprintOrder = (a: Sprint, b: Sprint) => {
   const o = { closed: 0, active: 1, future: 2 };
   return o[a.state] - o[b.state] || (a.start ?? "9").localeCompare(b.start ?? "9") || a.name.localeCompare(b.name, undefined, { numeric: true });
 };
 
 /**
- * Pull what others changed since our last look (live board). Type-level `Task/_history?_since=`
- * returns new versions and deletions alike (a DELETE leaves a version with no resource);
- * sprints are few, so they are simply re-read.
+ * Pull what others changed since our last look (live board), for one scope. Type-level
+ * `Task/_history?_since=` returns new versions and deletions alike (a DELETE leaves a version with no
+ * resource); sprints are few, so they are simply re-read.
  */
-export async function pollSpace(key: string) {
-  const space = spaceByKey(key);
-  if (!space) return;
-  const id = space.id;
-  const d = pd(id);
+export async function pollScope(sc: Scope) {
+  const key = scopeKey(sc);
+  const d = pd(key);
   if (!d.loaded || !d.since || !state.live) return;
-  const [entries, sprintRes] = await Promise.all([historySince(d.since), searchAll(sprintsQuery(id), true)]);
-  const issues = new Map(pd(id).issues);
+  const [entries, sprintRes] = await Promise.all([historySince(d.since), d.sprintSpaces.length ? searchAll(sprintsQuery(d.sprintSpaces), true) : Promise.resolve([])]);
+  const issues = new Map(pd(key).issues);
   const seen = new Set<string>();
   const notes: string[] = [];
   const live: any[] = [];
@@ -274,8 +308,8 @@ export async function pollSpace(key: string) {
     }
     const t = e.resource;
     if (!t) continue;
-    if (taskSpaceId(t) !== id) {
-      // Moved to another space: it leaves this one.
+    if (!inScope(sc, { tracker: taskTrackerId(t) ?? "", space: taskSpaceId(t) ?? "" })) {
+      // Moved to another space: it leaves this view.
       if (prev) { issues.delete(t.id); notes.push(`${prev.key} moved to ${spaceById(taskSpaceId(t))?.name ?? "another space"}`); }
       continue;
     }
@@ -287,8 +321,8 @@ export async function pollSpace(key: string) {
     if (next.modifiedBy !== state.me || viaOf(t)) notes.push(describeChange(prev, next));
   }
   const sprints = sprintRes.map(basicToSprint).sort(sprintOrder);
-  const sprintNote = sprintChange(pd(id).sprints, sprints);
-  setPD(id, { issues, since: maxUpdated(live, d.since), ...(sprintNote !== null ? { sprints } : {}) });
+  const sprintNote = sprintChange(pd(key).sprints, sprints);
+  setPD(key, { issues, since: maxUpdated(live, d.since), ...(sprintNote !== null ? { sprints } : {}) });
   if (sprintNote) notes.push(sprintNote);
   if (notes.length) toast(notes.length > 3 ? `${notes.length} changes: ${notes.slice(0, 2).join("; ")}; …` : notes.join("; "), "info");
 }
@@ -330,6 +364,9 @@ function sprintChange(before: Sprint[], after: Sprint[]): string | null {
 export function findIssueByKey(issueKey: string): Issue | undefined {
   for (const d of Object.values(state.data)) for (const i of d.issues.values()) if (i.key === issueKey) return i;
 }
+export function findIssueById(id: string | undefined): Issue | undefined {
+  if (id) for (const d of Object.values(state.data)) { const i = d.issues.get(id); if (i) return i; }
+}
 
 /**
  * Issues referenced in Markdown (FHIR-123 in a ported page) that no loaded space holds: fetched by key in
@@ -366,13 +403,25 @@ export async function fetchIssueByKey(issueKey: string): Promise<Issue | undefin
   return i;
 }
 
+/** An issue as saved: into every loaded scope it is in (always its space's own), out of every other. */
 function putLocal(i: Issue) {
-  // Moved to another space: it leaves the one it was in.
-  for (const [sid, d] of Object.entries(state.data)) if (sid !== i.space && d.issues.has(i.id)) { const m = new Map(d.issues); m.delete(i.id); setPD(sid, { issues: m }); }
-  const d = pd(i.space);
-  const issues = new Map(d.issues);
-  issues.set(i.id, i);
-  setPD(i.space, { issues, since: d.since && i.raw?.meta?.lastUpdated > d.since ? i.raw.meta.lastUpdated : d.since });
+  const own = spaceScope(i.space);
+  set((s) => {
+    const data = { ...s.data };
+    if (!data[own]) data[own] = pd(own);
+    for (const [key, d] of Object.entries(data)) {
+      const fits = key === own || (d.loaded && inScope(scopeOf(key), i));
+      if (!fits && !d.issues.has(i.id)) continue;
+      const issues = new Map(d.issues);
+      if (fits) issues.set(i.id, i); else issues.delete(i.id);
+      data[key] = { ...d, issues, since: fits && d.since && i.raw?.meta?.lastUpdated > d.since ? i.raw.meta.lastUpdated : d.since };
+    }
+    return { data };
+  });
+}
+/** An issue gone: out of every scope. */
+function dropLocal(id: string) {
+  set((s) => ({ data: Object.fromEntries(Object.entries(s.data).map(([k, d]) => { if (!d.issues.has(id)) return [k, d]; const issues = new Map(d.issues); issues.delete(id); return [k, { ...d, issues }]; })) }));
 }
 
 /** PATCH a Task: a JSON Patch (array) or a FHIRPath Patch (Parameters). Resolves to the stored Task. */
@@ -432,7 +481,7 @@ function conflict(seen: Issue, fresh: Issue, fields: IssueField[], patch: Partia
 function describeField(f: IssueField, i: Issue): string {
   const label = FIELD_LABEL[f];
   const to = (v: string | undefined) => `${label} to ${v ?? "None"}`;
-  const issueKey = (id?: string) => (id ? pd(i.space).issues.get(id)?.key ?? id : undefined);
+  const issueKey = (id?: string) => (id ? findIssueById(id)?.key ?? id : undefined);
   const tr = trackerById(i.tracker);
   switch (f) {
     case "status": return to(statusLabel(tr, i));
@@ -440,7 +489,7 @@ function describeField(f: IssueField, i: Issue): string {
     case "priority": return to(PRIORITIES.find((p) => p.id === i.priority)?.name);
     case "type": return to(typeName(tr, i.type));
     case "summary": return to(`“${i.summary.length > 60 ? i.summary.slice(0, 57) + "…" : i.summary}”`);
-    case "sprint": return to(i.sprint ? pd(i.space).sprints.find((s) => s.id === i.sprint)?.name ?? i.sprint : undefined);
+    case "sprint": return to(i.sprint ? state.sprintNames.find((s) => s.id === i.sprint)?.name ?? i.sprint : undefined);
     case "points": return to(i.points != null ? String(i.points) : undefined);
     case "parent": return to(issueKey(i.parent));
     case "due": return to(i.due?.slice(0, 10));
@@ -579,9 +628,7 @@ export async function deleteIssue(i: Issue): Promise<boolean> {
     toast(/reference/i.test(e.message) ? `${i.key} is still the parent of other issues; move them first` : `Could not delete ${i.key}: ${e.message}`, "error");
     return false;
   }
-  const issues = new Map(pd(i.space).issues);
-  issues.delete(i.id);
-  setPD(i.space, { issues });
+  dropLocal(i.id);
   return true;
 }
 
@@ -635,16 +682,17 @@ export async function bulkUpdate(issues: Issue[], change: (i: Issue) => Partial<
 export async function saveSprint(s: Sprint) {
   const res = s.id ? await update({ ...sprintToBasic(s), meta: { versionId: s.versionId } }) : await fhir("POST", "Basic", sprintToBasic(s));
   const out = basicToSprint(res);
-  const sprints = pd(out.space).sprints.filter((x) => x.id !== out.id).concat(out).sort(sprintOrder);
-  setPD(out.space, { sprints });
+  // Every loaded scope that shows the space's sprints.
+  for (const [key, d] of Object.entries(state.data)) if (d.sprintSpaces.includes(out.space)) setPD(key, { sprints: d.sprints.filter((x) => x.id !== out.id).concat(out).sort(sprintOrder) });
   if (!state.sprintNames.some((x) => x.id === out.id && x.name === out.name)) set((st) => ({ sprintNames: [...st.sprintNames.filter((x) => x.id !== out.id), { id: out.id, name: out.name, space: out.space }] }));
   return out;
 }
 
 /** Close a sprint; its unfinished issues move to `moveTo`, or out of any sprint (their state stays: it changes only by a transition). */
 export async function completeSprint(key: string, s: Sprint, moveTo: string | undefined) {
-  const id = spaceByKey(key)!.id;
-  const open = [...pd(id).issues.values()].filter((i) => i.sprint === s.id && !i.done);
+  // The sprint holds issues of every tracker the space uses: its own scope has them all.
+  await loadSpace(key);
+  const open = [...pd(spaceScope(spaceByKey(key)!.id)).issues.values()].filter((i) => i.sprint === s.id && !i.done);
   // One FHIR transaction moves every unfinished issue atomically.
   if (open.length) {
     const now = new Date().toISOString();
@@ -653,13 +701,11 @@ export async function completeSprint(key: string, s: Sprint, moveTo: string | un
       resourceType: "Bundle", type: "transaction",
       entry: updated.map((u, k) => ({ resource: bulkPatch(open[k], u, changedFields(open[k], u), now, trackerOf(u)), request: { method: "PATCH", url: `Task/${u.id}` } })),
     });
-    const issues = new Map(pd(id).issues);
     for (const e of res.entry || []) {
       const loc = e.response?.location?.match(/Task\/([^/]+)/)?.[1];
-      if (loc) issues.set(loc, { ...updated.find((u) => u.id === loc)!, versionId: e.response.location.split("/_history/")[1] });
+      const u = updated.find((x) => x.id === loc);
+      if (u) putLocal({ ...u, versionId: e.response.location.split("/_history/")[1] });
     }
-    setPD(id, { issues });
-    await loadSpace(key, true);
   }
   await saveSprint({ ...s, state: "closed", end: localDay() });
 }
@@ -760,6 +806,7 @@ export async function restoreVersion(target: string, versionId: string, current?
 
 export const setLive = (live: boolean) => set({ live });
 export const setPageSpace = (pageSpace: string | undefined) => { if (state.pageSpace !== pageSpace) set({ pageSpace }); };
+export const setPageTracker = (pageTracker: string | undefined) => { if (state.pageTracker !== pageTracker) set({ pageTracker }); };
 
 /** Today's calendar date in the browser's time zone, as YYYY-MM-DD. */
 export function localDay(d = new Date()) {

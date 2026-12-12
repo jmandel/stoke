@@ -13,6 +13,7 @@ import { InlineLinks, fmtDay } from "./ui";
 import { editHref, pageHref } from "../wiki/api";
 import { getState } from "../store";
 import { SpaceHead, spaceHome } from "../views/common";
+import { SpaceIssuesSummary } from "../views/SpaceIssuesSummary";
 import { PageBody } from "../blocks/PageBody";
 
 /** "Dec 8 – Dec 18, 2026", from a key date's start and end. */
@@ -72,6 +73,7 @@ export function EventOverview({ space }: { space: Space }) {
           <p className="cat-footnote"><Link to={`${pageHref(page)}?activity=history`}>Page history</Link></p>
         </section>
       )}
+      <div className="cat-prose"><SpaceIssuesSummary space={space} /></div>
     </div>
   );
 }

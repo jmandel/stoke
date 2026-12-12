@@ -3,7 +3,7 @@ import { ISSUE_KIND } from "../kinds";
 import { PRIORITIES, resolutionName, stateOf, statusLabel, transitionsFrom, typeName, type Issue, type IssueLink, type Tracker } from "../model";
 import { Link, navigate, setQuery } from "../router";
 import {
-  askTransition, attempt, canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, isPartial, loadSpace, restoreVersion, saveIssue, setPageSpace, spaceById, toast, trackerById, useStore,
+  askTransition, attempt, canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, isPartial, loadSpace, restoreVersion, saveIssue, setPageSpace, setPageTracker, spaceById, spaceData, toast, trackerById, useStore,
 } from "../store";
 import { spacesInOrder } from "./CreateMenu";
 import { BlameLine, blameTitle, useIssueBlame, type BlameField } from "./IssueBlame";
@@ -11,13 +11,13 @@ import {
   Avatar, Icon, InlineText, Label, Markdown, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName,
   fmtDate, timeAgo, useUserOptions,
 } from "../ui";
-import { epicColor, SpacePath } from "./common";
+import { epicColor } from "./common";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { IssueQuickBar, useIsPhone } from "./IssueQuickBar";
 import { Activity } from "./kit/Activity";
 import { DetailLayout, Field } from "./kit/Detail";
 import { LinkedItems } from "./kit/Links";
-import { spaceHome, spaceUrl } from "./common";
+import { spaceHome, trackerUrl } from "./common";
 import { RequestPanel } from "../forms/pages";
 import { ViaAgent, issueTargetFor } from "../agent/AgentMenu";
 import { useShowFhir } from "../settings";
@@ -57,8 +57,9 @@ export function IssuePage({ issueKey }: { issueKey: string }) {
   const { issue, missing } = useIssue(issueKey);
   // The sidebar shows the issue's space (for a track: its event's tracks).
   const spaceKey = useStore((s) => s.spaces.find((p) => p.id === issue?.space)?.key);
-  useEffect(() => { setPageSpace(spaceKey); }, [spaceKey]);
-  useEffect(() => () => setPageSpace(undefined), []);
+  const trackerKey = useStore((s) => s.trackers.find((t) => t.id === issue?.tracker)?.key);
+  useEffect(() => { setPageSpace(spaceKey); setPageTracker(trackerKey); }, [spaceKey, trackerKey]);
+  useEffect(() => () => { setPageSpace(undefined); setPageTracker(undefined); }, []);
   if (missing) return <div className="empty-state"><h2>{issueKey} does not exist</h2><p className="muted">It may have been deleted.</p><Link to="/">Go home</Link></div>;
   if (!issue) return <div className="center-fill"><Spinner /></div>;
   return <div className="page issue-page"><IssueDetail issue={issue} /></div>;
@@ -68,7 +69,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const space = useStore((s) => s.spaces.find((p) => p.id === i.space));
   const spaces = useStore((s) => s.spaces);
   const tr = useStore((s) => trackerById(i.tracker, s));
-  const data = useStore((s) => s.data[i.space]);
+  const data = useStore((s) => spaceData(s, i.space));
   const me = useStore((s) => s.me);
   const writable = useStore(canWrite);
   const userOptions = useUserOptions();
@@ -97,12 +98,21 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const fb = (f: BlameField) => ({ note: <BlameLine e={hb.blame.get(f)} changed={hb.changed.has(f)} />, changed: hb.changed.has(f), title: blameTitle(hb.blame.get(f), nameOf) });
 
   const crumbs = <>
-    {space && <><SpacePath space={space} /><Link to={spaceUrl(space.key)} onClick={onClose}>Issues</Link><span className="crumb-sep" aria-hidden>›</span></>}
+    {tr && <><Link to={trackerUrl(tr.key)} onClick={onClose}>{tr.name}</Link><span className="crumb-sep" aria-hidden>›</span></>}
     {[grandparent, parent].map((p) => p && <React.Fragment key={p.id}><span className="crumb-issue" onClick={() => setQuery("selectedIssue", p.key, false)}><TypeIcon type={p.type} tracker={p.tracker} size={14} /> {p.key}</span><span className="crumb-sep" aria-hidden>›</span></React.Fragment>)}
     <span className="crumb-issue"><TypeIcon type={i.type} tracker={i.tracker} size={14} /> <Link to={`/browse/${i.key}`} onClick={onClose}>{i.key}</Link></span>
   </>;
   const title = writable ? <InlineText className="issue-title" value={i.summary} onSave={(v) => save({ summary: v })} multiline /> : <h1 className="issue-title">{i.summary}</h1>;
+  // The space that owns the issue, under the title: a link to it and Move (the issue keeps its key).
+  const spaceLine = (
+    <p className="issue-space-line">
+      in {space ? <Link to={spaceHome(space.key)} onClick={onClose}>{space.name}</Link> : <span>{i.space}</span>}
+      {writable && <Picker options={spacesInOrder(spaces).map(({ space: s, depth }) => ({ value: s.id, label: `${depth ? "  " : ""}${s.name}`, hint: s.key }))} value={i.space} onPick={(v: string) => save({ space: v })} className="link-btn issue-move" width={320} placeholder="Move to a space">Move</Picker>}
+      {hb.changed.has("space") && <BlameLine e={hb.blame.get("space")} changed />}
+    </p>
+  );
   const main = <>
+          {spaceLine}
           {hb.changed.has("summary") && <div className="title-changed"><BlameLine e={hb.blame.get("summary")} changed label="Summary" /></div>}
           {phone && <IssueQuickBar issue={i} save={save} writable={writable} />}
           {i.type === "fill-form" && <RequestPanel issue={i} />}
@@ -140,14 +150,6 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
             {phone
               ? <button className="details-head details-toggle" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}><span className={`chev ${detailsOpen ? "open" : ""}`}><Icon name="right" size={14} /></span> Details</button>
               : <div className="details-head">Details</div>}
-            <Field label="Tracker">
-              <span className="field-static">{tr ? <Link to={`/t/${tr.key}`} onClick={onClose}>{tr.name}</Link> : "—"} <span className="muted mono small">{i.key}</span></span>
-            </Field>
-            <Field label="Space" {...fb("space")}>
-              {writable ? <Picker options={spacesInOrder(spaces).map(({ space: s, depth }) => ({ value: s.id, label: `${depth ? "  " : ""}${s.name}`, hint: s.key }))} value={i.space} onPick={(v: string) => save({ space: v })} className="field-btn" width={320}>
-                {space?.name ?? i.space}
-              </Picker> : <span className="field-static">{space ? <Link to={spaceHome(space.key)} onClick={onClose}>{space.name}</Link> : i.space}</span>}
-            </Field>
             {(i.done || i.resolution) && tr && (
               <Field label="Resolution" {...fb("status")}>
                 <span className="field-static" title="Set by the workflow's transitions">{resolutionName(tr, i.resolution) ?? "None"}</span>
@@ -231,7 +233,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
             : <>This deletes {i.key} and its comments, and removes links other issues have to it.</>}</div>
           <div className="modal-foot"><div className="grow" />
             <button className="btn" onClick={() => setConfirmDelete(false)}>Cancel</button>
-            <button className="btn btn-danger" onClick={async () => { if (!(await deleteIssue(i))) return setConfirmDelete(false); toast(`Deleted ${i.key}`); onClose ? onClose() : navigate(space ? spaceUrl(space.key) : "/"); }}>Delete</button>
+            <button className="btn btn-danger" onClick={async () => { if (!(await deleteIssue(i))) return setConfirmDelete(false); toast(`Deleted ${i.key}`); onClose ? onClose() : navigate(tr ? trackerUrl(tr.key) : "/"); }}>Delete</button>
           </div>
         </Modal>
       )}
@@ -338,7 +340,7 @@ function AddChild({ issue }: { issue: Issue }) {
 }
 
 function LinkIssue({ issue }: { issue: Issue }) {
-  const data = useStore((s) => s.data[issue.space]);
+  const data = useStore((s) => spaceData(s, issue.space));
   const [type, setType] = useState<IssueLink["type"]>("relates to");
   const [open, setOpen] = useState(false);
   const options = data ? [...data.issues.values()].filter((x) => x.id !== issue.id).sort((a, b) => b.rank - a.rank).map((x) => ({ value: x.id, label: x.summary, hint: x.key, icon: <TypeIcon type={x.type} tracker={x.tracker} /> })) : [];

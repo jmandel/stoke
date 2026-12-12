@@ -3,37 +3,41 @@ import { fhir } from "../fhir";
 import { PRIORITIES, resolutionName, stateName, taskToIssue, typeName, type Issue, type Sprint } from "../model";
 import { trackerById, useStore } from "../store";
 
-/** Rows of a bar chart: issues counted by a name (the space's issues may come from several trackers), most first. */
+/** Rows of a bar chart: issues counted by a name, most first. */
 function counted(issues: Issue[], name: (i: Issue) => string, icon?: (i: Issue) => React.ReactNode) {
   const m = new Map<string, { n: number; first: Issue }>();
   for (const i of issues) { const k = name(i); const e = m.get(k); if (e) e.n++; else m.set(k, { n: 1, first: i }); }
   return [...m].sort((a, b) => b[1].n - a[1].n).map(([k, e]) => ({ label: icon ? <>{icon(e.first)} {k}</> : k, value: e.n }));
 }
 import { Avatar, PriorityIcon, Spinner, TypeIcon, fmtDate } from "../ui";
-import { SpaceHeader, useSpaceData } from "./common";
+import { LoadedNote, TrackerHead, useTrackerScope } from "./common";
 import { FhirOnly, useShowFhir } from "../settings";
 
 // Theme colours (styles.css tokens), so the charts follow light and dark.
 const INK = "var(--text)", MID = "var(--chart-bar)", LIGHT = "var(--blue-subtle-2)", GRID = "var(--border)", MUTED = "var(--text-subtlest)";
 
-export function Reports({ spaceKey }: { spaceKey: string }) {
-  const { space, data } = useSpaceData(spaceKey);
+export function Reports({ trackerKey, spaceKey }: { trackerKey: string; spaceKey?: string }) {
+  const { tracker, space, data } = useTrackerScope(trackerKey, spaceKey);
   const users = useStore((s) => s.users);
-  if (!space || !data?.loaded) return <div className="center-fill"><Spinner /></div>;
+  if (!tracker) return null;
+  if (!data?.loaded) return <div className="page w-list reports-page"><TrackerHead tracker={tracker} space={space} view="reports" /><Spinner /></div>;
   const issues = [...data.issues.values()].filter((i) => i.type !== "epic");
   const open = issues.filter((i) => !i.done);
-  const active = data.sprints.find((s) => s.state === "active");
+  // A burndown needs one sprint: the only active one among the spaces in view.
+  const actives = data.sprints.filter((s) => s.state === "active");
+  const active = actives.length === 1 ? actives[0] : undefined;
 
   const byAssignee = [...open.reduce((m, i) => m.set(i.assignee ?? "", (m.get(i.assignee ?? "") ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]).slice(0, 10);
   const maxA = Math.max(1, ...byAssignee.map((x) => x[1]));
 
   return (
     <div className="page w-list reports-page">
-      <SpaceHeader space={space} view="reports" />
+      <TrackerHead tracker={tracker} space={space} view="reports" />
+      <LoadedNote data={data} />
       <div className="report-grid">
         <div className="report-card wide">
           <h3>Sprint burndown {active && <span className="muted small">· {active.name}</span>}</h3>
-          {active ? <Burndown sprint={active} issues={issues.filter((i) => i.sprint === active.id)} /> : <p className="muted">No active sprint.</p>}
+          {active ? <Burndown sprint={active} issues={issues.filter((i) => i.sprint === active.id)} /> : <p className="muted">{actives.length ? "Several spaces have an active sprint: choose a space." : "No active sprint."}</p>}
         </div>
         <div className="report-card wide">
           <h3>Created vs resolved <span className="muted small">· last 12 weeks</span></h3>
