@@ -46,3 +46,15 @@ test("A minutes template keeps its own sections and agenda text", () => {
   expect(seeded[1].markdown).toBe("Introductions\n\n- FHIR-17");
   expect(template.sections[1].markdown).toBe("Introductions");
 });
+
+import { proseChunks } from "./prose";
+
+test("Chunking never splits a fence, reference or imported HTML", () => {
+  const source = "## First\n\n~~~\n\n## Code\n\n~~~\n\n## Second\n\nLast";
+  const chunks = proseChunks(source, 7);
+  expect(chunks).toHaveLength(2);
+  expect(chunks.join("")).toBe(source);
+  expect(chunks[1]).toStartWith("## Second");
+  expect(proseChunks(source + "\n\n[id]: /url", 7)).toHaveLength(1);
+  expect(proseChunks("<div>\n" + source + "\n</div>", 7)).toHaveLength(1);
+});

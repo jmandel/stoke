@@ -1,4 +1,4 @@
-import { fragment, readingCopy } from "./prose";
+import { fragment, readingCopy, proseChunks } from "./prose";
 import { useTree } from "../tree";
 import React, { useRef, useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Code2, Radio } from "lucide-react";
@@ -208,21 +208,26 @@ export const Document = React.memo(function Document({
   const keys = useMemo(() => new Set(trackers.map((t) => t.key)), [trackers]);
   const article = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const slugs = new Set<string>();
-    for (const heading of article.current!.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
-      const slug = fragment(heading.textContent || "") || "section";
-      let id = slug,
-        n = 2;
-      while (slugs.has(id)) id = slug + "-" + n++;
-      slugs.add(id);
-      heading.id = id;
-    }
-    if (location.hash) {
-      const target = [...article.current!.querySelectorAll("[id]")].find(
-        (el) => "#" + encodeURIComponent(el.id) === location.hash,
-      );
-      target?.scrollIntoView({ block: "start" });
-    }
+    const root = article.current!;
+    let pending = location.hash;
+    const assign = () => {
+      const slugs = new Set<string>();
+      for (const heading of root.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
+        const slug = fragment(heading.textContent || "") || "section";
+        let id = slug,
+          n = 2;
+        while (slugs.has(id)) id = slug + "-" + n++;
+        slugs.add(id);
+        heading.id = id;
+        if (pending && "#" + encodeURIComponent(id) === pending) {
+          heading.scrollIntoView({ block: "start" });
+          pending = "";
+        }
+      }
+    };
+    assign();
+    root.addEventListener("folio-sections", assign);
+    return () => root.removeEventListener("folio-sections", assign);
   }, [text, tree]);
 
   const links = useLinks(page);
@@ -245,7 +250,7 @@ export const Document = React.memo(function Document({
         );
       const text = readingCopy(item.text, links, keys, (title) => names.get(title.toLowerCase()));
       // Use the server's stable action id only when the source line is unambiguous.
-      if (!stored.length) return <Markdown key={i} text={text} />;
+      if (!stored.length) return <Prose key={i} text={text} />;
       const lines = text.split("\n");
       const elements: React.ReactNode[] = [];
       let start = 0;
@@ -253,7 +258,7 @@ export const Document = React.memo(function Document({
         for (const it of actionItems(item.text, person)) {
           const matches = stored.filter((a) => a.text === it.text && a.done === it.done);
           if (matches.length !== 1) continue;
-          if (start < it.line) elements.push(<Markdown key={"md" + start} text={lines.slice(start, it.line).join("\n")} />);
+          if (start < it.line) elements.push(<Prose key={"md" + start} text={lines.slice(start, it.line).join("\n")} />);
           elements.push(
             <Tick
               key={matches[0].id}
@@ -264,7 +269,7 @@ export const Document = React.memo(function Document({
           );
           start = it.line + 1;
         }
-      if (start < lines.length) elements.push(<Markdown key={"md" + start} text={lines.slice(start).join("\n")} />);
+      if (start < lines.length) elements.push(<Prose key={"md" + start} text={lines.slice(start).join("\n")} />);
       return <React.Fragment key={i}>{elements}</React.Fragment>;
     });
   return (
@@ -302,3 +307,30 @@ function Tick({ id, item, text }: { id: string; item: StoredItem; text: string }
     </div>
   );
 }
+
+const Piece = React.memo(Markdown);
+
+// Large imports can take hundreds of milliseconds to parse, sanitize and lay
+// out. Paint the opening section first, then fill in the rest between frames.
+// The source, the editor and every small page remain a single document.
+const Prose = React.memo(function Prose({ text }: { text: string }) {
+  const chunks = useMemo(() => proseChunks(text), [text]);
+  const [count, setCount] = useState(1);
+  const tail = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (chunks.length <= 1) return;
+    if (count > 1) tail.current?.dispatchEvent(new Event("folio-sections", { bubbles: true }));
+    if (count >= chunks.length) return;
+    const frame = requestAnimationFrame(() => setCount((x) => x + 1));
+    return () => cancelAnimationFrame(frame);
+  }, [chunks, count]);
+  if (chunks.length === 1) return <Piece text={text} />;
+  return (
+    <>
+      {chunks.slice(0, count).map((block, i) => (
+        <Piece className="folio-part" key={i} text={block} />
+      ))}
+      <span ref={tail} hidden={count >= chunks.length} className="spinner" aria-label="Reading more sections" />
+    </>
+  );
+});

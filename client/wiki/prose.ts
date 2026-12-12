@@ -48,3 +48,28 @@ export function readingCopy(
     })
     .join("\n");
 }
+
+/** Split only at standalone headings, as section boundaries in the model.
+ * Reference definitions and raw HTML can span sections. Keep these documents
+ * together. Joining all chunks returns the original bytes, including blanks. */
+export function proseChunks(text: string, target = 12_000) {
+  if (text.length < target * 2 || /^(?: {0,3}\[[^\n\]]+\]:|\s*<(?:[a-z!]|\/))/im.test(text)) return [text];
+  const chunks: string[] = [];
+  let start = 0,
+    fence = "";
+  for (const match of text.matchAll(/^(?: {0,3}(?:`{3,}|~{3,})[^\n]*|#{1,3} +[^\n]*)/gm)) {
+    const line = match[0].trimStart();
+    const at = match.index;
+    if (line.startsWith("#")) {
+      if (!fence && at - start >= target && text.slice(at - 2, at) === "\n\n") {
+        chunks.push(text.slice(start, at));
+        start = at;
+      }
+      continue;
+    }
+    if (!fence) fence = /^(?:`+|~+)/.exec(line)![0];
+    else if (line.startsWith(fence) && [...line.trim()].every((x) => x === fence[0])) fence = "";
+  }
+  chunks.push(text.slice(start));
+  return chunks;
+}

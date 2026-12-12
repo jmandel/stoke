@@ -213,3 +213,5 @@
 .folio-notes li>strong {margin-block:5px}
 .folio-new label .folio-location {display:flex;justify-content:space-between;align-items:center;text-align:left}
 .folio-location span {color:var(--accent);font-size:12px;font-weight:560}
+.folio-part {content-visibility:auto;contain-intrinsic-size:auto 3600px}
+.folio-article .spinner[hidden] {display:none}
