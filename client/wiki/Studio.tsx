@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeft, Check, ChevronRight, Cloud, CloudOff, FileCheck2, PencilLine, RotateCcw, Users, X } from "lucide-react";
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { ArrowLeft, Check, ChevronRight, Cloud, CloudOff, FileCheck2, PencilLine, RotateCcw, Users } from "lucide-react";
 import diff from "fast-diff";
 import { CoSession, type Publication, type CoState } from "../../src/wiki/coedit";
 import { toText } from "../../src/wiki/draft";
@@ -9,135 +9,298 @@ import { AgentButton } from "../Agent";
 import { go, notify, useWorkspace } from "../workspace";
 import { read } from "../api";
 import { Document } from "./Document";
+import { Overlay } from "./Overlay";
+import { Presence } from "./Presence";
 import { Canvas } from "./Canvas";
 
-export function Studio({id,restore}:{id:string;restore:string|null}) {
-  const me=useWorkspace(s=>s.me);
-  const name=useWorkspace(s=>s.users.get(me)?.name || me);
-  const [session,set]=useState<CoSession>();
-  useEffect(()=>{
-    const s=new CoSession(id,{id:me,name});
+export function Studio({ id, restore }: { id: string; restore: string | null }) {
+  const me = useWorkspace((s) => s.me);
+  const name = useWorkspace((s) => s.users.get(me)?.name || me);
+  const [session, set] = useState<CoSession>();
+  useEffect(() => {
+    const s = new CoSession(id, { id: me, name });
     set(s);
-    s.start().catch(e=>s.fail(e.message));
-    return ()=>{ void s.leave(); };
-  },[id,me]);
-  return session ? <Active session={session} restore={restore}/> : <span className="spinner"/>;
+    s.start().catch((e) => s.fail(e.message));
+    return () => {
+      void s.leave();
+    };
+  }, [id, me]);
+  return session ? <Active session={session} restore={restore} /> : <span className="spinner" />;
 }
 
-function Active({session:s,restore}:{session:CoSession;restore:string|null}){
-  const state=useSyncExternalStore(s.subscribe,s.snapshot);
-  const space=useWorkspace(w=>w.spaces.find(item=>item.id===s.page?.space));
-  useEffect(()=>{ if(space)useWorkspace.getState().focusSpace(space.key); },[space?.key]);
-  if(!state.ready) return <div className="folio-empty"><span className="spinner"/> Opening draft…</div>;
-  if(!s.ydoc) return <div className="folio-empty"><h1>Could not open draft</h1>{state.error}</div>;
-  return <Draft key={state.generation} s={s} state={state} restore={restore}/>;
-}
-
-export function Overlay({heading,children,close}:{heading:string;children:React.ReactNode;close:()=>void}){
-  const ref=useRef<HTMLDialogElement>(null);
-  useEffect(()=>{
-    const el=ref.current!;
-    el.showModal();
-    el.querySelector<HTMLElement>("[data-initial]")?.focus();
-    return ()=>el.close();
-  },[]);
-  return <dialog ref={ref} aria-label={heading} className="folio-pop" onCancel={e=>{e.preventDefault();close();}}>
-    <header><h2>{heading}</h2><button className="icon-button" onClick={close} aria-label="Close dialog"><X/></button></header>
-    {children}
-  </dialog>;
-}
-
-function Draft({s,state,restore}:{s:CoSession;state:CoState;restore:string|null}) {
-  const space=useWorkspace(w=>w.spaces.find(item=>item.id===s.page.space));
-  const [view,mode]=useState<"Write"|"Source"|"Preview">("Write");
-  const [busy,wait]=useState(false);
-  const [snapshot,review]=useState<Publication>();
-  const [discard,ask]=useState(false);
-  const [old,setOld]=useState<Page>();
-  const [summary,describe]=useState("");
-  const [record,setRecord]=useState(()=>({title:s.title,markdown:s.text.toString()}));
-  const [base]=useState(record);
-  const [peers,people]=useState<string[]>([]);
-  const permalink="/pages/"+s.page.id;
-  useEffect(()=>{
-    const update=()=>setRecord({title:s.title,markdown:s.text.toString()});
-    const count=()=>people([...s.awareness.getStates().values()].map(v=>v.user?.name).filter(Boolean));
-    update();count();
-    s.ydoc.on("afterTransaction",update);s.awareness.on("change",count);
-    return ()=>{s.ydoc.off("afterTransaction",update);s.awareness.off("change",count);};
-  },[s.ydoc]);
-  useEffect(()=>{
-    if(!restore || !/^[\w.-]+$/.test(restore))return;
-    const c=new AbortController();
-    read("Composition/"+s.page.id+"/_history/"+restore,c.signal).then(raw=>{
-      if(!isPageResource(raw)||raw.status==="preliminary"||raw.id!==s.page.id)throw Error("Unavailable version");
-      setOld(compositionToPage(raw));
-    }).catch(e=>{if(!c.signal.aborted)notify(e.message,"error");});
-    return ()=>c.abort();
-  },[restore]);
-  const perform=async(fn:()=>Promise<void>)=>{
-    if(busy)return;wait(true);
-    try{await fn();}catch(e){notify((e as Error).message,"error");}finally{wait(false);}
-  };
-  const stale=snapshot && (snapshot.title!==record.title || snapshot.markdown!==record.markdown);
-  const publish=()=>perform(async()=>{
-    if(!snapshot || stale)return;
-    const result=await s.publish(snapshot,summary);
-    review(undefined);
-    useWorkspace.getState().refresh();
-    notify("Published version "+result.versionId);
-    await s.leave();
-    go(permalink);
-  });
-  const pending=state.saving||state.dirty;
-  const close=()=>perform(async()=>{await s.leave();go(permalink);});
-  const status=state.error ? "Save failed" : !state.online ? "Offline" : pending ? "Saving…" : state.changed || s.page.status==="preliminary" ? "Draft saved" : "Published";
-  return <section className="folio folio-studio">
-    <header className="folio-ribbon">
-      <nav>
-        <button className="icon-button" title="Close editor" aria-label="Close" disabled={busy} onClick={close}><ArrowLeft/></button>
-        <span className="folio-space">{space?.key}</span><ChevronRight/>Shared draft
-      </nav>
-      <div>
-        {state.editors>1 && <span className="folio-presence" title={peers.join(", ")}><Users/>{state.editors} editing</span>}
-        <span role="status" className="folio-saved" data-coedit={state.online?(pending?"saving":"saved"):"offline"}>{!state.online?<CloudOff/>:pending?<Cloud/>:<Check/>}{status}</span>
-        <AgentButton target={pageTarget({page:s.page,draft:s.base?.draft,space})}/>
-        <button className="button primary" disabled={busy||!state.changed||!record.title.trim()} onClick={()=>perform(async()=>review(await s.review()))}><FileCheck2/>Review changes</button>
+function Active({ session: s, restore }: { session: CoSession; restore: string | null }) {
+  const state = useSyncExternalStore(s.subscribe, s.snapshot);
+  const space = useWorkspace((w) => w.spaces.find((item) => item.id === s.page?.space));
+  useEffect(() => {
+    if (space) useWorkspace.getState().focusSpace(space.key);
+  }, [space?.key]);
+  if (!state.ready)
+    return (
+      <div className="folio-empty">
+        <span className="spinner" /> Opening draft…
       </div>
-    </header>
-    {state.error && <p role="alert">{state.error}</p>}
-    {state.restore && <div className="folio-banner">Unsaved changes on this device
-      <button className="button small" onClick={()=>s.resolveCopy(true)}>Merge</button>
-      <button className="button quiet small" onClick={()=>s.resolveCopy(false)}>Dismiss</button>
-    </div>}
-    <Canvas session={s} title={record.title} mode={view}/>
-    {view==="Preview" && <article className="folio-sheet folio-preview"><h1>{record.title}</h1><Document page={s.page} text={record.markdown}/></article>}
-    <footer className="folio-bottom">
-      <nav aria-label="Draft view">{(["Write","Source","Preview"] as const).map(v=><button key={v} onClick={()=>mode(v)} aria-pressed={view===v}>{v}</button>)}</nav>
-      <span>{(record.markdown.match(/\S+/g)||[]).length.toLocaleString()} words</span>
-      {state.changed && <button disabled={busy} onClick={()=>ask(true)}>Discard changes</button>}
-    </footer>
-    {discard && <Overlay heading="Discard everyone’s changes?" close={()=>ask(false)}>
-      <p>This resets the shared draft to the last published version, including edits from other people.</p>
-      <footer><button className="button" onClick={()=>ask(false)}>Keep editing</button><button className="button primary" disabled={busy} onClick={()=>perform(async()=>{await s.discard();go(permalink);})}>Discard draft</button></footer>
-    </Overlay>}
-    {snapshot && <Overlay heading="Review changes" close={()=>{if(!busy)review(undefined);}}>
-      <p>{snapshot.page.status==="preliminary" ? "First publication" : "Changes since version "+snapshot.page.versionId}</p>
-      <Redline before={snapshot.page.status==="preliminary" ? "" : snapshot.page.title+"\n\n"+toText(snapshot.page)} after={snapshot.draft.title+"\n\n"+toText(snapshot.draft)}/>
-      <label>Change summary<input data-initial className="input" placeholder="What changed? (optional)" value={summary} onChange={e=>describe(e.target.value)} maxLength={240}/></label>
-      {stale && <p role="alert">The draft changed during review. Reopen this review to include the latest edits.</p>}
-      <footer><button className="button" disabled={busy} onClick={()=>review(undefined)}><PencilLine/>Keep editing</button><button className="button primary" disabled={busy||stale} onClick={publish}>Publish</button></footer>
-    </Overlay>}
-    {old && <Overlay heading={"Restore version "+restore+"?"} close={()=>setOld(undefined)}>
-      <p>This replaces the current shared draft. The published page stays unchanged.</p>
-      <Redline before={base.title+"\n\n"+base.markdown} after={old.title+"\n\n"+toText(old)}/>
-      <footer><button className="button" onClick={()=>setOld(undefined)}>Cancel</button>
-        <button className="button primary" onClick={()=>perform(async()=>{s.restoreVersion(old,base);setOld(undefined);notify("Restored in the draft");})}><RotateCcw/>Restore as draft</button></footer>
-    </Overlay>}
-  </section>;
+    );
+  if (!s.ydoc)
+    return (
+      <div className="folio-empty">
+        <h1>Could not open draft</h1>
+        {state.error}
+      </div>
+    );
+  return <Draft key={state.generation} s={s} state={state} restore={restore} />;
 }
 
-function Redline({before,after}:{before:string;after:string}){
-  const change=useMemo(()=>before.length+after.length<50000 ? diff(before,after) : null,[before,after]);
-  return <pre className="folio-redline">{change ? change.map(([sign,part],i)=>sign===1?<ins key={i}>{part}</ins>:sign===-1?<del key={i}>{part}</del>:part) : <><del>{before}</del>{"\n"}<ins>{after}</ins></>}</pre>;
+function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: string | null }) {
+  const space = useWorkspace((w) => w.spaces.find((item) => item.id === s.page.space));
+  const [view, mode] = useState<"Write" | "Source" | "Preview">("Write");
+  const [busy, wait] = useState(false);
+  const [snapshot, review] = useState<Publication>();
+  const [discard, ask] = useState(false);
+  const [old, setOld] = useState<Page>();
+  const [summary, describe] = useState("");
+  const [record, setRecord] = useState(() => ({ title: s.title, markdown: s.text.toString() }));
+  const [base] = useState(record);
+  const [peers, people] = useState<string[]>([]);
+  const permalink = "/pages/" + s.page.id;
+  useEffect(() => {
+    const update = () => setRecord({ title: s.title, markdown: s.text.toString() });
+    const count = () => people([...s.awareness.getStates().values()].map((v) => v.user?.name).filter(Boolean));
+    update();
+    count();
+    s.ydoc.on("afterTransaction", update);
+    s.awareness.on("change", count);
+    return () => {
+      s.ydoc.off("afterTransaction", update);
+      s.awareness.off("change", count);
+    };
+  }, [s.ydoc]);
+  useEffect(() => {
+    if (!restore || !/^[\w.-]+$/.test(restore)) return;
+    const c = new AbortController();
+    read("Composition/" + s.page.id + "/_history/" + restore, c.signal)
+      .then((raw) => {
+        if (!isPageResource(raw) || raw.status === "preliminary" || raw.id !== s.page.id)
+          throw Error("Unavailable version");
+        setOld(compositionToPage(raw));
+      })
+      .catch((e) => {
+        if (!c.signal.aborted) notify(e.message, "error");
+      });
+    return () => c.abort();
+  }, [restore]);
+  const perform = async (fn: () => Promise<void>) => {
+    if (busy) return;
+    wait(true);
+    try {
+      await fn();
+    } catch (e) {
+      notify((e as Error).message, "error");
+    } finally {
+      wait(false);
+    }
+  };
+  const stale = snapshot && (snapshot.title !== record.title || snapshot.markdown !== record.markdown);
+  const publish = () =>
+    perform(async () => {
+      if (!snapshot || stale) return;
+      const result = await s.publish(snapshot, summary);
+      review(undefined);
+      useWorkspace.getState().refresh();
+      notify("Published version " + result.versionId);
+      await s.leave();
+      go(permalink);
+    });
+  const pending = state.saving || state.dirty;
+  const close = () =>
+    perform(async () => {
+      await s.leave();
+      go(permalink);
+    });
+  const status = state.error
+    ? "Save failed"
+    : !state.online
+      ? "Offline"
+      : pending
+        ? "Saving…"
+        : state.changed || s.page.status === "preliminary"
+          ? "Draft saved"
+          : "Published";
+  return (
+    <section className="folio folio-studio">
+      <header className="folio-ribbon">
+        <nav>
+          <button className="icon-button" title="Close editor" aria-label="Close" disabled={busy} onClick={close}>
+            <ArrowLeft />
+          </button>
+          <span className="folio-space">{space?.key}</span>
+          <ChevronRight />
+          Shared draft
+        </nav>
+        <div>
+          <Presence pageId={s.page.id} space={space?.key} editing />
+          {state.editors > 1 && (
+            <span className="folio-presence" title={peers.join(", ")}>
+              <Users />
+              {state.editors} editing
+            </span>
+          )}
+          <span
+            role="status"
+            className="folio-saved"
+            data-coedit={state.online ? (pending ? "saving" : "saved") : "offline"}
+          >
+            {!state.online ? <CloudOff /> : pending ? <Cloud /> : <Check />}
+            {status}
+          </span>
+          <AgentButton target={pageTarget({ page: s.page, draft: s.base?.draft, space })} />
+          <button
+            className="button primary"
+            disabled={busy || !state.changed || !record.title.trim()}
+            onClick={() => perform(async () => review(await s.review()))}
+          >
+            <FileCheck2 />
+            Review changes
+          </button>
+        </div>
+      </header>
+      {state.error && <p role="alert">{state.error}</p>}
+      {state.restore && (
+        <div className="folio-banner">
+          Unsaved changes on this device
+          <button className="button small" onClick={() => s.resolveCopy(true)}>
+            Merge
+          </button>
+          <button className="button quiet small" onClick={() => s.resolveCopy(false)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      <Canvas session={s} title={record.title} mode={view} />
+      {view === "Preview" && (
+        <article className="folio-sheet folio-preview">
+          <h1>{record.title}</h1>
+          <Document page={s.page} text={record.markdown} />
+        </article>
+      )}
+      <footer className="folio-bottom">
+        <nav aria-label="Draft view">
+          {(["Write", "Source", "Preview"] as const).map((v) => (
+            <button key={v} onClick={() => mode(v)} aria-pressed={view === v}>
+              {v}
+            </button>
+          ))}
+        </nav>
+        <span>{(record.markdown.match(/\S+/g) || []).length.toLocaleString()} words</span>
+        {state.changed && (
+          <button disabled={busy} onClick={() => ask(true)}>
+            Discard changes
+          </button>
+        )}
+      </footer>
+      {discard && (
+        <Overlay heading="Discard everyone’s changes?" close={() => ask(false)}>
+          <p>This resets the shared draft to the last published version, including edits from other people.</p>
+          <footer>
+            <button className="button" onClick={() => ask(false)}>
+              Keep editing
+            </button>
+            <button
+              className="button primary"
+              disabled={busy}
+              onClick={() =>
+                perform(async () => {
+                  await s.discard();
+                  go(permalink);
+                })
+              }
+            >
+              Discard draft
+            </button>
+          </footer>
+        </Overlay>
+      )}
+      {snapshot && (
+        <Overlay
+          heading="Review changes"
+          close={() => {
+            if (!busy) review(undefined);
+          }}
+        >
+          <p>
+            {snapshot.page.status === "preliminary"
+              ? "First publication"
+              : "Changes since version " + snapshot.page.versionId}
+          </p>
+          <Redline
+            before={snapshot.page.status === "preliminary" ? "" : snapshot.page.title + "\n\n" + toText(snapshot.page)}
+            after={snapshot.draft.title + "\n\n" + toText(snapshot.draft)}
+          />
+          <label>
+            Change summary
+            <input
+              data-initial
+              className="input"
+              placeholder="What changed? (optional)"
+              value={summary}
+              onChange={(e) => describe(e.target.value)}
+              maxLength={240}
+            />
+          </label>
+          {stale && <p role="alert">The draft changed during review. Reopen this review to include the latest edits.</p>}
+          <footer>
+            <button className="button" disabled={busy} onClick={() => review(undefined)}>
+              <PencilLine />
+              Keep editing
+            </button>
+            <button className="button primary" disabled={busy || stale} onClick={publish}>
+              Publish
+            </button>
+          </footer>
+        </Overlay>
+      )}
+      {old && (
+        <Overlay heading={"Restore version " + restore + "?"} close={() => setOld(undefined)}>
+          <p>This replaces the current shared draft. The published page stays unchanged.</p>
+          <Redline before={base.title + "\n\n" + base.markdown} after={old.title + "\n\n" + toText(old)} />
+          <footer>
+            <button className="button" onClick={() => setOld(undefined)}>
+              Cancel
+            </button>
+            <button
+              className="button primary"
+              onClick={() =>
+                perform(async () => {
+                  s.restoreVersion(old, base);
+                  setOld(undefined);
+                  notify("Restored in the draft");
+                })
+              }
+            >
+              <RotateCcw />
+              Restore as draft
+            </button>
+          </footer>
+        </Overlay>
+      )}
+    </section>
+  );
+}
+
+function Redline({ before, after }: { before: string; after: string }) {
+  const change = useMemo(() => (before.length + after.length < 50000 ? diff(before, after) : null), [before, after]);
+  return (
+    <pre className="folio-redline">
+      {change ? (
+        change.map(([sign, part], i) =>
+          sign === 1 ? <ins key={i}>{part}</ins> : sign === -1 ? <del key={i}>{part}</del> : part,
+        )
+      ) : (
+        <>
+          <del>{before}</del>
+          {"\n"}
+          <ins>{after}</ins>
+        </>
+      )}
+    </pre>
+  );
 }

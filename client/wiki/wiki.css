@@ -196,3 +196,18 @@
 .folio-children h2 span {font:12px var(--mono);color:var(--muted);margin-left:5px}
 .folio-children a {display:inline-flex;gap:6px;align-items:center;padding:4px 0}
 .folio-children a svg {color:var(--muted)}
+.folio-pop .folio-jump {justify-content:start;display:flex;width:100%;padding:8px;text-align:left;border-radius:4px}
+.folio-pop .folio-jump:hover {background:var(--wash);color:var(--accent)}
+.folio-presets {display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.folio-pop .folio-list table {font-size:12px;width:100%;text-align:start}
+.folio-pop .folio-list :is(th,td) {padding:6px;text-align:start}
+.folio-issue {background:var(--wash);padding:14px;line-height:1.65}
+.folio-issue .mono {color:var(--accent)}
+.folio-new details label {margin-top:12px}
+.folio-people,.folio-credit strong,.folio-notes li>strong {display:flex;align-items:center;gap:8px}
+.folio-people {gap:0;margin-right:6px}
+.folio-people>span {display:flex;align-items:center;gap:4px;margin-left:-3px;position:relative}
+.folio-people .avatar {outline:2px solid var(--paper);pointer-events:none}
+.folio-people>span[data-state=editing]::after {content:"";width:7px;height:7px;border:2px solid var(--paper);border-radius:100%;position:absolute;right:-2px;bottom:-1px;background:#2b9a6b}
+.folio-people>span[data-state=idle] {opacity:.6}
+.folio-notes li>strong {margin-block:5px}

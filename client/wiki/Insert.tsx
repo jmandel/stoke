@@ -1,5 +1,23 @@
-import React, { useState } from "react";
-import { AtSign, CalendarDays, FileText, ImagePlus, Info, Link2, ListTodo, Minus, PanelRight, Radio, Search, SquareCode, SquareStack, Table2, Ticket, Vote, type LucideIcon } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import {
+  AtSign,
+  CalendarDays,
+  FileText,
+  ImagePlus,
+  Info,
+  Link2,
+  ListTodo,
+  Minus,
+  PanelRight,
+  Radio,
+  Search,
+  SquareCode,
+  SquareStack,
+  Table2,
+  Ticket,
+  Vote,
+  type LucideIcon,
+} from "lucide-react";
 import { imageMarkdown, isImageType, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE } from "../../src/binary/model";
 import { EMBED_KINDS, embedsOf } from "../../src/blocks/model";
 import { issueKey, type InsertionPoint } from "../../src/wiki/format";
@@ -8,130 +26,482 @@ import { motionText } from "../../src/wiki/minutes";
 import type { Page } from "../../src/wiki/model";
 import { useWorkspace } from "../workspace";
 import { useTree } from "../tree";
-import { write } from "../api";
-import { Overlay } from "./Studio";
+import { SYS_ISSUE_KEY, statusLabel, taskToIssue, type Issue } from "../../src/model";
+import { LiveTable } from "./Document";
+import { read, write } from "../api";
+import { Overlay } from "./Overlay";
 import type { Slot } from "./Canvas";
 
-const catalog:[Slot,string,LucideIcon][]=[
-  ["list","Live list",Radio],["table","Table",Table2],["action","Action item",ListTodo],["motion","Motion",Vote],
-  ["issue","Issue reference",Ticket],["page","Page link",FileText],["link","Web link",Link2],["image","Image",ImagePlus],
-  ["mention","Mention",AtSign],["date","Date",CalendarDays],["include","Live section",SquareStack],
-  ["callout","Callout",Info],["code","Code block",SquareCode],["rule","Divider",Minus],["properties","Side column",PanelRight],
+const catalog: [Slot, string, LucideIcon][] = [
+  ["list", "Live list", Radio],
+  ["table", "Table", Table2],
+  ["action", "Action item", ListTodo],
+  ["motion", "Motion", Vote],
+  ["issue", "Issue reference", Ticket],
+  ["page", "Page link", FileText],
+  ["link", "Web link", Link2],
+  ["image", "Image", ImagePlus],
+  ["mention", "Mention", AtSign],
+  ["date", "Date", CalendarDays],
+  ["include", "Live section", SquareStack],
+  ["callout", "Callout", Info],
+  ["code", "Code block", SquareCode],
+  ["rule", "Divider", Minus],
+  ["properties", "Side column", PanelRight],
 ];
-async function upload(file:File,page:Page) {
-  if(!isImageType(file.type))throw Error("Choose a PNG, JPEG, WebP or GIF.");
-  const bitmap=await createImageBitmap(file);
-  const ratio=Math.min(1,MAX_IMAGE_SIDE/Math.max(bitmap.width,bitmap.height));
-  const canvas=document.createElement("canvas");
-  canvas.width=Math.max(1,Math.round(bitmap.width*ratio));canvas.height=Math.max(1,Math.round(bitmap.height*ratio));
-  canvas.getContext("2d")!.drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();
-  const blob=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,"image/webp",.94));
-  if(!blob||blob.size>MAX_IMAGE_BYTES)throw Error("Use an image under 5 MB.");
-  const data=await new Promise<string>((resolve,reject)=>{
-    const reader=new FileReader();
-    reader.onload=()=>resolve((reader.result as string).split(",")[1]);reader.onerror=()=>reject(reader.error);
+async function upload(file: File, page: Page) {
+  if (!isImageType(file.type)) throw Error("Choose a PNG, JPEG, WebP or GIF.");
+  const bitmap = await createImageBitmap(file);
+  const ratio = Math.min(1, MAX_IMAGE_SIDE / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
+  canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", 0.94));
+  if (!blob || blob.size > MAX_IMAGE_BYTES) throw Error("Use an image under 5 MB.");
+  const data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve((reader.result as string).split(",")[1]);
+    reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(blob);
   });
-  const raw=await write("POST","Binary",{resourceType:"Binary",contentType:blob.type,securityContext:{reference:"Composition/"+page.id},data});
+  const raw = await write("POST", "Binary", {
+    resourceType: "Binary",
+    contentType: blob.type,
+    securityContext: { reference: "Composition/" + page.id },
+    data,
+  });
   return raw.id as string;
 }
 
-export function Insert({kind,point,page,image,close}:{kind:Slot;point:InsertionPoint;page:Page;image?:File;close:()=>void}){
-  const [slot,choose]=useState(kind);
-  const [search,find]=useState("");
-  const [problem,fail]=useState("");
-  const [busy,setBusy]=useState(false);
-  const [file,select]=useState(image);
-  const users=useWorkspace(s=>s.users);
-  const tree=useTree(page.space);
-  const initial=embedsOf(point.source||"")[0];
-  const [list,setList]=useState(initial?.kind || "issues");
-  const [body,change]=useState(initial?.body ?? "in this space");
-  const title=catalog.find(x=>x[0]===slot)?.[1] || "Insert";
-  const label=(s:string)=>s.replace(/[[\]\\]/g,"\\$&");
-  const send=async(e:React.FormEvent<HTMLFormElement>)=>{
+export function Insert({
+  kind,
+  point,
+  page,
+  image,
+  close,
+}: {
+  kind: Slot;
+  point: InsertionPoint;
+  page: Page;
+  image?: File;
+  close: () => void;
+}) {
+  const [slot, choose] = useState(kind);
+  const [search, find] = useState("");
+  const [preview, setPreview] = useState(false);
+  const [key, setKey] = useState(point.url || point.selected);
+  const [problem, fail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [file, select] = useState(image);
+  const users = useWorkspace((s) => s.users);
+  const tree = useTree(page.space);
+  const initial = embedsOf(point.source || "")[0];
+  const [list, setList] = useState(initial?.kind || "issues");
+  const [body, change] = useState(initial?.body ?? "in this space");
+  const source = "~~~" + list + "\n" + body + "\n~~~";
+  const sample = preview ? embedsOf(source)[0] : undefined;
+  const title = catalog.find((x) => x[0] === slot)?.[1] || "Insert";
+  const label = (s: string) => s.replace(/[[\]\\]/g, "\\$&");
+  const send = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if(busy)return;
-    const data=new FormData(e.currentTarget);
-    const val=(key:string)=>String(data.get(key)||"").trim();
-    const text=val("text"), url=val("url"), who=val("owner").replace(/^@/,""), day=val("day");
-    const block=!["issue","page","link","mention","date"].includes(slot);
-    let result="";
+    if (busy) return;
+    const data = new FormData(e.currentTarget);
+    const val = (key: string) => String(data.get(key) || "").trim();
+    const text = val("text"),
+      url = val("url"),
+      who = val("owner").replace(/^@/, ""),
+      day = val("day");
+    const block = !["issue", "page", "link", "mention", "date"].includes(slot);
+    let result = "";
     setBusy(true);
     try {
-      switch(slot){
+      switch (slot) {
         case "list":
-          if(/^\s*(?:```|~~~)/m.test(body))throw Error("Use query lines only.");
-          result="```"+list+"\n"+body.trim()+"\n```";break;
-        case "table":result=blankTable(+val("columns"),+val("rows"));break;
-        case "action":result="- [ ] "+(who?"@"+who+" ":"Unassigned: ")+text+(day?" due "+day:"");break;
-        case "mention":result="@"+who;break;
-        case "motion":result=motionText({question:text,moved:val("moved"),seconded:val("seconded"),outcome:val("outcome"),yes:+val("yes"),no:+val("no"),abstain:+val("abstain"),keys:val("keys")});break;
-        case "issue":{
-          const key=issueKey(text)||text.toUpperCase();
-          if(!/^[A-Z][A-Z0-9_]+-\d+$/.test(key))throw Error("Enter an issue key or link.");
-          result="["+key+"](/browse/"+key+")";break;
+          if (/^\s*(?:```|~~~)/m.test(body)) throw Error("Use query lines only.");
+          result = "```" + list + "\n" + body.trim() + "\n```";
+          break;
+        case "table":
+          result = blankTable(+val("columns"), +val("rows"));
+          break;
+        case "action":
+          result = "- [ ] " + (who ? "@" + who + " " : "Unassigned: ") + text + (day ? " due " + day : "");
+          break;
+        case "mention":
+          result = "@" + who;
+          break;
+        case "motion":
+          result = motionText({
+            question: text,
+            moved: val("moved"),
+            seconded: val("seconded"),
+            outcome: val("outcome"),
+            yes: +val("yes"),
+            no: +val("no"),
+            abstain: +val("abstain"),
+            keys: val("keys"),
+          });
+          break;
+        case "issue": {
+          const key = issueKey(text) || text.toUpperCase();
+          if (!/^[A-Z][A-Z0-9_]+-\d+$/.test(key)) throw Error("Enter an issue key or link.");
+          result = "[" + key + "](/browse/" + key + ")";
+          break;
         }
-        case "include":case "page": result=(slot==="include"?"!":"")+"[["+text+"]]";break;
-        case "date":result=day;break;
+        case "include":
+        case "page":
+          result = (slot === "include" ? "!" : "") + "[[" + text + "]]";
+          break;
+        case "date":
+          result = day;
+          break;
         case "link":
-          if(!/^(https?:\/\/|mailto:|\/(?![/\\]))[^ \n<>]+$/i.test(url))throw Error("Use a web address, email link or local path.");
-          result="["+label(text||url)+"](<"+url+">)";break;
-        case "image":{
-          const id=file ? await upload(file,page) : point.url?.split("/").pop();
-          if(!id)throw Error("Choose a file.");
-          result=imageMarkdown(text,id);break;
+          if (!/^(https?:\/\/|mailto:|\/(?![/\\]))[^ \n<>]+$/i.test(url))
+            throw Error("Use a web address, email link or local path.");
+          result = "[" + label(text || url) + "](" + url.replaceAll("(", "%28").replaceAll(")", "%29") + ")";
+          break;
+        case "image": {
+          const id = file ? await upload(file, page) : point.url?.split("/").pop();
+          if (!id) throw Error("Choose a file.");
+          result = imageMarkdown(text, id);
+          break;
         }
-        case "callout":result="> [!"+val("style")+"]\n> "+text.replaceAll("\n","\n> ");break;
-        case "rule":result="---";break;
-        case "code":result="```\n"+text+"\n```";break;
-        case "properties":result="## "+text+" {aside}\n\n"+val("content");break;
+        case "callout":
+          result = "> [!" + val("style") + "]\n> " + text.replaceAll("\n", "\n> ");
+          break;
+        case "rule":
+          result = "---";
+          break;
+        case "code":
+          result = "```\n" + text + "\n```";
+          break;
+        case "properties":
+          result = "## " + text + " {aside}\n\n" + val("content");
+          break;
       }
-      if(!result || !point.apply(result,block))throw Error("The selection changed. Close this dialog and try again.");
+      if (!result || !point.apply(result, block)) throw Error("The selection changed. Close this dialog and try again.");
       close();
-    } catch(e){fail((e as Error).message);} finally {setBusy(false);}
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   };
-  const person= <label>{slot==="action" ? "Owner (optional)":"Person"}<input className="input" name="owner" list="folio-people" placeholder="Search by name or handle" required={slot==="mention"}/>
-    <datalist id="folio-people">{[...users.values()].map(u=><option key={u.id} value={u.login||u.id}>{u.name}</option>)}</datalist>
-  </label>;
-  const field=(key:string,name:string,example="",value="",required=true)=><label>{name}<input className="input" required={required} name={key} defaultValue={value} placeholder={example}/></label>;
-  const digit=(key:string,name:string,value=0)=><label>{name}<input className="input" name={key} type="number" required min={value?1:0} max={value?24:99999} defaultValue={value}/></label>;
-  const heading=point.source ? "Edit "+title.toLowerCase() : title;
-  return <Overlay heading={heading} close={()=>{if(!busy)close();}}>
-    {slot==="choose"?<>
-      <label className="folio-filter"><Search/><input data-initial placeholder="Find a block" value={search} onChange={e=>find(e.target.value)}/></label>
-      <div className="folio-palette">{catalog.filter(x=>x[1].toLowerCase().includes(search.toLowerCase())).map(([id,title,Icon])=><button key={id} onClick={()=>choose(id)}><Icon/>{title}</button>)}</div>
-    </>:<form onSubmit={send}>
-      {slot==="list"&&<>
-        <label>Show<select className="input" value={list} onChange={e=>setList(e.target.value as typeof list)}>{EMBED_KINDS.map(k=><option key={k}>{k}</option>)}</select></label>
-        <label>Query<textarea className="input mono" rows={5} value={body} onChange={e=>change(e.target.value)}/></label>
-        <small>Use one condition per line. Add a final “show” line to choose columns.</small>
-      </>}
-      {slot==="table"&&<div className="folio-fields">{digit("columns","Columns",3)}{digit("rows","Rows",3)}</div>}
-      {slot==="action"&&<>{field("text","Action","Follow up with the work group",point.selected)}{person}</>}
-      {slot==="mention"&&person}
-      {(slot==="action"||slot==="date")&&<label>{slot==="action"?"Due date (optional)":"Date"}<input type="date" required={slot==="date"} name="day" className="input"/></label>}
-      {slot==="motion"&&<>
-        {field("text","Motion","What was proposed?",point.selected)}
-        <div className="folio-fields">{field("moved","Moved by")}{field("seconded","Seconded by")}</div>
-        <div className="folio-fields">{digit("yes","For")}{digit("no","Against")}{digit("abstain","Abstain")}</div>
-        <label>Outcome<select className="input" name="outcome">{["Carried","Failed","Deferred","Withdrawn"].map(o=><option key={o}>{o}</option>)}</select></label>
-        <label>Related issues<textarea className="input" name="keys" placeholder="One key or link per line"/></label>
-        <small>This records the vote in the minutes. Issue states stay unchanged.</small>
-      </>}
-      {slot==="link"&&<>{field("url","Address","https://…")}{field("text","Label (optional)","",point.selected,false)}</>}
-      {slot==="issue"&&field("text","Issue key or link","FHIR-1234",point.url||point.selected)}
-      {(slot==="page"||slot==="include")&&<label>Page or section<input name="text" className="input" required list="folio-pages" placeholder="Page title or Page title#Heading" defaultValue={point.source?.slice(3,-2) || point.selected}/>
-        <datalist id="folio-pages">{tree?.latest.map(p=><option key={p.id} value={p.title}/>)}</datalist></label>}
-      {slot==="image"&&<>
-        {!point.url&&<label>Still image<input type="file" className="input" accept="image/png,image/webp,image/jpeg,image/gif" onChange={e=>select(e.target.files?.[0])}/>{file?.name}</label>}
-        {field("text","Image description","",point.source?.match(/^!\[(.*?)\]/)?.[1])}
-      </>}
-      {slot==="callout"&&<label>Style<select name="style" className="input"><option>NOTE</option><option>WARNING</option><option>TIP</option></select></label>}
-      {slot==="properties"&&field("text","Section title")}
-      {["code","callout","properties"].includes(slot)&&<label>Content<textarea className="input" rows={5} name={slot==="properties"?"content":"text"} defaultValue={point.selected} required/></label>}
-      {problem&&<p role="alert">{problem}</p>}
-      <footer><button className="button quiet" type="button" disabled={busy} onClick={close}>Cancel</button><button className="button primary" disabled={busy}>{busy?"Working…":point.source?"Update":"Insert"}</button></footer>
-    </form>}
-  </Overlay>;
+  const person = (
+    <label>
+      {slot === "action" ? "Owner (optional)" : "Person"}
+      <input
+        className="input"
+        name="owner"
+        list="folio-people"
+        placeholder="Search by name or handle"
+        required={slot === "mention"}
+      />
+      <datalist id="folio-people">
+        {[...users.values()].map((u) => (
+          <option key={u.id} value={u.login || u.id}>
+            {u.name}
+          </option>
+        ))}
+      </datalist>
+    </label>
+  );
+  const field = (key: string, name: string, example = "", value = "", required = true) => (
+    <label>
+      {name}
+      <input className="input" required={required} name={key} defaultValue={value} placeholder={example} />
+    </label>
+  );
+  const digit = (key: string, name: string, value = 0) => (
+    <label>
+      {name}
+      <input
+        className="input"
+        name={key}
+        type="number"
+        required
+        min={value ? 1 : 0}
+        max={value ? 24 : 99999}
+        defaultValue={value}
+      />
+    </label>
+  );
+  const heading = point.source ? "Edit " + title.toLowerCase() : title;
+  return (
+    <Overlay
+      heading={heading}
+      close={() => {
+        if (!busy) close();
+      }}
+    >
+      {slot === "choose" ? (
+        <>
+          <label className="folio-filter">
+            <Search />
+            <input data-initial placeholder="Find a block" value={search} onChange={(e) => find(e.target.value)} />
+          </label>
+          <div className="folio-palette">
+            {catalog
+              .filter((x) => x[1].toLowerCase().includes(search.toLowerCase()))
+              .map(([id, title, Icon]) => (
+                <button key={id} onClick={() => choose(id)}>
+                  <Icon />
+                  {title}
+                </button>
+              ))}
+          </div>
+        </>
+      ) : (
+        <form onSubmit={send}>
+          {slot === "list" && (
+            <>
+              <label>
+                Show
+                <select
+                  className="input"
+                  value={list}
+                  onChange={(e) => {
+                    setPreview(false);
+                    setList(e.target.value as typeof list);
+                  }}
+                >
+                  {EMBED_KINDS.map((k) => (
+                    <option key={k}>{k}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Query
+                <textarea
+                  className="input mono"
+                  rows={5}
+                  value={body}
+                  onChange={(e) => {
+                    setPreview(false);
+                    change(e.target.value);
+                  }}
+                />
+              </label>
+              <div className="folio-presets">
+                <button
+                  type="button"
+                  className="button small"
+                  onClick={() => {
+                    change("in this space");
+                    setPreview(false);
+                  }}
+                >
+                  In this space
+                </button>
+                {["issues", "actions"].includes(list) && (
+                  <button
+                    type="button"
+                    className="button small"
+                    onClick={() => {
+                      change(body.trim() + "\ndone = false");
+                      setPreview(false);
+                    }}
+                  >
+                    Only open
+                  </button>
+                )}
+                {list === "issues" && (
+                  <button
+                    type="button"
+                    className="button small"
+                    onClick={() => {
+                      change(body.trim() + "\nshow key, summary, status, assignee");
+                      setPreview(false);
+                    }}
+                  >
+                    Issue columns
+                  </button>
+                )}
+                <button type="button" className="button small" onClick={() => setPreview(!preview)}>
+                  {preview ? "Hide results" : "Test query"}
+                </button>
+              </div>
+              {sample && <LiveTable embed={sample} page={page} />}
+              <small>Use one condition per line. Add a final “show” line to choose columns.</small>
+            </>
+          )}
+          {slot === "table" && (
+            <div className="folio-fields">
+              {digit("columns", "Columns", 3)}
+              {digit("rows", "Rows", 3)}
+            </div>
+          )}
+          {slot === "action" && (
+            <>
+              {field("text", "Action", "Follow up with the work group", point.selected)}
+              {person}
+            </>
+          )}
+          {slot === "mention" && person}
+          {(slot === "action" || slot === "date") && (
+            <label>
+              {slot === "action" ? "Due date (optional)" : "Date"}
+              <input type="date" required={slot === "date"} name="day" className="input" />
+            </label>
+          )}
+          {slot === "motion" && (
+            <>
+              {field("text", "Motion", "What was proposed?", point.selected)}
+              <div className="folio-fields">
+                {field("moved", "Moved by")}
+                {field("seconded", "Seconded by")}
+              </div>
+              <div className="folio-fields">
+                {digit("yes", "For")}
+                {digit("no", "Against")}
+                {digit("abstain", "Abstain")}
+              </div>
+              <label>
+                Outcome
+                <select className="input" name="outcome">
+                  {["Carried", "Failed", "Deferred", "Withdrawn"].map((o) => (
+                    <option key={o}>{o}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Related issues
+                <textarea className="input" name="keys" placeholder="One key or link per line" />
+              </label>
+              <small>This records the vote in the minutes. Issue states stay unchanged.</small>
+            </>
+          )}
+          {slot === "link" && (
+            <>
+              {field("url", "Address", "https://…", point.url)}
+              {field("text", "Label (optional)", "", point.selected, false)}
+            </>
+          )}
+          {slot === "issue" && (
+            <>
+              <label>
+                Issue key or link
+                <input
+                  data-initial
+                  className="input"
+                  required
+                  name="text"
+                  value={key}
+                  placeholder="FHIR-1234"
+                  onChange={(e) => setKey(e.target.value)}
+                />
+              </label>
+              <IssueInfo value={key} />
+              {point.url && (
+                <button type="button" className="button small" onClick={() => choose("link")}>
+                  Use a plain link
+                </button>
+              )}
+            </>
+          )}
+          {(slot === "page" || slot === "include") && (
+            <label>
+              Page or section
+              <input
+                name="text"
+                className="input"
+                required
+                list="folio-pages"
+                placeholder="Page title or Page title#Heading"
+                defaultValue={point.source?.slice(3, -2) || point.selected}
+              />
+              <datalist id="folio-pages">
+                {tree?.latest.map((p) => (
+                  <option key={p.id} value={p.title} />
+                ))}
+              </datalist>
+            </label>
+          )}
+          {slot === "image" && (
+            <>
+              {!point.url && (
+                <label>
+                  Still image
+                  <input
+                    type="file"
+                    className="input"
+                    accept="image/png,image/webp,image/jpeg,image/gif"
+                    onChange={(e) => select(e.target.files?.[0])}
+                  />
+                  {file?.name}
+                </label>
+              )}
+              {field("text", "Image description", "", point.source?.match(/^!\[(.*?)\]/)?.[1])}
+            </>
+          )}
+          {slot === "callout" && (
+            <label>
+              Style
+              <select name="style" className="input">
+                <option>NOTE</option>
+                <option>WARNING</option>
+                <option>TIP</option>
+              </select>
+            </label>
+          )}
+          {slot === "properties" && field("text", "Section title")}
+          {["code", "callout", "properties"].includes(slot) && (
+            <label>
+              Content
+              <textarea
+                className="input"
+                rows={5}
+                name={slot === "properties" ? "content" : "text"}
+                defaultValue={point.selected}
+                required
+              />
+            </label>
+          )}
+          {problem && <p role="alert">{problem}</p>}
+          <footer>
+            <button className="button quiet" type="button" disabled={busy} onClick={close}>
+              Cancel
+            </button>
+            <button className="button primary" disabled={busy}>
+              {busy ? "Working…" : point.source ? "Update" : "Insert"}
+            </button>
+          </footer>
+        </form>
+      )}
+    </Overlay>
+  );
+}
+
+function IssueInfo({ value }: { value: string }) {
+  const key = issueKey(value.trim()) || value.trim().toUpperCase();
+  const [issue, show] = useState<Issue | null>();
+  const tracker = useWorkspace((s) => s.trackers.find((t) => t.id === issue?.tracker));
+  useEffect(() => {
+    show(undefined);
+    if (!/^[A-Z][A-Z0-9_]+-\d+$/.test(key)) return;
+    const c = new AbortController();
+    const timer = setTimeout(() => {
+      read("Task?identifier=" + encodeURIComponent(SYS_ISSUE_KEY + "|" + key) + "&_count=1", c.signal).then(
+        (bundle) => {
+          const raw = bundle.entry?.[0]?.resource;
+          if (!c.signal.aborted) show(raw ? taskToIssue(raw) : null);
+        },
+        () => {
+          if (!c.signal.aborted) show(null);
+        },
+      );
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      c.abort();
+    };
+  }, [key]);
+  if (issue === null) return <small>Could not find that issue in this workspace. You can still insert the link.</small>;
+  if (!issue) return null;
+  return (
+    <p className="folio-issue">
+      <span className="mono">{issue.key}</span> {issue.summary} <strong>{statusLabel(tracker, issue)}</strong>
+    </p>
+  );
 }
