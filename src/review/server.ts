@@ -1,3 +1,5 @@
+import { EVENT, STAFF, newTrackWrites, reportProblem, trackAuthor, type NewTrack } from "./track";
+import { trackTemplateId } from "../connectathon/pages";
 import { createHash } from "node:crypto";
 import { CS_TRANSITION, EXT, issueToTask, SYS_ISSUE_KEY, taskToIssue, taskTrackerId, type Issue } from "../model";
 import { canonicalOf, type QuestionnaireResponse } from "../forms/model";
@@ -5,7 +7,7 @@ import { checkResponse, normalizedItems } from "../workflow/engine";
 import { compositionToPage, isPageResource, sectionsToMarkdown, type Page } from "../wiki/model";
 import type { WfPrincipal } from "../workflow/server";
 import {
-  f, FMG, optionsFor, pageIdOf, REVIEW, reviewFields, reviewForm, reviewSearch, role, stages, tracker, TSC, types, voters,
+  reportForm,f, FMG, optionsFor, pageIdOf, REVIEW, reviewFields, reviewForm, reviewSearch, role, stages, tracker, TSC, types, voters,
   workflow, workingGroups, type ReviewCommand,
 } from "./model";
 
@@ -14,8 +16,8 @@ export function reviewProtected(r:any) {
   switch(r.resourceType){
     case "Task":return taskTrackerId(r)===REVIEW;
     case "Basic":return [REVIEW,workflow.id,reviewFields.id].includes(r.id);
-    case "Questionnaire":return r.id===reviewForm.id||r.url===reviewForm.url;
-    case "QuestionnaireResponse":return r.questionnaire?.split("|")[0]===reviewForm.url;
+    case "Questionnaire":return [reviewForm,reportForm].some(q=>r.id===q.id||r.url===q.url);
+    case "QuestionnaireResponse":return [reviewForm,reportForm].some(q=>r.questionnaire?.split("|")[0]===q.url);
     default:return false;
   }
 }
@@ -31,18 +33,20 @@ function writesFor(i:Issue,c:ReviewCommand,actor:string,deny:Deny){
     ...(c.action==="reply"?{answer:c.answer}:{}),
     ...(c.action==="submit"?{sponsor:c.sponsor,psslink:c.psslink,release:c.release,approval:c.approval,reconciliation:c.reconciliation}:{}),
   };
+  const form=c.action==="submit"&&c.kind==="report"?reportForm:reviewForm;
+  if(form===reportForm)for(const k of ["artifacts","systems","target","results","evidence"])answers[k==="evidence"?"implementation":k]=f(i,k);
   const ctx={user:{resourceType:"Practitioner",id:actor},issue:task};
   const qr:QuestionnaireResponse={
-    resourceType:"QuestionnaireResponse",questionnaire:canonicalOf(reviewForm),status:"completed",subject:{reference:"Task/"+i.id},
+    resourceType:"QuestionnaireResponse",questionnaire:canonicalOf(form),status:"completed",subject:{reference:"Task/"+i.id},
     extension:[{url:EXT.transitionRecord,extension:[
       {url:"workflow",valueReference:{reference:"Basic/"+workflow.id}},{url:"code",valueCode:c.action},
       ...(i.versionId?[{url:"from",valueCode:i.raw.businessStatus.coding[0].code}]:[]),{url:"to",valueCode:i.status},
     ]}],
     item:Object.entries(answers).flatMap(([linkId,valueString])=>valueString?[{linkId,answer:[{valueString}]}]:[]),
   };
-  const checked=checkResponse(reviewForm,qr,ctx);
+  const checked=checkResponse(form,qr,ctx);
   if(checked.errors.length)throw deny(422,checked.errors.map(e=>e.message).join("; "));
-  qr.item=normalizedItems(reviewForm,checked.state,ctx);
+  qr.item=normalizedItems(form,checked.state,ctx);
   const fullUrl="urn:uuid:"+crypto.randomUUID();
   return [
     {review:true,method:"PUT",type:"Task",id:i.id,resource:task,...(i.versionId?{ifMatch:'W/"'+i.versionId+'"'}:{creating:true}),
@@ -71,25 +75,39 @@ export function reviewPlan(rows:Issue[],page:Page|undefined,c:ReviewCommand,acto
   if(c.action==="submit"){
     if(!page||!page.space||page.type!=="wiki-page"||page.id!==c.page||page.draftOf||!["final","amended"].includes(page.status)
       ||!c.revision||c.revision!==page.versionId)throw deny(409,"Review the latest published revision before submitting.");
-    if(!page.authors.includes(actor)&&page.publishedBy!==actor)throw deny(403,"Only a contributor or publisher can submit this page.");
+    const isTrack=c.kind==="track"||c.kind==="report";
+    if(isTrack&&!trackAuthor(page,actor))throw deny(403,"Only the track lead or the exercise lead for imported tracks can submit.");
+    if(!isTrack&&!page.authors.includes(actor)&&page.publishedBy!==actor)throw deny(403,"Only a contributor or publisher can submit this page.");
     if(!Object.hasOwn(types,c.kind)||!valid(c.question)||!valid(c.sponsor,120))throw deny(422,"Choose a review and enter a sponsor and question.");
     const prior=rows.filter(r=>!r.parent&&r.type===c.kind&&pageIdOf(r)===page.id);
-    if(prior.some(r=>f(r,"revision")===c.revision||!r.done))throw deny(409,"This revision was already sent or an earlier review is open.");
+    const sameVersion=prior.filter(r=>f(r,"revision")===c.revision);
+    const reportRetry=c.kind==="report"&&sameVersion.every(r=>r.status==="returned");
+    if(prior.some(r=>!r.done)||(sameVersion.length&&!reportRetry))throw deny(409,"This revision was already sent or an earlier review is open.");
     const body=sectionsToMarkdown(page.sections);
     if(!body.trim())throw deny(422,"Publish some content before requesting review.");
     const r:Issue={
-      id:deterministicId(page.id,c.kind,c.revision),key:"",space:page.space,tracker:REVIEW,summary:types[c.kind]+" · "+page.title,
+      id:c.kind==="report"?deterministicId(page.id,c.kind,c.revision,String(prior.length)):deterministicId(page.id,c.kind,c.revision),key:"",space:page.space,tracker:REVIEW,summary:types[c.kind]+" · "+page.title,
       description:body,type:c.kind,status:c.kind==="pss"?"wg":"fmg",priority:"urgent",reporter:actor,assignee:c.kind==="pss"?undefined:FMG,
       fields:{revision:[c.revision],sourcepage:[page.id],round:[String(prior.length+1)],question:[c.question],sponsor:[c.sponsor],
         reviewgroup:[c.kind==="pss"?"Work groups":"FMG"]},created:now,updated:now,labels:["local-exercise"],links:[],done:false,
       raw:{focus:{reference:"Composition/"+page.id},input:[{type:{text:"Published source revision"},valueUri:"Composition/"+page.id+"/_history/"+c.revision}]},
     };
     changed.push(r);
+    if(c.kind==="report"){
+      const error=reportProblem(c.report);
+      if(error)throw deny(422,error);
+      for(const k of ["artifacts","systems","results","target","evidence"] as const){
+        const value=c.report?.[k]; if(value)r.fields[k]=[value];
+      }
+    }
     if(c.kind==="ig"&&c.psslink){
       if(!/^PSS-[0-9]{1,9}$/.test(c.psslink))throw deny(422,"Enter a PSS issue key.");
       r.fields.psslink=[c.psslink];
     }
-    if(c.kind==="pss"){
+    if(c.kind==="track"){
+      r.status="staff"; r.assignee=STAFF; r.fields.reviewgroup=["Event staff"];
+      notify(r,"Track proposal sent to event staff");
+    }else if(c.kind==="pss"){
       const selected=c.groups;
       if(!Array.isArray(selected)||!selected.length||new Set(selected).size!==selected.length||selected.some(id=>!workingGroups.some(g=>g[0]===id)))
         throw deny(422,"Choose distinct work groups.");
@@ -147,8 +165,14 @@ export function reviewPlan(rows:Issue[],page:Page|undefined,c:ReviewCommand,acto
   return changed.flatMap(i=>writesFor(i,c,actor,deny));
 }
 export function reviewServer(d:Deps){
-  return {async act(c:ReviewCommand,p:WfPrincipal){
+  return {async act(c:ReviewCommand|NewTrack,p:WfPrincipal){
     if(process.env.STOKE_DEMO!=="1"||!p.practitioner||p.method!=="picked"||p.agent)throw d.deny(403,"Select a local account to use simulated reviews.");
+    if(c?.action==="track"){
+      const [event,template]=await Promise.all([d.read("Composition/"+EVENT),d.read("Composition/"+trackTemplateId(EVENT))]);
+      if(!event||!template)throw d.deny(409,"Seed the event and track template first.");
+      const id="track-"+crypto.randomUUID();
+      return d.send(newTrackWrites(c,p.practitioner,id,compositionToPage(event),compositionToPage(template),d.deny),p);
+    }
     if(!c||!["submit","reply","close"].includes(c.action))throw d.deny(400,"Unknown review action.");
     const bundle=await d.read(reviewSearch);
     if(bundle?.resourceType!=="Bundle"||bundle.link?.some((x:any)=>x.relation==="next"))throw d.deny(409,"Incomplete review queue.");
