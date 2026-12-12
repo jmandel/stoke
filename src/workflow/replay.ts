@@ -234,9 +234,10 @@ function fits(t: Transition, q: Questionnaire, resolution: string | undefined): 
 export class Planner {
   readonly tracker: Tracker;
   readonly forms: Map<string, Questionnaire>;
-  constructor(readonly template: Template, trackerId: string, trackerKey: string) {
+  /** `current`: the forms as the server has them now (their latest version), which the responses must answer; else the template's. */
+  constructor(readonly template: Template, trackerId: string, trackerKey: string, current?: Map<string, Questionnaire>) {
     this.tracker = joinTracker({ id: trackerId, key: trackerKey, name: trackerKey, counter: 0, workflow: template.workflow.id, fieldSet: template.fieldSet.id }, template.workflow, template.fieldSet);
-    this.forms = new Map(template.workflow.transitions.map((t) => [t.code, template.forms.find((q) => q.url === t.form)!]));
+    this.forms = new Map(template.workflow.transitions.map((t) => [t.code, current?.get(t.form) ?? template.forms.find((q) => q.url === t.form)!]));
   }
   form(t: Transition) { return this.forms.get(t.code)!; }
   create() { return this.tracker.transitions.find((t) => !t.from.length)!; }

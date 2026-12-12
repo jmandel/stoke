@@ -244,7 +244,15 @@ const dupDropped: string[] = [];
 const diverged: string[] = [];
 let unchanged = 0;
 for (const p of projects) {
-  const pl = new Planner(TEMPLATE[p], `tracker-${p.toLowerCase()}`, p);
+  // The transition forms as the server has them (migrate-workflows.ts adds a new version when a template changes): responses answer the latest.
+  const current = new Map<string, any>();
+  for (const t of TEMPLATE[p].workflow.transitions) {
+    const vs = ((await fhir("GET", `Questionnaire?url=${encodeURIComponent(t.form)}&_count=100`))?.entry || []).map((e: any) => e.resource).filter((q: any) => q.status === "active");
+    const latest = vs.sort((a: any, b: any) => (parseInt(a.version ?? "1", 10) || 1) - (parseInt(b.version ?? "1", 10) || 1)).pop();
+    if (!latest) throw new Error(`the form of ${t.name} (${t.form}) is not on the server: run scripts/migrate-workflows.ts first`);
+    current.set(t.form, latest);
+  }
+  const pl = new Planner(TEMPLATE[p], `tracker-${p.toLowerCase()}`, p, current);
   for (const d of docs.get(p)!) {
     const f = factsOf(d, people, toMarkdown);
     // A duplicate of an issue that is not mirrored keeps its state, without the link (counted below).
