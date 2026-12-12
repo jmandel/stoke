@@ -74,7 +74,7 @@ The parser is htmlparser2 in XML mode, because storage format is XHTML with `ac:
 | Emoticons | the emoji | exact |
 | Date chips (`<time>`) | the ISO date as text | approximate |
 | `ac:placeholder` | a hint in templates, nothing in pages (Confluence hides them when viewing) | exact |
-| ADF panels and decision lists | callouts; "**Decision:**" list items | exact / approximate |
+| ADF panels and decision lists | typed panels (info, note, tip, warning, error, success) callouts, untyped ones their content inline; "**Decision:**" list items | exact / approximate |
 
 ### 2.3 Macros
 
@@ -94,7 +94,7 @@ Site-wide = pages using the macro across all 165 spaces (CQL counts from the sur
 | `include` | 300 | 8 / 8 | `![[Title]]` | exact; lossy when the target is not ported (a link) |
 | `excerpt-include` / `excerpt` | 28 / 256 | 2 / 2, 5 / 5 | `![[Title]]` (the whole page, not just its excerpt); `excerpt` unwraps | approximate / exact |
 | `info`, `tip`, `note`, `warning` | 5,859 / 80 / 99 / 56 | 17 / 13 | `> [!NOTE]`, `[!TIP]`, `[!WARNING]`, `[!CAUTION]` (title in bold) | exact |
-| `panel` | 222 | 83 / 11 | a quote with its title in bold | approximate |
+| `panel` | 222 | 83 / 11 | its title as a bold line, then its content, inline: a panel only groups, so it is not a quote (nested panels made nested quote bars); the box is not drawn | approximate |
 | `toc` | 3,017 | 56 / 56 | dropped: the automatic outline | approximate |
 | task lists (`ac:task-list`) | 13,332 pages labelled meeting-notes | 269 items (121 with an owner) | checklist lines and action items | exact |
 | mentions (`ri:user`) | | 487 / 145 | `@handle`, shown as the person's avatar and name | exact |
