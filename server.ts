@@ -33,13 +33,13 @@ import { startSweeper } from "./src/binary/sweep";
 import { appBundle } from "./src/appBundle";
 import { stampNarrative } from "./src/narrative";
 import { countingFetch, noteCache, opsMetrics, routeKey, serverTiming, track, type ReqClass } from "./src/opsMetrics";
-import { pageStamper, compositionMarkdown } from "./src/blocks/stamp";
+import { accountHandles, pageStamper, compositionMarkdown } from "./src/blocks/stamp";
 import { renderBlocks } from "./src/blocks/render";
 import { outlineService } from "./src/wiki/outlineServer";
 import { orSearch } from "./src/orSearch";
 import { MAX_BRANCHES } from "./src/query";
 import { spacesFromGroups, type IO } from "./src/blocks/resolve";
-import { actionsOf, tickInMarkdown } from "./src/blocks/checklist";
+import { actionsOf, checklistItems, tickInMarkdown } from "./src/blocks/checklist";
 import { PAGE_SIZE, renameRefs } from "./src/blocks/model";
 import { propsOf, renamePropLabel } from "./src/blocks/properties";
 
@@ -777,7 +777,7 @@ const RULES: Record<string, Rule> = {
         }
       }
     }
-    const trackId = eventPageOf(r) ? cur.id : category(r).includes('|home"') && spaceKindOf(g) === "track" ? g.id : undefined;
+    const trackId = eventPageOf(r) ? w.id : category(r).includes('|home"') && spaceKindOf(g) === "track" ? g.id : undefined;
     if (w.publishing && trackId) {
       const url = `Questionnaire/${participationId(trackId)}`;
       const gen = participationFromPage(trackId, compositionToPage(r));
@@ -1344,7 +1344,12 @@ const EXPUNGE_BATCH = 500;
 /** Page blocks: what the proxy derives from a page's Markdown on every write (src/blocks/stamp.ts). */
 // Its lookups (the template, linked pages and forms, accounts) come through the read cache: it runs on every
 // draft save too ($render?draft=true reads draft properties), so it must not cost HAPI reads each time.
-const stampPage = pageStamper((path) => readCached(path));
+let handleIndex: {source:string; lookup:ReturnType<typeof accountHandles>} | undefined;
+const stampPage = pageStamper((path) => readCached(path),async()=>{
+  const source = await directoryJson();
+  if (handleIndex?.source !== source) handleIndex = {source,lookup:accountHandles(JSON.parse(source))};
+  return handleIndex.lookup;
+});
 
 /**
  * Reads for $render, as any reader: through the read cache, like a GET from the browser. The
@@ -1456,12 +1461,23 @@ async function tickItem(pageId: string, body: any, p: Principal): Promise<Respon
   if (!page || !isPageResource(page) || isDraft(page)) throw new Denied(404, `Composition/${pageId} is not a wiki page`, "not-found");
   const it = actionsOf(page).find((x) => x.id === item);
   if (!it) throw new Denied(404, `Composition/${pageId} has no action item ${item}`, "not-found");
-  const nextPage = editSections(page.section || [], (md) => tickInMarkdown(md, it.text, done));
+  const updateBox = (sections: any[], text: string) => {
+    // Never guess between a roster entry and a task, or duplicate labels
+    // in adjacent cells. Ask the editor to distinguish them in the source.
+    let count = 0;
+    editSections(sections, md => {
+      count += checklistItems(md, () => undefined).filter(it => it.text === text).length;
+      return undefined;
+    });
+    if (count !== 1) throw new Denied(409, "This checkbox cannot be uniquely identified. Edit it directly on the page.", "conflict");
+    return editSections(sections, md => tickInMarkdown(md, text, done));
+  };
+  const nextPage = updateBox(page.section || [], it.text);
   // The draft's line for this item, by id: the ids are re-derived from the draft's Markdown against
   // the ones stored on it, so a line edited since (even after its last save) still matches.
   const draft = await read(`Composition/${draftIdOf(pageId)}`);
   const di = draft && actionsOf(await stampPage(structuredClone(draft), draft)).find((x) => x.id === item);
-  const nextDraft = di && editSections(draft.section || [], (md) => tickInMarkdown(md, di.text, done));
+  const nextDraft = di && updateBox(draft.section || [], di.text);
   const draftState = !draft ? "none" : !di ? "missing" : nextDraft ? "ticked" : "unchanged";
   const what = `${done ? "tick" : "untick"}: ${it.text}${draftState === "missing" ? " (the draft no longer has this item; left alone)" : ""}`;
   const writes: Write[] = [];

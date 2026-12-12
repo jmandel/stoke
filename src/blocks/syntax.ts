@@ -125,6 +125,11 @@ export const SYNTAX: SyntaxSection[] = [
     id: "actions", title: "Action items",
     items: [
       {
+        id: "actions-cells", title: "Checkboxes in a table",
+        text: "Select a cell and choose Checkbox. Shift+Enter starts another line in the cell. Use ☐ for open and ☑ for done at the start of a cell or after <br>. Mention a person to assign the item. The same action appears in their Inbox. Give each assignment distinct text so it can be ticked from the published page.",
+        example: "| Topic | Follow-up |\n| --- | --- |\n| Minutes | ☐ @anne Post the notes by 2027-01-07<br>☑ Book room |",
+      },
+      {
         id: "actions-lines", title: "Checklist lines that name a person",
         text: "A checklist line that names someone is an action item: the first @person is the owner, \"by <date>\" the due date. It shows in that person's Inbox (\"Action items\", grouped by page, oldest due first) and in `actions` lists. The line in the page is the only record: tick the box in the editor, or in the page itself (one click: it edits that line of the page, in its history). Lines without a person stay plain checkboxes.",
         example: "- [ ] @anne Draft the new charter by 2027-01-07\n- [x] @bob Book the room\n- [ ] Bring snacks",

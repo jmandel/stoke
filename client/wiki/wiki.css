@@ -234,3 +234,16 @@
 .proposal-guide>button {display:inline-flex;align-items:center;gap:6px;color:var(--accent);font-weight:550}
 .folio-pop .proposal-gap {display:grid;gap:4px;padding:12px 6px;border-top:1px solid var(--line);line-height:1.5}
 .proposal-gap span {color:var(--muted)}
+.folio-canvas .wr-cell-line {display:flex;align-items:flex-start}
+.folio-canvas .wr-cell-line input[type=checkbox] {margin:13px 0 0 10px;accent-color:var(--accent)}
+.folio-canvas .wr-cell-line textarea {min-width:0}
+.folio-article .md-grid-scroll {overflow-x:auto;max-width:100%;margin-block:1em}
+.folio-article .md-grid-scroll table {margin:0}
+.folio-article .md-grid-scroll table:has(tr > :nth-child(5)) :is(th,td) {min-width:8em;vertical-align:top}
+.folio-article .md-grid-scroll table:has(tr > :nth-child(5)) tr > :first-child,
+.folio-canvas .wr-grid table:has(tr > :nth-child(5)) tr > :first-child {
+  position:sticky;left:0;z-index:1;max-width:min(14em,36vw);box-shadow:1px 0 var(--line);background:var(--paper)
+}
+.folio-article .md-grid-scroll table:has(tr > :nth-child(5)) th:first-child,
+.folio-canvas .wr-grid table:has(tr > :nth-child(5)) th:first-child {background:var(--wash)}
+.folio-canvas .wr-grid-tools {position:sticky;left:0;max-width:100%;overflow-x:auto;scrollbar-width:thin}

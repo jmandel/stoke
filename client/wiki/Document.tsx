@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { fragment, readingCopy, proseChunks } from "./prose";
 import { issueNavigator } from "./agenda";
 import { useTree } from "../tree";
@@ -96,7 +97,8 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
         Live {embed.kind}
         {data && !data.error && (
           <span>
-            {data.approximate && "≥"}{data.total.toLocaleString()}
+            {data.approximate && "≥"}
+            {data.total.toLocaleString()}
             {!data.approximate && data.truncated && data.total === rows.length ? "+" : ""}
           </span>
         )}
@@ -212,7 +214,12 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
           </table>
           {rows.length > size && (
             <footer>
-              <button type="button" aria-label="Previous rows" disabled={!offset} onClick={() => setOffset(offset - size)}>
+              <button
+                type="button"
+                aria-label="Previous rows"
+                disabled={!offset}
+                onClick={() => setOffset(offset - size)}
+              >
                 <ChevronLeft />
               </button>
               {offset + 1}–{Math.min(offset + size, rows.length)} of {rows.length}
@@ -272,6 +279,7 @@ export const Document = React.memo(function Document({
   editable?: boolean;
 }) {
   const users = useWorkspace((s) => s.users);
+  const [markerPrefix] = useState(() => crypto.randomUUID());
   const stored = useMemo(() => (editable ? actionsOf(page.raw) : []), [editable, page.raw]);
   const person = useMemo(() => (stored.length ? personLookup([...users.values()]) : () => undefined), [stored, users]);
   const trackers = useWorkspace((s) => s.trackers);
@@ -327,28 +335,43 @@ export const Document = React.memo(function Document({
         ) : (
           <small key={i}>Inclusion limit reached</small>
         );
-      const text = readingCopy(item.text, links, keys, (title) => names.get(title.toLowerCase()));
-      // Use the server's stable action id only when the source line is unambiguous.
-      if (!stored.length) return <Prose key={i} text={text} />;
-      const lines = text.split("\n");
+      const readProse = (source: string) => readingCopy(source, links, keys, (title) => names.get(title.toLowerCase()));
+      if (!stored.length) return <Prose key={i} text={readProse(item.text)} />;
+      // Mark the position before wiki and issue links change line lengths.
+      const source = item.text.split("\n");
+      const matches = actionItems(item.text, person).flatMap((it) => {
+        const candidates = stored.filter((a) => a.text === it.text);
+        return candidates.length === 1 && candidates[0].done === it.done ? [{ it, action: candidates[0] }] : [];
+      });
+      const markers = new Map<string, StoredItem>();
+      for (const { it, action } of matches.slice().reverse()) {
+        if (it.column == null) continue;
+        const token = `${markerPrefix}-${i}-${it.line}-${it.column}`;
+        markers.set(token, action);
+        const row = source[it.line];
+        source[it.line] =
+          row.slice(0, it.column) + `<span data-cell-check="${token}"></span>` + row.slice(it.column + 1);
+      }
+      const lines = readProse(source.join("\n")).split("\n");
       const elements: React.ReactNode[] = [];
+      const prose = (from: number, to: number) => {
+        const text = lines.slice(from, to).join("\n");
+        return text.includes("data-cell-check") && markers.size ? (
+          <CellProse key={"md" + from} text={text} markers={markers} id={page.id} />
+        ) : (
+          <Prose key={"md" + from} text={text} />
+        );
+      };
       let start = 0;
-      if (stored.length)
-        for (const it of actionItems(item.text, person)) {
-          const matches = stored.filter((a) => a.text === it.text && a.done === it.done);
-          if (matches.length !== 1) continue;
-          if (start < it.line) elements.push(<Prose key={"md" + start} text={lines.slice(start, it.line).join("\n")} />);
-          elements.push(
-            <Tick
-              key={matches[0].id}
-              item={matches[0]}
-              id={page.id}
-              text={lines[it.line].replace(/^\s*[-+*]\s+\[.\]\s+/, "")}
-            />,
-          );
-          start = it.line + 1;
-        }
-      if (start < lines.length) elements.push(<Prose key={"md" + start} text={lines.slice(start).join("\n")} />);
+      for (const { it, action } of matches) {
+        if (it.column != null) continue;
+        if (start < it.line) elements.push(prose(start, it.line));
+        elements.push(
+          <Tick key={action.id} item={action} id={page.id} text={lines[it.line].replace(/^\s*[-+*]\s+\[.\]\s+/, "")} />,
+        );
+        start = it.line + 1;
+      }
+      if (start < lines.length) elements.push(prose(start, lines.length));
       return <React.Fragment key={i}>{elements}</React.Fragment>;
     });
   return (
@@ -358,6 +381,32 @@ export const Document = React.memo(function Document({
     </div>
   );
 });
+
+// Use the same React checkbox as a standalone action, preserving one intact
+// Markdown table. Only mount into slots created for this particular render.
+function CellProse({ text, markers, id }: { text: string; markers: Map<string, StoredItem>; id: string }) {
+  const root = useRef<HTMLDivElement>(null);
+  const [slots, setSlots] = useState<React.ReactPortal[]>([]);
+  React.useLayoutEffect(() => {
+    const collect = () =>
+      setSlots(
+        [...root.current!.querySelectorAll<HTMLElement>(":is(td,th) span[data-cell-check]")].flatMap((el) => {
+          const item = markers.get(el.dataset.cellCheck!);
+          return item ? [createPortal(<ActionCheck item={item} id={id} />, el, item.id)] : [];
+        }),
+      );
+    const node = root.current!;
+    collect();
+    node.addEventListener("folio-sections", collect);
+    return () => node.removeEventListener("folio-sections", collect);
+  }, [text, markers, id]);
+  return (
+    <div ref={root}>
+      <Prose text={text} />
+      {slots}
+    </div>
+  );
+}
 
 function Tick({ id, item, text }: { id: string; item: StoredItem; text: string }) {
   return (

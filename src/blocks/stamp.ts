@@ -6,7 +6,8 @@
 //
 // `stampPage` is pure (the import uses it with what it already has); `pageStamper` wraps it for the
 // proxy, reading templates, pages, forms and accounts through the caller's `read`.
-import { EXT } from "../model";
+import { EXT, practitionerToUser } from "../model";
+import { scanAll } from "../scan";
 import { CS_WIKI, EXT_PAGE } from "../wiki/model";
 import { propSchema, readProps, withProps, type PropDef } from "./properties";
 import { actionExtension, actionItems, actionsOf, assignIds, EXT_ACTION } from "./checklist";
@@ -73,24 +74,26 @@ const enc = encodeURIComponent;
  * The proxy's stamper: reads the template, the pages, forms and accounts a page names (through
  * `read`, with a short cache of accounts) and returns the stamped Composition.
  */
-export function pageStamper(read: Read) {
-  let people: { at: number; v: Promise<any[]> } | undefined;
-  const accounts = () => {
-    if (!people || Date.now() - people.at > 30_000) people = { at: Date.now(), v: read(`Practitioner?_elements=id,name,extension&_count=2000`).then((b) => (b?.entry || []).map((e: any) => e.resource)).catch(() => []) };
-    return people.v;
-  };
-  async function personFn() {
-    const ps = await accounts();
-    const by = new Map<string, string>();
-    for (const p of ps) {
-      by.set(p.id.toLowerCase(), p.id);
-      const login = (p.extension || []).find((e: any) => e.url === EXT.githubLogin)?.valueString;
-      if (login) by.set(login.toLowerCase(), p.id);
-      const name = p.name?.[0]?.text ?? "";
-      if (name && !/\s/.test(name)) by.set(name.toLowerCase(), p.id);
-      if (name) by.set(`name:${name.toLowerCase()}`, p.id);
-    }
-    return (h: string) => { const v = h.trim().replace(/^@/, "").toLowerCase(); return by.get(v) ?? by.get(`name:${v}`); };
+export function accountHandles(accounts: {id:string;name:string;login?:string}[]) {
+  const by = new Map<string,string>();
+  for (const account of accounts) {
+    if (account.name) by.set(account.name.toLowerCase(),account.id);
+    if (account.login) by.set(account.login.toLowerCase(),account.id);
+  }
+  // Explicit resource ids always win over somebody else's display name.
+  for (const account of accounts) by.set(account.id.toLowerCase(),account.id);
+  return (h:string) => by.get(h.trim().replace(/^@/, "").toLowerCase());
+}
+
+export function pageStamper(read: Read, directory?: () => Promise<ReturnType<typeof accountHandles>>) {
+  let people: Promise<ReturnType<typeof accountHandles>> | undefined;
+  // The proxy shares its write-invalidated directory. Standalone migrations
+  // read all pages once. A failed lookup must not erase assignments on save.
+  function personFn() {
+    if (directory) return directory();
+    return people ??= scanAll("Practitioner?_elements=id,name,extension,meta&_count=1000",read)
+      .then(rows=>accountHandles(rows.filter(r=>!r.meta?.tag?.some((t:any)=>t.system==="urn:stoke:demo"&&t.code==="retired")).map(practitionerToUser)))
+      .catch(error=>{people=undefined;throw error});
   }
   async function schemaFor(c: any): Promise<PropDef[] | undefined> {
     const id = templateIdOf(c);

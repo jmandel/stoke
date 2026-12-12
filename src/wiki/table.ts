@@ -10,7 +10,7 @@ export interface Grid {
   rule: Cell[];
 }
 
-function cells(line: string, at: number): Cell[] | undefined {
+export function cells(line: string, at: number): Cell[] | undefined {
   const pipes: number[] = [];
   for (let i = 0; i < line.length; i++) {
     if (line[i] === "\\") i++;
@@ -106,4 +106,17 @@ export function pastedGrid(text: string): string | undefined {
   const data = lines.map((s) => s.split("\t"));
   if (!data.every((row) => row.length === data[0].length) || data.every((row) => !row[0])) return;
   return tableMarkdown(data);
+}
+
+// Each line in a cell can carry its own checkbox. Keep offsets in the
+// unmodified Markdown so ticking one box never rewrites the cell or row.
+export function cellLines(value: string) {
+  let start = 0;
+  return value.split(/<br>/i).map(raw => {
+    const from = start;
+    start += raw.length + 4;
+    const box = /^(\s*)([☐☑])(?: |$)/.exec(raw);
+    const prefix = box?.[0] ?? "";
+    return {from, raw, text: raw.slice(prefix.length), prefix, mark: box?.[2], at: from + (box?.[1].length ?? 0)};
+  });
 }

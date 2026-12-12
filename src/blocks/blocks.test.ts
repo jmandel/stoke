@@ -474,3 +474,14 @@ describe("live lists: count columns", () => {
     expect(at("count(responses where author = ")).toContain("row.Leads");
   });
 });
+
+test("table actions keep cell and line boundaries through ticking and assignment", () => {
+  const row = "| Plan \\| work | ☐ @bob Read by 2027-01-01<br>☑ @anne Review | ☐ Local |";
+  const md = "| Topic | Actions | Other |\n| --- | --- | --- |\n" + row;
+  const tasks = actionItems(md,h=>h);
+  expect(tasks.map(t=>[t.done,t.owner,t.due])).toEqual([[false,"bob","2027-01-01"],[true,"anne",undefined]]);
+  expect(tickInMarkdown(md,tasks[1].text,false)).toBe(md.replace("☑","☐"));
+  expect(tickInMarkdown(md+"\n"+row,tasks[0].text,true)).toBeUndefined();
+  expect(actionItems("## Attendance\n"+md,h=>h)).toEqual([]);
+  expect(actionItems("```\n"+md+"\n```",h=>h)).toEqual([]);
+});

@@ -7,6 +7,13 @@ export function Markdown({text,className=""}:{text:string;className?:string}){
   const html=useMemo(()=>{
     const result=DOMPurify.sanitize(marked.parse(text||"",{async:false,gfm:true}) as string,{USE_PROFILES:{html:true},FORBID_TAGS:["style","form","iframe","button","object","video","source","audio","picture"],FORBID_ATTR:["style","srcset","autofocus"],RETURN_DOM_FRAGMENT:true});
     if(!result)return "";
+    // Horizontal panning belongs to the grid, never to nearby paragraphs.
+    for(const table of result.querySelectorAll("table")){
+      const scroll=document.createElement("div");
+      scroll.className="md-grid-scroll";
+      table.replaceWith(scroll);
+      scroll.append(table);
+    }
     for(const el of result.querySelectorAll("img")){
       if(!/^\/fhir\/Binary\/[\w.-]+$/.test(el.getAttribute("src")||""))el.replaceWith(document.createTextNode(el.alt||"[external image]"));
     }

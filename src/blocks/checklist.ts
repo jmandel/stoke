@@ -15,6 +15,7 @@
 // action-owner-done SearchParameter indexes so owner and state match within one item). The id is stable across edits: each write matches the items to the ones stored on
 // the version before it (same line, else same owner and text, else same text), and only a new
 // item gets a new id.
+import { cellLines, cells } from "../wiki/table";
 import { NS } from "../model";
 import { parseWhen } from "./properties";
 
@@ -25,6 +26,8 @@ export const ownerSystem = (practitioner: string) => `${NS}/Practitioner/${pract
 export interface ChecklistItem {
   /** 0-based line in the Markdown, and the line as written. */
   line: number; raw: string;
+  /** UTF-16 position of a cell checkbox in this row. */
+  column?: number;
   done: boolean;
   /** The first @handle that names an account (Practitioner id). */
   owner?: string;
@@ -45,13 +48,19 @@ export function checklistItems(md: string, person: (handle: string) => string | 
     const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
     if (f) { fence = fence ? (line.trim().startsWith(fence) ? undefined : fence) : f[1].slice(0, 3); return; }
     if (fence) return;
+    const add = (text: string, done: boolean, column?: number) => {
+      const by = BY.exec(text);
+      const due = by ? parseWhen(by[1])?.day : undefined;
+      const owner = explicitlyUnassigned(text) ? undefined : [...text.matchAll(/(?:^|[^\w`/])@([A-Za-z0-9][\w-]{0,38})/g)].map((x) => person(x[1])).find(Boolean);
+      out.push({ line: i, raw: line, done, text, ...(column != null ? {column} : {}), ...(owner ? { owner } : {}), ...(due ? { due } : {}) });
+    };
     const m = ITEM.exec(line);
-    if (!m) return;
-    const text = m[4].trim();
-    const by = BY.exec(text);
-    const due = by ? parseWhen(by[1])?.day : undefined;
-    const owner = explicitlyUnassigned(text) ? undefined : [...text.matchAll(/(?:^|[^\w`/])@([A-Za-z0-9][\w-]{0,38})/g)].map((x) => person(x[1])).find(Boolean);
-    out.push({ line: i, raw: line, done: m[2] !== " ", text, ...(owner ? { owner } : {}), ...(due ? { due } : {}) });
+    if (m) add(m[4].trim(), m[2] !== " ");
+    else if (/^ {0,3}\|.*[☐☑]/.test(line)) {
+      for (const cell of cells(line, 0) ?? []) {
+        for (const part of cellLines(cell.value)) if (part.mark) add(part.text.trim(),part.mark === "☑",cell.from + part.at);
+      }
+    }
   });
   return out;
 }
@@ -132,13 +141,10 @@ export function assignIds(items: ChecklistItem[], prev: StoredItem[], newId: (it
 /** Set the box of one item (by its text, as stored) in a page's Markdown; undefined when no line has that text. */
 export function tickInMarkdown(md: string, text: string, done: boolean): string | undefined {
   const lines = md.split("\n");
-  let fence: string | undefined;
-  for (let i = 0; i < lines.length; i++) {
-    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(lines[i]);
-    if (f) { fence = fence ? (lines[i].trim().startsWith(fence) ? undefined : fence) : f[1].slice(0, 3); continue; }
-    if (fence) continue;
-    const m = ITEM.exec(lines[i]);
-    if (m && ident(m[4]) === ident(text)) { lines[i] = setDone(lines[i], done); return lines.join("\n"); }
-  }
-  return undefined;
+  const hits = checklistItems(md, () => undefined).filter(item => item.text === text);
+  if (hits.length !== 1) return;
+  const {line, column} = hits[0];
+  const row = lines[line];
+  lines[line] = column == null ? setDone(row, done) : row.slice(0,column) + (done ? "☑" : "☐") + row.slice(column+1);
+  return lines.join("\n");
 }
