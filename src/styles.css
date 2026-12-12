@@ -118,7 +118,7 @@ body.resizing-x { cursor: col-resize; user-select: none; }
 .side-item { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: var(--radius); color: var(--text-subtle); font-weight: 500; border: 0; background: none; cursor: pointer; text-align: left; width: 100%; box-sizing: border-box; min-width: 0; overflow-wrap: anywhere; }
 .side-item:hover { background: var(--bg-hover); text-decoration: none; color: var(--text); }
 .side-item.active { background: var(--brand-subtle); color: var(--brand-text); box-shadow: inset 3px 0 0 var(--brand); }
-.side-space.d1 { margin-left: 17px; padding: 5px 8px 5px 12px; border-left: 1px solid var(--border-strong); border-radius: 0 var(--radius) var(--radius) 0; font-size: 13px; line-height: 18px; }
+.side-space.d1 { width: auto; margin-left: 17px; padding: 5px 8px 5px 12px; border-left: 1px solid var(--border-strong); border-radius: 0 var(--radius) var(--radius) 0; font-size: 13px; line-height: 18px; }
 .side-space.d0 { font-weight: 600; color: var(--text); }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: calc(100vh - var(--topbar)); }
 .page { padding: 24px 32px 40px; width: 100%; }
@@ -1287,13 +1287,13 @@ html[data-theme="dark"] .markdown img { border: 1px solid var(--border); border-
 /* A space's shortcuts and page tree under it: dense rows of one height, a twisty the width of a glyph. */
 .side-label { font-size: 11px; font-weight: 700; color: var(--text-subtlest); text-transform: uppercase; letter-spacing: .04em; padding: 10px 8px 2px 12px; }
 .side-shortcuts, .side-tree { display: flex; flex-direction: column; }
-.side-tree-row { display: flex; align-items: center; min-width: 0; }
+.side-tree-row { display: flex; align-items: flex-start; min-width: 0; }
 .side-tree-row > .side-item { flex: 1; min-width: 0; padding-left: 2px; }
 .side-tree-twisty { flex: 0 0 18px; width: 18px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border: 0; background: none; color: var(--text-subtlest); font-size: 11px; cursor: pointer; padding: 0; margin-left: 4px; }
 button.side-tree-twisty:hover { color: var(--text); }
 @media (pointer: coarse) { .side-tree-twisty { flex-basis: 32px; width: 32px; height: 40px; margin-left: 0; font-size: 13px; } }
 .side-shortcuts .side-item { padding-left: 12px; }
-.side-page { font-size: 13px; padding: 3px 8px; min-height: 26px; font-weight: 400; border-radius: 0 var(--radius) var(--radius) 0; }
+.side-page { font-size: 13px; line-height: 18px; padding: 4px 8px; min-height: 26px; font-weight: 400; border-radius: 0 var(--radius) var(--radius) 0; }
 .side-more { padding: 2px 8px; }
 .side-tracker { gap: 8px; }
 .tracker-key { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; font-weight: 700; min-width: 34px; padding: 0 4px; border: 1px solid var(--border-strong); border-radius: 3px; text-align: center; flex-shrink: 0; color: var(--text); }
@@ -1318,7 +1318,7 @@ button.side-tree-twisty:hover { color: var(--text); }
 .count-chip:hover:not(:disabled) { border-color: var(--text-subtle); color: var(--text); }
 .count-chip:disabled { cursor: default; }
 .pager { display: flex; gap: 8px; align-items: center; justify-content: center; padding: 12px 0; }
-.more-rows { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: baseline; padding: 6px 0 2px; }
+.more-rows { display: flex; gap: 4px 8px; flex-wrap: wrap; align-items: baseline; padding: 6px 0 2px; }
 .issue-list.compact { margin: 0 0 20px; }
 .issue-list-head { display: flex; align-items: baseline; gap: 8px; margin: 18px 0 6px; }
 .issue-list-title { font-size: 15px; font-weight: 650; margin: 0; }

@@ -98,7 +98,7 @@ export function PageTree({ space, pageId: asked }: { space: Space; pageId?: stri
       out.push(
         <div key={r.id} className="side-tree-row" style={{ paddingLeft: depth * 12 }}>
           {kids.length ? <button className="side-tree-twisty" onClick={() => toggle(r.id)} aria-expanded={isOpen} aria-label={`${isOpen ? "Collapse" : "Expand"} ${r.title}`} title={`${kids.length} page${kids.length === 1 ? "" : "s"} under it`}>{isOpen ? "▾" : "▸"}</button> : <span className="side-tree-twisty" aria-hidden />}
-          <Link to={rowHref(r, space)} className={`side-item side-page ${on ? "active" : ""}`} aria-current={on ? "page" : undefined} title={r.title}><span className="ellipsis">{r.title}</span></Link>
+          <Link to={rowHref(r, space)} className={`side-item side-page ${on ? "active" : ""}`} aria-current={on ? "page" : undefined} title={r.title}>{r.title}</Link>
         </div>,
       );
       if (isOpen && kids.length) out.push(...rows(kids, depth + 1, r.id));
