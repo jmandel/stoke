@@ -11,7 +11,7 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 - [x] Collaborative graphical publishing with structured blocks, attachments, co-edit verification, draft recovery, version comparison and restore. Test two people and an agent.
 - [x] Template-driven minutes, freeform content, action follow-up and fixed or live issue agendas. Test in parallel tabs.
 - [x] Exercise separate FMG decisions on two IG proposal revisions and independent PSS group replies.
-- [ ] Publication beyond FMG referral and TSC polling.
+- [x] Publication beyond FMG referral and simulated TSC polling. Verify the call, publication and failed vote paths.
 - [x] Verified in Chromium on Connectathon 44. A new track page appears in the directory on publication. Editing it again preserves sign-up. A freeform sibling page stays outside the directory.
 - [x] Periodic ballot overlay and independent submission records. Exercise registered and unregistered voters, close, disposition, withdrawal and at-close evidence.
 - [x] Agent handoff across new routes, scoped writes, negative permission tests and verification through FHIR. Isolate outbound effects.
@@ -54,9 +54,11 @@ The converter graded 838 pages exact, 5,355 approximate and 1,855 lossy. It proc
 
 [FMG source cases](fmg-evidence.md) inform the demo workflow in `src/workflow/fmg.ts`. FMG is a new Stoke tracker attached to the FMG space. Keep it separate from PSS and from the historical approvals log. The workflow captures an FMG decision, any conditions, confirmation of follow-up and the handoff of a publication request to TSC. Returning a submission ends that request. A revised submission receives its own key and points to its own version. The source does not supply authoritative role lists. The local build allows signed-in users to record outcomes. The person entering minutes is distinct from the body voting. No messages go to FMG, TSC or publication staff.
 
-Run `node scripts/check-submission.cjs --fmg` with playwright-core on NODE_PATH. It verifies the queue from the proposal index, checks the submitted title and revision, returns an earlier revision and approves a later one. It also verifies a separate publication request with conditions and a recorded TSC referral. A missing submission or an attempt to reclassify an approval must fail. Test pages and Tasks are deleted. Like `node scripts/check-review.cjs` for PSS rounds, this consumes issue numbers and leaves audit records.
+Run `node scripts/check-submission.cjs --fmg` with playwright-core on NODE_PATH. It verifies the queue from the proposal index, checks the submitted title and revision, returns an earlier revision and approves a later one. It also creates a publication request from a published page in Chromium. It exercises conditions, referral, a timed e-vote with two accounts, changing a vote, call discussion, staff handoff, release and a separate failed poll. A missing submission or an attempt to reclassify an approval must fail. Test pages and Tasks are deleted. Like `node scripts/check-review.cjs` for PSS rounds, this consumes issue numbers and leaves audit records.
 
-The rehearsal started before the new FMG workflow was added. The targeted workflow installer ran separately on that server during the Jira replay. The next clean build will run it as part of the ordinary workflow migration.
+The demo uses the October 20 TSC case as one example. Any signed-in demo account may participate. The deadline is a FHIR dateTime. Each vote is an ordinary same-state workflow transition with a named QuestionnaireResponse. Earlier answers remain in history. The tally displays the latest choice per person and counts unexplained negatives as abstentions for this example. An explicit recorded outcome or referral to discussion ends voting. No automatic quorum or passage threshold is assumed. Staff handoff records who was notified outside Stoke. The release step records a URL and publication date. The simulation does not reconstruct plugin data or verify official membership.
+
+The rehearsal began before these new transition definitions were added. For a disposable demo with older shipped FMG definitions, run `bun scripts/migrate-workflows.ts http://127.0.0.1:8196/fhir --template=fmg --update-templates` and restart its proxy. This updates definitions and versions changed forms, preserving existing submission history. Fresh seeds install the current definitions.
 
 
 ### Imported live lists

@@ -1,3 +1,4 @@
+import { publicationConstraint } from "./poll";
 // Making a transition, as one pure function the proxy, the browser (for its preview) and the Jira
 // import (bulk mode) all run: check the response against the transition's form (src/forms: required,
 // enableWhen, SDC expressions, choices), extract its answers into the issue (SDC definition-based
@@ -265,6 +266,10 @@ export function applyTransition(x: TransitionInput): TransitionResult {
   if (ex.errors.length) return { issue: base, errors: ex.errors, changes: [], state, status: 422 };
   const issue = ex.issue;
   if (!appliesToType(t,issue.type)) return fail(422, `${t.name} cannot produce type ${issue.type}. Expected ${t.issueTypes?.join(" or ")}.`);
+  if (tr.workflowKey === "fmg") {
+    const violation = publicationConstraint(issue, t.code, Date.parse(x.now));
+    if (violation) return fail(violation.status, violation.message);
+  }
   const changes = [...ex.changes];
   const fromState = x.issue ? stateOf(tr, x.issue.status) : undefined;
   if (!create && x.issue!.status !== t.to) changes.unshift({ label: "Status", from: fromState?.name ?? x.issue!.status, to: to.name });

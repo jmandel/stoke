@@ -288,6 +288,13 @@ export function Form({
               </datalist>
             </>
           );
+        if (type === "dateTime" && (!v || (typeof v==="string" && v.includes("T") && Number.isFinite(Date.parse(v))))) {
+          const when=new Date(v||0);
+          const local=v?new Date(when.getTime()-when.getTimezoneOffset()*60000).toISOString().slice(0,19):"";
+          return <><input {...attrs} type="datetime-local" step="1" defaultValue={local}
+            onChange={e=>input(e.target.value?toAnswer(item,new Date(e.target.value).toISOString()):undefined)}/>
+            <small>{Intl.DateTimeFormat().resolvedOptions().timeZone}</small></>;
+        }
         if (type === "text")
           return <textarea {...attrs} maxLength={item.maxLength} rows={4} value={v} onChange={(e) => input(toAnswer(item, e.target.value))} />;
         return (

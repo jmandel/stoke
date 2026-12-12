@@ -1,3 +1,5 @@
+import {Publication,useDeadline} from "./Publication";
+import {pollBlock} from "../../src/workflow/poll";
 import { describeStep, issueHistory } from "./history";
 import { Rounds, ReviewContext } from "./Reviews";
 import { groupedReviews, reviewOf } from "../../src/workflow/review";
@@ -532,6 +534,7 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
       <IssuePage task={i.raw} />
       <ReviewContext issue={i} />
       <WorkflowBar issue={i} tracker={tr} space={sp} pick={pick} />
+      {tr.workflowKey==="fmg"&&i.type==="publication-request"&&<Publication issue={i}/> }
       {proposed && (
         <section className="iq-proposal">
           <h3>
@@ -604,7 +607,7 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
               const result = next.status === move.issue.status ? "remains " + status : "moved to " + status;
               remember(next);
               setMove(undefined);
-              notify((isProposal(tr, move.move) ? "Proposal saved" : i.key + " updated") + " · " + result);
+              notify(move.move.code==="tsc-vote"?"Vote saved · "+i.key:(isProposal(tr, move.move) ? "Proposal saved" : i.key + " updated") + " · " + result);
               d.refresh();
             }}
           />
@@ -1160,7 +1163,7 @@ export function Bulk({ items, close, finish }: BulkProps) {
   const t = tracker(items[0]);
   const moves = items.every((i) => i.tracker === t.id)
     ? transitionsFrom(t, items[0].status, items[0].type).filter((m) =>
-        items.every((i) => transitionsFrom(t, i.status, i.type).some((o) => o.code === m.code)),
+        items.every((i) => !pollBlock(i,m.code,Date.now()) && transitionsFrom(t, i.status, i.type).some((o) => o.code === m.code)),
       )
     : [];
   const move = moves.find((m) => mode === "tx/" + m.code);
@@ -1464,8 +1467,9 @@ function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
   const menu = useRef<HTMLDivElement>(null);
   const anchor = useRef<HTMLButtonElement>(null);
   const menuId = useId();
+  useDeadline(i.fields.pollend?.[0]);
   const moves = transitionsFrom(t, i.status, i.type);
-  const reason = (m: Transition) => (!space ? "Responsible space unavailable" : !me ? "Choose an account first" : restriction(m, space, me));
+  const reason = (m: Transition) => (!space ? "Responsible space unavailable" : !me ? "Choose an account first" : pollBlock(i,m.code,Date.now()) || restriction(m, space, me));
   const proposed = hasProposal(t, i);
   const next = proposed ? proposedAction(t, i) : undefined;
   const edit = proposed ? editProposal(t, i) : undefined;
@@ -1738,7 +1742,7 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
                 {rows.map(({ s, move: m }) => {
                   const current = s.code === i.status;
                   const role = m.who === "anyone" ? "Signed in" : m.who === "members" ? "Member or lead" : "Lead";
-                  const blocked = !space ? "Missing space" : !me ? "Choose an account" : restriction(m, space, me);
+                  const blocked = !space ? "Missing space" : !me ? "Choose an account" : pollBlock(i,m.code,Date.now()) || restriction(m, space, me);
                   return (
                     <tr key={s.code + "-" + m.code} className={current ? "iq-here" : ""}>
                       <td>{s.name}</td>

@@ -338,7 +338,7 @@ export function workflowServer(d: WfDeps) {
       task.code={coding:[{system:CS_ISSUE_TYPE,code:issueType}]};
     }
     const prior = async () => {
-      if(!taskId)return [];
+      if(!taskId||t.code==="tsc-vote")return [];
       const history=await d.read("QuestionnaireResponse?subject=Task/"+taskId+"&_sort=-authored&_count=20");
       const previous=previousNote((history?.entry||[]).map((e:any)=>e.resource),tr.workflow,t.code);
       return previous?[{name:"previousResponse",resource:previous}]:[];
@@ -347,6 +347,14 @@ export function workflowServer(d: WfDeps) {
     const [q,ctx,context]=await Promise.all([formOf(t),launchContext(task,p.practitioner,space),prior()]);
     const state = populateState(q, ctx);
     const qr: QuestionnaireResponse = { resourceType: "QuestionnaireResponse", questionnaire: canonicalOf(q), status: "in-progress", ...(taskId ? { subject: { reference: `Task/${taskId}` } } : {}), item: buildItems(q, state) };
+    // On a named poll only this participant's previous answers belong in the editor.
+    if (taskId && p.practitioner && tr.workflowKey==="fmg" && t.code==="tsc-vote") {
+      const author="Practitioner/"+p.practitioner;
+      const query=new URLSearchParams({subject:"Task/"+taskId,author,questionnaire:canonicalOf(q),_sort:"-authored",_count:"1"});
+      const last=(await d.read("QuestionnaireResponse?"+query))?.entry?.[0]?.resource;
+      if(last?.author?.reference===author && last.subject?.reference==="Task/"+taskId && last.questionnaire===canonicalOf(q))
+        qr.item=last.item;
+    }
     return json({ resourceType: "Parameters", parameter: [{ name: "response", resource: qr }, { name: "questionnaire", resource: q }, ...context] }, 200);
   }
 

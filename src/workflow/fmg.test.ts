@@ -47,11 +47,43 @@ test("publication approval can leave work open and preserves the motion through 
   expect(pending.status).toBe("conditional");
   expect(pending.done).toBe(false);
   expect(move("refer", { tscreferral: "Agenda" }, pending).status).toBe(409);
-  expect(move("complete", {}, pending).status).toBe(422);
-  const confirmed = move("complete", { followupevidence: "Updated checklist" }, pending).issue;
+  expect(move("complete-release", {}, pending).status).toBe(422);
+  const confirmed = move("complete-release", { followupevidence: "Updated checklist" }, pending).issue;
+  expect(confirmed.done).toBe(false);
   const referred = move("refer", { tscreferral: "Agenda" }, confirmed).issue;
   expect(referred.status).toBe("forwarded");
   expect(referred.fields.motion).toEqual([approval.motion]);
   expect(referred.fields.sponsor).toEqual([request.sponsor]);
   expect(referred.fields.followupevidence).toEqual(["Updated checklist"]);
+});
+
+test("a TSC referral reopens work, a failed decision cannot publish and the server checks the deadline", () => {
+  const publication = move("submit-publication", { ...request, publicationversion: "3" }).issue;
+  const referred = move(
+    "refer",
+    { tscreferral: "TSC agenda" },
+    move("approve-release", approval, publication).issue,
+  ).issue;
+  expect(referred.done).toBe(false);
+  expect(referred.resolution).toBeUndefined();
+  const now = "2026-10-14T10:00:00Z";
+  expect(move("tsc-open", { pollend: now }, referred).status).toBe(422);
+  const poll = move("tsc-open", { pollend: "2026-10-15T10:00:00Z" }, referred).issue;
+  expect(poll.status).toBe("tsc-poll");
+  const vote = { position: "Negative", reason: "Test rationale" };
+  expect(move("tsc-vote", vote, poll).status).toBe(200);
+  expect(move("tsc-vote", vote, { ...poll, fields: { ...poll.fields, pollend: [now] } }).status).toBe(409);
+  expect(move("tsc-vote", { position: "Unsupported" }, poll).status).toBe(422);
+  const failed = move("tsc-decline", { tscdecision: "Failed e-vote" }, poll).issue;
+  expect(failed.done).toBe(true);
+  expect(failed.resolution).toBe("not-approved");
+  expect(move("tsc-vote", vote, failed).status).toBe(409);
+  const release = { publishedurl: "https://example.org/r3", publisheddate: "2026-11-15" };
+  expect(move("publish", release, failed).status).toBe(409);
+  const call = move("tsc-discuss", { tscdiscussion: "Review history" }, poll).issue;
+  expect(move("tsc-vote", vote, call).status).toBe(409);
+  const approved = move("tsc-approve", { tscdecision: "Pass with correction" }, call).issue;
+  expect(approved.done).toBe(false);
+  expect(move("publish", {}, approved).status).toBe(422);
+  expect(move("publish", release, approved).issue.status).toBe("published");
 });
