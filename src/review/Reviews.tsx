@@ -1,3 +1,5 @@
+import {ArrowUpRight, ArrowLeft, CircleCheck, Clock3, ChevronRight, FileText, ListFilter, Plus, RefreshCw, UserRound, Search, MessageSquare, FileStack, RotateCcw} from "lucide-react";
+import { Modal, timeAgo } from "../ui";
 import {trackPage, trackAuthor} from "./track";
 import React, { useEffect, useState } from "react";
 import { fhir, searchAll } from "../fhir";
@@ -13,7 +15,52 @@ import {
 
 const reviewHref=(i:Issue)=>"/reviews?key="+i.key;
 const sourceHref=(i:Issue)=>"/pages/"+pageIdOf(i);
-const stage=(i:Issue)=><span className={"rv-stage "+(i.status==="returned"?"rv-warn":i.done?"rv-done":"")}>{stages[i.status]}</span>;
+const stage=(i:Issue)=>{
+  const warn=["returned","disagreed","negative","refer"].includes(i.status);
+  const Mark=warn?RotateCcw:i.done?CircleCheck:Clock3;
+  return <span className={"rv-stage "+(warn?"rv-warn":i.done?"rv-done":"")}><Mark size={14}/>{stages[i.status]}</span>;
+};
+const titleOf=(i:Issue)=>i.summary.replace(/^[^·]+ · /,"");
+const kindName=(i:Issue)=>types[i.type as Kind]||i.type;
+const issueLink=(i:Issue)=><Link className="rv-id" to={"/browse/"+i.key}>{i.key}</Link>;
+function RequestList({rows,me}:{rows:Issue[];me:string}){
+  const [filter,setFilter]=useState("all"),[term,setTerm]=useState(""),[kind,setKind]=useState("");
+  const roots=rows.filter(i=>!i.parent&&(!kind||kind===i.type)&&[i.summary,i.key,f(i,"sponsor"),stages[i.status]].join(" ").toLowerCase().includes(term.trim().toLowerCase()));
+  const owed=(r:Issue)=>[r,...rows.filter(t=>t.parent===r.id)].some(t=>t.assignee===me&&(optionsFor(t).length||t.status==="poll"));
+  const tabs=[
+    {id:"all",label:"All",test:(_:Issue)=>true},
+    {id:"open",label:"In review",test:(r:Issue)=>!r.done},
+    {id:"mine",label:"My turn",test:owed},
+    {id:"returned",label:"Changes requested",test:(r:Issue)=>r.status==="returned"},
+    {id:"approved",label:"Approved",test:(r:Issue)=>["approved","published"].includes(r.status)},
+  ];
+  const visible=roots.filter(tabs.find(t=>t.id===filter)!.test).sort((a,b)=>Number(a.done)-Number(b.done));
+  return <>
+    <div className="rv-tabs">{tabs.map(t=><button key={t.id} aria-pressed={filter===t.id} onClick={()=>setFilter(t.id)}>{t.label} <span>{roots.filter(t.test).length}</span></button>)}</div>
+    <div className="rv-filter">
+      <label><Search size={16}/><input type="search" value={term} onChange={e=>setTerm(e.target.value)} placeholder="Filter by title, ID or sponsor" aria-label="Filter requests"/></label>
+      <label><ListFilter size={16}/><select aria-label="Review process" value={kind} onChange={e=>setKind(e.target.value)}><option value="">All processes</option>
+        {Object.entries(types).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+    </div>
+    <div className="rv-grid rv-columns"><span>Reference</span><span>Request / Source page</span><span>Progress</span><span>Updated</span><span/></div>
+    {visible.map(i=>{
+      const roster=i.fields.roster;
+      const received=rows.filter(t=>t.parent===i.id&&t.status!=="requested").length;
+      return <Link key={i.id} to={reviewHref(i)} className="rv-grid rv-row">
+        <span className="rv-id">{i.key}</span>
+        <span className="rv-title"><strong>{titleOf(i)}</strong>
+          <small>{kindName(i)} · v{f(i,"revision")} · Round {f(i,"round")}</small>
+        </span>
+        <span>{stage(i)}{roster&&<small>{received} of {roster.length} replies</small>}</span>
+        <span className="rv-time">{timeAgo(i.updated)}</span>
+        <ChevronRight size={15}/>
+      </Link>;
+    })}
+    {!visible.length&&<div className="rv-empty"><FileStack size={24}/><b>{rows.length?"No matching requests":"Your review queue is empty"}</b>
+      {rows.length?<button className="link-btn" onClick={()=>{setFilter("all");setKind("");setTerm("");}}>Clear filters</button>:<Link to={"/pages/"+practicePage}>Open the sample proposal</Link>}</div>}
+  </>;
+}
+
 const practicePage="review-home-monitoring";
 function useQueue(scope="") {
   const [rows,setRows]=useState<Issue[]>([]),[error,setError]=useState(""),[tick,setTick]=useState(0);
@@ -55,7 +102,7 @@ export function Reviews(){
   const current=accounts.find(a=>a[0]===me)?.[0];
   const {rows,error,refresh}=useQueue();
   const [source,setSource]=useState<Page>(), [message,setMessage]=useState(""),[busy,setBusy]=useState(false);
-  const [filter,setFilter]=useState("all");
+  const [creating,setCreating]=useState(false);
   const selected=rows.find(i=>i.key===key);
   const root=selected?.parent?rows.find(i=>i.id===selected.parent):selected;
   const target=pageId||(root?pageIdOf(root):null);
@@ -80,8 +127,7 @@ export function Reviews(){
     }catch(e){ setMessage((e as Error).message);refresh(); }
     finally{setBusy(false);}
   };
-  const activeRoots=rows.filter(i=>!i.parent);
-  const roots=activeRoots.filter(r=>filter==="all"||r.type===filter||(filter==="mine"&&[r,...rows.filter(t=>t.parent===r.id)].some(t=>t.assignee===me&&optionsFor(t).length)));
+
   const start=async()=>{
     setBusy(true);
     try{
@@ -94,42 +140,36 @@ export function Reviews(){
     }catch(e){setMessage((e as Error).message);}
     finally{setBusy(false);}
   };
-  return <main className="page rv">
-    <div className="rv-bar">
-      <h1>{key||pageId?<Link to="/reviews">Reviews</Link>:"Reviews"}</h1>
-      <Link to="/t/REVIEW">Issue tracker</Link>
-      <button className="link-btn" onClick={()=>{refresh();setLoad(x=>x+1);}}>Refresh</button>
-    </div>
-    <div className="rv-banner">
-      {!github&&<label>Exercise account <select disabled={busy} value={current||""} onChange={e=>{setMe(e.target.value);setMessage("");}}>
-        <option value="" disabled>{users.get(me)?.name||"Choose a role"}</option>
-        {accounts.map(([id,name])=><option key={id} value={id}>{name}</option>)}
-      </select></label>}
-      <small>Changing roles switches your workspace account. Sample rules only. Notices stay in the local activity log.</small>
+  const detail=Boolean(key||pageId);
+  return <div className="page rv">
+    <div className="rv-top">
+      {detail?<Link className="rv-back" to="/reviews"><ArrowLeft size={16}/> Reviews</Link>:<h1>Reviews</h1>}
+      <div className="rv-tools">
+        {!github&&<label title="Changes your workspace account for the local exercise"><UserRound size={15}/>
+          <select aria-label="Exercise account" disabled={busy} value={current||""} onChange={e=>{setMe(e.target.value);setMessage("");}}>
+            <option value="" disabled>{users.get(me)?.name||"Choose a role"}</option>
+            {accounts.map(([id,name])=><option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>}
+        <button className="btn btn-sm" aria-label="Refresh" title="Refresh" onClick={()=>{refresh();setLoad(x=>x+1);}}><RefreshCw size={15}/></button>
+        {!detail&&<button className="btn btn-primary" onClick={()=>setCreating(true)}><Plus size={16}/>New request</button>}
+      </div>
     </div>
     {(message||error)&&<p role="alert" className="error-text">{message||error}</p>}
     {pageId?source&&source.id===pageId?<RequestForm key={source.id} page={source} me={me} busy={busy} send={send}/>:<p>Loading published page…</p>:
       key?root?<RequestDetail key={root.id+me+root.versionId} root={root} childrenRows={related} me={me} busy={busy} send={send} source={source}/>:<p>Looking for {key} in the review queue…</p>:
-      <>
-        <div className="rv-card">
-          <h2>Start with a published page</h2>
-          <p>Choose Project lead to try the editable example. You can also use <b>Request review</b> on a page you helped publish.</p>
-          <div className="rv-bar"><Link className="btn" to={"/pages/"+practicePage}>Read the example</Link>
-            <Link className="btn btn-primary" to={"/reviews?page="+practicePage}>Request an example review</Link>
-            <button disabled={busy||!me} className="btn" onClick={start}>New IG proposal</button></div>
-        </div>
-        <div className="rv-bar">
-          <h2>Requests</h2>
-          <select aria-label="Filter requests" value={filter} onChange={e=>setFilter(e.target.value)}>
-            <option value="all">All requests</option><option value="mine">Awaiting my reply</option>
-            {Object.entries(types).map(([k,v])=><option key={k} value={k}>{v}</option>)}
-          </select>
-        </div>
-        {roots.map(i=><div className="rv-line" key={i.id}><Link to={reviewHref(i)}>{i.key} · {i.summary}</Link>
-          {stage(i)}<small>{f(i,"sponsor")} · v{f(i,"revision")} · Round {f(i,"round")}</small></div>)}
-        {!roots.length&&<p className="muted">No requests in this view.</p>}
-      </>}
-  </main>;
+      <RequestList me={me} rows={rows}/>}
+    <div className="rv-foot"><span>Local exercise · Roles switch your account. Notices stay here.</span><Link to="/t/REVIEW">Issue tracker <ArrowUpRight size={14}/></Link></div>
+    {creating&&<Modal label="New request" onClose={()=>setCreating(false)} width={490}>
+      <div className="modal-head"><h2>New request</h2></div>
+      <div className="modal-body rv"><p>Open a published page and choose <b>Request review</b>. Reviewers see a fixed copy while you continue writing.</p>
+        <Link className="rv-destination" to={"/pages/"+practicePage} onClick={()=>setCreating(false)}><FileText size={17}/>Open the sample proposal<ChevronRight size={16}/></Link>
+        <button className="rv-destination" disabled={busy||!me} onClick={()=>{setCreating(false);void start();}}><Plus size={17}/>Draft a new IG proposal<ChevronRight size={16}/></button>
+        <Link className="rv-destination" to="/pages/cf-498537691" onClick={()=>setCreating(false)}><FileStack size={17}/>Choose a Connectathon track<ChevronRight size={16}/></Link>
+        {!me&&<p>Choose an exercise account to start writing.</p>}
+      </div>
+    </Modal>}
+  </div>;
 }
 interface Controls {me:string;busy:boolean;send:(cmd:ReviewCommand)=>Promise<void>}
 function RequestForm({page,me,busy,send}:Controls&{page:Page}){
@@ -181,45 +221,67 @@ function RequestDetail({root:r,childrenRows,source,me,busy,send}:Controls&{root:
   const waiting=r.fields.roster?.filter(id=>!childrenRows.some(t=>t.assignee===id&&t.status!=="requested"));
   const poll=r.status==="poll";
   const canClose=poll&&me===TSC&&(!waiting?.length||Date.parse(f(r,"deadline"))<=Date.now());
+  const next=r.status==="wg"||poll?waiting?.length?waiting.map(role).join(", "):"TSC · Ari":role(r.assignee);
+  const evidence=r.type==="report"?[["artifacts","Artifacts"],["systems","Systems"],["results","Test results"],["evidence","Implementation evidence"],["answer","Decision"]]:
+    [["release","Release"],["approval","WG approval"],["reconciliation","Reconciliation"],["management","FMG decision"],["answer","Decision"]];
   return <>
-    <div className="rv-card">
-      <div className="rv-bar">{stage(r)}<strong>{r.key} · {r.summary}</strong></div>
-      <p>Round {f(r,"round")} · {f(r,"sponsor")} · <Link to={sourceHref(r)+"?version="+f(r,"revision")}>Submitted v{f(r,"revision")}</Link> · <Link to={sourceHref(r)}>Current page{source&&" v"+source.versionId}</Link></p>
-      {changed&&<p className="rv-banner">The page changed after submission. This review covers v{f(r,"revision")} only.</p>}
-      <details><summary>Read submitted text{changed?" and compare with current version":""}</summary>
-        <div className="rv-compare"><div><b>Submitted</b><pre>{r.description}</pre></div>{changed&&<div><b>Current</b><pre>{sectionsToMarkdown(source.sections)}</pre></div>}</div>
-      </details>
-      <p><strong>{f(r,"question")}</strong></p>
-      {r.type==="report"&&<div>
-        <h3>Results · Target FMM {f(r,"target")}</h3>
-        {["artifacts","systems","results","evidence"].map((k,i)=>f(r,k)&&<p key={k} style={{whiteSpace:"pre-wrap"}}><strong>{["Artifacts","Systems","Test results","Evidence"][i]}</strong> · {f(r,k)}</p>)}
-      </div>}
-      {r.type==="ig"&&(f(r,"psslink")?<Link to={"/browse/"+f(r,"psslink")}>{f(r,"psslink")}</Link>:<small>No PSS linked</small>)}
-      {["release","approval","reconciliation","management","answer"].map((k,i)=>f(r,k)&&<p key={k}><b>{["Release","WG approval","Reconciliation","FMG decision","Decision evidence"][i]}</b> · {f(r,k)}</p>)}
-      {waiting&&<>
-        <h3>{r.type==="pss"?"Work group replies":"TSC votes"} · {r.fields.roster.length-waiting.length} of {r.fields.roster.length}</h3>
-        {r.type==="publication"&&<p>All three affirmative responses are required in this simulation. Close after the last response or on {asDate(f(r,"deadline"))}.</p>}
-        {r.fields.roster.map(id=>{
-          const t=childrenRows.find(t=>t.assignee===id);
-          return <div key={id} className="rv-line"><strong>{role(id)}</strong>{t?<>{stage(t)} {f(t,"answer")} <Link to={"/browse/"+t.key}>{t.key}</Link></>:<span>Missing request</span>}</div>;
-        })}
-      </>}
-      {!r.done&&<p>Next · {r.status==="wg"||poll?waiting?.length?waiting.map(role).join(", "):"TSC · Ari":role(r.assignee)}</p>}
-      {r.done&&<Link to={"/reviews?page="+pageIdOf(r)+"&kind="+r.type}>{r.type==="report"&&r.status==="returned"?"Submit revised results":"Request another review on a newer revision"}</Link>}
-      <p><Link to={"/browse/"+r.key}>Discussion and history</Link></p>
+    <header className="rv-lead">
+      <div className="rv-line">{issueLink(r)} <span>{kindName(r)}</span>{stage(r)}</div>
+      <h1>{titleOf(r)}</h1>
+      <p>{f(r,"question")}</p>
+    </header>
+    <div className="rv-layout">
+      <section>
+        {waiting&&<>
+          <div className="rv-bar">
+            <h2>{r.type==="pss"?"Work group replies":"TSC votes"}</h2>
+            <div className="rv-line"><progress value={r.fields.roster.length-waiting.length} max={r.fields.roster.length}/>
+              <strong>{r.fields.roster.length-waiting.length} / {r.fields.roster.length}</strong></div>
+          </div>
+          {r.type==="publication"&&<p>All three affirmative responses are required in this exercise. Close after the last response or on {asDate(f(r,"deadline"))}.</p>}
+          {r.fields.roster.slice().sort((a,b)=>Number(waiting.includes(b))-Number(waiting.includes(a))).map(id=>{
+            const t=childrenRows.find(t=>t.assignee===id);
+            return <div key={id} className={"rv-reply"+(waiting.includes(id)?" rv-pending":"")}>
+              <div><strong>{role(id)}</strong>{t&&f(t,"answer")&&<small>{f(t,"answer")}</small>}</div>
+              {t?<>{stage(t)} {issueLink(t)}</>:<span>Missing request</span>}
+            </div>;
+          })}
+        </>}
+        {r.type==="report"&&<h2>Results · Target FMM {f(r,"target")}</h2>}
+        {evidence.map(([k,name])=>f(r,k)&&<div key={k} className="rv-evidence"><div className="rv-label">{name}</div>{f(r,k)}</div>)}
+        {canClose&&<button className="btn btn-primary" disabled={busy} onClick={()=>send({action:"close",root:r.id,target:r.id,version:r.versionId!,answer:"",evidence:childrenRows.map(t=>role(t.assignee)+" · "+stages[t.status]).join(", ")})}>Close TSC poll</button>}
+        {changed&&<p className="rv-banner">The page changed after submission. This review covers v{f(r,"revision")} only.</p>}
+        <details className="rv-fold" open={!waiting}>
+          <summary><FileText size={16}/> Submitted text · v{f(r,"revision")}{changed?" / Compare with current":""}</summary>
+          <div className="rv-compare"><div><pre>{r.description}</pre></div>{changed&&<div><b>Current</b><pre>{sectionsToMarkdown(source.sections)}</pre></div>}</div>
+        </details>
+        <details className="rv-fold"><summary><Clock3 size={16}/> Activity log</summary>
+          {r.fields.notice?.map((n,i)=><div className="rv-event" key={i}><small>{asDate(n.split(" · ")[0])}</small>{n.split(" · ").slice(1).join(" · ")}</div>)}
+        </details>
+      </section>
+      <section className="rv-sidebar">
+        {!r.done&&<div className="rv-next"><div className="rv-label">Awaiting</div><strong>{next}</strong></div>}
+        {candidates.map(t=><form key={t.id} onSubmit={e=>{
+          e.preventDefault();
+          const fd=new FormData(e.currentTarget);
+          void send({action:"reply",root:r.id,version:r.versionId!,target:t.id,answer:String(fd.get("answer")),evidence:String(fd.get("note"))});
+        }}>
+          <h3>Respond as {role(me)}</h3>
+          <label>Outcome<select name="answer" required defaultValue=""><option disabled value="">Choose…</option>{optionsFor(t).map(a=><option key={a} value={a}>{stages[a]}</option>)}</select></label>
+          <label>Reason or evidence<textarea className="input" name="note" maxLength={4000} required/></label>
+          <button className="btn btn-primary" disabled={busy}>Record response</button>
+        </form>)}
+        <dl>
+          <dt>Sponsor</dt><dd>{f(r,"sponsor")}</dd>
+          <dt>Round</dt><dd>{f(r,"round")}</dd>
+          <dt>Submitted</dt><dd><Link to={sourceHref(r)+"?version="+f(r,"revision")}>Revision {f(r,"revision")}</Link></dd>
+          <dt>Current</dt><dd><Link to={sourceHref(r)}>Page{source&&" v"+source.versionId} <ArrowUpRight size={14}/></Link></dd>
+          {r.type==="ig"&&<><dt>Related PSS</dt><dd>{f(r,"psslink")?<Link to={"/browse/"+f(r,"psslink")}>{f(r,"psslink")}</Link>:"Not linked"}</dd></>}
+        </dl>
+        <Link className="rv-inline" to={"/browse/"+r.key}><MessageSquare size={15}/>Discussion and history</Link>
+        {r.done&&(changed||r.type==="report"&&r.status==="returned")&&<p><Link to={"/reviews?page="+pageIdOf(r)+"&kind="+r.type}>{r.type==="report"&&r.status==="returned"?"Submit revised results":"Review current revision"}</Link></p>}
+      </section>
     </div>
-    {candidates.map(t=><form key={t.id} className="rv-card" onSubmit={e=>{
-      e.preventDefault();
-      const fd=new FormData(e.currentTarget);
-      void send({action:"reply",root:r.id,version:r.versionId!,target:t.id,answer:String(fd.get("answer")),evidence:String(fd.get("note"))});
-    }}>
-      <h3>Respond as {role(me)}</h3>
-      <label>Outcome<select name="answer" required defaultValue=""><option disabled value="">Choose…</option>{optionsFor(t).map(a=><option key={a} value={a}>{stages[a]}</option>)}</select></label>
-      <label>Reason or evidence<textarea className="input" name="note" maxLength={4000} required/></label>
-      <button className="btn btn-primary" disabled={busy}>Record response</button>
-    </form>)}
-    {canClose&&<button className="btn btn-primary" disabled={busy} onClick={()=>send({action:"close",root:r.id,target:r.id,version:r.versionId!,answer:"",evidence:childrenRows.map(t=>role(t.assignee)+" · "+stages[t.status]).join(", ")})}>Close TSC poll</button>}
-    <details><summary>Local activity log</summary>{r.fields.notice?.map((n,i)=><p key={i}>{n}</p>)}</details>
   </>;
 }
 const asDate=(s:string)=>new Date(s).toLocaleString();
