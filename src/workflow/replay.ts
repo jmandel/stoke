@@ -30,7 +30,7 @@ import { stampNarrative } from "../narrative";
 
 export const JIRA = "https://jira.hl7.org";
 /** Bump when the mapping changes: every issue is planned again once. */
-export const MIRROR_VERSION = "mirror-jira v2";
+export const MIRROR_VERSION = "mirror-jira v3";
 export const SNAPSHOT_NOTE = "Synthesised from the HL7 Jira snapshot: Jira's change history was not exported, so this step is the shortest path the workflow allows to the issue's state, at a plausible time.";
 export const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "none";
 export const taskIdOf = (key: string) => `jira-${key.toLowerCase()}`;
@@ -73,7 +73,13 @@ export function voteFields(text: string | undefined): Record<string, string[]> {
 export interface JiraPerson { name?: string; username?: string }
 export interface People { id(u: JiraPerson | null | undefined): string | undefined; handle(username: string): string; fallback: string }
 export interface Snapshot { status: string; resolution?: string; fields: Record<string, string[]> }
-export interface History { time: string; who: string; status?: [string, string]; resolution?: string | null; fields: Record<string, string[] | null> }
+export interface History {
+  time: string; who: string; status?: [string, string];
+  /** The resolution after and before this entry (undefined: unchanged here). */
+  resolution?: string | null; resolutionBefore?: string | null;
+  /** Field values after this entry, and before it (null: empty). */
+  fields: Record<string, string[] | null>; before?: Record<string, string[] | null>;
+}
 export interface Facts {
   key: string; project: string; taskId: string; source: string;
   summary: string; description: string; type: string; priority: Priority;
@@ -142,21 +148,45 @@ export function factsOf(d: any, people: People, toMarkdown: (s: string | null | 
     workGroup: asList(d.work_group)[0],
   };
 }
-/** Jira's changelog as field states, when the document has one (expand=changelog). */
+/** Old spellings of HL7's dispositions in Jira's history -> today's (by slug). */
+const RESOLUTION_ALIAS: Record<string, string> = { "persuasive-with-mod": "persuasive-with-modification", "not-persuasive-with-mod": "not-persuasive-with-modification" };
+const resolutionCode = (name: string) => RESOLUTION_ALIAS[slug(name)] ?? slug(name);
+/**
+ * One side of a changelog item as field values: the display string, or the raw value when Jira left
+ * the string empty (multi-value fields write "[a, b]" there); "None" and option ids are no value.
+ */
+function itemValue(it: any, side: "from" | "to", key: string, toMarkdown: (s: string) => string): string[] | null {
+  const str = it[`${side}String`];
+  const id = it[side];
+  let raw: string | null = str != null && str !== "" && str !== "None" ? String(str) : id != null && id !== "" && !/^\d+$/.test(String(id)) ? String(id) : null;
+  if (raw == null) return null;
+  if (key === "workgroup") return [WORK_GROUPS[String(id ?? "")] ?? WORK_GROUPS[raw] ?? raw.replace(/\s*\[[^\]]+\]\s*$/, "")];
+  if (key === "resolutiondescription") { const m = toMarkdown(raw); return m.trim() ? [m] : null; }
+  if (key === "votedate") {
+    if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return [raw.slice(0, 10)];
+    const t = Date.parse(`${raw} 12:00 UTC`);
+    return Number.isFinite(t) ? [new Date(t).toISOString().slice(0, 10)] : null;
+  }
+  if (key === "resolutionvote" || key === "relatedsections" || key === "relatedurl") return [raw.trim()];
+  const list = raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1) : raw;
+  const vs = list.split(/,\s*/).map((x) => x.trim()).filter(Boolean);
+  return vs.length ? vs : null;
+}
+/** Jira's changelog: each entry's status move, resolution and field changes (from and to), oldest first. */
 function historyOf(d: any, people: People, toMarkdown: (s: string) => string): History[] | undefined {
   const hs = d.changelog?.histories;
   if (!Array.isArray(hs) || !hs.length) return undefined;
-  return [...hs].sort((a, b) => String(a.created).localeCompare(String(b.created))).map((h: any) => {
-    const out: History = { time: fhirTime(h.created)!, who: people.id(h.author) ?? people.fallback, fields: {} };
+  return [...hs].sort((a, b) => String(a.created).localeCompare(String(b.created)) || Number(a.id ?? 0) - Number(b.id ?? 0)).map((h: any) => {
+    const out: History = { time: fhirTime(h.created)!, who: people.id(h.author) ?? people.fallback, fields: {}, before: {} };
     for (const it of h.items || []) {
-      const name = String(it.field ?? "").toLowerCase();
-      if (name === "status") out.status = [slug(it.fromString ?? ""), slug(it.toString ?? "")];
-      else if (name === "resolution") out.resolution = it.toString ? slug(it.toString) : null;
-      else if (FIELD_NAMES[name]) {
-        const key = FIELD_NAMES[name];
-        const raw = it.toString == null || it.toString === "" ? null : String(it.toString);
-        out.fields[key] = raw == null ? null : (key === "workgroup" ? [WORK_GROUPS[raw.replace(/^.*\[([^\]]+)\]\s*$/, "$1")] ?? raw.replace(/\s*\[[^\]]+\]\s*$/, "")]
-          : key === "resolutiondescription" ? [toMarkdown(raw)] : key === "votedate" ? [raw.slice(0, 10)] : raw.split(/,\s*/).filter(Boolean));
+      // The system fields are lower case (status, resolution); "Status" and "Resolution" are old custom fields from before Jira.
+      if (it.field === "status") out.status = [slug(it.fromString ?? ""), slug(it.toString ?? "")];
+      else if (it.field === "resolution") { out.resolution = it.toString ? resolutionCode(it.toString) : null; out.resolutionBefore = it.fromString ? resolutionCode(it.fromString) : null; }
+      else {
+        const key = FIELD_NAMES[String(it.field ?? "").toLowerCase()];
+        if (!key || it.field === "Resolution" || it.field === "Status") continue;
+        out.fields[key] = itemValue(it, "to", key, toMarkdown);
+        if (!(key in out.before!)) out.before![key] = itemValue(it, "from", key, toMarkdown);
       }
     }
     return out;
@@ -185,44 +215,64 @@ function resolutionChoices(q: Questionnaire): { required: boolean; codes: string
   const it = definitionItems(q).find(({ target }) => target.kind === "core" && target.path === "Task.statusReason")?.item;
   return it ? { required: Boolean(it.required), codes: (it.answerOption || []).map((o: any) => o.valueCoding?.code).filter(Boolean) } : undefined;
 }
+/** Can this transition take the resolution from `before` to `after` (set it, clear it, or leave it)? */
+function fitsChange(t: Transition, q: Questionnaire, before: string | undefined, after: string | undefined): boolean {
+  if (before === after) return t.resolution ? t.resolution === after : !(after && t.clears?.includes("resolution")) && fits(t, q, after);
+  if (t.resolution) return t.resolution === after;
+  if (!after) return Boolean(t.clears?.includes("resolution")) || Boolean(resolutionChoices(q));
+  return Boolean(resolutionChoices(q)?.codes.includes(after));
+}
 /** Can this transition leave the issue with this resolution? */
 function fits(t: Transition, q: Questionnaire, resolution: string | undefined): boolean {
   if (t.resolution) return t.resolution === resolution;
   const rc = resolutionChoices(q);
   if (!rc) return !t.clears?.includes("resolution") || !resolution;
-  return resolution ? rc.codes.includes(resolution) : !rc.required;
+  // A required resolution left out is waived for the importer, like any required item.
+  return resolution ? rc.codes.includes(resolution) : true;
 }
 
 export class Planner {
   readonly tracker: Tracker;
   readonly forms: Map<string, Questionnaire>;
-  constructor(readonly template: Template, trackerId: string, trackerKey: string) {
+  /** `current`: the forms as the server has them now (their latest version), which the responses must answer; else the template's. */
+  constructor(readonly template: Template, trackerId: string, trackerKey: string, current?: Map<string, Questionnaire>) {
     this.tracker = joinTracker({ id: trackerId, key: trackerKey, name: trackerKey, counter: 0, workflow: template.workflow.id, fieldSet: template.fieldSet.id }, template.workflow, template.fieldSet);
-    this.forms = new Map(template.workflow.transitions.map((t) => [t.code, template.forms.find((q) => q.url === t.form)!]));
+    this.forms = new Map(template.workflow.transitions.map((t) => [t.code, current?.get(t.form) ?? template.forms.find((q) => q.url === t.form)!]));
   }
   form(t: Transition) { return this.forms.get(t.code)!; }
   create() { return this.tracker.transitions.find((t) => !t.from.length)!; }
   /** The shortest path from one state to another, every step able to leave the given resolution (FHIR: Triage first when the target is past it). */
-  path(from: string, to: string, resolution: string | undefined): Transition[] | undefined {
-    if (from === to) return [];
-    const ts = this.tracker.transitions.filter((t) => t.from.length && t.to !== from).sort((a, b) => rank(a) - rank(b));
+  /**
+   * The shortest path from one state to another that leaves the issue with `resolution`: some step on it
+   * must set that resolution (its form offers it, or the transition always sets it) unless the issue has
+   * it already (`have`); a step that clears it undoes that. FHIR: Triage first when the target is past it.
+   */
+  path(from: string, to: string, resolution: string | undefined, have?: string): Transition[] | undefined {
+    const sets = (t: Transition) => (resolution ? t.resolution === resolution || (!t.resolution && Boolean(resolutionChoices(this.form(t))?.codes.includes(resolution))) : false);
+    const ok0 = !resolution || have === resolution;
+    if (from === to && ok0) return [];
+    const ts = this.tracker.transitions.filter((t) => t.from.length).sort((a, b) => rank(a) - rank(b));
     const triage = ts.find((t) => t.code === "triage");
     // Withdrawn issues are retracted straight from where they are; anything else past Submitted was triaged first.
     const direct = ts.find((t) => t.to === to && allowedFrom(t, from) && t.resolution && t.resolution === resolution);
     if (direct) return [direct];
-    const start: { state: string; path: Transition[] } = triage && allowedFrom(triage, from) && to !== triage.to ? { state: triage.to, path: [triage] } : { state: from, path: [] };
-    if (start.state === to) return start.path;
-    const seen = new Set([start.state]);
+    type Node = { state: string; ok: boolean; path: Transition[] };
+    const start: Node = triage && allowedFrom(triage, from) && to !== triage.to && from !== triage.to ? { state: triage.to, ok: ok0, path: [triage] } : { state: from, ok: ok0, path: [] };
+    if (start.state === to && start.ok) return start.path;
+    const seen = new Set([`${start.state}|${start.ok}`]);
     let frontier = [start];
     while (frontier.length) {
-      const next: typeof frontier = [];
-      for (const { state, path } of frontier) {
+      const next: Node[] = [];
+      for (const n of frontier) {
         for (const t of ts) {
-          if (!allowedFrom(t, state) || seen.has(t.to) || !fits(t, this.form(t), resolution)) continue;
-          const p = [...path, t];
-          if (t.to === to) return p;
-          seen.add(t.to);
-          next.push({ state: t.to, path: p });
+          if (!allowedFrom(t, n.state) || !fits(t, this.form(t), resolution)) continue;
+          const ok = sets(t) || (n.ok && !(t.clears?.includes("resolution") || (t.resolution && t.resolution !== resolution)));
+          const k = `${t.to}|${ok}`;
+          if (seen.has(k)) continue;
+          const p = [...n.path, t];
+          if (t.to === to && ok) return p;
+          seen.add(k);
+          next.push({ state: t.to, ok, path: p });
         }
       }
       frontier = next;
@@ -230,9 +280,12 @@ export class Planner {
     return undefined;
   }
   /** The transition for one move in Jira's history (from -> to with this resolution), if the workflow has it. */
-  move(from: string, to: string, resolution: string | undefined, changed: boolean): Transition | undefined {
-    return this.tracker.transitions.filter((t) => t.from.length && t.to === to && allowedFrom(t, from) && (from !== to || changed) && fits(t, this.form(t), resolution)).sort((a, b) => rank(a) - rank(b))[0];
+  move(from: string, to: string, before: string | undefined, after: string | undefined, changed: boolean): Transition | undefined {
+    return this.tracker.transitions.filter((t) => t.from.length && t.to === to && allowedFrom(t, from) && (from !== to || changed) && fitsChange(t, this.form(t), before, after))
+      .sort((a, b) => rank(a) - rank(b))[0];
   }
+  /** The Create for an issue that started in this state (PSS: a work group's review starts in Review), else the default. */
+  createFor(state: string) { return this.tracker.transitions.find((t) => !t.from.length && t.to === state) ?? this.create(); }
 }
 
 /** The answers a form takes to leave the issue as `s` says (fields, resolution, summary…), by linkId; sections nested. */
@@ -254,6 +307,8 @@ export function answersFor(q: Questionnaire, s: Snapshot, f: Pick<Facts, "summar
     const vs = s.fields[key];
     if (!vs?.length) return undefined;
     if (item.type === "integer" || item.type === "decimal") return vs.map(Number);
+    // A value that is no web address (Jira kept "N/A" in Related URL) stays out of the form; the import's last edit writes it.
+    if (item.type === "url") { const ok = vs.filter((v) => /^[a-z][a-z0-9+.-]*:\S+$/i.test(v)); return ok.length ? (item.repeats ? ok : ok[0]) : undefined; }
     return item.repeats ? vs : vs[0];
   };
   const visit = (items: QItem[] | undefined): PrefillValues => {
@@ -289,35 +344,72 @@ export function planIssue(pl: Planner, f: Facts, opts: { from?: Issue; since?: s
     steps.push({ kind: t.from.length ? "transition" : "create", transition: t.code, answers: answersFor(pl.form(t), s, f, note), time, who, recordId: recordId(t.code, time), ...extra });
   };
   if (f.history) {
-    // From Jira's changelog: the fields as they were at creation (every later change undone), then each change.
-    if (!opts.from) {
-      const start: Snapshot = { status: f.end.status, resolution: f.end.resolution, fields: structuredClone(f.end.fields) };
-      for (const h of [...f.history].reverse()) {
-        if (h.status) start.status = h.status[0];
-        if (h.resolution !== undefined) start.resolution = undefined;
-        for (const k of Object.keys(h.fields)) delete start.fields[k];
+    // From Jira's changelog. A state the workflow does not have (an issue moved in from another project
+    // with its own statuses) counts as where the workflow starts.
+    const known = (code: string) => (tr.states.some((x) => x.code === code) ? code : create.to);
+    let hist = f.history.filter((x) => x.time > since);
+    // Jira sometimes changed a resolution without a changelog entry: if the history does not end on Jira's
+    // resolution, the last move between states sets it (and that is reported).
+    const firstRes = f.history.find((h) => h.resolution !== undefined);
+    let endRes = opts.from ? opts.from.resolution : firstRes ? firstRes.resolutionBefore ?? undefined : f.end.resolution;
+    for (const h of hist) if (h.resolution !== undefined) endRes = h.resolution ?? undefined;
+    if (endRes !== f.end.resolution) {
+      const k = hist.map((h) => Boolean(h.status && h.status[0] !== h.status[1])).lastIndexOf(true);
+      if (k >= 0) {
+        hist = hist.map((h, i) => (i === k ? { ...h, resolution: f.end.resolution ?? null } : h));
+        problems.push("resolution set in Jira without a changelog entry");
       }
-      // A value a later change set was empty before, unless the change log says otherwise (the snapshot only has the end).
+    }
+    if (!opts.from) {
+      // The fields as they were at creation: each field's value before its first change (else as it is now).
+      const start: Snapshot = { status: f.end.status, resolution: f.end.resolution, fields: structuredClone(f.end.fields) };
+      const firstStatus = f.history.find((h) => h.status)?.status?.[0];
+      if (firstStatus) start.status = firstStatus;
+      const firstRes = f.history.find((h) => h.resolution !== undefined);
+      if (firstRes) start.resolution = firstRes.resolutionBefore ?? undefined;
+      const seen = new Set<string>();
+      for (const h of f.history) for (const [k, v] of Object.entries(h.before ?? {})) {
+        if (seen.has(k)) continue;
+        seen.add(k);
+        if (v == null) delete start.fields[k]; else start.fields[k] = v;
+      }
+      for (const k of ["votemover", "voteseconder", "votefor", "voteagainst", "voteabstain"]) delete start.fields[k];
       Object.assign(start.fields, voteFields(start.fields.resolutionvote?.[0]));
-      push(create, start, f.created, f.reporter, {});
-      state = create.to;
-      if (start.status !== create.to) problems.push(`created in ${start.status}, the workflow creates in ${create.to}`);
+      if (!tr.states.some((x) => x.code === start.status)) problems.push(`created in ${start.status}, which ${tr.workflowName} does not have`);
+      start.status = known(start.status);
+      const c = pl.createFor(start.status);
+      push(c, start, f.created, f.reporter, {});
+      state = c.to;
+      if (start.status !== state) {
+        // Created in Jira already past the start (issues moved from GForge in 2017-18): the allowed path there, marked.
+        const path = pl.path(state, start.status, start.resolution, undefined);
+        problems.push(`created in ${stateOf(tr, start.status)?.name ?? start.status}`);
+        for (const [k, t2] of (path ?? []).entries()) push(t2, start, new Date(Date.parse(f.created) + (k + 1)).toISOString(), f.reporter, { bridged: `Jira created this issue in ${stateOf(tr, start.status)?.name ?? start.status}; the steps there are the workflow's.` });
+        if (path) state = start.status;
+      }
       snap = start;
     }
-    for (const h of f.history.filter((x) => x.time > since)) {
+    for (const h of hist) {
       const fields = { ...snap.fields };
       for (const [k, v] of Object.entries(h.fields)) { if (v == null) delete fields[k]; else fields[k] = v; }
       if (h.fields.resolutionvote !== undefined) { for (const k of ["votemover", "voteseconder", "votefor", "voteagainst", "voteabstain"]) delete fields[k]; Object.assign(fields, voteFields(fields.resolutionvote?.[0])); }
-      const next: Snapshot = { status: h.status?.[1] ?? snap.status, resolution: h.resolution === undefined ? snap.resolution : h.resolution ?? undefined, fields };
-      const locked = tr.locked.some((k) => JSON.stringify(fields[k] ?? []) !== JSON.stringify(snap.fields[k] ?? [])) || next.resolution !== snap.resolution;
-      if (next.status !== state || locked) {
-        const t = pl.move(state, next.status, next.resolution, locked);
+      const target = h.status ? known(h.status[1]) : state;
+      if (h.status && target !== h.status[1]) problems.push(`moved to ${h.status[1]}, which ${tr.workflowName} does not have`);
+      const next: Snapshot = { status: target, resolution: h.resolution === undefined ? snap.resolution : h.resolution ?? undefined, fields };
+      const resChanged = next.resolution !== snap.resolution;
+      const lockedChanged = tr.locked.some((k) => JSON.stringify(fields[k] ?? []) !== JSON.stringify(snap.fields[k] ?? []));
+      if (next.status !== state || resChanged || lockedChanged) {
+        const t = pl.move(state, next.status, snap.resolution, next.resolution, resChanged || lockedChanged);
         if (t) push(t, next, h.time, h.who, {});
-        else {
-          const path = pl.path(state, next.status, next.resolution);
+        else if (next.status === state && !resChanged) {
+          // Fields the workflow sets only in its steps, edited in Jira without one (a resolution description
+          // reworded after the vote): no step here; the import's last edit brings the issue to Jira's values.
+          problems.push(`edited outside a step in ${stateOf(tr, state)?.name ?? state}`);
+        } else {
+          const path = pl.path(state, next.status, next.resolution, snap.resolution);
           const label = `${stateOf(tr, state)?.name ?? state} -> ${stateOf(tr, next.status)?.name ?? next.status}${next.resolution ? ` (${next.resolution})` : ""}`;
           problems.push(`not in the workflow: ${label}`);
-          if (!path) { problems.push(`no allowed path: ${label}; stopped`); break; }
+          if (!path || (!path.length && resChanged)) { problems.push(`no allowed path: ${label}`); snap = next; continue; }
           for (const t2 of path) push(t2, next, h.time, h.who, { bridged: `Bridging Jira's move ${label}, which this workflow does not have as one step.` });
         }
         state = next.status;
@@ -327,7 +419,7 @@ export function planIssue(pl: Planner, f: Facts, opts: { from?: Issue; since?: s
   } else {
     // No change history: Create with today's values, then the shortest allowed path, at plausible times.
     if (!opts.from) { push(create, f.end, f.created, f.reporter, { synthesised: true }); state = create.to; }
-    const path = pl.path(state, f.end.status, f.end.resolution);
+    const path = pl.path(state, f.end.status, f.end.resolution, opts.from?.resolution);
     // An open issue with a disposition proposed but not voted (Triaged with a resolution): the workflow's step that stays put and sets it (Propose disposition).
     if (path && f.end.resolution && !path.some((t) => t.resolution || resolutionChoices(pl.form(t)))) {
       const stay = pl.tracker.transitions.filter((t) => t.from.length && t.to === f.end.status && allowedFrom(t, f.end.status) && resolutionChoices(pl.form(t)) && fits(t, pl.form(t), f.end.resolution)).sort((a, b) => rank(a) - rank(b))[0];
@@ -345,7 +437,14 @@ export function planIssue(pl: Planner, f: Facts, opts: { from?: Issue; since?: s
   const wantLinks: IssueLink[] = f.links.map((l) => ({ type: l.type, target: taskIdOf(l.key) }));
   steps.push({ kind: "edit", time: f.updated > lastTime() ? f.updated : new Date(Date.parse(lastTime()) + 1000).toISOString(), who: f.assignee ?? f.reporter, edit: { labels: f.labels, links: wantLinks, assignee: f.assignee, priority: f.priority, fields: f.end.fields } });
   for (const c of f.comments) if (c.time > since) steps.push({ kind: "comment", time: c.time < f.created ? f.created : c.time, who: c.who ?? f.reporter, comment: c });
-  // Writes go in time order; Create first whatever a comment's time says.
+  // The workflow's steps keep their order (a step timed at or before the one before it goes a millisecond
+  // after it); comments go in among them by time; Create first whatever a comment's time says.
+  let last = "";
+  for (const st of steps) {
+    if (st.kind === "comment") continue;
+    if (last && st.time <= last) st.time = new Date(Date.parse(last) + 1).toISOString();
+    last = st.time;
+  }
   const order = (s: Step) => (s.kind === "create" ? 0 : 1);
   steps.sort((a, b) => order(a) - order(b) || a.time.localeCompare(b.time));
   return { facts: f, steps, problems };

@@ -1,14 +1,14 @@
 // Mirror HL7 Jira projects into Stoke as live trackers whose issues have a Stoke history
 // (docs/confluence-port.md "Jira", docs/workflows.md "Importing history").
 //
-//   bun scripts/mirror-jira.ts <hapi-base> --db <jira-data.db> [--projects FHIR,HTA,UP] [--mode bulk|replay]
+//   bun scripts/mirror-jira.ts <hapi-base> --db <jira-export.db> [--db <another.db>] [--projects FHIR,HTA,UP,PSS] [--mode bulk|replay]
 //       [--app <stoke base> --concurrency 8] [--keys FHIR-1,FHIR-2] [--limit N] [--dry-run]
 //   e.g. bun scripts/mirror-jira.ts http://localhost:18081/fhir --db ~/hobby/fhir-community-search/exports/jira/jira.db
 //        STOKE_IMPORT_SECRET=… bun scripts/mirror-jira.ts http://localhost:18081/fhir --db … --mode replay --app http://localhost:8000
 //
 // Reads the SQLite database Josh's fhir-community-search writes (`bun run jira:download`, table `issues`,
 // one JSON document per issue). Run scripts/migrate-workflows.ts first: it writes the shared workflows
-// (FHIR specification feedback, HTA, UTG proposal), their forms and the HL7 Jira field set.
+// (FHIR specification feedback, HTA, UTG proposal, PSS), their forms and the HL7 Jira field set.
 //  - One tracker per project: Basic tracker-<key>, key prefix = the project key (keys stay as in Jira),
 //    on its workflow and the HL7 field set, source https://jira.hl7.org/projects/<KEY>. Not read-only:
 //    after the import the issues are ordinary issues (triage, resolve, reopen them in Stoke).
@@ -34,6 +34,11 @@
 //    issue was changed in Stoke since its import (a Provenance after it by a person who is not the
 //    importer), Stoke and Jira have diverged: the issue is reported and left alone. An issue that left
 //    Jira gets the label removed-from-jira and is never deleted.
+//  - Re-import (an issue a previous mirror version wrote, e.g. a history synthesised before the changelogs
+//    were exported): unless someone other than the importer ever changed it in Stoke (then it is reported
+//    and left alone), its old transition records and Provenance, and its comments' Provenance, are deleted in
+//    the transaction that writes the new history; deleted resources are expunged every --expunge-every
+//    issues (default 2000), so the database does not grow by the old history.
 //  - Restricted issues (a Jira security level: fields.security, or security / security_level in a
 //    flattened export) are dropped as they are read, before anything is planned or written: only their
 //    count is printed (keys go to --restricted-keys <file> if asked, never their content). Ones a server
@@ -44,7 +49,7 @@ import {
 } from "../src/model";
 import { CAT_EXT_GROUP, importSourceExt } from "../src/connectathon/model";
 import { jiraToMarkdown } from "../src/port/jira";
-import { FHIR_FEEDBACK, HTA, UTG } from "../src/workflow/hl7";
+import { FHIR_FEEDBACK, HTA, PSS, UTG } from "../src/workflow/hl7";
 import type { Template } from "../src/workflow/templates";
 import {
   IMPORTER, JIRA, MIRROR_VERSION, Planner, draftTaskOf, isRestricted, stampDone, withFinalStamp, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
@@ -54,13 +59,23 @@ import {
 const args = process.argv.slice(2);
 const HAPI = (args[0] ?? "").replace(/\/$/, "");
 const opt = (n: string) => (args.includes(n) ? args[args.indexOf(n) + 1] : undefined);
-const DB = opt("--db");
+/** One or more exports (--db may repeat or list files with commas): a later file's copy of an issue wins. */
+const DBS = args.flatMap((a, i) => (args[i - 1] === "--db" ? a.split(",") : [])).map((x) => x.trim()).filter(Boolean);
+const DB = DBS.join(", ");
 const DRY = args.includes("--dry-run");
 const MODE = (opt("--mode") ?? "bulk") as "bulk" | "replay";
 const APP = opt("--app")?.replace(/\/$/, "");
 const CONC = Number(opt("--concurrency") ?? 8);
 /** Bulk mode: transactions in flight at once (HAPI and Postgres keep up with a few). */
 const WRITERS = Number(opt("--writers") ?? 4);
+const EXPUNGE_EVERY = Number(opt("--expunge-every") ?? 2000);
+let replaced = 0, replacedTotal = 0;
+/**
+ * --fresh: every issue is written as a first import (its Task, records, comments and Provenance put again),
+ * whatever its stamp, and nothing is deleted. For a server whose earlier import's records and Provenance
+ * were already removed (e.g. by a delete-expunge of the importer's historical times); never on its own.
+ */
+const FRESH = args.includes("--fresh");
 const LIMIT = Number(opt("--limit") ?? 0);
 const KEYS = opt("--keys")?.split(",").map((k) => k.trim().toUpperCase());
 const SECRET = process.env.STOKE_IMPORT_SECRET;
@@ -71,7 +86,7 @@ const TODAY = new Date().toISOString().slice(0, 10);
 
 /** Jira project names (JQL may say project = "FHIR Specification Feedback"), and each project's workflow. */
 const PROJECT_NAME: Record<string, string> = { FHIR: "FHIR Specification Feedback", PSS: "Project Scope Statement", UP: "UTG Proposals", HTA: "HL7 Terminology Authority" };
-const TEMPLATE: Record<string, Template> = { FHIR: FHIR_FEEDBACK, HTA, UP: UTG };
+const TEMPLATE: Record<string, Template> = { FHIR: FHIR_FEEDBACK, HTA, UP: UTG, PSS };
 /** Work group code -> the ported Confluence space (by space key) that owns its issues; the rest go to FALLBACK. */
 const WORK_GROUP_SPACE: Record<string, string> = { "fhir-i": "FHIRI", fmg: "FMG", sd: "SD", cdamg: "CDA" };
 const FALLBACK = { id: "jira-other", key: "JIRA", name: "HL7 Jira: other work groups" };
@@ -87,6 +102,8 @@ async function fhir(method: string, path: string, body?: any) {
     const t = await r.text();
     if (r.ok) return t ? JSON.parse(t) : null;
     if (r.status >= 500 && tries < 3) { await Bun.sleep(2000 * (tries + 1)); continue; }
+    // Two transactions in flight deleting one old Provenance (an earlier mirror wrote one for many issues): the loser retries (a transaction is all or nothing).
+    if (r.status === 409 && /HAPI-0550|could not execute batch|HAPI-0389|ResourceVersionConflict/.test(t) && tries < 5) { await Bun.sleep(500 + Math.random() * 1500 * (tries + 1)); continue; }
     throw new Error(`${method} ${path.slice(0, 120)} -> ${r.status} ${t.slice(0, 800)}`);
   }
 }
@@ -113,29 +130,35 @@ async function writeBatch(resources: any[], why?: string) {
   await fhir("POST", "", {
     resourceType: "Bundle", type: "transaction",
     entry: [
-      ...resources.map((r) => (r.id ? { resource: clean(r), request: { method: "PUT", url: `${r.resourceType}/${r.id}` } } : { resource: clean(r), request: { method: "POST", url: r.resourceType } })),
+      ...resources.map((r) => (r.__delete ? { request: { method: "DELETE", url: r.__delete } } : r.id ? { resource: clean(r), request: { method: "PUT", url: `${r.resourceType}/${r.id}` } } : { resource: clean(r), request: { method: "POST", url: r.resourceType } })),
       ...(why ? [{ resource: {
-        resourceType: "Provenance", target: resources.filter((r) => r.id).map((r) => ({ reference: `${r.resourceType}/${r.id}` })), recorded: new Date().toISOString(),
+        resourceType: "Provenance", target: resources.filter((r) => r.id && !r.__delete).map((r) => ({ reference: `${r.resourceType}/${r.id}` })), recorded: new Date().toISOString(),
         meta: { extension: [{ url: "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path", valueString: "target" }] },
         activity: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: "UPDATE", display: "revise" }] },
         reason: [{ text: `scripts/mirror-jira.ts: ${why}` }], agent: [{ who: { display: "HL7 Jira mirror" } }],
       }, request: { method: "POST", url: "Provenance" } }] : []),
     ],
   });
-  txCount++; written += resources.length;
+  txCount++; written += resources.filter((r) => !r.__delete).length;
 }
 
 // ---------- read the export ----------
 const t0 = Date.now();
-const db = new Database(DB, { readonly: true });
 const docs = new Map<string, any[]>();
 const restricted: string[] = [];
-for (const row of db.query("SELECT key, data FROM issues ORDER BY key").iterate() as Iterable<{ key: string; data: string }>) {
-  const d = JSON.parse(row.data);
-  if (isRestricted(d)) { restricted.push(row.key); continue; }
-  const p = row.key.split("-")[0];
-  (docs.get(p) ?? docs.set(p, []).get(p)!).push(d);
+const byKey = new Map<string, any>();
+for (const path of DBS) {
+  const db = new Database(path, { readonly: true });
+  for (const row of db.query("SELECT key, data FROM issues ORDER BY key").iterate() as Iterable<{ key: string; data: string }>) {
+    const d = JSON.parse(row.data);
+    if (isRestricted(d)) { restricted.push(row.key); byKey.delete(row.key); continue; }
+    byKey.set(row.key, d);
+  }
+  db.close();
 }
+for (const [key, d] of byKey) { const p = key.split("-")[0]; (docs.get(p) ?? docs.set(p, []).get(p)!).push(d); }
+const withHistory = [...byKey.values()].filter((d) => d.changelog?.histories?.length).length;
+console.log(`${byKey.size} issues from ${DBS.length} export${DBS.length === 1 ? "" : "s"}, ${withHistory} with Jira's change history (the rest are synthesised)`);
 console.log(`excluded ${restricted.length} restricted issues (a Jira security level)`);
 if (opt("--restricted-keys")) await Bun.write(opt("--restricted-keys")!, restricted.join("\n") + (restricted.length ? "\n" : ""));
 const wanted = opt("--projects")?.split(",").map((x) => x.trim().toUpperCase()) ?? [...docs.keys()].filter((p) => TEMPLATE[p]);
@@ -228,31 +251,48 @@ async function divergedSince(taskId: string, since: string): Promise<string | un
   return p ? `${p.activity?.text ?? p.activity?.coding?.[0]?.display ?? "changed"} at ${p.recorded}` : undefined;
 }
 
+// Issues an earlier mirror version wrote are re-imported, unless someone other than the importer changed them in Stoke.
+const changedInStoke = new Map<string, string>();
+{
+  const older = [...serverTasks.values()].filter((t) => FRESH || stampOf(t).note !== MIRROR_VERSION).map((t) => t.id);
+  let k = 0;
+  await Promise.all(Array.from({ length: 12 }, async () => { while (k < older.length) { const id = older[k++]; const why = await divergedSince(id, "1900-01-01T00:00:00Z"); if (why) changedInStoke.set(id, why); } }));
+  if (older.length) console.log(`${older.length} issues from an earlier mirror version to re-import; ${changedInStoke.size} changed in Stoke (left alone)`);
+}
 const problemCounts = new Map<string, number>();
 const note = (p: string) => { const k = p.replace(/\b[A-Z]+-\d+\b/g, "<key>"); problemCounts.set(k, (problemCounts.get(k) ?? 0) + 1); };
-interface Job { project: string; pl: Planner; f: Facts; plan: Plan; from?: any; space: any; rank: number }
+interface Job { project: string; pl: Planner; f: Facts; plan: Plan; from?: any; space: any; rank: number; /** Written by an earlier mirror version: its old history goes. */ replace?: boolean }
 const jobs: Job[] = [];
 const dupDropped: string[] = [];
 const diverged: string[] = [];
 let unchanged = 0;
 for (const p of projects) {
-  const pl = new Planner(TEMPLATE[p], `tracker-${p.toLowerCase()}`, p);
+  // The transition forms as the server has them (migrate-workflows.ts adds a new version when a template changes): responses answer the latest.
+  const current = new Map<string, any>();
+  for (const t of TEMPLATE[p].workflow.transitions) {
+    const vs = ((await fhir("GET", `Questionnaire?url=${encodeURIComponent(t.form)}&_count=100`))?.entry || []).map((e: any) => e.resource).filter((q: any) => q.status === "active");
+    const latest = vs.sort((a: any, b: any) => (parseInt(a.version ?? "1", 10) || 1) - (parseInt(b.version ?? "1", 10) || 1)).pop();
+    if (!latest) throw new Error(`the form of ${t.name} (${t.form}) is not on the server: run scripts/migrate-workflows.ts first`);
+    current.set(t.form, latest);
+  }
+  const pl = new Planner(TEMPLATE[p], `tracker-${p.toLowerCase()}`, p, current);
   for (const d of docs.get(p)!) {
     const f = factsOf(d, people, toMarkdown);
     // A duplicate of an issue that is not mirrored keeps its state, without the link (counted below).
     if (f.duplicateOf && !allKeys.has(f.duplicateOf)) { dupDropped.push(`${f.key} -> ${f.duplicateOf}`); f.duplicateOf = undefined; }
     const cur = serverTasks.get(f.taskId);
     const st = stampOf(cur);
-    if (cur && st.note === MIRROR_VERSION && st.lastEdited === f.updated) { unchanged++; continue; }
+    if (!FRESH && cur && st.note === MIRROR_VERSION && st.lastEdited === f.updated) { unchanged++; continue; }
     // A refresh replays from where Stoke has the issue; an earlier mirror's snapshot (not replayed) is imported afresh.
-    const refresh = cur && st.note === MIRROR_VERSION;
+    const refresh = !FRESH && cur && st.note === MIRROR_VERSION;
+    if (cur && !refresh && changedInStoke.has(f.taskId)) { diverged.push(`${f.key}: ${changedInStoke.get(f.taskId)} (not re-imported)`); continue; }
     if (refresh) {
       const why = await divergedSince(f.taskId, st.lastEdited ?? cur.meta.lastUpdated);
       if (why) { diverged.push(`${f.key}: ${why}`); continue; }
     }
     const plan = planIssue(pl, f, refresh ? { from: taskToIssue(cur), since: st.lastEdited } : {});
     plan.problems.forEach(note);
-    jobs.push({ project: p, pl, f, plan, from: refresh ? cur : undefined, space: spaceOf(f), rank: byNum(f.key) });
+    jobs.push({ project: p, pl, f, plan, from: refresh ? cur : undefined, space: spaceOf(f), rank: byNum(f.key), replace: Boolean(cur && !refresh && !FRESH) });
   }
 }
 console.log(`${jobs.length} issues to write, ${unchanged} unchanged, ${diverged.length} changed in Stoke since their import (left alone), ${newPeople.size} new accounts; planned in ${Date.now() - t0} ms`);
@@ -337,6 +377,12 @@ async function bulk() {
     if (!sim.task) continue;
     batchIds.push(j.f.taskId);
     const own = new Set([...writtenIds, j.f.taskId]);
+    // A re-import: the earlier history goes in the same transaction (deletes are done before writes).
+    if (j.replace) {
+      batch.push({ __delete: `QuestionnaireResponse?subject=Task/${j.f.taskId}` }, { __delete: `Provenance?target=Task/${j.f.taskId}` });
+      for (const c of j.f.comments) batch.push({ __delete: `Provenance?target=Communication/${c.id}` });
+      replaced++; replacedTotal++;
+    }
     // HAPI checks every reference: a link or a duplicate's record naming an issue written later goes in again at the end.
     const res = [sim.task, ...sim.resources];
     const pending = res.filter((r) => r.resourceType !== "Provenance" && refsIn(r).some((id) => !own.has(id)));
@@ -347,9 +393,11 @@ async function bulk() {
     }
     if (batch.length >= 100) await flush();
     if (++n % 5000 === 0) console.log(`  ${n} issues planned and sent (${Math.round((Date.now() - t1) / 1000)} s)`);
+    if (replaced >= EXPUNGE_EVERY) { await flush(); await Promise.all(inflight); await expungeDeleted(); replaced = 0; }
   }
   await flush();
   await Promise.all(inflight);
+  if (replacedTotal) await expungeDeleted();
   // Every Task of the run is written now: the resources held back go in whole. A reference HAPI still
   // cannot resolve (an issue deleted meanwhile) is dropped from that one resource, never failing the rest.
   for (let i = 0; i < later.length; i += 100) {
@@ -366,6 +414,13 @@ async function bulk() {
     }
   }
   if (later.length) console.log(`  ${later.length} resources written again with links to issues written after them`);
+}
+/** Remove deleted resources for good (the old histories of re-imported issues), so the database does not keep them. */
+async function expungeDeleted() {
+  if (DRY) return;
+  for (const type of ["QuestionnaireResponse", "Provenance"]) {
+    await fhir("POST", `${type}/$expunge`, { resourceType: "Parameters", parameter: [{ name: "expungeDeletedResources", valueBoolean: true }, { name: "limit", valueInteger: 1000000 }] });
+  }
 }
 /** A resource without the references HAPI cannot resolve yet (issue links, a duplicate's answer). */
 function stripRefs(r: any, have: Set<string>, final = false) {

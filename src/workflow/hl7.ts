@@ -79,6 +79,8 @@ export const FHIR_RESOLUTIONS: TrackerResolution[] = [
   res("Persuasive", "completed"), res("Persuasive with Modification", "completed"), res("Not Persuasive with Modification", "completed"),
   res("Not Persuasive", "cancelled"), res("Considered - Question answered", "completed"), res("Considered - No action required", "completed"),
   res("Considered for Future Use", "cancelled"), res("Retracted", "cancelled"), res("Duplicate", "cancelled"),
+  // Older dispositions still on issues (Jira's histories: Not Related on 53, Won't Do on 4).
+  res("Not Related", "cancelled"), res("Won't Do", "cancelled"),
 ];
 const CHANGE = ["persuasive", "persuasive-with-modification", "not-persuasive-with-modification"];
 const NO_CHANGE = ["not-persuasive", "considered-question-answered", "considered-no-action-required"];
@@ -142,9 +144,18 @@ const fhirTransitions = [
   T("request-input", "Request input", ["submitted", "triaged"], "waiting-for-input", "members", [item("note", "What input is needed, from whom?", "text", { required: true })],
     { description: "Waiting for Input: Jira sends the submitter reminders." }),
   T("provide-input", "Provide requested information", ["waiting-for-input"], "triaged", "anyone", [item("note", "The information", "text", { required: true })]),
-  T("propose", "Propose disposition", OPEN, "triaged", "anyone", [...dispositionItems([...CHANGE, ...NO_CHANGE, "considered-for-future-use"], true), noteItem()],
+  // 210 issues went from Waiting for Input back to Submitted.
+  T("back-to-submitted", "Back to Submitted", ["waiting-for-input"], "submitted", "anyone", [noteItem()]),
+  // Any disposition may be proposed, Duplicate and Retracted included (105 and 78 issues were so marked while Triaged).
+  T("propose", "Propose disposition", OPEN, "triaged", "anyone", [...dispositionItems(FHIR_RESOLUTIONS.map((r) => r.code), true), noteItem()],
     { description: "Candidate resolution information without resolving or voting, for the work group to review." }),
-  T("resolve-change", "Resolve: change required", OPEN, "resolved-change-required", "members", [...dispositionItems(CHANGE, true), ...voteItems(), noteItem()],
+  // Jira's histories: a disposition proposed while still Submitted (482 + 235 + 62 …) or Waiting for Input, without moving it.
+  T("propose-submitted", "Propose disposition", ["submitted"], "submitted", "anyone", [...dispositionItems(FHIR_RESOLUTIONS.map((r) => r.code), true), noteItem()],
+    { title: "Propose disposition (stays Submitted)" }),
+  T("propose-waiting", "Propose disposition", ["waiting-for-input"], "waiting-for-input", "anyone", [...dispositionItems(FHIR_RESOLUTIONS.map((r) => r.code), true), noteItem()],
+    { title: "Propose disposition (stays Waiting for Input)" }),
+  // Also straight from a no-change, duplicate or deferred disposition (59, 22, 20 in the histories).
+  T("resolve-change", "Resolve: change required", [...OPEN, "resolved-no-change", "duplicate", "deferred"], "resolved-change-required", "members", [...dispositionItems(CHANGE, true), ...voteItems(), noteItem()],
     { title: "Resolve (change required)", description: "Persuasive, Persuasive with Modification or Not Persuasive with Modification, as voted. Technical corrections may be approved without a vote." }),
   T("resolve-no-change", "Resolve: no change", OPEN, "resolved-no-change", "members", [...dispositionItems(NO_CHANGE_ALL, false), ...voteItems(), noteItem()],
     { title: "Resolve (no change)" }),
@@ -159,11 +170,22 @@ const fhirTransitions = [
     item("resolution", "Resolution", "choice", { fills: "Task.statusReason", options: options(FHIR_RESOLUTIONS.map((r) => r.code)), initial: "%issue.statusReason.coding.code | 'duplicate'" }),
     noteItem(),
   ]),
+  // A duplicate's or a published issue's disposition corrected without reopening (Jira: 280 duplicates, 82 published).
+  T("duplicate-resolution", "Change resolution", ["duplicate"], "duplicate", "members", [
+    item("resolution", "Resolution", "choice", { fills: "Task.statusReason", options: options(FHIR_RESOLUTIONS.map((r) => r.code)), initial: "%issue.statusReason.coding.code" }), noteItem(),
+  ]),
+  T("published-resolution", "Change resolution", ["published"], "published", "members", [
+    item("resolution", "Resolution", "choice", { required: true, fills: "Task.statusReason", options: options(FHIR_RESOLUTIONS.map((r) => r.code)), initial: "%issue.statusReason.coding.code" }), noteItem(),
+  ]),
   T("withdraw", "Withdraw", OPEN, "resolved-no-change", "anyone", [item("note", "Why withdraw?", "text")], { resolution: "retracted", description: "The submitter retracts the issue (Resolved - No Change, Retracted)." }),
-  T("apply", "Apply", ["resolved-change-required"], "applied", "anyone", [
+  // Applied straight from Triaged (1,612: a disposition proposed, then applied) and again from Published (4).
+  T("apply", "Apply", ["resolved-change-required", "triaged", "published"], "applied", "anyone", [
     fieldItem(F.appliedforversion, { required: true }), item("note", "Where (commit, page)", "text"),
   ], { description: "The approved change is made in the specification source." }),
   T("publish", "Publish", ["applied"], "published", "members", [fieldItem(F.appliedforversion, { readOnly: true }), noteItem()]),
+  // Applied (576) or Published (23) back to Resolved - change required: the change is not (fully) in, the disposition stands.
+  // Also from a no-change, deferred or duplicate disposition left as it was (about 70 issues in the histories; the rest re-disposed with Resolve).
+  T("unapply", "Back to change required", ["applied", "published", "resolved-no-change", "deferred", "duplicate"], "resolved-change-required", "members", [item("note", "What is still to do?", "text")]),
   T("reopen", "Reopen", RESOLVED, "triaged", "members", [
     item("note", "Why reopen?", "text", { required: true, help: "Reopening needs a motion of the work group (and enough people on the call)." }),
     item("motion", "Motion to reopen", "string", { help: "As minuted, e.g. Grahame Grieve / Yunwei Wang: 16-0-1." }),
@@ -181,39 +203,108 @@ export const FHIR_FEEDBACK: Template = {
   fieldSet: HL7_FIELDS,
 };
 
-// ---------- HTA and UTG (UP): states from the snapshot, moves between any two states ----------
-// Neither project's workflow is documented in the sources we have, and the snapshot has no history:
-// every state can move to every other ("Move to <state>"), done states with their resolution.
-function mirrorOnly(key: string, name: string, project: string, states: WorkflowState[], resolutions: TrackerResolution[], types: TrackerType[], description: string): Template {
+// ---------- HTA, UTG (UP) and PSS: the graphs HL7 Jira's change histories show ----------
+// Mined from the December 2026 export (jira/export-history.ts: every issue's changelog): each move
+// between two states that happened, with how often ([from, to, count]; self-moves, which are field
+// edits, left out). A transition per target state, from every state an issue actually came from;
+// names from Jira's own transition buttons where the export saw them (PSS), plain otherwise.
+type Edge = [string, string, number];
+function observed(key: string, name: string, project: string, o: {
+  states: WorkflowState[]; resolutions: TrackerResolution[]; types: TrackerType[]; description: string;
+  /** Create transitions: the state each kind of issue starts in (the first is the default). */
+  creates: { code: string; name: string; to: string }[];
+  edges: Edge[]; names: Record<string, string>;
+}): Template {
   const w = { id: `workflow-${key}`, key, name };
+  const code = (n: string) => slug(n);
+  const createItems = [
+    item("summary", "Summary", "string", { required: true, fills: "Task.description", initial: "%issue.description" }),
+    item("type", "Type", "choice", { fills: "Task.code", options: o.types.map((t) => ({ code: t.code, display: t.name })), initial: `%issue.code.coding.code | '${o.types[0].code}'` }),
+    fieldItem(F.workgroup), item("description", "Description", "text", { fills: "Task.note", initial: "%issue.note.text" }),
+  ];
+  const targets = [...new Set(o.edges.map(([, to]) => code(to)))];
+  // Every step may set, change or clear the resolution, as Jira's do (reopening clears it; a few set it on
+  // the way, e.g. Sent For Implementation with Persuasive); it is pre-filled with the issue's.
+  const resolutionItem = () => item("resolution", "Resolution", "choice", { fills: "Task.statusReason", options: o.resolutions.map((r) => ({ code: r.code, display: r.name })), initial: "%issue.statusReason.coding.code" });
   const ts = [
-    { code: "create", name: "Create", from: [] as string[], to: states[0].code, who: "anyone" as const, items: [
-      item("summary", "Summary", "string", { required: true, fills: "Task.description", initial: "%issue.description" }),
-      item("type", "Type", "choice", { fills: "Task.code", options: types.map((t) => ({ code: t.code, display: t.name })), initial: `%issue.code.coding.code | '${types[0].code}'` }),
-      fieldItem(F.workgroup), item("description", "Description", "text", { fills: "Task.note", initial: "%issue.note.text" }),
-    ] },
-    ...states.map((s) => ({
-      code: `to-${s.code}`.slice(0, 60), name: `Move to ${s.name}`, from: ["*"], to: s.code, who: "members" as const,
-      items: s.category === "done"
-        ? [item("resolution", "Resolution", "choice", { fills: "Task.statusReason", options: resolutions.map((r) => ({ code: r.code, display: r.name })), initial: "%issue.statusReason.coding.code" }), noteItem()]
-        : [noteItem()],
-    })),
+    ...o.creates.map((c) => ({ code: c.code, name: c.name, from: [] as string[], to: code(c.to), who: "anyone" as const, items: createItems })),
+    ...targets.map((to) => {
+      const s = o.states.find((x) => x.code === to)!;
+      const from = [...new Set(o.edges.filter(([f, t]) => code(t) === to && code(f) !== to).map(([f]) => code(f)))];
+      return {
+        code: `to-${to}`.slice(0, 60), name: o.names[to] ?? `Move to ${s.name}`, from, to, who: "members" as const, items: [resolutionItem(), noteItem()],
+      };
+    }),
+    // Resolved items whose resolution was set or changed afterwards, without moving (UP: 63 Proposal Implemented, 43 Change Not Needed).
+    ...o.states.filter((s) => s.category === "done").map((s) => ({ code: `resolution-${s.code}`.slice(0, 60), name: "Change resolution", from: [s.code], to: s.code, who: "members" as const, items: [resolutionItem(), noteItem()] })),
   ];
   return {
-    workflow: { ...w, source: `${JIRA}/projects/${project}`, description, states, resolutions, types, locked: [], transitions: ts.map(({ items: _i, ...t }) => ({ ...t, form: formUrl(key, t.code) })) },
+    workflow: { ...w, source: `${JIRA}/projects/${project}`, description: o.description, states: o.states, resolutions: o.resolutions, types: o.types, locked: [], transitions: ts.map(({ items: _i, ...t }) => ({ ...t, form: formUrl(key, t.code) })) },
     forms: ts.map((t) => transitionForm(w, t.code, t.name, t.items)),
     fieldSet: HL7_FIELDS,
   };
 }
 const any = (name: string, category: WorkflowState["category"]) => ({ code: slug(name), name, category, taskStatus: category === "done" ? "completed" : category === "new" ? "ready" : "in-progress", column: name } as WorkflowState);
-export const HTA: Template = mirrorOnly("hta", "HL7 Terminology Authority", "HTA",
-  [any("Submitted", "indeterminate"), any("In Progress", "indeterminate"), any("Ready for Review", "indeterminate"), any("Complete", "done"), any("Closed", "done"), any("Deferred", "done"), any("Withdrawn", "done")],
-  [res("Done", "completed"), res("Won't Do", "cancelled"), res("Duplicate", "cancelled"), res("Persuasive", "completed"), res("Persuasive with Modification", "completed"), res("Considered - Question answered", "completed")],
-  ["Task", "New Feature", "Bug"].map((name) => ({ code: slug(name), name, pickable: true })),
-  "HL7 Jira's HTA workflow: Submitted, In Progress, Ready for Review, then Complete, Closed, Deferred or Withdrawn. Undocumented in the sources: any state may move to any other.");
-export const UTG: Template = mirrorOnly("utg-proposal", "UTG proposal", "UP",
-  [any("Environment Setup", "new"), any("QC Review", "new"), any("Proposal Draft", "indeterminate"), any("Submitted", "indeterminate"), any("Content Check", "indeterminate"), any("Consensus Review", "indeterminate"),
-    any("Waiting for Input", "indeterminate"), any("Tabled", "indeterminate"), any("Sent For Implementation", "indeterminate"), any("Proposal Implemented", "done"), any("Change Not Needed", "done"), any("Withdrawn", "done")],
-  [res("Done", "completed"), res("Won't Do", "cancelled"), res("Retracted", "cancelled"), res("Duplicate", "cancelled"), ...FHIR_RESOLUTIONS.filter((r) => ["persuasive", "persuasive-with-modification", "not-persuasive"].includes(r.code))],
-  ["Change Request", "Pro Forma"].map((name) => ({ code: slug(name), name, pickable: true })),
-  "HL7 Jira's UTG proposal workflow (UP): drafting, environment setup and checks, consensus review, implementation. Undocumented in the sources: any state may move to any other.");
+
+export const HTA: Template = observed("hta", "HL7 Terminology Authority", "HTA", {
+  states: [any("Submitted", "indeterminate"), any("Triaged", "indeterminate"), any("Waiting for Input", "indeterminate"), any("In Progress", "indeterminate"), any("Ready for Review", "indeterminate"),
+    any("Resolved - change required", "indeterminate"), any("Complete", "done"), any("Closed", "done"), any("Deferred", "done"), any("Withdrawn", "done")],
+  resolutions: [res("Done", "completed"), res("Won't Do", "cancelled"), res("Duplicate", "cancelled"), res("Persuasive", "completed"), res("Persuasive with Modification", "completed"), res("Considered - Question answered", "completed")],
+  types: ["Task", "New Feature", "Bug"].map((name) => ({ code: slug(name), name, pickable: true })),
+  description: "HL7 Jira's HTA workflow, as its change histories show it: Submitted, triaged or started, Ready for Review, then Complete (most), Closed, Deferred or Withdrawn; closed and withdrawn items are sometimes picked up again.",
+  creates: [{ code: "create", name: "Create", to: "Submitted" }],
+  names: { "in-progress": "Start", triaged: "Triage", "ready-for-review": "Ready for review", complete: "Complete", closed: "Close", withdrawn: "Withdraw", deferred: "Defer", "waiting-for-input": "Request input", submitted: "Back to Submitted", "resolved-change-required": "Resolve: change required" },
+  edges: [
+    ["Submitted", "In Progress", 96], ["Ready for Review", "Complete", 76], ["In Progress", "Ready for Review", 75], ["Triaged", "Ready for Review", 29], ["Submitted", "Triaged", 14],
+    ["In Progress", "Withdrawn", 6], ["Ready for Review", "Closed", 5], ["Triaged", "Waiting for Input", 5], ["Closed", "In Progress", 3], ["Waiting for Input", "Ready for Review", 3],
+    ["Resolved - change required", "Triaged", 3], ["Waiting for Input", "Triaged", 2], ["Triaged", "Resolved - change required", 2], ["Ready for Review", "Deferred", 1], ["Triaged", "In Progress", 1],
+    ["Submitted", "Deferred", 1], ["Withdrawn", "Submitted", 1], ["In Progress", "Deferred", 1], ["Deferred", "In Progress", 1],
+  ],
+});
+
+export const UTG: Template = observed("utg-proposal", "UTG proposal", "UP", {
+  states: [any("Environment Setup", "new"), any("QC Review", "new"), any("Proposal Draft", "indeterminate"), any("Submitted", "indeterminate"), any("Triaged", "indeterminate"), any("Content Check", "indeterminate"),
+    any("Consensus Review", "indeterminate"), any("Meeting Needed", "indeterminate"), any("Waiting for Input", "indeterminate"), any("Tabled", "indeterminate"), any("Sent For Implementation", "indeterminate"),
+    any("Queued for Next Implementation", "indeterminate"), any("Proposal Implemented", "done"), any("Change Not Needed", "done"), any("Withdrawn", "done")],
+  resolutions: [res("Done", "completed"), res("Won't Do", "cancelled"), res("Retracted", "cancelled"), res("Duplicate", "cancelled"), ...FHIR_RESOLUTIONS.filter((r) => ["persuasive", "not-persuasive", "considered-no-action-required", "considered-for-future-use"].includes(r.code))],
+  types: ["Change Request", "Pro Forma"].map((name) => ({ code: slug(name), name, pickable: true })),
+  description: "HL7 Jira's UTG proposal workflow (UP), as its change histories show it: environment setup, drafting, submission, content check, consensus review (or QC review), implementation; proposals go back to drafting from most steps, and can be withdrawn or found not needed.",
+  creates: [{ code: "create", name: "Create", to: "Environment Setup" }],
+  names: { "proposal-draft": "Back to drafting", submitted: "Submit", "content-check": "Content check", "consensus-review": "Consensus review", "qc-review": "QC review", "sent-for-implementation": "Send for implementation",
+    "queued-for-next-implementation": "Queue for implementation", "proposal-implemented": "Implemented", withdrawn: "Withdraw", "change-not-needed": "Change not needed", "waiting-for-input": "Request input", tabled: "Table", triaged: "Triage", "meeting-needed": "Meeting needed" },
+  edges: [
+    ["Proposal Draft", "Submitted", 702], ["Submitted", "Content Check", 508], ["Environment Setup", "Proposal Draft", 500], ["Sent For Implementation", "Queued for Next Implementation", 303],
+    ["Queued for Next Implementation", "Proposal Implemented", 302], ["Content Check", "Consensus Review", 281], ["Content Check", "QC Review", 212], ["QC Review", "Sent For Implementation", 195],
+    ["Submitted", "Proposal Draft", 185], ["Consensus Review", "Sent For Implementation", 176], ["Consensus Review", "Proposal Draft", 83], ["Sent For Implementation", "Proposal Implemented", 67],
+    ["Content Check", "Proposal Draft", 62], ["Proposal Draft", "Withdrawn", 55], ["Environment Setup", "Waiting for Input", 42], ["Waiting for Input", "Proposal Draft", 24], ["Waiting for Input", "Change Not Needed", 23],
+    ["Environment Setup", "Change Not Needed", 20], ["QC Review", "Content Check", 17], ["Proposal Draft", "Waiting for Input", 16], ["Consensus Review", "Tabled", 15], ["Content Check", "Sent For Implementation", 14],
+    ["Triaged", "Content Check", 14], ["Tabled", "Consensus Review", 13], ["Consensus Review", "Withdrawn", 13], ["Proposal Draft", "Content Check", 13], ["Consensus Review", "Content Check", 13],
+    ["Sent For Implementation", "Consensus Review", 7], ["Proposal Draft", "Change Not Needed", 5], ["Submitted", "Consensus Review", 4], ["Submitted", "Triaged", 4], ["Content Check", "Change Not Needed", 4],
+    ["Change Not Needed", "Content Check", 4], ["Environment Setup", "Content Check", 2], ["Sent For Implementation", "Content Check", 2], ["Environment Setup", "Consensus Review", 2], ["Triaged", "Waiting for Input", 1],
+    ["Consensus Review", "Meeting Needed", 1], ["Meeting Needed", "Withdrawn", 1], ["Sent For Implementation", "Waiting for Input", 1], ["Withdrawn", "Change Not Needed", 1], ["Submitted", "Change Not Needed", 1],
+    ["Change Not Needed", "Waiting for Input", 1], ["Sent For Implementation", "Change Not Needed", 1], ["Tabled", "Proposal Draft", 1],
+  ],
+});
+
+export const PSS: Template = observed("pss", "Project Scope Statement", "PSS", {
+  states: [any("Draft", "new"), any("QC Review", "new"), any("In Review", "indeterminate"), any("Triage", "indeterminate"), any("TSC Exec", "indeterminate"), any("WG Final Check", "indeterminate"),
+    any("WG Approval", "indeterminate"), any("Consensus-Review", "indeterminate"), any("TSC Review", "indeterminate"), any("Review", "indeterminate"),
+    any("Accepted", "done"), any("Approved", "done"), any("Agreed", "done"), any("Disagreed", "done"), any("Opted-Out", "done"), any("Done", "done"), any("Rejected", "done"), any("Archive", "done")],
+  resolutions: [res("Done", "completed"), res("Won't Do", "cancelled"), res("Retracted", "cancelled")],
+  types: ["Project Scope Statement", "Project Proposal", "PSS Approval", "Normative Notification"].map((name) => ({ code: slug(name), name, pickable: true })),
+  description: "HL7 Jira's PSS workflow, as its change histories show it. A project scope statement goes from Draft through QC Review (or straight to WG Approval), consensus review and TSC Review to Approved; earlier ones through In Review, Triage and TSC Exec to Accepted. Each work group's sign-off is a PSS Approval item: Review, then Agreed, Disagreed, Opted-Out or Done.",
+  creates: [{ code: "create", name: "Create", to: "Draft" }, { code: "create-review", name: "Ask a work group to review", to: "Review" }],
+  names: { "qc-review": "Submit", review: "Ready for review", agreed: "Agree", disagreed: "Disagree", "opted-out": "Opt out", approved: "Approve", rejected: "Reject", "in-review": "Edit", accepted: "Accept",
+    "wg-approval": "WG approval", "consensus-review": "Consensus review", "tsc-review": "TSC review", "tsc-exec": "TSC Exec", triage: "Triage", draft: "Back to draft", done: "Done", archive: "Archive", "wg-final-check": "WG final check" },
+  edges: [
+    ["Review", "Agreed", 1007], ["Consensus-Review", "TSC Review", 251], ["In Review", "Triage", 229], ["Draft", "QC Review", 221], ["QC Review", "In Review", 218], ["Triage", "Accepted", 216],
+    ["Draft", "WG Approval", 215], ["WG Approval", "Consensus-Review", 182], ["TSC Review", "Approved", 180], ["TSC Review", "Consensus-Review", 61], ["Agreed", "Review", 52], ["Review", "Done", 32],
+    ["Review", "Disagreed", 32], ["Disagreed", "Review", 30], ["Review", "Opted-Out", 25], ["WG Approval", "Draft", 19], ["Draft", "Approved", 13], ["WG Approval", "QC Review", 12], ["Draft", "Archive", 11],
+    ["Draft", "In Review", 10], ["WG Approval", "Approved", 10], ["QC Review", "Consensus-Review", 9], ["Approved", "Draft", 8], ["Approved", "Consensus-Review", 7], ["In Review", "TSC Exec", 6],
+    ["Triage", "TSC Exec", 6], ["TSC Review", "Agreed", 6], ["Agreed", "Approved", 6], ["Approved", "WG Approval", 6], ["Triage", "In Review", 5], ["TSC Exec", "In Review", 4], ["In Review", "QC Review", 4],
+    ["Consensus-Review", "WG Approval", 4], ["Disagreed", "Agreed", 4], ["Consensus-Review", "Draft", 4], ["Draft", "Consensus-Review", 3], ["TSC Exec", "Approved", 2], ["Approved", "In Review", 2],
+    ["Triage", "WG Final Check", 2], ["WG Final Check", "In Review", 2], ["TSC Exec", "Rejected", 2], ["Rejected", "Disagreed", 2], ["In Review", "Draft", 2], ["TSC Exec", "Accepted", 2],
+    ["TSC Exec", "Disagreed", 2], ["Approved", "TSC Review", 2], ["Consensus-Review", "Approved", 2], ["Agreed", "Disagreed", 2], ["Accepted", "In Review", 1], ["Archive", "Draft", 1],
+    ["QC Review", "WG Approval", 1], ["TSC Review", "Draft", 1], ["QC Review", "Approved", 1],
+  ],
+});
