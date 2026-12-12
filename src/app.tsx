@@ -348,7 +348,7 @@ function SiteFooter() {
   return (
     <footer className="site-footer small muted">
       {fhir && <><Link to="/fhir" className="fhir-link"><Icon name="fhir" size={12} /> FHIR</Link> <span aria-hidden>·</span> <Link to="/about">How it works</Link> <span aria-hidden>·</span></>}
-      <span className="row-inline"><Icon name="agent" size={12} /> <a href="/llms.txt">llms.txt</a> for agents</span> <span aria-hidden>·</span> Press <kbd>?</kbd> for keyboard shortcuts
+      <span className="row-inline"><Icon name="agent" size={12} /> <a href="/llms.txt">llms.txt</a> for agents</span> <span aria-hidden>·</span> <span>Press <kbd>?</kbd> for keyboard shortcuts</span>
     </footer>
   );
 }
