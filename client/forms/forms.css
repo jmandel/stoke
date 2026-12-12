@@ -1,0 +1,172 @@
+.fm {
+  margin: 0 auto;
+  padding: clamp(16px, 3vw, 40px);
+  max-width: 850px;
+  overflow-wrap: anywhere;
+}
+.fm h1 {
+  margin: 12px 0;
+  font-size: 30px;
+}
+.fm h2 {
+  margin: 16px 0 8px;
+}
+.fm-line,
+.fm-row,
+.fm-tools,
+.fm-check,
+.fm-select,
+.fm-tabs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fm-line {
+  justify-content: space-between;
+  margin: 12px 0;
+}
+.fm-line > a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.fm-tools {
+  gap: 6px;
+}
+.fm-check {
+  font-size: 13px;
+  margin: 9px 0;
+  cursor: pointer;
+}
+.fm-check input {
+  accent-color: var(--accent);
+}
+.fm-row {
+  border-top: 1px solid var(--line);
+  padding: 12px 4px;
+  color: var(--ink);
+}
+.fm-row div,
+.fm-select,
+.fm-settings .fm-field:first-child {
+  flex: 1;
+  min-width: 120px;
+}
+.fm small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.fm summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 550;
+  margin: 12px 0;
+}
+.fm-field {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 550;
+  margin: 12px 0;
+}
+.fm-field .input {
+  font-weight: 400;
+  resize: vertical;
+  width: 100%;
+  max-width: 100%;
+}
+.fm-line .input,
+.fm-tools > .input {
+  width: auto;
+  max-width: 100%;
+}
+.fm-line .fm-field {
+  margin: 0;
+}
+.fm-tabs {
+  border-bottom: 1px solid var(--line);
+  gap: 20px;
+  margin: 20px 0;
+}
+.fm-tabs a {
+  padding-bottom: 8px;
+  color: var(--muted);
+  font-weight: 550;
+}
+.fm-tabs [aria-current] {
+  border-bottom: 2px solid var(--accent);
+  color: var(--accent);
+}
+.fm-item {
+  border: 1px solid var(--line);
+  margin: 8px 0;
+  border-radius: 6px;
+  padding: 10px 14px;
+}
+.fm-item.chosen {
+  border-color: var(--accent);
+}
+.fm-select {
+  justify-content: flex-start;
+  text-align: left;
+  font-weight: 550;
+}
+.fm-select .mono {
+  color: var(--muted);
+  font-size: 12px;
+}
+.fm-settings {
+  border-top: 1px solid var(--line);
+  margin: 8px 0 0;
+}
+.fm-settings .fm-tools {
+  gap: 16px;
+}
+.fm-settings details p {
+  font-size: 12px;
+  color: var(--muted);
+}
+.fm footer {
+  justify-content: flex-end;
+  padding: 14px 0;
+  margin: 14px 0 0;
+  border-top: 1px solid var(--line);
+}
+.fm [role="alert"] {
+  color: color-mix(in srgb, var(--ink) 30%, var(--flame));
+}
+.fm-notice {
+  padding: 14px;
+  background: var(--wash);
+  margin: 15px 0;
+  font-size: 13px;
+  border-left: 3px solid var(--accent);
+}
+.fm-read {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+  white-space: pre-line;
+}
+.fm-grid {
+  overflow: auto;
+  max-width: 100%;
+}
+.fm table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+}
+.fm th,
+.fm td {
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  padding: 10px;
+  min-width: 126px;
+  vertical-align: top;
+}
+.fm th {
+  background: var(--wash);
+}

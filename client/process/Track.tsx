@@ -123,7 +123,12 @@ function Roster({ page, event }: { page: Page; event: string }) {
   async function save(qr: QuestionnaireResponse) {
     if (!me || (existing && existing.author?.reference !== "Practitioner/" + me))
       throw Error("Use the account that signed up.");
-    const body = { ...qr, subject: { reference: subject }, author: { reference: "Practitioner/" + me } };
+    const body = {
+      ...qr,
+      ...(existing ? { status: "amended" } : {}),
+      subject: { reference: subject },
+      author: { reference: "Practitioner/" + me },
+    };
     await write(
       existing ? "PUT" : "POST",
       "QuestionnaireResponse" + (existing ? "/" + existing.id : ""),
