@@ -28,6 +28,7 @@ const toggleAside = (view: EditorView) => {
 };
 /** The editor page's Side column button asks the editor on screen to toggle (src/wiki/pages.tsx). */
 export const TOGGLE_ASIDE_EVENT = "stoke:toggle-aside";
+import { keepScrollOnRemoteChanges } from "./keepScroll";
 
 const theme = EditorView.theme({
   "&": { fontSize: "15px", color: "var(--text)", border: "1px solid var(--border-strong)", borderRadius: "4px", background: "var(--bg)", height: "100%" },
@@ -114,6 +115,7 @@ export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, 
       pasteImages(files, fromClipboard, context.current!, images(view));
       return true;
     };
+    let made: EditorView | null = null;
     const v = new EditorView({
       parent: host.current!,
       state: EditorState.create({
@@ -138,6 +140,7 @@ export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, 
             },
           }),
           yCollab(ytext, awareness, { undoManager }),
+          keepScrollOnRemoteChanges(() => made),
           ...pageAssist(() => vocabRef.current),
           EditorView.updateListener.of((u) => updateCb.current?.(u)),
         ],
@@ -145,6 +148,7 @@ export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, 
     });
     const onToggle = () => toggleAside(v);
     window.addEventListener(TOGGLE_ASIDE_EVENT, onToggle);
+    made = v;
     viewCb.current?.(v);
     return () => { viewCb.current?.(null); window.removeEventListener(TOGGLE_ASIDE_EVENT, onToggle); v.destroy(); undoManager.destroy(); };
   }, [ytext, awareness]);
