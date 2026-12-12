@@ -417,6 +417,8 @@ export function stampTask(r: any, who: string, time: string, creating: boolean) 
 
 export interface Simulated { task: any; resources: any[]; problems: string[]; result?: Issue }
 export interface SimContext { spaceId: string; trackerId: string; names: (id: string) => string; issueIdOf: (key: string) => string | undefined; rank: number }
+/** Who writes an edit that only marks the import done (no field changed): the import's own account. */
+export const IMPORTER = { id: "jira-import", name: "HL7 Jira import" };
 
 /** The response a step sends, as the replay sends it. */
 export function responseOf(pl: Planner, step: Step): QuestionnaireResponse {
@@ -428,8 +430,28 @@ export function draftTaskOf(f: Facts, ctx: Pick<SimContext, "rank">, today: stri
   return {
     resourceType: "Task", status: "draft", intent: "order", priority: f.priority,
     identifier: [{ system: "https://stoke.exe.xyz/fhir/sid/source-url", value: f.source }],
-    extension: [{ url: EXT.rank, valueDecimal: ctx.rank }, importSourceExt({ url: f.source, title: f.key, lastEdited: f.updated, imported: today, note: MIRROR_VERSION })],
+    // Stamped as still replaying until its last step (the edit) stamps it done: a run that stops halfway imports it again.
+    extension: [{ url: EXT.rank, valueDecimal: ctx.rank }, stampExt(f, today, `${MIRROR_VERSION} (replaying)`)],
   };
+}
+/** The import stamp: Jira's updated time and the mirror version (what a refresh compares). */
+export const stampExt = (f: Facts, today: string, note = MIRROR_VERSION) => importSourceExt({ url: f.source, title: f.key, lastEdited: f.updated, imported: today, note });
+const stampOf = (task: any) => {
+  const e = (task?.extension || []).find((x: any) => x.url === stampExt({ source: "", key: "", updated: "" } as any, "").url);
+  const v = (u: string) => e?.extension?.find((x: any) => x.url === u);
+  return { lastEdited: v("last-edited")?.valueDateTime, note: v("note")?.valueString };
+};
+/** Is the issue stamped as fully imported at Jira's current version? */
+export const stampDone = (task: any, f: Facts) => { const s = stampOf(task); return s.note === MIRROR_VERSION && s.lastEdited === f.updated; };
+/** The Task with its import stamp marked done (the last step writes it). */
+export function withFinalStamp(task: any, f: Facts, today: string) {
+  const x = structuredClone(task);
+  const ext = stampExt(f, today);
+  const old = (x.extension || []).find((e: any) => e.url === ext.url);
+  const imported = old?.extension?.find((p: any) => p.url === "imported")?.valueDate;
+  if (imported) ext.extension = ext.extension.map((p: any) => (p.url === "imported" ? { ...p, valueDate: imported } : p));
+  x.extension = [...(x.extension || []).filter((e: any) => e.url !== ext.url), ext];
+  return x;
 }
 
 /**
@@ -452,10 +474,12 @@ export function simulate(pl: Planner, plan: Plan, ctx: SimContext, today: string
     if (step.kind === "edit") {
       const i = taskToIssue(task);
       const e = { ...step.edit!, links: step.edit!.links.filter((l) => ctx.issueIdOf(l.target.replace(/^jira-/, "").toUpperCase())) };
-      if (!needsEdit(i, e)) continue;
-      const next = issueToTask({ ...i, ...editedIssue(i, e), raw: task }, tr);
-      task = stampTask(next, step.who, step.time, false);
-      out.push(provenanceOf([`Task/${f.taskId}`], step.time, step.who, { activity: "UPDATE" }));
+      const changes = needsEdit(i, e);
+      if (!changes && stampDone(task, f)) continue;
+      const who = changes ? step.who : IMPORTER.id;
+      const next = issueToTask({ ...i, ...editedIssue(i, e), raw: withFinalStamp(task, f, today) }, tr);
+      task = stampTask(next, who, step.time, false);
+      out.push(provenanceOf([`Task/${f.taskId}`], step.time, who, { activity: "UPDATE" }));
       continue;
     }
     const t = tr.transitions.find((x) => x.code === step.transition)!;

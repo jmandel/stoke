@@ -47,7 +47,7 @@ import { jiraToMarkdown } from "../src/port/jira";
 import { FHIR_FEEDBACK, HTA, UTG } from "../src/workflow/hl7";
 import type { Template } from "../src/workflow/templates";
 import {
-  JIRA, MIRROR_VERSION, Planner, draftTaskOf, isRestricted, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
+  IMPORTER, JIRA, MIRROR_VERSION, Planner, draftTaskOf, isRestricted, stampDone, withFinalStamp, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
   type Facts, type People, type Plan, type Simulated,
 } from "../src/workflow/replay";
 
@@ -187,6 +187,7 @@ const people: People = {
   },
   handle: (username: string) => personId.get(username.toLowerCase()) ?? `jira-${slug(username)}`,
 };
+if (!nameOf.has(IMPORTER.id)) { newPeople.set(IMPORTER.id, { resourceType: "Practitioner", id: IMPORTER.id, active: false, name: [{ text: IMPORTER.name }] }); nameOf.set(IMPORTER.id, IMPORTER.name); }
 if (!nameOf.has(UNKNOWN.id)) { newPeople.set(UNKNOWN.id, { resourceType: "Practitioner", id: UNKNOWN.id, active: false, name: [{ text: UNKNOWN.name }] }); nameOf.set(UNKNOWN.id, UNKNOWN.name); }
 const toMarkdown = (s: string | null | undefined) => jiraToMarkdown(s, { user: people.handle });
 
@@ -231,12 +232,15 @@ const problemCounts = new Map<string, number>();
 const note = (p: string) => { const k = p.replace(/\b[A-Z]+-\d+\b/g, "<key>"); problemCounts.set(k, (problemCounts.get(k) ?? 0) + 1); };
 interface Job { project: string; pl: Planner; f: Facts; plan: Plan; from?: any; space: any; rank: number }
 const jobs: Job[] = [];
+const dupDropped: string[] = [];
 const diverged: string[] = [];
 let unchanged = 0;
 for (const p of projects) {
   const pl = new Planner(TEMPLATE[p], `tracker-${p.toLowerCase()}`, p);
   for (const d of docs.get(p)!) {
     const f = factsOf(d, people, toMarkdown);
+    // A duplicate of an issue that is not mirrored keeps its state, without the link (counted below).
+    if (f.duplicateOf && !allKeys.has(f.duplicateOf)) { dupDropped.push(`${f.key} -> ${f.duplicateOf}`); f.duplicateOf = undefined; }
     const cur = serverTasks.get(f.taskId);
     const st = stampOf(cur);
     if (cur && st.note === MIRROR_VERSION && st.lastEdited === f.updated) { unchanged++; continue; }
@@ -281,7 +285,7 @@ await writeBatch(spaceWrites.map(({ meta: _m, ...g }) => g), "spaces that hold m
 // ---------- issues ----------
 const issueIdOf = (k: string) => (allKeys.has(k) ? taskIdOf(k) : undefined);
 // Links whose target is not mirrored: dropped, counted, keys to --dropped-links <file>.
-const droppedLinks = jobs.flatMap((j) => [...j.f.links.map((l) => l.key), ...(j.f.duplicateOf ? [j.f.duplicateOf] : [])].filter((k) => !allKeys.has(k)).map((k) => `${j.f.key} -> ${k}`));
+const droppedLinks = [...dupDropped, ...jobs.flatMap((j) => j.f.links.map((l) => l.key).filter((k) => !allKeys.has(k)).map((k) => `${j.f.key} -> ${k}`))];
 console.log(`${droppedLinks.length} links to issues that are not mirrored (another project, restricted, or gone) are left out`);
 if (opt("--dropped-links")) await Bun.write(opt("--dropped-links")!, droppedLinks.join("\n") + "\n");
 const endProblems = new Map<string, number>();
@@ -434,11 +438,12 @@ async function replay() {
         if (step.kind === "edit") {
           const i = taskToIssue(s.task);
           const e = { ...step.edit!, links: step.edit!.links.filter((l) => issueIdOf(l.target.replace(/^jira-/, "").toUpperCase())) };
-          if (!needsEdit(i, e)) continue;
+          const changes = needsEdit(i, e);
+          if (!changes && stampDone(s.task, j.f)) continue;
           const tr = j.pl.tracker;
-          const next = issueToTask({ ...i, ...editedIssue(i, e), raw: s.task }, tr);
+          const next = issueToTask({ ...i, ...editedIssue(i, e), raw: withFinalStamp(s.task, j.f, TODAY) }, tr);
           delete next.meta;
-          s.task = (await api("PUT", `Task/${j.f.taskId}`, step.who, step.time, next, `W/"${s.task.meta.versionId}"`)).body;
+          s.task = (await api("PUT", `Task/${j.f.taskId}`, changes ? step.who : IMPORTER.id, step.time, next, `W/"${s.task.meta.versionId}"`)).body;
           written++;
           continue;
         }
