@@ -367,3 +367,45 @@
     width: 100%;
   }
 }
+.pc-ballot {
+  flex: 1;
+  overflow: auto;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: clamp(16px, 2.5vw, 40px) max(clamp(16px, 2.5vw, 40px), calc((100% - 1130px) / 2));
+}
+.pc-ballot h1 {
+  font-size: 27px;
+  letter-spacing: -0.04em;
+  margin: 5px 0 0;
+}
+.pc-instructions {
+  padding: 16px;
+  background: var(--wash);
+  border-left: 3px solid var(--accent);
+}
+.pc-ballot .pc-guide {
+  color: var(--ink);
+}
+.pc-feedback {
+  display: flex;
+  flex: 1 1 300px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+}
+.pc-feedback span + span {
+  font-weight: 520;
+  color: var(--ink);
+}
+.pc-ballot > .pc-entry {
+  padding: 15px 0;
+}
+.pc-ballot summary {
+  padding: 6px 0;
+}
+.pc-status.changes,
+:is(.pc-screen, .pc-panel) [role="alert"] {
+  color: color-mix(in srgb, var(--flame) 75%, var(--ink));
+}

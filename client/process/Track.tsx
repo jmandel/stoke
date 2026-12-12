@@ -18,7 +18,8 @@ export function Track({ page }: { page: Page }) {
   return event?.startsWith("Composition/") ? <Roster key={page.id} page={page} event={event.slice(12)} /> : null;
 }
 function Event() {
-  const [show, toggle] = useState(false),
+  const me = useWorkspace((s) => s.me);
+  const [show, toggle] = useState(!!me && new URLSearchParams(location.search).has("propose")),
     [busy, wait] = useState(false),
     [error, fail] = useState("");
   const { data } = useData("event", async (signal) =>
@@ -50,7 +51,8 @@ function Event() {
         <button
           className="button primary small"
           onClick={async () => {
-            if (await identify()) toggle(!show);
+            if (me) toggle(!show);
+            else if (await identify()) go("/pages/" + EVENT + "?propose");
           }}
         >
           <Plus size={15} />
@@ -100,7 +102,7 @@ function Roster({ page, event }: { page: Page; event: string }) {
   const me = useWorkspace((s) => s.me),
     users = useWorkspace((s) => s.users);
   const [open, toggle] = useState(false),
-    [edit, setEdit] = useState<string>(""),
+    [edit, setEdit] = useState<string>(me && new URLSearchParams(location.search).has("join") ? "new" : ""),
     [role, setRole] = useState("");
   const subject = "Composition/" + page.id;
   const { data, error } = useData(page.id + "-" + page.versionId, async (signal) => {
@@ -161,7 +163,8 @@ function Roster({ page, event }: { page: Page; event: string }) {
         <button
           className="button primary small"
           onClick={async () => {
-            if (await identify()) setEdit("new");
+            if (me) setEdit("new");
+            else if (await identify()) go("/pages/" + page.id + "?join");
           }}
         >
           Sign up
