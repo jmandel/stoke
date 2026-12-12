@@ -1,6 +1,6 @@
 // Mirror HL7 Jira projects into Stoke as read-only trackers (docs/confluence-port.md, "Jira").
 //
-//   bun scripts/mirror-jira.ts <hapi-base> --db <jira-data.db> [--projects FHIR,PSS] [--dry-run] [--limit N]
+//   bun scripts/mirror-jira.ts <hapi-base> --db <jira-data.db> [--projects FHIR,PSS] [--dry-run] [--limit N] [--full]
 //   e.g. bun scripts/mirror-jira.ts http://localhost:18081/fhir --db ~/hobby/.agent-scratch/trackers/jira-data.db
 //
 // Reads the SQLite database Josh's fhir-community-search writes (`bun run jira:download`, table `issues`,
@@ -18,7 +18,11 @@
 //  - People: an existing account with the same name is reused (as the Confluence port does), else
 //    Practitioner jira-<username> (inactive, no sign-in).
 //  - Refresh: an issue is rewritten only when Jira's `updated` changed (kept in its import-source);
-//    an issue that left Jira gets the label removed-from-jira and is never deleted.
+//    an issue that left Jira gets the label removed-from-jira and is never deleted. A refresh reads from
+//    the server only the issues Jira changed since the newest one mirrored (Task.lastModified, less a
+//    day), by key; it reads the whole tracker only for its first run, after a MIRROR_VERSION change, when
+//    the counts say an issue left Jira, or with --full. (Reading all 50,000 FHIR issues kept one HAPI
+//    core busy for 80 s on the 2 vCPU clone and slowed every page while it ran.)
 //  - One Provenance per transaction (agent "HL7 Jira mirror"), naming every resource it wrote.
 import { Database } from "bun:sqlite";
 import { createHash } from "crypto";
@@ -36,6 +40,7 @@ const opt = (n: string) => (args.includes(n) ? args[args.indexOf(n) + 1] : undef
 const DB = opt("--db");
 const DRY = args.includes("--dry-run");
 const LIMIT = Number(opt("--limit") ?? 0);
+const FULL = args.includes("--full");
 if (!HAPI || HAPI.startsWith("--") || !DB) { console.error("usage: bun scripts/mirror-jira.ts <hapi-base> --db <jira-data.db> [--projects FHIR,PSS] [--dry-run] [--limit N]"); process.exit(2); }
 if (/stoke\.exe\.xyz/.test(HAPI)) throw new Error("Give HAPI itself (e.g. http://localhost:18081/fhir), never production");
 const JIRA = "https://jira.hl7.org";
@@ -288,12 +293,34 @@ const summary: string[] = [];
 const BATCH = 80;
 // What the server holds of every mirrored project (links cross projects: an HTA issue may point at FHIR).
 const onServerOf = new Map<string, any[]>();
+/** Projects read incrementally: every issue of theirs not read is on the server, unchanged. */
+const incremental = new Map<string, Set<string>>();
+const LEAN = "_elements=identifier,extension,label";
+const jiraTime = (s?: string) => Date.parse(String(s ?? "").replace(/([+-]\d\d)(\d\d)$/, "$1:$2"));
 for (const p of projects) {
   const id = `tracker-${p.toLowerCase()}`;
-  onServerOf.set(p, existingTrackers.has(id) ? await all(`Task?tracker=Basic/${id}&_count=1000&_elements=identifier,extension,label`) : []);
+  if (!existingTrackers.has(id)) { onServerOf.set(p, []); continue; }
+  const [newest] = FULL || LIMIT ? [] : (await fhir("GET", `Task?tracker=Basic/${id}&_sort=-modified&_count=1&${LEAN},lastModified`)).entry?.map((e: any) => e.resource) ?? [];
+  if (!newest || !stampOf(newest).endsWith(`|${MIRROR_VERSION}`)) {
+    onServerOf.set(p, await all(`Task?tracker=Basic/${id}&_count=1000&${LEAN}`));
+    continue;
+  }
+  // Jira's changes since the newest issue mirrored (a day's margin for clock skew and late indexing).
+  const since = Date.parse(newest.lastModified) - 86_400_000;
+  const keys = docs.get(p)!.filter((d) => !(jiraTime(d.updated_at) < since)).map((d) => d.key);
+  const got: any[] = [];
+  for (let i = 0; i < keys.length; i += 100) {
+    const b = await fhir("GET", `Task?identifier=${keys.slice(i, i + 100).map((k) => encodeURIComponent(`https://stoke.exe.xyz/fhir/sid/issue-key|${k}`)).join(",")}&_count=100&${LEAN}`);
+    got.push(...(b.entry || []).map((e: any) => e.resource));
+  }
+  onServerOf.set(p, got);
+  incremental.set(p, new Set(keys));
+  console.log(`${p}: ${keys.length} issues changed in Jira since ${new Date(since).toISOString().slice(0, 16)} (the newest mirrored, less a day); ${got.length} of them on the server`);
 }
 const serverStamp = new Map([...onServerOf.values()].flat().map((t: any) => [t.id, stampOf(t)]));
 const known = new Set<string>([...onServerOf.values()].flat().map((t: any) => t.identifier?.find((i: any) => i.system?.endsWith("issue-key"))?.value).filter(Boolean));
+// An incremental project's other issues are on the server already (an earlier run wrote them).
+for (const p of incremental.keys()) { const read = new Set(onServerOf.get(p)!.map((t: any) => t.id)); for (const d of docs.get(p)!) if (!read.has(taskId(d.key)) && !serverStamp.has(taskId(d.key))) known.add(d.key); }
 /** Issues whose links name an issue written later (in this or a later project): written again at the end. */
 const deferredAll = new Map<string, Tracker>();
 let batch: any[] = [];
@@ -337,6 +364,7 @@ for (const p of projects) {
   }
   if (spaceWrites.length) { await writeBatch(spaceWrites.map(({ meta: _m, ...g }) => g), "spaces that hold mirrored issues"); spaceWrites.length = 0; }
   for (const d of ds) {
+    if (incremental.has(p) && !incremental.get(p)!.has(d.key)) continue; // unchanged in Jira since the last run
     const t = issueFor(d, tr, known, deferred);
     known.add(d.key);
     if (serverStamp.get(t.id) === stampOf(t)) continue;
@@ -348,9 +376,16 @@ for (const p of projects) {
   }
   await flush();
   for (const key of deferred) deferredAll.set(key, tr);
-  // Issues that left Jira: noted with a label, never deleted.
+  // Issues that left Jira: noted with a label, never deleted. An incremental run reads the whole tracker
+  // only when the server holds more issues than Jira plus those already noted.
   const inJira = new Set(ds.map((d) => taskId(d.key)));
-  const gone = LIMIT ? [] : onServer.filter((t: any) => !inJira.has(t.id) && !(t.extension || []).some((e: any) => e.url === EXT.label && e.valueCoding?.code === "removed-from-jira"));
+  let whole = onServer;
+  if (incremental.has(p) && !DRY) {
+    const count = async (q: string) => (await fhir("GET", `Task?tracker=Basic/${tr.id}${q}&_summary=count`)).total ?? 0;
+    const [onSrv, noted] = await Promise.all([count(""), count(`&label=${encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/label|removed-from-jira")}`)]);
+    whole = onSrv > ds.length + noted ? await all(`Task?tracker=Basic/${tr.id}&_count=1000&${LEAN}`) : [];
+  }
+  const gone = LIMIT ? [] : whole.filter((t: any) => !inJira.has(t.id) && !(t.extension || []).some((e: any) => e.url === EXT.label && e.valueCoding?.code === "removed-from-jira"));
   for (const t of gone) {
     const full = await fhir("GET", `Task/${t.id}`);
     full.extension.push({ url: EXT.label, valueCoding: { system: "https://stoke.exe.xyz/fhir/CodeSystem/label", code: "removed-from-jira" } });
