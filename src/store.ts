@@ -559,18 +559,18 @@ export async function deleteIssue(i: Issue): Promise<boolean> {
 /**
  * Apply `change` to many issues and save them as ONE FHIR transaction Bundle of PATCH entries
  * (FHIRPath Patch per issue: the chosen fields overwritten, labels added or removed by value).
- * A bulk edit sets the chosen values on every selected issue whatever they were, so the patches
- * carry no preconditions; the proxy re-reads and re-applies if someone saves at the same moment.
+ * Guard the exact versions reviewed in the preview. A single conflict rejects the whole edit.
  * A transaction is all-or-nothing. Resolves to the saved issues, or undefined (the error is toasted).
  */
 export async function bulkUpdate(issues: Issue[], change: (i: Issue) => Partial<Issue>): Promise<Issue[] | undefined> {
   const now = new Date().toISOString();
+  if (issues.some((i) => !i.versionId)) throw new Error("Reload these issues before editing. Missing version information.");
   const next = issues.map((i) => applyEdit(i, change(i), state.me, now, trackerOf(i)));
   next.forEach(putLocal); // optimistic
   try {
     const res = await fhir("POST", "", {
       resourceType: "Bundle", type: "transaction",
-      entry: issues.map((i, k) => ({ resource: bulkPatch(i, next[k], changedFields(i, next[k]), now, trackerOf(i)), request: { method: "PATCH", url: `Task/${i.id}` } })),
+      entry: issues.map((i, k) => ({ resource: bulkPatch(i, next[k], changedFields(i, next[k]), now, trackerOf(i)), request: { method: "PATCH", url: `Task/${i.id}`, ifMatch: `W/"${i.versionId}"` } })),
     }, { prefer: "return=representation" });
     const out = (res.entry || []).map((e: any, ix: number) =>
       e.resource?.resourceType === "Task" ? taskToIssue(e.resource) : { ...next[ix], versionId: e.response?.location?.split("/_history/")[1] ?? next[ix].versionId });
