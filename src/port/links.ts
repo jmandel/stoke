@@ -177,7 +177,8 @@ export class LinkTally {
     return [
       `links rewritten: ${this.page} to pages, ${this.issue} to issues, ${this.search} to issue searches`,
       `left external: ${ext.reduce((n, [, c]) => n + c, 0)} (${ext.slice(0, 12).map(([h, c]) => `${h} ${c}`).join(", ")}${ext.length > 12 ? ", …" : ""})`,
-      `legacy links not rewritten (${this.unresolved.length}), a sample:`,
+      `legacy links not rewritten (${this.unresolved.length}), by reason: ${[...this.unresolved.reduce((m, u) => { const k = (u.why ?? (/\/download\/|\/rest\//.test(u.href) ? "a file (not ported)" : externalHost(u.href) === "wiki.hl7.org" ? "the old wiki" : "other")).replace(/page \d+ not here|"[^"]*" \([^)]*\) not here/, "page not here").replace(/[A-Z][A-Z0-9_]*-\d+ not mirrored/, "issue not mirrored").replace(/saved filter \d+/, "saved filter"); return m.set(k, (m.get(k) ?? 0) + 1); }, new Map<string, number>())].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(", ")}`,
+      `a sample:`,
       ...this.unresolved.slice(0, sample).map((u) => `  ${u.where}: ${u.href}${u.why ? ` (${u.why})` : ""}`),
     ].join("\n");
   }

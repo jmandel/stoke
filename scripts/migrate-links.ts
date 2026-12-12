@@ -9,7 +9,8 @@
 // made in Stoke). Task.lastModified is left alone: the issue did not change. Restart the app afterwards
 // (read cache). --dry-run first. Re-running changes nothing.
 //
-//   bun scripts/migrate-links.ts <hapi-base> [--dry-run] [--sample N]
+//   bun scripts/migrate-links.ts <hapi-base> [--dry-run] [--sample N] [--links-out <file.json>]
+import { writeFileSync } from "node:fs";
 import { EXT } from "../src/model";
 import { stampNarrative } from "../src/narrative";
 import { provenanceOf } from "../src/workflow/replay";
@@ -20,7 +21,7 @@ const args = process.argv.slice(2);
 const HAPI = (args[0] ?? "").replace(/\/$/, "");
 const DRY = args.includes("--dry-run");
 const SAMPLE = Number(args.includes("--sample") ? args[args.indexOf("--sample") + 1] : 40);
-if (!HAPI || HAPI.startsWith("--")) { console.error("usage: bun scripts/migrate-links.ts <hapi-base> [--dry-run] [--sample N]"); process.exit(2); }
+if (!HAPI || HAPI.startsWith("--")) { console.error("usage: bun scripts/migrate-links.ts <hapi-base> [--dry-run] [--sample N] [--links-out <file.json>]"); process.exit(2); }
 if (/\.exe\.xyz/.test(HAPI)) throw new Error("Give HAPI itself (e.g. http://localhost:18081/fhir through an SSH tunnel), not the public proxy");
 
 async function fhir(method: string, path: string, body?: any) {
@@ -87,6 +88,7 @@ for (const tr of mirroredTrackers) {
 }
 console.log(`read ${tasks} issues and ${comments} comments in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 console.log(tally.summary(SAMPLE));
+if (args.includes("--links-out")) writeFileSync(args[args.indexOf("--links-out") + 1], JSON.stringify(tally.unresolved, null, 1)); // every legacy link not rewritten, for checking converter gaps
 console.log(`${writes.length} resources ${DRY ? "would be updated" : "to update"} (${writes.filter((w) => w.cur.resourceType === "Task").length} issues, ${writes.filter((w) => w.cur.resourceType === "Communication").length} comments)`);
 
 if (!DRY) {

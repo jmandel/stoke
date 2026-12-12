@@ -218,6 +218,7 @@ for (const p of ported) {
 const images: any[] = [];
 for (const [id, x] of neededImages) if (!(await exists(`Binary/${id}?_elements=id`))) images.push({ resourceType: "Binary", id, contentType: x.type, securityContext: { reference: `Composition/cf-${x.page}` }, data: readFileSync(x.bin.file).toString("base64") });
 console.log(linkTally.summary(40));
+if (args.includes("--links-out")) writeFileSync(args[args.indexOf("--links-out") + 1], JSON.stringify(linkTally.unresolved, null, 1)); // every legacy link not rewritten, for checking converter gaps
 console.log(`pages: ${tally.updated} ${DRY ? "would be updated" : "updated"}, ${tally.unchanged} unchanged, ${tally.kept.length} kept (published in Stoke or an open draft${tally.kept.length ? `: ${tally.kept.slice(0, 20).join(", ")}${tally.kept.length > 20 ? ", …" : ""}` : ""}), ${tally.restricted} skipped as read-restricted; images the server lacks: ${images.length}`);
 
 // ---------- write ----------
