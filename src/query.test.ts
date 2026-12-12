@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { compileQuery, runCompiled } from "./query";
-import { CS_STATE, NS, STOKE_WORKFLOW, type Tracker } from "./model";
+import { CS_STATE, NS, joinTracker, type Tracker } from "./model";
+import { BASIC } from "./workflow/templates";
 
-const SIA: Tracker = { id: "tr-sia", key: "SIA", name: "SMART Imaging Access", counter: 0, readOnly: false, ...STOKE_WORKFLOW };
+const SIA: Tracker = joinTracker({ id: "tr-sia", key: "SIA", name: "SMART Imaging Access", counter: 0, workflow: BASIC.workflow.id, fieldSet: BASIC.fieldSet.id }, BASIC.workflow, BASIC.fieldSet);
 const FHIR: Tracker = {
-  id: "tr-fhir", key: "FHIR", name: "FHIR", counter: 0, readOnly: true, source: "https://jira.hl7.org/projects/FHIR",
+  id: "tr-fhir", key: "FHIR", name: "FHIR", counter: 0, source: "https://jira.hl7.org/projects/FHIR",
+  workflow: "wf", fieldSet: "fs", workflowKey: "fhir", workflowName: "FHIR", fieldSetName: "HL7", transitions: [], locked: [],
   states: [
     { code: "triaged", name: "Triaged", category: "indeterminate", taskStatus: "in-progress", column: "Triaged" },
     { code: "resolved-change-required", name: "Resolved - change required", category: "indeterminate", taskStatus: "in-progress" },

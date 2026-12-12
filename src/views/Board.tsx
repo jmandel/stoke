@@ -1,11 +1,13 @@
 // A space's board for one tracker: the columns are that tracker's (each column shows one or more of
 // its workflow states; a drop lands in the column's first state), the cards are the issues the space
 // owns in that tracker. A space that uses or holds issues of several trackers gets a tracker switch
-// (`?tracker=KEY`; the space's first tracker by default). A mirrored tracker's board is read-only.
+// (`?tracker=KEY`; the space's first tracker by default). Moving a card to another column is a
+// transition of the workflow: its form opens (one transition into that column), or a choice (several);
+// a column no transition reaches refuses the drop.
 import React, { useMemo, useRef, useState } from "react";
-import { boardColumns, backlogState, stateOf, type Issue, type Tracker } from "../model";
+import { boardColumns, stateOf, transitionsFrom, type Issue, type Tracker } from "../model";
 import { Link, setQuery, useLocation } from "../router";
-import { OPEN_LOADED, attempt, canWrite, completeSprint, createIssue, moveIssue, saveIssue, spaceDataOf, spaceTrackers, trackerById, useStore } from "../store";
+import { OPEN_LOADED, askTransition, attempt, canWrite, completeSprint, createIssue, moveIssue, saveIssue, spaceDataOf, spaceTrackers, trackerById, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, fmtDate, parseDate } from "../ui";
 import { SpaceHeader, epicColor, useSpaceData } from "./common";
 import { ActionMenu, commonIssueKeys, focusIssueSoon, moveFocus, useListEntryKeys, withAccount, type MenuAction } from "./IssueActions";
@@ -35,7 +37,7 @@ export function Board({ spaceKey }: { spaceKey: string }) {
   const canEdit = useStore(canWrite);
   const choices = useBoardTrackers(spaceKey);
   const tr = choices.find((t) => t.key === query.get("tracker")) ?? choices[0];
-  const writable = canEdit && !tr?.readOnly;
+  const writable = canEdit;
   const [text, setText] = useState("");
   const [who, setWho] = useState<string[]>([]);
   const [mine, setMine] = useState(false);
@@ -53,7 +55,7 @@ export function Board({ spaceKey }: { spaceKey: string }) {
   const active = data?.sprints.find((s) => s.state === "active");
   const all = data && tr ? [...data.issues.values()].filter((i) => i.tracker === tr.id) : [];
   const epics = new Map(all.filter((i) => i.type === "epic").map((e) => [e.id, e]));
-  const inScope = all.filter((i) => i.type !== "epic" && colOf(i) >= 0 && (!active || tr?.readOnly || i.sprint === active.id));
+  const inScope = all.filter((i) => i.type !== "epic" && colOf(i) >= 0 && (!active || i.sprint === active.id));
   const assignees = [...new Set(inScope.map((i) => i.assignee).filter(Boolean) as string[])].sort((a, b) => (users.get(a)?.name ?? a).localeCompare(users.get(b)?.name ?? b));
   const visible = inScope.filter((i) =>
     (!text || i.summary.toLowerCase().includes(text.toLowerCase()) || i.key.toLowerCase().includes(text.toLowerCase())) &&
@@ -87,7 +89,7 @@ export function Board({ spaceKey }: { spaceKey: string }) {
           {choices.map((t) => <button key={t.id} className={`seg-link ${t.id === tr?.id ? "on" : ""}`} aria-current={t.id === tr?.id ? "page" : undefined} onClick={() => setQuery("tracker", t.key)}>{t.key}</button>)}
         </nav>
       )}
-      {active && !tr?.readOnly && (
+      {active && (
         <div className="sprint-meta">
           {active.goal && <span><b>Goal:</b> {active.goal}</span>}
           {active.end && <span className="chip"><Icon name="clock" size={14} /> {daysLeft! > 0 ? `${daysLeft} day${daysLeft === 1 ? "" : "s"} remaining` : daysLeft === 0 ? "Ends today" : `ended ${fmtDate(active.end)}`}</span>}
@@ -97,8 +99,8 @@ export function Board({ spaceKey }: { spaceKey: string }) {
   );
   if (!tr) return <div className="page w-list board-page">{header}<p className="muted">{space.name} uses no tracker, so it has no board.</p></div>;
 
-  /** A drop or a move into column `c`: the issue keeps its state if that state is shown there, else the column's first. */
-  const stateFor = (i: Issue, c: number) => (cols[c].states.some((s) => s.code === i.status) ? i.status : cols[c].states[0].code);
+  /** The states column `c` shows: a move there keeps the issue's state if it is one of them, else is a transition into one. */
+  const statesOf = (c: number) => cols[c].states.map((s) => s.code);
   const onDrop = (col: number, lane: string, laneIssues: Issue[]) => {
     const id = drag?.id ?? dragId.current;
     if (!id) return;
@@ -111,26 +113,24 @@ export function Board({ spaceKey }: { spaceKey: string }) {
     const patch: Partial<Issue> = {};
     if (groupBy === "assignee" && (issue.assignee ?? "none") !== lane) patch.assignee = lane === "none" ? undefined : lane;
     if (groupBy === "epic" && (issue.parent ?? "none") !== lane) patch.parent = lane === "none" ? undefined : lane;
-    moveIssue(issue, stateFor(issue, col), list[index - 1], list[index], patch);
+    moveIssue(issue, statesOf(col), list[index - 1], list[index], patch);
   };
 
   // Keyboard and menu alternatives to drag and drop.
   const colIssues = (c: number, except?: string) => inScope.filter((x) => colOf(x) === c && x.id !== except).sort((a, b) => a.rank - b.rank);
   const act = (id: string, fn: () => unknown) => withAccount(() => { fn(); focusIssueSoon(id); });
-  const toColumn = (i: Issue, c: number) => act(i.id, () => moveIssue(i, stateFor(i, c), colIssues(c, i.id).at(-1), undefined));
+  const toColumn = (i: Issue, c: number) => act(i.id, () => moveIssue(i, statesOf(c), colIssues(c, i.id).at(-1), undefined));
   const actionsFor = (i: Issue): MenuAction[] => {
     const ci = colOf(i);
     const same = colIssues(ci, i.id);
-    const out: MenuAction[] = cols.map((c, k) => ({ c, k })).filter(({ k }) => k !== ci).map(({ c, k }) => ({ group: "Move to column", label: c.name, run: () => toColumn(i, k) }));
+    const out: MenuAction[] = transitionsFrom(tr, i.status).map((t) => ({ group: "Transition", label: t.name, hint: `to ${stateOf(tr, t.to)?.name ?? t.to}`, run: () => askTransition(i, [t]) }));
     out.push(
-      { group: "Position", label: "Top of column", disabled: !same.length || same[0].rank > i.rank, run: () => act(i.id, () => moveIssue(i, i.status, undefined, same[0])) },
-      { group: "Position", label: "Bottom of column", disabled: !same.length || same[same.length - 1].rank < i.rank, run: () => act(i.id, () => moveIssue(i, i.status, same[same.length - 1], undefined)) },
+      { group: "Position", label: "Top of column", disabled: !same.length || same[0].rank > i.rank, run: () => act(i.id, () => moveIssue(i, [i.status], undefined, same[0])) },
+      { group: "Position", label: "Bottom of column", disabled: !same.length || same[same.length - 1].rank < i.rank, run: () => act(i.id, () => moveIssue(i, [i.status], same[same.length - 1], undefined)) },
     );
     if (me && i.assignee !== me) out.push({ group: "Assignee", label: "Assign to me", hint: "a", run: () => act(i.id, () => saveIssue(i, { assignee: me })) });
     if (i.assignee) out.push({ group: "Assignee", label: "Unassign", run: () => act(i.id, () => saveIssue(i, { assignee: undefined })) });
-    const backlog = backlogState(tr);
-    const toBacklog: Partial<Issue> = active ? { sprint: undefined, ...(backlog && i.status === cols[0]?.states[0]?.code ? { status: backlog } : {}) } : backlog ? { status: backlog } : {};
-    if (Object.keys(toBacklog).length) out.push({ group: "Sprint", label: "Move to backlog", run: () => withAccount(() => saveIssue(i, toBacklog)) });
+    if (active && i.sprint) out.push({ group: "Sprint", label: "Move to backlog", run: () => withAccount(() => saveIssue(i, { sprint: undefined })) });
     for (const s of data.sprints.filter((s) => s.state === "future")) out.push({ group: "Sprint", label: `Move to ${s.name}`, run: () => withAccount(() => saveIssue(i, { sprint: s.id })) });
     out.push({ group: "Issue", label: "Open", hint: "↵", run: () => setQuery("selectedIssue", i.key, false) });
     return out;
@@ -147,8 +147,8 @@ export function Board({ spaceKey }: { spaceKey: string }) {
       if (horiz) { const to = ci + (e.key === "ArrowRight" ? 1 : -1); if (to >= 0 && to < cols.length) toColumn(i, to); return; }
       const list = laneIssues.filter((x) => colOf(x) === ci).sort((a, b) => a.rank - b.rank);
       const ix = list.findIndex((x) => x.id === i.id);
-      if (e.key === "ArrowUp" && ix > 0) act(i.id, () => moveIssue(i, i.status, list[ix - 2], list[ix - 1]));
-      if (e.key === "ArrowDown" && ix < list.length - 1) act(i.id, () => moveIssue(i, i.status, list[ix + 1], list[ix + 2]));
+      if (e.key === "ArrowUp" && ix > 0) act(i.id, () => moveIssue(i, [i.status], list[ix - 2], list[ix - 1]));
+      if (e.key === "ArrowDown" && ix < list.length - 1) act(i.id, () => moveIssue(i, [i.status], list[ix + 1], list[ix + 2]));
       return;
     }
     if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); moveFocus(el, colSel(ci), 1); }
@@ -170,7 +170,7 @@ export function Board({ spaceKey }: { spaceKey: string }) {
   return (
     <div className="page w-list board-page">
       {header}
-      {tr.readOnly && <p className="muted small">Mirrored from {tr.source ? <a href={tr.source}>{new URL(tr.source).host}</a> : "elsewhere"}: read-only here.{(data.openTotal ?? 0) > OPEN_LOADED ? ` The ${OPEN_LOADED.toLocaleString()} most recently changed of the space's ${data.openTotal!.toLocaleString()} open issues.` : ""}</p>}
+      {(data.openTotal ?? 0) > OPEN_LOADED && <p className="muted small">The {OPEN_LOADED.toLocaleString()} most recently changed of the space's {data.openTotal!.toLocaleString()} open issues.</p>}
       <div className="toolbar">
         <div className="search-box"><Icon name="search" /><input placeholder="Search board" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search board" /></div>
         <div className="avatar-stack" role="group" aria-label="Filter by assignee">
@@ -243,7 +243,7 @@ export function Board({ spaceKey }: { spaceKey: string }) {
                         {items.length - shown.length} more in Search
                       </Link>
                     )}
-                    {ck === 0 && lane.id === lanes[0].id && writable && <QuickCreate spaceKey={spaceKey} tracker={tr} sprint={active?.id} status={c.states[0].code} />}
+                    {ck === 0 && lane.id === lanes[0].id && writable && <QuickCreate spaceKey={spaceKey} tracker={tr} sprint={active?.id} />}
                   </div>
                 );
               })}
@@ -252,8 +252,8 @@ export function Board({ spaceKey }: { spaceKey: string }) {
         ))}
         {!visible.length && (
           <div className="empty-state">
-            <h3>{inScope.length ? "No issues match these filters" : active && !tr.readOnly ? "This sprint is empty" : "Nothing on the board yet"}</h3>
-            <p className="muted">{inScope.length ? "Try clearing a filter." : tr.readOnly ? "" : "Plan work into the sprint from the backlog."}</p>
+            <h3>{inScope.length ? "No issues match these filters" : active ? "This sprint is empty" : "Nothing on the board yet"}</h3>
+            <p className="muted">{inScope.length ? "Try clearing a filter." : active ? "Plan work into the sprint from the backlog." : ""}</p>
           </div>
         )}
       </div>
@@ -301,7 +301,7 @@ export function Card({ issue: i, epic, parent, draggable, dragging, onDragStart,
   );
 }
 
-function QuickCreate({ spaceKey, tracker, sprint, status }: { spaceKey: string; tracker: Tracker; sprint?: string; status: string }) {
+function QuickCreate({ spaceKey, tracker, sprint }: { spaceKey: string; tracker: Tracker; sprint?: string }) {
   const [open, setOpen] = useState(false);
   const [v, setV] = useState("");
   const [busy, setBusy] = useState(false);
@@ -311,7 +311,7 @@ function QuickCreate({ spaceKey, tracker, sprint, status }: { spaceKey: string; 
     if (busy) return;
     setBusy(true);
     // Clear only once the issue exists, so a failed write keeps the text.
-    const created = await createIssue(spaceKey, { summary: v.trim(), sprint, status }, tracker.id);
+    const created = await createIssue(spaceKey, { summary: v.trim(), sprint }, tracker.id);
     setBusy(false);
     if (created) setV("");
   };

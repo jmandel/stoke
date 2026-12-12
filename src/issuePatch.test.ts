@@ -1,11 +1,13 @@
 // bun test src/issuePatch.test.ts
 import { describe, expect, test } from "bun:test";
-import { STOKE_WORKFLOW, issueToTask, taskToIssue, type Issue, type Tracker } from "./model";
+import { issueToTask, joinTracker, taskToIssue, type Issue, type Tracker } from "./model";
+import { BASIC } from "./workflow/templates";
 import { applyEdit, bulkPatch, changedFields, fieldPatch, seenValue, setChanges, setOps, touchOps, unlinkPatch } from "./issuePatch";
 import { PatchConflict, applyFhirPathPatch, applyJsonPatch, fhirPathPatch, prune } from "./patch";
 
 const NOW = "2026-12-11T10:00:00.000Z";
-const TR: Tracker = { id: "tr-sia", key: "SIA", name: "SIA", counter: 1, readOnly: false, ...STOKE_WORKFLOW, fields: [{ key: "workgroup", name: "Work Group", type: "choice", multiple: false }] };
+const TR: Tracker = joinTracker({ id: "tr-sia", key: "SIA", name: "SIA", counter: 1, workflow: BASIC.workflow.id, fieldSet: "fs" }, BASIC.workflow,
+  { id: "fs", key: "fs", name: "Fields", fields: [{ key: "workgroup", name: "Work Group", type: "choice", multiple: false }] });
 function stored(over: Partial<Issue> = {}) {
   const i: Issue = {
     id: "t1", key: "SIA-1", tracker: "tr-sia", space: "g-sia", summary: "Fix it", description: "Base text", type: "task", status: "todo", done: false, priority: "urgent", fields: {},

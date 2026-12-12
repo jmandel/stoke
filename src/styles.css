@@ -1320,3 +1320,39 @@ html[data-theme="dark"] .markdown img { border: 1px solid var(--border); border-
 .markdown a.issue-ref.is-missing { background: none; box-shadow: inset 0 0 0 1px var(--border); color: var(--text-subtle); }
 @media (max-width: 560px) { .markdown a.issue-ref.issue-chip .chip-summary { max-width: 12em; } }
 .col-more { display: block; padding: 6px 8px; }
+
+/* ---------- workflows: transitions, records, workflow pages ---------- */
+.tx-btn { font-weight: 600; }
+.tx-path { display: flex; align-items: center; gap: 6px; margin: 0 0 12px; min-width: 0; }
+.tx-choices { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+.tx-choice { display: flex; gap: 8px; align-items: baseline; text-align: left; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); color: var(--text); cursor: pointer; }
+.tx-choice:hover, .tx-choice:focus-visible { background: var(--bg-hover); }
+.tx-name { font-weight: 600; }
+.tx-record { display: grid; grid-template-columns: minmax(8em, max-content) 1fr; gap: 2px 12px; margin: 4px 0 0; padding: 6px 10px; border-left: 3px solid var(--border-strong); background: var(--bg-sunken); font-size: 13px; }
+.tx-record dt { color: var(--text-subtle); }
+.tx-record dd { margin: 0; overflow-wrap: anywhere; }
+.tx-record dd p { margin: 0; }
+@media (max-width: 600px) { .tx-record { grid-template-columns: 1fr; } .tx-record dd { margin-bottom: 4px; } }
+/* State category by shape and lightness (red-green safe): to do hollow, in progress half, done filled. */
+.wf-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--text-subtle); margin-right: 6px; vertical-align: -1px; box-sizing: border-box; }
+.wf-dot.cat-indeterminate { background: linear-gradient(90deg, var(--text-subtle) 50%, transparent 50%); }
+.wf-dot.cat-done { background: var(--text); border-color: var(--text); }
+.wf-map { margin: 12px 0; border-top: 1px solid var(--border); }
+.wf-map-row { display: grid; grid-template-columns: minmax(10em, 14em) 1fr; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.wf-map-state { font-weight: 600; white-space: nowrap; }
+.wf-map-out { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.wf-map-move { white-space: nowrap; }
+@media (max-width: 600px) { .wf-map-row { grid-template-columns: 1fr; gap: 2px; } .wf-map-move { white-space: normal; } }
+.workflow-page table.plain-table, .workflows-page table.plain-table { width: 100%; max-width: none; }
+.wf-transitions td:last-child { white-space: nowrap; }
+.workflow-page .table-scroll, .wf-transitions, .wf-states { display: block; overflow-x: auto; }
+@media (min-width: 700px) { .wf-transitions, .wf-states { display: table; } }
+.wf-edit input.input { min-width: 6em; }
+.wf-mapping { margin: 12px 0; padding: 8px 12px; border-left: 3px solid var(--border-strong); background: var(--bg-sunken); }
+.fb-sdc { margin: 10px 0; padding: 6px 10px; border: 1px dashed var(--border-strong); border-radius: var(--radius); }
+.fb-sdc summary { cursor: pointer; font-size: 13px; color: var(--text-subtle); }
+.fb-sdc .input.mono { font-size: 12px; }
+.transition-dialog .modal-body { max-height: calc(100vh - 160px); overflow-y: auto; }
+/* Numbers and dates of a transition form (the vote) sit side by side. */
+.transition-dialog .ff-item:has(> .ff-q > .ff-narrow) { display: inline-block; vertical-align: top; margin-right: 12px; }
+.transition-dialog .ff-item:has(> .ff-q > .ff-narrow) .ff-narrow { width: 9em; }

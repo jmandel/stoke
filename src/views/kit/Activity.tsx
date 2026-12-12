@@ -5,7 +5,7 @@ import React, { useEffect, useRef, useState } from "react";
 import type { Change, Kind } from "../../kinds";
 import type { Comment } from "../../model";
 import { Link, useLocation } from "../../router";
-import { addComment, attempt, deleteComment, editComment, loadComments, loadProvenance, loadVersions, requireAccount, useStore, type ProvInfo } from "../../store";
+import { addComment, attempt, deleteComment, editComment, loadComments, loadProvenance, loadRecords, loadVersions, requireAccount, useStore, type ProvInfo } from "../../store";
 import { Avatar, Icon, Markdown, Spinner, UserName, timeAgo } from "../../ui";
 import { MarkdownEditor } from "../MarkdownEditor";
 import { ViaAgent } from "../../agent/AgentMenu";
@@ -187,7 +187,47 @@ export function ChangeList({ changes }: { changes: Change[] }) {
     : <div key={c.field} className="hist-change"><span className="muted">{c.field} changed</span></div>)}</>;
 }
 
-export function HistEntry({ kind, item: { versionId, at, who, changes, via }, prov: p, isNew, actions }: { kind: Kind; item: HistItem; prov?: ProvInfo; isNew?: boolean; actions?: React.ReactNode }) {
+/**
+ * A transition's recorded answers, one "question: answer" line each (sections flattened, empty ones
+ * left out). `shown`: values the field changes above already show, left out here.
+ */
+export function RecordAnswers({ qr, shown = new Set() }: { qr: any; shown?: Set<string> }) {
+  const lines: { q: string; a: string; long: boolean }[] = [];
+  const text = (a: any) => {
+    const k = Object.keys(a).find((x) => x.startsWith("value"));
+    const v = k ? a[k] : undefined;
+    if (v == null) return "";
+    if (k === "valueBoolean") return v ? "Yes" : "No";
+    if (k === "valueCoding") return v.display ?? v.code ?? "";
+    if (k === "valueReference") return v.display ?? v.reference ?? "";
+    return String(v);
+  };
+  const walk = (items: any[] | undefined) => {
+    for (const it of items || []) {
+      const as = (it.answer || []).map(text).filter(Boolean);
+      if (as.length && !shown.has(as.join(", "))) lines.push({ q: it.text ?? it.linkId, a: as.join(", "), long: as.join(", ").length > 80 || as.some((x: string) => x.includes("\n")) });
+      walk(it.item);
+      for (const a of it.answer || []) walk(a.item);
+    }
+  };
+  walk(qr?.item);
+  if (!lines.length) return null;
+  return (
+    <dl className="tx-record">
+      {lines.map((l, k) => <React.Fragment key={k}><dt>{l.q}</dt><dd>{l.long ? <Markdown text={l.a} /> : l.a}</dd></React.Fragment>)}
+    </dl>
+  );
+}
+
+/** What a transition's summary adds after "Resolve by Lloyd": ": Persuasive with Modification". */
+function outcomeOf(t: NonNullable<ProvInfo["transition"]>) {
+  const s = t.summary ?? "";
+  const rest = s.startsWith(`${t.name} by `) ? s.slice(t.name.length + 4) : "";
+  const k = rest.indexOf(": ");
+  return k >= 0 ? <span>: {rest.slice(k + 2)}</span> : null;
+}
+
+export function HistEntry({ kind, item: { versionId, at, who, changes, via }, prov: p, isNew, actions, record }: { kind: Kind; item: HistItem; prov?: ProvInfo; isNew?: boolean; actions?: React.ReactNode; record?: any }) {
   // Versions written by the import scripts carry no editor. An agent token's writes say so ("via agent").
   const name = who ? <><UserName id={who} /><ViaAgent via={via ?? p?.via} /></> : "System (import)";
   const prov = p?.id;
@@ -197,7 +237,11 @@ export function HistEntry({ kind, item: { versionId, at, who, changes, via }, pr
     <div className={`hist-entry ${isNew ? "is-new" : ""}`}>
       <Avatar id={who} size={28} />
       <div className="grow">
-        {!changes ? (
+        {p?.transition ? <>
+          <div>{tag}<b>{name}</b> <span className="tx-name">{p.transition.name}</span>{outcomeOf(p.transition)} {meta}</div>
+          {changes && <ChangeList changes={changes} />}
+          {record && <RecordAnswers qr={record} shown={new Set((changes ?? []).map((c) => c.to).filter((x): x is string => Boolean(x)))} />}
+        </> : !changes ? (
           <div>{tag}<b>{name}</b> created the {kind.name.toLowerCase()} {meta}</div>
         ) : <>
           <div>{tag}<b>{name}</b> {p?.restoredFrom ? <>restored version {p.restoredFrom}{changes.length ? <> (changing {changes.map((c) => c.field).join(", ")})</> : null}</> : changes.length ? <>changed {changes.map((c) => c.field).join(", ")}</> : "saved without visible changes"} {meta}</div>
@@ -220,7 +264,10 @@ export function History<T>({ kind, target, version, onRestore, lastSeen }: { kin
   const [prov, setProv] = useState(new Map<string, ProvInfo>());
   const [confirm, setConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [records, setRecords] = useState(new Map<string, any>());
   useEffect(() => { loadProvenance(target).then(setProv).catch(() => {}); }, [target, version]);
+  // A transition's recorded answers: its QuestionnaireResponse (only issues have them).
+  useEffect(() => { if (target.startsWith("Task/")) loadRecords(target).then(setRecords).catch(() => {}); }, [target, version]);
   if (!h) return <Spinner />;
   const newest = h.versions.at(-1)?.meta?.versionId;
   const restore = async (v: string) => {
@@ -235,14 +282,18 @@ export function History<T>({ kind, target, version, onRestore, lastSeen }: { kin
       {kind.activity.diff && h.versions.length > 1 && <Compare kind={kind} versions={h.versions} />}
       {h.items.map((it) => {
         const isNew = lastSeen != null && Number(it.versionId) > Number(lastSeen) && (it.who !== me || Boolean(it.via ?? prov.get(it.versionId)?.via));
-        const actions = onRestore && it.versionId !== newest ? (
+        // A version in another state can't come back by a restore: the state changes only by a transition.
+        const sameState = (v: any) => JSON.stringify(v?.businessStatus?.coding?.[0]?.code ?? null) === JSON.stringify(h.versions.at(-1)?.businessStatus?.coding?.[0]?.code ?? null) && v?.statusReason?.coding?.[0]?.code === h.versions.at(-1)?.statusReason?.coding?.[0]?.code;
+        const restorable = !target.startsWith("Task/") || sameState(h.versions.find((v) => v.meta?.versionId === it.versionId));
+        const actions = onRestore && it.versionId !== newest && restorable ? (
           confirm === it.versionId
             ? <div className="row gap-sm restore-confirm"><span className="small">Write version {it.versionId} again as a new version?</span>
                 <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => restore(it.versionId)}>{busy ? "Restoring…" : "Restore"}</button>
                 <button className="btn btn-sm" onClick={() => setConfirm(null)}>Cancel</button></div>
             : <button className="link-btn small" onClick={() => setConfirm(it.versionId)} title={`Make version ${it.versionId} current again (saved as a new version)`}>Restore this version</button>
         ) : null;
-        return <HistEntry key={it.versionId} kind={kind} item={it} prov={prov.get(it.versionId)} isNew={isNew} actions={actions} />;
+        const pv = prov.get(it.versionId);
+        return <HistEntry key={it.versionId} kind={kind} item={it} prov={pv} isNew={isNew} actions={actions} record={pv?.transition?.record ? records.get(pv.transition.record) : undefined} />;
       })}
     </div>
   );

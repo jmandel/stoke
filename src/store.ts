@@ -1,10 +1,12 @@
 import { useSyncExternalStore } from "react";
-import { fhir, FhirError, searchAll, setActingAs, update } from "./fhir";
+import { fhir, FhirError, fhirRequest, searchAll, setActingAs, update } from "./fhir";
 import { provenanceAgent, viaOf } from "./agent/model";
 import {
   CS_KIND, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, TRACKERS_QUERY, backlogState, joinTrackers, type FieldSet, type Workflow, groupToSpace, resolutionName, basicToSprint, commToComment, issueToTask, practitionerToUser,
-  sprintToBasic, startState, statusLabel, taskSpaceId, taskToIssue, typeName, type Comment, type Issue, type Space, type Sprint, type Tracker, type User,
+  sprintToBasic, statusLabel, taskSpaceId, taskToIssue, transitionsFrom, typeName, type Comment, type Issue, type Space, type Sprint, type Tracker, type Transition, type User,
 } from "./model";
+import type { Questionnaire, QuestionnaireResponse } from "./forms/model";
+import { definitionItems } from "./workflow/engine";
 import { FIELD_LABEL, applyEdit, bulkPatch, changedFields, fieldPatch, hasSetChanges, seenValue, setChanges, setOps, touchOps, unlinkPatch, type IssueField } from "./issuePatch";
 import { JSON_PATCH_TYPE, fhirPathPatch } from "./patch";
 import type { QueryContext } from "./query";
@@ -47,6 +49,8 @@ interface State {
   accountPrompt: boolean;
   /** The space a page outside /s/<KEY> belongs to (a form's page), so the sidebar can show it. */
   pageSpace?: string;
+  /** A transition someone started (a board drop, a status button): the dialog shows its form. */
+  transitionAsk?: TransitionAsk;
   auth: { githubEnabled: boolean; user: { login: string; practitioner: string; name: string; avatar?: string } | null; loaded: boolean; canWrite: boolean; exeUser?: string };
 }
 
@@ -382,6 +386,8 @@ const patchTask = (id: string, body: any) => fhir("PATCH", `Task/${id}`, body, A
  * A 409 that was only about positions (another field moved an extension) re-reads and retries.
  */
 export async function saveIssue(i: Issue, patch: Partial<Issue>, _opts: { silent?: boolean } = {}): Promise<Issue | undefined> {
+  // State and resolution change only through a transition (askTransition); the proxy refuses them in a patch.
+  if (("status" in patch && patch.status !== i.status) || ("resolution" in patch && patch.resolution !== i.resolution)) throw new Error("Status changes go through a transition");
   const now = new Date().toISOString();
   const tr = trackerOf(i);
   const next = applyEdit(i, patch, state.me, now, tr);
@@ -445,9 +451,12 @@ function describeField(f: IssueField, i: Issue): string {
 }
 
 /**
- * Create an issue owned by a space (key) in a tracker (Basic id; default the space's first). The Task
- * goes up without a key: the proxy takes the next number from the tracker's counter (bumped under
- * If-Match in the same transaction, so a failed create uses up no number) and stamps the key.
+ * Create an issue owned by a space (key) in a tracker (Basic id; default the space's first), through
+ * the tracker's Create transition: its form is pre-filled by the server ($populate), the summary (and
+ * type, priority, description when given) go into the form's items for them, and everything the form
+ * does not cover (parent, sprint, assignee, labels, a form request's input) travels as the draft Task.
+ * A Create form that needs more (the FHIR workflow's work group) refuses with its message: use the
+ * full Create dialog then.
  */
 export function createIssue(spaceKey: string, fields: Partial<Issue>, trackerId?: string): Promise<Issue | undefined> {
   return attempt("Could not create the issue", () => createIssueOrThrow(spaceKey, fields, trackerId));
@@ -458,19 +467,92 @@ async function createIssueOrThrow(spaceKey: string, fields: Partial<Issue>, trac
   if (!space) throw new Error(`No space ${spaceKey}`);
   const tr = trackerById(trackerId ?? space.trackers[0]);
   if (!tr) throw new Error(`${space.name} uses no tracker; choose one`);
-  if (tr.readOnly) throw new Error(`${tr.name} is mirrored from ${tr.source ?? "elsewhere"}; issues are created there`);
-  const now = new Date().toISOString();
-  const ranks = [...pd(space.id).issues.values()].map((x) => x.rank);
-  const issue: Issue = {
-    id: "", key: "", tracker: tr.id, space: space.id, summary: "", description: "", type: tr.types.find((t) => t.pickable)?.code ?? tr.types[0].code,
-    status: startState(tr), done: false, priority: "urgent", labels: [], fields: {}, links: [], rank: (ranks.length ? Math.max(...ranks) : 0) + 1,
-    created: now, updated: now, reporter: state.me, modifiedBy: state.me, ...fields,
-  };
-  const t = issueToTask(issue, tr);
+  const { questionnaire: q, response } = await populateCreate(tr, space);
+  const qr = withAnswers(q, response, {
+    "Task.description": fields.summary ? [{ valueString: fields.summary }] : undefined,
+    "Task.note": fields.description ? [{ valueString: fields.description }] : undefined,
+    "Task.code": fields.type && tr.types.find((t) => t.code === fields.type)?.pickable ? [{ valueCoding: { code: fields.type, display: typeName(tr, fields.type) } }] : undefined,
+    "Task.priority": fields.priority ? [{ valueCoding: { code: fields.priority, display: PRIORITIES.find((p) => p.id === fields.priority)?.name } }] : undefined,
+  });
+  const out = await createFromForm(tr, space, qr, draftTask(tr, space, fields));
+  if ("errors" in out) throw new Error(out.errors.map((e) => e.message).join("; "));
+  return out.issue;
+}
+
+// ---------- workflow transitions (docs/workflows.md) ----------
+export interface TransitionAsk { issue: Issue; choices: Transition[]; /** Non-workflow fields to save after (a drop's rank, swimlane). */ then?: Partial<Issue> }
+export type TransitionOutcome = { issue: Issue } | { status: number; errors: { linkId?: string; message: string }[] };
+export interface Populated { questionnaire: Questionnaire; response: QuestionnaireResponse }
+
+/** Open the transition dialog: one transition goes straight to its form, several offer a choice. */
+export function askTransition(issue: Issue, choices: Transition[], then?: Partial<Issue>) {
+  if (!choices.length) { toast(`No transition of ${trackerById(issue.tracker)?.workflowName ?? "its workflow"} goes there from ${statusLabel(trackerById(issue.tracker), issue)}`, "error"); return; }
+  requireAccount().then((ok) => { if (ok) set({ transitionAsk: { issue, choices, then } }); });
+}
+/** A drop into a column (its states): the transitions from the issue's state into one of them. */
+export function askTransitionTo(issue: Issue, states: string[], then?: Partial<Issue>) {
+  const tr = trackerById(issue.tracker);
+  askTransition(issue, tr ? transitionsFrom(tr, issue.status).filter((t) => states.includes(t.to)) : [], then);
+}
+export const closeTransition = () => set({ transitionAsk: undefined });
+
+const populated = (p: any): Populated => ({
+  questionnaire: p.parameter?.find((x: any) => x.name === "questionnaire")?.resource,
+  response: p.parameter?.find((x: any) => x.name === "response")?.resource,
+});
+/** The transition's form and its pre-filled response (the server's $populate). */
+export const populateTransition = async (i: Issue, code: string) => populated(await fhir("GET", `Task/${i.id}/$populate?transition=${encodeURIComponent(code)}`));
+export const populateCreate = async (tr: Tracker, space: Space, code?: string) =>
+  populated(await fhir("GET", `Task/$populate?tracker=${encodeURIComponent(tr.key)}&space=${encodeURIComponent(space.key)}${code ? `&transition=${encodeURIComponent(code)}` : ""}`));
+
+/** A response with these targets' answers replaced (by the items whose definition fills them). */
+export function withAnswers(q: Questionnaire, qr: QuestionnaireResponse, byTarget: Record<string, any[] | undefined>): QuestionnaireResponse {
+  const items = [...(qr.item || [])];
+  for (const { item, target } of definitionItems(q)) {
+    const want = target.kind === "core" ? byTarget[target.path] : undefined;
+    if (!want) continue;
+    const at = items.findIndex((x) => x.linkId === item.linkId);
+    const next = { linkId: item.linkId, ...(item.text ? { text: item.text } : {}), answer: want };
+    if (at >= 0) items[at] = next; else items.push(next);
+  }
+  return { ...qr, item: items };
+}
+
+/** The parts of a new issue its Create form does not fill, as the draft Task $create takes. */
+export function draftTask(tr: Tracker, space: Space, fields: Partial<Issue>): any {
+  const t = issueToTask({
+    id: "", key: "", tracker: tr.id, space: space.id, summary: fields.summary ?? "", description: "", type: fields.type ?? tr.types.find((x) => x.pickable)?.code ?? "",
+    status: tr.states[0]?.code ?? "", done: false, priority: fields.priority ?? "urgent", labels: fields.labels ?? [], fields: {}, links: fields.links ?? [], rank: fields.rank ?? 0,
+    created: "", updated: "", parent: fields.parent, sprint: fields.sprint, points: fields.points, assignee: fields.assignee, due: fields.due, raw: fields.raw,
+  }, tr);
   delete t.id;
-  const out = taskToIssue(await fhir("POST", "Task", t));
+  // Only the type of an issue no form offers (a form request) comes from the draft; the rest is the form's.
+  if (!fields.type || tr.types.find((x) => x.code === fields.type)?.pickable) delete t.code;
+  if (!fields.priority) delete t.priority;
+  return t;
+}
+
+const outcomeErrors = (json: any) => (json?.issue || []).map((x: any) => ({ linkId: /linkId = '([^']+)'/.exec(x.expression?.[0] ?? "")?.[1], message: x.diagnostics ?? "Refused" }));
+const params = (parts: any[]) => ({ resourceType: "Parameters", parameter: parts });
+
+/** POST Task/<id>/$transition, If-Match on the version the person saw. */
+export async function makeTransition(i: Issue, code: string, qr: QuestionnaireResponse): Promise<TransitionOutcome> {
+  const r = await fhirRequest("POST", `Task/${i.id}/$transition`, params([{ name: "transition", valueCode: code }, { name: "questionnaireResponse", resource: qr }]), i.versionId ? { "if-match": `W/"${i.versionId}"` } : {});
+  if (!r.ok) return { status: r.status, errors: outcomeErrors(r.json) };
+  const out = taskToIssue(r.json);
   putLocal(out);
-  return out;
+  return { issue: out };
+}
+/** POST Task/$create: the Create transition's response and the draft for the rest. */
+export async function createFromForm(tr: Tracker, space: Space, qr: QuestionnaireResponse, draft?: any, code?: string): Promise<TransitionOutcome> {
+  const r = await fhirRequest("POST", "Task/$create", params([
+    { name: "tracker", valueString: tr.key }, { name: "space", valueString: space.key }, ...(code ? [{ name: "transition", valueCode: code }] : []),
+    { name: "questionnaireResponse", resource: qr }, ...(draft ? [{ name: "issue", resource: draft }] : []),
+  ]));
+  if (!r.ok) return { status: r.status, errors: outcomeErrors(r.json) };
+  const out = taskToIssue(r.json);
+  putLocal(out);
+  return { issue: out };
 }
 
 /**
@@ -511,11 +593,16 @@ export function rankBetween(before?: Issue, after?: Issue) {
   return 0;
 }
 
-/** Move to a workflow state and between two issues; `extra` carries other fields a drop changes (a swimlane's assignee or epic). */
-export async function moveIssue(i: Issue, status: string, before?: Issue, after?: Issue, extra: Partial<Issue> = {}) {
+/**
+ * Move between two issues, into one of `states` (a board column); `extra` carries other fields a drop
+ * changes (a swimlane's assignee or epic). Leaving the issue's state is a transition: its form opens,
+ * and the position is saved once it is made.
+ */
+export async function moveIssue(i: Issue, states: string[], before?: Issue, after?: Issue, extra: Partial<Issue> = {}) {
   const rank = rankBetween(before, after);
-  if (i.status === status && i.rank === rank && !Object.keys(extra).length) return;
-  return saveIssue(i, { ...extra, status, rank });
+  if (!states.includes(i.status)) return askTransitionTo(i, states, { ...extra, rank });
+  if (i.rank === rank && !Object.keys(extra).length) return;
+  return saveIssue(i, { ...extra, rank });
 }
 
 /**
@@ -554,14 +641,14 @@ export async function saveSprint(s: Sprint) {
   return out;
 }
 
-/** Close a sprint; its unfinished issues move to `moveTo`, or back to their tracker's backlog state. */
+/** Close a sprint; its unfinished issues move to `moveTo`, or out of any sprint (their state stays: it changes only by a transition). */
 export async function completeSprint(key: string, s: Sprint, moveTo: string | undefined) {
   const id = spaceByKey(key)!.id;
   const open = [...pd(id).issues.values()].filter((i) => i.sprint === s.id && !i.done);
   // One FHIR transaction moves every unfinished issue atomically.
   if (open.length) {
     const now = new Date().toISOString();
-    const updated = open.map((i) => { const tr = trackerOf(i); return applyEdit(i, { sprint: moveTo, status: moveTo ? i.status : backlogState(tr) ?? i.status }, state.me, now, tr); });
+    const updated = open.map((i) => applyEdit(i, { sprint: moveTo }, state.me, now, trackerOf(i)));
     const res = await fhir("POST", "", {
       resourceType: "Bundle", type: "transaction",
       entry: updated.map((u, k) => ({ resource: bulkPatch(open[k], u, changedFields(open[k], u), now, trackerOf(u)), request: { method: "PATCH", url: `Task/${u.id}` } })),
@@ -633,7 +720,12 @@ export async function loadVersions(target: string): Promise<any[]> {
 }
 
 /** What the Provenance of one version says: its id, the agent (Device) when a token made it, the version it restored. */
-export interface ProvInfo { id: string; via?: { device: string; label: string }; restoredFrom?: string; patch?: string }
+export interface ProvInfo {
+  id: string; via?: { device: string; label: string }; restoredFrom?: string; patch?: string;
+  /** A workflow transition: its name ("Resolve"), the summary ("Resolve by Lloyd: Persuasive"), its record (QuestionnaireResponse/<id>) and when it was made. */
+  transition?: { code: string; name: string; summary?: string; record?: string; recorded?: string };
+}
+const CS_TRANSITION_SYS = "https://stoke.exe.xyz/fhir/CodeSystem/transition";
 /** Version id -> the Provenance the proxy wrote for it (older versions have none). */
 export async function loadProvenance(target: string): Promise<Map<string, ProvInfo>> {
   const ps = await searchAll(`Provenance?target=${target}&_count=500`, true);
@@ -641,7 +733,19 @@ export async function loadProvenance(target: string): Promise<Map<string, ProvIn
     id: p.id, via: provenanceAgent(p),
     restoredFrom: p.extension?.find((e: any) => e.url === EXT.restoredFrom)?.valueUri?.split("/_history/")[1],
     patch: p.extension?.find((e: any) => e.url === EXT.patch)?.extension?.find((x: any) => x.url === "format")?.valueCode,
+    transition: transitionOf(p),
   }]));
+}
+function transitionOf(p: any): ProvInfo["transition"] {
+  const c = p.activity?.coding?.find((x: any) => x.system === CS_TRANSITION_SYS);
+  if (!c) return undefined;
+  const record = [...(p.entity || []).map((e: any) => e.what?.reference), ...(p.target || []).map((t: any) => t.reference)].find((r: string) => r?.startsWith("QuestionnaireResponse/"))?.split("/_history/")[0];
+  return { code: c.code, name: c.display ?? c.code, summary: p.reason?.[0]?.text ?? p.activity?.text, record, recorded: p.recorded };
+}
+/** The records of an issue's transitions (QuestionnaireResponses whose subject it is), by reference. */
+export async function loadRecords(target: string): Promise<Map<string, any>> {
+  const qs = await searchAll(`QuestionnaireResponse?subject=${target}&_count=500`, true);
+  return new Map(qs.map((q) => [`QuestionnaireResponse/${q.id}`, q]));
 }
 
 /**

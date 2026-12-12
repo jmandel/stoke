@@ -4,7 +4,7 @@ import { searchAll } from "./fhir";
 import { PRIORITIES, backlogState, startState, taskToIssue, typeName, type Issue, type Priority } from "./model";
 import { Link, match, navigate, useLocation } from "./router";
 import {
-  closeAccountPrompt, createAccount, createIssue, dismissToast, findIssueByKey, requireAccount, getState, loadAuth, loadBase, loadSpace, pollSpace, setLive, setMe, spaceDataOf, spaceTrackers, toast, useStore,
+  closeAccountPrompt, createAccount, createFromForm, draftTask, populateCreate, dismissToast, findIssueByKey, requireAccount, getState, loadAuth, loadBase, loadSpace, pollSpace, setLive, setMe, spaceDataOf, spaceTrackers, toast, useStore,
 } from "./store";
 import { setLiveEnabled, setLiveIdentity, useLive, useLiveStatus } from "./live/client";
 import { setPresenceIdentity, useHere } from "./live/presenceClient";
@@ -16,6 +16,9 @@ import { Backlog } from "./views/Backlog";
 import { SearchView } from "./views/Search";
 import { TrackerPage } from "./views/TrackerPage";
 import { IssueModal, IssuePage } from "./views/Issue";
+import { TransitionDialogHost } from "./views/TransitionDialog";
+import { WorkflowPage, WorkflowsPage } from "./views/WorkflowPage";
+import { FormFill } from "./forms/Fill";
 import { Reports } from "./views/Reports";
 import { Home, Inbox } from "./views/Home";
 import { SPACE_VIEWS, spaceHome, spaceUrl, type SpaceView } from "./views/common";
@@ -123,6 +126,8 @@ function App() {
   else if (match("/browse/:key", path)) page = <IssuePage issueKey={match("/browse/:key", path)!.key} />;
   else if (path === "/issues") page = <SearchView />;
   else if (match("/t/:key", path)) page = <TrackerPage trackerKey={match("/t/:key", path)!.key} />;
+  else if (path === "/workflows") page = <WorkflowsPage />;
+  else if (match("/workflows/:key", path)) page = <WorkflowPage workflowKey={match("/workflows/:key", path)!.key} />;
   else if (path === "/fhir") page = <FhirPage />;
   else if (path === "/about") page = <About />;
   else if (path === "/help/pages") page = <HelpPages />;
@@ -156,6 +161,7 @@ function App() {
       {paletteOpen && <Palette onClose={() => setPaletteOpen(false)} onCreate={() => { setPaletteOpen(false); openCreate("issue", sideKey); }} />}
       {help && <Shortcuts onClose={() => setHelp(false)} />}
       {accountPrompt && <AccountChooser />}
+      <TransitionDialogHost />
       <Toasts />
     </div>
   );
@@ -484,112 +490,102 @@ function AccountChooser() {
 }
 
 // ---------- create issue ----------
+/**
+ * New issue: the space and tracker, then the tracker's Create transition form (pre-filled by the
+ * server's $populate, checked as it is filled, the same rules the proxy runs), then what the form does
+ * not ask (assignee, labels, sprint, parent, points), sent as the draft Task of POST Task/$create.
+ */
 function CreateIssue({ defaultSpace, onClose }: { defaultSpace?: string; onClose: () => void }) {
   const spaces = useStore((s) => s.spaces);
   const me = useStore((s) => s.me);
   const [space, setSpace] = useState(defaultSpace ?? spaces[0]?.key);
   const data = useStore((s) => spaceDataOf(s, space));
-  // The tracker: the space's first writable one by default; any writable tracker may be chosen (mirrors take no new issues).
+  // The tracker: the space's first by default; any tracker may be chosen.
   const trackers = useStore((s) => s.trackers);
-  const pr0 = spaces.find((p) => p.key === space);
-  const writableTrackers = [...spaceTrackers(pr0), ...trackers.filter((t) => !pr0?.trackers.includes(t.id))].filter((t) => !t.readOnly);
+  const pr = spaces.find((p) => p.key === space);
+  const choices = [...spaceTrackers(pr), ...trackers.filter((t) => !pr?.trackers.includes(t.id))];
   const [trackerId, setTrackerId] = useState<string | undefined>();
-  const tr = writableTrackers.find((t) => t.id === trackerId) ?? writableTrackers[0];
-  const pickable = tr?.types.filter((t) => t.pickable) ?? [];
-  const [type0, setType] = useState<string>("task");
-  const type = pickable.some((t) => t.code === type0) ? type0 : pickable[0]?.code ?? "";
-  const [summary, setSummary] = useState("");
-  const [description, setDescription] = useState("");
+  const tr = choices.find((t) => t.id === trackerId) ?? choices[0];
   const [assignee, setAssignee] = useState<string | undefined>();
-  const [priority, setPriority] = useState<Priority>("urgent");
   const [labels, setLabels] = useState<string[]>([]);
   const [sprint, setSprint] = useState<string | undefined>();
   const [parent, setParent] = useState<string | undefined>();
   const [points, setPoints] = useState("");
   const [another, setAnother] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState<{ key: string; questionnaire: any; response: any } | undefined>();
+  const [formError, setFormError] = useState<string | undefined>();
+  const [round, setRound] = useState(0);
   const userOptions = useUserOptions();
   useEffect(() => { loadSpace(space); }, [space]);
+  useEffect(() => {
+    if (!tr || !pr) return;
+    const key = `${tr.id}|${pr.id}|${round}`;
+    setFormError(undefined);
+    populateCreate(tr, pr).then((p) => setForm({ key, ...p }), (e) => setFormError(e?.message ?? String(e)));
+  }, [tr?.id, pr?.id, round]);
   const issues = data && tr ? [...data.issues.values()].filter((i) => i.tracker === tr.id) : [];
   const allLabels = [...new Set(issues.flatMap((i) => i.labels))].sort();
-  // Sub-tasks hang off a standard issue; everything else (but epics) off an epic.
-  const parents = issues.filter((i) => (type === "subtask" ? i.type !== "epic" && i.type !== "subtask" : i.type === "epic")).sort((a, b) => b.rank - a.rank);
+  const parents = issues.filter((i) => i.type !== "subtask").sort((a, b) => b.rank - a.rank);
   const sprints = (data?.sprints ?? []).filter((s) => s.state !== "closed");
 
-  const submit = async () => {
-    if (!summary.trim() || !tr) return;
-    setBusy(true);
-    try {
-      const i = await createIssue(space, {
-        type, summary: summary.trim(), description, assignee, priority, labels, sprint, parent,
-        points: points ? Number(points) : undefined, status: sprint ? startState(tr) : backlogState(tr) ?? startState(tr),
-      }, tr.id);
-      if (i) {
-        toast(`Created ${i.key}`, "success", { label: "View", run: () => navigate(`/browse/${i.key}`) });
-        if (another) { setSummary(""); setDescription(""); } else onClose();
-      }
-    } finally { setBusy(false); }
+  const submit = async (qr: any) => {
+    if (!tr || !pr) return;
+    const out = await createFromForm(tr, pr, qr, draftTask(tr, pr, { assignee, labels, sprint, parent, points: points ? Number(points) : undefined }));
+    if ("errors" in out) {
+      if (out.status === 422 || out.status === 400) return { errors: out.errors };
+      throw new Error(out.errors.map((e) => e.message).join("; "));
+    }
+    const i = out.issue;
+    toast(`Created ${i.key}`, "success", { label: "View", run: () => navigate(`/browse/${i.key}`) });
+    if (another) setRound((n) => n + 1); else onClose();
   };
-  const pr = spaces.find((p) => p.key === space);
+  const ready = form && tr && pr && form.key === `${tr.id}|${pr.id}|${round}`;
   return (
     <Modal onClose={onClose} label="New issue" width={680}>
-      <form className="create-form" onSubmit={(e) => { e.preventDefault(); submit(); }}
-        onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(); }}>
-        <div className="modal-head"><h2>New issue</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
-        <div className="modal-body">
-          <div className="form-grid">
-            <label>Space</label>
-            <Picker options={spaces.map((p) => ({ value: p.key, label: `${p.name} (${p.key})`, icon: <span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> }))} value={space} onPick={(v) => { setSpace(v); setTrackerId(undefined); setSprint(undefined); setParent(undefined); }} className="field-btn">
-              {pr && <span className="proj-avatar sm" style={{ background: pr.color }}>{pr.key.slice(0, 2)}</span>} {pr?.name}
-            </Picker>
-            <label>Tracker</label>
-            {writableTrackers.length ? <Picker options={writableTrackers.map((t) => ({ value: t.id, label: t.name, hint: pr?.trackers.includes(t.id) ? `${t.key} · this space's` : t.key }))} value={tr?.id} onPick={(v: string) => { setTrackerId(v); setParent(undefined); }} search={writableTrackers.length > 8} className="field-btn">
-              {tr?.name} <span className="muted mono small">{tr?.key}-…</span>
-            </Picker> : <span className="muted">No tracker takes new issues here</span>}
-            <label>Issue type</label>
-            <Picker options={pickable.map((t) => ({ value: t.code, label: t.name, icon: <TypeIcon type={t.code} tracker={tr?.id} /> }))} value={type} onPick={(t: string) => { if ((t === "subtask") !== (type === "subtask")) setParent(undefined); setType(t); }} search={false} className="field-btn">
-              <TypeIcon type={type} tracker={tr?.id} /> {typeName(tr, type)}
-            </Picker>
-            <label htmlFor="c-summary">Summary <span className="req">*</span></label>
-            <input id="c-summary" autoFocus className="input" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="What needs to be done?" />
-            <label htmlFor="c-desc">Description</label>
-            <MarkdownEditor id="c-desc" value={description} onChange={setDescription} space={space} minRows={5} onSubmit={submit} imageContext={pr ? `Group/${pr.id}` : undefined} />
-            <label>Assignee</label>
-            <div className="row gap">
-              <Picker options={userOptions} value={assignee} onPick={setAssignee} className="field-btn" width={300}><Avatar id={assignee} size={20} /> {assignee ? getState().users.get(assignee)?.name : "Unassigned"}</Picker>
-              {assignee !== me && <button type="button" className="link-btn" onClick={() => setAssignee(me)}>Assign to me</button>}
-            </div>
-            <label>Priority</label>
-            <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} value={priority} onPick={setPriority} search={false} className="field-btn">
-              <PriorityIcon p={priority} /> {PRIORITIES.find((p) => p.id === priority)?.name}
-            </Picker>
-            <label>Labels</label>
-            <div className="row wrap gap-sm">
-              {labels.map((l) => <Label key={l} name={l} onRemove={() => setLabels(labels.filter((x) => x !== l))} />)}
-              <Picker options={allLabels.map((l) => ({ value: l, label: l }))} value={labels} multi onPick={(l) => setLabels(labels.includes(l) ? labels.filter((x) => x !== l) : [...labels, l])} onCreate={(t) => setLabels([...labels, t.toLowerCase().replace(/\s+/g, "-")])} className="field-btn subtle">+ Label</Picker>
-            </div>
+      <div className="modal-head"><h2>New issue</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
+      <div className="modal-body create-form">
+        <div className="form-grid">
+          <label>Space</label>
+          <Picker options={spaces.map((p) => ({ value: p.key, label: `${p.name} (${p.key})`, icon: <span className="proj-avatar sm" style={{ background: p.color }}>{p.key.slice(0, 2)}</span> }))} value={space} onPick={(v) => { setSpace(v); setTrackerId(undefined); setSprint(undefined); setParent(undefined); }} className="field-btn">
+            {pr && <span className="proj-avatar sm" style={{ background: pr.color }}>{pr.key.slice(0, 2)}</span>} {pr?.name}
+          </Picker>
+          <label>Tracker</label>
+          {choices.length ? <Picker options={choices.map((t) => ({ value: t.id, label: t.name, hint: pr?.trackers.includes(t.id) ? `${t.key} · this space's` : t.key }))} value={tr?.id} onPick={(v: string) => { setTrackerId(v); setParent(undefined); }} search={choices.length > 8} className="field-btn">
+            {tr?.name} <span className="muted mono small">{tr?.key}-…</span> <span className="muted small">· {tr?.workflowName}</span>
+          </Picker> : <span className="muted">No tracker here</span>}
+          <label>Assignee</label>
+          <div className="row gap">
+            <Picker options={userOptions} value={assignee} onPick={setAssignee} className="field-btn" width={300}><Avatar id={assignee} size={20} /> {assignee ? getState().users.get(assignee)?.name : "Unassigned"}</Picker>
+            {assignee !== me && <button type="button" className="link-btn" onClick={() => setAssignee(me)}>Assign to me</button>}
+          </div>
+          <label>Labels</label>
+          <div className="row wrap gap-sm">
+            {labels.map((l) => <Label key={l} name={l} onRemove={() => setLabels(labels.filter((x) => x !== l))} />)}
+            <Picker options={allLabels.map((l) => ({ value: l, label: l }))} value={labels} multi onPick={(l) => setLabels(labels.includes(l) ? labels.filter((x) => x !== l) : [...labels, l])} onCreate={(t) => setLabels([...labels, t.toLowerCase().replace(/\s+/g, "-")])} className="field-btn subtle">+ Label</Picker>
+          </div>
+          {sprints.length > 0 && <>
             <label>Sprint</label>
             <Picker options={[{ value: undefined, label: "Backlog (no sprint)" }, ...sprints.map((s) => ({ value: s.id as string | undefined, label: s.name, hint: s.state === "active" ? "active" : undefined }))]} value={sprint} onPick={setSprint} className="field-btn">
               {sprints.find((s) => s.id === sprint)?.name ?? "Backlog (no sprint)"}
             </Picker>
-            {type !== "epic" && <>
-              <label>{type === "subtask" ? "Parent" : "Epic"}</label>
-              <Picker options={[{ value: undefined, label: "None" }, ...parents.map((e) => ({ value: e.id as string | undefined, label: e.summary, hint: e.key, icon: <TypeIcon type={e.type} tracker={e.tracker} /> }))]} value={parent} onPick={setParent} className="field-btn">
-                {parents.find((e) => e.id === parent)?.summary ?? "None"}
-              </Picker>
-            </>}
-            <label htmlFor="c-points">Story points</label>
-            <input id="c-points" className="input narrow" type="number" min="0" value={points} onChange={(e) => setPoints(e.target.value)} />
-          </div>
+          </>}
+          {parents.length > 0 && <>
+            <label>Parent</label>
+            <Picker options={[{ value: undefined, label: "None" }, ...parents.map((e) => ({ value: e.id as string | undefined, label: e.summary, hint: e.key, icon: <TypeIcon type={e.type} tracker={e.tracker} /> }))]} value={parent} onPick={setParent} className="field-btn" width={360}>
+              {parents.find((e) => e.id === parent)?.summary ?? "None"}
+            </Picker>
+          </>}
+          <label htmlFor="c-points">Story points</label>
+          <input id="c-points" className="input narrow" type="number" min="0" value={points} onChange={(e) => setPoints(e.target.value)} />
         </div>
-        <div className="modal-foot">
-          <label className="check-label"><input type="checkbox" checked={another} onChange={(e) => setAnother(e.target.checked)} /> Create another</label>
-          <div className="grow" />
-          <span className="muted small">⌘↵ to create</span>
-          <button type="button" className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn btn-primary" disabled={!summary.trim() || busy}>{busy ? "Creating…" : "Create"}</button>
-        </div>
-      </form>
+        <h3 className="section-h">{form?.questionnaire?.title ?? "Create"}</h3>
+        {formError && <p className="ff-notice error" role="alert">Could not load the Create form: {formError}</p>}
+        {!ready && !formError && <div className="center-fill pad"><Spinner /></div>}
+        {ready && <FormFill key={form.key} questionnaire={form.questionnaire} initial={form.response} hideHeader allowDraft={false}
+          launchContext={{ issue: { resourceType: "Task" }, space: pr?.raw, user: { resourceType: "Practitioner", id: me } }}
+          submitLabel="Create" onCancel={onClose} onSubmitResponse={submit} />}
+        <label className="check-label"><input type="checkbox" checked={another} onChange={(e) => setAnother(e.target.checked)} /> Create another</label>
+      </div>
     </Modal>
   );
 }

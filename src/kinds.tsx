@@ -8,8 +8,8 @@
 // history, Provenance, the FHIR view, and to be linkable from issues.
 import React from "react";
 import {
-  CS_KIND, PRIORITIES, PROFILE_ISSUE, PROFILE_TRACKER, basicToTracker, resolutionName, stateName, statusLabel, taskToIssue, typeName, SYS_ISSUE_KEY, SYS_SPACE_KEY, groupToSpace,
-  type Issue, type IssueLink, type Space, type Tracker,
+  CS_KIND, NS, PRIORITIES, PROFILE_ISSUE, PROFILE_TRACKER, PROFILE_WORKFLOW, basicToTracker, basicToWorkflow, resolutionName, stateName, statusLabel, taskToIssue, typeName, SYS_ISSUE_KEY, SYS_SPACE_KEY, groupToSpace,
+  type Issue, type IssueLink, type Space, type Tracker, type TrackerRecord, type Workflow,
 } from "./model";
 import { getState, spaceById, trackerById } from "./store";
 import { StatusLozenge, TypeIcon, fmtDate } from "./ui";
@@ -235,7 +235,7 @@ export const SPACE_KIND: Kind<Space> = {
 registerKind(SPACE_KIND);
 
 // ---------- trackers: Basic with code tracker ----------
-export const TRACKER_KIND: Kind<Tracker> = {
+export const TRACKER_KIND: Kind<TrackerRecord> = {
   id: "tracker", name: "Tracker", plural: "Trackers", resourceType: "Basic", profile: PROFILE_TRACKER,
   matches: (r) => r.code?.coding?.some((c: any) => c.system === CS_KIND && c.code === "tracker"),
   parse: basicToTracker,
@@ -248,12 +248,9 @@ export const TRACKER_KIND: Kind<Tracker> = {
       { field: "Key prefix", element: "Basic.identifier (tracker-key)", value: t.key },
       { field: "Name", element: "Basic.code.text", value: t.name },
       { field: "Counter", element: "extension: tracker-counter", value: String(t.counter) },
-      { field: "States", element: "extension: tracker-state (×n: code, name, category, taskStatus, column)", value: t.states.map((s) => s.name).join(", ") },
-      { field: "Resolutions", element: "extension: tracker-resolution (×n)", value: t.resolutions.map((r) => r.name).join(", ") || "—" },
-      { field: "Types", element: "extension: tracker-type (×n)", value: t.types.map((x) => x.name).join(", ") },
-      { field: "Fields", element: "extension: tracker-field (×n: key, name, type, multiple, option)", value: t.fields.map((f) => f.name).join(", ") || "—" },
+      { field: "Workflow", element: "extension: tracker-workflow (Reference(Basic), a workflow)", value: `Basic/${t.workflow}` },
+      { field: "Field set", element: "extension: tracker-field-set (Reference(Basic), a field set)", value: `Basic/${t.fieldSet}` },
       { field: "Source", element: "extension: tracker-source", value: t.source ?? "—" },
-      { field: "Read-only", element: "extension: tracker-read-only", value: t.readOnly ? "yes" : "no" },
     ],
     queries: (t) => [{ label: "Issues", query: `Task?tracker=Basic/${t.id}&_sort=-_lastUpdated` }, { label: "Spaces using it", query: `Group?tracker=Basic/${t.id}` }],
   },
@@ -261,3 +258,30 @@ export const TRACKER_KIND: Kind<Tracker> = {
   views: [],
 };
 registerKind(TRACKER_KIND);
+
+// ---------- workflows: Basic with code workflow (shared by trackers) ----------
+export const WORKFLOW_KIND: Kind<Workflow> = {
+  id: "workflow", name: "Workflow", plural: "Workflows", resourceType: "Basic", profile: PROFILE_WORKFLOW,
+  matches: (r) => r.code?.coding?.some((c: any) => c.system === CS_KIND && c.code === "workflow"),
+  parse: basicToWorkflow,
+  key: (w) => w.key,
+  title: (w) => w.name,
+  href: (w) => `/workflows/${w.key}`,
+  space: () => undefined,
+  fhir: {
+    rows: (w) => [
+      { field: "Key", element: "Basic.identifier (workflow-key)", value: w.key },
+      { field: "Name", element: "Basic.code.text", value: w.name },
+      { field: "States", element: "extension: workflow-state (×n: code, name, category, taskStatus, column)", value: w.states.map((s) => s.name).join(", ") },
+      { field: "Resolutions", element: "extension: workflow-resolution (×n)", value: w.resolutions.map((r) => r.name).join(", ") || "—" },
+      { field: "Types", element: "extension: workflow-type (×n)", value: w.types.map((x) => x.name).join(", ") },
+      { field: "Transitions", element: "extension: workflow-transition (×n: code, name, from, to, who, form, resolution, clears)", value: w.transitions.map((t) => t.name).join(", ") },
+      { field: "Locked fields", element: "extension: workflow-locked-field (×n)", value: w.locked.join(", ") || "—" },
+      { field: "Source", element: "extension: workflow-source", value: w.source ?? "—" },
+    ],
+    queries: (w) => [{ label: "Transition forms", query: `Questionnaire?url:below=${encodeURIComponent(`${NS}/Questionnaire/wf-${w.key}-`)}` }],
+  },
+  activity: { comments: false, who: () => undefined, created: (w) => w.raw?.meta?.lastUpdated },
+  views: [],
+};
+registerKind(WORKFLOW_KIND);

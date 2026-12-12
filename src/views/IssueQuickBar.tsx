@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { PRIORITIES, stateOf, statusLabel, type Issue } from "../model";
-import { trackerById, useStore } from "../store";
+import { PRIORITIES, stateOf, statusLabel, transitionsFrom, type Issue } from "../model";
+import { askTransition, trackerById, useStore } from "../store";
 import { Avatar, Icon, Picker, PriorityIcon, StatusLozenge, UserName, useUserOptions } from "../ui";
 
 /**
@@ -11,10 +11,10 @@ export function IssueQuickBar({ issue: i, save, writable }: { issue: Issue; save
   const me = useStore((s) => s.me);
   const tr = useStore((s) => trackerById(i.tracker, s));
   const userOptions = useUserOptions();
-  if (!tr || tr.readOnly) return <div className="issue-quickbar" role="group" aria-label="Status and assignee"><StatusLozenge issue={i} /><span className="field-static"><Avatar id={i.assignee} size={24} title={false} /> <UserName id={i.assignee} /></span></div>;
+  if (!tr) return <div className="issue-quickbar" role="group" aria-label="Status and assignee"><StatusLozenge issue={i} /><span className="field-static"><Avatar id={i.assignee} size={24} title={false} /> <UserName id={i.assignee} /></span></div>;
   return (
     <div className="issue-quickbar" role="group" aria-label="Status, assignee and priority">
-      <Picker options={tr.states.map((c) => ({ value: c.code, label: c.name }))} value={i.status} onPick={(c: string) => save({ status: c })} search={false} className={`status-btn cat-${stateOf(tr, i.status)?.category ?? "new"}`} title="Change status">
+      <Picker options={transitionsFrom(tr, i.status).map((t) => ({ value: t.code, label: t.name, hint: `to ${stateOf(tr, t.to)?.name ?? t.to}` }))} onPick={(code: string) => askTransition(i, tr.transitions.filter((t) => t.code === code))} search={false} className={`status-btn cat-${stateOf(tr, i.status)?.category ?? "new"}`} title="Change status (a transition of the workflow)">
         {statusLabel(tr, i)} <Icon name="chevron" size={12} />
       </Picker>
       <Picker options={userOptions} value={i.assignee} onPick={(v) => save({ assignee: v })} className="field-btn qb-field" width={300} title="Assignee">

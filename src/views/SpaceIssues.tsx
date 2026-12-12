@@ -16,7 +16,7 @@ export function SpaceIssues({ spaceKey }: { spaceKey: string }) {
   const [showDone, setShowDone] = useState(false);
   const [all, setAll] = useState(false);
   const users = useStore((s) => s.users);
-  const canCreate = useStore((s) => spaceTrackers(space, s).some((t) => !t.readOnly));
+  const canCreate = useStore((s) => spaceTrackers(space, s).length > 0);
   useEffect(() => { loadSpace(spaceKey); }, [spaceKey]);
   if (!space) return null;
   const issues = data ? [...data.issues.values()].sort((a, b) => b.rank - a.rank || b.updated.localeCompare(a.updated)) : [];
