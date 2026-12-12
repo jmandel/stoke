@@ -1,0 +1,40 @@
+import { actingAsId } from "../src/fhir";
+
+export class ApiError extends Error {
+  constructor(public status:number, public data:any) {
+    super(data?.issue?.map((i:any)=>i.diagnostics||i.details?.text).filter(Boolean).join(" · ") || data?.error || "Request failed ("+status+")");
+  }
+}
+
+export async function request<T=any>(method:string,path:string,body?:unknown,headers:Record<string,string>={},signal?:AbortSignal):Promise<T>{
+  const url=new URL(path,location.origin);
+  if(url.origin!==location.origin) throw new Error("Only local workspace requests are supported");
+  const user=actingAsId();
+  const form=body instanceof URLSearchParams;
+  const r=await fetch(url,{method,signal,redirect:"error",headers:{
+    accept:path.startsWith("/auth/")?"application/json":"application/fhir+json",
+    ...(user?{"x-stoke-acting-as":user}:{}),
+    ...(body!=null?{"content-type":form?"application/x-www-form-urlencoded":path.startsWith("/auth/")?"application/json":"application/fhir+json"}:{}),
+    ...headers,
+  },body:body==null?undefined:form?body.toString():JSON.stringify(body)});
+  const data=await r.json().catch(()=>null);
+  if(!r.ok) throw new ApiError(r.status,data);
+  return data;
+}
+const fhirPath=(path:string)=>"/fhir/"+path.replace(/^\/?(fhir\/)?/,"");
+export function read<T=any>(path:string,signal?:AbortSignal){return request<T>("GET",fhirPath(path),undefined,{},signal)}
+export function write<T=any>(method:string,path:string,body?:unknown,headers:Record<string,string>={}) {
+  return request<T>(method,fhirPath(path),body,{Prefer:"return=representation",...headers});
+}
+export async function all<T=any>(path:string,signal?:AbortSignal):Promise<T[]>{
+  const out:T[]=[], seen=new Set<string>();
+  while(path){
+    if(seen.has(path))throw new Error("Repeated FHIR paging link");
+    seen.add(path);
+    const bundle=await read(path,signal);
+    for(const e of bundle.entry??[])if(e.resource)out.push(e.resource);
+    const next=bundle.link?.find((l:any)=>l.relation==="next")?.url;
+    path=next?new URL(next,location.origin+"/fhir/").pathname.split("/fhir/").pop()!+new URL(next,location.origin+"/fhir/").search:"";
+  }
+  return out;
+}
