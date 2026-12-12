@@ -183,11 +183,20 @@ function Inclusion({ page, reference }: { page: Page; reference: Transclusion })
   );
 }
 
-export function Document({ page, text, editable = false }: { page: Page; text: string; editable?: boolean }) {
+export const Document = React.memo(function Document({
+  page,
+  text,
+  editable = false,
+}: {
+  page: Page;
+  text: string;
+  editable?: boolean;
+}) {
   const users = useWorkspace((s) => s.users);
-  const person = useMemo(() => personLookup([...users.values()]), [users]);
+  const stored = useMemo(() => (editable ? actionsOf(page.raw) : []), [editable, page.raw]);
+  const person = useMemo(() => (stored.length ? personLookup([...users.values()]) : () => undefined), [stored, users]);
   const trackers = useWorkspace((s) => s.trackers);
-  const tree = useTree(page.space);
+  const tree = useTree(text.includes("[[") ? page.space : undefined);
   const names = useMemo(() => {
     const table = new Map<string, string | undefined>();
     for (const row of tree?.latest || []) {
@@ -215,7 +224,7 @@ export function Document({ page, text, editable = false }: { page: Page; text: s
       target?.scrollIntoView({ block: "start" });
     }
   }, [text, tree]);
-  const stored = editable ? actionsOf(page.raw) : [];
+
   const links = useLinks(page);
   const parts = useMemo(() => splitAsides(text), [text]);
   let lists = 0,
@@ -236,6 +245,7 @@ export function Document({ page, text, editable = false }: { page: Page; text: s
         );
       const text = readingCopy(item.text, links, keys, (title) => names.get(title.toLowerCase()));
       // Use the server's stable action id only when the source line is unambiguous.
+      if (!stored.length) return <Markdown key={i} text={text} />;
       const lines = text.split("\n");
       const elements: React.ReactNode[] = [];
       let start = 0;
@@ -263,7 +273,7 @@ export function Document({ page, text, editable = false }: { page: Page; text: s
       {parts.aside && <aside>{body(parts.aside)}</aside>}
     </div>
   );
-}
+});
 
 function Tick({ id, item, text }: { id: string; item: StoredItem; text: string }) {
   const [busy, setBusy] = useState(false);

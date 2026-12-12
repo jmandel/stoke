@@ -1,6 +1,6 @@
 import { Avatar } from "../Avatar";
 import { Presence } from "./Presence";
-import { nextWeek } from "../../src/wiki/minutes";
+import { dayAt, seriesKey, nextWeek } from "../../src/wiki/minutes";
 import { useTree } from "../tree";
 import { Track, PageReview } from "../process/Panels";
 import React, { useEffect, useState } from "react";
@@ -29,7 +29,7 @@ import { Document } from "./Document";
 import { NewPage } from "./NewPage";
 import { Studio } from "./Studio";
 
-export default function Wiki() {
+export default React.memo(function Wiki() {
   const path = useWorkspace((s) => s.path);
   const href = useWorkspace((s) => s.href);
   const [id, mode] = path.split("/").slice(2);
@@ -51,7 +51,7 @@ export default function Wiki() {
   return (
     <ReadPage key={me + href} id={id} version={query.get("version")} showHistory={query.get("activity") === "history"} />
   );
-}
+});
 
 const date = (iso?: string) =>
   iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
@@ -91,7 +91,7 @@ function ReadPage({ id, version, showHistory }: { id: string; version: string | 
         go("/pages/" + p.draftOf + "/edit", true);
         return;
       }
-      setPage(p);
+      setPage((prev) => (prev?.versionId && prev.versionId === p.versionId ? prev : p));
       fail("");
       if (version) return;
       all("Communication?part-of=" + ref + "&_sort=-sent&_count=100", c.signal).then(
@@ -109,6 +109,8 @@ function ReadPage({ id, version, showHistory }: { id: string; version: string | 
     });
     return () => c.abort();
   }, [id, version, revision, current, cycle]);
+  const text = React.useMemo(() => (page ? toText(page) : ""), [page]);
+  const draftText = React.useMemo(() => (draft ? toText(draft) : ""), [draft]);
   const tree = useTree(page?.space);
   const space = spaces.find((s) => s.id === page?.space);
   useEffect(() => {
@@ -128,10 +130,10 @@ function ReadPage({ id, version, showHistory }: { id: string; version: string | 
         <span className="spinner" />
       </div>
     );
-  const text = toText(page);
+
   const author = page.publishedBy ?? page.authors[0];
   const isDraft = page.status === "preliminary";
-  const changed = draft && (draft.title !== page.title || toText(draft) !== text);
+  const changed = draft && (draft.title !== page.title || draftText !== text);
   const edit = async () => {
     if (current || (await identify())) go(url + "/edit" + (version ? "?restore=" + version : ""));
   };
@@ -145,6 +147,22 @@ function ReadPage({ id, version, showHistory }: { id: string; version: string | 
     }
   };
   const children = tree?.children.get(page.id) || [];
+  const meeting = page.meeting;
+  let localDay = "";
+  try {
+    if (meeting) localDay = dayAt(meeting.zone);
+  } catch {
+    /* Ignore malformed imported time zones. */
+  }
+  const today =
+    meeting &&
+    tree?.latest.find(
+      (row) =>
+        row.meeting &&
+        row.id !== page.id &&
+        seriesKey(row.meeting.series) === seriesKey(meeting.series) &&
+        row.meeting.day === localDay,
+    );
   const template = page.type === "wiki-template";
   return (
     <div className="folio">
@@ -240,6 +258,7 @@ function ReadPage({ id, version, showHistory }: { id: string; version: string | 
                   Version {page.versionId}
                 </button>
                 {changed && <Link to={url + "/edit"}>Unpublished changes</Link>}
+                {today && !version && <Link to={"/pages/" + today.id}>Open today’s minutes</Link>}
                 {page.meeting && !version && space && (
                   <Link
                     to={
@@ -250,6 +269,9 @@ function ReadPage({ id, version, showHistory }: { id: string; version: string | 
                         series: page.meeting.series,
                         day: nextWeek(page.meeting.day),
                         zone: page.meeting.zone,
+                        ...(page.fromTemplate?.startsWith("Composition/")
+                          ? { template: page.fromTemplate.split("/")[1] }
+                          : {}),
                         ...(page.parent ? { parent: page.parent } : {}),
                       })
                     }

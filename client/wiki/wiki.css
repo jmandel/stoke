@@ -211,3 +211,5 @@
 .folio-people>span[data-state=editing]::after {content:"";width:7px;height:7px;border:2px solid var(--paper);border-radius:100%;position:absolute;right:-2px;bottom:-1px;background:#2b9a6b}
 .folio-people>span[data-state=idle] {opacity:.6}
 .folio-notes li>strong {margin-block:5px}
+.folio-new label .folio-location {display:flex;justify-content:space-between;align-items:center;text-align:left}
+.folio-location span {color:var(--accent);font-size:12px;font-weight:560}

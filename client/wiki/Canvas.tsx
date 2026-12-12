@@ -16,6 +16,8 @@ import {
   List,
   ListOrdered,
   ListTree,
+  ListTodo,
+  Vote,
   Plus,
   Quote,
   Radio,
@@ -36,7 +38,7 @@ import { Overlay } from "./Overlay";
 import { Insert } from "./Insert";
 
 export type Slot = Pick["kind"] | "choose" | "motion";
-export function Canvas({
+export const Canvas = React.memo(function Canvas({
   session: s,
   title,
   mode,
@@ -48,6 +50,7 @@ export function Canvas({
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView>(null);
   const [projection] = useState(() => new Compartment());
+  const projected = useRef(false);
   const [dialog, setDialog] = useState<{ kind: Slot; point: InsertionPoint; image?: File }>();
   const [headings, outline] = useState<{ title: string; at: number; depth: number }[]>();
   const listHeadings = () => {
@@ -67,13 +70,38 @@ export function Canvas({
     outline(items);
   };
   const [style, setStyle] = useState("");
-  const [active, mark] = useState<string[]>([]);
+  const [active, mark] = useState("");
   const visual = mode === "Write";
   const open = (kind: Slot, pick?: Pick, image?: File) => {
     const v = editor.current;
     if (!v) return;
     const point = insertionPoint(v, pick ?? { kind: kind === "choose" || kind === "motion" ? "action" : kind });
     setDialog({ kind, point, image });
+  };
+  // Palette commands write at the selection. Meeting shortcuts go to a named
+  // section when the authors retained one, without relying on its line number.
+  const record = (kind: "motion" | "action") => {
+    const view = editor.current;
+    if (!view) return;
+    const section = kind === "motion" ? /^(decisions|motions)$/i : /^(actions|action items)$/i;
+    const { state } = view;
+    let found = false;
+    let end = state.doc.length;
+    syntaxTree(state).iterate({
+      enter(n) {
+        if (n.name !== "ATXHeading2" || n.from >= end) return;
+        if (found) {
+          end = n.from;
+          return;
+        }
+        found = section.test(state.sliceDoc(n.from, n.to).replace(/^## +/, "").trim());
+      },
+    });
+    if (found) {
+      const anchor = state.sliceDoc(0, end).trimEnd().length;
+      view.dispatch({ selection: { anchor }, scrollIntoView: true });
+    }
+    open(kind);
   };
   const apply = (fn: (v: EditorView) => void) => {
     const v = editor.current;
@@ -100,11 +128,13 @@ export function Canvas({
           .replace(/\[[xX]\]/, "[ ]") || "",
       );
       mark(
-        ["**", "*", "~~", "`"].filter(
-          (m) =>
-            v.state.sliceDoc(Math.max(0, range.from - m.length), range.from) === m &&
-            v.state.sliceDoc(range.to, range.to + m.length) === m,
-        ),
+        ["**", "*", "~~", "`"]
+          .filter(
+            (m) =>
+              v.state.sliceDoc(Math.max(0, range.from - m.length), range.from) === m &&
+              v.state.sliceDoc(range.to, range.to + m.length) === m,
+          )
+          .join("|"),
       );
     };
     const paste = (e: ClipboardEvent | DragEvent, v: EditorView) => {
@@ -129,8 +159,9 @@ export function Canvas({
     const v = new EditorView({
       parent: host.current!,
       doc: s.text.toString(),
+      selection: { anchor: /^#{1,6} +/.exec(s.text.toString())?.[0].length ?? 0 },
       extensions: [
-        projection.of([]),
+        projection.of(visual ? visualProjection((p) => open(p.kind, p)) : []),
         EditorView.lineWrapping,
         EditorView.contentAttributes.of({ "aria-label": "Page content", "aria-multiline": "true" }),
         placeholder("Start writing or type / to insert a block"),
@@ -174,6 +205,7 @@ export function Canvas({
       ],
     });
     selection(v);
+    projected.current = visual;
     editor.current = v;
     return () => {
       editor.current = null;
@@ -183,7 +215,10 @@ export function Canvas({
   }, [s.text]);
   useEffect(() => {
     if (mode === "Preview") return;
-    editor.current?.dispatch({ effects: projection.reconfigure(visual ? visualProjection((p) => open(p.kind, p)) : []) });
+    if (projected.current !== visual) {
+      editor.current?.dispatch({ effects: projection.reconfigure(visual ? visualProjection((p) => open(p.kind, p)) : []) });
+      projected.current = visual;
+    }
     editor.current?.requestMeasure();
   }, [mode]);
   const tool = (label: string, Icon: LucideIcon, fn: () => void, on?: boolean) => (
@@ -199,7 +234,7 @@ export function Canvas({
     </button>
   );
   const format = (label: string, icon: LucideIcon, code: string) =>
-    tool(label, icon, () => apply(inline(code)), active.includes(code));
+    tool(label, icon, () => apply(inline(code)), active.split("|").includes(code));
   return (
     <div className="folio-desk" hidden={mode === "Preview"}>
       <div className="folio-tools" role="group" aria-label="Page tools">
@@ -235,6 +270,19 @@ export function Canvas({
         {tool("Insert table", Table2, () => open("table"))}
         {tool("Insert image", ImagePlus, () => open("image"))}
         {tool("Insert live list", Radio, () => open("list"))}
+        {s.page.meeting && (
+          <>
+            <i />
+            <button title="Record a motion under Decisions" onClick={() => record("motion")}>
+              <Vote />
+              Motion
+            </button>
+            <button title="Add a task under Actions" onClick={() => record("action")}>
+              <ListTodo />
+              Action
+            </button>
+          </>
+        )}
         <button onClick={() => open("choose")} className="folio-insert">
           <Plus />
           Insert
@@ -296,4 +344,4 @@ export function Canvas({
       )}
     </div>
   );
-}
+});

@@ -50,6 +50,8 @@ function Active({ session: s, restore }: { session: CoSession; restore: string |
   return <Draft key={state.generation} s={s} state={state} restore={restore} />;
 }
 
+const wordCount = (text: string) => (text.match(/\S+/g) || []).length.toLocaleString();
+
 function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: string | null }) {
   const space = useWorkspace((w) => w.spaces.find((item) => item.id === s.page.space));
   const [view, mode] = useState<"Write" | "Source" | "Preview">("Write");
@@ -58,20 +60,52 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
   const [discard, ask] = useState(false);
   const [old, setOld] = useState<Page>();
   const [summary, describe] = useState("");
-  const [record, setRecord] = useState(() => ({ title: s.title, markdown: s.text.toString() }));
-  const [base] = useState(record);
-  const [peers, people] = useState<string[]>([]);
   const permalink = "/pages/" + s.page.id;
+  const [base] = useState(() => ({ title: s.title, markdown: s.text.toString() }));
+  const [title, setTitle] = useState(base.title);
+  const [peers, people] = useState("");
+  const [words, countWords] = useState(() => wordCount(base.markdown));
+  // CodeMirror owns the writing surface. A keystroke or cursor move should not
+  // re-render the rest of the studio. Only readers of the full text track it
+  // synchronously. The word count can wait for a short break in typing.
+  const watchText = view === "Preview" || !!snapshot;
+  const markdown = useSyncExternalStore(
+    React.useCallback(
+      (changed: () => void) => {
+        if (!watchText) return () => {};
+        const text = s.text;
+        text.observe(changed);
+        return () => text.unobserve(changed);
+      },
+      [s.text, watchText],
+    ),
+    () => (watchText ? s.text.toString() : ""),
+  );
   useEffect(() => {
-    const update = () => setRecord({ title: s.title, markdown: s.text.toString() });
-    const count = () => people([...s.awareness.getStates().values()].map((v) => v.user?.name).filter(Boolean));
-    update();
-    count();
-    s.ydoc.on("afterTransaction", update);
-    s.awareness.on("change", count);
+    const { meta, text, awareness } = s;
+    let timer = 0;
+    const updateTitle = () => setTitle(s.title);
+    const names = () =>
+      people(
+        [...awareness.getStates().values()]
+          .map((v) => v.user?.name)
+          .filter(Boolean)
+          .join(", "),
+      );
+    const later = () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => countWords(wordCount(text.toString())), 350);
+    };
+    updateTitle();
+    names();
+    meta.observe(updateTitle);
+    text.observe(later);
+    awareness.on("change", names);
     return () => {
-      s.ydoc.off("afterTransaction", update);
-      s.awareness.off("change", count);
+      clearTimeout(timer);
+      meta.unobserve(updateTitle);
+      text.unobserve(later);
+      awareness.off("change", names);
     };
   }, [s.ydoc]);
   useEffect(() => {
@@ -99,7 +133,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
       wait(false);
     }
   };
-  const stale = snapshot && (snapshot.title !== record.title || snapshot.markdown !== record.markdown);
+  const stale = snapshot && (snapshot.title !== title || snapshot.markdown !== markdown);
   const publish = () =>
     perform(async () => {
       if (!snapshot || stale) return;
@@ -139,7 +173,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
         <div>
           <Presence pageId={s.page.id} space={space?.key} editing />
           {state.editors > 1 && (
-            <span className="folio-presence" title={peers.join(", ")}>
+            <span className="folio-presence" title={peers}>
               <Users />
               {state.editors} editing
             </span>
@@ -155,7 +189,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
           <AgentButton target={pageTarget({ page: s.page, draft: s.base?.draft, space })} />
           <button
             className="button primary"
-            disabled={busy || !state.changed || !record.title.trim()}
+            disabled={busy || !state.changed || !title.trim()}
             onClick={() => perform(async () => review(await s.review()))}
           >
             <FileCheck2 />
@@ -175,11 +209,11 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
           </button>
         </div>
       )}
-      <Canvas session={s} title={record.title} mode={view} />
+      <Canvas session={s} title={title} mode={view} />
       {view === "Preview" && (
         <article className="folio-sheet folio-preview">
-          <h1>{record.title}</h1>
-          <Document page={s.page} text={record.markdown} />
+          <h1>{title}</h1>
+          <Document page={s.page} text={markdown} />
         </article>
       )}
       <footer className="folio-bottom">
@@ -190,7 +224,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
             </button>
           ))}
         </nav>
-        <span>{(record.markdown.match(/\S+/g) || []).length.toLocaleString()} words</span>
+        <span>{words} words</span>
         {state.changed && (
           <button disabled={busy} onClick={() => ask(true)}>
             Discard changes

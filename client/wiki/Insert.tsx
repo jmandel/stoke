@@ -96,7 +96,7 @@ export function Insert({
   const [busy, setBusy] = useState(false);
   const [file, select] = useState(image);
   const users = useWorkspace((s) => s.users);
-  const tree = useTree(page.space);
+  const tree = useTree(slot === "page" || slot === "include" ? page.space : undefined);
   const initial = embedsOf(point.source || "")[0];
   const [list, setList] = useState(initial?.kind || "issues");
   const [body, change] = useState(initial?.body ?? "in this space");
@@ -117,6 +117,9 @@ export function Insert({
     let result = "";
     setBusy(true);
     try {
+      if (who && ![...users.values()].some((user) => (user.login || user.id) === who)) {
+        throw Error("Choose a person from the directory or leave the owner blank.");
+      }
       switch (slot) {
         case "list":
           if (/^\s*(?:```|~~~)/m.test(body)) throw Error("Use query lines only.");
@@ -180,7 +183,9 @@ export function Insert({
           result = "## " + text + " {aside}\n\n" + val("content");
           break;
       }
-      if (!result || !point.apply(result, block)) throw Error("The selection changed. Close this dialog and try again.");
+      const wrap = point.selected && (slot === "code" || slot === "callout");
+      if (!result || !point.apply(wrap ? "\n\n" + result + "\n\n" : result, wrap ? false : block))
+        throw Error("The selection changed. Close this dialog and try again.");
       close();
     } catch (e) {
       fail((e as Error).message);
@@ -188,22 +193,28 @@ export function Insert({
       setBusy(false);
     }
   };
-  const person = (
+  const [handle, setHandle] = useState("");
+  const person = (slot === "mention" || slot === "action") && (
     <label>
       {slot === "action" ? "Owner (optional)" : "Person"}
       <input
         className="input"
         name="owner"
         list="folio-people"
+        value={handle}
+        onChange={(e) => setHandle(e.target.value)}
         placeholder="Search by name or handle"
         required={slot === "mention"}
       />
       <datalist id="folio-people">
-        {[...users.values()].map((u) => (
-          <option key={u.id} value={u.login || u.id}>
-            {u.name}
-          </option>
-        ))}
+        {[...users.values()]
+          .filter((u) => (u.name + " " + (u.login || u.id)).toLowerCase().includes(handle.toLowerCase().replace(/^@/, "")))
+          .slice(0, 40)
+          .map((u) => (
+            <option key={u.id} value={u.login || u.id}>
+              {u.name}
+            </option>
+          ))}
       </datalist>
     </label>
   );
@@ -239,7 +250,19 @@ export function Insert({
         <>
           <label className="folio-filter">
             <Search />
-            <input data-initial placeholder="Find a block" value={search} onChange={(e) => find(e.target.value)} />
+            <input
+              data-initial
+              placeholder="Find a block"
+              value={search}
+              onChange={(e) => find(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  const first = catalog.find((x) => x[1].toLowerCase().includes(search.toLowerCase()));
+                  if (first) choose(first[0]);
+                }
+              }}
+            />
           </label>
           <div className="folio-palette">
             {catalog

@@ -20,7 +20,7 @@ export function Overlay({ heading, children, close }: { heading: string; childre
     >
       <header>
         <h2>{heading}</h2>
-        <button className="icon-button" onClick={close} aria-label="Close dialog">
+        <button type="button" className="icon-button" onClick={close} aria-label="Close dialog">
           <X />
         </button>
       </header>

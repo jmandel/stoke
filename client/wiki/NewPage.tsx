@@ -3,6 +3,7 @@ import { ArrowRight, CalendarDays, File, LayoutTemplate } from "lucide-react";
 import { fromTemplate, getPage, startPage } from "../../src/wiki/api";
 import { type NewPage as InitialPage } from "../../src/wiki/model";
 import { dayAt, meetingId, seriesKey, agendaReferences, issueAgenda } from "../../src/wiki/minutes";
+import { Overlay } from "./Overlay";
 import { useTree } from "../tree";
 import { seedMinutes, existingMeeting } from "./meetings";
 import { go, identify, Link, useWorkspace } from "../workspace";
@@ -18,14 +19,25 @@ export function NewPage({ query }: { query: URLSearchParams }) {
   const space = spaces.find((s) => s.key === key);
   const [tpl, select] = useState(query.get("template") || "");
   const templateMode = query.get("type") === "wiki-template";
-  const [choice, choose] = useState(tpl ? 2 : query.has("minutes") || query.get("type") === "minutes" ? 1 : 0);
+  const [choice, choose] = useState(query.has("minutes") || query.get("type") === "minutes" ? 1 : tpl ? 2 : 0);
   const tree = useTree(space?.id);
   const templates = tree?.templates || [];
   const [title, name] = useState(query.get("series") || "");
-  const [zone, setZone] = useState(query.get("zone") || Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const [zone, setZone] = useState(() => query.get("zone") || Intl.DateTimeFormat().resolvedOptions().timeZone);
   const [day, date] = useState(() => query.get("day") || dayAt(Intl.DateTimeFormat().resolvedOptions().timeZone));
   const [nameOverride, rename] = useState("");
   const [parent, under] = useState(query.get("parent") || "");
+  const [locating, pickLocation] = useState(false);
+  const [needle, find] = useState("");
+  const [showZones, setShowZones] = useState(false);
+  const matches = locating
+    ? tree?.latest.filter((r) => r.title.toLowerCase().includes(needle.toLowerCase())).slice(0, 40)
+    : [];
+  const setParent = (id: string) => {
+    under(id);
+    pickLocation(false);
+    find("");
+  };
   const [agenda, setAgenda] = useState("");
   const [live, setLive] = useState(false);
   const [busy, wait] = useState(false);
@@ -125,18 +137,48 @@ export function NewPage({ query }: { query: URLSearchParams }) {
           </select>
         </label>
         {!templateMode && (
-          <label>
-            Under
-            <select className="input" value={parent} onChange={(e) => under(e.target.value)}>
-              <option value="">Top level</option>
-              {parent && !tree?.byId.has(parent) && <option value={parent}>{parent}</option>}
-              {tree?.latest.map((p) => (
-                <option value={p.id} key={p.id}>
-                  {p.title}
-                </option>
-              ))}
-            </select>
-          </label>
+          <>
+            <label>
+              Under
+              <button
+                type="button"
+                className="input folio-location"
+                aria-haspopup="dialog"
+                onClick={() => pickLocation(true)}
+              >
+                {tree?.byId.get(parent)?.title || parent || "Top level"}
+                <span>Change</span>
+              </button>
+            </label>
+            {locating && (
+              <Overlay heading="Choose a parent page" close={() => pickLocation(false)}>
+                <label>
+                  Page title
+                  <input
+                    className="input"
+                    data-initial
+                    value={needle}
+                    onChange={(e) => find(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        if (needle && matches?.length) setParent(matches[0].id);
+                      }
+                    }}
+                  />
+                </label>
+                <button type="button" className="folio-jump" onClick={() => setParent("")}>
+                  Top level
+                </button>
+                {matches?.map((p) => (
+                  <button className="folio-jump" type="button" key={p.id} onClick={() => setParent(p.id)}>
+                    {p.title}
+                  </button>
+                ))}
+                {matches?.length === 40 && <small>Showing the first 40 pages. Type to narrow the list.</small>}
+              </Overlay>
+            )}
+          </>
         )}
         {(choice === 2 || minutes) && (
           <label>
@@ -175,7 +217,7 @@ export function NewPage({ query }: { query: URLSearchParams }) {
               Meeting date · {zone}
               <input type="date" required className="input" value={day} onChange={(e) => date(e.target.value)} />
             </label>
-            <details>
+            <details onToggle={(e) => setShowZones(e.currentTarget.open)}>
               <summary>Title and time zone</summary>
               <label>
                 Page title
@@ -197,9 +239,7 @@ export function NewPage({ query }: { query: URLSearchParams }) {
                 />
               </label>
               <datalist id="meeting-zones">
-                {Intl.supportedValuesOf("timeZone").map((z) => (
-                  <option key={z} value={z} />
-                ))}
+                {showZones && Intl.supportedValuesOf("timeZone").map((z) => <option key={z} value={z} />)}
               </datalist>
             </details>
             {prior && (
