@@ -97,7 +97,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const fb = (f: BlameField) => ({ note: <BlameLine e={hb.blame.get(f)} changed={hb.changed.has(f)} />, changed: hb.changed.has(f), title: blameTitle(hb.blame.get(f), nameOf) });
 
   const crumbs = <>
-    {tr && <><Link to={trackerUrl(tr.key)} onClick={onClose}>{tr.name}</Link><span className="crumb-sep" aria-hidden>›</span></>}
+    {tr && <><Link to={trackerUrl(tr.key)} onClick={onClose} title={tr.name}>{tr.key}</Link><span className="crumb-sep" aria-hidden>›</span></>}
     {[grandparent, parent].map((p) => p && <React.Fragment key={p.id}><span className="crumb-issue" onClick={() => setQuery("selectedIssue", p.key, false)}><TypeIcon type={p.type} tracker={p.tracker} size={14} /> {p.key}</span><span className="crumb-sep" aria-hidden>›</span></React.Fragment>)}
     <span className="crumb-issue"><TypeIcon type={i.type} tracker={i.tracker} size={14} /> <Link to={`/browse/${i.key}`} onClick={onClose}>{i.key}</Link></span>
   </>;

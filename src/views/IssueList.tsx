@@ -10,7 +10,7 @@ import { fhir, searchAll } from "../fhir";
 import { compileQuery, findField, runCompiled, type Compiled, type QueryContext } from "../query";
 import { CS_KIND, EXT, PRIORITIES, statusLabel, taskToIssue, typeName, type Issue, type Space, type Tracker } from "../model";
 import { Link, navigate, setQuery, useLocation } from "../router";
-import { attempt, canWrite, findIssueById, queryContext, spaceById, toast, trackerById, trackerByKey, useStore } from "../store";
+import { attempt, canWrite, findIssueById, getState, queryContext, spaceById, toast, trackerById, trackerByKey, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
 import { QueryEditor } from "./QueryEditor";
 import { BulkBar, commonIssueKeys, useListEntryKeys, useSelection } from "./IssueActions";
@@ -47,10 +47,13 @@ export function clauses(scope: string): string[] {
 }
 /** The full list of a query: Search. */
 export const searchUrl = (q: string) => `/issues?q=${encodeURIComponent(q)}`;
-/** The tracker a scope names (`tracker = X`), if exactly one: whose states the counts show. */
+/** The tracker whose states the counts show: the one the scope names (`tracker = X`), or the only one its space (`space = X`) uses. */
 function scopeTracker(scope: string): Tracker | undefined {
   const m = scope.match(/\btracker\s*=\s*"?([\w-]+)"?/i);
-  return m ? trackerByKey(m[1]) : undefined;
+  if (m) return trackerByKey(m[1]);
+  const sp = scope.match(/\bspace\s*=\s*"?([\w-]+)"?/i);
+  const space = sp ? getState().spaces.find((x) => x.key.toLowerCase() === sp[1].toLowerCase()) : undefined;
+  return space?.trackers.length === 1 ? trackerById(space.trackers[0]) : undefined;
 }
 
 // ---------- columns ----------
@@ -72,7 +75,7 @@ export const COLS: Column<Issue>[] = [
   { id: "labels", label: "Labels", name: "Labels", cell: (i) => td("", <span className="row wrap gap-sm">{i.labels.slice(0, 3).map((l) => <Label key={l} name={l} />)}</span>) },
   { id: "due", label: "Due", name: "Due date", sort: "due", cell: (i) => td("nowrap muted small", i.due ? fmtDate(i.due) : "") },
   { id: "created", label: "Created", name: "Created", sort: "created", cell: (i) => td("nowrap muted small", fmtDate(i.created)) },
-  { id: "updated", label: "Updated", name: "Updated", sort: "updated", cell: (i) => td("nowrap muted small", timeAgo(i.raw?.meta?.lastUpdated ?? i.updated), i.updated) },
+  { id: "updated", label: "Updated", name: "Updated", sort: "updated", cell: (i) => td("nowrap muted small", timeAgo(i.updated), i.updated) },
 ];
 const DEFAULT_COLS = ["type", "key", "summary", "assignee", "priority", "status", "labels", "updated"];
 const COMPACT_COLS = ["type", "key", "summary", "status", "assignee", "updated"];

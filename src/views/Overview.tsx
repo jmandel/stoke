@@ -25,14 +25,14 @@ export function SpaceOverview({ spaceKey }: { spaceKey: string }) {
 }
 
 /** " · Home page: FHIR-I WorkGroup Home · 1,445 pages": the space's own pages, from its outline. */
-function SpaceHomeLink({ space }: { space: Space }) {
+function SpaceHomeLink({ space, sep }: { space: Space; sep: boolean }) {
   const rows = useOutline(space.id);
   if (!rows?.length) return null;
   const home = rows.find((r) => r.home);
   const pages = rows.filter((r) => !r.template).length;
   return <>
-    {home && <> · <span className="muted">Home page</span> <Link to={`/pages/${home.id}`}>{home.title}</Link></>}
-    {" · "}<Link to={`/s/${space.key}/pages`}>{pages.toLocaleString()} page{pages === 1 ? "" : "s"}</Link>
+    {home && <>{sep ? " · " : ""}<span className="muted">Home page</span> <Link to={`/pages/${home.id}`}>{home.title}</Link></>}
+    {home || sep ? " · " : ""}<Link to={`/s/${space.key}/pages`}>{pages.toLocaleString()} page{pages === 1 ? "" : "s"}</Link>
   </>;
 }
 
@@ -48,9 +48,9 @@ function PlainOverview({ space }: { space: Space }) {
       <div className="overview-intro">
         {space.description ? <Markdown text={space.description} space={space.key} className="overview-desc" /> : null}
         <p className="overview-facts small">
-          {space.lead && <><span className="muted">Lead</span> <UserName id={space.lead} link /> · </>}
-          <span className="muted">{space.members.length.toLocaleString()} member{space.members.length === 1 ? "" : "s"}</span>
-          <SpaceHomeLink space={space} />
+          {space.lead && <><span className="muted">Lead</span> <UserName id={space.lead} link />{space.members.length ? " · " : ""}</>}
+          {space.members.length > 0 && <span className="muted">{space.members.length.toLocaleString()} member{space.members.length === 1 ? "" : "s"}</span>}
+          <SpaceHomeLink space={space} sep={Boolean(space.lead || space.members.length)} />
         </p>
       </div>
       <SpaceIssueList space={space} heading="section-h" />
