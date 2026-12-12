@@ -1,3 +1,5 @@
+import { ArrowUpRight, Check, UserRound, RotateCcw, ChevronRight, RefreshCw, Clock3, CircleCheck, CircleMinus, Circle } from "lucide-react";
+import { setQuery, useLocation } from "../router";
 import React, { useEffect, useState } from "react";
 import { fhir } from "../fhir";
 import { Link } from "../router";
@@ -26,13 +28,17 @@ export function BallotOverlay({issue}:{issue:Issue}) {
   if (!FEEDBACK.includes(issue.id) || !MEMBERS.some(m=>m.id===me)) return null;
   return <BallotSession key={issue.id+issue.versionId+me} issue={issue}/>;
 }
-export function BallotPanel() { return <BallotSession/>; }
+export function BallotPanel({children}:{children?:React.ReactNode}) {
+  return <BallotSession>{children}</BallotSession>;
+}
 
-function BallotSession({issue}:{issue?:Issue}) {
+function BallotSession({issue,children}:{issue?:Issue;children?:React.ReactNode}) {
+  const {query}=useLocation();
+  const tab=query.get("view") || (query.has("q")?"records":"feedback");
   const me=useStore(s=>s.me);
   const github=useStore(s=>s.auth.githubEnabled);
   const [round,setRound]=useState<Round>();
-  const [history,setHistory]=useState<string>();
+  const history=issue?undefined:query.get("round")||undefined;
   const [error,setError]=useState("");
   const [refresh,setRefresh]=useState(0);
   const [request,setRequest]=useState<Request>();
@@ -47,13 +53,13 @@ function BallotSession({issue}:{issue?:Issue}) {
       } catch(e) { if(active) setError((e as Error).message); }
     }
     void load();
-    const onFocus=()=>{ if(!request) setRefresh(n=>n+1); };
+    const onFocus=()=>{ if(!busy) setRefresh(n=>n+1); };
     window.addEventListener("focus",onFocus);
     return ()=>{active=false;window.removeEventListener("focus",onFocus);};
   },[history,refresh]);
   const reload=()=>{setError("");setRefresh(n=>n+1);};
   const warning=error&&<div role="alert" className="bal-warning">{error} <button className="link-btn" onClick={reload}>Reload</button></div>;
-  if(!round) return warning||(!issue?<p className="muted">Loading ballot…</p>:null);
+  if(!round) return warning?<>{warning}{children}</>:(!issue?<p className="muted">Loading ballot…</p>:null);
 
   const {def,submissions,votes,feedback}=round;
   const phase=def.status, frozen=phase==="closed"||phase==="final";
@@ -76,7 +82,7 @@ function BallotSession({issue}:{issue?:Issue}) {
         ...(request.action==="withdraw"?{reason}:{}),
         ...(selected?{feedback:selected.id,feedbackVersion:selected.versionId}:{})});
       toast(actions[request.action]+" · Recorded in the local exercise","success");
-      setHistory(undefined);
+      if(history)setQuery("round",undefined);
     } catch(e) { setError((e as Error).message); }
     finally {setBusy(false);setRequest(undefined);setReason("");setRefresh(n=>n+1);}
   }
@@ -110,71 +116,124 @@ function BallotSession({issue}:{issue?:Issue}) {
   if(issue){
     if(!selected||!registered||(!canVote&&!(frozen&&vote&&vote.status!=="unvoted")))return warning||null;
     return <section className="bal bal-overlay">
-      <div className="bal-bar"><strong>My ballot · Local exercise</strong><Link to="/t/BALLOT">{def.key} · {SPEC}</Link></div>
-      <p>{person(me)} · {vote?stateNames[vote.status]:"No vote on this issue"} · Overall {stateNames[registered.status].toLowerCase()}</p>
+      <div className="bal-between"><div>
+        <Link to="/t/BALLOT">Home Monitoring IG · Round {def.fields.round[0]} <ArrowUpRight size={14}/></Link>
+        <p>{person(me)} · {vote?stateNames[vote.status]:"No vote on this issue"} · Overall {stateNames[registered.status].toLowerCase()}</p>
+      </div>
       {canVote&&<div className="bal-bar">{voteChoices.filter(c=>c!==(vote?.status||"unvoted")).map(c=>
         <React.Fragment key={c}>{ask("vote",c==="unvoted"?"Unvote":stateNames[c],c)}</React.Fragment>)}</div>}
       {canWithdraw&&ask("withdraw","Withdraw my negative")}
-      {phase==="closed"&&vote?.status==="negative"&&!canWithdraw&&<p className="muted">Awaiting the work group’s response.</p>}
+      {phase==="closed"&&vote?.status==="negative"&&!canWithdraw&&<small>Awaiting the group’s response</small>}
+      </div>
       {warning}{confirm}
     </section>;
   }
-  return <section className="bal bal-panel">
-    <div className="bal-bar">
-      <strong>{SPEC} · Round {def.fields.round[0]}</strong>
-      <span className="bal-phase">{stateNames[phase]}</span>
-      <button className="link-btn" onClick={reload}>Refresh</button>
-      {round.definitions.length>1&&<select aria-label="Round" value={def.id} onChange={e=>{setRound(undefined);setHistory(e.target.value===round.definitions[0].id?undefined:e.target.value);}}>
-        {round.definitions.map(d=><option value={d.id} key={d.id}>Round {d.fields.round[0]} · {stateNames[d.status]}</option>)}
-      </select>}
-    </div>
-    {warning}
-    {!past&&<div className="bal-tools">
-      {!github&&<label>Exercise account <select value={member||chair?me:""} onChange={e=>setMe(e.target.value)}>
-        <option disabled value="">Select an account</option>
-        <option value={CHAIR}>{person(CHAIR)} · Coordinator</option>
-        {MEMBERS.map(m=><option value={m.id} key={m.id}>{m.name} · Member</option>)}
-      </select></label>}
-      {chair?ask(nextAction[phase],actions[nextAction[phase]],undefined,true)
-        :member&&phase==="registration"&&!registered?ask("register","Register for this round",undefined,true)
-        :<span className="muted">{registered?"Registered · "+registered.key:"Choose the coordinator to advance the period."}</span>}
-      {!github&&<small>Switching changes your account across this workspace.</small>}
-    </div>}
-    {phase==="dormant"&&<p>Select Casey to begin registration. Try registering Alex and Sam, then open voting as Casey. Return as a member to vote on the feedback below.</p>}
-    {phase==="open"&&<p>Voting deadline · {asDate(def.fields.deadline[0])}</p>}
-    {frozen&&<p>Closed {asDate(def.fields.closed[0])} {phase==="final"?" · Locked "+asDate(def.fields.locked[0]):" · The group resolves feedback on the original issues."}</p>}
-    {registered&&inWindow(def,Date.now())&&<div>
-      <p>Open a feedback item to vote. A negative on any item sets your overall position to negative. Otherwise, an affirmative item takes priority over your personal choice.</p>
-      <details><summary>Personal choice · {stateNames[registered.fields.explicit?.[0]||"pending"]}</summary>
-        <div className="bal-bar">{baseChoices.map(c=><React.Fragment key={c}>{ask("position",stateNames[c],c)}</React.Fragment>)}</div>
-      </details>
-    </div>}
-    <div className="bal-stats">
-      <div><b>{submissions.length} / {MEMBERS.length}</b>Registered</div>
-      <div><b>{feedback.length}</b>Feedback items</div>
-      <div><b>{votes.filter(v=>frozen?v.fields.atclose?.[0]!=="unvoted":currentVote(v)).length}</b>Comment votes{frozen?" at close":""}</div>
-      <div><b>{pending.length}</b>Open negatives</div>
-    </div>
-    <h3>Feedback</h3>
-    {feedback.map(i=>{
-      const linked=votes.filter(v=>focusOf(v)===i.id&&v.status!=="unvoted");
-      return <div key={i.id} className="bal-line">
-        <div className="bal-bar">{feedbackLink(i)}<span className="muted">{i.raw.businessStatus?.text||i.status}</span></div>
-        {resolved(i)&&<p>{i.fields.resolutiondescription?.[0]}</p>}
-        {linked.map(v=><div key={v.id} className="bal-bar small">
-          {person(v.assignee)} · {stateNames[v.status]} · <Link to={"/browse/"+v.key}>{v.key}</Link>{v.fields.reason?.[0]&&" · "+v.fields.reason[0]}
-        </div>)}
-        {frozen&&linked[0]&&<details><summary>Feedback at close</summary><p style={{whiteSpace:"pre-wrap"}}>{linked[0].fields.original?.[0]}</p>{linked[0].fields.atlock?.[0]&&<p>Response at lock · {linked[0].fields.atlock[0]}</p>}</details>}
-      </div>;
-    })}
-    <h3>Voter roster</h3>
-    {MEMBERS.map(m=>{
-      const sub=round.submission(m.id);
-      return <div key={m.id} className="bal-line bal-bar"><strong>{m.name}</strong>
-        {sub?<><Link to={"/browse/"+sub.key}>{sub.key}</Link>
-          {frozen&&<span>At close · {stateNames[sub.fields.atclose[0]]}</span>}<span>{frozen?"Current · ":""}{stateNames[sub.status]}</span></>:"Unregistered"}
-      </div>;
-    })}
-    {confirm}
-  </section>;
+  const periods=["dormant","registration","open","closed","final"];
+  const count=votes.filter(v=>frozen?v.fields.atclose?.[0]!=="unvoted":currentVote(v)).length;
+  const displayDate=phase==="open"?def.fields.deadline:phase==="final"?def.fields.locked:def.fields.closed;
+  const phaseHint=phase==="dormant"?chair?"Start the registration period to invite the three exercise members.":"The coordinator opens registration. Select Casey Morgan to begin.":
+    phase==="registration"?registered?"You are registered. Voting begins when registration closes.":member?"Register to include feedback in your ballot.":"Members can register until voting opens.":
+    phase==="open"?registered?"Open a feedback issue to include it in your ballot.":"Only members who registered can vote on feedback.":
+    phase==="closed"?"Work groups resolve feedback on each issue. Voters can then review the response.":"Review the original positions and the outcomes at lock.";
+  const tabs=[["feedback","Feedback",feedback.length],["voters","Voters",MEMBERS.length],...(children?[["records","Tracker records",null]]:[])];
+  return <>
+    <section className="bal bal-panel">
+      <header className="bal-between">
+        <div>
+          <div className="bal-label">BALLOT / Local exercise</div>
+          <h1>Home Monitoring IG</h1>
+        </div>
+        <div className="bal-bar">
+          <label>
+            <RotateCcw size={15}/>
+            <select aria-label="Round" value={def.id} onChange={e=>{setRound(undefined);setQuery("round",e.target.value===round.definitions[0].id?undefined:e.target.value);}}>
+              {round.definitions.map(d=><option value={d.id} key={d.id}>Round {d.fields.round[0]} · {stateNames[d.status]}</option>)}
+            </select>
+          </label>
+          <button className="btn btn-sm" aria-label="Refresh ballot" title="Refresh ballot" onClick={reload}><RefreshCw size={15}/></button>
+        </div>
+      </header>
+      {warning}
+      <ol className="bal-path" aria-label="Ballot cycle">{periods.map((p,i)=>{
+        const complete=periods.indexOf(phase)>i;
+        return <li key={p} aria-current={p===phase?"step":undefined} className={complete?"is-done":""}>
+          <span>{complete?<Check size={14}/>:i+1}</span>{["Preparation","Registration","Voting","Reconciliation","Final"][i]}
+        </li>;
+      })}</ol>
+      <div className="bal-brief bal-between">
+        <div>
+          <strong>{stateNames[phase]}</strong>
+          {!!displayDate&&<small> · {phase==="open"?"Until ":phase==="final"?"Locked ":"Closed "}{asDate(displayDate[0])}</small>}
+          <p>{phaseHint}</p>
+        </div>
+        {!past&&<div className="bal-bar">
+          {!github&&<label title="Switch your workspace account"><UserRound size={15}/>
+            <select aria-label="Exercise account" value={member||chair?me:""} onChange={e=>setMe(e.target.value)}>
+              <option disabled value="">Choose a role</option>
+              <option value={CHAIR}>{person(CHAIR)} · Coordinator</option>
+              {MEMBERS.map(m=><option value={m.id} key={m.id}>{m.name} · Member</option>)}
+            </select></label>}
+          {chair?ask(nextAction[phase],actions[nextAction[phase]],undefined,true):member&&phase==="registration"&&!registered?ask("register","Register",undefined,true):null}
+        </div>}
+      </div>
+      {registered&&inWindow(def,Date.now())&&<details className="bal-choice">
+        <summary>My overall vote · {stateNames[registered.status]}</summary>
+        <p>A negative on any item sets your overall position to negative. Otherwise, an affirmative item takes priority over your personal choice.</p>
+        <div className="bal-bar">Personal choice · {stateNames[registered.fields.explicit?.[0]||"pending"]}
+          {baseChoices.map(c=><React.Fragment key={c}>{ask("position",stateNames[c],c)}</React.Fragment>)}
+        </div>
+      </details>}
+      <div className="bal-stats">
+        <div><b>{submissions.length}<small> / {MEMBERS.length}</small></b> Registered</div>
+        <div><b>{feedback.length}</b> Feedback items</div>
+        <div><b>{count}</b> Comment votes{frozen?" at close":""}</div>
+        <div><b className={pending.length?"bal-negative":""}>{pending.length}</b> Open negatives</div>
+      </div>
+      <div className="bal-tabs">{tabs.map(([id,label,n])=><button key={id} aria-pressed={tab===id} onClick={()=>setQuery("view",String(id))}>{label} {n!=null&&<span>{n}</span>}</button>)}</div>
+      {tab==="feedback"&&<>
+        <div className="bal-issue bal-label"><span>Key</span><span>Feedback</span><span>Work group</span><span>Negatives</span><span/></div>
+        {feedback.map(i=>{
+          const linked=votes.filter(v=>focusOf(v)===i.id&&v.status!=="unvoted");
+          const neg=linked.filter(v=>v.status==="negative").length;
+          return <article key={i.id} className="bal-entry">
+            <Link className="bal-issue" to={"/browse/"+i.key}>
+              <span className="bal-key">{i.key}</span><strong>{i.summary}</strong>
+              <span className="bal-bar">{resolved(i)?<CircleCheck size={14}/>:<CircleDashedIcon/>}{i.raw.businessStatus?.text||i.status}</span>
+              <span className={neg?"bal-negative":""}>{neg} open</span><ChevronRight size={15}/>
+            </Link>
+            {!!linked.length&&<details open={frozen}><summary>{linked.length} comment vote{linked.length===1?"":"s"}</summary>
+              {linked.map(v=><div key={v.id} className="bal-row">
+                <span>{person(v.assignee)}</span>
+                <BallotStatus value={v.status}/><Link className="bal-key" to={"/browse/"+v.key}>{v.key}</Link>
+                {v.fields.reason?.[0]&&<small>{v.fields.reason[0]}</small>}
+              </div>)}
+              {frozen&&<details className="bal-evidence"><summary>Supporting text at close</summary>
+                <p>{linked[0].fields.original?.[0]}</p>
+                {linked[0].fields.atlock?.[0]&&<p>Response at lock · {linked[0].fields.atlock[0]}</p>}
+              </details>}
+            </details>}
+          </article>;
+        })}
+      </>}
+      {tab==="voters"&&<>
+        <div className="bal-voter bal-label"><span>Member</span><span>Submission</span><span>{frozen?"At close":"Votes"}</span><span>Current</span></div>
+        {MEMBERS.map(m=>{
+          const sub=round.submission(m.id);
+          return <div key={m.id} className="bal-voter"><strong>{m.name}</strong>
+            {sub?<><Link className="bal-key" to={"/browse/"+sub.key}>{sub.key}</Link>
+              {frozen?<BallotStatus value={sub.fields.atclose[0]}/>:<span>{round.positions(m.id).filter(currentVote).length}</span>}
+              <BallotStatus value={sub.status}/></>:<small>Unregistered</small>}
+          </div>;
+        })}
+      </>}
+      {tab!=="records"&&<footer>Fictional roster · Changing roles switches your workspace account. No votes leave this workspace.</footer>}
+      {confirm}
+    </section>
+    {tab==="records"&&children}
+  </>;
+}
+function CircleDashedIcon(){return <Clock3 size={14}/>;}
+function BallotStatus({value}:{value:string}){
+  const Icon=value==="negative"?CircleMinus:value==="affirmative"?CircleCheck:value==="withdrawn"?RotateCcw:Circle;
+  return <span className={"bal-status bal-"+value}><Icon size={14}/>{stateNames[value]}</span>;
 }
