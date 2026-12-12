@@ -1,0 +1,20 @@
+.page.rv { max-width:900px; }
+.rv { overflow-wrap:anywhere; }
+.rv-bar,.rv-line,.rv-banner { display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; }
+.rv-bar { justify-content:space-between; }
+.rv-line { padding:9px 0; border-top:1px solid var(--border); }
+.rv-card { border:1px solid var(--border); padding:18px; border-radius:var(--radius-lg); margin:16px 0; }
+.rv-banner { background:var(--bg-sunken); padding:12px; margin:12px 0; border-radius:var(--radius); }
+.rv small { color:var(--text-subtle); }
+.rv select { background:var(--bg); color:var(--text); border:1px solid var(--border-strong); padding:6px; max-width:100%;border-radius:var(--radius); }
+.rv label { min-width:0; }
+.rv form label,.rv fieldset { display:block;margin:10px 0; }
+.rv fieldset { border:1px solid var(--border); }
+.rv form .input,.rv form select { display:block; width:100%; margin-top:4px; }
+.rv textarea { min-height:65px; }
+.rv summary { color:var(--blue); cursor:pointer; }
+.rv pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
+.rv-compare { display:grid; gap:20px; grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); padding:12px 0; }
+.rv-stage { font-size:13px; padding:1px 7px; border-radius:4px; color:var(--blue-strong); background:var(--blue-subtle); }
+.rv-done { background:var(--green-subtle); color:var(--green); }
+.rv-warn { background:var(--orange-subtle); color:var(--orange-strong); }
