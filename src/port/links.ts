@@ -114,6 +114,9 @@ const sameAsHref = (label: string, href: string) => !label.trim() || label.trim(
  * is. `outcome` hears what happened, for the report.
  */
 export function rewriteLink(href: string, label: string, r: LinkResolver, outcome?: (o: LinkOutcome) => void, relative = false): string | undefined {
+  // A label that is itself a URL (Jira writes [url|other url]) gets the same rules first, so one pass is final.
+  const bare = label.trim().replace(/^<|>$/g, "");
+  if (/^https?:\/\/\S+$/.test(bare) && bare !== href.trim()) label = rewriteLink(bare, "", r) ?? label;
   const ct = confluenceTarget(href, relative);
   if (ct) {
     const hit = r.page(ct);

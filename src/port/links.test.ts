@@ -58,6 +58,10 @@ describe("rewriting", () => {
     expect([t.page, t.issue, t.search, t.external.get("jira.hl7.org")]).toEqual([0, 2, 1, 1]);
     expect(t.unresolved[0]).toMatchObject({ href: "https://jira.hl7.org/browse/PSS-1", why: "PSS-1 not mirrored" });
     expect(rewriteMarkdownLinks(out, r)).toBe(out); // idempotent
+    // Jira's [url|other url]: the label's own URL is rewritten in the same pass, so a second pass changes nothing.
+    const twice = rewriteMarkdownLinks("[https://jira.hl7.org/browse/FHIR-123](https://jira.hl7.org/browse/FHIR-9)", { ...r, issue: () => true });
+    expect(twice).toBe("FHIR-123 (FHIR-9)");
+    expect(rewriteMarkdownLinks(twice, { ...r, issue: () => true })).toBe(twice);
   });
   test("the Jira mirror's text and the converter use the same rules", () => {
     expect(jiraToMarkdown("See [the home|https://confluence.hl7.org/display/FHIRI/Home] and [https://jira.hl7.org/browse/FHIR-123]", { links: r })).toBe("See [[Home]] and FHIR-123");
