@@ -659,7 +659,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
       }
       case "jira": {
         const jql = (param(m, "jqlQuery") ?? "").trim();
-        const link = `[Jira issues: ${escapeText(jql || "query")}](${jBase}/issues/?jql=${encodeURIComponent(jql)})`;
+        const link = `[Jira issues: ${escapeText(jql || "query")}](${jBase}/issues/?jql=${encodeURIComponent(jql).replace(/\(/g, "%28").replace(/\)/g, "%29")})`;
         // Translated against the mirrored trackers: a live issues list. What has no Stoke form (a Jira-only
         // sort, a column) makes it approximate; a query that can't translate stays a link with the reason.
         const t = jql ? ctx.jql?.(jql, param(m, "columns")) : undefined;

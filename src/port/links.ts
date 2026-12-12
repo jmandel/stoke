@@ -148,8 +148,8 @@ export function rewriteLink(href: string, label: string, r: LinkResolver, outcom
  */
 export function rewriteMarkdownLinks(md: string, r: LinkResolver, outcome?: (o: LinkOutcome) => void): string {
   if (!md || !/https?:|confluence\.hl7|jira\.hl7/i.test(md)) return md;
-  // Code (fences and inline) is left alone.
-  const parts = md.split(/(^ {0,3}(?:```|~~~)[^\n]*\n[\s\S]*?^ {0,3}(?:```|~~~)[ \t]*$|`[^`\n]+`)/m);
+  // Code (fences and inline) and hints (<!-- … -->, the port's note naming the source page) are left alone.
+  const parts = md.split(/(^ {0,3}(?:```|~~~)[^\n]*\n[\s\S]*?^ {0,3}(?:```|~~~)[ \t]*$|`[^`\n]+`|<!--[\s\S]*?-->)/m);
   return parts.map((part, i) => (i % 2 ? part : rewriteProse(part, r, outcome))).join("");
 }
 function rewriteProse(s: string, r: LinkResolver, outcome?: (o: LinkOutcome) => void): string {
