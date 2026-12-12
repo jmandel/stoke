@@ -1,5 +1,15 @@
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { ArrowLeft, Check, ChevronRight, Cloud, CloudOff, FileCheck2, PencilLine, RotateCcw, Users } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  Cloud,
+  CloudOff,
+  FileCheck2,
+  PencilLine,
+  RotateCcw,
+  Users,
+} from "lucide-react";
 import diff from "fast-diff";
 import { CoSession, type Publication, type CoState } from "../../src/wiki/coedit";
 import { toText } from "../../src/wiki/draft";
@@ -57,6 +67,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
   const [view, mode] = useState<"Write" | "Source" | "Preview">("Write");
   const [busy, wait] = useState(false);
   const [snapshot, review] = useState<Publication>();
+  const [recovery, inspectCopy] = useState<ReturnType<CoSession["previewCopy"]>>();
   const [discard, ask] = useState(false);
   const [old, setOld] = useState<Page>();
   const [summary, describe] = useState("");
@@ -68,7 +79,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
   // CodeMirror owns the writing surface. A keystroke or cursor move should not
   // re-render the rest of the studio. Only readers of the full text track it
   // synchronously. The word count can wait for a short break in typing.
-  const watchText = view === "Preview" || !!snapshot;
+  const watchText = view === "Preview" || !!snapshot || !!recovery;
   const markdown = useSyncExternalStore(
     React.useCallback(
       (changed: () => void) => {
@@ -133,6 +144,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
       wait(false);
     }
   };
+  const outdated = recovery && (recovery.title !== title || recovery.text !== markdown);
   const stale = snapshot && (snapshot.title !== title || snapshot.markdown !== markdown);
   const publish = () =>
     perform(async () => {
@@ -200,14 +212,46 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
       {state.error && <p role="alert">{state.error}</p>}
       {state.restore && (
         <div className="folio-banner">
-          Unsaved changes on this device
-          <button className="button small" onClick={() => s.resolveCopy(true)}>
-            Merge
-          </button>
-          <button className="button quiet small" onClick={() => s.resolveCopy(false)}>
-            Dismiss
+          Unsaved changes on this device · {new Date(state.restore.at).toLocaleString()}
+          <button className="button small" onClick={() => inspectCopy(s.previewCopy())}>
+            Review local changes
           </button>
         </div>
+      )}
+      {recovery && (
+        <Overlay heading="Review local changes" close={() => inspectCopy(undefined)}>
+          <p>Check how your local changes would update the shared draft. Other editors will see the merged text.</p>
+          <Redline
+            before={recovery.title + "\n\n" + recovery.text}
+            after={recovery.mergedTitle + "\n\n" + recovery.merged}
+          />
+          {outdated && <p role="alert">The shared draft changed. Refresh the comparison before merging.</p>}
+          <footer>
+            <button
+              className="button"
+              onClick={() => {
+                s.resolveCopy(false);
+                inspectCopy(undefined);
+              }}
+            >
+              Discard local copy
+            </button>
+            {outdated ? (
+              <button className="button primary" onClick={() => inspectCopy(s.previewCopy())}>
+                Refresh comparison
+              </button>
+            ) : (
+              <button
+                className="button primary"
+                onClick={() => {
+                  if (s.resolveCopy(true, recovery)) inspectCopy(undefined);
+                }}
+              >
+                Merge into draft
+              </button>
+            )}
+          </footer>
+        </Overlay>
       )}
       <Canvas session={s} title={title} mode={view} />
       {view === "Preview" && (
@@ -280,7 +324,9 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
               maxLength={240}
             />
           </label>
-          {stale && <p role="alert">The draft changed during review. Reopen this review to include the latest edits.</p>}
+          {stale && (
+            <p role="alert">The draft changed during review. Reopen this review to include the latest edits.</p>
+          )}
           <footer>
             <button className="button" disabled={busy} onClick={() => review(undefined)}>
               <PencilLine />

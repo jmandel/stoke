@@ -1,0 +1,118 @@
+// Exercise a private pair of browser contexts against a disposable local wiki page.
+const { chromium } = require("playwright-core");
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const origin = "http://127.0.0.1:8798",
+  owner = "u-you";
+const id = "coedit-" + crypto.randomUUID();
+async function api(path, method = "GET", body, version) {
+  const u = new URL(path, origin + "/fhir/");
+  assert.equal(u.origin, origin);
+  assert(u.pathname.startsWith("/fhir/"));
+  const res = await fetch(u, {
+    method,
+    redirect: "error",
+    headers: {
+      "x-stoke-acting-as": owner,
+      accept: "application/fhir+json",
+      "content-type": "application/fhir+json",
+      ...(version ? { "if-match": 'W/"' + version + '"' } : {}),
+    },
+    body: body && JSON.stringify(body),
+  });
+  assert(res.ok, method + " " + u.pathname + " " + res.status);
+  return res.status === 204 ? undefined : res.json().catch(() => undefined);
+}
+const ref = "Composition/" + id;
+const url = origin + "/pages/" + id + "/edit";
+const canvas = (p) => p.locator(".folio-canvas .cm-content");
+const waitText = (p, word) =>
+  p.waitForFunction((word) => document.querySelector(".folio-canvas .cm-content")?.textContent.includes(word), word, {
+    timeout: 15000,
+  });
+async function type(p, key, text) {
+  await canvas(p).focus();
+  await p.keyboard.press(key);
+  await p.keyboard.insertText(text);
+}
+(async () => {
+  const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", args: ["--no-sandbox"] });
+  try {
+    const page = JSON.parse(
+      execFileSync(
+        "bun",
+        [
+          "-e",
+          'import {pageComposition} from "./src/wiki/model";console.log(JSON.stringify(pageComposition(JSON.parse(await Bun.stdin.text()))))',
+        ],
+        {
+          input: JSON.stringify({
+            id,
+            author: owner,
+            space: "cf-fhiri",
+            title: id,
+            sections: [{ markdown: "Agenda\n\nNotes" }],
+          }),
+        },
+      ),
+    );
+    await api(ref, "PUT", page);
+    async function open(who) {
+      const p = await browser.newPage();
+      await p.addInitScript((id) => localStorage.setItem("stoke.person", id), who);
+      await p.goto(url);
+      await waitText(p, "Notes");
+      return p;
+    }
+    const a = await open(owner),
+      b = await open("u-joshbot");
+    await a.getByText("2 editing", { exact: true }).waitFor();
+    const start = performance.now();
+    await type(a, "Control+End", "Shared");
+    await waitText(b, "Shared");
+    console.log("Peer edit seen in", Math.round(performance.now() - start), "ms");
+    await a.getByText("Draft saved", { exact: true }).waitFor();
+    await b.context().setOffline(true);
+    await type(b, "Control+Home", "Offline addition ");
+    await waitText(b, "Offline addition");
+    await b.waitForFunction(() =>
+      Object.keys(localStorage).some(
+        (k) => k.startsWith("stoke.unsaved.") && localStorage[k].includes("Offline addition"),
+      ),
+    );
+    await b.goto("about:blank");
+    await type(a, "Control+End", " later");
+    await a.waitForFunction(() => document.querySelector(".folio-saved")?.textContent !== "Draft saved");
+    await a.getByText("Draft saved", { exact: true }).waitFor({ timeout: 45000 });
+    assert(JSON.stringify(await api(ref + "-draft")).includes("later"));
+    await b.context().setOffline(false);
+    await b.goto(url);
+    await waitText(b, "later");
+    await b.getByRole("button", { name: "Review local changes", exact: true }).click({ timeout: 4000 });
+    await type(a, "Control+End", " during review");
+    await b.getByRole("button", { name: "Refresh comparison" }).click({ timeout: 5000 });
+    await b.getByRole("button", { name: "Merge into draft", exact: true }).click();
+    await waitText(a, "Offline addition");
+    await a.getByRole("button", { name: "Review changes" }).click();
+    await a.getByRole("button", { name: "Publish", exact: true }).click();
+    await a.waitForURL(origin + "/pages/" + id);
+    const saved = JSON.stringify(await api(ref));
+    const published = execFileSync(
+      "bun",
+      [
+        "-e",
+        'import {compositionToPage} from "./src/wiki/model"; import {toText} from "./src/wiki/draft";console.log(toText(compositionToPage(JSON.parse(await Bun.stdin.text()))))',
+      ],
+      { input: saved, encoding: "utf8" },
+    );
+    assert.equal(published.trim(), "Offline addition Agenda\n\nNotes\nShared later during review");
+    console.log("Recovered disconnected edits after a later peer checkpoint and published both.");
+  } finally {
+    await browser.close();
+    for (const path of [ref + "-draft", ref]) {
+      const res = await fetch(origin + "/fhir/" + path);
+      if (res.ok) await api(path, "DELETE", undefined, (await res.json()).meta.versionId);
+      else assert([404, 410].includes(res.status));
+    }
+  }
+})();

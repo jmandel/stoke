@@ -87,6 +87,10 @@ Run `node scripts/check-ballot.cjs` with Playwright Core and Chromium on the loc
 
 The isolated hard reset completed in 26m09s. The running shell predated two changes, so the Jira event import and simulated roster seed ran separately on the rehearsal instance followed by `scripts/workspace.sh --rehearsal check`. The check passed with 55,308 issues, 8,048 pages, 26 track associations, 715 PSS child links, 44,719 ballot link changes and 103 supplemental source moves. Repeat the entire current command together before closing the fresh seed milestone.
 
+## Shared draft recovery
+
+Run `node scripts/check-coedit.cjs` with Chromium and Playwright Core against the local demo. Two independent browser contexts edit a disposable page. One goes offline and leaves before reconnecting, while the other saves a later change. The returning editor reviews the proposed merge. A further peer edit invalidates that preview. After refresh and merge the test reads the published Composition and compares the complete Markdown. This covers separate edits in two paragraphs. Overlapping edits still deserve human review.
+
 ## Issue search and export checks
 
 - `node scripts/check-find.cjs` samples five queries five times in Chromium after the FHIR-I tree loads. With a freshly restarted Bun proxy and running HAPI, p95 was 55 ms to the first suggestion and 307 ms to settled results. These queries have local candidates. This measures DOM availability on animation frames, not network-only searches or physical display latency. It also checks keyboard selection during a delayed response.
