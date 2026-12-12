@@ -1,4 +1,5 @@
 import { fragment, readingCopy, proseChunks } from "./prose";
+import { issueNavigator } from "./agenda";
 import { useTree } from "../tree";
 import React, { useRef, useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Code2, Radio } from "lucide-react";
@@ -7,6 +8,7 @@ import { personLookup } from "../../src/blocks/resolve";
 import { EXT } from "../../src/model";
 import { resolveEmbed, type Result } from "../../src/blocks/resolve";
 import {
+  parseEmbedBody,
   MAX_EMBEDS,
   MAX_TRANSCLUSIONS,
   pageLinksStored,
@@ -28,7 +30,7 @@ function useLinks(page: Page) {
 }
 
 /** Resolve as this viewer. The stored links keep renamed pages connected. */
-export function LiveTable({ embed, page }: { embed: Embed; page: Page }) {
+export function LiveTable({ embed, page, interactive = false }: { embed: Embed; page: Page; interactive?: boolean }) {
   const [data, setData] = useState<Result>();
   const [failure, fail] = useState("");
   const [offset, setOffset] = useState(0);
@@ -38,11 +40,29 @@ export function LiveTable({ embed, page }: { embed: Embed; page: Page }) {
   const me = useWorkspace((s) => s.me);
   const links = useLinks(page);
   const key = useWorkspace((s) => s.spaces.find((x) => x.id === page.space)?.key);
-  const terms = [embed.query.replace(/\bin this space\b/gi, key ? "space = " + key : "in this space"), embed.order]
-    .filter(Boolean)
-    .join(" ");
+  const [filtering, showFilter] = useState(false);
+  const [pending, enter] = useState("");
+  const [extra, refine] = useState("");
+  const body = extra ? embed.body + "\n" + extra : embed.body;
+  const canTick = interactive && embed.kind === "actions";
   const browse =
-    "/issues?q=" + encodeURIComponent(terms) + (embed.show ? "&cols=" + encodeURIComponent(embed.show.join(",")) : "");
+    embed.kind === "issues"
+      ? issueNavigator(
+          body,
+          key,
+          data?.columns.map((c) => c.id),
+        )
+      : undefined;
+  const apply = () => {
+    refine(pending.trim());
+    order({ col: "", sign: 1 });
+  };
+  const clear = () => {
+    refine("");
+    enter("");
+    showFilter(false);
+  };
+  const size = Math.min(100, embed.limit || 10);
   useEffect(() => {
     const { spaces, trackers, users } = useWorkspace.getState();
     const c = new AbortController();
@@ -50,7 +70,9 @@ export function LiveTable({ embed, page }: { embed: Embed; page: Page }) {
     setData(undefined);
     fail("");
     setOffset(0);
-    resolveEmbed(embed, ctx, { get: (path) => read(path, c.signal) }).then(
+    resolveEmbed(extra ? { ...embed, body, ...parseEmbedBody(body) } : embed, ctx, {
+      get: (path) => read(path, c.signal),
+    }).then(
       (r) => {
         if (!c.signal.aborted) setData(r);
       },
@@ -59,7 +81,7 @@ export function LiveTable({ embed, page }: { embed: Embed; page: Page }) {
       },
     );
     return () => c.abort();
-  }, [page.id, page.space, links, me, revision, embed.kind, embed.body]);
+  }, [page.id, page.space, links, me, revision, embed.kind, body]);
   const rows = [...(data?.rows ?? [])];
   if (sort.col)
     rows.sort((a, b) => {
@@ -78,13 +100,53 @@ export function LiveTable({ embed, page }: { embed: Embed; page: Page }) {
             {data.truncated && data.total === rows.length ? "+" : ""}
           </span>
         )}
-        {embed.kind === "issues" && <Link to={browse}>Open all</Link>}
-        <button onClick={() => inspect(!query)} aria-expanded={query}>
+        {browse && (
+          <>
+            <Link to={browse} target="_blank" rel="noopener" title="Open in a new tab">
+              Open all
+            </Link>
+            <button type="button" onClick={() => showFilter(!filtering)} aria-expanded={filtering}>
+              {extra ? "Filtered" : "Filter"}
+            </button>
+          </>
+        )}
+        <button type="button" onClick={() => inspect(!query)} aria-expanded={query}>
           <Code2 />
           Query
         </button>
       </header>
-      {(query || data?.error) && <pre>{embed.body || "All"}</pre>}
+      {filtering && (
+        <div className="folio-filter">
+          <input
+            className="input mono"
+            aria-label="Additional issue condition"
+            placeholder="e.g. priority = High"
+            value={pending}
+            onChange={(e) => enter(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                apply();
+              }
+            }}
+          />
+          <button type="button" onClick={apply}>
+            Apply
+          </button>
+          <button type="button" onClick={clear}>
+            Clear
+          </button>
+        </div>
+      )}
+      {extra && !filtering && (
+        <small>
+          Filtering by {extra}{" "}
+          <button type="button" onClick={clear}>
+            Clear
+          </button>
+        </small>
+      )}
+      {(query || data?.error) && <pre>{body || "All"}</pre>}
       {failure || data?.error ? (
         <p role="alert">{failure || data?.error}</p>
       ) : !data ? (
@@ -96,9 +158,11 @@ export function LiveTable({ embed, page }: { embed: Embed; page: Page }) {
           <table>
             <thead>
               <tr>
+                {canTick && <th>Done</th>}
                 {data.columns.map((col) => (
                   <th key={col.id}>
                     <button
+                      type="button"
                       onClick={() => {
                         setOffset(0);
                         order({ col: col.id, sign: sort.col === col.id ? -sort.sign : 1 });
@@ -112,16 +176,26 @@ export function LiveTable({ embed, page }: { embed: Embed; page: Page }) {
               </tr>
             </thead>
             <tbody>
-              {rows.slice(offset, offset + 10).map((row) => (
+              {rows.slice(offset, offset + size).map((row) => (
                 <tr key={row.id}>
+                  {canTick && (
+                    <td>
+                      <ActionCheck
+                        id={row.ref.slice(12)}
+                        item={{ id: row.id.split("#")[1], done: !!row.done, text: row.cells.item?.text || row.id }}
+                      />
+                    </td>
+                  )}
                   {data.columns.map((col, i) => {
                     const cell = row.cells[col.id];
                     const dest = cell?.href || (i === 0 ? row.href : "");
-                    const label = cell?.text || "—";
+                    const label = cell?.text || (embed.kind === "actions" && col.id === "owner" ? "Unassigned" : "—");
                     return (
                       <td key={col.id} title={cell?.problem} className={cell?.kind === "key" ? "mono" : ""}>
                         {/^\/(?![/\\])/.test(dest) ? (
-                          <Link to={dest}>{label}</Link>
+                          <Link to={dest} target={interactive ? undefined : "_blank"} rel="noopener">
+                            {label}
+                          </Link>
                         ) : /^https?:\/\//.test(dest) ? (
                           <a href={dest} rel="noreferrer">
                             {label}
@@ -136,13 +210,18 @@ export function LiveTable({ embed, page }: { embed: Embed; page: Page }) {
               ))}
             </tbody>
           </table>
-          {rows.length > 10 && (
+          {rows.length > size && (
             <footer>
-              <button aria-label="Previous ten" disabled={!offset} onClick={() => setOffset(offset - 10)}>
+              <button type="button" aria-label="Previous rows" disabled={!offset} onClick={() => setOffset(offset - size)}>
                 <ChevronLeft />
               </button>
-              {offset + 1}–{Math.min(offset + 10, rows.length)} of {rows.length}
-              <button aria-label="Next ten" disabled={offset + 10 >= rows.length} onClick={() => setOffset(offset + 10)}>
+              {offset + 1}–{Math.min(offset + size, rows.length)} of {rows.length}
+              <button
+                type="button"
+                aria-label="Next rows"
+                disabled={offset + size >= rows.length}
+                onClick={() => setOffset(offset + size)}
+              >
                 <ChevronRight />
               </button>
             </footer>
@@ -238,7 +317,7 @@ export const Document = React.memo(function Document({
     splitBlocks(input).map((item, i) => {
       if (item.type === "embed")
         return ++lists <= MAX_EMBEDS ? (
-          <LiveTable key={i} embed={item.embed} page={page} />
+          <LiveTable key={i + ":" + item.embed.body} embed={item.embed} page={page} interactive={editable} />
         ) : (
           <small key={i}>Live list limit reached</small>
         );
@@ -281,6 +360,15 @@ export const Document = React.memo(function Document({
 });
 
 function Tick({ id, item, text }: { id: string; item: StoredItem; text: string }) {
+  return (
+    <div className="folio-tick">
+      <ActionCheck id={id} item={item} />
+      <Markdown text={text} />
+    </div>
+  );
+}
+
+function ActionCheck({ id, item }: { id: string; item: StoredItem }) {
   const [busy, setBusy] = useState(false);
   const toggle = async () => {
     if (!(await identify())) return;
@@ -300,12 +388,7 @@ function Tick({ id, item, text }: { id: string; item: StoredItem; text: string }
       setBusy(false);
     }
   };
-  return (
-    <div className="folio-tick">
-      <input type="checkbox" aria-label={item.text} disabled={busy} checked={item.done} onChange={toggle} />
-      <Markdown text={text} />
-    </div>
-  );
+  return <input type="checkbox" aria-label={item.text} disabled={busy} checked={item.done} onChange={toggle} />;
 }
 
 const Piece = React.memo(Markdown);

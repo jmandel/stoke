@@ -1,3 +1,4 @@
+import { meetingsIn, recurrence } from "./meetings";
 import { Avatar } from "../Avatar";
 import { Attachments } from "../Attachments";
 import { Presence } from "./Presence";
@@ -148,22 +149,21 @@ function ReadPage({ id, version, showHistory }: { id: string; version: string | 
     }
   };
   const children = tree?.children.get(page.id) || [];
-  const meeting = page.meeting;
+  const meeting = recurrence(tree, page);
+  const zone = meeting ? meeting.zone || Intl.DateTimeFormat().resolvedOptions().timeZone : "";
   let localDay = "";
-  try {
-    if (meeting) localDay = dayAt(meeting.zone);
-  } catch {
-    /* Ignore malformed imported time zones. */
-  }
-  const today =
-    meeting &&
-    tree?.latest.find(
-      (row) =>
-        row.meeting &&
-        row.id !== page.id &&
-        seriesKey(row.meeting.series) === seriesKey(meeting.series) &&
-        row.meeting.day === localDay,
-    );
+  if (meeting)
+    try {
+      localDay = dayAt(zone);
+    } catch {
+      /* Invalid imported time zone. */
+    }
+  const series = meeting && meetingsIn(tree)?.bySeries.get(seriesKey(meeting.series));
+  const matches = series?.filter((r) => r.day === localDay);
+  const today = matches?.length === 1 && matches[0].id !== page.id ? matches[0] : undefined;
+  const upcoming = meeting && nextWeek(meeting.day);
+  const existing = series?.find((r) => r.day === upcoming);
+  const templateId = page.fromTemplate?.startsWith("Composition/") ? page.fromTemplate.split("/")[1] : meeting?.template;
   const template = page.type === "wiki-template";
   return (
     <div className="folio">
@@ -260,31 +260,32 @@ function ReadPage({ id, version, showHistory }: { id: string; version: string | 
                 </button>
                 {changed && <Link to={url + "/edit"}>Unpublished changes</Link>}
                 {today && !version && <Link to={"/pages/" + today.id}>Open today’s minutes</Link>}
-                {page.meeting && !version && space && (
+                {meeting && upcoming && !version && space && existing?.id !== today?.id && existing && (
+                  <Link to={"/pages/" + existing.id}>Next week’s minutes</Link>
+                )}
+                {meeting && upcoming && !version && space && !existing && (
                   <Link
                     to={
                       "/pages/new?" +
                       new URLSearchParams({
                         space: space.key,
                         minutes: "",
-                        series: page.meeting.series,
-                        day: nextWeek(page.meeting.day),
-                        zone: page.meeting.zone,
-                        ...(page.fromTemplate?.startsWith("Composition/")
-                          ? { template: page.fromTemplate.split("/")[1] }
-                          : {}),
-                        ...(page.parent ? { parent: page.parent } : {}),
+                        series: meeting.series,
+                        day: upcoming,
+                        zone,
+                        ...(templateId ? { template: templateId } : {}),
+                        ...(meeting.parent ? { parent: meeting.parent } : {}),
                       })
                     }
                   >
-                    Next meeting
+                    Create next week’s minutes
                   </Link>
                 )}
                 {!version && !template && <PageReview page={page} />}
               </div>
               {!version && !template && <Track page={page} />}
               <Document page={page} text={text} editable={!version} />
-              {!version && <Attachments subject={ref}/>}
+              {!version && <Attachments subject={ref} />}
               {!version && children.length > 0 && (
                 <nav className="folio-children" aria-label="Child pages">
                   <h2>

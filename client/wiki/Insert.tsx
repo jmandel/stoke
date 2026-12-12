@@ -27,6 +27,7 @@ import type { Page } from "../../src/wiki/model";
 import { useWorkspace } from "../workspace";
 import { useTree } from "../tree";
 import { SYS_ISSUE_KEY, statusLabel, taskToIssue, type Issue } from "../../src/model";
+import { SavedQueries } from "./SavedQueries";
 import { LiveTable } from "./Document";
 import { read, write } from "../api";
 import { Overlay } from "./Overlay";
@@ -294,6 +295,14 @@ export function Insert({
                   ))}
                 </select>
               </label>
+              {list === "issues" && (
+                <SavedQueries
+                  pick={(value) => {
+                    setPreview(false);
+                    change(value);
+                  }}
+                />
+              )}
               <label>
                 Query
                 <textarea

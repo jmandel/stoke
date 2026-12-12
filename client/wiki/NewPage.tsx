@@ -2,10 +2,12 @@ import React, { useEffect, useState } from "react";
 import { ArrowRight, CalendarDays, File, LayoutTemplate } from "lucide-react";
 import { fromTemplate, getPage, startPage } from "../../src/wiki/api";
 import { type NewPage as InitialPage } from "../../src/wiki/model";
-import { dayAt, meetingId, seriesKey, agendaReferences, issueAgenda } from "../../src/wiki/minutes";
+import { dayAt, meetingId, seriesKey, issueAgenda } from "../../src/wiki/minutes";
+import { fixedAgenda } from "./agenda";
+import { SavedQueries } from "./SavedQueries";
 import { Overlay } from "./Overlay";
 import { useTree } from "../tree";
-import { seedMinutes, existingMeeting } from "./meetings";
+import { seedMinutes, existingMeeting, meetingsIn, seriesTitle } from "./meetings";
 import { go, identify, Link, useWorkspace } from "../workspace";
 
 const choices = [
@@ -39,23 +41,34 @@ export function NewPage({ query }: { query: URLSearchParams }) {
     find("");
   };
   const [agenda, setAgenda] = useState("");
+  const [carry, setCarry] = useState<boolean>();
   const [live, setLive] = useState(false);
   const [busy, wait] = useState(false);
   const [problem, fail] = useState("");
 
   const minutes = choice === 1;
 
-  const prior =
-    minutes &&
-    tree?.latest
-      .filter((row) => row.meeting && seriesKey(row.meeting.series) === seriesKey(title) && row.meeting.day < day)
-      .sort((a, b) => b.meeting!.day.localeCompare(a.meeting!.day))[0];
+  const [body, setBody] = useState(() => issueAgenda.split("\n").slice(1, -1).join("\n"));
+  const index = minutes ? meetingsIn(tree) : undefined;
+  const series = index?.bySeries.get(seriesKey(title));
+  const prior = series?.find((r) => r.day < day && !r.cancelled);
+  const same = series?.filter((r) => r.day === day) ?? [];
+  const suggested = seriesTitle(title, day, series);
+  const chooseSeries = (next: string) => {
+    name(next);
+    const match = index?.bySeries.get(seriesKey(next))?.[0];
+    if (!match) return;
+    if (!tpl && match.template) select(match.template);
+    if (!parent && match.parent) under(match.parent);
+    if (match.zone) setZone(match.zone);
+  };
   useEffect(() => {
     if (space) useWorkspace.getState().focusSpace(space.key);
   }, [space?.key]);
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!space || busy || !title.trim()) return;
+    if (minutes && (!tree || same.length)) return;
     const me = await identify();
     if (!me) return;
     wait(true);
@@ -75,9 +88,10 @@ export function NewPage({ query }: { query: URLSearchParams }) {
       const source = (choice === 2 || minutes) && tpl ? await getPage(tpl) : undefined;
       if (source && (source.type !== "wiki-template" || source.status === "preliminary"))
         throw Error("Choose a published template.");
-      const topics = [agendaReferences(agenda), live ? issueAgenda : ""].filter(Boolean).join("\n\n");
+      if (minutes && live && (!body.trim() || /^\s*`{3,}/m.test(body))) throw Error("Enter a query without a code fence.");
+      const topics = [fixedAgenda(agenda), live ? "```issues\n" + body.trim() + "\n```" : ""].filter(Boolean).join("\n\n");
       const data: InitialPage = {
-        title: meeting ? nameOverride.trim() || day + " · " + meeting.series : title.trim(),
+        title: meeting ? nameOverride.trim() || suggested : title.trim(),
         space: space.id,
         author: me,
         parent: parent || undefined,
@@ -86,7 +100,7 @@ export function NewPage({ query }: { query: URLSearchParams }) {
         type: templateMode ? "wiki-template" : "wiki-page",
         ...(source ? fromTemplate(source) : { sections: [] }),
       };
-      if (meeting) data.sections = seedMinutes(meeting, topics, previous, source);
+      if (meeting) data.sections = seedMinutes(meeting, topics, previous, source, carry ?? !tpl);
       const page = await startPage(data).catch(async (e) => {
         // A co-chair may have reserved the same series and day since the read.
         if (meeting && [403, 409, 412].includes(e.status)) {
@@ -183,7 +197,17 @@ export function NewPage({ query }: { query: URLSearchParams }) {
         {(choice === 2 || minutes) && (
           <label>
             Template
-            <select className="input" required={!minutes} value={tpl} onChange={(e) => select(e.target.value)}>
+            <select
+              className="input"
+              required={!minutes}
+              value={tpl}
+              onChange={(e) => {
+                select(e.target.value);
+                const t = templates.find((t) => t.id === e.target.value);
+                if (t && !title.trim() && index?.bySeries.get(seriesKey(t.title))?.some((x) => x.template === t.id))
+                  chooseSeries(t.title);
+              }}
+            >
               <option value="">{minutes ? "Standard minutes" : "Choose a template"}</option>
               {templates.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -203,15 +227,17 @@ export function NewPage({ query }: { query: URLSearchParams }) {
             autoFocus
             required
             value={title}
-            onChange={(e) => name(e.target.value)}
+            onChange={(e) => chooseSeries(e.target.value)}
           />
         </label>
         {minutes && (
           <>
             <datalist id="folio-series">
-              {[...new Set(tree?.latest.flatMap((r) => (r.meeting ? [r.meeting.series] : [])))].map((series) => (
-                <option key={series} value={series} />
-              ))}
+              {[...(index?.bySeries.values() || [])]
+                .map((group) => group[0].series)
+                .map((series) => (
+                  <option key={series} value={series} />
+                ))}
             </datalist>
             <label>
               Meeting date · {zone}
@@ -223,7 +249,7 @@ export function NewPage({ query }: { query: URLSearchParams }) {
                 Page title
                 <input
                   className="input"
-                  placeholder={day + " · " + title}
+                  placeholder={suggested}
                   value={nameOverride}
                   onChange={(e) => rename(e.target.value)}
                 />
@@ -242,7 +268,17 @@ export function NewPage({ query }: { query: URLSearchParams }) {
                 {showZones && Intl.supportedValuesOf("timeZone").map((z) => <option key={z} value={z} />)}
               </datalist>
             </details>
-            {prior && (
+            {same.length > 0 && (
+              <div role="status">
+                Minutes already exist on this date.
+                {same.map((r) => (
+                  <p key={r.id}>
+                    <Link to={"/pages/" + r.id}>Open {r.title}</Link>
+                  </p>
+                ))}
+              </div>
+            )}
+            {!same.length && prior && (
               <small>
                 Includes the published version of <Link to={"/pages/" + prior.id}>{prior.title}</Link> for approval.
               </small>
@@ -258,16 +294,38 @@ export function NewPage({ query }: { query: URLSearchParams }) {
               />
             </label>
             <label>
-              <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> Include open FHIR issues
-              for this space
+              <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> Include a live issue list
             </label>
+            <label>
+              <input type="checkbox" checked={carry ?? !tpl} onChange={(e) => setCarry(e.target.checked)} /> Include open
+              actions from this space
+            </label>
+            {live && (
+              <>
+                <SavedQueries pick={setBody} />
+                <label>
+                  Query
+                  <textarea
+                    required
+                    className="input mono"
+                    rows={5}
+                    value={body}
+                    onChange={(e) => setBody(e.target.value)}
+                  />
+                </label>
+                <small>The list updates as issues change. Keep the keys you discuss in your notes.</small>
+              </>
+            )}
           </>
         )}
         {problem && <p role="alert">{problem}</p>}
         <footer>
           <Link to={space ? "/s/" + space.key + "/pages" : "/"}>Cancel</Link>
-          <button className="button primary" disabled={busy || !space || !title.trim()}>
-            {minutes ? "Start or join minutes" : "Create draft"}
+          <button
+            className="button primary"
+            disabled={busy || !space || !title.trim() || (minutes && (!tree || same.length > 0))}
+          >
+            Create draft
             <ArrowRight />
           </button>
         </footer>
