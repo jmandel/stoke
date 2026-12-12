@@ -31,7 +31,7 @@ import {
 import { onNotice, watchObject } from "../../src/live/client";
 import { CAT_EXT_GROUP } from "../../src/connectathon/model";
 import { preferredActions, proposedAction } from "../../src/workflow/preferred";
-import { applyTransition } from "../../src/workflow/engine";
+import { applyTransition, definitionItems } from "../../src/workflow/engine";
 import { answerText, questions, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../../src/forms/model";
 import { issueTargetFor } from "../../src/agent/targets";
 import { useWorkspace, Link, go, identify, notify } from "../workspace";
@@ -165,6 +165,32 @@ function WorkflowForm({
         }
         onSubmit={async (qr) => {
           if (me !== useWorkspace.getState().me) throw Error("Account changed. Reopen the form.");
+          // $transition resolves display-only issue keys. Bulk staging runs the
+          // extraction locally, so resolve links before the local validation too.
+          const linkIds = new Set(
+            definitionItems(value.q)
+              .filter(({ target }) => target.kind === "core" && target.path === "Task.extension:issueLink")
+              .map(({ item }) => item.linkId),
+          );
+          if (linkIds.size) {
+            qr = structuredClone(qr);
+            const resolve = async (items: QuestionnaireResponse["item"]) => {
+              for (const item of items ?? []) {
+                if (linkIds.has(item.linkId)) {
+                  for (const answer of item.answer ?? []) {
+                    const key = answer.valueReference?.display?.trim().toUpperCase();
+                    if (!key || answer.valueReference?.reference) continue;
+                    if (key === issue?.key) throw Error("Choose a different issue to link.");
+                    const target = await issueByKey(key);
+                    answer.valueReference = { reference: "Task/" + target.id, display: target.key };
+                  }
+                }
+                if (item.item) await resolve(item.item);
+              }
+            };
+            await resolve(qr.item);
+            if (me !== useWorkspace.getState().me) throw Error("Account changed. Reopen the form.");
+          }
           if ((stage || proposal) && issue && move) {
             const result = applyTransition({
               tracker,

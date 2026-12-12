@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { targetOf } from "../../src/workflow/engine";
 import { Plus, X } from "lucide-react";
 import {
   answerText,
@@ -155,6 +156,16 @@ export function Form({ questionnaire: q, response, context = {}, submitLabel = "
                 ))
               )}
             </select>
+          );
+        const target = targetOf(item.definition);
+        if (type === "reference" && target?.kind === "core" && target.path === "Task.extension:issueLink")
+          return (
+            <input
+              {...attrs}
+              placeholder="Issue key, e.g. FHIR-12345"
+              value={v?.display ?? v?.reference ?? ""}
+              onChange={(e) => input(e.target.value ? { valueReference: { display: e.target.value.toUpperCase() } } : undefined)}
+            />
           );
         if (type === "reference")
           return (
