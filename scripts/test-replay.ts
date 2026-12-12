@@ -4,7 +4,7 @@
 // straight to HAPI (--mode bulk). Compares every Task, record, comment and Provenance (meta, Provenance
 // ids and target versions aside), prints a line per issue, and deletes everything it wrote.
 //
-//   STOKE_IMPORT_SECRET=testimport bun scripts/test-replay.ts --hapi http://localhost:8090/fhir --app http://localhost:8412 --db ~/hobby/.agent-scratch/trackers/jira-data-2026-06-08.db
+//   STOKE_IMPORT_SECRET=testimport bun scripts/test-replay.ts --hapi http://localhost:8090/fhir --app http://localhost:8412 --db ~/hobby/fhir-community-search/exports/jira/jira-data-2026-06-08.db
 // The app must run with the same STOKE_IMPORT_SECRET on --hapi; scripts/migrate-workflows.ts must have run there.
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "fs";

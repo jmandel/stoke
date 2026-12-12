@@ -265,10 +265,12 @@ Because of the first row, a space loads its 1,000 most recently changed open iss
 
 ```
 bun scripts/conformance.ts <hapi> && bun scripts/migrate-trackers.ts <hapi> && bun scripts/conformance.ts <hapi>
-bun scripts/port-confluence.ts <hapi> --export ~/hobby/.agent-scratch/trackers/cf-export --yield-key FHIRI=FHIRITEST
-bun scripts/mirror-jira.ts <hapi> --db ~/hobby/.agent-scratch/trackers/jira-data-2026-06-08.db
-bun scripts/port-confluence.ts <hapi> --export ~/hobby/.agent-scratch/trackers/cf-export --yield-key FHIRI=FHIRITEST
+bun scripts/port-confluence.ts <hapi> --export ~/hobby/fhir-community-search/exports/confluence/port/fhiri --yield-key FHIRI=FHIRITEST --jira-filters ~/hobby/fhir-community-search/exports/jira/jira.db.filters.json
+bun scripts/mirror-jira.ts <hapi> --db ~/hobby/fhir-community-search/exports/jira/jira.db
+bun scripts/port-confluence.ts <hapi> --export ~/hobby/fhir-community-search/exports/confluence/port/fhiri --yield-key FHIRI=FHIRITEST --jira-filters ~/hobby/fhir-community-search/exports/jira/jira.db.filters.json
 ```
+
+The exports live in fhir-community-search's git-ignored `exports/` folder (its `exports/README.md` lists them, with sources, dates and refresh commands). `exports/confluence/port/fhiri` is written from the Confluence database by `bun run confluence:export-port -- --space FHIRI` and records read restrictions, which the port requires; it has no `views/` (vote results). The older FHIR-I export with `views/` but without restriction data is `exports/confluence/port/fhiri-2026-12-12` (dry runs only). `exports/jira/jira.db` holds FHIR, HTA, UP and PSS with change histories; the June 2026 snapshot without histories is `exports/jira/jira-data-2026-06-08.db`.
 
 Then restart the app, whose read cache did not see these writes. The second port turns Jira keys into chips and JQL tables into lists once the trackers exist. `--yield-key FHIRI=FHIRITEST` re-keys stoke-port's existing Connectathon track space, which held the key FHIRI. Each step is idempotent.
 
@@ -340,4 +342,4 @@ Then restart the app on stoke-port (read cache and outlines). After a re-export 
 - `scripts/port-confluence.ts`: the importer. `scripts/migrate-ported-pages.ts`: the in-place re-conversion above.
 - `src/port/confluence.ts` also has `portedPageMarkdown` (the hint, body and properties both scripts write) and `shortcutsFromExport`.
 - `src/port/jql.ts` (JQL → the query language) and `src/port/jira.ts` (Jira markup → Markdown), with tests in `jira.test.ts`; `scripts/mirror-jira.ts` (the Jira mirror).
-- The export tooling is not in the repo (it drives a signed-in browser): `~/hobby/.agent-scratch/trackers/bin/cf-export.ts` (Confluence, bulk REST with the session cookie read over CDP into memory) and `jira-export.ts` (raw Jira REST). The importer reads the same directory layout either way: `pages/<id>.json`, `templates/<SPACE>.json`, `users/`, `comments/`, `views/`, `binaries/index.json`, `spaces.json`, `meta.json`. The exported data stays in `~/hobby/.agent-scratch/trackers/` (`cf-export/`, `jira-data-2026-06-08.db`) for seeding other servers.
+- The export tooling is not in the repo (it drives a signed-in browser): `~/hobby/.agent-scratch/trackers/bin/cf-export.ts` (Confluence, bulk REST with the session cookie read over CDP into memory) and `jira-export.ts` (raw Jira REST). The importer reads the same directory layout either way: `pages/<id>.json`, `templates/<SPACE>.json`, `users/`, `comments/`, `views/`, `binaries/index.json`, `spaces.json`, `meta.json`. The exports used for seeding other servers are in `~/hobby/fhir-community-search/exports/` (see its README): the Confluence database and its `export-port` output, and the Jira history export (`jira/export-history.ts`, `jira/merge-exports.ts` in that repo).
