@@ -51,7 +51,7 @@ interface Parts {
 interface SubscribeTo { topic: string; filters: string[]; what: string }
 
 /** One paragraph on what Stoke is, the opening of every prompt. */
-export const ABOUT_STOKE = "Stoke is a workspace (spaces, issues and boards, forms, wiki pages, Connectathon events and tracks) stored entirely as standard FHIR R4 resources on a HAPI server, behind a small proxy that enforces who may write what. There is no other database: issues are Tasks, comments are Communications, forms are Questionnaires (answers are QuestionnaireResponses), wiki pages are Compositions and spaces are Groups. Everything on the site can be read with plain FHIR REST calls.";
+export const ABOUT_STOKE = "Stoke is a workspace (spaces, issues, forms, wiki pages, Connectathon events and tracks) stored entirely as standard FHIR R4 resources on a HAPI server, behind a small proxy that enforces who may write what. There is no other database: issues are Tasks, comments are Communications, forms are Questionnaires (answers are QuestionnaireResponses), wiki pages are Compositions and spaces are Groups. Everything on the site can be read with plain FHIR REST calls.";
 
 /** The safety rules every prompt ends its rules with. */
 const SAFETY = [
@@ -412,7 +412,6 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
       request(c, "GET", `${f}/Task?space=Group/${g.id}&status:not=completed,cancelled&_sort=status-order,priority-order&_count=200`, { note: "Open issues (follow the Bundle's next link for more):" }),
       request(c, "GET", `${f}/Task?space=Group/${g.id}&_summary=count`, { note: "How many issues in all:" }),
       request(c, "GET", `${f}/Task?space=Group/${g.id}&_lastUpdated=gt<YYYY-MM-DD>&_sort=-_lastUpdated`, { note: "What changed since a date:" }),
-      request(c, "GET", `${f}/Basic?subject=Group/${g.id}&sprint-state=active`, { note: "Its active sprint:" }),
       ...(x.forms?.length
         ? [`Its forms:\n${x.forms.map((fm) => `   - “${fm.title}”${fm.purpose ? ` (${fm.purpose})` : ""}: ${f}/Questionnaire/${fm.id}${fm.url ? `; responses: ${f}/QuestionnaireResponse?questionnaire=${encodeURIComponent(fm.url)}` : ""}`).join("\n")}`]
         : [request(c, "GET", `${f}/Questionnaire?_sort=-_lastUpdated&_count=200`, { note: `Its forms are the Questionnaires whose useContext.valueReference is Group/${g.id} (no search parameter for it; filter these):` })]),

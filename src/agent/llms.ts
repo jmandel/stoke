@@ -95,7 +95,7 @@ function queryExamples(): string {
   // Example names only: the compiled URLs show the shape (ids stand in for the real tracker and space ids).
   const sia = joinTracker({ id: "<SIA tracker id>", key: "SIA", name: "SMART Imaging Access", counter: 0, workflow: BASIC.workflow.id, fieldSet: BASIC.fieldSet.id }, BASIC.workflow, BASIC.fieldSet);
   const fhirT = joinTracker({ id: "<FHIR tracker id>", key: "FHIR", name: "FHIR", counter: 0, workflow: FHIR_FEEDBACK.workflow.id, fieldSet: FHIR_FEEDBACK.fieldSet.id }, FHIR_FEEDBACK.workflow, FHIR_FEEDBACK.fieldSet);
-  const ctx = { me: "", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: (k: string) => k.toLowerCase(), trackers: [sia, fhirT], spaceIdByKey: (k: string) => `<${k} space id>` };
+  const ctx = { me: "", userByName: (s: string) => s, issueIdByKey: (k: string) => k.toLowerCase(), trackers: [sia, fhirT], spaceIdByKey: (k: string) => `<${k} space id>` };
   const examples = [
     `type = Bug AND done = false ORDER BY priority, updated DESC`,
     `tracker = SIA AND type = Decision AND done = false ORDER BY key`,
@@ -115,7 +115,7 @@ function queryExamples(): string {
 function header(ctx: LlmsContext) {
   return `# Stoke
 
-> A workspace that lives in FHIR: issues and boards, sprints, comments, forms, wiki pages and Connectathon tracks, whose only datastore is a plain HAPI FHIR R4 server. Every screen is FHIR REST calls through a small proxy at ${ctx.publicUrl}/fhir.`;
+> A workspace that lives in FHIR: issues, comments, forms, wiki pages and Connectathon tracks, whose only datastore is a plain HAPI FHIR R4 server. Every screen is FHIR REST calls through a small proxy at ${ctx.publicUrl}/fhir.`;
 }
 
 export async function llmsShort(ctx: LlmsContext): Promise<string> {
@@ -152,7 +152,7 @@ export async function llmsFull(ctx: LlmsContext, only?: string): Promise<string>
   const o = ctx.publicUrl, f = `${o}/fhir`;
   const [rules, conf, cat] = await Promise.all([proxyRules(), conformance(ctx), connectathonSpaces(ctx)]);
   const sections: Record<LlmsSection, string> = {
-    overview: `Stoke is a workspace on an unmodified HAPI FHIR R4 server: issues on boards and backlogs with sprints, comments, history, links, query search, forms with responses, and Connectathon event and track spaces. There is no application database: the browser reads and writes FHIR through a proxy at ${f}, and so can you.
+    overview: `Stoke is a workspace on an unmodified HAPI FHIR R4 server: issues (one list everywhere, scoped by tracker, space or person), comments, history, links, query search, forms with responses, and Connectathon event and track spaces. There is no application database: the browser reads and writes FHIR through a proxy at ${f}, and so can you.
 - The site: ${o} (issue pages are ${o}/browse/<KEY-n>, forms ${o}/forms/<Questionnaire id>, responses ${o}/responses/<id>, wiki pages ${o}/pages/<Composition id>, spaces ${o}/s/<KEY>)
 - The FHIR page: ${o}/fhir?q=<FHIR query> shows any read.
 - How it works: ${o}/about`,
@@ -261,7 +261,7 @@ curl -s -X POST '${f}/Composition/<id>/$publish' -H 'If-Match: W/"<draft version
     spaces: `A space is a Group (type practitioner) with identifier ${SYS_SPACE_KEY}|<KEY>, \`name\`, \`member\` → Practitioners, extensions for description, lead and colour, and ${EXT.spaceTracker} → each tracker it uses, in order (the first is where its new issues go by default). A space's key is not an issue-key prefix: those belong to trackers.
 - All spaces: GET ${f}/Group?identifier=${SYS_SPACE_KEY}|
 - Its issues (across trackers): GET ${f}/Task?space=Group/<id>; open ones: &status:not=completed,cancelled
-- Its sprints: GET ${f}/Basic?code=${CS_KIND}|sprint&subject=Group/<id>
+- Its page outline (every page's title and place, light): GET ${f}/Group/<id>/$outline
 - Its forms: Questionnaires whose useContext.valueReference is Group/<id> (R4 has no search parameter for it: GET ${f}/Questionnaire?_sort=-_lastUpdated&_count=200 and filter).
 - Spaces can't be created or deleted through the API; an update may only change members or the trackers it uses.`,
 
@@ -291,7 +291,7 @@ ${cat}`,
 Scopes, enforced on every write:
 - form:<Questionnaire url>: create and amend your own responses to that form (any version), plus $validate.
 - issue:<Task id>: update that Task (If-Match), add links from it, post and edit your own comments on it.
-- space:<Group id>: what the account may write, limited to resources in that space (its Tasks, comments on them, its sprints, its forms and their responses, its wiki pages and their drafts, the counter bump that creates an issue).
+- space:<Group id>: what the account may write, limited to resources in that space (its Tasks, comments on them, its forms and their responses, its wiki pages and their drafts, the counter bump that creates an issue).
 - account: everything the account may write.
 Every agent PUT that changes an existing resource must carry If-Match (a PUT that creates one, such as a page's first draft, needs none; a PATCH needs none: the proxy guards the version it applies the patch to). Scope is judged on the result of a patch, so a patch that would move an issue out of a space-scoped token's space is refused. Reads stay open. Tokens cannot create or manage tokens.
 Attribution: each write made with a token gets a Provenance whose agents are the owner (author) and the token's Device (performer, onBehalfOf the owner); Tasks, comments and responses also carry the ${EXT_AGENT.via} extension naming the Device. The site shows such writes as "<owner> via agent (<label>)". All writes of one token: GET ${f}/Provenance?agent=Device/<device id>`,
