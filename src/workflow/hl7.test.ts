@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { issueToTask, joinTracker, type Issue } from "../model";
-import { populateState, responseFrom } from "../forms/model";
+import { buildItems, populateState, responseFrom } from "../forms/model";
 import { applyTransition, checkResponse } from "./engine";
 import { FHIR_FEEDBACK } from "./hl7";
 
@@ -21,6 +21,13 @@ describe("FHIR specification feedback", () => {
     expect(s.answers["vote#0/votemover"]).toEqual([{ valueString: "Grahame Grieve" }]);
     expect(s.answers["vote#0/votefor"]).toEqual([{ valueInteger: 12 }]);
     expect(s.answers["vote#0/resolutionvote"]).toEqual([{ valueString: "Grahame Grieve / Gino Canessa: 12-0-0" }]);
+  });
+  test("Before a resolution is chosen the optional Resolution Description is shown, pre-filled", () => {
+    const issue = { ...triaged, fields: { ...triaged.fields, resolutiondescription: ["Kept from before"] } };
+    const s = populateState(fq("resolve-no-change"), { issue: issueToTask(issue, ftr) });
+    const items = buildItems(fq("resolve-no-change"), s).map((i) => i.linkId);
+    expect(items).toContain("resolutiondescription");
+    expect(items).not.toContain("resolutiondescription-required");
   });
   test("Triage pre-fills work group and specification", () => {
     const s = populateState(fq("triage"), { issue: issueToTask(triaged, ftr) });
