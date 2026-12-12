@@ -1597,9 +1597,26 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     if (!branches.length || branches.length > MAX_BRANCHES || branches.some((b) => !/^Task\?[^#]*$/.test(b) || /[?&]_(sort|count|elements|include|revinclude)=/.test(b))) return refuse(400, "invalid", "Task/$or takes 1 to 24 branch=Task?… searches (no _sort, _count or _elements of their own)");
     const count = Math.max(1, Math.min(500, Number(url.searchParams.get("_count")) || 50));
     const offset = Math.max(0, Number(url.searchParams.get("_offset")) || 0);
+    if (!Number.isSafeInteger(count) || !Number.isSafeInteger(offset)) return refuse(400, "invalid", "Expected integer page size and offset");
     const sort = url.searchParams.get("_sort") || "-_lastUpdated";
     try {
-      const out = await orSearch({ get: async (path) => { const r = await readCached(path); if (!r) throw new Error(`no answer for ${path.slice(0, 100)}`); return r; } }, branches, sort, count, offset);
+      const useCache = cacheOn && !req.headers.get("cache-control")?.includes("no-store");
+      const out = await orSearch({
+        async get(path) {
+          const r = await readCached(path, !useCache);
+          if (!r) throw new Error("A branch of the search could not be read.");
+          return r;
+        },
+        async sortedIds(load) {
+          if (!useCache) return load();
+          const key = "union\n" + JSON.stringify([branches, sort]);
+          const deps = branches.flatMap(branch => depsOf(branch) ?? ["*" as const]);
+          const {value} = await cache.get(key, deps, async () => ({
+            status: 200, headers: [], body: JSON.stringify(await load()),
+          }));
+          return JSON.parse(value.body!);
+        },
+      }, branches, sort, count, offset, url.searchParams.get("_total") === "accurate");
       return fhirResponse(out.bundle, 200, new Headers({ "content-type": "application/fhir+json" }));
     } catch (e) {
       console.error("$or failed:", (e as Error)?.message);

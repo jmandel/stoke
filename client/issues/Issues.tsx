@@ -61,7 +61,7 @@ async function fetchPage(c: Compiled, start: number, count: number, signal?: Abo
     data.total ?? data.extension?.find((e: any) => e.url === NS + "/StructureDefinition/total-at-least")?.valueInteger ?? rows.length;
   return { rows, total, approx: data.total == null, c, path };
 }
-function usePage(q: string, start: number, count: number, held = false) {
+function usePage(q: string, start: number, count: number, held = false, accurate = false) {
   const { me, revision, loading, trackers } = useWorkspace(
     useShallow(({ me, revision, loading, trackers }) => ({ me, revision, loading, trackers })),
   );
@@ -86,7 +86,7 @@ function usePage(q: string, start: number, count: number, held = false) {
   // Holding a selection delays live refreshes. Clearing it does not re-fetch
   // an identical page unless an update arrived while it was frozen.
   const fetched = useRef("");
-  const signature = JSON.stringify([q, start, count, me, revision, fresh]);
+  const signature = JSON.stringify([q, start, count, me, revision, fresh, accurate]);
   const token = held ? null : signature;
   useEffect(() => {
     if (loading || held || token === fetched.current) {
@@ -98,7 +98,7 @@ function usePage(q: string, start: number, count: number, held = false) {
     wait(true);
     fail("");
     Promise.resolve()
-      .then(() => fetchPage(compile(q, useWorkspace.getState()), start, count, ctl.signal))
+      .then(() => fetchPage({...compile(q, useWorkspace.getState()),accurate}, start, count, ctl.signal))
       .then(
         (data) => {
           if (!ctl.signal.aborted) {
@@ -269,8 +269,9 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
     (a, b) => Number(pins.includes("filter:" + b.id)) - Number(pins.includes("filter:" + a.id)) || a.title.localeCompare(b.title),
   );
   const stable = useRef("");
-  const signature = JSON.stringify([q, offset]);
-  const { data, busy, error } = usePage(q, offset, limit, !!selected.length || (!!active && stable.current === signature));
+  const accurate = params.get("total")==="accurate";
+  const signature = JSON.stringify([q, offset, accurate]);
+  const { data, busy, error } = usePage(q, offset, limit, !!selected.length || (!!active && stable.current === signature), accurate);
   useEffect(() => {
     if (!busy && !error && data) stable.current = signature;
   }, [busy, error, data]);
@@ -287,7 +288,7 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
   }, [rawColumns, labels, defaults]);
   const rows = data?.rows || [];
   const total = data?.total || 0;
-  const max = data?.c.branches ? Math.min(1000, total) : total;
+  const max = data?.approx && data.c.branches ? Math.min(1000, total) : total;
   const capped = max < total || data?.approx;
   const index = rows.findIndex((i) => i.key === active);
   const views = [
@@ -532,7 +533,7 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
             <Pin />
           </button>
         )}
-        <button className="icon-button" title="Copy search link" onClick={() => copy(viewPath(q, columns))}>
+        <button className="icon-button" title="Copy search link" onClick={() => copy(viewPath(q, columns) + (accurate ? "&total=accurate" : ""))}>
           <Link2 />
         </button>
         <button
@@ -549,7 +550,7 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
           <BookmarkPlus />
           Save view
         </button>
-        {data && <AgentButton target={searchTarget({ query: q, compiled: data.c, total: data.approx ? undefined : total })} />}
+        {data && <AgentButton disabled={busy || !!error} target={searchTarget({ query: q, compiled: data.c, total: data.approx ? undefined : total })} />}
         <Link className="button primary" to={"/issues/new?" + new URLSearchParams({ tracker: tr?.key || "", space: exact("space") || "" })}>
           <Plus />
           New issue
@@ -621,7 +622,12 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
           </div>
         )}
       </div>
-      {capped && <small>Partial results · narrow this query to export more than 1,000 matches.</small>}
+      {capped && <div className="iq-line">
+        <small>Preview · up to 1,000 issues. Load all matches for an exact count and full export.</small>
+        <button className="button small" disabled={busy||!!selected.length} onClick={()=>change({total:"accurate",offset:""})}>
+          {busy&&accurate?"Counting matches…":"Load all matches"}
+        </button>
+      </div>}
       <div className="iq-scroll" ref={table} aria-busy={busy}>
         <table className="iq-table">
           <thead>

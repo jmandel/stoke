@@ -38,7 +38,7 @@ export function findField(trackers: Tracker[], name: string): FieldDef | undefin
   for (const t of trackers) for (const f of t.fields) if (f.key === k || fieldKey(f.name) === k) return f;
 }
 /** Use issueSearchPath for an executable URL, including branch unions. */
-export interface Compiled { query: string; usesFilter: boolean; filter?: string; sort: string; branches?: string[]; fallback?: string }
+export interface Compiled { query: string; usesFilter: boolean; filter?: string; sort: string; accurate?: boolean; branches?: string[]; fallback?: string }
 export const MAX_BRANCHES = 24;
 
 type Tok = { t: "word" | "str" | "op" | "lp" | "rp" | "comma"; v: string };
@@ -430,7 +430,7 @@ export function compileQuery(src: string, ctx: QueryContext): Compiled {
 export const orPath = (c: Compiled, page = 50, offset = 0) => `Task/$or?${(c.branches ?? []).map((b) => `branch=${encodeURIComponent(b)}`).join("&")}&_sort=${encodeURIComponent(c.sort)}&_count=${page}${offset ? `&_offset=${offset}` : ""}`;
 /** A single stable paging contract for the navigator, live lists and agent handoff. */
 export const issueSearchPath = (c: Compiled, offset = 0, count = 50) =>
-  c.branches ? orPath(c, count, offset) : c.query + ",_id&_count=" + count + "&_offset=" + offset + "&_total=accurate";
+  c.branches ? orPath(c, count, offset) + (c.accurate ? "&_total=accurate" : "") : c.query + ",_id&_count=" + count + "&_offset=" + offset + "&_total=accurate";
 
 export const QUERY_EXAMPLES: { name: string; query: string }[] = [
   { name: "My open issues", query: `assignee = currentUser() AND done = false ORDER BY priority` },

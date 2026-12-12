@@ -499,6 +499,7 @@ export function searchPrompt(c: PromptContext, x: { query: string; compiled: Com
     ],
     requests: [
       ...plan,
+      ...(comp.branches&&!comp.accurate?[request(c,"GET",`${f}/${issueSearchPath({...comp,accurate:true})}`,{note:"For a lower bound, restart with an accurate total and follow all next links:"})]:[]),
       ...(comp.fallback ? [request(c, "GET", `${f}/${comp.fallback}`, { note: "For a union beyond the proxy window, use this equivalent _filter search and verify the count:" })] : []),
       request(c, "POST", `${f}/Communication`, { body: { resourceType: "Communication", status: "completed", partOf: [{ reference: "Task/<id>" }], payload: [{ contentString: "<your comment, Markdown>" }] }, auth: true, note: "Comment on a result:" }),
       patchRequest(c, `${f}/Task/<id>`, [{ op: "test", path: "/priority", value: "<priority as you read it>" }, { op: "replace", path: "/priority", value: "<new priority>" }], "Change a field of a result (JSON Patch: test the value you read, then set it):"),
