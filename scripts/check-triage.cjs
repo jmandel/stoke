@@ -1,0 +1,148 @@
+// Exercise the full issue journey on two disposable copies in the local HAPI.
+// No changes to the original feedback, accounts or tracker counter.
+const { chromium } = require("playwright-core");
+const assert = require("node:assert/strict");
+const origin = "http://127.0.0.1:8798",
+  local = "http://127.0.0.1:8196/fhir/";
+const n = 900000000 + require("node:crypto").randomInt(80000000);
+const keys = ["FHIR-" + n, "FHIR-" + (n + 1)],
+  paths = keys.map((k) => "Task/jira-" + k.toLowerCase());
+const label = "probe-" + crypto.randomUUID().slice(0, 8);
+async function fhir(path, entry) {
+  const r = await fetch(local + path, {
+    redirect: "error",
+    method: entry ? "POST" : "GET",
+    headers: { accept: "application/fhir+json", "content-type": "application/fhir+json" },
+    body: entry && JSON.stringify({ resourceType: "Bundle", type: "transaction", entry }),
+  });
+  assert(r.ok, "Fixture " + path + " " + r.status);
+  return r.json();
+}
+async function fixture() {
+  const entry = [];
+  for (const [i, key] of keys.entries()) {
+    const src = await fhir("Task/jira-fhir-" + [60100, 60093][i]);
+    assert.equal(src.businessStatus.coding[0].code, "triaged");
+    src.id = paths[i].slice(5);
+    delete src.text;
+    delete src.meta;
+    src.identifier = [{ system: src.identifier.find((x) => x.system.endsWith("/issue-key")).system, value: key }];
+    entry.push({ resource: src, request: { method: "PUT", url: paths[i], ifNoneMatch: "*" } });
+  }
+  await fhir("", entry);
+}
+async function cleanup() {
+  const remove = new Set(),
+    owned = new Set(paths);
+  for (const path of paths) {
+    const answers = await fhir("QuestionnaireResponse?subject=" + path + "&_count=100");
+    for (const { resource: r } of answers.entry || []) {
+      assert.equal(r.subject.reference, path);
+      owned.add("QuestionnaireResponse/" + r.id);
+    }
+  }
+  for (const path of owned) {
+    for (const { resource: r } of (await fhir("Provenance?target=" + path + "&_count=100")).entry || []) {
+      assert(r.target.every((t) => owned.has(t.reference.split("/_history/")[0])));
+      remove.add("Provenance/" + r.id);
+    }
+  }
+  await fhir(
+    "",
+    [...remove, ...[...owned].reverse()].map((url) => ({ request: { method: "DELETE", url } })),
+  );
+}
+(async () => {
+  const b = await chromium.launch({ executablePath: "/usr/bin/chromium", args: ["--no-sandbox"] });
+  let seeded = false;
+  try {
+    await fixture();
+    seeded = true;
+    const p = await b.newPage({ viewport: { width: 1420, height: 880 } });
+    p.setDefaultTimeout(13000);
+    await p.route("**/*", (r) =>
+      r
+        .request()
+        .url()
+        .startsWith(origin + "/")
+        ? r.continue()
+        : r.abort(),
+    );
+    await p.addInitScript(() => localStorage.setItem("stoke.person", "u-you"));
+    await p.setExtraHTTPHeaders({ "cache-control": "no-store" });
+    const button = (name) => p.getByRole("button", { name, exact: true });
+    await p.goto(origin + "/issues?q=" + encodeURIComponent("key IN (" + keys.join(", ") + ") ORDER BY key"));
+    const rows = p.locator("tr[data-key]");
+    await rows.first().focus();
+    await p.keyboard.press("x");
+    await p.keyboard.press("j");
+    await p.keyboard.press("x");
+    assert.equal(await p.locator('tr[aria-selected="true"]').count(), 2);
+    await button("Review & edit").click();
+    await p.getByPlaceholder("Label", { exact: true }).fill(label);
+    await button("Preview edit").click();
+    await button("Apply to 2").click();
+    await p.locator(".iq-sheet").waitFor({ state: "hidden" });
+    for (const path of paths) assert(JSON.stringify(await fhir(path)).includes(label));
+    console.log("Keyboard selection and transactional bulk edit verified");
+    await rows.first().focus();
+    await p.keyboard.press("Enter");
+    await p.locator(".iq-preview h1").waitFor();
+    await button("Back to results").click();
+    assert(new URL(p.url()).searchParams.get("q").includes(keys[1]));
+    const form = p.locator(".iq-sheet form");
+    const field = (name) => form.getByLabel(name, { exact: true }).first();
+    async function move(name, expected, fill) {
+      await p.goto(origin + "/browse/" + keys[0]);
+      await p.locator(".iq-flow").first().waitFor();
+      if (await button(name).count()) await button(name).click();
+      else {
+        await button("More actions").click();
+        await p
+          .getByRole("menuitem")
+          .filter({ hasText: new RegExp("^" + name + "\\s*→") })
+          .click();
+      }
+      await form.waitFor();
+      if (fill) await fill();
+      const result = p.waitForResponse((r) => r.url().endsWith("/$transition"));
+      await form.locator("button.primary").click();
+      const res = await result;
+      assert(res.ok(), name + " status " + res.status());
+      const task = await res.json();
+      assert.equal(task.businessStatus.coding[0].code, expected);
+      assert.equal(task.id, paths[0].slice(5));
+      console.log(name, "verified");
+      return task;
+    }
+    const note = "Simulated proposal rationale";
+    await move("Propose disposition", "triaged", async () => {
+      await field("Resolution").selectOption({ label: "Persuasive" });
+      await field("Resolution Description").fill("Simulation of a work group change request");
+      await field("Note").fill(note);
+    });
+    await move("Resolve: change required", "resolved-change-required", async () => {
+      assert.equal(await field("Resolution").evaluate((x) => x.selectedOptions[0].text), "Persuasive");
+      await button("Use as note").click();
+      assert((await field("Note").inputValue()).includes(note));
+      await field("Vote as minuted").fill("Demo motion 7-0-1");
+    });
+    await move("Apply", "applied", async () => field("Applied for Version").fill("Test release"));
+    await move("Publish", "published");
+    const reopened = await move("Reopen", "triaged", async () => {
+      await field("Why reopen?").fill("Test reconsideration");
+      await field("Motion to reopen").fill("Test motion 8-0-0");
+    });
+    assert(!reopened.statusReason);
+    assert(!JSON.stringify(reopened).includes("Demo motion"));
+    const answers = (await fhir("QuestionnaireResponse?subject=" + paths[0])).entry.map((e) => e.resource);
+    assert.equal(answers.length, 5);
+    assert(answers.some((x) => JSON.stringify(x).includes("Demo motion")));
+    assert(answers.some((x) => JSON.stringify(x).includes("Test reconsideration")));
+    assert.equal((await fhir(paths[1])).meta.versionId, "2");
+    console.log("History retained the proposal and vote. Reopen cleared the current decision.");
+  } finally {
+    await b.close();
+    if (seeded) await cleanup();
+  }
+})();

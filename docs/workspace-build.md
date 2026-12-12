@@ -23,6 +23,8 @@ Preserve working behavior and reusable primitives while redesigning interactions
 
 ## Connectathon identity and current evidence
 
+The acceptance step in the earlier design-space story S1 was hypothetical. Josh clarified that leads publish pages and FMG can leave or remove them. Keep the normal page controls. No acceptance status, FMG review queue or report-out form is required. Treat a narrative in a design story as a hypothesis until an actual process or explicit product decision supports enforcing it.
+
 The 26 source track page IDs all have parent 498537691 in the FHIR space. The event and tracks use Composition/cf-<source ID>. The supplemental imaging example is opt-in. A track has a normal tree parent and an independent reference to its event. The event reference groups tracks and sign-ups. Publishing a track creates no review request. Report-outs can live on the track, on a sibling page or in shared event notes. Moving a page does not enroll it in a different event. Its sign-ups are QuestionnaireResponses with that Composition as subject. Each form stays in the host space. The index uses `count(responses where page = row)` and groups a batched FHIR search by subject. Track leads are Practitioner references. There is no space key per track. An independent tracker can still serve work on a track.
 
 - Import validated 60 pages, Questionnaires and responses with zero HAPI errors after defining track-event and track-lead on Composition. The default seed has 26 source tracks. The extra example track and four example sign-ups were removed from the demo. The first test load used the legacy importer, so 28 legacy Groups in the development instance have been marked inactive and their space keys removed. A new seed omits those Groups entirely.
@@ -87,5 +89,6 @@ The isolated hard reset completed in 26m09s. The running shell predated two chan
 
 ## Issue search and export checks
 
+- `node scripts/check-triage.cjs` exercises keyboard selection, transactional bulk editing, proposal, vote, application, publication and reopening on two disposable copies of imported tasks. It checks that reopening clears the current decision and retains the vote in history.
 - `node scripts/check-search.cjs` creates a temporary shared filter and a FHIR-I page on the local demo. It opens the saved view, applies a work group facet to a mixed OR query, checks the agent prompt against each native FHIR branch, and compares the full CSV with the ordered keys. It verifies both the wiki and Composition/$render up to the 200-row display limit and reopens the full navigator. The last run found 462 matches. The simple two-status version returned 464.
 - `node scripts/check-wide-search.cjs` checks the native two-status search beyond row 1,000. It then loads all matches for a cross-field OR, compares the CSV with independent native searches and verifies a deep page against the corresponding CSV slice. The last run returned 5,505 unique keys. The exact count took 2.2 seconds while the rehearsal was importing. Counts and timings depend on the local instance.
