@@ -1,0 +1,153 @@
+import {useEffect,useState,useRef,type ReactNode} from 'react'
+import {createPortal} from 'react-dom'
+import {X,Check,Search,ChevronRight,ChevronLeft,ArrowUp,ArrowDown,Plus,SquareTerminal,ListFilter} from 'lucide-react'
+import {type Issue} from '../../src/model'
+import {queryFields,type Clause,type Node} from '../../src/query'
+import {issueFields,suggest} from '../../src/querySuggest'
+import {useWorkspace} from '../workspace'
+import {parts,render,join,compile,name} from './query'
+
+export function Sheet({title,close,children,width=490}:{title:string;close:()=>void;children:ReactNode;width?:number}){
+ const el=useRef<HTMLDialogElement>(null)
+ useEffect(()=>{const n=el.current!;n.showModal(); return ()=>n.close()},[])
+ return createPortal(<dialog className="iq-sheet" aria-label={title} ref={el} style={{width}} onCancel={e=>{e.preventDefault();close()}} onClick={e=>{if(e.target===el.current)close()}}>
+   <div><header><h2>{title}</h2><button className="icon-button" aria-label="Close" onClick={close}><X/></button></header>
+   <div className="iq-sheet-body">{children}</div></div>
+ </dialog>,document.body)
+}
+
+export function Columns({labels,initial,defaults,save,close}:{labels:Record<string,string>;initial:string[];defaults:string[];save:(ids:string[])=>void;close:()=>void}){
+ const [ids,set]=useState(initial)
+ const [filter,find]=useState('')
+ function move(i:number,delta:number){
+ const next=ids.slice();next.splice(i+delta,0,...next.splice(i,1));set(next)
+ }
+ return <Sheet title="Choose columns" close={close}>
+   <input type="search" autoFocus className="input" placeholder="Find a column" value={filter} onChange={e=>find(e.target.value)}/>
+   <div className="iq-list">
+    {(!filter&&ids.length>0)&&<><p className="eyebrow">Visible · {ids.length}</p>
+      {ids.map((k,i)=><div className="iq-line" key={k}><Check/><span>{labels[k]}</span>
+       <button className="icon-button" disabled={!i} onClick={()=>move(i,-1)} title={'Move '+k+' up'}><ArrowUp/></button>
+       <button className="icon-button" disabled={i===ids.length-1} onClick={()=>move(i,1)} title={'Move '+k+' down'}><ArrowDown/></button>
+       <button className="icon-button" disabled={ids.length===1} onClick={()=>set(ids.filter(c=>c!==k))} title={'Remove '+k}><X/></button></div>)}</>}
+    <p className="eyebrow">Available</p>
+    {Object.entries(labels).filter(([k,label])=>!ids.includes(k)&&label.toLowerCase().includes(filter.toLowerCase())).map(([k,label])=>
+      <button key={k} className="iq-option" onClick={()=>{set([...ids,k]);find('')}}><Plus/>{label}</button>)}
+   </div>
+   <footer className="iq-actions"><button className="button quiet" onClick={()=>{set(defaults);find('')}}>Restore defaults</button><button className="button primary" onClick={()=>save(ids)}>Apply columns</button></footer>
+ </Sheet>
+}
+
+export function Filters({query,rows,run,advanced,toggle}:{query:string;rows:Issue[];run:(q:string)=>void;advanced:boolean;toggle:()=>void}){
+ const d=useWorkspace()
+ const [draft,set]=useState(query)
+ const [needle,find]=useState('')
+ const [edit,pick]=useState<{field:string;index?:number}>()
+ const [error,fail]=useState('')
+ const [cursor,at]=useState(-1)
+ const [idx,hot]=useState(0)
+ const input=useRef<HTMLTextAreaElement>(null)
+ let terms:Node[]=[],order:ReturnType<typeof parts>['order']=[]
+ let ast=true
+ try{({terms,order}=parts(query))}catch{ast=false}
+ const text=advanced||!ast
+ const trackers=terms.flatMap(n=>n.kind==='clause'&&n.field==='tracker'&&n.op==='='?d.trackers.filter(t=>t.key===n.values[0]):[])
+ const fields=queryFields(d.trackers)
+ const label=(k:string)=>fields.get(k)?.name||name(k)
+ const vocab={spaces:d.spaces,trackers:trackers.length?trackers:d.trackers,users:Array.from(d.users.values(),u=>({name:u.name,login:u.login||u.id})),labels:[...new Set(rows.flatMap(i=>i.labels))],epics:rows}
+ const suggestions=cursor<0?null:suggest(draft,cursor,vocab)
+ const complete=(i:number)=>{
+  if(!suggestions?.items[i])return
+  const entry=suggestions.items[i].insert+' '
+  const end=suggestions.from+entry.length
+  set(draft.slice(0,suggestions.from)+entry+draft.slice(suggestions.to)); at(-1)
+  requestAnimationFrame(()=>{input.current?.focus();input.current?.setSelectionRange(end,end)})
+ }
+ function apply(next:string){
+   try{compile(next,d);fail('');find('');pick(undefined);set(next);run(next);return true}
+   catch(e:any){fail(e.message);return false}
+ }
+ function change(c?:Clause,i?:number){
+   let copy=terms.slice()
+   if(i!=null)copy.splice(i,1,...c?[c]:[])
+   else if(c){
+     if(c.field==='status'||c.field==='key')copy=copy.filter(n=>n.kind!=='clause'||n.field!=='done')
+     copy.push(c)
+   }
+   apply(join(copy,order))
+ }
+ const fieldsFor=issueFields(d.trackers)
+ const f=edit&&fieldsFor.find(x=>x.name===edit.field)
+ const existing=edit?.index!=null?terms[edit.index]:undefined
+ const tab=()=>{if(!text||draft===query||apply(draft))toggle()}
+ return <div className="iq-filter">
+  <div className="iq-filter-head">
+   <div className="iq-mode"><button aria-pressed={!text} onClick={()=>text&&tab()}><ListFilter/>Filters</button><button aria-pressed={text} onClick={()=>!text&&tab()}><SquareTerminal/>Query</button></div>
+   {text?<><div className="iq-expression">
+    <textarea ref={input} className="input" autoFocus aria-label="Issue query" spellCheck={false} value={draft} onChange={e=>{set(e.target.value);at(e.target.selectionStart);hot(0);fail('')}} onBlur={()=>at(-1)} onKeyDown={e=>{
+      if(e.key==='Escape'){at(-1);return}
+      if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();at(-1);apply(draft);return}
+      if(e.ctrlKey&&e.key===' '){e.preventDefault();at(e.currentTarget.selectionStart);return}
+      if(!suggestions?.items.length)return
+      if(e.key==='Tab'&&!e.shiftKey){e.preventDefault();complete(idx)}
+      if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();hot((idx+(e.key==='ArrowDown'?1:-1)+Math.min(8,suggestions.items.length))%Math.min(8,suggestions.items.length))}
+    }}/>
+    {suggestions?.items.length?<div className="iq-complete">{suggestions.items.slice(0,8).map((o,i)=><button className="iq-option" aria-selected={i===idx} key={i} onMouseDown={e=>{e.preventDefault();complete(i)}}>{o.label}<small>{o.hint}</small></button>)}</div>:null}
+    </div><button className="button primary" onClick={()=>apply(draft)}>Run query</button></>:<>
+   <form className="iq-search" onSubmit={e=>{e.preventDefault();const s=needle.trim();if(!s)return;const keys=s.toUpperCase().split(/[\s,;]+/);change(keys.every(k=>/^[A-Z][A-Z0-9_]*-\d+$/.test(k))?{kind:'clause',field:'key',op:keys.length>1?'in':'=',values:keys}:{kind:'clause',field:'text',op:'~',values:[s]})}}>
+    <Search/><input type="search" placeholder="Search text or paste issue keys" value={needle} onChange={e=>find(e.target.value)}/>{needle&&<button className="button quiet small">Search</button>}
+   </form>
+   {['status','assignee','workgroup'].filter(k=>fieldsFor.some(f=>f.name===k)).map(k=><button className="button small quiet iq-short" key={k} onClick={()=>pick({field:k})}>{label(k)}</button>)}
+   <button className="button small" onClick={()=>pick({field:''})}><Plus/>Add filter</button>
+   </>}
+  </div>
+  {text&&query!==draft&&<small className="muted">Results show the last run. Tab completes a suggestion. Enter runs the query. <button className="button quiet small" onClick={()=>{set(query);fail('')}}>Discard</button></small>}
+  {!text&&terms.length>0&&<div className="iq-chips">{terms.map((n,i)=>{
+    const simple=n.kind==='clause'&&fieldsFor.some(x=>x.name===n.field)
+    const title=render(n)
+    return <div key={i} className="iq-chip"><button title={title} onClick={()=>simple&&n.kind==='clause'?pick({field:n.field,index:i}):toggle()}>
+      {n.kind==='clause'&&simple?n.field==='done'&&n.op==='='?n.values[0]==='false'?'Open':'Done':<>{label(n.field)} <span>{n.op==='='?'is':n.op}</span> {n.values.map(x=>x==='currentUser()'?'Me':x).join(', ')}</>:title}
+    </button><button aria-label={'Remove '+title} onClick={()=>change(undefined,i)}><X/></button></div>
+  })}<button className="button quiet small" onClick={()=>apply(join([],order))}>Clear</button></div>}
+  {error&&!edit&&<p role="alert">{error} · Last run still shown.</p>}
+  {edit&&<Sheet title={f?label(f.name):'Add filter'} close={()=>{pick(undefined);fail('')}}>
+   {f?<ClausePicker key={f.name} field={f.name} ops={f.ops} clause={existing?.kind==='clause'?existing:undefined} back={edit.index==null?()=>pick({field:''}):undefined}
+    sample={rows.flatMap(i=>i.fields[f.name]||[])}
+    options={s=>{const q=f.name+' '+f.ops[0]+' '+s;return suggest(q,q.length,vocab).items.filter(o=>['value','function'].includes(o.kind)&&o.label!=='"…"')}}
+    submit={n=>change(n,edit.index)}/>:<FieldSearch labels={fieldsFor.map(f=>[f.name,label(f.name)])} choose={field=>pick({field})}/>}
+    {error&&<p role="alert">{error}</p>}
+  </Sheet>}
+ </div>
+}
+
+function FieldSearch({labels,choose}:{labels:string[][];choose:(k:string)=>void}){
+ const [q,set]=useState('')
+ const hits=labels.filter(pair=>pair.join(' ').toLowerCase().includes(q.trim().toLowerCase()))
+ return <><input autoFocus className="input" placeholder="Filter fields…" value={q} onChange={e=>set(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&hits[0])choose(hits[0][0])}}/><div className="iq-list">{hits.map(([k,v])=><button className="iq-option" key={k} onClick={()=>choose(k)}>{v}<ChevronRight/></button>)}</div></>
+}
+function ClausePicker({field,ops,clause,options,sample,submit,back}:{field:string;ops:string[];clause?:Clause;options:(s:string)=>{label:string;hint?:string}[];sample:string[];submit:(n:Clause)=>void;back?():void}){
+ const [op,operator]=useState(clause?.op||ops[0])
+ const [values,set]=useState(clause?.values||[])
+ const [q,find]=useState('')
+ const empty=op.endsWith('empty'),multi=op.endsWith('in')
+ function select(v:string){
+   if(!v)return
+   if(multi)set(values.includes(v)?values.filter(x=>x!==v):[...values,v])
+   else set([v])
+   find('')
+ }
+ const choices=new Map(options(q).map(o=>[o.label,o.hint]))
+ for(const v of sample)if(v.toLowerCase().includes(q.toLowerCase())&&!choices.has(v))choices.set(v,undefined)
+ return <form className="iq-editor" onSubmit={e=>{e.preventDefault();submit({kind:'clause',field,op,values:empty?[]:q.trim()?multi?[...values,q.trim()]:[q.trim()]:values})}}>
+   <select className="input" aria-label="Operator" value={op} onChange={e=>{const o=e.target.value;operator(o);if(!o.endsWith('in'))set(values.slice(0,1))}}>{ops.map(o=><option key={o} value={o.toLowerCase()}>{o.toUpperCase()}</option>)}</select>
+   {!empty&&<>
+     {values.length>0&&<div className="iq-chips">{values.map((x,i)=><button type="button" key={i} className="button small" onClick={()=>set(values.filter(y=>x!==y))}>{x}<X/></button>)}</div>}
+     <input autoFocus className="input" placeholder="Find or type a value…" value={q} onChange={e=>find(e.target.value)}/>
+     <div className="iq-list">
+      {q.trim()&&!choices.has(q.trim())&&<button type="button" className="iq-option" onClick={()=>select(q.trim())}><Plus/>Use “{q}”</button>}
+      {[...choices].slice(0,50).map(([k,h])=><button type="button" key={k} className="iq-option" aria-selected={values.includes(k)} onClick={()=>select(k)}>{k}<small>{h}</small>{values.includes(k)&&<Check/>}</button>)}
+     </div>
+   </>}
+   <footer className="iq-actions">{back&&<button type="button" className="button quiet" onClick={back}><ChevronLeft/>Fields</button>}<button className="button primary" disabled={!empty&&!values.length&&!q.trim()}>Apply filter</button></footer>
+ </form>
+}

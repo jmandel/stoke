@@ -1,0 +1,293 @@
+import {useEffect,useMemo,useRef,useState} from 'react'
+import {ArrowDown,ArrowUp,ArrowUpRight,Bookmark,BookmarkPlus,ChartNoAxesColumn,Check,Circle,CircleCheck,CircleDashed,CircleDot,Clock,ChevronLeft,ChevronRight,Columns3,Copy,Download,FileCode2,FolderKanban,Inbox,Link2,ListFilter,PanelLeft,Pin,PinOff,Plus,RefreshCw,Search,Trash2,UserRound,X} from 'lucide-react'
+import {CS_KIND,EXT,NS,taskToIssue,type Issue} from '../../src/model'
+import {queryFields,type Compiled} from '../../src/query'
+import {searchTarget} from '../../src/agent/targets'
+import {AgentButton} from '../Agent'
+import {Ballot} from '../process/Panels'
+import {go,Link,useWorkspace,notify,identify,pin} from '../workspace'
+import {all,read,write} from '../api'
+import {columnExt,compile,csv,defaultFields,field,join,names,openQuery,parts,requestPath,scoped,viewPath} from './query'
+import {Columns,Filters,Sheet} from './tools'
+import {Detail,CreateIssue,Bulk} from './work'
+
+const limit=50
+type Page={rows:Issue[];total:number;approx:boolean;c:Compiled;path:string}
+async function fetchPage(c:Compiled,start:number,count:number,signal?:AbortSignal):Promise<Page>{
+ const path=requestPath(c,start,count)
+ const data=await read(path,signal)
+ const rows=(data.entry||[]).map((e:any)=>taskToIssue(e.resource))
+ const total=data.total??data.extension?.find((e:any)=>e.url===NS+'/StructureDefinition/total-at-least')?.valueInteger??rows.length
+ return {rows,total,approx:data.total==null,c,path}
+}
+function usePage(q:string,start:number,count:number,held=false){
+ const {me,revision,loading,trackers}=useWorkspace()
+ const [data,set]=useState<Page>(),[error,fail]=useState(''),[busy,wait]=useState(true)
+ const token=held?null:revision
+ useEffect(()=>{
+  if(loading||held)return
+  const ctl=new AbortController()
+  wait(true);fail('')
+  Promise.resolve().then(()=>fetchPage(compile(q,useWorkspace.getState()),start,count,ctl.signal)).then(data=>{if(!ctl.signal.aborted)set(data)},e=>{if(!ctl.signal.aborted)fail(e.message)}).finally(()=>{if(!ctl.signal.aborted)wait(false)})
+  return ()=>ctl.abort()
+ },[q,start,count,me,token,loading,trackers])
+ return {data,error,busy}
+}
+export function IssueRows({query,space,columns,limit=8}:{query:string;space?:string;columns?:string[];limit?:number}){
+ let q=query
+ try{q=scoped(query,undefined,space)}catch{}
+ const {data,error}=usePage(q,0,limit)
+ const ids=columns?.length?columns:['key','summary','status']
+ if(error)return <p role="alert">{error}</p>
+ if(!data)return <div className="spinner"/>
+ return <div className="iq-embed">
+  {data.rows.length?data.rows.map(i=><Link key={i.id} className="iq-compact" to={'/browse/'+i.key}>{ids.map(k=><Cell key={k} i={i} k={k}/>)}</Link>):<p className="muted">No matches.</p>}
+  <Link className="iq-more" to={viewPath(q,ids)}>Open all {data.total.toLocaleString()}{data.approx?'+' :''} <ArrowUpRight/></Link>
+ </div>
+}
+export function State({i}:{i:Issue}){
+ const text=field(i,'status',useWorkspace())
+ const Mark=i.done?CircleCheck:/waiting|defer/i.test(text)?Clock:/triaged/i.test(text)?CircleDashed:/submitted|new/i.test(text)?Circle:CircleDot
+ return <span className={'iq-state '+(i.done?'finished':Mark===Clock?'waiting':Mark===Circle?'new':'')} title={text}><Mark/>{text}</span>
+}
+export function Cell({i,k}:{i:Issue;k:string}){
+ const d=useWorkspace()
+ const text=field(i,k,d)
+ if(k==='status')return <State i={i}/>
+ if(k==='assignee'||k==='reporter')return <span className="iq-person" title={text}>{i[k]?<b>{text.split(' ').slice(0,2).map(w=>w[0]).join('')}</b>:<UserRound/>}<span>{text}</span></span>
+ if(['updated','created','resolved','due'].includes(k)&&text)return <time title={text}>{new Date(text).toLocaleDateString('en-US',{month:'short',day:'numeric',...(text.slice(0,4)!==String(new Date().getFullYear())?{year:'numeric'}:{})})}</time>
+ if(k==='priority')return <span className={'iq-priority '+i.priority} title={text}><i/><i/><i/><i/><span>{text}</span></span>
+ return <span className={'iq-value iq-'+k} title={text==='N/A'?'Unavailable on this tracker':text}>{text||'—'}</span>
+}
+
+type Saved={id:string;title:string;q:string;columns:string[];owner:string}
+function useSaved(){
+ const {revision,me}=useWorkspace()
+ const [views,set]=useState<Saved[]>([])
+ useEffect(()=>{
+  const abort=new AbortController()
+  all('Basic?code='+encodeURIComponent(CS_KIND+'|filter')+'&_count=200',abort.signal).then(rows=>{
+   if(!abort.signal.aborted)set(rows.map(r=>({id:r.id,title:r.code.text,owner:r.author?.reference?.split('/')[1],q:r.extension?.find((e:any)=>e.url===EXT.query)?.valueString||'',columns:(r.extension||[]).filter((e:any)=>e.url===columnExt).map((e:any)=>e.valueString)})))
+  }).catch(e=>{if(!abort.signal.aborted)notify(e.message,'error')})
+  return ()=>abort.abort()
+ },[revision,me])
+ return views
+}
+
+async function copy(path:string){try{await navigator.clipboard.writeText(location.origin+path);notify('Link copied')}catch{notify('Could not copy link','error')}}
+
+export function Issues(){
+ const {path,href,me,loading}=useWorkspace()
+ if(loading)return <div className="spinner"/>
+ if(path.startsWith('/browse/'))return <Detail key={path+me} code={path.slice(8)}/>
+ if(path==='/issues/new')return <CreateIssue key={me}/>
+ const params=new URL(href,location.origin).searchParams
+ const tracker=path.startsWith('/t/')?path.slice(3):undefined
+ const space=params.get('space')||undefined
+ let q=params.get('q')??openQuery
+ try{q=scoped(q,tracker,space)}catch{}
+ const offset=Number(params.get('offset'))
+ return <Navigator key={me} tracker={tracker} q={q} offset={Number.isSafeInteger(offset)&&offset>0?offset:0} params={params}/>
+}
+export default Issues
+function Navigator({q,offset,tracker,params}:{q:string;offset:number;tracker?:string;params:URLSearchParams}){
+ const d=useWorkspace()
+ const {me,trackers,pins}=d
+ const [panel,show]=useState(''),[narrow,collapse]=useState(false),[advanced,toggle]=useState(false)
+ const [selected,select]=useState<Issue[]>([]),[anchor,setAnchor]=useState<number>()
+ const [title,setTitle]=useState(''),[filter,setFilter]=useState('')
+ const [exporting,exportingNow]=useState(false)
+ const active=params.get('selectedIssue')
+ const saved=useSaved()
+ const savedOrder=[...saved].sort((a,b)=>Number(pins.includes('filter:'+b.id))-Number(pins.includes('filter:'+a.id))||a.title.localeCompare(b.title))
+ const {data,busy,error}=usePage(q,offset,limit,!!selected.length)
+ const table=useRef<HTMLDivElement>(null)
+ const labels=useMemo(()=>({...names,...Object.fromEntries([...queryFields(trackers)].map(([k,v])=>['field:'+k,v.name]))}),[trackers])
+ const columns=[...new Set((params.get('cols')?.split(',')||[]).map(k=>labels[k]?k:'field:'+k).filter(k=>labels[k]))]
+ if(!columns.length)columns.push(...defaultFields)
+ const rows=data?.rows||[]
+ const total=data?.total||0
+ const max=data?.c.branches?Math.min(1000,total):total
+ const capped=max<total||data?.approx
+ const index=rows.findIndex(i=>i.key===active)
+ const views=[{title:'Open issues',q:openQuery,Icon:Inbox},{title:'All issues',q:'',Icon:ListFilter},...(me?[{title:'Assigned to me',q:'assignee = currentUser() AND done = false ORDER BY updated DESC',Icon:UserRound},{title:'Reported by me',q:'reporter = currentUser() ORDER BY updated DESC',Icon:Bookmark}]:[])]
+ const currentView=saved.find(v=>v.q===q&&v.columns.join()===columns.join())
+ let clauses:ReturnType<typeof parts>={terms:[],order:[]}
+ try{clauses=parts(q)}catch{}
+ const exact=(field:string)=>clauses.terms.flatMap(n=>n.kind==='clause'&&n.field===field&&n.op==='='?n.values:[])[0]
+ const tr=trackers.find(t=>t.key===(tracker||exact('tracker'))?.toUpperCase())
+ const header=currentView?.title||views.find(v=>v.q===q)?.title||tr?.name||'Custom search'
+ const close=()=>show('')
+ const change=(values:Record<string,string>,replace=false)=>{
+  const search=new URLSearchParams(params)
+  for(const [k,v] of Object.entries(values))v?search.set(k,v):search.delete(k)
+  go(d.path+'?'+search,replace)
+ }
+ const run=(query:string)=>go(viewPath(query,columns))
+ const open=(key:string)=>change({selectedIssue:key},!!active)
+ const back=()=>{
+  change({selectedIssue:''},true)
+  requestAnimationFrame(()=>table.current?.querySelector<HTMLElement>('[data-key="'+CSS.escape(active||'')+'"]')?.focus())
+ }
+ const mark=(i:Issue,n:number,range=false)=>{
+  const items=range&&anchor!=null?rows.slice(Math.min(n,anchor),Math.max(n,anchor)+1):[i]
+  select(selected.some(x=>x.id===i.id)?selected.filter(x=>!items.includes(x)):[...new Set([...selected,...items])]);setAnchor(n)
+ }
+ useEffect(()=>{select([]);setAnchor(undefined);close();if(matchMedia("(max-width:980px)").matches)collapse(false);table.current?.scrollTo(0,0)},[q,offset])
+ useEffect(()=>{
+  function keys(e:KeyboardEvent){
+    if(e.ctrlKey||e.metaKey||panel||document.querySelector('dialog[open]')||(e.target as Element)?.closest('input,textarea,select,[contenteditable]'))return
+    if(active){
+      if(e.key==='Escape')back()
+      if(e.altKey&&['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();const i=rows[index+(e.key==='ArrowUp'?-1:1)];if(i)open(i.key)}
+      return
+    }
+    if((e.key==='j'||e.key==='k')&&!table.current?.contains(document.activeElement))table.current?.querySelector<HTMLElement>('tr[data-key]')?.focus()
+  }
+  document.addEventListener('keydown',keys);return ()=>document.removeEventListener('keydown',keys)
+ })
+ async function save(){
+  if(!title.trim()||!await identify())return
+  try{
+    await write('POST','Basic',{resourceType:'Basic',code:{coding:[{system:CS_KIND,code:'filter'}],text:title.trim()},extension:[{url:EXT.query,valueString:q||'ORDER BY updated DESC'},...columns.map(valueString=>({url:columnExt,valueString}))]})
+    d.refresh();close();notify('Saved '+title.trim())
+  }catch(e:any){notify(e.message,'error')}
+ }
+ async function download(which:'all'|'page'|'selected'){
+   if(!data||exporting)return
+   exportingNow(true)
+   try{
+    let result=which==='selected'?selected:rows
+    if(which==='all'&&total!==rows.length){
+     result=[]
+     while(result.length<total){
+       const page=await fetchPage(data.c,result.length,500)
+       if(!page.rows.length||page.total!==total||page.approx)throw Error('Matches changed during export. Run the search again.')
+       result.push(...page.rows)
+     }
+     if(result.length!==total||new Set(result.map(i=>i.id)).size!==total)throw Error('Could not confirm the entire set. Please refresh.')
+    }
+    const a=document.createElement('a')
+    a.href=URL.createObjectURL(new Blob([csv(result,columns,d,labels)],{type:'text/csv;charset=utf-8'}))
+    a.download='issues-'+which+'-'+result.length+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);close()
+   }catch(e:any){notify(e.message,'error')}finally{exportingNow(false)}
+ }
+ const left=<nav className="iq-rail" aria-label="Issue navigation">
+   <div className="iq-rail-title"><span className="eyebrow">Views</span><button className="icon-button" title="Hide navigation" onClick={()=>collapse(!narrow)}><PanelLeft/></button></div>
+   {views.map(v=><Link key={v.title} to={viewPath(v.q)} aria-current={!currentView&&v.q===q?'page':undefined}><v.Icon/>{v.title}</Link>)}
+   <p className="eyebrow">Trackers</p>
+   {[...trackers].sort((a,b)=>a.key.localeCompare(b.key)).map(t=><Link key={t.id} to={'/t/'+t.key} aria-current={tr?.id===t.id?'page':undefined} title={t.name}><b>{t.key}</b><span>{{FHIR:'Specification feedback',HTA:'Terminology Authority',SIA:'Imaging Access',PSS:'Scope statements',UP:'UTG proposals',BALLOT:'Ballots',REVIEW:'Review requests'}[t.key]||t.name}</span></Link>)}
+   <p className="eyebrow">Saved views <button className="icon-button" title="Browse views" onClick={()=>show('views')}><Search/></button></p>
+   {savedOrder.map(v=><Link key={v.id} to={viewPath(v.q,v.columns)} aria-current={currentView===v?'page':undefined}>{pins.includes('filter:'+v.id)?<Pin/>:<Bookmark/>}<span>{v.title}</span></Link>)}
+   {!saved.length&&<small className="muted">Save your filters and columns for next time.</small>}
+ </nav>
+ const list=<div className="iq-center">
+   <header className="iq-head">
+    <button className="icon-button iq-rail-toggle" title="Issue navigation" onClick={()=>collapse(!narrow)}><PanelLeft/></button>
+    <div className="iq-heading"><h1>{header}</h1></div>
+    <button className="icon-button" title="Copy search link" onClick={()=>copy(viewPath(q,columns))}><Link2/></button>
+    <button className="button quiet" onClick={()=>{setTitle(currentView?currentView.title+' (copy)':'');show('save')}}><BookmarkPlus/>Save view</button>
+    {data&&<AgentButton target={searchTarget({query:q,compiled:data.c,total:data.approx?undefined:total})}/>}
+    {tr?.key==='REVIEW'?<Link className="button primary" to="/reviews">Open reviews</Link>:tr?.key==='BALLOT'?<Link className="button primary" to="/t/BALLOT">Open ballot</Link>:<Link className="button primary" to={'/issues/new?'+new URLSearchParams({tracker:tr?.key||'',space:exact('space')||''})}><Plus/>New issue</Link>}
+   </header>
+
+   <Filters query={q} key={q} rows={rows} run={run} advanced={advanced} toggle={()=>toggle(!advanced)}/>
+   {error&&<p role="alert">{error} {data?'Showing your last successful search.':''}</p>}
+   <div className="iq-tools">
+    <span role="status">{data?<><strong>{data.approx?'≥':''}{total.toLocaleString()}</strong> issues</>:busy?'Searching…':'No results'}</span>
+    <button className="button small quiet" onClick={()=>show('status')}><ChartNoAxesColumn/>By status</button>
+    <button className="icon-button" title="Refresh" disabled={busy||!!selected.length} onClick={d.refresh}><RefreshCw/></button>
+    <span className="iq-spacer"/>
+    <button className="button small quiet" onClick={()=>show('columns')}><Columns3/>Columns</button>
+    <button className="button small quiet" disabled={!rows.length||!!error} onClick={()=>show('export')}><Download/>Export</button>
+    <button className="icon-button" title="Inspect FHIR search" onClick={()=>show('plan')}><FileCode2/></button>
+    {max>limit&&<div className="iq-page"><span>{offset+1}–{offset+rows.length}</span>
+      <button className="icon-button" title="Previous page" disabled={!offset||busy} onClick={()=>change({offset:String(Math.max(0,offset-limit))})}><ChevronLeft/></button>
+      <button className="icon-button" title="Next page" disabled={offset+rows.length>=max||busy} onClick={()=>change({offset:String(offset+limit)})}><ChevronRight/></button></div>}
+   </div>
+   {capped&&<small>Partial results · narrow this query to export more than 1,000 matches.</small>}
+   <div className="iq-scroll" ref={table} aria-busy={busy}>
+    <table className="iq-table">
+     <thead><tr><th><input type="checkbox" aria-label="Select visible issues" checked={!!selected.length&&selected.length===rows.length} onChange={e=>select(e.target.checked?rows.slice():[])}/></th>
+     {columns.map(k=>{
+      const sortable=['key','priority','status','summary','created','updated','type','due'].includes(k)
+      const direction=(clauses.order[0]||{field:'updated',dir:'desc'})
+      const dir=direction.field===k?direction.dir:null
+      return <th key={k} aria-sort={dir?dir==='asc'?'ascending':'descending':undefined}>{sortable?<button onClick={()=>run(join(clauses.terms,[{field:k,dir:dir==='asc'||(!dir&&['created','updated'].includes(k))?'desc':'asc'}]))}>{labels[k]}{dir&&(dir==='asc'?<ArrowUp/>:<ArrowDown/>)}</button>:labels[k]}</th>
+     })}</tr></thead>
+     <tbody>{rows.map((i,n)=><tr key={i.id} tabIndex={0} aria-selected={selected.includes(i)} data-key={i.key} className={i.key===active?'iq-current':''}
+      onClick={e=>e.shiftKey||e.ctrlKey||e.metaKey?mark(i,n,e.shiftKey):open(i.key)}
+      onKeyDown={e=>{
+        if(e.target!==e.currentTarget||e.metaKey||e.ctrlKey||e.altKey)return
+        if(['ArrowDown','ArrowUp','j','k','x','Enter',' '].includes(e.key))e.preventDefault()
+        if(e.key==='Enter')open(i.key)
+        if(e.key==='x'||e.key===' ')mark(i,n,e.shiftKey)
+        if(['j','ArrowDown'].includes(e.key))(e.currentTarget.nextElementSibling as HTMLElement)?.focus()
+        if(['k','ArrowUp'].includes(e.key))(e.currentTarget.previousElementSibling as HTMLElement)?.focus()
+      }}>
+      <td><input type="checkbox" checked={selected.includes(i)} aria-label={'Select '+i.key} onChange={()=>{}} onClick={e=>{e.stopPropagation();mark(i,n,e.shiftKey)}}/></td>
+      {columns.map(k=><td key={k} data-col={k}>{k==='key'?<a href={'/browse/'+i.key} onClick={e=>e.metaKey||e.ctrlKey||e.shiftKey?e.stopPropagation():e.preventDefault()}><Cell i={i} k={k}/></a>:<Cell i={i} k={k}/>}</td>)}
+     </tr>)}</tbody>
+    </table>
+    {!busy&&!rows.length&&!error&&<div className="iq-empty"><Search/><h2>No issues match</h2><button className="button" onClick={()=>run('')}>See all issues</button></div>}
+   </div>
+   {selected.length?<div className="iq-picked"><b>{selected.length} selected</b><button className="button small" onClick={async()=>{if(await identify())show('bulk')}}>Review &amp; edit</button><button className="button quiet small" onClick={()=>download('selected')}>Export revisions</button><button className="icon-button" title="Clear selection" onClick={()=>select([])}><X/></button></div>:<div className="iq-keys"><kbd>J</kbd><kbd>K</kbd> Move <kbd>Enter</kbd> Open <kbd>X</kbd> Select <span className="iq-spacer"/>{busy?'Refreshing…':'Shift-click for a range'}</div>}
+ </div>
+ return <div className={'iq-desk'+(narrow?' iq-narrow':'')+ (active?' iq-split':'')}>
+  {left}
+  {tr?.key==='BALLOT'?<Ballot>{list}</Ballot>:list}
+  {active&&<aside className="iq-preview"><div className="iq-preview-bar">
+   <button className="button quiet small" onClick={back}><ChevronLeft/>Back to results</button>
+   {index>=0&&<><small>{offset+index+1} of {total.toLocaleString()}</small><button className="icon-button" disabled={!index} onClick={()=>open(rows[index-1].key)} title="Previous result"><ArrowUp/></button><button className="icon-button" disabled={!rows[index+1]} onClick={()=>open(rows[index+1].key)} title="Next result"><ArrowDown/></button></>}
+   <a className="icon-button" href={'/browse/'+active} target="_blank" rel="noreferrer" title="Open in new tab"><ArrowUpRight/></a>
+  </div><Detail code={active} key={active} compact/></aside>}
+  {panel==='columns'&&<Columns labels={labels} initial={columns} defaults={defaultFields} save={ids=>{close();change({cols:ids.join(',')},true)}} close={close}/>}
+  {panel==='plan'&&data&&<Sheet close={close} title="FHIR search"><code>{q||'All issues'}</code><p className="mono">{data.path}</p><a href={'/fhir/'+data.path} target="_blank" rel="noreferrer">Open FHIR response ↗</a></Sheet>}
+  {panel==='status'&&<StatusCounts q={q} tracker={tr?.id} close={close} run={run}/>}
+  {panel==='bulk'&&<Bulk items={selected} close={close} finish={()=>{select([]);close();d.refresh()}}/>}
+  {panel==='export'&&<Sheet title="Export CSV" close={close}>
+   <p>Include the displayed columns and the key and version of every issue.</p>
+   {(['selected','page','all'] as const).map((v,k)=><button className="iq-option" disabled={exporting||!([selected.length,rows.length,total][k])||(v==='all'&&!!capped)} key={v} onClick={()=>download(v)}><Download/>{['Selection','Visible page','All matches'][k]}<small>{[selected.length,rows.length,total][k]}</small></button>)}
+   {exporting&&<p>Preparing file…</p>}
+  </Sheet>}
+  {panel==='save'&&<Sheet title="Save view" close={close}>
+   <form className="iq-editor" onSubmit={e=>{e.preventDefault();save()}}>
+    <input autoFocus className="input" required aria-label="View name" placeholder="Name your view" value={title} onChange={e=>setTitle(e.target.value)}/>
+    <code>{q||'All issues'}</code><small>{columns.map(k=>labels[k]).join(' · ')}</small>
+    <p>Everyone in Stoke can open this view. Filters for the current user follow the viewer.</p>
+    <button className="button primary" disabled={!title.trim()}>Save view</button>
+   </form>
+  </Sheet>}
+  {panel==='views'&&<Sheet title="Saved views" close={close} width={620}>
+   <input className="input" type="search" autoFocus placeholder="Search by name or query" value={filter} onChange={e=>setFilter(e.target.value)}/>
+   {savedOrder.filter(v=>(v.q+' '+v.title).toLowerCase().includes(filter.toLowerCase())).map(v=>{
+     const key='filter:'+v.id,path=viewPath(v.q,v.columns)
+     return <section className="iq-saved" key={v.id}><div className="iq-line">
+       <Link to={path} onClick={close}>{v.title}</Link><small>{d.users.get(v.owner)?.name||v.owner}</small><span/>
+       <button className="icon-button" onClick={()=>pin(key)} title={pins.includes(key)?'Unpin':'Pin'}>{pins.includes(key)?<PinOff/>:<Pin/>}</button>
+       <button className="icon-button" title="Copy link" onClick={()=>copy(path)}><Copy/></button>
+       {v.owner===me&&<button className="icon-button" title="Delete" onClick={async()=>{if(confirm('Remove “'+v.title+'” for everyone? References to this view may stop working.'))try{await write('DELETE','Basic/'+v.id);d.refresh()}catch(e:any){notify(e.message,'error')}}}><Trash2/></button>}
+     </div><code>{v.q}</code></section>
+   })}
+  </Sheet>}
+ </div>
+}
+function StatusCounts({q,tracker,run,close}:{q:string;tracker?:string;run:(q:string)=>void;close:()=>void}){
+ const d=useWorkspace()
+ const t=d.trackers.find(t=>t.id===tracker)
+ const [results,set]=useState<{name:string;n:number;query:string}[]>()
+ useEffect(()=>{
+  const ctrl=new AbortController()
+  const choices=t?t.states.map(s=>({name:s.name,field:'status',v:s.name})):[{name:'Open',field:'done',v:'false'},{name:'Done',field:'done',v:'true'}]
+  const {terms,order}=parts(q)
+  const base=terms.filter(n=>n.kind!=='clause'||!['status','done'].includes(n.field))
+  Promise.all(choices.map(async c=>{
+    const query=join([...base,{kind:'clause',field:c.field,op:'=',values:[c.v]}],order)
+    const compiled=compile(query,d)
+    const b=await read(compiled.branches?requestPath(compiled,0,1):compiled.query.replace(/_sort=.*/,'_summary=count'),ctrl.signal)
+    return {name:c.name,n:b.total??-1,query}
+  })).then(rows=>{if(!ctrl.signal.aborted)set(rows)}).catch(e=>{if(!ctrl.signal.aborted){notify(e.message,'error');set([])}})
+  return ()=>ctrl.abort()
+ },[q,tracker])
+ return <Sheet title="By status" close={close}><p>Counts keep your other filters. Choose a status to replace the current status filter.</p>{!results?<div className="spinner"/>:results.map(r=><button className="iq-option" key={r.name} onClick={()=>{close();run(r.query)}}>{r.name}<small>{r.n<0?'Unknown':r.n.toLocaleString()}</small></button>)}</Sheet>
+}
