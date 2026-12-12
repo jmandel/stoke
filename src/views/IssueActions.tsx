@@ -99,6 +99,7 @@ export function BulkBar({ issues, onClear, onSaved }: { issues: Issue[]; onClear
   const data = useStore((s) => s.data);
   const me = useStore((s) => s.me);
   const userOptions = useUserOptions();
+  const [inspect,setInspect]=useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [batch,setBatch]=useState<{items:Issue[];move:Transition}>();
   const [preview,setPreview]=useState<{what:string;items:Issue[];change:(i:Issue)=>Partial<Issue>; actor:string}>();
@@ -133,7 +134,11 @@ export function BulkBar({ issues, onClear, onSaved }: { issues: Issue[]; onClear
   const changed = preview?.items.filter(i=>issues.find(x=>x.id===i.id)?.versionId!==i.versionId);
   return (
     <div className="bulk-bar" role="region" aria-label="Bulk change">
-      <b className="nowrap">{n} selected</b>
+      <button className="reg-btn" aria-expanded={inspect} onClick={()=>setInspect(!inspect)}>{n} selected <Icon name="chevron" size={13}/></button>
+      {inspect&&<div className="reg-selection">
+        <div className="reg-caption">Selected revisions · {n}</div>
+        {issues.map(i=><div className="row gap-sm" key={i.id}><b className="mono">{i.key}</b><span className="grow ellipsis">{i.summary}</span><span className="mono muted">v{i.versionId}</span></div>)}
+      </div>}
       {batch&&<BulkTransition issues={batch.items} move={batch.move} finish={saved=>{
         setBatch(undefined);
         if(saved.length){onSaved?.(saved);onClear();}

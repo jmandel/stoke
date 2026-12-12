@@ -14,11 +14,14 @@ import {
 import { epicColor } from "./common";
 import { BallotOverlay } from "../ballot/Ballot";
 import { closeResult, ResultStepper } from "./ResultStepper";
-import { IssueList } from "./IssueList";
+import { IssueList, StateMark } from "./IssueList";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { IssueQuickBar, useIsPhone } from "./IssueQuickBar";
 import { Activity } from "./kit/Activity";
-import { DetailLayout, Field } from "./kit/Detail";
+import { Field } from "./kit/Detail";
+import { PageHeader } from "./kit/PageHeader";
+import { useHere } from "../live/presenceClient";
+import { ArrowRight, ChevronDown, ChevronRight, X } from "lucide-react";
 import { LinkedItems } from "./kit/Links";
 import { spaceHome, trackerUrl } from "./common";
 import { RequestPanel } from "../forms/pages";
@@ -88,8 +91,9 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const parent = i.parent ? data?.issues.get(i.parent) : undefined;
   const grandparent = parent?.parent ? data?.issues.get(parent.parent) : undefined;
   const allLabels = [...new Set(all.flatMap((x) => x.labels))].sort();
-  const cancelled = i.done && tr?.resolutions.find((r) => r.code === i.resolution)?.taskStatus === "cancelled";
-  const category = stateOf(tr, i.status)?.category ?? "new";
+  const [showEmpty,setShowEmpty]=useState(false);
+  const emptyFields = tr?.fields.filter(f=>writable && !tr.locked.includes(f.key) && !i.fields[f.key]?.length)??[];
+  useHere("Task/"+i.id,space?.key);
   // The workflow's transitions from here: named buttons in the header, and the status menu.
   const moves = tr && !managed ? transitionsFrom(tr, i.status) : [];
   const save = (patch: Partial<Issue>) => managed ? Promise.resolve(undefined) : writable ? saveIssue(i, patch) : requireAccount().then((ok) => (ok ? saveIssue(i, patch) : undefined));
@@ -115,7 +119,6 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
     </p>
   );
   const main = <>
-          {spaceLine}
           <BallotOverlay issue={i} />
           {hb.changed.has("summary") && <div className="title-changed"><BlameLine e={hb.blame.get("summary")} changed label="Summary" /></div>}
           {phone && !managed && <IssueQuickBar issue={i} save={save} writable={writable} />}
@@ -130,12 +133,6 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
             onRestore={(v) => attempt(`Could not restore version ${v}`, async () => { await restoreVersion(`Task/${i.id}`, v, i.versionId); toast(`Restored ${i.key} to version ${v} (saved as a new version)`, "success"); })} />
   </>;
   const side = <>
-          <div className="row gap-sm side-status">
-            {tr && moves.length ? <Picker options={moves.map((t) => ({ value: t.code, label: t.name, hint: `to ${stateOf(tr, t.to)?.name ?? t.to}` }))} onPick={(code: string) => askTransition(i, moves.filter((t) => t.code === code))} search={false} className={`status-btn cat-${category} ${cancelled ? "cat-cancelled" : ""}`} title="Change status (a transition of the workflow)">
-              {statusLabel(tr, i)} <Icon name="chevron" size={12} />
-            </Picker> : <StatusLozenge issue={i} />}
-          </div>
-          <div className={`status-blame ${hb.changed.has("status") ? "changed" : ""}`}><BlameLine e={hb.blame.get("status")} changed={hb.changed.has("status")} label="Status" /></div>
           <div className={`details ${phone && !detailsOpen ? "collapsed" : ""}`}>
             {phone
               ? <button className="details-head details-toggle" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}><span className={`chev ${detailsOpen ? "open" : ""}`}><Icon name="right" size={14} /></span> Details</button>
@@ -145,12 +142,6 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
                 <span className="field-static" title="Set by the workflow's transitions">{resolutionName(tr, i.resolution) ?? "None"}</span>
               </Field>
             )}
-            {tr?.fields.filter((f) => (writable && !locked(f.key)) || i.fields[f.key]?.length).map((f) => (
-              <Field key={f.key} label={f.name}>
-                {writable && !locked(f.key) ? <FieldInput def={f} values={i.fields[f.key] ?? []} onSave={(vs) => save({ fields: { ...i.fields, [f.key]: vs } })} />
-                  : <span className="field-static field-values">{(i.fields[f.key] ?? []).map((v, k) => <FieldValue key={k} type={f.type} value={v} />)}</span>}
-              </Field>
-            ))}
             {tr?.key === "REVIEW" ? <Link to={"/reviews?key="+i.key}>Open review</Link> : managed ? <Link to="/t/BALLOT">Open ballot tracker</Link> : <>
             <Field label="Assignee" {...fb("assignee")}>
               <Picker options={userOptions} value={i.assignee} onPick={(v) => save({ assignee: v })} className="field-btn" width={300}>
@@ -159,6 +150,19 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
               {writable && i.assignee !== me && <button className="link-btn small" onClick={() => save({ assignee: me })}>Assign to me</button>}
             </Field>
             <Field label="Reporter"><span className="field-static"><Avatar id={i.reporter} size={24} /> <UserName id={i.reporter} link /></span></Field>
+            <Field label="Priority" {...fb("priority")}>
+              <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} value={i.priority} onPick={(v) => save({ priority: v })} search={false} className="field-btn">
+                <PriorityIcon p={i.priority} /> {PRIORITIES.find((p) => p.id === i.priority)?.name}
+              </Picker>
+            </Field>
+            <Field label="Type" {...fb("type")}>
+              {!writable || !tr?.types.find((t) => t.code === i.type)?.pickable ? <span className="field-static"><TypeIcon type={i.type} tracker={i.tracker} /> {typeName(tr, i.type)}</span> : <Picker options={tr.types.filter((t) => t.pickable).map((t) => ({ value: t.code, label: t.name, icon: <TypeIcon type={t.code} tracker={tr.id} /> }))} value={i.type} onPick={(v) => save({ type: v })} search={false} className="field-btn">
+                <TypeIcon type={i.type} tracker={i.tracker} /> {typeName(tr, i.type)}
+              </Picker>}
+            </Field>
+            {(writable || i.due) && <Field label="Due date" {...fb("due")}>
+              {writable ? <DueDate value={i.due} onSave={(due) => save({ due })} /> : <span>{fmtDate(i.due) || "None"}</span>}
+            </Field>}
             <Field label="Labels" {...fb("labels")}>
               <div className="row wrap gap-sm">
                 {i.labels.map((l) => <Label key={l} name={l} onRemove={writable ? () => save({ labels: i.labels.filter((x) => x !== l) }) : undefined} />)}
@@ -181,37 +185,58 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
               </Picker>
             </Field>
             </>}
-            <Field label="Priority" {...fb("priority")}>
-              <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} value={i.priority} onPick={(v) => save({ priority: v })} search={false} className="field-btn">
-                <PriorityIcon p={i.priority} /> {PRIORITIES.find((p) => p.id === i.priority)?.name}
-              </Picker>
-            </Field>
-            <Field label="Type" {...fb("type")}>
-              {!writable || !tr?.types.find((t) => t.code === i.type)?.pickable ? <span className="field-static"><TypeIcon type={i.type} tracker={i.tracker} /> {typeName(tr, i.type)}</span> : <Picker options={tr.types.filter((t) => t.pickable).map((t) => ({ value: t.code, label: t.name, icon: <TypeIcon type={t.code} tracker={tr.id} /> }))} value={i.type} onPick={(v) => save({ type: v })} search={false} className="field-btn">
-                <TypeIcon type={i.type} tracker={i.tracker} /> {typeName(tr, i.type)}
-              </Picker>}
-            </Field>
-            {(writable || i.due) && <Field label="Due date" {...fb("due")}>
-              {writable ? <DueDate value={i.due} onSave={(due) => save({ due })} /> : <span>{fmtDate(i.due) || "None"}</span>}
-            </Field>}
             </>}
+            {!!tr?.fields.length&&<div className="details-head reg-custom-head">Tracker fields</div>}
+            {tr?.fields.filter((f) => (showEmpty && writable && !locked(f.key)) || i.fields[f.key]?.length).map((f) => (
+              <Field key={f.key} label={f.name}>
+                {writable && !locked(f.key) ? <FieldInput def={f} values={i.fields[f.key] ?? []} onSave={(vs) => save({ fields: { ...i.fields, [f.key]: vs } })} />
+                  : <span className="field-static field-values">{(i.fields[f.key] ?? []).map((v, k) => <FieldValue key={k} type={f.type} value={v} />)}</span>}
+              </Field>
+            ))}
+            {!!emptyFields.length && <button className="reg-btn ledger-empty" onClick={()=>setShowEmpty(!showEmpty)} aria-expanded={showEmpty}>
+              {showEmpty?<ChevronDown/>:<ChevronRight/>}{showEmpty?"Hide":"Show"} {emptyFields.length} empty fields
+            </button>}
           </div>
           <div className="dates muted small">
             <div>Created {fmtDate(i.created)} <span title={i.created}>({timeAgo(i.created)})</span></div>
             <div>Updated {timeAgo(i.updated)}{i.modifiedBy && <> by <UserName id={i.modifiedBy} link /><ViaAgent via={viaOf(i.raw)} /></>}</div>
             {i.resolved && i.done && <div>Resolved {fmtDate(i.resolved)}</div>}
             {fhirOn ? <div className="mono">Task/{i.id} · version {i.versionId}</div> : <div>Version {i.versionId}</div>}
-            {i.source && <a href={i.source} target="_blank" rel="noreferrer" className="source-link"><Icon name="external" size={12} /> {new URL(i.source).hostname === "github.com" ? "View on GitHub" : /jira/.test(new URL(i.source).hostname) ? "Discuss in Jira" : "Source"}</a>}
+            {i.source && <a href={i.source} target="_blank" rel="noreferrer" className="source-link"><Icon name="external" size={12} /> {new URL(i.source).hostname === "github.com" ? "View on GitHub" : /jira/.test(new URL(i.source).hostname) ? "View in Jira" : "Source"}</a>}
           </div>
   </>;
 
   return (
-    <DetailLayout kind={ISSUE_KIND} item={i} crumbs={crumbs} title={title} main={main} side={side} onClose={onClose} onDelete={writable ? () => setConfirmDelete(true) : undefined}
+    <div className="issue-detail ledger">
+      <div className="ledger-strip">
+      <PageHeader title={<div className="crumbs">{crumbs}</div>} subject={`Task/${i.id}`} link={ISSUE_KIND.href(i)} fhir={`Task/${i.id}`}
       actions={writable && <>
-        {moves.map((t) => <button key={t.code} className="btn btn-sm tx-btn" title={`${t.name}: to ${stateOf(tr, t.to)?.name ?? t.to}`} onClick={() => askTransition(i, [t])}>{t.name}</button>)}
         {i.type !== "subtask" && <AddChild issue={i} />}<LinkIssue issue={i} /></>}
       space={space?.key} section={(s) => (s === "description" ? "the description" : s)}
-      agent={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, spaceId: space?.id, spaceKey: space?.key, tracker: tr, requestedForm: i.type === "fill-form" ? requestedForm(i.raw) : undefined })}>
+      agent={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, spaceId: space?.id, spaceKey: space?.key, tracker: tr, requestedForm: i.type === "fill-form" ? requestedForm(i.raw) : undefined })}/>
+      {onClose&&<button className="icon-btn" aria-label="Close" title="Close (Esc)" onClick={onClose}><X size={17}/></button>}
+      </div>
+      <div className="ledger-header">
+        {title}
+        <div className="ledger-meta">{spaceLine}<span>·</span><span>{typeName(tr,i.type)}</span><span>·</span><span>Updated {timeAgo(i.updated)}</span></div>
+      </div>
+      <div className="ledger-flow">
+        <StateMark issue={i}/>
+        {!!moves.length&&<>
+          <ArrowRight size={15}/>
+          {moves.slice(0,moves.length===3?3:2).map(t=><button className="btn btn-sm tx-btn" key={t.code} title={t.name+" → "+(stateOf(tr,t.to)?.name??t.to)} onClick={()=>askTransition(i,[t])}>{t.name}</button>)}
+          {moves.length>3&&<Picker options={moves.slice(2).map(t=>({value:t.code,label:t.name,hint:"→ "+(stateOf(tr,t.to)?.name??t.to)}))} width={325}
+            onPick={code=>askTransition(i,moves.filter(t=>t.code===code))} className="reg-btn" title="All other workflow transitions" search={false}>More actions <ChevronDown/></Picker>}
+        </>}
+        <span className="grow"/>
+        <BlameLine e={hb.blame.get("status")} changed={hb.changed.has("status")} label="Status"/>
+      </div>
+      <div className="issue-cols">
+        <div className="issue-main">{main}</div>
+        <aside className="issue-side">{side}
+        {writable&&<button className="reg-btn ledger-delete" onClick={()=>setConfirmDelete(true)}><Icon name="trash" size={13}/>Delete issue</button>}
+        </aside>
+      </div>
       {confirmDelete && (
         <Modal onClose={() => setConfirmDelete(false)} label="Delete issue" width={420}>
           <div className="modal-head"><h2>Delete {i.key}?</h2></div>
@@ -224,7 +249,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
           </div>
         </Modal>
       )}
-    </DetailLayout>
+    </div>
   );
 }
 

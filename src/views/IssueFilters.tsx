@@ -1,3 +1,4 @@
+import { SlidersHorizontal, SquareTerminal, Plus, Search } from "lucide-react";
 import React, { useEffect, useMemo, useState } from "react";
 import { compileQuery, queryFields, type Clause, type Node } from "../query";
 import { issueFields } from "../querySuggest";
@@ -98,8 +99,8 @@ export function IssueFilters({ scope, terms, rows, onRun, onScope, tracker }: Pr
   return <div className="issue-filters">
     <div className="if-tools">
       <div className="if-toggle">
-        <button aria-pressed={!edit} onClick={() => edit && changeMode()}><Icon name="filter" size={14} /> Filters</button>
-        <button aria-pressed={edit} onClick={() => !edit && changeMode()}>Query</button>
+        <button aria-pressed={!edit} onClick={() => edit && changeMode()}><SlidersHorizontal/> Filters</button>
+        <button aria-pressed={edit} onClick={() => !edit && changeMode()}><SquareTerminal/> Query</button>
       </div>
       {edit ? <>
         <div className="grow">
@@ -109,13 +110,13 @@ export function IssueFilters({ scope, terms, rows, onRun, onScope, tracker }: Pr
         <button className="btn btn-primary" disabled={!!draftError} onClick={() => apply(draft)}>Search</button>
       </> : <>
         <form className="if-text" onSubmit={e => { e.preventDefault(); search(); }}>
-          <Icon name="search" size={15} />
-          <input type="search" aria-label="Search summary, description or key" placeholder="Search text or key" value={phrase} onChange={e => setPhrase(e.target.value)} />
+          <Search/>
+          <input type="search" aria-label="Search summary, description or key" placeholder="Search text or issue key…" value={phrase} onChange={e => setPhrase(e.target.value)} />
           {phrase && <button className="link-btn">Search</button>}
         </form>
         {["tracker","space","status","assignee"].filter(key => !fixed.some(c=>c.startsWith(key+" =")) && !chips?.some(n=>n.kind==="clause"&&n.field===key)).map(k=>
-          <button className="btn btn-sm if-field" key={k} onClick={e => facetButton(e.currentTarget,k)}>{names[k]} <Icon name="chevron" size={12} /></button>)}
-        <button className="btn btn-sm" onClick={e => facetButton(e.currentTarget)}><Icon name="plus" size={13} /> Add filter</button>
+          <button className="reg-btn if-field" key={k} onClick={e => facetButton(e.currentTarget,k)}>{names[k]} <Icon name="chevron" size={12} /></button>)}
+        <button className="reg-btn if-add" onClick={e => facetButton(e.currentTarget)}><Plus/> Add filter</button>
       </>}
     </div>
     {edit && draft !== terms && <div className="if-feedback">

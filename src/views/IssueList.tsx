@@ -1,3 +1,5 @@
+import { Bookmark, BookmarkPlus, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleCheck, CircleDashed, CircleDot, Clock3, Link2, Download, ChartNoAxesColumn } from "lucide-react";
+import { RegisterColumns, RegisterInfo } from "./Register";
 // The one issue list (docs/ux-audit.md): every list of issues is this component, with a different
 // fixed scope and different surroundings. The scope (`tracker = FHIR`, `space = FHIRI`,
 // `assignee = currentUser()`) shows as chips in front of the query; you add your own terms after them
@@ -8,7 +10,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { fhir, searchAll } from "../fhir";
 import { compileQuery, findField, orPath, queryFields, type Compiled, type QueryContext } from "../query";
-import { CS_KIND, EXT, PRIORITIES, resolutionName, statusLabel, taskToIssue, typeName, type Issue, type Space, type Tracker } from "../model";
+import { CS_KIND, EXT, NS, PRIORITIES, resolutionName, statusLabel, taskToIssue, typeName, type Issue, type Space, type Tracker } from "../model";
 import { Link, navigate, useLocation } from "../router";
 import { attempt, canWrite, findIssueById, getState, queryContext, spaceById, toast, trackerById, trackerByKey, useStore } from "../store";
 import { Avatar, Icon, Label, Modal, MoreRows, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName, fmtDate, timeAgo } from "../ui";
@@ -47,16 +49,22 @@ function SpaceKey({ id }: { id: string }) {
   return <>{s?.key ?? ""}</>;
 }
 const td = (cls: string, x: React.ReactNode, title?: string) => <td className={cls} title={title}>{x}</td>;
+export function StateMark({issue:i}:{issue:Issue}) {
+  const tr=trackerById(i.tracker);
+  const name=statusLabel(tr,i);
+  const Mark=i.done?CircleCheck:/waiting|deferred/i.test(name)?Clock3:/resolved/i.test(name)?CircleDot:/triaged/i.test(name)?CircleDashed:Circle;
+  return <span className={"reg-state "+(i.done?"closed":Mark===Clock3?"waiting":Mark===Circle?"fresh":"")} title={name}><Mark/>{name}</span>
+}
 export const COLS: Column<Issue>[] = [
   { id: "type", label: "Type", name: "Type", sort: "type", cell: (i) => td("", <TypeIcon type={i.type} tracker={i.tracker} />) },
   { id: "key", label: "Key", name: "Key", sort: "key", cell: (i) => td("mono nowrap", <a className="result-key" onClick={e=>{if(e.metaKey||e.ctrlKey||e.shiftKey)e.stopPropagation();else e.preventDefault();}} href={"/browse/"+i.key}>{i.key}</a>) },
-  { id: "summary", label: "Summary", name: "Summary", sort: "summary", cell: (i) => td("summary-cell", i.summary) },
+  { id: "summary", label: "Summary", name: "Summary", sort: "summary", cell: (i) => td("summary-cell", <span>{i.summary}</span>,i.summary) },
   { id: "space", label: "Space", name: "Space", cell: (i) => td("nowrap muted small", <SpaceKey id={i.space} />) },
   { id: "tracker", label: "Tracker", name: "Tracker", cell: (i) => td("nowrap muted small mono", trackerById(i.tracker)?.key ?? "") },
-  { id: "assignee", label: "Assignee", name: "Assignee", cell: (i) => td("nowrap", <span className="row gap-sm"><Avatar id={i.assignee} size={20} /> <span className="hide-sm"><UserName id={i.assignee} /></span></span>) },
+  { id: "assignee", label: "Assignee", name: "Assignee", cell: (i) => td("nowrap",i.assignee?<span className="reg-person"><Avatar id={i.assignee} size={19} /><span className="ellipsis"><UserName id={i.assignee} /></span></span>:<span className="muted small">Unassigned</span>) },
   { id: "reporter", label: "Reporter", name: "Reporter", cell: (i) => td("nowrap muted", <UserName id={i.reporter} />) },
   { id: "priority", label: "Pri", name: "Priority", sort: "priority", cell: (i) => td("", <PriorityIcon p={i.priority} />) },
-  { id: "status", label: "Status", name: "Status", sort: "status", cell: (i) => td("", <StatusLozenge issue={i} />) },
+  { id: "status", label: "Status", name: "Status", sort: "status", cell: (i) => td("", <StateMark issue={i} />) },
   { id: "resolution", label: "Disposition", name: "Disposition", cell: (i) => td("small", resolutionName(trackerById(i.tracker),i.resolution)??"—") },
   { id: "resolved", label: "Resolved", name: "Resolved date", cell: (i) => td("nowrap muted small", i.resolved ? fmtDate(i.resolved) : "—") },
   { id: "labels", label: "Labels", name: "Labels", cell: (i) => td("", <span className="row wrap gap-sm">{i.labels.slice(0, 3).map((l) => <Label key={l} name={l} />)}</span>) },
@@ -64,7 +72,7 @@ export const COLS: Column<Issue>[] = [
   { id: "created", label: "Created", name: "Created", sort: "created", cell: (i) => td("nowrap muted small", fmtDate(i.created)) },
   { id: "updated", label: "Updated", name: "Updated", sort: "updated", cell: (i) => td("nowrap muted small", timeAgo(i.updated), i.updated) },
 ];
-const DEFAULT_COLS = ["type", "key", "summary", "space", "status", "assignee", "priority", "updated"];
+const DEFAULT_COLS = ["key", "summary", "status", "assignee", "priority", "updated"];
 const COMPACT_COLS = ["type", "key", "summary", "status", "assignee", "updated"];
 /** A column by id, or a tracker's custom field (`field:<key>`, or a field's name as a page block writes it). */
 function columnFor(id: string, trackers: Tracker[]): Column<Issue> | undefined {
@@ -81,6 +89,7 @@ function columnFor(id: string, trackers: Tracker[]): Column<Issue> | undefined {
 
 // ---------- the list ----------
 export interface IssueListProps {
+  heading?:string; trackerInfo?:Tracker;
   /** The fixed scope, as query clauses joined by AND (shown as chips; "" for none). */
   scope?: string;
   /** The person's terms to start with, with ORDER BY (default: open ones, most recently changed first). */
@@ -106,7 +115,7 @@ function fetchResults(c: Compiled, size: number, offset: number, quiet = false) 
 }
 type Page = { rows: Issue[]; total?: number; atLeast?: number; next: boolean; firstNext: boolean; compiled: Compiled };
 
-export function IssueList({ scope = "", terms: start = DEFAULT_TERMS, urlKey, compact, columns, ctx, live }: IssueListProps) {
+export function IssueList({ heading, trackerInfo, scope = "", terms: start = DEFAULT_TERMS, urlKey, compact, columns, ctx, live }: IssueListProps) {
   const { path, query } = useLocation();
   const [localTerms, setLocalTerms] = useState(start);
   useEffect(() => setLocalTerms(start), [start]);
@@ -199,9 +208,7 @@ export function IssueList({ scope = "", terms: start = DEFAULT_TERMS, urlKey, co
   const allColumns = useMemo(()=>[...COLS,...[...queryFields(trackers).values()].map(f=>columnFor("field:"+f.key,trackers)!)], [trackers]);
   const fromUrl = urlKey ? query.get("cols")?.split(",") : undefined;
   const chosen = [...new Set(columns ?? (compact ? COMPACT_COLS : fromUrl ?? cols))];
-  const choose = (id:string) => {
-    const active = shown.map(c=>c.id);
-    const next = active.includes(id)?active.filter(k=>k!==id):[...active,id];
+  const choose = (next:string[]) => {
     if(!next.length)return;
     setCols(next);
     if(urlKey) {
@@ -243,31 +250,51 @@ export function IssueList({ scope = "", terms: start = DEFAULT_TERMS, urlKey, co
     </section>
   );
 
+  const ids=shown.map(c=>c.id);
   const compiled=page?.compiled;
+  const views = [["Open",DEFAULT_TERMS],["All issues",""],...(me?[["Assigned to me","assignee = currentUser() AND done = false ORDER BY updated DESC"],["Reported by me","reporter = currentUser() ORDER BY updated DESC"]]:[])];
+  const activeView=views.find(([_,q])=>q===terms);
+  const viewURL=(q:string)=>{
+    const u=new URLSearchParams(query);
+    u.set("q",q);u.delete("offset");
+    return path+"?"+u;
+  };
   const capped = compiled?.branches && (approx || (total??0)>MAX_WINDOW);
   const pager = (offset>0||page?.next) && <>
-    <button className="btn btn-sm" disabled={!offset||loading} onClick={()=>pageTo(Math.max(0,offset-size))} aria-label="Previous page"><Icon name="left" size={13}/></button>
-    <button className="btn btn-sm" disabled={!page?.next||loading} onClick={()=>pageTo(offset+size)} aria-label="Next page"><Icon name="right" size={13}/></button>
+    <button className="btn btn-sm" disabled={!offset||loading} onClick={()=>pageTo(Math.max(0,offset-size))} aria-label="Previous page"><ChevronLeft/></button>
+    <button className="btn btn-sm" disabled={!page?.next||loading} onClick={()=>pageTo(offset+size)} aria-label="Next page"><ChevronRight/></button>
   </>;
   return (
     <section className="issue-list issue-navigator" aria-label="Issues">
-      <IssueFilters scope={scope} terms={terms} rows={rows} tracker={scopedTracker} onRun={setTerms}
-        onScope={q=>navigate(searchUrl(q,shown.map(c=>c.id)))} />
-      {compiled && <FhirOnly><details><summary className="small muted">FHIR search plan</summary><CompiledQuery c={compiled} /></details></FhirOnly>}
-      {error && <div role="alert" className="banner-error">{error} {page&&"Showing the last successful refresh."} <button className="link-btn" onClick={()=>setTerms(start)}>Reset search</button></div>}
-      {page && <StatusCounts tracker={scopedTracker} scope={scope} where={where} ctx={ctx}
-        onPick={(clause)=>setTerms(withOrder([statusBase(where),clause],order))} key={full+"|"+tick} />}
-      <div className="results-head">
-        {loading && <Spinner />}
-        {page && <span role="status"><b>{approx?"At least ":""}{(total??rows.length).toLocaleString()}</b> {total===1?"issue":"issues"}
-          {(offset>0||page.next) && rows.length>0 && <span className="muted"> · {offset+1}–{offset+rows.length} shown</span>}</span>}
-        {pager}
-        <span className="grow" />
-        <SavedMenu q={full} writable={writable} />
-        {page && !!rows.length && compiled && <ExportMenu compiled={compiled} q={full} rows={rows} selected={selected} columns={shown} capped={!!capped}/>}
-        {!columns&&<Picker options={allColumns.map(c=>({value:c.id,label:c.name}))} value={shown.map(c=>c.id)} multi className="btn btn-sm" placeholder="Find a column…" onPick={choose}>Columns <Icon name="chevron" size={12} /></Picker>}
+      <header className="reg-title">
+        {trackerInfo && <span className="reg-code">{trackerInfo.key}</span>}
+        <h1>{heading||"Issues"}</h1>
+        <RegisterInfo tracker={trackerInfo}/>
+        <span className="grow"/>
+        <button className="reg-btn" title="Copy a link to these filters and columns" onClick={()=>copyText(location.origin+openAll).then(()=>toast("View link copied","success"),()=>toast("Could not copy link","error"))}><Link2/>Copy link</button>
         {compiled && <AgentMenu target={searchTarget({query:full,compiled,total:page?.total})}/>}
+      </header>
+      <div className="reg-view">
+        <nav aria-label="Issue views">{views.map(([name,q])=><Link key={name} to={viewURL(q)} aria-current={activeView?.[0]===name?"page":undefined}>{name}</Link>)}
+          {!activeView&&<span aria-current="page">Custom</span>}
+        </nav>
+        <span className="grow"/>
+        <SavedMenu q={full} writable={writable} columns={ids}/>
       </div>
+      <IssueFilters scope={scope} terms={terms} rows={rows} tracker={scopedTracker} onRun={setTerms}
+        onScope={q=>navigate(searchUrl(q,ids))} />
+      {error && <div role="alert" className="banner-error">{error} {page&&"Showing the last successful refresh."} <button className="link-btn" onClick={()=>setTerms(start)}>Reset search</button></div>}
+      <div className="reg-results">
+        {loading && <Spinner />}
+        {page && <span role="status"><b>{approx?"≥":""}{(total??rows.length).toLocaleString()}</b> {total===1?"issue":"issues"}</span>}
+        {page && <StatusCounts tracker={scopedTracker} scope={scope} where={where} ctx={ctx}
+          onPick={(clause)=>setTerms(withOrder([statusBase(where),clause],order))} key={full+"|"+tick} />}
+        <span className="grow" />
+        {!columns&&<RegisterColumns all={allColumns} shown={shown} defaults={DEFAULT_COLS} save={choose}/>}
+        {page && !!rows.length && compiled && <ExportMenu compiled={compiled} q={full} rows={rows} selected={selected} columns={shown} capped={!!capped}/>}
+        {pager&&<div className="reg-pager"><span>{offset+1}–{offset+rows.length}</span>{pager}</div>}
+      </div>
+      {compiled && <FhirOnly><details className="reg-plan"><summary className="small muted">FHIR search plan</summary><CompiledQuery c={compiled} /></details></FhirOnly>}
       {deferred && <p className="muted small">Changes arrived. Results refresh after you close the issue or clear the selection.</p>}
       {capped && <div className="muted small">Only the first {MAX_WINDOW.toLocaleString()} matches of this OR query are available. Narrow the query for a complete export.</div>}
       {page && !!rows.length && (
@@ -293,9 +320,11 @@ function currentOrder(order: string): { field: string; dir: "asc" | "desc" } {
  */
 function StatusCounts({ tracker: tr, scope, where, ctx, onPick }: { tracker?: Tracker; scope: string; where: string; ctx?: Partial<QueryContext>; onPick: (state: string) => void }) {
 
+  const [expanded,setExpanded]=useState(false);
   const [counts, setCounts] = useState<{ name: string; n: number; done: boolean }[] | null>(null);
   useEffect(() => {
     let live = true;
+    if(!expanded)return;
     const base = statusBase(where);
     const groups = tr ? tr.states.map((s) => ({ name: s.name, clause: `status = "${s.name}"`, done: s.category === "done" })) : [{ name: "Open", clause: "done = false", done: false }, { name: "Done", clause: "done = true", done: true }];
     Promise.all(groups.map(async (g) => {
@@ -307,19 +336,19 @@ function StatusCounts({ tracker: tr, scope, where, ctx, onPick }: { tracker?: Tr
       } catch { return null; }
     })).then((xs) => live && setCounts(xs.filter((x): x is { name: string; n: number; done: boolean } => Boolean(x))));
     return () => { live = false; };
-  }, [scope, where, tr]);
-  if (!counts) return null;
-  const shown = counts.filter((c) => c.n > 0);
-  if (!shown.length) return null;
-  return (
-    <span className="status-counts" aria-label="Issues by status"><span className="small muted">By status</span>
+  }, [scope, where, tr,expanded]);
+  const shown = counts?.filter(c=>c.n>0)??[];
+  return <>
+    <button className="reg-btn" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}><ChartNoAxesColumn/>By status<ChevronDown/></button>
+    {expanded&&<span className="status-counts" aria-label="Issues by status">
+      {!counts?<Spinner/>:!shown.length?<span className="small muted">No counts available</span>:<span className="reg-caption">Across statuses</span>}
       {shown.map((c) => (
         <button key={c.name} className={`count-chip ${c.done ? "done" : ""}`} onClick={() => onPick(tr ? "status = " + literal(c.name) : "done = " + c.done)} title={"Only " + c.name}>
           {c.name} <b>{c.n.toLocaleString()}</b>
         </button>
       ))}
-    </span>
-  );
+    </span>}
+  </>;
 }
 
 /** Shows what a query compiles to, including the multi-search plan used for OR. */
@@ -340,8 +369,9 @@ function CompiledQuery({ c }: { c: Compiled }) {
 }
 
 // ---------- saved searches ----------
-export interface SavedSearch { id: string; name: string; query: string; owner?: string }
-const toSaved = (b: any): SavedSearch => ({ id: b.id, name: b.code?.text ?? "Search", query: b.extension?.find((e: any) => e.url === EXT.query)?.valueString ?? "", owner: b.author?.reference?.replace("Practitioner/", "") });
+const columnUrl=NS+"/StructureDefinition/filter-column";
+export interface SavedSearch { columns?:string[]; id: string; name: string; query: string; owner?: string }
+const toSaved = (b: any): SavedSearch => ({ columns:b.extension?.filter((e:any)=>e.url===columnUrl).map((e:any)=>e.valueString),id: b.id, name: b.code?.text ?? "Search", query: b.extension?.find((e: any) => e.url === EXT.query)?.valueString ?? "", owner: b.author?.reference?.replace("Practitioner/", "") });
 let savedCache: Promise<SavedSearch[]> | null = null;
 const savedListeners = new Set<() => void>();
 export function loadSavedSearches(force = false): Promise<SavedSearch[]> {
@@ -362,7 +392,7 @@ export async function deleteSavedSearch(id: string) {
   if (await attempt("Could not delete the search", () => fhir("DELETE", `Basic/${id}`).then(() => true))) { await loadSavedSearches(true); savedListeners.forEach((f) => f()); }
 }
 
-function SavedMenu({ q, writable }: { q:string; writable:boolean }) {
+function SavedMenu({ q, writable,columns }: { columns:string[]; q:string; writable:boolean }) {
   const saved=useSavedSearches();
   const me=useStore(s=>s.me);
   const { pins }=usePreferences();
@@ -380,7 +410,7 @@ function SavedMenu({ q, writable }: { q:string; writable:boolean }) {
     try {
       const r=await attempt("Could not save the search",()=>fhir("POST","Basic",{
         resourceType:"Basic",code:{coding:[{system:CS_KIND,code:"filter"}],text:name.trim()},
-        author:{reference:"Practitioner/"+me},extension:[{url:EXT.query,valueString:source?.query||q||"ORDER BY updated DESC"}],
+        author:{reference:"Practitioner/"+me},extension:[{url:EXT.query,valueString:source?.query||q||"ORDER BY updated DESC"},...(source?.columns?.length?source.columns:columns).map(valueString=>({url:columnUrl,valueString}))],
       }));
       if(!r)return;
       await loadSavedSearches(true);
@@ -391,8 +421,8 @@ function SavedMenu({ q, writable }: { q:string; writable:boolean }) {
   };
   const filtered=saved.filter(f=>(f.name+" "+f.query).toLowerCase().includes(filter.trim().toLowerCase()));
   return <>
-    {writable && <button className="btn btn-sm" onClick={()=>start()}>Save search</button>}
-    <button className="btn btn-sm" onClick={()=>{setMode("browse");setFilter("");}}>Saved</button>
+    <button className="reg-btn" onClick={()=>{setMode("browse");setFilter("");}}><Bookmark/>Saved<ChevronDown/></button>
+    {writable && <button className="reg-btn reg-save" onClick={()=>start()}><BookmarkPlus/>Save view</button>}
     {mode==="browse"&&<Modal onClose={()=>setMode(null)} label="Saved searches" width={760}>
       <div className="modal-head"><h2>Saved searches</h2><span className="grow"/><button className="icon-btn" aria-label="Close" onClick={()=>setMode(null)}><Icon name="close"/></button></div>
       <div className="modal-body">
@@ -402,11 +432,11 @@ function SavedMenu({ q, writable }: { q:string; writable:boolean }) {
           const pinned=pins.includes(id);
           return <div key={f.id} className="saved-search-row">
             <div className="row wrap gap-sm">
-              <Link className="strong" to={searchUrl(f.query)} onClick={()=>setMode(null)}>{f.name}</Link>
+              <Link className="strong" to={searchUrl(f.query,f.columns)} onClick={()=>setMode(null)}>{f.name}</Link>
               {f.owner&&<span className="muted small"><UserName id={f.owner}/></span>}
               <span className="grow"/>
               {writable&&<button className="link-btn small" aria-pressed={pinned} onClick={()=>togglePin(id)}>{pinned?"Unpin":"Pin"}</button>}
-              <button className="link-btn small" onClick={()=>copyText(location.origin+searchUrl(f.query)).then(()=>toast("Live search link copied","success"),()=>toast("Could not copy the link","error"))}>Copy link</button>
+              <button className="link-btn small" onClick={()=>copyText(location.origin+searchUrl(f.query,f.columns)).then(()=>toast("Live search link copied","success"),()=>toast("Could not copy the link","error"))}>Copy link</button>
               {writable&&<button className="link-btn small" onClick={()=>start(f)}>Duplicate</button>}
               {writable&&me===f.owner&&<button className="link-btn small" onClick={()=>{if(window.confirm("Delete “"+f.name+"” for everyone? Links to copies of the query will still work."))deleteSavedSearch(f.id);}}>Delete</button>}
             </div>
@@ -423,7 +453,7 @@ function SavedMenu({ q, writable }: { q:string; writable:boolean }) {
           <label htmlFor="f-name">Name</label>
           <input id="f-name" autoFocus required className="input" value={name} onChange={e=>setName(e.target.value)} placeholder="FHIR-I · Waiting for input"/>
           <code className="filter-query">{source?.query||q||"All issues"}</code>
-          <p className="muted small">Visible to everyone in this workspace. Each viewer sees live results. Current-user filters follow the viewer.</p>
+          <p className="muted small">Includes the query, sort and displayed columns. Visible to everyone in this workspace. Each viewer sees live results. Current-user filters follow the viewer.</p>
         </div>
         <div className="modal-foot"><span className="grow"/>
           <button type="button" className="btn" onClick={()=>setMode(null)}>Cancel</button>
@@ -503,8 +533,8 @@ function ExportMenu({compiled,q,rows,selected,columns,capped}: {
     {value:"page",label:"CSV · this page ("+rows.length+")"},
     ...(selected.length?[{value:"selected",label:"CSV · selected ("+selected.length+")"}]:[]),
     ...(fhirOn&&!capped?[{value:"bundle",label:"FHIR Bundle · all matches"}]:[]),
-  ]} onPick={go} className="btn btn-sm" placeholder="Export…">
-    {busy?"Exporting…":"Export"} <Icon name="chevron" size={12}/>
+  ]} onPick={go} className="reg-btn" placeholder="Export…">
+    <Download/>{busy?"Exporting…":"Export"}
   </Picker>;
 }
 /**
