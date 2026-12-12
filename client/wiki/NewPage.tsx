@@ -1,3 +1,4 @@
+import { igIndex, igTemplate, proposalDraft } from "../../src/wiki/igProposal";
 import React, { useEffect, useState } from "react";
 import { ArrowRight, CalendarDays, File, LayoutTemplate } from "lucide-react";
 import { fromTemplate, getPage, startPage } from "../../src/wiki/api";
@@ -47,6 +48,8 @@ export function NewPage({ query }: { query: URLSearchParams }) {
   const [problem, fail] = useState("");
 
   const minutes = choice === 1;
+  const proposal = choice === 2 && !templateMode && key === "FHIR" && tpl === igTemplate;
+  const location = proposal ? igIndex : parent;
 
   const [body, setBody] = useState(() => issueAgenda.split("\n").slice(1, -1).join("\n"));
   const index = minutes ? meetingsIn(tree) : undefined;
@@ -94,12 +97,13 @@ export function NewPage({ query }: { query: URLSearchParams }) {
         title: meeting ? nameOverride.trim() || suggested : title.trim(),
         space: space.id,
         author: me,
-        parent: parent || undefined,
+        parent: location || undefined,
         id,
         meeting,
         type: templateMode ? "wiki-template" : "wiki-page",
         ...(source ? fromTemplate(source) : { sections: [] }),
       };
+      if (proposal && source) data.sections = proposalDraft(source.sections, data.title);
       if (meeting) data.sections = seedMinutes(meeting, topics, previous, source, carry ?? !tpl);
       const page = await startPage(data).catch(async (e) => {
         // A co-chair may have reserved the same series and day since the read.
@@ -121,7 +125,7 @@ export function NewPage({ query }: { query: URLSearchParams }) {
     <div className="folio">
       <form className="folio-new" onSubmit={save}>
         <span className="eyebrow">Shared draft</span>
-        <h1>{templateMode ? "Create a template" : "Start a page"}</h1>
+        <h1>{templateMode ? "Create a template" : proposal ? "Start an IG proposal" : "Start a page"}</h1>
         {!templateMode && (
           <div className="folio-choices">
             {choices.map(({ label, icon: Icon }, i) => (
@@ -154,7 +158,9 @@ export function NewPage({ query }: { query: URLSearchParams }) {
           <>
             <label>
               Under
-              <button
+              {proposal ? (
+                <Link className="input folio-location" to={"/pages/" + igIndex}>IG Proposals <ArrowRight /></Link>
+              ) : <button
                 type="button"
                 className="input folio-location"
                 aria-haspopup="dialog"
@@ -162,7 +168,7 @@ export function NewPage({ query }: { query: URLSearchParams }) {
               >
                 {tree?.byId.get(parent)?.title || parent || "Top level"}
                 <span>Change</span>
-              </button>
+              </button>}
             </label>
             {locating && (
               <Overlay heading="Choose a parent page" close={() => pickLocation(false)}>
@@ -219,7 +225,7 @@ export function NewPage({ query }: { query: URLSearchParams }) {
           </label>
         )}
         <label>
-          {minutes ? "Meeting series" : "Title"}
+          {minutes ? "Meeting series" : proposal ? "Proposed IG title" : "Title"}
           <input
             className="input"
             placeholder={minutes ? "Weekly work group call" : "Give the page a name"}
@@ -230,6 +236,12 @@ export function NewPage({ query }: { query: URLSearchParams }) {
             onChange={(e) => chooseSeries(e.target.value)}
           />
         </label>
+        {proposal && (
+          <small>
+            Your shared draft includes the FHIR IG Proposal sections. Describe the scope, realm and code, then
+            publish for sponsor review. Record the approval date before you request FMG review.
+          </small>
+        )}
         {minutes && (
           <>
             <datalist id="folio-series">

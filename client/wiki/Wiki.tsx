@@ -1,3 +1,5 @@
+import { ProposalActions } from "./Proposal";
+import { igIndex, igTemplate, startProposal } from "../../src/wiki/igProposal";
 import { PageIssues } from "../process/PageIssues";
 import { meetingsIn, recurrence } from "./meetings";
 import { Avatar } from "../Avatar";
@@ -205,9 +207,9 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
           )}
           {space && !isDraft && !version && (
             <Link
-              title={template ? "Use this template" : "New page underneath"}
+              title={id === igTemplate || id === igIndex ? "Create IG proposal" : template ? "Use this template" : "New page underneath"}
               className="icon-button"
-              to={"/pages/new?space=" + encodeURIComponent(space.key) + "&" + (template ? "template" : "parent") + "=" + id}
+              to={id === igTemplate || id === igIndex ? startProposal : "/pages/new?space=" + encodeURIComponent(space.key) + "&" + (template ? "template" : "parent") + "=" + id}
             >
               <FilePlus2 />
             </Link>
@@ -291,6 +293,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
                 {!version && !template && <PageReview page={page} />}
               </div>
               {!version && !template && <Track page={page} />}
+              {!version && <ProposalActions page={page} changed={!!changed} />}
               <Document page={page} text={text} editable={!version} />
               {!version && <Attachments subject={ref} />}
               {!version && children.length > 0 && (

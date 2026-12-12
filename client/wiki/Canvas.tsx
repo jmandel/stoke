@@ -1,3 +1,5 @@
+import { isProposalSource } from "../../src/wiki/igProposal";
+import { ProposalGuide } from "./Proposal";
 import React, { useEffect, useRef, useState } from "react";
 import { Compartment } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
@@ -302,6 +304,31 @@ export const Canvas = React.memo(function Canvas({
         }}
         onChange={(e) => s.setTitle(e.target.value.replace(/[\r\n]+/g, " "))}
       />
+      {isProposalSource(s.page.fromTemplate) && (
+        <ProposalGuide session={s} jump={(heading, restore) => apply((v) => {
+          const doc = v.state.doc;
+          const normalize = (title: string) => title.trim().replace(/:$/, "").toLowerCase();
+          let anchor: number | undefined;
+          syntaxTree(v.state).iterate({
+            enter(node) {
+              if (node.name !== "ATXHeading2") return;
+              const name = v.state.sliceDoc(node.from, node.to).replace(/^## +/, "");
+              if (normalize(name) === normalize(heading)) anchor = node.to;
+            },
+          });
+          if (anchor === undefined) {
+            if (!restore) return;
+            const insert = "\n\n## " + heading + "\n\n";
+            v.dispatch({ changes: { from: doc.length, insert }, selection: { anchor: doc.length + insert.length }, scrollIntoView: true });
+          } else {
+            const next = doc.lineAt(anchor).number + 1;
+            if (next <= doc.lines && !doc.line(next).text.trim()) {
+              anchor = doc.line(next).from;
+              v.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
+            } else v.dispatch({ selection: { anchor }, scrollIntoView: true });
+          }
+        })} />
+      )}
       <div ref={host} data-mode={mode} className="folio-canvas" />
       {headings && (
         <Overlay heading="Page outline" close={() => outline(undefined)}>

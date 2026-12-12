@@ -228,3 +228,9 @@
 .folio-filter {display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:8px}
 .folio-filter input {min-width:0;flex:1}
 .folio-list input[type=checkbox] {accent-color:var(--accent);cursor:pointer}
+
+.proposal-actions {justify-content:space-between;gap:12px;margin-top:16px}
+.proposal-guide {display:flex;gap:12px;flex-wrap:wrap;align-items:center;width:min(var(--leaf),100% - 2 * var(--edge));margin:8px auto 0;font-size:13px}
+.proposal-guide>button {display:inline-flex;align-items:center;gap:6px;color:var(--accent);font-weight:550}
+.folio-pop .proposal-gap {display:grid;gap:4px;padding:12px 6px;border-top:1px solid var(--line);line-height:1.5}
+.proposal-gap span {color:var(--muted)}
