@@ -1,3 +1,4 @@
+import { launch, match } from "./context";
 import { useState } from "react";
 import { ArrowLeft, ClipboardList, Copy, Download, Plus, Settings2 } from "lucide-react";
 import { Link, go, identify, notify, useWorkspace } from "../workspace";
@@ -18,6 +19,7 @@ import {
   spaceOf,
   versionNumber,
   issueOf,
+  requestOf,
   setExtension,
 } from "../../src/forms/model";
 import { columnsFor, rowsFor, summarize, cellText, columnTitle, toCsv } from "../../src/forms/summary";
@@ -35,7 +37,6 @@ const path = (q: Questionnaire) => "/forms/" + q.id;
 const response = (x: QuestionnaireResponse) => "/responses/" + x.id;
 const valid = (id: string) => /^[a-zA-Z0-9.-]{1,64}$/.test(id) && id !== "." && id !== "..";
 const workflow = (q: Questionnaire) => q.extension?.some((e) => e.url === EXT_FORM.workflow);
-import { launch, match } from "./context";
 export default function Forms() {
   const href = useWorkspace((s) => s.href);
   const me = useWorkspace((s) => s.me);
@@ -81,7 +82,7 @@ function Route() {
   if (id === "new" && kind === "forms") return me ? <Builder space={params.get("space") || ""} /> : <SignIn />;
   if (!data) return <Wait error={error} />;
   const { q, list, qr } = data;
-  if (qr) return <Submission qr={qr} q={q} />;
+  if (qr) return <Submission key={qr.meta?.versionId} qr={qr} q={q} />;
   if (!q) return <p>Form unavailable</p>;
   const own = !!me && me === ownerOf(q) && !workflow(q) && !formRoleOf(q);
   if (own && mode === "edit") return <Builder source={q} next={versionNumber(list[0] || q) + 1} />;
@@ -129,10 +130,29 @@ function Route() {
           </select>
         </div>
         {own && (
-          <Link className="button small" to={path(q) + "/edit"}>
-            <Settings2 size={15} />
-            {q.status === "draft" ? "Edit draft" : "New version"}
-          </Link>
+          <div className="fm-tools">
+            {q.status === "active" && (
+              <button
+                className="button quiet small"
+                onClick={async () => {
+                  if (!confirm("Close this version to new responses? Existing answers stay available.")) return;
+                  try {
+                    await write("PUT", "Questionnaire/" + q.id, { ...q, status: "retired" }, match(q));
+                    notify("Version retired");
+                    useWorkspace.getState().refresh();
+                  } catch (e: any) {
+                    notify(e.message, "error");
+                  }
+                }}
+              >
+                Retire version
+              </button>
+            )}
+            <Link className="button small" to={path(q) + "/edit"}>
+              <Settings2 size={15} />
+              {q.status === "draft" ? "Edit draft" : "New version"}
+            </Link>
+          </div>
         )}
       </div>
       {own && q.status === "active" && spaceOf(q) && <Ask q={q} />}
@@ -146,8 +166,12 @@ function Route() {
           </Link>
         </div>
       )}
-      {mode === "responses" && own ? (
-        <Results q={q} />
+      {mode === "responses" ? (
+        own ? (
+          <Results q={q} />
+        ) : (
+          <p>Choose the owner’s account to browse results.</p>
+        )
       ) : workflow(q) ? (
         <p>Open this form through its issue transition.</p>
       ) : formRoleOf(q) ? (
@@ -235,6 +259,19 @@ function Answer({ q, qr, request }: { q: Questionnaire; qr?: QuestionnaireRespon
   const me = useWorkspace((s) => s.me);
   const amend = !!qr && qr.status !== "in-progress";
   const [nonce] = useState(() => crypto.randomUUID());
+  const { data: drafts } = useData(!qr && me ? "drafts" + q.id : "", async (signal) => {
+    const query = new URLSearchParams({
+      author: "Practitioner/" + me,
+      questionnaire: canonicalOf(q),
+      status: "in-progress",
+    });
+    return (await all<QuestionnaireResponse>("QuestionnaireResponse?" + query, signal)).filter(
+      (x) =>
+        authorOf(x) === me &&
+        x.questionnaire === canonicalOf(q) &&
+        requestOf(x) === (request ? "Task/" + request : undefined)
+    );
+  });
   async function save(next: QuestionnaireResponse) {
     let body = amend ? { ...next, status: "amended" } : next;
     if (request) body = setExtension(body, EXT_FORM.request, { valueReference: { reference: "Task/" + request } });
@@ -250,12 +287,17 @@ function Answer({ q, qr, request }: { q: Questionnaire; qr?: QuestionnaireRespon
       out = (await read("QuestionnaireResponse?" + token)).entry?.[0]?.resource;
       if (!out || out.questionnaire !== canonicalOf(q) || (authorOf(out) || "") !== me) throw e;
     }
-    notify(next.status === "in-progress" ? "Draft saved" : amend ? "Changes saved" : "Response submitted");
+    notify(out.status === "in-progress" ? "Draft saved" : amend ? "Changes saved" : "Response submitted");
     useWorkspace.getState().refresh();
     go("/responses/" + out.id);
   }
   return (
     <>
+      {drafts?.map((x) => (
+        <Link className="fm-row" key={x.id} to={response(x)}>
+          Resume draft · {date(x.authored || "")}
+        </Link>
+      ))}
       <div className="fm-notice">
         {me ? "Your account is recorded with your answers." : "You are submitting anonymously."} People with
         workspace access can read responses{me ? ", including drafts" : ""}. Keep sensitive details out.
@@ -292,7 +334,7 @@ function Answers({ items }: { items?: QRItem[] }) {
 }
 function Submission({ qr, q }: { qr: QuestionnaireResponse; q?: Questionnaire }) {
   const { me, users } = useWorkspace();
-  const [edit, toggle] = useState(false);
+  const [edit, toggle] = useState(qr.status === "in-progress" && authorOf(qr) === me);
   const can =
     !!q &&
     !!me &&
