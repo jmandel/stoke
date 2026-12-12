@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { EXT } from "../../src/model";
 import { targetOf } from "../../src/workflow/engine";
 import { Plus, X } from "lucide-react";
 import {
@@ -32,9 +33,58 @@ import { itemExpression, type LaunchContext } from "../../src/forms/sdc";
 import { useWorkspace } from "../workspace";
 import { Markdown } from "../Markdown";
 
+/** Prior answers are context, never part of the new response unless the author explicitly copies one. */
+export function PriorNote({
+  response,
+  current = "",
+  copy,
+  maxLength,
+}: {
+  response: QuestionnaireResponse;
+  current?: string;
+  copy?: (value: string) => void;
+  maxLength?: number;
+}) {
+  const authorId = response.author?.reference?.split("/").pop();
+  const author = useWorkspace((s) => (authorId && s.users.get(authorId)?.name) || response.author?.display || authorId || "Unknown author");
+  const note = response.item?.find((x) => x.linkId === "note")?.answer?.[0]?.valueString;
+  if (!note?.trim()) return null;
+  const code = response.extension?.find((e: any) => e.url === EXT.transitionRecord)?.extension?.find((e: any) => e.url === "code")?.valueCode;
+  const label = /^propose(?:-|$)/.test(code || "") ? "Proposal note" : "Previous note";
+  const date = response.authored ? new Date(response.authored).toLocaleString() : undefined;
+  const attribution = [author, date].filter(Boolean).join(" · ");
+  const excerpt = label + " · " + attribution + "\n" + note;
+  const value = current ? current + "\n\n" + excerpt : excerpt;
+  const used = current.includes(excerpt);
+  const tooLong = maxLength != null && value.length > maxLength;
+  return (
+    <aside className="iq-prior-note">
+      <div>
+        <span>
+          <b>{label}</b> · {author}
+          {date && (
+            <>
+              {" "}
+              · <time dateTime={response.authored}>{date}</time>
+            </>
+          )}
+        </span>
+        {copy && (
+          <button type="button" className="button small" disabled={used || tooLong} onClick={() => copy(value)}>
+            {used ? "Added to note" : "Use as note"}
+          </button>
+        )}
+      </div>
+      <p>{note}</p>
+      {copy && tooLong && !used && <small>The attributed note would exceed the character limit.</small>}
+    </aside>
+  );
+}
+
 export interface FormProps {
   questionnaire: Questionnaire;
   response?: QuestionnaireResponse;
+  previousResponse?: QuestionnaireResponse;
   context?: LaunchContext;
   submitLabel?: string;
   onDraft?: (qr: QuestionnaireResponse) => Promise<void>;
@@ -42,8 +92,35 @@ export interface FormProps {
   onCancel?: () => void;
 }
 
-export function Form({ questionnaire: q, response, context = {}, submitLabel = "Submit", onSubmit, onDraft, onCancel }: FormProps) {
-  const [state, setState] = useState(() => applyCalculated(q, response ? stateFromResponse(q, response) : populateState(q, context), context));
+export function Form({
+  questionnaire: q,
+  response,
+  previousResponse,
+  context = {},
+  submitLabel = "Submit",
+  onSubmit,
+  onDraft,
+  onCancel,
+}: FormProps) {
+  // R4 cannot make "required" conditional. The two mutually exclusive
+  // variants edit one Task field. Keep a shared draft, then buildItems
+  // serializes only the currently enabled variant into the response.
+  const descriptions =
+    q.item?.filter(
+      (i) =>
+        i.type === "text" &&
+        i.definition?.endsWith("/field/resolutiondescription") &&
+        (i.linkId === "resolutiondescription" || i.linkId === "resolutiondescription-required"),
+    ) ?? [];
+  const paired = descriptions.length === 2 && descriptions[0].definition === descriptions[1].definition;
+  const [state, setState] = useState(() => {
+    const initial = response ? stateFromResponse(q, response) : populateState(q, context);
+    if (paired) {
+      const answers = descriptions.map((i) => initial.answers[i.linkId]).find((a) => a?.length);
+      if (answers) for (const i of descriptions) initial.answers[i.linkId] = answers;
+    }
+    return applyCalculated(q, initial, context);
+  });
   const [checking, check] = useState(false),
     [busy, wait] = useState(false),
     [error, fail] = useState("");
@@ -113,7 +190,9 @@ export function Form({ questionnaire: q, response, context = {}, submitLabel = "
       const answers = state.answers[key] || [],
         options = optionsOf(q, item, env);
       function save(values: Answer[]) {
-        update({ ...state, answers: { ...state.answers, [key]: values } });
+        const answers = { ...state.answers, [key]: values };
+        if (paired && descriptions.includes(item)) for (const variant of descriptions) answers[variant.linkId] = values;
+        update({ ...state, answers });
       }
       const readonly = item.readOnly || !!itemExpression(item, "calculatedExpression");
       const issue = errors.find((e) => e.key === key);
@@ -226,6 +305,23 @@ export function Form({ questionnaire: q, response, context = {}, submitLabel = "
             {item.required && <span> *</span>}
           </label>
           {helpOf(item) && <small className="muted">{helpOf(item)}</small>}
+          {previousResponse && linkId === "note" && type === "text" && !repeats && !readonly && (
+            <PriorNote
+              response={previousResponse}
+              current={answers[0]?.valueString || ""}
+              maxLength={item.maxLength}
+              copy={(value) => {
+                save([toAnswer(item, value)!]);
+                requestAnimationFrame(() => {
+                  const input = document.getElementById(id) as HTMLTextAreaElement | null;
+                  input?.focus({ preventScroll: true });
+                  input?.setSelectionRange(value.length, value.length);
+                  if (input) input.scrollTop = input.scrollHeight;
+                  input?.scrollIntoView({ block: "nearest" });
+                });
+              }}
+            />
+          )}
           {readonly ? (
             <output>{answers.map(answerText).join(", ") || "—"}</output>
           ) : repeats && type === "choice" ? (

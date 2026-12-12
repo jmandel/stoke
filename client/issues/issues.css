@@ -342,3 +342,8 @@
 .iq-proposal-buttons button:disabled,.iq-flow button:disabled{opacity:.8;cursor:not-allowed;color:var(--subtle)}
 .iq-proposal small{display:block;color:var(--subtle);font-size:12.5px}
 .iq-proposal .iq-membership{padding-top:8px;border-top:1px solid var(--line)}
+.iq-prior-note {padding:10px 12px;background:var(--wash);border-radius:7px;color:var(--ink);font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.iq-proposal .iq-prior-note {margin-top:10px;background:var(--paper)}
+.iq-prior-note>div {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:12px;color:var(--subtle)}
+.iq-prior-note b {font-weight:600;color:var(--ink)}
+.iq-prior-note p {margin:6px 0 0;white-space:pre-wrap;max-height:12em;overflow:auto}

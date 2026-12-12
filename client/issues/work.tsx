@@ -42,7 +42,7 @@ import { AgentButton } from "../Agent";
 import { Markdown } from "../Markdown";
 import { Ballot } from "../process/Panels";
 import { Attachments } from "../Attachments";
-import { Form } from "./Form";
+import { Form, PriorNote } from "./Form";
 import { field, user } from "./query";
 import { State, IssueRows } from "./Issues";
 import { Sheet } from "./tools";
@@ -120,7 +120,7 @@ function WorkflowForm({
   const { value, error } = useResource(path, async (signal) => {
     const [p, person] = await Promise.all([read(path, signal), read("Practitioner/" + me, signal)]);
     const get = (name: string) => p.parameter.find((x: any) => x.name === name)?.resource;
-    return { q: get("questionnaire"), qr: get("response"), person };
+    return { q: get("questionnaire"), qr: get("response"), previousResponse: get("previousResponse"), person };
   });
   if (error) return <p role="alert">{error}</p>;
   if (!value) return <div className="spinner" />;
@@ -144,14 +144,13 @@ function WorkflowForm({
         </p>
       )}
       {tracker.key === "FHIR" && move?.code.startsWith("resolve-") && (
-        <p className="iq-proposal-note">
-          Confirm the disposition and enter the vote from the minutes below. Check the date and any previous vote before saving.
-        </p>
+        <p className="iq-proposal-note">Confirm the disposition and enter the vote from the minutes below. Check the vote date before saving.</p>
       )}
       <Form
         key={path}
         questionnaire={value.q}
         response={value.qr}
+        previousResponse={value.previousResponse}
         context={{ issue: issue?.raw || draft, user: value.person, space: space.raw }}
         onCancel={cancel}
         submitLabel={
@@ -440,6 +439,7 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
             <small>No resolution description provided.</small>
           )}
           <ProposalActions issue={i} tracker={tr} space={sp} pick={pick} />
+          {settled && <ProposalNote issue={i} tracker={tr} />}
         </section>
       )}
       <div className="iq-body">
@@ -1199,6 +1199,16 @@ function Membership({ space, move }: { space: Space; move: Transition }) {
     </div>
   );
 }
+function ProposalNote({ issue: i, tracker: t }: { issue: Issue; tracker: Tracker }) {
+  const edit = editProposal(t, i);
+  const { value } = useResource<QuestionnaireResponse | undefined>(i.id + "-" + i.versionId + "-" + edit?.code, async (signal) => {
+    if (!edit) return;
+    const request = await read("Task/" + i.id + "/$populate?transition=" + encodeURIComponent(edit.code) + "&previousOnly=true", signal);
+    return request.parameter?.find((p: any) => p.name === "previousResponse")?.resource;
+  });
+  return value ? <PriorNote response={value} /> : null;
+}
+
 function ProposalActions({ issue: i, tracker: t, space, pick }: FlowProps) {
   const me = useWorkspace((s) => s.me);
   const edit = editProposal(t, i);
