@@ -73,6 +73,17 @@ describe("synthesised history (no changelog)", () => {
 });
 
 describe("changelog history", () => {
+  test("FHIR-29877 preserves the reopen when the next resolution edit starts empty", () => {
+    const states = ["Submitted","Triaged","Duplicate","Resolved - change required","Triaged","Triaged","Resolved - change required","Applied","Published"];
+    const histories = states.slice(1).map((toString,k)=>({
+      created: "2025-02-0"+(k+1)+"T10:00:00.000+0000", author: lloyd,
+      items: [{field:"status",fromString:states[k],toString},
+        ...(k===1||k===4?[{field:"resolution",fromString:null,toString:k===1?"Duplicate":"Persuasive"}]:[])],
+    }));
+    const {plan,sim,f}=run({...base,key:"FHIR-29877",status:"Published",resolution:"Persuasive",updated_at:"2025-03-01T10:00:00.000+0000",changelog:{histories}});
+    expect(plan.steps.map(s=>s.transition??s.kind)).toEqual(["create","triage","duplicate","unapply","reopen","propose","resolve-change","apply","publish","edit"]);
+    expect(endDiff(sim.result,f)).toEqual([]);
+  });
   test("reopen and re-vote: Triaged -> Resolved (Persuasive, vote A) -> reopened -> Resolved - No Change (Not Persuasive, vote B)", () => {
     const h = (created: string, author: any, items: any[]) => ({ created, author, items });
     const doc = {

@@ -389,13 +389,21 @@ export function planIssue(pl: Planner, f: Facts, opts: { from?: Issue; since?: s
       }
       snap = start;
     }
-    for (const h of hist) {
+    for (const [index,h] of hist.entries()) {
       const fields = { ...snap.fields };
       for (const [k, v] of Object.entries(h.fields)) { if (v == null) delete fields[k]; else fields[k] = v; }
       if (h.fields.resolutionvote !== undefined) { for (const k of ["votemover", "voteseconder", "votefor", "voteagainst", "voteabstain"]) delete fields[k]; Object.assign(fields, voteFields(fields.resolutionvote?.[0])); }
       const target = h.status ? known(h.status[1]) : state;
       if (h.status && target !== h.status[1]) problems.push(`moved to ${h.status[1]}, which ${tr.workflowName} does not have`);
       const next: Snapshot = { status: target, resolution: h.resolution === undefined ? snap.resolution : h.resolution ?? undefined, fields };
+      // A Jira reopen can omit the resolution delta. Only infer a clear
+      // if the workflow clears it AND the next recorded edit starts empty.
+      if (h.status && state !== target && h.resolution === undefined && snap.resolution &&
+          tr.transitions.some(t => t.to === target && allowedFrom(t,state) && t.clears?.includes("resolution")) &&
+          hist.slice(index+1).find(row => row.resolution !== undefined)?.resolutionBefore === null) {
+        next.resolution = undefined;
+        problems.push("reopen cleared resolution as evidenced by the next Jira resolution edit");
+      }
       const resChanged = next.resolution !== snap.resolution;
       const lockedChanged = tr.locked.some((k) => JSON.stringify(fields[k] ?? []) !== JSON.stringify(snap.fields[k] ?? []));
       if (next.status !== state || resChanged || lockedChanged) {
