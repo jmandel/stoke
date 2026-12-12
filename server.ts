@@ -4,7 +4,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import index from "./index.html";
 import {
   CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, TRACKERS_QUERY, basicToTracker, groupToSpace, issueToTask, joinTrackers, startState,
-  practitionerToUser, taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
+  addInvolved, commentPeople, involvedOf, practitionerToUser, taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
 } from "./src/model";
 import { workflowServer } from "./src/workflow/server";
 import { EXT_FORM, isPublic, ownerOf, versionNumber } from "./src/forms/model";
@@ -276,7 +276,9 @@ interface Write {
   time?: string;
 }
 /** A write the proxy adds to the caller's transaction (closing a form request, creating an issue, a tracker's counter: `counter` = its id). */
-interface Extra { resource?: any; request: { method: "POST" | "PUT" | "DELETE"; url: string; ifMatch?: string; ifNoneExist?: string }; fullUrl?: string; activity: "CREATE" | "UPDATE" | "DELETE"; counter?: string }
+interface Extra { resource?: any; request: { method: "POST" | "PUT" | "DELETE"; url: string; ifMatch?: string; ifNoneExist?: string }; fullUrl?: string; activity: "CREATE" | "UPDATE" | "DELETE"; counter?: string;
+  /** Only the proxy's index stamps (issue-involved): no "via agent" mark changes, no new narrative. */
+  indexOnly?: boolean }
 class Denied extends Error { constructor(public status: number, message: string, public code = "forbidden", public path?: string) { super(message); } }
 
 const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
@@ -499,8 +501,13 @@ const RULES: Record<string, Rule> = {
         return true;
       });
       r.extension.push({ url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${who}` } });
+      // Whoever changes an issue takes part in it (the `involves` index): kept across versions, added to.
+      addInvolved(r, [...involvedOf(cur), who]);
+      // An issue's "Updated" is Task.lastModified (lists sort on it: the `modified` SearchParameter), set
+      // by every change made through here; the proxy's own index stamps (a comment's people) leave it.
       // The importer writes a mirrored change at the time it was made.
-      if (w.time) { r.lastModified = w.time; if (!cur) r.authoredOn = r.executionPeriod.start = w.time; }
+      r.lastModified = w.time ?? new Date().toISOString();
+      if (w.time && !cur) r.authoredOn = r.executionPeriod.start = w.time;
     }
     // A form request names the form (input) and the person asked (owner).
     if (r && isFillForm(r)) {
@@ -508,7 +515,7 @@ const RULES: Record<string, Rule> = {
       if (!(await resolveForm(requestedForm(r)))) throw new Denied(422, `A form request (fill-form) needs input.valueCanonical = an existing form (got ${requestedForm(r) ?? "none"})`, "invalid");
     }
   },
-  async Communication(w, who, all) {
+  async Communication(w, who, all, extra) {
     const r = w.resource, cur = w.current;
     const sender = refId(cur?.sender?.reference, "Practitioner");
     if (cur && sender !== who) {
@@ -521,6 +528,7 @@ const RULES: Record<string, Rule> = {
     // New comments get the server's clock, so they can't be backdated; edits keep the original time.
     if (r && w.method === "POST") r.sent = w.time ?? new Date().toISOString();
     if (r && w.method === "PUT" && cur?.sent) r.sent = cur.sent;
+    if (r) await involveInIssue(r, all, extra);
   },
   async Basic(w, who) {
     const r = w.resource, cur = w.current;
@@ -901,6 +909,28 @@ const workflows = workflowServer({
   read, readCached, practitionerName, deny: (status, message, code, path) => new Denied(status, message, code, path),
   send: (writes, p, single) => send(writes as Write[], p as Principal, single),
 });
+/**
+ * A comment's sender and the people it mentions take part in its issue (the `involves` index): they
+ * are added to the Task's issue-involved, in the same transaction. Into the Task's own write when the
+ * transaction writes it (created with its comments, say), else as one more PUT of the Task (one per
+ * issue, however many comments), which leaves its lastModified: a comment is not a change to the issue.
+ */
+async function involveInIssue(c: any, all: Write[], extra: Extra[]) {
+  const about = String(c.partOf?.[0]?.reference ?? "");
+  const people = commentPeople(c);
+  if (!people.length || !(about.startsWith("Task/") || about.startsWith("urn:uuid:"))) return;
+  const id = about.startsWith("Task/") ? about.slice(5).split("/")[0] : undefined;
+  const written = all.find((x) => x.type === "Task" && x.resource && (id ? x.id === id : x.fullUrl === about));
+  if (written) { addInvolved(written.resource, people); return; }
+  if (!id) return;
+  const queued = extra.find((x) => x.request.method === "PUT" && x.request.url === `Task/${id}` && x.resource);
+  if (queued) { addInvolved(queued.resource, people); return; }
+  const t = await readCached(`Task/${id}`, true);
+  if (!t || !addInvolved(t, people)) return;
+  const { meta, ...rest } = t;
+  extra.push({ resource: rest, request: { method: "PUT", url: `Task/${id}`, ifMatch: `W/"${meta.versionId}"` }, activity: "UPDATE", indexOnly: true });
+}
+
 /** Check the writes and turn them into one transaction Bundle, with a Provenance for each create or update. */
 async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
   const who = p.practitioner, agent = p.agent;
@@ -912,7 +942,7 @@ async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
   for (const w of writes) await check(w, who, writes, extra, agent);
   // "Via agent": Tasks, comments and responses written with a token name its Device; any other write clears it.
   const via = agent && { device: agent.device, label: agent.label };
-  for (const r of [...writes.map((w) => w.resource), ...extra.map((x) => x.resource)]) {
+  for (const r of [...writes.map((w) => w.resource), ...extra.filter((x) => !x.indexOnly).map((x) => x.resource)]) {
     if (r && VIA_TYPES.has(r.resourceType)) setVia(r, via);
     // Issues and forms carry all their text in the narrative, for `_text` (src/narrative.ts); pages get theirs in the Composition rule.
     stampNarrative(r);
@@ -943,7 +973,7 @@ async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
     entry.splice(writes.length + extra.indexOf(x), 0, { ...(x.fullUrl ? { fullUrl: x.fullUrl } : {}), ...(x.resource ? { resource: x.resource } : {}), request: x.request });
     if (x.activity !== "DELETE") entry.push({ resource: provenance(x.fullUrl ?? x.request.url, x.activity, p), request: { method: "POST", url: "Provenance" } });
   }
-  return { tx: { resourceType: "Bundle", type: "transaction", entry }, checked: writes, bumpsCounter: extra.some((x) => x.counter) };
+  return { tx: { resourceType: "Bundle", type: "transaction", entry }, checked: writes, bumpsCounter: extra.some((x) => x.counter || x.indexOnly) };
 }
 
 /**

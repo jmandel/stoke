@@ -18,6 +18,7 @@ const STATUS = ["draft", "requested", "received", "accepted", "ready", "in-progr
 /** For each sort parameter: the elements that carry it, and its comparable value. */
 const KEYS: Record<string, { el: string; key: (t: any) => string | number }> = {
   _lastUpdated: { el: "", key: (t) => t.meta?.lastUpdated ?? "" },
+  modified: { el: "lastModified", key: (t) => t.lastModified ?? "" },
   "authored-on": { el: "authoredOn", key: (t) => t.authoredOn ?? "" },
   "priority-order": { el: "priority", key: (t) => PRIORITY.indexOf(t.priority ?? "routine") + 1 || 4 },
   "status-order": { el: "status", key: (t) => STATUS.indexOf(t.status) },
@@ -42,17 +43,15 @@ export function sortPlan(sort: string) {
 const entries = (b: any) => (b?.entry || []).map((e: any) => e.resource).filter(Boolean);
 const nextOf = (b: any) => b?.link?.find((l: any) => l.relation === "next")?.url?.replace(/^.*?\/fhir\/?/, "");
 
-/** Every id a branch matches (lean pages of 1000), up to `cap`; undefined when there are more. */
+/** Every id a branch matches (lean pages of 1000 by _offset in _id order: HAPI's next links stop after about 3,000), up to `cap`; undefined when there are more. */
 async function allIds(io: OrIO, branch: string, cap: number): Promise<Set<string> | undefined> {
   const ids = new Set<string>();
-  let path: string | undefined = `${branch}&_elements=id&_count=1000`;
-  while (path) {
-    const b = await io.get(path);
-    for (const r of entries(b)) ids.add(r.id);
+  for (let offset = 0; ; offset += 1000) {
+    const rs = entries(await io.get(`${branch}&_elements=id&_sort=_id&_count=1000${offset ? `&_offset=${offset}` : ""}`));
+    for (const r of rs) ids.add(r.id);
     if (ids.size > cap) return undefined;
-    path = nextOf(b);
+    if (rs.length < 1000) return ids;
   }
-  return ids;
 }
 
 export interface OrPage { bundle: any; total?: number; atLeast?: number; capped: boolean }

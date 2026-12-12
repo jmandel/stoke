@@ -3,7 +3,7 @@
 // It creates and deletes test data, so run it only against a disposable copy.
 // usage: bun scripts/test-proxy.ts http://localhost:8103/fhir [http://localhost:8080/fhir (the FHIR server itself, for the expired-token check)]
 import { MAX_ANON } from "../src/live/server/subscriptions";
-import { CS_ISSUE_TYPE, CS_KIND, CS_TRANSITION, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, TRACKERS_QUERY, issueToTask, joinTrackers, trackerToBasic, type Issue, type Tracker } from "../src/model";
+import { CS_ISSUE_TYPE, CS_KIND, CS_TRANSITION, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, TRACKERS_QUERY, involvedOf, issueToTask, joinTrackers, trackerToBasic, type Issue, type Tracker } from "../src/model";
 import { EXT_FORM, ownerOf } from "../src/forms/model";
 import { mappingExtension } from "../src/forms/extract";
 import { requestInput, requestedForm } from "../src/forms/requests";
@@ -1869,6 +1869,27 @@ assert("its Provenance is gone too", (await provFor(`Task/${t1.id}`)).length ===
     expect("clean up: the comments", (await req(A, "DELETE", `Communication/${cm.json.id}`)).status, 200);
     if (cm2?.json?.id) await req(A, "DELETE", `Communication/${cm2.json.id}`);
   } else console.log("skip sweeper (needs the FHIR server's URL as the second argument)");
+
+  console.log("## Who takes part (the involves index)");
+  {
+    const fresh = async (path: string) => (await req(null, "GET", path, undefined, { "cache-control": "no-cache" })).json;
+    r = await createIssue(B, { summary: "involves test issue" });
+    expect("fixture: an issue by B", r.status, 201, r.json);
+    const ti = r.json;
+    const before = await fresh(`Task/${ti.id}`);
+    assert("the writer takes part (issue-involved)", involvedOf(before).includes(B), JSON.stringify(involvedOf(before)));
+    r = await req(A, "POST", "Communication", { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${ti.id}` }], recipient: [{ reference: "Practitioner/u-lloydbot" }], payload: [{ contentString: "@lloydbot have a look" }] });
+    expect("a comment by A that mentions lloydbot", r.status, 201, r.json);
+    const cm = r.json;
+    const after = await fresh(`Task/${ti.id}`);
+    assert("…the commenter and the mentioned person take part", involvedOf(after).includes(A) && involvedOf(after).includes("u-lloydbot"), JSON.stringify(involvedOf(after)));
+    assert("…and a comment is no change to the issue: lastModified stays", after.lastModified === before.lastModified, `${before.lastModified} -> ${after.lastModified}`);
+    for (const who of [A, "u-lloydbot"]) assert(`…Task?involves=Practitioner/${who} finds it`, (await fresh(`Task?involves=Practitioner/${who}&_id=${ti.id}&_summary=count`))?.total === 1);
+    assert("…and an outsider does not", (await fresh(`Task?involves=Practitioner/u-securitywg&_id=${ti.id}&_summary=count`))?.total === 0);
+    r = await req(A, "POST", "", { resourceType: "Bundle", type: "transaction", entry: ["one", "two"].map((x) => ({ resource: { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${ti.id}` }], payload: [{ contentString: x }] }, request: { method: "POST", url: "Communication" } })) });
+    expect("two comments on one issue in one transaction (one stamp of the issue)", r.status, 200, r.json);
+    expect("clean up: the comment", (await req(A, "DELETE", `Communication/${cm.id}`)).status, 200);
+  }
 
   console.log("## Rate limit");
   const cp = await req(null, "POST", "Practitioner", { resourceType: "Practitioner", name: [{ text: "Image rate test" }] });

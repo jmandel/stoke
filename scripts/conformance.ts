@@ -156,6 +156,7 @@ const defs: ExtDef[] = [
   { url: EXT.points, title: "Story points", description: "Estimate in story points.", context: "Task", max: "1", type: "decimal" },
   { url: EXT.rank, title: "Rank", description: "Order of the issue in the backlog and on the board; lower comes first. A decimal so an issue can be placed between two others without renumbering.", context: "Task", max: "1", type: "decimal" },
   { url: EXT.label, title: "Label", description: "A label on the issue. Repeats, one per label. Searchable as Task?label=.", context: "Task", max: "*", type: "Coding" },
+  { url: EXT.involved, title: "Involved in the issue", description: "Someone who took part in the issue besides its assignee and reporter: who changed it, who commented on it, who was @-mentioned in a comment. One per person; stamped by the Stoke proxy. With owner and requester it is the involves SearchParameter (Task?involves=Practitioner/<id>).", context: "Task", max: "*", type: "Reference", targets: ["Practitioner"] },
   { url: EXT.modifiedBy, title: "Last modified by", description: "The Practitioner who saved this version. Stamped by the Stoke proxy on every write; the matching Provenance resource is the full audit record.", context: "Task", max: "1", type: "Reference", targets: ["Practitioner"] },
   // A space is a Group; its name is Group.name. The URLs say "project" because spaces began as projects.
   { url: EXT.projectDesc, title: "Space description", description: "Description of the space, in Markdown.", context: "Group", max: "1", type: "markdown" },
@@ -459,7 +460,7 @@ const launchCs = codeSystem(CS_LAUNCH, "Launch context", "Launch context names a
 const taskExts: [string, string, number, string][] = [
   ["tracker", EXT.issueTracker, 1, "1"], ["space", EXT.issueSpace, 1, "1"], ["field", EXT.issueField, 0, "*"],
   ["sprint", EXT.sprint, 0, "1"], ["storyPoints", EXT.points, 0, "1"], ["rank", EXT.rank, 0, "1"], ["label", EXT.label, 0, "*"],
-  ["issueLink", EXT.link, 0, "*"], ["modifiedBy", EXT.modifiedBy, 0, "1"], ["importSource", CAT_EXT_GROUP.importSource, 0, "1"],
+  ["issueLink", EXT.link, 0, "*"], ["modifiedBy", EXT.modifiedBy, 0, "1"], ["involved", EXT.involved, 0, "*"], ["importSource", CAT_EXT_GROUP.importSource, 0, "1"],
 ];
 const issueProfile = {
   resourceType: "StructureDefinition",

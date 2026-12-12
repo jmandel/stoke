@@ -12,7 +12,7 @@ function fakeHapi(n: number, a: [number, number], b: [number, number]) {
     if (ids) return { resourceType: "Bundle", entry: ids.split(",").map((id) => ({ resource: tasks[Number(id.slice(1))] })) };
     const range = u.searchParams.get("owner") ? a : b;
     const all = tasks.slice(range[0], range[1]).sort((x, y) => y.meta.lastUpdated.localeCompare(x.meta.lastUpdated));
-    const count = Number(u.searchParams.get("_count") ?? 50), off = Number(u.searchParams.get("_getpagesoffset") ?? 0);
+    const count = Number(u.searchParams.get("_count") ?? 50), off = Number(u.searchParams.get("_getpagesoffset") ?? u.searchParams.get("_offset") ?? 0);
     const page = all.slice(off, off + count).map((t) => (u.searchParams.get("_elements") ? { resourceType: "Task", id: t.id, meta: t.meta } : t));
     const nextUrl = off + count < all.length ? `http://x/fhir/${path.replace(/&_getpagesoffset=\d+/, "")}&_getpagesoffset=${off + count}` : undefined;
     return { resourceType: "Bundle", total: u.searchParams.get("_total") ? all.length : undefined, link: nextUrl ? [{ relation: "next", url: nextUrl }] : [], entry: page.map((resource) => ({ resource })) };
@@ -32,7 +32,7 @@ describe("OR searches run in the proxy", () => {
     expect(out.bundle.total).toBeUndefined();
     expect(out.bundle.extension[0]).toEqual({ url: EXT_TOTAL_AT_LEAST, valueInteger: 5000 });
     expect(out.bundle.link[0].relation).toBe("next");
-    expect(io.calls.some((c) => c.includes("_elements=id&_count=1000"))).toBe(false);
+    expect(io.calls.some((c) => c.includes("_elements=id&_sort=_id"))).toBe(false);
     // Each request is small: no request names more than CHUNK ids.
     for (const c of io.calls) expect((new URL(`http://x/${c}`).searchParams.get("_id") ?? "").split(",").length).toBeLessThanOrEqual(CHUNK);
   });

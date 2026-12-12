@@ -25,6 +25,7 @@ const ISSUE_FIELDS: { name: string; hint: string; ops: string[] }[] = [
   { name: "priority", hint: "Highest … Low", ops: ["=", "!=", "in", "not in"] },
   { name: "assignee", hint: "Task.owner", ops: ["=", "!=", "in", "is EMPTY", "is not EMPTY"] },
   { name: "reporter", hint: "Task.requester", ops: ["=", "in"] },
+  { name: "involves", hint: "assignee, reporter, changed, commented or mentioned", ops: ["=", "in"] },
   { name: "commenter", hint: "_has:Communication", ops: ["=", "in"] },
   { name: "mentioned", hint: "@-mentioned in a comment", ops: ["=", "in"] },
   { name: "labels", hint: "Label extension", ops: ["=", "!=", "in", "not in", "is EMPTY"] },
@@ -84,7 +85,7 @@ function issueValues(field: string, vocab: Vocab): Suggestion[] {
     case "resolution": return uniq(vocab.trackers.flatMap((t) => t.resolutions.map((r) => ({ r, t }))), (x) => x.r.name).map(({ r, t }) => v(r.name, t.key));
     case "type": case "issuetype": return uniq(vocab.trackers.flatMap((t) => t.types.filter((x) => x.pickable)), (x) => x.name).map((x) => v(x.name));
     case "priority": return PRIORITIES.map((p) => v(p.name, `Task.priority = ${p.id}`));
-    case "assignee": case "reporter": case "commenter": case "mentioned":
+    case "assignee": case "reporter": case "involves": case "commenter": case "mentioned":
       return [{ label: "currentUser()", insert: "currentUser()", hint: "you", kind: "function" as SuggestKind }, ...vocab.users.map((u) => v(u.login, u.name !== u.login ? u.name : undefined))];
     case "labels": case "label": return vocab.labels.map((l) => v(l));
     case "parent": case "epic": case "key": return vocab.epics.map((e) => v(e.key, e.summary));

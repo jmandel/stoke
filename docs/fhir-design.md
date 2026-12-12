@@ -135,14 +135,14 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
 
 - **Search:**
   - token, reference and string searches, with `:contains`, `:not` and `:missing`
-  - forward chaining: `sprint:Basic.sprint-state=active` ("open sprints") and `part-of:Task.identifier=SIA-11` (query `parent = SIA-11`, resolved by the server)
+  - forward chaining: `part-of:Task.identifier=SIA-11` (query `parent = SIA-11`, resolved by the server)
   - reverse chaining: `_has:Communication:part-of:sender=…` (query `commenter = x`) and `_has:Communication:part-of:recipient=…` (query `mentioned = x`)
   - `_include` and `_revinclude`
   - `_summary=count` for counts
   - `Task/_history?_since=…` polled every 7 s for the live board: it returns new versions and deletions alike (a DELETE leaves a version with no resource)
 - **Query language** (`src/query.ts`):
   - A query using only AND compiles to ordinary search parameters (OR within one field becomes a comma list).
-  - `NOT` is pushed down onto the clauses, and the query is expanded into an OR of AND-only branches. Each branch is an ordinary search; the branches run in parallel, the browser unions their ids, and one `Task?_id=…&_sort=…` search sorts, counts and pages the result. The compiled view lists every search.
+  - `NOT` is pushed down onto the clauses, and the query is expanded into an OR of AND-only branches. Each branch is an ordinary search; the proxy runs them (`GET Task/$or?branch=…&_sort=…&_count=…&_offset=…`, `src/orSearch.ts`): each branch returns only its first offset+count rows (id and the sort's element), the proxy merges, de-duplicates and sorts them, and reads only the page asked for, by id, 100 at a time. No id list travels (the earlier browser-side merge sent every id and overflowed HAPI's request size, HAPI-3069, for someone with thousands of issues). The total is exact while the branches together match at most 5,000 (their ids are read, lean, to de-duplicate), a lower bound above that, and paging stops at 1,000.
   - Only a query with more than eight branches falls back to a single `_filter` search.
   - The compiled URL is shown under the query box.
   - `text ~ "…"` is full-text search, `_text` on the issue's narrative (summary and whole description; see "Full-text search" below). `_filter` has no form for it, so inside OR it runs as its own branch. `summary ~` is `summary:contains`.
@@ -166,6 +166,27 @@ A link is stored once, as an `issue-link` extension on the issue it was made fro
   - **Compare** diffs any two versions field by field (with a line diff of the description). **Restore this version** is `PUT Type/id` with `X-Stoke-Restore-From: <versionId>`: the proxy reads that version, runs the usual rules on it (so a restore the rules forbid is refused) and records the restore in Provenance (`restored-from` = `Type/id/_history/n` as a uri, because HAPI strips versions from stored references; `entity` role source).
   - **Blame:** issue Details show who last changed each field and when (from the Task's versions: modified-by, the agent-via stamp, and the Provenance), e.g. "by Lloyd via agent (Claude) · 3h ago".
   - **Changed since you last looked:** the last version each person saw of each issue is kept in their browser (localStorage `stoke.seen.<person>.Task/<id>`); fields others (or their agents) changed since are highlighted, and those versions are tagged "new" in History.
+
+## Indexing: derived search parameters instead of app-side ORs
+
+A natural question ("what is Lloyd involved in?") should be one indexed search, not an OR the app or the query compiler builds over several fields: an OR is several searches and a merge, it does not page well, and every screen that asks it has to know the fields. So the answer is indexed where the data is written.
+
+- **`involves` on Task** (`Task?involves=Practitioner/<id>`, query `involves = lloyd` or `involves = currentUser()`): `Task.owner | Task.requester | Task.extension(issue-involved).value`. issue-involved is stamped by the proxy in the same transaction as the write: whoever changes the issue (any write, transitions included), and for a comment its sender and the people it @-mentions (`Communication.recipient`), added to the Task (into the Task's own write when the transaction has one, else one more PUT of the Task, once per issue). That stamp leaves `Task.lastModified` alone, so a comment does not move the issue in "recently updated". `scripts/backfill-involves.ts` stamps existing issues from their comments, transition records, modified-by and (`--provenance`) every Provenance agent, then reindexes.
+- **`involves` on Composition** (`Composition?involves=Practitioner/<id>`): `Composition.author | page-mention | action-item.owner`, extensions the proxy already stamps on every page write (authors include every publisher and co-editor). No new stamping.
+- **"Updated" is `Task.lastModified`** (the standard `modified` SearchParameter), not `_lastUpdated`: `ORDER BY updated` and `updated >= -7d` compile to `modified`. The proxy sets lastModified on every change made through it (the importer: the time of the mirrored change), and an index stamp, a backfill or a migration that rewrites the resource does not change it. Mirrored issues keep Jira's own dates.
+
+What was looked at, and what stays as it is:
+
+| Disjunction | Now |
+|---|---|
+| "Involved": `assignee OR reporter OR commenter` (Inbox, the person page, People hits in search) | `involves` (one search). `assignee`, `reporter`, `commenter` and `mentioned` stay for the precise questions |
+| `commenter = x`, `mentioned = x` (reverse chains `_has:Communication:part-of:sender/recipient`) | Kept: precise, one indexed search each (HAPI's `_has`) |
+| Open / done (`done = false`: Task.status not completed or cancelled) | Kept: one parameter with a comma list (an OR inside one index) |
+| Status names across trackers (`status = Triaged`: every tracker's code with that name) | Kept: one `business-status` parameter with a comma list |
+| Text (`text ~ "…"`) | Kept: `_text` over the issue's narrative, which the proxy writes from summary and description, one index already |
+| A space's forms (useContext -> Group, filtered in the browser over every form on the server) | Indexed: Questionnaire `space` SearchParameter |
+| A space's issues across trackers, a tracker's across spaces | Kept: `space` and `tracker` are each one reference parameter |
+| Ad-hoc ORs people write in the query language | The proxy's `Task/$or` (above): bounded, paged, no id lists |
 
 ## Rich text
 

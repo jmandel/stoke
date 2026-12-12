@@ -298,6 +298,9 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
       return leafFor("label", c.values.map((v) => v.toLowerCase()), `${CS_LABEL}|`);
     case "assignee": return leafFor("owner", c.values.map(user));
     case "reporter": return leafFor("requester", c.values.map(user));
+    // Anyone who takes part: assignee, reporter, whoever changed it, commented or was mentioned (one
+    // indexed SearchParameter over owner, requester and the proxy-stamped issue-involved).
+    case "involves": return leafFor("involves", c.values.map(user));
     case "parent": case "epic": {
       // Chained search on the parent's key: the server resolves it, so the query works
       // before (or without) the browser loading the parent. `_filter` needs the Task id.
@@ -327,7 +330,8 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
       if (c.op !== "~") throw new Error(`Use summary ~ "words"`);
       return { params: [["summary:contains", c.values[0]]], filter: `summary co ${fq(c.values[0])}` };
     case "created": case "updated": case "resolved": case "due": {
-      const param = { created: "authored-on", updated: "_lastUpdated", resolved: "period", due: "due" }[c.field]!;
+      // "Updated" is Task.lastModified (the last change to the issue itself), not when the resource was last stored.
+      const param = { created: "authored-on", updated: "modified", resolved: "period", due: "due" }[c.field]!;
       if (missing) return { params: [[`${param}:missing`, missing]], why: "IS EMPTY" };
       const pre = ({ ">=": "ge", "<=": "le", ">": "gt", "<": "lt", "=": "eq" } as any)[c.op];
       if (!pre) throw new Error(`${c.field} supports >=, <=, >, <, =`);
@@ -339,7 +343,7 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
       const f = findField(ctx.trackers, c.field);
       if (!f) {
         const custom = [...queryFields(ctx.trackers).keys()];
-        throw new Error(`Unknown field “${c.field}”. Try tracker, space, status, resolution, type, priority, assignee, reporter, commenter, labels, parent, key, text, summary, created, updated, resolved, due${custom.length ? `, or a tracker's field: ${custom.join(", ")}` : ""}.`);
+        throw new Error(`Unknown field “${c.field}”. Try tracker, space, status, resolution, type, priority, assignee, reporter, involves, commenter, labels, parent, key, text, summary, created, updated, resolved, due${custom.length ? `, or a tracker's field: ${custom.join(", ")}` : ""}.`);
       }
       if (f.type === "markdown") throw new Error(`${f.name} is long text; search it with text ~ "words"`);
       if (missing) throw new Error(`${f.name} IS EMPTY can't be searched (FHIR's :missing can't tell one field's values from another's)`);
@@ -354,7 +358,7 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
 
 export function compileQuery(src: string, ctx: QueryContext): Compiled {
   const { root, order } = parse(src);
-  const SORTS: Record<string, string> = { updated: "_lastUpdated", created: "authored-on", priority: "priority-order", status: "status-order", key: "identifier", summary: "summary", type: "code", due: "due" };
+  const SORTS: Record<string, string> = { updated: "modified", created: "authored-on", priority: "priority-order", status: "status-order", key: "identifier", summary: "summary", type: "code", due: "due" };
   const sort = (order.length ? order : [{ field: "updated", dir: "desc" as const }]).map((o) => {
     const f = SORTS[o.field];
     if (!f) throw new Error(`Can't ORDER BY ${o.field}; try ${Object.keys(SORTS).join(", ")}`);

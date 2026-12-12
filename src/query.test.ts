@@ -23,34 +23,34 @@ const ctx = {
 const dec = (s: string) => decodeURIComponent(s);
 
 test("text ~ is full-text search on the issue's narrative (_text); summary ~ stays a substring search", () => {
-  expect(dec(compileQuery(`text ~ "kickoff call"`, ctx).query)).toBe("Task?_text=kickoff call&_sort=-_lastUpdated");
-  expect(compileQuery(`summary ~ kick`, ctx).query).toBe("Task?summary:contains=kick&_sort=-_lastUpdated");
+  expect(dec(compileQuery(`text ~ "kickoff call"`, ctx).query)).toBe("Task?_text=kickoff call&_sort=-modified");
+  expect(compileQuery(`summary ~ kick`, ctx).query).toBe("Task?summary:contains=kick&_sort=-modified");
 });
 
 test("tracker and space are separate: tracker = the key prefix's Basic, space = the owning Group", () => {
-  expect(compileQuery(`tracker = FHIR`, ctx).query).toBe("Task?tracker=Basic/tr-fhir&_sort=-_lastUpdated");
-  expect(compileQuery(`space = FHIRI`, ctx).query).toBe("Task?space=Group/g-fhiri&_sort=-_lastUpdated");
-  expect(compileQuery(`space in (FHIRI, SIA)`, ctx).query).toBe("Task?space=Group/g-fhiri,Group/g-sia&_sort=-_lastUpdated");
+  expect(compileQuery(`tracker = FHIR`, ctx).query).toBe("Task?tracker=Basic/tr-fhir&_sort=-modified");
+  expect(compileQuery(`space = FHIRI`, ctx).query).toBe("Task?space=Group/g-fhiri&_sort=-modified");
+  expect(compileQuery(`space in (FHIRI, SIA)`, ctx).query).toBe("Task?space=Group/g-fhiri,Group/g-sia&_sort=-modified");
   expect(() => compileQuery(`project = SIA`, ctx)).toThrow(/project.*gone.*tracker.*space/);
   expect(() => compileQuery(`tracker = NOPE`, ctx)).toThrow(/No tracker “NOPE”/);
   expect(() => compileQuery(`space = NOPE`, ctx)).toThrow(/No space with key/);
 });
 
 test("status, resolution and type names resolve in every tracker; done is the category", () => {
-  expect(dec(compileQuery(`status = Triaged`, ctx).query)).toBe(`Task?business-status=${CS_STATE}|triaged&_sort=-_lastUpdated`);
-  expect(dec(compileQuery(`status != "Resolved - change required"`, ctx).query)).toBe(`Task?business-status:not=${CS_STATE}|resolved-change-required&_sort=-_lastUpdated`);
+  expect(dec(compileQuery(`status = Triaged`, ctx).query)).toBe(`Task?business-status=${CS_STATE}|triaged&_sort=-modified`);
+  expect(dec(compileQuery(`status != "Resolved - change required"`, ctx).query)).toBe(`Task?business-status:not=${CS_STATE}|resolved-change-required&_sort=-modified`);
   expect(dec(compileQuery(`type = "Change Request"`, ctx).query)).toContain("code=");
   expect(dec(compileQuery(`resolution = Persuasive`, ctx).query)).toContain(`resolution=${NS}/CodeSystem/resolution|persuasive`);
-  expect(dec(compileQuery(`done = false`, ctx).query)).toBe("Task?status:not=completed,cancelled&_sort=-_lastUpdated");
+  expect(dec(compileQuery(`done = false`, ctx).query)).toBe("Task?status:not=completed,cancelled&_sort=-modified");
   expect(() => compileQuery(`status = Nowhere`, ctx)).toThrow(/Unknown status “Nowhere”/);
 });
 
 test("custom fields: by key or by name, on the field token", () => {
   const sys = `${NS}/field/workgroup|`;
-  expect(dec(compileQuery(`workgroup = "FHIR Infrastructure"`, ctx).query)).toBe(`Task?field=${sys}fhir-infrastructure&_sort=-_lastUpdated`);
-  expect(dec(compileQuery(`"Work Group" = fhir-i`, ctx).query)).toBe(`Task?field=${sys}fhir-i&_sort=-_lastUpdated`);
+  expect(dec(compileQuery(`workgroup = "FHIR Infrastructure"`, ctx).query)).toBe(`Task?field=${sys}fhir-infrastructure&_sort=-modified`);
+  expect(dec(compileQuery(`"Work Group" = fhir-i`, ctx).query)).toBe(`Task?field=${sys}fhir-i&_sort=-modified`);
   expect(dec(compileQuery(`tracker = FHIR AND workgroup = "FHIR Infrastructure" AND status != Published`, ctx).query))
-    .toBe(`Task?tracker=Basic/tr-fhir&field=${sys}fhir-infrastructure&business-status:not=${CS_STATE}|published&_sort=-_lastUpdated`);
+    .toBe(`Task?tracker=Basic/tr-fhir&field=${sys}fhir-infrastructure&business-status:not=${CS_STATE}|published&_sort=-modified`);
   expect(() => compileQuery(`workgroup is EMPTY`, ctx)).toThrow(/can't be searched/);
   expect(() => compileQuery(`colour = red`, ctx)).toThrow(/a tracker's field: workgroup, specification/);
 });

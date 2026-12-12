@@ -84,6 +84,12 @@ export const EXT = {
   label: `${NS}/StructureDefinition/label`,
   query: `${NS}/StructureDefinition/query`,
   modifiedBy: `${NS}/StructureDefinition/modified-by`,
+  /**
+   * On Task: someone who took part in the issue beyond its assignee and reporter (who changed it, who
+   * commented on it or was @-mentioned in a comment), one per person, stamped by the proxy. With
+   * owner and requester it makes the `involves` SearchParameter (one indexed search, not an OR).
+   */
+  involved: `${NS}/StructureDefinition/issue-involved`,
   /** On Provenance: the patch (JSON Patch or FHIRPath Patch) a PATCH request sent; parts format (code) and document (string). */
   patch: `${NS}/StructureDefinition/provenance-patch`,
   /** On Provenance: this version restores an earlier one (valueUri Type/id/_history/n; a uri because HAPI strips versions from references). */
@@ -562,3 +568,26 @@ export function commToComment(c: any): Comment {
     raw: c,
   };
 }
+
+// ---------- who an issue involves (the `involves` SearchParameter) ----------
+/** The Practitioner ids in a Task's issue-involved extensions. */
+export const involvedOf = (t: any): string[] => (t?.extension || []).filter((e: any) => e.url === EXT.involved)
+  .map((e: any) => String(e.valueReference?.reference ?? "").replace(/^Practitioner\//, "")).filter(Boolean);
+/**
+ * Add people to a Task's issue-involved (each once, in the order first seen), before its modified-by
+ * stamp if it has one so earlier extensions keep their positions. True when anything was added.
+ */
+export function addInvolved(t: any, ids: (string | undefined)[]): boolean {
+  const have = new Set(involvedOf(t));
+  const add = [...new Set(ids.filter((x): x is string => Boolean(x) && /^[A-Za-z0-9.-]{1,64}$/.test(x!)))].filter((x) => !have.has(x));
+  if (!add.length) return false;
+  const exts = [...(t.extension || [])];
+  const at = exts.findIndex((e: any) => e.url === EXT.modifiedBy);
+  const items = add.map((id) => ({ url: EXT.involved, valueReference: { reference: `Practitioner/${id}` } }));
+  exts.splice(at < 0 ? exts.length : at, 0, ...items);
+  t.extension = exts;
+  return true;
+}
+/** The people a comment brings into its issue: its sender and the people it @-mentions (Communication.recipient). */
+export const commentPeople = (c: any): string[] => [c?.sender?.reference, ...(c?.recipient || []).map((r: any) => r?.reference)]
+  .filter((r: any): r is string => typeof r === "string" && r.startsWith("Practitioner/")).map((r) => r.slice("Practitioner/".length));
