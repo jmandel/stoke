@@ -67,8 +67,8 @@ describe("synthesised history (no changelog)", () => {
     expect(apply.reason[0].text).toContain("imported without Applied for Version, which the source did not require");
   });
   test("A combination the workflow does not allow is reported, not forced", () => {
-    const { plan } = run({ ...base, key: "FHIR-90005", status: "Published", resolution: "Not Persuasive", updated_at: "2025-06-01T10:00:00.000+0000" });
-    expect(plan.problems).toEqual(["no allowed path Submitted -> Published (not-persuasive)"]);
+    const { plan } = run({ ...base, key: "FHIR-90005", status: "Deferred", resolution: "Persuasive", updated_at: "2025-06-01T10:00:00.000+0000" });
+    expect(plan.problems).toEqual(["no allowed path Submitted -> Deferred (persuasive)"]);
   });
 });
 
@@ -136,7 +136,7 @@ describe("HTA", () => {
     const hpl = new Planner(HTA, "tracker-hta", "HTA");
     const f = factsOf({ ...base, url: undefined, key: "HTA-5", project: "HTA", issue_type: "Task", status: "Complete", resolution: "Done", updated_at: "2025-02-01T10:00:00.000+0000" }, people, md);
     const plan = planIssue(hpl, f);
-    expect(plan.steps.filter((s) => s.transition).map((s) => s.transition)).toEqual(["create", "to-complete"]);
+    expect(plan.steps.filter((s) => s.transition).map((s) => s.transition)).toEqual(["create", "to-in-progress", "to-ready-for-review", "to-complete"]);
     expect(endDiff(simulate(hpl, plan, { ...ctx, trackerId: "tracker-hta" }, "2026-12-12").result, f)).toEqual([]);
   });
 });

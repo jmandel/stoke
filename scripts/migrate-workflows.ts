@@ -23,7 +23,7 @@ import {
 } from "../src/model";
 import { spaceKindOf } from "../src/connectathon/model";
 import { BASIC, BASIC_FIELDS, CONNECTATHON, type Template } from "../src/workflow/templates";
-import { FHIR_FEEDBACK, HTA, UTG } from "../src/workflow/hl7";
+import { FHIR_FEEDBACK, HTA, PSS, UTG } from "../src/workflow/hl7";
 import { stampNarrative } from "../src/narrative";
 
 const args = process.argv.slice(2);
@@ -73,7 +73,7 @@ const writes: { resource: any; current?: any; why: string }[] = [];
 const notes: string[] = [];
 
 // ---------- the shipped workflows, forms and field sets ----------
-const templates: Template[] = [BASIC, CONNECTATHON, FHIR_FEEDBACK, HTA, UTG];
+const templates: Template[] = [BASIC, CONNECTATHON, FHIR_FEEDBACK, HTA, UTG, PSS];
 const basicsNow = new Map((await all(`Basic?code=${encodeURIComponent(`${CS_KIND}|workflow,${CS_KIND}|field-set,${CS_KIND}|tracker`)}`)).map((b: any) => [b.id, b]));
 const fieldSets = new Map<string, FieldSet>();
 for (const t of templates) fieldSets.set(t.fieldSet.id, t.fieldSet);
@@ -106,7 +106,7 @@ for (const t of templates) {
 // ---------- trackers ----------
 const groups = await all(`Group?identifier=${encodeURIComponent(SYS_SPACE_KEY + "|")}`);
 const trackers = [...basicsNow.values()].filter((b) => b.code?.coding?.some((c: any) => c.system === CS_KIND && c.code === "tracker"));
-const MIRRORS: Record<string, Template> = { FHIR: FHIR_FEEDBACK, HTA, UP: UTG };
+const MIRRORS: Record<string, Template> = { FHIR: FHIR_FEEDBACK, HTA, UP: UTG, PSS };
 const usedByTrack = (id: string) => groups.some((g: any) => spaceKindOf(g) === "track" && (g.extension || []).some((e: any) => e.url === EXT.spaceTracker && e.valueReference?.reference === `Basic/${id}`));
 interface Plan { tracker: any; template: Template; fieldSet: FieldSet; old: { states: any[]; resolutions: any[] } }
 const plans: Plan[] = [];
