@@ -27,6 +27,8 @@ import { isTemplate, referencesOf, stampPage } from "../src/blocks/stamp";
 import { convertStorage, portedPageMarkdown, votesFromView, type ConvertContext, type VoteResult } from "../src/port/confluence";
 import { jqlColumns, translateJql } from "../src/port/jql";
 import { MAX_IMAGE_BYTES, sniffImage } from "../src/binary/model";
+import { loadServerLinks, serverResolver } from "../src/port/serverLinks";
+import { LinkTally, rewriteMarkdownLinks } from "../src/port/links";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
@@ -112,9 +114,10 @@ function account(u: any): { id: string; handle: string; name: string } | undefin
   return { id: x.id, handle: x.id.startsWith("cf-") ? x.id : loginOf(x) ?? x.id, name: x.name?.[0]?.text ?? name };
 }
 // Jira: as the port, a key of a mirrored issue is a live reference and a JQL table an issues list.
-const trackers = joinTrackers(await all(TRACKERS_QUERY.replace(/[?&]_count=\d+/, ""))).trackers;
-const mirroredKeys = new Set<string>();
-for (const t of trackers.filter((x) => x.source)) for (const task of await all(`Task?tracker=Basic/${t.id}&_elements=identifier`, 1000)) { const k = task.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value; if (k) mirroredKeys.add(k); }
+// Links (src/port/links.ts): ported pages, mirrored issues and trackers, with the pages' section titles for anchors.
+const serverLinks = await loadServerLinks((path) => all(path, 1000), { sections: true });
+const trackers = serverLinks.trackers;
+const mirroredKeys = serverLinks.mirrored;
 const mirroredPeople = new Set(people.map((x) => x.id).filter((id: string) => id.startsWith("jira-")));
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50).replace(/-+$/, "");
 const jqlCtx = { trackers, filter: () => undefined, user: (u: string) => (mirroredPeople.has(`jira-${slug(u)}`) ? `jira-${slug(u)}` : undefined) };
@@ -126,6 +129,8 @@ const imageType = (b: any) => { try { return sniffImage(new Uint8Array(readFileS
 const neededImages = new Map<string, any>();
 
 function contextFor(p: any): ConvertContext {
+  const links = serverResolver(serverLinks, serverLinks.groupOf.get(String(p.space?.key).toUpperCase()));
+  const hit = (r: { title: string; spaceKey?: string } | { id: string }) => links.page("id" in r ? { id: r.id } : { title: r.title, space: r.spaceKey ?? p.space.key });
   return {
     pageId: p.id, spaceKey: p.space?.key, title: p.title,
     issueKey: (k) => mirroredKeys.has(k),
@@ -135,8 +140,10 @@ function contextFor(p: any): ConvertContext {
       const cols = jqlColumns(columns, trackers);
       return { query: t.query, order: t.order, show: cols.show, dropped: [...t.dropped, ...cols.dropped.map((c) => `column ${c}`)] };
     },
-    page: (r) => byTitle.get(`${r.spaceKey ?? p.space.key}|${r.title}`)?.title,
-    pageById: (id) => (onServer.has(`cf-${id}`) ? byId.get(id)?.title : undefined),
+    // Pages on this server: [[Title]] when that reaches the page, else a plain link (pagePath).
+    page: (r) => hit(r)?.title,
+    pageById: (id) => hit({ id })?.title,
+    pagePath: (r) => hit(r)?.path,
     user: (u) => { const a = account(u); return a ? { ...(a.handle ? { handle: a.handle } : {}), name: a.name } : u.username ? { name: u.username } : undefined; },
     vote: (title) => votes.get(p.id)?.get(title),
     attachment: (a) => {
@@ -179,6 +186,7 @@ const editedInApp = (c: any) => {
   return (c?.attester || []).some((a: any) => a.party?.reference && a.party.reference !== `Practitioner/${IMPORTER}` && !(lastEdited && a.time && Date.parse(a.time) === Date.parse(lastEdited)));
 };
 const tally = { updated: 0, unchanged: 0, kept: [] as string[], restricted: 0 };
+const linkTally = new LinkTally();
 const writes: { next: any; cur: any }[] = [];
 for (const p of ported) {
   if (restricted(p)) { tally.restricted++; continue; }
@@ -186,6 +194,9 @@ for (const p of ported) {
   if (!OVERWRITE && (editedInApp(cur) || await exists(`Composition/${draftIdOf(cur.id)}`))) { tally.kept.push(cur.id); continue; }
   const out = convertStorage(p.body?.storage?.value ?? "", contextFor(p));
   const { markdown } = portedPageMarkdown(p, out);
+  // The report: links the converter pointed inside Stoke (its notes), and what is still a link out, by host.
+  for (const n of out.notes) if (n.what === "link:to-page") linkTally.page++; else if (n.what === "link:to-issue") linkTally.issue++; else if (n.what === "link:to-search") linkTally.search++;
+  rewriteMarkdownLinks(markdown, serverResolver(serverLinks, serverLinks.groupOf.get(String(p.space?.key).toUpperCase())), (o) => { if (o.kind === "external") linkTally.hear(`cf-${p.id}`)(o); else linkTally.unresolved.push({ href: o.href, why: `resolvable (${o.kind}) but left as written: a converter gap`, where: `cf-${p.id}` }); });
   if (DUMP) writeFileSync(join(DUMP, `${p.id}.md`), `# ${p.title}\n\n${markdown}`);
   const lastEdited: string | undefined = p.version?.when;
   const editor = account(p.version?.by);
@@ -206,6 +217,7 @@ for (const p of ported) {
 }
 const images: any[] = [];
 for (const [id, x] of neededImages) if (!(await exists(`Binary/${id}?_elements=id`))) images.push({ resourceType: "Binary", id, contentType: x.type, securityContext: { reference: `Composition/cf-${x.page}` }, data: readFileSync(x.bin.file).toString("base64") });
+console.log(linkTally.summary(40));
 console.log(`pages: ${tally.updated} ${DRY ? "would be updated" : "updated"}, ${tally.unchanged} unchanged, ${tally.kept.length} kept (published in Stoke or an open draft${tally.kept.length ? `: ${tally.kept.slice(0, 20).join(", ")}${tally.kept.length > 20 ? ", …" : ""}` : ""}), ${tally.restricted} skipped as read-restricted; images the server lacks: ${images.length}`);
 
 // ---------- write ----------

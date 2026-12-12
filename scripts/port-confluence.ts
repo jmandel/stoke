@@ -244,6 +244,8 @@ const byTitle = new Map<string, any>(); // `${space}|${title}` -> page
 for (const p of cPages) byTitle.set(`${p.space.key}|${p.title}`, p);
 const titleCount = new Map<string, number>();
 for (const p of cPages) titleCount.set(p.title, (titleCount.get(p.title) ?? 0) + 1);
+/** Does [[Title]] written on page `from` reach page `to`? (Titles resolve in the page's own space first, then anywhere.) */
+const reaches = (to: any, from: any) => (to.space.key === from.space.key ? cPages.filter((x) => x.space.key === to.space.key && x.title === to.title).length === 1 : titleCount.get(to.title) === 1);
 const homeIds = new Set(Object.values(cSpaces).map((s: any) => s?.homepage?.id).filter(Boolean));
 const binaries = new Map<string, any>(); // `${pageId}|${filename}` -> index entry
 for (const b of binIndex) if (b.file) binaries.set(`${b.page}|${b.name}`, b);
@@ -279,8 +281,10 @@ function contextFor(p: any, template = false): ConvertContext {
       return { query: t.query, order: t.order, show: cols.show, dropped: [...t.dropped, ...cols.dropped.map((c) => `column ${c}`)] };
     },
     pageId: p.id, spaceKey: p.space?.key, title: p.title, template,
-    page: (r) => { const hit = byTitle.get(`${r.spaceKey ?? p.space.key}|${r.title}`); return hit?.title; },
-    pageById: (id) => (pageIds.has(id) ? cPages.find((x) => x.id === id)?.title : undefined),
+    // [[Title]] when that reaches the page (its own space, or a title no other ported page has), else a plain link (pagePath).
+    page: (r) => { const hit = byTitle.get(`${r.spaceKey ?? p.space.key}|${r.title}`); return hit && reaches(hit, p) ? hit.title : undefined; },
+    pageById: (id) => { const hit = pageIds.has(id) ? cPages.find((x) => x.id === id) : undefined; return hit && reaches(hit, p) ? hit.title : undefined; },
+    pagePath: (r) => { const hit = "id" in r ? (pageIds.has(r.id) ? { id: r.id } : undefined) : byTitle.get(`${r.spaceKey ?? p.space.key}|${r.title}`); return hit ? `/pages/cf-${hit.id}` : undefined; },
     // A bare username nobody exported (a voter) is shown as written, without making an account.
     user: (u) => (!u.userKey && u.username && ![...cUsers.values()].some((x) => x.username === u.username) ? { name: u.username } : person(u)),
     vote: (title) => votes.get(p.id)?.get(title),

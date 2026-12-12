@@ -148,6 +148,14 @@ export const SYNTAX: SyntaxSection[] = [
         example: "This is the space for the FHIR Infrastructure work group.\n\n## Mission\n\nThe FHIR Core Work Group is responsible for the core components of the FHIR specification.\n\n## Call Info\n\nZoom meeting id: 8583747934\n\n## Co-Chairs {aside}\n\n@jmandel\n\n## Recently updated {aside}\n\n```pages\nin this space AND updated > -30d\nORDER BY updated DESC\nshow title, updated by, updated\nlimit 10\n```",
         fhir: "A normal Composition.section whose title is the heading without the marker, with the extension <base>/StructureDefinition/section-display valueCode `aside`; the Markdown is in section-markdown as for any section. Markdown and sections round-trip it. Clients that do not know it show the section in order.",
       },
+      {
+        id: "prose-links", title: "Links, and what \"external\" means",
+        text: [
+          "`[text](https://…)` is a link; a bare URL is one too. A link that leaves Stoke shows a small arrow after its text (external). A link into the HL7 sites pages and issues were copied from (confluence.hl7.org, wiki.hl7.org, jira.hl7.org) also shows that site's name in a small box: it goes to the original, not to the copy here, because what it points at was not brought over (a page outside the port, a saved Jira filter, an attachment, the old wiki).",
+          "Links to pages and issues that are here point here: when pages are ported from Confluence or issues mirrored from Jira, a link to a ported page becomes `[[Page]]` and a link to a mirrored issue its key (FHIR-123).",
+        ].join("\n"),
+        example: "See [the FHIR wiki](https://wiki.hl7.org/FHIR) and [the FHIR specification](https://hl7.org/fhir).",
+      },
       { id: "prose-outline", title: "Outline", text: "A page with three or more `##` sections gets an outline in the right margin on wide screens. Nothing to type." },
       { id: "prose-mentions", title: "Mentions", text: "@login names a person, shown with their avatar and name; a published page that mentions someone shows in their Inbox under Mentions.", example: "Thanks @jmandel for the notes.", fhir: "Stamped as page-mention extensions; Composition?mentioned=Practitioner/<id>&status=final,amended." },
       { id: "prose-templates", title: "Templates and hints", text: "A template is a page that new pages start from (a copy). `<!-- … -->` is a hint: kept in the text, never shown to readers. In a template's Properties section the hint after a key is its type." },

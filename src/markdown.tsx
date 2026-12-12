@@ -8,6 +8,9 @@
 //                                  title among the pages the caller knows), or "Missing: Page"
 //   > [!NOTE] … / > [!WARNING] … -> a callout, in two looks (NOTE, TIP, IMPORTANT plain; WARNING, CAUTION warning)
 //   ## headings                 -> an id ("h-" + the heading as a slug), for the outline
+//   off-site links              -> marked external (an arrow icon); a link into the HL7 sites a port
+//                                  copies from (confluence.hl7.org, wiki.hl7.org, jira.hl7.org) also
+//                                  names the host, so readers know they leave the ported copy
 import React, { useEffect, useMemo, useRef } from "react";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
@@ -16,6 +19,7 @@ import { fetchRefIssues, findIssueByKey, getState, refIssue, useRefTick, useStor
 import { isPlaceholderImage } from "./binary/model";
 import { stateOf, statusLabel, type Issue, type Space, type Tracker } from "./model";
 import { AV_COLORS } from "./ui";
+import { externalHost, isLegacyHost } from "./port/links";
 
 // External links open in a new tab; internal ones are handled by the click delegate below.
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
@@ -42,6 +46,16 @@ function makeMarked(ctx: RefContext) {
       image({ href, title, text }: { href: string | null; title?: string | null; text: string }) {
         if (isPlaceholderImage(href, text)) return `<span class="md-uploading">${esc(text)}</span>`;
         return `<img src="${esc(href ?? "")}" alt="${esc(text ?? "")}"${title ? ` title="${esc(title)}"` : ""} loading="lazy">`;
+      },
+      // Off-site links: the external icon (CSS, .ext); into the legacy HL7 sites also the host as text.
+      link(this: any, { href, title, tokens }: { href: string; title?: string | null; tokens: any[] }) {
+        const inner: string = this.parser.parseInline(tokens);
+        const host = externalHost(href ?? "");
+        const own = typeof location !== "undefined" && host === location.hostname;
+        const t = title ? ` title="${esc(title)}"` : "";
+        if (!host || own || /<img\b/.test(inner)) return `<a href="${esc(href ?? "")}"${t}>${inner}</a>`;
+        const legacy = isLegacyHost(host);
+        return `<a class="ext" href="${esc(href)}"${t || ` title="External: ${esc(host)}"`}>${inner}</a>${legacy ? `<span class="ext-host" title="Not ported: this link leaves Stoke for the original ${esc(host)}">${esc(host)}</span>` : ""}`;
       },
       heading(this: any, { tokens, depth, text }: { tokens: any[]; depth: number; text: string }) {
         const inner = this.parser.parseInline(tokens);

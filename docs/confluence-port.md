@@ -113,6 +113,21 @@ Site-wide = pages using the macro across all 165 spaces (CQL counts from the sur
 | `contributors`, `page-info`, `listlabels`, `livesearch`, `pagetreesearch`, `blog-posts`, `calendar`, `chart`, `sql`, … | | 9 / 9 | dropped, each with the reason | dropped |
 | Any other macro | | 21 / 13 | its body kept, or dropped if it has none | lossy / dropped |
 
+### 2.4 Links
+
+A link in ported content points inside Stoke whenever Stoke holds its target; otherwise it stays an ordinary link out. One set of rules (`src/port/links.ts`) serves the converter (`<a href>`, `ri:url`, `ac:link`), the Jira mirror's text (`src/port/jira.ts`) and the in-place migrations.
+
+| Link | Becomes |
+|---|---|
+| A Confluence page: `/display/<SPACE>/<Title>`, `/pages/viewpage.action?pageId=N` (or `spaceKey=&title=`), `/spaces/<KEY>/pages/<id>/<slug>`, `/x/<tinyid>` (the id's bytes, little-endian, URL-safe base64), `ri:page` | `[[Title]]` when the page is ported here and `[[Title]]` reaches it (the same space, or a title no other page has), else `[label](/pages/cf-<id>)`. A Confluence anchor (`Title-SectionHeading`) becomes `[[Title#Section]]` when it matches one of the page's `##` sections. |
+| A Jira issue: `/browse/KEY`, `/projects/<P>/issues/KEY` | The key, a live chip, when the issue is mirrored; a link with its own words keeps them: "this one (FHIR-123)". |
+| A Jira search: `/issues/?jql=`, `IssueNavigator.jspa?jqlQuery=` | A Stoke issue search (`/issues?q=…`) when the JQL translates (`src/port/jql.ts`). |
+| Anything else: a page exported but not ported here, an attachment (`/download/…`, files are not ported), a saved filter (`?filter=N`), wiki.hl7.org, other sites | Kept as written. |
+
+**How a link out looks** (`src/markdown.tsx`): every off-site link has a small arrow icon after its text; a link into confluence.hl7.org, wiki.hl7.org or jira.hl7.org also shows that host in a small box, so readers know it leaves the ported copy for the original (shape and text, not colour). The help page says what "external" means (`/help/pages#prose-links`).
+
+**In place.** `scripts/migrate-ported-pages.ts` re-converts ported pages with these rules and prints the counts (to pages, to issues, to searches, left external by host, and a sample of legacy links that did not resolve, with why); `scripts/migrate-links.ts` applies them to mirrored issues' descriptions, Markdown fields and comments. Both are idempotent, write to HAPI with If-Match and an import Provenance, and leave `Task.lastModified` alone.
+
 ## 3. Fidelity reporting
 
 - **On each page**, a hint at the top (not shown to readers) says where it came from and what changed: `<!-- Ported from Confluence https://confluence.hl7.org/spaces/FHIRI/pages/513542178 (version 3, last edited by Corey Spears on 2026-12-07). Port: lossy: macro:jira ×19 (approximate); macro:jira-query (lossy); … -->`.

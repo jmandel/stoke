@@ -51,3 +51,7 @@ test("time windows: the units, every window offered and every kind's date fields
   expect(dateFields("pages")).toContain("updated");
   expect(dateFields("issues")).toEqual(expect.arrayContaining(["created", "updated", "resolved", "due"]));
 });
+
+test("what an external link looks like is in both", () => {
+  for (const doc of [help, agents]) for (const c of ["external", "confluence.hl7.org", "wiki.hl7.org", "jira.hl7.org"]) expect(doc).toContain(c);
+});

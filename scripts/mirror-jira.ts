@@ -44,6 +44,7 @@ import {
 } from "../src/model";
 import { CAT_EXT_GROUP, importSourceExt } from "../src/connectathon/model";
 import { jiraToMarkdown } from "../src/port/jira";
+import { loadServerLinks, serverResolver } from "../src/port/serverLinks";
 import { FHIR_FEEDBACK, HTA, UTG } from "../src/workflow/hl7";
 import type { Template } from "../src/workflow/templates";
 import {
@@ -189,7 +190,10 @@ const people: People = {
 };
 if (!nameOf.has(IMPORTER.id)) { newPeople.set(IMPORTER.id, { resourceType: "Practitioner", id: IMPORTER.id, active: false, name: [{ text: IMPORTER.name }] }); nameOf.set(IMPORTER.id, IMPORTER.name); }
 if (!nameOf.has(UNKNOWN.id)) { newPeople.set(UNKNOWN.id, { resourceType: "Practitioner", id: UNKNOWN.id, active: false, name: [{ text: UNKNOWN.name }] }); nameOf.set(UNKNOWN.id, UNKNOWN.name); }
-const toMarkdown = (s: string | null | undefined) => jiraToMarkdown(s, { user: people.handle });
+// Links to ported Confluence pages and mirrored issues point inside Stoke (src/port/links.ts).
+const serverLinks = serverResolver(await loadServerLinks(all));
+const links = { ...serverLinks, issue: (k: string) => serverLinks.issue(k) || allKeys.has(k) }; // this run's issues count too
+const toMarkdown = (s: string | null | undefined) => jiraToMarkdown(s, { user: people.handle, links });
 
 // ---------- spaces ----------
 const fallback = groupByKey.get(FALLBACK.key) ?? {

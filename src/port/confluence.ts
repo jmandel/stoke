@@ -9,6 +9,7 @@
 import { parseDocument } from "htmlparser2";
 import type { ChildNode, Element } from "domhandler";
 import { decodeHTML } from "entities";
+import { rewriteLink, type LinkOutcome, type LinkResolver } from "./links";
 
 export type Grade = "exact" | "approximate" | "lossy" | "dropped";
 export const GRADES: Grade[] = ["exact", "approximate", "lossy", "dropped"];
@@ -23,6 +24,11 @@ export interface ConvertContext {
   page?: (ref: PageRef) => string | undefined;
   /** The Stoke title of an imported page by Confluence page id. */
   pageById?: (id: string) => string | undefined;
+  /**
+   * An imported page that `[[Title]]` would not reach (its title is used by another page in another
+   * space, so page() and pageById() leave it out): its Stoke path, for a plain link.
+   */
+  pagePath?: (ref: PageRef | { id: string }) => string | undefined;
   /** A Confluence user (by user key or username): the @handle to write, and the display name. */
   user?: (ref: { userKey?: string; username?: string }) => { handle?: string; name: string } | undefined;
   /** An attachment by file name (on this page unless `page` is given): where it can be read now. */
@@ -168,8 +174,11 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
       const target = anchor ? `${t}#${anchor}` : t;
       if (shown && shown !== t && shown !== target) note("link:label", "approximate", `"${shown}" -> [[${t}]]`);
       if (anchor) note("link:anchor", "approximate", anchor);
+      note("link:to-page", "exact");
       return `[[${target}]]`;
     }
+    const path = ctx.pagePath?.(ref);
+    if (path) { note("link:to-page", "exact"); return `[${escapeText(shown || ref.title, inCell > 0)}](${path})`; }
     note("link:page-not-imported", "approximate", ref.title);
     return `[${escapeText(shown || ref.title, inCell > 0)}](${confluencePageUrl(ref)}${anchor ? `#${encodeURIComponent(anchor)}` : ""})`;
   }
@@ -190,23 +199,23 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     note("attachment:missing", "lossy", filename);
     return shown;
   }
-  function confluenceUrlToLink(href: string, label: string): string | undefined {
-    let m = /^(?:https?:\/\/confluence\.hl7\.org)?\/(?:spaces\/[^/]+\/pages|pages\/viewpage\.action\?pageId=)\/?(\d+)/.exec(href)
-      ?? /^(?:https?:\/\/confluence\.hl7\.org)?\/pages\/viewpage\.action\?(?:.*&)?pageId=(\d+)/.exec(href)
-      ?? /^(?:https?:\/\/confluence\.hl7\.org)?\/x\/([A-Za-z0-9_-]+)$/.exec(href);
-    if (m && /^\d+$/.test(m[1])) {
-      const t = ctx.pageById?.(m[1]);
-      if (t && !/[[\]|\n]/.test(t)) { const anchor = /#(.+)$/.exec(href)?.[1]; if (label && label !== t && label !== href) note("link:label", "approximate", `"${label}" -> [[${t}]]`); note("link:confluence-url", "exact"); return `[[${t}${anchor ? `#${decodeURIComponent(anchor).replace(/^[^-]+-/, "")}` : ""}]]`; }
-      return undefined;
-    }
-    m = /^(?:https?:\/\/confluence\.hl7\.org)?\/display\/([^/?#]+)\/([^?#]+)/.exec(href);
-    if (m) {
-      const title = decodeURIComponent(m[2].replace(/\+/g, " "));
-      const t = ctx.page?.({ title, spaceKey: decodeURIComponent(m[1]) });
-      if (t && !/[[\]|\n]/.test(t)) { note("link:confluence-url", "exact"); return `[[${t}]]`; }
-    }
-    return undefined;
-  }
+  // Links written as URLs (Confluence pages in any URL form, Jira issues and searches): src/port/links.ts.
+  const links: LinkResolver = {
+    page: (t) => {
+      const title = t.id ? ctx.pageById?.(t.id) : t.title ? ctx.page?.({ title: t.title, spaceKey: t.space }) : undefined;
+      if (title) return { title, path: t.id ? `/pages/cf-${t.id}` : "" };
+      const path = ctx.pagePath?.(t.id ? { id: t.id } : { title: t.title ?? "", spaceKey: t.space });
+      return path ? { path } : undefined;
+    },
+    issue: (k) => Boolean(ctx.issueKey?.(k)),
+    jql: (q) => { const t = ctx.jql?.(q); return t && !("error" in t) ? [t.query, t.order].filter(Boolean).join(" ") : undefined; },
+  };
+  const heard = (o: LinkOutcome) => {
+    if (o.kind !== "external") { note(`link:to-${o.kind}`, "exact"); return; }
+    if (o.host === "confluence.hl7.org") note("link:page-not-imported", "approximate", o.href);
+    else if (o.host === "jira.hl7.org" || o.host === "wiki.hl7.org") note("link:external", "exact", `${o.href}${o.why ? ` (${o.why})` : ""}`);
+  };
+  const urlLink = (href: string, label: string) => rewriteLink(href, label, links, heard, true);
 
   // ----- inline -----
   function inline(nodes: ChildNode[]): string {
@@ -240,9 +249,9 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
         const href = attr(el, "href") ?? "";
         const label = inline(kids(el)).trim();
         if (!href || href.startsWith("#")) { if (attr(el, "name") && !label) return ""; return label; }
-        const conf = confluenceUrlToLink(href, kidsText(el).trim());
-        if (conf) return conf;
         const plain = kidsText(el).trim();
+        const conf = urlLink(href, !plain || plain === href ? "" : label);
+        if (conf) return conf;
         if (!label || plain === href) return href.replace(/[()]/g, (c) => encodeURIComponent(c));
         return `[${label}](${href.replace(/[() ]/g, (c) => encodeURIComponent(c))})`;
       }
@@ -286,7 +295,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     if (user) return label.trim() && !/^@/.test(label.trim()) ? `${label} (${mention(user)})` : mention(user);
     if (page) return pageLink(pageRefOf(page)!, body || plain ? kidsText(body ?? plain).trim() : undefined, anchor);
     if (att) return attachmentLink(att, body || plain ? kidsText(body ?? plain) : undefined);
-    if (url) { const href = attr(url, "ri:value") ?? ""; return `[${label || escapeText(href)}](${href})`; }
+    if (url) { const href = attr(url, "ri:value") ?? ""; return urlLink(href, label) ?? `[${label || escapeText(href)}](${href})`; }
     if (space) {
       const k = attr(space, "ri:space-key") ?? "";
       const mapped = ctx.space?.(k);
@@ -297,7 +306,9 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     if (entity) {
       const id = attr(entity, "ri:content-id") ?? "";
       const t = ctx.pageById?.(id);
-      if (t) return `[[${t}]]`;
+      if (t) { note("link:to-page", "exact"); return `[[${t}]]`; }
+      const path = ctx.pagePath?.({ id });
+      if (path) { note("link:to-page", "exact"); return `[${label || id}](${path})`; }
       note("link:content-entity", "approximate", id);
       return `[${label || id}](${cBase}/pages/viewpage.action?pageId=${id})`;
     }
