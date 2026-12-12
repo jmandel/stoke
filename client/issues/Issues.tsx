@@ -45,6 +45,7 @@ import { Columns, Filters, Sheet } from "./tools";
 import { Detail, CreateIssue, Bulk } from "./work";
 
 const limit = 50;
+const pssColumns = ["key", "summary", "type", "status", "updated"];
 const dates = [
   new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }),
   new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" }),
@@ -277,10 +278,11 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
     [trackers],
   );
   const rawColumns = params.get("cols");
+  const defaults = tracker === "PSS" ? pssColumns : defaultFields;
   const columns = useMemo(() => {
     const chosen = [...new Set((rawColumns?.split(",") || []).map((k) => (labels[k] ? k : "field:" + k)).filter((k) => labels[k]))];
-    return chosen.length ? chosen : defaultFields;
-  }, [rawColumns, labels]);
+    return chosen.length ? chosen : defaults;
+  }, [rawColumns, labels, defaults]);
   const rows = data?.rows || [];
   const total = data?.total || 0;
   const max = data?.c.branches ? Math.min(1000, total) : total;
@@ -766,7 +768,7 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
         <Columns
           labels={labels}
           initial={columns}
-          defaults={defaultFields}
+          defaults={defaults}
           save={(ids) => {
             close();
             change({ cols: ids.join(",") }, true);

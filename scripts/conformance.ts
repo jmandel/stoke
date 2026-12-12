@@ -377,6 +377,7 @@ const trackerSDs = [
   complexSD(EXT.workflowTransition, "Workflow transition", "A transition between states. It is made with POST Task/<id>/$transition (a Create transition, with no from-states, with POST Task/$create), answering its form: a Questionnaire whose items fill the issue (SDC definition-based extraction). The proxy checks the from-state, who may make it and the answers, writes the Task, the answers (a QuestionnaireResponse with transition-record) and a Provenance whose activity is the transition (system transition) in one transaction.", "Basic", "*", [
     { name: "code", short: "The transition's code (Provenance.activity, system transition)", min: 1, max: "1", type: "code" },
     { name: "name", short: "What people call it (Triage, Resolve, Reopen)", min: 1, max: "1", type: "string" },
+    { name: "issueType", short: "Applicable issue type code. Absent for transitions shared by all types", min: 0, max: "*", type: "code" },
     { name: "from", short: "A state it starts from (* = any); none: the Create transition", min: 0, max: "*", type: "code" },
     { name: "to", short: "The state it ends in", min: 1, max: "1", type: "code" },
     { name: "who", short: `Who may make it, by their place in the issue's space: ${ROLES.join(", ")}`, min: 1, max: "1", type: "code" },

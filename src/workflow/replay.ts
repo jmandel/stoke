@@ -18,7 +18,7 @@
 
 import { createHash } from "crypto";
 import {
-  CS_TRANSITION, EXT, fieldToken, issueToTask, joinTracker, stateOf, taskToIssue, type Issue, type IssueLink, type Priority, type Tracker, type Transition,
+  CS_TRANSITION, EXT, createTransitions, fieldToken, issueToTask, joinTracker, stateOf, taskToIssue, type Issue, type IssueLink, type Priority, type Tracker, type Transition,
 } from "../model";
 import { canonicalOf, findItem, responseFrom, type PrefillValues, type QItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { applyTransition, allowedFrom, definitionItems, normalizedItems, transitionSummary, type TransitionResult } from "./engine";
@@ -240,24 +240,28 @@ export class Planner {
     this.forms = new Map(template.workflow.transitions.map((t) => [t.code, current?.get(t.form) ?? template.forms.find((q) => q.url === t.form)!]));
   }
   form(t: Transition) { return this.forms.get(t.code)!; }
-  create() { return this.tracker.transitions.find((t) => !t.from.length)!; }
+  create(type?: string) {
+    const t = createTransitions(this.tracker,type)[0];
+    if (!t) throw Error("No Create transition for "+type);
+    return t;
+  }
   /** The shortest path from one state to another, every step able to leave the given resolution (FHIR: Triage first when the target is past it). */
   /**
    * The shortest path from one state to another that leaves the issue with `resolution`: some step on it
    * must set that resolution (its form offers it, or the transition always sets it) unless the issue has
    * it already (`have`); a step that clears it undoes that. FHIR: Triage first when the target is past it.
    */
-  path(from: string, to: string, resolution: string | undefined, have?: string): Transition[] | undefined {
+  path(from: string, to: string, resolution: string | undefined, have?: string, type?: string): Transition[] | undefined {
     const sets = (t: Transition) => (resolution ? t.resolution === resolution || (!t.resolution && Boolean(resolutionChoices(this.form(t))?.codes.includes(resolution))) : false);
     const ok0 = !resolution || have === resolution;
     if (from === to && ok0) return [];
     const ts = this.tracker.transitions.filter((t) => t.from.length).sort((a, b) => rank(a) - rank(b));
     const triage = ts.find((t) => t.code === "triage");
     // Withdrawn issues are retracted straight from where they are; anything else past Submitted was triaged first.
-    const direct = ts.find((t) => t.to === to && allowedFrom(t, from) && t.resolution && t.resolution === resolution);
+    const direct = ts.find((t) => t.to === to && allowedFrom(t, from, type) && t.resolution && t.resolution === resolution);
     if (direct) return [direct];
     type Node = { state: string; ok: boolean; path: Transition[] };
-    const start: Node = triage && allowedFrom(triage, from) && to !== triage.to && from !== triage.to ? { state: triage.to, ok: ok0, path: [triage] } : { state: from, ok: ok0, path: [] };
+    const start: Node = triage && allowedFrom(triage, from, type) && to !== triage.to && from !== triage.to ? { state: triage.to, ok: ok0, path: [triage] } : { state: from, ok: ok0, path: [] };
     if (start.state === to && start.ok) return start.path;
     const seen = new Set([`${start.state}|${start.ok}`]);
     let frontier = [start];
@@ -265,7 +269,7 @@ export class Planner {
       const next: Node[] = [];
       for (const n of frontier) {
         for (const t of ts) {
-          if (!allowedFrom(t, n.state) || !fits(t, this.form(t), resolution)) continue;
+          if (!allowedFrom(t, n.state, type) || !fits(t, this.form(t), resolution)) continue;
           const ok = sets(t) || (n.ok && !(t.clears?.includes("resolution") || (t.resolution && t.resolution !== resolution)));
           const k = `${t.to}|${ok}`;
           if (seen.has(k)) continue;
@@ -280,12 +284,12 @@ export class Planner {
     return undefined;
   }
   /** The transition for one move in Jira's history (from -> to with this resolution), if the workflow has it. */
-  move(from: string, to: string, before: string | undefined, after: string | undefined, changed: boolean): Transition | undefined {
-    return this.tracker.transitions.filter((t) => t.from.length && t.to === to && allowedFrom(t, from) && (from !== to || changed) && fitsChange(t, this.form(t), before, after))
+  move(from: string, to: string, before: string | undefined, after: string | undefined, changed: boolean, type?: string): Transition | undefined {
+    return this.tracker.transitions.filter((t) => t.from.length && t.to === to && allowedFrom(t, from, type) && (from !== to || changed) && fitsChange(t, this.form(t), before, after))
       .sort((a, b) => rank(a) - rank(b))[0];
   }
   /** The Create for an issue that started in this state (PSS: a work group's review starts in Review), else the default. */
-  createFor(state: string) { return this.tracker.transitions.find((t) => !t.from.length && t.to === state) ?? this.create(); }
+  createFor(state: string,type?: string) { return createTransitions(this.tracker,type).find(t => t.to === state) ?? this.create(type); }
 }
 
 /** The answers a form takes to leave the issue as `s` says (fields, resolution, summary…), by linkId; sections nested. */
@@ -335,7 +339,7 @@ export function planIssue(pl: Planner, f: Facts, opts: { from?: Issue; since?: s
   const tr = pl.tracker;
   const recordId = (code: string, time: string) => `jr-${f.key.toLowerCase()}-${hash(`${code}|${time}`).slice(0, 12)}`;
   const since = opts.since ?? "";
-  const create = pl.create();
+  const create = pl.create(f.type);
   let state = opts.from?.status ?? create.to;
   let snap: Snapshot = opts.from ? { status: opts.from.status, resolution: opts.from.resolution, fields: opts.from.fields } : f.end;
   const lastTime = () => steps.filter((s) => s.kind !== "comment").at(-1)?.time ?? f.created;
@@ -377,12 +381,12 @@ export function planIssue(pl: Planner, f: Facts, opts: { from?: Issue; since?: s
       Object.assign(start.fields, voteFields(start.fields.resolutionvote?.[0]));
       if (!tr.states.some((x) => x.code === start.status)) problems.push(`created in ${start.status}, which ${tr.workflowName} does not have`);
       start.status = known(start.status);
-      const c = pl.createFor(start.status);
+      const c = pl.createFor(start.status,f.type);
       push(c, start, f.created, f.reporter, {});
       state = c.to;
       if (start.status !== state) {
         // Created in Jira already past the start (issues moved from GForge in 2017-18): the allowed path there, marked.
-        const path = pl.path(state, start.status, start.resolution, undefined);
+        const path = pl.path(state, start.status, start.resolution, undefined, f.type);
         problems.push(`created in ${stateOf(tr, start.status)?.name ?? start.status}`);
         for (const [k, t2] of (path ?? []).entries()) push(t2, start, new Date(Date.parse(f.created) + (k + 1)).toISOString(), f.reporter, { bridged: `Jira created this issue in ${stateOf(tr, start.status)?.name ?? start.status}; the steps there are the workflow's.` });
         if (path) state = start.status;
@@ -399,7 +403,7 @@ export function planIssue(pl: Planner, f: Facts, opts: { from?: Issue; since?: s
       // A Jira reopen can omit the resolution delta. Only infer a clear
       // if the workflow clears it AND the next recorded edit starts empty.
       if (h.status && state !== target && h.resolution === undefined && snap.resolution &&
-          tr.transitions.some(t => t.to === target && allowedFrom(t,state) && t.clears?.includes("resolution")) &&
+          tr.transitions.some(t => t.to === target && allowedFrom(t,state,f.type) && t.clears?.includes("resolution")) &&
           hist.slice(index+1).find(row => row.resolution !== undefined)?.resolutionBefore === null) {
         next.resolution = undefined;
         problems.push("reopen cleared resolution as evidenced by the next Jira resolution edit");
@@ -407,14 +411,14 @@ export function planIssue(pl: Planner, f: Facts, opts: { from?: Issue; since?: s
       const resChanged = next.resolution !== snap.resolution;
       const lockedChanged = tr.locked.some((k) => JSON.stringify(fields[k] ?? []) !== JSON.stringify(snap.fields[k] ?? []));
       if (next.status !== state || resChanged || lockedChanged) {
-        const t = pl.move(state, next.status, snap.resolution, next.resolution, resChanged || lockedChanged);
+        const t = pl.move(state, next.status, snap.resolution, next.resolution, resChanged || lockedChanged, f.type);
         if (t) push(t, next, h.time, h.who, {});
         else if (next.status === state && !resChanged) {
           // Fields the workflow sets only in its steps, edited in Jira without one (a resolution description
           // reworded after the vote): no step here; the import's last edit brings the issue to Jira's values.
           problems.push(`edited outside a step in ${stateOf(tr, state)?.name ?? state}`);
         } else {
-          const path = pl.path(state, next.status, next.resolution, snap.resolution);
+          const path = pl.path(state, next.status, next.resolution, snap.resolution, f.type);
           const label = `${stateOf(tr, state)?.name ?? state} -> ${stateOf(tr, next.status)?.name ?? next.status}${next.resolution ? ` (${next.resolution})` : ""}`;
           problems.push(`not in the workflow: ${label}`);
           if (!path || (!path.length && resChanged)) { problems.push(`no allowed path: ${label}`); snap = next; continue; }
@@ -427,10 +431,10 @@ export function planIssue(pl: Planner, f: Facts, opts: { from?: Issue; since?: s
   } else {
     // No change history: Create with today's values, then the shortest allowed path, at plausible times.
     if (!opts.from) { push(create, f.end, f.created, f.reporter, { synthesised: true }); state = create.to; }
-    const path = pl.path(state, f.end.status, f.end.resolution, opts.from?.resolution);
+    const path = pl.path(state, f.end.status, f.end.resolution, opts.from?.resolution, f.type);
     // An open issue with a disposition proposed but not voted (Triaged with a resolution): the workflow's step that stays put and sets it (Propose disposition).
     if (path && f.end.resolution && !path.some((t) => t.resolution || resolutionChoices(pl.form(t)))) {
-      const stay = pl.tracker.transitions.filter((t) => t.from.length && t.to === f.end.status && allowedFrom(t, f.end.status) && resolutionChoices(pl.form(t)) && fits(t, pl.form(t), f.end.resolution)).sort((a, b) => rank(a) - rank(b))[0];
+      const stay = pl.tracker.transitions.filter((t) => t.from.length && t.to === f.end.status && allowedFrom(t, f.end.status,f.type) && resolutionChoices(pl.form(t)) && fits(t, pl.form(t), f.end.resolution)).sort((a, b) => rank(a) - rank(b))[0];
       if (stay) path.push(stay); else problems.push(`no step sets resolution ${f.end.resolution} in ${stateOf(tr, f.end.status)?.name ?? f.end.status}`);
     }
     if (!path) problems.push(`no allowed path ${stateOf(tr, state)?.name ?? state} -> ${stateOf(tr, f.end.status)?.name ?? f.end.status}${f.end.resolution ? ` (${f.end.resolution})` : ""}`);

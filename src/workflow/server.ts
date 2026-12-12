@@ -10,7 +10,7 @@
 // on all of it (token scope, stamping); a direct change of state, resolution or a locked field is refused there.
 
 import {
-  CS_KIND, CS_STATE, CS_TRANSITION, EXT, ROLES, SYS_FIELD_SET_KEY, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY, basicToFieldSet, basicToTracker, basicToWorkflow, groupToSpace,
+  appliesToType, createTransitions, supportsState, CS_ISSUE_TYPE, CS_KIND, CS_STATE, CS_TRANSITION, EXT, ROLES, SYS_FIELD_SET_KEY, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY, basicToFieldSet, basicToTracker, basicToWorkflow, groupToSpace,
   fieldSystem, issueToTask, joinTracker, stateOf, taskSpaceId, taskToIssue, taskTrackerId, type FieldSet, type Issue, type Tracker, type Transition, type Workflow,
 } from "../model";
 import { previousNote } from "./context";
@@ -176,8 +176,9 @@ export function workflowServer(d: WfDeps) {
     const tr = await trackerOfTask(task);
     const t = pickTransition(tr, arg(body, "transition"), false);
     const issue = taskToIssue(task);
+    if (!appliesToType(t, issue.type)) throw d.deny(409, `${t.name} is not available for ${issue.type}`, "business-rule");
     if (!allowedFrom(t, issue.status)) {
-      const here = tr.transitions.filter((o) => o.from.length && allowedFrom(o, issue.status)).map((o) => o.name);
+      const here = tr.transitions.filter((o) => o.from.length && allowedFrom(o, issue.status,issue.type)).map((o) => o.name);
       throw d.deny(409, `${t.name} is not available from ${stateOf(tr, issue.status)?.name ?? issue.status} (it starts from ${t.from.map((s) => stateOf(tr, s)?.name ?? s).join(", ")}); from here: ${here.join(", ") || "no transitions"}`, "business-rule");
     }
     const space = await d.readCached(`Group/${taskSpaceId(task)}`);
@@ -218,7 +219,10 @@ export function workflowServer(d: WfDeps) {
     if ((arg(body, "key") || arg(body, "id")) && p.method !== "import") throw d.deny(403, "Only the importer gives a new issue its key or id; everyone else gets the next key of the tracker");
     const tr = await trackerByArg(arg(body, "tracker"));
     const space = await spaceByArg(arg(body, "space") ?? (await d.readCached(`Group?tracker=Basic/${tr.id}&_count=1`))?.entry?.[0]?.resource?.id);
-    const t = pickTransition(tr, arg(body, "transition"), true);
+    const canonical = arg(body,"questionnaireResponse")?.questionnaire?.split("|")[0];
+    const candidates = createTransitions(tr,arg(body,"issueType")).filter(x=>x.form.split("|")[0]===canonical);
+    const t = pickTransition(tr, arg(body, "transition") ?? (candidates.length===1 ? candidates[0].code : undefined), true);
+    if (!appliesToType(t,arg(body,"issueType"))) throw d.deny(422, "Issue type does not match this Create transition", "invalid");
     const no = p.method === "import" ? undefined : mayMake(t, who, space);
     if (no) throw d.deny(403, no);
     // The importer may give the key and id a mirrored issue has elsewhere.
@@ -236,12 +240,14 @@ export function workflowServer(d: WfDeps) {
       ...(draft ? { parent: draft.parent, links: draft.links, labels: draft.labels, assignee: draft.assignee, due: draft.due, points: draft.points, raw: draftTask, source: taskToIssue(draftTask).source, ...(draftTask.code ? { type: draft.type } : {}), ...(draftTask.priority ? { priority: draft.priority } : {}) } : {}),
       space: space.id, created: now, updated: now, reporter: who,
     };
-    const draftAsTask = issueToTask({ id: "", key: "", tracker: tr.id, summary: "", description: "", type: tr.types[0]?.code ?? "", status: t.to, done: false, priority: "urgent", labels: [], fields: {}, links: [], ...base } as Issue, tr);
+    const draftAsTask = issueToTask({ id: "", key: "", tracker: tr.id, summary: "", description: "", type: t.issueTypes?.[0] ?? tr.types[0]?.code ?? "", status: t.to, done: false, priority: "urgent", labels: [], fields: {}, links: [], ...base } as Issue, tr);
     const ctx = await launchContext(draftAsTask, who, space);
     const r = applyTransition({ tracker: tr, transition: t, q, qr, draft: base, ctx, who, now, waiveRequired: p.method === "import" });
     // A type no form offers (a form request, made by the app) comes from the draft.
     if (draft && draftTask.code && tr.types.some((x) => x.code === draft.type && !x.pickable)) r.issue.type = draft.type;
     if (r.errors.length) return json(outcomeOf(r.errors), r.status);
+    if (!appliesToType(t,r.issue.type) || (arg(body,"issueType") && arg(body,"issueType")!==r.issue.type))
+      throw d.deny(422,"Issue type does not match the selected form","invalid");
     const task = issueToTask({ ...r.issue, id: "", key: key ?? "", raw: draftTask }, tr);
     delete task.id;
     const taskUrl = `urn:uuid:${crypto.randomUUID()}`, qrUrl = recordId ? `QuestionnaireResponse/${recordId}` : `urn:uuid:${crypto.randomUUID()}`;
@@ -278,7 +284,15 @@ export function workflowServer(d: WfDeps) {
       space = await spaceByArg(arg(body, "space"));
       task = { resourceType: "Task", status: "draft", intent: "order" };
     }
-    const t = pickTransition(tr, arg(body, "transition"), !taskId);
+    const issueType = taskId ? taskToIssue(task).type : arg(body,"issueType");
+    const selected = arg(body, "transition") ?? (!taskId && issueType ? createTransitions(tr,issueType)[0]?.code : undefined);
+    const t = pickTransition(tr, selected, !taskId);
+    if (!appliesToType(t,issueType) || (taskId && !allowedFrom(t,taskToIssue(task).status)))
+      throw d.deny(409, `${t.name} is not available for ${issueType} in this state`, "business-rule");
+    if (!taskId && issueType) {
+      if (!tr.types.some(x=>x.code===issueType)) throw d.deny(422,"Unknown issue type","invalid");
+      task.code={coding:[{system:CS_ISSUE_TYPE,code:issueType}]};
+    }
     const prior = async () => {
       if(!taskId)return [];
       const history=await d.read("QuestionnaireResponse?subject=Task/"+taskId+"&_sort=-authored&_count=20");
@@ -296,8 +310,9 @@ export function workflowServer(d: WfDeps) {
   /** On a direct write of an issue (no transition): state, Task.status, resolution, resolved time and locked fields stay as they are. */
   function checkDirectEdit(cur: any, r: any, tr: Tracker, importer = false) {
     const a = taskToIssue(cur), b = taskToIssue(r);
-    const here = tr.transitions.filter((t) => t.from.length && allowedFrom(t, a.status)).map((t) => `${t.code} (${t.name})`).join(", ");
+    const here = tr.transitions.filter((t) => t.from.length && allowedFrom(t, a.status,a.type)).map((t) => `${t.code} (${t.name})`).join(", ");
     const via = `change it with a transition: POST Task/${cur.id}/$transition (from ${stateOf(tr, a.status)?.name ?? a.status}: ${here || "none"})`;
+    if (!importer && a.type!==b.type && !supportsState(tr,b.status,b.type)) throw d.deny(409, `Type ${b.type} does not support state ${b.status}`, "business-rule");
     if (a.status !== b.status || r.status !== cur.status) throw d.deny(403, `An issue's status changes only through its workflow; ${via}`);
     if (a.resolution !== b.resolution) throw d.deny(403, `An issue's resolution changes only through its workflow; ${via}`);
     if ((cur.executionPeriod?.end ?? null) !== (r.executionPeriod?.end ?? null)) throw d.deny(403, `When an issue was resolved is set by its transitions; ${via}`);
@@ -352,6 +367,7 @@ export function workflowServer(d: WfDeps) {
       if (!t.code || !/^[a-z][a-z0-9-]{0,60}$/.test(t.code) || !t.name) throw bad("needs a code (lower-case letters, digits, hyphens) and a name");
       if (!codes.has(t.to)) throw bad(`goes to ${t.to ?? "nothing"}, which is not a state`);
       for (const f of t.from) if (f !== "*" && !codes.has(f)) throw bad(`starts from ${f}, which is not a state`);
+      for (const type of t.issueTypes ?? []) if (!wf.types.some(x=>x.code===type)) throw bad(`unknown issue type ${type}`);
       if (!ROLES.includes(t.who)) throw bad(`who is ${ROLES.join(", ")} (got ${t.who})`);
       if (!/^https?:\/\/\S+$/.test(t.form ?? "")) throw bad("needs its form: the canonical url of a Questionnaire");
       if (t.resolution && !wf.resolutions.some((x) => x.code === t.resolution)) throw bad(`sets resolution ${t.resolution}, which the workflow does not have`);

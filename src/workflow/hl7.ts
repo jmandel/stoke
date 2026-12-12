@@ -6,7 +6,7 @@
 // graph comes from HL7's documents (ballot reconciliation checklist, the CGW Jira checklist, FHIR-I and
 // FMG minutes, the buttons on a captured issue page) and from what the snapshot's fields imply.
 
-import { type FieldDef, type FieldSet, type TrackerResolution, type TrackerType, type WorkflowState } from "../model";
+import { type FieldDef, type FieldSet, type TrackerResolution, type TrackerType, type Transition, type WorkflowState } from "../model";
 import { answer, fieldItem, item, noteItem, issueField, formUrl, transitionForm } from "./forms";
 import type { Template } from "./templates";
 
@@ -212,14 +212,14 @@ type Edge = [string, string, number];
 function observed(key: string, name: string, project: string, o: {
   states: WorkflowState[]; resolutions: TrackerResolution[]; types: TrackerType[]; description: string;
   /** Create transitions: the state each kind of issue starts in (the first is the default). */
-  creates: { code: string; name: string; to: string }[];
+  creates: { code: string; name: string; to: string; issueTypes?: string[] }[];
   edges: Edge[]; names: Record<string, string>;
 }): Template {
   const w = { id: `workflow-${key}`, key, name };
   const code = (n: string) => slug(n);
-  const createItems = [
+  const createItems = (types: TrackerType[]) => [
     item("summary", "Summary", "string", { required: true, fills: "Task.description", initial: "%issue.description" }),
-    item("type", "Type", "choice", { fills: "Task.code", options: o.types.map((t) => ({ code: t.code, display: t.name })), initial: `%issue.code.coding.code | '${o.types[0].code}'` }),
+    item("type", "Type", "choice", { fills: "Task.code", options: types.map((t) => ({ code: t.code, display: t.name })), initial: `%issue.code.coding.code | '${types[0].code}'` }),
     fieldItem(F.workgroup), item("description", "Description", "text", { fills: "Task.note", initial: "%issue.note.text" }),
   ];
   const targets = [...new Set(o.edges.map(([, to]) => code(to)))];
@@ -227,7 +227,7 @@ function observed(key: string, name: string, project: string, o: {
   // the way, e.g. Sent For Implementation with Persuasive); it is pre-filled with the issue's.
   const resolutionItem = () => item("resolution", "Resolution", "choice", { fills: "Task.statusReason", options: o.resolutions.map((r) => ({ code: r.code, display: r.name })), initial: "%issue.statusReason.coding.code" });
   const ts = [
-    ...o.creates.map((c) => ({ code: c.code, name: c.name, from: [] as string[], to: code(c.to), who: "anyone" as const, items: createItems })),
+    ...o.creates.map((c) => ({ code: c.code, name: c.name, from: [] as string[], to: code(c.to), who: "anyone" as const, ...(c.issueTypes ? {issueTypes:c.issueTypes}:{}), items: createItems(o.types.filter(t=>!c.issueTypes||c.issueTypes.includes(t.code))) })),
     ...targets.map((to) => {
       const s = o.states.find((x) => x.code === to)!;
       const from = [...new Set(o.edges.filter(([f, t]) => code(t) === to && code(f) !== to).map(([f]) => code(f)))];
@@ -286,14 +286,19 @@ export const UTG: Template = observed("utg-proposal", "UTG proposal", "UP", {
   ],
 });
 
-export const PSS: Template = observed("pss", "Project Scope Statement", "PSS", {
+// In the December export the 168 proposals and 168 scopes all start in
+// Draft. All 735 approvals and 16 normative notifications start in Review.
+// Some states (e.g. Agreed) also occurred on a different kind of issue.
+// Attach type constraints to the moves, never to a person's role.
+const scope="project-scope-statement", proposal="project-proposal", approval="pss-approval", notification="normative-notification";
+const pssBase = observed("pss", "Project Scope Statement", "PSS", {
   states: [any("Draft", "new"), any("QC Review", "new"), any("In Review", "indeterminate"), any("Triage", "indeterminate"), any("TSC Exec", "indeterminate"), any("WG Final Check", "indeterminate"),
     any("WG Approval", "indeterminate"), any("Consensus-Review", "indeterminate"), any("TSC Review", "indeterminate"), any("Review", "indeterminate"),
     any("Accepted", "done"), any("Approved", "done"), any("Agreed", "done"), any("Disagreed", "done"), any("Opted-Out", "done"), any("Done", "done"), any("Rejected", "done"), any("Archive", "done")],
   resolutions: [res("Done", "completed"), res("Won't Do", "cancelled"), res("Retracted", "cancelled")],
   types: ["Project Scope Statement", "Project Proposal", "PSS Approval", "Normative Notification"].map((name) => ({ code: slug(name), name, pickable: true })),
-  description: "HL7 Jira's PSS workflow, as its change histories show it. A project scope statement goes from Draft through QC Review (or straight to WG Approval), consensus review and TSC Review to Approved; earlier ones through In Review, Triage and TSC Exec to Accepted. Each work group's sign-off is a PSS Approval item: Review, then Agreed, Disagreed, Opted-Out or Done.",
-  creates: [{ code: "create", name: "Create", to: "Draft" }, { code: "create-review", name: "Ask a work group to review", to: "Review" }],
+  description: "Project proposals start in Draft and go through QC Review, In Review and Triage. Project scope statements go through WG Approval, consensus review and TSC Review. Work groups respond to individual PSS Approval requests. Normative notifications have their own completion step.",
+  creates: [{ code: "create", name: "Create", to: "Draft", issueTypes:[scope,proposal] }, { code: "create-review", name: "Ask a work group to review", to: "Review", issueTypes:[approval,notification] }],
   names: { "qc-review": "Submit", review: "Ready for review", agreed: "Agree", disagreed: "Disagree", "opted-out": "Opt out", approved: "Approve", rejected: "Reject", "in-review": "Edit", accepted: "Accept",
     "wg-approval": "WG approval", "consensus-review": "Consensus review", "tsc-review": "TSC review", "tsc-exec": "TSC Exec", triage: "Triage", draft: "Back to draft", done: "Done", archive: "Archive", "wg-final-check": "WG final check" },
   edges: [
@@ -308,3 +313,48 @@ export const PSS: Template = observed("pss", "Project Scope Statement", "PSS", {
     ["QC Review", "WG Approval", 1], ["TSC Review", "Draft", 1], ["QC Review", "Approved", 1],
   ],
 });
+
+// A single shared form can serve several transitions. Group the source
+// states only when the same types can make that move. Changelog paths
+// are supplemented by the actual captured buttons for PSS-1942 and
+// PSS-1709. Empty button samples are not evidence that a move is forbidden.
+function pssRoutes(t:Transition):Transition[]{
+  if(!t.from.length)return [t];
+  const states:Record<string,string[]>={
+    [scope]:["draft","wg-approval","qc-review","consensus-review","tsc-review","approved","agreed","archive","rejected"],
+    [proposal]:["draft","qc-review","in-review","triage","tsc-exec","wg-final-check","accepted","approved","rejected","disagreed"],
+    [approval]:["review","agreed","disagreed","opted-out","done"],
+    [notification]:["review","done"],
+  };
+  const sources=[...t.from];
+  if(t.to==="rejected"&&t.code==="to-rejected")sources.push("tsc-review");
+  if(t.to==="review")sources.push("opted-out");
+  const groups=new Map<string,Transition>();
+  for(const from of sources){
+    const issueTypes=Object.keys(states).filter(type=>{
+      if(!states[type].includes(from)||!states[type].includes(t.to))return false;
+      // The scopes' QC path is from WG Approval. Proposal submission
+      // starts in Draft, and older proposals reached Approved via TSC Exec.
+      if(from==="draft"&&t.to==="qc-review")return type===proposal;
+      if((from==="draft"||from==="qc-review")&&t.to==="approved")return type===scope;
+      if(from==="approved"&&t.to==="draft")return type===scope;
+      return true;
+    });
+    if(!issueTypes.length)throw Error("Unclassified PSS transition "+from+" → "+t.to);
+    const key=issueTypes.join(",");
+    if(!groups.has(key))groups.set(key,{...t,code:groups.size?t.code+"-"+issueTypes[0]:t.code,from:[],issueTypes});
+    groups.get(key)!.from.push(from);
+  }
+  return [...groups.values()];
+}
+export const PSS:Template={ ...pssBase, workflow:{
+  ...pssBase.workflow,
+  transitions:[
+    ...pssBase.workflow.transitions.flatMap(pssRoutes),
+    // PSS-1688 and PSS-1690 clear a resolution in Consensus-Review.
+    // PSS-2652 sets one while a notification remains in Review. Reuse
+    // the existing resolution form instead of manufacturing a vote.
+    { ...pssBase.workflow.transitions.find(t=>t.code==="resolution-approved")!,code:"resolution-consensus-review",from:["consensus-review"],to:"consensus-review",issueTypes:[scope] },
+    { ...pssBase.workflow.transitions.find(t=>t.code==="resolution-done")!,code:"resolution-review",from:["review"],to:"review",issueTypes:[notification] },
+  ],
+}};

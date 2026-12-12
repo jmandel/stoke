@@ -1,4 +1,4 @@
-import {useData} from "../useData";
+import { useData } from "../useData";
 import { useDirectory } from "./useDirectory";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -18,6 +18,10 @@ import {
   UserRound,
 } from "lucide-react";
 import {
+  appliesToType,
+  createTransitions,
+  supportsState,
+  typeName,
   commToComment,
   issueToTask,
   PRIORITIES,
@@ -44,7 +48,7 @@ import { Markdown } from "../Markdown";
 import { Ballot } from "../process/Panels";
 import { Attachments } from "../Attachments";
 import { Form, PriorNote } from "./Form";
-import { field, user } from "./query";
+import { viewPath, field, user } from "./query";
 import { State, IssueRows } from "./Issues";
 import { Sheet } from "./tools";
 
@@ -87,7 +91,9 @@ function WorkflowForm({
   done,
   cancel,
   stage,
+  creation,
 }: {
+  creation?: { type: string; transition: Transition; parent?: string };
   issue?: Issue;
   move?: Transition;
   tracker: Tracker;
@@ -100,7 +106,12 @@ function WorkflowForm({
   const path =
     issue && move
       ? "Task/" + issue.id + "/$populate?transition=" + encodeURIComponent(move.code)
-      : "Task/$populate?" + new URLSearchParams({ tracker: tracker.key, space: space.key });
+      : "Task/$populate?" +
+        new URLSearchParams({
+          tracker: tracker.key,
+          space: space.key,
+          ...(creation ? { transition: creation.transition.code, issueType: creation.type } : {}),
+        });
   const { data: value, error } = useData(path, async (signal) => {
     const [p, person] = await Promise.all([read(path, signal), read("Practitioner/" + me, signal)]);
     const get = (name: string) => p.parameter.find((x: any) => x.name === name)?.resource;
@@ -121,6 +132,12 @@ function WorkflowForm({
           <small>{move.who === "anyone" ? "" : move.who + " only"}</small>
         </div>
       )}
+      {tracker.key === "PSS" && issue?.type === "pss-approval" && issue.status === "review" && move && (
+        <p className="iq-proposal-note">
+          This records the work group’s response as <strong>{stateName(tracker, move.to)}</strong>. Resolution is a separate, optional tracker
+          field.
+        </p>
+      )}
       {proposal && issue && move && (
         <p className="iq-proposal-note">
           Saves a proposed disposition for work group review. The issue {issue.status === move.to ? "remains in" : "moves to"}{" "}
@@ -133,6 +150,7 @@ function WorkflowForm({
       <Form
         key={path}
         questionnaire={value.q}
+        externalType={!!creation}
         response={value.qr}
         previousResponse={value.previousResponse}
         context={{ issue: issue?.raw || draft, user: value.person, space: space.raw }}
@@ -193,13 +211,38 @@ function WorkflowForm({
               return;
             }
           }
+          let parent: Issue | undefined;
+          if (creation?.parent) {
+            parent = await issueByKey(creation.parent);
+            if (parent.tracker !== tracker.id || parent.type !== "project-scope-statement")
+              throw Error("Choose a PSS project scope statement as the parent.");
+          }
+          if (me !== useWorkspace.getState().me) throw Error("Account changed. Reopen the form.");
           const task =
             issue && move
               ? await transition(issue, move, qr)
               : await write(
                   "POST",
                   "Task/$create",
-                  params([{ name: "tracker", valueString: tracker.key }, { name: "space", valueString: space.key }, qrParam(qr)]),
+                  params([
+                    { name: "tracker", valueString: tracker.key },
+                    { name: "space", valueString: space.key },
+                    ...(creation
+                      ? [
+                          { name: "transition", valueCode: creation.transition.code },
+                          { name: "issueType", valueCode: creation.type },
+                        ]
+                      : []),
+                    ...(parent
+                      ? [
+                          {
+                            name: "issue",
+                            resource: { resourceType: "Task", status: "draft", intent: "order", partOf: [{ reference: "Task/" + parent.id }] },
+                          },
+                        ]
+                      : []),
+                    qrParam(qr),
+                  ]),
                 );
           done(taskToIssue(task));
         }}
@@ -214,7 +257,14 @@ export function CreateIssue() {
   const eligible = trackers.filter((t) => t.transitions.some((x) => !x.from.length));
   const [tracker, setT] = useState(url.searchParams.get("tracker") || "FHIR");
   const [space, setS] = useState(url.searchParams.get("space") || "");
+  const [issueType, setType] = useState(url.searchParams.get("type") || "");
+  const [parent, setParent] = useState(url.searchParams.get("parent") || "");
   const tr = eligible.find((t) => t.key === tracker) || eligible[0];
+  const typed = tr && createTransitions(tr).some((t) => t.issueTypes?.length);
+  const options = typed ? tr.types.filter((t) => t.pickable && createTransitions(tr, t.code).length) : [];
+  const chosen = options.find((t) => t.code === issueType) || options[0];
+  const creator = chosen && createTransitions(tr, chosen.code)[0];
+  const child = tr?.key === "PSS" && creator?.code === "create-review";
   const choices = spaces.filter((s) => s.trackers.includes(tr?.id));
   const sp = spaces.find((s) => s.key === space) || choices.find((s) => s.key === "FHIRI") || choices[0] || spaces[0];
   return (
@@ -232,6 +282,8 @@ export function CreateIssue() {
             onChange={(e) => {
               setT(e.target.value);
               setS("");
+              setType("");
+              setParent("");
             }}
           >
             {eligible.map((t) => (
@@ -251,9 +303,29 @@ export function CreateIssue() {
             ))}
           </select>
         </label>
+        {creator && (
+          <label>
+            Issue type
+            <select className="input" value={chosen.code} onChange={(e) => setType(e.target.value)}>
+              {options.map((t) => (
+                <option key={t.code} value={t.code}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+            <small>Starts in {stateName(tr, creator.to)}</small>
+          </label>
+        )}
+        {child && (
+          <label>
+            Parent scope statement
+            <input className="input" placeholder="PSS key (optional)" value={parent} onChange={(e) => setParent(e.target.value.toUpperCase())} />
+          </label>
+        )}
       </div>
       {me && tr && sp ? (
         <WorkflowForm
+          creation={creator ? { type: chosen.code, transition: creator, parent: child ? parent.trim() : undefined } : undefined}
           tracker={tr}
           space={sp}
           cancel={() => go("/issues")}
@@ -320,7 +392,8 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
   const pick = async (move: Transition) => {
     if (await identify()) setMove({ issue: i, move });
   };
-  const showChildren = linksOpen ?? (tr.key === "PSS" && !i.parent);
+  const scope = tr.key === "PSS" && i.type === "project-scope-statement";
+  const showChildren = linksOpen ?? false;
   const proposed = hasProposal(tr, i);
   const fields = tr.fields.filter((f) => i.fields[f.key]?.length && !(proposed && f.key === "resolutiondescription"));
   const facts = (
@@ -440,23 +513,28 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
             </>
           )}
           <FormRequest issue={i} />
+          {scope && settled && <LinkedRequests issue={i} />}
           <h3>Description</h3>
           {i.description ? <Markdown text={i.description} /> : <p className="muted">No description.</p>}
           {settled && (
             <>
               <Ballot issue={i} />
               <Attachments subject={"Task/" + i.id} />
-              <details open={showChildren} className="iq-links" onToggle={(e) => showLinks(e.currentTarget.open)}>
-                <summary>Links &amp; subtasks {i.links.length ? " · " + i.links.length : ""}</summary>
-                {showChildren && (
-                  <>
-                    {i.links.map((l, n) => (
-                      <Reference key={n} type={l.type} id={l.target} />
-                    ))}
-                    <IssueRows query={"parent = " + i.key} limit={6} />
-                  </>
-                )}
-              </details>
+              {(!scope || i.links.length > 0) && (
+                <details open={showChildren} className="iq-links" onToggle={(e) => showLinks(e.currentTarget.open)}>
+                  <summary>
+                    {scope ? "Other links" : "Links & subtasks"} {i.links.length ? " · " + i.links.length : ""}
+                  </summary>
+                  {showChildren && (
+                    <>
+                      {i.links.map((l, n) => (
+                        <Reference key={n} type={l.type} id={l.target} />
+                      ))}
+                      {!scope && <IssueRows query={"parent = " + i.key} limit={6} />}
+                    </>
+                  )}
+                </details>
+              )}
               <Discussion issue={i} />
             </>
           )}
@@ -487,6 +565,77 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
   );
 }
 
+/** A Task.partOf link proves a request belongs to a scope. It does not
+ * establish the roster, a common review round or a reviewed revision. */
+function LinkedRequests({ issue }: { issue: Issue }) {
+  const d = useDirectory();
+  const { data, error } = useData("linked-" + issue.id, async (signal) => {
+    const rows = await all("Task?part-of=Task/" + issue.id + "&_count=100", signal);
+    return rows.map(taskToIssue).sort((a, b) => Number(a.done) - Number(b.done) || a.key.localeCompare(b.key, undefined, { numeric: true }));
+  });
+  const approvals = data?.filter((i) => i.type === "pss-approval") ?? [];
+  const waiting = approvals.filter((i) => i.status === "review");
+  const outcomes = ["agreed", "disagreed", "opted-out", "done"]
+    .map((status) => ({ status, count: approvals.filter((i) => i.status === status).length }))
+    .filter((x) => x.count);
+  return (
+    <section className="iq-linked">
+      <div className="iq-line">
+        <h3>Work group reviews</h3>
+        <span />
+        <Link
+          className="button quiet small"
+          to={"/issues/new?" + new URLSearchParams({ tracker: "PSS", type: "pss-approval", parent: issue.key })}
+        >
+          Request review
+        </Link>
+      </div>
+      {error ? (
+        <p role="alert">{error}</p>
+      ) : !data ? (
+        <p className="muted">Loading requests…</p>
+      ) : (
+        <>
+          <div className="iq-review-totals">
+            <b>
+              {approvals.length} linked approval{approvals.length === 1 ? "" : "s"}
+            </b>
+            {waiting.length > 0 && (
+              <Link to={viewPath("parent = " + issue.key + " AND type = pss-approval AND status = Review", ["key", "summary", "status"])}>
+                {waiting.length} awaiting response
+              </Link>
+            )}
+            {outcomes.map((x) => (
+              <span key={x.status}>
+                {x.count} {x.status === "opted-out" ? "opted out" : x.status}
+              </span>
+            ))}
+          </div>
+          {data.length > 0 && (
+            <>
+              <div className="iq-linked-rows">
+                {data.map((i) => (
+                  <Link key={i.key} className="iq-linked-row" to={"/browse/" + i.key}>
+                    <span className="mono">{i.key}</span>
+                    <span>
+                      {i.type !== "pss-approval" && <small>{field(i, "type", d)} · </small>}
+                      {i.summary}
+                    </span>
+                    <State i={i} />
+                  </Link>
+                ))}
+              </div>
+              <Link className="iq-more" to={viewPath("parent = " + issue.key, ["key", "summary", "type", "status"])}>
+                All {data.length} linked issues
+              </Link>
+            </>
+          )}
+          <small>Counts cover linked requests only. The parent link does not identify a review round or scope revision.</small>
+        </>
+      )}
+    </section>
+  );
+}
 function Reference({ type, id }: { type: string; id: string }) {
   const path = id.includes("/") ? id : "Task/" + id;
   const { data: value, error } = useData(path, (s) => read(path, s));
@@ -596,7 +745,7 @@ function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker;
               Type
               <select className="input" value={current.type} onChange={(e) => patch({ type: e.target.value })}>
                 {t.types
-                  .filter((x) => x.pickable)
+                  .filter((x) => x.pickable && supportsState(t, current.status, x.code))
                   .map((x) => (
                     <option key={x.code} value={x.code}>
                       {x.name}
@@ -931,7 +1080,9 @@ export function Bulk({ items, close, finish }: BulkProps) {
   const tracker = (i: Issue) => d.trackers.find((t) => t.id === i.tracker)!;
   const t = tracker(items[0]);
   const moves = items.every((i) => i.tracker === t.id)
-    ? transitionsFrom(t, items[0].status).filter((m) => items.every((i) => transitionsFrom(t, i.status).some((o) => o.code === m.code)))
+    ? transitionsFrom(t, items[0].status, items[0].type).filter((m) =>
+        items.every((i) => transitionsFrom(t, i.status, i.type).some((o) => o.code === m.code)),
+      )
     : [];
   const move = moves.find((m) => mode === "tx/" + m.code);
   const blocked = move
@@ -1170,7 +1321,7 @@ function hasProposal(t: Tracker, i: Issue) {
   return t.key === "FHIR" && !i.done && !!i.resolution;
 }
 function editProposal(t: Tracker, i: Issue) {
-  const candidates = transitionsFrom(t, i.status).filter((m) => isProposal(t, m));
+  const candidates = transitionsFrom(t, i.status, i.type).filter((m) => isProposal(t, m));
   return candidates.find((m) => m.to === i.status) || candidates[0];
 }
 function Membership({ space, move }: { space: Space; move: Transition }) {
@@ -1234,13 +1385,13 @@ function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
   const menu = useRef<HTMLDivElement>(null);
   const anchor = useRef<HTMLButtonElement>(null);
   const menuId = useId();
-  const moves = transitionsFrom(t, i.status);
+  const moves = transitionsFrom(t, i.status, i.type);
   const reason = (m: Transition) => (!space ? "Responsible space unavailable" : !me ? "Choose an account first" : restriction(m, space, me));
   const proposed = hasProposal(t, i);
   const next = proposed ? proposedAction(t, i) : undefined;
   const edit = proposed ? editProposal(t, i) : undefined;
   const onCard = (m: Transition) => m.code === next?.code || m.code === edit?.code;
-  const top = preferredActions(t, i).filter((m) => !onCard(m));
+  const top = preferredActions(t, i).filter((m) => !onCard(m) && moves.some((x) => x.code === m.code));
   const locked = top.find((m) => reason(m));
   const extra = moves.filter((m) => !onCard(m) && !top.some((x) => x.code === m.code));
   useEffect(() => {
@@ -1275,21 +1426,26 @@ function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
   }
   return (
     <>
-      <div className="iq-flow">
+      <div className={"iq-flow" + (t.key === "PSS" ? " iq-choices" : "")}>
+        {t.key === "PSS" && <strong>{typeName(t, i.type)}</strong>}
         <State i={i} />
         {!!moves.length && <ArrowRight />}
-        {top.map((m) => (
-          <button
-            className="button small"
-            key={m.code}
-            disabled={!!reason(m)}
-            title={reason(m) || m.name + " → " + stateName(t, m.to)}
-            onClick={() => choose(m)}
-          >
-            {reason(m) && <LockKeyhole />}
-            {m.name}
-          </button>
-        ))}
+        {!!top.length && (
+          <span className="iq-primary-moves">
+            {top.map((m) => (
+              <button
+                className="button small"
+                key={m.code}
+                disabled={!!reason(m)}
+                title={reason(m) || m.name + " → " + stateName(t, m.to)}
+                onClick={() => choose(m)}
+              >
+                {reason(m) && <LockKeyhole />}
+                {m.name}
+              </button>
+            ))}
+          </span>
+        )}
         {!me && !!moves.length && (
           <button className="button small" onClick={() => identify()}>
             Choose account
@@ -1377,9 +1533,10 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
     [example, preview] = useState<Transition>();
   const [matrix, diagram] = useState(false),
     [destination, limit] = useState("");
-  const groups = [{ name: "Creation", code: "" }, ...t.states];
+  const states = t.states.filter((s) => s.code === i.status || supportsState(t, s.code, i.type));
+  const groups = [{ name: "Creation", code: "" }, ...states];
   const all = focus === "*";
-  const from = (code: string) => (code ? transitionsFrom(t, code) : t.transitions.filter((m) => !m.from.length));
+  const from = (code: string) => (code ? transitionsFrom(t, code, i.type) : createTransitions(t, i.type));
   const rows = groups
     .filter((s) => all || focus === s.code)
     .flatMap((s) =>
@@ -1393,13 +1550,13 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
     diagram(false);
   }
   return (
-    <Sheet className="iq-workflow" title={t.workflowName} width={960} close={close}>
+    <Sheet className="iq-workflow" title={t.key === "PSS" ? typeName(t, i.type) : t.workflowName} width={960} close={close}>
       <div className="iq-line iq-view-choice">
         <strong className="mono">{i.key}</strong>
         <State i={i} />
         <span />
         <small>
-          {t.states.length} states · {t.transitions.length} transitions
+          {states.length} states · {t.transitions.filter((m) => appliesToType(m, i.type)).length} transitions
         </small>
         <div className="iq-states">
           <button aria-pressed={!matrix} onClick={() => diagram(false)}>
@@ -1417,17 +1574,17 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
             state.
           </p>
           <div className="iq-map iq-matrix">
-            <table style={{ minWidth: 190 + t.states.length * 46 }} aria-label="Transitions by source and destination">
+            <table style={{ minWidth: 190 + states.length * 46 }} aria-label="Transitions by source and destination">
               <colgroup>
                 <col style={{ width: 190 }} />
-                {t.states.map((s) => (
+                {states.map((s) => (
                   <col key={s.code} />
                 ))}
               </colgroup>
               <thead>
                 <tr>
                   <th scope="col">From ↓ · To →</th>
-                  {t.states.map((s, n) => (
+                  {states.map((s, n) => (
                     <th scope="col" key={s.code} title={s.name} aria-label={s.name}>
                       {n + 1}
                     </th>
@@ -1435,13 +1592,13 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
                 </tr>
               </thead>
               <tbody>
-                {[...t.states, groups[0]].map((s, n) => (
+                {[...states, groups[0]].map((s, n) => (
                   <tr key={s.code} className={s.code === i.status ? "iq-here" : ""}>
                     <th scope="row">
                       {s.code && <span>{n + 1}</span>}
                       {s.name}
                     </th>
-                    {t.states.map((to) => {
+                    {states.map((to) => {
                       const count = from(s.code).filter((m) => m.to === to.code).length;
                       const title = s.name + " → " + to.name + " · " + count + (count === 1 ? " action" : " actions");
                       return (

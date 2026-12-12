@@ -124,7 +124,8 @@ export type Role = (typeof ROLES)[number];
  * (Task.statusReason), or kept. `clears`: what the transition empties ("resolution", or custom field
  * keys), as Jira's Reopen clears the disposition and the vote.
  */
-export interface Transition { code: string; name: string; from: string[]; to: string; who: Role; form: string; resolution?: string; clears?: string[] }
+/** Optional issueTypes restricts applicability independent of the actor's role. */
+export interface Transition { issueTypes?: string[]; code: string; name: string; from: string[]; to: string; who: Role; form: string; resolution?: string; clears?: string[] }
 export const FIELD_TYPES = ["text", "markdown", "choice", "date", "number", "link"] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
 /** A custom field: `key` is its name in queries (`workgroup`), `name` its label ("Work Group"). */
@@ -195,13 +196,17 @@ export function boardColumns(tr: Pick<Workflow, "states">): { name: string; stat
   return out;
 }
 /** The Create transitions (no from-states); the first is the default. */
-export const createTransitions = (wf: Pick<Workflow, "transitions">) => wf.transitions.filter((t) => !t.from.length);
+export const appliesToType = (t: Transition, type?: string) => type === undefined || !t.issueTypes?.length || t.issueTypes.includes(type);
+export const createTransitions = (wf: Pick<Workflow, "transitions">, type?: string) => wf.transitions.filter((t) => !t.from.length && appliesToType(t, type));
+/** An issue can only be reclassified into a type whose workflow includes its current state. */
+export const supportsState = (wf: Pick<Workflow, "transitions">, state: string, type: string) =>
+  !wf.transitions.some(t => t.issueTypes?.length) || wf.transitions.some(t => appliesToType(t,type) && (t.to === state || t.from.includes(state)));
 /** Where a new issue starts: the default Create transition's state. */
 export const startState = (wf: Pick<Workflow, "transitions" | "states">) => createTransitions(wf)[0]?.to ?? wf.states[0]?.code;
 /** The backlog state (a "new" state off the board), if the workflow has one. */
 export const backlogState = (tr: Pick<Workflow, "states">) => tr.states.find((s) => s.category === "new" && !s.column)?.code;
 /** The transitions the workflow offers from a state (Create excluded). */
-export const transitionsFrom = (wf: Pick<Workflow, "transitions">, state: string) => wf.transitions.filter((t) => t.from.includes(state) || t.from.includes("*"));
+export const transitionsFrom = (wf: Pick<Workflow, "transitions">, state: string, type?: string) => wf.transitions.filter((t) => appliesToType(t,type) && (t.from.includes(state) || t.from.includes("*")));
 /** The status as people say it: the state's name, or for a done issue resolved otherwise than plainly ("Won't do"), the resolution. */
 export function statusLabel(tr: Pick<Workflow, "states" | "resolutions"> | undefined, i: Pick<Issue, "status" | "done" | "resolution">) {
   const st = stateOf(tr, i.status);
@@ -417,6 +422,7 @@ export function basicToWorkflow(b: any): Workflow {
     transitions: exts(b, EXT.workflowTransition).map((e: any) => ({
       code: part(e, "code")?.valueCode, name: part(e, "name")?.valueString, from: parts(e, "from").map((x: any) => x.valueCode), to: part(e, "to")?.valueCode,
       who: part(e, "who")?.valueCode ?? "anyone", form: part(e, "form")?.valueCanonical, ...(part(e, "resolution") ? { resolution: part(e, "resolution").valueCode } : {}),
+      ...(parts(e, "issueType").length ? { issueTypes: parts(e,"issueType").map((x:any)=>x.valueCode) } : {}),
       ...(parts(e, "clears").length ? { clears: parts(e, "clears").map((x: any) => x.valueCode) } : {}),
     })),
     locked: exts(b, EXT.workflowLocked).map((e: any) => e.valueCode),
@@ -441,6 +447,7 @@ export function workflowToBasic(w: Workflow): any {
       ...w.transitions.map((t) => ({ url: EXT.workflowTransition, extension: [
         { url: "code", valueCode: t.code }, { url: "name", valueString: t.name }, ...t.from.map((f) => ({ url: "from", valueCode: f })), { url: "to", valueCode: t.to },
         { url: "who", valueCode: t.who }, { url: "form", valueCanonical: t.form }, ...(t.resolution ? [{ url: "resolution", valueCode: t.resolution }] : []),
+        ...(t.issueTypes ?? []).map((c) => ({ url: "issueType", valueCode: c })),
         ...(t.clears ?? []).map((c) => ({ url: "clears", valueCode: c })),
       ] })),
       ...w.locked.map((k) => ({ url: EXT.workflowLocked, valueCode: k })),

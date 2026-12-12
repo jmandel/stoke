@@ -85,6 +85,7 @@ export interface FormProps {
   questionnaire: Questionnaire;
   response?: QuestionnaireResponse;
   previousResponse?: QuestionnaireResponse;
+  externalType?: boolean;
   context?: LaunchContext;
   submitLabel?: string;
   onDraft?: (qr: QuestionnaireResponse) => Promise<void>;
@@ -96,6 +97,7 @@ export function Form({
   questionnaire: q,
   response,
   previousResponse,
+  externalType,
   context = {},
   submitLabel = "Submit",
   onSubmit,
@@ -157,6 +159,8 @@ export function Form({
       const { linkId, type, repeats } = item,
         key = keyOf(path, linkId),
         id = prefix + key;
+      const bound = targetOf(item.definition);
+      if (externalType && bound?.kind === "core" && bound.path === "Task.code") return null;
       if (!isEnabled(q, item, key, state, new Set(), env)) return null;
       if (type === "display") return <Markdown key={key} text={item.text || ""} />;
       if (type === "group") {

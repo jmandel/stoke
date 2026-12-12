@@ -5,7 +5,7 @@
 //   real resource)  4. Rules that apply  5. Auth  6. How to verify.
 // No invented example values: every value is from the object, or an <angle-bracket> slot that
 // names what goes there.
-import { CS_LABEL, CS_RESOLUTION, CS_STATE, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, type Tracker } from "../model";
+import { transitionsFrom, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION, CS_STATE, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, type Tracker } from "../model";
 import { EXT_FORM, VALUE_KEY, canonicalOf, findItem, formTitle, isPublic, optionLabel, walkItems, type QItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { conditionText } from "../forms/tree";
 import type { Compiled } from "../query";
@@ -311,7 +311,7 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
   const column = t.businessStatus?.coding?.[0]?.code;
   const tr = x.tracker;
   // The transitions its workflow offers from the issue's state (each a form: $populate, then $transition).
-  const here = (tr?.transitions ?? []).filter((x) => x.from.length && (x.from.includes(column) || x.from.includes("*")));
+  const here = tr ? transitionsFrom(tr,column,t.code?.coding?.find((x:any)=>x.system===CS_ISSUE_TYPE)?.code) : [];
   const hereText = here.map((x) => `${x.code} (${x.name} → ${tr?.states.find((s) => s.code === x.to)?.name ?? x.to}; ${x.who})`).join(", ");
   const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${t.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] };
   return assemble(c, {

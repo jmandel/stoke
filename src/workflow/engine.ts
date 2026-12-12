@@ -15,7 +15,7 @@
 // hidden (enableWhen) clears it. Answers to hidden items, or to items the form does not have, are refused.
 
 import {
-  CS_ISSUE_TYPE, CS_RESOLUTION, NS, PRIORITIES, PROFILE_ISSUE, fieldSystem, fieldToken, stateOf, type FieldDef, type Issue, type IssueLink, type Priority, type Tracker, type Transition,
+  appliesToType, CS_ISSUE_TYPE, CS_RESOLUTION, NS, PRIORITIES, PROFILE_ISSUE, fieldSystem, fieldToken, stateOf, type FieldDef, type Issue, type IssueLink, type Priority, type Tracker, type Transition,
 } from "../model";
 import {
   answerText, applyCalculated, buildItems, fillEnv, findItem, isEnabled, isQuestion, stateFromResponse, valueOf, validateState, walkItems,
@@ -234,7 +234,7 @@ export interface TransitionInput {
 export interface TransitionResult { issue: Issue; errors: FillError[]; changes: Change[]; state: FillState; status: number; /** The response set the resolution (shown in the summary). */ resolved?: boolean; /** Required items left unanswered by the importer (waiveRequired). */ waived?: string[] }
 
 /** Where a transition may start: its from-states ("*": any state). */
-export const allowedFrom = (t: Transition, state: string) => t.from.includes(state) || t.from.includes("*");
+export const allowedFrom = (t: Transition, state: string, type?: string) => appliesToType(t,type) && (t.from.includes(state) || t.from.includes("*"));
 
 /** Make a transition: the issue it leaves, with its errors (status 409 when not allowed from here, 422 for answers). */
 export function applyTransition(x: TransitionInput): TransitionResult {
@@ -243,15 +243,16 @@ export function applyTransition(x: TransitionInput): TransitionResult {
   const create = !t.from.length;
   if (create && x.issue) return fail(409, `${t.name} creates an issue; ${x.issue.key} exists already`);
   if (!create && !x.issue) return fail(422, `${t.name} needs an issue`);
+  if (!create && !appliesToType(t,x.issue!.type)) return fail(409, `${t.name} is not available for ${x.issue!.type}`);
   if (!create && !allowedFrom(t, x.issue!.status)) {
     const from = t.from.map((s) => stateOf(tr, s)?.name ?? s).join(", ");
-    const here = tr.transitions.filter((o) => o.from.length && allowedFrom(o, x.issue!.status)).map((o) => o.name);
+    const here = tr.transitions.filter((o) => o.from.length && allowedFrom(o, x.issue!.status, x.issue!.type)).map((o) => o.name);
     return fail(409, `${t.name} is not available from ${stateOf(tr, x.issue!.status)?.name ?? x.issue!.status} (it starts from ${from}); from here: ${here.join(", ") || "no transitions"}`);
   }
   const to = stateOf(tr, t.to);
   if (!to) return fail(422, `Workflow ${tr.workflowName} has no state ${t.to} (transition ${t.code})`);
   const base: Issue = x.issue ?? {
-    id: "", key: "", tracker: tr.id, space: "", summary: "", description: "", type: tr.types.find((y) => y.pickable)?.code ?? tr.types[0]?.code ?? "",
+    id: "", key: "", tracker: tr.id, space: "", summary: "", description: "", type: t.issueTypes?.[0] ?? tr.types.find((y) => y.pickable)?.code ?? tr.types[0]?.code ?? "",
     status: t.to, done: false, priority: "urgent", labels: [], fields: {}, links: [], created: x.now, updated: x.now, reporter: x.who, ...x.draft,
   };
   const checked = checkResponse(x.q, x.qr, x.ctx);
@@ -263,6 +264,7 @@ export function applyTransition(x: TransitionInput): TransitionResult {
   const ex = extractInto(base, x.q, state, x.ctx, tr);
   if (ex.errors.length) return { issue: base, errors: ex.errors, changes: [], state, status: 422 };
   const issue = ex.issue;
+  if (!appliesToType(t,issue.type)) return fail(422, `${t.name} cannot produce type ${issue.type}. Expected ${t.issueTypes?.join(" or ")}.`);
   const changes = [...ex.changes];
   const fromState = x.issue ? stateOf(tr, x.issue.status) : undefined;
   if (!create && x.issue!.status !== t.to) changes.unshift({ label: "Status", from: fromState?.name ?? x.issue!.status, to: to.name });
