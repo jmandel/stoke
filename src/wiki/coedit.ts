@@ -362,7 +362,7 @@ export class CoSession {
     if (!dirty) this.dirtySince = 0;
     this.leaderCheck();
     const changed = this.normHash() !== this.publishedHash;
-    this.set({ dirty, changed, published: !dirty && !changed, online: this.joined && docLive() && !this.sendFailed });
+    this.set({ dirty, changed, published: this.page.status !== "preliminary" && !dirty && !changed, online: this.joined && docLive() && !this.sendFailed });
     if (this.state.leader && this.joined && !this.discarded && !this.settling && checkpointDue({ dirty, saving: Boolean(this.savingP), lastChange: this.lastChange, dirtySince: this.dirtySince, lastSave: this.lastSave }, now)) this.checkpoint().catch(() => {});
     this.writeCopy(dirty, now);
   }

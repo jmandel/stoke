@@ -20,7 +20,7 @@ async function loadVersion(id: string, version: string) {
   if (!/^[A-Za-z0-9.-]{1,64}$/.test(version)) throw new Error("Invalid version.");
   const raw = await fhir("GET", `Composition/${id}/_history/${version}`);
   const p = compositionToPage(raw);
-  if (!isPageResource(raw) || p.draftOf || p.id !== id || p.versionId !== version) throw new Error("Version not available.");
+  if (!isPageResource(raw) || p.status === "preliminary" || p.draftOf || p.id !== id || p.versionId !== version) throw new Error("Version not available.");
   return p;
 }
 
@@ -40,7 +40,7 @@ export function PublishReview({ snapshot, stale, busy, onClose, onPublish }: {
   return <Modal label="Review changes" width={800} onClose={() => { if (!busy) onClose(); }}>
     <div className="modal-head"><h2>Review changes</h2></div>
     <div className="modal-body stack">
-      <div>Published version {page.versionId} → shared draft · {dated(draft)}</div>
+      <div>{page.status === "preliminary" ? "First publication" : "Published version " + page.versionId + " → shared draft"} · {dated(draft)}</div>
       <Comparison before={fullText(page)} after={fullText(draft)} />
       <label>Change summary (optional)
         <input className="input" value={summary} maxLength={240} onChange={(e) => setSummary(e.target.value)} placeholder="What changed in this version?" />
@@ -65,7 +65,7 @@ export function VersionsButton({ page }: { page: Page }) {
     const result = await attempt("Could not load versions", () => fhir("GET", path || `Composition/${page.id}/_history?_since=1970-01-01T00:00:00Z&_count=25`));
     setBusy(false);
     if (!result) { setOpen(false); return; }
-    setList((prev) => [...(path ? prev : []), ...(result.entry || []).filter((e: any) => e.resource).map((e: any) => compositionToPage(e.resource))]);
+    setList((prev) => [...(path ? prev : []), ...(result.entry || []).filter((e: any) => e.resource && e.resource.status !== "preliminary").map((e: any) => compositionToPage(e.resource))]);
     setNext((result.link || []).find((x: any) => x.relation === "next")?.url?.replace(/^.*?\/fhir\/?/, "") ?? "");
   };
   return <>

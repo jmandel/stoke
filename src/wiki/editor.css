@@ -81,3 +81,6 @@
 .wr-diff del { background: var(--red-subtle); color: var(--red-strong); }
 .wr-diff ins { background: var(--green-subtle); color: var(--green-strong); }
 .wr-version { display: flex; flex-direction: column; align-items: start; gap: 4px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.wr-unpublished { padding: 12px; border-radius: 6px; background: var(--bg-sunken); margin: 12px 0; }
+.wr-unpublished summary { cursor: pointer; }
+.wr-unpublished div { padding: 4px 0; }

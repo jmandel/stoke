@@ -14,6 +14,7 @@ import { LinkedItems } from "../views/kit/Links";
 import { spaceHome, SpaceHead, SpacePath } from "../views/common";
 import { usePageSpace } from "../forms/pages";
 import { useLive } from "../live/client";
+import { AgentMenu } from "../agent/AgentMenu";
 import { pageTarget } from "../agent/targets";
 import { eventSpaceOf, kindOfSpace } from "../connectathon/data";
 import { MarkdownSource, TOGGLE_ASIDE_EVENT } from "./Editor";
@@ -22,7 +23,7 @@ import { ancestorsOf, refreshOutline, useOutline, useTree } from "./outline";
 import { SpacePagesView } from "./PagesView";
 import { SpaceIssuesLink } from "../views/IssueList";
 import { PAGE_KIND } from "./kinds";
-import { createPage, deletePage, editHref, fromTemplate, getPage, pageHref } from "./api";
+import { startPage, deletePage, editHref, fromTemplate, getPage, pageHref } from "./api";
 import { getDraft } from "./draft";
 import { PublishReview, PublishedEdition, VersionsButton, RestoreReview } from "./Versions";
 import { useCoSession, type CoSession, type Publication } from "./coedit";
@@ -85,7 +86,7 @@ export function NewPageDialog({ space: initialSpace, type = "wiki-page", templat
     setBusy(true);
     const p = await attempt(`Could not create the ${noun}`, async () => {
       const t = tpl ? (initial?.id === tpl ? initial : await getPage(tpl)) : undefined;
-      return createPage({ title: title.trim(), space: space.id, type, author: me, parent: parent || undefined, ...(t ? fromTemplate(t) : { sections: [] }) });
+      return startPage({ title: title.trim(), space: space.id, type, author: me, parent: parent || undefined, ...(t ? fromTemplate(t) : { sections: [] }) });
     });
     setBusy(false);
     if (p) { refreshPages(); onClose(); navigate(editHref(p)); }
@@ -176,7 +177,13 @@ function CurrentPage({ id, landing }: { id: string; landing?: Space }) {
     {ancestors.map((a) => <React.Fragment key={a.id}><Link to={pageHref(a)}>{a.title}</Link><span className="crumb-sep" aria-hidden>›</span></React.Fragment>)}
     <span>{page.title}</span>
   </>;
-  const main = (
+  const main = page.status === "preliminary" ? (
+    <div className="stack pad-v">
+      <b>Not published yet</b>
+      <span className="muted">This page has a shared draft. Its contents will appear here after publication.</span>
+      <div><button className="btn btn-primary" onClick={edit}>Open draft</button></div>
+    </div>
+  ) : (
     <article className="wiki-page">
       <p className="wiki-meta">
         {template && <>Template · </>}<VersionsButton page={page} /> · 
@@ -287,6 +294,7 @@ export function PageEditor({ id }: { id: string }) {
   if (page === null) return <div className="empty-state"><h2>Page not found</h2><p className="muted">It may have been deleted.<FhirOnly> There is no <code>Composition/{id}</code>.</FhirOnly></p><Link to="/">Go home</Link></div>;
   if (!me) return <div className="empty-state"><h2>Choose an account to edit</h2><p className="muted">Edits are saved as a shared draft with your name on it.</p><button className="btn btn-primary" onClick={() => requireAccount()}>Choose account</button></div>;
   if (!page || !s || !state?.ready) return <div className="center-fill"><Spinner /></div>;
+  if (!s.ydoc) return <div className="empty-state"><h2>Could not open this draft</h2><p>{state.error}</p><Link to={pageHref(page)}>Return to page</Link></div>;
   const back = query.get("return") ?? pageHref(page);
   const close = async () => { await s.leave(); navigate(back); };
   const inspect = async () => {
@@ -314,7 +322,7 @@ export function PageEditor({ id }: { id: string }) {
   const status = state.error ? `Not saved: ${state.error}`
     : !state.online ? "Offline — your changes are kept on this device"
     : state.saving || state.dirty ? `Unpublished changes · saving…${editing}`
-    : state.changed ? `Unpublished changes · saved${editing}` : `No unpublished changes${editing}`;
+    : state.changed ? `Unpublished changes · saved${editing}` : s.page.status === "preliminary" ? `New draft · saved${editing}` : `No unpublished changes${editing}`;
   const shown = !wide && view === "both" ? "write" : view;
   return (
     <div className="page wiki-edit">
@@ -323,6 +331,7 @@ export function PageEditor({ id }: { id: string }) {
         <input className="input wiki-title-input" value={shared.title} onChange={(e) => s.setTitle(e.target.value)} aria-label="Page title" />
         <div className="wiki-edit-actions">
           <PresenceAvatars subject={`Composition/${page.id}`} />
+          <AgentMenu target={pageTarget({ page: s.page, draft: s.base?.draft, space: space ? { key: space.key, name: space.name } : undefined })} />
           <span className={`small ${state.error ? "error-text" : "muted"}`} role="status" title="Readers see the published version until someone publishes" data-coedit={state.online ? (state.saving || state.dirty ? "saving" : "saved") : "offline"}>{status}</span>
           <button className="btn" onClick={close}>Close</button>
           <button className="btn btn-primary" onClick={inspect} disabled={!state.changed || busy} title={state.changed ? "Make this draft the page readers see" : "Nothing to publish: the draft is the published page"}>{busy ? "Saving…" : "Review changes"}</button>

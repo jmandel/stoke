@@ -13,7 +13,9 @@ import { requireAccount, useStore } from "../store";
 import { Icon, Spinner, fmtDate } from "../ui";
 import { SpaceHead } from "../views/common";
 import { ancestorsOf, rowHref, treeOf, useOutline, type OutlineRow, type Tree } from "./outline";
-import type { PageType } from "./model";
+import { CS_WIKI, compositionToPage, type Page, type PageType } from "./model";
+import { searchAll } from "../fhir";
+import { editHref } from "./api";
 import { SpaceIssuesLink } from "../views/IssueList";
 
 type Sort = "place" | "edited";
@@ -33,6 +35,7 @@ export function SpacePagesView({ space, onNew, landing = false }: { space: Space
         {space.description && landing && <p className="muted">{space.description.split("\n")[0]}</p>}
         {landing && space.trackers.length > 0 && <p className="small"><SpaceIssuesLink space={space} /></p>}
       </SpaceHead>
+      <Unpublished key={space.id} space={space} />
       <div className="pages-bar">
         <input className="input pages-filter" type="search" placeholder={tree ? `Filter ${tree.byId.size.toLocaleString()} page${tree.byId.size === 1 ? "" : "s"} by title` : "Filter pages by title"} value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter pages by title" autoFocus />
         <div className="seg" role="group" aria-label="View">
@@ -214,4 +217,24 @@ function KindsView({ tree, space, q }: { tree: Tree; space: Space; q: string }) 
       </section>
     </div>
   );
+}
+
+/** Empty page identities are deliberately absent from the published tree. */
+function Unpublished({ space }: { space: Space }) {
+  const [pages, setPages] = useState<Page[]>([]);
+  const me = useStore((s) => s.me);
+  useEffect(() => {
+    if (!me) return;
+    let active = true;
+    const kind = encodeURIComponent(CS_WIKI + "|");
+    searchAll(`Composition?subject=Group/${space.id}&type=${kind}wiki-page,${kind}wiki-template&status=preliminary&_elements=id,title,type,status,extension&_count=200`, true).then(
+      (cs) => { if (active) setPages(cs.map(compositionToPage).filter((p) => !p.draftOf)); },
+      () => {},
+    );
+    return () => { active = false; };
+  }, [space.id, me]);
+  if (!me || !pages.length) return null;
+  return <details className="wr-unpublished"><summary>Not published yet ({pages.length})</summary>
+    {pages.map((p) => <div key={p.id}><Link to={editHref(p)}>{p.title}</Link> · {p.type === "wiki-template" ? "Template" : "Page"}</div>)}
+  </details>;
 }
