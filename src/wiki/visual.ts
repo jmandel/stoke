@@ -9,7 +9,7 @@ import { GridWidget } from "./gridWidget";
 import { gridOf } from "./table";
 
 export type Picker = "link" | "image" | "list" | "page" | "include" | "date" | "mention" | "table" | "issue" | "outline" | "file" | "action" | "properties";
-export interface Pick { kind: Picker; source?: string; from?: number; url?: string }
+export interface Pick { kind: Picker | "callout" | "warning" | "code" | "rule"; source?: string; from?: number; url?: string }
 export type OpenPicker = (pick: Pick) => void;
 
 class Label extends WidgetType {

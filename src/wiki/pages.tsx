@@ -251,7 +251,7 @@ export function PageEditor({ id }: { id: string }) {
   // Write and Preview side by side only when both panes get a comfortable width (the editor's own
   // width, so zoom and the sidebar count); otherwise one pane at a time. Panes are hidden, never
   // unmounted, so the cursor, scroll position and co-editing session stay put.
-  const [view, setView] = useState<"both" | "write" | "preview">("both");
+  const [view, setView] = useState<"both" | "write" | "source" | "preview">("write");
   const [wide, setWide] = useState(true);
   const splitRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
@@ -313,7 +313,8 @@ export function PageEditor({ id }: { id: string }) {
       )}
       <div className="wiki-view-row">
         <div className="seg" role="tablist" aria-label="Editor view">
-          <button role="tab" aria-selected={shown === "write"} className={shown === "write" ? "on" : ""} onClick={() => setView("write")}>Write</button>
+          <button role="tab" aria-selected={shown === "write"} className={shown === "write" ? "on" : ""} onClick={() => setView("write")}>Visual</button>
+          <button role="tab" aria-selected={shown === "source"} className={shown === "source" ? "on" : ""} onClick={() => setView("source")}>Markdown</button>
           <button role="tab" aria-selected={shown === "preview"} className={shown === "preview" ? "on" : ""} onClick={() => setView("preview")}>Preview</button>
           {wide && <button role="tab" aria-selected={shown === "both"} className={shown === "both" ? "on" : ""} onClick={() => setView("both")}>Side by side</button>}
         </div>
@@ -322,13 +323,15 @@ export function PageEditor({ id }: { id: string }) {
         {/* Kept in place (only invisible) when there is nothing to discard, so publishing moves nothing on screen. */}
         <button className="link-btn small" onClick={discard} style={state.changed ? undefined : { visibility: "hidden" }} aria-hidden={!state.changed} tabIndex={state.changed ? undefined : -1}>Discard unpublished changes</button>
       </div>
-      <div ref={splitRef} className={`wiki-split show-${shown}`}>
-        <div className="wiki-pane wiki-pane-source"><MarkdownSource key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: Markdown`} onSave={() => s.checkpoint()} imageContext={`Composition/${page.id}`} vocab={vocab} onView={sync.onView} onUpdate={sync.onUpdate} /></div>
+      <div ref={splitRef} className={`wiki-split show-${shown === "source" ? "write" : shown}`}>
+        <div className="wiki-pane wiki-pane-source"><MarkdownSource page={page} space={space?.key} visual={shown === "write"} key={state.generation} ytext={s.text} awareness={s.awareness} label={`${page.title}: ${shown === "write" ? "Visual editor" : "Markdown"}`} onSave={() => s.checkpoint()} imageContext={`Composition/${page.id}`} vocab={vocab} onView={sync.onView} onUpdate={sync.onUpdate} /></div>
         <div className="wiki-pane wiki-pane-preview" aria-label="Preview" ref={sync.previewRef}>{shared.markdown.trim() ? <PageBody markdown={shared.markdown} page={page} space={space?.key} interactive={false} sourceLines /> : <p className="muted wiki-prose">Nothing yet.</p>}</div>
       </div>
-      <p className="muted small wiki-help">
+      {shown === "write" ? <p className="muted small wiki-help">
+        Edits are shared. Use Markdown for source details and unsupported formatting, or Preview to see live results. <Link to="/help/pages">Writing pages</Link>
+      </p> : <p className="muted small wiki-help">
         <Link to="/help/pages">Syntax help</Link> · <code>##</code> headings make sections; <code>{"{aside}"}</code> after one puts its section in the side column. Under <b>Roles</b> and <b>Scenarios</b> each <code>###</code> is one entry{kindOfSpace(space) === "track" ? " (they are the sign-up choices)" : ""}. <code>&lt;!-- … --&gt;</code> is a hint: kept here, never shown. Everyone editing this page types into the same draft, saved as you go; publishing makes it the page's next version.
-      </p>
+      </p>}
     </div>
   );
 }

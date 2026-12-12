@@ -6,7 +6,7 @@
 // Pasting or dropping images uploads them (src/binary/upload.ts): the placeholder and then the
 // image go into the shared text, so every co-editor sees both.
 import React, { useEffect, useRef, useState } from "react";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, placeholder as placeholderExt, type ViewUpdate } from "@codemirror/view";
 import { defaultKeymap } from "@codemirror/commands";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
@@ -28,6 +28,13 @@ const toggleAside = (view: EditorView) => {
 };
 /** The editor page's Side column button asks the editor on screen to toggle (src/wiki/pages.tsx). */
 export const TOGGLE_ASIDE_EVENT = "stoke:toggle-aside";
+import { markdownLanguage } from "@codemirror/lang-markdown";
+import { Toolbar } from "./Toolbar";
+import { InsertDialog } from "./InsertDialog";
+import { visualProjection, type Pick } from "./visual";
+import { insertionPoint, issueKey, toggleInline, type InsertionPoint } from "./format";
+import { pastedGrid } from "./table";
+import type { Page } from "./model";
 import { keepScrollOnRemoteChanges } from "./keepScroll";
 
 const theme = EditorView.theme({
@@ -76,7 +83,26 @@ const highlight = HighlightStyle.define([
 /** `imageContext`: what pasted images belong to (the page, "Composition/<page id>"). */
 /** `vocab`: what the page-block checks and completion know (src/blocks/editor.ts); read on each check. */
 /** `onView` gets the editor once made (and null when it goes); `onUpdate` sees each update (scroll sync, src/wiki/scrollSync.ts). */
-export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, vocab, onView, onUpdate }: { ytext: Y.Text; awareness: Awareness; label: string; onSave?: () => void; imageContext?: string; vocab?: EditorVocab; onView?: (v: EditorView | null) => void; onUpdate?: (u: ViewUpdate) => void }) {
+export function MarkdownSource({ visual, page, space, ytext, awareness, label, onSave, imageContext, vocab, onView, onUpdate }: { visual: boolean; page: Page; space?: string; ytext: Y.Text; awareness: Awareness; label: string; onSave?: () => void; imageContext?: string; vocab?: EditorVocab; onView?: (v: EditorView | null) => void; onUpdate?: (u: ViewUpdate) => void }) {
+  const mode = useRef(new Compartment());
+  const [view, setView] = useState<EditorView | null>(null);
+  const [point, setPoint] = useState<InsertionPoint>();
+  const open = (v: EditorView, pick: Pick) => {
+    const target = insertionPoint(v, pick);
+    switch (pick.kind) {
+      case "rule": target.apply("---", true); break;
+      case "code": target.apply("```\n" + (target.selected || "Code") + "\n```", true); break;
+      case "callout": case "warning":
+        target.apply("> [!" + (pick.kind === "warning" ? "WARNING" : "NOTE") + "]\n> " + (target.selected || "Add a note").replaceAll("\n", "\n> "), true); break;
+      default: setPoint(target); return;
+    }
+    v.focus();
+  };
+  useEffect(() => {
+    if (view) view.dispatch({ effects: mode.current.reconfigure(visual ? visualProjection((pick) => open(view, pick)) : []) });
+  }, [visual, view]);
+  const visualRef = useRef(visual);
+  visualRef.current = visual;
   const vocabRef = useRef(vocab);
   vocabRef.current = vocab;
   const host = useRef<HTMLDivElement>(null);
@@ -121,15 +147,30 @@ export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, 
       state: EditorState.create({
         doc: ytext.toString(),
         extensions: [
-          keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { save.current?.(); return true; } }, { key: "Mod-Alt-a", preventDefault: true, run: toggleAside }, ...yUndoManagerKeymap, ...defaultKeymap]),
-          markdown(),
+          mode.current.of([]),
+          keymap.of([
+            { key: "Mod-b", run: (v) => { v.dispatch(toggleInline(v.state, "**")); return true; } },
+            { key: "Mod-i", run: (v) => { v.dispatch(toggleInline(v.state, "*")); return true; } },
+            { key: "Mod-k", run: (v) => { open(v, { kind: "link" }); return true; } },
+            { key: "Mod-s", preventDefault: true, run: () => { save.current?.(); return true; } }, { key: "Mod-Alt-a", preventDefault: true, run: toggleAside }, ...yUndoManagerKeymap, ...defaultKeymap]),
+          markdown({ base: markdownLanguage }),
           syntaxHighlighting(highlight),
           EditorView.lineWrapping,
-          placeholderExt("Write the page in Markdown. ## headings make sections."),
+          placeholderExt("Start writing…"),
           EditorView.contentAttributes.of({ "aria-label": label, "aria-multiline": "true" }),
           theme,
           EditorView.domEventHandlers({
-            paste: (e, view) => { if (!take(view, e.clipboardData, true)) return false; e.preventDefault(); return true; },
+            paste: (e, view) => {
+              if (take(view, e.clipboardData, true)) { e.preventDefault(); return true; }
+              if (!visualRef.current) return false;
+              const text = e.clipboardData?.getData("text/plain") ?? "";
+              const table = pastedGrid(text);
+              if (table) insertionPoint(view, { kind: "table" }).apply(table, true);
+              else if (issueKey(text.trim())) open(view, { kind: "issue", url: text.trim() });
+              else return false;
+              e.preventDefault();
+              return true;
+            },
             dragover: (e) => { if (context.current && e.dataTransfer?.types.includes("Files")) { e.preventDefault(); return true; } return false; },
             drop: (e, view) => {
               if (!context.current || !imageFiles(e.dataTransfer).length) return false;
@@ -149,13 +190,16 @@ export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, 
     const onToggle = () => toggleAside(v);
     window.addEventListener(TOGGLE_ASIDE_EVENT, onToggle);
     made = v;
+    setView(v);
     viewCb.current?.(v);
     return () => { viewCb.current?.(null); window.removeEventListener(TOGGLE_ASIDE_EVENT, onToggle); v.destroy(); undoManager.destroy(); };
   }, [ytext, awareness]);
 
   return (
     <>
-      <div className="wiki-source" ref={host} />
+      {view && <Toolbar view={view} open={(pick) => open(view, pick)} />}
+      <div className={visual ? "wiki-source wr-visual" : "wiki-source"} ref={host} />
+      {point && view && <InsertDialog view={view} page={page} space={space} point={point} vocab={vocab} onClose={() => setPoint(undefined)} />}
       {uploading && <div className="wiki-upload small" role="status">{uploading}</div>}
     </>
   );

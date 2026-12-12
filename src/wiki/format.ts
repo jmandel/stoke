@@ -1,0 +1,94 @@
+// Commands used by both the visual toolbar and keyboard shortcuts. These are
+// ordinary text transactions, so another tab can edit the same draft in source.
+import type { EditorState, TransactionSpec } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import { ySyncFacet } from "y-codemirror.next";
+import { jiraTarget } from "../port/links";
+import type { Pick, Picker } from "./visual";
+
+export function toggleInline(state: EditorState, mark: string): TransactionSpec {
+  let { from, to } = state.selection.main;
+  const text = state.sliceDoc(from, to);
+  if (text.trim()) {
+    from += text.length - text.trimStart().length;
+    to -= text.length - text.trimEnd().length;
+  }
+  const n = mark.length;
+  const around = from >= n && state.sliceDoc(from - n, from) === mark && state.sliceDoc(to, to + n) === mark;
+  if (!around && to - from > n * 2 && text.trim().startsWith(mark) && text.trim().endsWith(mark)) {
+    from += n;
+    to -= n;
+  } else if (!around) {
+    const placeholder = from === to ? "text" : "";
+    return {
+      changes: [{ from, insert: mark + placeholder }, { from: to, insert: mark }],
+      selection: { anchor: from + n, head: to + n + placeholder.length },
+      userEvent: "input.format",
+    };
+  }
+  return {
+    changes: [{ from: from - n, to: from }, { from: to, to: to + n }],
+    selection: { anchor: from - n, head: to - n }, userEvent: "input.format",
+  };
+}
+
+export function lineStyle(state: EditorState, prefix: string): TransactionSpec {
+  const { doc, selection: { main: { from, to } } } = state;
+  const start = doc.lineAt(from).number, end = doc.lineAt(to > from ? to - 1 : to).number;
+  const changes = [];
+  for (let i = start; i <= end; i++) {
+    const line = doc.line(i);
+    const indent = /^\s*/.exec(line.text)![0];
+    const at = line.from + indent.length;
+    if (prefix === "indent" || prefix === "outdent") {
+      if (prefix === "indent") changes.push({ from: line.from, insert: "  " });
+      else changes.push({ from: line.from, to: line.from + Math.min(2, indent.length) });
+      continue;
+    }
+    const before = /^(?:#{1,6} |(?:[-*+]|\d+\.) (?:\[[ xX]\] )?|> )/.exec(line.text.slice(indent.length))?.[0] ?? "";
+    const value = prefix === "1. " ? (i - start + 1) + ". " : prefix;
+    changes.push({ from: at, to: at + before.length, insert: value });
+  }
+  const spec = state.changes(changes);
+  return {
+    changes: spec, selection: { anchor: spec.mapPos(from, 1), head: spec.mapPos(to, 1) },
+    userEvent: "input.format",
+  };
+}
+
+export function insertBlock(markdown: string, before: string, after: string) {
+  const gap = (s: string) => s === "" || s.endsWith("\n\n") ? "" : s.endsWith("\n") ? "\n" : "\n\n";
+  return gap(before) + markdown + (after === "" ? "\n\n" : gap(after.slice(0, 2).split("").reverse().join("")));
+}
+
+export function issueKey(url: string) {
+  const jira = jiraTarget(url);
+  if (jira && "key" in jira) return jira.key;
+  return /^(?:https?:\/\/[^\s/]+)?\/browse\/([A-Z][A-Z0-9_]+-\d+)\b/.exec(url)?.[1];
+}
+
+/** A dialog may stay open while other people edit. Follow positions using Yjs.
+ * Never replace a block that another writer modified after the dialog opened. */
+export function insertionPoint(view: EditorView, pick: Pick) {
+  const { state } = view;
+  const from = pick.from ?? state.selection.main.from;
+  const to = pick.from == null ? state.selection.main.to : from + (pick.source?.length ?? 0);
+  const selected = state.sliceDoc(from, to);
+  const sync = state.facet(ySyncFacet);
+  const anchor = sync.toYPos(from, 1);
+  const head = to === from ? anchor : sync.toYPos(to, -1);
+  return {
+    ...pick, kind: pick.kind as Picker, selected,
+    apply(text: string, block = false) {
+      const a = sync.fromYPos(anchor).pos, b = sync.fromYPos(head).pos;
+      const s = view.state;
+      if (b < a || s.sliceDoc(a, b) !== selected) return false;
+      const insert = block && pick.from == null
+        ? insertBlock(text, s.sliceDoc(Math.max(0, a - 2), a), s.sliceDoc(b, b + 2))
+        : text;
+      view.dispatch({ changes: { from: a, to: b, insert }, selection: { anchor: a + insert.length }, scrollIntoView: true, userEvent: "input.insert" });
+      return true;
+    },
+  };
+}
+export type InsertionPoint = ReturnType<typeof insertionPoint>;

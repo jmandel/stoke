@@ -1,0 +1,79 @@
+/* The source and visual surfaces share the editor, its scrolling viewport and
+   native selection. Only the projection and the controls above it differ. */
+.wiki-edit .wiki-split.show-write { max-width: none; }
+.wiki-edit .wiki-pane-source { display: flex; flex-direction: column; }
+.wiki-edit .wiki-source { flex: 1; min-height: 0; }
+.wiki-edit .wiki-source .cm-editor { border-top-left-radius: 0; border-top-right-radius: 0; }
+.wr-tools {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 6px;
+  background: var(--bg-sunken); border: 1px solid var(--border-strong); border-bottom: 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+.wr-tools button, .wr-tools select, .wr-grid-tools button {
+  padding: 5px 7px; min-width: 30px; height: 30px; background: none; color: var(--text-subtle);
+  display: inline-flex; align-items: center; justify-content: center; border: none;
+  font: inherit; border-radius: 4px; cursor: pointer;
+}
+.wr-tools select { max-width: 126px; font-size: 13px; padding: 0 3px; }
+.wr-tools option, .wr-tools optgroup { background: var(--bg); color: var(--text); }
+.wr-tools button:hover, .wr-tools select:hover, .wr-grid-tools button:enabled:hover { background: var(--bg-hover); color: var(--text); }
+.wr-tools b, .wr-tools s { font-size: 16px; }
+.wr-tools i:not(.wr-sep) { font: bold italic 18px Georgia, serif; }
+.wr-tools .wr-sep { border-left: 1px solid var(--border-strong); height: 20px; margin: 0 4px; }
+.wr-visual .cm-content { margin: 0 auto; padding: 26px clamp(4px, 3vw, 40px) 90px; max-width: 960px; width: 100%; }
+.wr-visual .cm-line { font-size: 16px; line-height: 1.6; }
+.wr-visual .cm-line.wr-heading { font-weight: 650; line-height: 1.4; color: var(--text); letter-spacing: -.02em; }
+.wr-visual .wr-heading > span { font-size: inherit; }
+.wr-visual .wr-h1 { font-size: 28px; }
+.wr-visual .wr-h2 { font-size: 22px; }
+.wr-visual .wr-h3 { font-size: 18px; }
+.wr-visual .wr-quote { border-left: 3px solid var(--blue-border); background: var(--blue-subtle); }
+.wr-visual .wr-alert { color: var(--blue-strong); font-size: 12px; font-weight: 700; }
+.wr-visual .wr-bullet { padding-left: 5px; font-weight: 700; }
+.wr-visual .wr-bold { font-weight: 700; }
+.wr-visual .wr-italic { font-style: italic; }
+.wr-visual .wr-strike { text-decoration: line-through; }
+.wr-visual .wr-link { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
+.wr-visual .wr-rule { display: inline-block; width: 99%; vertical-align: middle; border-bottom: 2px solid var(--border); }
+.wr-visual .wr-code, .wr-visual .wr-inline-code, .wr-visual .wr-literal {
+  font-family: ui-monospace, monospace; font-size: 14px; background: var(--bg-neutral);
+}
+.wr-visual .wr-literal, .wr-visual .wr-preserved { color: var(--text-subtle); background: var(--orange-subtle); }
+.wr-visual input[type=checkbox] { width: 16px; height: 16px; margin: 0 3px; vertical-align: middle; accent-color: var(--blue); cursor: pointer; }
+.wr-block {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; padding: 12px 16px; margin: 0 12px;
+  font: inherit; text-align: left; border: 1px solid var(--blue-border); border-radius: var(--radius-lg);
+  background: var(--blue-subtle); color: var(--blue-strong); cursor: pointer; width: calc(100% - 24px);
+}
+.wr-block span { font-size: 14px; overflow-wrap: anywhere; color: var(--text-subtle); }
+.wr-block small { margin-left: auto; font-weight: 600; }
+.wr-block:hover { border-color: var(--blue); }
+.wr-block.wr-image { display: inline-flex; margin: 0; width: auto; max-width: 100%; background: var(--bg); padding: 6px; }
+.wr-block img, .wr-image-preview { max-width: 100%; max-height: 300px; object-fit: contain; }
+.wr-grid { overflow: auto; max-width: 100%; padding: 0 12px; }
+.wr-grid-tools { display: flex; align-items: center; gap: 2px; font-size: 12px; color: var(--text-subtlest); }
+.wr-grid-tools span { padding-right: 8px; white-space: nowrap; }
+.wr-grid-tools button { white-space: nowrap; }
+.wr-grid-tools button:disabled { opacity: .4; cursor: default; }
+.wr-grid table { table-layout: fixed; border-collapse: collapse; width: 100%; }
+.wr-grid td, .wr-grid th { border: 1px solid var(--border-strong); padding: 0; min-width: 120px; vertical-align: top; }
+.wr-grid th { background: var(--bg-sunken); }
+.wr-grid textarea {
+  display: block; width: 100%; field-sizing: content; color: inherit; padding: 8px 10px;
+  font: inherit; font-size: 14px; border: none; background: transparent;
+  resize: vertical; min-height: 38px; max-height: 180px; line-height: 1.45;
+}
+.wr-grid textarea:focus { outline: 2px solid var(--blue); outline-offset: -1px; }
+.wr-dialog form { display: flex; flex-direction: column; overflow: hidden; }
+.wr-dialog .stack { gap: 14px; }
+.wr-dialog label .input { margin-top: 5px; display: block; width: 100%; }
+.wr-dialog .row > .input { width: auto; min-width: 0; }
+.wr-dialog .btn-subtle { text-align: left; justify-content: flex-start; }
+.wr-dialog .error-text { overflow-wrap: anywhere; }
+.wr-dialog .modal-foot { flex-wrap: wrap; }
+@media (max-width: 700px) {
+  .wr-tools { flex-wrap: nowrap; overflow-x: auto; }
+  .wr-tools select { flex: none; }
+  .wr-visual .cm-content { padding: 16px 0 64px; }
+  .wr-tools .wr-sep { display: none; }
+}
