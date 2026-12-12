@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { convertStorage, labelsToProperties, pageGrade, cleanKey, votesFromView, type ConvertContext } from "./confluence";
+import { convertStorage, labelsToProperties, pageGrade, cleanKey, votesFromView, shortcutsFromExport, type ConvertContext } from "./confluence";
 import { markdownToSections } from "../wiki/model";
 import { propLines } from "../blocks/properties";
 import { embedsOf, transclusionsOf, pageLinksOf, mentionsOf } from "../blocks/model";
@@ -163,13 +163,55 @@ describe("macros", () => {
     expect(md(macro("note", {}, "<p>careful</p>"))).toBe("> [!WARNING]\n>\n> careful");
     expect(md(macro("warning", {}, "<p>danger</p>"))).toBe("> [!CAUTION]\n>\n> danger");
     expect(md(macro("panel", { title: "Box" }, "<p>in a box</p>"))).toBe("> **Box**\n>\n> in a box");
+    // A live list in a panel follows it (a list inside a quote would be a code block).
+    expect(md(macro("panel", { title: "Recent" }, `<p>${macro("recently-updated", { max: "5" })}</p>`))).toBe("> **Recent**\n\n```pages\nin this space\nORDER BY updated DESC\nlimit 5\nshow title, published by, updated\n```");
+    expect(md(macro("info", {}, macro("children")))).toBe("```pages\nunder this page\nshow title\n```");
   });
-  test("toc dropped (automatic outline); expand shown open; layouts linear", () => {
+  test("toc dropped (automatic outline); expand shown open", () => {
     expect(md(macro("toc") + "<p>x</p>")).toBe("x");
     expect(md(macro("expand", { title: "More" }, "<p>hidden</p>"))).toBe("**More**\n\nhidden");
-    const lay = "<ac:layout><ac:layout-section ac:type=\"two_equal\"><ac:layout-cell><p>left</p></ac:layout-cell><ac:layout-cell><p>right</p></ac:layout-cell></ac:layout-section></ac:layout>";
-    expect(md(lay)).toBe("left\n\nright");
-    expect(notes(lay)[0]).toMatchObject({ what: "layout:columns", grade: "approximate" });
+  });
+  const section = (type: string, ...cells: string[]) => `<ac:layout-section ac:type="${type}">${cells.map((c) => `<ac:layout-cell>${c}</ac:layout-cell>`).join("")}</ac:layout-section>`;
+  test("layouts -> the wider column stays, the other becomes {aside} sections after the rest of the page", () => {
+    const two = `<ac:layout>${section("single", "<h1>Top</h1>")}${section("two_equal", "<p>left</p>", "<h1>Side</h1><p>right</p>")}${section("single", "<p>after</p>")}${section("two_equal", "<p><br /></p>", "<p><br /></p>")}</ac:layout>`;
+    const out = md(two);
+    expect(out).toBe("## Top\n\nleft\n\nafter\n\n## Side {aside}\n\nright");
+    expect(notes(two).find((n) => n.what === "layout:columns")).toMatchObject({ grade: "exact" });
+    const secs = markdownToSections(out);
+    expect(secs.map((x) => [x.title, x.display])).toEqual([["Top", undefined], ["Side", "aside"]]);
+    // The wide cell stays: the right of a left sidebar. A column without a heading gets its bold line, a panel's title, or "More".
+    expect(md(`<ac:layout>${section("two_left_sidebar", "<p><strong>Links</strong></p><p>nav</p>", "<p>body</p>")}</ac:layout>`)).toBe("body\n\n## Links {aside}\n\nnav");
+    expect(md(`<ac:layout>${section("two_right_sidebar", "<p>body</p>", macro("panel", { title: "Meetings" }, "<p>Mondays</p>"))}</ac:layout>`)).toBe("body\n\n## Meetings {aside}\n\n> Mondays");
+    expect(md(`<ac:layout>${section("two_right_sidebar", "<p>body</p>", "<p>side</p>")}</ac:layout>`)).toBe("body\n\n## More {aside}\n\nside");
+    // A panel holding only a live list: its title names the section.
+    expect(md(`<ac:layout>${section("two_right_sidebar", "<p>body</p>", macro("panel", { title: "Recent" }, `<p>${macro("recently-updated", { max: "3" })}</p>`))}</ac:layout>`)).toBe("body\n\n## Recent {aside}\n\n```pages\nin this space\nORDER BY updated DESC\nlimit 3\nshow title, published by, updated\n```");
+    // Three columns: the first stays, the others go aside (approximate).
+    const three = `<ac:layout>${section("three_with_sidebars", "<p>a</p>", "<h2>B</h2><p>b</p>", "<p>c</p>")}</ac:layout>`;
+    expect(md(three)).toBe("a\n\n## B {aside}\n\nb\n\n## More {aside}\n\nc");
+    expect(notes(three).find((n) => n.what === "layout:columns")).toMatchObject({ grade: "approximate" });
+    // Decoration (equal columns of buttons, links or panels) and an empty side column stay linear.
+    const buttons = `<ac:layout>${section("three_equal", `<p>${macro("auibutton", { title: "A", url: "https://a.example" })}</p>`, `<p><a href="https://b.example">B</a></p>`, macro("panel", { title: "C" }, "<p>c</p>"))}</ac:layout>`;
+    expect(md(buttons)).not.toContain("{aside}");
+    expect(notes(buttons).some((n) => n.what === "layout:decorative")).toBe(true);
+    expect(md(`<ac:layout>${section("two_equal", "<p>only</p>", "<p><br /></p>")}</ac:layout>`)).toBe("only");
+  });
+  test("section/column macros -> the same; the widest column stays; nested layouts and table cells stay in order", () => {
+    const cols = macro("section", {}, macro("column", { width: "30%" }, "<h1>Narrow</h1><p>n</p>") + macro("column", { width: "70%" }, "<p>wide</p>"));
+    expect(md(cols)).toBe("wide\n\n## Narrow {aside}\n\nn");
+    const inner = macro("section", {}, macro("column", {}, "<p>x</p>") + macro("column", {}, "<p>y</p>"));
+    expect(md(`<ac:layout>${section("two_equal", inner, "<p>side</p>")}</ac:layout>`)).toBe("x\n\ny\n\n## More {aside}\n\nside");
+    expect(md(`<table><tbody><tr><th>h</th></tr><tr><td>${inner}</td></tr></tbody></table>`)).toBe("| h |\n| --- |\n| x<br>y |");
+  });
+  test("recently-updated -> a pages list, newest first, with who and when, limited", () => {
+    const out = md(`<p>${macro("recently-updated", { types: "page, comment", max: "10", hideHeading: "true" })}</p>`);
+    expect(out).toBe("```pages\nin this space\nORDER BY updated DESC\nlimit 10\nshow title, published by, updated\n```");
+    expect(embedsOf(out)[0]).toMatchObject({ kind: "pages", limit: 10, order: "ORDER BY updated DESC", show: ["title", "published by", "updated"] });
+    expect(notes(macro("recently-updated", { types: "page, comment" }))[0]).toMatchObject({ grade: "approximate" });
+    expect(md(macro("recently-updated", { spaces: "FMG", labels: "minutes" }))).toBe("```pages\nspace = FMG\nLabels ~ \"minutes\"\nORDER BY updated DESC\nlimit 15\nshow title, published by, updated\n```");
+  });
+  test("profile macros -> mentions (the renderer shows avatar and name); deeper headings keep their links", () => {
+    const p = (k: string, after = "") => `<p>${macro("profile", {}, "").replace("</ac:structured-macro>", `<ac:parameter ac:name="user"><ri:user ri:userkey="${k}" /></ac:parameter></ac:structured-macro>`)}${after}</p>`;
+    expect(md(`<h1>Co-Chairs</h1>${p("k-josh")}${p("k-josh", " (interim)")}<h2><a href="https://example.org/l">Sign up</a></h2>`)).toBe("## Co-Chairs\n\n@jmandel\n\n@jmandel (interim)\n\n### [Sign up](https://example.org/l)");
   });
   test("task lists -> action items when they name a person", () => {
     const x = '<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><ac:link><ri:user ri:userkey="k-josh" /></ac:link> send the notes <time datetime="2027-01-07" /></ac:task-body></ac:task><ac:task><ac:task-id>2</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>book room</ac:task-body></ac:task></ac:task-list>';
@@ -263,5 +305,29 @@ describe("page level", () => {
   });
   test("pageLinksOf finds the converted links", () => {
     expect(pageLinksOf(md('<p><ac:link><ri:page ri:content-title="Track A" /></ac:link></p>')).map((l) => l.page)).toEqual(["Track A"]);
+  });
+});
+
+describe("space shortcuts", () => {
+  const ctxS = { page: (id: string, title?: string) => (id === "42" || title === "WGM Agenda" ? "/pages/cf-42" : undefined), space: (k: string) => (k === "FHIR" ? "FHIR" : undefined) };
+  test("pinned pages, spaces and external links, in position order; hidden links and web items left out", () => {
+    const answer = { "/rest/ia/1.0/link?spaceKey=FHIRI": [
+      { id: 3, title: "HL7", url: "https://www.hl7.org", position: 1, type: "EXTERNAL_LINK" },
+      { id: 1, title: "FHIR Infrastructure WGM Agenda", url: "/display/FHIRI/WGM+Agenda", position: 0, type: "PINNED_PAGE", resourceId: 42 },
+      { id: 4, title: "FHIR-I on Wiki", url: "/display/FHIR", position: 2, type: "EXTERNAL_LINK" },
+      { id: 5, title: "Old", url: "https://old.example", position: 3, hidden: true },
+      { id: 6, title: "Pages", url: "/collector/pages.action?key=FHIRI", position: 4, type: "WEB_ITEM", webItemKey: "spacebar-pages" },
+      { id: 7, title: "Meeting notes", url: "/display/FHIRI/Meeting+notes", position: 5, type: "PINNED_PAGE", resourceId: 99 },
+    ], "/rest/ia/1.0/space?spaceKey=FHIRI": { error: "HTTP 404" } };
+    expect(shortcutsFromExport(answer, ctxS)).toEqual([
+      { title: "FHIR Infrastructure WGM Agenda", url: "/pages/cf-42" },
+      { title: "HL7", url: "https://www.hl7.org" },
+      { title: "FHIR-I on Wiki", url: "/s/FHIR" },
+      { title: "Meeting notes", url: "https://confluence.hl7.org/display/FHIRI/Meeting+notes" },
+    ]);
+  });
+  test("the sidebar context's quickLinks when the link listing failed; nothing when neither has links", () => {
+    expect(shortcutsFromExport({ a: { error: "x" }, b: { quickLinks: [{ title: "Zulip", url: "https://chat.fhir.org" }] } }, ctxS)).toEqual([{ title: "Zulip", url: "https://chat.fhir.org" }]);
+    expect(shortcutsFromExport({ a: { error: "x" } }, ctxS)).toEqual([]);
   });
 });

@@ -147,7 +147,9 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   if (top < 6 && counts[top - 1] <= 2 && counts[top] >= 2 * counts[top - 1] + 1) top++;
   const level = (n: number) => Math.min(6, Math.max(2, n - top + 2));
 
-  let inCell = 0, inHeading = 0, inTask = 0;
+  let inCell = 0, inHeading = 0, inTask = 0, inLayout = 0;
+  /** Side-column sections from layouts, written after the rest of the page. */
+  const asides: string[] = [];
   /** Live lists found inside a list item, written after the list (see list()). */
   const hoisted: string[] = [];
   let styleNoted = false;
@@ -381,20 +383,15 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   function blockNode(el: Element): string[] {
     switch (el.name) {
       case "p": case "div": case "center": case "section": case "ac:layout-cell": return flow(kids(el));
-      case "ac:layout": {
-        const sections = kidEls(el, "ac:layout-section");
-        const multi = sections.filter((s) => kidEls(s, "ac:layout-cell").length > 1).length;
-        if (multi) note("layout:columns", "approximate", `${multi} multi-column sections linearised`);
-        return sections.flatMap((s) => kidEls(s, "ac:layout-cell").flatMap((c) => flow(kids(c))));
-      }
-      case "ac:layout-section": return kidEls(el, "ac:layout-cell").flatMap((c) => flow(kids(c)));
+      case "ac:layout": return kidEls(el, "ac:layout-section").flatMap(layoutSection);
+      case "ac:layout-section": return layoutSection(el);
       case "h1": case "h2": case "h3": case "h4": case "h5": case "h6": {
         inHeading++;
         let text = inline(kids(el)).replace(/\s+/g, " ").trim();
         inHeading--;
         if (!text) return [];
-        // A section title is plain text in Stoke (the outline, links to #Section): links keep their label.
-        if (/(?<!!)\[[^\]]*\]\(|(?<!!)\[\[/.test(text)) { note("heading:link", "approximate"); text = text.replace(/(?<![!\\])\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/(?<!!)\[\[([^\]]*)\]\]/g, "$1"); }
+        // A section title (##) is plain text in Stoke (the outline, links to #Section): links keep their label. Deeper headings keep their links.
+        if (!inCell && level(Number(el.name[1])) === 2 && /(?<!!)\[[^\]]*\]\(|(?<!!)\[\[/.test(text)) { note("heading:link", "approximate"); text = text.replace(/(?<![!\\])\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/(?<!!)\[\[([^\]]*)\]\]/g, "$1"); }
         if (/^\*\*[^*]+\*\*$/.test(text)) text = text.slice(2, -2);
         if (inCell) return [`**${text}**`];
         const n = level(Number(el.name[1]));
@@ -452,6 +449,58 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
       if (inCell) note("task:in-table-cell", "lossy");
       return `- [${done ? "x" : " "}] ${first.replace(/\n/g, " ")}${rest.length ? "\n" + indent(rest.join("\n\n"), "  ") : ""}`;
     }).join("\n");
+  }
+
+  // ----- layouts -----
+  /**
+   * Confluence page layouts (ac:layout-section with two or three ac:layout-cell) and section/column
+   * macros: Stoke has one side column, made of `## Title {aside}` sections. The wider column stays in
+   * the page (the right of two_left_sidebar, the widest column macro, else the first); the other
+   * columns become aside sections, written after the rest of the page (so later text never falls into
+   * one; readers see them beside the main column, or after it on phones). An aside column that does
+   * not start with a section heading gets one: its first bold line or panel title, else "More". Three
+   * or more columns: the first stays, the rest go aside (approximate). Linear, as before: equal columns
+   * of only buttons, links, images or panels (decoration), one column with content, anything in a
+   * table cell, and a layout inside another.
+   */
+  function layoutSection(sec: Element): string[] {
+    const type = attr(sec, "ac:type") ?? "";
+    const cells = kidEls(sec, "ac:layout-cell");
+    return columns(cells.map((c) => () => flow(kids(c))), type === "two_left_sidebar" ? 1 : 0, /equal/.test(type), `layout ${type || "section"}`);
+  }
+  /** A block that only decorates: a panel or callout, or a line of links, buttons or images. */
+  const decorative = (b: string) => /^>/.test(b) || !b.replace(/!?\[[^\]]*\]\([^)]*\)|\[\[[^\]]*\]\]|https?:\/\/\S+|\*\*|[\s·|,•-]/g, "");
+  /** Columns (each converted when called): the main one stays, the others are queued as aside sections. */
+  function columns(cols: (() => string[])[], mainAt: number, equal: boolean, what: string): string[] {
+    if (cols.length < 2 || inCell || inLayout) {
+      if (cols.length > 1) note("layout:columns-nested", "approximate", `${what}: ${cols.length} columns in order (inside ${inCell ? "a table cell" : "another layout"})`);
+      inLayout++;
+      try { return cols.flatMap((c) => c()); } finally { inLayout--; }
+    }
+    inLayout++;
+    let parts: string[][];
+    try { parts = cols.map((c) => c()); } finally { inLayout--; }
+    const filled = parts.filter((x) => x.length);
+    if (filled.length < 2) return parts.flat();
+    if (equal && filled.every((x) => x.every(decorative))) { note("layout:decorative", "approximate", `${what}: ${parts.length} columns of buttons, links or panels, in order`); return parts.flat(); }
+    const at = parts.length > 2 ? 0 : Math.min(mainAt, parts.length - 1);
+    const side = parts.filter((x, i) => i !== at && x.length);
+    note("layout:columns", parts.length > 2 ? "approximate" : "exact", parts.length > 2 ? `${what}: ${parts.length} columns; the first in the page, the others in the side column` : what);
+    for (const col of side) asides.push(...asideSections(col));
+    return parts[at];
+  }
+  /** One column's blocks as `## … {aside}` sections. */
+  function asideSections(blocks: string[]): string[] {
+    const out = [...blocks];
+    if (!/^## /.test(out[0])) {
+      let title = "More";
+      const bold = /^\*\*([^*\n]+)\*\*$/.exec(out[0]) ?? /^#{3,6} (.+)$/.exec(out[0]);
+      const panel = /^> \*\*([^*\n]+)\*\*(?:\n>[ \t]*(?=\n|$))*(?:\n|$)/.exec(out[0]);
+      if (bold) { title = bold[1].trim(); out.shift(); }
+      else if (panel) { title = panel[1].trim(); out[0] = out[0].slice(panel[0].length); if (!out[0].replace(/[>\s]/g, "")) out.shift(); }
+      out.unshift(`## ${title}`);
+    }
+    return out.map((b) => (/^## /.test(b) ? `${b.replace(/\s+$/, "")} {aside}` : b));
   }
 
   // ----- tables -----
@@ -522,9 +571,12 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
         const body = rich(m);
         const head = kind ? [`[!${kind}]`] : [];
         if (title) head.push(`**${escapeText(title)}**`);
-        const all = [head.join("\n"), ...body].filter(Boolean).join("\n\n");
         if (inCell) return body;
-        return all ? [quote(all)] : [];
+        // A live list or a transclusion works only as a top-level block: it follows the quote.
+        const live = body.filter((b) => EMBED_FENCE.test(b) || /^!\[\[/.test(b));
+        const rest = body.filter((b) => !live.includes(b));
+        const all = rest.length || title || !live.length ? [head.join("\n"), ...rest].filter(Boolean).join("\n\n") : "";
+        return [...(all ? [quote(all)] : []), ...live];
       }
       case "expand": case "cloak": case "toggle-cloak": case "expand-ui": case "ui-expand": {
         note(`macro:${name}`, "approximate", "shown open");
@@ -549,8 +601,24 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
       case "pagetreesearch": case "livesearch": case "search": note(`macro:${name}`, "dropped", "site search"); return [];
       case "contentbylabel": return contentByLabel(m);
       case "recently-updated": {
-        note("macro:recently-updated", "approximate");
-        return [fence("in this space\nORDER BY updated DESC\nshow title, updated, published by", "pages")];
+        // The newest pages first, each with who last edited it and when (Composition.date and its
+        // attester: for a ported page, the last edit and editor at the source).
+        const max = Math.max(1, Math.min(100, Number(param(m, "max")) || 15));
+        const sp = (param(m, "spaces") ?? param(m, "space") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+        const lost: string[] = [];
+        const lines: string[] = [];
+        if (!sp.length || sp.every((k) => k === "@self" || k === ctx.spaceKey)) lines.push("in this space");
+        else if (!sp.includes("@all")) {
+          const ks = sp.map((k) => (k === "@self" ? ctx.spaceKey && ctx.space?.(ctx.spaceKey) : ctx.space?.(k)));
+          if (ks.every(Boolean)) lines.push(ks.length > 1 ? `space in (${ks.join(", ")})` : `space = ${ks[0]}`);
+          else { lines.push("in this space"); lost.push(`spaces ${sp.join(", ")}`); }
+        }
+        const labels = (param(m, "labels") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+        if (labels.length) lines.push(labels.length > 1 ? `(${labels.map((l) => `Labels ~ "${l}"`).join(" OR ")})` : `Labels ~ "${labels[0]}"`);
+        const types = (param(m, "types") ?? "page").split(",").map((x) => x.trim()).filter((x) => x && x !== "page");
+        if (types.length) lost.push(`${types.join(", ")} (pages only)`);
+        note("macro:recently-updated", lost.length ? "approximate" : "exact", lost.length ? `not carried over: ${lost.join("; ")}` : undefined);
+        return [fence([...lines, "ORDER BY updated DESC", `limit ${max}`, "show title, published by, updated"].join("\n"), "pages")];
       }
       case "include": case "excerpt-include": case "include-page": {
         const pg = [...params(m).values()].map((x) => descendants(x, "ri:page")[0]).find(Boolean);
@@ -614,9 +682,24 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
         note(`macro:${name}`, url ? "lossy" : "dropped", url ? "link kept" : "embedded HTML");
         return url ? [`Embedded content: ${url}`] : [];
       }
-      case "section": case "column": case "div": case "roundrect": case "content-slider": case "content-block": case "navitabs": case "aui-tabs": case "localtabgroup": case "localtab": case "table-filter": case "table-plus": case "table-chart": case "table-excerpt": case "table-transformer": case "pivot-table": case "center": case "align": case "span": case "show-if": case "hide-if": case "cloak-zone": {
-        note(`macro:${name}`, name === "section" || name === "column" ? "approximate" : "approximate", "contents kept, control or styling dropped");
-        return [...(title && !["section", "column"].includes(name) ? [`**${escapeText(title)}**`] : []), ...rich(m)];
+      case "section": {
+        // Column macros side by side: Stoke's two-column section. The widest column (by its width
+        // parameter: a percentage, or pixels; a column without one takes the rest) is the main one.
+        const body = child(m, "ac:rich-text-body");
+        const isCol = (c: ChildNode) => isEl(c) && c.name === "ac:structured-macro" && attr(c, "ac:name") === "column";
+        const cols = body ? kids(body).filter(isCol) as Element[] : [];
+        if (cols.length < 2) { note("macro:section", "approximate", "contents kept"); return rich(m); }
+        const width = (c: Element) => { const w = param(c, "width") ?? ""; const n = parseFloat(w); return !w || !Number.isFinite(n) ? Infinity : /%/.test(w) ? n * 10 : n; };
+        let at = 0;
+        cols.forEach((c, i) => { if (width(c) > width(cols[at])) at = i; });
+        const before = kids(body!).filter((c) => !isCol(c));
+        note("macro:section", "exact", "columns");
+        const widths = cols.map((c) => param(c, "width") ?? "");
+        return [...flow(before), ...columns(cols.map((c) => () => rich(c)), at, widths.every((w) => w === widths[0]), "section/column macros")];
+      }
+      case "column": case "div": case "roundrect": case "content-slider": case "content-block": case "navitabs": case "aui-tabs": case "localtabgroup": case "localtab": case "table-filter": case "table-plus": case "table-chart": case "table-excerpt": case "table-transformer": case "pivot-table": case "center": case "align": case "span": case "show-if": case "hide-if": case "cloak-zone": {
+        note(`macro:${name}`, "approximate", "contents kept, control or styling dropped");
+        return [...(title && name !== "column" ? [`**${escapeText(title)}**`] : []), ...rich(m)];
       }
       case "contributors": case "contributors-summary": case "page-info": case "listlabels": case "popular-labels": case "related-labels": case "blog-posts": case "userlister": case "calendar": case "team-calendar": case "chart": case "spaces": case "space-details": case "favpages": case "sql": case "sql-query": case "csv": case "json-table": case "network": case "lucidchart": case "tasks-report-macro": case "decisionreport": case "profile-picture": case "global-reports": case "index": case "space-attachments": case "recently-used-labels": case "change-history": {
         if (name === "tasks-report-macro") return tasksReport(m);
@@ -778,7 +861,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     return fb ? flow(kids(fb)) : [];
   }
 
-  let blocks = flow(kids(root));
+  let blocks = [...flow(kids(root)), ...asides];
   let markdown = blocks.join("\n\n").replace(/\n{3,}/g, "\n\n").trim();
   markdown = markdown ? markdown + "\n" : "";
   return { markdown, properties, notes };
@@ -824,6 +907,40 @@ export function labelsToProperties(labels: string[]): { properties: { key: strin
   return { properties: [...props].map(([key, v]) => ({ key, value: v.join(", ") })), rest, conflicts };
 }
 
+/** Navigation and chrome Stoke provides itself: dropping these loses no content, so they don't make a page lossy. */
+export const BENIGN_DROPS = new Set(["macro:create-from-template", "macro:pagetreesearch", "macro:livesearch", "macro:contributors", "macro:contributors-summary", "macro:page-info", "macro:listlabels", "macro:popular-labels", "macro:anchor", "macro:change-history", "macro:search", "macro:recently-used-labels", "macro:related-labels", "macro:space-details", "macro:index"]);
+/** A page's grade for the report: a benign drop counts as approximate, any other drop as lossy. */
+export const pageLevelGrade = (notes: PortNote[]) => pageGrade(notes.map((n) => (n.grade === "dropped" && BENIGN_DROPS.has(n.what) ? { ...n, grade: "approximate" as Grade } : n.grade === "dropped" ? { ...n, grade: "lossy" as Grade } : n)));
+/** The notes that are not exact, counted: "macro:jira ×19 (approximate); …". */
+export function summarizeNotes(notes: PortNote[]): string {
+  const m = new Map<string, { grade: Grade; n: number }>();
+  for (const n of notes) if (n.grade !== "exact") { const k = `${n.what}|${n.grade}`; m.set(k, { grade: n.grade, n: (m.get(k)?.n ?? 0) + 1 }); }
+  return [...m].map(([k, v]) => `${k.split("|")[0]}${v.n > 1 ? ` ×${v.n}` : ""} (${v.grade})`).join("; ");
+}
+/**
+ * A ported page's whole Markdown (scripts/port-confluence.ts and scripts/migrate-ported-pages.ts write
+ * the same): the opening hint (where it came from, the version and its last editor, the grade and its
+ * notes), the converted body, then `## Properties` from `details` macros and labels.
+ */
+export function portedPageMarkdown(p: any, out: Converted, confluenceBase = CONFLUENCE): { markdown: string; grade: Grade; notes: PortNote[]; labels: string[]; url: string } {
+  const labels: string[] = (p.metadata?.labels?.results ?? []).map((l: any) => l.name);
+  const lp = labelsToProperties(labels);
+  const notes = [...out.notes];
+  if (lp.properties.length) notes.push({ what: "label:state-to-property", grade: "exact", detail: lp.properties.map((x) => `${x.key}: ${x.value}`).join(", ") });
+  if (lp.conflicts.length) notes.push({ what: "label:conflicting-state", grade: "approximate", detail: lp.conflicts.join("; ") });
+  if (lp.rest.length) notes.push({ what: "label:kept-as-property", grade: "approximate" });
+  const grade = pageLevelGrade(notes);
+  const url = `${confluenceBase}/spaces/${p.space.key}/pages/${p.id}`;
+  const lastEdited = p.version?.when;
+  const props = [...out.properties];
+  for (const x of lp.properties) if (!props.some((y) => y.key.toLowerCase() === x.key.toLowerCase())) props.push(x);
+  if (lp.rest.length) props.push({ key: "Labels", value: lp.rest.join(", ") });
+  const summary = summarizeNotes(notes);
+  const hint = `<!-- Ported from Confluence ${url} (version ${p.version?.number ?? "?"}, last edited by ${(p.version?.by?.displayName ?? "unknown").replace(/--/g, "–")} on ${(lastEdited ?? "").slice(0, 10)}). Port: ${grade}${summary ? `: ${summary.replace(/--/g, "–").slice(0, 900)}` : ""} -->`;
+  const markdown = [hint, out.markdown.trim(), props.length ? "## Properties" : "", props.map((x) => `- ${x.key}: ${x.value}`).join("\n")].filter(Boolean).join("\n\n") + "\n";
+  return { markdown, grade, notes, labels, url };
+}
+
 /** Grade of a page: the worst grade among its notes ("exact" with no notes). */
 export function pageGrade(notes: PortNote[]): Grade {
   let g = 0;
@@ -862,6 +979,51 @@ export function votesFromView(html: string): Map<string, VoteResult> {
       choices.push({ choice: text(tds[0]).replace(/\s+/g, " ").trim(), votes, voters });
     }
     if (title) out.set(title, { total: choices.reduce((a, c) => a + c.votes, 0), choices, comments });
+  }
+  return out;
+}
+
+// ---------- space shortcuts (the sidebar's links above the page tree) ----------
+/**
+ * A space's shortcuts from the export's shortcuts/<SPACE>.json: what Confluence's space IA plugin
+ * answered (GET /rest/ia/1.0/link: an array of links; or the sidebar context, whose `quickLinks` hold
+ * them). Pinned pages and external links, in position order; hidden links and the sidebar's own
+ * navigation (web items: Pages, Blog) are left out. A page Stoke has links to it there (`page`
+ * gives its Stoke path), a space Stoke has to the space, anything else to Confluence or the web.
+ */
+export function shortcutsFromExport(answer: unknown, ctx: { page?: (id: string, title?: string) => string | undefined; space?: (key: string) => string | undefined; confluenceBase?: string } = {}): { title: string; url: string }[] {
+  const base = ctx.confluenceBase ?? CONFLUENCE;
+  const looksLike = (x: any) => x && typeof x === "object" && typeof x.title === "string" && (typeof x.url === "string" || x.resourceId != null);
+  const lists: any[][] = [];
+  const visit = (v: any, depth = 0) => {
+    if (depth > 3 || !v || typeof v !== "object") return;
+    if (Array.isArray(v)) { if (v.some(looksLike)) lists.push(v); return; }
+    for (const k of ["quickLinks", "links", "results"]) if (v[k]) visit(v[k], depth + 1);
+    if (depth === 0) for (const x of Object.values(v)) visit(x, depth + 1); // { "<path>": answer, … }
+  };
+  visit(answer);
+  const seen = new Set<string>();
+  const out: { title: string; url: string }[] = [];
+  for (const list of lists) {
+    for (const l of [...list].filter(looksLike).sort((a, b) => (a.position ?? 0) - (b.position ?? 0))) {
+      const type = String(l.type ?? "").toUpperCase();
+      if (l.hidden || type === "WEB_ITEM" || (l.webItemKey && !l.resourceId && type !== "EXTERNAL_LINK")) continue;
+      const title = String(l.title ?? l.customTitle ?? "").replace(/\s+/g, " ").trim();
+      let url = String(l.url ?? "").trim();
+      const pageId = type === "PINNED_PAGE" && l.resourceId != null ? String(l.resourceId) : /(?:\/pages\/|pageId=)(\d+)/.exec(url)?.[1];
+      const display = /^(?:https?:\/\/confluence\.hl7\.org)?\/display\/([^/?#]+)\/?([^?#]*)$/.exec(url);
+      const spaceOnly = /^(?:https?:\/\/confluence\.hl7\.org)?\/(?:display|spaces)\/([^/?#]+)\/?(?:overview)?$/.exec(url);
+      const stokePage = pageId ? ctx.page?.(pageId) : display?.[2] ? ctx.page?.("", decodeURIComponent(display[2].replace(/\+/g, " "))) : undefined;
+      const stokeSpace = spaceOnly ? ctx.space?.(decodeURIComponent(spaceOnly[1])) : undefined;
+      if (stokePage) url = stokePage;
+      else if (stokeSpace) url = `/s/${stokeSpace}`;
+      else if (url.startsWith("/")) url = base + url;
+      else if (!/^https?:\/\//i.test(url)) continue;
+      if (!title || seen.has(`${title}|${url}`)) continue;
+      seen.add(`${title}|${url}`);
+      out.push({ title, url });
+    }
+    if (out.length) break; // the first answer that has links (the link listing, else the sidebar context)
   }
   return out;
 }

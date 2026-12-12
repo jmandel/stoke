@@ -7,14 +7,20 @@
 //
 // <dir> holds what the export step fetched: pages/<id>.json (content with body.storage, version,
 // ancestors, metadata.labels, space, children.attachment, history), templates/<SPACE>.json,
-// users/<userKey>.json, comments/<pageId>.json, binaries/index.json (+ the cached files), spaces.json.
+// users/<userKey>.json, comments/<pageId>.json, binaries/index.json (+ the cached files), spaces.json,
+// and, when the export fetched them, shortcuts/<SPACE>.json (the sidebar's space shortcuts) and
+// avatars/index.json (profile pictures, + the cached files).
 //
 // Writes, with stable ids and PUT:
-//   Group/cf-<space>            one space per Confluence space (key = the Confluence key; --yield-key moves a Stoke space that has it)
+//   Group/cf-<space>            one space per Confluence space (key = the Confluence key; --yield-key moves a Stoke space that has it),
+//                               with its sidebar shortcuts (space-shortcut) when the export has them
 //   Practitioner/cf-<username>  page authors, editors, commenters and mentioned people (an existing
-//                               account with the same name is reused instead), marked as imported
+//                               account with the same name is reused instead), marked as imported;
+//                               photo = their Confluence profile picture (Binary/cf-avatar-<id>) when exported
 //   Composition/cf-<pageId>     each page: the converted Markdown, its place in the tree, the
-//                               space home page as home; authors = creator and last editor, date = last edit
+//                               space home page as home; authors = creator and last editor, date = last edit,
+//                               attester = the last editor at the last edit (what "Published by" and
+//                               lists' `updated` / `published by` show)
 //   Composition/cf-tpl-<id>     each space template, as a wiki template
 //   Binary/cf-att-<id>          images the pages show (png, jpeg, gif, webp; at most 5 MB)
 //   Communication/cf-c-<id>     page comments (replies flattened, "In reply to …")
@@ -24,12 +30,12 @@
 // attester is not the importer) or with an open draft is left alone unless --overwrite-edits.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY, TRACKERS_QUERY, joinTrackers } from "../src/model";
+import { EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY, TRACKERS_QUERY, joinTrackers, shortcutExt } from "../src/model";
 import { jqlColumns, translateJql } from "../src/port/jql";
-import { importSourceExt, CAT_EXT_GROUP } from "../src/connectathon/model";
+import { importSourceExt, importSourceOf, CAT_EXT_GROUP } from "../src/connectathon/model";
 import { pageComposition, markdownToSections, draftIdOf } from "../src/wiki/model";
 import { referencesOf, stampPage, isTemplate } from "../src/blocks/stamp";
-import { convertStorage, labelsToProperties, pageGrade, votesFromView, GRADES, type Grade, type PortNote, type ConvertContext, type VoteResult } from "../src/port/confluence";
+import { convertStorage, pageLevelGrade, portedPageMarkdown, summarizeNotes, votesFromView, shortcutsFromExport, GRADES, type Grade, type PortNote, type ConvertContext, type VoteResult } from "../src/port/confluence";
 import { sniffImage, MAX_IMAGE_BYTES } from "../src/binary/model";
 
 // ---------- arguments ----------
@@ -131,6 +137,7 @@ const takenKeys = new Map<string, string>();
 for (const g of existingGroups) for (const i of g.identifier || []) if (i.system === SYS_SPACE_KEY) takenKeys.set(i.value, g.id);
 const spaceKeys = [...new Set([...cPages.map((p) => p.space.key), ...cTemplates.map((t) => t.space)])].filter((k) => cPages.some((p) => p.space.key === k));
 const stokeKey = new Map<string, string>();
+const homeIdsEarly = new Set(Object.values(cSpaces).map((s: any) => s?.homepage?.id).filter(Boolean));
 const groupId = (k: string) => `cf-${k.toLowerCase()}`;
 // A ported space keeps its Confluence key: space keys and issue key prefixes are separate (issue keys
 // belong to trackers), so space FHIR and the mirrored Jira project FHIR do not collide. A key another
@@ -167,8 +174,30 @@ const groups = spaceKeys.map((k) => {
     identifier: [{ system: SYS_SPACE_KEY, value: stokeKey.get(k)! }], type: "practitioner", actual: true, name: s.name ?? k, member: [],
   }, { url: `${CONFLUENCE}/display/${k}`, title: s.name, note: "Confluence space" });
 });
+// Space shortcuts: from shortcuts/<SPACE>.json when the export fetched them (pinned pages become
+// links to the ported page). Without that file the space keeps whatever shortcuts it has.
+const shortcutsOf = new Map<string, { title: string; url: string }[]>();
+for (const k of spaceKeys) {
+  const f = join(EXPORT, "shortcuts", `${k}.json`);
+  if (!existsSync(f)) continue;
+  shortcutsOf.set(k, shortcutsFromExport(JSON.parse(readFileSync(f, "utf8")), {
+    page: (id, title) => { const p = id ? cPages.find((x) => x.id === id) : cPages.find((x) => x.space.key === k && x.title === title); return p ? (homeIdsEarly.has(p.id) ? `/s/${stokeKey.get(p.space.key)}` : `/pages/cf-${p.id}`) : undefined; },
+    space: (key) => stokeKey.get(key),
+  }));
+}
+for (const g of groups) {
+  const k = spaceKeys.find((x) => groupId(x) === g.id)!;
+  const list = shortcutsOf.get(k);
+  if (list) g.extension.push(...list.map(shortcutExt));
+}
+console.log(`space shortcuts: ${spaceKeys.map((k) => `${k} ${shortcutsOf.has(k) ? shortcutsOf.get(k)!.length : "not exported"}`).join(", ")}`);
 
 // ---------- people ----------
+// Profile pictures (avatars/index.json, when the export fetched them): an imported account's photo is
+// Binary/cf-avatar-<account id>; an existing account keeps its own.
+const avatarIndex: any[] = existsSync(join(EXPORT, "avatars", "index.json")) ? load("avatars/index.json") : [];
+const avatarOf = new Map<string, any>(avatarIndex.filter((a) => a.file && existsSync(a.file)).map((a) => [a.userKey, a]));
+const avatarBins: any[] = [];
 const slug = (s: string, max = 50) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
 const existingPeople = await searchAll("Practitioner?_count=1000&_elements=id,name,extension");
 const byName = new Map<string, any>();
@@ -193,10 +222,17 @@ function person(u: any): { id: string; handle: string; name: string } | undefine
   }
   let id = `cf-${slug(full.username ?? name) || slug(key)}`;
   if ([...people.values()].some((p) => p.id === id && p.identifier[0].value !== key)) id = `${id}-${key.slice(-6)}`;
-  if (!people.has(id)) people.set(id, withSource({
-    resourceType: "Practitioner", id, active: false, name: [{ text: name }],
-    identifier: [{ system: `${CONFLUENCE}/user-key`, value: key }, ...(full.username ? [{ system: `${CONFLUENCE}/username`, value: full.username }] : [])],
-  }, { url: `${CONFLUENCE}/display/~${encodeURIComponent(full.username ?? key)}`, note: "Imported Confluence account (no sign-in; mentions and authorship only)" }));
+  const av = avatarOf.get(key);
+  const avType = av ? (() => { try { return sniffImage(new Uint8Array(readFileSync(av.file).subarray(0, 32))); } catch { return undefined; } })() : undefined;
+  const photoId = `cf-avatar-${id}`.slice(0, 64);
+  if (!people.has(id)) {
+    people.set(id, withSource({
+      resourceType: "Practitioner", id, active: false, name: [{ text: name }],
+      identifier: [{ system: `${CONFLUENCE}/user-key`, value: key }, ...(full.username ? [{ system: `${CONFLUENCE}/username`, value: full.username }] : [])],
+      ...(avType ? { photo: [{ contentType: avType, url: `/fhir/Binary/${photoId}` }] } : {}),
+    }, { url: `${CONFLUENCE}/display/~${encodeURIComponent(full.username ?? key)}`, note: "Imported Confluence account (no sign-in; mentions and authorship only)" }));
+    if (avType) avatarBins.push({ resourceType: "Binary", id: photoId, contentType: avType, securityContext: { reference: `Practitioner/${id}` }, data: readFileSync(av.file).toString("base64") });
+  }
   const r = { id, handle: id, name };
   personIdByKey.set(key, r);
   return r;
@@ -266,38 +302,16 @@ function contextFor(p: any, template = false): ConvertContext {
 interface PageReport { id: string; title: string; space: string; url: string; grade: Grade; notes: PortNote[]; bytes: number; mdBytes: number; labels: string[]; attachments: number; comments: number }
 const reports: PageReport[] = [];
 const compositions: any[] = [];
-const summarize = (notes: PortNote[]) => {
-  const m = new Map<string, { grade: Grade; n: number }>();
-  for (const n of notes) if (n.grade !== "exact") { const k = `${n.what}|${n.grade}`; m.set(k, { grade: n.grade, n: (m.get(k)?.n ?? 0) + 1 }); }
-  return [...m].map(([k, v]) => `${k.split("|")[0]}${v.n > 1 ? ` ×${v.n}` : ""} (${v.grade})`).join("; ");
-};
-/** Navigation and chrome Stoke provides itself: dropping these loses no content, so they don't make a page lossy. */
-const BENIGN_DROPS = new Set(["macro:create-from-template", "macro:pagetreesearch", "macro:livesearch", "macro:contributors", "macro:contributors-summary", "macro:page-info", "macro:listlabels", "macro:popular-labels", "macro:anchor", "macro:change-history", "macro:search", "macro:recently-used-labels", "macro:related-labels", "macro:space-details", "macro:index"]);
-const pageLevelGrade = (notes: PortNote[]) => pageGrade(notes.map((n) => (n.grade === "dropped" && BENIGN_DROPS.has(n.what) ? { ...n, grade: "approximate" as Grade } : n.grade === "dropped" ? { ...n, grade: "lossy" as Grade } : n)));
-
+const summarize = summarizeNotes;
 const pageOrder = (p: any) => {
   const pos = p.extensions?.position;
   return typeof pos === "number" ? pos : Number.isFinite(Number(pos)) && pos !== "none" ? Number(pos) : undefined;
 };
 for (const p of cPages) {
-  const ctx = contextFor(p);
-  const out = convertStorage(p.body?.storage?.value ?? "", ctx);
-  const labels: string[] = (p.metadata?.labels?.results ?? []).map((l: any) => l.name);
-  const lp = labelsToProperties(labels);
-  const notes = [...out.notes];
-  if (lp.properties.length) notes.push({ what: "label:state-to-property", grade: "exact", detail: lp.properties.map((x) => `${x.key}: ${x.value}`).join(", ") });
-  if (lp.conflicts.length) notes.push({ what: "label:conflicting-state", grade: "approximate", detail: lp.conflicts.join("; ") });
-  if (lp.rest.length) notes.push({ what: "label:kept-as-property", grade: "approximate" });
-  const grade = pageLevelGrade(notes);
-  const url = `${CONFLUENCE}/spaces/${p.space.key}/pages/${p.id}`;
+  const out = convertStorage(p.body?.storage?.value ?? "", contextFor(p));
+  const { markdown: md, grade, notes, labels, url } = portedPageMarkdown(p, out);
   const editor = person(p.version?.by), creator = person(p.history?.createdBy);
   const lastEdited = p.version?.when;
-  const props = [...out.properties];
-  for (const x of lp.properties) if (!props.some((y) => y.key.toLowerCase() === x.key.toLowerCase())) props.push(x);
-  if (lp.rest.length) props.push({ key: "Labels", value: lp.rest.join(", ") });
-  const summary = summarize(notes);
-  const hint = `<!-- Ported from Confluence ${url} (version ${p.version?.number ?? "?"}, last edited by ${(p.version?.by?.displayName ?? "unknown").replace(/--/g, "–")} on ${(lastEdited ?? "").slice(0, 10)}). Port: ${grade}${summary ? `: ${summary.replace(/--/g, "–").slice(0, 900)}` : ""} -->`;
-  const md = [hint, out.markdown.trim(), props.length ? "## Properties" : "", props.map((x) => `- ${x.key}: ${x.value}`).join("\n")].filter(Boolean).join("\n\n") + "\n";
   // Tree: the nearest ancestor that is imported (Confluence lists ancestors root first).
   const parent = [...(p.ancestors ?? [])].reverse().find((a: any) => pageIds.has(a.id))?.id;
   const authors = [...new Set([creator?.id, editor?.id].filter(Boolean))] as string[];
@@ -306,7 +320,9 @@ for (const p of cPages) {
     parent: parent ? `cf-${parent}` : undefined, order: pageOrder(p), author: IMPORTER, date: lastEdited ?? `${IMPORTED}T00:00:00Z`,
   });
   c.author = [...authors.map((id) => ({ reference: `Practitioner/${id}` })), { reference: `Practitioner/${IMPORTER}` }];
-  c.attester = [{ mode: "official", time: `${IMPORTED}T00:00:00Z`, party: { reference: `Practitioner/${IMPORTER}` } }];
+  // Who last edited it at the source, and when: the page's "Published by" and the `updated` and
+  // `published by` of pages lists. (editedInApp below tells this from a publish in Stoke.)
+  c.attester = [{ mode: "official", time: lastEdited ?? `${IMPORTED}T00:00:00Z`, party: { reference: `Practitioner/${editor?.id ?? IMPORTER}` } }];
   // The grade and its notes are in the opening comment and the port report, not on the page (the outline stays light).
   compositions.push(withSource(c, { url, pageId: p.id, lastEdited }));
   if (DUMP) writeFileSync(join(DUMP, `${p.id}.md`), `# ${p.title}\n\n${md}`);
@@ -393,7 +409,15 @@ function clean(v: any): any {
 }
 const canon = (v: any): any => (Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).filter((k) => k !== "meta" && k !== "text").sort().map((k) => [k, canon(v[k])])) : v);
 const same = (a: any, b: any) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
-const editedInApp = (c: any) => (c?.attester || []).some((a: any) => a.party?.reference && a.party.reference !== `Practitioner/${IMPORTER}`);
+/**
+ * Published in Stoke since the port: its attester is someone other than the importer, at a time other
+ * than the source's last edit (a ported page's attester is its last editor at that time; earlier ports
+ * wrote the importer).
+ */
+const editedInApp = (c: any) => {
+  const lastEdited = importSourceOf(c)?.lastEdited;
+  return (c?.attester || []).some((a: any) => a.party?.reference && a.party.reference !== `Practitioner/${IMPORTER}` && !(lastEdited && a.time && Date.parse(a.time) === Date.parse(lastEdited)));
+};
 const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
 const provenance = (target: string, activity: "CREATE" | "UPDATE") => ({
   resourceType: "Provenance", meta: { extension: [{ url: AUTO_VERSION, valueString: "target" }] },
@@ -422,6 +446,8 @@ async function plan(rs: any[]) {
     // A space keeps what others gave it: the trackers it uses (a Jira mirror adds its tracker) and its members.
     if (cur && r.resourceType === "Group" && r.id.startsWith("cf-")) {
       r.extension = [...(r.extension || []).filter((e: any) => e.url !== EXT.spaceTracker), ...(cur.extension || []).filter((e: any) => e.url === EXT.spaceTracker)];
+      // Shortcuts come from the export; when it has none for this space, the space keeps its own.
+      if (!r.extension.some((e: any) => e.url === EXT.spaceShortcut)) r.extension.push(...(cur.extension || []).filter((e: any) => e.url === EXT.spaceShortcut));
       if (cur.member?.length) r.member = cur.member;
     }
     if (cur && same(cur, r)) { t.unchanged++; continue; }
@@ -465,7 +491,7 @@ if (!DRY && deferred.length) {
   // Second pass: every page now exists, so the full links can be stored.
   await write(await plan(deferred));
 }
-await write(await plan(bins), 10);
+await write(await plan([...bins, ...avatarBins]), 10);
 await write(await plan(comms));
 
 // ---------- report ----------

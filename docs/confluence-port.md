@@ -38,14 +38,15 @@ Grades: **exact** (same content, same function), **approximate** (content kept, 
 
 | Confluence | Stoke | Grade |
 |---|---|---|
+| Space shortcuts (the sidebar's links above the page tree) | `space-shortcut` extensions on the Group (title, url, in order), shown in the Pages-mode sidebar under the space, above its page tree. Pinned pages link to the ported page (`/pages/cf-<id>`, the home to `/s/<KEY>`), spaces to the ported space, the rest as written. They are not content: the export reads them from Confluence's space IA plugin (`/rest/ia/1.0/link?spaceKey=`, with `/rest/ia/1.0/space?spaceKey=` as a fallback shape) into `shortcuts/<SPACE>.json`; `shortcutsFromExport` reads either. **The Dec 12 export has none** (the fetch was added afterwards and has not run: confluence.hl7.org answers scripted requests with a WAF page), so ported spaces show no shortcuts until a re-export; without the file a re-port leaves a space's shortcuts as they are. | exact (once exported) |
 | Space | Group `cf-<key>`, space key = the Confluence key (FHIRI, FMG, FHIR). Since Dec 12 space keys and issue-key prefixes are separate namespaces (prefixes belong to trackers), so space FHIR and the mirrored Jira tracker FHIR coexist; the first prototype had to port every space as `CF<KEY>`. A key a Stoke space already holds must be given up explicitly: `--yield-key FHIRI=FHIRITEST` moved stoke-port's Connectathon "FHIR Infrastructure Testing" track. | exact |
 | Page | Composition `cf-<pageId>`, title unchanged, `date` = last edit | exact |
 | Space home page | the page with category `home` | exact |
 | Page tree (ancestors, position) | `parent-page` = the nearest imported ancestor; `page-order` = Confluence position when set (338 of 552 pages have none, so they sort by title) | exact |
 | Template (space templates, blueprints) | wiki template `cf-tpl-<templateId>`; placeholders become hints (`<!-- … -->`); `details` rows with empty values become declared keys | approximate: template variables (`<at:var>`) become hints, and Confluence does not record which template a page came from, so `from-template` stays empty |
 | Labels | state labels become properties (`fhir-ig-proposal-approved` → `Status: Approved`, on 28 pages); every other label goes into a `Labels: a, b` property that lists can test with `Labels ~ "x"` | approximate |
-| Creator, last editor | Practitioners `cf-<username>` (inactive, `import-source` note "Imported Confluence account (no sign-in)"), or an existing account with the same name (38 reused); listed in `Composition.author` | approximate |
-| Version history | latest version only; `import-source` keeps the Confluence URL, version number, last editor and date; a hint at the top of the page says the same | lossy (history stays in Confluence) |
+| Creator, last editor | Practitioners `cf-<username>` (inactive, `import-source` note "Imported Confluence account (no sign-in)"), or an existing account with the same name (38 reused); listed in `Composition.author`. The last editor is also the page's attester at the last edit (`Composition.date` = `attester.time` = `version.when`), so the page says "Published by Lloyd McKenzie · Oct 29, 2026" and `pages` lists' `updated` and `published by` show the Confluence edit, not the import. (The first port wrote the importer at the import date.) A re-port tells a page published in Stoke from a ported one by the attester's time: a ported page's equals its `import-source` last-edited. Profile pictures (`avatars/index.json`, fetched by the export for people who set one; none in the Dec 12 export) become the imported account's photo, `Binary/cf-avatar-<id>`; the image sweeper counts Practitioners' references. | approximate |
+| Version history | latest version only; `import-source` keeps the Confluence URL, page id, last edit and import date, the attester is the last editor at the last edit, and a hint at the top of the page gives the version number and editor | lossy (history stays in Confluence) |
 | Comments | Communication `cf-c-<id>` on the page (sender, date, converted body). Replies are flattened ("*In reply to Anne Wizauer:*"). Inline comments are not ported. | approximate |
 | Attachments | images (png, jpeg, gif, webp, ≤ 5 MB, referenced by the page) become Binary `cf-att-<id>`; every other file is a link to its Confluence download URL | approximate (images) / lossy (files: the links die with Confluence) |
 
@@ -88,7 +89,7 @@ Site-wide = pages using the macro across all 165 spaces (CQL counts from the sur
 | `children` | 1,423 | 75 / 60 | ` ```pages under this page / under "Title"``` `; `sort` → `ORDER BY` | exact; approximate with `all`/`depth` (direct children only) |
 | `pagetree` | 72 | 4 / 4 | a `pages` list of the root's children (the sidebar has the tree) | approximate |
 | `contentbylabel` | 493 | 6 / 4 | a `pages` list with `Labels ~` clauses | exact / approximate (CQL date clauses dropped) |
-| `recently-updated` | 143 | 4 / 4 | ` ```pages in this space ORDER BY updated DESC``` ` | approximate |
+| `recently-updated` | 143 | 4 / 4 | ` ```pages in this space ORDER BY updated DESC limit <max> show title, published by, updated``` `: the newest pages (sorted by the server on `Composition.date`), each with its last editor and when, `max` rows (default 15); `spaces` and `labels` carried over. Comments, blog posts and the space description in `types` are not (pages only). | exact / approximate |
 | `tasks-report-macro` | 360 | 9 / 6 | an `actions` list (`in this space`, `done = false`); its label filter cannot apply to action items | approximate |
 | `include` | 300 | 8 / 8 | `![[Title]]` | exact; lossy when the target is not ported (a link) |
 | `excerpt-include` / `excerpt` | 28 / 256 | 2 / 2, 5 / 5 | `![[Title]]` (the whole page, not just its excerpt); `excerpt` unwraps | approximate / exact |
@@ -96,10 +97,11 @@ Site-wide = pages using the macro across all 165 spaces (CQL counts from the sur
 | `panel` | 222 | 83 / 11 | a quote with its title in bold | approximate |
 | `toc` | 3,017 | 56 / 56 | dropped: the automatic outline | approximate |
 | task lists (`ac:task-list`) | 13,332 pages labelled meeting-notes | 269 items (121 with an owner) | checklist lines and action items | exact |
-| mentions (`ri:user`) | | 487 / 145 | `@handle` | exact |
+| mentions (`ri:user`) | | 487 / 145 | `@handle`, shown as the person's avatar and name | exact |
+| `profile` (a person card, e.g. a work group's co-chairs) | | 31 / 4 | `@handle` on its own line, shown as avatar and name; text after it ("(interim)") stays | approximate |
 | `status`, `status-handy` | 515 + 2,304 | 7 / 6 | the text in bold (a property value when inside `details`) | approximate |
 | `expand`, `cloak` | 450 / 122 | 10 / 5 | shown open, title in bold | approximate |
-| Layouts, `section`/`column` | 749 / 695 | 38 pages | one column, cells in order | approximate |
+| Layouts, `section`/`column` | 749 / 695 | 45 pages | Stoke's side column (`## Title {aside}`, docs/page-blocks.md): the wider column stays in the page (the right of `two_left_sidebar`, the widest `column` by its width, else the first), the other becomes `{aside}` sections, written after the rest of the page so later text never falls into them. An aside column without a leading section heading gets one: its first bold line or panel title, else "More". Three columns: the first stays, the others go aside. Linear: equal columns holding only buttons, links, images or panels (decoration), a single filled column, a layout in a table cell or inside another. In the 1,753-page export: 28 pages exact (two columns), 7 approximate (three columns), 6 decorative (linear), 32 pages with `{aside}` sections. | exact (two columns) / approximate |
 | `html`, `iframe`, `widget`, `style` | 185 / 3 / 755 | 14 / 10 | dropped with a note (a CSS-only `html` block is approximate; a widget keeps its URL as text) | dropped |
 | `view-file` (PDF, PPTX, XLSX, TXT) | 3,959 | 35 / 30 | "Attachment: [name](Confluence download URL)" | approximate |
 | `attachments`, `gallery` | 408 / 2 | 7 / 7 | a list of the page's files with sizes; images | approximate |
@@ -301,12 +303,26 @@ Ranked by how much real content each gap affects. Sizes are S (days), M (one to 
 14. **Blog posts** (107 site-wide), not ported: pages under a "Blog" parent, ordered by date, would do. **S**.
 15. **draw.io sources** (224 pages). The preview PNG ports when it exists (47 of 61); the diagram is no longer editable. Keep the `.drawio` file as an attachment once item 2 exists. **S** after item 2.
 16. **History.** Only the latest version ports. Importing earlier versions as Composition versions is possible but multiplies storage (Confluence history is often 10–50 versions per page). Keep it in Confluence's read-only archive, or import only the last few. **M**.
-17. **Layout-heavy home pages** (38 sampled pages with multi-column layouts; 10 sections and 19 buttons on the HL7 home). They come out long and linear. A space landing page should be an app screen, as for Connectathon events, not a ported layout. **S** per space.
+17. **Layout-heavy home pages.** Done in Dec 2026 for the common case: two-column layouts become a side column (`{aside}`), so the FHIR-I home reads as in Confluence (mission and calls on the left; co-chairs, forums and recently updated on the right; stacked on phones). Left: three-column layouts keep only one side column, decorative button grids stay linear, and column widths are not kept.
+
+### Bringing stoke-port's ported pages up to date (layouts, recently updated, who and when)
+
+`port-confluence.ts` refuses the Dec 12 export (no read-restriction data, §7 item 8), and that rule stays. Until a re-export, `scripts/migrate-ported-pages.ts` re-converts **only the pages already on the server** from the cached export with the current converter and updates them in place (same ids, each PUT guarded by its version, a Provenance per transaction): Markdown, `date` and attester = the last edit and editor. It writes no new pages, accounts, comments or spaces (only an image a page now shows that the server lacks); skips pages the export marks read-restricted (own or ancestor) and pages published in Stoke or with an open draft (`--overwrite-edits` replaces them). On a test copy its output equals a fresh port's (0 differences on 42 of 43 pages, the 43rd being the one made old on purpose), and a second run writes nothing.
+
+```
+ssh -L 18081:localhost:8080 stoke-port.exe.xyz            # HAPI on localhost:18081
+bun scripts/conformance.ts http://localhost:18081/fhir     # section-display, space-shortcut
+bun scripts/migrate-ported-pages.ts http://localhost:18081/fhir --export ~/hobby/.agent-scratch/trackers/cf-export --dry-run --dump ~/hobby/.agent-scratch/trackers/migrate-md
+bun scripts/migrate-ported-pages.ts http://localhost:18081/fhir --export ~/hobby/.agent-scratch/trackers/cf-export
+```
+
+Then restart the app on stoke-port (read cache and outlines). After a re-export with restriction data, shortcuts and avatars, the ordinary port does all of this and more.
 
 ## 8. Files
 
 - `src/port/confluence.ts`: `convertStorage(xhtml, ctx)` → `{ markdown, properties, notes }`; `labelsToProperties`; `votesFromView`; `pageGrade`.
 - `src/port/confluence.test.ts`: one or more tests per element and macro type, on storage snippets.
-- `scripts/port-confluence.ts`: the importer.
+- `scripts/port-confluence.ts`: the importer. `scripts/migrate-ported-pages.ts`: the in-place re-conversion above.
+- `src/port/confluence.ts` also has `portedPageMarkdown` (the hint, body and properties both scripts write) and `shortcutsFromExport`.
 - `src/port/jql.ts` (JQL → the query language) and `src/port/jira.ts` (Jira markup → Markdown), with tests in `jira.test.ts`; `scripts/mirror-jira.ts` (the Jira mirror).
 - The export tooling is not in the repo (it drives a signed-in browser): `~/hobby/.agent-scratch/trackers/bin/cf-export.ts` (Confluence, bulk REST with the session cookie read over CDP into memory) and `jira-export.ts` (raw Jira REST). The importer reads the same directory layout either way: `pages/<id>.json`, `templates/<SPACE>.json`, `users/`, `comments/`, `views/`, `binaries/index.json`, `spaces.json`, `meta.json`. The exported data stays in `~/hobby/.agent-scratch/trackers/` (`cf-export/`, `jira-data-2026-06-08.db`) for seeding other servers.
