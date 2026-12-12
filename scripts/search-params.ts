@@ -9,6 +9,8 @@ import { EXT_MENTION } from "../src/blocks/model";
 export interface SearchParamDef { id: string; base: string; code: string; type: string; expression: string; target?: string[]; description: string; component?: { id: string; expression: string }[] }
 export const SEARCH_PARAMS: SearchParamDef[] = [
   { id: "task-sprint", base: "Task", code: "sprint", type: "reference", expression: `Task.extension('${EXT.sprint}').value`, target: ["Basic"], description: "Sprint the issue is planned into" },
+  // Forms belong to a space by useContext (code workflow) -> the space's Group: Questionnaire?space=Group/<id>.
+  { id: "questionnaire-space", base: "Questionnaire", code: "space", type: "reference", expression: "Questionnaire.useContext.value.ofType(Reference)", target: ["Group"], description: "The space a form belongs to (useContext -> Group)" },
   { id: "task-summary", base: "Task", code: "summary", type: "string", expression: "Task.description", description: "Issue summary text" },
   { id: "task-note", base: "Task", code: "text", type: "string", expression: "Task.description | Task.note.text", description: "Summary or description text" },
   { id: "task-label", base: "Task", code: "label", type: "token", expression: `Task.extension('${EXT.label}').value`, description: "Issue label" },
@@ -18,6 +20,10 @@ export const SEARCH_PARAMS: SearchParamDef[] = [
   { id: "task-space", base: "Task", code: "space", type: "reference", expression: `Task.extension('${EXT.issueSpace}').value`, target: ["Group"], description: "The space that owns the issue" },
   { id: "task-field", base: "Task", code: "field", type: "token", expression: `Task.extension('${EXT.issueField}').extension('index').value`, description: "A custom field as key|value (value lower case, words joined by hyphens; dates as YYYY-MM-DD), e.g. field=<base>/field/workgroup|fhir-infrastructure, <base> being https://stoke.exe.xyz/fhir" },
   { id: "group-tracker", base: "Group", code: "tracker", type: "reference", expression: `Group.extension('${EXT.spaceTracker}').value`, target: ["Basic"], description: "A tracker the space uses" },
+  // Shared workflows (docs/workflows.md): the trackers on a workflow or field set, and transition records by transition.
+  { id: "basic-tracker-workflow", base: "Basic", code: "tracker-workflow", type: "reference", expression: `Basic.extension('${EXT.trackerWorkflow}').value`, target: ["Basic"], description: "The workflow a tracker uses (Basic?tracker-workflow=Basic/<workflow id>: the trackers sharing it)" },
+  { id: "basic-tracker-field-set", base: "Basic", code: "tracker-field-set", type: "reference", expression: `Basic.extension('${EXT.trackerFieldSet}').value`, target: ["Basic"], description: "The field set a tracker uses" },
+  { id: "qr-transition", base: "QuestionnaireResponse", code: "transition", type: "token", expression: `QuestionnaireResponse.extension('${EXT.transitionRecord}').extension('code').value`, description: "The transition a response records (QuestionnaireResponse?subject=Task/<id>&transition=resolve-change)" },
   { id: "task-link-target", base: "Task", code: "link-target", type: "reference", expression: `Task.extension('${EXT.link}').extension('target').value`, description: "What this issue links to (blocks, relates to, duplicates): another issue or any other resource; search it to find inward links" },
   { id: "task-due", base: "Task", code: "due", type: "date", expression: "Task.restriction.period.end", description: "Due date" },
   { id: "task-rank", base: "Task", code: "rank", type: "number", expression: `Task.extension('${EXT.rank}').value`, description: "Backlog order" },
@@ -31,6 +37,12 @@ export const SEARCH_PARAMS: SearchParamDef[] = [
   { id: "composition-from-template", base: "Composition", code: "from-template", type: "uri", expression: `Composition.extension('${EXT_PAGE.fromTemplate}').value`, description: "The template version a page was made from (Composition/<id>/_history/<n>); from-template:below=Composition/<id>/_history/ finds every page made from a template" },
   { id: "composition-property", base: "Composition", code: "property", type: "token", expression: `Composition.extension('${EXT_PROP}').extension('index').value`, description: "A page property as key|value (value lower case, words joined by hyphens; people by Practitioner id; dates as YYYY-MM-DD), e.g. property=<base>/property/status|scheduled, <base> being https://stoke.exe.xyz/fhir" },
   { id: "composition-link-target", base: "Composition", code: "link-target", type: "reference", expression: `Composition.extension('${EXT.link}').extension('target').value`, description: "What a page refers to ([[…]], ![[…]], a template or form a live list names): search it to find the pages that refer to a page" },
+  // "Who is in it" as one indexed search, not an OR of fields in the app (docs/fhir-design.md, Indexing).
+  // An issue: its assignee, its reporter, and whoever changed it or commented on it or was mentioned in a
+  // comment (issue-involved, stamped by the proxy). A page: its authors (every publisher and co-editor),
+  // whoever it @-mentions and whoever owns one of its action items.
+  { id: "task-involves", base: "Task", code: "involves", type: "reference", expression: `Task.owner | Task.requester | Task.extension('${EXT.involved}').value`, target: ["Practitioner"], description: "Someone who takes part in the issue: its assignee, its reporter, or someone who changed it, commented on it or was mentioned in a comment" },
+  { id: "composition-involves", base: "Composition", code: "involves", type: "reference", expression: `Composition.author | Composition.extension('${EXT_MENTION}').value | Composition.extension('${EXT_ACTION}').extension('owner').value`, target: ["Practitioner"], description: "Someone who takes part in the page: an author (publisher or co-editor), someone it mentions, or the owner of one of its action items" },
   { id: "composition-mentioned", base: "Composition", code: "mentioned", type: "reference", expression: `Composition.extension('${EXT_MENTION}').value`, target: ["Practitioner"], description: "Someone @-mentioned in the page" },
   { id: "composition-action-owner", base: "Composition", code: "action-owner", type: "reference", expression: `Composition.extension('${EXT_ACTION}').extension('owner').value`, target: ["Practitioner"], description: "Pages with an action item for this person (open or done)" },
   { id: "composition-action-done", base: "Composition", code: "action-done", type: "token", expression: `Composition.extension('${EXT_ACTION}').extension('done').value`, description: "Pages with an action item that is done (true) or open (false)" },
@@ -39,7 +51,6 @@ export const SEARCH_PARAMS: SearchParamDef[] = [
   // done flag of one repeating extension together (in a probe, owner A open + owner B done matched
   // "A done"), so each item carries an index token instead.
   { id: "composition-action-owner-done", base: "Composition", code: "action-owner-done", type: "token", expression: `Composition.extension('${EXT_ACTION}').extension('index').value`, description: "Pages with an action item for this person in this state, in the same item: action-owner-done=<base>/Practitioner/<id>|false (open) or |true (done)" },
-  { id: "basic-sprint-state", base: "Basic", code: "sprint-state", type: "token", expression: `Basic.extension('${EXT.sprintState}').value`, description: "Sprint state (future, active, closed)" },
 ];
 
 export function searchParameter(sp: (typeof SEARCH_PARAMS)[number]) {

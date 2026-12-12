@@ -4,21 +4,23 @@
 // so a page costs a fixed few searches, and lists refetch when what they show changes (one
 // site-activity Subscription for the tab, filtered by kind).
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fhir, searchAll } from "../fhir";
-import { leanPagesQuery } from "../wiki/api";
+import { fhir } from "../fhir";
 import { Link, navigate } from "../router";
 import { attempt, getState, requireAccount, useStore } from "../store";
-import { Avatar, Markdown, Spinner, fmtDate } from "../ui";
+import { Avatar, Markdown, MoreRows, Spinner, fmtDate } from "../ui";
 import { headingId } from "../markdown";
 import { useShowFhir } from "../settings";
 import { onNotice, watchKind } from "../live/client";
 import { EXT } from "../model";
-import { splitBlocks, pageLinksStored, storedTarget, countKindsOf, MAX_EMBEDS, type Embed, type EmbedKind } from "./model";
+import { splitBlocks, splitAsides, stripAside, pageLinksStored, storedTarget, countKindsOf, MAX_EMBEDS, PAGE_SIZE, type Block, type Embed, type EmbedKind } from "./model";
 import { renderBlocks, type Rendered, type Transcluded } from "./render";
 import { resultCsv, type Cell, type IO, type ResolveCtx, type Result } from "./resolve";
 import { propsOf, readProps, type PropValue } from "./properties";
 import { actionsOf, checklistItems } from "./checklist";
 import { personLookup } from "./resolve";
+import { IssueList } from "../views/IssueList";
+import { loadOutline } from "../wiki/outline";
+import { stripComments } from "../sourceLines";
 
 // ---------- context and IO ----------
 const io: IO = { get: (path: string) => fhir("GET", path) };
@@ -43,7 +45,7 @@ const TOPIC_KIND: Record<EmbedKind, string> = { issues: "issue", pages: "page", 
 function useBlocks(md: string, raw: any, ctx: ResolveCtx, reader: IO = io) {
   const [out, setOut] = useState<Rendered>();
   const [tick, setTick] = useState(0);
-  const has = useMemo(() => splitBlocks(md).some((b) => b.type !== "md"), [md]);
+  const has = useMemo(() => splitBlocks(md).some((b) => b.type === "embed" || b.type === "transclude"), [md]);
   const kinds = useMemo(() => [...new Set(splitBlocks(md).flatMap((b) => (b.type === "embed" ? [b.embed.kind, ...countKindsOf(b.embed)].map((k) => TOPIC_KIND[k]) : b.type === "transclude" ? ["page"] : [])))], [md]);
   useEffect(() => {
     if (!has) { setOut(undefined); return; }
@@ -66,18 +68,48 @@ function useBlocks(md: string, raw: any, ctx: ResolveCtx, reader: IO = io) {
   return out;
 }
 
+/**
+ * An `issues` block is the issue list (src/views/IssueList.tsx), as every list of issues is, unless it
+ * has count() columns or is the help page's sample (fixed data): those stay block tables.
+ */
+const issueBlock = (e: Embed, sample: boolean) => e.kind === "issues" && !sample && !(e.show ?? []).some((c) => /count\s*\(/i.test(c));
+
 // ---------- the body ----------
-export function PageBody({ markdown, page, space, className = "wiki-prose", interactive = true, sample }: {
+export function PageBody({ markdown, page, space, className = "wiki-prose", interactive = true, sample, sourceLines }: {
   markdown: string; page?: { id: string; space?: string; raw?: any; draftOf?: string }; space?: string; className?: string;
   /** Reader view: action item boxes tick the page (POST $tick). The editor preview leaves them alone. */
   interactive?: boolean;
   /** The help page: fixed sample data instead of the server. */
   sample?: { io: IO; ctx: ResolveCtx };
+  /** The editor preview: top-level blocks carry data-source-line, for scrolling with the source (src/wiki/scrollSync.ts). */
+  sourceLines?: boolean;
 }) {
   const live = useResolveCtx(page && { id: page.draftOf ?? page.id, space: page.space, raw: page.raw });
   const ctx = sample?.ctx ?? live;
-  const out = useBlocks(markdown, page?.raw, ctx, sample?.io);
-  const blocks = useMemo(() => splitBlocks(markdown), [markdown]);
+  // `## … {aside}` sections form the side column. Blocks resolve in the order shown: main, then aside.
+  const cols = useMemo(() => splitAsides(markdown), [markdown]);
+  const shown = cols.aside ? `${cols.main}\n\n${cols.aside}` : markdown;
+  const out = useBlocks(shown, page?.raw, ctx, sample?.io);
+  const mainBlocks = useMemo(() => splitBlocks(cols.main), [cols.main]);
+  const asideBlocks = useMemo(() => splitBlocks(cols.aside), [cols.aside]);
+  // The editor preview's scroll sync: each block's first line in the page's Markdown. With a side column
+  // the blocks come from the split text, so each is found in the source by its text (in order, per column).
+  const lineAt = useMemo(() => {
+    if (!sourceLines) return undefined;
+    const md = markdown.replace(/\r\n?/g, "\n");
+    const lineOf = (at: number) => (at < 0 ? undefined : md.slice(0, at).split("\n").length - 1);
+    const m = new Map<Block, number | undefined>();
+    for (const list of [mainBlocks, asideBlocks]) {
+      let from = 0;
+      for (const b of list) {
+        const probe = (b.type === "md" ? b.text : b.type === "embed" ? b.embed.body : `[[${b.t.ref}]]`).trim().slice(0, 120);
+        const at = probe ? md.indexOf(probe, from) : -1;
+        m.set(b, lineOf(at));
+        if (at >= 0) from = at + probe.length;
+      }
+    }
+    return m;
+  }, [mainBlocks, asideBlocks, markdown, sourceLines]);
   const known = useKnownTitles(sample ? undefined : page?.space);
   const stored = useMemo(() => pageLinksStored(page?.raw, EXT.link), [page?.raw]);
   const pageRef = useCallback((ref: string) => {
@@ -85,31 +117,35 @@ export function PageBody({ markdown, page, space, className = "wiki-prose", inte
     if (s?.startsWith("Composition/")) return s.slice(12);
     return known.get(ref.split("#")[0].trim().toLowerCase());
   }, [stored, known]);
-  let e = 0, t = 0;
+  // Each list and transclusion's place among the page's results, in the order they are written.
+  const index = useMemo(() => {
+    const m = new Map<Block, number>();
+    let e = 0, t = 0;
+    for (const b of [...mainBlocks, ...asideBlocks]) if (b.type === "embed") m.set(b, e++); else if (b.type === "transclude") m.set(b, t++);
+    return m;
+  }, [mainBlocks, asideBlocks]);
+  const one = (b: Block, k: number) => {
+    const line = lineAt?.get(b);
+    if (b.type === "md") return <Prose key={k} line={line} text={b.text} space={space} pageRef={pageRef} raw={page?.raw} pageId={page?.draftOf ?? page?.id} interactive={interactive && !page?.draftOf} />;
+    const i = index.get(b)!;
+    if (b.type === "embed") return i >= MAX_EMBEDS ? <p key={k} className="muted small">More than {MAX_EMBEDS} lists on one page: this one is not shown.</p> : issueBlock(b.embed, Boolean(sample)) ? <div key={k} data-source-line={line}><IssueList scope={b.embed.query} terms={b.embed.order ?? "ORDER BY updated DESC"} compact={{ size: b.embed.limit ?? PAGE_SIZE, empty: "No issues match.", more: true }} columns={b.embed.show?.length ? b.embed.show : undefined} ctx={{ thisSpace: space }} /></div> : <EmbedList key={k} embed={b.embed} result={out?.embeds[i]?.result} line={line} />;
+    return <TranscludedBlock key={k} t={out?.transclusions[i]} refText={b.t.ref} space={space} line={line} />;
+  };
+  // Side by side on wide screens, the aside after the main column on phones (CSS container query).
+  if (!asideBlocks.length) return <div className={`page-body ${className}`}>{mainBlocks.map(one)}</div>;
   return (
     <div className={`page-body ${className}`}>
-      {blocks.map((b, k) => {
-        if (b.type === "md") return <Prose key={k} text={b.text} space={space} pageRef={pageRef} raw={page?.raw} pageId={page?.draftOf ?? page?.id} interactive={interactive && !page?.draftOf} />;
-        if (b.type === "embed") { const i = e++; return i >= MAX_EMBEDS ? <p key={k} className="muted small">More than {MAX_EMBEDS} lists on one page: this one is not shown.</p> : <EmbedList key={k} embed={b.embed} result={out?.embeds[i]?.result} />; }
-        const i = t++;
-        return <TranscludedBlock key={k} t={out?.transclusions[i]} refText={b.t.ref} space={space} />;
-      })}
+      <div className="page-cols">
+        <div className="page-main">{mainBlocks.map(one)}</div>
+        <aside className="page-aside" aria-label="Side column">{asideBlocks.map(one)}</aside>
+      </div>
     </div>
   );
 }
 
-/** One request per space for every block on the page (each prose block asks), shared for a few seconds. */
-const titleLoads = new Map<string, { at: number; p: Promise<Map<string, string>> }>();
+/** Page titles of a space (for [[links]]), from its outline: one light request per space, shared. */
 function loadTitles(spaceId: string): Promise<Map<string, string>> {
-  const c = titleLoads.get(spaceId);
-  if (c && Date.now() - c.at < 5_000) return c.p;
-  // Every page of the space (a ported space has more than one page of 500).
-  // The same search as the space's page list (src/wiki/api.ts), so the two share one answer.
-  const p = searchAll(leanPagesQuery([spaceId]), true)
-    .then((rs) => new Map<string, string>(rs.map((r: any) => [String(r.title ?? "").toLowerCase(), r.id])));
-  titleLoads.set(spaceId, { at: Date.now(), p });
-  p.catch(() => titleLoads.delete(spaceId));
-  return p;
+  return loadOutline(spaceId).then((rows) => new Map(rows.map((r) => [r.title.toLowerCase(), r.id])));
 }
 
 /** Titles of the pages in a space (for [[links]] the proxy has not stored yet, as in the editor preview). */
@@ -125,7 +161,10 @@ function useKnownTitles(spaceId?: string) {
 }
 
 /** A run of prose. In the reader view, each action item's box ticks the page (one line edit, POST $tick). */
-function Prose({ text, space, pageRef, raw, pageId, interactive }: { text: string; space?: string; pageRef: (r: string) => string | undefined; raw?: any; pageId?: string; interactive: boolean }) {
+/** `line`: the block's first line in the page's Markdown (the editor preview tags blocks with their lines). */
+function Prose({ text, line, space, pageRef, raw, pageId, interactive }: { text: string; line?: number; space?: string; pageRef: (r: string) => string | undefined; raw?: any; pageId?: string; interactive: boolean }) {
+  const shown = useMemo(() => stripComments(text), [text]);
+  const sourceLine = useMemo(() => (line === undefined ? undefined : (l: number) => line + shown.lineOf(l)), [line, shown]);
   const onRendered = useCallback((root: HTMLElement) => {
     const boxes = [...root.querySelectorAll<HTMLInputElement>("li > input[type=checkbox]")];
     const users = [...getState().users.values()].map((u) => ({ id: u.id, name: u.name, login: u.login }));
@@ -149,17 +188,17 @@ function Prose({ text, space, pageRef, raw, pageId, interactive }: { text: strin
       };
     });
   }, [text, raw, pageId, interactive]);
-  return <Markdown text={text.replace(/<!--[\s\S]*?-->/g, "")} space={space} pageRef={pageRef} onRendered={onRendered} />;
+  return <Markdown text={shown.text} space={space} pageRef={pageRef} onRendered={onRendered} sourceLine={sourceLine} />;
 }
 
 // ---------- transclusion ----------
-function TranscludedBlock({ t, refText, space }: { t?: Transcluded; refText: string; space?: string }) {
-  if (!t) return <div className="md-transclude" aria-busy="true"><p className="muted small">From {refText.split("#")[0]}…</p></div>;
-  if (t.missing) return <p className="md-missing">Missing: {refText} <span className="muted">({t.missing})</span></p>;
+function TranscludedBlock({ t, refText, space, line }: { t?: Transcluded; refText: string; space?: string; line?: number }) {
+  if (!t) return <div className="md-transclude" aria-busy="true" data-source-line={line}><p className="muted small">From {refText.split("#")[0]}…</p></div>;
+  if (t.missing) return <p className="md-missing" data-source-line={line}>Missing: {refText} <span className="muted">({t.missing})</span></p>;
   return (
-    <div className="md-transclude">
+    <div className="md-transclude" data-source-line={line}>
       <p className="md-transclude-from">From {t.href ? <Link to={t.href}>{t.title}</Link> : t.title}{refText.includes("#") ? ` › ${refText.split("#").slice(1).join("#").trim()}` : ""}</p>
-      <Markdown text={(t.markdown ?? "").replace(/<!--[\s\S]*?-->/g, "")} space={space} />
+      <Markdown text={stripAside(t.markdown ?? "").replace(/<!--[\s\S]*?-->/g, "")} space={space} />
     </div>
   );
 }
@@ -194,10 +233,14 @@ function fmtWhen(iso: string, written?: string) {
   return `${fmtDate(iso.slice(0, 10))}${time ? `, ${time.trim()}` : ""}`;
 }
 
-export function EmbedList({ embed, result, look }: { embed: Embed; result?: Result; look?: "table" | "rows" }) {
+export function EmbedList({ embed, result, look, line }: { embed: Embed; result?: Result; look?: "table" | "rows"; line?: number }) {
   const showFhir = useShowFhir();
   const [sort, setSort] = useState<{ col: string; dir: 1 | -1 } | null>(null);
   const [filter, setFilter] = useState("");
+  // Inline pages: the first `limit N` rows (default PAGE_SIZE), then "Show N more".
+  const step = embed.limit ?? PAGE_SIZE;
+  const [shown, setShown] = useState(step);
+  useEffect(() => setShown(step), [step, filter]);
   const host = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
   useEffect(() => {
@@ -225,9 +268,9 @@ export function EmbedList({ embed, result, look }: { embed: Embed; result?: Resu
   };
   const asRows = look === "rows" || (look !== "table" && narrow);
   return (
-    <section className="embed" ref={host} aria-label={`List of ${many}`}>
+    <section className="embed" ref={host} aria-label={`List of ${many}`} data-source-line={line}>
       <div className="embed-head">
-        <span className="embed-count">{!result ? `Loading ${many}…` : result.error ? `${many[0].toUpperCase()}${many.slice(1)}` : `${filter ? `${rows.length} of ` : ""}${result.total} ${result.total === 1 ? one : many}${result.truncated ? ` (first ${result.rows.length} shown; narrow the query)` : ""}`}</span>
+        <span className="embed-count">{!result ? `Loading ${many}…` : result.error ? `${many[0].toUpperCase()}${many.slice(1)}` : `${filter ? `${rows.length} of ` : ""}${result.total}${result.truncated ? "+" : ""} ${result.total === 1 ? one : many}${result.truncated ? ` (the first ${result.rows.length} are read; narrow the query for the rest)` : ""}`}</span>
         {result && !result.error && result.rows.length > 12 && <input className="input embed-filter" type="search" placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label={`Filter the ${many}`} />}
         <span className="grow" />
         {result && !result.error && result.rows.length > 0 && <button className="link-btn small" onClick={csv}>CSV</button>}
@@ -240,7 +283,7 @@ export function EmbedList({ embed, result, look }: { embed: Embed; result?: Resu
           {!rows.length ? <p className="muted small embed-empty">No {many} match.</p>
             : asRows ? (
               <ul className="embed-rows">
-                {rows.map((r) => (
+                {rows.slice(0, shown).map((r) => (
                   <li key={r.id} className={r.done ? "embed-done-row" : undefined}>
                     <div className="embed-row-title"><CellView c={r.cells[result.columns[0]?.id]} /></div>
                     {result.columns.length > 1 && <div className="embed-row-meta">{result.columns.slice(1).filter((c) => r.cells[c.id] && r.cells[c.id].text !== "—").map((c, i) => <span key={c.id} className={r.cells[c.id].kind === "count" ? "embed-meta-item embed-meta-count" : "embed-meta-item"}>{i > 0 && <span aria-hidden> · </span>}<span className={r.cells[c.id].kind === "count" ? undefined : "sr-only"}>{c.label}: </span><CellView c={r.cells[c.id]} /></span>)}</div>}
@@ -255,13 +298,14 @@ export function EmbedList({ embed, result, look }: { embed: Embed; result?: Resu
                     <button className="th-sort" onClick={() => setSort(dir === 1 ? { col: c.id, dir: -1 } : dir === -1 ? null : { col: c.id, dir: 1 })}>{c.label}{dir !== 0 && <span className="sort-arrow">{dir === 1 ? "▲" : "▼"}</span>}</button>
                   </th>;
                 })}</tr></thead>
-                <tbody>{rows.map((r) => (
+                <tbody>{rows.slice(0, shown).map((r) => (
                   <tr key={r.id} className={r.done ? "embed-done-row" : undefined} onClick={(ev) => { if (!(ev.target as HTMLElement).closest("a,button,input") && r.href.startsWith("/")) navigate(r.href); }}>
                     {result.columns.map((c) => <td key={c.id} className={c.count ? "num" : undefined}><CellView c={r.cells[c.id]} /></td>)}
                   </tr>
                 ))}</tbody>
               </table></div>
             )}
+          <MoreRows step={step} rest={Math.max(0, rows.length - shown)} plus={result.truncated && !filter} onMore={() => setShown((n) => n + step)} onFewer={shown > step && rows.length > step ? () => setShown(step) : undefined} />
         </>}
     </section>
   );
@@ -301,7 +345,7 @@ export function outlineOf(markdown: string): { id: string; title: string }[] {
   for (const line of markdown.split("\n")) {
     if (/^\s{0,3}(`{3,}|~{3,})/.test(line)) fence = !fence;
     const m = !fence && /^\s{0,3}##(?!#)\s+(.*?)\s*#*\s*$/.exec(line);
-    if (m) { const title = m[1].replace(/[*_`]/g, ""); out.push({ id: headingId(title), title }); }
+    if (m) { const title = m[1].replace(/\s*\{aside\}\s*$/i, "").replace(/[*_`]/g, ""); out.push({ id: headingId(title), title }); }
   }
   return out;
 }

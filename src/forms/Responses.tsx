@@ -34,6 +34,8 @@ export function FormResponses({ questionnaire: q, thisVersionOnly, authorName = 
   const [drafts, setDrafts] = useState(false);
   const [view, setView] = useState<"summary" | "table">("summary");
   const [open, setOpen] = useState<QuestionnaireResponse | null>(null);
+  const [find, setFind] = useState("");
+  const [page, setPage] = useState(0);
   const canonical = thisVersionOnly || !q.url ? `${q.url}|${q.version}` : q.url;
 
   useEffect(() => {
@@ -47,8 +49,16 @@ export function FormResponses({ questionnaire: q, thisVersionOnly, authorName = 
   const shown = useMemo(() => (qrs || []).filter((r) => drafts || r.status === "completed" || r.status === "amended"), [qrs, drafts]);
   const nDrafts = (qrs || []).filter((r) => r.status === "in-progress").length;
   const columns = useMemo(() => columnsFor(versions), [versions]);
-  const rows = useMemo(() => rowsFor(shown), [shown]);
   const name = (qr: QuestionnaireResponse) => authorName(authorId(qr), qr);
+  // The list pattern every list shares: the scope (this form) fixed, your words narrowing it, pages of PAGE.
+  const all = useMemo(() => rowsFor(shown), [shown]);
+  const rows = useMemo(() => {
+    const w = find.trim().toLowerCase();
+    return w ? all.filter((r) => name(r.qr).toLowerCase().includes(w) || [...r.cells.values()].some((v) => cellText(v).toLowerCase().includes(w))) : all;
+  }, [all, find]);
+  useEffect(() => setPage(0), [find, drafts]);
+  const PAGE = 50;
+  const paged = rows.slice(page * PAGE, page * PAGE + PAGE);
   const formFor = (qr: QuestionnaireResponse) => {
     const v = qr.questionnaire?.split("|")[1];
     return versions.find((x) => x.version === v) ?? versions[versions.length - 1] ?? q;
@@ -68,7 +78,8 @@ export function FormResponses({ questionnaire: q, thisVersionOnly, authorName = 
   return (
     <div className="fr">
       <div className="fr-bar">
-        <p className="fr-count"><b>{shown.length}</b> {shown.length === 1 ? "response" : "responses"}
+        <input className="input fr-find" type="search" placeholder="Filter by name or answer" value={find} onChange={(e) => setFind(e.target.value)} aria-label="Filter responses" />
+        <p className="fr-count"><b>{rows.length}</b>{find ? ` of ${all.length}` : ""} {all.length === 1 ? "response" : "responses"}
           {versions.length > 1 && !thisVersionOnly && <span className="muted"> to {versions.length} versions</span>}
         </p>
         {nDrafts > 0 && <label className="check-label"><input type="checkbox" checked={drafts} onChange={(e) => setDrafts(e.target.checked)} /> Include {nDrafts} unsubmitted draft{nDrafts === 1 ? "" : "s"}</label>}
@@ -79,9 +90,12 @@ export function FormResponses({ questionnaire: q, thisVersionOnly, authorName = 
         <button role="tab" aria-selected={view === "summary"} className={`fb-tab ${view === "summary" ? "on" : ""}`} onClick={() => setView("summary")}>Summary</button>
         <button role="tab" aria-selected={view === "table"} className={`fb-tab ${view === "table" ? "on" : ""}`} onClick={() => setView("table")}>Table</button>
       </div>
-      {!rows.length ? <p className="muted fr-empty">No responses yet.</p>
+      {!rows.length ? <p className="muted fr-empty">{find ? "No response matches." : "No responses yet."}</p>
         : view === "summary" ? <Summaries columns={columns} rows={rows} name={name} onOpen={setOpen} />
-        : <Table columns={columns} rows={rows} name={name} onOpen={setOpen} openId={open?.id} badge={badge} />}
+        : <>
+          <Table columns={columns} rows={paged} name={name} onOpen={setOpen} openId={open?.id} badge={badge} />
+          {rows.length > PAGE && <div className="pager"><button className="btn btn-sm" disabled={!page} onClick={() => setPage(page - 1)}>← Previous</button><span className="muted small">{page * PAGE + 1}–{Math.min(rows.length, page * PAGE + PAGE)} of {rows.length}</span><button className="btn btn-sm" disabled={(page + 1) * PAGE >= rows.length} onClick={() => setPage(page + 1)}>Next {PAGE} →</button></div>}
+        </>}
       {open && <OpenResponse qr={open} form={formFor(open)} name={name(open)} onClose={() => setOpen(null)} badge={badge} />}
     </div>
   );

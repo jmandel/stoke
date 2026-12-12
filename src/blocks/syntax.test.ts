@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { SYNTAX, llmsPagesSyntax } from "./syntax";
-import { EMBED_KINDS, splitBlocks } from "./model";
+import { SYNTAX, dateFields, llmsPagesSyntax } from "./syntax";
+import { DATE_WINDOWS } from "../query";
+import { EMBED_KINDS, splitAsides, splitBlocks } from "./model";
 import { PROP_TYPES } from "./properties";
 import { LIST_KINDS, joinFields } from "./resolve";
 
@@ -33,4 +34,24 @@ test("every property type is in both", () => {
 
 test("every list example parses as the block it shows", () => {
   for (const s of SYNTAX) for (const i of s.items) if (i.example?.startsWith("```")) expect(splitBlocks(i.example).some((b) => b.type === "embed")).toBe(true);
+});
+
+test("the side column ({aside}) and the limit line are in both, with the worked example", () => {
+  for (const doc of [help, agents]) for (const c of ["{aside}", "section-display", "FHIR-I", "phone", "limit N"]) expect(doc).toContain(c);
+  const ex = SYNTAX.flatMap((s) => s.items).find((i) => i.id === "prose-aside")!.example!;
+  expect(splitAsides(ex).aside).toContain("## Co-Chairs");
+});
+
+test("time windows: the units, every window offered and every kind's date fields, in both", () => {
+  for (const doc of [help, agents]) {
+    for (const c of ["updated > -30d", "created > -7d", "h (hours)", "y (years"]) expect(doc).toContain(c);
+    for (const [w] of DATE_WINDOWS) expect(doc).toContain(`\`${w}\``);
+    for (const k of EMBED_KINDS) for (const f of dateFields(k)) expect(doc).toContain(f);
+  }
+  expect(dateFields("pages")).toContain("updated");
+  expect(dateFields("issues")).toEqual(expect.arrayContaining(["created", "updated", "resolved", "due"]));
+});
+
+test("what an external link looks like is in both", () => {
+  for (const doc of [help, agents]) for (const c of ["external", "confluence.hl7.org", "wiki.hl7.org", "jira.hl7.org"]) expect(doc).toContain(c);
 });

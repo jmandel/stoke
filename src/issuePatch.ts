@@ -1,7 +1,7 @@
 // Field intents for issues (docs/realtime-design.md section 4): an edit to one issue field
 // becomes a minimal patch of the Task instead of a PUT of the whole resource.
 //  - Single-value fields (status, assignee, priority, type, summary, description, parent, due,
-//    sprint, points, rank) are a JSON Patch that first `test`s the elements as the user saw them,
+//    points) are a JSON Patch that first `test`s the elements as the user saw them,
 //    so a change someone else made in between is a 409, never silently overwritten. Different
 //    fields touch different elements, so two people editing different fields never conflict.
 //  - Set-like fields (labels, links) are a FHIRPath Patch: add an element, or delete the one
@@ -12,12 +12,12 @@
 import { CS_LABEL, EXT, fieldExtension, issueToTask, linkRef, stateOf, type Issue, type IssueLink, type Tracker } from "./model";
 import { deepEqual, extensionParts, fhirPathPatch, fpOp, fpString, ptr, type JsonPatchOp } from "./patch";
 
-export type IssueField = "status" | "summary" | "description" | "type" | "priority" | "assignee" | "parent" | "due" | "sprint" | "points" | "rank" | "space";
+export type IssueField = "status" | "summary" | "description" | "type" | "priority" | "assignee" | "parent" | "due" | "points" | "space";
 
 /** Which intent an Issue property belongs to (labels and links are set operations, handled apart). */
 export const FIELD_OF: Partial<Record<keyof Issue, IssueField>> = {
   status: "status", done: "status", resolution: "status", resolved: "status", summary: "summary", description: "description", type: "type",
-  priority: "priority", assignee: "assignee", parent: "parent", due: "due", sprint: "sprint", points: "points", rank: "rank", space: "space",
+  priority: "priority", assignee: "assignee", parent: "parent", due: "due", points: "points", space: "space",
 };
 /** Field -> the top-level Task elements it is stored in. */
 const TOP: Partial<Record<IssueField, string[]>> = {
@@ -25,11 +25,11 @@ const TOP: Partial<Record<IssueField, string[]>> = {
   priority: ["priority"], assignee: ["owner"], parent: ["partOf"], due: ["restriction"],
 };
 /** Field -> the single-valued extension it is stored in. */
-const EXT_OF: Partial<Record<IssueField, string>> = { sprint: EXT.sprint, points: EXT.points, rank: EXT.rank, space: EXT.issueSpace };
+const EXT_OF: Partial<Record<IssueField, string>> = { points: EXT.points, space: EXT.issueSpace };
 /** Display names, matching the History tab's ("Lloyd changed Status to Done"). */
 export const FIELD_LABEL: Record<IssueField, string> = {
   status: "Status", summary: "Summary", description: "Description", type: "Type", priority: "Priority", assignee: "Assignee",
-  parent: "Parent", due: "Due date", sprint: "Sprint", points: "Story points", rank: "Rank", space: "Space",
+  parent: "Parent", due: "Due date", points: "Story points", space: "Space",
 };
 /** FHIR datatype of each top-level element, for FHIRPath Patch values. */
 const TYPE_OF: Record<string, string> = {

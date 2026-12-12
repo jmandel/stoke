@@ -51,7 +51,7 @@ interface Parts {
 interface SubscribeTo { topic: string; filters: string[]; what: string }
 
 /** One paragraph on what Stoke is, the opening of every prompt. */
-export const ABOUT_STOKE = "Stoke is a workspace (spaces, issues and boards, forms, wiki pages, Connectathon events and tracks) stored entirely as standard FHIR R4 resources on a HAPI server, behind a small proxy that enforces who may write what. There is no other database: issues are Tasks, comments are Communications, forms are Questionnaires (answers are QuestionnaireResponses), wiki pages are Compositions and spaces are Groups. Everything on the site can be read with plain FHIR REST calls.";
+export const ABOUT_STOKE = "Stoke is a workspace (spaces, issues, forms, wiki pages, Connectathon events and tracks) stored entirely as standard FHIR R4 resources on a HAPI server, behind a small proxy that enforces who may write what. There is no other database: issues are Tasks, comments are Communications, forms are Questionnaires (answers are QuestionnaireResponses), wiki pages are Compositions and spaces are Groups. Everything on the site can be read with plain FHIR REST calls.";
 
 /** The safety rules every prompt ends its rules with. */
 const SAFETY = [
@@ -308,11 +308,13 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
   const t = x.task, f = fhirBase(c), v = t.meta?.versionId;
   const column = t.businessStatus?.coding?.[0]?.code;
   const tr = x.tracker;
-  const statusMap = (tr?.states ?? []).map((s) => `${s.code} (${s.name}) → status ${s.taskStatus}${s.category === "done" ? " (or the resolution's)" : ""}`).join("; ");
+  // The transitions its workflow offers from the issue's state (each a form: $populate, then $transition).
+  const here = (tr?.transitions ?? []).filter((x) => x.from.length && (x.from.includes(column) || x.from.includes("*")));
+  const hereText = here.map((x) => `${x.code} (${x.name} → ${tr?.states.find((s) => s.code === x.to)?.name ?? x.to}; ${x.who})`).join(", ");
   const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${t.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] };
   return assemble(c, {
-    section: "issues", writes: !tr?.readOnly,
-    about: `The issue ${x.key}, “${x.summary}”${tr ? ` in the tracker ${tr.name} (${tr.key})` : ""}${x.spaceKey ? `, owned by the space ${x.spaceKey}` : ""}. Issues are Tasks; their comments are Communications with partOf → the Task.${tr?.readOnly ? ` ${tr.key} is mirrored from ${tr.source ?? "elsewhere"}: read it here, but change it and comment on it there.` : ""}`,
+    section: "issues", writes: true,
+    about: `The issue ${x.key}, “${x.summary}”${tr ? ` in the tracker ${tr.name} (${tr.key}, workflow ${tr.workflowName})` : ""}${x.spaceKey ? `, owned by the space ${x.spaceKey}` : ""}. Issues are Tasks; their comments are Communications with partOf → the Task. Its status changes only by a transition of its workflow, each a form.${tr?.source ? ` ${tr.key} is mirrored from ${tr.source}; it is an ordinary issue here.` : ""}`,
     state: [
       `State ${column ?? "?"} (Task.status ${t.status ?? "?"}), priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"}, version ${v}`,
       `Assignee ${t.owner?.reference ?? "none"}; reporter ${t.requester?.reference ?? "unknown"}`,
@@ -323,7 +325,7 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
     goal: `Work on the issue ${x.key}: “${x.summary}”. Read it with its comments and links, do what I ask, post progress as a comment, and update its status as the work moves.${x.goalExtra ? ` ${x.goalExtra}` : ""}`,
     pointers: [
       `The issue: ${f}/Task/${t.id} (key ${x.key}, version ${v}, state ${column ?? "?"}, priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"})`,
-      ...(tr ? [`Its tracker (workflow, types, fields): ${f}/Basic/${tr.id}`] : []),
+      ...(tr ? [`Its tracker: ${f}/Basic/${tr.id}; its workflow (states, transitions and their forms): ${f}/Basic/${tr.workflow}; workflows guide: ${c.origin}/llms-full.txt?section=workflows`] : []),
       `On the site: ${c.origin}/browse/${x.key}`,
       `Same issue by key: ${f}/Task?identifier=${SYS_ISSUE_KEY}|${x.key}`,
     ],
@@ -332,13 +334,10 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
       request(c, "GET", `${f}/Communication?part-of=Task/${t.id}&_sort=sent&_include=Communication:sender`, { note: "2. Read its comments:" }),
       request(c, "GET", `${f}/Task?link-target=Task/${t.id}`, { note: `3. Links: outward links are the ${EXT.link} extensions on the Task; inward links come from:` }),
       request(c, "POST", `${f}/Communication`, { body: comment, auth: true, note: "4. Post a comment:" }),
-      patchRequest(c, `${f}/Task/${t.id}`, [
-        { op: "test", path: "/businessStatus/coding/0/code", value: column ?? "<state as read>" },
-        { op: "test", path: "/status", value: t.status ?? "<status as read>" },
-        { op: "replace", path: "/businessStatus", value: { coding: [{ system: CS_STATE, code: "<state>" }] } },
-        { op: "replace", path: "/status", value: "<the Task.status for that state>" },
-      ], "5. Change the status (one PATCH; the tests hold the values you read):"),
-      `States and their Task.status: ${statusMap || "see the tracker"}.${tr?.resolutions.length ? ` A done state also takes /statusReason {"coding": [{"system": "${CS_RESOLUTION}", "code": ${tr.resolutions.map((r) => `"${r.code}"`).join(" | ")}}]}, and its Task.status is that resolution's (${tr.resolutions.map((r) => `${r.code} → ${r.taskStatus}`).join(", ")}).` : ""}`,
+      `5. Change the status with a transition. From ${tr?.states.find((s) => s.code === column)?.name ?? column ?? "its state"} the workflow offers: ${hereText || "see the workflow"}. First get its form, pre-filled:`,
+      request(c, "GET", `${f}/Task/${t.id}/$populate?transition=${here[0]?.code ?? "<code>"}`, { note: "5a. The form and its pre-filled answers (Parameters: response, questionnaire). Fill in what it asks; leave out items not asked with your answers; show the person and wait for their go-ahead:" }),
+      request(c, "POST", `${f}/Task/${t.id}/$transition`, { body: { resourceType: "Parameters", parameter: [{ name: "transition", valueCode: here[0]?.code ?? "<code>" }, { name: "questionnaireResponse", resource: { resourceType: "QuestionnaireResponse", questionnaire: "<as in the populated response>", status: "completed", item: ["<the answered items>"] } }] }, auth: true,
+        note: `5b. Make it, with If-Match: W/"${v}" (the version you read). 409: not available from this state, or the issue or form changed (re-read); 403: not for this person; 422: the OperationOutcome names each item to fix:` }),
       patchRequest(c, `${f}/Task/${t.id}`, [
         { op: "test", path: "/priority", value: t.priority ?? "<priority as read>" },
         { op: "replace", path: "/priority", value: PRIORITIES.map((p) => p.id).join(" | ") },
@@ -413,7 +412,6 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
       request(c, "GET", `${f}/Task?space=Group/${g.id}&status:not=completed,cancelled&_sort=status-order,priority-order&_count=200`, { note: "Open issues (follow the Bundle's next link for more):" }),
       request(c, "GET", `${f}/Task?space=Group/${g.id}&_summary=count`, { note: "How many issues in all:" }),
       request(c, "GET", `${f}/Task?space=Group/${g.id}&_lastUpdated=gt<YYYY-MM-DD>&_sort=-_lastUpdated`, { note: "What changed since a date:" }),
-      request(c, "GET", `${f}/Basic?subject=Group/${g.id}&sprint-state=active`, { note: "Its active sprint:" }),
       ...(x.forms?.length
         ? [`Its forms:\n${x.forms.map((fm) => `   - “${fm.title}”${fm.purpose ? ` (${fm.purpose})` : ""}: ${f}/Questionnaire/${fm.id}${fm.url ? `; responses: ${f}/QuestionnaireResponse?questionnaire=${encodeURIComponent(fm.url)}` : ""}`).join("\n")}`]
         : [request(c, "GET", `${f}/Questionnaire?_sort=-_lastUpdated&_count=200`, { note: `Its forms are the Questionnaires whose useContext.valueReference is Group/${g.id} (no search parameter for it; filter these):` })]),

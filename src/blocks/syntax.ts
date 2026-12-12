@@ -5,8 +5,9 @@
 // syntax.test.ts checks that every list kind and property type appears in both.
 import { LIST_KINDS, joinFields } from "./resolve";
 import { PROP_TYPES, type PropType } from "./properties";
-import { EMBED_KINDS, MAX_COUNTED, MAX_COUNTS, MAX_EMBEDS, MAX_ROWS, MAX_TRANSCLUSIONS, type EmbedKind } from "./model";
+import { EMBED_KINDS, MAX_COUNTED, MAX_COUNTS, MAX_EMBEDS, MAX_ROWS, MAX_TRANSCLUSIONS, PAGE_SIZE, type EmbedKind } from "./model";
 import { FIELDS as ISSUE_FIELDS } from "../querySuggest";
+import { DATE_WINDOWS } from "../query";
 
 export interface SyntaxItem {
   /** Anchor on the help page (also the editor hints' link target). */
@@ -43,6 +44,8 @@ export const KIND_TEXT: Record<EmbedKind, string> = {
 
 const fieldList = (k: EmbedKind) => (k === "issues" ? ISSUE_FIELDS.map((f) => f.name) : LIST_KINDS[k].fields.map((f) => f.name)).join(", ");
 const columnList = (k: EmbedKind) => LIST_KINDS[k].columns.map((c) => c.id).join(", ");
+/** The date fields of a kind: the ones compared with >= (they take time windows). */
+export const dateFields = (k: EmbedKind) => (k === "issues" ? ISSUE_FIELDS : LIST_KINDS[k].fields).filter((f) => f.ops.includes(">=")).map((f) => f.name);
 
 export const SYNTAX: SyntaxSection[] = [
   {
@@ -50,9 +53,18 @@ export const SYNTAX: SyntaxSection[] = [
     items: [
       {
         id: "lists-block", title: "A list block",
-        text: `A code block named after a kind shows a live list. The body is a query: clauses joined with AND, OR and NOT, one per line or on one line (lines are joined with AND), an optional ORDER BY line, and an optional \`show\` line naming the columns. Every list can be sorted by clicking a column, filtered when it has many rows, and exported as CSV. It updates when what it shows changes. A page shows at most ${MAX_EMBEDS} lists, each at most ${MAX_ROWS} rows.`,
+        text: `A code block named after a kind shows a live list. The body is a query: clauses joined with AND, OR and NOT, one per line or on one line (lines are joined with AND), an optional ORDER BY line, an optional \`show\` line naming the columns, and an optional \`limit N\` line. A list shows its first ${PAGE_SIZE} rows, then "Show ${PAGE_SIZE} more" and how many more there are; \`limit N\` makes that page N rows (\`limit 5\` for a short side list). Every list can be sorted by clicking a column, filtered when it has many rows, and exported as CSV (all its rows). It updates when what it shows changes. A page shows at most ${MAX_EMBEDS} lists, each reading at most ${MAX_ROWS} rows.`,
         example: "```issues\nspace = SIA AND status != Done\nORDER BY key\nshow key, summary, assignee, status\n```",
         fhir: "Each list is compiled to one FHIR search (the header shows it): clauses joined by AND at the top level that have a search parameter narrow the search; the whole query is then checked on each row. Issues compile to Task searches as in Search.",
+      },
+      {
+        id: "lists-windows", title: "Time windows",
+        text: [
+          `A date field compared with a window keeps a list to recent (or coming) things: \`updated > -30d\` is changed in the last 30 days, \`created > -7d\` made in the last week, \`due < 14d\` due within two weeks. A window is a number and a unit: h (hours), d (days), w (weeks), m (months of 30 days), y (years of 365 days); a minus sign is the past, none the future. \`today\` and a date (2026-01-31) work too, compared by day. Windows: ${DATE_WINDOWS.map(([w, h]) => `\`${w}\` (${h})`).join(", ")}.`,
+          `Date fields: ${EMBED_KINDS.map((k) => `${k}: ${dateFields(k).join(", ")}`).filter((x) => !x.endsWith(": ")).join("; ")}; on pages, any date property too (\`Kickoff > -7d\`).`,
+        ].join("\n"),
+        example: "```pages\nin this space AND updated > -30d\nORDER BY updated DESC\nshow title, updated by, updated\nlimit 10\n```",
+        fhir: "The window becomes a day when the list runs and a date search with a prefix: pages updated > -30d is Composition?date=gt<day 30 days ago>; issues: modified (updated), authored-on (created), period (resolved), due; responses: authored; forms: _lastUpdated.",
       },
       {
         id: "lists-kinds", title: "Kinds, fields and columns",
@@ -124,8 +136,28 @@ export const SYNTAX: SyntaxSection[] = [
     id: "prose", title: "Prose",
     items: [
       { id: "prose-callouts", title: "Callouts", text: "A quote starting with [!NOTE] or [!WARNING] is a callout. NOTE, TIP and IMPORTANT look plain; WARNING and CAUTION are marked ⚠.", example: "> [!NOTE]\n> Track leads: post your kickoff call here.\n\n> [!WARNING]\n> Never put credentials on a page." },
+      {
+        id: "prose-aside", title: "A side column: {aside}",
+        text: [
+          "Type `{aside}` at the end of a `##` heading (`## Co-Chairs {aside}`) to put that section in the page's side column. Sections without it, and the text before the first `##`, are the main column. Both keep the order you wrote them in.",
+          "Readers see, on a wide screen, the main column with the side column beside it on the right (a page with a side column has no outline); on a phone, the side column's sections after all the main ones, in their order. Another Markdown viewer shows the sections one after another, with `{aside}` as part of the heading.",
+          "Limits: it is one marker on whole `##` sections. There are no grids, widths or more columns, no columns inside a section, and nothing nests; a `###` heading belongs to its `##` section. The section's name (for `[[Page#Co-Chairs]]` and the outline) is the heading without `{aside}`.",
+          "In the editor, typing ` {` at the end of a `##` heading offers `{aside}`, and the Side column button (Ctrl+Alt+A, ⌘⌥A on a Mac) puts the section the cursor is in into the side column or back.",
+          "Worked example: the FHIR-I work group's home page, ported from Confluence, where the co-chairs, forums and recently updated pages sit beside the mission and call information.",
+        ].join("\n"),
+        example: "This is the space for the FHIR Infrastructure work group.\n\n## Mission\n\nThe FHIR Core Work Group is responsible for the core components of the FHIR specification.\n\n## Call Info\n\nZoom meeting id: 8583747934\n\n## Co-Chairs {aside}\n\n@jmandel\n\n## Recently updated {aside}\n\n```pages\nin this space AND updated > -30d\nORDER BY updated DESC\nshow title, updated by, updated\nlimit 10\n```",
+        fhir: "A normal Composition.section whose title is the heading without the marker, with the extension <base>/StructureDefinition/section-display valueCode `aside`; the Markdown is in section-markdown as for any section. Markdown and sections round-trip it. Clients that do not know it show the section in order.",
+      },
+      {
+        id: "prose-links", title: "Links, and what \"external\" means",
+        text: [
+          "`[text](https://…)` is a link; a bare URL is one too. A link that leaves Stoke shows a small arrow after its text (external). A link into the HL7 sites pages and issues were copied from (confluence.hl7.org, wiki.hl7.org, jira.hl7.org) also shows that site's name in a small box: it goes to the original, not to the copy here, because what it points at was not brought over (a page outside the port, a saved Jira filter, an attachment, the old wiki).",
+          "Links to pages and issues that are here point here: when pages are ported from Confluence or issues mirrored from Jira, a link to a ported page becomes `[[Page]]` and a link to a mirrored issue its key (FHIR-123).",
+        ].join("\n"),
+        example: "See [the FHIR wiki](https://wiki.hl7.org/FHIR) and [the FHIR specification](https://hl7.org/fhir).",
+      },
       { id: "prose-outline", title: "Outline", text: "A page with three or more `##` sections gets an outline in the right margin on wide screens. Nothing to type." },
-      { id: "prose-mentions", title: "Mentions", text: "@login names a person; a published page that mentions someone shows in their Inbox under Mentions.", example: "Thanks @jmandel for the notes.", fhir: "Stamped as page-mention extensions; Composition?mentioned=Practitioner/<id>&status=final,amended." },
+      { id: "prose-mentions", title: "Mentions", text: "@login names a person, shown with their avatar and name; a published page that mentions someone shows in their Inbox under Mentions.", example: "Thanks @jmandel for the notes.", fhir: "Stamped as page-mention extensions; Composition?mentioned=Practitioner/<id>&status=final,amended." },
       { id: "prose-templates", title: "Templates and hints", text: "A template is a page that new pages start from (a copy). `<!-- … -->` is a hint: kept in the text, never shown to readers. In a template's Properties section the hint after a key is its type." },
     ],
   },
@@ -140,7 +172,7 @@ export function llmsPagesSyntax(f: string): string {
     "Wiki pages are Markdown (one text per page, sections at ##). Everything below is plain text in a section's Markdown; the proxy derives what is searchable on each write. Never write the derived extensions yourself: they are replaced on every write. Below, <base> is the canonical base https://stoke.exe.xyz/fhir (search tokens use absolute systems, as Coding.system must be absolute).",
     ...items,
     "## Rendering and editing as an agent",
-    `- Resolved content without reimplementing the language: GET or POST ${f}/Composition/<id>/$render (add ?draft=true for the draft). Answers a Parameters: one \`embed\` per list (kind, query, each FHIR search run, total, truncated, columns, rows with cells) and one \`transclusion\` per ![[…]] (ref, target, markdown, or missing).`,
+    `- Resolved content without reimplementing the language: GET or POST ${f}/Composition/<id>/$render (add ?draft=true for the draft). Answers a Parameters: one \`embed\` per list (kind, query, each FHIR search run, total, truncated, pageSize (the rows readers see before "Show more"), columns, and every row read with its cells) and one \`transclusion\` per ![[…]] (ref, target, markdown, or missing).`,
     `- Properties, action items and mentions are also on the Composition as extensions (page-property, action-item, page-mention) and searchable: Composition?property=<base>/property/<key>|<value>, Composition?action-owner-done=<base>/Practitioner/<id>|false, Composition?mentioned=Practitioner/<id>.`,
     `- To change a page, edit its draft (Composition/<page id>-draft) with a JSON Patch that tests the old text, or a PUT with If-Match, then publish after the person confirms (section pages). To tick one action item without touching anything else: POST ${f}/Composition/<id>/$tick with {"resourceType":"Parameters","parameter":[{"name":"item","valueString":"<action-item id>"},{"name":"done","valueBoolean":true}]}.`,
     `- Renames: POST ${f}/Composition/<template id>/$rename with property and to renames a declared key on the template and every page made from it; POST ${f}/Composition/<page id>/$rename with title (the old title) rewrites [[…]] references to the page's current title. One transaction each.`,

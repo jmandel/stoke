@@ -1,3 +1,48 @@
+# One list per kind; Pages · Issues (Dec 2026)
+
+Design: docs/ux-audit.md (audit, proposal, what was built), docs/workspace-design.md "Shell". Josh's decision: one issue-list core embedded where it helps, each place keeping its own surroundings; no boards, backlogs, sprints, ranking or Reports; pages from a light outline; index instead of app-side ORs.
+
+| Thread | Status |
+|---|---|
+| IssueList: scope chips, query terms, server-paged table, status counts, CSV, bulk edit, Save search; on the tracker page, a space's home, Search, Inbox, person pages, sub-tasks and `issues` blocks | done |
+| Boards, backlogs, sprints, ranking, Reports, the space Issues tab, Basic search mode, the old palette removed; old URLs redirect | done |
+| `Group/<id>/$outline` (proxy-kept); Pages view as a filterable tree and By kind; the reading trail; no whole-space page loads | done |
+| Find (⌘K) with a removable "in <space>" chip | done |
+| Start-up: spaces and trackers gate the page; `Practitioner/$directory` for names | done |
+| Forms by the `space` SearchParameter; responses filterable and paged | done |
+| OR queries paged by the proxy (`Task/$or`), HAPI-3069 fixed | done; test over 9,000 matches |
+| `involves` on Task (stamped `issue-involved`) and Composition; "updated" is Task.lastModified | done; backfill run on test HAPI and stoke-port |
+| Person pages (`/people/<id>`); mentions and names link there | done |
+| Sidebar: no horizontal scroll at 240–480 px (indented tracks were 17 px too wide); page-tree titles wrap | done |
+| Open: the first visit after an app restart waits about 2.6 s for the space's `$outline` (FHIRI landing cold 4.0 s once; 0.8–1.3 s cold after that, 0.4 s warm) | open |
+| Lists page inline: every list block shows 10 rows (`limit N` = page size), "Show 10 more · N more", "Show fewer"; `issues` blocks page through the server; `$render` gives `pageSize` | done |
+| Time windows (`updated > -30d`, h/d/w/m/y, `today`) on every kind's date fields (forms gained `updated`); autocomplete, help and llms-full from one list (`DATE_WINDOWS`); the pages column `published by` is now `updated by` | done |
+| `scripts/migrate-lists.ts` (sprints, ported-page slimming, Questionnaire reindex) | done on stoke-port (0 sprints; 1,804 pages slimmed) |
+| Production: deploy; `conformance.ts`; `migrate-lists.ts --dry-run`, then with `--archive`; `backfill-involves.ts --dry-run`, then without; restart. Read-only check (Dec 12): 0 sprints, 16 issues with an inert rank, 3 saved filters (none uses sprint or rank) | open (coordinator) |
+| Open: a mirror re-import that rebuilds Tasks drops `issue-involved` (re-run the backfill after it); the issue page and New issue still load the space's 1,000 newest open issues for parent and label pickers; status counts are one search per state | open |
+
+# Shared workflows; every transition a form (Dec 2026)
+
+Design: docs/workflows.md. Josh's decision: shared workflow definitions (as Jira shares workflows), every transition a FHIR Questionnaire with SDC, a clean break (one migration, no shims). Correction (Josh): HL7 Jira is mirrored live, its history replayed as Stoke transitions; the read-only flag is gone.
+
+| Thread | Status |
+|---|---|
+| Model: workflow, field set and tracker Basics (tracker → workflow + field set + source); transitions with from, to, who (anyone / members / leads), form, fixed resolution, clears; transition records (QuestionnaireResponse with transition-record); fields as a shared field set (a Task profile per field set does not work in HAPI: re-slicing fails `$snapshot`, the key discriminator fails `$validate`) | done |
+| SDC with fhirpath.js in browser and proxy: launchContext (%issue, %user, %space), variable, initialExpression, calculatedExpression, enableWhenExpression, answerExpression, definition-based extraction, `$populate` | done; unit tests `src/workflow/*.test.ts` |
+| Proxy: `$transition`, `$create`, `$populate`, `$update-workflow` (state mapping); direct changes of state, resolution, resolved time and locked fields refused; plain POST Task refused; workflow, field set and form rules; import credential (`STOKE_IMPORT_SECRET`: past times, own keys, mirrored definitions) | done; test-proxy 695 checks pass, `scripts/test-workflows.ts` 18/18 stories (dev mode, test HAPI) |
+| Templates: Basic, Connectathon track, FHIR specification feedback (derived from HL7 documents and the snapshot; no change history in it), HTA, UTG proposal | done |
+| `scripts/migrate-workflows.ts` | done; rehearsed on the Dec 12 production dump: 73 resources in 1 s (5 field sets and workflows, 48 forms, SIA on Connectathon track, 16 issues; In Review → In progress for 4); second run writes nothing; smoke test all pages ok; a Start transition and a refused status PATCH on the copy |
+| Conformance: workflow and field-set profiles, workflow/transition/record extensions, transition and launch-context code systems, SearchParameters tracker-workflow, tracker-field-set, transition | done |
+| UI: transition buttons, transition dialog (pre-filled, live validation), board moves open the form, History with answers, `/workflows` admin with the form builder (SDC expressions), Create through the Create form | done; screenshots `~/hobby/.agent-scratch/workflows/shots/`; smoke test all pages ok |
+| Jira replay and bulk import (`scripts/mirror-jira.ts`, `src/workflow/replay.ts`): replay through the proxy with the import credential, bulk to HAPI, same resources (`scripts/test-replay.ts`, 18 of 18); resumable; unmirrored links dropped and counted; restricted issues never written; refresh replays what changed and reports issues also changed in Stoke | done on the June snapshot (synthesised histories: no changelogs in it); bulk all FHIR 902 s, replay 35 issues/s (docs/workflows.md) |
+| Real Jira histories: exporter with `expand=changelog` and every raw response kept compressed (`.scratch-workflows/fcs/jira/export-history.ts` in the worktree, on a scratch copy of fhir-community-search; cookies in memory from Josh's browser over CDP, 2 req/s, stops on a challenge, restricted issues stripped to keys) | blocked: the run against jira.hl7.org was refused by the permission check and needs Josh's explicit approval; a one-page probe matched what replay reads |
+| Confluence port: read-restricted pages (own or inherited) never ported, an export without restriction data refused, earlier-ported restricted pages deleted | done in `port-confluence.ts`; the re-port of stoke-port needs a re-export with `restrictions.read` (confluence.hl7.org refuses scripted requests) |
+| Open: Published with a no-change disposition (55), Applied with Retracted (10) and dispositions in Submitted or Waiting (~40) have no path in the FHIR workflow; Propose disposition always lands in Triaged; PSS has no workflow until its data is exported; who may make FHIR transitions is "members" of the issue's space, not Jira's work-group roles | open |
+| stoke-port (private clone): app deployed; conformance; migrate-workflows (6,750 resources in 122 s; a second run writes nothing); mirror-jira bulk replay of FHIR, HTA and UP (51,558 issues, 706,319 resources in 1,654 s through an SSH tunnel; end state equal to Jira for 51,434; a refresh writes nothing in 47 s); disk 5.7 GB free after. FHIR-55151 shows Create, Triage, Resolve and Apply by Lloyd McKenzie at Jira's times | done (synthesised histories) |
+| Browser end-to-end (`~/hobby/.agent-scratch/workflows/e2e-workflow.cjs`, seeded by `ui-seed.ts`): board drop opens the pre-filled Resolve form, live validation, calculated vote, submit, History, Reopen | pass |
+| Production: deploy the app; `bun scripts/conformance.ts http://localhost:8080/fhir`; `bun scripts/migrate-workflows.ts http://localhost:8080/fhir --dry-run`, then without; `conformance.ts` again; restart the app (read cache) | open (coordinator) |
+
+
 # Trackers, separate from spaces; HL7 Jira mirror (Dec 2026)
 
 Design: docs/fhir-design.md "Trackers and spaces", docs/workspace-design.md "Trackers". Josh's decision: a clean break (no defaults that make the new model act like the old, no shims; one migration, old code deleted).
@@ -37,6 +82,9 @@ Design and results: docs/confluence-port.md. A 552-page slice of confluence.hl7.
 |---|---|
 | Converter (`src/port/confluence.ts`, tests) and importer (`scripts/port-confluence.ts`): stable `cf-` ids, proxy-equivalent stamping, Provenance, a re-run writes nothing, pages edited in Stoke kept | done |
 | `@<account id>` mentions render as links (imported accounts have no login) | done |
+| Panels are their title and content, not quotes (nested panels made "> > >"); untyped ADF panels too; info/tip/note/warning stay callouts | done; stoke-port re-converted (11 of 1,753 pages lost all their non-alert quote lines; FHIR home 35718269 has none) |
+| Recently-updated: `in this space AND updated > -30d`, newest first, `show title, updated by, updated`, `limit <max>` (default 10) | done; migrated on stoke-port |
+| Links point inside Stoke when the target is ported or mirrored (`src/port/links.ts`: Confluence URLs in every form incl. tiny links, Jira browse and JQL URLs); links out show an arrow, legacy HL7 hosts also their name; `migrate-ported-pages.ts` (pages) and `migrate-links.ts` (mirrored issue text) apply it in place | done; migrated on stoke-port |
 | Gaps, ranked in the doc §7: Jira chips and lists; attachments (DocumentReference + storage); tables Markdown can't express; labels as a multi-valued property; page-tree `_elements` for large spaces; old-URL redirects; account claim and names in mentions; read restrictions on export; `[[Page|label]]`; template inference; form plugins; comment threads; blog posts | open |
 | Before any real cut-over: an export from HL7's side (the WAF challenges browser traffic) with `restrictions.read`; decide what restricted pages become | open |
 

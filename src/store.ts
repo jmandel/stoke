@@ -1,32 +1,39 @@
-import { coalescer, newestOf } from "./pollOnce";
 import { useSyncExternalStore } from "react";
-import { fhir, FhirError, searchAll, setActingAs, update } from "./fhir";
+import { fhir, FhirError, fhirRequest, searchAll, setActingAs, update } from "./fhir";
 import { provenanceAgent, viaOf } from "./agent/model";
 import {
-  CS_KIND, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, backlogState, basicToTracker, groupToSpace, resolutionName, basicToSprint, commToComment, issueToTask, practitionerToUser,
-  sprintToBasic, startState, statusLabel, taskSpaceId, taskToIssue, typeName, type Comment, type Issue, type Space, type Sprint, type Tracker, type User,
+  CS_KIND, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, TRACKERS_QUERY, backlogState, joinTrackers, type FieldSet, type Workflow, groupToSpace, resolutionName, commToComment, issueToTask, practitionerToUser,
+  statusLabel, taskSpaceId, taskTrackerId, taskToIssue, transitionsFrom, typeName, type Comment, type Issue, type Space, type Tracker, type Transition, type User,
 } from "./model";
+import type { Questionnaire, QuestionnaireResponse } from "./forms/model";
+import { definitionItems } from "./workflow/engine";
 import { FIELD_LABEL, applyEdit, bulkPatch, changedFields, fieldPatch, hasSetChanges, seenValue, setChanges, setOps, touchOps, unlinkPatch, type IssueField } from "./issuePatch";
 import { JSON_PATCH_TYPE, fhirPathPatch } from "./patch";
 import type { QueryContext } from "./query";
 
 /**
- * What the Issues app has loaded for one space, by its Group id: every open issue the space owns
- * (across trackers) and its most recently changed done ones (at most DONE_LOADED; `doneMore` when
- * there are more), and its sprints.
+ * What an Issues view shows is a scope: one tracker's issues (`/t/FHIR`), one tracker's in one space
+ * (`/t/FHIR?space=FHIRI`), or one space's across trackers (the space home, Create, the issue page). By
+ * ids; `scopeKey` names it in `data`.
  */
-/** `openTotal`: how many open issues the space owns (more than OPEN_LOADED: only the most recently changed are loaded). */
-interface SpaceData { issues: Map<string, Issue>; sprints: Sprint[]; loaded: boolean; since?: string; error?: string; doneMore?: boolean; openTotal?: number }
-/** Done issues a space keeps in memory (the newest first); older ones are found by search. */
+export interface Scope { tracker?: string; space?: string }
+export const scopeKey = (sc: Scope) => `${sc.tracker ?? "*"}|${sc.space ?? "*"}`;
+const scopeOf = (key: string): Scope => { const [t, sp] = key.split("|"); return { tracker: t === "*" ? undefined : t, space: sp === "*" ? undefined : sp }; };
+export const inScope = (sc: Scope, i: Pick<Issue, "tracker" | "space">) => (!sc.tracker || i.tracker === sc.tracker) && (!sc.space || i.space === sc.space);
+/** A space's own scope (every tracker), by Group id. */
+export const spaceScope = (spaceId: string) => scopeKey({ space: spaceId });
+/** What is loaded for one scope (an issue page's space): its most recently changed open and done issues. `openTotal`: how many are open. */
+interface ScopeData { issues: Map<string, Issue>; loaded: boolean; since?: string; error?: string; openTotal?: number }
+/** Done issues a scope keeps in memory (the newest first); older ones are found by search. */
 export const DONE_LOADED = 200;
-/** Open issues a space keeps in memory: all of them up to here; a bigger (mirrored) space loads its most recently changed. */
+/** Open issues a scope keeps in memory: all of them up to here; a bigger (mirrored) one loads its most recently changed. */
 export const OPEN_LOADED = 1000;
 /**
  * What boards, backlogs and lists read of each issue: everything but the description (note) and the
  * narrative, which are most of a mirrored issue's bytes. HAPI marks such a copy SUBSETTED; the issue page
  * reads the whole Task before it shows or edits the description (isPartial).
  */
-const LIST_ELEMENTS = "identifier,extension,status,statusReason,businessStatus,code,priority,description,owner,requester,partOf,authoredOn,lastModified,executionPeriod,restriction,input,output";
+export const LIST_ELEMENTS = "identifier,extension,status,statusReason,businessStatus,code,priority,description,owner,requester,partOf,authoredOn,lastModified,executionPeriod,restriction,input,output";
 export const isPartial = (i: Issue) => Boolean(i.raw?.meta?.tag?.some((t: any) => t.code === "SUBSETTED"));
 interface Toast { id: number; text: string; kind: "info" | "error" | "success"; action?: { label: string; run: () => void } }
 
@@ -34,17 +41,23 @@ interface State {
   users: Map<string, User>;
   spaces: Space[];
   spacesLoaded: boolean;
-  /** Every tracker (few: Stoke's own and the mirrors), loaded with the spaces. */
+  /** Every tracker (few: Stoke's own and the mirrors), joined with its workflow and field set, loaded with the spaces. */
   trackers: Tracker[];
-  /** Every sprint's id, name and space, for resolving names in queries. */
-  sprintNames: { id: string; name: string; space: string }[];
-  data: Record<string, SpaceData>;
+  /** Every workflow and field set (shared by trackers). */
+  workflows: Workflow[];
+  fieldSets: FieldSet[];
+  /** Loaded issues, by scopeKey. */
+  data: Record<string, ScopeData>;
   me: string;
   toasts: Toast[];
   live: boolean;
   accountPrompt: boolean;
   /** The space a page outside /s/<KEY> belongs to (a form's page), so the sidebar can show it. */
   pageSpace?: string;
+  /** The tracker of the issue on screen (an issue page), so the Issues sidebar can show it. */
+  pageTracker?: string;
+  /** A transition someone started (a board drop, a status button): the dialog shows its form. */
+  transitionAsk?: TransitionAsk;
   auth: { githubEnabled: boolean; user: { login: string; practitioner: string; name: string; avatar?: string } | null; loaded: boolean; canWrite: boolean; exeUser?: string };
 }
 
@@ -53,7 +66,8 @@ let state: State = {
   spaces: [],
   spacesLoaded: false,
   trackers: [],
-  sprintNames: [],
+  workflows: [],
+  fieldSets: [],
   data: {},
   me: localStorage.getItem("stoke.me") || "",
   toasts: [],
@@ -127,22 +141,23 @@ export async function createAccount(name: string, githubLogin?: string): Promise
   return u;
 }
 
+/**
+ * What every page needs: spaces and trackers (with their workflows and field sets), two small
+ * searches; pages draw once they are in. Everyone's names (Practitioner/$directory, the proxy's short
+ * list) come alongside and fill in names as they arrive.
+ */
 export async function loadBase() {
-  const [practs, groups, trackers, sprints] = await Promise.all([
-    searchAll("Practitioner?_count=1000&_elements=name,photo,extension,telecom"),
-    searchAll(spacesQuery),
-    searchAll(trackersQuery),
-    searchAll(`Basic?code=${encodeURIComponent(CS_KIND + "|sprint")}&_count=1000&_elements=code,subject`),
-  ]);
+  fhir("GET", "Practitioner/$directory", undefined, {}, true)
+    .then((us: User[]) => set((s) => ({ users: new Map([...us.map((u): [string, User] => [u.id, u]), ...[...s.users].filter(([id]) => !us.some((u) => u.id === id))]) })))
+    .catch(() => searchAll("Practitioner?_count=1000&_elements=name,photo,extension,telecom").then((ps) => set({ users: new Map(ps.map((p) => [p.id, practitionerToUser(p)])) })));
+  const [groups, trackers] = await Promise.all([searchAll(spacesQuery), searchAll(trackersQuery)]);
   set({
-    users: new Map(practs.map((p) => [p.id, practitionerToUser(p)])),
     spaces: groups.map(groupToSpace).sort((a, b) => a.name.localeCompare(b.name)),
-    trackers: trackers.map(basicToTracker).sort((a, b) => a.key.localeCompare(b.key)),
-    sprintNames: sprints.map(basicToSprint).map((s) => ({ id: s.id, name: s.name, space: s.space })),
+    ...(() => { const j = joinTrackers(trackers); return { trackers: j.trackers.sort((a, b) => a.key.localeCompare(b.key)), workflows: j.workflows, fieldSets: j.fieldSets }; })(),
     spacesLoaded: true,
   });
 }
-const trackersQuery = `Basic?code=${encodeURIComponent(CS_KIND + "|tracker")}&_count=200`;
+const trackersQuery = TRACKERS_QUERY;
 
 // ---------- lookups ----------
 export const trackerById = (id: string | undefined, s: State = state) => s.trackers.find((t) => t.id === id);
@@ -156,12 +171,15 @@ export const trackerOf = (i: Pick<Issue, "tracker">) => {
   return t;
 };
 export function useTracker(id: string | undefined) { return useStore((s) => trackerById(id, s)); }
-/** A space's loaded issue data, by space key. */
-export const spaceDataOf = (s: State, key: string | undefined) => { const sp = spaceByKey(key, s); return sp ? s.data[sp.id] : undefined; };
+/** A space's loaded issue data (every tracker), by space key; spaceData by Group id. */
+export const spaceDataOf = (s: State, key: string | undefined) => { const sp = spaceByKey(key, s); return sp ? s.data[spaceScope(sp.id)] : undefined; };
+export const spaceData = (s: State, spaceId: string | undefined) => (spaceId ? s.data[spaceScope(spaceId)] : undefined);
+/** The spaces that use a tracker. */
+export const trackerSpaces = (trackerId: string, s: State = state) => s.spaces.filter((p) => p.trackers.includes(trackerId));
 /** The trackers a space uses, in its order (the first is Create's default). */
 export const spaceTrackers = (sp: Space | undefined, s: State = state) => (sp?.trackers ?? []).map((id) => trackerById(id, s)).filter((t): t is Tracker => Boolean(t));
 
-/** Names the query language resolves (people, sprints, trackers, spaces, workflow names, fields). */
+/** Names the query language resolves (people, trackers, spaces, workflow names, fields). */
 export function queryContext(extra: Partial<QueryContext> = {}): QueryContext {
   const s = state;
   const users = [...s.users.values()];
@@ -171,7 +189,6 @@ export function queryContext(extra: Partial<QueryContext> = {}): QueryContext {
       const n = v.toLowerCase().replace(/^@/, "");
       return (users.find((u) => u.id.toLowerCase() === n || u.login?.toLowerCase() === n || u.name.toLowerCase() === n) ?? users.find((u) => u.name.toLowerCase().includes(n)))?.id;
     },
-    sprintByName: (v: string) => s.sprintNames.find((sp) => sp.name.toLowerCase() === v.toLowerCase() || sp.id === v)?.id,
     issueIdByKey: (k: string) => findIssueByKey(k)?.id,
     trackers: s.trackers,
     spaceIdByKey: (k: string) => spaceByKey(k.toUpperCase(), s)?.id ?? s.spaces.find((p) => p.key.toLowerCase() === k.toLowerCase())?.id,
@@ -189,135 +206,78 @@ export function setMe(id: string) {
 /** Every space: a Group with a space key (`identifier=system|` matches any value in that system). */
 const spacesQuery = `Group?identifier=${encodeURIComponent(SYS_SPACE_KEY + "|")}&_count=100`;
 
-/** A space's data, by Group id. */
-const pd = (id: string): SpaceData => state.data[id] ?? { issues: new Map(), sprints: [], loaded: false };
-function setPD(id: string, patch: Partial<SpaceData>) {
-  set((s) => ({ data: { ...s.data, [id]: { ...pd(id), ...patch } } }));
+/** A scope's data, by scopeKey. */
+const pd = (key: string): ScopeData => state.data[key] ?? { issues: new Map(), loaded: false };
+function setPD(key: string, patch: Partial<ScopeData>) {
+  set((s) => ({ data: { ...s.data, [key]: { ...pd(key), ...patch } } }));
 }
 const maxUpdated = (rs: any[], prev?: string) =>
   rs.reduce((m, r) => (r.meta?.lastUpdated && (!m || r.meta.lastUpdated > m) ? r.meta.lastUpdated : m), prev);
+/**
+ * Tasks from a list, merged into a scope's issues: a whole copy already here (an issue page read it)
+ * beats the list's partial one of the same version. `fresh`: a (re)load, after which only whole copies
+ * of what was there stay (issues read one by one that the load does not cover).
+ */
+function mergeTasks(key: string, tasks: any[], fresh: boolean) {
+  const d = pd(key);
+  const keep = fresh ? [...d.issues].filter(([, i]) => !isPartial(i)) : [...d.issues];
+  return new Map([...keep, ...tasks.map((t): [string, Issue] => { const had = d.issues.get(t.id); return [t.id, had && !isPartial(had) && had.versionId === t.meta?.versionId ? had : taskToIssue(t)]; })]);
+}
 
 const inflight = new Map<string, Promise<void>>();
 /**
- * Load a space's issues and sprints (the Issues app's data for that space), by space key: every open
- * issue it owns, across its trackers (the OPEN_LOADED most recently changed, in a big mirrored space), and
- * its DONE_LOADED most recently changed done ones.
+ * Load a scope's issues (what an issue page and New issue pick parents, links and labels from): its
+ * OPEN_LOADED most recently changed open issues and DONE_LOADED done ones. Lists never use this: they
+ * page from the server (IssueList).
  */
-export function loadSpace(key: string, force = false): Promise<void> {
-  const space = spaceByKey(key);
-  if (!space) return Promise.resolve();
-  const id = space.id;
-  if (!force && (pd(id).loaded || inflight.has(id))) return inflight.get(id) ?? Promise.resolve();
+export function loadScope(sc: Scope, force = false): Promise<void> {
+  const key = scopeKey(sc);
+  if (!force && (pd(key).loaded || inflight.has(key))) return inflight.get(key) ?? Promise.resolve();
+  const filter = [sc.tracker && `tracker=Basic/${sc.tracker}`, sc.space && `space=Group/${sc.space}`].filter(Boolean).join("&");
   const p = (async () => {
-    setPD(id, { error: undefined });
-    const [openB, done, sprints] = await Promise.all([
-      fhir("GET", `Task?space=Group/${id}&status:not=completed,cancelled&_sort=-_lastUpdated&_count=${OPEN_LOADED}&_total=accurate&_elements=${LIST_ELEMENTS}`),
-      fhir("GET", `Task?space=Group/${id}&status=completed,cancelled&_sort=-_lastUpdated&_count=${DONE_LOADED}&_elements=${LIST_ELEMENTS}`),
-      searchAll(sprintsQuery(id)),
+    setPD(key, { error: undefined });
+    const [open, done] = await Promise.all([
+      fhir("GET", `Task?${filter}&status:not=completed,cancelled&_sort=-_lastUpdated&_count=${OPEN_LOADED}&_total=accurate&_elements=${LIST_ELEMENTS}`),
+      fhir("GET", `Task?${filter}&status=completed,cancelled&_sort=-_lastUpdated&_count=${DONE_LOADED}&_elements=${LIST_ELEMENTS}`),
     ]);
-    const doneTasks = (done.entry || []).map((e: any) => e.resource);
-    const open = (openB.entry || []).map((e: any) => e.resource);
-    const tasks = [...open, ...doneTasks];
-    setPD(id, {
-      // A whole copy already here (an issue page read it) beats the list's partial one of the same version.
-      // Issues read one by one (an issue page) that this load does not cover (an old done one, an open one past
-      // OPEN_LOADED) stay.
-      issues: new Map([...[...pd(id).issues].filter(([, i]) => !isPartial(i)), ...tasks.map((t): [string, Issue] => { const had = pd(id).issues.get(t.id); return [t.id, had && !isPartial(had) && had.versionId === t.meta?.versionId ? had : taskToIssue(t)]; })]),
-      sprints: sprints.map(basicToSprint).sort(sprintOrder),
-      loaded: true,
-      since: maxUpdated(tasks),
-      doneMore: Boolean(done.link?.some((l: any) => l.relation === "next")),
-      openTotal: openB.total ?? open.length,
-    });
-  })().catch((e) => setPD(id, { error: e.message })).finally(() => inflight.delete(id));
-  inflight.set(id, p);
+    const tasks = [...(open.entry || []), ...(done.entry || [])].map((e: any) => e.resource);
+    setPD(key, { issues: mergeTasks(key, tasks, true), loaded: true, since: maxUpdated(tasks, pd(key).since), openTotal: open.total ?? undefined });
+  })().catch((e) => setPD(key, { error: e.message })).finally(() => inflight.delete(key));
+  inflight.set(key, p);
   return p;
 }
-const sprintsQuery = (groupId: string) => `Basic?code=${encodeURIComponent(CS_KIND + "|sprint")}&subject=Group/${groupId}&_count=200`;
-const sprintOrder = (a: Sprint, b: Sprint) => {
-  const o = { closed: 0, active: 1, future: 2 };
-  return o[a.state] - o[b.state] || (a.start ?? "9").localeCompare(b.start ?? "9") || a.name.localeCompare(b.name, undefined, { numeric: true });
-};
-
-const pollRun = coalescer();
-/** Per space: the issues notices named since the last poll (id -> the version named), or "all" (a gap, a resume, the polling fallback). */
-type Named = Map<string, number>;
-const pollWant = new Map<string, Named | "all">();
-/**
- * Pull what others changed since our last look (live board). One poll per space at a time: notices that
- * arrive while one runs fold into one more after it (a burst of writes, such as a Jira mirror refresh of
- * hundreds of issues, is many notices; each used to start its own walk through the history).
- *  - After a notice naming issues (`focus`): the space's issues changed since (`Task?space=…&_lastUpdated=ge…`),
- *    and any named issue that search did not return, read by id (deleted, or moved to another space).
- *  - Otherwise (a gap in the stream, a resume, polling): type-level `Task/_history?_since=`, which returns
- *    new versions and deletions alike (a DELETE leaves a version with no resource).
- * Sprints are few, so they are simply re-read.
- */
-export function pollSpace(key: string, focus?: string[]): Promise<void> {
-  const cur = pollWant.get(key);
-  if (!focus || cur === "all") pollWant.set(key, "all");
-  else {
-    const named: Named = cur ?? new Map();
-    for (const f of focus) { const m = /^Task\/([^/]+)(?:\/_history\/(\d+))?/.exec(f); if (m) named.set(m[1], Math.max(named.get(m[1]) ?? 0, Number(m[2] ?? Infinity))); }
-    pollWant.set(key, named);
-  }
-  return pollRun(key, async () => { const want = pollWant.get(key) ?? "all"; pollWant.delete(key); await pollSpaceOnce(key, want); });
+/** A space's own scope (every tracker it holds issues of), by space key. */
+export function loadSpace(spaceKey: string, force = false): Promise<void> {
+  const space = spaceByKey(spaceKey);
+  return space ? loadScope({ space: space.id }, force) : Promise.resolve();
 }
 
-async function pollSpaceOnce(key: string, want: Named | "all") {
-  const space = spaceByKey(key);
-  if (!space) return;
-  const id = space.id;
-  const d = pd(id);
+/**
+ * Pull what others changed since our last look, for one loaded scope. Type-level
+ * `Task/_history?_since=` returns new versions and deletions alike (a DELETE leaves a version with no resource).
+ */
+export async function pollScope(sc: Scope) {
+  const key = scopeKey(sc);
+  const d = pd(key);
   if (!d.loaded || !d.since || !state.live) return;
-  const [entries, sprintRes] = await Promise.all([want === "all" ? historySince(d.since) : changesIn(id, d.since, want), searchAll(sprintsQuery(id), true)]);
-  const issues = new Map(pd(id).issues);
+  const entries = await historySince(d.since);
+  const issues = new Map(pd(key).issues);
   const seen = new Set<string>();
-  const notes: string[] = [];
+  const live: any[] = [];
   for (const e of entries) { // newest first: the first entry per id is its current state
     const id = e.fullUrl?.match(/Task\/([^/]+)/)?.[1];
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    const prev = issues.get(id);
-    if (e.request?.method === "DELETE") {
-      if (prev) { issues.delete(id); notes.push(`${prev.key} was deleted`); }
-      continue;
-    }
+    if (e.request?.method === "DELETE") { issues.delete(id); continue; }
     const t = e.resource;
     if (!t) continue;
-    if (taskSpaceId(t) !== id) {
-      // Moved to another space: it leaves this one.
-      if (prev) { issues.delete(t.id); notes.push(`${prev.key} moved to ${spaceById(taskSpaceId(t))?.name ?? "another space"}`); }
-      continue;
-    }
+    if (!inScope(sc, { tracker: taskTrackerId(t) ?? "", space: taskSpaceId(t) ?? "" })) { issues.delete(t.id); continue; }
+    live.push(t);
+    const prev = issues.get(id);
     if (prev && prev.versionId === t.meta?.versionId) continue;
-    const next = taskToIssue(t);
-    issues.set(id, next);
-    // Your own edits need no toast, but your agent's do.
-    if (next.modifiedBy !== state.me || viaOf(t)) notes.push(describeChange(prev, next));
+    issues.set(id, taskToIssue(t));
   }
-  const sprints = sprintRes.map(basicToSprint).sort(sprintOrder);
-  const sprintNote = sprintChange(pd(id).sprints, sprints);
-  // The next poll starts after everything read here.
-  setPD(id, { issues, since: newestOf(entries, d.since), ...(sprintNote !== null ? { sprints } : {}) });
-  if (sprintNote) notes.push(sprintNote);
-  if (notes.length) toast(notes.length > 3 ? `${notes.length} changes: ${notes.slice(0, 2).join("; ")}; …` : notes.join("; "), "info");
-}
-
-/**
- * A space's changes since `since`, as history-like entries (newest first): its issues changed since, then
- * each issue a notice named (at a newer version than held here) that this search did not return, read by
- * id (gone: a delete; elsewhere: moved out). Only this space's issues travel, not every write since.
- */
-async function changesIn(groupId: string, since: string, named: Named) {
-  const changed = await searchAll(`Task?space=Group/${groupId}&_lastUpdated=ge${encodeURIComponent(since)}&_sort=-_lastUpdated&_count=200`, true);
-  const got = new Set(changed.map((t) => t.id));
-  const entries: any[] = changed.map((t) => ({ fullUrl: `Task/${t.id}`, resource: t }));
-  // A notice can come after a poll already read that version (the backstop names a bulk write's issues over
-  // several seconds): only issues held here at an older version than the one named are read again.
-  const others = [...named].filter(([x, v]) => !got.has(x) && pd(groupId).issues.has(x) && !(Number(pd(groupId).issues.get(x)!.versionId) >= v)).map(([x]) => x);
-  for (const x of await Promise.all(others.map((tid) => fhir("GET", `Task/${tid}`, undefined, {}, true).then((t) => ({ fullUrl: `Task/${tid}`, resource: t }), (e) => (e instanceof FhirError && (e.status === 404 || e.status === 410) ? { fullUrl: `Task/${tid}`, request: { method: "DELETE" } } : undefined))))) if (x) entries.push(x);
-  return entries;
+  setPD(key, { issues, since: maxUpdated(live, d.since) });
 }
 
 async function historySince(since: string) {
@@ -331,31 +291,12 @@ async function historySince(since: string) {
   }
 }
 
-/** "lloydbot moved SIA-12 to In Review", for the live-update toast. */
-function describeChange(prev: Issue | undefined, next: Issue) {
-  const via = viaOf(next.raw);
-  const who = (next.modifiedBy ? state.users.get(next.modifiedBy)?.name ?? "Someone" : "Someone") + (via ? ` via agent (${via.label})` : "");
-  if (!prev) return `${who} created ${next.key}`;
-  if (prev.status !== next.status || prev.resolution !== next.resolution) return `${who} moved ${next.key} to ${statusLabel(trackerById(next.tracker), next)}`;
-  if (prev.assignee !== next.assignee) return `${who} assigned ${next.key} to ${next.assignee ? state.users.get(next.assignee)?.name ?? next.assignee : "nobody"}`;
-  return `${who} updated ${next.key}`;
-}
-
-/** null when nothing changed; "" when something changed that needs no toast. */
-function sprintChange(before: Sprint[], after: Sprint[]): string | null {
-  const sig = (xs: Sprint[]) => xs.map((s) => `${s.id}@${s.versionId}`).join(",");
-  if (sig(before) === sig(after)) return null;
-  for (const s of after) {
-    const old = before.find((x) => x.id === s.id);
-    if (!old) return `Sprint “${s.name}” was created`;
-    if (old.state !== s.state) return `Sprint “${s.name}” ${s.state === "active" ? "was started" : s.state === "closed" ? "was completed" : "was reopened"}`;
-  }
-  return "";
-}
-
 // ---------- issues ----------
 export function findIssueByKey(issueKey: string): Issue | undefined {
   for (const d of Object.values(state.data)) for (const i of d.issues.values()) if (i.key === issueKey) return i;
+}
+export function findIssueById(id: string | undefined): Issue | undefined {
+  if (id) for (const d of Object.values(state.data)) { const i = d.issues.get(id); if (i) return i; }
 }
 
 /**
@@ -393,13 +334,25 @@ export async function fetchIssueByKey(issueKey: string): Promise<Issue | undefin
   return i;
 }
 
+/** An issue as saved: into every loaded scope it is in (always its space's own), out of every other. */
 function putLocal(i: Issue) {
-  // Moved to another space: it leaves the one it was in.
-  for (const [sid, d] of Object.entries(state.data)) if (sid !== i.space && d.issues.has(i.id)) { const m = new Map(d.issues); m.delete(i.id); setPD(sid, { issues: m }); }
-  const d = pd(i.space);
-  const issues = new Map(d.issues);
-  issues.set(i.id, i);
-  setPD(i.space, { issues, since: d.since && i.raw?.meta?.lastUpdated > d.since ? i.raw.meta.lastUpdated : d.since });
+  const own = spaceScope(i.space);
+  set((s) => {
+    const data = { ...s.data };
+    if (!data[own]) data[own] = pd(own);
+    for (const [key, d] of Object.entries(data)) {
+      const fits = key === own || (d.loaded && inScope(scopeOf(key), i));
+      if (!fits && !d.issues.has(i.id)) continue;
+      const issues = new Map(d.issues);
+      if (fits) issues.set(i.id, i); else issues.delete(i.id);
+      data[key] = { ...d, issues, since: fits && d.since && i.raw?.meta?.lastUpdated > d.since ? i.raw.meta.lastUpdated : d.since };
+    }
+    return { data };
+  });
+}
+/** An issue gone: out of every scope. */
+function dropLocal(id: string) {
+  set((s) => ({ data: Object.fromEntries(Object.entries(s.data).map(([k, d]) => { if (!d.issues.has(id)) return [k, d]; const issues = new Map(d.issues); issues.delete(id); return [k, { ...d, issues }]; })) }));
 }
 
 /** PATCH a Task: a JSON Patch (array) or a FHIRPath Patch (Parameters). Resolves to the stored Task. */
@@ -413,6 +366,8 @@ const patchTask = (id: string, body: any) => fhir("PATCH", `Task/${id}`, body, A
  * A 409 that was only about positions (another field moved an extension) re-reads and retries.
  */
 export async function saveIssue(i: Issue, patch: Partial<Issue>, _opts: { silent?: boolean } = {}): Promise<Issue | undefined> {
+  // State and resolution change only through a transition (askTransition); the proxy refuses them in a patch.
+  if (("status" in patch && patch.status !== i.status) || ("resolution" in patch && patch.resolution !== i.resolution)) throw new Error("Status changes go through a transition");
   const now = new Date().toISOString();
   const tr = trackerOf(i);
   const next = applyEdit(i, patch, state.me, now, tr);
@@ -457,7 +412,7 @@ function conflict(seen: Issue, fresh: Issue, fields: IssueField[], patch: Partia
 function describeField(f: IssueField, i: Issue): string {
   const label = FIELD_LABEL[f];
   const to = (v: string | undefined) => `${label} to ${v ?? "None"}`;
-  const issueKey = (id?: string) => (id ? pd(i.space).issues.get(id)?.key ?? id : undefined);
+  const issueKey = (id?: string) => (id ? findIssueById(id)?.key ?? id : undefined);
   const tr = trackerById(i.tracker);
   switch (f) {
     case "status": return to(statusLabel(tr, i));
@@ -465,20 +420,21 @@ function describeField(f: IssueField, i: Issue): string {
     case "priority": return to(PRIORITIES.find((p) => p.id === i.priority)?.name);
     case "type": return to(typeName(tr, i.type));
     case "summary": return to(`“${i.summary.length > 60 ? i.summary.slice(0, 57) + "…" : i.summary}”`);
-    case "sprint": return to(i.sprint ? pd(i.space).sprints.find((s) => s.id === i.sprint)?.name ?? i.sprint : undefined);
     case "points": return to(i.points != null ? String(i.points) : undefined);
     case "parent": return to(issueKey(i.parent));
     case "due": return to(i.due?.slice(0, 10));
     case "description": return "the Description";
-    case "rank": return "its position (Rank)";
     case "space": return to(spaceById(i.space)?.name);
   }
 }
 
 /**
- * Create an issue owned by a space (key) in a tracker (Basic id; default the space's first). The Task
- * goes up without a key: the proxy takes the next number from the tracker's counter (bumped under
- * If-Match in the same transaction, so a failed create uses up no number) and stamps the key.
+ * Create an issue owned by a space (key) in a tracker (Basic id; default the space's first), through
+ * the tracker's Create transition: its form is pre-filled by the server ($populate), the summary (and
+ * type, priority, description when given) go into the form's items for them, and everything the form
+ * does not cover (parent, assignee, labels, a form request's input) travels as the draft Task.
+ * A Create form that needs more (the FHIR workflow's work group) refuses with its message: use the
+ * full Create dialog then.
  */
 export function createIssue(spaceKey: string, fields: Partial<Issue>, trackerId?: string): Promise<Issue | undefined> {
   return attempt("Could not create the issue", () => createIssueOrThrow(spaceKey, fields, trackerId));
@@ -489,19 +445,87 @@ async function createIssueOrThrow(spaceKey: string, fields: Partial<Issue>, trac
   if (!space) throw new Error(`No space ${spaceKey}`);
   const tr = trackerById(trackerId ?? space.trackers[0]);
   if (!tr) throw new Error(`${space.name} uses no tracker; choose one`);
-  if (tr.readOnly) throw new Error(`${tr.name} is mirrored from ${tr.source ?? "elsewhere"}; issues are created there`);
-  const now = new Date().toISOString();
-  const ranks = [...pd(space.id).issues.values()].map((x) => x.rank);
-  const issue: Issue = {
-    id: "", key: "", tracker: tr.id, space: space.id, summary: "", description: "", type: tr.types.find((t) => t.pickable)?.code ?? tr.types[0].code,
-    status: startState(tr), done: false, priority: "urgent", labels: [], fields: {}, links: [], rank: (ranks.length ? Math.max(...ranks) : 0) + 1,
-    created: now, updated: now, reporter: state.me, modifiedBy: state.me, ...fields,
-  };
-  const t = issueToTask(issue, tr);
+  const { questionnaire: q, response } = await populateCreate(tr, space);
+  const qr = withAnswers(q, response, {
+    "Task.description": fields.summary ? [{ valueString: fields.summary }] : undefined,
+    "Task.note": fields.description ? [{ valueString: fields.description }] : undefined,
+    "Task.code": fields.type && tr.types.find((t) => t.code === fields.type)?.pickable ? [{ valueCoding: { code: fields.type, display: typeName(tr, fields.type) } }] : undefined,
+    "Task.priority": fields.priority ? [{ valueCoding: { code: fields.priority, display: PRIORITIES.find((p) => p.id === fields.priority)?.name } }] : undefined,
+  });
+  const out = await createFromForm(tr, space, qr, draftTask(tr, space, fields));
+  if ("errors" in out) throw new Error(out.errors.map((e) => e.message).join("; "));
+  return out.issue;
+}
+
+// ---------- workflow transitions (docs/workflows.md) ----------
+export interface TransitionAsk { issue: Issue; choices: Transition[]; /** Non-workflow fields to save after the transition. */ then?: Partial<Issue> }
+export type TransitionOutcome = { issue: Issue } | { status: number; errors: { linkId?: string; message: string }[] };
+export interface Populated { questionnaire: Questionnaire; response: QuestionnaireResponse }
+
+/** Open the transition dialog: one transition goes straight to its form, several offer a choice. */
+export function askTransition(issue: Issue, choices: Transition[], then?: Partial<Issue>) {
+  if (!choices.length) { toast(`No transition of ${trackerById(issue.tracker)?.workflowName ?? "its workflow"} goes there from ${statusLabel(trackerById(issue.tracker), issue)}`, "error"); return; }
+  requireAccount().then((ok) => { if (ok) set({ transitionAsk: { issue, choices, then } }); });
+}
+export const closeTransition = () => set({ transitionAsk: undefined });
+
+const populated = (p: any): Populated => ({
+  questionnaire: p.parameter?.find((x: any) => x.name === "questionnaire")?.resource,
+  response: p.parameter?.find((x: any) => x.name === "response")?.resource,
+});
+/** The transition's form and its pre-filled response (the server's $populate). */
+export const populateTransition = async (i: Issue, code: string) => populated(await fhir("GET", `Task/${i.id}/$populate?transition=${encodeURIComponent(code)}`));
+export const populateCreate = async (tr: Tracker, space: Space, code?: string) =>
+  populated(await fhir("GET", `Task/$populate?tracker=${encodeURIComponent(tr.key)}&space=${encodeURIComponent(space.key)}${code ? `&transition=${encodeURIComponent(code)}` : ""}`));
+
+/** A response with these targets' answers replaced (by the items whose definition fills them). */
+export function withAnswers(q: Questionnaire, qr: QuestionnaireResponse, byTarget: Record<string, any[] | undefined>): QuestionnaireResponse {
+  const items = [...(qr.item || [])];
+  for (const { item, target } of definitionItems(q)) {
+    const want = target.kind === "core" ? byTarget[target.path] : undefined;
+    if (!want) continue;
+    const at = items.findIndex((x) => x.linkId === item.linkId);
+    const next = { linkId: item.linkId, ...(item.text ? { text: item.text } : {}), answer: want };
+    if (at >= 0) items[at] = next; else items.push(next);
+  }
+  return { ...qr, item: items };
+}
+
+/** The parts of a new issue its Create form does not fill, as the draft Task $create takes. */
+export function draftTask(tr: Tracker, space: Space, fields: Partial<Issue>): any {
+  const t = issueToTask({
+    id: "", key: "", tracker: tr.id, space: space.id, summary: fields.summary ?? "", description: "", type: fields.type ?? tr.types.find((x) => x.pickable)?.code ?? "",
+    status: tr.states[0]?.code ?? "", done: false, priority: fields.priority ?? "urgent", labels: fields.labels ?? [], fields: {}, links: fields.links ?? [],
+    created: "", updated: "", parent: fields.parent, points: fields.points, assignee: fields.assignee, due: fields.due, raw: fields.raw,
+  }, tr);
   delete t.id;
-  const out = taskToIssue(await fhir("POST", "Task", t));
+  // Only the type of an issue no form offers (a form request) comes from the draft; the rest is the form's.
+  if (!fields.type || tr.types.find((x) => x.code === fields.type)?.pickable) delete t.code;
+  if (!fields.priority) delete t.priority;
+  return t;
+}
+
+const outcomeErrors = (json: any) => (json?.issue || []).map((x: any) => ({ linkId: /linkId = '([^']+)'/.exec(x.expression?.[0] ?? "")?.[1], message: x.diagnostics ?? "Refused" }));
+const params = (parts: any[]) => ({ resourceType: "Parameters", parameter: parts });
+
+/** POST Task/<id>/$transition, If-Match on the version the person saw. */
+export async function makeTransition(i: Issue, code: string, qr: QuestionnaireResponse): Promise<TransitionOutcome> {
+  const r = await fhirRequest("POST", `Task/${i.id}/$transition`, params([{ name: "transition", valueCode: code }, { name: "questionnaireResponse", resource: qr }]), i.versionId ? { "if-match": `W/"${i.versionId}"` } : {});
+  if (!r.ok) return { status: r.status, errors: outcomeErrors(r.json) };
+  const out = taskToIssue(r.json);
   putLocal(out);
-  return out;
+  return { issue: out };
+}
+/** POST Task/$create: the Create transition's response and the draft for the rest. */
+export async function createFromForm(tr: Tracker, space: Space, qr: QuestionnaireResponse, draft?: any, code?: string): Promise<TransitionOutcome> {
+  const r = await fhirRequest("POST", "Task/$create", params([
+    { name: "tracker", valueString: tr.key }, { name: "space", valueString: space.key }, ...(code ? [{ name: "transition", valueCode: code }] : []),
+    { name: "questionnaireResponse", resource: qr }, ...(draft ? [{ name: "issue", resource: draft }] : []),
+  ]));
+  if (!r.ok) return { status: r.status, errors: outcomeErrors(r.json) };
+  const out = taskToIssue(r.json);
+  putLocal(out);
+  return { issue: out };
 }
 
 /**
@@ -528,25 +552,8 @@ export async function deleteIssue(i: Issue): Promise<boolean> {
     toast(/reference/i.test(e.message) ? `${i.key} is still the parent of other issues; move them first` : `Could not delete ${i.key}: ${e.message}`, "error");
     return false;
   }
-  const issues = new Map(pd(i.space).issues);
-  issues.delete(i.id);
-  setPD(i.space, { issues });
+  dropLocal(i.id);
   return true;
-}
-
-/** Rank so that the issue lands between `before` and `after` (either may be missing). */
-export function rankBetween(before?: Issue, after?: Issue) {
-  if (before && after) return (before.rank + after.rank) / 2;
-  if (before) return before.rank + 1;
-  if (after) return after.rank - 1;
-  return 0;
-}
-
-/** Move to a workflow state and between two issues; `extra` carries other fields a drop changes (a swimlane's assignee or epic). */
-export async function moveIssue(i: Issue, status: string, before?: Issue, after?: Issue, extra: Partial<Issue> = {}) {
-  const rank = rankBetween(before, after);
-  if (i.status === status && i.rank === rank && !Object.keys(extra).length) return;
-  return saveIssue(i, { ...extra, status, rank });
 }
 
 /**
@@ -573,39 +580,6 @@ export async function bulkUpdate(issues: Issue[], change: (i: Issue) => Partial<
     issues.forEach(putLocal);
     toast(`Nothing was saved (the transaction is all-or-nothing): ${e.message}`, "error");
   }
-}
-
-// ---------- sprints ----------
-export async function saveSprint(s: Sprint) {
-  const res = s.id ? await update({ ...sprintToBasic(s), meta: { versionId: s.versionId } }) : await fhir("POST", "Basic", sprintToBasic(s));
-  const out = basicToSprint(res);
-  const sprints = pd(out.space).sprints.filter((x) => x.id !== out.id).concat(out).sort(sprintOrder);
-  setPD(out.space, { sprints });
-  if (!state.sprintNames.some((x) => x.id === out.id && x.name === out.name)) set((st) => ({ sprintNames: [...st.sprintNames.filter((x) => x.id !== out.id), { id: out.id, name: out.name, space: out.space }] }));
-  return out;
-}
-
-/** Close a sprint; its unfinished issues move to `moveTo`, or back to their tracker's backlog state. */
-export async function completeSprint(key: string, s: Sprint, moveTo: string | undefined) {
-  const id = spaceByKey(key)!.id;
-  const open = [...pd(id).issues.values()].filter((i) => i.sprint === s.id && !i.done);
-  // One FHIR transaction moves every unfinished issue atomically.
-  if (open.length) {
-    const now = new Date().toISOString();
-    const updated = open.map((i) => { const tr = trackerOf(i); return applyEdit(i, { sprint: moveTo, status: moveTo ? i.status : backlogState(tr) ?? i.status }, state.me, now, tr); });
-    const res = await fhir("POST", "", {
-      resourceType: "Bundle", type: "transaction",
-      entry: updated.map((u, k) => ({ resource: bulkPatch(open[k], u, changedFields(open[k], u), now, trackerOf(u)), request: { method: "PATCH", url: `Task/${u.id}` } })),
-    });
-    const issues = new Map(pd(id).issues);
-    for (const e of res.entry || []) {
-      const loc = e.response?.location?.match(/Task\/([^/]+)/)?.[1];
-      if (loc) issues.set(loc, { ...updated.find((u) => u.id === loc)!, versionId: e.response.location.split("/_history/")[1] });
-    }
-    setPD(id, { issues });
-    await loadSpace(key, true);
-  }
-  await saveSprint({ ...s, state: "closed", end: localDay() });
 }
 
 // ---------- comments & history (any resource, addressed by reference: "Task/x") ----------
@@ -664,7 +638,12 @@ export async function loadVersions(target: string): Promise<any[]> {
 }
 
 /** What the Provenance of one version says: its id, the agent (Device) when a token made it, the version it restored. */
-export interface ProvInfo { id: string; via?: { device: string; label: string }; restoredFrom?: string; patch?: string }
+export interface ProvInfo {
+  id: string; via?: { device: string; label: string }; restoredFrom?: string; patch?: string;
+  /** A workflow transition: its name ("Resolve"), the summary ("Resolve by Lloyd: Persuasive"), its record (QuestionnaireResponse/<id>) and when it was made. */
+  transition?: { code: string; name: string; summary?: string; record?: string; recorded?: string };
+}
+const CS_TRANSITION_SYS = "https://stoke.exe.xyz/fhir/CodeSystem/transition";
 /** Version id -> the Provenance the proxy wrote for it (older versions have none). */
 export async function loadProvenance(target: string): Promise<Map<string, ProvInfo>> {
   const ps = await searchAll(`Provenance?target=${target}&_count=500`, true);
@@ -672,7 +651,19 @@ export async function loadProvenance(target: string): Promise<Map<string, ProvIn
     id: p.id, via: provenanceAgent(p),
     restoredFrom: p.extension?.find((e: any) => e.url === EXT.restoredFrom)?.valueUri?.split("/_history/")[1],
     patch: p.extension?.find((e: any) => e.url === EXT.patch)?.extension?.find((x: any) => x.url === "format")?.valueCode,
+    transition: transitionOf(p),
   }]));
+}
+function transitionOf(p: any): ProvInfo["transition"] {
+  const c = p.activity?.coding?.find((x: any) => x.system === CS_TRANSITION_SYS);
+  if (!c) return undefined;
+  const record = [...(p.entity || []).map((e: any) => e.what?.reference), ...(p.target || []).map((t: any) => t.reference)].find((r: string) => r?.startsWith("QuestionnaireResponse/"))?.split("/_history/")[0];
+  return { code: c.code, name: c.display ?? c.code, summary: p.reason?.[0]?.text ?? p.activity?.text, record, recorded: p.recorded };
+}
+/** The records of an issue's transitions (QuestionnaireResponses whose subject it is), by reference. */
+export async function loadRecords(target: string): Promise<Map<string, any>> {
+  const qs = await searchAll(`QuestionnaireResponse?subject=${target}&_count=500`, true);
+  return new Map(qs.map((q) => [`QuestionnaireResponse/${q.id}`, q]));
 }
 
 /**
@@ -687,6 +678,7 @@ export async function restoreVersion(target: string, versionId: string, current?
 
 export const setLive = (live: boolean) => set({ live });
 export const setPageSpace = (pageSpace: string | undefined) => { if (state.pageSpace !== pageSpace) set({ pageSpace }); };
+export const setPageTracker = (pageTracker: string | undefined) => { if (state.pageTracker !== pageTracker) set({ pageTracker }); };
 
 /** Today's calendar date in the browser's time zone, as YYYY-MM-DD. */
 export function localDay(d = new Date()) {

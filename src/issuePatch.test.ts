@@ -1,15 +1,17 @@
 // bun test src/issuePatch.test.ts
 import { describe, expect, test } from "bun:test";
-import { STOKE_WORKFLOW, issueToTask, taskToIssue, type Issue, type Tracker } from "./model";
+import { issueToTask, joinTracker, taskToIssue, type Issue, type Tracker } from "./model";
+import { BASIC } from "./workflow/templates";
 import { applyEdit, bulkPatch, changedFields, fieldPatch, seenValue, setChanges, setOps, touchOps, unlinkPatch } from "./issuePatch";
 import { PatchConflict, applyFhirPathPatch, applyJsonPatch, fhirPathPatch, prune } from "./patch";
 
 const NOW = "2026-12-11T10:00:00.000Z";
-const TR: Tracker = { id: "tr-sia", key: "SIA", name: "SIA", counter: 1, readOnly: false, ...STOKE_WORKFLOW, fields: [{ key: "workgroup", name: "Work Group", type: "choice", multiple: false }] };
+const TR: Tracker = joinTracker({ id: "tr-sia", key: "SIA", name: "SIA", counter: 1, workflow: BASIC.workflow.id, fieldSet: "fs" }, BASIC.workflow,
+  { id: "fs", key: "fs", name: "Fields", fields: [{ key: "workgroup", name: "Work Group", type: "choice", multiple: false }] });
 function stored(over: Partial<Issue> = {}) {
   const i: Issue = {
     id: "t1", key: "SIA-1", tracker: "tr-sia", space: "g-sia", summary: "Fix it", description: "Base text", type: "task", status: "todo", done: false, priority: "urgent", fields: {},
-    labels: ["a", "b"], links: [{ type: "blocks", target: "t2" }], rank: 3, sprint: "s1", created: "2026-01-01T00:00:00Z", updated: "2026-01-01T00:00:00Z", ...over,
+    labels: ["a", "b"], links: [{ type: "blocks", target: "t2" }], created: "2026-01-01T00:00:00Z", updated: "2026-01-01T00:00:00Z", ...over,
   };
   const t = issueToTask(i, TR);
   t.meta = { versionId: "4" };
@@ -45,14 +47,14 @@ describe("field patches", () => {
     const t = stored();
     const edits: Partial<Issue>[] = [
       { assignee: "u1" }, { priority: "stat" }, { type: "bug" }, { summary: "New" }, { description: "New text" }, { description: "" },
-      { parent: "ep1" }, { due: "2027-01-02" }, { sprint: undefined }, { sprint: "s2" }, { points: 5 }, { rank: 1.5 }, { status: "inprogress" }, { space: "g-other" }, { fields: { workgroup: ["FHIR-I"] } },
+      { parent: "ep1" }, { due: "2027-01-02" }, { points: 5 }, { status: "inprogress" }, { space: "g-other" }, { fields: { workgroup: ["FHIR-I"] } },
     ];
     for (const e of edits) {
       const r = taskToIssue(save(t, t, e));
       for (const [k, v] of Object.entries(e)) expect([k, (r as any)[k] ?? (k === "description" ? "" : undefined)]).toEqual([k, v]);
       // Nothing else changed.
       const before = seen(t);
-      for (const k of ["summary", "priority", "labels", "links", "rank", "sprint", "assignee", "type"] as const) if (!(k in e)) expect([k, r[k]]).toEqual([k, before[k]]);
+      for (const k of ["summary", "priority", "labels", "links", "assignee", "type"] as const) if (!(k in e)) expect([k, r[k]]).toEqual([k, before[k]]);
     }
   });
   test("two people editing different fields both apply, in either order", () => {
@@ -74,15 +76,6 @@ describe("field patches", () => {
     const base = stored();
     const a = save(base, base, { description: "Theirs" });
     expect(() => save(base, a, { description: "Mine" })).toThrow(PatchConflict);
-  });
-  test("an extension field guarded by index fails when positions shift (the app then re-reads and retries)", () => {
-    const base = stored();
-    const a = save(base, base, { sprint: undefined }); // removes the sprint extension, shifting the rank's position
-    expect(() => save(base, a, { rank: 9 })).toThrow(PatchConflict);
-    // …and re-read, the same intent applies cleanly.
-    const fresh = taskToIssue(a);
-    expect(seenValue("rank", fresh)).toBe(seenValue("rank", seen(base)));
-    expect(taskToIssue(save(a, a, { rank: 9 })).rank).toBe(9);
   });
   test("label and link changes never conflict", () => {
     const base = stored();

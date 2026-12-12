@@ -21,7 +21,7 @@
 import { PRIORITIES, CS_STATE, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION, fieldKey, fieldSystem, fieldToken, type FieldDef, type Tracker } from "./model";
 
 export interface QueryContext {
-  me: string; userByName: (s: string) => string | undefined; sprintByName: (s: string) => string | undefined; issueIdByKey: (k: string) => string | undefined;
+  me: string; userByName: (s: string) => string | undefined; issueIdByKey: (k: string) => string | undefined;
   /** Every tracker: `tracker = FHIR`, and the names of states, resolutions, types and fields. */
   trackers: Tracker[];
   /** A space key -> its Group id (`space = FHIRI`). */
@@ -47,10 +47,8 @@ export function findField(trackers: Tracker[], name: string): FieldDef | undefin
  */
 export interface Compiled { query: string; usesFilter: boolean; filter?: string; sort: string; branches?: string[]; fallback?: string }
 export const MAX_BRANCHES = 24;
-/** At most this many ids in a merge (also capped by length, MAX_MERGED_CHARS: a POST body).  */
-export const MAX_MERGED_IDS = 5000;
-/** The longest merged search sent (HAPI answers 413 to a form body over about 50 kB). */
-export const MAX_MERGED_CHARS = 48_000;
+/** The browser-side merge (page blocks rendered on the server) is a POST body of ids: kept small (HAPI refuses large payloads, HAPI-3069). Lists use the proxy's Task/$or. */
+export const MAX_MERGED_IDS = 1000;
 export const mergedQuery = (c: Compiled, ids: string[]) => `Task?_id=${ids.join(",")}&_sort=${c.sort}`;
 
 type Tok = { t: "word" | "str" | "op" | "lp" | "rp" | "comma"; v: string };
@@ -197,17 +195,23 @@ function branchesOf(n: Node): Clause[][] {
 }
 
 const norm = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, "");
-function relDate(v: string): string {
-  // -7d is a week ago, 7d a week from now.
-  const m = v.match(/^([-+]?)(\d+)([dwmh])$/i);
+/**
+ * A date or a time window, as a day: `2026-01-31`, `-30d` (30 days ago), `-2w`, `-3m` (months of 30
+ * days), `-1y`, `-12h`, `7d` (a week from now), `today` / `now()` / `startOfDay()`. Every list kind's
+ * date fields take these (`updated > -30d`).
+ */
+export function relDate(v: string): string {
+  const m = v.match(/^([-+]?)(\d+)([hdwmy])$/i);
   if (m) {
-    const n = Number(m[2]) * ({ h: 1 / 24, d: 1, w: 7, m: 30 } as any)[m[3].toLowerCase()];
+    const n = Number(m[2]) * ({ h: 1 / 24, d: 1, w: 7, m: 30, y: 365 } as any)[m[3].toLowerCase()];
     return new Date(Date.now() + (m[1] === "-" ? -n : n) * 864e5).toISOString().slice(0, 10);
   }
-  if (/^(now|startofday)\(\)$/i.test(v)) return new Date().toISOString().slice(0, 10);
-  if (!/^\d{4}-\d{2}(-\d{2})?/.test(v)) throw new Error(`Not a date: ${v} (use 2026-01-31 or -7d)`);
+  if (/^(now|today|startofday)(\(\))?$/i.test(v)) return new Date().toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}(-\d{2})?/.test(v)) throw new Error(`Not a date: ${v} (use 2026-01-31, or a window such as -30d)`);
   return v;
 }
+/** The time windows offered after a date field and an operator (autocomplete, the help). */
+export const DATE_WINDOWS: [string, string][] = [["-1d", "since yesterday"], ["-7d", "last 7 days"], ["-30d", "last 30 days"], ["-90d", "last 90 days"], ["-1y", "last year"], ["today", "today"]];
 
 const enc = (v: string) => encodeURIComponent(v).replace(/%2C/g, ",").replace(/%7C/g, "|").replace(/%2F/g, "/").replace(/%3A/g, ":");
 const fq = (v: string) => (/^[\w.|/:-]+$/.test(v) ? v : `"${v.replace(/"/g, '\\"')}"`);
@@ -300,6 +304,9 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
       return leafFor("label", c.values.map((v) => v.toLowerCase()), `${CS_LABEL}|`);
     case "assignee": return leafFor("owner", c.values.map(user));
     case "reporter": return leafFor("requester", c.values.map(user));
+    // Anyone who takes part: assignee, reporter, whoever changed it, commented or was mentioned (one
+    // indexed SearchParameter over owner, requester and the proxy-stamped issue-involved).
+    case "involves": return leafFor("involves", c.values.map(user));
     case "parent": case "epic": {
       // Chained search on the parent's key: the server resolves it, so the query works
       // before (or without) the browser loading the parent. `_filter` needs the Task id.
@@ -310,12 +317,7 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
       const filter = ids.every(Boolean) ? leafFor("part-of", ids.map((id) => `Task/${id}`)).filter : undefined;
       return { params: neg ? keys.map((k) => ["part-of:Task.identifier:not", k] as [string, string]) : [["part-of:Task.identifier", keys.join(",")]], filter, why: `${c.field} (chained search on the parent's key)` };
     }
-    case "sprint": {
-      const fnv = c.values.length === 1 ? c.values[0].toLowerCase() : "";
-      if (!neg && (fnv === "opensprints()" || fnv === "closedsprints()"))
-        return { params: [["sprint:Basic.sprint-state", fnv === "opensprints()" ? "active,future" : "closed"]], why: `sprint in ${c.values[0]} (chained search)` };
-      return leafFor("sprint", c.values.map((v) => { const id = ctx.sprintByName(v); if (!id) throw new Error(`No sprint named “${v}”`); return `Basic/${id}`; }));
-    }
+    case "sprint": throw new Error("Sprints were removed (Dec 2026); try status, assignee or updated");
     case "commenter":
       if (!eqLike || neg) throw new Error("commenter supports = and IN");
       return { params: [["_has:Communication:part-of:sender", c.values.map(user).join(",")]], why: "commenter (_has reverse chain)" };
@@ -334,7 +336,8 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
       if (c.op !== "~") throw new Error(`Use summary ~ "words"`);
       return { params: [["summary:contains", c.values[0]]], filter: `summary co ${fq(c.values[0])}` };
     case "created": case "updated": case "resolved": case "due": {
-      const param = { created: "authored-on", updated: "_lastUpdated", resolved: "period", due: "due" }[c.field]!;
+      // "Updated" is Task.lastModified (the last change to the issue itself), not when the resource was last stored.
+      const param = { created: "authored-on", updated: "modified", resolved: "period", due: "due" }[c.field]!;
       if (missing) return { params: [[`${param}:missing`, missing]], why: "IS EMPTY" };
       const pre = ({ ">=": "ge", "<=": "le", ">": "gt", "<": "lt", "=": "eq" } as any)[c.op];
       if (!pre) throw new Error(`${c.field} supports >=, <=, >, <, =`);
@@ -346,7 +349,7 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
       const f = findField(ctx.trackers, c.field);
       if (!f) {
         const custom = [...queryFields(ctx.trackers).keys()];
-        throw new Error(`Unknown field “${c.field}”. Try tracker, space, status, resolution, type, priority, assignee, reporter, commenter, labels, sprint, parent, key, text, summary, created, updated, resolved, due${custom.length ? `, or a tracker's field: ${custom.join(", ")}` : ""}.`);
+        throw new Error(`Unknown field “${c.field}”. Try tracker, space, status, resolution, type, priority, assignee, reporter, involves, commenter, labels, parent, key, text, summary, created, updated, resolved, due${custom.length ? `, or a tracker's field: ${custom.join(", ")}` : ""}.`);
       }
       if (f.type === "markdown") throw new Error(`${f.name} is long text; search it with text ~ "words"`);
       if (missing) throw new Error(`${f.name} IS EMPTY can't be searched (FHIR's :missing can't tell one field's values from another's)`);
@@ -361,7 +364,7 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
 
 export function compileQuery(src: string, ctx: QueryContext): Compiled {
   const { root, order } = parse(src);
-  const SORTS: Record<string, string> = { updated: "_lastUpdated", created: "authored-on", priority: "priority-order", status: "status-order", key: "identifier", summary: "summary", type: "code", due: "due", rank: "rank" };
+  const SORTS: Record<string, string> = { updated: "modified", created: "authored-on", priority: "priority-order", status: "status-order", key: "identifier", summary: "summary", type: "code", due: "due" };
   const sort = (order.length ? order : [{ field: "updated", dir: "desc" as const }]).map((o) => {
     const f = SORTS[o.field];
     if (!f) throw new Error(`Can't ORDER BY ${o.field}; try ${Object.keys(SORTS).join(", ")}`);
@@ -408,16 +411,18 @@ export function compileQuery(src: string, ctx: QueryContext): Compiled {
  * Run a compiled query and return its first page. `all` must follow `next` links; `search` (when
  * given) runs a search as POST <Type>/_search with the parameters as a form body, for the merge.
  */
-export async function runCompiled(c: Compiled, io: { get: (path: string) => Promise<any>; all: (path: string) => Promise<any[]>; search?: (type: string, params: string) => Promise<any> }, page = 50): Promise<{ bundle: any; merged?: number; fellBack?: boolean }> {
+/** The proxy's OR search for a compiled query with branches: one page of their union. */
+export const orPath = (c: Compiled, page = 50, offset = 0) => `Task/$or?${(c.branches ?? []).map((b) => `branch=${encodeURIComponent(b)}`).join("&")}&_sort=${encodeURIComponent(c.sort)}&_count=${page}${offset ? `&_offset=${offset}` : ""}`;
+export async function runCompiled(c: Compiled, io: { get: (path: string) => Promise<any>; all: (path: string) => Promise<any[]>; search?: (type: string, params: string) => Promise<any>; or?: boolean }, page = 50): Promise<{ bundle: any; merged?: number; fellBack?: boolean }> {
   const tail = `&_count=${page}&_total=accurate`;
   if (!c.branches) return { bundle: await io.get(c.query + tail) };
+  // Through the proxy, the union is its job (src/orSearch.ts): no id list leaves the server.
+  if (io.or) return { bundle: await io.get(orPath(c, page)) };
   const found = await Promise.all(c.branches.map((b) => io.all(`${b}&_elements=id&_count=1000`)));
   const ids = [...new Set(found.flat().map((r) => r.id as string))];
   if (!ids.length) return { bundle: { resourceType: "Bundle", type: "searchset", total: 0 }, merged: 0 };
-  const q = mergedQuery(c, ids) + tail;
-  // HAPI refuses a search body over about 50 kB (HAPI-3069): about 3,000 mirrored ids (jira-fhir-12345), 1,300 UUIDs.
-  // The body is form-encoded on the way (each comma becomes %2C).
-  if (ids.length <= MAX_MERGED_IDS && q.length + 2 * ids.length <= MAX_MERGED_CHARS) {
+  if (ids.length <= MAX_MERGED_IDS) {
+    const q = mergedQuery(c, ids) + tail;
     return { bundle: await (io.search ? io.search("Task", q.slice("Task?".length)) : io.get(q)), merged: ids.length };
   }
   if (c.fallback) return { bundle: await io.get(c.fallback + tail), fellBack: true };
@@ -428,7 +433,7 @@ export const QUERY_EXAMPLES: { name: string; query: string }[] = [
   { name: "My open issues", query: `assignee = currentUser() AND done = false ORDER BY priority` },
   { name: "Open bugs, highest first", query: `type = Bug AND done = false ORDER BY priority, updated DESC` },
   { name: "In flight", query: `status in ("In Progress", "In Review") ORDER BY updated DESC` },
-  { name: "Unassigned in open sprints", query: `sprint in openSprints() AND assignee is EMPTY AND done = false` },
+  { name: "Open and unassigned", query: `assignee is EMPTY AND done = false ORDER BY updated DESC` },
   { name: "Open SMART Imaging decisions", query: `tracker = SIA AND type = Decision AND done = false ORDER BY key` },
   { name: "SMART Imaging GitHub issues", query: `tracker = SIA AND labels = github` },
   { name: "Proposals in review, or anything mentioning DICOMweb", query: `(tracker = SIA AND status = "In Review") OR text ~ "DICOMweb"` },

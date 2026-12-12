@@ -10,24 +10,10 @@ export async function getPage(id: string): Promise<Page> {
   return compositionToPage(await fhir("GET", `Composition/${id}`));
 }
 
-/** What a page list needs of each page (tree, titles, links, who and when): no sections. */
-export const LIST_ELEMENTS = "id,title,type,category,subject,extension,status,date,author,attester";
-/** A space's pages without sections: the search a page list and the page titles share (one read cache entry, one HAPI scan). */
-export const leanPagesQuery = (groupIds: string[]) => `Composition?subject=${groupIds.map((g) => `Group/${g}`).join(",")}&status=final,amended&_elements=${LIST_ELEMENTS}&_count=1000`;
-/**
- * The published pages and templates of some spaces (Group ids), drafts left out. Pages come without
- * their sections (a ported space has 1,400 pages: whole, 8.7 MB per 500; lean, 2 MB, and small enough
- * for the read cache); templates whole, since a new page copies a template's sections.
- */
+/** The published pages and templates of some spaces (Group ids), drafts left out. */
 export async function listPages(groupIds: string[], type?: PageType): Promise<Page[]> {
   if (!groupIds.length) return [];
-  const subject = `Composition?subject=${groupIds.map((g) => `Group/${g}`).join(",")}&status=final,amended`;
-  const [lean, templates] = await Promise.all([
-    type === "wiki-template" ? [] : type ? searchAll(`${subject}&type=${encodeURIComponent(`${CS_WIKI}|${type}`)}&_elements=${LIST_ELEMENTS}&_count=1000`, true) : searchAll(leanPagesQuery(groupIds), true),
-    type === "wiki-page" ? [] : searchAll(`${subject}&type=${encodeURIComponent(`${CS_WIKI}|wiki-template`)}&_count=500`, true),
-  ]);
-  const whole = new Map(templates.map((c) => [c.id, c]));
-  const cs = [...lean.map((c) => whole.get(c.id) ?? c), ...templates.filter((c) => !lean.some((l) => l.id === c.id))];
+  const cs = await searchAll(`Composition?subject=${groupIds.map((g) => `Group/${g}`).join(",")}&status=final,amended${type ? `&type=${encodeURIComponent(`${CS_WIKI}|${type}`)}` : ""}&_count=500`, true);
   return cs.map(compositionToPage).filter((p) => !p.draftOf);
 }
 

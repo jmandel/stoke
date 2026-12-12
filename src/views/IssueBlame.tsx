@@ -11,7 +11,7 @@ import { UserName, timeAgo } from "../ui";
 import { viaOf } from "../agent/model";
 
 export type BlameField = IssueField | "labels" | "links";
-const FIELDS: BlameField[] = ["status", "summary", "description", "type", "priority", "assignee", "parent", "due", "sprint", "points", "rank", "labels", "links"];
+const FIELDS: BlameField[] = ["status", "summary", "description", "type", "priority", "assignee", "parent", "due", "points", "labels", "links"];
 const valueOf = (f: BlameField, i: Issue) => (f === "labels" ? JSON.stringify([...i.labels].sort()) : f === "links" ? JSON.stringify(i.links.map((l) => `${l.type} ${l.target}`).sort()) : seenValue(f, i));
 
 export interface BlameEntry { who?: string; at: string; version: string; via?: { device: string; label: string }; restoredFrom?: string; created: boolean }

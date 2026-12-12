@@ -3,9 +3,10 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import index from "./index.html";
 import {
-  CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, basicToTracker, groupToSpace, issueToTask, startState,
-  taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
+  CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, TRACKERS_QUERY, basicToTracker, groupToSpace, issueToTask, joinTrackers, startState,
+  addInvolved, commentPeople, involvedOf, practitionerToUser, taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
 } from "./src/model";
+import { workflowServer } from "./src/workflow/server";
 import { EXT_FORM, isPublic, ownerOf, versionNumber } from "./src/forms/model";
 import { extractIssue, readMapping, typeFromAnswer } from "./src/forms/extract";
 import { completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
@@ -29,9 +30,12 @@ import { stampNarrative } from "./src/narrative";
 import { countingFetch, noteCache, opsMetrics, routeKey, serverTiming, track, type ReqClass } from "./src/opsMetrics";
 import { pageStamper, compositionMarkdown } from "./src/blocks/stamp";
 import { renderBlocks } from "./src/blocks/render";
+import { outlineService } from "./src/wiki/outlineServer";
+import { orSearch } from "./src/orSearch";
+import { MAX_BRANCHES } from "./src/query";
 import { spacesFromGroups, type IO } from "./src/blocks/resolve";
 import { actionsOf, tickInMarkdown } from "./src/blocks/checklist";
-import { renameRefs } from "./src/blocks/model";
+import { PAGE_SIZE, renameRefs } from "./src/blocks/model";
 import { renamePropLabel } from "./src/blocks/properties";
 
 const PORT = Number(process.env.PORT ?? 8000);
@@ -79,24 +83,47 @@ function session(req: Request): Session | undefined {
  * No identity at all is `{}` (anonymous). A bad token, or an acting-as header naming no
  * account, is refused (401) rather than treated as anonymous; any other failure refuses too.
  */
-type AuthMethod = "picked" | "github" | "token";
-interface Principal { practitioner?: string; method?: AuthMethod; tokenId?: string; scope?: string; agent?: Agent }
+type AuthMethod = "picked" | "github" | "token" | "import";
+interface Principal { practitioner?: string; method?: AuthMethod; tokenId?: string; scope?: string; agent?: Agent; /** The importer's historical time (X-Stoke-Time). */ time?: string }
 const knownPractitioners = new Set<string>();
+/**
+ * The import credential (docs/security-model.md "Importing history"): `Authorization: Bearer
+ * stoke-import.<STOKE_IMPORT_SECRET>` with X-Stoke-Acting-As (the person who made the change, a
+ * mirrored account included) and optionally X-Stoke-Time (when they made it). Only this principal may
+ * write a past time, set a mirrored issue's key and id on $create, and write mirrored workflows, field
+ * sets and trackers. Without STOKE_IMPORT_SECRET configured it does not exist.
+ */
+const IMPORT_SECRET = process.env.STOKE_IMPORT_SECRET;
+const IMPORT_PREFIX = "Bearer stoke-import.";
 async function principal(req: Request): Promise<Principal> {
+  const auth = req.headers.get("authorization")?.trim() ?? "";
+  const time = req.headers.get("x-stoke-time") ?? undefined;
+  if (auth.startsWith(IMPORT_PREFIX)) {
+    const got = Buffer.from(auth.slice(IMPORT_PREFIX.length)), want = Buffer.from(IMPORT_SECRET ?? "");
+    if (!IMPORT_SECRET || got.length !== want.length || !timingSafeEqual(got, want)) throw new Denied(401, "Unknown import credential", "login");
+    const id = req.headers.get("x-stoke-acting-as");
+    if (!id) throw new Denied(401, "The importer names who made each change: X-Stoke-Acting-As: <Practitioner id>", "login");
+    if (time && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(time)) throw new Denied(400, "X-Stoke-Time is an ISO date-time with a zone", "invalid");
+    await knownPractitioner(id);
+    return { practitioner: id, method: "import", time };
+  }
+  if (time) throw new Denied(403, "X-Stoke-Time (writing a past time) is only for the import credential");
   const agent = await agents.fromBearer(req);
   if (agent) return { practitioner: agent.owner, method: "token", tokenId: agent.token, scope: formatScope(agent.scope), agent };
   const gh = githubEnabled ? session(req)?.practitioner : undefined;
   if (gh) return { practitioner: gh, method: "github" };
   const id = req.headers.get("x-stoke-acting-as");
   if (!id) return {};
-  if (!/^[A-Za-z0-9.-]{1,64}$/.test(id)) throw new Denied(401, "X-Stoke-Acting-As must be a Practitioner id", "login");
-  if (!knownPractitioners.has(id)) {
-    const r = await fetch(`${UPSTREAM}/Practitioner/${id}?_elements=id`, { headers: { accept: "application/fhir+json" } });
-    if (r.status === 404 || r.status === 410) throw new Denied(401, `X-Stoke-Acting-As: no account Practitioner/${id}`, "login");
-    if (!r.ok) throw new Error(`could not look up Practitioner/${id}: ${r.status}`);
-    knownPractitioners.add(id);
-  }
+  await knownPractitioner(id);
   return { practitioner: id, method: "picked" };
+}
+async function knownPractitioner(id: string) {
+  if (!/^[A-Za-z0-9.-]{1,64}$/.test(id)) throw new Denied(401, "X-Stoke-Acting-As must be a Practitioner id", "login");
+  if (knownPractitioners.has(id)) return;
+  const r = await fetch(`${UPSTREAM}/Practitioner/${id}?_elements=id`, { headers: { accept: "application/fhir+json" } });
+  if (r.status === 404 || r.status === 410) throw new Denied(401, `X-Stoke-Acting-As: no account Practitioner/${id}`, "login");
+  if (!r.ok) throw new Error(`could not look up Practitioner/${id}: ${r.status}`);
+  knownPractitioners.add(id);
 }
 
 /** Request bodies larger than this are refused (413). */
@@ -154,7 +181,7 @@ async function upstream(method: string, path: string, body?: any) {
 //  - Communications (comments, on any resource): only the sender may edit or delete one,
 //    except that deleting the resource a comment is on deletes it in the same transaction.
 //    Nobody comments here on an issue of a read-only tracker (discuss it where it lives).
-//  - Basic: sprints are open to everyone; saved filters only to their author. Trackers: any
+//  - Basic: saved filters only to their author (sprints are gone: an old one may only be deleted). Trackers: any
 //    account may create one (a new key prefix, counter 0, not read-only, with states, resolutions
 //    and types) and change its name, description, workflow, types and fields; its key, counter,
 //    source and read-only flag never change through the proxy, a read-only tracker not at all, and
@@ -231,9 +258,27 @@ interface Write {
    * or a renamed page's title in references). What it does, for the Provenance.
    */
   editing?: string;
+  /**
+   * Set only by the proxy's workflow operations (src/workflow/server.ts): this Task write is a
+   * transition (its Provenance names it: activity coding and summary, the record as a second target,
+   * the importer's time); `creating`: by a Create transition; `importKey`: the importer's own key.
+   */
+  transition?: { coding: any; text: string; also: string; recorded?: string };
+  creating?: boolean;
+  importKey?: string;
+  /** Set only by $transition / $create: this QuestionnaireResponse is the transition's record (the Task's Provenance covers it). */
+  recording?: boolean;
+  /** Set only by $update-workflow: the workflow write that moves issues (mapping), and each issue moved (remap). */
+  mapping?: boolean;
+  remap?: { workflow: string; from: string; to: string };
+  /** Set from the principal: the write is the importer's, at this time. */
+  importer?: boolean;
+  time?: string;
 }
 /** A write the proxy adds to the caller's transaction (closing a form request, creating an issue, a tracker's counter: `counter` = its id). */
-interface Extra { resource: any; request: { method: "POST" | "PUT"; url: string; ifMatch?: string; ifNoneExist?: string }; fullUrl?: string; activity: "CREATE" | "UPDATE"; counter?: string }
+interface Extra { resource?: any; request: { method: "POST" | "PUT" | "DELETE"; url: string; ifMatch?: string; ifNoneExist?: string }; fullUrl?: string; activity: "CREATE" | "UPDATE" | "DELETE"; counter?: string;
+  /** Only the proxy's index stamps (issue-involved): no "via agent" mark changes, no new narrative. */
+  indexOnly?: boolean }
 class Denied extends Error { constructor(public status: number, message: string, public code = "forbidden", public path?: string) { super(message); } }
 
 const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
@@ -300,33 +345,22 @@ const keyOfTask = (t: any) => t?.identifier?.find((i: any) => i.system === SYS_I
  * PUT of the tracker under If-Match that the proxy adds (a second create in the same transaction takes
  * the number after). Read from HAPI itself, so a retry after a lost race sees the winner's number.
  */
-async function mintKey(trackerId: string, extra: Extra[]): Promise<string> {
+async function mintKey(trackerId: string, extra: Extra[], importKey?: string): Promise<string> {
   const prev = extra.find((x) => x.counter === trackerId);
   const b = prev?.resource ?? await read(`Basic/${trackerId}`);
   if (!isTracker(b)) throw new Denied(422, `Basic/${trackerId} is not a tracker`, "invalid");
   const tr = basicToTracker(b);
-  if (tr.readOnly) throw new Denied(403, `${tr.name} is mirrored from ${tr.source ?? "elsewhere"}; its issues are created and changed there`);
-  const n = counterOf(b) + 1;
+  // The importer keeps a mirrored issue's own key (FHIR-123); the counter moves past it.
+  const given = importKey ? new RegExp(`^${tr.key}-(\\d{1,9})$`).exec(importKey) : undefined;
+  if (importKey && !given) throw new Denied(422, `${importKey} is not a key of tracker ${tr.key} (${tr.key}-<n>)`, "invalid");
+  const n = given ? Math.max(counterOf(b), Number(given[1])) : counterOf(b) + 1;
+  if (given && n === counterOf(b) && !prev) return importKey!;
   if (prev) prev.resource = withCounter(prev.resource, n);
   else extra.push({ resource: withCounter(b, n), request: { method: "PUT", url: `Basic/${trackerId}`, ifMatch: `W/"${b.meta.versionId}"` }, activity: "UPDATE", counter: trackerId });
-  return `${tr.key}-${n}`;
+  return given ? importKey! : `${tr.key}-${n}`;
 }
-/** The tracker an issue names, checked: an existing tracker Basic (through the read cache). */
-async function trackerFor(t: any) {
-  const id = taskTrackerId(t);
-  if (!id) throw new Denied(422, "An issue names its tracker: extension issue-tracker -> Basic/<tracker id>", "invalid");
-  const b = await readCached(`Basic/${id}`);
-  if (!isTracker(b)) throw new Denied(422, `issue-tracker must point at a tracker; Basic/${id} is not one`, "invalid");
-  return basicToTracker(b);
-}
-/** Is the resource a comment is on an issue of a read-only tracker? */
-async function mirroredIssue(ref: string | undefined) {
-  const id = refId(ref, "Task");
-  const t = id ? await readCached(`Task/${id}`) : undefined;
-  const tid = t && taskTrackerId(t);
-  const b = tid ? await readCached(`Basic/${tid}`) : undefined;
-  return b && isTracker(b) && basicToTracker(b).readOnly ? { key: keyOfTask(t), tracker: basicToTracker(b) } : undefined;
-}
+/** The tracker an issue names, joined with its workflow and field set (through the read cache). */
+const trackerFor = (t: any) => workflows.trackerOfTask(t);
 
 type Rule = (w: Write, who: string | undefined, all: Write[], extra: Extra[]) => void | Promise<void>;
 
@@ -377,18 +411,14 @@ async function createIssueFrom(qr: any, qrRef: string, form: any, who: string | 
   if (!g || !key) throw new Denied(422, `The form creates issues in space ${x.space ?? groupId ?? "(none)"}, which does not exist`, "invalid");
   // The issue goes in the space's first tracker (its Create default).
   const trackerId = groupToSpace(g).trackers[0];
-  const trB = trackerId ? await read(`Basic/${trackerId}`) : undefined;
-  if (!isTracker(trB)) throw new Denied(422, `The form creates issues in space ${key}, which uses no tracker`, "invalid");
-  const tr = basicToTracker(trB);
+  if (!trackerId) throw new Denied(422, `The form creates issues in space ${key}, which uses no tracker`, "invalid");
+  const tr = await workflows.loadTracker(trackerId);
   const issueKey = await mintKey(trackerId, extra);
-  // New issues go to the bottom of the backlog.
-  const top = (await read(`Task?space=Group/${g.id}&_sort=-rank&_count=1&_elements=extension`))?.entry?.[0]?.resource;
-  const rank = (top?.extension?.find((e: any) => e.url === EXT.rank)?.valueDecimal ?? 0) + 1;
   const now = new Date().toISOString();
   const type = typeFromAnswer(x.type, tr.types) ?? tr.types.find((t) => t.pickable)?.code ?? tr.types[0].code;
   const issue: Issue = {
-    id: "", key: issueKey, tracker: tr.id, space: g.id, summary: x.summary, description: x.description, type, status: tr.states.find((s) => s.category === "new")?.code ?? startState(tr),
-    done: false, priority: x.priority ?? "urgent", labels: x.labels, fields: {}, links: [], rank, created: now, updated: now, reporter: who, modifiedBy: who,
+    id: "", key: issueKey, tracker: tr.id, space: g.id, summary: x.summary, description: x.description, type, status: startState(tr),
+    done: false, priority: x.priority ?? "urgent", labels: x.labels, fields: {}, links: [], created: now, updated: now, reporter: who, modifiedBy: who,
   };
   const task = issueToTask(issue, tr);
   delete task.id;
@@ -408,34 +438,43 @@ const MEMBER_ROLES = ["lead"];
 const RULES: Record<string, Rule> = {
   async Task(w, who, all, extra) {
     const r = w.resource, cur = w.current;
-    // The tracker: a mirror's issues are its import's alone; the tracker and the key never change.
+    if (w.method === "DELETE" && !cur) return; // nothing there: HAPI answers as for any delete
+    // The tracker (with its workflow and field set); the tracker and the key never change.
     const tr = await trackerFor(cur ?? r);
-    if (tr.readOnly) throw new Denied(403, `${keyOfTask(cur) ?? "Issues of"} ${tr.name} ${cur ? "is" : "are"} mirrored from ${tr.source ?? "elsewhere"} and read-only here; discuss and change ${cur ? "it" : "them"} there`);
+    // State, resolution and the workflow's locked fields change only through a transition.
+    if (r && cur && !w.transition && !w.remap) workflows.checkDirectEdit(cur, r, tr, Boolean(w.importer));
+    if (r && !cur && !w.creating) throw new Denied(403, `Issues are created by their workflow's Create transition: POST Task/$create {tracker, space, questionnaireResponse} (the form is the transition's; GET Task/$populate?tracker=${tr.key}&space=<key> pre-fills it)`);
     if (r) {
       if (cur && taskTrackerId(r) !== tr.id) throw new Denied(403, `An issue's tracker never changes (${keyOfTask(cur)} is in ${tr.key})`);
       if (cur && keyOfTask(r) !== keyOfTask(cur)) throw new Denied(403, `An issue's key never changes (${keyOfTask(cur)})`);
       if (!cur) {
-        if (keyOfTask(r)) throw new Denied(422, `Leave the issue key out of a new issue: the proxy assigns ${tr.key}-<n> from the tracker's counter`, "invalid");
-        r.identifier = [{ system: SYS_ISSUE_KEY, value: await mintKey(tr.id, extra) }, ...(r.identifier || [])];
+        if (keyOfTask(r) && !w.importKey) throw new Denied(422, `Leave the issue key out of a new issue: the proxy assigns ${tr.key}-<n> from the tracker's counter`, "invalid");
+        if (w.importKey && !w.importer) throw new Denied(403, "Only the importer gives a new issue its key");
+        r.identifier = [{ system: SYS_ISSUE_KEY, value: await mintKey(tr.id, extra, w.importKey) }, ...(r.identifier || []).filter((i: any) => i.system !== SYS_ISSUE_KEY)];
       }
       // The space that owns it: an existing space (it may change: the issue moves).
       const sid = taskSpaceId(r);
       const g = sid ? await readCached(`Group/${sid}`) : undefined;
       if (!g?.identifier?.some((i: any) => i.system === SYS_SPACE_KEY)) throw new Denied(422, `An issue names the space that owns it: extension issue-space -> an existing space Group (got ${sid ? `Group/${sid}` : "none"})`, "invalid");
-      // Workflow, resolution, type and fields are the tracker's.
+      // Workflow, resolution and type are the workflow's, fields the field set's.
       const code = (cc: any, sys: string) => cc?.coding?.find((c: any) => c.system === sys)?.code as string | undefined;
       const state = code(r.businessStatus, CS_STATE);
-      if (!state || !tr.states.some((s) => s.code === state)) throw new Denied(422, `Status ${state ?? "(none)"} is not a state of ${tr.key} (${tr.states.map((s) => s.code).join(", ")}); businessStatus is a ${CS_STATE} code`, "invalid");
+      if (!state || !tr.states.some((s) => s.code === state)) throw new Denied(422, `Status ${state ?? "(none)"} is not a state of ${tr.key}'s workflow ${tr.workflowName} (${tr.states.map((s) => s.code).join(", ")}); businessStatus is a ${CS_STATE} code`, "invalid");
       const resolution = code(r.statusReason, CS_RESOLUTION);
-      if (resolution && !tr.resolutions.some((x) => x.code === resolution)) throw new Denied(422, `Resolution ${resolution} is not one of ${tr.key}'s (${tr.resolutions.map((x) => x.code).join(", ")})`, "invalid");
+      if (resolution && !tr.resolutions.some((x) => x.code === resolution)) throw new Denied(422, `Resolution ${resolution} is not one of workflow ${tr.workflowName}'s (${tr.resolutions.map((x) => x.code).join(", ")})`, "invalid");
       const type = code(r.code, CS_ISSUE_TYPE);
-      if (!type || !tr.types.some((x) => x.code === type)) throw new Denied(422, `Type ${type ?? "(none)"} is not one of ${tr.key}'s (${tr.types.map((x) => x.code).join(", ")})`, "invalid");
+      if (!type || !tr.types.some((x) => x.code === type)) throw new Denied(422, `Type ${type ?? "(none)"} is not one of workflow ${tr.workflowName}'s (${tr.types.map((x) => x.code).join(", ")})`, "invalid");
       const want = taskStatusOf({ status: state, resolution }, tr);
       if (r.status !== want) throw new Denied(422, `Task.status must be ${want} for ${tr.key} state ${state}${resolution ? ` resolved ${resolution}` : ""} (got ${r.status})`, "invalid");
       for (const e of (r.extension || []).filter((e: any) => e.url === EXT.issueField)) {
         const k = e.extension?.find((x: any) => x.url === "key")?.valueCode;
-        if (!tr.fields.some((f) => f.key === k)) throw new Denied(422, `${tr.key} has no field ${k ?? "(no key)"}${tr.fields.length ? ` (fields: ${tr.fields.map((f) => f.key).join(", ")})` : ""}`, "invalid");
+        if (!tr.fields.some((f) => f.key === k)) throw new Denied(422, `${tr.key} has no field ${k ?? "(no key)"} (field set ${tr.fieldSetName}${tr.fields.length ? `: ${tr.fields.map((f) => f.key).join(", ")}` : ""})`, "invalid");
       }
+    }
+    // Deleting an issue takes its transition records with it (their Provenance goes with the Task's).
+    if (w.method === "DELETE") {
+      const recs = ((await read(`QuestionnaireResponse?subject=Task/${w.id}&_elements=id,extension&_count=1000`))?.entry || []).map((e: any) => e.resource).filter((q: any) => q.extension?.some((e: any) => e.url === EXT.transitionRecord));
+      for (const q of recs) extra.push({ request: { method: "DELETE", url: `QuestionnaireResponse/${q.id}` }, activity: "DELETE" });
     }
     // Deleting an issue that a form response created: drop the response's response-issue
     // reference in the same transaction, or HAPI would refuse the delete.
@@ -462,6 +501,13 @@ const RULES: Record<string, Rule> = {
         return true;
       });
       r.extension.push({ url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${who}` } });
+      // Whoever changes an issue takes part in it (the `involves` index): kept across versions, added to.
+      addInvolved(r, [...involvedOf(cur), who]);
+      // An issue's "Updated" is Task.lastModified (lists sort on it: the `modified` SearchParameter), set
+      // by every change made through here; the proxy's own index stamps (a comment's people) leave it.
+      // The importer writes a mirrored change at the time it was made.
+      r.lastModified = w.time ?? new Date().toISOString();
+      if (w.time && !cur) r.authoredOn = r.executionPeriod.start = w.time;
     }
     // A form request names the form (input) and the person asked (owner).
     if (r && isFillForm(r)) {
@@ -469,14 +515,8 @@ const RULES: Record<string, Rule> = {
       if (!(await resolveForm(requestedForm(r)))) throw new Denied(422, `A form request (fill-form) needs input.valueCanonical = an existing form (got ${requestedForm(r) ?? "none"})`, "invalid");
     }
   },
-  async Communication(w, who, all) {
+  async Communication(w, who, all, extra) {
     const r = w.resource, cur = w.current;
-    // Issues of a mirrored tracker are discussed where they live.
-    const targetDeleting = w.method === "DELETE" && all.some((x) => x.method === "DELETE" && `${x.type}/${x.id}` === cur?.partOf?.[0]?.reference);
-    if (!targetDeleting) {
-      const m = await mirroredIssue((r ?? cur)?.partOf?.[0]?.reference);
-      if (m) throw new Denied(403, `${m.key} is mirrored from ${m.tracker.source ?? "elsewhere"}; comment on it there`);
-    }
     const sender = refId(cur?.sender?.reference, "Practitioner");
     if (cur && sender !== who) {
       // Deleting a resource takes its comments with it, whoever wrote them.
@@ -486,18 +526,22 @@ const RULES: Record<string, Rule> = {
     }
     if (r) r.sender = { reference: `Practitioner/${who}` };
     // New comments get the server's clock, so they can't be backdated; edits keep the original time.
-    if (r && w.method === "POST") r.sent = new Date().toISOString();
+    if (r && w.method === "POST") r.sent = w.time ?? new Date().toISOString();
     if (r && w.method === "PUT" && cur?.sent) r.sent = cur.sent;
+    if (r) await involveInIssue(r, all, extra);
   },
   async Basic(w, who) {
     const r = w.resource, cur = w.current;
-    // Every version involved must be a sprint, a filter or a tracker: a Basic of no kind (the stored
-    // SubscriptionTopic Basics, say) can't be overwritten by a sprint.
+    // Every version involved must be a filter, a tracker, a workflow or a field set: a Basic of no kind
+    // (the stored SubscriptionTopic Basics, say) can't be overwritten.
     const kinds = new Set([r, cur].filter(Boolean).map(kindOf));
+    if (kinds.has("workflow") || kinds.has("field-set")) {
+      if (kinds.size > 1) throw new Denied(403, "A workflow or field set cannot become another kind of Basic");
+      return kinds.has("workflow") ? workflows.workflowRule(w, Boolean(w.importer)) : workflows.fieldSetRule(w, Boolean(w.importer));
+    }
     if (kinds.has("tracker")) {
       if (kinds.size > 1) throw new Denied(403, "A tracker cannot become another kind of Basic");
       const old = cur && basicToTracker(cur);
-      if (old?.readOnly) throw new Denied(403, `${old.name} is mirrored from ${old.source ?? "elsewhere"} and read-only here`);
       if (w.method === "DELETE") {
         const n = (await read(`Task?tracker=Basic/${w.id}&_summary=count`))?.total ?? 0;
         if (n) throw new Denied(409, `Tracker ${old?.key} has ${n} issue${n === 1 ? "" : "s"}; it can't be deleted`, "conflict");
@@ -507,22 +551,15 @@ const RULES: Record<string, Rule> = {
       if (old) {
         if (tr.key !== old.key) throw new Denied(403, `A tracker's key never changes (${old.key}): issue keys are made from it`);
         if (tr.counter !== old.counter) throw new Denied(403, "A tracker's counter is the proxy's: it moves only when an issue is created");
-        if (tr.readOnly || tr.source !== old.source) throw new Denied(403, "A tracker's source and read-only flag are set by its mirror's import, not here");
+        if (tr.source !== old.source && !w.importer) throw new Denied(403, "A tracker's source (where it is mirrored from) is set by its import");
       } else {
         if (!/^[A-Z][A-Z0-9]{1,9}$/.test(tr.key)) throw new Denied(422, `A tracker key is 2-10 capital letters or digits, starting with a letter (got ${tr.key})`, "invalid");
         if ((r.identifier || []).filter((i: any) => i.system === SYS_TRACKER_KEY).length !== 1) throw new Denied(422, `A tracker has one identifier ${SYS_TRACKER_KEY}|<KEY>`, "invalid");
         if ((await read(`Basic?identifier=${encodeURIComponent(`${SYS_TRACKER_KEY}|${tr.key}`)}&_summary=count`))?.total) throw new Denied(409, `A tracker with key ${tr.key} already exists`, "duplicate");
-        if (tr.counter !== 0) throw new Denied(422, "A new tracker starts at counter 0", "invalid");
-        if (tr.readOnly || tr.source) throw new Denied(403, "Mirrored (read-only) trackers are created by their import, not here");
+        if (tr.counter !== 0 && !w.importer) throw new Denied(422, "A new tracker starts at counter 0", "invalid");
+        if (tr.source && !w.importer) throw new Denied(403, "Mirrored trackers (with a source) are created by their import");
       }
-      const TASK_STATUS = ["draft", "requested", "received", "accepted", "rejected", "ready", "cancelled", "in-progress", "on-hold", "failed", "completed", "entered-in-error"];
-      const dup = (xs: string[]) => xs.find((x, k) => xs.indexOf(x) !== k);
-      if (!tr.states.length || !tr.types.length || !tr.resolutions.length) throw new Denied(422, "A tracker needs at least one state, one resolution and one issue type", "invalid");
-      if (tr.states.some((s) => !s.code || !s.name || !["new", "indeterminate", "done"].includes(s.category) || !TASK_STATUS.includes(s.taskStatus))) throw new Denied(422, "Each state has a code, a name, a category (new, indeterminate, done) and a Task.status", "invalid");
-      if (tr.resolutions.some((x) => !x.code || !x.name || !["completed", "cancelled"].includes(x.taskStatus))) throw new Denied(422, "Each resolution has a code, a name and a Task.status (completed or cancelled)", "invalid");
-      if (tr.fields.some((f) => !/^[a-z][a-z0-9]{0,63}$/.test(f.key ?? "") || !f.name || !["text", "markdown", "choice", "date", "number", "link"].includes(f.type))) throw new Denied(422, "Each field has a key (lower-case letters and digits), a name and a type (text, markdown, choice, date, number, link)", "invalid");
-      const d = dup(tr.states.map((s) => s.code)) ?? dup(tr.resolutions.map((x) => x.code)) ?? dup(tr.types.map((x) => x.code)) ?? dup(tr.fields.map((f) => f.key));
-      if (d) throw new Denied(422, `${d} appears twice in the tracker`, "invalid");
+      await workflows.trackerRefsRule(r, cur);
       return;
     }
     if (kinds.has("filter")) {
@@ -530,8 +567,8 @@ const RULES: Record<string, Rule> = {
       const author = refId(cur?.author?.reference, "Practitioner");
       if (cur && author !== who) throw new Denied(403, `Only the owner of a saved filter can change it (it belongs to ${author ?? "nobody"})`);
       if (r) r.author = { reference: `Practitioner/${who}` };
-    } else if (!(kinds.size === 1 && kinds.has("sprint"))) {
-      throw new Denied(403, `Basic resources must be a sprint, a saved filter or a tracker (code ${CS_KIND}|sprint, |filter or |tracker)`);
+    } else if (!(kinds.size === 1 && kinds.has("sprint") && w.method === "DELETE")) {
+      throw new Denied(403, `Basic resources must be a saved filter, a tracker, a workflow or a field set (code ${CS_KIND}|filter, |tracker, |workflow or |field-set); sprints were removed`);
     }
   },
   async Group(w) {
@@ -552,6 +589,12 @@ const RULES: Record<string, Rule> = {
     // form is regenerated there when its roles or scenarios change.
     const role = (cur && formRoleOf(cur)) || (r && formRoleOf(r)) || (r?.url && (await versionsOf(r.url)).map(formRoleOf).find(Boolean));
     if (role) throw new Denied(403, `Connectathon forms (${role}) are generated by scripts/import-connectathon.ts and can't be ${w.method === "DELETE" ? "deleted" : "changed"} here`);
+    // A transition's form belongs to its workflow: whoever may change the workflow may change it or add a version.
+    if (await workflows.workflowFormRule(w, Boolean(w.importer))) {
+      if (r && !cur && r.url && (await versionsOf(r.url)).some((v) => v.version === r.version)) throw new Denied(409, `Version ${r.version ?? "(none)"} of ${r.url} already exists`, "conflict");
+      if (r) r.publisher = cur?.publisher ?? "Stoke";
+      return;
+    }
     if (cur) {
       const owner = ownerOf(cur);
       if (owner !== who) throw new Denied(403, `Only the form's owner (${owner ?? "nobody"}) can ${w.method === "DELETE" ? "delete" : "change"} Questionnaire/${w.id}`);
@@ -687,6 +730,14 @@ const RULES: Record<string, Rule> = {
   },
   async QuestionnaireResponse(w, who, all, extra) {
     const r = w.resource, cur = w.current;
+    // A transition's record is written only by $transition / $create, and never changed (deleting its issue deletes it).
+    const isRecord = (x: any) => x?.extension?.some((e: any) => e.url === EXT.transitionRecord);
+    if (w.recording) {
+      r.author = { reference: `Practitioner/${who}` };
+      r.authored = w.time ?? new Date().toISOString();
+      return;
+    }
+    if (isRecord(cur) || isRecord(r)) throw new Denied(403, `A transition's record (QuestionnaireResponse with transition-record) is written by POST Task/<id>/$transition and never changed`);
     const author = refId(cur?.author?.reference, "Practitioner");
     // Connectathon forms (sign-ups): no anonymous writes.
     const role: FormRole | undefined = formRoleOf((await resolveForm(cur?.questionnaire ?? r?.questionnaire)) ?? {});
@@ -747,7 +798,8 @@ async function check(w: Write, who: string | undefined, all: Write[], extra: Ext
   if (v && cur && cur.meta?.versionId !== v) throw new Denied(409, `${w.type}/${w.id} has changed: version ${cur.meta?.versionId} is current, not ${v}`, "conflict");
   // Agent tokens: their records are never written through /fhir, and a token write stays inside its scope.
   agents.guard(w);
-  if (agent) await agents.checkScope(w, all, agent);
+  // A transition's record goes with its Task, whose write the token's scope is checked on.
+  if (agent && !w.recording) await agents.checkScope(w, all, agent);
   await rule(w, who, all, extra);
 }
 
@@ -805,7 +857,7 @@ async function computeResult(w: Write) {
   w.ifMatch = `W/"${cur.meta?.versionId}"`;
 }
 
-function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal, w?: Write) {
+function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal, w?: Write, also?: string) {
   const extension = [
     ...(w?.patch ? [{ url: EXT.patch, extension: [
       { url: "format", valueCode: w.patch.format },
@@ -819,9 +871,13 @@ function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal,
     ...(extension.length ? { extension } : {}),
     // HAPI rewrites target to the exact version this transaction writes, e.g. Task/x/_history/7.
     meta: { extension: [{ url: AUTO_VERSION, valueString: "target" }] },
-    target: [{ reference: target }],
-    recorded: new Date().toISOString(),
-    activity: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: activity, display: activity === "CREATE" ? "create" : "revise" }] },
+    target: [{ reference: target }, ...(also ? [{ reference: also }] : [])],
+    recorded: w?.transition?.recorded ?? p.time ?? new Date().toISOString(),
+    // A transition names itself ("Resolve"), with a summary ("Resolve by Lloyd: Persuasive with Modification"); other writes are create or revise.
+    activity: w?.transition ? { coding: [w.transition.coding], text: w.transition.text }
+      : { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: activity, display: activity === "CREATE" ? "create" : "revise" }] },
+    ...(w?.transition ? { reason: [{ text: w.transition.text }], entity: [{ role: "source", what: { reference: w.transition.also, display: "the transition's form, as answered" } }] } : {}),
+    ...(w?.remap ? { reason: [{ text: `Workflow ${w.remap.workflow} changed: ${w.remap.from} moved to ${w.remap.to}` }] } : {}),
     // The acting user as author ("Anonymous": a public form answered without an account); a
     // token write adds the token's Device as performer, on the user's behalf.
     agent: [
@@ -848,6 +904,33 @@ const agents = agentAuth({
   deny: (status, message, code) => new Denied(status, message, code),
 });
 
+/** Workflows (src/workflow/server.ts): trackers joined with their workflow and field set, the rules for them, and $transition, $create, $populate, $update-workflow. */
+const workflows = workflowServer({
+  read, readCached, practitionerName, deny: (status, message, code, path) => new Denied(status, message, code, path),
+  send: (writes, p, single) => send(writes as Write[], p as Principal, single),
+});
+/**
+ * A comment's sender and the people it mentions take part in its issue (the `involves` index): they
+ * are added to the Task's issue-involved, in the same transaction. Into the Task's own write when the
+ * transaction writes it (created with its comments, say), else as one more PUT of the Task (one per
+ * issue, however many comments), which leaves its lastModified: a comment is not a change to the issue.
+ */
+async function involveInIssue(c: any, all: Write[], extra: Extra[]) {
+  const about = String(c.partOf?.[0]?.reference ?? "");
+  const people = commentPeople(c);
+  if (!people.length || !(about.startsWith("Task/") || about.startsWith("urn:uuid:"))) return;
+  const id = about.startsWith("Task/") ? about.slice(5).split("/")[0] : undefined;
+  const written = all.find((x) => x.type === "Task" && x.resource && (id ? x.id === id : x.fullUrl === about));
+  if (written) { addInvolved(written.resource, people); return; }
+  if (!id) return;
+  const queued = extra.find((x) => x.request.method === "PUT" && x.request.url === `Task/${id}` && x.resource);
+  if (queued) { addInvolved(queued.resource, people); return; }
+  const t = await readCached(`Task/${id}`, true);
+  if (!t || !addInvolved(t, people)) return;
+  const { meta, ...rest } = t;
+  extra.push({ resource: rest, request: { method: "PUT", url: `Task/${id}`, ifMatch: `W/"${meta.versionId}"` }, activity: "UPDATE", indexOnly: true });
+}
+
 /** Check the writes and turn them into one transaction Bundle, with a Provenance for each create or update. */
 async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
   const who = p.practitioner, agent = p.agent;
@@ -855,10 +938,11 @@ async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
   // Creates get their urn:uuid up front, so writes the rules add can refer to them.
   for (const w of writes) if (w.method === "POST") w.fullUrl ??= `urn:uuid:${crypto.randomUUID()}`;
   const extra: Extra[] = [];
+  for (const w of writes) { w.importer = p.method === "import"; w.time = p.time; }
   for (const w of writes) await check(w, who, writes, extra, agent);
   // "Via agent": Tasks, comments and responses written with a token name its Device; any other write clears it.
   const via = agent && { device: agent.device, label: agent.label };
-  for (const r of [...writes.map((w) => w.resource), ...extra.map((x) => x.resource)]) {
+  for (const r of [...writes.map((w) => w.resource), ...extra.filter((x) => !x.indexOnly).map((x) => x.resource)]) {
     if (r && VIA_TYPES.has(r.resourceType)) setVia(r, via);
     // Issues and forms carry all their text in the narrative, for `_text` (src/narrative.ts); pages get theirs in the Composition rule.
     stampNarrative(r);
@@ -879,15 +963,17 @@ async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
       continue;
     }
     if (w.method === "POST") entry[k].fullUrl ??= `urn:uuid:${crypto.randomUUID()}`;
+    // A transition's record is covered by its Task's Provenance (a second target).
+    if (w.recording) continue;
     const target = w.method === "POST" ? entry[k].fullUrl : `${w.type}/${w.id}`;
-    entry.push({ resource: provenance(target, w.current ? "UPDATE" : "CREATE", p, w), request: { method: "POST", url: "Provenance" } });
+    entry.push({ resource: provenance(target, w.current ? "UPDATE" : "CREATE", p, w, w.transition?.also), request: { method: "POST", url: "Provenance" } });
   }
   // The proxy's own writes come after the caller's (whose entries are answered in order), each with its Provenance.
   for (const x of extra) {
-    entry.splice(writes.length + extra.indexOf(x), 0, { ...(x.fullUrl ? { fullUrl: x.fullUrl } : {}), resource: x.resource, request: x.request });
-    entry.push({ resource: provenance(x.fullUrl ?? x.request.url, x.activity, p), request: { method: "POST", url: "Provenance" } });
+    entry.splice(writes.length + extra.indexOf(x), 0, { ...(x.fullUrl ? { fullUrl: x.fullUrl } : {}), ...(x.resource ? { resource: x.resource } : {}), request: x.request });
+    if (x.activity !== "DELETE") entry.push({ resource: provenance(x.fullUrl ?? x.request.url, x.activity, p), request: { method: "POST", url: "Provenance" } });
   }
-  return { tx: { resourceType: "Bundle", type: "transaction", entry }, checked: writes, bumpsCounter: extra.some((x) => x.counter) };
+  return { tx: { resourceType: "Bundle", type: "transaction", entry }, checked: writes, bumpsCounter: extra.some((x) => x.counter || x.indexOnly) };
 }
 
 /**
@@ -969,6 +1055,7 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   // The read cache forgets what this transaction may have changed before anyone hears back (read-your-writes).
   cache.wroteResources(cacheWrites(sent, res, checked));
   live.committed(sent, res, p); // live events: the one emit site, after the transaction succeeded
+  outlineCommitted(sent, res);
   if (single) primeCurrent(res.entry?.[0]?.resource);
   for (const w of writes) if (w.type === "Binary" && w.method === "DELETE") binary.expunge(w.id!); // an undone upload leaves no bytes behind
   if (!single) {
@@ -984,6 +1071,57 @@ async function send(writes: Write[], p: Principal, single: boolean, prefer?: str
   const body = e.resource ?? e.response?.outcome ?? null;
   const status = parseInt(e.response?.status) || 200;
   return fhirResponse(body, status === 204 && body ? 200 : status, headers);
+}
+
+/** Page outlines per space (GET Group/<id>/$outline), kept from the pages this proxy writes. */
+const outline = outlineService({ upstream: UPSTREAM });
+/**
+ * Everyone's name, login and avatar for the shell (GET Practitioner/$directory): about 2,000 accounts
+ * on a mirrored server are two HAPI pages and 2 MB of JSON, so the proxy keeps the short form in
+ * memory (dropped when an account is written here; re-read after DIRECTORY_MS for imports around it).
+ */
+const DIRECTORY_MS = 5 * 60_000;
+/** The last answer (served while a newer one is read) and the read in flight. */
+let directory: { json?: string; at: number; pending?: Promise<string> } | undefined;
+function directoryJson(): Promise<string> {
+  const fresh = directory?.json !== undefined && Date.now() - directory.at < DIRECTORY_MS;
+  if (fresh) return Promise.resolve(directory!.json!);
+  if (!directory?.pending) {
+    const pending = (async () => {
+      const out: any[] = [];
+      let path: string | undefined = "Practitioner?_count=1000&_elements=name,photo,extension,telecom";
+      while (path) {
+        const r = await fetch(`${UPSTREAM}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
+        if (!r.ok) throw new Error(`HAPI ${r.status}`);
+        const b: any = await r.json();
+        out.push(...(b.entry || []).map((e: any) => practitionerToUser(e.resource)));
+        const next = b.link?.find((l: any) => l.relation === "next")?.url;
+        path = next ? next.replace(/^.*?\/fhir\/?/, "") : undefined;
+      }
+      return JSON.stringify(out);
+    })();
+    const prev = directory?.json;
+    directory = { json: prev, at: directory?.at ?? 0, pending };
+    pending.then((json) => { directory = { json, at: Date.now() }; }, () => { directory = prev ? { json: prev, at: Date.now() } : undefined; });
+  }
+  // A stale answer now beats a fresh one later; the first one has to wait.
+  return directory.json !== undefined ? Promise.resolve(directory.json) : directory.pending!;
+}
+
+/** After a commit: the Compositions it wrote (with the ids HAPI gave) and deleted, for the outlines. A patch is re-read. */
+function outlineCommitted(tx: any, res: any) {
+  const written: any[] = [], deleted: string[] = [];
+  if ((tx.entry || []).some((e: any) => /^Practitioner\b/.test(String(e.request?.url ?? ""))) && directory) directory.at = 0; // re-read on the next ask
+  (tx.entry || []).forEach((e: any, k: number) => {
+    const m = /^Composition(?:\/([A-Za-z0-9.-]+))?$/.exec(String(e.request?.url ?? "").split("?")[0]);
+    if (!m) return;
+    const id = /Composition\/([^/]+)\/_history\//.exec(res?.entry?.[k]?.response?.location ?? "")?.[1] ?? m[1];
+    if (!id) return;
+    if (e.request.method === "DELETE") deleted.push(id);
+    else if (e.resource?.resourceType === "Composition" && e.request.method !== "PATCH") written.push({ ...e.resource, id });
+    else readCached(`Composition/${id}`, true).then((c) => c && outline.committed([c], []), () => {});
+  });
+  if (written.length || deleted.length) outline.committed(written, deleted);
 }
 
 /**
@@ -1126,11 +1264,11 @@ async function renderPage(pageId: string, draft: boolean, p: Principal): Promise
   const [groups, practs, trackers] = await Promise.all([
     renderIO.get(`Group?identifier=${encodeURIComponent(SYS_SPACE_KEY + "|")}&_count=500`),
     renderIO.get(`Practitioner?_elements=id,name,extension&_count=2000`),
-    renderIO.get(`Basic?code=${encodeURIComponent(CS_KIND + "|tracker")}&_count=200`),
+    renderIO.get(TRACKERS_QUERY),
   ]);
   const users = (practs.entry || []).map((e: any) => ({ id: e.resource.id, name: e.resource.name?.[0]?.text ?? e.resource.id, login: (e.resource.extension || []).find((x: any) => x.url === EXT.githubLogin)?.valueString }));
   const page = compositionToPage(c);
-  const ctx = { page: { id: page.draftOf ?? page.id, space: page.space, links: pageLinksOf(c) }, spaces: spacesFromGroups((groups.entry || []).map((e: any) => e.resource)), trackers: (trackers.entry || []).map((e: any) => basicToTracker(e.resource)), users, me: p.practitioner };
+  const ctx = { page: { id: page.draftOf ?? page.id, space: page.space, links: pageLinksOf(c) }, spaces: spacesFromGroups((groups.entry || []).map((e: any) => e.resource)), trackers: joinTrackers((trackers.entry || []).map((e: any) => e.resource)).trackers, users, me: p.practitioner };
   const out = await renderBlocks(compositionMarkdown(c), c, ctx, renderIO);
   const str = (name: string, v?: string) => (v == null ? [] : [{ name, valueString: v }]);
   return fhirResponse({
@@ -1141,7 +1279,7 @@ async function renderPage(pageId: string, draft: boolean, p: Principal): Promise
         name: "embed", part: [
           { name: "kind", valueCode: embed.kind }, ...str("query", embed.body),
           ...result.searches.map((s) => ({ name: "search", valueString: `${PUBLIC_URL}/fhir/${s}` })),
-          { name: "total", valueInteger: result.total }, { name: "truncated", valueBoolean: result.truncated },
+          { name: "total", valueInteger: result.total }, { name: "truncated", valueBoolean: result.truncated }, { name: "pageSize", valueInteger: embed.limit ?? PAGE_SIZE },
           ...str("error", result.error), ...result.notes.map((n) => ({ name: "note", valueString: n })),
           ...result.columns.map((col) => ({ name: "column", valueString: col.label })),
           ...result.rows.map((row) => ({ name: "row", part: [
@@ -1333,6 +1471,44 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     if (e instanceof Denied) return refuse(e.status, e.code, e.message);
     return refuse(503, "transient", "Could not establish who this request acts as; nothing was done");
   }
+  // $populate also answers a GET (Task/<id>/$populate?transition=resolve, Task/$populate?tracker=SIA&space=SIA).
+  const popOp = req.method === "GET" && /^Task\/(?:([A-Za-z0-9.-]{1,64})\/)?\$populate$/.exec(url.pathname.replace(/^\/fhir\/?/, ""));
+  if (popOp) {
+    try { return await workflows.populate(popOp[1], Object.fromEntries(url.searchParams), p); } catch (e) {
+      if (e instanceof Denied) return refuse(e.status, e.code, e.message);
+      console.error("$populate failed:", (e as Error)?.message);
+      return refuse(500, "exception", "The form could not be pre-filled");
+    }
+  }
+  // An OR query's union, paged here (src/orSearch.ts): Task/$or?branch=<search>&branch=…&_sort=&_count=&_offset=.
+  if (req.method === "GET" && url.pathname.replace(/^\/fhir\/?/, "") === "Task/$or") {
+    const branches = url.searchParams.getAll("branch");
+    if (!branches.length || branches.length > MAX_BRANCHES || branches.some((b) => !/^Task\?[^#]*$/.test(b) || /[?&]_(sort|count|elements|include|revinclude)=/.test(b))) return refuse(400, "invalid", "Task/$or takes 1 to 24 branch=Task?… searches (no _sort, _count or _elements of their own)");
+    const count = Math.max(1, Math.min(500, Number(url.searchParams.get("_count")) || 50));
+    const offset = Math.max(0, Number(url.searchParams.get("_offset")) || 0);
+    const sort = url.searchParams.get("_sort") || "-_lastUpdated";
+    try {
+      const out = await orSearch({ get: async (path) => { const r = await readCached(path); if (!r) throw new Error(`no answer for ${path.slice(0, 100)}`); return r; } }, branches, sort, count, offset);
+      return fhirResponse(out.bundle, 200, new Headers({ "content-type": "application/fhir+json" }));
+    } catch (e) {
+      console.error("$or failed:", (e as Error)?.message);
+      return refuse(500, "exception", `The search could not be run: ${(e as Error)?.message}`);
+    }
+  }
+  if (req.method === "GET" && url.pathname.replace(/^\/fhir\/?/, "") === "Practitioner/$directory") {
+    try { return fhirResponse(await directoryJson(), 200, new Headers({ "content-type": "application/json", "cache-control": "no-cache" })); } catch (e) {
+      console.error("$directory failed:", (e as Error)?.message);
+      return refuse(503, "transient", "The account list could not be read");
+    }
+  }
+  // A space's page outline (src/wiki/outlineServer.ts): every page's title and place, from memory.
+  const outlineOp = req.method === "GET" && /^Group\/([A-Za-z0-9.-]{1,64})\/\$outline$/.exec(url.pathname.replace(/^\/fhir\/?/, ""));
+  if (outlineOp) {
+    try { return fhirResponse(await outline.json(outlineOp[1]), 200, new Headers({ "content-type": "application/json", "cache-control": "no-cache" })); } catch (e) {
+      console.error("$outline failed:", (e as Error)?.message);
+      return refuse(503, "transient", "The page outline could not be read");
+    }
+  }
   // Page blocks: $render (read-only, GET or POST) answers here; $tick and $rename are writes, below.
   if (pageOp?.[2] === "render" && (req.method === "GET" || req.method === "POST")) {
     try { return await renderPage(pageOp[1], /(^|&)draft=true(&|$)/.test(pageOp[3] ?? ""), p); } catch (e) {
@@ -1388,6 +1564,21 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
         console.error("publish refused after an error:", (e as Error)?.message);
         if (upstreamDown(e)) { const r = refuse(503, "transient", "The FHIR server did not answer while the publish was checked; nothing was saved; try again in a few seconds"); r.headers.set("retry-after", "2"); return r; }
         return refuse(500, "exception", "The publish could not be checked, so it was refused; nothing was saved");
+      }
+    }
+    // Workflows: transitions, creates, pre-filled forms, workflow changes that move issues (src/workflow/server.ts).
+    const wfOp = /^(?:Task\/([A-Za-z0-9.-]{1,64})\/\$(transition|populate)|Task\/\$(create|populate)|Basic\/([A-Za-z0-9.-]{1,64})\/\$(update-workflow))(?:\?.*)?$/.exec(path);
+    if (req.method === "POST" && wfOp) {
+      try {
+        if (wfOp[2] === "transition") return await workflows.transition(wfOp[1], json, p, req.headers.get("if-match") ?? undefined);
+        if (wfOp[2] === "populate" || wfOp[3] === "populate") return await workflows.populate(wfOp[1], json ?? Object.fromEntries(url.searchParams), p);
+        if (wfOp[3] === "create") return await workflows.create(json, p);
+        return await workflows.updateWorkflow(wfOp[4], json, p);
+      } catch (e) {
+        if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
+        console.error("workflow operation refused after an error:", (e as Error)?.message);
+        if (upstreamDown(e)) { const r = refuse(503, "transient", "The FHIR server did not answer; nothing was saved; try again in a few seconds"); r.headers.set("retry-after", "2"); return r; }
+        return refuse(500, "exception", "The operation could not be checked, so it was refused; nothing was saved");
       }
     }
     // Page operations that write: one action item's box, renames across pages.

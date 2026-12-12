@@ -14,6 +14,7 @@
 // canonical url|version in a response always resolves to the exact form that was filled.
 
 import { NS } from "../model";
+import { evaluate, itemExpression, optionsFrom, toAnswerValues, truthy, varsFor, type LaunchContext } from "./sdc";
 
 export const EXT_FORM = {
   owner: `${NS}/StructureDefinition/form-owner`,
@@ -23,12 +24,14 @@ export const EXT_FORM = {
   responseIssue: `${NS}/StructureDefinition/response-issue`,
   /** On a QuestionnaireResponse: the form request (fill-form Task) it answers. */
   request: `${NS}/StructureDefinition/form-request`,
+  /** On a Questionnaire: the workflow (Basic) whose transition it is the form of. */
+  workflow: `${NS}/StructureDefinition/form-workflow`,
 };
 /** UsageContext.code for "this form belongs to this space". */
 export const USAGE_CONTEXT_TYPE = "http://terminology.hl7.org/CodeSystem/usage-context-type";
 export const SPACE_CONTEXT_CODE = "workflow";
 
-export type ItemType = "group" | "display" | "boolean" | "decimal" | "integer" | "date" | "dateTime" | "string" | "text" | "url" | "choice" | "open-choice";
+export type ItemType = "group" | "display" | "boolean" | "decimal" | "integer" | "date" | "dateTime" | "string" | "text" | "url" | "choice" | "open-choice" | "reference";
 export const ITEM_TYPES: { id: ItemType; name: string; hint: string }[] = [
   { id: "string", name: "Short text", hint: "One line" },
   { id: "text", name: "Long text", hint: "Several lines" },
@@ -136,7 +139,7 @@ export function allLinkIds(q: Questionnaire) { const s = new Set<string>(); walk
 // ---------- answers ----------
 export const VALUE_KEY: Record<string, string> = {
   boolean: "valueBoolean", decimal: "valueDecimal", integer: "valueInteger", date: "valueDate", dateTime: "valueDateTime",
-  string: "valueString", text: "valueString", url: "valueUri", choice: "valueCoding", "open-choice": "valueCoding",
+  string: "valueString", text: "valueString", url: "valueUri", choice: "valueCoding", "open-choice": "valueCoding", reference: "valueReference",
 };
 export const valueKeyOf = (a: Answer | AnswerOption) => Object.keys(a).find((k) => k.startsWith("value"));
 export const valueOf = (a: Answer | AnswerOption) => { const k = valueKeyOf(a); return k ? (a as any)[k] : undefined; };
@@ -246,8 +249,22 @@ function compare(a: Answer, ew: EnableWhen): boolean {
   }
 }
 
-/** R4 enableWhen / enableBehavior. Answers to a question that is itself hidden count as no answer. */
-export function isEnabled(q: Questionnaire, item: QItem, key: string, s: FillState, seen = new Set<string>()): boolean {
+/**
+ * What SDC expressions see while a form is filled: the launch context (%issue, %user, %space) and the
+ * response as answered so far (every answer, shown or not), computed once per state by fillEnv.
+ */
+export interface FillEnv { ctx: LaunchContext; qr: QuestionnaireResponse }
+export const fillEnv = (q: Questionnaire, s: FillState, ctx: LaunchContext = {}): FillEnv => ({ ctx, qr: { resourceType: "QuestionnaireResponse", questionnaire: canonicalOf(q), status: "in-progress", item: rawItems(q, s) } });
+/** The variables for an expression on this item (its sections' and its own variables included). */
+const varsAt = (q: Questionnaire, item: QItem, env: FillEnv) => varsFor(q, env.qr, env.ctx, [...(findItem(q, item.linkId)?.parents ?? []), item]);
+
+/** R4 enableWhen / enableBehavior, and SDC enableWhenExpression. Answers to a question that is itself hidden count as no answer. */
+export function isEnabled(q: Questionnaire, item: QItem, key: string, s: FillState, seen = new Set<string>(), env?: FillEnv): boolean {
+  const expr = itemExpression(item, "enableWhenExpression");
+  if (expr) {
+    const e = env ?? fillEnv(q, s);
+    try { if (!truthy(evaluate(expr, e.qr, varsAt(q, item, e)))) return false; } catch { return false; }
+  }
   if (!item.enableWhen?.length) return true;
   if (seen.has(key)) return true;
   seen.add(key);
@@ -255,7 +272,7 @@ export function isEnabled(q: Questionnaire, item: QItem, key: string, s: FillSta
   const results = item.enableWhen.map((ew) => {
     const qk = questionKey(q, ew.question, prefix);
     const target = qk ? findItem(q, ew.question)?.item : undefined;
-    const answers = qk && target && enabledPath(q, qk, s, seen) ? (s.answers[qk] || []).filter((a) => valueOf(a) !== "" && valueOf(a) != null) : [];
+    const answers = qk && target && enabledPath(q, qk, s, seen, env) ? (s.answers[qk] || []).filter((a) => valueOf(a) !== "" && valueOf(a) != null) : [];
     if (ew.operator === "exists") return ew.answerBoolean ? answers.length > 0 : answers.length === 0;
     // "!=" with no answer at all counts as "not equal" (SDC's reading of R4).
     if (!answers.length) return ew.operator === "!=";
@@ -265,13 +282,13 @@ export function isEnabled(q: Questionnaire, item: QItem, key: string, s: FillSta
   return item.enableBehavior === "any" ? results.some(Boolean) : results.every(Boolean);
 }
 /** An item is shown only if it and every section around it are enabled. */
-export function enabledPath(q: Questionnaire, key: string, s: FillState, seen = new Set<string>()): boolean {
+export function enabledPath(q: Questionnaire, key: string, s: FillState, seen = new Set<string>(), env?: FillEnv): boolean {
   const segs = key.split("/");
   for (let n = 1; n <= segs.length; n++) {
     const k = segs.slice(0, n).join("/");
     const linkId = segs[n - 1].split("#")[0];
     const item = findItem(q, linkId)?.item;
-    if (item && !isEnabled(q, item, k.replace(/#\d+$/, ""), s, seen)) return false;
+    if (item && !isEnabled(q, item, k.replace(/#\d+$/, ""), s, seen, env)) return false;
   }
   return true;
 }
@@ -279,13 +296,14 @@ export function enabledPath(q: Questionnaire, key: string, s: FillState, seen = 
 const filled = (a: Answer) => { const v = valueOf(a); return v != null && v !== "" && !(typeof v === "number" && Number.isNaN(v)); };
 
 /** Turn the fill state into QuestionnaireResponse items. Hidden questions and empty answers are left out. */
-export function buildItems(q: Questionnaire, s: FillState): QRItem[] {
+export function buildItems(q: Questionnaire, s: FillState, env?: FillEnv, all = false): QRItem[] {
+  const e = all ? undefined : env ?? (needsEnv(q) ? fillEnv(q, s) : undefined);
   const visit = (defs: QItem[] | undefined, prefix: string): QRItem[] => {
     const out: QRItem[] = [];
     for (const d of defs || []) {
       if (d.type === "display") continue;
       const key = keyOf(prefix, d.linkId);
-      if (!isEnabled(q, d, key, s)) continue;
+      if (!all && !isEnabled(q, d, key, s, new Set(), e)) continue;
       if (d.type === "group") {
         const n = d.repeats ? instanceCount(s, key) : 1;
         for (let k = 0; k < n; k++) {
@@ -305,16 +323,71 @@ export function buildItems(q: Questionnaire, s: FillState): QRItem[] {
   return visit(q.item, "");
 }
 
+/** Every answer, shown or not: what %resource holds while expressions decide what is shown. */
+export const rawItems = (q: Questionnaire, s: FillState) => buildItems(q, s, undefined, true);
+const someItem = (q: Questionnaire, test: (i: QItem) => boolean) => { let any = false; walkItems(q.item, (i) => { if (test(i)) any = true; }); return any; };
+const needsEnv = (q: Questionnaire) => someItem(q, (i) => Boolean(itemExpression(i, "enableWhenExpression")));
+const hasAnswerExpr = (q: Questionnaire) => someItem(q, (i) => Boolean(itemExpression(i, "answerExpression")));
+
+/** A question's choices: its answerOptions, or what its answerExpression gives. */
+export function optionsOf(q: Questionnaire, item: QItem, env?: FillEnv): AnswerOption[] {
+  const expr = itemExpression(item, "answerExpression");
+  if (!expr) return item.answerOption || [];
+  const e = env ?? { ctx: {}, qr: { resourceType: "QuestionnaireResponse", status: "in-progress" } as QuestionnaireResponse };
+  try { return optionsFrom(evaluate(expr, e.qr, varsAt(q, item, e))) as AnswerOption[]; } catch { return []; }
+}
+
+/** A question's answer key in a form without repeating sections (the first instance of each section). */
+const keyOfItem = (q: Questionnaire, linkId: string) => [...(findItem(q, linkId)?.parents ?? []).map((p) => `${p.linkId}#0`), linkId].join("/");
+
+/** The fill state with every calculatedExpression applied (twice, so a calculation may use another). */
+export function applyCalculated(q: Questionnaire, s: FillState, ctx: LaunchContext = {}): FillState {
+  const calc: { item: QItem; expr: string }[] = [];
+  walkItems(q.item, (i) => { const e = itemExpression(i, "calculatedExpression"); if (e && isQuestion(i)) calc.push({ item: i, expr: e }); });
+  if (!calc.length) return s;
+  const out: FillState = { answers: { ...s.answers }, groups: s.groups };
+  for (let round = 0; round < 2; round++) {
+    const env = fillEnv(q, out, ctx);
+    for (const { item, expr } of calc) {
+      const key = keyOfItem(q, item.linkId);
+      let vals: Answer[] = [];
+      try { vals = toAnswerValues(item.type, evaluate(expr, env.qr, varsAt(q, item, env))); } catch { vals = []; }
+      if (vals.length) out.answers[key] = item.repeats ? vals : vals.slice(0, 1); else delete out.answers[key];
+    }
+  }
+  return out;
+}
+
+/**
+ * SDC pre-population ($populate): the form's own initial values, then each initialExpression evaluated
+ * against the launch context (%issue, %user, %space), then the calculations.
+ */
+export function populateState(q: Questionnaire, ctx: LaunchContext, base: FillState = initialState(q)): FillState {
+  const s: FillState = { answers: { ...base.answers }, groups: { ...base.groups } };
+  const env = fillEnv(q, s, ctx);
+  walkItems(q.item, (i) => {
+    const expr = itemExpression(i, "initialExpression");
+    if (!expr || !isQuestion(i)) return;
+    let vals: Answer[] = [];
+    try { vals = toAnswerValues(i.type, evaluate(expr, env.qr, varsAt(q, i, env))); } catch { vals = []; }
+    // A value for a choice question is matched against its options (by code, then by label).
+    if (i.type === "choice" || i.type === "open-choice") vals = vals.map((v) => toAnswer(i, v.valueString ?? v.valueCoding ?? valueOf(v)) ?? v);
+    if (vals.length) s.answers[keyOfItem(q, i.linkId)] = i.repeats ? vals : vals.slice(0, 1);
+  });
+  return applyCalculated(q, s, ctx);
+}
+
 export interface FillError { key: string; linkId: string; label: string; message: string }
 /** Required questions and sections that are shown but unanswered, and malformed values. */
-export function validateState(q: Questionnaire, s: FillState): FillError[] {
+export function validateState(q: Questionnaire, s: FillState, env?: FillEnv): FillError[] {
   const errs: FillError[] = [];
+  const e = env ?? (needsEnv(q) || hasAnswerExpr(q) ? fillEnv(q, s) : undefined);
   const visit = (defs: QItem[] | undefined, prefix: string): boolean => {
     let any = false;
     for (const d of defs || []) {
       if (d.type === "display") continue;
       const key = keyOf(prefix, d.linkId);
-      if (!isEnabled(q, d, key, s)) continue;
+      if (!isEnabled(q, d, key, s, new Set(), e)) continue;
       const label = d.text || d.linkId;
       if (d.type === "group") {
         const n = d.repeats ? instanceCount(s, key) : 1;
@@ -333,6 +406,15 @@ export function validateState(q: Questionnaire, s: FillState): FillError[] {
         if (d.type === "integer" && !Number.isInteger(v)) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be a whole number` });
         if (d.type === "url" && !/^[a-z][a-z0-9+.-]*:\S+$/i.test(String(v))) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be a web address, like https://example.org` });
         if (d.maxLength && typeof v === "string" && v.length > d.maxLength) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be at most ${d.maxLength} characters` });
+      }
+      // A choice answer must be one of the choices (answerOption or answerExpression); "choice or other" also takes text.
+      if (d.type === "choice" || d.type === "open-choice") {
+        const opts = optionsOf(q, d, e);
+        if (opts.length) for (const a of answers) {
+          if (d.type === "open-choice" && !a.valueCoding) continue;
+          const hit = opts.some((o) => sameAnswer(a, optionAnswer(o)) || (a.valueCoding != null && o.valueString != null && o.valueString === (a.valueCoding.display ?? a.valueCoding.code)) || (a.valueString != null && optionLabel(o) === a.valueString));
+          if (!hit) errs.push({ key, linkId: d.linkId, label, message: `“${answerText(a)}” is not one of the choices for “${label}”` });
+        }
       }
       any = visit(childItems(d), instancePrefix(key, 0)) || any;
     }

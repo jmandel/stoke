@@ -2,8 +2,9 @@
 //
 //   Space    -> Group (type=practitioner, actual=true), identifier = space key, member = Practitioner,
 //               space-tracker = the trackers it uses (ordered; the first is Create's default)
-//   Tracker  -> Basic (code=tracker), identifier = key prefix; counter, workflow, types, fields
-//   Sprint   -> Basic (code=sprint), subject = the space's Group
+//   Tracker  -> Basic (code=tracker), identifier = key prefix; counter, -> workflow, -> field set
+//   Workflow -> Basic (code=workflow): states, resolutions, types, transitions (each a Questionnaire)
+//   Field set-> Basic (code=field-set): custom field definitions
 //   User     -> Practitioner
 //   Issue    -> Task  (identifier = issue key, issue-tracker -> its tracker, issue-space -> the space that owns it)
 //   Comment  -> Communication (partOf = Task, or any other resource)
@@ -17,22 +18,30 @@ export const CS_ISSUE_TYPE = `${NS}/CodeSystem/issue-type`;
 export const CS_STATE = `${NS}/CodeSystem/workflow-state`;
 export const CS_LABEL = `${NS}/CodeSystem/label`;
 export const CS_LINK_TYPE = `${NS}/CodeSystem/link-type`;
-export const CS_SPRINT_STATE = `${NS}/CodeSystem/sprint-state`;
 /** Profile every issue Task conforms to (published by scripts/conformance.ts). */
 export const PROFILE_ISSUE = `${NS}/StructureDefinition/issue`;
 /** Profile of a tracker Basic. */
 export const PROFILE_TRACKER = `${NS}/StructureDefinition/tracker`;
+/** Profiles of a workflow Basic and a field set Basic. */
+export const PROFILE_WORKFLOW = `${NS}/StructureDefinition/workflow`;
+export const PROFILE_FIELD_SET = `${NS}/StructureDefinition/field-set`;
+/** The transition a Provenance or QuestionnaireResponse records (activity coding): <NS>/CodeSystem/transition, code = the transition's code. */
+export const CS_TRANSITION = `${NS}/CodeSystem/transition`;
 export const CS_RESOLUTION = `${NS}/CodeSystem/resolution`;
 /** Issue keys (FHIR-123, SIA-4): unique, because tracker key prefixes are. A key never changes. */
 export const SYS_ISSUE_KEY = `${NS}/sid/issue-key`;
 /** Tracker key prefix (Basic.identifier). */
 export const SYS_TRACKER_KEY = `${NS}/sid/tracker-key`;
+/** Workflow and field set keys (Basic.identifier). */
+export const SYS_WORKFLOW_KEY = `${NS}/sid/workflow-key`;
+export const SYS_FIELD_SET_KEY = `${NS}/sid/field-set-key`;
 /** Space key (SIA, FHIRI): Group.identifier. The URL predates spaces. */
 export const SYS_SPACE_KEY = `${NS}/sid/project-key`;
 export const SYS_SOURCE = `${NS}/sid/source-url`;
 /** The index token's system for a custom field: <NS>/field/<key> (as page properties use <NS>/property/<key>). */
 export const fieldSystem = (key: string) => `${NS}/field/${key}`;
 export const EXT = {
+  /** Retired (Dec 2026: no sprints, no ranking): a write drops them; scripts/migrate-no-sprints.ts removes them. */
   sprint: `${NS}/StructureDefinition/sprint`,
   points: `${NS}/StructureDefinition/story-points`,
   rank: `${NS}/StructureDefinition/rank`,
@@ -47,36 +56,57 @@ export const EXT = {
   spaceTracker: `${NS}/StructureDefinition/space-tracker`,
   // Tracker extensions on Basic.
   trackerCounter: `${NS}/StructureDefinition/tracker-counter`,
-  trackerState: `${NS}/StructureDefinition/tracker-state`,
-  trackerResolution: `${NS}/StructureDefinition/tracker-resolution`,
-  trackerType: `${NS}/StructureDefinition/tracker-type`,
-  trackerField: `${NS}/StructureDefinition/tracker-field`,
+  trackerWorkflow: `${NS}/StructureDefinition/tracker-workflow`,
+  trackerFieldSet: `${NS}/StructureDefinition/tracker-field-set`,
   trackerSource: `${NS}/StructureDefinition/tracker-source`,
-  trackerReadOnly: `${NS}/StructureDefinition/tracker-read-only`,
   trackerDescription: `${NS}/StructureDefinition/tracker-description`,
+  // Workflow extensions on Basic (code workflow).
+  workflowState: `${NS}/StructureDefinition/workflow-state`,
+  workflowResolution: `${NS}/StructureDefinition/workflow-resolution`,
+  workflowType: `${NS}/StructureDefinition/workflow-type`,
+  workflowTransition: `${NS}/StructureDefinition/workflow-transition`,
+  workflowLocked: `${NS}/StructureDefinition/workflow-locked-field`,
+  workflowSource: `${NS}/StructureDefinition/workflow-source`,
+  workflowDescription: `${NS}/StructureDefinition/workflow-description`,
+  // Field set extensions on Basic (code field-set).
+  fieldSetField: `${NS}/StructureDefinition/field-set-field`,
+  fieldSetSource: `${NS}/StructureDefinition/field-set-source`,
+  fieldSetDescription: `${NS}/StructureDefinition/field-set-description`,
+  // A transition's record: on its QuestionnaireResponse (subject = the Task).
+  /** On QuestionnaireResponse: the transition it records (complex: workflow Reference(Basic), code, from, to). */
+  transitionRecord: `${NS}/StructureDefinition/transition-record`,
   // Space extensions on Group; the URLs predate spaces (they were Basic projects).
   projectLead: `${NS}/StructureDefinition/project-lead`,
   projectDesc: `${NS}/StructureDefinition/project-description`,
   projectColor: `${NS}/StructureDefinition/project-color`,
   projectSource: `${NS}/StructureDefinition/project-source`,
-  sprintGoal: `${NS}/StructureDefinition/sprint-goal`,
-  sprintState: `${NS}/StructureDefinition/sprint-state`,
-  sprintPeriod: `${NS}/StructureDefinition/sprint-period`,
+  /** On Group: a link the space's sidebar shows above its pages (complex: title, url), in order. */
+  spaceShortcut: `${NS}/StructureDefinition/space-shortcut`,
   githubLogin: `${NS}/StructureDefinition/github-login`,
   label: `${NS}/StructureDefinition/label`,
   query: `${NS}/StructureDefinition/query`,
   modifiedBy: `${NS}/StructureDefinition/modified-by`,
+  /**
+   * On Task: someone who took part in the issue beyond its assignee and reporter (who changed it, who
+   * commented on it or was @-mentioned in a comment), one per person, stamped by the proxy. With
+   * owner and requester it makes the `involves` SearchParameter (one indexed search, not an OR).
+   */
+  involved: `${NS}/StructureDefinition/issue-involved`,
   /** On Provenance: the patch (JSON Patch or FHIRPath Patch) a PATCH request sent; parts format (code) and document (string). */
   patch: `${NS}/StructureDefinition/provenance-patch`,
   /** On Provenance: this version restores an earlier one (valueUri Type/id/_history/n; a uri because HAPI strips versions from references). */
   restoredFrom: `${NS}/StructureDefinition/restored-from`,
 };
 
-// ---------- trackers ----------
-// A tracker is what a Jira project is: a key prefix with its numbering, a workflow, issue types and
-// fields. It is a Basic (code tracker) and cuts across spaces: an issue names its tracker and,
-// separately, the space that owns it. Nothing here is a default: every tracker carries its own
-// states, resolutions, types and fields, and the app reads them from it.
+// ---------- workflows, field sets and trackers ----------
+// A workflow is shared, as Jira shares workflows across projects: its states (each with a category,
+// the Task.status it is written as and its board column), resolutions, issue types and transitions.
+// Every transition is a form: a Questionnaire (canonical url on the transition) that defines the data
+// the transition takes, pre-filled from the issue (SDC initialExpression) and extracted back into it
+// (SDC definition-based extraction, src/workflow/sdc.ts). Creating an issue is the transition with
+// no from-states. A field set is a shared list of custom fields. A tracker is a key prefix with its
+// counter and references to one workflow and one field set, plus its source (a Jira project) when it
+// is mirrored. All three are Basics (codes workflow, field-set, tracker).
 
 /** A workflow state. `category` groups states as Jira does; `taskStatus` is the Task.status it is written as (a done state: its resolution's). */
 export interface WorkflowState { code: string; name: string; category: "new" | "indeterminate" | "done"; taskStatus: string; column?: string }
@@ -84,63 +114,78 @@ export interface WorkflowState { code: string; name: string; category: "new" | "
 export interface TrackerResolution { code: string; name: string; taskStatus: "completed" | "cancelled" }
 /** An issue type (Task.code). `pickable` false: made by the app (a form request), never chosen by hand. */
 export interface TrackerType { code: string; name: string; pickable: boolean }
+/** Who may make a transition, by their place in the issue's space: any account, its members, or its leads. */
+export const ROLES = ["anyone", "members", "leads"] as const;
+export type Role = (typeof ROLES)[number];
+/**
+ * A move between states. `from` lists the states it starts from (empty: the Create transition, which
+ * makes the issue in `to`); `form` is the canonical url of its Questionnaire. `resolution`: a
+ * resolution the transition always sets (Defer, Withdraw); otherwise it is whatever the form answers
+ * (Task.statusReason), or kept. `clears`: what the transition empties ("resolution", or custom field
+ * keys), as Jira's Reopen clears the disposition and the vote.
+ */
+export interface Transition { code: string; name: string; from: string[]; to: string; who: Role; form: string; resolution?: string; clears?: string[] }
 export const FIELD_TYPES = ["text", "markdown", "choice", "date", "number", "link"] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
 /** A custom field: `key` is its name in queries (`workgroup`), `name` its label ("Work Group"). */
 export interface FieldDef { key: string; name: string; type: FieldType; multiple: boolean; options?: string[] }
-export interface Tracker {
+
+export interface Workflow {
+  id: string; versionId?: string;
+  /** Short name in URLs and the query language (fhir-feedback). Unique among workflows. */
+  key: string; name: string; description?: string;
+  states: WorkflowState[]; resolutions: TrackerResolution[]; types: TrackerType[]; transitions: Transition[];
+  /** Custom fields that change only through a transition (a direct edit is refused). Every other field, and summary, description, assignee, labels…, is edited freely. */
+  locked: string[];
+  /** Where it is mirrored from (https://jira.hl7.org): written by its import (scripts), never through the proxy. */
+  source?: string;
+  raw?: any;
+}
+export interface FieldSet { id: string; versionId?: string; key: string; name: string; description?: string; fields: FieldDef[]; source?: string; raw?: any }
+/** A tracker as stored: a key prefix, its counter, and what it uses. */
+export interface TrackerRecord {
   id: string; versionId?: string;
   /** The key prefix (FHIR, SIA): unique among trackers; issue keys are <key>-<n>. */
   key: string; name: string; description?: string;
   /** The number of the last key handed out. Only the proxy writes it (or a mirror's import). */
   counter: number;
-  states: WorkflowState[]; resolutions: TrackerResolution[]; types: TrackerType[]; fields: FieldDef[];
-  /** Where a mirrored tracker comes from (https://jira.hl7.org/projects/FHIR). */
+  /** The workflow and field set it uses (Basic ids). */
+  workflow: string; fieldSet: string;
+  /** Where a mirrored tracker comes from (https://jira.hl7.org/projects/FHIR): for provenance, refresh and "Discuss in Jira". */
   source?: string;
-  /** A mirror: its issues are written only by its import, never through the app. */
-  readOnly: boolean;
   raw?: any;
 }
+/** A tracker with its workflow and field set joined in: what the app and the proxy work with. */
+export interface Tracker extends TrackerRecord, Pick<Workflow, "states" | "resolutions" | "types" | "transitions" | "locked">, Pick<FieldSet, "fields"> {
+  workflowKey: string; workflowName: string; fieldSetName: string;
+}
+/** A tracker whose workflow or field set is missing joins with nothing in it (the app shows it; the proxy refuses its writes). */
+export function joinTracker(t: TrackerRecord, wf: Workflow | undefined, fs: FieldSet | undefined): Tracker {
+  return {
+    ...t, states: wf?.states ?? [], resolutions: wf?.resolutions ?? [], types: wf?.types ?? [], transitions: wf?.transitions ?? [], locked: wf?.locked ?? [],
+    fields: fs?.fields ?? [], workflowKey: wf?.key ?? "", workflowName: wf?.name ?? "(missing workflow)", fieldSetName: fs?.name ?? "(missing field set)",
+  };
+}
 
-/** The workflow, resolutions and types of Stoke's own trackers, written into each one when it is created (scripts). */
-export const STOKE_WORKFLOW: Pick<Tracker, "states" | "resolutions" | "types" | "fields"> = {
-  states: [
-    { code: "backlog", name: "Backlog", category: "new", taskStatus: "draft" },
-    { code: "todo", name: "To Do", category: "new", taskStatus: "ready", column: "To Do" },
-    { code: "inprogress", name: "In Progress", category: "indeterminate", taskStatus: "in-progress", column: "In Progress" },
-    { code: "review", name: "In Review", category: "indeterminate", taskStatus: "in-progress", column: "In Review" },
-    { code: "done", name: "Done", category: "done", taskStatus: "completed", column: "Done" },
-  ],
-  resolutions: [
-    { code: "done", name: "Done", taskStatus: "completed" },
-    { code: "wontdo", name: "Won't do", taskStatus: "cancelled" },
-    { code: "duplicate", name: "Duplicate", taskStatus: "cancelled" },
-    { code: "cannotreproduce", name: "Cannot reproduce", taskStatus: "cancelled" },
-  ],
-  types: [
-    { code: "epic", name: "Epic", pickable: true },
-    { code: "story", name: "Story", pickable: true },
-    { code: "task", name: "Task", pickable: true },
-    { code: "bug", name: "Bug", pickable: true },
-    { code: "improvement", name: "Improvement", pickable: true },
-    { code: "subtask", name: "Sub-task", pickable: true },
-    // An open question to settle (a connectathon decision item): the question in the summary,
-    // options, decision, rationale and evidence in the description; Done = decided.
-    { code: "decision", name: "Decision", pickable: true },
-    // A request for someone to fill in a form (src/forms/requests.ts): Task.input is the form's
-    // canonical, Task.owner the person asked. Created from a form, never picked by hand.
-    { code: "fill-form", name: "Form request", pickable: false },
-  ],
-  fields: [],
-};
+/** Trackers, workflows and field sets from a set of Basics (any order), the trackers joined. */
+export function joinTrackers(basics: any[]): { trackers: Tracker[]; workflows: Workflow[]; fieldSets: FieldSet[] } {
+  const kind = (b: any) => b?.code?.coding?.find((c: any) => c.system === CS_KIND)?.code;
+  const workflows = basics.filter((b) => kind(b) === "workflow").map(basicToWorkflow);
+  const fieldSets = basics.filter((b) => kind(b) === "field-set").map(basicToFieldSet);
+  const trackers = basics.filter((b) => kind(b) === "tracker").map(basicToTracker)
+    .map((t) => joinTracker(t, workflows.find((w) => w.id === t.workflow), fieldSets.find((f) => f.id === t.fieldSet)));
+  return { trackers, workflows, fieldSets };
+}
+/** The search that loads every tracker, workflow and field set (few). */
+export const TRACKERS_QUERY = `Basic?code=${encodeURIComponent(`${NS}/CodeSystem/kind|tracker,${NS}/CodeSystem/kind|workflow,${NS}/CodeSystem/kind|field-set`)}&_count=500`;
 
-export const stateOf = (tr: Tracker | undefined, code: string) => tr?.states.find((s) => s.code === code);
-export const stateName = (tr: Tracker | undefined, code: string) => stateOf(tr, code)?.name ?? code;
-export const resolutionName = (tr: Tracker | undefined, code?: string) => (code ? tr?.resolutions.find((r) => r.code === code)?.name ?? code : undefined);
-export const typeName = (tr: Tracker | undefined, code: string) => tr?.types.find((t) => t.code === code)?.name ?? code;
-export const isDoneState = (tr: Tracker | undefined, code: string) => stateOf(tr, code)?.category === "done";
-/** Board columns in workflow order: each column's name and the states shown in it (a drop lands in the first). */
-export function boardColumns(tr: Tracker): { name: string; states: WorkflowState[] }[] {
+export const stateOf = (tr: Pick<Workflow, "states"> | undefined, code: string) => tr?.states.find((s) => s.code === code);
+export const stateName = (tr: Pick<Workflow, "states"> | undefined, code: string) => stateOf(tr, code)?.name ?? code;
+export const resolutionName = (tr: Pick<Workflow, "resolutions"> | undefined, code?: string) => (code ? tr?.resolutions.find((r) => r.code === code)?.name ?? code : undefined);
+export const typeName = (tr: Pick<Workflow, "types"> | undefined, code: string) => tr?.types.find((t) => t.code === code)?.name ?? code;
+export const isDoneState = (tr: Pick<Workflow, "states"> | undefined, code: string) => stateOf(tr, code)?.category === "done";
+/** Board columns in workflow order: each column's name and the states shown in it. */
+export function boardColumns(tr: Pick<Workflow, "states">): { name: string; states: WorkflowState[] }[] {
   const out: { name: string; states: WorkflowState[] }[] = [];
   for (const s of tr.states) {
     if (!s.column) continue;
@@ -149,12 +194,16 @@ export function boardColumns(tr: Tracker): { name: string; states: WorkflowState
   }
   return out;
 }
-/** Where a new issue starts: the first "new" state on the board, else the first state. */
-export const startState = (tr: Tracker) => (tr.states.find((s) => s.category === "new" && s.column) ?? tr.states[0]).code;
+/** The Create transitions (no from-states); the first is the default. */
+export const createTransitions = (wf: Pick<Workflow, "transitions">) => wf.transitions.filter((t) => !t.from.length);
+/** Where a new issue starts: the default Create transition's state. */
+export const startState = (wf: Pick<Workflow, "transitions" | "states">) => createTransitions(wf)[0]?.to ?? wf.states[0]?.code;
 /** The backlog state (a "new" state off the board), if the workflow has one. */
-export const backlogState = (tr: Tracker) => tr.states.find((s) => s.category === "new" && !s.column)?.code;
+export const backlogState = (tr: Pick<Workflow, "states">) => tr.states.find((s) => s.category === "new" && !s.column)?.code;
+/** The transitions the workflow offers from a state (Create excluded). */
+export const transitionsFrom = (wf: Pick<Workflow, "transitions">, state: string) => wf.transitions.filter((t) => t.from.includes(state) || t.from.includes("*"));
 /** The status as people say it: the state's name, or for a done issue resolved otherwise than plainly ("Won't do"), the resolution. */
-export function statusLabel(tr: Tracker | undefined, i: Pick<Issue, "status" | "done" | "resolution">) {
+export function statusLabel(tr: Pick<Workflow, "states" | "resolutions"> | undefined, i: Pick<Issue, "status" | "done" | "resolution">) {
   const st = stateOf(tr, i.status);
   const res = tr?.resolutions.find((r) => r.code === i.resolution);
   if (st?.category === "done" && res && res.name !== st.name && tr?.resolutions[0]?.code !== res.code) return res.name;
@@ -206,9 +255,7 @@ export interface Issue {
   labels: string[];
   /** Custom field values by field key, as written. */
   fields: Record<string, string[]>;
-  sprint?: string; // Basic id
   points?: number;
-  rank: number;
   parent?: string; // Task id (epic or parent issue)
   links: IssueLink[];
   created: string;
@@ -220,8 +267,9 @@ export interface Issue {
   raw?: any;
 }
 
-export interface Space { id: string; versionId?: string; key: string; name: string; description: string; lead?: string; color: string; source?: string; trackers: string[]; members: string[]; raw?: any }
-export interface Sprint { id: string; versionId?: string; space: string /* Group id */; name: string; goal?: string; state: "future" | "active" | "closed"; start?: string; end?: string; raw?: any }
+export interface Space { id: string; versionId?: string; key: string; name: string; description: string; lead?: string; color: string; source?: string; trackers: string[]; members: string[]; shortcuts?: Shortcut[]; raw?: any }
+/** A link in a space's sidebar, above its pages (EXT.spaceShortcut). */
+export interface Shortcut { title: string; url: string }
 export interface User { id: string; name: string; login?: string; avatar?: string; email?: string }
 /** `issue` is the Task id when the comment is on an issue; `about` is the full partOf reference. */
 export interface Comment { id: string; issue: string; about: string; author?: string; body: string; created: string; raw?: any }
@@ -280,9 +328,7 @@ export function taskToIssue(t: any): Issue {
     labels: exts(t, EXT.label).map((e: any) => e.valueCoding?.code),
     fields,
     modifiedBy: ext(t, EXT.modifiedBy)?.valueReference?.reference?.replace("Practitioner/", ""),
-    sprint: ext(t, EXT.sprint)?.valueReference?.reference?.replace("Basic/", ""),
     points: ext(t, EXT.points)?.valueDecimal,
-    rank: ext(t, EXT.rank)?.valueDecimal ?? 0,
     parent: t.partOf?.[0]?.reference?.replace("Task/", ""),
     links: exts(t, EXT.link).map((e: any) => ({
       type: part(e, "type")?.valueCode,
@@ -316,9 +362,7 @@ export function issueToTask(i: Issue, tr: Tracker): any {
     { url: EXT.issueTracker, valueReference: { reference: `Basic/${i.tracker}` } },
     { url: EXT.issueSpace, valueReference: { reference: `Group/${i.space}` } },
     ...keepExt,
-    ...(i.sprint ? [{ url: EXT.sprint, valueReference: { reference: `Basic/${i.sprint}` } }] : []),
     ...(i.points != null ? [{ url: EXT.points, valueDecimal: i.points }] : []),
-    { url: EXT.rank, valueDecimal: i.rank },
     ...i.labels.map((l) => ({ url: EXT.label, valueCoding: { system: CS_LABEL, code: l } })),
     ...Object.entries(i.fields).flatMap(([k, vs]) => {
       const def = tr.fields.find((f) => f.key === k) ?? { key: k, type: "text" as const };
@@ -355,11 +399,89 @@ export function issueToTask(i: Issue, tr: Tracker): any {
   return t;
 }
 
-export function basicToTracker(b: any): Tracker {
-  const states = exts(b, EXT.trackerState).map((e: any) => ({
-    code: part(e, "code")?.valueCode, name: part(e, "name")?.valueString, category: part(e, "category")?.valueCode,
-    taskStatus: part(e, "taskStatus")?.valueCode, ...(part(e, "column") ? { column: part(e, "column").valueString } : {}),
-  }));
+const statesOf = (b: any): WorkflowState[] => exts(b, EXT.workflowState).map((e: any) => ({
+  code: part(e, "code")?.valueCode, name: part(e, "name")?.valueString, category: part(e, "category")?.valueCode,
+  taskStatus: part(e, "taskStatus")?.valueCode, ...(part(e, "column") ? { column: part(e, "column").valueString } : {}),
+}));
+const parts = (e: any, url: string) => (e.extension || []).filter((x: any) => x.url === url);
+
+export function basicToWorkflow(b: any): Workflow {
+  return {
+    id: b.id, versionId: b.meta?.versionId,
+    key: b.identifier?.find((i: any) => i.system === SYS_WORKFLOW_KEY)?.value ?? b.id,
+    name: b.code?.text ?? b.id,
+    description: ext(b, EXT.workflowDescription)?.valueMarkdown,
+    states: statesOf(b),
+    resolutions: exts(b, EXT.workflowResolution).map((e: any) => ({ code: part(e, "code")?.valueCode, name: part(e, "name")?.valueString, taskStatus: part(e, "taskStatus")?.valueCode })),
+    types: exts(b, EXT.workflowType).map((e: any) => ({ code: part(e, "code")?.valueCode, name: part(e, "name")?.valueString, pickable: part(e, "pickable")?.valueBoolean !== false })),
+    transitions: exts(b, EXT.workflowTransition).map((e: any) => ({
+      code: part(e, "code")?.valueCode, name: part(e, "name")?.valueString, from: parts(e, "from").map((x: any) => x.valueCode), to: part(e, "to")?.valueCode,
+      who: part(e, "who")?.valueCode ?? "anyone", form: part(e, "form")?.valueCanonical, ...(part(e, "resolution") ? { resolution: part(e, "resolution").valueCode } : {}),
+      ...(parts(e, "clears").length ? { clears: parts(e, "clears").map((x: any) => x.valueCode) } : {}),
+    })),
+    locked: exts(b, EXT.workflowLocked).map((e: any) => e.valueCode),
+    source: ext(b, EXT.workflowSource)?.valueUrl,
+    raw: b,
+  };
+}
+export function workflowToBasic(w: Workflow): any {
+  return {
+    resourceType: "Basic", ...(w.id ? { id: w.id } : {}),
+    meta: { profile: [PROFILE_WORKFLOW] },
+    identifier: [{ system: SYS_WORKFLOW_KEY, value: w.key }],
+    code: { coding: [{ system: CS_KIND, code: "workflow" }], text: w.name },
+    extension: [
+      ...(w.description ? [{ url: EXT.workflowDescription, valueMarkdown: w.description }] : []),
+      ...w.states.map((s) => ({ url: EXT.workflowState, extension: [
+        { url: "code", valueCode: s.code }, { url: "name", valueString: s.name }, { url: "category", valueCode: s.category }, { url: "taskStatus", valueCode: s.taskStatus },
+        ...(s.column ? [{ url: "column", valueString: s.column }] : []),
+      ] })),
+      ...w.resolutions.map((r) => ({ url: EXT.workflowResolution, extension: [{ url: "code", valueCode: r.code }, { url: "name", valueString: r.name }, { url: "taskStatus", valueCode: r.taskStatus }] })),
+      ...w.types.map((x) => ({ url: EXT.workflowType, extension: [{ url: "code", valueCode: x.code }, { url: "name", valueString: x.name }, ...(x.pickable ? [] : [{ url: "pickable", valueBoolean: false }])] })),
+      ...w.transitions.map((t) => ({ url: EXT.workflowTransition, extension: [
+        { url: "code", valueCode: t.code }, { url: "name", valueString: t.name }, ...t.from.map((f) => ({ url: "from", valueCode: f })), { url: "to", valueCode: t.to },
+        { url: "who", valueCode: t.who }, { url: "form", valueCanonical: t.form }, ...(t.resolution ? [{ url: "resolution", valueCode: t.resolution }] : []),
+        ...(t.clears ?? []).map((c) => ({ url: "clears", valueCode: c })),
+      ] })),
+      ...w.locked.map((k) => ({ url: EXT.workflowLocked, valueCode: k })),
+      ...(w.source ? [{ url: EXT.workflowSource, valueUrl: w.source }] : []),
+    ],
+  };
+}
+
+const fieldsOf = (b: any): FieldDef[] => exts(b, EXT.fieldSetField).map((e: any) => ({
+  key: part(e, "key")?.valueCode, name: part(e, "name")?.valueString, type: part(e, "type")?.valueCode, multiple: part(e, "multiple")?.valueBoolean === true,
+  ...(parts(e, "option").length ? { options: parts(e, "option").map((x: any) => x.valueString) } : {}),
+}));
+export function basicToFieldSet(b: any): FieldSet {
+  return {
+    id: b.id, versionId: b.meta?.versionId,
+    key: b.identifier?.find((i: any) => i.system === SYS_FIELD_SET_KEY)?.value ?? b.id,
+    name: b.code?.text ?? b.id,
+    description: ext(b, EXT.fieldSetDescription)?.valueMarkdown,
+    fields: fieldsOf(b),
+    source: ext(b, EXT.fieldSetSource)?.valueUrl,
+    raw: b,
+  };
+}
+export function fieldSetToBasic(f: FieldSet): any {
+  return {
+    resourceType: "Basic", ...(f.id ? { id: f.id } : {}),
+    meta: { profile: [PROFILE_FIELD_SET] },
+    identifier: [{ system: SYS_FIELD_SET_KEY, value: f.key }],
+    code: { coding: [{ system: CS_KIND, code: "field-set" }], text: f.name },
+    extension: [
+      ...(f.description ? [{ url: EXT.fieldSetDescription, valueMarkdown: f.description }] : []),
+      ...f.fields.map((x) => ({ url: EXT.fieldSetField, extension: [
+        { url: "key", valueCode: x.key }, { url: "name", valueString: x.name }, { url: "type", valueCode: x.type }, ...(x.multiple ? [{ url: "multiple", valueBoolean: true }] : []),
+        ...(x.options ?? []).map((o) => ({ url: "option", valueString: o })),
+      ] })),
+      ...(f.source ? [{ url: EXT.fieldSetSource, valueUrl: f.source }] : []),
+    ],
+  };
+}
+
+export function basicToTracker(b: any): TrackerRecord {
   return {
     id: b.id,
     versionId: b.meta?.versionId,
@@ -367,20 +489,14 @@ export function basicToTracker(b: any): Tracker {
     name: b.code?.text ?? b.id,
     description: ext(b, EXT.trackerDescription)?.valueMarkdown,
     counter: ext(b, EXT.trackerCounter)?.valueInteger ?? 0,
-    states,
-    resolutions: exts(b, EXT.trackerResolution).map((e: any) => ({ code: part(e, "code")?.valueCode, name: part(e, "name")?.valueString, taskStatus: part(e, "taskStatus")?.valueCode })),
-    types: exts(b, EXT.trackerType).map((e: any) => ({ code: part(e, "code")?.valueCode, name: part(e, "name")?.valueString, pickable: part(e, "pickable")?.valueBoolean !== false })),
-    fields: exts(b, EXT.trackerField).map((e: any) => ({
-      key: part(e, "key")?.valueCode, name: part(e, "name")?.valueString, type: part(e, "type")?.valueCode, multiple: part(e, "multiple")?.valueBoolean === true,
-      ...((e.extension || []).some((x: any) => x.url === "option") ? { options: (e.extension || []).filter((x: any) => x.url === "option").map((x: any) => x.valueString) } : {}),
-    })),
+    workflow: refIdOf(ext(b, EXT.trackerWorkflow)?.valueReference?.reference, "Basic") ?? "",
+    fieldSet: refIdOf(ext(b, EXT.trackerFieldSet)?.valueReference?.reference, "Basic") ?? "",
     source: ext(b, EXT.trackerSource)?.valueUrl,
-    readOnly: ext(b, EXT.trackerReadOnly)?.valueBoolean === true,
     raw: b,
   };
 }
 
-export function trackerToBasic(t: Tracker): any {
+export function trackerToBasic(t: TrackerRecord): any {
   return {
     resourceType: "Basic",
     ...(t.id ? { id: t.id } : {}),
@@ -390,21 +506,15 @@ export function trackerToBasic(t: Tracker): any {
     extension: [
       ...(t.description ? [{ url: EXT.trackerDescription, valueMarkdown: t.description }] : []),
       { url: EXT.trackerCounter, valueInteger: t.counter },
-      ...t.states.map((s) => ({ url: EXT.trackerState, extension: [
-        { url: "code", valueCode: s.code }, { url: "name", valueString: s.name }, { url: "category", valueCode: s.category }, { url: "taskStatus", valueCode: s.taskStatus },
-        ...(s.column ? [{ url: "column", valueString: s.column }] : []),
-      ] })),
-      ...t.resolutions.map((r) => ({ url: EXT.trackerResolution, extension: [{ url: "code", valueCode: r.code }, { url: "name", valueString: r.name }, { url: "taskStatus", valueCode: r.taskStatus }] })),
-      ...t.types.map((x) => ({ url: EXT.trackerType, extension: [{ url: "code", valueCode: x.code }, { url: "name", valueString: x.name }, ...(x.pickable ? [] : [{ url: "pickable", valueBoolean: false }])] })),
-      ...t.fields.map((f) => ({ url: EXT.trackerField, extension: [
-        { url: "key", valueCode: f.key }, { url: "name", valueString: f.name }, { url: "type", valueCode: f.type }, ...(f.multiple ? [{ url: "multiple", valueBoolean: true }] : []),
-        ...(f.options ?? []).map((o) => ({ url: "option", valueString: o })),
-      ] })),
+      { url: EXT.trackerWorkflow, valueReference: { reference: `Basic/${t.workflow}` } },
+      { url: EXT.trackerFieldSet, valueReference: { reference: `Basic/${t.fieldSet}` } },
       ...(t.source ? [{ url: EXT.trackerSource, valueUrl: t.source }] : []),
-      ...(t.readOnly ? [{ url: EXT.trackerReadOnly, valueBoolean: true }] : []),
     ],
   };
 }
+
+/** A space shortcut as its Group extension. */
+export const shortcutExt = (x: Shortcut) => ({ url: EXT.spaceShortcut, extension: [{ url: "title", valueString: x.title }, { url: "url", valueUrl: x.url }] });
 
 export function groupToSpace(g: any): Space {
   return {
@@ -418,6 +528,7 @@ export function groupToSpace(g: any): Space {
     source: ext(g, EXT.projectSource)?.valueUrl,
     trackers: exts(g, EXT.spaceTracker).map((e: any) => refIdOf(e.valueReference?.reference, "Basic")).filter(Boolean),
     members: (g.member || []).map((m: any) => m.entity?.reference?.replace("Practitioner/", "")).filter(Boolean),
+    shortcuts: exts(g, EXT.spaceShortcut).map((e: any) => ({ title: part(e, "title")?.valueString ?? "", url: part(e, "url")?.valueUrl ?? "" })).filter((x: Shortcut) => x.title && x.url),
     raw: g,
   };
 }
@@ -433,41 +544,13 @@ export function spaceToGroup(s: Space): any {
       ...(s.source ? [{ url: EXT.projectSource, valueUrl: s.source }] : []),
       ...(s.lead ? [{ url: EXT.projectLead, valueReference: { reference: `Practitioner/${s.lead}` } }] : []),
       ...s.trackers.map((t) => ({ url: EXT.spaceTracker, valueReference: { reference: `Basic/${t}` } })),
+      ...(s.shortcuts ?? []).map(shortcutExt),
     ],
     identifier: [{ system: SYS_SPACE_KEY, value: s.key }],
     type: "practitioner",
     actual: true,
     name: s.name,
     member: s.members.map((id) => ({ entity: { reference: `Practitioner/${id}` } })),
-  };
-}
-
-export function basicToSprint(b: any): Sprint {
-  const p = ext(b, EXT.sprintPeriod)?.valuePeriod;
-  return {
-    id: b.id,
-    versionId: b.meta?.versionId,
-    space: b.subject?.reference?.replace(/^Group\//, ""),
-    name: b.code?.text ?? "Sprint",
-    goal: ext(b, EXT.sprintGoal)?.valueString,
-    state: ext(b, EXT.sprintState)?.valueCode ?? "future",
-    start: p?.start,
-    end: p?.end,
-    raw: b,
-  };
-}
-
-export function sprintToBasic(s: Sprint): any {
-  return {
-    resourceType: "Basic",
-    ...(s.id ? { id: s.id } : {}),
-    code: { coding: [{ system: CS_KIND, code: "sprint" }], text: s.name },
-    subject: { reference: `Group/${s.space}` },
-    extension: [
-      ...(s.goal ? [{ url: EXT.sprintGoal, valueString: s.goal }] : []),
-      { url: EXT.sprintState, valueCode: s.state },
-      ...(s.start || s.end ? [{ url: EXT.sprintPeriod, valuePeriod: { ...(s.start ? { start: s.start } : {}), ...(s.end ? { end: s.end } : {}) } }] : []),
-    ],
   };
 }
 
@@ -494,3 +577,26 @@ export function commToComment(c: any): Comment {
     raw: c,
   };
 }
+
+// ---------- who an issue involves (the `involves` SearchParameter) ----------
+/** The Practitioner ids in a Task's issue-involved extensions. */
+export const involvedOf = (t: any): string[] => (t?.extension || []).filter((e: any) => e.url === EXT.involved)
+  .map((e: any) => String(e.valueReference?.reference ?? "").replace(/^Practitioner\//, "")).filter(Boolean);
+/**
+ * Add people to a Task's issue-involved (each once, in the order first seen), before its modified-by
+ * stamp if it has one so earlier extensions keep their positions. True when anything was added.
+ */
+export function addInvolved(t: any, ids: (string | undefined)[]): boolean {
+  const have = new Set(involvedOf(t));
+  const add = [...new Set(ids.filter((x): x is string => Boolean(x) && /^[A-Za-z0-9.-]{1,64}$/.test(x!)))].filter((x) => !have.has(x));
+  if (!add.length) return false;
+  const exts = [...(t.extension || [])];
+  const at = exts.findIndex((e: any) => e.url === EXT.modifiedBy);
+  const items = add.map((id) => ({ url: EXT.involved, valueReference: { reference: `Practitioner/${id}` } }));
+  exts.splice(at < 0 ? exts.length : at, 0, ...items);
+  t.extension = exts;
+  return true;
+}
+/** The people a comment brings into its issue: its sender and the people it @-mentions (Communication.recipient). */
+export const commentPeople = (c: any): string[] => [c?.sender?.reference, ...(c?.recipient || []).map((r: any) => r?.reference)]
+  .filter((r: any): r is string => typeof r === "string" && r.startsWith("Practitioner/")).map((r) => r.slice("Practitioner/".length));

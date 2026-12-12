@@ -7,7 +7,7 @@
 // image go into the shared text, so every co-editor sees both.
 import React, { useEffect, useRef, useState } from "react";
 import { EditorState } from "@codemirror/state";
-import { EditorView, keymap, placeholder as placeholderExt } from "@codemirror/view";
+import { EditorView, keymap, placeholder as placeholderExt, type ViewUpdate } from "@codemirror/view";
 import { defaultKeymap } from "@codemirror/commands";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
@@ -17,7 +17,18 @@ import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import type { Awareness } from "y-protocols/awareness";
 import { imageFiles, pasteImages, type ImageTarget } from "../binary/upload";
 import { placeholderInsert } from "../binary/model";
-import { pageAssist, type EditorVocab } from "../blocks/editor";
+import { pageAssist, toggleAsideAt, type EditorVocab } from "../blocks/editor";
+
+/** Move the section the cursor is in into the page's side column or back (`{aside}` on its heading). */
+const toggleAside = (view: EditorView) => {
+  const change = toggleAsideAt(view.state.doc.toString(), view.state.selection.main.head);
+  if (change) view.dispatch({ changes: change });
+  view.focus();
+  return true;
+};
+/** The editor page's Side column button asks the editor on screen to toggle (src/wiki/pages.tsx). */
+export const TOGGLE_ASIDE_EVENT = "stoke:toggle-aside";
+import { keepScrollOnRemoteChanges } from "./keepScroll";
 
 const theme = EditorView.theme({
   "&": { fontSize: "15px", color: "var(--text)", border: "1px solid var(--border-strong)", borderRadius: "4px", background: "var(--bg)", height: "100%" },
@@ -64,7 +75,8 @@ const highlight = HighlightStyle.define([
 
 /** `imageContext`: what pasted images belong to (the page, "Composition/<page id>"). */
 /** `vocab`: what the page-block checks and completion know (src/blocks/editor.ts); read on each check. */
-export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, vocab }: { ytext: Y.Text; awareness: Awareness; label: string; onSave?: () => void; imageContext?: string; vocab?: EditorVocab }) {
+/** `onView` gets the editor once made (and null when it goes); `onUpdate` sees each update (scroll sync, src/wiki/scrollSync.ts). */
+export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, vocab, onView, onUpdate }: { ytext: Y.Text; awareness: Awareness; label: string; onSave?: () => void; imageContext?: string; vocab?: EditorVocab; onView?: (v: EditorView | null) => void; onUpdate?: (u: ViewUpdate) => void }) {
   const vocabRef = useRef(vocab);
   vocabRef.current = vocab;
   const host = useRef<HTMLDivElement>(null);
@@ -73,6 +85,10 @@ export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, 
   const context = useRef(imageContext);
   context.current = imageContext;
   const [uploading, setUploading] = useState<string | null>(null);
+  const viewCb = useRef(onView);
+  viewCb.current = onView;
+  const updateCb = useRef(onUpdate);
+  updateCb.current = onUpdate;
 
   useEffect(() => {
     const undoManager = new Y.UndoManager(ytext);
@@ -99,12 +115,13 @@ export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, 
       pasteImages(files, fromClipboard, context.current!, images(view));
       return true;
     };
+    let made: EditorView | null = null;
     const v = new EditorView({
       parent: host.current!,
       state: EditorState.create({
         doc: ytext.toString(),
         extensions: [
-          keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { save.current?.(); return true; } }, ...yUndoManagerKeymap, ...defaultKeymap]),
+          keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { save.current?.(); return true; } }, { key: "Mod-Alt-a", preventDefault: true, run: toggleAside }, ...yUndoManagerKeymap, ...defaultKeymap]),
           markdown(),
           syntaxHighlighting(highlight),
           EditorView.lineWrapping,
@@ -123,11 +140,17 @@ export function MarkdownSource({ ytext, awareness, label, onSave, imageContext, 
             },
           }),
           yCollab(ytext, awareness, { undoManager }),
+          keepScrollOnRemoteChanges(() => made),
           ...pageAssist(() => vocabRef.current),
+          EditorView.updateListener.of((u) => updateCb.current?.(u)),
         ],
       }),
     });
-    return () => { v.destroy(); undoManager.destroy(); };
+    const onToggle = () => toggleAside(v);
+    window.addEventListener(TOGGLE_ASIDE_EVENT, onToggle);
+    made = v;
+    viewCb.current?.(v);
+    return () => { viewCb.current?.(null); window.removeEventListener(TOGGLE_ASIDE_EVENT, onToggle); v.destroy(); undoManager.destroy(); };
   }, [ytext, awareness]);
 
   return (

@@ -1,0 +1,57 @@
+import { describe, expect, test } from "bun:test";
+import { CHUNK, EXT_TOTAL_AT_LEAST, MAX_WINDOW, orSearch } from "./orSearch";
+
+/** A fake HAPI over `n` Tasks: owner=a matches ids [a0, a1), requester=b matches [b0, b1); _lastUpdated descends with the id number. */
+function fakeHapi(n: number, a: [number, number], b: [number, number]) {
+  const tasks = Array.from({ length: n }, (_, i) => ({ resourceType: "Task", id: `t${i}`, meta: { lastUpdated: new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString() }, description: `issue ${i}` }));
+  const calls: string[] = [];
+  const get = async (path: string) => {
+    calls.push(path);
+    const u = new URL(`http://x/${path}`);
+    const ids = u.searchParams.get("_id");
+    if (ids) return { resourceType: "Bundle", entry: ids.split(",").map((id) => ({ resource: tasks[Number(id.slice(1))] })) };
+    const range = u.searchParams.get("owner") ? a : b;
+    const all = tasks.slice(range[0], range[1]).sort((x, y) => y.meta.lastUpdated.localeCompare(x.meta.lastUpdated));
+    const count = Number(u.searchParams.get("_count") ?? 50), off = Number(u.searchParams.get("_getpagesoffset") ?? u.searchParams.get("_offset") ?? 0);
+    const page = all.slice(off, off + count).map((t) => (u.searchParams.get("_elements") ? { resourceType: "Task", id: t.id, meta: t.meta } : t));
+    const nextUrl = off + count < all.length ? `http://x/fhir/${path.replace(/&_getpagesoffset=\d+/, "")}&_getpagesoffset=${off + count}` : undefined;
+    return { resourceType: "Bundle", total: u.searchParams.get("_total") ? all.length : undefined, link: nextUrl ? [{ relation: "next", url: nextUrl }] : [], entry: page.map((resource) => ({ resource })) };
+  };
+  return { get, calls };
+}
+
+describe("OR searches run in the proxy", () => {
+  test("a union of 9,000 matches (7,000 issues): the first page, sorted, without any id list", async () => {
+    const io = fakeHapi(7000, [0, 5000], [2000, 7000]);
+    const out = await orSearch(io, ["Task?owner=Practitioner/x", "Task?requester=Practitioner/x"], "-_lastUpdated", 50, 0);
+    const ids = out.bundle.entry.map((e: any) => e.resource.id);
+    expect(ids.length).toBe(50);
+    expect(ids[0]).toBe("t6999");
+    expect(ids[49]).toBe("t6950");
+    // Over EXACT_TOTAL: a lower bound (the largest branch), not a scan of every id.
+    expect(out.bundle.total).toBeUndefined();
+    expect(out.bundle.extension[0]).toEqual({ url: EXT_TOTAL_AT_LEAST, valueInteger: 5000 });
+    expect(out.bundle.link[0].relation).toBe("next");
+    expect(io.calls.some((c) => c.includes("_elements=id&_sort=_id"))).toBe(false);
+    // Each request is small: no request names more than CHUNK ids.
+    for (const c of io.calls) expect((new URL(`http://x/${c}`).searchParams.get("_id") ?? "").split(",").length).toBeLessThanOrEqual(CHUNK);
+  });
+
+  test("overlapping matches are counted once, and later pages continue the order", async () => {
+    const io = fakeHapi(7000, [0, 5000], [2000, 7000]);
+    const p = await orSearch(io, ["Task?owner=Practitioner/x", "Task?requester=Practitioner/x"], "-_lastUpdated", 50, 950);
+    const ids = p.bundle.entry.map((e: any) => e.resource.id);
+    expect(ids[0]).toBe("t6049");
+    expect(new Set(ids).size).toBe(50);
+    // Paging stops at MAX_WINDOW.
+    expect(p.bundle.link).toEqual([]);
+    expect(950 + 50).toBe(MAX_WINDOW);
+  });
+
+  test("small branches: the exact total of the union", async () => {
+    const io = fakeHapi(100, [0, 40], [30, 60]);
+    const out = await orSearch(io, ["Task?owner=Practitioner/x", "Task?requester=Practitioner/x"], "-_lastUpdated", 25, 0);
+    expect(out.bundle.total).toBe(60);
+    expect(out.bundle.entry[0].resource.id).toBe("t59");
+  });
+});

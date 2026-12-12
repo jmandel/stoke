@@ -1,15 +1,19 @@
 // Renders any R4 Questionnaire for filling in: nested and repeating sections, repeating
-// answers, enableWhen / enableBehavior, required checks, draft save and submit.
+// answers, enableWhen / enableBehavior, required checks, draft save and submit; and the SDC
+// expressions (src/forms/sdc.ts) with a launch context: initialExpression (the caller passes the
+// pre-filled response), calculatedExpression (kept up to date, shown read-only),
+// enableWhenExpression and answerExpression. A workflow transition submits through onSubmitResponse.
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "../markdown";
 import { requireAccount, setMe, useStore } from "../store";
 import { Avatar } from "../ui";
 import { saveResponse } from "./api";
 import {
-  EXT_FORM, buildItems, canonicalOf, childItems, formTitle, helpOf, initialState, instanceCount, instancePrefix, isEnabled,
-  keyOf, optionAnswer, optionLabel, prefillState, sameAnswer, stateFromResponse, validateState, VALUE_KEY,
+  EXT_FORM, applyCalculated, buildItems, canonicalOf, childItems, fillEnv, findItem, formTitle, helpOf, initialState, instanceCount, instancePrefix, isEnabled,
+  keyOf, optionAnswer, optionLabel, optionsOf, prefillState, sameAnswer, stateFromResponse, validateState, VALUE_KEY, type FillEnv,
   walkItems, type Answer, type PrefillValues, type FillError, type FillState, type QItem, type Questionnaire, type QuestionnaireResponse,
 } from "./model";
+import type { LaunchContext } from "./sdc";
 
 export interface FormFillProps {
   questionnaire: Questionnaire;
@@ -33,20 +37,35 @@ export interface FormFillProps {
   hideHeader?: boolean;
   /** Offer "Save draft" (default true; anonymous responses can only be submitted). */
   allowDraft?: boolean;
+  /** SDC launch context for the form's expressions (%issue, %user, %space). */
+  launchContext?: LaunchContext;
+  /** Answers to start from (a $populate result): read into the form, not treated as a saved draft. */
+  initial?: QuestionnaireResponse;
+  /**
+   * Submit somewhere other than a stored response (a workflow transition): resolves to nothing on
+   * success, or to errors (per item where the server said which) to show on the form.
+   */
+  onSubmitResponse?: (qr: QuestionnaireResponse) => Promise<void | { errors: { linkId?: string; message: string }[] }>;
+  /** The submit button's label (default Submit). */
+  submitLabel?: string;
 }
 
 /** An id attribute for an instance key such as "sec#1/q2". */
 export const fieldId = (key: string) => `ff-${key.replace(/#/g, "-i").replace(/[^A-Za-z0-9_-]/g, "__")}`;
 
 interface Ctx {
-  q: Questionnaire; state: FillState; errors: Map<string, string>;
+  q: Questionnaire; state: FillState; errors: Map<string, string>; env: FillEnv;
   setAnswers: (key: string, a: Answer[]) => void; setCount: (key: string, n: number, removeAt?: number) => void;
 }
 const FillCtx = createContext<Ctx>(null as any);
 
-export function FormFill({ questionnaire: q, response, author, basedOn, subject, prefill, mode = "fill", onSaved, onCancel, hideHeader, allowDraft = true }: FormFillProps) {
-  const fresh = () => (prefill ? prefillState(q, prefill) : initialState(q));
-  const [state, setState] = useState<FillState>(() => (response ? stateFromResponse(q, response) : fresh()));
+export function FormFill({ questionnaire: q, response, author, basedOn, subject, prefill, mode = "fill", onSaved, onCancel, hideHeader, allowDraft = true, launchContext, initial, onSubmitResponse, submitLabel }: FormFillProps) {
+  const lc = launchContext ?? {};
+  const fresh = () => applyCalculated(q, initial ? stateFromResponse(q, initial) : prefill ? prefillState(q, prefill) : initialState(q), lc);
+  const [state, setRawState] = useState<FillState>(() => (response ? stateFromResponse(q, response) : fresh()));
+  // Every change re-applies the calculations (calculatedExpression), so what they show stays current.
+  const setState = (f: FillState | ((s: FillState) => FillState)) => setRawState((s) => applyCalculated(q, typeof f === "function" ? f(s) : f, lc));
+  const [serverErrors, setServerErrors] = useState<{ linkId?: string; message: string }[]>([]);
   const [saved, setSaved] = useState<QuestionnaireResponse | undefined>(response);
   const [showErrors, setShowErrors] = useState(false);
   const [busy, setBusy] = useState<"draft" | "submit" | null>(null);
@@ -54,10 +73,15 @@ export function FormFill({ questionnaire: q, response, author, basedOn, subject,
   const [submitted, setSubmitted] = useState<QuestionnaireResponse | null>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
 
-  const errs = useMemo(() => validateState(q, state), [q, state]);
-  const errors = useMemo(() => new Map(showErrors ? errs.map((e) => [e.key, e.message]) : []), [errs, showErrors]);
+  const env = useMemo(() => fillEnv(q, state, lc), [q, state, launchContext]);
+  const local = useMemo(() => validateState(q, state, env), [q, state, env]);
+  // What the server refused (a transition's 422), shown on its item until the answers change.
+  const keyOfLink = (linkId?: string) => (linkId ? [...(findItem(q, linkId)?.parents ?? []).map((p) => `${p.linkId}#0`), linkId].join("/") : "");
+  const errs: FillError[] = [...local, ...serverErrors.map((e) => ({ key: keyOfLink(e.linkId), linkId: e.linkId ?? "", label: e.linkId ?? "", message: e.message }))];
+  const errors = useMemo(() => new Map(showErrors ? errs.filter((e) => e.key).map((e) => [e.key, e.message] as [string, string]) : []), [local, serverErrors, showErrors]);
+  useEffect(() => { setServerErrors([]); }, [state]);
   const ctx: Ctx = {
-    q, state, errors,
+    q, state, errors, env,
     setAnswers: (key, a) => setState((s) => ({ ...s, answers: { ...s.answers, [key]: a } })),
     setCount: (key, n, removeAt) => setState((s) => {
       const answers = { ...s.answers }, groups = { ...s.groups };
@@ -86,7 +110,7 @@ export function FormFill({ questionnaire: q, response, author, basedOn, subject,
     ...(author ? { author: { reference: `Practitioner/${author}` } } : {}),
     ...(basedOn ? { extension: [{ url: EXT_FORM.request, valueReference: { reference: basedOn } }] } : saved?.extension ? { extension: saved.extension } : {}),
     ...(subject ? { subject: { reference: subject } } : saved?.subject ? { subject: saved.subject } : {}),
-    item: buildItems(q, state),
+    item: buildItems(q, state, env),
   });
 
   async function save(kind: "draft" | "submit") {
@@ -96,6 +120,21 @@ export function FormFill({ questionnaire: q, response, author, basedOn, subject,
       if (errs.length) { requestAnimationFrame(() => summaryRef.current?.focus()); return; }
     }
     if (mode === "preview") { setNotice({ kind: "ok", text: kind === "submit" ? "All required questions are answered. (Preview: nothing was saved.)" : "Preview: nothing was saved." }); return; }
+    if (onSubmitResponse) {
+      setBusy("submit");
+      try {
+        const { author: _a, extension: _e, ...qr } = build("completed");
+        const out = await onSubmitResponse(qr as QuestionnaireResponse);
+        if (out?.errors?.length) {
+          setServerErrors(out.errors);
+          setShowErrors(true);
+          requestAnimationFrame(() => summaryRef.current?.focus());
+        }
+      } catch (e: any) {
+        setNotice({ kind: "error", text: e?.message ?? String(e) });
+      } finally { setBusy(null); }
+      return;
+    }
     const wasDone = saved?.status === "completed" || saved?.status === "amended";
     const status = kind === "draft" ? "in-progress" : wasDone ? "amended" : "completed";
     setBusy(kind);
@@ -147,10 +186,10 @@ export function FormFill({ questionnaire: q, response, author, basedOn, subject,
         {notice && <p className={`ff-notice ${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>{notice.text}</p>}
         {!retired && (
           <div className="ff-actions">
-            <button type="submit" className="btn btn-primary" disabled={!!busy}>{busy === "submit" ? "Submitting…" : mode === "preview" ? "Check answers" : saved?.status === "completed" || saved?.status === "amended" ? "Save changes" : "Submit"}</button>
-            {mode === "fill" && allowDraft && !(saved?.status === "completed" || saved?.status === "amended") && <button type="button" className="btn" disabled={!!busy} onClick={() => save("draft")}>{busy === "draft" ? "Saving…" : "Save draft"}</button>}
+            <button type="submit" className="btn btn-primary" disabled={!!busy}>{busy === "submit" ? "Saving…" : mode === "preview" ? "Check answers" : submitLabel ?? (saved?.status === "completed" || saved?.status === "amended" ? "Save changes" : "Submit")}</button>
+            {mode === "fill" && allowDraft && !onSubmitResponse && !(saved?.status === "completed" || saved?.status === "amended") && <button type="button" className="btn" disabled={!!busy} onClick={() => save("draft")}>{busy === "draft" ? "Saving…" : "Save draft"}</button>}
             {onCancel && <button type="button" className="btn" onClick={onCancel}>Cancel</button>}
-            {mode === "fill" && <SubmittingAs />}
+            {mode === "fill" && !onSubmitResponse && <SubmittingAs />}
           </div>
         )}
       </form>
@@ -173,9 +212,9 @@ function Items({ items, prefix }: { items?: QItem[]; prefix: string }) {
 }
 
 function ItemView({ item, prefix }: { item: QItem; prefix: string }) {
-  const { q, state } = useContext(FillCtx);
+  const { q, state, env } = useContext(FillCtx);
   const key = keyOf(prefix, item.linkId);
-  if (!isEnabled(q, item, key, state)) return null;
+  if (!isEnabled(q, item, key, state, new Set(), env)) return null;
   if (item.type === "display") return <div className="ff-display"><Markdown text={item.text ?? ""} /></div>;
   if (item.type === "group") return <Group item={item} k={key} />;
   return <Question item={item} k={key} />;
@@ -215,7 +254,8 @@ function Question({ item, k }: { item: QItem; k: string }) {
   const describedBy = [help ? `${id}-help` : "", err ? `${id}-err` : ""].filter(Boolean).join(" ") || undefined;
   const answers = state.answers[k] || [];
   const set = (a: Answer[]) => setAnswers(k, a);
-  const asGroup = item.type === "boolean" || ((item.type === "choice" || item.type === "open-choice") && (item.repeats || (item.answerOption?.length ?? 0) <= 6));
+  const { q, env } = useContext(FillCtx);
+  const asGroup = item.type === "boolean" || ((item.type === "choice" || item.type === "open-choice") && (item.repeats || optionsOf(q, item, env).length <= 6));
   const label = <>{item.text || item.linkId}{item.required && <Req />}</>;
   const extra = (
     <>
@@ -249,8 +289,15 @@ interface ControlProps { item: QItem; id: string; answers: Answer[]; set: (a: An
 
 function Control(p: ControlProps) {
   const { item } = p;
+  const { q, env } = useContext(FillCtx);
   if (item.type === "boolean") return <BooleanControl {...p} />;
+  if (item.type === "open-choice" && !optionsOf(q, item, env).length) {
+    // "Choice or other" with no choices (a free list of versions, artifacts): text answers.
+    const asText = { ...item, type: "string" as const };
+    return item.repeats ? <RepeatingInputs {...p} item={asText} /> : <SingleInput {...p} item={asText} value={p.answers[0]} onChange={(a) => p.set(a ? [a] : [])} />;
+  }
   if (item.type === "choice" || item.type === "open-choice") return <ChoiceControl {...p} />;
+  if (item.type === "reference") return <ReferenceInput {...p} />;
   if (item.repeats) return <RepeatingInputs {...p} />;
   return <SingleInput {...p} value={p.answers[0]} onChange={(a) => p.set(a ? [a] : [])} />;
 }
@@ -271,7 +318,8 @@ function BooleanControl({ item, id, answers, set, invalid }: ControlProps) {
 }
 
 function ChoiceControl({ item, id, answers, set, describedBy, invalid }: ControlProps) {
-  const opts = item.answerOption || [];
+  const { q, env } = useContext(FillCtx);
+  const opts = optionsOf(q, item, env);
   const open = item.type === "open-choice";
   const optAnswers = opts.map(optionAnswer);
   const isOther = (a: Answer) => !optAnswers.some((o) => sameAnswer(o, a));
@@ -331,6 +379,15 @@ function ChoiceControl({ item, id, answers, set, describedBy, invalid }: Control
       )}
     </div>
   );
+}
+
+/** A reference to an issue, typed as its key (FHIR-123); the server resolves the key to the Task. */
+function ReferenceInput({ item, id, answers, set, describedBy, invalid }: ControlProps) {
+  const ref = answers[0]?.valueReference;
+  const [text, setText] = useState(ref?.display ?? ref?.reference ?? "");
+  return <input type="text" className="input ff-input ff-narrow" id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} aria-required={item.required || undefined}
+    placeholder="Issue key, e.g. FHIR-12345" value={text} readOnly={item.readOnly}
+    onChange={(e) => { const t = e.target.value; setText(t); set(t.trim() ? [{ valueReference: { display: t.trim().toUpperCase() } }] : []); }} />;
 }
 
 function RepeatingInputs(p: ControlProps) {

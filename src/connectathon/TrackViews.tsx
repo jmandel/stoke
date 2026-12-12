@@ -4,7 +4,8 @@
 import React, { useEffect, useState } from "react";
 import type { Space } from "../model";
 import { Link } from "../router";
-import { attempt, getState, loadSpace, requireAccount, toast, useStore } from "../store";
+import { attempt, getState, loadSpace, requireAccount, spaceData, toast, useStore } from "../store";
+import { SpaceIssuesLink } from "../views/IssueList";
 import { Avatar, Icon, Markdown, Modal, Spinner, UserName } from "../ui";
 import { FormFill } from "../forms/Fill";
 import { deleteResponse } from "../forms/api";
@@ -76,7 +77,7 @@ const names = (ids: string[]) => {
 };
 
 function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle; reload: () => void }) {
-  const issues = useStore((s) => s.data[space.id]?.issues);
+  const issues = useStore((s) => spaceData(s, space.id)?.issues);
   const [signup, setSignup] = useState(false);
   const page = t.page;
   const v = page ? trackPageView(page) : undefined;
@@ -127,6 +128,8 @@ function Overview({ space, t, reload: _reload }: { space: Space; t: TrackBundle;
 
         {v?.others.map((s, i) => <React.Fragment key={i}><h2 className="cat-h2">{s.title}</h2><PageBody markdown={s.markdown} page={page} space={space.key} className="cat-body" /></React.Fragment>)}
 
+        <p className="cat-footnote"><SpaceIssuesLink space={space} /></p>
+
 
         {page && (
           <p className="cat-footnote">
@@ -176,7 +179,7 @@ function Participants({ space, t, reload }: { space: Space; t: TrackBundle; relo
     <li key={x.key} className="cat-person">
       <Avatar id={x.author} size={32} />
       <div className="min0">
-        <div className="cat-person-name"><UserName id={x.author} />{showOrg && x.org ? <span className="cat-org"> · {x.org}</span> : null}
+        <div className="cat-person-name"><UserName id={x.author} link />{showOrg && x.org ? <span className="cat-org"> · {x.org}</span> : null}
           {x.systems.every((p) => p.example) && <span className="lozenge lozenge-new cat-example" title="Example data, not a real sign-up">Example</span>}</div>
         {x.systems.map((p) => (
           <div key={p.id} className="cat-system">

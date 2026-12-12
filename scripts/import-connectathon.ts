@@ -25,7 +25,8 @@
 
 import { existsSync, readFileSync } from "fs";
 import { dirname, join, resolve } from "path";
-import { EXT, STOKE_WORKFLOW, issueToTask, trackerToBasic, SYS_SPACE_KEY, type Issue, type IssueLink, type Tracker } from "../src/model";
+import { EXT, fieldSetToBasic, issueToTask, joinTracker, trackerToBasic, workflowToBasic, SYS_SPACE_KEY, type Issue, type IssueLink } from "../src/model";
+import { CONNECTATHON } from "../src/workflow/templates";
 import { responseFrom, slug, type Questionnaire, type QuestionnaireResponse } from "../src/forms/model";
 import {
   CAT_EXT_GROUP, importSourceExt, leadMember, spaceKindCode, type ImportSource, type Lead, type Track,
@@ -237,11 +238,11 @@ const example = (q: Questionnaire, e: { id: string; author: string; authored: st
 for (const e of exampleParticipation()) responses.push(example(siaQPart, e));
 
 // Issues in the SMART Imaging track space: decision items, GitHub issues, Dec 17 proposals.
-// Their tracker: key prefix SIA, Stoke's workflow (an explicit tracker, separate from the space).
+// Their tracker: key prefix SIA, on the shared Connectathon track workflow (an explicit tracker, separate from the space).
 const SIA_TRACKER = "tracker-sia";
 const issues: Issue[] = [];
 const issue = (n: number, f: Partial<Issue> & { summary: string; description: string; type: string; status: string; source?: string }): Issue => ({
-  id: `sia-${n}`, key: `SIA-${n}`, tracker: SIA_TRACKER, space: SIA_TRACK, done: false, priority: "urgent", labels: [], fields: {}, links: [], rank: n,
+  id: `sia-${n}`, key: `SIA-${n}`, tracker: SIA_TRACKER, space: SIA_TRACK, done: false, priority: "urgent", labels: [], fields: {}, links: [],
   created: `${IMPORTED}T00:00:00Z`, updated: `${IMPORTED}T00:00:00Z`, reporter: IMPORTER, modifiedBy: IMPORTER, ...f,
 });
 const gh: any[] = smart.openTechnicalIssues?.github || [];
@@ -249,7 +250,7 @@ const ghN = (i: number) => 11 + i, propN = (i: number) => 11 + gh.length + i;
 (smart.decisionItems || []).forEach((d: any, i: number) => {
   const decided = /decided/i.test(d.status ?? "");
   issues.push(issue(i + 1, {
-    summary: d.decision, type: "decision", status: decided ? "review" : "todo",
+    summary: d.decision, type: "decision", status: decided ? "inprogress" : "todo",
     labels: ["decision"],
     description: d.decision,
     links: d.id === "D9" ? gh.map((_: any, k: number): IssueLink => ({ type: "relates to", target: `sia-${ghN(k)}` })) : [],
@@ -262,13 +263,17 @@ gh.forEach((g: any, i: number) => {
   }));
   const commit = `https://github.com/argonautproject/smart-imaging/commit/${g.commit}`;
   issues.push(issue(propN(i), {
-    summary: `Dec 17 proposal for #${g.number}: ${g.title}`, type: "improvement", status: "review", labels: ["dec-17-proposal"], source: commit,
+    summary: `Dec 17 proposal for #${g.number}: ${g.title}`, type: "improvement", status: "inprogress", labels: ["dec-17-proposal"], source: commit,
     description: [g.dec17Proposal, `Commit [${g.commit}](${commit}) on branch dec-17.`].join("\n\n"),
     links: [{ type: "relates to", target: `sia-${ghN(i)}` }],
   }));
 });
-const siaTracker: Tracker = { id: SIA_TRACKER, key: "SIA", name: "SMART Imaging Access", counter: issues.length, readOnly: false, ...STOKE_WORKFLOW };
-const trackers = [trackerToBasic(siaTracker)];
+const siaRecord = { id: SIA_TRACKER, key: "SIA", name: "SMART Imaging Access", counter: issues.length, workflow: CONNECTATHON.workflow.id, fieldSet: CONNECTATHON.fieldSet.id };
+const siaTracker = joinTracker(siaRecord, CONNECTATHON.workflow, CONNECTATHON.fieldSet);
+// The shared workflow, its forms and field set: written when missing (a server that ran scripts/migrate-workflows.ts has them, maybe changed in the app).
+const definitions: any[] = [];
+for (const r of [fieldSetToBasic(CONNECTATHON.fieldSet), workflowToBasic(CONNECTATHON.workflow), ...CONNECTATHON.forms]) if (!(await req("GET", `${r.resourceType}/${r.id}`)).ok) definitions.push(r);
+const trackers = [...definitions, trackerToBasic(siaRecord)];
 const tasks = issues.map((i) => withSource(issueToTask(i, siaTracker), i.source ? { url: i.source } : { note: "smart-imaging.json decision items" }));
 groups.push(trackGroup(SIA_TRACK, "SIA", "SMART Imaging Access", CAT, siaTrack, [], [SIA_TRACKER], undefined, siaSrc));
 

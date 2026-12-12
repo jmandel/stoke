@@ -9,9 +9,10 @@ import { PageBody, PropertyRows } from "./PageBody";
 import { stampPage } from "./stamp";
 import { readProps } from "./properties";
 import { CS_WIKI, markdownToSections, pageComposition } from "../wiki/model";
-import { SYS_ISSUE_KEY, CS_STATE, CS_ISSUE_TYPE, EXT, STOKE_WORKFLOW, type Tracker } from "../model";
+import { SYS_ISSUE_KEY, CS_STATE, CS_ISSUE_TYPE, EXT, joinTracker, type Tracker } from "../model";
+import { BASIC } from "../workflow/templates";
 // The sample tracker: Stoke's own workflow under the key SIA.
-const SAMPLE_TRACKER: Tracker = { id: "sample-tr", key: "SIA", name: "SMART Imaging Access", counter: 16, readOnly: false, ...STOKE_WORKFLOW };
+const SAMPLE_TRACKER: Tracker = joinTracker({ id: "sample-tr", key: "SIA", name: "SMART Imaging Access", counter: 16, workflow: BASIC.workflow.id, fieldSet: BASIC.fieldSet.id }, BASIC.workflow, BASIC.fieldSet);
 import type { IO, ResolveCtx } from "./resolve";
 
 // ---------- sample data ----------

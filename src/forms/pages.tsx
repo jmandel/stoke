@@ -21,7 +21,7 @@ import { FormBuilder } from "./Builder";
 import { readMapping } from "./extract";
 import { FormFill } from "./Fill";
 import { FORM_KIND, FORM_RESPONSE_KIND, formLozenge, formSpaceKey, responseAuthorName, responseLozenge } from "./kinds";
-import { authorOf, canonicalOf, findItem, formTitle, isPublic, issueOf, ownerOf, requestOf, spaceOf, type Questionnaire, type QuestionnaireResponse } from "./model";
+import { EXT_FORM, authorOf, canonicalOf, findItem, formTitle, isPublic, issueOf, ownerOf, requestOf, spaceOf, type Questionnaire, type QuestionnaireResponse } from "./model";
 import { requestInput, requestResponses, requestedForm } from "./requests";
 import { FormResponses } from "./Responses";
 import { ResponseView } from "./ResponseView";
@@ -99,7 +99,7 @@ export function SpaceForms({ spaceKey }: { spaceKey: string }) {
   ];
   return (
     <div className="page w-list forms-page">
-      <SpaceHead space={space} current="forms" fhir={`Questionnaire?context=Group/${space.id}&_sort=-_lastUpdated`}
+      <SpaceHead space={space} current="forms" fhir={`Questionnaire?space=Group/${space.id}&_sort=-_lastUpdated`}
         actions={<button className="btn btn-primary" onClick={() => requireAccount().then((ok) => ok && setCreating(true))}><Icon name="plus" /> New form</button>} />
       {error && <p className="ff-notice error" role="alert">Could not load forms: {error}</p>}
       {!forms ? <Spinner /> : !shown.length ? (
@@ -188,6 +188,7 @@ export function FormPage({ id }: { id: string }) {
   const me = useStore((s) => s.me);
   const writable = useStore(canWrite);
   const spaces = useStore((s) => s.spaces);
+  const workflows = useStore((s) => s.workflows);
   const spaceKey = q ? formSpaceKey(q) : undefined;
   const spaceData = useStore((s) => spaceDataOf(s, spaceKey));
   useEffect(() => {
@@ -210,7 +211,10 @@ export function FormPage({ id }: { id: string }) {
   if (!q) return <div className="center-fill"><Spinner /></div>;
 
   const owner = ownerOf(q);
-  const isOwner = Boolean(me && owner === me);
+  // A workflow transition's form belongs to its workflow: anyone may edit it unless the workflow is mirrored (its import maintains it).
+  const wfId = q.extension?.find((e: any) => e.url === EXT_FORM.workflow)?.valueReference?.reference?.replace("Basic/", "");
+  const workflow = wfId ? workflows.find((w) => w.id === wfId) : undefined;
+  const isOwner = Boolean(me && (wfId ? workflow && !workflow.source : owner === me));
   const tabs: { id: Tab; name: string }[] = [
     ...(isOwner ? [{ id: "build" as Tab, name: "Build" }] : []),
     { id: "fill", name: "Fill out" },
@@ -244,7 +248,8 @@ export function FormPage({ id }: { id: string }) {
   };
 
   const crumbs = <>
-    {space ? <><SpacePath space={space} /><Link to={spaceFormsUrl(space.key)}>Forms</Link><span className="crumb-sep" aria-hidden>›</span></> : <>Forms<span className="crumb-sep" aria-hidden>›</span></>}
+    {workflow ? <><Link to="/workflows">Workflows</Link><span className="crumb-sep" aria-hidden>›</span><Link to={`/workflows/${workflow.key}`}>{workflow.name}</Link><span className="crumb-sep" aria-hidden>›</span></>
+      : space ? <><SpacePath space={space} /><Link to={spaceFormsUrl(space.key)}>Forms</Link><span className="crumb-sep" aria-hidden>›</span></> : <>Forms<span className="crumb-sep" aria-hidden>›</span></>}
     <span>{formTitle(q)}</span>
   </>;
   const title = <div className="row wrap gap-sm form-title-row"><h1 className="issue-title form-title">{formTitle(q)}</h1>{formLozenge(q.status)}</div>;
@@ -253,7 +258,7 @@ export function FormPage({ id }: { id: string }) {
       {tabs.map((t) => <button key={t.id} role="tab" aria-selected={tab === t.id} className={`fb-tab ${tab === t.id ? "on" : ""}`} onClick={() => setQuery("tab", t.id)}>{t.name}</button>)}
     </div>
     <div className="form-tab-body">
-      {tab === "build" && <FormBuilder key={q.id} questionnaire={q} canEdit={isOwner} spaces={spaces.map((s) => ({ id: s.id, key: s.key, name: s.name }))}
+      {tab === "build" && <FormBuilder key={q.id} questionnaire={q} canEdit={isOwner} workflowForm={Boolean(wfId)} spaces={spaces.map((s) => ({ id: s.id, key: s.key, name: s.name }))}
         onSaved={(nq, info) => { if (info.newVersion) { toast(`Saved as version ${nq.version}; the old version was retired`, "success"); navigate(`/forms/${nq.id}?tab=build`); } else setQ(nq); }}
         onDeleted={() => navigate(spaceKey ? spaceFormsUrl(spaceKey) : "/")} />}
       {tab === "fill" && <FillPanel key={`${q.id}-${me}`} q={q} onSubmitted={reload} inline />}
@@ -264,20 +269,21 @@ export function FormPage({ id }: { id: string }) {
     <LinkedItems target={`Questionnaire/${q.id}`} writable={writable} />
     <Activity kind={FORM_KIND} target={`Questionnaire/${q.id}`} version={q.meta?.versionId} space={spaceKey} writable={writable} />
   </>;
-  const actions = q.status === "active" && <button className="btn btn-sm" onClick={() => requireAccount().then((ok) => ok && setAsking(true))}>Ask someone to fill this</button>;
+  const actions = q.status === "active" && !wfId && <button className="btn btn-sm" onClick={() => requireAccount().then((ok) => ok && setAsking(true))}>Ask someone to fill this</button>;
   const side = <>
     <div className="details">
       <div className="details-head">Details</div>
       {q.status === "draft" && isOwner && <Field label="Status"><span className="field-static">{formLozenge(q.status)} <span className="muted small">Publish it in Build</span></span></Field>}
-      <Field label="Space">{space ? <Link to={spaceFormsUrl(space.key)} className="field-static"><span className="proj-avatar sm" style={{ background: space.color }}>{space.key.slice(0, 2)}</span> {space.name}</Link> : <span className="field-static muted">None</span>}</Field>
-      <Field label="Owner"><span className="field-static"><Avatar id={owner} size={24} /> <UserName id={owner} /></span></Field>
+      {workflow && <Field label="Workflow"><Link to={`/workflows/${workflow.key}`} className="field-static">{workflow.name}</Link></Field>}
+      {!wfId && <><Field label="Space">{space ? <Link to={spaceFormsUrl(space.key)} className="field-static"><span className="proj-avatar sm" style={{ background: space.color }}>{space.key.slice(0, 2)}</span> {space.name}</Link> : <span className="field-static muted">None</span>}</Field>
+      <Field label="Owner"><span className="field-static"><Avatar id={owner} size={24} /> <UserName id={owner} link /></span></Field></>}
       <Field label="Version"><span className="field-static">v{q.version} <VersionLinks q={q} /></span></Field>
       {mapping && <Field label="Creates issues"><span className="field-static">in {mapping.space ?? spaceKey ?? "this space"} · {becameIssues} so far</span></Field>}
-      <Field label="Public link">
+      {!wfId && <Field label="Public link">
         <span className="field-static">{isPublic(q) ? <>
           Yes · <button className="link-btn small" onClick={() => { navigator.clipboard.writeText(`${location.origin}${fillUrl(q)}`); toast("Fill link copied", "success"); }}>Copy link</button>
         </> : <span className="muted">Account needed</span>}</span>
-      </Field>
+      </Field>}
       <Field label="Changed"><span className="field-static">{fmtDate(q.date ?? q.meta?.lastUpdated)}</span></Field>
     </div>
     {requests.length > 0 && <div>
@@ -296,7 +302,7 @@ export function FormPage({ id }: { id: string }) {
   </>;
   return (
     <div className="page issue-page form-page">
-      <DetailLayout kind={FORM_KIND} item={q} crumbs={crumbs} title={title} actions={actions} main={main} side={side} onDelete={canDelete ? remove : undefined} space={spaceKey}
+      <DetailLayout kind={FORM_KIND} item={q} crumbs={crumbs} title={title} actions={actions} main={main} side={side} onDelete={canDelete && !wfId ? remove : undefined} space={spaceKey}
         onEdit={isOwner && tab !== "build" ? () => setQuery("tab", "build") : undefined}
         agent={formTarget({ form: q, space: spaceKey ? { key: spaceKey, name: spaces.find((s) => s.key === spaceKey)?.name ?? spaceKey } : undefined })} />
       {asking && <RequestDialog q={q} onClose={() => setAsking(false)} onDone={() => setTick((t) => t + 1)} />}
@@ -506,17 +512,14 @@ export function ResponsePage({ id }: { id: string }) {
 // ---------- form requests ----------
 /**
  * Ask someone to fill in a form: a fill-form issue (Task) in `space` (default: the form's space),
- * assigned to them, in the space's active sprint if there is one (so it is on the board), with
- * Task.input = the form's url|version. Resolves to the new issue, or undefined (the error is toasted).
- * The space's data must be loaded (loadSpace) for the sprint to be found.
+ * assigned to them, with Task.input = the form's url|version. Resolves to the new issue, or
+ * undefined (the error is toasted).
  */
 export async function requestFill(q: Questionnaire, opts: { assignee: string; space?: string; note?: string; due?: string }): Promise<Issue | undefined> {
   const space = opts.space ?? formSpaceKey(q);
   if (!space) throw new Error("The form has no space; pass opts.space");
-  await loadSpace(space);
-  const active = spaceDataOf(getState(), space)?.sprints.find((s) => s.state === "active");
   return createIssue(space, {
-    type: "fill-form", summary: `Fill in “${formTitle(q)}”`, assignee: opts.assignee, sprint: active?.id,
+    type: "fill-form", summary: `Fill in “${formTitle(q)}”`, assignee: opts.assignee,
     description: `${opts.note?.trim() ? `${opts.note.trim()}\n\n` : ""}Form: [${formTitle(q)}](/forms/${q.id}) (version ${q.version}).`,
     ...(opts.due ? { due: opts.due } : {}),
     raw: { input: requestInput(canonicalOf(q)) },
@@ -534,7 +537,6 @@ export function RequestDialog({ q, onClose, onDone }: { q: Questionnaire; onClos
   const [due, setDue] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => { loadSpace(space); }, [space]);
-  const active = data?.sprints.find((s) => s.state === "active");
   const submit = async () => {
     if (!who || busy) return;
     setBusy(true);
@@ -562,7 +564,6 @@ export function RequestDialog({ q, onClose, onDone }: { q: Questionnaire; onClos
             <label htmlFor="rq-due">Due</label>
             <input id="rq-due" className="input narrow" type="date" value={due} onChange={(e) => setDue(e.target.value)} />
           </div>
-          {active && <p className="muted small">It goes into the active sprint, {active.name}, so it shows on the board.</p>}
         </div>
         <div className="modal-foot">
           <div className="grow" />

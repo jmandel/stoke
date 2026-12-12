@@ -1,7 +1,7 @@
 // Context-aware query typeahead: decides what can come next at the cursor
 // (field, operator, value, keyword, ORDER BY field) and ranks matching options.
 import { PRIORITIES, type Tracker } from "./model";
-import { queryFields } from "./query";
+import { DATE_WINDOWS, queryFields } from "./query";
 
 export interface Vocab {
   spaces: { key: string; name: string }[];
@@ -9,7 +9,6 @@ export interface Vocab {
   trackers: Tracker[];
   users: { login: string; name: string }[];
   labels: string[];
-  sprints: { name: string; state: string; project: string }[];
   epics: { key: string; summary: string }[];
 }
 export type SuggestKind = "field" | "operator" | "value" | "keyword" | "function";
@@ -26,16 +25,16 @@ const ISSUE_FIELDS: { name: string; hint: string; ops: string[] }[] = [
   { name: "priority", hint: "Highest … Low", ops: ["=", "!=", "in", "not in"] },
   { name: "assignee", hint: "Task.owner", ops: ["=", "!=", "in", "is EMPTY", "is not EMPTY"] },
   { name: "reporter", hint: "Task.requester", ops: ["=", "in"] },
+  { name: "involves", hint: "assignee, reporter, changed, commented or mentioned", ops: ["=", "in"] },
   { name: "commenter", hint: "_has:Communication", ops: ["=", "in"] },
   { name: "mentioned", hint: "@-mentioned in a comment", ops: ["=", "in"] },
   { name: "labels", hint: "Label extension", ops: ["=", "!=", "in", "not in", "is EMPTY"] },
-  { name: "sprint", hint: "Sprint (Basic)", ops: ["=", "in", "is EMPTY", "is not EMPTY"] },
   { name: "parent", hint: "Epic / parent (chained part-of)", ops: ["=", "!=", "in", "not in", "is EMPTY"] },
   { name: "text", hint: "Words in the summary or description (full text)", ops: ["~"] },
   { name: "summary", hint: "Summary contains the characters", ops: ["~"] },
   { name: "key", hint: "Issue key", ops: ["=", "in"] },
   { name: "created", hint: "authored-on", ops: [">=", "<=", ">", "<", "="] },
-  { name: "updated", hint: "_lastUpdated", ops: [">=", "<=", ">", "<"] },
+  { name: "updated", hint: "Last change (Task.lastModified)", ops: [">=", "<=", ">", "<"] },
   { name: "resolved", hint: "executionPeriod", ops: [">=", "<=", "is EMPTY", "is not EMPTY"] },
   { name: "due", hint: "restriction.period.end", ops: ["<", "<=", ">", ">=", "is EMPTY", "is not EMPTY"] },
 ];
@@ -45,7 +44,7 @@ export function issueFields(trackers: Tracker[]): { name: string; hint: string; 
   return [...ISSUE_FIELDS, ...[...queryFields(trackers).values()].filter((f) => f.type !== "markdown").map((f) => ({ name: f.key, hint: `${f.name} (tracker field)`, ops: ["=", "!=", "in", "not in"] }))];
 }
 const uniq = <T,>(xs: T[], key: (x: T) => string) => { const seen = new Set<string>(); return xs.filter((x) => (seen.has(key(x)) ? false : (seen.add(key(x)), true))); };
-const ISSUE_ORDER_FIELDS = ["updated", "created", "priority", "status", "key", "summary", "type", "due", "rank"];
+const ISSUE_ORDER_FIELDS = ["updated", "created", "priority", "status", "key", "summary", "type", "due"];
 const OP_HINT: Record<string, string> = {
   "=": "equals", "!=": "not equal", "~": "contains text", in: "any of (…)", "not in": "none of (…)",
   "is EMPTY": "no value", "is not EMPTY": "has a value", ">=": "on or after", "<=": "on or before", ">": "after", "<": "before",
@@ -86,28 +85,24 @@ function issueValues(field: string, vocab: Vocab): Suggestion[] {
     case "resolution": return uniq(vocab.trackers.flatMap((t) => t.resolutions.map((r) => ({ r, t }))), (x) => x.r.name).map(({ r, t }) => v(r.name, t.key));
     case "type": case "issuetype": return uniq(vocab.trackers.flatMap((t) => t.types.filter((x) => x.pickable)), (x) => x.name).map((x) => v(x.name));
     case "priority": return PRIORITIES.map((p) => v(p.name, `Task.priority = ${p.id}`));
-    case "assignee": case "reporter": case "commenter": case "mentioned":
+    case "assignee": case "reporter": case "involves": case "commenter": case "mentioned":
       return [{ label: "currentUser()", insert: "currentUser()", hint: "you", kind: "function" as SuggestKind }, ...vocab.users.map((u) => v(u.login, u.name !== u.login ? u.name : undefined))];
     case "labels": case "label": return vocab.labels.map((l) => v(l));
-    case "sprint":
-      return [
-        { label: "openSprints()", insert: "openSprints()", hint: "active + future", kind: "function" as SuggestKind },
-        { label: "closedSprints()", insert: "closedSprints()", hint: "completed sprints", kind: "function" as SuggestKind },
-        ...vocab.sprints.map((s) => v(s.name, `${s.project} · ${s.state}`)),
-      ];
     case "parent": case "epic": case "key": return vocab.epics.map((e) => v(e.key, e.summary));
     case "due":
       return [["now()", "today"], ["7d", "within a week"], ["-1d", "yesterday"], [new Date().toISOString().slice(0, 10), "a date"]]
         .map(([l, h]) => ({ label: l, insert: l, hint: h, kind: (l.endsWith(")") ? "function" : "value") as SuggestKind }));
     case "created": case "updated": case "resolved":
-      return [["-1d", "since yesterday"], ["-7d", "last week"], ["-30d", "last 30 days"], ["-90d", "last 90 days"], ["startOfDay()", "today"], [new Date().toISOString().slice(0, 10), "a date"]]
-        .map(([l, h]) => ({ label: l, insert: l, hint: h, kind: (l.endsWith(")") ? "function" : "value") as SuggestKind }));
+      return dateValues();
     case "text": case "summary": return [{ label: '"…"', insert: '""', hint: "type words to search", kind: "value" }];
   }
   const f = queryFields(vocab.trackers).get(field);
   if (f?.options) return f.options.map((o) => v(o));
   return [];
 }
+
+/** Time windows and today's date, after a date field and an operator (every list kind's date fields). */
+export const dateValues = (): Suggestion[] => [...DATE_WINDOWS, [new Date().toISOString().slice(0, 10), "a date"]].map(([l, h]) => ({ label: l, insert: l, hint: h, kind: "value" as SuggestKind }));
 
 /** Suggestions for the cursor position. `from`/`to` is the span the chosen item replaces. */
 /**
@@ -193,7 +188,7 @@ export function suggest(text: string, cursor: number, vocab: Vocab, opts: Sugges
   } else if (prev.kind === "op" || (up(prev) === "IN" ) || (insideIn() && (prev.kind === "lp" || prev.kind === "comma"))) {
     const f = clauseField();
     context = f ? `value for ${f}` : "value";
-    if (up(prev) === "IN") items = [{ label: "(", insert: "(", kind: "keyword" }, ...(f === "sprint" ? values(f, vocab).filter((x) => x.kind === "function") : [])];
+    if (up(prev) === "IN") items = [{ label: "(", insert: "(", kind: "keyword" }];
     else items = f ? values(f, vocab) : [];
   } else if (insideIn()) {
     context = "list";

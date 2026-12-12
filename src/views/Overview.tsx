@@ -1,66 +1,32 @@
-// A space's landing page, /s/<KEY>: who and what the space is, and a way into each app.
-// An ordinary space shows its description (Markdown, from the Group's description extension);
-// a connectathon event or track space (Group.code space-kind) shows its form-backed page
-// (src/connectathon/EventView.tsx, TrackViews.tsx).
-import React, { useEffect, useState } from "react";
-import { fhir } from "../fhir";
-import { Link } from "../router";
-import { Avatar, Icon, Markdown, UserName } from "../ui";
-import { SPACE_VIEWS, spaceUrl, useSpaceData } from "./common";
-import { spaceTarget } from "../agent/AgentMenu";
-import { PageHeader } from "./kit/PageHeader";
+// A space's landing view, /s/<KEY>: its pages, Confluence-style. A space with a home page shows that
+// page (with where it sits in the sidebar); one without shows its pages as a tree. Connectathon event
+// and track spaces have their own home pages (src/connectathon/EventView.tsx, TrackViews.tsx). The
+// space's issues are a quiet link away (the one issue list, `space = KEY`); a home page that wants them
+// on it uses an `issues` block.
+import React, { useState } from "react";
+import { useStore } from "../store";
+import { Spinner } from "../ui";
 import { kindOfSpace } from "../connectathon/data";
 import { EventOverview } from "../connectathon/EventView";
 import { TrackOverview } from "../connectathon/TrackViews";
+import { useOutline } from "../wiki/outline";
+import { NewPageDialog, PageView } from "../wiki/pages";
+import { SpacePagesView } from "../wiki/PagesView";
+import type { PageType } from "../wiki/model";
 
 export function SpaceOverview({ spaceKey }: { spaceKey: string }) {
-  const { space } = useSpaceData(spaceKey);
+  const space = useStore((s) => s.spaces.find((p) => p.key === spaceKey));
   const kind = kindOfSpace(space);
-  if (space && kind === "event") return <EventOverview space={space} />;
-  if (space && kind === "track") return <TrackOverview space={space} />;
-  return <PlainOverview spaceKey={spaceKey} />;
-}
-
-function PlainOverview({ spaceKey }: { spaceKey: string }) {
-  const { space } = useSpaceData(spaceKey);
-  const [counts, setCounts] = useState<{ open: number; total: number } | null>(null);
-  useEffect(() => {
-    setCounts(null);
-    if (!space) return;
-    Promise.all([
-      fhir("GET", `Task?space=Group/${space?.id}&_summary=count`),
-      fhir("GET", `Task?space=Group/${space?.id}&status:not=completed,cancelled&_summary=count`),
-    ]).then(([all, open]) => setCounts({ open: open.total, total: all.total })).catch(() => {});
-  }, [space?.id]);
+  const rows = useOutline(space && !kind ? space.id : undefined);
+  const [dialog, setDialog] = useState<PageType | null>(null);
   if (!space) return null;
-  return (
-    <div className="page overview-page">
-      <div className="page-head">
-        <div className="crumbs"><Link to="/">Spaces</Link> / <span>{space.name}</span></div>
-        <PageHeader title={<div className="row gap-sm overview-title"><span className="proj-avatar lg" style={{ background: space.color }}>{space.key.slice(0, 2)}</span><h1>{space.name}</h1></div>}
-          space={space.key} fhir={`Group/${space.id}`}
-          agent={spaceTarget({ group: space.raw ?? { id: space.id }, key: space.key, name: space.name, state: counts ? [`${counts.open} open issues of ${counts.total}`] : undefined })} />
-        <p className="muted">Space {space.key}{space.source && <> · <a href={space.source} target="_blank" rel="noreferrer">Source <Icon name="external" size={12} /></a></>}</p>
-      </div>
-      <div className="overview-cols">
-        <div className="overview-main">
-          {space.description ? <Markdown text={space.description} space={space.key} className="overview-desc" /> : <p className="muted">This space has no description.</p>}
-        </div>
-        <aside className="overview-side">
-          <h3 className="section-h">Issues</h3>
-          <p className="muted small">{counts ? `${counts.open} open of ${counts.total}` : "…"}</p>
-          <div className="row wrap gap-sm">
-            {SPACE_VIEWS.map((v) => <Link key={v.id} to={spaceUrl(space.key, v.id)} className="btn btn-sm"><Icon name={v.icon} size={12} /> {v.name}</Link>)}
-          </div>
-          <h3 className="section-h">Lead</h3>
-          <div className="row gap-sm"><Avatar id={space.lead} size={24} /> <UserName id={space.lead} /></div>
-          <h3 className="section-h">Members <span className="muted small">{space.members.length}</span></h3>
-          <p className="muted small">Group.member: everyone who reported, was assigned or commented here.</p>
-          <div className="overview-members">
-            {space.members.map((m) => <span key={m} className="overview-member" title={m}><Avatar id={m} size={20} /> <UserName id={m} /></span>)}
-          </div>
-        </aside>
-      </div>
-    </div>
-  );
+  if (kind === "event") return <EventOverview space={space} />;
+  if (kind === "track") return <TrackOverview space={space} />;
+  if (!rows) return <div className="center-fill"><Spinner /></div>;
+  const home = rows.find((r) => r.home && !r.template);
+  if (home) return <PageView id={home.id} landing={space} />;
+  return <>
+    <SpacePagesView space={space} onNew={setDialog} landing />
+    {dialog && <NewPageDialog space={space} type={dialog} onClose={() => setDialog(null)} />}
+  </>;
 }

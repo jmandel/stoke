@@ -7,32 +7,16 @@ import type { AgentTarget } from "../agent/AgentMenu";
 import { eventSpaceOf, kindOfSpace } from "../connectathon/data";
 import { PageHeader } from "./kit/PageHeader";
 
-export function useSpaceData(key: string) {
-  const space = useStore((s) => s.spaces.find((p) => p.key === key));
-  const data = useStore((s) => (space ? s.data[space.id] : undefined));
-  return { space, data };
-}
-
-/** A space's Issues views and Reports, and the URL of each (`/s/<KEY>/issues/board`, `/s/<KEY>/reports`). */
-export type SpaceView = "board" | "backlog" | "list" | "reports";
-export const SPACE_VIEWS: { id: SpaceView; name: string; icon: string }[] = [
-  { id: "board", name: "Board", icon: "board" },
-  { id: "backlog", name: "Backlog", icon: "backlog" },
-  { id: "list", name: "List", icon: "list" },
-  { id: "reports", name: "Reports", icon: "chart" },
-];
 /** A space's landing page (its Overview). */
 export const spaceHome = (key: string) => `/s/${key}`;
-export const spaceUrl = (key: string, view: SpaceView = "list") => (view === "reports" ? `/s/${key}/reports` : view === "list" ? `/s/${key}/issues` : `/s/${key}/issues/${view}`);
 
-/** A space's tabs, the same on every space page: Overview · Participants (tracks) · Issues · Forms · Pages. */
-export type SpaceTab = "overview" | "participants" | "issues" | "forms" | "pages";
+/** A space's pages besides its overview, the same in the sidebar for every space: Participants (tracks), Forms, Pages. */
+export type SpaceTab = "overview" | "participants" | "forms" | "pages";
 export const spaceTabUrl = (key: string, tab: SpaceTab) => (tab === "overview" ? spaceHome(key) : `/s/${key}/${tab}`);
-export function spaceTabs(space: Space): { id: SpaceTab; name: string }[] {
+export function spaceSections(space: Space): { id: SpaceTab; name: string; icon: string }[] {
   return [
-    { id: "overview", name: "Overview" },
-    ...(kindOfSpace(space) === "track" ? [{ id: "participants" as const, name: "Participants" }] : []),
-    { id: "issues", name: "Issues" }, { id: "forms", name: "Forms" }, { id: "pages", name: "Pages" },
+    ...(kindOfSpace(space) === "track" ? [{ id: "participants" as const, name: "Participants", icon: "user" }] : []),
+    { id: "forms", name: "Forms", icon: "form" }, { id: "pages", name: "Pages", icon: "page" },
   ];
 }
 
@@ -55,43 +39,26 @@ export function spacePathText(spaces: Space[], key?: string) {
 
 /**
  * Every space page's header: the event (for a track), the space's name with the shared action row
- * (src/views/kit/PageHeader.tsx), any extra lines, then the space's tabs. `sub` sits under the tabs
- * (the Issues views).
+ * (src/views/kit/PageHeader.tsx), then any extra lines. The space's other pages are in the sidebar.
  */
-export function SpaceHead({ space, current, actions, onEdit, agent, fhir, link, history, children, sub }: {
+export function SpaceHead({ space, current, actions, onEdit, agent, fhir, link, history, children }: {
   space: Space; current: SpaceTab; actions?: React.ReactNode; onEdit?: () => void; agent?: AgentTarget; fhir?: string; link?: string;
-  history?: string; children?: React.ReactNode; sub?: React.ReactNode;
+  history?: string; children?: React.ReactNode;
 }) {
   return (
     <div className="page-head space-head">
-      <div className="crumbs"><SpacePath space={space} self={false} /></div>
+      <div className="crumbs"><SpacePath space={space} self={current !== "overview"} /></div>
       <PageHeader title={<h1>{space.name}</h1>} space={space.key} actions={actions} onEdit={onEdit}
         agent={agent ?? spaceTarget({ group: space.raw ?? { id: space.id }, key: space.key, name: space.name })}
         fhir={fhir ?? `Group/${space.id}`} link={link ?? spaceTabUrl(space.key, current)} history={history} />
       {children}
-      <nav className="view-tabs" aria-label={`${space.name} pages`}>
-        {spaceTabs(space).map((t) => <Link key={t.id} to={spaceTabUrl(space.key, t.id)} className={`view-tab ${current === t.id ? "on" : ""}`} aria-current={current === t.id ? "page" : undefined}>{t.name}</Link>)}
-      </nav>
-      {sub}
     </div>
   );
 }
 
-/** The Issues tab's views: List (the default), Board, Backlog and Reports. */
-export const ISSUE_VIEWS: { id: SpaceView; name: string }[] = [
-  { id: "list", name: "List" }, { id: "board", name: "Board" }, { id: "backlog", name: "Backlog" }, { id: "reports", name: "Reports" },
-];
-export function SpaceHeader({ space, view, actions, children }: { space: Space; view: SpaceView; actions?: React.ReactNode; children?: React.ReactNode }) {
-  return (
-    <SpaceHead space={space} current="issues" actions={actions} fhir={`Task?space=Group/${space.id}&_sort=-_lastUpdated`}
-      sub={<>
-        <nav className="seg issue-views" aria-label="Issue views">
-          {ISSUE_VIEWS.map((v) => <Link key={v.id} to={spaceUrl(space.key, v.id)} className={`seg-link ${view === v.id ? "on" : ""}`} aria-current={view === v.id ? "page" : undefined}>{v.name}</Link>)}
-        </nav>
-        {children}
-      </>} />
-  );
-}
+// ---------- Issues mode ----------
+/** A tracker's page: what it is, and its issues (`?space=<KEY>` starts the list narrowed to a space). */
+export const trackerUrl = (key: string, space?: string) => `/t/${key}${space ? `?space=${encodeURIComponent(space)}` : ""}`;
 
 // Epic chips: hue varies, but lightness/text carry the meaning, not colour alone.
 const EPIC_COLORS = ["purple", "green", "yellow", "blue", "red", "orange"].map((h) => ({ background: `var(--${h}-subtle)`, color: `var(--${h}-strong)` }));

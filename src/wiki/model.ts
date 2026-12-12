@@ -46,6 +46,12 @@ export const EXT_PAGE = {
    * write, so editors can tell their own session's saves from outside changes they must merge.
    */
   lineage: `${NS}/StructureDefinition/co-edit-lineage`,
+  /**
+   * On Composition.section: valueCode `aside`, the section shows in the page's side column (beside
+   * the main column on wide screens, after it on phones). In Markdown: `## Title {aside}`; the
+   * section's title is the heading without the marker. Clients may ignore it.
+   */
+  sectionDisplay: `${NS}/StructureDefinition/section-display`,
 };
 
 export type PageType = "wiki-page" | "wiki-template";
@@ -68,7 +74,7 @@ const HEADING_CODES: Record<string, SectionCode> = {
 };
 const LIST_SECTIONS: Partial<Record<SectionCode, SectionCode>> = { roles: "role", scenarios: "scenario" };
 
-export interface Section { title?: string; code?: SectionCode | string; markdown: string; sections?: Section[] }
+export interface Section { title?: string; code?: SectionCode | string; markdown: string; sections?: Section[]; display?: "aside" }
 
 /** A page (or template, or draft) as the app sees it. */
 export interface Page {
@@ -115,6 +121,11 @@ function splitAt(lines: string[], re: RegExp): { head: string[]; parts: { title:
   return { head, parts };
 }
 
+/** `## Title {aside}`: the marker after a section heading that puts the section in the side column. */
+const ASIDE = /\s*\{aside\}\s*$/i;
+/** A `##` heading's text as its title and whether it is marked `{aside}`. */
+export const asideOf = (heading: string): { title: string; aside: boolean } => (ASIDE.test(heading) ? { title: heading.replace(ASIDE, ""), aside: true } : { title: heading, aside: false });
+
 export const headingCode = (title: string): SectionCode | undefined => HEADING_CODES[title.trim().toLowerCase().replace(/\s+/g, " ")];
 
 export function markdownToSections(md: string): Section[] {
@@ -123,12 +134,14 @@ export function markdownToSections(md: string): Section[] {
   const intro = trimBlank(head);
   if (intro) out.push({ code: "summary", markdown: intro });
   for (const p of parts) {
-    const c = headingCode(p.title);
+    const { title, aside } = asideOf(p.title);
+    const shown = aside ? { display: "aside" as const } : {};
+    const c = headingCode(title);
     const sub = c && LIST_SECTIONS[c];
     if (sub) {
       const { head: h, parts: items } = splitAt(p.lines, H3);
-      out.push({ title: p.title, code: c, markdown: trimBlank(h), sections: items.map((i) => ({ title: i.title, code: sub, markdown: trimBlank(i.lines) })) });
-    } else out.push({ title: p.title, ...(c ? { code: c } : {}), markdown: trimBlank(p.lines) });
+      out.push({ title, code: c, markdown: trimBlank(h), sections: items.map((i) => ({ title: i.title, code: sub, markdown: trimBlank(i.lines) })), ...shown });
+    } else out.push({ title, ...(c ? { code: c } : {}), markdown: trimBlank(p.lines), ...shown });
   }
   return out;
 }
@@ -137,7 +150,7 @@ export function sectionsToMarkdown(sections: Section[]): string {
   const blocks: string[] = [];
   for (const s of sections) {
     if (!s.title) { if (s.markdown.trim()) blocks.push(s.markdown.trim()); continue; }
-    blocks.push(`## ${s.title}`);
+    blocks.push(`## ${s.title}${s.display === "aside" ? " {aside}" : ""}`);
     if (s.markdown.trim()) blocks.push(s.markdown.trim());
     for (const x of s.sections || []) {
       blocks.push(`### ${x.title ?? ""}`.trimEnd());
@@ -161,7 +174,7 @@ function toFhirSection(s: Section): any {
   return {
     ...(s.title ? { title: s.title } : {}),
     ...(s.code ? { code: { coding: [{ system: CS_WIKI, code: s.code }] } } : {}),
-    ...(s.markdown.trim() ? { extension: [{ url: EXT_PAGE.markdown, valueMarkdown: s.markdown.trim() }] } : {}),
+    ...(s.markdown.trim() || s.display ? { extension: [...(s.markdown.trim() ? [{ url: EXT_PAGE.markdown, valueMarkdown: s.markdown.trim() }] : []), ...(s.display ? [{ url: EXT_PAGE.sectionDisplay, valueCode: s.display }] : [])] } : {}),
     text: narrative(s.markdown, s.title ?? ""),
     ...(s.sections?.length ? { section: s.sections.map(toFhirSection) } : {}),
   };
@@ -172,6 +185,7 @@ function fromFhirSection(x: any): Section {
     ...(x.title ? { title: x.title } : {}),
     ...(c ? { code: c } : {}),
     markdown: (x.extension || []).find((e: any) => e.url === EXT_PAGE.markdown)?.valueMarkdown ?? "",
+    ...((x.extension || []).some((e: any) => e.url === EXT_PAGE.sectionDisplay && e.valueCode === "aside") ? { display: "aside" as const } : {}),
     ...(x.section?.length ? { sections: x.section.map(fromFhirSection) } : {}),
   };
 }

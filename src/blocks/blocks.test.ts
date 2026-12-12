@@ -1,20 +1,44 @@
 import { describe, expect, test } from "bun:test";
-import { embedsOf, mentionsOf, namedInEmbed, pageLinksOf, renameRefs, sectionText, splitBlocks, transclusionsOf } from "./model";
+import { embedsOf, hasAside, splitAsides, stripAside, mentionsOf, namedInEmbed, pageLinksOf, renameRefs, sectionText, splitBlocks, transclusionsOf } from "./model";
 import { parseWhen, parseWindow, propSchema, readProps, typeProp, propExtension, propsOf, didYouMean, renamePropLabel } from "./properties";
 import { actionItems, assignIds, checklistItems, tickInMarkdown, actionExtension, actionsOf } from "./checklist";
 import { resolveEmbed, resultCsv, type IO, type ResolveCtx } from "./resolve";
 import { stampPage } from "./stamp";
-import { compileQuery, parseQuery } from "../query";
-import { pageComposition, markdownToSections } from "../wiki/model";
+import { compileQuery, parseQuery, relDate } from "../query";
+import { pageComposition, markdownToSections, sectionsToMarkdown, compositionToPage } from "../wiki/model";
 import { renderBlocks } from "./render";
-import { checkPage, pageCompletion, type EditorVocab } from "./editor";
+import { checkPage, pageCompletion, toggleAsideAt, type EditorVocab } from "./editor";
 import { CompletionContext } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
-import { CS_STATE, EXT, STOKE_WORKFLOW, type Tracker } from "../model";
-const TR: Tracker = { id: "tr-sia", key: "SIA", name: "SIA", counter: 2, readOnly: false, ...STOKE_WORKFLOW };
+import { CS_STATE, EXT, joinTracker, type Tracker } from "../model";
+import { BASIC } from "../workflow/templates";
+const TR: Tracker = joinTracker({ id: "tr-sia", key: "SIA", name: "SIA", counter: 2, workflow: BASIC.workflow.id, fieldSet: BASIC.fieldSet.id }, BASIC.workflow, BASIC.fieldSet);
 
 const users = [{ id: "u-anne", name: "Anne Example", login: "anne" }, { id: "u-bob", name: "Bob Builder", login: "bob" }];
 const person = (h: string) => users.find((u) => u.login === h.replace(/^@/, "") || u.name.toLowerCase() === h.toLowerCase())?.id;
+
+describe("blocks: the side column", () => {
+  const md = "Intro\n\n## Mission\n\nText\n\n## Co-Chairs {aside}\n\n@anne\n\n```pages\nin this space\nlimit 5\n```\n\n## Call info\n\nMondays\n\n```\n## Not a heading {aside}\n```";
+  test("`## … {aside}` sections are the side column, in source order; the rest is the main column; code is left alone", () => {
+    const { main, aside } = splitAsides(md);
+    expect(aside).toBe("## Co-Chairs\n\n@anne\n\n```pages\nin this space\nlimit 5\n```");
+    expect(main).toContain("## Call info\n\nMondays");
+    expect(main).toContain("## Not a heading {aside}"); // inside a code fence
+    expect(embedsOf(aside)[0]).toMatchObject({ kind: "pages", limit: 5 });
+    expect(hasAside(md)).toBe(true);
+    expect(hasAside("## x\n\n```\n## y {aside}\n```")).toBe(false);
+    expect(stripAside("## A {aside}\n\ntext")).toBe("## A\n\ntext");
+  });
+  test("sections: the title without the marker, display aside, round-tripped through FHIR", () => {
+    const secs = markdownToSections(md);
+    expect(secs.map((x) => [x.title, x.display])).toEqual([[undefined, undefined], ["Mission", undefined], ["Co-Chairs", "aside"], ["Call info", undefined]]);
+    const c = pageComposition({ id: "p", title: "Home", space: "g", sections: secs });
+    const s = c.section.find((x: any) => x.title === "Co-Chairs");
+    expect(s.extension).toContainEqual({ url: "https://stoke.exe.xyz/fhir/StructureDefinition/section-display", valueCode: "aside" });
+    expect(sectionsToMarkdown(compositionToPage(c).sections)).toBe(sectionsToMarkdown(secs));
+    expect(sectionsToMarkdown(secs)).toContain("## Co-Chairs {aside}\n");
+  });
+});
 
 describe("blocks: parsing", () => {
   const md = [
@@ -223,6 +247,42 @@ describe("live lists: the resolver", () => {
     const n = await resolveEmbed(embed("```pages\nin this space\n```"), { ...ctx, page: { id: "x", space: "g-sia" } }, fakeIO([]));
     expect(n.searches[0]).toContain("subject=Group/g-sia");
   });
+  test("recently updated: `updated` is the page's date (a ported page's last edit), sorted by the server; `limit` is the page size, not a cut; windows", async () => {
+    const edited = [
+      page("a", "Old", "g-sia", "x", { date: "2024-01-01T00:00:00Z" }),
+      page("b", "New", "g-sia", "x", { date: new Date(Date.now() - 2 * 864e5).toISOString() }),
+      page("c", "Mid", "g-sia", "x", { date: "2025-06-01T00:00:00Z" }),
+    ].map((c) => ({ ...c, meta: { lastUpdated: "2026-12-12T00:00:00Z" }, attester: [{ mode: "official", time: c.date, party: { reference: "Practitioner/u-bob" } }] }));
+    const log: string[] = [];
+    const io: IO = { async get(path) { log.push(path); return { entry: edited.map((resource) => ({ resource })) }; } };
+    const r = await resolveEmbed(embed("```pages\nin this space\nORDER BY updated DESC\nlimit 2\nshow title, updated by, updated\n```"), { ...ctx, page: { id: "x", space: "g-sia" } }, io);
+    expect(r.rows.map((x) => [x.cells.title.text, x.cells["updated by"].text])).toEqual([["New", "Bob Builder"], ["Mid", "Bob Builder"], ["Old", "Bob Builder"]]);
+    expect([r.total, r.truncated]).toEqual([3, false]);
+    expect(log[0]).toContain("_sort=-date");
+    expect(log[0]).toContain("_elements=id,title,subject,category,date,");
+    const since = await resolveEmbed(embed("```pages\nupdated >= 2025-01-01\n```"), ctx, io);
+    expect(since.searches[0]).toContain("date=ge2025-01-01");
+    // A window: the search asks for the day 30 days ago, and each row is checked against it too.
+    const day = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+    const recent = await resolveEmbed(embed("```pages\nin this space AND updated > -30d\nORDER BY updated DESC\nshow title, updated by, updated\nlimit 10\n```"), { ...ctx, page: { id: "x", space: "g-sia" } }, io);
+    expect(recent.searches[0]).toContain(`date=gt${day}`);
+    expect(recent.rows.map((x) => x.cells.title.text)).toEqual(["New"]);
+    const bad = await resolveEmbed(embed("```pages\nupdated > lately\n```"), ctx, io);
+    expect(bad.error).toContain("Not a date");
+  });
+  test("time windows in every unit, and on responses, forms and issues", async () => {
+    const ago = (days: number) => new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
+    expect(relDate("-30d")).toBe(ago(30));
+    expect(relDate("-2w")).toBe(ago(14));
+    expect(relDate("-1y")).toBe(ago(365));
+    expect(relDate("today")).toBe(ago(0));
+    expect(relDate("2026-01-31")).toBe("2026-01-31");
+    const log: string[] = [];
+    const io: IO = { async get(path) { log.push(path); return { entry: [] }; } };
+    const f = await resolveEmbed(embed("```forms\nupdated > -7d\n```"), ctx, io);
+    expect(f.searches[0]).toContain(`_lastUpdated=gt${ago(7)}`);
+    expect(compileQuery("created > -7d", { me: "u", userByName: () => undefined, issueIdByKey: () => undefined, trackers: [], spaceIdByKey: () => undefined }).query).toContain(`authored-on=gt${ago(7)}`);
+  });
   test("actions: owner and done narrow together; rows are items with their page", async () => {
     const r = await resolveEmbed(embed("```actions\nowner = me AND done = false\n```"), ctx, fakeIO([]));
     expect(r.searches[0]).toContain("action-owner-done=https://stoke.exe.xyz/fhir/Practitioner/u-anne|false");
@@ -355,6 +415,24 @@ describe("live lists: count columns", () => {
     spaces: [{ key: "SIA", name: "SMART Imaging" }], trackers: [TR], users: users.map((u) => ({ ...u })), forms: [], pages: [], helpHref: "/help/pages",
     templates: [{ id: "tpl", title: "Track page", schema: [{ label: "Leads", key: "leads", type: "people" }] }],
   };
+  test("the editor: {aside} is offered after a ## heading, and the side-column toggle edits the heading of the section at the cursor", () => {
+    const offer = (md: string, explicit = false) => pageCompletion(() => vocab)(new CompletionContext(EditorState.create({ doc: md }), md.length, explicit))?.options.map((o) => o.apply) ?? [];
+    expect(offer("## Co-Chairs {")).toEqual(["{aside}"]);
+    expect(offer("## Co-Chairs", true)).toEqual([" {aside}"]);
+    expect(offer("## Co-Chairs {aside}", true)).toEqual([]);
+    expect(offer("### Deeper {")).toEqual([]);
+    const md = "Intro\n\n## Mission\n\nText\n\n```\n## code\n```\n\nmore";
+    const t = toggleAsideAt(md, md.indexOf("more"))!;
+    const on = md.slice(0, t.from) + t.insert + md.slice(t.to);
+    expect(on).toContain("## Mission {aside}\n");
+    const off = toggleAsideAt(on, on.indexOf("Text"))!;
+    expect(on.slice(0, off.from) + off.insert + on.slice(off.to)).toBe(md);
+    expect(toggleAsideAt(md, 2)).toBeUndefined();
+  });
+  test("the editor offers time windows after a date field and an operator, on every kind", () => {
+    const offer = (md: string) => pageCompletion(() => vocab)(new CompletionContext(EditorState.create({ doc: md }), md.length, true))?.options.map((o) => o.label) ?? [];
+    for (const md of ["```pages\nin this space AND updated > ", "```forms\nupdated >= ", "```responses\nsubmitted > ", "```issues\ncreated > "]) expect(offer(md)).toEqual(expect.arrayContaining(["-30d", "-7d", "today"]));
+  });
   test("the editor checks count columns as you type", () => {
     const md = '```pages\nfrom template "Track page"\nshow title, count(responses where space = row.space) as Sign-ups, count(responses where author = row.space), count(nope where x = row)\n```';
     const d = checkPage(md, vocab);

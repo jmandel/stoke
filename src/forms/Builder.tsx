@@ -1,9 +1,13 @@
 // Form builder: title, description, space, questions and sections, answer options, help
 // text, show-if conditions, reorder, duplicate and delete, with a live preview, the
-// draft -> active -> retired life cycle, and new versions once a form has responses.
+// draft -> active -> retired life cycle, and new versions once a form has responses. A workflow
+// transition's form also gets the SDC inputs: pre-fill, calculation and show-if expressions
+// (FHIRPath), where the answer goes in the issue (definition), and the item as raw JSON.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { PRIORITIES, type TrackerType } from "../model";
 import { trackerById, useStore } from "../store";
+import { CORE_TARGETS, fieldDefinition, issueDefinition } from "../workflow/engine";
+import { SDC, type ExprKind } from "./sdc";
 import { clean, countResponses, deleteForm, formVersions, saveForm, setFormStatus, validateForm, type SaveResult } from "./api";
 import { ISSUE_FIELDS, checkMapping, readMapping, withMapping, type FieldMap, type IssueField, type IssueMapping } from "./extract";
 import { FormFill } from "./Fill";
@@ -30,11 +34,13 @@ export interface FormBuilderProps {
   onDeleted?: () => void;
   /** false: show the form read-only (no account, or not allowed to edit). */
   canEdit?: boolean;
+  /** A workflow transition's form: no space, public link or issue mapping; SDC inputs on every item. */
+  workflowForm?: boolean;
 }
 
 const lozenge = (s: string) => <span className={`lozenge ${s === "active" ? "lozenge-done" : s === "draft" ? "lozenge-new" : "lozenge-cancelled"}`}>{s === "active" ? "Active" : s === "draft" ? "Draft" : "Retired"}</span>;
 
-export function FormBuilder({ questionnaire, spaces = [], onSaved, onDeleted, canEdit = true }: FormBuilderProps) {
+export function FormBuilder({ questionnaire, spaces = [], onSaved, onDeleted, canEdit = true, workflowForm = false }: FormBuilderProps) {
   const [saved, setSaved] = useState(questionnaire);
   const [draft, setDraft] = useState(questionnaire);
   const [open, setOpen] = useState<string | null>(null);
@@ -151,11 +157,13 @@ export function FormBuilder({ questionnaire, spaces = [], onSaved, onDeleted, ca
       <div className={`fb-cols show-${view}`}>
         <div className="fb-edit">
           <fieldset disabled={readOnly} className="fb-fieldset">
-            <Settings q={draft} edit={edit} spaces={spaces} />
+            <Settings q={draft} edit={edit} spaces={workflowForm ? [] : spaces} workflowForm={workflowForm} />
             <h2 className="fb-h">Questions</h2>
-            <ItemList items={draft.item} parent={null} q={draft} edit={edit} open={open} setOpen={setOpen} savedIds={savedIds} idsLocked={idsLocked} keys={keys.current} />
+            <SdcContext.Provider value={workflowForm}>
+              <ItemList items={draft.item} parent={null} q={draft} edit={edit} open={open} setOpen={setOpen} savedIds={savedIds} idsLocked={idsLocked} keys={keys.current} />
+            </SdcContext.Provider>
             <AddBar q={draft} edit={edit} setOpen={setOpen} />
-            <MappingEditor q={draft} edit={edit} spaces={spaces} />
+            {!workflowForm && <MappingEditor q={draft} edit={edit} spaces={spaces} />}
           </fieldset>
         </div>
         <aside className="fb-preview" aria-label="Preview">
@@ -171,7 +179,7 @@ export function FormBuilder({ questionnaire, spaces = [], onSaved, onDeleted, ca
 
 type Edit = (fn: (q: Questionnaire) => Questionnaire) => void;
 
-function Settings({ q, edit, spaces }: { q: Questionnaire; edit: Edit; spaces: Space[] }) {
+function Settings({ q, edit, spaces, workflowForm }: { q: Questionnaire; edit: Edit; spaces: Space[]; workflowForm?: boolean }) {
   return (
     <section className="fb-card fb-settings" aria-label="Form settings">
       <label className="fb-field"><span className="fb-label">Title</span>
@@ -189,10 +197,10 @@ function Settings({ q, edit, spaces }: { q: Questionnaire; edit: Edit; spaces: S
             </select>
           </label>
         )}
-        <label className="check-label fb-check-label">
+        {!workflowForm && <label className="check-label fb-check-label">
           <input type="checkbox" checked={isPublic(q)} onChange={(e) => edit((d) => setExtension(d, EXT_FORM.public, e.target.checked ? { valueBoolean: true } : undefined))} />
           Anyone with the link can respond, without an account
-        </label>
+        </label>}
       </div>
     </section>
   );
@@ -369,6 +377,7 @@ function ItemEditor({ item, q, edit, isNew, idsLocked, setOpen, parent, keys }: 
         </label>
       )}
       <ConditionsEditor item={item} q={q} edit={edit} />
+      <SdcEditor item={item} edit={edit} />
       <div className="fb-ed-actions">
         <button type="button" className="btn btn-sm" onClick={() => { let nid: string | undefined; edit((d) => { const r = duplicateItem(d, id); nid = r.newId; return r.q; }); requestAnimationFrame(() => nid && setOpen(nid)); }}>Duplicate</button>
         {canIndent(q, id) && <button type="button" className="btn btn-sm" onClick={() => edit((d) => indentItem(d, id))}>Move into section above</button>}
@@ -381,6 +390,75 @@ function ItemEditor({ item, q, edit, isNew, idsLocked, setOpen, parent, keys }: 
         }}>Delete</button>
       </div>
     </div>
+  );
+}
+
+const SdcContext = React.createContext(false);
+const EXPRS: { kind: ExprKind; label: string; hint: string }[] = [
+  { kind: "initialExpression", label: "Pre-fill", hint: "e.g. %issue.description, or today()" },
+  { kind: "calculatedExpression", label: "Calculate (read-only)", hint: "e.g. %resource.repeat(item).where(linkId='a').answer.value" },
+  { kind: "enableWhenExpression", label: "Show only if", hint: "true or false, e.g. ….answer.value.code = 'not-persuasive'" },
+  { kind: "answerExpression", label: "Choices from", hint: "Codings or text" },
+];
+/**
+ * SDC inputs for a transition form's item: the FHIRPath expressions (%issue, %user, %space, %resource
+ * = the response so far), where the answer goes in the issue, and the whole item as JSON for anything
+ * else (a variable, several conditions).
+ */
+function SdcEditor({ item, edit }: { item: QItem; edit: Edit }) {
+  const on = React.useContext(SdcContext);
+  const fieldSets = useStore((s) => s.fieldSets);
+  const [json, setJson] = useState<string | null>(null);
+  const [jsonErr, setJsonErr] = useState<string | null>(null);
+  if (!on || item.type === "display") return null;
+  const exprOf = (kind: ExprKind) => (item.extension || []).find((e: any) => e.url === SDC[kind])?.valueExpression?.expression ?? "";
+  const setExpr = (kind: ExprKind, expression: string) => edit((d) => updateItem(d, item.linkId, (i) => {
+    const extension = (i.extension || []).filter((e: any) => e.url !== SDC[kind]);
+    if (expression.trim()) extension.push({ url: SDC[kind], valueExpression: { language: "text/fhirpath", expression } });
+    return { ...i, extension: extension.length ? extension : undefined };
+  }));
+  const fields = [...new Map(fieldSets.flatMap((f) => f.fields).map((f) => [f.key, f])).values()].sort((a, b) => a.name.localeCompare(b.name));
+  const targets = [
+    ...Object.entries(CORE_TARGETS).map(([path, name]) => ({ value: issueDefinition(path), label: name })),
+    ...fields.map((f) => ({ value: fieldDefinition(f.key), label: `${f.name} (field ${f.key})` })),
+  ];
+  const known = !item.definition || targets.some((t) => t.value === item.definition);
+  return (
+    <details className="fb-sdc" open={Boolean(item.definition || EXPRS.some((x) => exprOf(x.kind)))}>
+      <summary>Workflow: pre-fill, calculate, show-if, where it goes</summary>
+      {item.type !== "group" && (
+        <label className="fb-field"><span className="fb-label">Fills in the issue <span className="muted">(definition)</span></span>
+          <select className="select" value={item.definition ?? ""} onChange={(e) => edit((d) => updateItem(d, item.linkId, (i) => ({ ...i, definition: e.target.value || undefined })))}>
+            <option value="">Nothing: kept with the transition only</option>
+            {!known && <option value={item.definition}>{item.definition}</option>}
+            {targets.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+          </select>
+        </label>
+      )}
+      {EXPRS.filter((x) => item.type !== "group" || x.kind === "enableWhenExpression").map((x) => (
+        <label key={x.kind} className="fb-field"><span className="fb-label">{x.label} <span className="muted">(FHIRPath; {x.hint})</span></span>
+          <input className="input mono" value={exprOf(x.kind)} onChange={(e) => setExpr(x.kind, e.target.value)} spellCheck={false} />
+        </label>
+      ))}
+      {json == null ? <button type="button" className="link-btn small" onClick={() => { setJson(JSON.stringify(item, null, 2)); setJsonErr(null); }}>Edit as JSON</button> : (
+        <div className="fb-field">
+          <span className="fb-label">Item as JSON <span className="muted">(linkId must stay {item.linkId})</span></span>
+          <textarea className="input mono" rows={10} value={json} onChange={(e) => setJson(e.target.value)} spellCheck={false} />
+          {jsonErr && <span className="ff-error">{jsonErr}</span>}
+          <div className="row gap-sm">
+            <button type="button" className="btn btn-sm" onClick={() => {
+              try {
+                const v = JSON.parse(json);
+                if (v.linkId !== item.linkId) throw new Error(`linkId must stay ${item.linkId}`);
+                edit((d) => updateItem(d, item.linkId, () => v));
+                setJson(null);
+              } catch (e: any) { setJsonErr(e.message); }
+            }}>Apply</button>
+            <button type="button" className="btn btn-sm" onClick={() => setJson(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </details>
   );
 }
 

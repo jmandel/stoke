@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ISSUE_KIND } from "../kinds";
-import { PRIORITIES, backlogState, resolutionName, startState, stateOf, statusLabel, typeName, type Issue, type IssueLink, type Tracker } from "../model";
+import { PRIORITIES, resolutionName, stateOf, statusLabel, transitionsFrom, typeName, type Issue, type IssueLink, type Tracker } from "../model";
 import { Link, navigate, setQuery } from "../router";
 import {
-  attempt, canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, isPartial, loadSpace, restoreVersion, saveIssue, setPageSpace, spaceById, toast, trackerById, useStore,
+  askTransition, attempt, canWrite, requireAccount, createIssue, deleteIssue, fetchIssueByKey, findIssueByKey, isPartial, loadSpace, restoreVersion, saveIssue, setPageSpace, setPageTracker, spaceById, spaceData, toast, trackerById, useStore,
 } from "../store";
 import { spacesInOrder } from "./CreateMenu";
 import { BlameLine, blameTitle, useIssueBlame, type BlameField } from "./IssueBlame";
@@ -11,13 +11,14 @@ import {
   Avatar, Icon, InlineText, Label, Markdown, Modal, Picker, PriorityIcon, Spinner, StatusLozenge, TypeIcon, UserName,
   fmtDate, timeAgo, useUserOptions,
 } from "../ui";
-import { epicColor, SpacePath } from "./common";
+import { epicColor } from "./common";
+import { IssueList } from "./IssueList";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { IssueQuickBar, useIsPhone } from "./IssueQuickBar";
 import { Activity } from "./kit/Activity";
 import { DetailLayout, Field } from "./kit/Detail";
 import { LinkedItems } from "./kit/Links";
-import { spaceHome, spaceUrl } from "./common";
+import { spaceHome, trackerUrl } from "./common";
 import { RequestPanel } from "../forms/pages";
 import { ViaAgent, issueTargetFor } from "../agent/AgentMenu";
 import { useShowFhir } from "../settings";
@@ -57,8 +58,9 @@ export function IssuePage({ issueKey }: { issueKey: string }) {
   const { issue, missing } = useIssue(issueKey);
   // The sidebar shows the issue's space (for a track: its event's tracks).
   const spaceKey = useStore((s) => s.spaces.find((p) => p.id === issue?.space)?.key);
-  useEffect(() => { setPageSpace(spaceKey); }, [spaceKey]);
-  useEffect(() => () => setPageSpace(undefined), []);
+  const trackerKey = useStore((s) => s.trackers.find((t) => t.id === issue?.tracker)?.key);
+  useEffect(() => { setPageSpace(spaceKey); setPageTracker(trackerKey); }, [spaceKey, trackerKey]);
+  useEffect(() => () => { setPageSpace(undefined); setPageTracker(undefined); }, []);
   if (missing) return <div className="empty-state"><h2>{issueKey} does not exist</h2><p className="muted">It may have been deleted.</p><Link to="/">Go home</Link></div>;
   if (!issue) return <div className="center-fill"><Spinner /></div>;
   return <div className="page issue-page"><IssueDetail issue={issue} /></div>;
@@ -68,10 +70,9 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const space = useStore((s) => s.spaces.find((p) => p.id === i.space));
   const spaces = useStore((s) => s.spaces);
   const tr = useStore((s) => trackerById(i.tracker, s));
-  const data = useStore((s) => s.data[i.space]);
+  const data = useStore((s) => spaceData(s, i.space));
   const me = useStore((s) => s.me);
-  // A mirrored tracker's issues are read-only here: no edits, no comments.
-  const writable = useStore(canWrite) && !tr?.readOnly;
+  const writable = useStore(canWrite);
   const userOptions = useUserOptions();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const fhirOn = useShowFhir();
@@ -79,16 +80,16 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const [detailsOpen, setDetailsOpen] = useState(false); // phones collapse Details; wider screens always show it
   const all = data ? [...data.issues.values()] : [];
   // Sub-tasks hang off a standard issue; other issues off an epic.
-  const parentOptions = all.filter((x) => x.id !== i.id && x.parent !== i.id && (i.type === "subtask" ? x.type !== "epic" && x.type !== "subtask" : x.type === "epic")).sort((a, b) => b.rank - a.rank);
+  const parentOptions = all.filter((x) => x.id !== i.id && x.parent !== i.id && (i.type === "subtask" ? x.type !== "epic" && x.type !== "subtask" : x.type === "epic")).sort((a, b) => b.updated.localeCompare(a.updated));
   const parent = i.parent ? data?.issues.get(i.parent) : undefined;
   const grandparent = parent?.parent ? data?.issues.get(parent.parent) : undefined;
-  const children = all.filter((x) => x.parent === i.id).sort((a, b) => a.rank - b.rank);
   const allLabels = [...new Set(all.flatMap((x) => x.labels))].sort();
-  const sprints = (data?.sprints ?? []).filter((s) => s.state !== "closed" || s.id === i.sprint);
   const cancelled = i.done && tr?.resolutions.find((r) => r.code === i.resolution)?.taskStatus === "cancelled";
   const category = stateOf(tr, i.status)?.category ?? "new";
-  const doneState = tr?.states.find((s) => s.category === "done");
-  const save = (patch: Partial<Issue>) => tr?.readOnly ? Promise.resolve(undefined) : writable ? saveIssue(i, patch) : requireAccount().then((ok) => (ok ? saveIssue(i, patch) : undefined));
+  // The workflow's transitions from here: named buttons in the header, and the status menu.
+  const moves = tr ? transitionsFrom(tr, i.status) : [];
+  const save = (patch: Partial<Issue>) => writable ? saveIssue(i, patch) : requireAccount().then((ok) => (ok ? saveIssue(i, patch) : undefined));
+  const locked = (key: string) => Boolean(tr?.locked.includes(key));
   // Who last changed each field, and what others changed since this person last looked.
   const hb = useIssueBlame(i);
   const users = useStore((s) => s.users);
@@ -96,34 +97,28 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   const fb = (f: BlameField) => ({ note: <BlameLine e={hb.blame.get(f)} changed={hb.changed.has(f)} />, changed: hb.changed.has(f), title: blameTitle(hb.blame.get(f), nameOf) });
 
   const crumbs = <>
-    {space && <><SpacePath space={space} /><Link to={spaceUrl(space.key)} onClick={onClose}>Issues</Link><span className="crumb-sep" aria-hidden>›</span></>}
+    {tr && <><Link to={trackerUrl(tr.key)} onClick={onClose} title={tr.name}>{tr.key}</Link><span className="crumb-sep" aria-hidden>›</span></>}
     {[grandparent, parent].map((p) => p && <React.Fragment key={p.id}><span className="crumb-issue" onClick={() => setQuery("selectedIssue", p.key, false)}><TypeIcon type={p.type} tracker={p.tracker} size={14} /> {p.key}</span><span className="crumb-sep" aria-hidden>›</span></React.Fragment>)}
     <span className="crumb-issue"><TypeIcon type={i.type} tracker={i.tracker} size={14} /> <Link to={`/browse/${i.key}`} onClick={onClose}>{i.key}</Link></span>
   </>;
   const title = writable ? <InlineText className="issue-title" value={i.summary} onSave={(v) => save({ summary: v })} multiline /> : <h1 className="issue-title">{i.summary}</h1>;
+  // The space that owns the issue, under the title: a link to it and Move (the issue keeps its key).
+  const spaceLine = (
+    <p className="issue-space-line">
+      in {space ? <Link to={spaceHome(space.key)} onClick={onClose}>{space.name}</Link> : <span>{i.space}</span>}
+      {writable && <Picker options={spacesInOrder(spaces).map(({ space: s, depth }) => ({ value: s.id, label: `${depth ? "  " : ""}${s.name}`, hint: s.key }))} value={i.space} onPick={(v: string) => save({ space: v })} className="link-btn issue-move" width={320} placeholder="Move to a space">Move</Picker>}
+      {hb.changed.has("space") && <BlameLine e={hb.blame.get("space")} changed />}
+    </p>
+  );
   const main = <>
+          {spaceLine}
           {hb.changed.has("summary") && <div className="title-changed"><BlameLine e={hb.blame.get("summary")} changed label="Summary" /></div>}
-          {tr?.readOnly && <p className="mirror-note small">Mirrored from {tr.source ? new URL(tr.source).host : "elsewhere"}; read-only here. {i.source && <a href={i.source} target="_blank" rel="noreferrer">Discuss in Jira <Icon name="external" size={12} /></a>}</p>}
           {phone && <IssueQuickBar issue={i} save={save} writable={writable} />}
           {i.type === "fill-form" && <RequestPanel issue={i} />}
           <h3 className="section-h">Description <BlameLine e={hb.blame.get("description")} changed={hb.changed.has("description")} /> <EditingMarker subject={`Task/${i.id}`} space={space?.key} section="description" /></h3>
           <Description issue={i} writable={writable} onSave={(v) => save({ description: v })} />
 
-          {(children.length > 0 || i.type === "epic") && (
-            <>
-              <h3 className="section-h">{i.type === "epic" ? "Child issues" : "Sub-tasks"} <span className="muted small">{children.filter((c) => c.done).length} of {children.length} done</span></h3>
-              {children.length > 0 && <div className="progress big"><div style={{ width: `${(children.filter((c) => c.done).length / children.length) * 100}%` }} /></div>}
-              <div className="child-list">
-                {children.map((c) => (
-                  <div key={c.id} className="child-row" onClick={() => setQuery("selectedIssue", c.key, false)}>
-                    <TypeIcon type={c.type} tracker={c.tracker} /> <span className={`mono small ${c.done ? "struck" : ""}`}>{c.key}</span>
-                    <span className="ellipsis grow">{c.summary}</span>
-                    <PriorityIcon p={c.priority} /><Avatar id={c.assignee} size={20} /><StatusLozenge issue={c} />
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
+          <IssueList scope={`parent = ${i.key}`} terms="ORDER BY created ASC" compact={{ title: i.type === "epic" ? "Child issues" : "Sub-tasks", size: 20, empty: "None yet.", hideEmpty: i.type !== "epic" }} columns={["type", "key", "summary", "priority", "assignee", "status"]} />
 
           <LinkedItems target={`Task/${i.id}`} self={i} writable={writable} />
           <Activity kind={ISSUE_KIND} target={`Task/${i.id}`} version={i.versionId} space={space?.key} writable={writable} lastSeen={hb.lastSeen}
@@ -131,51 +126,40 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
   </>;
   const side = <>
           <div className="row gap-sm side-status">
-            {tr && !tr.readOnly ? <Picker options={statusOptions(tr)} value={statusValue(i, tr)} onPick={(v: string) => { const [status, resolution] = v.split(":"); save({ status, ...(resolution ? { resolution } : {}) }); }} search={false} className={`status-btn cat-${category} ${cancelled ? "cat-cancelled" : ""}`} title="Change status">
+            {tr && moves.length ? <Picker options={moves.map((t) => ({ value: t.code, label: t.name, hint: `to ${stateOf(tr, t.to)?.name ?? t.to}` }))} onPick={(code: string) => askTransition(i, moves.filter((t) => t.code === code))} search={false} className={`status-btn cat-${category} ${cancelled ? "cat-cancelled" : ""}`} title="Change status (a transition of the workflow)">
               {statusLabel(tr, i)} <Icon name="chevron" size={12} />
             </Picker> : <StatusLozenge issue={i} />}
-            {!i.done && writable && doneState && <button className="btn btn-sm" onClick={() => save({ status: doneState.code })}>✓ {doneState.name}</button>}
           </div>
           <div className={`status-blame ${hb.changed.has("status") ? "changed" : ""}`}><BlameLine e={hb.blame.get("status")} changed={hb.changed.has("status")} label="Status" /></div>
           <div className={`details ${phone && !detailsOpen ? "collapsed" : ""}`}>
             {phone
               ? <button className="details-head details-toggle" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}><span className={`chev ${detailsOpen ? "open" : ""}`}><Icon name="right" size={14} /></span> Details</button>
               : <div className="details-head">Details</div>}
-            <Field label="Tracker">
-              <span className="field-static">{tr ? <Link to={`/t/${tr.key}`} onClick={onClose}>{tr.name}</Link> : "—"} <span className="muted mono small">{i.key}</span></span>
-            </Field>
-            <Field label="Space" {...fb("space")}>
-              {writable ? <Picker options={spacesInOrder(spaces).map(({ space: s, depth }) => ({ value: s.id, label: `${depth ? "  " : ""}${s.name}`, hint: s.key }))} value={i.space} onPick={(v: string) => save({ space: v })} className="field-btn" width={320}>
-                {space?.name ?? i.space}
-              </Picker> : <span className="field-static">{space ? <Link to={spaceHome(space.key)} onClick={onClose}>{space.name}</Link> : i.space}</span>}
-            </Field>
             {(i.done || i.resolution) && tr && (
               <Field label="Resolution" {...fb("status")}>
-                {writable ? <Picker options={tr.resolutions.map((r) => ({ value: r.code, label: r.name, hint: fhirOn ? `Task.status ${r.taskStatus}` : undefined }))} value={i.resolution} onPick={(v: string) => save({ resolution: v })} search={false} className="field-btn" width={260}>
-                  {resolutionName(tr, i.resolution) ?? "None"}
-                </Picker> : <span className="field-static">{resolutionName(tr, i.resolution) ?? "None"}</span>}
+                <span className="field-static" title="Set by the workflow's transitions">{resolutionName(tr, i.resolution) ?? "None"}</span>
               </Field>
             )}
-            {tr?.fields.filter((f) => writable || i.fields[f.key]?.length).map((f) => (
+            {tr?.fields.filter((f) => (writable && !locked(f.key)) || i.fields[f.key]?.length).map((f) => (
               <Field key={f.key} label={f.name}>
-                {writable ? <FieldInput def={f} values={i.fields[f.key] ?? []} onSave={(vs) => save({ fields: { ...i.fields, [f.key]: vs } })} />
+                {writable && !locked(f.key) ? <FieldInput def={f} values={i.fields[f.key] ?? []} onSave={(vs) => save({ fields: { ...i.fields, [f.key]: vs } })} />
                   : <span className="field-static field-values">{(i.fields[f.key] ?? []).map((v, k) => <FieldValue key={k} type={f.type} value={v} />)}</span>}
               </Field>
             ))}
             <Field label="Assignee" {...fb("assignee")}>
-              {tr?.readOnly ? <span className="field-static"><Avatar id={i.assignee} size={24} /> <UserName id={i.assignee} /></span> : <Picker options={userOptions} value={i.assignee} onPick={(v) => save({ assignee: v })} className="field-btn" width={300}>
+              <Picker options={userOptions} value={i.assignee} onPick={(v) => save({ assignee: v })} className="field-btn" width={300}>
                 <Avatar id={i.assignee} size={24} /> <UserName id={i.assignee} />
-              </Picker>}
+              </Picker>
               {writable && i.assignee !== me && <button className="link-btn small" onClick={() => save({ assignee: me })}>Assign to me</button>}
             </Field>
-            <Field label="Reporter"><span className="field-static"><Avatar id={i.reporter} size={24} /> <UserName id={i.reporter} /></span></Field>
+            <Field label="Reporter"><span className="field-static"><Avatar id={i.reporter} size={24} /> <UserName id={i.reporter} link /></span></Field>
             <Field label="Labels" {...fb("labels")}>
               <div className="row wrap gap-sm">
                 {i.labels.map((l) => <Label key={l} name={l} onRemove={writable ? () => save({ labels: i.labels.filter((x) => x !== l) }) : undefined} />)}
-                {tr?.readOnly ? !i.labels.length && <span className="muted">None</span> : <Picker options={allLabels.map((l) => ({ value: l, label: l }))} value={i.labels} multi onPick={(l) => save({ labels: i.labels.includes(l) ? i.labels.filter((x) => x !== l) : [...i.labels, l] })} onCreate={(t) => save({ labels: [...i.labels, t.toLowerCase().replace(/\s+/g, "-")] })} className="field-btn subtle">{i.labels.length ? "+" : "Add labels"}</Picker>}
+                {<Picker options={allLabels.map((l) => ({ value: l, label: l }))} value={i.labels} multi onPick={(l) => save({ labels: i.labels.includes(l) ? i.labels.filter((x) => x !== l) : [...i.labels, l] })} onCreate={(t) => save({ labels: [...i.labels, t.toLowerCase().replace(/\s+/g, "-")] })} className="field-btn subtle">{i.labels.length ? "+" : "Add labels"}</Picker>}
               </div>
             </Field>
-            {i.type !== "epic" && !tr?.readOnly && (
+            {i.type !== "epic" && (
               <Field label="Parent" {...fb("parent")}>
                 <Picker options={[{ value: undefined, label: "None" }, ...parentOptions.map((e) => ({ value: e.id as string | undefined, label: e.summary, hint: e.key, icon: <TypeIcon type={e.type} tracker={e.tracker} /> }))]} value={i.parent} onPick={(v) => save({ parent: v })} className="field-btn" width={340}>
                   {!parent ? <span className="muted">None</span>
@@ -184,12 +168,7 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
                 </Picker>
               </Field>
             )}
-            {i.type !== "epic" && tr && !tr.readOnly && <>
-            <Field label="Sprint" {...fb("sprint")}>
-              <Picker options={[{ value: undefined, label: "None (backlog)" }, ...sprints.map((s) => ({ value: s.id as string | undefined, label: s.name, hint: s.state }))]} value={i.sprint} onPick={(v) => save({ sprint: v, ...(v && i.status === backlogState(tr) ? { status: startState(tr) } : {}) })} className="field-btn">
-                {sprints.find((s) => s.id === i.sprint)?.name ?? <span className="muted">None</span>}
-              </Picker>
-            </Field>
+            {i.type !== "epic" && tr && <>
             <Field label="Story points" {...fb("points")}>
               <Picker options={[0, 1, 2, 3, 5, 8, 13, 21].map((n) => ({ value: n as number | undefined, label: String(n) })).concat({ value: undefined, label: "None" })} value={i.points} onPick={(v) => save({ points: v })} search={false} className="field-btn" width={160}>
                 {i.points != null ? <span className="points">{i.points}</span> : <span className="muted">None</span>}
@@ -197,9 +176,9 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
             </Field>
             </>}
             <Field label="Priority" {...fb("priority")}>
-              {tr?.readOnly ? <span className="field-static"><PriorityIcon p={i.priority} /> {PRIORITIES.find((p) => p.id === i.priority)?.name}</span> : <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} value={i.priority} onPick={(v) => save({ priority: v })} search={false} className="field-btn">
+              <Picker options={PRIORITIES.map((p) => ({ value: p.id, label: p.name, icon: <PriorityIcon p={p.id} /> }))} value={i.priority} onPick={(v) => save({ priority: v })} search={false} className="field-btn">
                 <PriorityIcon p={i.priority} /> {PRIORITIES.find((p) => p.id === i.priority)?.name}
-              </Picker>}
+              </Picker>
             </Field>
             <Field label="Type" {...fb("type")}>
               {!writable || !tr?.types.find((t) => t.code === i.type)?.pickable ? <span className="field-static"><TypeIcon type={i.type} tracker={i.tracker} /> {typeName(tr, i.type)}</span> : <Picker options={tr.types.filter((t) => t.pickable).map((t) => ({ value: t.code, label: t.name, icon: <TypeIcon type={t.code} tracker={tr.id} /> }))} value={i.type} onPick={(v) => save({ type: v })} search={false} className="field-btn">
@@ -212,16 +191,18 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
           </div>
           <div className="dates muted small">
             <div>Created {fmtDate(i.created)} <span title={i.created}>({timeAgo(i.created)})</span></div>
-            <div>Updated {timeAgo(i.updated)}{i.modifiedBy && <> by <UserName id={i.modifiedBy} /><ViaAgent via={viaOf(i.raw)} /></>}</div>
+            <div>Updated {timeAgo(i.updated)}{i.modifiedBy && <> by <UserName id={i.modifiedBy} link /><ViaAgent via={viaOf(i.raw)} /></>}</div>
             {i.resolved && i.done && <div>Resolved {fmtDate(i.resolved)}</div>}
             {fhirOn ? <div className="mono">Task/{i.id} · version {i.versionId}</div> : <div>Version {i.versionId}</div>}
-            {i.source && <a href={i.source} target="_blank" rel="noreferrer" className="source-link"><Icon name="external" size={12} /> {new URL(i.source).hostname === "github.com" ? "View on GitHub" : tr?.readOnly ? "Discuss in Jira" : "Source"}</a>}
+            {i.source && <a href={i.source} target="_blank" rel="noreferrer" className="source-link"><Icon name="external" size={12} /> {new URL(i.source).hostname === "github.com" ? "View on GitHub" : /jira/.test(new URL(i.source).hostname) ? "Discuss in Jira" : "Source"}</a>}
           </div>
   </>;
 
   return (
     <DetailLayout kind={ISSUE_KIND} item={i} crumbs={crumbs} title={title} main={main} side={side} onClose={onClose} onDelete={writable ? () => setConfirmDelete(true) : undefined}
-      actions={writable && <>{i.type !== "subtask" && <AddChild issue={i} />}<LinkIssue issue={i} /></>}
+      actions={writable && <>
+        {moves.map((t) => <button key={t.code} className="btn btn-sm tx-btn" title={`${t.name}: to ${stateOf(tr, t.to)?.name ?? t.to}`} onClick={() => askTransition(i, [t])}>{t.name}</button>)}
+        {i.type !== "subtask" && <AddChild issue={i} />}<LinkIssue issue={i} /></>}
       space={space?.key} section={(s) => (s === "description" ? "the description" : s)}
       agent={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, spaceId: space?.id, spaceKey: space?.key, tracker: tr, requestedForm: i.type === "fill-form" ? requestedForm(i.raw) : undefined })}>
       {confirmDelete && (
@@ -232,24 +213,13 @@ function IssueDetail({ issue: i, onClose }: { issue: Issue; onClose?: () => void
             : <>This deletes {i.key} and its comments, and removes links other issues have to it.</>}</div>
           <div className="modal-foot"><div className="grow" />
             <button className="btn" onClick={() => setConfirmDelete(false)}>Cancel</button>
-            <button className="btn btn-danger" onClick={async () => { if (!(await deleteIssue(i))) return setConfirmDelete(false); toast(`Deleted ${i.key}`); onClose ? onClose() : navigate(space ? spaceUrl(space.key) : "/"); }}>Delete</button>
+            <button className="btn btn-danger" onClick={async () => { if (!(await deleteIssue(i))) return setConfirmDelete(false); toast(`Deleted ${i.key}`); onClose ? onClose() : navigate(tr ? trackerUrl(tr.key) : "/"); }}>Delete</button>
           </div>
         </Modal>
       )}
     </DetailLayout>
   );
 }
-
-// Status menu: the tracker's states, then its first done state with each other resolution ("Won't do").
-function statusOptions(tr: Tracker) {
-  const done = tr.states.find((s) => s.category === "done");
-  const lozenge = (status: string, resolution?: string) => <StatusLozenge issue={{ tracker: tr.id, status, resolution, done: stateOf(tr, status)?.category === "done" }} />;
-  return [
-    ...tr.states.map((s) => ({ value: s.code, label: s.name, icon: lozenge(s.code, s.category === "done" ? tr.resolutions[0]?.code : undefined) })),
-    ...(done ? tr.resolutions.slice(1).map((r) => ({ value: `${done.code}:${r.code}`, label: r.name, hint: done.name, icon: lozenge(done.code, r.code) })) : []),
-  ];
-}
-const statusValue = (i: Issue, tr: Tracker) => (i.done && i.resolution && i.resolution !== tr.resolutions[0]?.code ? `${i.status}:${i.resolution}` : i.status);
 
 /** A custom field's value: a link opens, a date reads as a date, the rest as text. */
 function FieldValue({ type, value }: { type: string; value: string }) {
@@ -333,9 +303,8 @@ function AddChild({ issue }: { issue: Issue }) {
   const epic = issue.type === "epic";
   if (!tr || !spaceKey) return null;
   if (!open) return <button className="btn btn-sm" onClick={() => setOpen(true)}><Icon name="plus" size={12} /> {epic ? "Add child issue" : "Create sub-task"}</button>;
-  const backlog = backlogState(tr) ?? startState(tr);
-  const fields: Partial<Issue> = epic ? { parent: issue.id, status: backlog }
-    : { parent: issue.id, ...(tr.types.some((t) => t.code === "subtask") ? { type: "subtask" } : {}), sprint: issue.sprint, status: issue.sprint || issue.status !== backlog ? startState(tr) : backlog };
+  const fields: Partial<Issue> = epic ? { parent: issue.id }
+    : { parent: issue.id, ...(tr.types.some((t) => t.code === "subtask") ? { type: "subtask" } : {}) };
   return (
     <input autoFocus className="input" placeholder={`${epic ? "Child issue" : "Sub-task"} summary, ↵ to create`} value={v} readOnly={busy} onChange={(e) => setV(e.target.value)} onBlur={() => !v && setOpen(false)}
       onKeyDown={async (e) => {
@@ -351,10 +320,10 @@ function AddChild({ issue }: { issue: Issue }) {
 }
 
 function LinkIssue({ issue }: { issue: Issue }) {
-  const data = useStore((s) => s.data[issue.space]);
+  const data = useStore((s) => spaceData(s, issue.space));
   const [type, setType] = useState<IssueLink["type"]>("relates to");
   const [open, setOpen] = useState(false);
-  const options = data ? [...data.issues.values()].filter((x) => x.id !== issue.id).sort((a, b) => b.rank - a.rank).map((x) => ({ value: x.id, label: x.summary, hint: x.key, icon: <TypeIcon type={x.type} tracker={x.tracker} /> })) : [];
+  const options = data ? [...data.issues.values()].filter((x) => x.id !== issue.id).sort((a, b) => b.updated.localeCompare(a.updated)).map((x) => ({ value: x.id, label: x.summary, hint: x.key, icon: <TypeIcon type={x.type} tracker={x.tracker} /> })) : [];
   // The link type only shows once you start linking: "This issue [blocks ▾] [Choose an issue]".
   if (!open) return <button className="btn btn-sm" onClick={() => setOpen(true)}><Icon name="link" size={12} /> Link issue</button>;
   return (

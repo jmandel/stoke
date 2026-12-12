@@ -306,8 +306,9 @@ if (typeof window !== "undefined") {
 export const liveDebug = () => ({ status, space: slots.space.id, object: slots.object.id, presence: slots.presence.id, doc: slots.doc.id, kind: slots.kind.id, lastEventId });
 
 /**
- * A page's live data: watch `space` and/or `object`, call `onChange` for notices about them (not
- * for this tab's own writes), and while the stream is down call `fallback` every `pollMs`.
+ * A page's live data: watch `space` (a space key, or several joined by commas: a tracker's spaces)
+ * and/or `object`, call `onChange` for notices about them (not for this tab's own writes), and while
+ * the stream is down call `fallback` every `pollMs`.
  */
 export function useLive(spec: { space?: string; object?: string }, onChange: (n: Notice) => void, fallback?: () => void, pollMs = 7000) {
   const cb = useRef(onChange);
@@ -317,7 +318,7 @@ export function useLive(spec: { space?: string; object?: string }, onChange: (n:
   const st = useLiveStatus();
   useEffect(() => {
     const offs: (() => void)[] = [];
-    if (spec.space) offs.push(watchSpace(spec.space));
+    if (spec.space) for (const key of spec.space.split(",")) offs.push(watchSpace(key));
     if (spec.object) offs.push(watchObject(spec.object));
     offs.push(onNotice((n) => {
       if (n.own) return;

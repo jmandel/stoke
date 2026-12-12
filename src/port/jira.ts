@@ -8,9 +8,14 @@
 //   [text|https://x]     -> [text](https://x)
 //   [~username]          -> @<the account the username was mirrored as>
 
+import { rewriteMarkdownLinks, type LinkOutcome, type LinkResolver } from "./links";
+
 export interface JiraMarkupContext {
   /** A Jira username -> the @handle to write (the mirrored account's id). */
   user?: (username: string) => string | undefined;
+  /** Links to ported Confluence pages and mirrored issues point inside Stoke (src/port/links.ts). */
+  links?: LinkResolver;
+  outcome?: (o: LinkOutcome) => void;
 }
 
 export function jiraToMarkdown(src: string | null | undefined, ctx: JiraMarkupContext = {}): string {
@@ -25,7 +30,8 @@ export function jiraToMarkdown(src: string | null | undefined, ctx: JiraMarkupCo
     if (nf) { out.push(`\n\`\`\`\n${nf[1].replace(/^\n|\n$/g, "")}\n\`\`\`\n`); continue; }
     out.push(prose(b, ctx));
   }
-  return out.join("").replace(/\n{3,}/g, "\n\n").trim();
+  const md = out.join("").replace(/\n{3,}/g, "\n\n").trim();
+  return ctx.links ? rewriteMarkdownLinks(md, ctx.links, ctx.outcome) : md;
 }
 
 function prose(s: string, ctx: JiraMarkupContext): string {

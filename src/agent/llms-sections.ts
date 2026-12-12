@@ -8,6 +8,7 @@ export const LLMS_SECTIONS = {
   mapping: "How the workspace maps onto FHIR",
   "write-rules": "Write rules (the proxy)",
   issues: "Issues: reading and updating Tasks",
+  workflows: "Workflows: transitions, their forms, $populate, $transition, $create",
   comments: "Comments",
   images: "Images: uploading and referencing them in Markdown",
   links: "Links",

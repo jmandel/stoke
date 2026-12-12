@@ -23,12 +23,13 @@ export const EXT_AGENT = {
 /** Provenance.agent: how the proxy established who the agent is (auth-method code). */
 export const EXT_AUTH_METHOD = `${NS}/StructureDefinition/auth-method`;
 export const CS_AUTH_METHOD = `${NS}/CodeSystem/auth-method`;
-export type AuthMethod = "picked" | "github" | "token" | "anonymous";
+export type AuthMethod = "picked" | "github" | "token" | "anonymous" | "import";
 export const AUTH_METHODS: { code: AuthMethod; display: string; definition: string }[] = [
   { code: "picked", display: "Picked account (unverified)", definition: "The request named an account with X-Stoke-Acting-As. Anyone may act as any account, so this is a claim, not a verified identity." },
   { code: "github", display: "GitHub sign-in", definition: "A GitHub sign-in session established the account." },
   { code: "token", display: "Agent token", definition: "An agent token (Authorization: Bearer jft_…) acting for its owner, within its scope." },
   { code: "anonymous", display: "Anonymous", definition: "No account: a submitted response to a public form." },
+  { code: "import", display: "Importer", definition: "The server-side import credential (STOKE_IMPORT_SECRET), replaying another system's history (HL7 Jira) as the person who made each change, at the time they made it. Refused for everyone else." },
 ];
 export const authMethodExtension = (m: AuthMethod) => {
   const x = AUTH_METHODS.find((a) => a.code === m)!;

@@ -22,7 +22,7 @@
 //  - The issue-counter StructureDefinition and the workflow-column CodeSystem and ValueSet are deleted.
 // Each changed resource is a PUT with If-Match and a Provenance, 25 to a transaction. Compared by content:
 // re-running changes nothing.
-import { CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, STOKE_WORKFLOW, SYS_ISSUE_KEY, SYS_SPACE_KEY, trackerToBasic, type Tracker } from "../src/model";
+import { CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, PROFILE_TRACKER, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY } from "../src/model";
 import { CS_WIKI, EXT_PAGE, compositionToPage, fhirSections, markdownToSections, sectionsToMarkdown, withNarrative } from "../src/wiki/model";
 import { pageStamper } from "../src/blocks/stamp";
 
@@ -32,6 +32,34 @@ const DRY = args.includes("--dry-run");
 if (!HAPI || HAPI.startsWith("--")) { console.error("usage: bun scripts/migrate-trackers.ts <hapi-base> [--dry-run]"); process.exit(2); }
 if (/\.exe\.xyz/.test(HAPI)) throw new Error("Give HAPI itself (e.g. http://localhost:8080/fhir), not the public proxy");
 const ME = "scripts/migrate-trackers.ts";
+// This migration predates shared workflows (scripts/migrate-workflows.ts, run after it): it writes each
+// tracker with its own copy of Stoke's workflow, as trackers were then.
+const LEGACY = {
+  state: `${NS}/StructureDefinition/tracker-state`, resolution: `${NS}/StructureDefinition/tracker-resolution`, type: `${NS}/StructureDefinition/tracker-type`,
+  states: [
+    { code: "backlog", name: "Backlog", category: "new", taskStatus: "draft" },
+    { code: "todo", name: "To Do", category: "new", taskStatus: "ready", column: "To Do" },
+    { code: "inprogress", name: "In Progress", category: "indeterminate", taskStatus: "in-progress", column: "In Progress" },
+    { code: "review", name: "In Review", category: "indeterminate", taskStatus: "in-progress", column: "In Review" },
+    { code: "done", name: "Done", category: "done", taskStatus: "completed", column: "Done" },
+  ] as { code: string; name: string; category: string; taskStatus: string; column?: string }[],
+  resolutions: [
+    { code: "done", name: "Done", taskStatus: "completed" }, { code: "wontdo", name: "Won't do", taskStatus: "cancelled" },
+    { code: "duplicate", name: "Duplicate", taskStatus: "cancelled" }, { code: "cannotreproduce", name: "Cannot reproduce", taskStatus: "cancelled" },
+  ],
+  types: [["epic", "Epic"], ["story", "Story"], ["task", "Task"], ["bug", "Bug"], ["improvement", "Improvement"], ["subtask", "Sub-task"], ["decision", "Decision"], ["fill-form", "Form request"]],
+};
+interface Tracker { id: string; key: string; name: string; counter: number; states: typeof LEGACY.states; resolutions: typeof LEGACY.resolutions }
+const trackerToBasic = (t: Tracker) => ({
+  resourceType: "Basic", id: t.id, meta: { profile: [PROFILE_TRACKER] }, identifier: [{ system: SYS_TRACKER_KEY, value: t.key }],
+  code: { coding: [{ system: CS_KIND, code: "tracker" }], text: t.name },
+  extension: [
+    { url: EXT.trackerCounter, valueInteger: t.counter },
+    ...LEGACY.states.map((s) => ({ url: LEGACY.state, extension: [{ url: "code", valueCode: s.code }, { url: "name", valueString: s.name }, { url: "category", valueCode: s.category }, { url: "taskStatus", valueCode: s.taskStatus }, ...(s.column ? [{ url: "column", valueString: s.column }] : [])] })),
+    ...LEGACY.resolutions.map((r) => ({ url: LEGACY.resolution, extension: [{ url: "code", valueCode: r.code }, { url: "name", valueString: r.name }, { url: "taskStatus", valueCode: r.taskStatus }] })),
+    ...LEGACY.types.map(([code, name]) => ({ url: LEGACY.type, extension: [{ url: "code", valueCode: code }, { url: "name", valueString: name }, ...(code === "fill-form" ? [{ url: "pickable", valueBoolean: false }] : [])] })),
+  ],
+});
 const OLD = { issueCounter: `${NS}/StructureDefinition/issue-counter`, column: `${NS}/CodeSystem/workflow-column` };
 
 async function fhir(method: string, path: string, body?: any, extra: Record<string, string> = {}) {
@@ -90,8 +118,9 @@ for (const [prefix, { space, max }] of prefixes) {
   const old = existing.get(id);
   const oldCounter = (b: any) => ext(b ?? {}, EXT.trackerCounter)?.valueInteger ?? 0;
   const counter = Math.max(max, ext(g ?? {}, OLD.issueCounter)?.valueInteger ?? 0, oldCounter(old));
-  trackers.push({ id, key: prefix, name: old?.code?.text ?? g?.name ?? prefix, counter, readOnly: false, ...STOKE_WORKFLOW });
+  trackers.push({ id, key: prefix, name: old?.code?.text ?? g?.name ?? prefix, counter, states: LEGACY.states, resolutions: LEGACY.resolutions });
 }
+const shared = (b: any) => (b?.extension || []).some((e: any) => e.url === EXT.trackerWorkflow);
 const trackerByPrefix = new Map(trackers.map((t) => [t.key, t]));
 
 const writes: { resource: any; current?: any; why: string }[] = [];
@@ -99,6 +128,7 @@ for (const tr of trackers) {
   const next = trackerToBasic(tr);
   const cur = existing.get(tr.id);
   if (cur && same(next, cur)) continue;
+  if (shared(cur)) continue; // already on a shared workflow (migrate-workflows.ts ran): nothing to do here
   writes.push({ resource: next, current: cur, why: cur ? `tracker ${tr.key}: counter ${tr.counter}` : `new tracker ${tr.key} (counter ${tr.counter})` });
 }
 
@@ -122,6 +152,7 @@ const COLUMN_OF_STATUS: Record<string, string> = { draft: "backlog", ready: "tod
 let unknownSpace = 0;
 for (const t of tasks) {
   const key = keyOf(t), tr = trackerByPrefix.get(prefixOf(key, t))!;
+  if (shared(existing.get(tr.id))) continue;
   const spaceKey = spaceOfTask(t);
   const g = spaceKey ? groupByKey.get(spaceKey) : undefined;
   if (!g) { unknownSpace++; console.warn(`  ${key}: no space ${spaceKey ?? "(none)"}; left as it is`); continue; }
