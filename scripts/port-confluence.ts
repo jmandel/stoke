@@ -76,12 +76,7 @@ const exportedPages: any[] = readDir("pages").map((f) => load(`pages/${f}`)).sor
 // restrictions.read.restrictions.user,restrictions.read.restrictions.group and the same under
 // ancestors.). Without that the port refuses to run. Only the excluded page ids and their count are
 // recorded (restricted-pages.json next to the report), never their content.
-const readRestricted = (x: any): boolean | undefined => {
-  const r = x?.restrictions?.read?.restrictions;
-  if (!r) return undefined;
-  const n = (v: any) => (Array.isArray(v) ? v.length : v?.results?.length ?? v?.size ?? 0);
-  return n(r.user) + n(r.group) > 0;
-};
+import {readRestricted} from "../src/port/restrictions";
 const exportedById = new Map(exportedPages.map((p) => [p.id, p]));
 const unknown = exportedPages.filter((p) => readRestricted(p) === undefined || (p.ancestors ?? []).some((a: any) => readRestricted(a) === undefined && readRestricted(exportedById.get(a.id)) === undefined));
 if (unknown.length && !args.includes("--dry-run")) {
@@ -485,6 +480,14 @@ async function plan(rs: any[]) {
       }
       if (cur && r.resourceType === "Composition" && (eventPageOf(cur) || eventRefs.has("Composition/" + r.id))) {
         r = withWikiPlacement(cur, r);
+      }
+      // The wiki export has no authority over separately linked accounts.
+      if (cur && r.resourceType === "Practitioner" &&
+          r.identifier?.some((id:any)=>id.system===CONFLUENCE+"/user-key" &&
+            cur.identifier?.some((old:any)=>old.system===id.system && old.value===id.value))) {
+        const linked = cur.extension?.filter((e:any)=>e.url===EXT.githubLogin) ?? [];
+        if (linked.length) r.extension = [...(r.extension ?? []), ...linked];
+        if (cur.photo?.length && (!r.photo?.length || linked.length)) r.photo=cur.photo;
       }
       if (cur && r.resourceType === "Binary") { t.unchanged++; continue; } // images are immutable
       // A space keeps what others gave it: the trackers it uses (a Jira mirror adds its tracker) and its members.

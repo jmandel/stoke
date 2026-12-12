@@ -162,7 +162,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   // at the outer table, before inline conversion or nested tables flatten them.
   type Extra = { label: string; markdown: string };
   let extras: Extra[] | undefined;
-  let listNumber = 0, tableNumber = 0, taskNumber = 0;
+  let listNumber = 0, tableNumber = 0;
   function afterTable(label: string, markdown = "") {
     const slot = { label, markdown };
     extras!.push(slot);
@@ -461,7 +461,9 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
       if (!parts.length) parts.push("");
       const pad = " ".repeat(marker.length);
       const [first, ...rest] = parts;
-      let s = marker + indent(first, pad).slice(pad.length);
+      // A task list wrapped in a list item already supplies its own marker.
+      // A second bullet before the checkbox would turn it into literal text.
+      let s = /^- \[[ x]\] /.test(first) ? first : marker + indent(first, pad).slice(pad.length);
       for (const r of rest) s += (/^(\s*)([-*+]|\d+\.) /.test(r) ? "\n" : "\n\n") + indent(r, pad);
       return s;
     }).join("\n") + (depth === 0 && hoisted.length ? `\n\n${hoisted.splice(0).join("\n\n")}` : "");
@@ -475,13 +477,11 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
       inTask--;
       const [first = "", ...rest] = parts;
       const owner = /@[A-Za-z0-9]/.test(first);
+      if (inCell) note("task:in-table-cell", "approximate", "Checkbox retained in its original cell");
       note(owner ? "task:action-item" : "task:checkbox", "exact");
       return `- [${done ? "x" : " "}] ${first.replace(/\n/g, " ")}${rest.length ? "\n" + indent(rest.join("\n\n"), "  ") : ""}`;
     }).join("\n");
-    if (!tasks || !inCell || !extras) return tasks;
-    note("task:in-table-cell", "approximate", "Checklist follows the table");
-    afterTable("Checklist " + ++taskNumber, tasks);
-    return `See checklist ${taskNumber} below`;
+    return tasks;
   }
 
   // ----- layouts -----
@@ -1100,4 +1100,44 @@ export function shortcutsFromExport(answer: unknown, ctx: { page?: (id: string, 
     if (out.length) break; // the first answer that has links (the link listing, else the sidebar context)
   }
   return out;
+}
+
+// A sanitized field export can preserve the words but lose every cell boundary.
+// Accept layout only for a complete, verbatim field suffix (ignoring whitespace).
+// Never copy link targets, attributes other than spans, or macro metadata.
+export function recoverFieldTable(field: string, storage: string) {
+  const doc = parseDocument(storage, {xmlMode:true,decodeEntities:false}) as unknown as Element;
+  const compact = (s:string) => s.replace(/\s/g,"");
+  const lines = field.trim().split("\n");
+  for (const table of descendants(doc,"table")) {
+    if (descendants(table,"table").length || !descendants(table,"ac:task").length) continue;
+    let text = "";
+    function render(n:ChildNode):string {
+      if (!isEl(n)) {
+        const value = textOf(n);
+        text += value;
+        return value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+      }
+      if (n.name === "ac:task") {
+        const body = child(n,"ac:task-body");
+        const status = child(n,"ac:task-status");
+        const done = status && kidsText(status).trim()==="complete";
+        return `<ac:task><ac:task-status>${done?"complete":"incomplete"}</ac:task-status><ac:task-body>${body ? kids(body).map(render).join("") : ""}</ac:task-body></ac:task>`;
+      }
+      if (n.name === "br") return "<br/>";
+      const body=kids(n).map(render).join("");
+      if (!["table","thead","tbody","tfoot","tr","th","td","p","ac:task-list"].includes(n.name)) return body;
+      const spans = ["colspan","rowspan"].map(key=>{
+        const v=attr(n,key);
+        return v && /^[1-9]\d{0,2}$/.test(v) ? ` ${key}="${v}"` : "";
+      }).join("");
+      return `<${n.name}${spans}>${body}</${n.name}>`;
+    }
+    const markup=render(table);
+    const expected=compact(text);
+    if (!expected || !compact(field).endsWith(expected)) continue;
+    let i=lines.length, length=0;
+    while(i && length<expected.length)length+=compact(lines[--i]).length;
+    if (length===expected.length) return {intro:lines.slice(0,i).join("\n"),table:convertStorage(markup).markdown.trim()};
+  }
 }

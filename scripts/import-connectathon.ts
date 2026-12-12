@@ -30,6 +30,9 @@ import { propSchema } from "../src/blocks/properties";
 import { pageComposition } from "../src/wiki/model";
 import { stampNarrative } from "../src/narrative";
 import { assertNoCredentials, eventFromSource, smartImagingTrack, trackFromSource, trackName } from "../src/connectathon/source";
+import { readRestricted } from "../src/port/restrictions";
+import { recoverFieldTable } from "../src/port/confluence";
+import { textToMarkdown } from "../src/connectathon/text";
 import { exampleParticipation } from "../src/connectathon/examples";
 
 // ---------- arguments ----------
@@ -46,6 +49,7 @@ function findData(): string {
   throw new Error("data/connectathon not found; pass --data <dir>");
 }
 const DATA = findData();
+const layouts = args.find(arg=>arg.startsWith("--layout-dir="))?.slice("--layout-dir=".length);
 const load = (f: string) => JSON.parse(readFileSync(join(DATA, f), "utf8"));
 const eventJson = load("event.json"), tracksJson = load("tracks.json"), templates = load("templates.json");
 const IMPORTED = tracksJson.importedAt ?? eventJson.importedAt ?? "2026-12-11";
@@ -196,6 +200,22 @@ for (const x of tracksJson.tracks) {
   assertNoCredentials(x, `track ${x.confluencePageId}`);
   const id = "cf-"+x.confluencePageId;
   const t = trackFromSource(x, templates);
+  if (layouts && /^\d+$/.test(x.confluencePageId) && existsSync(join(layouts,x.confluencePageId+".json"))) {
+    const original=JSON.parse(readFileSync(join(layouts,x.confluencePageId+".json"),"utf8"));
+    if (original.space?.key!=="FHIR" || String(original.id)!==String(x.confluencePageId) ||
+        !Array.isArray(original.ancestors) || [original,...original.ancestors].some(node=>readRestricted(node)!==false))
+      throw Error("Cannot verify unrestricted source layout for "+id);
+    const storage=original.body?.storage?.value;
+    if (storage?.includes("<ac:task-list")) {
+      for(const field of t.otherSections){
+        const flat=field.heading && x.otherSections?.[field.heading];
+        if(typeof flat!=="string" || !flat.trim()) continue;
+        const restored=recoverFieldTable(flat,storage);
+        if(restored) field.text=[textToMarkdown(restored.intro),restored.table].filter(Boolean).join("\n\n");
+      }
+      assertNoCredentials(t, "recovered layout "+id);
+    }
+  }
   const src0 = { url: x.url, pageId: x.confluencePageId };
   const leads = t.leads.filter((l) => l.name.trim()).map((l) => practitionerFor(l, trackName(t.title), src0));
   const s0 = { url: x.url, pageId: x.confluencePageId, title: x.title, lastEditedBy: x.lastEditedBy, lastEdited: x.lastEditedAt };

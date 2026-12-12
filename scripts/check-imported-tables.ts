@@ -9,7 +9,7 @@ if (report.base.replace(/\/$/, "") !== demoBase || report.dryRun)
   throw Error("Use a written port report from the selected demo");
 const pages = report.perPage.filter((p: any) => /table:nested|task:in-table-cell/.test(p.notes));
 let tables = 0,
-  checklists = 0,
+  cellCheckboxes = 0,
   boxes = 0,
   assignedOnPages = 0;
 const failures: string[] = [];
@@ -37,16 +37,15 @@ for (let start = 0; start < pages.length; start += 25) {
     const nested = count("table:nested"),
       tasks = count("task:in-table-cell");
     const tablesInPage = [...md.matchAll(/^\*\*Table (\d+)\*\*\s*\n\s*\|.*\|\n\|(?: --- \|)+/gm)];
-    const tasksInPage = [...md.matchAll(/^\*\*Checklist (\d+)\*\*\s*\n\s*- \[[ x]\]/gm)];
+    const tasksInPage = checklistItems(md, () => undefined).filter((item) => item.column != null);
     if (
       tablesInPage.length !== nested ||
-      tasksInPage.length !== tasks ||
-      tablesInPage.some((m) => !md.includes("See table " + m[1] + " below")) ||
-      tasksInPage.some((m) => !md.includes("See checklist " + m[1] + " below"))
+      tasksInPage.length < tasks ||
+      tablesInPage.some((m) => !md.includes("See table " + m[1] + " below"))
     )
       failures.push(id);
     tables += tablesInPage.length;
-    checklists += tasksInPage.length;
+    cellCheckboxes += tasksInPage.length;
     boxes += checklistItems(md, () => undefined).length;
     assignedOnPages += actionsOf(resource).filter((i) => i.owner).length;
   }
@@ -54,10 +53,10 @@ for (let start = 0; start < pages.length; start += 25) {
 console.log({
   pages: pages.length,
   tables,
-  checklists,
+  cellCheckboxes,
   boxes,
   assignedOnPages,
   failures: failures.length,
   examples: failures.slice(0, 6),
 });
-if (failures.length || !tables || !checklists) process.exitCode = 1;
+if (failures.length || !tables || !cellCheckboxes) process.exitCode = 1;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { convertStorage, labelsToProperties, pageGrade, cleanKey, votesFromView, shortcutsFromExport, type ConvertContext } from "./confluence";
+import { recoverFieldTable, convertStorage, labelsToProperties, pageGrade, cleanKey, votesFromView, shortcutsFromExport, type ConvertContext } from "./confluence";
 import { markdownToSections } from "../wiki/model";
 import { propLines } from "../blocks/properties";
 import { embedsOf, transclusionsOf, pageLinksOf, mentionsOf } from "../blocks/model";
@@ -106,11 +106,11 @@ describe("tables", () => {
   test("child tables and assigned checklists stay usable in reading order", () => {
     const task = '<ac:task-list><ac:task><ac:task-status>complete</ac:task-status><ac:task-body><ac:link><ri:user ri:userkey="k-josh" /></ac:link> send notes <time datetime="2027-01-07" /></ac:task-body></ac:task></ac:task-list>';
     const grid = (body: string) => `<table><tr><th>Topic</th><th>Notes</th></tr><tr><td>Review</td><td>${body}</td></tr></table>`;
-    const text = md(grid(grid(grid("a|b") + task)) + grid(task));
+    const text = md(grid(grid(grid("a|b") + task)) + grid("<ul><li>" + task + "</li></ul>"));
     expect(text).toContain("| Review | See table 1 below |");
-    expect(text).toContain("See table 2 below<br>See checklist 1 below");
+    expect(text).toContain("See table 2 below<br>☑ @jmandel send notes by 2027-01-07");
     expect(text).toContain("| Review | a\\|b |");
-    expect(text.match(/\*\*(?:Table|Checklist) \d\*\*/g)).toEqual(["**Table 1**", "**Table 2**", "**Checklist 1**", "**Checklist 2**"]);
+    expect(text.match(/\*\*(?:Table|Checklist) \d\*\*/g)).toEqual(["**Table 1**", "**Table 2**"]);
     const items = actionItems(text, h => h === "jmandel" ? "gh-jmandel" : undefined);
     expect(items).toHaveLength(2);
     for (const item of items) expect(item).toMatchObject({owner:"gh-jmandel",done:true,due:"2027-01-07"});
@@ -364,4 +364,10 @@ describe("space shortcuts", () => {
     expect(shortcutsFromExport({ a: { error: "x" }, b: { quickLinks: [{ title: "Zulip", url: "https://chat.fhir.org" }] } }, ctxS)).toEqual([{ title: "Zulip", url: "https://chat.fhir.org" }]);
     expect(shortcutsFromExport({ a: { error: "x" } }, ctxS)).toEqual([]);
   });
+});
+
+test("recover only matching grid text from a sanitized field, without attributes or task metadata", () => {
+  const body = '<table><tr><th>A</th><th>B</th></tr><tr><td><a href="private-target">Entry</a></td><td><ac:task-list><ac:task><ac:task-id>hidden</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>Check</ac:task-body></ac:task></ac:task-list></td></tr></table>';
+  expect(recoverFieldTable("Intro\nA B\nEntry Check",body)).toEqual({intro:"Intro",table:"| A | B |\n| --- | --- |\n| Entry | ☑ Check |"});
+  expect(recoverFieldTable("Intro\nA B\n[redacted] Check",body)).toBeUndefined();
 });

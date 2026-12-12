@@ -78,7 +78,7 @@ case "${1:-}" in
     bun scripts/conformance.ts "$hapi"
     bun scripts/migrate-workflows.ts "$hapi"
     bun scripts/conformance.ts "$hapi" --workflows-only
-    bun scripts/import-connectathon.ts "$hapi" --data "$event"
+    bun scripts/import-connectathon.ts "$hapi" --data "$event" --layout-dir="$out/port/pages"
     bun scripts/port-confluence.ts "$hapi" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages.json"
     bun scripts/mirror-jira.ts "$hapi" --db "$data/jira/jira.db" --projects FHIR,HTA,UP,PSS --mode bulk
     bun scripts/link-pss.ts "$data/jira/jira.db"
