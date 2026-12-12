@@ -13,6 +13,8 @@ Design: docs/ux-audit.md (audit, proposal, what was built), docs/workspace-desig
 | OR queries paged by the proxy (`Task/$or`), HAPI-3069 fixed | done; test over 9,000 matches |
 | `involves` on Task (stamped `issue-involved`) and Composition; "updated" is Task.lastModified | done; backfill run on test HAPI and stoke-port |
 | Person pages (`/people/<id>`); mentions and names link there | done |
+| Lists page inline: every list block shows 10 rows (`limit N` = page size), "Show 10 more · N more", "Show fewer"; `issues` blocks page through the server; `$render` gives `pageSize` | done |
+| Time windows (`updated > -30d`, h/d/w/m/y, `today`) on every kind's date fields (forms gained `updated`); autocomplete, help and llms-full from one list (`DATE_WINDOWS`); the pages column `published by` is now `updated by` | done |
 | `scripts/migrate-lists.ts` (sprints, ported-page slimming, Questionnaire reindex) | done on stoke-port (0 sprints; 1,804 pages slimmed) |
 | Production: deploy; `conformance.ts`; `migrate-lists.ts --dry-run`, then with `--archive`; `backfill-involves.ts --dry-run`, then without; restart. Read-only check (Dec 12): 0 sprints, 16 issues with an inert rank, 3 saved filters (none uses sprint or rank) | open (coordinator) |
 | Open: a mirror re-import that rebuilds Tasks drops `issue-involved` (re-run the backfill after it); the issue page and New issue still load the space's 1,000 newest open issues for parent and label pickers; status counts are one search per state | open |
@@ -64,6 +66,8 @@ Design and results: docs/confluence-port.md. A 552-page slice of confluence.hl7.
 |---|---|
 | Converter (`src/port/confluence.ts`, tests) and importer (`scripts/port-confluence.ts`): stable `cf-` ids, proxy-equivalent stamping, Provenance, a re-run writes nothing, pages edited in Stoke kept | done |
 | `@<account id>` mentions render as links (imported accounts have no login) | done |
+| Recently-updated: `in this space AND updated > -30d`, newest first, `show title, updated by, updated`, `limit <max>` (default 10) | done; migrated on stoke-port |
+| Links point inside Stoke when the target is ported or mirrored (`src/port/links.ts`: Confluence URLs in every form incl. tiny links, Jira browse and JQL URLs); links out show an arrow, legacy HL7 hosts also their name; `migrate-ported-pages.ts` (pages) and `migrate-links.ts` (mirrored issue text) apply it in place | done; migrated on stoke-port |
 | Gaps, ranked in the doc §7: Jira chips and lists; attachments (DocumentReference + storage); tables Markdown can't express; labels as a multi-valued property; page-tree `_elements` for large spaces; old-URL redirects; account claim and names in mentions; read restrictions on export; `[[Page|label]]`; template inference; form plugins; comment threads; blog posts | open |
 | Before any real cut-over: an export from HL7's side (the WAF challenges browser traffic) with `restrictions.read`; decide what restricted pages become | open |
 
