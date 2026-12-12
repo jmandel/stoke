@@ -477,12 +477,18 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   function layoutSection(sec: Element): string[] {
     const type = attr(sec, "ac:type") ?? "";
     const cells = kidEls(sec, "ac:layout-cell");
-    return columns(cells.map((c) => () => flow(kids(c))), type === "two_left_sidebar" ? 1 : 0, /equal/.test(type), `layout ${type || "section"}`);
+    return columns(cells.map((c) => () => flow(kids(c))), type === "two_left_sidebar" ? 1 : 0, /equal/.test(type), `layout ${type || "section"}`, cells.map(panelsOnly));
   }
+  /** A cell holding only panels and callouts (and blank space): decoration, whatever the panels hold. */
+  const PANELS = new Set(["panel", "info", "tip", "note", "warning"]);
+  const panelsOnly = (c: Element) => {
+    const ks = kids(c).filter((n) => !((n as any).type === "text" && !kidsText(n as any).trim()) && (n as any).type !== "comment");
+    return ks.length > 0 && ks.every((n) => isEl(n) && (n.name === "ac:structured-macro" || n.name === "ac:macro") && PANELS.has(attr(n, "ac:name") ?? ""));
+  };
   /** A block that only decorates: a panel or callout, or a line of links, buttons or images. */
   const decorative = (b: string) => /^>/.test(b) || !b.replace(/!?\[[^\]]*\]\([^)]*\)|\[\[[^\]]*\]\]|https?:\/\/\S+|\*\*|[\s·|,•-]/g, "");
   /** Columns (each converted when called): the main one stays, the others are queued as aside sections. */
-  function columns(cols: (() => string[])[], mainAt: number, equal: boolean, what: string): string[] {
+  function columns(cols: (() => string[])[], mainAt: number, equal: boolean, what: string, panelCols: boolean[] = []): string[] {
     if (cols.length < 2 || inCell || inLayout) {
       if (cols.length > 1) note("layout:columns-nested", "approximate", `${what}: ${cols.length} columns in order (inside ${inCell ? "a table cell" : "another layout"})`);
       inLayout++;
@@ -493,7 +499,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     try { parts = cols.map((c) => c()); } finally { inLayout--; }
     const filled = parts.filter((x) => x.length);
     if (filled.length < 2) return parts.flat();
-    if (equal && filled.every((x) => x.every(decorative))) { note("layout:decorative", "approximate", `${what}: ${parts.length} columns of buttons, links or panels, in order`); return parts.flat(); }
+    if (equal && parts.every((x, i) => !x.length || panelCols[i] || x.every(decorative))) { note("layout:decorative", "approximate", `${what}: ${parts.length} columns of buttons, links or panels, in order`); return parts.flat(); }
     const at = parts.length > 2 ? 0 : Math.min(mainAt, parts.length - 1);
     const side = parts.filter((x, i) => i !== at && x.length);
     note("layout:columns", parts.length > 2 ? "approximate" : "exact", parts.length > 2 ? `${what}: ${parts.length} columns; the first in the page, the others in the side column` : what);
@@ -576,9 +582,14 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
         if (inCell) return [inlineCode(body)];
         return [...(title ? [`**${escapeText(title)}**`] : []), fence(body, lang === "none" ? "" : lang)];
       }
-      case "info": case "tip": case "note": case "warning": case "panel": {
-        const kind = { info: "NOTE", tip: "TIP", note: "WARNING", warning: "CAUTION", panel: "" }[name]!;
-        note(`macro:${name}`, name === "panel" ? "approximate" : "exact");
+      case "panel": {
+        // Visual grouping, not a quotation: its title as a bold line, then its content, inline (no quote, so nesting adds no bars).
+        note("macro:panel", "approximate", "the box is not drawn");
+        return [...(title && !inCell ? [`**${escapeText(title)}**`] : []), ...rich(m)];
+      }
+      case "info": case "tip": case "note": case "warning": {
+        const kind = { info: "NOTE", tip: "TIP", note: "WARNING", warning: "CAUTION" }[name]!;
+        note(`macro:${name}`, "exact");
         const body = rich(m);
         const head = kind ? [`[!${kind}]`] : [];
         if (title) head.push(`**${escapeText(title)}**`);
@@ -863,11 +874,12 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     const type = attr(node, "type") ?? "";
     if (node && type === "panel") {
       const pt = kidEls(node, "ac:adf-attribute").find((a) => attr(a, "key") === "panel-type");
-      const kind = { info: "NOTE", note: "IMPORTANT", tip: "TIP", warning: "WARNING", error: "CAUTION", success: "TIP" }[(pt ? kidsText(pt).trim() : "info")] ?? "NOTE";
+      const kind = ({ info: "NOTE", note: "IMPORTANT", tip: "TIP", warning: "WARNING", error: "CAUTION", success: "TIP" } as Record<string, string>)[pt ? kidsText(pt).trim() : ""];
       const content = child(node, "ac:adf-content");
       note("adf:panel", "exact");
       const body = content ? flow(kids(content)) : [];
-      return inCell ? body : [quote([`[!${kind}]`, ...body].join("\n\n"))];
+      // A typed panel is a callout; an untyped one only groups (inline, no quote).
+      return inCell || !kind ? body : [quote([`[!${kind}]`, ...body].join("\n\n"))];
     }
     if (node && type === "decision-list") {
       note("adf:decision-list", "approximate");

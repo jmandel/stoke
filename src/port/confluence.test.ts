@@ -158,13 +158,18 @@ describe("macros", () => {
     expect(transclusionsOf(out).map((t) => t.ref)).toEqual(["Antitrust statement", "Track A"]);
     expect(notes(inc("include", "Nowhere")).find((n) => n.what === "macro:include")).toMatchObject({ what: "macro:include", grade: "lossy" });
   });
-  test("info / tip / note / warning / panel -> callouts", () => {
+  test("info / tip / note / warning -> callouts; a panel is its title and content, never a quote", () => {
     expect(md(macro("info", { title: "Heads up" }, "<p>Read this</p>"))).toBe("> [!NOTE]\n> **Heads up**\n>\n> Read this");
     expect(md(macro("note", {}, "<p>careful</p>"))).toBe("> [!WARNING]\n>\n> careful");
     expect(md(macro("warning", {}, "<p>danger</p>"))).toBe("> [!CAUTION]\n>\n> danger");
-    expect(md(macro("panel", { title: "Box" }, "<p>in a box</p>"))).toBe("> **Box**\n>\n> in a box");
+    expect(md(macro("panel", { title: "Box" }, "<p>in a box</p>"))).toBe("**Box**\n\nin a box");
+    expect(md(macro("panel", {}, "<p>untitled</p>"))).toBe("untitled");
+    // Nested panels (the FHIR-I home's "Links included in Core Spec"): no quote bars at any depth.
+    const nested = md(macro("panel", { title: "FHIR Core Specification" }, macro("panel", { title: "Links included in Core Spec" }, macro("panel", {}, "<p>deep</p>"))));
+    expect(nested).toBe("**FHIR Core Specification**\n\n**Links included in Core Spec**\n\ndeep");
+    expect(nested).not.toMatch(/^>/m);
     // A live list in a panel follows it (a list inside a quote would be a code block).
-    expect(md(macro("panel", { title: "Recent" }, `<p>${macro("recently-updated", { max: "5" })}</p>`))).toBe("> **Recent**\n\n```pages\nin this space AND updated > -30d\nORDER BY updated DESC\nshow title, updated by, updated\nlimit 5\n```");
+    expect(md(macro("panel", { title: "Recent" }, `<p>${macro("recently-updated", { max: "5" })}</p>`))).toBe("**Recent**\n\n```pages\nin this space AND updated > -30d\nORDER BY updated DESC\nshow title, updated by, updated\nlimit 5\n```");
     expect(md(macro("info", {}, macro("children")))).toBe("```pages\nunder this page\nshow title\n```");
   });
   test("toc dropped (automatic outline); expand shown open", () => {
@@ -181,7 +186,7 @@ describe("macros", () => {
     expect(secs.map((x) => [x.title, x.display])).toEqual([["Top", undefined], ["Side", "aside"]]);
     // The wide cell stays: the right of a left sidebar. A column without a heading gets its bold line, a panel's title, or "More".
     expect(md(`<ac:layout>${section("two_left_sidebar", "<p><strong>Links</strong></p><p>nav</p>", "<p>body</p>")}</ac:layout>`)).toBe("body\n\n## Links {aside}\n\nnav");
-    expect(md(`<ac:layout>${section("two_right_sidebar", "<p>body</p>", macro("panel", { title: "Meetings" }, "<p>Mondays</p>"))}</ac:layout>`)).toBe("body\n\n## Meetings {aside}\n\n> Mondays");
+    expect(md(`<ac:layout>${section("two_right_sidebar", "<p>body</p>", macro("panel", { title: "Meetings" }, "<p>Mondays</p>"))}</ac:layout>`)).toBe("body\n\n## Meetings {aside}\n\nMondays");
     expect(md(`<ac:layout>${section("two_right_sidebar", "<p>body</p>", "<p>side</p>")}</ac:layout>`)).toBe("body\n\n## More {aside}\n\nside");
     // A panel holding only a live list: its title names the section.
     expect(md(`<ac:layout>${section("two_right_sidebar", "<p>body</p>", macro("panel", { title: "Recent" }, `<p>${macro("recently-updated", { max: "3" })}</p>`))}</ac:layout>`)).toBe("body\n\n## Recent {aside}\n\n```pages\nin this space AND updated > -30d\nORDER BY updated DESC\nshow title, updated by, updated\nlimit 3\n```");
