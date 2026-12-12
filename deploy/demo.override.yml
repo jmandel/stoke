@@ -1,0 +1,9 @@
+# Dedicated demonstration. Only the loopback address is published.
+services:
+  db:
+    restart: "no"
+  hapi:
+    restart: "no"
+    ports: !override ["127.0.0.1:8196:8080"]
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms512m -Xmx2400m -XX:MaxMetaspaceSize=384m -XX:ReservedCodeCacheSize=128m -Xss512k"
