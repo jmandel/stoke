@@ -26,8 +26,8 @@ function simulator() {
         continue;
       }
       const old=tasks.get(t.id);
-      if (old) expect(w.ifMatch).toBe('W/"'+old.meta.versionId+'"');
-      else { expect(w.creating).toBe(true); t.identifier=[{...r.def.raw.identifier[0],value:"BALLOT-"+(++issued)}]; }
+      if (old) expect("ifMatch" in w && w.ifMatch).toBe('W/"'+old.meta.versionId+'"');
+      else { expect("creating" in w && w.creating).toBe(true); t.identifier=[{...r.def.raw.identifier[0],value:"BALLOT-"+(++issued)}]; }
       t.meta={versionId:String(1+Number(old?.meta.versionId||0))};
       expect(ballotProtected(t)).toBe(true);
       tasks.set(t.id,t);
