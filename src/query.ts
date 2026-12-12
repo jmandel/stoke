@@ -176,6 +176,33 @@ export function pushNot(n: Node, neg = false): Node {
   }
   return { kind: neg ? (n.kind === "and" ? "or" : "and") : n.kind, items: n.items.map((x) => pushNot(x, neg)) };
 }
+// A FHIR token or reference search accepts a comma-separated list. Preserve
+// the author's expression in the editor and fold only equivalent positive tests.
+const listFields = new Set(["status","resolution","type","issuetype","tracker","space","label","labels","priority","assignee","reporter","key"]);
+function combineChoices(n:Node):Node {
+  if(n.kind!=="and" && n.kind!=="or")return n;
+  const items=n.items.map(combineChoices);
+  const first=items[0];
+  if(n.kind==="or" && first?.kind==="clause" && listFields.has(first.field) &&
+    items.every((x):x is Clause=>x.kind==="clause" && x.field===first.field && (x.op==="="||x.op==="in"))){
+    return {...first,op:"in",values:[...new Set(items.flatMap(x=>x.values))]};
+  }
+  return {...n,items};
+}
+
+// Decide on the _filter fallback before materializing the Cartesian product.
+// This also runs on the main thread while editing the query.
+function branchCount(n:Node):number {
+  if(n.kind!=="and"&&n.kind!=="or")return 1;
+  let total=n.kind==="and"?1:0;
+  for(const child of n.items){
+    const count=branchCount(child);
+    total=n.kind==="and"?total*count:total+count;
+    if(total>MAX_BRANCHES)break;
+  }
+  return total;
+}
+
 /** The query as an OR of AND-only branches (disjunctive normal form). */
 function branchesOf(n: Node): Clause[][] {
   if (n.kind === "clause") return [[n]];
@@ -366,8 +393,8 @@ export function compileQuery(src: string, ctx: QueryContext): Compiled {
   const qs = (params: [string, string][], filter?: string) =>
     `Task?${[...params.map(([k, v]) => `${k}=${enc(v)}`), ...(filter ? [`_filter=${encodeURIComponent(filter)}`] : []), `_sort=${sort}`].join("&")}`;
   if (!root) return { query: qs([]), usesFilter: false, sort };
-  const tree = pushNot(root);
-  const branches = branchesOf(tree);
+  const tree = combineChoices(pushNot(root));
+  const branches = branchCount(tree) <= MAX_BRANCHES ? branchesOf(tree) : [];
   const plain = (b: Clause[]) => b.flatMap((c) => compileClause(c, ctx).params);
   if (branches.length === 1) return { query: qs(plain(branches[0])), usesFilter: false, sort };
 
@@ -392,7 +419,7 @@ export function compileQuery(src: string, ctx: QueryContext): Compiled {
     const filter = complex.map((n) => render(n, complex.length === 1)).join(" and ");
     return { query: qs(params, filter), usesFilter: true, filter, sort };
   };
-  if (branches.length > MAX_BRANCHES) return filterQuery();
+  if (!branches.length) return filterQuery();
   const queries = [...new Set(branches.map((b) => `Task?${plain(b).map(([k, v]) => `${k}=${enc(v)}`).join("&")}`))];
   let fallback: string | undefined;
   try { fallback = filterQuery().query; } catch { /* no _filter form; the merge has to fit */ }

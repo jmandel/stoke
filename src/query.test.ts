@@ -78,3 +78,14 @@ test("field presence scopes the token to a single custom field's system", () => 
   expect(compileQuery("workgroup is empty OR workgroup = CDS", ctx).branches?.map(dec))
     .toEqual([`Task?field:not=${token}`, `Task?field=${token}cds`]);
 });
+
+test("positive status alternatives become one native search without changing NOT or mixed operators",()=>{
+  const native=compileQuery('tracker = FHIR AND status in (Triaged, Published)',ctx);
+  expect(compileQuery('tracker = FHIR AND (status = Triaged OR status in (Published, Triaged))',ctx)).toEqual(native);
+  expect(compileQuery('status != Triaged OR status = Published',ctx).branches).toHaveLength(2);
+  expect(compileQuery('NOT (status = Triaged OR status = Published)',ctx).query).toContain("business-status:not=");
+});
+test("fall back before expanding a billion combinations during editing",()=>{
+  const q=Array.from({length:30},(_,i)=>"(status = Triaged OR labels = test"+i+")").join(" AND ");
+  expect(compileQuery(q,ctx).usesFilter).toBe(true);
+});

@@ -7,7 +7,7 @@ const { readFileSync } = require("node:fs");
 const origin = "http://127.0.0.1:8798",
   owner = "u-you";
 const id = "search-" + crypto.randomUUID();
-const base = 'tracker = FHIR AND (status = Triaged OR status = "Waiting for Input") ORDER BY updated DESC';
+const base = 'tracker = FHIR AND (status = Triaged OR (status = "Waiting for Input" AND type = "Change Request")) ORDER BY updated DESC';
 const same = (a, b, where) =>
   assert(
     a.length === b.length && a.every((k, i) => k === b[i]),
