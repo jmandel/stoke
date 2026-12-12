@@ -87,6 +87,16 @@ describe("links", () => {
 });
 
 describe("tables", () => {
+  test("live lists survive inline and nested table cells in reading order", () => {
+    const jira = (key:string) => macro("jira", { jqlQuery: key });
+    const text = md(`<table><tr><th>Topic</th><th>Items</th></tr><tr><td>Review</td>
+      <td><p>Before ${jira("UP")} after</p><table><tr><td>${jira("FHIR")}</td></tr></table></td></tr></table>
+      <table><tr><td>${jira("PSS")}</td></tr></table>`,
+      { ...ctx, jql: key => ({ query: "tracker = " + key, show: ["key"], dropped: [] }) });
+    expect(embedsOf(text).map(e => e.query)).toEqual(["tracker = UP", "tracker = FHIR", "tracker = PSS"]);
+    expect(text.match(/See list \d below/g)).toEqual(["See list 1 below", "See list 2 below", "See list 1 below"]);
+    expect(text.split("\n").filter(line => line.startsWith("|")).join("")).not.toContain("tracker =");
+  });
   test("a table with a header row is a pipe table", () => {
     expect(md("<table><tbody><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>x|y</td></tr></tbody></table>"))
       .toBe("| A | B |\n| --- | --- |\n| 1 | x\\|y |");

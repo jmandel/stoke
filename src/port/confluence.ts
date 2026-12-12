@@ -158,6 +158,9 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   const asides: string[] = [];
   /** Live lists found inside a list item, written after the list (see list()). */
   const hoisted: string[] = [];
+  // Markdown tables cannot contain fenced blocks. Collect generated live lists
+  // at the outer table, before inline conversion or nested tables flatten them.
+  let tableLists: string[] | undefined;
   let styleNoted = false;
 
   const confluencePageUrl = (ref: PageRef) => `${cBase}/display/${encodeURIComponent(ref.spaceKey ?? ctx.spaceKey ?? "")}/${encodeURIComponent(ref.title).replace(/%20/g, "+")}`;
@@ -533,6 +536,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     collect(el);
     if (!rows.length) return [];
     if (inCell) { note("table:nested", "lossy"); }
+    if (!inCell) tableLists = [];
     const grid: { text: string; th: boolean }[][] = [];
     const pending: Map<number, { left: number; th: boolean }> = new Map();
     let merged = false, blocky = false;
@@ -571,13 +575,22 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     else note("table", "exact");
     const line = (r: { text: string }[]) => `| ${r.map((x) => x.text.replace(/\n/g, "<br>") || " ").join(" | ")} |`;
     const out = [line(grid[0]), `|${" --- |".repeat(width)}`, ...grid.slice(1).map(line)];
-    return [out.join("\n")];
+    const lists = tableLists ?? [];
+    tableLists = undefined;
+    if (lists.length) note("table:live-lists", "approximate", "Live lists follow the table in cell order");
+    return [out.join("\n"), ...lists.flatMap((block, index) => [`**List ${index + 1}**`, block])];
   }
 
   // ----- block macros -----
   function rich(m: Element) { const b = child(m, "ac:rich-text-body"); return b ? flow(kids(b)) : []; }
   function plainBody(m: Element) { const b = child(m, "ac:plain-text-body"); return b ? kidsText(b) : ""; }
   function blockMacro(m: Element): string[] {
+    const blocks = macroBlocks(m);
+    const lists = tableLists;
+    if (!lists) return blocks;
+    return blocks.map(block => EMBED_FENCE.test(block) ? `See list ${lists.push(block)} below` : block);
+  }
+  function macroBlocks(m: Element): string[] {
     const name = attr(m, "ac:name") ?? "";
     const title = param(m, "title");
     switch (name) {

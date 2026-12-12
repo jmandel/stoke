@@ -50,10 +50,17 @@ The replay uses a later resolution change from an empty value as evidence for a 
 
 The read-only audit found all 8,048 expected pages under the correct space and verified parent links within the imported set. All 26 original tracks have event references. The source comparison found all 55,308 issues with one local status or disposition change. All 715 expected PSS child links matched, without any conflicting parent.
 
-The converter graded 838 pages exact, 5,353 approximate and 1,857 lossy. It processed 28 templates and 1,360 comments. No original image bytes were present. Of 7,024 referenced issue keys, 6,914 resolved. Of 537 Jira tables, 100 translated exactly, 44 approximately and 393 remain unsupported. These are converter grades, not a visual or editorial audit.
+The converter graded 838 pages exact, 5,355 approximate and 1,855 lossy. It processed 28 templates and 1,360 comments. No original image bytes were present. Of 7,024 referenced issue keys, 6,914 resolved. Of 537 Jira tables, 129 translated exactly, 40 approximately and 368 remain unsupported. These are converter grades, not a visual or editorial audit.
 
 [FMG source cases](fmg-evidence.md) inform the demo workflow in `src/workflow/fmg.ts`. FMG is a new Stoke tracker attached to the FMG space. Keep it separate from PSS and from the historical approvals log. The workflow captures an FMG decision, any conditions, confirmation of follow-up and the handoff of a publication request to TSC. Returning a submission ends that request. A revised submission receives its own key and points to its own version. The source does not supply authoritative role lists. The local build allows signed-in users to record outcomes. The person entering minutes is distinct from the body voting. No messages go to FMG, TSC or publication staff.
 
 Run `node scripts/check-submission.cjs --fmg` with playwright-core on NODE_PATH. It verifies the queue from the proposal index, checks the submitted title and revision, returns an earlier revision and approves a later one. It also verifies a separate publication request with conditions and a recorded TSC referral. A missing submission or an attempt to reclassify an approval must fail. Test pages and Tasks are deleted. Like `node scripts/check-review.cjs` for PSS rounds, this consumes issue numbers and leaves audit records.
 
 The rehearsal started before the new FMG workflow was added. The targeted workflow installer ran separately on that server during the Jira replay. The next clean build will run it as part of the ordinary workflow migration.
+
+
+### Imported live lists
+
+Page 441520961 in CDS uses Jira filter 14287 inside a table cell. The converter moves live lists out of the cell to keep them executable, with a numbered reference in the original location. The import report compares translated queries with the live blocks parsed back from the Composition and records pages exceeding the display limit. It cannot verify the correctness of the results by counting blocks.
+
+Run `node scripts/check-imported-list.cjs` with playwright-core on NODE_PATH against the local demo. It compares the UP issue keys returned on the page and in the navigator against the Jira snapshot. Both views returned the same three keys. For demos created before the UP field was imported, run `bun scripts/backfill-up-voter.ts` to preview and add `--apply` before refresh. The demo added 186 values and a field definition. The second pass required zero writes.

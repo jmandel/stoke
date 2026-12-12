@@ -33,7 +33,8 @@ import { join, resolve } from "path";
 import { EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY, TRACKERS_QUERY, joinTrackers, shortcutExt } from "../src/model";
 import { jqlColumns, translateJql } from "../src/port/jql";
 import { eventPageOf, withWikiPlacement, importSourceExt, importSourceOf, CAT_EXT_GROUP } from "../src/connectathon/model";
-import { pageComposition, markdownToSections, draftIdOf } from "../src/wiki/model";
+import { embedsOf, splitAsides, MAX_EMBEDS } from "../src/blocks/model";
+import { pageComposition, markdownToSections, draftIdOf, sectionsToMarkdown, compositionToPage } from "../src/wiki/model";
 import { referencesOf, stampPage, isTemplate } from "../src/blocks/stamp";
 import { convertStorage, pageLevelGrade, portedPageMarkdown, summarizeNotes, votesFromView, shortcutsFromExport, GRADES, type Grade, type PortNote, type ConvertContext, type VoteResult } from "../src/port/confluence";
 import { sniffImage, MAX_IMAGE_BYTES } from "../src/binary/model";
@@ -301,6 +302,9 @@ function contextFor(p: any, template = false): ConvertContext {
 // ---------- convert ----------
 interface PageReport { id: string; title: string; space: string; url: string; grade: Grade; notes: PortNote[]; bytes: number; mdBytes: number; labels: string[]; attachments: number; comments: number }
 const reports: PageReport[] = [];
+// Translation alone does not guarantee the reading view sees a live block.
+// Check the serialized Composition with the same parser and limit as Document.
+const issueBlocks = { expected: 0, parsed: 0, withinLimit: 0, shortfalls: [] as string[] };
 const compositions: any[] = [];
 const summarize = summarizeNotes;
 const pageOrder = (p: any) => {
@@ -319,6 +323,17 @@ for (const p of cPages) {
     id: `cf-${p.id}`, title: p.title, space: groupId(p.space.key), home: homeIds.has(p.id), sections: markdownToSections(md),
     parent: parent ? `cf-${parent}` : undefined, order: pageOrder(p), author: IMPORTER, date: lastEdited ?? `${IMPORTED}T00:00:00Z`,
   });
+  const translated = notes.filter(n => n.what === "macro:jira-query" && (n.grade === "exact" || n.grade === "approximate")).length;
+  if (translated) {
+    const parts = splitAsides(sectionsToMarkdown(compositionToPage(c).sections));
+    const blocks = [...embedsOf(parts.main), ...embedsOf(parts.aside)];
+    const lists = blocks.filter(e => e.kind === "issues").length;
+    const visible = blocks.slice(0, MAX_EMBEDS).filter(e => e.kind === "issues").length;
+    issueBlocks.expected += translated;
+    issueBlocks.parsed += Math.min(lists, translated);
+    issueBlocks.withinLimit += Math.min(visible, translated);
+    if (visible < translated) issueBlocks.shortfalls.push(p.id);
+  }
   c.author = [...authors.map((id) => ({ reference: `Practitioner/${id}` })), { reference: `Practitioner/${IMPORTER}` }];
   // Who last edited it at the source, and when: the page's "Published by" and the `updated` and
   // `updated by` of pages lists. (editedInApp below tells this from a publish in Stoke.)
@@ -558,6 +573,7 @@ const report = {
     for (const x of jql.filter((x) => x.n.grade === "lossy")) { const u = untranslated.get(x.n.detail ?? "") ?? { count: 0, pages: new Set() }; u.count++; u.pages.add(x.r.id); untranslated.set(x.n.detail ?? "", u); }
     return {
       keys: { total: keys.length, live: keys.filter((x) => x.n.grade === "exact").length, link: keys.filter((x) => x.n.grade !== "exact").length },
+      issueBlocks,
       jqlTables: { total: jql.length, exact: jql.filter((x) => x.n.grade === "exact").length, approximate: jql.filter((x) => x.n.grade === "approximate").length, untranslated: jql.filter((x) => x.n.grade === "lossy").length },
       untranslated: [...untranslated].sort((a, b) => b[1].count - a[1].count).map(([jql, u]) => ({ jql, tables: u.count, pages: u.pages.size })),
     };
@@ -569,5 +585,6 @@ console.log(`Confluence port (${DRY ? "dry run, nothing written" : "written"}) i
   pages ${reports.length} (exact ${gradeShare.exact}, approximate ${gradeShare.approximate}, lossy ${gradeShare.lossy}), templates ${templateReports.length}, images ${bins.length}, comments ${comms.length}
   writes (created/updated/unchanged/kept): ${Object.entries(tally).map(([k, v]) => `${k} ${v.created}/${v.updated}/${v.unchanged}/${v.kept}`).join(", ")}
   ${kept.length ? `kept as edited in Stoke (--overwrite-edits to replace): ${kept.join(", ")}` : "nothing edited in Stoke since the last port"}
+  live issue blocks: ${issueBlocks.parsed}/${issueBlocks.expected} parsed, ${issueBlocks.withinLimit} within the per-page display limit
   jira: ${report.jira.keys.live} of ${report.jira.keys.total} issue keys live, JQL tables ${report.jira.jqlTables.exact} exact + ${report.jira.jqlTables.approximate} approximate of ${report.jira.jqlTables.total} (${report.jira.jqlTables.untranslated} not translated)
   ${Math.round((Date.now() - t0) / 1000)} s${REPORT ? `; report: ${REPORT}` : ""}`);
