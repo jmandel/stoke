@@ -63,7 +63,7 @@ const button = (p, name) => p.getByRole("button", { name, exact: true });
     await button(p, "Review changes").tap();
     await button(p, "Publish").tap();
     // The draft and reader use the same roll. Wait for publication before reading the snapshot.
-    await p.waitForURL((url)=>/^\/pages\/minutes-[^/]+$/.test(url.pathname));
+    await p.waitForURL((url) => /^\/pages\/minutes-[^/]+$/.test(url.pathname));
     const read = p.locator(".roll-read");
     await read.getByText("Left early").waitFor();
     const pageId = new URL(p.url()).pathname.split("/")[2];
@@ -102,13 +102,17 @@ const button = (p, name) => p.getByRole("button", { name, exact: true });
       assert.equal((await put(snapshot, act)).status, 403);
       assert.equal((await put(snapshot)).status, 403);
       const formToken = await fetch(origin + "/auth/agent-tokens", {
-        method:"POST",headers:act,body:JSON.stringify({scope:"form:"+qr.questionnaire.split("|")[0],label:"Form only"})
-      }).then(r=>r.json());
+        method: "POST",
+        headers: act,
+        body: JSON.stringify({ scope: "form:" + qr.questionnaire.split("|")[0], label: "Form only" }),
+      }).then((r) => r.json());
       assert(formToken.token);
       try {
-        assert.equal((await put(qr,{authorization:"Bearer "+formToken.token})).status,403);
+        assert.equal((await put(qr, { authorization: "Bearer " + formToken.token })).status, 403);
       } finally {
-        assert((await fetch(origin+"/auth/agent-tokens/"+formToken.id+"/revoke",{method:"POST",headers:act})).ok);
+        assert(
+          (await fetch(origin + "/auth/agent-tokens/" + formToken.id + "/revoke", { method: "POST", headers: act })).ok,
+        );
       }
       const editor = await browser.newPage();
       await editor.addInitScript(() => localStorage.setItem("stoke.person", "u-you"));
@@ -124,6 +128,9 @@ const button = (p, name) => p.getByRole("button", { name, exact: true });
       await editor.goto(origin + "/pages/" + pageId + "/edit");
       const active = editor.getByTitle("Edit Attendance", { exact: true });
       await active.getByText(/Present 1/).waitFor();
+      await button(active, "Edit attendance").click();
+      const openRoll = editor.getByRole("dialog");
+      await openRoll.getByLabel("Attendance · Test member").selectOption("present");
       const participant = qr.item.find((i) => i.linkId === "participant");
       participant.item.find((i) => i.linkId === "mark").answer[0].valueCoding.code = "partial";
       participant.item.push({ linkId: "detail", answer: [{ valueString: "Joined 10:15" }] });
@@ -136,6 +143,21 @@ const button = (p, name) => p.getByRole("button", { name, exact: true });
       assert(JSON.stringify(await response("-draft")).includes("Joined 10:15"));
       await active.getByText(/Partial 2/).waitFor();
       await active.locator(".roll-person").filter({ hasText: "Test chair" }).getByText("Joined 10:15").waitFor();
+      await button(openRoll, "Update").click();
+      await openRoll.waitFor({ state: "hidden" });
+      await active.getByText(/Present 1 · Partial 2/).waitFor();
+      await active.locator(".roll-person").filter({ hasText: "Test chair" }).getByText("Joined 10:15").waitFor();
+      await button(editor, "Review changes").click();
+      await button(editor, "Publish").click();
+      await editor.waitForURL(origin + "/pages/" + pageId);
+      const final = await response("");
+      assert.equal(final.status, "completed");
+      assert(JSON.stringify(final).includes("Joined 10:15"));
+      const participants = final.item.filter((i) => i.linkId === "participant");
+      assert.deepEqual(
+        participants.map((person) => person.item.find((i) => i.linkId === "mark").answer[0].valueCoding.code),
+        ["partial", "present", "partial"],
+      );
       await editor.close();
       const prov = await get("Provenance?target=QuestionnaireResponse/" + qr.id);
       assert(JSON.stringify(prov).includes("Device/" + token.device));
@@ -143,6 +165,23 @@ const button = (p, name) => p.getByRole("button", { name, exact: true });
     } finally {
       assert((await fetch(origin + "/auth/agent-tokens/" + token.id + "/revoke", { method: "POST", headers: act })).ok);
     }
+    const revoked = await fetch(origin + "/fhir/Composition/" + pageId + "-draft").then((r) => r.json());
+    const ref = revoked.section
+      .flatMap((s) => s.entry ?? [])
+      .find((e) => e.reference.startsWith("QuestionnaireResponse/roll-")).reference;
+    const current = await fetch(origin + "/fhir/" + ref).then((r) => r.json());
+    const denied = await fetch(origin + "/fhir/" + ref, {
+      method: "PUT",
+      headers: {
+        authorization: "Bearer " + token.token,
+        "content-type": "application/fhir+json",
+        "if-match": 'W/"' + current.meta.versionId + '"',
+      },
+      body: JSON.stringify(current),
+    });
+    assert.equal(denied.status, 401);
+    assert.equal((await fetch(origin + "/fhir/" + ref).then((r) => r.json())).meta.versionId, current.meta.versionId);
+    console.log("Concurrent person and agent changes published together, revoked token refused");
     await p.reload();
     await read.getByText("Quorum · Not met").waitFor();
     for (const width of [320, 390, 768, 1366]) {
@@ -181,7 +220,7 @@ const button = (p, name) => p.getByRole("button", { name, exact: true });
     const secondRoll = second.getByTitle("Edit Attendance", { exact: true });
     await secondRoll.getByLabel("Attendance · Test chair").selectOption("present");
     await roll.getByText("Present 1 · Unmarked 1", { exact: true }).waitFor({ state: "attached" });
-    await dialog.getByLabel("Attendance · Test member").selectOption("absent");
+    await dialog.getByLabel("Attendance · Test chair").selectOption("absent");
     await button(dialog, "Update").tap();
     await dialog
       .getByRole("alert")

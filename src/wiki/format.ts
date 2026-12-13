@@ -3,6 +3,7 @@
 import type { EditorState, TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { ySyncFacet } from "y-codemirror.next";
+import { attendanceChanges } from "./attendance";
 import { jiraTarget } from "../port/links";
 import type { Pick, Picker } from "./visual";
 
@@ -69,7 +70,7 @@ export function issueKey(url: string) {
 }
 
 /** A dialog may stay open while other people edit. Follow positions using Yjs.
- * Never replace a block that another writer modified after the dialog opened. */
+ * Never overwrite a concurrent edit. A roll can update independent rows. */
 export function insertionPoint(view: EditorView, pick: Pick) {
   const { state } = view;
   const from = pick.from ?? state.selection.main.from;
@@ -83,7 +84,19 @@ export function insertionPoint(view: EditorView, pick: Pick) {
     apply(text: string, block = false) {
       let a = sync.fromYPos(anchor).pos, b = sync.fromYPos(head).pos;
       const s = view.state;
-      if (b < a || s.sliceDoc(a, b) !== selected) return false;
+      if (b < a || s.readOnly) return false;
+      const current = s.sliceDoc(a, b);
+      if (pick.kind === "attendance" && pick.source && pick.source === selected) {
+        const edits = attendanceChanges(selected, current, text);
+        if (edits) {
+          if (edits.length) view.dispatch({
+            changes: edits.map(({ from, to, insert }) => ({ from: a + from, to: a + to, insert })),
+            userEvent: "input.attendance",
+          });
+          return true;
+        }
+      }
+      if (current !== selected) return false;
       // Block insertions belong after the current paragraph. Never replace a
       // selection with an unrelated live list, table, image or divider.
       if (block && pick.from == null && !["callout", "warning", "code"].includes(pick.kind) && (a !== b || s.doc.lineAt(b).text.trim())) {

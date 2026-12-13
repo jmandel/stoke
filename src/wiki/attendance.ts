@@ -68,8 +68,12 @@ export function parseAttendance(raw: string): Attendance | undefined {
   return out;
 }
 
-export function attendanceBlocks(text:string){
- return fencedBlocks(text,"attendance",parseAttendance).map(({from,to,value})=>({from,to,attendance:value}));
+export function attendanceBlocks(text: string) {
+  return fencedBlocks(text, "attendance", parseAttendance).map(({ from, to, value }) => ({
+    from,
+    to,
+    attendance: value,
+  }));
 }
 
 export function nextAttendance(a: Attendance): Attendance {
@@ -78,4 +82,35 @@ export function nextAttendance(a: Attendance): Attendance {
     rule: a.rule,
     people: a.people.filter((p) => p.role !== "guest").map((p) => ({ ...p, mark: "unmarked", note: "" })),
   };
+}
+
+// The roll has no stable participant IDs. Reconcile only unchanged, unambiguous
+// rosters. Treat each person's mark and detail as a single observation.
+export function attendanceChanges(baseText: string, currentText: string, editedText: string) {
+  const base = parseAttendance(baseText),
+    current = parseAttendance(currentText),
+    edited = parseAttendance(editedText);
+  if (!base || !current || !edited) return;
+  const identity = (roll: Attendance) =>
+    JSON.stringify([roll.rule, roll.decision, roll.note, roll.people.map((p) => [p.name, p.role])]);
+  if (identity(base) !== identity(current) || identity(base) !== identity(edited)) return;
+  const names = new Set(base.people.map((p) => p.name.toLowerCase()));
+  if (names.size !== base.people.length) return;
+  const lines = currentText.split("\n"),
+    replacement = editedText.split("\n");
+  const changes: { from: number; to: number; insert: string }[] = [];
+  let from = lines[0].length + lines[1].length + 2;
+  const same = (a: Attendee, b: Attendee) => a.mark === b.mark && a.note === b.note;
+  for (let i = 0; i < base.people.length; i++) {
+    const original = base.people[i],
+      latest = current.people[i],
+      desired = edited.people[i];
+    const to = from + lines[i + 2].length;
+    if (!same(original, desired) && !same(latest, desired)) {
+      if (!same(original, latest)) return;
+      changes.push({ from, to, insert: replacement[i + 2] });
+    }
+    from = to + 1;
+  }
+  return changes;
 }
