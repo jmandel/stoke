@@ -1,5 +1,5 @@
 import { archiveRoot } from "./archive";
-import {scanAll} from "../scan";
+import {scanAll, ScanCountMismatch} from "../scan";
 // A space's page outline, kept by the proxy (GET /fhir/Group/<id>/$outline): one light row per
 // published page or template (id, title, parent, order, last edited, labels, home, template), so the
 // Pages view, the reading trail, page titles for [[links]] and Find can draw and filter 1,445 pages at
@@ -74,7 +74,13 @@ export function outlineService(opts: { upstream: string }) {
     const changes = new Map<string, any>();
     scans.add(changes);
     try {
-      const cs = await scan(groupId, until, extra);
+      // A publication can move an existing row past the cutoff between
+      // offset reads and the final count. Discard that entire read and
+      // try once with a fresh cutoff. Keep commits from both attempts.
+      const cs = await scan(groupId, until, extra).catch(error => {
+        if (!(error instanceof ScanCountMismatch)) throw error;
+        return scan(groupId, new Date().toISOString(), extra);
+      });
       return { cs, changes };
     } finally { scans.delete(changes); }
   }

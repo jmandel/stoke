@@ -1,6 +1,7 @@
 // Exhaustive, single-type scans for imports and derived views. HAPI can
 // truncate next links even when further offset pages exist. Interactive
 // pages with arbitrary ordering and includes use normal FHIR paging.
+export class ScanCountMismatch extends Error {}
 type Get=(path:string)=>Promise<any>;
 export async function* scanPages(path:string,get:Get){
   const [type,query]=path.split("?");
@@ -24,7 +25,8 @@ export async function* scanPages(path:string,get:Get){
   }
   params.delete("_offset");params.delete("_count");params.delete("_sort");params.delete("_elements");params.set("_summary","count");
   const count=await get(type+"?"+params);
-  if(count?.total!==seen.size)throw Error(type+" scan saw "+seen.size+" resources, expected "+count?.total);
+  if(!Number.isSafeInteger(count?.total)||count.total<0)throw Error(type+" scan missing a valid count");
+  if(count.total!==seen.size)throw new ScanCountMismatch(type+" scan saw "+seen.size+" resources, expected "+count?.total);
 }
 export async function scanAll(path:string,get:Get){
   const result:any[]=[];
