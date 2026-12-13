@@ -76,23 +76,59 @@ function response(q) {
     await p.locator(".wgm-panel").getByText("Live attendance").waitFor();
     await button("Review changes").click();
     await button("Publish").click();
-    await p.waitForURL((url)=>/^\/pages\/minutes-[^/]+$/.test(url.pathname));
+    await p.waitForURL((url) => /^\/pages\/minutes-[^/]+$/.test(url.pathname));
     const link = p.getByText("View or update attendance →");
     await link.waitFor();
     const minutes = p.url();
     const checkin = p.locator(".wgm-checkin");
-    const savedMark = p.waitForResponse(r=>r.url().includes("/QuestionnaireResponse/visit-") && r.request().method()==="PUT" && r.ok());
+    // Watch the same roll without reloading the minutes. Count reads by resource only.
+    const observer = await b.newPage({ viewport: { width: 390, height: 800 } });
+    await observer.route("**/*", (r) =>
+      r
+        .request()
+        .url()
+        .startsWith(origin + "/")
+        ? r.continue()
+        : r.abort(),
+    );
+    const counts = new Map();
+    const recordRead = (r) => {
+      const url = new URL(r.url());
+      if (url.origin !== origin || !url.pathname.startsWith("/fhir/") || r.method() !== "GET") return;
+      const kind = url.pathname.split("/")[2];
+      if (kind !== "$stream") counts.set(kind, (counts.get(kind) || 0) + 1);
+    };
+    observer.on("request", recordRead);
+    await observer.goto(minutes);
+    await observer.getByText("No marks recorded yet.").waitFor();
+    await observer.waitForTimeout(1500);
+    console.log(
+      "Cold minutes FHIR reads",
+      Array.from(counts.values()).reduce((n, m) => n + m, 0),
+    );
+    counts.clear();
+    p.on("request", recordRead);
+    const savedMark = p.waitForResponse(
+      (r) => r.url().includes("/QuestionnaireResponse/visit-") && r.request().method() === "PUT" && r.ok(),
+    );
     await button("Mark me present").click();
     const self = await (await savedMark).json();
-    assert.equal(self.subject.reference,"Practitioner/u-you");
-    assert.equal(self.author.reference,self.subject.reference);
-    assert.equal(self.item.length,1);
-    assert.equal(self.item[0].linkId,"2028-01-11-q2");
-    assert.equal(self.item[0].item[0].answer[0].valueCoding.code,"present");
+    assert.equal(self.subject.reference, "Practitioner/u-you");
+    assert.equal(self.author.reference, self.subject.reference);
+    assert.equal(self.item.length, 1);
+    assert.equal(self.item[0].linkId, "2028-01-11-q2");
+    assert.equal(self.item[0].item[0].answer[0].valueCoding.code, "present");
+    await observer.locator(".wgm-panel").getByText("Present", { exact: true }).waitFor({ timeout: 8000 });
+    await p.locator(".wgm-panel").getByText("Present", { exact: true }).waitFor();
+    p.off("request", recordRead);
+    assert(!counts.has("Composition"), "Check-in should not reload the minutes");
+    assert((counts.get("QuestionnaireResponse") || 0) >= 2);
+    console.log("Live roll refresh across writer and observer", Object.fromEntries(counts));
+    await observer.close();
     await p.reload();
     await button("Edit my attendance").waitFor();
-    assert.equal(p.url(),minutes);
-    assert(await checkin.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert.equal(p.url(), minutes);
+    assert(await checkin.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
     await link.click();
     const path = new URL(p.url()).pathname;
     const q = await get("Questionnaire/" + path.split("/").pop());
@@ -181,10 +217,10 @@ function response(q) {
       assert.equal((await put(update, agent)).status, 200);
       assert.equal((await put(initial, agent)).status, 409);
       await Promise.all([
-        p.waitForResponse(r=>r.url()===f+record && r.request().method()==="PUT" && r.ok()),
+        p.waitForResponse((r) => r.url() === f + record && r.request().method() === "PUT" && r.ok()),
         button("Save attendance").click(),
       ]);
-      await button("Discard edits").waitFor({state:"hidden"});
+      await button("Discard edits").waitFor({ state: "hidden" });
       await p.reload();
       assert.equal(await field.inputValue(), "partial");
       assert.equal(await p.getByRole("combobox", { name: /Tue.*Q3/ }).inputValue(), "present");
@@ -205,27 +241,30 @@ function response(q) {
       assert(await button("Save attendance").isDisabled());
       assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await button("Use recorded").click();
-      assert.equal(await third.inputValue(),"partial");
+      assert.equal(await third.inputValue(), "partial");
       await Promise.all([
-        p.waitForResponse(r=>r.url()===f+record && r.request().method()==="PUT" && r.ok()),
+        p.waitForResponse((r) => r.url() === f + record && r.request().method() === "PUT" && r.ok()),
         button("Save attendance").click(),
       ]);
-      await button("Discard edits").waitFor({state:"hidden"});
+      await button("Discard edits").waitFor({ state: "hidden" });
       const accepted = await get(record);
-      assert.equal(accepted.item[0].item[0].answer[0].valueCoding.code,"regrets");
-      assert.equal(accepted.item[1].item[1].answer[0].valueString,"Returned at 14:15");
+      assert.equal(accepted.item[0].item[0].answer[0].valueCoding.code, "regrets");
+      assert.equal(accepted.item[1].item[1].answer[0].valueString, "Returned at 14:15");
       await field.selectOption("present");
-      assert.equal((await put({...accepted,item:[entry(second,q2,"absent"),accepted.item[1]]},agent)).status,200);
+      assert.equal(
+        (await put({ ...accepted, item: [entry(second, q2, "absent"), accepted.item[1]] }, agent)).status,
+        200,
+      );
       await button("Save attendance").click();
       await button("Keep mine").click();
       await Promise.all([
-        p.waitForResponse(r=>r.url()===f+record && r.request().method()==="PUT" && r.ok()),
+        p.waitForResponse((r) => r.url() === f + record && r.request().method() === "PUT" && r.ok()),
         button("Save attendance").click(),
       ]);
-      await button("Discard edits").waitFor({state:"hidden"});
+      await button("Discard edits").waitFor({ state: "hidden" });
       const final = await get(record);
-      assert.equal(final.item[0].item[0].answer[0].valueCoding.code,"present");
-      assert.equal(final.item[1].item[1].answer[0].valueString,"Returned at 14:15");
+      assert.equal(final.item[0].item[0].answer[0].valueCoding.code, "present");
+      assert.equal(final.item[1].item[1].answer[0].valueString, "Returned at 14:15");
       await field.selectOption("regrets");
       await button("Discard edits").click();
       await p.waitForFunction(() => [...document.querySelectorAll("select")].some((s) => s.value === "present"));
@@ -245,9 +284,9 @@ function response(q) {
       const matrix = p.getByRole("table", { name: "Whole meeting attendance" });
       await matrix.waitFor();
       assert.equal(await matrix.locator("tbody tr").first().locator("td").count(), 20);
-      await p.setViewportSize({width:process.argv.includes("--mobile")?320:1366,height:860});
+      await p.setViewportSize({ width: process.argv.includes("--mobile") ? 320 : 1366, height: 860 });
       await p.goto(minutes);
-      await p.locator(".wgm-panel").getByText("Partial",{exact:true}).waitFor();
+      await p.locator(".wgm-panel").getByText("Partial", { exact: true }).waitFor();
       await p.goto(
         origin + "/pages/new?space=FHIRI&minutes&series=" + encodeURIComponent(title + " week") + "&day=2028-01-10",
       );
@@ -266,16 +305,16 @@ function response(q) {
       assert.equal(await matrix.locator("td[data-mark=partial]").count(), 1);
       assert.equal(await p.locator(".wgm-panel a").getAttribute("href"), path);
       await button("Edit my attendance").click();
-      await p.getByRole("navigation",{name:"Check-in days"}).getByRole("button",{name:/Tue/}).click();
-      assert.equal(await field.inputValue(),"partial");
+      await p.getByRole("navigation", { name: "Check-in days" }).getByRole("button", { name: /Tue/ }).click();
+      assert.equal(await field.inputValue(), "partial");
       await third.selectOption("present");
       await button("Save attendance").click();
       await button("Done").waitFor();
-      const ownRoll=await get("QuestionnaireResponse/"+a.id);
-      assert.equal(ownRoll.item.length,2);
-      assert.equal(ownRoll.item[0].item[0].answer[0].valueCoding.code,"partial");
-      assert.equal(ownRoll.item[1].item[0].answer[0].valueCoding.code,"present");
-      assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      const ownRoll = await get("QuestionnaireResponse/" + a.id);
+      assert.equal(ownRoll.item.length, 2);
+      assert.equal(ownRoll.item[0].item[0].answer[0].valueCoding.code, "partial");
+      assert.equal(ownRoll.item[1].item[0].answer[0].valueCoding.code, "present");
+      assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await button("Done").click();
       console.log("Single-quarter self check-in and weekly amendment from published minutes passed");
       console.log(

@@ -1,6 +1,7 @@
 import { useRoster } from "../wiki/Membership";
 import { onDay,capacities,type Term } from "../../src/wiki/membership";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { useLive } from "../../src/live/client";
 import {
   canonicalOf,
   spaceOf,
@@ -30,9 +31,27 @@ const participant = (r: Response) => r.subject.reference.slice("Practitioner/".l
 const records = (q: Questionnaire, signal: AbortSignal) =>
   all<Response>("QuestionnaireResponse?questionnaire=" + encodeURIComponent(canonicalOf(q)) + "&_count=200", signal);
 function useRoll(q: Questionnaire) {
-  return useData("attendance/" + q.id, async (s) =>
+  // One subscription shared with this tab's other object watches. Batch a burst
+  // of check-ins without postponing the next update until the room is quiet.
+  const [revision, bump] = useState(0);
+  const pending = useRef<number | undefined>(undefined);
+  const refresh = () => {
+    if (pending.current != null) return;
+    pending.current = window.setTimeout(() => {
+      pending.current = undefined;
+      bump(n => n + 1);
+    }, 600);
+  };
+  useEffect(() => () => {
+    window.clearTimeout(pending.current);
+    pending.current = undefined;
+  }, [q.id]);
+  useLive({object: "Questionnaire/" + q.id}, refresh, refresh, 15000);
+  const result = useData("attendance/" + q.id, async (s) =>
     (await records(q, s)).map((r) => ({ person: participant(r), visits: visitsOf(q, r), r })),
+    String(revision),
   );
+  return {...result, refresh};
 }
 function useGroup(q: Questionnaire) {
   const space = spaceOf(q);
@@ -49,7 +68,7 @@ export function QuarterSummary({ form, session }: { form: string; session: strin
 function Summary({ q, focus }: { q: Questionnaire; focus: string }) {
   const group = useGroup(q),
     name = useName(),
-    { data, error } = useRoll(q);
+    { data, error, refresh } = useRoll(q);
   const me = useWorkspace(s => s.me);
   const sessions = sessionsOf(q).filter((s) => !focus || s.id === focus);
   const link = "/forms/" + q.id + (focus ? "?session=" + focus : "");
@@ -63,7 +82,7 @@ function Summary({ q, focus }: { q: Questionnaire; focus: string }) {
       </div>
       {focus && sessions.length > 0 && <strong>{sessions[0].title}</strong>}
       {sessions.length > 0 && data && (
-        me ? <Entries key={[q.id,focus,me].join("/")} q={q} person={me} response={data.find(r=>r.person===me)?.r}
+        me ? <Entries refresh={refresh} key={[q.id,focus,me].join("/")} q={q} person={me} response={data.find(r=>r.person===me)?.r}
           focus={focus} day={focus.slice(0,10)} embedded /> :
           <button type="button" className="button" onClick={()=>void identify()}>Sign in to check in</button>
       )}
@@ -189,7 +208,7 @@ const symbols = { present: "✓", partial: "◐", absent: "×", regrets: "R" };
 export function Week({ q, focus, initial }: { q: Questionnaire; focus: string; initial?: string }) {
   const me = useWorkspace((s) => s.me),
     group = useGroup(q),
-    { data, error } = useRoll(q);
+    { data, error, refresh } = useRoll(q);
   const [person, choose] = useState(initial && me === ownerOf(q) ? initial : me);
   const [dirty, warn] = useState(false);
   function switchPerson(id: string) {
@@ -305,7 +324,7 @@ export function Week({ q, focus, initial }: { q: Questionnaire; focus: string; i
                 </div>
               )}
               {editable && (
-                <Entries warn={warn} key={person} q={q} person={person} response={row?.r} day={day} focus={focus} />
+                <Entries refresh={refresh} warn={warn} key={person} q={q} person={person} response={row?.r} day={day} focus={focus} />
               )}
               <Others q={q} day={day} me={me} dirty={dirty} />
             </>
@@ -323,7 +342,9 @@ function Entries({
   focus,
   warn,
   embedded = false,
+  refresh,
 }: {
+  refresh: () => void;
   embedded?: boolean;
   warn?: (dirty: boolean) => void;
   q: Questionnaire;
@@ -332,8 +353,7 @@ function Entries({
   day: string;
   focus: string;
 }) {
-  const name = useName(),
-    refresh = useWorkspace((s) => s.refresh);
+  const name = useName();
   const [expanded, expand] = useState(false);
   const days = [...new Set(sessionsOf(q).map(s => s.id.slice(0,10)))].sort();
   const [chosen, choose] = useState(() => day || days.find(d => d === new Date().toLocaleDateString("sv-SE")) || days[0]);
