@@ -53,7 +53,7 @@ async function conformance(ctx: LlmsContext): Promise<string> {
       const b = await ctx.read(`${t}?_count=300&_elements=url,title,name,type,description`);
       for (const e of b?.entry || []) {
         const r = e.resource;
-        if (!r.url?.startsWith(`${NS}/`)) continue;
+        if (!r.url?.startsWith(`${NS}/`) || r.url.startsWith(`${NS}/ValueSet/jira-`)) continue;
         const what = t === "StructureDefinition" ? (r.type === "Extension" ? "extension" : `profile on ${r.type}`) : t;
         out.push(`- ${r.url} (${what}): ${r.title ?? r.name ?? ""}`);
       }
@@ -115,6 +115,7 @@ export async function llmsShort(ctx: LlmsContext): Promise<string> {
 
 ## What is where
 - Issue = Task (identifier = key like FHIR-60118; extension issue-tracker → its tracker, a Basic that owns the key prefix, workflow and fields; extension issue-space → the space that owns it). Comment = Communication (partOf = the resource). Person = Practitioner. Space = Group. Saved filter = Basic. Form = Questionnaire; filled form = QuestionnaireResponse. Wiki page = Composition (subject = the space; Markdown sections; edits go to a shared draft, then $publish: ${o}/llms-full.txt?section=pages). Image in Markdown = Binary, shown as ![alt](/fhir/Binary/<id>) (upload: ${o}/llms-full.txt?section=images). Audit = Provenance.
+- Create an issue or prepare an editable report: ${o}/llms-full.txt?section=create-issue
 - Find an issue: GET ${o}/fhir/Task?identifier=${SYS_ISSUE_KEY}|FHIR-60118
 - Its comments: GET ${o}/fhir/Communication?part-of=Task/<id>&_sort=sent
 
@@ -170,6 +171,7 @@ PATCH (JSON Patch or FHIRPath Patch) is applied by the proxy to the current vers
 
 Errors come back as an OperationOutcome: 401 (no account / bad token), 403 (not allowed), 409 (stale If-Match, or a PATCH whose \`test\` failed: issue[0].expression names the path; re-read and decide), 415 (a PATCH body that is neither a JSON Patch nor a FHIRPath Patch), 422 (invalid reference, or a patch path that doesn't resolve), 428 (an agent PUT without If-Match).`,
 
+    "create-issue": guideBlocks["create-issue"],
     issues: `An issue is a Task with the issue profile (${f}/StructureDefinition/issue). It belongs to a tracker and is owned by a space:
 - Its tracker (extension ${EXT.issueTracker} → Basic/<id>, never changes) is a Basic with code ${CS_KIND}|tracker and identifier ${SYS_TRACKER_KEY}|<PREFIX>: the key prefix (issue keys are <PREFIX>-<n>), ${EXT.trackerWorkflow} → its workflow (states, resolutions, types, transitions; shared by trackers) and ${EXT.trackerFieldSet} → its field set (custom fields). All trackers, workflows and field sets: GET ${f}/Basic?code=${CS_KIND}|tracker,${CS_KIND}|workflow,${CS_KIND}|field-set. A tracker with ${EXT.trackerSource} is mirrored from HL7 Jira: its issues are ordinary issues here, and the issue's ${SYS_SOURCE} identifier links to Jira.
 - Its space (extension ${EXT.issueSpace} → Group/<id>) may change: moving an issue to another space is a PATCH of that extension.
@@ -187,6 +189,7 @@ Errors come back as an OperationOutcome: 401 (no account / bad token), 403 (not 
 - Whole-resource PUT ${f}/Task/<id> with \`If-Match: W/"<versionId>"\` still works, but a 409 then means anyone saved anything first; prefer PATCH.
 - Several issues at once: a transaction Bundle with PATCH entries (request.method PATCH, resource = a Parameters FHIRPath Patch, or a Binary with contentType application/json-patch+json and data = the base64 JSON Patch). All or nothing.
 - Restore an earlier version: PUT ${f}/Task/<id> with header \`X-Stoke-Restore-From: <versionId>\` and no body. The write rules apply; the Provenance records the restore.
+- To prefill a report or file with a scoped token, see ${o}/llms-full.txt?section=create-issue
 - Create (needs a space or account scope): POST ${f}/Task/$create with the workflow's Create form answered (section workflows); a plain POST Task is refused. The proxy takes the next number from the tracker's counter (in the same transaction, under If-Match) and stamps the identifier <PREFIX>-<n>.
 - History: GET ${f}/Task/<id>/_history; who made each version: GET ${f}/Provenance?target=Task/<id> (a transition's Provenance has activity = the transition and its answers as a second target); the answers of each transition: GET ${f}/QuestionnaireResponse?subject=Task/<id>
 - For FHIR meeting preparation, use Scheduling and Request in-person as separate fields. A requester is a display name, not proof of attendance. Imported field edits are Provenance records tagged jira-field-change. Read activity.coding for the Jira field, activity.text for the change, agent.who.display for the editor and recorded for the time.

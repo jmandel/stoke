@@ -1,4 +1,5 @@
 import { Lexer } from "marked";
+import workflows from "../../docs/workflows.md" with { type: "text" };
 import design from "../../docs/fhir-design.md" with { type: "text" };
 import security from "../../docs/security-model.md" with { type: "text" };
 import type { LlmsSection } from "./llms-sections";
@@ -22,6 +23,7 @@ export function requiredSection(source: string, markdown: string, heading: strin
 }
 
 const sources = {
+  "create-issue": [ "workflows.md", "Create an issue" ],
   architecture: [ "fhir-design.md", "Architecture" ],
   mapping: [ "fhir-design.md", "Resource mappings" ],
   forms: [ "fhir-design.md", "Forms" ],
@@ -30,7 +32,7 @@ const sources = {
   "write-rules": [ "security-model.md", "Which changes are allowed?" ],
 } as const satisfies Partial<Record<LlmsSection, readonly [string, string]>>;
 
-const files = { "fhir-design.md": design, "security-model.md": security };
+const files = { "workflows.md": workflows, "fhir-design.md": design, "security-model.md": security };
 export const guideBlocks = Object.fromEntries(Object.entries(sources).map(([key, [file, heading]]) => {
   const text = requiredSection(file, files[file], heading);
   return [key, text];

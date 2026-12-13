@@ -2,6 +2,85 @@
 
 A tracker references a workflow and a field set. The workflow determines which actions are possible. A Questionnaire describes the input for each action. Inspect the active workflow and current issue before offering an action. The [architecture guide](workspace-architecture.md#follow-a-disposition-from-form-to-commit) traces one decision through the server.
 
+## Create an issue
+
+### Open a form for a person
+
+Use `/issues/new?tracker=FHIR&space=FHIRI` on the Stoke host. The tracker key selects the workflow. The space key selects the owning group. Leave out the space if the reporter should choose from the tracker's available spaces. For example, a link from the [R5 Patient specification](https://hl7.org/fhir/R5/patient.html) can open this editable report.
+
+```text
+/issues/new?tracker=FHIR&specification=FHIR-core&raisedinversion=R5&relatedurl=http%3A%2F%2Fhl7.org%2Ffhir%2FR5%2Fpatient.html
+```
+
+To build a link, pass the original values to `URLSearchParams` once. This preserves a URL's query string and fragment. Here `stokeOrigin` is the workspace origin and `location.href` is the public specification page.
+
+```js
+const report = new URL("/issues/new", stokeOrigin)
+report.search = new URLSearchParams({
+  tracker: "FHIR", specification: "FHIR-core",
+  raisedinversion: "R5", relatedurl: location.href
+})
+report.searchParams.append("relatedartifacts", "FHIR-core-Patient")
+```
+
+| FHIR feedback parameter | Value |
+| --- | --- |
+| `specification` | Specification key, repeatable |
+| `raisedinversion` | Release key, repeatable |
+| `relatedartifacts`, `relatedpages` | One catalog key per occurrence, repeatable |
+| `relatedurl`, `relatedsections` | Public HTTP(S) address and section text |
+| `workgroup`, `type` | A workflow choice such as `FHIR Infrastructure` or `change-request` |
+
+Do not put credentials or confidential text in URLs. Opening the link creates nothing. Stoke uses only the supplied reporting context and the form's normal defaults. It never downloads the reported page. On the demo, choose an account if prompted. The reporter can edit the fields and add a summary and description before submitting.
+
+### Choose options
+
+When installed, GET `/fhir/ValueSet/jira-FHIR` for specifications, then GET `/fhir/ValueSet/jira-FHIR-core` for the selected specification (replace `FHIR-core` with its key). In `expansion.contains`, use `display` for people and `code` for the answer. The system ends in `jira-raisedinversion`, `jira-relatedpages` or `jira-relatedartifacts`. Skip inactive suggestions. These lists apply to a specification across versions. Manual entry remains available.
+
+### Submit through the API or an agent
+
+For a human handoff, send the editable link. For an authorized write, use a token from `/agents` scoped to the owning space, for example `space:cf-fhiri`. Send it as `Authorization: Bearer <token>` to that Stoke origin only. Use `Accept: application/fhir+json` and the same content type for POST.
+
+1. GET `/fhir/Task/$populate?tracker=FHIR&space=FHIRI`. Read the `questionnaire` and `response` resources in the returned Parameters. Check required items and allowed answers. Other trackers may require `issueType` and `transition`. See the workflows guide.
+2. Keep the response's versioned `questionnaire` and applicable defaults. Merge these example items by `linkId`, replacing placeholder text with the reporter's words. Supply one answer per selected value inside a repeatable item's answer array.
+
+```json
+[
+  {"linkId":"summary","answer":[{"valueString":"<summary>"}]},
+  {"linkId":"description","answer":[{"valueString":"<what should change and why>"}]},
+  {"linkId":"workgroup","answer":[{"valueString":"FHIR Infrastructure"}]},
+  {"linkId":"specification","answer":[{"valueString":"FHIR-core"}]},
+  {"linkId":"raisedinversion","answer":[{"valueString":"R5"}]},
+  {"linkId":"relatedartifacts","answer":[{"valueString":"FHIR-core-Patient"}]},
+  {"linkId":"relatedurl","answer":[{"valueUri":"http://hl7.org/fhir/R5/patient.html"}]}
+]
+```
+
+3. Set the QuestionnaireResponse status to `completed`. Build this Parameters body with a new UUID and the completed response object. Keep the exact body until the outcome is known.
+
+```js
+const body = {
+  resourceType: "Parameters",
+  parameter: [
+    { name: "requestId", valueString: crypto.randomUUID() },
+    { name: "tracker", valueString: "FHIR" },
+    { name: "space", valueString: "FHIRI" },
+    { name: "questionnaireResponse", resource: response }
+  ]
+}
+```
+
+4. POST the JSON to `/fhir/Task/$create`. A plain Task POST bypasses the workflow and is refused. On success, find the Task identifier whose system ends in `/sid/issue-key` and return `/browse/<key>`. Check `/fhir/QuestionnaireResponse?subject=Task/<id>` and `/fhir/Provenance?target=Task/<id>` for the recorded answers and attribution.
+5. If a reply is lost, retry the identical body with the same caller and request ID. A changed payload under a used ID conflicts. On validation errors read the OperationOutcome and correct the fields. A scope denial requires a grant for that space.
+
+## Refresh reporting options
+
+[HL7/JIRA-Spec-Artifacts](https://github.com/HL7/JIRA-Spec-Artifacts) maintains XML by product family and specification. Its build publishes [the combined option list](https://hl7.github.io/JIRA-Spec-Artifacts/SPECS.json) used by Jira Elements Connect. The FHIR tracker uses the same keys. A specification supplies separate lists of versions, pages and artifacts. These lists do not establish which artifacts were present in any particular release.
+
+Run `bash scripts/workspace.sh feedback-options` to refresh local HAPI from the public feed, or append a path to a saved SPECS.json. For offline seeding set `STOKE_FEEDBACK_OPTIONS` to that path. The form reads `ValueSet/jira-FHIR` and the selected `ValueSet/jira-<specification-key>` expansions. Inactive entries remain available for historical interpretation. Without this optional import the fields accept typed values. Existing issues are never rewritten.
+
+Run `node scripts/check-feedback.cjs` and `node scripts/check-create-guide.cjs` on the disposable rehearsal after importing the options there. The latter reads the live guide’s JSON answers and checks a scoped submission, replay and attribution.
+
 ## Trace a decision
 
 Open **History** on the issue to check who recorded a decision and which transition ran. Under **Links**, expand **Passage** or follow a page title to read the surrounding discussion. Stoke searches current published page narratives in HAPI, checks for the exact issue key in text or a link, and opens the cited page version. A page can list an issue on its agenda without recording a decision. A discussion that omitted the key will be absent from these results.
