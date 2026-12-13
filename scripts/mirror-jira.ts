@@ -27,7 +27,7 @@
 //  - Ids: Task jira-<key>; record jr-<key>-<hash of transition and time>; comment jira-c-<hash>.
 //  - People: an existing account with the same name is reused, else Practitioner jira-<username>
 //    (inactive, no sign-in); a change by nobody known is by jira-unknown.
-//  - Spaces: an issue is owned by the space of its Work Group (WORK_GROUP_SPACE), else JIRA.
+//  - Spaces: an issue is owned by the space of its Work Group (src/port/jiraSpaces.ts), else JIRA.
 //  - Refresh (a re-run): an issue whose Jira `updated` and mirror version are those of its last import is
 //    skipped. A changed one is replayed from where Stoke has it: changelog entries newer than the last
 //    import, or (no changelog) the shortest allowed path to Jira's new state, and newer comments. If the
@@ -44,6 +44,7 @@
 //    count is printed (keys go to --restricted-keys <file> if asked, never their content). Ones a server
 //    already holds halt the import before writing. Also honor the restricted table across exports.
 import { Database } from "bun:sqlite";
+import { jiraSpaceLookup } from "../src/port/jiraSpaces";
 import {jiraSelection} from "../src/port/jiraExport";
 import {
   CS_KIND, EXT, SYS_SPACE_KEY, basicToTracker, issueToTask, taskToIssue, trackerToBasic, type Issue,
@@ -91,8 +92,6 @@ const TODAY = new Date().toISOString().slice(0, 10);
 /** Jira project names (JQL may say project = "FHIR Specification Feedback"), and each project's workflow. */
 const PROJECT_NAME: Record<string, string> = { FHIR: "FHIR Specification Feedback", PSS: "Project Scope Statement", UP: "UTG Proposals", HTA: "HL7 Terminology Authority" };
 const TEMPLATE: Record<string, Template> = { FHIR: FHIR_FEEDBACK, HTA, UP: UTG, PSS };
-/** Work group code -> the ported Confluence space (by space key) that owns its issues; the rest go to FALLBACK. */
-const WORK_GROUP_SPACE: Record<string, string> = { "fhir-i": "FHIRI", fmg: "FMG", sd: "SD", cdamg: "CDA" };
 const FALLBACK = { id: "jira-other", key: "JIRA", name: "HL7 Jira: other work groups" };
 const UNKNOWN = { id: "jira-unknown", name: "HL7 Jira (unknown person)" };
 const byNum = (k: string) => Number(k.split("-")[1] ?? 0);
@@ -212,7 +211,7 @@ const fallback = groupByKey.get(FALLBACK.key) ?? {
   resourceType: "Group", id: FALLBACK.id, identifier: [{ system: SYS_SPACE_KEY, value: FALLBACK.key }], type: "practitioner", actual: true, name: FALLBACK.name,
   extension: [{ url: EXT.projectDesc, valueMarkdown: "Issues mirrored from HL7 Jira whose work group has no space here yet (and issues with no work group)." }, { url: EXT.projectColor, valueString: "#44546F" }, { url: EXT.projectSource, valueUrl: JIRA }],
 };
-const spaceOf = (f: Facts) => (f.workGroup && WORK_GROUP_SPACE[f.workGroup] && groupByKey.get(WORK_GROUP_SPACE[f.workGroup])) || fallback;
+const spaceOf = jiraSpaceLookup(groups);
 
 // ---------- plan every issue ----------
 // The issues this run writes, and the mirrored issues already on the server (any project): links and
@@ -297,7 +296,8 @@ for (const p of projects) {
     }
     const plan = planIssue(pl, f, refresh ? { from: taskToIssue(cur), since: st.lastEdited } : {});
     plan.problems.forEach(note);
-    jobs.push({ project: p, pl, f, plan, from: refresh ? cur : undefined, space: spaceOf(f), rank: byNum(f.key), replace: Boolean(cur && !refresh && !FRESH) });
+    const space = Array.isArray(d.work_group) && d.work_group.length > 1 ? fallback : spaceOf(f.workGroup) ?? fallback;
+    jobs.push({ project: p, pl, f, plan, from: refresh ? cur : undefined, space, rank: byNum(f.key), replace: Boolean(cur && !refresh && !FRESH) });
   }
 }
 console.log(`${jobs.length} issues to replay, ${backfills.length} field updates, ${unchanged} unchanged, ${diverged.length} changed in Stoke since their import (left alone), ${newPeople.size} new accounts; planned in ${Date.now() - t0} ms`);

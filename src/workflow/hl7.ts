@@ -16,14 +16,15 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(
 /** HL7 work group codes (as Jira stores them) -> their names. */
 export const WORK_GROUPS: Record<string, string> = {
   "fhir-i": "FHIR Infrastructure", fm: "Financial Management", oo: "Orders & Observations", pc: "Patient Care", cds: "Clinical Decision Support",
-  cqi: "Clinical Quality Information", pher: "Public Health", pa: "Patient Administration", cgp: "Clinical Genomics", pharm: "Pharmacy",
+  cqi: "Clinical Quality Information", pher: "Public Health", pa: "Patient Administration", cgp: "Cross-Group Projects", pharm: "Pharmacy",
   vocab: "Terminology Infrastructure", brr: "Biomedical Research & Regulation", sd: "Structured Documents", security: "Security",
   "au-fhir": "HL7 Australia FHIR", cic: "Clinical Interoperability Council", inm: "Infrastructure & Messaging", eu: "HL7 Europe", dev: "Devices",
-  cg: "Conformance", its: "Implementable Technology Specifications", ii: "Imaging Integration", mnm: "Modeling & Methodology", pe: "Patient Empowerment",
-  cbcc: "Community Based Collaborative Care", "us-realm": "US Realm Steering Committee", cimi: "Clinical Information Modeling Initiative",
+  cg: "Clinical Genomics", its: "Implementable Technology Specifications", ii: "Imaging Integration", mnm: "Modeling & Methodology", pe: "Patient Empowerment",
+  cbcc: "Community-Based Care and Privacy", "us-realm": "US Realm Steering Committee", cimi: "Clinical Information Modeling Initiative",
   pie: "Payer/Provider Information Exchange", ehr: "Electronic Health Records", fmg: "FHIR Management Group", hss: "Human & Social Services",
-  "au-core": "HL7 Australia Core", soa: "Services Oriented Architecture", hsi: "Health Standards Integration", tsmg: "Terminology Services Management Group",
-  director: "HL7 Director", cgit: "Cross-Group Projects", templates: "Templates", pubs: "Publishing", hta: "HL7 Terminology Authority",
+  "au-core": "HL7 Australia AU Core", "au-tsc": "HL7 Australia Technical Steering Committee",
+  "au-ereq": "HL7 Australia AU eRequesting Work Group", soa: "Services Oriented Architecture", hsi: "Health Standards Integration", tsmg: "Terminology Services Management Group",
+  director: "HL7 Director", cgit: "Conformance", templates: "Templates", pubs: "Publishing", hta: "HL7 Terminology Authority",
   cdamg: "CDA Management Group", fgb: "FHIR Governance Board",
 };
 
