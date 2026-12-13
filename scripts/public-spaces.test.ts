@@ -16,8 +16,8 @@ test("publication requires both space approval and a complete restriction-filter
     create table excluded_pages(id integer primary key);
     create table comments(page_id integer,space_key text);
     create table attachments(page_id integer,space_key text);
-    insert into spaces(space_key) values ('FHIRI'),('Ant'),('MnM'),('CFO'),('HL7BM'),('HL7P'),('CTO'),('ZA'),('FT'),('BF'),('GSC'),('MR2'),('HSC'),('HL7UK'),('NEW');
-    insert into spaces(space_key,excluded_reason) values ('TSC','private');
+    insert into spaces(space_key) values ('FHIRI'),('Ant'),('MnM'),('CFO'),('HL7BM'),('HL7P'),('CTO'),('ZA'),('FT'),('BF'),('GSC'),('MR2'),('HSC'),('HL7UK'),('TSC'),('COD'),('HEU'),('DVP'),('CAR'),('BPMDEV'),('NEW');
+    insert into spaces(space_key,excluded_reason) values ('FMG','private');
     insert into pages(id,space_key) values (1,'FHIRI');
     insert into excluded_pages values(2);
     `);
@@ -54,4 +54,13 @@ test("public meeting fields omit explicit access codes and URL parameters", () =
     expect(publicText(publicText(input))).toBe(publicText(input));
   }
   expect(publicText("Password policies")).toBe("Password policies");
+});
+
+test("public profile links retain ordinary handles without publishing account addresses", () => {
+  for (const link of [
+    "/display/~user%40example.org",
+    "/secure/ViewProfile.jspa?name=user@example.org",
+  ])
+    expect(publicText(link)).not.toContain("example.org");
+  expect(publicText("/display/~user")).toBe("/display/~user");
 });
