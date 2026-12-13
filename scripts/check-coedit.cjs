@@ -1,10 +1,14 @@
-// Exercise a private pair of browser contexts against a disposable local wiki page.
+// Exercise isolated editor contexts against a disposable local wiki page.
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
+const week = process.argv.includes("--week");
 const reconnect = process.argv.includes("--reconnect");
 if (reconnect && !process.argv.includes("--rehearsal")) throw Error("Use --rehearsal with --reconnect");
-const origin = process.argv.includes("--rehearsal") ? "http://127.0.0.1:18879" : "http://127.0.0.1:8798",
+if (week && (!process.argv.includes("--rehearsal") || reconnect)) throw Error("Use --rehearsal --week");
+const origin = week
+    ? "http://127.0.0.1:18881"
+    : process.argv.includes("--rehearsal") ? "http://127.0.0.1:18879" : "http://127.0.0.1:8798",
   owner = "u-you";
 const id = "coedit-" + crypto.randomUUID();
 async function api(path, method = "GET", body, version) {
@@ -40,6 +44,8 @@ async function type(p, key, text) {
 (async () => {
   const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", args: ["--no-sandbox"] });
   try {
+    const weekly = week && require("./scribe-week.cjs");
+    const source = weekly && await weekly.source(api);
     const page = JSON.parse(
       execFileSync(
         "bun",
@@ -53,7 +59,7 @@ async function type(p, key, text) {
             author: owner,
             space: "cf-fhiri",
             title: id,
-            sections: [{ markdown: "Agenda\n\nNotes" }],
+            sections: [{ markdown: source ? "Notes\n\n" + source + "\n\nWrap up" : "Agenda\n\nNotes" }],
           }),
         },
       ),
@@ -61,7 +67,7 @@ async function type(p, key, text) {
     await api(ref, "PUT", page);
     async function open(who) {
       const p = await browser.newPage();
-      await p.addInitScript((id) => localStorage.setItem("stoke.person", id), who);
+      await p.addInitScript((id) => { if (location.origin !== "null") localStorage.setItem("stoke.person", id); }, who);
       await p.route("**/*", (r) =>
         r
           .request()
@@ -74,6 +80,7 @@ async function type(p, key, text) {
       await waitText(p, "Notes");
       return p;
     }
+    if (weekly) return await weekly.run({ api, open, source, origin, id, ref, url, owner, canvas, type, waitText });
     const a = await open(owner),
       b = await open("u-importer");
     await a.getByText("2 editing", { exact: true }).waitFor();

@@ -29,7 +29,7 @@ import {
 } from "lucide-react";
 import { imageMarkdown, isImageType, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE } from "../../src/binary/model";
 import { EMBED_KINDS, embedsOf } from "../../src/blocks/model";
-import { issueKey, type InsertionPoint } from "../../src/wiki/format";
+import { issueKey, linkDestination, type InsertionPoint } from "../../src/wiki/format";
 import { blankTable } from "../../src/wiki/table";
 import { motionText,parseMotion,issueList,outcomes,type Motion } from "../../src/wiki/motion";
 import type { Page } from "../../src/wiki/model";
@@ -187,11 +187,12 @@ export function Insert({
             space: val("space"), parent: val("parent"), template: val("template"), title: val("suggestion"),
           });
           break;
-        case "link":
-          if (!/^(https?:\/\/|mailto:|\/(?![/\\]))[^ \n<>]+$/i.test(url))
-            throw Error("Use a web address, email link or local path.");
-          result = "[" + label(text || url) + "](" + url.replaceAll("(", "%28").replaceAll(")", "%29") + ")";
+        case "link": {
+          const destination = linkDestination(url);
+          if (!destination) throw Error("Use a web address, email link or local path.");
+          result = "[" + label(text || url) + "](" + destination + ")";
           break;
+        }
         case "image": {
           const id = file ? await upload(file, page) : point.url?.split("/").pop();
           if (!id) throw Error("Choose a file.");

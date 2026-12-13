@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Compartment, EditorState } from "@codemirror/state";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { issueKey, lineStyle, toggleInline } from "./format";
+import { issueKey, linkDestination, lineStyle, toggleInline } from "./format";
 import { visualProjection } from "./visual";
 
 test("visual/source switches leave document, selection and unknown blocks untouched", () => {
@@ -31,4 +31,13 @@ test("issue links and search links stay distinct", () => {
   expect(issueKey("https://jira.hl7.org/browse/FHIR-123")).toBe("FHIR-123");
   expect(issueKey("/browse/TASK-123")).toBe("TASK-123");
   expect(issueKey("https://jira.hl7.org/issues/?jql=project%3DFHIR")).toBeUndefined();
+});
+
+test("inserted and pasted links use safe Markdown destinations even in table cells", () => {
+  expect(linkDestination("/browse/FHIR-60100")).toBe("/browse/FHIR-60100");
+  expect(linkDestination("https://example.org/(a|b)?q=1&x=2")).toBe("https://example.org/%28a%7Cb%29?q=1&x=2");
+  expect(linkDestination("mailto:scribe@example.org")).toBe("mailto:scribe@example.org");
+  for (const href of ["//example.org", "/\\example.org", "data:text/plain,html", "javascript:alert(1)", "/a\nb"]) {
+    expect(linkDestination(href)).toBeUndefined();
+  }
 });

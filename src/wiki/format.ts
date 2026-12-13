@@ -63,6 +63,12 @@ export function insertBlock(markdown: string, before: string, after: string) {
   return lead + markdown + tail;
 }
 
+/** Same link rules for Insert and HTML paste. Keep Markdown and table delimiters out of destinations. */
+export function linkDestination(url: string) {
+  if (!/^(https?:\/\/|mailto:|\/(?!\/))[^\s\x00-\x1f<>\\]+$/i.test(url)) return;
+  return url.replaceAll("(", "%28").replaceAll(")", "%29").replaceAll("|", "%7C");
+}
+
 export function issueKey(url: string) {
   const jira = jiraTarget(url);
   if (jira && "key" in jira) return jira.key;

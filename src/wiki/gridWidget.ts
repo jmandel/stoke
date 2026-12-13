@@ -65,7 +65,20 @@ export class GridWidget extends WidgetType {
       if (!op && cell.value === escapeCell(text!.trim())) return;
       const edits = op ? gridEdits(grid, r, c, op) : [setCell(cell, text!.trim())];
       const changes = edits.map(({ from, to, insert }) => ({ from: start + from, to: start + to, insert }));
-      if (changes.length) view.dispatch({ changes, userEvent: op ? "input.table" : "input.type" });
+      if (!changes.length) return;
+      view.dispatch({ changes, userEvent: op ? "input.table" : "input.type" });
+      // A change of shape remounts this widget. Restore the operator's focus
+      // to the inserted cell (or its nearest neighbor after removal). Never
+      // move focus on somebody else's structural edit.
+      if (op === "addRow" || op === "addColumn" || op === "dropRow" || op === "dropColumn") {
+        for (const widget of view.contentDOM.querySelectorAll<HTMLElement>(".wr-grid")) {
+          if (models.get(widget)?.start !== start) continue;
+          const rows = widget.querySelector("table")!.rows;
+          const cells = rows[Math.min(rows.length - 1, op === "addRow" ? r + 1 : r)].cells;
+          cells[Math.min(cells.length - 1, op === "addColumn" ? c + 1 : c)].querySelector("textarea")?.focus();
+          break;
+        }
+      }
     };
     for (const [op, label] of controls) {
       const button = tools.appendChild(document.createElement("button"));

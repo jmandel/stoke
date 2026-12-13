@@ -40,3 +40,22 @@ node scripts/check-coedit.cjs --rehearsal
 Both scenarios create a unique page and delete the page and draft in cleanup. The first holds an acknowledgement of a real edit, takes one browser context offline, edits in both contexts, drops the first reconnect join, types again, then releases the old acknowledgement. It verifies convergence, the persisted draft and cleanup of the recovery copy. The second closes the disconnected editor, saves a later peer change, reviews the merge while another edit arrives, publishes the merged page and opens it again.
 
 The tests use different browser contexts on one host. Mobile-sized Chromium checks cover layout, not operating-system eviction on a real phone or WAN latency.
+
+## Rehearse a full working group week
+
+The weekly test requires the public FM import including Composition/cf-40738060, FHIR-I, the demo identities and a third Practitioner. It reads that five-day document and writes a separate disposable copy. Start an isolated proxy against the seeded local rehearsal HAPI on port 8197. Use a separate shell with external credentials unset.
+
+```sh
+export TMPDIR="$HOME/hobby/.agent-scratch/stoke-build"
+mkdir -p "$TMPDIR"
+unset GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET STOKE_IMPORT_SECRET
+NODE_ENV=production PORT=18881 STOKE_DEMO=1 STOKE_REHEARSAL=1 \
+  SESSION_SECRET="$(openssl rand -hex 32)" PUBLIC_URL=http://127.0.0.1:18881 \
+  FHIR_UPSTREAM=http://127.0.0.1:8197/fhir bun server.ts
+```
+
+In a second terminal with the same TMPDIR and playwright-core available, run `node scripts/check-coedit.cjs --rehearsal --week`.
+
+Three Chromium editors verify presence and a named cursor. They paste an HTML grid with a link and checkbox, add a row and column, disconnect one editor, close its document, change the other end of the week, then restore the offline cell. Publication checks that the original Markdown remains intact and each addition occurs once. A phone-width reader decodes a pasted image and receives an attachment without a reload. The test compares the CSV bytes and checks that removal reaches the reader too.
+
+Cleanup removes the linked DocumentReference, inline image, draft and page. The downloadable Binary follows normal orphan retention. FHIR history and Provenance can remain in this disposable database. Clipboard events are generated in Chromium, so the test doesn't cover a native phone clipboard or every application's HTML format.

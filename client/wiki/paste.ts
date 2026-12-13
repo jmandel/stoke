@@ -1,3 +1,4 @@
+import { linkDestination } from "../../src/wiki/format";
 import { pastedGrid, tableContext, tableMarkdown } from "../../src/wiki/table";
 
 // Read an inert fragment. Never mount clipboard DOM or copy its attributes.
@@ -13,7 +14,9 @@ export function clipboardGrid(text: string, html: string, source: () => string) 
   if (!outer) return pastedGrid(text);
   outer.remove();
   if (root.textContent?.trim() || root.querySelector("table,img,video,svg")) return;
-  if (!outer.querySelector("table")) {
+  // A spreadsheet often provides both TSV and HTML. Prefer TSV only when
+  // nothing meaningful in the markup would be dropped.
+  if (!outer.querySelector("table,a[href],input,br,[rowspan],[colspan],caption")) {
     const plain = pastedGrid(text);
     if (plain) return plain;
   }
@@ -54,6 +57,10 @@ export function clipboardGrid(text: string, html: string, source: () => string) 
           if (el.tagName === "INPUT" && (el as HTMLInputElement).type === "checkbox")
             return (el as HTMLInputElement).checked ? "☑ " : "☐ ";
           const body = Array.from(node.childNodes, (child) => read(child, level + 1)).join("");
+          if (el.tagName === "A" && body.trim() && !body.includes("\n")) {
+            const to = linkDestination(el.getAttribute("href")?.trim() || "");
+            if (to) return "[" + body + "](" + to + ")";
+          }
           return /^(P|DIV|LI)$/.test(el.tagName) ? "\n" + body + "\n" : body;
         }
         row.push(
