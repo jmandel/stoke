@@ -24,7 +24,7 @@ const stories = [
     "source_revisions",
     "Trace a page edit",
     "Compare Confluence history with Stoke versions",
-    "/analytics?report=page_history#chart=1",
+    "/analytics?report=page_history",
     "Revision history",
   ],
   [
@@ -170,10 +170,9 @@ function Detail({ view: v, catalog: c }: { view: View; catalog: Catalog }) {
   const [run, start] = useState(false);
   const sql = sampleSql(v.name);
   const joins = connections(v.name).filter((x) => c.views.some((other) => other.name === x.table));
-  const reports = c.reports.filter(
-    (r) => r.parquet && new RegExp('\\b(?:from|join)\\s+"?' + v.name + "\\b", "i").test(r.sql)
-  );
   const relevant = stories.filter(([id]) => id === v.name);
+  if (["issues","transitions"].includes(v.name)) relevant.push([v.name,"","","/analytics?report=time_to_resolution","Time to first resolution"]);
+  if (v.name === "activity") relevant.push([v.name,"","","/analytics?view=activity#chart=1","Workgroup calendar"]);
   if (v.name === "page_imports") relevant.push([v.name,"","","/analytics#review=imports","Import review"]);
   if (["issues", "issue_fields", "trackers", "spaces", "comments"].includes(v.name))
     relevant.push([v.name, "", "", "/analytics#dashboard=agenda", "Meeting preparation"]);
@@ -255,16 +254,6 @@ function Detail({ view: v, catalog: c }: { view: View; catalog: Catalog }) {
         </div>
         {run && <Result view={v} sql={sql} />}
       </div>
-      {reports.length > 0 && (
-        <div className="dict-actions">
-          Reports using this view{" "}
-          {reports.map((r) => (
-            <Link key={r.name} to={"/analytics?report=" + r.name}>
-              {r.title}
-            </Link>
-          ))}
-        </div>
-      )}
       <h2>FHIRPath mappings</h2>
       {error ? (
         <p role="alert">{error}</p>

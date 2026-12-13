@@ -51,9 +51,9 @@ FROM counts ORDER BY day,hour_utc,wg`,
       vconcat: [
         {
           width: "container",
-          height: 126,
+          height: 106,
           title: "Daily activity",
-          mark: { type: "rect", cornerRadius: 2 },
+          mark: { type: "rect", cornerRadius: 1 },
           encoding: {
             x: {
               field: "week",
@@ -72,8 +72,21 @@ FROM counts ORDER BY day,hour_utc,wg`,
             y: weekday,
             color: {
               ...total,
-              scale: { type: "sqrt", scheme: "greens" },
-              legend: { orient: "bottom", gradientLength: 140 },
+              scale: {
+                type: "symlog",
+                constant: 3,
+                domain: [0, 400],
+                clamp: true,
+                range: ["#e2e8ef", "#88dabe", "#179576", "#075143"],
+                zero: true,
+              },
+              legend: {
+                orient: "bottom",
+                gradientLength: 175,
+                values: [0, 5, 25, 100, 400],
+                labelExpr: "datum.value === 400 ? '400+' : datum.label",
+                title: "Events per day",
+              },
             },
             tooltip: [{ field: "day", type: "ordinal", title: "Date" }, total],
           },

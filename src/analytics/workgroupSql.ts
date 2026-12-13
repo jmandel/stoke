@@ -99,28 +99,104 @@ export const kinds = {
   delivery: ["Assigned", "Unassigned"],
   flow: ["Opened", "Returned", "Decided", "Other exit"],
 };
-export function visual(mode: Dashboard) {
-  const flow = mode === "flow";
+export const chartHelp = {
+  flow: "Above zero, issues enter the decision queue. Below zero, they leave it. Each date starts a seven-day UTC week.",
+  agenda: "How long have open issues waited in their current state? Proposed dispositions still need a decision.",
+  delivery: "How long have changes waited for implementation? Each bar separates assigned and unassigned work.",
+};
+export function visual(mode: Dashboard, end: string) {
+  const frame = { $schema: schema, data: { name: "stoke" }, width: "container" };
+  const color = {
+    field: "kind",
+    type: "nominal",
+    legend: { orient: "bottom", columns: 2, title: null, labelLimit: 125 },
+    scale: {
+      domain: kinds[mode],
+      range:
+        mode === "flow"
+          ? ["#6875df", "#af99ed", "#109c87", "#ed9349"]
+          : mode === "delivery"
+            ? ["#149b87", "#ed9349"]
+            : ["#6875df", "#ad91df", "#109c87", "#ed9349"],
+    },
+  };
+  if (mode !== "flow") {
+    const order = ["0–29", "30–89", "90–179", "180+", "Unknown"];
+    return {
+      ...frame,
+      height: 195,
+      transform: [
+        {
+          calculate:
+            "!isValid(datum.days) || datum.days < 0 ? 'Unknown' : datum.days < 30 ? '0–29' : datum.days < 90 ? '30–89' : datum.days < 180 ? '90–179' : '180+'",
+          as: "age",
+        },
+      ],
+      mark: { type: "bar", height: 24 },
+      encoding: {
+        y: { field: "age", type: "ordinal", scale: { domain: order }, sort: order, title: null },
+        x: {
+          aggregate: "count",
+          type: "quantitative",
+          axis: { tickMinStep: 1, tickCount: 4 },
+          title: "Issues by days in state",
+        },
+        color,
+        tooltip: [
+          { field: "age", title: "Days" },
+          { field: "kind", title: "Status" },
+          { aggregate: "count", title: "Issues", type: "quantitative" },
+        ],
+      },
+    };
+  }
+  const weeks = Array.from({ length: 12 }, (_, i) =>
+    new Date(Date.parse(end.slice(0, 10)) - (84 - i * 7) * 86400000).toISOString().slice(0, 10)
+  );
+  const y = {
+    type: "quantitative",
+    scale: { nice: false },
+    axis: { tickCount: 6, tickMinStep: 1 },
+    title: "Queue change",
+  };
   return {
-    $schema: schema,
-    data: { name: "stoke" },
-    width: "container",
-    height: 250,
-    mark: { type: "bar", tooltip: true },
-    encoding: {
-      x: flow
-        ? { field: "week", type: "ordinal", title: "Week index · 0 is the oldest" }
-        : { field: "days", bin: { maxbins: 24 }, type: "quantitative", title: "Days in current state" },
-      y: { aggregate: "count", type: "quantitative", title: flow ? "Events" : "Issues" },
-      color: {
-        field: "kind",
-        type: "nominal",
-        legend: { orient: "bottom", columns: 2, title: null },
-        scale: {
-          domain: kinds[mode],
-          range: ["#6166d9", "#9393ed", "#119788", "#d98333"].slice(0, kinds[mode].length),
+    ...frame,
+    height: 260,
+    transform: [
+      { aggregate: [{ op: "count", as: "events" }], groupby: ["week", "kind"] },
+      { calculate: JSON.stringify(weeks) + "[datum.week]", as: "start" },
+      { calculate: "datum.kind === 'Opened' || datum.kind === 'Returned' ? 1 : -1", as: "direction" },
+      { calculate: "datum.events * datum.direction", as: "change" },
+      { joinaggregate: [{ op: "sum", field: "events", as: "subtotal" }], groupby: ["week", "direction"] },
+      { joinaggregate: [{ op: "max", field: "subtotal", as: "peak" }] },
+      { calculate: "-datum.peak", as: "low" },
+    ],
+    layer: [
+      // The two limits keep the zero line centered even when one side dominates.
+      {
+        mark: { type: "rule", opacity: 0, aria: false },
+        encoding: { y: { ...y, field: "peak" }, y2: { field: "low" } },
+      },
+      {
+        mark: { type: "bar" },
+        encoding: {
+          x: {
+            field: "start",
+            type: "ordinal",
+            scale: { domain: weeks },
+            axis: { labelExpr: "slice(datum.label,5)", labelAngle: -55 },
+            title: "Week starting · UTC",
+          },
+          y: { ...y, field: "change", stack: "zero" },
+          color,
+          tooltip: [
+            { field: "start", title: "Week of" },
+            { field: "kind", title: "Movement" },
+            { field: "events", title: "Events", type: "quantitative" },
+          ],
         },
       },
-    },
+      { mark: { type: "rule", color: "#8996aa", strokeWidth: 1.5 }, encoding: { y: { datum: 0 } } },
+    ],
   };
 }

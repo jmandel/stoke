@@ -14,31 +14,20 @@ import {
 } from "lucide-react";
 import { Link } from "./workspace";
 import { chartExamples } from "../src/analytics/presets";
-import { dashboards } from "../src/analytics/workgroupSql";
+
 import type { Catalog } from "./Analytics";
 
-const questions = {
-  agenda: "Find proposals, requests for input and issues waiting for discussion.",
-  flow: "Compare new and reopened issues with decisions over twelve weeks.",
-  delivery: "Follow changes from resolution to implementation.",
-};
 export function AnalyticsHome({ catalog }: { catalog: Catalog }) {
   const reports = catalog.reports.filter((r) => r.parquet);
   const sample = "/analytics?report=time_to_resolution";
   const entries = [
-    ...Object.entries(dashboards).map(([k, title]) => ({
-      title,
-      path: "/analytics#dashboard=" + k,
-      help: questions[k as keyof typeof questions],
-      topic: "Dashboard",
-    })),
-    ...chartExamples(catalog.snapshot).map((e) => ({ ...e, topic: "Chart" })),
     {
-      path: "/analytics#review=imports",
-      title: "Confluence import review",
-      help: "Find missing media and untranslated Jira tables on frequently linked pages.",
-      topic: "Review",
+      title: "Workgroup decision flow",
+      path: "/analytics#dashboard=flow",
+      topic: "Dashboard",
+      help: "Are decisions keeping pace with incoming FHIR issues? Inspect a week, prepare an agenda or follow changes through implementation.",
     },
+    ...chartExamples(catalog.snapshot).map((e) => ({ ...e, topic: "Chart" })),
   ];
   return (
     <main className="an-home">
@@ -178,21 +167,6 @@ export function AnalyticsHome({ catalog }: { catalog: Catalog }) {
             </strong>
             <span>{e.help}</span>
           </Link>
-        ))}
-      </div>
-      <h2>All reports</h2>
-      <p>
-        Each report has a FHIR Library with its SQL. Open a report to run it locally, inspect the rows or edit the
-        chart. Activity includes seeded traffic and anonymous opens.
-      </p>
-      <div className="ah-reports">
-        {reports.map((r) => (
-          <div key={r.name}>
-            <Link to={"/analytics?report=" + r.name}>{r.title}</Link>
-            <a href={r.definition} title={r.title + " · FHIR Library"}>
-              Library ↗
-            </a>
-          </div>
         ))}
       </div>
       <footer>

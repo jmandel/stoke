@@ -42,7 +42,7 @@ async function check(browser, width) {
     await checkWidth();
 
     if (mobile) await click(button("Browse analytics"));
-    const finder = page.getByRole("searchbox", { name: "Find reports, views or columns" });
+    const finder = page.getByRole("searchbox", { name: "Find views, columns or saved queries" });
     await finder.fill("issues");
     await click(page.locator('.an-entries a[href="/analytics?view=issues"]:visible'));
     await page.locator(".an-results").waitFor();
@@ -60,6 +60,7 @@ async function check(browser, width) {
       assert.equal(file.subarray(-4).toString(), "PAR1");
       await download.delete();
     }
+    assert.equal(await page.locator("iframe[title*=Vega-Lite]:visible").count(),0);
     await click(button("SQL"));
     const editor = page.getByRole("textbox", { name: "SQL source", exact: true });
     await editor.fill(sql);

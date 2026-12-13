@@ -141,7 +141,7 @@
 .an-builder .ac-caption{margin:5px 0}
 .an-builder .ac-heading{gap:10px}
 .an-home{margin:auto;width:min(100%,1120px);padding:clamp(22px,4vw,52px) clamp(16px,4vw,44px) 70px;color:var(--ink);line-height:1.5}
-.an-home header,.an-home nav,.an-home nav a,.ah-gallery strong,.ah-reports>div{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.an-home header,.an-home nav,.an-home nav a,.ah-gallery strong{display:flex;align-items:center;gap:8px;justify-content:space-between}
 .an-home h1{font-size:clamp(30px,4vw,40px);margin:0;letter-spacing:-.04em}
 .an-home h2{font-size:21px;letter-spacing:-.025em;margin:28px 0 12px}
 .an-home p,.ah-gallery span,.an-home footer{color:var(--subtle)}
@@ -161,9 +161,6 @@
 .ah-gallery small{text-transform:uppercase;letter-spacing:.07em;font-size:10px;font-weight:650}
 .ah-gallery strong{color:var(--ink);font-size:16px}
 .ah-gallery span,.an-home footer{font-size:13px}
-.ah-reports{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(375px,100%),1fr));gap:0 32px;font-size:14px}
-.ah-reports>div{border-bottom:1px solid var(--line);padding:11px 0}
-.ah-reports a:last-child{font-size:12px;color:var(--subtle);white-space:nowrap}
 .an-home footer{margin:22px 0}
 @media(max-width:680px){.ah-tour{grid-template-columns:1fr;gap:18px}.an-home time{margin:0;width:100%}.an-home nav a{min-height:35px}.an-home nav{gap:3px 16px}.an-home header .button{height:44px}}
 .ah-flow{margin:24px 0 16px}

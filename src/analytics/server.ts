@@ -168,7 +168,7 @@ export async function analytics(
                 table,
                 sql,
                 inputs,
-                spec: { ...visual(mode), usermeta: { stoke: { table, inputs: tables, sql } } },
+                spec: { ...visual(mode, cat.snapshot), usermeta: { stoke: { table, inputs: tables, sql } } },
               };
             })
           : [];

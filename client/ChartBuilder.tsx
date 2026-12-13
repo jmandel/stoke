@@ -93,10 +93,10 @@ export function Builder({
     progress: typeof initialProgress;
   };
   inputs?: DataSource[];
-  custom?: ReturnType<typeof presets>;
+  custom: ReturnType<typeof presets>;
 }) {
   const { name } = dataset;
-  const examples = React.useMemo(() => custom ?? presets(name, db.fields), [name, db, custom]);
+  const examples = custom;
   const fragment = useFragment();
   const args = chartArgs();
   const requested = args.has("chart") ? Number(args.get("chart")) - 1 : (studio?.start ?? 0);
@@ -214,16 +214,13 @@ export function Builder({
       if (data.length > 50000) throw Error("Over 50,000 query rows. Aggregate or filter the data in SQL.");
       const rows = JSON.parse(JSON.stringify(data, (_, v) => (typeof v === "bigint" ? Number(v) : v)));
       if (!rows.length) throw Error("No matching rows. Change the SQL and apply again.");
-      if (
-        source === "{}" ||
-        (output &&
-          output.sql !== text &&
-          source === pretty(starter(output.rows)) &&
-          Object.keys(rows[0]).join() !== Object.keys(output.rows[0]).join())
-      ) {
-        spec = starter(rows);
-        source = pretty(spec);
-        edit(source);
+      if (!Object.keys(spec).length) {
+        linkable.current = false;
+        renderID.current++;
+        publish({ spec: null, rows, sql: text, code: source });
+        busy(false);
+        settle(true);
+        return;
       }
       if (!spec.data) spec.data = { name: "stoke" };
       for (const p of spec.params || []) {
@@ -256,7 +253,7 @@ export function Builder({
     first.current = false;
   }, [index]);
   function render() {
-    if (!output || !ready || !width) return;
+    if (!output?.spec || !ready || !width) return;
     lastSelection.current = selection;
     post({
       id: ++renderID.current,
@@ -305,10 +302,8 @@ export function Builder({
       stoke: { ...spec.usermeta?.stoke, table: name, inputs: inputs?.map((x) => x.name) ?? [name], sql: text },
     },
   });
-  const original =
-    output?.sql === example.sql &&
-    (output.code === pretty(example.spec) ||
-      (pretty(example.spec) === "{}" && output.code === pretty(starter(output.rows))));
+  const original = output?.sql === example.sql && output.code === pretty(example.spec);
+  const tableOnly = output ? !output.spec : pretty(example.spec) === "{}";
   return (
     <>
       <div className="ac-toolbar">
@@ -329,7 +324,7 @@ export function Builder({
         <div className="ac-tabs">
           {["Chart", "SQL", "Vega-Lite"].map((t) => (
             <button key={t} aria-pressed={tab === t} onClick={() => select(t)}>
-              {t}
+              {t === "Chart" && tableOnly ? "Table" : t}
             </button>
           ))}
         </div>
@@ -361,7 +356,7 @@ export function Builder({
             {tab === "SQL"
               ? inputs
                 ? studio
-                  ? "Join any snapshot tables by name. Apply runs the SQL and updates the chart."
+                  ? "Join snapshot tables by name. Apply runs the SQL in this browser."
                   : "Inputs · " + inputs.map((x) => x.name).join(", ")
                 : "Table " + name + " · " + db.fields.join(", ")
               : "Bind query rows with data.name = stoke. Local values and transformations are supported."}
@@ -382,6 +377,11 @@ export function Builder({
             <button className="button small" disabled={pending} onClick={() => choose(index)}>
               Reset example
             </button>
+            {tab === "Vega-Lite" && output && code.trim() === "{}" && (
+              <button className="button small" onClick={() => edit(pretty(starter(output.rows)))}>
+                Draft chart from columns
+              </button>
+            )}
             {tab === "SQL" ? (
               inputs ? (
                 <span>Runs in this browser</span>
@@ -396,7 +396,7 @@ export function Builder({
           </div>
         </div>
       )}
-      {output && tab === "Chart" && (
+      {output?.spec && tab === "Chart" && (
         <Encoding
           rows={output.rows}
           source={code}
@@ -423,16 +423,20 @@ export function Builder({
             ? "Review SQL and Vega-Lite, then Apply to run locally."
             : dirty
               ? "Unapplied changes · Review SQL and specification before applying"
-              : original
-                ? example.help
-                : output?.rows.length + " input rows"}
+              : tableOnly
+                ? tab === "Vega-Lite"
+                  ? "Bind your specification to data.name = stoke, or draft a chart and adjust its fields."
+                  : ""
+                : original
+                  ? example.help
+                  : output?.rows.length + " input rows"}
       </div>
       <iframe
         ref={frame}
         sandbox="allow-scripts"
         title="Interactive Vega-Lite chart"
         src="/analytics/engine-v1/plot.html?params=2"
-        style={{ height: output ? height : 0 }}
+        style={{ height: output?.spec ? height : 0 }}
       />
       <div className="ac-heading">
         {output && <span>{output.rows.length.toLocaleString()} query rows</span>}
@@ -470,35 +474,44 @@ export function Builder({
               e.target.value = "";
             }}
           />
-          <button
-            className="button small"
-            disabled={!output || pending || !!dirty || !!error}
-            onClick={() =>
-              save(
-                name + ".recipe.vl.json",
-                recipe({ ...output!.spec, datasets: { ...output!.spec.datasets, stoke: undefined } }, output!.sql)
-              )
-            }
-          >
-            Save recipe
-          </button>
+          {output?.spec && (
+            <button
+              className="button small"
+              disabled={!output || pending || !!dirty || !!error}
+              onClick={() =>
+                save(
+                  name + ".recipe.vl.json",
+                  recipe(
+                    { ...output!.spec, datasets: { ...output!.spec.datasets, stoke: undefined } },
+                    output!.sql
+                  )
+                )
+              }
+            >
+              Save recipe
+            </button>
+          )}
           <button className="button small" disabled={pending} onClick={() => file.current?.click()}>
             Load spec
           </button>
-          <button
-            className="button small"
-            disabled={!output || pending || !!error || !!dirty}
-            onClick={() => post({ export: "png" })}
-          >
-            PNG
-          </button>
-          <button
-            className="button small"
-            disabled={!output || pending || !!error || !!dirty}
-            onClick={() => save(name + ".vl.json", recipe(output!.spec, output!.sql))}
-          >
-            Spec + data
-          </button>
+          {output?.spec && (
+            <>
+              <button
+                className="button small"
+                disabled={!output || pending || !!error || !!dirty}
+                onClick={() => post({ export: "png" })}
+              >
+                PNG
+              </button>
+              <button
+                className="button small"
+                disabled={!output || pending || !!error || !!dirty}
+                onClick={() => save(name + ".vl.json", recipe(output!.spec, output!.sql))}
+              >
+                Spec + data
+              </button>
+            </>
+          )}
         </div>
       </div>
       {output && studio && settled && (

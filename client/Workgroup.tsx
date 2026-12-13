@@ -8,6 +8,7 @@ import type { Session } from "./ChartBuilder";
 import { Builder } from "./ChartBuilder";
 
 import {
+  chartHelp,
   kinds,
   visual,
   allGroups,
@@ -85,8 +86,8 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
   const example = {
     title,
     sql,
-    spec: visual(mode),
-    help: "Select a group or specification above to refine the SQL.",
+    spec: visual(mode,end),
+    help: chartHelp[mode],
   };
 
   return (

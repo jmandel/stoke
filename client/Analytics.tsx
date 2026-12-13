@@ -147,9 +147,10 @@ function CatalogList({ catalog, selected, close }: { catalog: Catalog; selected?
   const term = filter.trim().toLowerCase();
   const sections = [
     {
-      label: "Reports",
-      entries: catalog.reports.filter((r) =>
-        [r.name, r.title, r.description].join(" ").toLowerCase().includes(term)
+      label: "Saved queries",
+      entries: catalog.reports.filter(
+        (r) =>
+          r.name.startsWith("saved_") && [r.name, r.title, r.description].join(" ").toLowerCase().includes(term)
       ),
     },
     {
@@ -168,8 +169,8 @@ function CatalogList({ catalog, selected, close }: { catalog: Catalog; selected?
           data-initial=""
           value={filter}
           onChange={(e) => set(e.target.value)}
-          aria-label="Find reports, views or columns"
-          placeholder="Report, view or column"
+          aria-label="Find views, columns or saved queries"
+          placeholder="View, column or saved query"
         />
       </label>
       <div className="an-entries">
@@ -307,10 +308,13 @@ function Workbench({
   const files = useMemo(() => [...catalog.views, ...catalog.reports].filter((x) => x.parquet), [catalog]);
   const examples = useMemo(() => {
     const name = subject?.name || "query";
-    const list = subject?.parquet ? presets(name, view ? Object.keys(view.columns) : [], catalog.snapshot) : [];
+    const list = subject?.parquet ? presets(name, catalog.snapshot) : [];
     const main = {
       title: subject?.title || "Custom query",
-      help: "The SQL result is available as stoke. Change a field or edit the specification directly.",
+      help:
+        name === "time_to_resolution"
+          ? "The chart starts in 2020 because earlier records often show creation and resolution at the same time. The table includes all years. Recent years favor faster decisions because unresolved issues are excluded."
+          : "",
       sql: initial ?? base,
       spec: manual ? {} : reportSpec(name),
     };
@@ -354,7 +358,7 @@ function Workbench({
     <>
       <div className="an-heading">
         <div className="eyebrow">{edited ? "Custom SQL" : report ? "Report" : view?.resource + " view"}</div>
-        <h1>{calendar ? preset.title : subject?.title || "SQL query"}</h1>
+        <h1>{!edited && preset ? preset.title : subject?.title || "SQL query"}</h1>
         {calendar ? (
           <p>
             Issue creation, edits, transitions, comments and page publications and edits over 365 complete UTC
@@ -362,7 +366,7 @@ function Workbench({
             first current workgroup alphabetically, falling back to their space.
           </p>
         ) : (
-          subject && <p>{subject.description}</p>
+          subject && (!preset || edited) && <p>{subject.description}</p>
         )}
         {view && <Link to={"/analytics/definitions?view=" + view.name}>View definition and joins →</Link>}
         {simulated && !calendar && (

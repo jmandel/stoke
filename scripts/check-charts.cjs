@@ -20,7 +20,7 @@ const origin = process.env.STOKE_ORIGIN || "http://127.0.0.1:18931";
       const button = (name) => p.getByRole("button", { name, exact: true });
       const frame = p.frameLocator("iframe[title='Interactive Vega-Lite chart']");
       const ready = () => p.locator(".ac-caption:not(:has-text('Rendering'))").waitFor();
-      for (const report of ["report=page_editing", "view=issues", "report=page_history"]) {
+      for (const report of ["report=page_editing", "view=issues", "report=vote_activity"]) {
         calls.length = 0;
         const start = Date.now();
         await p.goto(origin + "/analytics?" + report + "#chart=1");

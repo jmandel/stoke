@@ -8,7 +8,7 @@ Start with the [SQL on FHIR data dictionary](https://stoke.exe.xyz/analytics/def
 
 [Open Analytics](https://stoke.exe.xyz/analytics). Pick a report, inspect its SQL, change it and run it. The table shows a preview. The Parquet link downloads every row of the selected published dataset. Each report and data view has a machine-readable **Definition**. For a page, open Versions → Activity history. For an issue, open History → Activity history.
 
-Start with [time to first resolution](https://stoke.exe.xyz/analytics?report=time_to_resolution), [workgroup voting](https://stoke.exe.xyz/analytics?report=vote_activity) or [readership](https://stoke.exe.xyz/analytics?report=readership). Readership separates anonymous observed opens from seeded traffic. There is no original Confluence browser log. The [activity guide](analytics-history.md) explains how the timeline was built.
+Start with [time to first resolution](https://stoke.exe.xyz/analytics?report=time_to_resolution), [workgroup voting](https://stoke.exe.xyz/analytics?report=vote_activity#chart=1) or [readership](https://stoke.exe.xyz/analytics?report=readership). Readership separates anonymous observed opens from seeded traffic. There is no original Confluence browser log. The [activity guide](analytics-history.md) explains how the timeline was built.
 
 ## Prepare for a FHIR work group call
 
@@ -138,9 +138,11 @@ The underlying R4 List entries contain only page references, version numbers, av
 
 Open the [workgroup activity calendar](https://stoke.exe.xyz/analytics?view=activity#chart=1) for daily, weekday and hourly counts over 365 complete UTC days. It counts source and replay events for page publication and editing, issue creation and editing, transitions and comments. It excludes simulated traffic and reads. Pages use the current space. Issues use the alphabetically first current workgroup with a space fallback.
 
-Open [page editing](https://stoke.exe.xyz/analytics?report=page_editing#chart=1). Select a work group in the calendar to update the detail chart. Try brushing a region of the [issues](https://stoke.exe.xyz/analytics?view=issues) scatterplot, or compare the distribution of original version numbers in [page history](https://stoke.exe.xyz/analytics?report=page_history). Historical editing counts depend on which revisions were recovered.
+Open [page editing](https://stoke.exe.xyz/analytics?report=page_editing#chart=1). Select a work group in the calendar to update the detail chart. Try brushing a region of the [proposal queue](https://stoke.exe.xyz/analytics?view=issues#chart=1) scatterplot to rank the selected groups by proposals. Historical editing counts depend on which revisions were recovered.
 
-Every published Parquet dataset offers a chart editor. **SQL** operates on any combination of catalog files from one snapshot in a DuckDB-Wasm worker. Use the table name and columns shown above the editor. One SELECT or WITH statement can return up to 50,000 rows for plotting. Aggregate larger populations in DuckDB. **Vega-Lite** accepts a [Vega-Lite 6 specification](https://vega.github.io/vega-lite/docs/) with `"data": {"name": "stoke"}`. Use transforms, layers, facets, parameters, selections and linked charts. Choose Apply or press Ctrl/⌘ + Enter. For example, on issues use this query
+The six examples include one workgroup dashboard with three tabs. The resolution chart starts with issues opened in 2020. Many earlier records have nearly identical creation and decision timestamps, so the raw table retains those rows for inspection. Recent cohorts favor quicker decisions while slower issues remain unresolved.
+
+Views open as tables. Choose **Vega-Lite** to write a specification, draft one using the result columns or load a recipe. An empty object returns to the table. **SQL** operates on any combination of catalog files from one snapshot in a DuckDB-Wasm worker. Use the table name and columns shown above the editor. One SELECT or WITH statement can return up to 50,000 rows for plotting. Aggregate larger populations in DuckDB. **Vega-Lite** accepts a [Vega-Lite 6 specification](https://vega.github.io/vega-lite/docs/) with `"data": {"name": "stoke"}`. Use transforms, layers, facets, parameters, selections and linked charts. Choose Apply or press Ctrl/⌘ + Enter. For example, on issues use this query
 
 ```sql
 SELECT state, issue_type, count(*) AS issues
@@ -169,7 +171,7 @@ The first visualization downloads the chart runtime and selected Parquet file. T
 
 ## Work with an agent
 
-Pick a chart on the analytics homepage to open an editable SQL and Vega-Lite pair. Try [Voting patterns](https://stoke.exe.xyz/analytics?report=vote_activity#chart=1), [Editing calendar](https://stoke.exe.xyz/analytics?report=page_editing#chart=1), [Issue landscape](https://stoke.exe.xyz/analytics?view=issues#chart=1) or [Revision distribution](https://stoke.exe.xyz/analytics?report=page_history#chart=1).
+Pick a chart on the analytics homepage to open an editable SQL and Vega-Lite pair. Try [Voting patterns](https://stoke.exe.xyz/analytics?report=vote_activity#chart=1), [Editing calendar](https://stoke.exe.xyz/analytics?report=page_editing#chart=1), or [FHIR proposal queues](https://stoke.exe.xyz/analytics?view=issues#chart=1).
 
 **Agent** on a report or view prepares a prompt with the underlying dataset, the snapshot and its SQL. **Chart agent** also copies the current visualization editor text, including unapplied changes. The prompt omits transient hover and brush selections. Check the instructions before sharing, especially if your own SQL or JSON contains sensitive information. Choosing **Copy prompt** puts text on the clipboard. Public downloads and local analysis need no token.
 

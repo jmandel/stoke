@@ -67,7 +67,7 @@ export function Encoding({
     s.facet ||
     s.vconcat ||
     s.hconcat ||
-    s.transform ||
+    (s.transform && !s.transform.every((t: any) => t?.filter)) ||
     s.repeat ||
     s.concat ||
     s.encoding.y?.aggregate

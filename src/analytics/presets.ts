@@ -1,24 +1,33 @@
 import { activityCalendar } from "./calendar";
 export const schema = "https://vega.github.io/schema/vega-lite/v6.json";
 const root = { $schema: schema, data: { name: "stoke" } };
-const colors = ["#6667dc", "#15a796", "#e4893c", "#cc5781", "#538ed0", "#9b70cf"];
-const xMonth = { field: "month", type: "temporal", title: null, axis: { format: "%b %y", tickCount: 6 } };
-export function presets(name: string, fields: string[], snapshot?: string) {
+const colors = ["#6875df", "#149b87"];
+const xMonth = {
+  field: "month",
+  type: "temporal",
+  scale: { type: "utc" },
+  title: null,
+  axis: { format: "%b %y", tickCount: 6 },
+};
+export function presets(name: string, snapshot?: string) {
   const items: { title: string; help: string; sql: string; spec: any }[] = [];
   if (name === "activity" && snapshot) items.push(activityCalendar(snapshot));
   if (name === "page_editing") {
     items.push({
       title: "Editing calendar",
-      help: "Select a work group to isolate its monthly activity below. Double-click to clear.",
+      help: "Compare up to 14 leading spaces over 30 months. Select a space to see its publications below. Gaps in recovered history can lower counts.",
       sql: `WITH counts AS (
-  SELECT space, month, CAST(sum(publications) AS DOUBLE) AS edits
-  FROM page_editing WHERE space IS NOT NULL
-  GROUP BY space, month
+ SELECT space,month,CAST(sum(publications) AS DOUBLE) AS edits
+ FROM page_editing WHERE space IS NOT NULL AND month IS NOT NULL
+ GROUP BY space,month
+), recent AS (
+ SELECT * FROM counts WHERE month IN (SELECT DISTINCT month FROM counts ORDER BY month DESC LIMIT 30)
 )
-SELECT space, month || '-01' AS month, edits
-FROM counts
-WHERE month IN (SELECT DISTINCT month FROM counts ORDER BY month DESC LIMIT 30)
-AND space IN (SELECT space FROM counts GROUP BY space ORDER BY sum(edits) DESC LIMIT 14)`,
+SELECT groups.space, dates.month || '-01' AS month, coalesce(c.edits,0) AS edits
+FROM (SELECT DISTINCT month FROM recent) dates
+CROSS JOIN (SELECT space FROM recent GROUP BY space ORDER BY sum(edits) DESC,space LIMIT 14) groups
+LEFT JOIN recent c ON c.space=groups.space AND c.month=dates.month
+ORDER BY dates.month,groups.space`,
       spec: {
         ...root,
         vconcat: [
@@ -33,13 +42,17 @@ AND space IN (SELECT space FROM counts GROUP BY space ORDER BY sum(edits) DESC L
                 timeUnit: "utcyearmonth",
                 type: "ordinal",
                 title: null,
-                axis: { format: "%b %y", labelAngle: -50, labelOverlap: true },
+                axis: {
+                  format: "%b %y",
+                  labelAngle: -60,
+                  labelExpr: "utcmonth(toDate(datum.value)) % 3 === 0 ? datum.label : ''",
+                },
               },
               y: { field: "space", type: "nominal", sort: "-color", title: null },
               color: {
                 field: "edits",
                 type: "quantitative",
-                scale: { type: "sqrt", scheme: "viridis" },
+                scale: { type: "sqrt", scheme: "viridis", zero: true },
                 legend: { orient: "top", title: "Publications", gradientLength: 110 },
               },
               opacity: { condition: { param: "groupPick", value: 1 }, value: 0.24 },
@@ -68,229 +81,174 @@ AND space IN (SELECT space FROM counts GROUP BY space ORDER BY sum(edits) DESC L
       },
     });
   }
-  if (name === "issues") {
+  if (name === "issues")
     items.push({
-      title: "Issue landscape",
-      help: "Drag across the bubbles to compare selected work groups by issue type below. Double-click to clear.",
-      sql: `SELECT replace(workgroup,'Group/','') AS team, issue_type,
-  count(*) AS issues, count(DISTINCT assignee) AS assignees,
-  count(DISTINCT state) AS states
-FROM issues WHERE workgroup IS NOT NULL AND issue_type IS NOT NULL
-GROUP BY team, issue_type HAVING count(*) >= 10`,
+      title: "Proposals in the FHIR queue",
+      help: "Each point is a responsible work group with at least ten open issues. Brush a range to see the largest proposal queues below. Waiting for input is open but excluded from proposals.",
+      sql: `WITH groups AS (
+ SELECT issue_id, min(field_value) AS team FROM issue_fields
+ WHERE field_key='workgroup' GROUP BY issue_id
+), queues AS (
+ SELECT team, count(*) AS pending,
+ count(*) FILTER (WHERE state <> 'waiting-for-input' AND resolution IS NOT NULL) AS proposals
+ FROM issues i JOIN groups g ON g.issue_id=i.id
+ JOIN trackers t ON i.tracker='Basic/'||t.id
+ WHERE t.tracker_key='FHIR' AND state IN ('submitted','triaged','waiting-for-input') AND team IS NOT NULL
+ GROUP BY team HAVING count(*) >= 10
+)
+SELECT *,proposals/pending AS share FROM queues ORDER BY proposals DESC,team`,
       spec: {
         ...root,
         vconcat: [
           {
             width: "container",
-            height: 255,
+            height: 225,
             params: [{ name: "brush", select: "interval" }],
-            mark: { type: "circle", opacity: 0.8, tooltip: true },
+            mark: { type: "circle", size: 100, opacity: 0.85 },
             encoding: {
               x: {
-                field: "issues",
+                field: "pending",
                 type: "quantitative",
-                scale: { type: "log" },
-                axis: { values: [10, 100, 1000, 10000, 100000], format: "~s" },
-                title: "Issues · log scale",
+                title: "Open issues · log scale",
+                scale: { type: "log", nice: false, padding: 8 },
+                axis: { values: [10, 20, 50, 100, 200, 500, 1000], labelOverlap: true },
               },
-              y: { field: "assignees", type: "quantitative", title: "Distinct assignees" },
-              size: { field: "states", type: "quantitative", scale: { range: [40, 640] }, legend: null },
-              color: {
-                condition: {
-                  param: "brush",
-                  field: "issue_type",
-                  type: "nominal",
-                  scale: { range: colors },
-                  legend: null,
-                },
-                value: "#9298a6",
+              y: {
+                field: "share",
+                type: "quantitative",
+                title: "With proposals",
+                axis: { format: ".0%", labelLimit: 105 },
               },
+              color: { condition: { param: "brush", value: colors[0] }, value: "#9298a6" },
               tooltip: [
-                { field: "team" },
-                { field: "issue_type" },
-                { field: "issues" },
-                { field: "assignees" },
-                { field: "states" },
+                { field: "team", title: "Group" },
+                { field: "pending", title: "Open" },
+                { field: "proposals", title: "Proposed" },
+                { field: "share", type: "quantitative", title: "Share", format: ".1%" },
               ],
             },
           },
-          {
-            width: "container",
-            height: 150,
-            transform: [{ filter: { param: "brush" } }],
-            mark: { type: "bar", tooltip: true },
-            encoding: {
-              y: { field: "issue_type", type: "nominal", title: null, sort: "-x", axis: { labelLimit: 83 } },
-              x: { field: "issues", aggregate: "sum", type: "quantitative", title: "Issues in selection" },
-              color: { field: "issue_type", type: "nominal", scale: { range: colors }, legend: null },
-            },
-          },
-        ],
-      },
-    });
-  }
-  if (name === "page_history") {
-    items.push({
-      title: "Revision distribution",
-      help: "Compare the distribution of original page version numbers in the largest spaces. Outliers are hidden.",
-      sql: `SELECT space, source_version FROM page_history
-WHERE space IN (SELECT space FROM page_history GROUP BY space ORDER BY count(*) DESC LIMIT 12)
-AND source_version IS NOT NULL`,
-      spec: {
-        ...root,
-        width: "container",
-        height: 320,
-        mark: { type: "boxplot", outliers: false, size: 15, color: colors[0] },
-        encoding: {
-          y: { field: "space", type: "nominal", title: null },
-          x: { field: "source_version", type: "quantitative", title: "Original version number" },
-        },
-      },
-    });
-  }
-  if (name === "vote_activity")
-    items.push({
-      title: "Voting patterns",
-      help: "Each point is a month. Select a range of tally volumes to see when contested decisions clustered. A motion can cover several issues.",
-      sql: `SELECT month || '-01' AS month, tallies, issues_voted_on, contested,
-  round(100.0 * contested / nullif(tallies, 0), 1) AS pct
-FROM vote_activity WHERE tallies > 0 AND try_cast(month || '-01' AS DATE) IS NOT NULL`,
-      spec: {
-        ...root,
-        vconcat: [
           {
             width: "container",
             height: 220,
-            params: [{ name: "picked", select: { type: "interval", encodings: ["x"] } }],
-            mark: { type: "circle", size: 80, tooltip: true },
+            transform: [
+              { filter: { param: "brush" } },
+              {
+                window: [{ op: "row_number", as: "rank" }],
+                sort: [
+                  { field: "proposals", order: "descending" },
+                  { field: "team", order: "ascending" },
+                ],
+              },
+              { filter: "datum.rank<=8" },
+            ],
+            mark: { type: "bar", color: colors[1], tooltip: { content: "data" }, height: 16 },
             encoding: {
-              x: { field: "tallies", type: "quantitative", title: "Recorded tallies" },
-              y: { field: "pct", type: "quantitative", title: "With opposition (%)" },
-              color: { condition: { param: "picked", value: colors[0] }, value: "#a5afc2" },
-              tooltip: [
-                { field: "month" },
-                { field: "tallies" },
-                { field: "issues_voted_on" },
-                { field: "contested" },
-                { field: "pct" },
-              ],
+              y: {
+                field: "team",
+                type: "nominal",
+                sort: { field: "rank", order: "ascending" },
+                axis: { labelLimit: 115 },
+                title: null,
+              },
+              x: {
+                field: "proposals",
+                type: "quantitative",
+                title: "Proposals · top eight",
+                axis: { tickCount: 4, tickMinStep: 1 },
+              },
             },
-          },
-          {
-            width: "container",
-            height: 120,
-            transform: [{ filter: { param: "picked" } }],
-            mark: { type: "tick", thickness: 3, size: 14, tooltip: true, color: colors[3] },
-            encoding: { x: xMonth, y: { field: "contested", type: "quantitative", title: "Contested" } },
           },
         ],
       },
     });
-  if (!fields.length) return items;
-  const dims = [
-    "state",
-    "space",
-    "workgroup",
-    "tracker",
-    "issue_type",
-    "event_kind",
-    "resource",
-    "action",
-    "type",
-    "status",
-    "label",
-    "role",
-    "page_type",
-    "priority",
-    "availability",
-    "target",
-    ...fields,
-  ].filter((f, i, a) => fields.includes(f) && a.indexOf(f) === i);
-  const a = dims[0],
-    b = dims[1];
-  if (b)
+  if (name === "vote_activity") {
+    const year = { field: "year", type: "ordinal", title: null, axis: { labelAngle: -55 } };
+    const tooltip = [
+      { field: "year", title: "Year" },
+      { field: "tallies", title: "Recorded tallies" },
+      { field: "contested", title: "With opposition" },
+      { field: "share", type: "quantitative", format: ".2%", title: "Share" },
+    ];
     items.push({
-      title: "Category matrix",
-      help: "Circle area shows row count. Point at a cell to inspect its categories.",
-      sql: `WITH pairs AS (
- SELECT "${a}" AS category, "${b}" AS series, count(*) AS n
- FROM "${name}" WHERE "${a}" IS NOT NULL AND "${b}" IS NOT NULL
- GROUP BY 1,2
-)
-SELECT * FROM pairs
-WHERE category IN (SELECT category FROM pairs GROUP BY 1 ORDER BY sum(n) DESC LIMIT 14)
-AND series IN (SELECT series FROM pairs GROUP BY 1 ORDER BY sum(n) DESC LIMIT 10)`,
+      title: "Opposition in recorded votes",
+      help: "How often did a tally include votes against? Compare the share with the volume recorded each year. One motion can cover several issues. Tallies can be sparse in early years. The latest year may be incomplete.",
+      sql: `SELECT left(month,4) AS year,sum(tallies) AS tallies,sum(contested) AS contested,
+       sum(contested)/sum(tallies) AS share
+FROM vote_activity WHERE tallies>0 AND try_cast(month||'-01' AS DATE) IS NOT NULL
+GROUP BY year ORDER BY year`,
       spec: {
         ...root,
-        width: "container",
-        height: 300,
-        mark: { type: "circle", tooltip: true, color: colors[1] },
-        encoding: {
-          x: { field: "series", type: "nominal", axis: { labelLimit: 95, labelAngle: -45 }, title: b },
-          y: { field: "category", type: "nominal", title: a, axis: { labelLimit: 95 } },
-          size: {
-            field: "n",
-            type: "quantitative",
-            scale: { range: [24, 400] },
-            legend: { orient: "top", title: "Rows" },
+        vconcat: [
+          {
+            width: "container",
+            height: 175,
+            mark: { type: "line", point: { filled: true, size: 66, color: "#df8353" }, color: "#df8353" },
+            encoding: {
+              x: { ...year, axis: null },
+              y: {
+                field: "share",
+                type: "quantitative",
+                title: "With opposition",
+                axis: { format: ".1%", tickCount: 5 },
+              },
+              tooltip,
+            },
           },
-        },
+          {
+            width: "container",
+            height: 130,
+            mark: { type: "bar", color: colors[0] },
+            encoding: {
+              x: year,
+              y: {
+                field: "tallies",
+                type: "quantitative",
+                title: "Tallies",
+                axis: { tickCount: 4, format: ",d" },
+              },
+              tooltip,
+            },
+          },
+        ],
+        resolve: { scale: { x: "shared", y: "independent" } },
       },
     });
-  items.push({
-    title: "Ranked categories",
-    help: "Edit the query or the Vega-Lite specification to make this your own.",
-    sql: `SELECT "${a}" AS category, count(*) AS n FROM "${name}"
-WHERE "${a}" IS NOT NULL GROUP BY 1 ORDER BY n DESC LIMIT 15`,
-    spec: {
-      ...root,
-      width: "container",
-      height: 300,
-      mark: { type: "bar", cornerRadiusEnd: 4, tooltip: true, color: colors[0] },
-      encoding: {
-        y: { field: "category", type: "nominal", sort: "-x", title: a, axis: { labelLimit: 95 } },
-        x: { field: "n", type: "quantitative", title: "Rows" },
-      },
-    },
-  });
+  }
   return items;
 }
-
 import { reports } from "./reports";
-const builtins = ["page_editing", "issues", "page_history", "vote_activity"].map((name) => {
-  const item = presets(name, [])[0];
-  return {
-    ...item,
-    name,
-    path: "/analytics?" + (name === "issues" ? "view" : "report") + "=" + name + "#chart=1",
-  };
-});
-
-// The initial chart for a report uses its original SQL, including any joins.
+const builtins = ["page_editing", "issues", "vote_activity"].map((name) => ({
+  ...presets(name)[0],
+  name,
+  path: "/analytics?" + (name === "issues" ? "view" : "report") + "=" + name + "#chart=1",
+  inputs: name === "issues" ? ["issues", "issue_fields", "trackers"] : [name],
+}));
 export function reportSpec(name: string) {
-  const frame = { ...root, width: "container", height: 270 };
-  if (name === "time_to_resolution")
-    return {
-      ...frame,
-      mark: { type: "line", point: true, tooltip: { content: "data" } },
-      encoding: {
-        x: { field: "opened", type: "ordinal", title: "Year opened", axis: { labelAngle: -40 } },
-        y: { field: "median_days", type: "quantitative", title: "Median days to first resolution" },
+  if (name !== "time_to_resolution") return {};
+  return {
+    ...root,
+    width: "container",
+    height: 250,
+    transform: [{ filter: "toNumber(datum.opened) >= 2020" }],
+    mark: {
+      type: "line",
+      point: { filled: true, size: 62, color: colors[0] },
+      color: colors[0],
+      tooltip: { content: "data" },
+    },
+    encoding: {
+      x: { field: "opened", type: "ordinal", title: "Year opened", axis: { labelAngle: -50 } },
+      y: {
+        field: "median_days",
+        type: "quantitative",
+        title: "Median days to first resolution",
+        axis: { tickMinStep: 1 },
       },
-    };
-  if (name === "readership")
-    return {
-      ...frame,
-      mark: { type: "bar", tooltip: true },
-      encoding: {
-        x: { field: "month", type: "ordinal", axis: { labelOverlap: true } },
-        y: { field: "views", type: "quantitative" },
-        color: { field: "resource", type: "nominal", legend: { orient: "bottom" } },
-      },
-    };
-  return {};
+    },
+  };
 }
-
+const resolution = reports.find((r) => r.name === "time_to_resolution")!;
 export const chartExamples = (snapshot: string) => [
   {
     ...activityCalendar(snapshot),
@@ -298,14 +256,12 @@ export const chartExamples = (snapshot: string) => [
     name: "activity",
     inputs: ["activity", "issues", "issue_fields", "pages", "spaces"],
   },
-  ...builtins.map((e) => ({ ...e, inputs: [e.name] })),
-  ...reports
-    .filter((r) => ["time_to_resolution", "readership"].includes(r.name))
-    .map((r) => ({
-      ...r,
-      help: r.description,
-      path: "/analytics?report=" + r.name,
-      spec: reportSpec(r.name),
-      inputs: r.name === "time_to_resolution" ? ["issues", "transitions"] : ["activity", "view_counts"],
-    })),
+  ...builtins,
+  {
+    ...resolution,
+    help: "Compare median days to a first decision by year opened. Unresolved issues are excluded, so recent years favor faster decisions.",
+    path: "/analytics?report=time_to_resolution",
+    spec: reportSpec(resolution.name),
+    inputs: ["issues", "transitions"],
+  },
 ];
