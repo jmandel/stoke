@@ -1,3 +1,5 @@
+import { AttendanceEdit } from "./Attendance";
+import { attendanceText,emptyAttendance,parseAttendance } from "../../src/wiki/attendance";
 import React, { useEffect, useState } from "react";
 import {
   AtSign,
@@ -16,6 +18,7 @@ import {
   Table2,
   Ticket,
   Vote,
+  Users,
   type LucideIcon,
 } from "lucide-react";
 import { imageMarkdown, isImageType, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE } from "../../src/binary/model";
@@ -37,6 +40,7 @@ const catalog: [Slot, string, LucideIcon][] = [
   ["list", "Live list", Radio],
   ["table", "Table", Table2],
   ["action", "Action item", ListTodo],
+  ["attendance","Attendance",Users],
   ["motion", "Motion", Vote],
   ["issue", "Issue reference", Ticket],
   ["page", "Page link", FileText],
@@ -89,6 +93,7 @@ export function Insert({
   image?: File;
   close: () => void;
 }) {
+  const [roll,setRoll]=useState(()=>parseAttendance(point.source||"")??emptyAttendance());
   const [slot, choose] = useState(kind);
   const [search, find] = useState("");
   const [preview, setPreview] = useState(false);
@@ -134,6 +139,11 @@ export function Insert({
           break;
         case "mention":
           result = "@" + who;
+          break;
+        case "attendance":
+          if (val("pendingParticipant"))throw Error("Add the participant with + or clear the name before saving.");
+          if (roll.people.some(p=>!p.name.trim()))throw Error("Enter a name for each participant.");
+          result=attendanceText(roll);
           break;
         case "motion":
           result = motionText({
@@ -186,7 +196,7 @@ export function Insert({
       }
       const wrap = point.selected && (slot === "code" || slot === "callout");
       if (!result || !point.apply(wrap ? "\n\n" + result + "\n\n" : result, wrap ? false : block))
-        throw Error("The selection changed. Close this dialog and try again.");
+        throw Error(slot==="attendance" ? "The roster changed while you were editing. Reopen attendance to review the latest marks." : "The selection changed. Close this dialog and try again.");
       close();
     } catch (e) {
       fail((e as Error).message);
@@ -278,6 +288,7 @@ export function Insert({
         </>
       ) : (
         <form onSubmit={send}>
+          {slot === "attendance" && <AttendanceEdit value={roll} change={a => { fail(""); setRoll(a); }} />}
           {slot === "list" && (
             <>
               <label>

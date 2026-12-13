@@ -18,6 +18,14 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 - [ ] Independent quality pass on imported content, responsive design, accessibility, data integrity, runtime and documentation. Record actual measured evidence before completion.
 - [ ] Final UX audit after feature integration. Walk the site on desktop and phone, including light and dark themes, touch, keyboard, loading, empty, error and long-content states. Inspect the actual screens alongside the measurements. Check proportions of photos, initials, icons, control spacing, text wrapping, overflow, focus, scrolling, jumpiness and input latency. Exercise Home, search, spaces, page trees, wiki reading and writing, comments, issue tables and detail, workflow forms, reviews, events, ballots and agent access. Rerun affected journeys after fixes and record remaining device gaps.
 
+## Attendance in minutes
+
+Use **Insert → Attendance** on any page. Standard minutes already include one. Tap a name to edit the role, times and notes. Check to mark present, or pick partial, absent or regrets. Unmarked remains distinct from absent. The recorder enters the quorum rule and decision. A count of attendees alone cannot establish quorum. Names are snapshots, with directory suggestions and free entry. The versioned Composition carries the full block in Markdown, documented in the page syntax guide. Editing a roster stages changes until Update. Concurrent changes to the same block require reopening it.
+
+The next standard minutes reuse the prior roster when there is exactly one, omitting guests, marks, notes and the decision. A group template uses its own roster and rule. Existing imported tables are preserved. In the read-only export, 389 of 390 FMG pages with “minutes” in the title mention quorum, compared with 19 of 1,277 in FHIR-I. No automatic conversion or group-specific voting rule is applied.
+
+Run `node scripts/check-attendance.cjs` on the rehearsal instance. Chromium exercises a mobile roll call, publish and reload, reader widths from 320 to 1366 pixels, next week's reset, a stale concurrent edit, and inserting and previewing a roster on a blank page.
+
 ## Requests in Inbox
 
 Open **Inbox → Requests**. For me and Sent by me show personal form requests and PSS approvals with an explicit assignee or sender. Include completed to reach the response or decision. Work groups lists open PSS approvals even without an individual assignee. The recipient filter is linkable. The queue subscribes to issue changes and links to the original Task and workflow. It does not give the viewer a new role.

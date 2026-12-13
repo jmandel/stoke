@@ -1,7 +1,7 @@
 // Meeting minutes are ordinary wiki pages. A series and local calendar date
 // identify the page even when its author changes the title or moves it.
 import { hashText } from "../live/doc";
-import { tableMarkdown } from "./table";
+import { attendanceText, emptyAttendance } from "./attendance";
 import { issueKey } from "./format";
 
 export interface Meeting { series: string; day: string; zone: string }
@@ -48,9 +48,7 @@ export function minutesText(m: Meeting, agenda: string, prior?: { id: string; ve
 
 ## Attendance
 
-${tableMarkdown([["Name", "Present, absent or guest", "Time or notes"], ["", "", ""]])}
-
-Quorum not yet recorded.
+${attendanceText(emptyAttendance())}
 
 ${previous}## Agenda
 

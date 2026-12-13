@@ -1,3 +1,5 @@
+import { attendanceBlocks } from "../../src/wiki/attendance";
+import { AttendanceRead } from "./Attendance";
 import { namedPath } from "../../src/views";
 import { linkTables } from "./tableLinks";
 import { createPortal } from "react-dom";
@@ -451,7 +453,19 @@ function ActionCheck({ id, item }: { id: string; item: StoredItem }) {
   return <input type="checkbox" aria-label={item.text} disabled={busy} checked={item.done} onChange={toggle} />;
 }
 
-const Piece = React.memo(Markdown);
+const Piece = React.memo(function Piece({text,className}:{text:string;className?:string}){
+ const blocks=attendanceBlocks(text);
+ if(!blocks.length)return <Markdown text={text} className={className}/>;
+ let start=0;
+ const parts:React.ReactNode[]=[];
+ for(const b of blocks){
+   if(b.from>start)parts.push(<Markdown key={"p"+start} text={text.slice(start,b.from)} className={className}/>);
+   parts.push(<AttendanceRead key={"a"+b.from} value={b.attendance}/>);
+   start=b.to;
+ }
+ if(start<text.length)parts.push(<Markdown key={"p"+start} text={text.slice(start)} className={className}/>);
+ return <>{parts}</>;
+});
 
 // Large imports can take hundreds of milliseconds to parse, sanitize and lay
 // out. Paint the opening section first, then fill in the rest between frames.

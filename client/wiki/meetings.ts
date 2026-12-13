@@ -1,3 +1,4 @@
+import { attendanceBlocks,attendanceText,nextAttendance } from "../../src/wiki/attendance";
 import { embedsOf } from "../../src/blocks/model";
 import type { Row, Tree } from "../tree";
 import { meetingDate, type Meeting, meetingId, seriesKey, minutesText } from "../../src/wiki/minutes";
@@ -22,8 +23,15 @@ export function seedMinutes(
     const i = defaults.findIndex((s) => s.title === open);
     if (i !== -1) defaults.splice(i, 1);
   }
-  if (!template) return defaults;
-  const sections = structuredClone(template.sections);
+  const sections = template ? structuredClone(template.sections) : defaults;
+  const prior = (previous?.sections??[]).flatMap(s=>attendanceBlocks(s.markdown));
+  for(const section of sections){
+    for(const block of attendanceBlocks(section.markdown).reverse()){
+      const roster = !template && prior.length===1 ? prior[0].attendance : block.attendance;
+      section.markdown=section.markdown.slice(0,block.from)+attendanceText(nextAttendance(roster))+section.markdown.slice(block.to);
+    }
+  }
+  if (!template) return sections;
   for (const slot of defaults) {
     if (!slot.title || !slot.markdown.trim() || !["Agenda", "Previous minutes", open].includes(slot.title)) continue;
     const existing = sections.find((x) => {

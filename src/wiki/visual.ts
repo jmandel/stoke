@@ -1,3 +1,4 @@
+import { parseAttendance,summary } from "./attendance";
 // Visual editing is a projection. Keep the CodeMirror ranges, Y.Text, undo and
 // agent-facing source identical when changing modes. Nothing is parsed to HTML
 // and serialized back. Anything we don't recognize remains visible and editable.
@@ -8,7 +9,7 @@ import { splitBlocks } from "../blocks/model";
 import { GridWidget } from "./gridWidget";
 import { gridOf } from "./table";
 
-export type Picker = "link" | "image" | "list" | "page" | "include" | "date" | "mention" | "table" | "issue" | "outline" | "file" | "action" | "properties";
+export type Picker = "attendance" | "link" | "image" | "list" | "page" | "include" | "date" | "mention" | "table" | "issue" | "outline" | "file" | "action" | "properties";
 export interface Pick { kind: Picker | "callout" | "warning" | "code" | "rule"; source?: string; from?: number; url?: string }
 export type OpenPicker = (pick: Pick) => void;
 
@@ -112,6 +113,12 @@ function project(state: EditorState, open: OpenPicker) {
         mark(from, to, "wr-literal", "Original source preserved. Use Markdown to edit the markup.");
         return false;
       case "FencedCode": case "CodeBlock": {
+        const raw=source.slice(from,to);
+        const roll=parseAttendance(raw);
+        if(roll && doc.lineAt(from).from===from){
+          hide(from,to,new EditBlock({kind:"attendance",from,source:raw},open,"Attendance",summary(roll)),true);
+          return false;
+        }
         for (let i = doc.lineAt(from).number; i <= doc.lineAt(to).number; i++) line(doc.line(i).from, "wr-code");
         return false;
       }

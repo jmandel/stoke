@@ -1,3 +1,4 @@
+import { parseAttendance } from "../wiki/attendance";
 import { expect, test } from "bun:test";
 import { SYNTAX, dateFields, llmsPagesSyntax } from "./syntax";
 import { DATE_WINDOWS } from "../query";
@@ -32,8 +33,11 @@ test("every property type is in both", () => {
   for (const t of PROP_TYPES) { expect(help).toContain(`\`${t}\``); expect(agents).toContain(`\`${t}\``); }
 });
 
-test("every list example parses as the block it shows", () => {
-  for (const s of SYNTAX) for (const i of s.items) if (i.example?.startsWith("```")) expect(splitBlocks(i.example).some((b) => b.type === "embed")).toBe(true);
+test("every fenced example parses as the block it shows", () => {
+  for (const s of SYNTAX) for (const i of s.items) if (i.example?.startsWith("```")) {
+    if (i.id === "prose-attendance") expect(parseAttendance(i.example)?.people.length).toBe(1);
+    else expect(splitBlocks(i.example).some((b) => b.type === "embed")).toBe(true);
+  }
 });
 
 test("the side column ({aside}) and the limit line are in both, with the worked example", () => {
