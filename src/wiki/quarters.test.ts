@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { formTarget } from "../agent/targets";
 import {
-  mergeVisits,
+  reviewVisits,
   schedule,
   sessionsOf,
   visitResponse,
@@ -41,11 +41,12 @@ test("A participant can have partial marks on concurrent rolls", async () => {
 test("Two people can edit independent quarters, including clearing a mistaken mark", () => {
   const a: Visits = { q2: { mark: "present" } },
     b: Visits = { q3: { mark: "partial" } };
-  expect(mergeVisits(a, {}, { ...a, ...b })).toEqual(b);
-  expect(mergeVisits({}, a, b)).toEqual({ ...a, ...b });
-  expect(() => mergeVisits(a, {}, { q2: { mark: "partial" } })).toThrow("q2");
-  expect(mergeVisits({}, b, b)).toEqual(b);
-  expect(() => mergeVisits({}, b, { q3: { mark: "partial", note: "Left early" } })).toThrow("q3");
+  expect(reviewVisits(a, {}, { ...a, ...b })).toEqual({merged:b,conflicts:[]});
+  expect(reviewVisits({}, a, b)).toEqual({merged:{ ...a, ...b },conflicts:[]});
+  expect(reviewVisits(a, {}, { q2: { mark: "partial" } })).toEqual({merged:{},conflicts:["q2"]});
+  expect(reviewVisits({}, b, b)).toEqual({merged:b,conflicts:[]});
+  expect(reviewVisits({}, {...a,...b}, { q3: { mark: "partial", note: "Left early" }, q4:{mark:"present"} }))
+    .toEqual({merged:{...a,...b,q4:{mark:"present"}},conflicts:["q3"]});
 });
 test("Agent handoff uses the specific group form and stable PUT method", () => {
   const target = formTarget({ form: q });

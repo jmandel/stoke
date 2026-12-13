@@ -12,7 +12,7 @@ import {
   visitsOf,
   sessionsOf,
   visitResponse,
-  mergeVisits,
+  reviewVisits,
   type Session,
   type Visits,
   type Visit,
@@ -326,7 +326,7 @@ function Entries({
 }) {
   const name = useName(),
     refresh = useWorkspace((s) => s.refresh);
-  const [draft, set] = useState<{ base: Visits; edits: Visits }>();
+  const [draft, set] = useState<{ base: Visits; edits: Visits; conflicts: string[] }>();
   const [error, fail] = useState(""),
     [busy, lock] = useState(false);
   // Keep the saved version on screen while the live search refreshes.
@@ -338,17 +338,34 @@ function Entries({
     const next = { ...edits };
     if (v) next[id] = v;
     else delete next[id];
-    set({ base: draft?.base ?? current, edits: next });
+    set({ base: draft?.base ?? current, edits: next, conflicts: draft?.conflicts ?? [] });
     fail("");
   }
+  function resolve(id: string, recorded: boolean) {
+    if (!draft) return;
+    const next = { ...draft.edits };
+    if (recorded) {
+      if (draft.base[id]) next[id] = draft.base[id];
+      else delete next[id];
+    }
+    const conflicts = draft.conflicts.filter(key => key !== id);
+    set(!conflicts.length && JSON.stringify(next) === JSON.stringify(draft.base)
+      ? undefined : { ...draft, edits: next, conflicts });
+  }
   async function save() {
-    if (!draft || busy) return;
+    if (!draft || busy || draft.conflicts.length) return;
     lock(true);
     fail("");
     try {
       let prior = latest;
       for (let attempt = 0; ; attempt++) {
-        const merged = mergeVisits(draft.base, draft.edits, visitsOf(q, prior));
+        const base = visitsOf(q, prior);
+        const { merged, conflicts } = reviewVisits(draft.base, draft.edits, base);
+        if (conflicts.length) {
+          remember(prior);
+          set({ base, edits: merged, conflicts });
+          return;
+        }
         const r = await visitResponse(q, person, merged);
         const path = "QuestionnaireResponse/" + r.id;
         try {
@@ -371,7 +388,9 @@ function Entries({
       lock(false);
     }
   }
-  const dirty = !!draft && draft.base !== draft.edits && JSON.stringify(draft.base) !== JSON.stringify(draft.edits);
+  const pending = !!draft?.conflicts.length;
+  const dirty = pending || (!!draft && JSON.stringify(draft.base) !== JSON.stringify(draft.edits));
+  const describe = (v?: Visit) => v ? marks[v.mark] + (v.note ? " · " + v.note : "") : "Unmarked";
   useEffect(() => {
     warn(dirty);
     if (!dirty) return;
@@ -423,9 +442,25 @@ function Entries({
             </div>
           );
         })}
+      {pending && draft && (
+        <div className="wgm-review">
+          <strong role="alert">Someone else changed attendance. Choose which marks to save.</strong>
+          {draft.conflicts.map(id => (
+            <div key={id} role="group" aria-label={id}>
+              <strong>{sessionsOf(q).find(s => s.id === id)?.title || id}</strong>
+              <div><span>Recorded</span><span>{describe(draft.base[id])}</span>
+                <button className="button" onClick={() => resolve(id, true)}>Use recorded</button>
+              </div>
+              <div><span>Yours</span><span>{describe(edits[id])}</span>
+                <button className="button" onClick={() => resolve(id, false)}>Keep mine</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       {error && <p role="alert">{error}</p>}
       <div className="wgm-line">
-        <button className="button primary" disabled={!dirty || busy} onClick={save}>
+        <button className="button primary" disabled={!dirty || busy || pending} onClick={save}>
           Save attendance
         </button>
         {dirty && (

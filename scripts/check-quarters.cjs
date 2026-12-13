@@ -167,8 +167,11 @@ function response(q) {
       const update = { ...initial, item: [...initial.item, entry(second, q3, "present")] };
       assert.equal((await put(update, agent)).status, 200);
       assert.equal((await put(initial, agent)).status, 409);
-      await button("Save attendance").click();
-      await p.getByText(/Attendance saved for/).waitFor();
+      await Promise.all([
+        p.waitForResponse(r=>r.url()===f+record && r.request().method()==="PUT" && r.ok()),
+        button("Save attendance").click(),
+      ]);
+      await button("Discard edits").waitFor({state:"hidden"});
       await p.reload();
       assert.equal(await field.inputValue(), "partial");
       assert.equal(await p.getByRole("combobox", { name: /Tue.*Q3/ }).inputValue(), "present");
@@ -176,6 +179,9 @@ function response(q) {
       assert.equal(after.author.reference, "Practitioner/u-importer");
       assert.equal(after.item.length, 2);
       await field.selectOption("absent");
+      const third = p.getByRole("combobox", { name: /Tue.*Q3/ });
+      await third.selectOption("partial");
+      await p.getByLabel(/Notes for Tue.*Q3/).fill("Returned at 14:15");
       const rival = { ...after, item: [entry(second, q2, "regrets"), entry(second, q3, "present")] };
       assert.equal((await put(rival, agent)).status, 200);
       await button("Save attendance").click();
@@ -183,11 +189,36 @@ function response(q) {
       assert.equal(await field.inputValue(), "absent");
       const latest = await get(record);
       assert.equal(latest.item[0].item[0].answer[0].valueCoding.code, "regrets");
+      assert(await button("Save attendance").isDisabled());
+      assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await button("Use recorded").click();
+      assert.equal(await third.inputValue(),"partial");
+      await Promise.all([
+        p.waitForResponse(r=>r.url()===f+record && r.request().method()==="PUT" && r.ok()),
+        button("Save attendance").click(),
+      ]);
+      await button("Discard edits").waitFor({state:"hidden"});
+      const accepted = await get(record);
+      assert.equal(accepted.item[0].item[0].answer[0].valueCoding.code,"regrets");
+      assert.equal(accepted.item[1].item[1].answer[0].valueString,"Returned at 14:15");
+      await field.selectOption("present");
+      assert.equal((await put({...accepted,item:[entry(second,q2,"absent"),accepted.item[1]]},agent)).status,200);
+      await button("Save attendance").click();
+      await button("Keep mine").click();
+      await Promise.all([
+        p.waitForResponse(r=>r.url()===f+record && r.request().method()==="PUT" && r.ok()),
+        button("Save attendance").click(),
+      ]);
+      await button("Discard edits").waitFor({state:"hidden"});
+      const final = await get(record);
+      assert.equal(final.item[0].item[0].answer[0].valueCoding.code,"present");
+      assert.equal(final.item[1].item[1].answer[0].valueString,"Returned at 14:15");
+      await field.selectOption("regrets");
       await button("Discard edits").click();
-      await p.waitForFunction(() => [...document.querySelectorAll("select")].some((s) => s.value === "regrets"));
-      assert.equal((await put({ ...latest, subject: { reference: "Practitioner/u-you" } }, agent)).status, 403);
+      await p.waitForFunction(() => [...document.querySelectorAll("select")].some((s) => s.value === "present"));
+      assert.equal((await put({ ...final, subject: { reference: "Practitioner/u-you" } }, agent)).status, 403);
       assert.equal(
-        (await put({ ...latest, item: [entry(second, q2, "present"), entry(second, q2, "partial")] }, agent)).status,
+        (await put({ ...final, item: [entry(second, q2, "present"), entry(second, q2, "partial")] }, agent)).status,
         422,
       );
       assert.equal((await get("QuestionnaireResponse/" + a.id)).meta.versionId, "1");

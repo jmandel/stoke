@@ -124,25 +124,18 @@ export async function visitResponse(q: Questionnaire, person: string, visits: Vi
   };
 }
 // Rebase only edits to independent sessions. An explicit removal matters too.
-export function mergeVisits(before: Visits, edits: Visits, current: Visits) {
+export function reviewVisits(before: Visits, edits: Visits, current: Visits) {
   const merged = { ...current };
+  const conflicts: string[] = [];
   const same = (a?: Visit, b?: Visit) => a?.mark === b?.mark && (a?.note?.trim() || "") === (b?.note?.trim() || "");
   for (const id of new Set([...Object.keys(before), ...Object.keys(edits)])) {
     if (same(before[id], edits[id])) continue;
     if (!same(current[id], before[id]) && !same(current[id], edits[id]))
-      throw Error(
-        "Someone else changed " +
-          id +
-          ". The roll now shows " +
-          (current[id]
-            ? marks[current[id].mark] + (current[id].note ? " (“" + current[id].note + "”)" : "")
-            : "Unmarked") +
-          ". Your edits are still here. Discard edits to load the latest roll.",
-      );
+      conflicts.push(id);
     if (edits[id]) merged[id] = edits[id];
     else delete merged[id];
   }
-  return merged;
+  return { merged, conflicts };
 }
 
 export function parseQuarterBlock(source: string) {
