@@ -85,10 +85,12 @@ for page, seq, name, params, parent in raw.execute(
     if (
         name == "confiform-field-definition"
         and p.get("type") == "checkbox_group"
-        and re.search(r"\bQ[1-5]\b", p.get("fieldLabel", ""), re.I)
+        and re.search(r"\bQ[0-5]\b", p.get("fieldLabel", ""), re.I)
     ):
         mark(page, "quarterField")
         quarter_fields[page] += 1
+        if re.search(r"\bQ0\b", p["fieldLabel"], re.I):
+            mark(page, "hasQ0")
         if re.search(r"\bQ5\b", p["fieldLabel"], re.I):
             mark(page, "hasQ5")
     if name == "create-from-template":
@@ -321,3 +323,5 @@ print(
 
 print("Quarter field counts per page", Counter(quarter_fields.values()).most_common(10))
 print("Pages with Q5 fields", len(groups["hasQ5"]))
+print("Pages with Q0 fields", len(groups["hasQ0"]))
+print("Outside FMG/TSC", Counter(count for p,count in quarter_fields.items() if pages[p] not in ("FMG","TSC")))

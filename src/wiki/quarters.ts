@@ -1,3 +1,4 @@
+import { patternQuery } from "./quarterPattern";
 import { NS } from "../model";
 import { spaceOf, withSpace, canonicalOf, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { marks } from "./attendance";
@@ -55,7 +56,7 @@ export function sessionsOf(q: Questionnaire): Session[] {
     .map((i) => {
       const day = i.linkId.slice(0, 10);
       if (
-        !/^\d{4}-\d{2}-\d{2}-q[1-9]\d*$/.test(i.linkId) ||
+        !/^\d{4}-\d{2}-\d{2}-q(?:0|[1-9]\d*)$/.test(i.linkId) ||
         !Number.isFinite(Date.parse(day)) ||
         new Date(day).toISOString().slice(0, 10) !== day ||
         !i.text?.trim() ||
@@ -145,13 +146,14 @@ export function mergeVisits(before: Visits, edits: Visits, current: Visits) {
 }
 
 export function parseQuarterBlock(source: string) {
-  const m = /^\x60{3}quarters\n(wgm-[a-zA-Z0-9.-]{1,60})(?: (\d{4}-\d{2}-\d{2}-q[1-9]\d*))?\n\x60{3}$/.exec(source);
+  const m = /^\x60{3}quarters\n(wgm-[a-zA-Z0-9.-]{1,60})(?: (\d{4}-\d{2}-\d{2}-q(?:0|[1-9]\d*)))?\n\x60{3}$/.exec(source);
   if (m) return { form: m[1], session: m[2] || "" };
 }
 export function quarterBlock(id: string, session = "") {
   return ["```quarters", id + (session ? " " + session : ""), "```"].join("\n");
 }
 export const quarterGuide = `Working group meeting attendance uses a separate active Questionnaire per group and event. Discover with GET Questionnaire?code=${encodeURIComponent(scheduleCode.system + "|" + scheduleCode.code)}. The useContext Group owns this schedule. To embed it in minutes put the Questionnaire id on the only line inside a quarters fence, optionally followed by a space and one session linkId. These views always show live data.
-For a new schedule, use a space:<Group id> token and PUT Questionnaire/wgm-<uuid> with the same id, url ${schedulePrefix}<uuid>, version "1", active status, title and useContext [{"code":{"system":"http://terminology.hl7.org/CodeSystem/usage-context-type","code":"workflow"},"valueReference":{"reference":"Group/<id>"}}]. Give each actual session one item with type group, linkId YYYY-MM-DD-qN (N starts at 1) and text for the session title. Stoke fills in the attendance and note questions. Read the resulting Questionnaire before recording marks. To amend, preserve the group and existing session IDs and use If-Match.
+For previous quarter choices, GET ${patternQuery} and match useContext Group. Each retired layout has boolean items such as sun-q0 and tue-q2. These are available checkboxes only. Confirm the dates and actual sessions before creating a schedule.
+For a new schedule, use a space:<Group id> token and PUT Questionnaire/wgm-<uuid> with the same id, url ${schedulePrefix}<uuid>, version "1", active status, title and useContext [{"code":{"system":"http://terminology.hl7.org/CodeSystem/usage-context-type","code":"workflow"},"valueReference":{"reference":"Group/<id>"}}]. Give each actual session one item with type group, linkId YYYY-MM-DD-qN (including q0 when applicable) and text for the session title. Stoke fills in the attendance and note questions. Read the resulting Questionnaire before recording marks. To amend, preserve the group and existing session IDs and use If-Match.
 Use one in-progress QuestionnaireResponse per participant on this schedule. Set subject.reference to Practitioner/<id>, questionnaire to the full url|version. The id is visit- followed by the first 48 lowercase hex digits of SHA-256 of UTF-8 "<url>|<version>|Practitioner/<id>". GET QuestionnaireResponse/<id>. Only a 404 means a new entry. For each attended session use one item with its group linkId and nested item answers for the -mark (valueCoding copied from the form) and optional -note (valueString). Omit unmarked groups. Use partial for a split quarter. Preserve other groups' independent records, other sessions and manual notes. Never infer absence or voting rights.
 The attendee or schedule owner may PUT QuestionnaireResponse/<id> with scope form:<url>. Include If-Match W/"<versionId>" for updates. Re-read on conflict. Merge independent sessions only and ask about competing edits to the same session. Verify the recorded marks by reading back every affected group's response.`;
