@@ -1,3 +1,5 @@
+import { MentionInput } from "../MentionInput";
+import { peopleIndex } from "../mentionHandles";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Check, Link2, MessageSquarePlus, X } from "lucide-react";
@@ -228,12 +230,7 @@ export function Discussion({ page, comments, refresh, article, active, show, his
     wait(true);
     fail("");
     const text = action ? (action === "thread-resolved" ? "Resolved" : "Reopened") : body.trim();
-    const handles = new Set([...text.matchAll(/(?:^|\s)@([\w-]+)/g)].map((m) => m[1].toLowerCase()));
-    const recipient = handles.size
-      ? [...users.values()]
-          .filter((u) => handles.has((u.login || u.id).toLowerCase()))
-          .map((u) => ({ reference: "Practitioner/" + u.id }))
-      : [];
+    const recipient = peopleIndex(users).recipients(text);
     try {
       const saved = await write("POST", "Communication", {
         resourceType: "Communication",
@@ -301,7 +298,7 @@ export function Discussion({ page, comments, refresh, article, active, show, his
         {action ? (
           <span className="thread-state">{action === "thread-resolved" ? "Resolved" : "Reopened"}</span>
         ) : (
-          <Markdown text={c.body} />
+          <Markdown text={c.body} recipients={c.raw?.recipient} />
         )}
       </div>
     );
@@ -330,10 +327,10 @@ export function Discussion({ page, comments, refresh, article, active, show, his
           </button>
         </div>
       )}
-      <textarea
+      <MentionInput
         className="input"
         disabled={busy}
-        ref={input}
+        inputRef={input}
         rows={2}
         aria-label={reply ? "Reply text" : "New comment"}
         onKeyDown={(e) => {
@@ -343,8 +340,8 @@ export function Discussion({ page, comments, refresh, article, active, show, his
           }
         }}
         value={body}
-        onChange={(e) => type(e.target.value)}
-        placeholder={reply ? "Write a reply…" : "Write a comment…"}
+        change={type}
+        placeholder={reply ? "Write a reply…" : "Write a comment, @mention someone…"}
       />
       <button className="button primary small" disabled={!body.trim() || busy}>
         {reply ? "Post reply" : "Post comment"}

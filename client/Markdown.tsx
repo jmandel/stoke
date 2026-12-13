@@ -1,9 +1,12 @@
 import React,{useMemo} from "react";
 import {marked} from "marked";
 import DOMPurify from "dompurify";
-import {go} from "./workspace";
+import {go,useWorkspace} from "./workspace";
+import {peopleIndex} from "./mentionHandles";
+import {handlePattern} from "../src/blocks/model";
 
-export function Markdown({text,className=""}:{text:string;className?:string}){
+export function Markdown({text,className="",recipients}:{text:string;className?:string;recipients?:{reference?:string}[]}){
+  const users=useWorkspace(s=>recipients?.length?s.users:undefined);
   const html=useMemo(()=>{
     const result=DOMPurify.sanitize(marked.parse(text||"",{async:false,gfm:true}) as string,{USE_PROFILES:{html:true},FORBID_TAGS:["style","form","iframe","button","object","video","source","audio","picture"],FORBID_ATTR:["style","srcset","autofocus"],RETURN_DOM_FRAGMENT:true});
     if(!result)return "";
@@ -21,8 +24,31 @@ export function Markdown({text,className=""}:{text:string;className?:string}){
       if(/^https?:\/\/jira.hl7.org\/browse\/[A-Z]+-\d+$/.test(a.href))a.href=a.pathname;
       if(a.origin!==location.origin){a.target="_blank";a.rel="noopener noreferrer"}
     }
+    if(users && recipients){
+      const names=peopleIndex(users);
+      const allowed=new Set(recipients.map(r=>r.reference));
+      const walker=document.createTreeWalker(result,NodeFilter.SHOW_TEXT);
+      const nodes:Text[]=[];
+      while(walker.nextNode())nodes.push(walker.currentNode as Text);
+      for(const node of nodes){
+        if(node.parentElement?.closest("code,pre,a")||!node.data.includes("@"))continue;
+        const fragment=document.createDocumentFragment();
+        let pos=0;
+        for(const match of node.data.matchAll(handlePattern)){
+          const person=names.resolve(match[1]);
+          if(!person||!allowed.has("Practitioner/"+person.id))continue;
+          const link=document.createElement("a");
+          link.href="/people/"+encodeURIComponent(person.id);
+          link.textContent="@"+person.name;
+          link.title=match[0];
+          fragment.append(node.data.slice(pos,match.index),link);
+          pos=match.index+match[0].length;
+        }
+        if(pos){fragment.append(node.data.slice(pos));node.replaceWith(fragment)}
+      }
+    }
     const wrapper=document.createElement("div");wrapper.append(result);return wrapper.innerHTML;
-  },[text]);
+  },[text,users,recipients]);
   return <div className={"markdown "+className} dangerouslySetInnerHTML={{__html:html}} onClick={e=>{
     const link=(e.target as Element).closest("a");
     if(!link||e.ctrlKey||e.metaKey||e.shiftKey||link.origin!==location.origin||link.pathname.startsWith("/fhir/")||link.getAttribute("href")?.startsWith("#"))return;

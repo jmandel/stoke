@@ -1,3 +1,5 @@
+import { MentionInput } from "../MentionInput";
+import { peopleIndex } from "../mentionHandles";
 import { useEffect, useState } from "react";
 import { Link2 } from "lucide-react";
 import { commToComment, type Issue } from "../../src/model";
@@ -64,12 +66,7 @@ function Composer({
     wait(true);
     fail("");
     try {
-      const handles = Array.from(message.replace(/```[\s\S]*?```|`[^`]*`/g, "").matchAll(/(?:^|\s)@([\w.-]+)/g), (m) =>
-        m[1].replace(/\.$/, "").toLowerCase(),
-      );
-      const recipient = [...d.users.values()]
-        .filter((u) => handles.includes((u.login || u.id).toLowerCase()) || handles.includes(u.id.toLowerCase()))
-        .map((u) => ({ reference: "Practitioner/" + u.id }));
+      const recipient = peopleIndex(d.users).recipients(message);
       await write(
         editing ? "PUT" : "POST",
         editing ? "Communication/" + original.id : "Communication",
@@ -105,7 +102,7 @@ function Composer({
         void send();
       }}
     >
-      <textarea
+      <MentionInput
         autoFocus={editing}
         className="input"
         aria-label={editing ? "Edit comment" : "Add a comment"}
@@ -113,7 +110,7 @@ function Composer({
         rows={editing ? 5 : 3}
         value={message}
         disabled={busy}
-        onChange={(e) => type(e.target.value)}
+        change={type}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
             e.preventDefault();
@@ -203,7 +200,7 @@ function CommentRow({ record, issue, active }: { record: any; issue: Issue; acti
       {original ? (
         <Composer target={c.about} original={original} latest={record} done={() => edit(undefined)} />
       ) : (
-        <Markdown text={c.body} />
+        <Markdown text={c.body} recipients={c.raw?.recipient} />
       )}
       {expanded && <CommentHistory record={record} />}
     </section>

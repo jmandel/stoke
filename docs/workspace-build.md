@@ -18,6 +18,14 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 - [ ] Independent quality pass on imported content, responsive design, accessibility, data integrity, runtime and documentation. Record actual measured evidence before completion.
 - [ ] Final UX audit after feature integration. Walk the site on desktop and phone, including light and dark themes, touch, keyboard, loading, empty, error and long-content states. Inspect the actual screens alongside the measurements. Check proportions of photos, initials, icons, control spacing, text wrapping, overflow, focus, scrolling, jumpiness and input latency. Exercise Home, search, spaces, page trees, wiki reading and writing, comments, issue tables and detail, workflow forms, reviews, events, ballots and agent access. Rerun affected journeys after fixes and record remaining device gaps.
 
+## Mentions in Inbox
+
+Open Mentions from Home or Inbox. Use @ and part of a name in issue or wiki comments, then tap a person or use the arrow keys and Enter or Tab. The editor inserts a login or Practitioner id. Posted comments link the matched recipients to their profiles. The parser accepts complete FHIR ids, including imported ids longer than the old 39-character limit.
+
+The view reads current Communication recipients with the parent Task or Composition included, plus published pages indexed by Composition?mentioned. It follows changes through the existing live subscription. Removing a mention removes the row. This is a view of current references, with no read receipts or outbound delivery. Imported comment text without recipient references does not trigger retrospective notifications.
+
+Run `node scripts/check-mentions.cjs` with the rehearsal server on 18879. It uses two accounts to verify issue and page comments, live edits, published page mentions, keyboard and touch selection, and direct links at narrow widths.
+
 ## Issue comment revisions
 
 Edit in place while keeping a separate new-comment draft. Switching between Discussion and History preserves both during the visit. Open Edited to compare revisions. A competing save retains the draft and requires reviewing the intervening change before replacing it. This uses the original Communication, its version guard and server-side sender check. Jira supplied only the imported comment body, so earlier edits in Jira cannot be reconstructed.

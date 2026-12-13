@@ -256,9 +256,10 @@ export function pageLinksOf(md: string): { ref: string; page: string; section?: 
 }
 
 /** @handles in prose (not in code), as written. */
+export const handlePattern = /(?<![\w`/])@([A-Za-z0-9](?:[\w.-]{0,62}[\w-])?)(?![\w-]|\.[\w-])/g;
 export function mentionsOf(md: string): string[] {
   const out = new Set<string>();
-  for (const m of proseOnly(md).matchAll(/(?:^|[^\w`/])@([A-Za-z0-9][\w-]{0,38})/g)) out.add(m[1]);
+  for (const m of proseOnly(md).matchAll(handlePattern)) out.add(m[1]);
   return [...out];
 }
 

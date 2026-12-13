@@ -99,3 +99,10 @@ dialog[open]{overscroll-behavior:contain}
 .redline ins {background:#21a54c29;text-decoration:none}
 .redline del {background:#fa532c29}
 .redline del+ins{margin-inline-start:.28em}
+
+.mention-list{position:fixed;z-index:1100;overflow:auto;overscroll-behavior:contain;background:var(--paper);padding:4px;border:1px solid var(--line);border-radius:9px;box-shadow:0 6px 22px #13244526}
+.mention-list [role=option]{display:flex;align-items:center;gap:9px;border-radius:5px;padding:6px 9px;font-size:14px;line-height:18px;cursor:pointer}
+.mention-list [role=option]>span:last-child{min-width:0;overflow-wrap:anywhere}
+.mention-list small{display:block;font-size:12px;color:var(--muted)}
+.mention-list [role=option]:hover{background:var(--wash)}
+.mention-list [role=option][aria-selected=true]{background:var(--soft);color:var(--accent)}

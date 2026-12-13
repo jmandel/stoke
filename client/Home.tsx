@@ -73,7 +73,7 @@ export function Home(){
   return <article className="landing home">
     <header className="heading"><div><div className="eyebrow">{Intl.DateTimeFormat("en-US",{weekday:"long",month:"long",day:"numeric"}).format(new Date())}</div>
       <h1>{account?"My work":"HL7 workspace"}</h1></div>
-      <div className="push flex"><AgentButton target={aboutTarget()}/></div>
+      <div className="push flex">{me&&<Link className="button small quiet" to="/inbox?view=mentions"><Inbox size={15}/> Mentions</Link>}<AgentButton target={aboutTarget()}/></div>
     </header>
     <div className="home-grid">
       <div>
