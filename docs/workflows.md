@@ -4,7 +4,9 @@ A tracker references a workflow and a field set. The workflow determines which a
 
 ## Trace a decision
 
-Open **History** on the issue to check who recorded a decision and which transition ran. Open **Pages** to read the surrounding discussion. Stoke searches current published page narratives in HAPI, checks for the exact issue key in text or a link, and opens the cited page version. A page can list an issue on its agenda without recording a decision. A discussion that omitted the key will be absent from these results.
+Open **History** on the issue to check who recorded a decision and which transition ran. Under **Links**, expand **Passage** or follow a page title to read the surrounding discussion. Stoke searches current published page narratives in HAPI, checks for the exact issue key in text or a link, and opens the cited page version. A page can list an issue on its agenda without recording a decision. A discussion that omitted the key will be absent from these results.
+
+Publishing an issue key such as `FHIR-52350` in the prose of a page is enough. **Linked issues** on the page shows current issue states and dispositions alongside the preserved text. FMG submissions appear separately because they preserve the revision submitted for review. Use **Request FMG review** on an IG proposal or choose the published revision when creating an FMG publication request.
 
 ## The model
 

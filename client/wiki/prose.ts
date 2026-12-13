@@ -1,3 +1,4 @@
+import {issueKey} from "../../src/wiki/format";
 import {pageUrl} from "../../src/wiki/urls";
 import { splitRef, storedTarget, type PageLink } from "../../src/blocks/model";
 
@@ -15,6 +16,7 @@ export function readingCopy(
   links: PageLink[],
   keys: Set<string>,
   find: (title: string) => string | undefined,
+  mentions?: Set<string>,
 ) {
   let fence = "";
   return source
@@ -35,7 +37,14 @@ export function readingCopy(
         .replace(
           /`[^`]*`|<[^>]*>|https?:\/\/[^\s<>]+|!?\[[^\]]*\]\([^)]*\)|\[\[([^\]]+)\]\]|\b([A-Z][A-Z0-9_]+)-\d+\b/g,
           (whole, ref, tracker) => {
-            if (tracker && keys.has(tracker)) return "[" + whole + "](/browse/" + whole + ")";
+            if (tracker && keys.has(tracker)) {
+              mentions?.add(whole);
+              return "[" + whole + "](/browse/" + whole + ")";
+            }
+            if (mentions && whole.startsWith("[")) {
+              const target=issueKey(/^\[[^\]]*\]\(([^)]*)\)$/.exec(whole)?.[1] || "");
+              if (target && keys.has(target.split("-")[0])) mentions.add(target);
+            }
             if (!ref) return whole;
             const { page, section } = splitRef(ref);
             const target = storedTarget(links, "links to", ref) || storedTarget(links, "links to", page);
@@ -73,4 +82,12 @@ export function proseChunks(text: string, target = 12_000) {
   }
   chunks.push(text.slice(start));
   return chunks;
+}
+
+// Use the same prose boundaries as the reader. Live query results, code
+// samples and included documents are not mentions in this publication.
+export function mentionedKeys(text:string, trackers:Set<string>) {
+  const found=new Set<string>();
+  readingCopy(text,[],trackers,()=>undefined,found);
+  return [...found];
 }

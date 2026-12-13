@@ -337,8 +337,11 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
               <X />
             </button>
           </header>
-          {panel === "issues" && space && !template && !isDraft && <PageIssues page={page} space={space.key} />}
-          {panel === "versions" && <><Link to={"/analytics?target=Composition/"+page.id}>Activity history</Link><Versions page={page} /></>}
+          {panel === "issues" && space && !template && !isDraft && <PageIssues page={page} text={text} />}
+          {panel === "versions" && <>
+            <Link to={"/analytics?target=Composition/"+page.id}>Activity history</Link>
+            <Versions page={page} />
+          </>}
           {!isDraft && (
             <div hidden={panel !== "comments"}>
               <Discussion page={page} comments={comments} refresh={refresh} article={sheet} active={panel==="comments"} show={v=>open(v?"comments":null)} historical={!!version} initial={initial}/>

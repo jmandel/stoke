@@ -1,6 +1,8 @@
 import {pageUrl} from "../../src/wiki/urls";
-import { useEffect, useState } from "react";
-import { stateName, taskToIssue } from "../../src/model";
+import { useEffect, useMemo, useState } from "react";
+import { mentionedKeys } from "../wiki/prose";
+import { dispositionHeading } from "../../src/workflow/preferred";
+import { stateName, taskToIssue, resolutionName, SYS_ISSUE_KEY, type Issue } from "../../src/model";
 import type { Page } from "../../src/wiki/model";
 import type { SubmittedPage } from "../../src/wiki/submission";
 import { submittedPage } from "../../src/wiki/submission";
@@ -10,47 +12,63 @@ import { Link, useWorkspace } from "../workspace";
 
 export const versionUrl = (v: SubmittedPage, title?:string) => pageUrl({id:v.id,title}) + "?version=" + v.version;
 
-export function PageIssues({ page, space }: { page: Page; space: string }) {
-  const trackers = useWorkspace((s) => s.trackers);
-  const path = "Task?focus=Composition/" + page.id + "&_sort=-modified&_count=100";
-  const { data, error } = useData(path, async (signal) => {
-    const tasks = await all(path, signal);
-    return tasks.map(taskToIssue);
+function CurrentIssue({issue:i, page}:{issue:Issue;page?:Page}) {
+  const tr=useWorkspace(s=>s.trackers.find(t=>t.id===i.tracker));
+  const source=page && submittedPage(i.raw);
+  const label=tr && dispositionHeading(tr,i);
+  return <li>
+    <Link to={"/browse/"+i.key}><span className="mono">{i.key}</span> · {i.summary}</Link>
+    <div className="muted">
+      {tr ? stateName(tr,i.status) : i.status}
+      {source && <> · <Link to={versionUrl(source,page?.title)}>Version {source.version}</Link></>}
+    </div>
+    {i.resolution && <div>{label || "Resolution"} · {resolutionName(tr,i.resolution)}</div>}
+  </li>;
+}
+
+function Mentions({keys,version}:{keys:string[];version?:string}) {
+  const [offset,setOffset]=useState(0);
+  const size=20;
+  const batch=keys.slice(offset,offset+size);
+  const path=batch.length ? "Task?"+new URLSearchParams({
+    identifier:batch.map(k=>SYS_ISSUE_KEY+"|"+k).join(","),_count:String(size),
+    _elements:"id,identifier,description,status,businessStatus,statusReason,extension"
+  }) : "";
+  const {data,error}=useData(path,async signal=>{
+    const tasks=(await all(path,signal)).map(taskToIssue);
+    const byKey=new Map(tasks.map(i=>[i.key,i]));
+    return batch.flatMap(key=>byKey.get(key) ?? []);
   });
-  const url = "/issues/new?" + new URLSearchParams({ space, page: page.id, version: page.versionId! });
-  return (
-    <>
-      <p>Link an issue to the published text of version {page.versionId}. Embedded lists stay live.</p>
-      <Link className="button primary small" to={url}>
-        Create linked issue
-      </Link>
-      {error && <p role="alert">{error}</p>}
-      {!data && !error && <div className="spinner" />}
-      {data && !data.length && <p className="muted">No issues linked to this page yet.</p>}
-      <ol>
-        {data?.map((i) => {
-          const tr = trackers.find((t) => t.id === i.tracker);
-          const pageRef = submittedPage(i.raw);
-          return (
-            <li key={i.id}>
-              <Link to={"/browse/" + i.key}>
-                <span className="mono">{i.key}</span> · {i.summary}
-              </Link>
-              <div className="muted">
-                {tr ? stateName(tr, i.status) : i.status}
-                {pageRef && (
-                  <>
-                    {" "}
-                    · <Link to={versionUrl(pageRef,page.title)}>Version {pageRef.version}</Link>
-                  </>
-                )}
-              </div>
-            </li>
-          );
-        })}
-      </ol>
-    </>
-  );
+  if (!path) return null;
+  return <section className="folio-mentions">
+    <h3>Mentioned in version {version}</h3>
+    <p className="muted">Current status and disposition</p>
+    {error ? <p role="alert">{error}</p> : !data ? <p role="status">Finding issues…</p> :
+      data.length ? <ol>{data.map(i=><CurrentIssue key={i.id} issue={i}/>)}</ol> :
+      <p className="muted">No matching issues in this set.</p>}
+    {keys.length>size && <div className="folio-mention-pages">
+      <button className="button small" disabled={!offset} onClick={()=>setOffset(offset-size)}>Previous</button>
+      {offset+1}–{offset+batch.length} of {keys.length}
+      <button className="button small" disabled={offset+size>=keys.length} onClick={()=>setOffset(offset+size)}>Next</button>
+    </div>}
+  </section>;
+}
+
+export function PageIssues({ page, text }: { page: Page; text:string }) {
+  const trackers=useWorkspace(s=>s.trackers);
+  const keys=useMemo(()=>mentionedKeys(text,new Set(trackers.map(t=>t.key))),[text,trackers]);
+  const path = "Task?focus=Composition/" + page.id + "&_sort=-modified&_count=100";
+  const { data, error } = useData(path, async (signal) => (await all(path,signal)).map(taskToIssue));
+  return <>
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <div className="spinner" />}
+    {!!data?.length && <>
+      <h3>Submitted versions</h3>
+      <ol>{data.map(i=><CurrentIssue key={i.id} issue={i} page={page}/>)}</ol>
+    </>}
+    <Mentions key={page.id+"/"+page.versionId} keys={keys} version={page.versionId}/>
+    {data && !data.length && !keys.length && <p className="muted">No issue references in this version.</p>}
+  </>;
 }
 
 export function IssuePage({ task }: { task: any }) {

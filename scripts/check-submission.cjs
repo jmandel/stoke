@@ -92,11 +92,9 @@ async function followup(page, first) {
     const approved = await step("approve", vote, revised);
     assert.equal(approved.businessStatus.coding[0].code, "approved");
     assert.equal((await api("GET", "Task/" + first.id)).businessStatus.coding[0].code, "returned");
-    await page.goto(origin + "/pages/" + id);
-    await page.getByRole("button", { name: "Linked issues" }).click();
-    await page.getByText("Create linked issue").click();
-    await page.locator(".iq-fields select").first().selectOption("FMG");
-    await page.locator(".iq-fields select").nth(2).selectOption("publication-request");
+    await page.goto(origin + "/issues/new?tracker=FMG&space=FMG&type=publication-request");
+    await page.getByPlaceholder("Find a published page by title").fill("Revised scope");
+    await page.locator('.iq-page-choice a[href*="page='+id+'&version=2"]').click();
     await page.getByLabel("Version for publication", { exact: true }).fill("R3");
     await page.getByLabel("Sponsoring work group", { exact: true }).fill("Test sponsor");
     await page.getByLabel("Readiness checklist and QA evidence", { exact: true }).fill("Test checklist");
@@ -236,10 +234,8 @@ async function followup(page, first) {
       assert.equal(await p.locator('.iq-create form [aria-label="Title"]').inputValue(), "Submission test");
       await p.getByLabel("Sponsor approval and minutes").fill("Disposable test of evidence retention");
     } else {
-      await p.getByRole("button", { name: "Linked issues" }).click();
-      await p.getByText("Create linked issue").click();
-      await p.locator(".iq-fields select").nth(0).selectOption("REQUEST");
-      await p.locator(".iq-fields select").nth(1).selectOption("FMG");
+      // Existing version-bound request URLs remain readable.
+      await p.goto(origin + "/issues/new?tracker=REQUEST&space=FMG&page="+id+"&version=1");
       await p
         .getByLabel(/Summary/)
         .first()

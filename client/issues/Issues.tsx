@@ -135,7 +135,7 @@ function usePage(q: string, start: number, count: number, held = false, accurate
   }, [token, loading, trackers]);
   return { data:adjacent ?? data, error, busy, adopt };
 }
-export function IssueRows({ query, space, columns, limit = 8 }: { query: string; space?: string; columns?: string[]; limit?: number }) {
+export function IssueRows({ query, space, columns, limit = 8, heading }: { heading?: string; query: string; space?: string; columns?: string[]; limit?: number }) {
   const directory = useDirectory();
   let q = query;
   try {
@@ -144,9 +144,11 @@ export function IssueRows({ query, space, columns, limit = 8 }: { query: string;
   const { data, error } = usePage(q, 0, limit);
   const ids = columns?.length ? columns : ["key", "summary", "status"];
   if (error) return <p role="alert">{error}</p>;
-  if (!data) return <div className="spinner" />;
+  if (!data) return heading ? null : <div className="spinner" />;
+  if (heading && !data.rows.length) return null;
   return (
     <div className="iq-embed">
+      {heading && <strong>{heading}</strong>}
       {data.rows.length ? (
         data.rows.map((i) => (
           <Link key={i.id} className="iq-compact" to={"/browse/" + i.key}>

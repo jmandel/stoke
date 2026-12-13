@@ -152,7 +152,11 @@
 .iq-facts dt:first-letter {text-transform:uppercase}
 .iq-facts dd {margin:0;font-weight:490}
 .iq-links {padding:11px 0;border-block:1px solid var(--line);margin:24px 0;font-size:13px}
-.iq-links summary {font-weight:560}
+.iq-links{scroll-margin-top:calc(var(--topbar) + 16px)}
+.iq-links:not(:has(h3 + *)){display:none}
+.iq-links h3{margin:0 0 10px}
+.iq-links p{margin:6px 0}
+.iq-mentions>strong,.iq-links .iq-embed>strong{display:block;margin:8px 0 2px;color:var(--muted);font-weight:550}
 .iq-notes .input {width:100%;margin:12px 0 0;resize:vertical}
 .iq-notes section,.iq-notes details {font-size:13px;border-bottom:1px solid var(--line);padding:12px 0}
 .iq-notes .iq-line {gap:6px}
@@ -481,11 +485,12 @@
 .iq-notes{container-type:inline-size}
 .iq-notes .iq-note-tabs{flex-wrap:nowrap;scroll-margin-top:calc(var(--topbar) + 16px)}
 .iq-mention{display:block;border-top:1px solid var(--line);padding:11px 0}
-.iq-mention span{font-weight:600}
+.iq-mention:first-of-type{border:0}
+.iq-mention>a{font-weight:560}
+.iq-mention summary{cursor:pointer;color:var(--muted);font-size:12px;padding:6px 0}
+.iq-mention summary:hover{color:var(--accent)}
 .iq-mention small{display:block;color:var(--muted);font-size:12px}
 .iq-mention p{margin:3px 0 0;color:var(--ink);font-size:13px;line-height:1.55}
-.iq-mention:hover{text-decoration:none}
-.iq-mention:hover span{text-decoration:underline}
 .iq-mention mark{background:var(--soft);color:var(--accent);font-weight:600}
 @container (max-width:380px){
   .iq-note-tabs .button{padding-inline:8px;min-height:40px}

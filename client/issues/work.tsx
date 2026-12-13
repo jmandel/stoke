@@ -437,7 +437,6 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
   const { data: loaded, error } = fixed ? past : live;
   const [saved, remember] = useState<Issue>();
   const i = saved?.key === code && (!loaded || Number(saved.versionId) > Number(loaded.versionId)) ? saved : loaded || snapshot;
-  const [linksOpen, showLinks] = useState<boolean>();
   // Skip secondary requests and expensive Markdown parsing while stepping through results.
   const [settled, settle] = useState(!compact);
   useViewCount(!error && !fixed && settled && i?.key===code && i.id ? "Task/"+i.id : undefined);
@@ -481,7 +480,6 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
     if (await identify()) setMove({ issue: i, move });
   };
   const scope = tr.key === "PSS" && i.type === "project-scope-statement";
-  const showChildren = linksOpen ?? false;
   const heading = dispositionHeading(tr, i);
   const proposed = heading === "Proposed disposition";
   const fields = tr.fields.filter((f) => i.fields[f.key]?.length && !(heading && f.key === "resolutiondescription"));
@@ -633,21 +631,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
             <>
               <Ballot issue={i} />
               <Attachments subject={"Task/" + i.id} />
-              {(!scope || i.links.length > 0) && (
-                <details open={showChildren} className="iq-links" onToggle={(e) => showLinks(e.currentTarget.open)}>
-                  <summary>
-                    {scope ? "Other links" : "Links & subtasks"} {i.links.length ? " · " + i.links.length : ""}
-                  </summary>
-                  {showChildren && (
-                    <>
-                      {i.links.map((l, n) => (
-                        <Reference key={n} type={l.type} id={l.target} />
-                      ))}
-                      {!scope && <IssueRows query={"parent = " + i.key} limit={6} />}
-                    </>
-                  )}
-                </details>
-              )}
+              <IssueLinks key={i.id} issue={i} scope={scope} compact={compact} />
               <Discussion key={i.id} issue={i} compact={compact} />
             </>
           )}
@@ -742,6 +726,32 @@ function LinkedRequests({ issue }: { issue: Issue }) {
     </section>
   );
 }
+function IssueLinks({issue,scope,compact}:{issue:Issue;scope:boolean;compact:boolean}) {
+  const section=useRef<HTMLElement>(null);
+  const [ready,load]=useState(!compact);
+  const href=useWorkspace(s=>s.href);
+  const target=new URL(href,location.origin).searchParams.get("tab");
+  useEffect(()=>{
+    if (!compact && (target==="pages" || target==="links")) section.current?.scrollIntoView({block:"start"});
+  },[compact,target]);
+  // Don't start full-text searches while stepping through offscreen previews.
+  useEffect(()=>{
+    if (ready) return;
+    const observer=new IntersectionObserver(entries=>{
+      if (entries.some(e=>e.isIntersecting)) load(true);
+    });
+    observer.observe(section.current!);
+    return ()=>observer.disconnect();
+  },[ready]);
+  return <section ref={section} className="iq-links">
+    <h3>Links</h3>
+    {issue.links.map((l,n)=><Reference key={n} type={l.type} id={l.target}/>)}
+    {ready && !scope && <IssueRows query={"parent = "+issue.key} limit={6} heading="Subtasks" />}
+    {ready && issueKeyPattern.test(issue.key) && <IssuePages issueKey={issue.key}/>}
+    {!ready && <span/>}
+  </section>;
+}
+
 function Reference({ type, id }: { type: string; id: string }) {
   const path = id.includes("/") ? id : "Task/" + id;
   const { data: value, error } = useData(path, (s) => read(path, s));
@@ -949,9 +959,9 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
   const d = useDirectory();
   const href = useWorkspace(s=>s.href);
   const requested = compact ? null : new URL(href,location.origin).searchParams.get("tab");
-  type Tab = "discussion" | "history" | "pages";
+  type Tab = "discussion" | "history";
   const [localTab,choose] = useState<Tab>("discussion");
-  const tab = compact ? localTab : requested==="history" || (requested==="pages" && issueKeyPattern.test(i.key)) ? requested : "discussion";
+  const tab = compact ? localTab : requested==="history" ? requested : "discussion";
   const tabs = useRef<HTMLDivElement>(null);
   const initial = useRef(!compact && tab!=="discussion");
   useEffect(()=>{
@@ -993,12 +1003,8 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
           <History />
           History
         </button>
-        {issueKeyPattern.test(i.key) && <button className="button quiet" aria-pressed={tab==="pages"} onClick={()=>setTab("pages")} title="Published pages mentioning this issue">
-          <FileText/>Pages
-        </button>}
       </div>
       <div hidden={tab!=="discussion"}><IssueComments key={target} issue={i} visible={tab==="discussion"} /></div>
-      {tab==="pages" && <IssuePages key={i.id} issueKey={i.key}/>}
       {error && <p role="alert">{error}</p>}
       {history && (
         <input

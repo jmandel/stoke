@@ -20,16 +20,20 @@ export function IssuePages({issueKey}: {issueKey:string}) {
 
   if (error) return <p role="alert">{error}</p>;
   if (!data) return <p role="status">Finding published pages…</p>;
+  if (!data.pages.length && !offset && !data.more) return null;
   return <div className="iq-mentions">
-    <p className="muted">{data.pages.length ? "Published pages mentioning "+issueKey+" · Newest publication first" :
-      offset || data.more ? "No exact mentions in this batch." : "No published pages found mentioning "+issueKey+"."}</p>
+    <strong>Mentioned in</strong>
+    {!data.pages.length && <p className="muted">No exact mentions in this batch.</p>}
     {data.pages.map(({id,space,meeting,published,version,title,url,snippet})=>
-      <Link key={id} to={url} className="iq-mention">
-        <span>{title}</span>
+      <div key={id} className="iq-mention">
+        <Link to={url}>{title}</Link>
         <small>{[spaces.find(s=>s.id===space)?.key, meeting ? "Meeting "+meeting.slice(0,10) :
           published && "Published "+published.slice(0,10), "v"+version].filter(Boolean).join(" · ")}</small>
-        <p>{snippet.before}<mark>{snippet.match}</mark>{snippet.after}</p>
-      </Link>)}
+        <details>
+          <summary>Passage</summary>
+          <p>{snippet.before}<mark>{snippet.match}</mark>{snippet.after}</p>
+        </details>
+      </div>)}
     {(offset>0 || data.more) && <div className="iq-line">
       <button className="button" disabled={!offset} onClick={()=>change(offset-mentionBatch)}>Previous</button>
       <button className="button" disabled={!data.more} onClick={()=>change(offset+mentionBatch)}>Next</button>

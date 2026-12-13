@@ -494,6 +494,7 @@ export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
         `Meeting series: ${JSON.stringify(meeting.series)}. Local date: ${meeting.day} (${meeting.zone}).`,
         "Preserve Composition.event and the time zone. Keep fixed agenda links alongside live queries. Leave attendance, votes and approvals unrecorded unless explicitly supplied.",
       ] : []),
+      `For issue mentions in this version, read the page prose and resolve each explicit key with GET ${f}/Task?identifier=${SYS_ISSUE_KEY}|<KEY-n>. Report current status and disposition separately from the historical text. Publication establishes the mention automatically. GET ${f}/Task?focus=Composition/${p.id} finds submissions that reference this page, such as FMG reviews.`,
       `Page syntax and resolved queries: ${sectionUrl(c.origin, "pages-syntax")}`,
       ...(p.parent ? [`Parent: ${f}/Composition/${p.parent}`] : []),
       ...(p.fromTemplate ? [`Template revision: ${f}/${p.fromTemplate}`] : []),

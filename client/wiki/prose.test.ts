@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { readingCopy } from "./prose";
+import { readingCopy, mentionedKeys } from "./prose";
 import { dayAt, meetingId, minutesText, nextWeek } from "../../src/wiki/minutes";
 import { compositionToPage, markdownToSections, pageComposition } from "../../src/wiki/model";
 
@@ -69,4 +69,13 @@ test("A bare URL stops at an imported table line break before a wiki link", () =
     () => undefined,
   );
   expect(copy).toBe(`| ${url}<br>[${title}](/p/fhir-structured-data-capture-minutes/40743678) |`);
+});
+
+test("published issue mentions follow reader links and ignore examples and live queries",()=>{
+  const source=[
+    "FHIR-123 twice FHIR-123 and [related](/browse/PSS-54).",
+    "UNKNOWN-1 and `FHIR-9`",
+    "```issues","key = FHIR-45","```"
+  ].join("\n");
+  expect(mentionedKeys(source,new Set(["FHIR","PSS"]))).toEqual(["FHIR-123","PSS-54"]);
 });
