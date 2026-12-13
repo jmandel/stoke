@@ -10,7 +10,7 @@ export function issueHistory(target: string, changes: any[], forms: Questionnair
   const responses = new Map(forms.filter((r) => r.subject?.reference === target).map((r) => [r.id, r]));
   const edits = [];
   const originals: SourceMove[] = [];
-  const native = new Map<string, { label?: string; form?: QuestionnaireResponse }>();
+  const native = new Map<string, { label?: string; form?: QuestionnaireResponse; systemAgent?: string; recorded?: string }>();
   const imported = [],
     links = [];
   for (const form of responses.values()) {
@@ -50,8 +50,16 @@ export function issueHistory(target: string, changes: any[], forms: Questionnair
       ?.reference.split("/")[1];
     if (ref?.startsWith("jr-")) continue;
     const form = ref && responses.get(ref);
-    if (!native.has(version) || form)
-      native.set(version, { label: r.reason?.[0]?.text || r.activity?.text || r.activity?.coding?.[0]?.display, form });
+    if (!native.has(version) || form) {
+      // A batch import can add fields without changing the Task's previous
+      // human author or the date when Jira last modified it.
+      const who = r.agent?.length === 1 && r.agent[0].who;
+      native.set(version, {
+        label: r.reason?.[0]?.text || r.activity?.text || r.activity?.coding?.[0]?.display,
+        form,
+        ...(who?.display && !who.reference && !who.identifier ? { systemAgent: who.display, recorded: r.recorded } : {}),
+      });
+    }
   }
   imported.sort((a, b) => Date.parse(b.form.authored!) - Date.parse(a.form.authored!));
   links.sort((a, b) => b.at.localeCompare(a.at) || Number(b.history) - Number(a.history));

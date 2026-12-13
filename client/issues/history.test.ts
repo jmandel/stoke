@@ -132,3 +132,17 @@ test("Jira meeting preparation changes retain their source, skip empty writes an
   expect(history.imported).toHaveLength(0);
   expect(history.native.size).toBe(0);
 });
+
+test("a version written by the Jira importer is attributable even when the Task keeps its previous editor", () => {
+  const target = "Task/jira-fhir-123";
+  const recorded = "2026-01-01T00:00:00Z";
+  const provenance = {
+    recorded,
+    target: [{ reference: "Task/jira-fhir-124/_history/4" }, { reference: target + "/_history/7" }],
+    agent: [{ who: { display: "HL7 Jira mirror" } }],
+    reason: [{ text: "Imported meeting fields" }],
+  };
+  const history = issueHistory(target, [provenance], []);
+  expect(history.native.get("7")).toMatchObject({systemAgent:"HL7 Jira mirror", recorded, label:"Imported meeting fields"});
+  expect(history.native.has("4")).toBeFalse();
+});

@@ -252,7 +252,7 @@ const changedInStoke = new Map<string, string>();
   }
   let k = 0;
   await Promise.all(Array.from({ length: 12 }, async () => { while (k < older.length) { const id = older[k++]; const why = await divergedSince(id, "1900-01-01T00:00:00Z"); if (why) changedInStoke.set(id, why); } }));
-  if (older.length) console.log(`${older.length} issues from an earlier mirror version to re-import; ${changedInStoke.size} changed in Stoke (left alone)`);
+  if (older.length) console.log(`${older.length} issues to check for local edits before migration; ${changedInStoke.size} changed in Stoke (left alone)`);
 }
 const problemCounts = new Map<string, number>();
 const note = (p: string) => { const k = p.replace(/\b[A-Z]+-\d+\b/g, "<key>"); problemCounts.set(k, (problemCounts.get(k) ?? 0) + 1); };
@@ -295,7 +295,7 @@ for (const p of projects) {
     jobs.push({ project: p, pl, f, plan, from: refresh ? cur : undefined, space: spaceOf(f), rank: byNum(f.key), replace: Boolean(cur && !refresh && !FRESH) });
   }
 }
-console.log(`${jobs.length} issues to write, ${unchanged} unchanged, ${diverged.length} changed in Stoke since their import (left alone), ${newPeople.size} new accounts; planned in ${Date.now() - t0} ms`);
+console.log(`${jobs.length} issues to replay, ${backfills.length} field updates, ${unchanged} unchanged, ${diverged.length} changed in Stoke since their import (left alone), ${newPeople.size} new accounts; planned in ${Date.now() - t0} ms`);
 for (const x of diverged.slice(0, 20)) console.log(`  diverged: ${x}`);
 
 // ---------- people, spaces, trackers (direct: the import's own records) ----------

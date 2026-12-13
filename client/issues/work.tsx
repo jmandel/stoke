@@ -982,7 +982,7 @@ function Discussion({ issue: i }: { issue: Issue }) {
           const version = taskToIssue(r),
             prev = value[n + 1] && taskToIssue(value[n + 1]);
           const event = records?.native.get(version.versionId || "");
-          const person = user(d, version.modifiedBy || version.reporter);
+          const person = event?.systemAgent || user(d, version.modifiedBy || version.reporter);
           const keys = [
             "summary",
             "description",
@@ -1008,7 +1008,7 @@ function Discussion({ issue: i }: { issue: Issue }) {
             return [{ label, from, to }];
           });
           const label =
-            (event?.form ? event?.label : undefined) || (!prev ? (i.id.startsWith("jira-") ? "Imported snapshot" : "Created issue") : changes.map((c) => c.label).join(", ") || "Edited issue");
+            (event?.form || event?.systemAgent ? event?.label : undefined) || (!prev ? (i.id.startsWith("jira-") ? "Imported snapshot" : "Created issue") : changes.map((c) => c.label).join(", ") || "Edited issue");
           if (search && !(person + " " + label + " " + JSON.stringify(changes)).toLowerCase().includes(search.toLowerCase())) return null;
           return (
             <details key={version.versionId}>
@@ -1018,7 +1018,7 @@ function Discussion({ issue: i }: { issue: Issue }) {
                 </b>
                 <br />
                 <small>
-                  {person} · {new Date(version.updated).toLocaleString()}
+                  {person} · {new Date(event?.recorded || version.updated).toLocaleString()}
                 </small>
               </summary>
               {changes.map(({ from, to, label }) => (
