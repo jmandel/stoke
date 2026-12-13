@@ -576,7 +576,7 @@ export function workflowServer(d: WfDeps) {
           throw d.deny(409, "The affected issues changed. Review the workflow change again.", "conflict");
         seen.add(t.id);
         const moved = issueToTask({ ...i, status: to, done: toState.category === "done", resolved: toState.category === "done" ? i.resolved ?? new Date().toISOString() : undefined, raw: t }, tr);
-        writes.push({ method: "PUT", type: "Task", id: t.id, resource: moved, ifMatch: `W/"${t.meta.versionId}"`, remap: { workflow: after.name, from: stateOf(before, from)?.name ?? from, to: toState.name } });
+        writes.push({ method: "PUT", type: "Task", id: t.id, resource: moved, current: t, ifMatch: `W/"${t.meta.versionId}"`, remap: { workflow: after.name, from: stateOf(before, from)?.name ?? from, to: toState.name } });
       }
     }
     return d.send(writes, p, false);

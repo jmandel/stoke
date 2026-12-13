@@ -1,7 +1,7 @@
 // Run against the seeded rehearsal. Chromium may only GET from this instance.
 const { chromium } = require("playwright-core"),
   assert = require("node:assert/strict");
-const url = "http://127.0.0.1:18879";
+const url = process.argv.includes("--demo") ? "http://127.0.0.1:8798" : "http://127.0.0.1:18879";
 (async () => {
   const b = await chromium.launch({ executablePath: "/usr/bin/chromium", args: ["--no-sandbox"] });
   try {

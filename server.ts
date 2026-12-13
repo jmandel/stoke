@@ -44,6 +44,7 @@ import { archivedAs, archiveRoot } from "./src/wiki/archive";
 import { validateThread } from "./src/wiki/threads";
 import { descendants, transferSummary } from "./src/wiki/transfer";
 import { branchIds, placements, placed, type Placement } from "./src/wiki/placement";
+import { workflowCoordination } from "./src/workflow/coordination";
 import { warmWorkspace } from "./src/warmWorkspace";
 import { outlineService, outlineRow, type OutlineRow } from "./src/wiki/outlineServer";
 import { orSearch } from "./src/orSearch";
@@ -1177,9 +1178,11 @@ const agents = agentAuth({
 });
 
 /** Workflows (src/workflow/server.ts): trackers joined with their workflow and field set, the rules for them, and $transition, $create, $populate, $update-workflow. */
+const workflowWrites = workflowCoordination();
 const workflows = workflowServer({
   read, readCached, practitionerName, deny: (status, message, code, path) => new Denied(status, message, code, path),
-  send: (writes, p, single) => send(writes as Write[], p as Principal, single),
+  // $create, $transition and $update-workflow enter the queue before loading the workflow.
+  send: (writes, p, single) => sendChecked(writes as Write[], p as Principal, single),
 });
 /**
  * A comment's sender and the people it mentions take part in its issue (the `involves` index): they
@@ -1209,7 +1212,12 @@ async function involveInIssue(c: any, all: Write[], extra: Extra[]) {
 /** Check the writes and turn them into one transaction Bundle, with a Provenance for each create or update. */
 async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
   const who = p.practitioner, agent = p.agent;
-  await Promise.all(writes.map(async (w) => { w.current = await current(w, fresh); }));
+  await Promise.all(writes.map(async (w) => {
+    // The complete workflow scan already fetched this version, and HAPI
+    // will check it at commit. Avoid a second 2,000 concurrent Task reads.
+    if (w.remap && w.current?.meta?.versionId && w.ifMatch === `W/"${w.current.meta.versionId}"`) return;
+    w.current = await current(w, fresh);
+  }));
   // Creates get their urn:uuid up front, so writes the rules add can refer to them.
   for (const w of writes) if (w.method === "POST") w.fullUrl ??= `urn:uuid:${crypto.randomUUID()}`;
   const extra: Extra[] = [];
@@ -1305,7 +1313,15 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
 }
 
 /** Check the writes, send them to HAPI as one transaction, and answer like the request would be answered. */
-async function send(writes: Write[], p: Principal, single: boolean, prefer?: string): Promise<Response> {
+function send(writes: Write[], p: Principal, single: boolean, prefer?: string): Promise<Response> {
+  const commit = () => sendChecked(writes, p, single, prefer);
+  if (writes.some(w => w.type === "Basic" && (!w.resource || ["tracker", "workflow", "field-set"].includes(kindOf(w.resource) ?? ""))))
+    return workflowWrites.definition(commit);
+  if (writes.some(w => w.type === "Task" || w.type === "Communication")) return workflowWrites.issue(commit);
+  return commit();
+}
+
+async function sendChecked(writes: Write[], p: Principal, single: boolean, prefer?: string): Promise<Response> {
   // A new issue bumps its tracker's counter under If-Match. If someone else took that number
   // first (409), build the transaction again from fresh reads.
   let r: Response, res: any, sent: any, checked: Write[] = [];
@@ -2019,10 +2035,10 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
               issue: [{ severity: "information", code: "informational", diagnostics: summary }] }, 200);
           });
         }
-        if (wfOp[2] === "transition") return await workflows.transition(wfOp[1], json, p, req.headers.get("if-match") ?? undefined);
+        if (wfOp[2] === "transition") return await workflowWrites.issue(() => workflows.transition(wfOp[1], json, p, req.headers.get("if-match") ?? undefined));
         if (wfOp[2] === "populate" || wfOp[3] === "populate") return await workflows.populate(wfOp[1], json ?? Object.fromEntries(url.searchParams), p);
-        if (wfOp[3] === "create") return await workflows.create(json, p);
-        return await workflows.updateWorkflow(wfOp[4], json, p);
+        if (wfOp[3] === "create") return await workflowWrites.issue(() => workflows.create(json, p));
+        return await workflowWrites.definition(() => workflows.updateWorkflow(wfOp[4], json, p));
       } catch (e) {
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         console.error("workflow operation refused after an error:", (e as Error)?.message);
