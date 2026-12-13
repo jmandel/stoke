@@ -36,7 +36,7 @@ for (let start = 0; start < pages.length; start += 25) {
     };
     const nested = count("table:nested"),
       tasks = count("task:in-table-cell");
-    const tablesInPage = [...md.matchAll(/^\*\*Table (\d+)\*\*\s*\n\s*\|.*\|\n\|(?: --- \|)+/gm)];
+    const tablesInPage = [...md.matchAll(/^\*\*Table (\d+)(?: — [^*\n]+)?\*\*\s*\n\s*\|.*\|\n\|(?: --- \|)+/gm)];
     const tasksInPage = checklistItems(md, () => undefined).filter((item) => item.column != null);
     if (
       tablesInPage.length !== nested ||

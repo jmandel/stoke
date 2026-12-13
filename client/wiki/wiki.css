@@ -261,3 +261,4 @@
 .organize [role=alert] {color:var(--danger);max-height:70px;overflow:auto}
 .organize .folio-fields label {min-width:0}
 .organize .folio-choices {display:flex;gap:6px}
+.folio-article strong[id^="stoke-table-"] {scroll-margin-top:calc(var(--topbar) + 24px)}

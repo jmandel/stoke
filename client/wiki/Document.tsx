@@ -1,3 +1,4 @@
+import { linkTables } from "./tableLinks";
 import { createPortal } from "react-dom";
 import { fragment, readingCopy, proseChunks } from "./prose";
 import { issueNavigator } from "./agenda";
@@ -293,7 +294,18 @@ export const Document = React.memo(function Document({
     return table;
   }, [tree]);
   const keys = useMemo(() => new Set(trackers.map((t) => t.key)), [trackers]);
+  const links = useLinks(page);
   const article = useRef<HTMLDivElement>(null);
+  // Loading people and stored actions can replace a prose block with CellProse.
+  // Reconnect table references without repeating initial heading navigation.
+  useEffect(() => {
+    if (!text.includes("See table ")) return;
+    const root = article.current!;
+    const connect = () => linkTables(root);
+    connect();
+    root.addEventListener("folio-sections", connect);
+    return () => root.removeEventListener("folio-sections", connect);
+  }, [text, tree, stored, person, keys, links, editable]);
   useEffect(() => {
     const root = article.current!;
     let pending = location.hash;
@@ -316,8 +328,6 @@ export const Document = React.memo(function Document({
     root.addEventListener("folio-sections", assign);
     return () => root.removeEventListener("folio-sections", assign);
   }, [text, tree]);
-
-  const links = useLinks(page);
   const parts = useMemo(() => splitAsides(text), [text]);
   let lists = 0,
     inclusions = 0;

@@ -32,7 +32,7 @@ import {
 } from "lucide-react";
 import { visualProjection, type Pick } from "../../src/wiki/visual";
 import { insertionPoint, issueKey, lineStyle, toggleInline, type InsertionPoint } from "../../src/wiki/format";
-import { pastedGrid } from "../../src/wiki/table";
+import { clipboardGrid } from "./paste";
 import { keepScrollOnRemoteChanges } from "../../src/wiki/keepScroll";
 import type { CoSession } from "../../src/wiki/coedit";
 import { syntaxTree } from "@codemirror/language";
@@ -150,7 +150,7 @@ export const Canvas = React.memo(function Canvas({
         }
         open("image", undefined, file);
       } else if (host.current?.dataset.mode === "Write" && "clipboardData" in e) {
-        const grid = pastedGrid(text);
+        const grid = clipboardGrid(text, transfer?.getData("text/html") || "", () => v.state.doc.toString());
         if (grid) insertionPoint(v, { kind: "table" }).apply(grid, true);
         else if (issueKey(text.trim())) open("issue", { kind: "issue", url: text.trim() });
         else return false;

@@ -110,7 +110,7 @@ describe("tables", () => {
     expect(text).toContain("| Review | See table 1 below |");
     expect(text).toContain("See table 2 below<br>☑ @jmandel send notes by 2027-01-07");
     expect(text).toContain("| Review | a\\|b |");
-    expect(text.match(/\*\*(?:Table|Checklist) \d\*\*/g)).toEqual(["**Table 1**", "**Table 2**"]);
+    expect(text.match(/\*\*Table \d — Review · Notes\*\*/g)).toHaveLength(2);
     const items = actionItems(text, h => h === "jmandel" ? "gh-jmandel" : undefined);
     expect(items).toHaveLength(2);
     for (const item of items) expect(item).toMatchObject({owner:"gh-jmandel",done:true,due:"2027-01-07"});

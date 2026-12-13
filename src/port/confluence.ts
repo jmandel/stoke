@@ -6,6 +6,7 @@
 // Parsing: htmlparser2 in XML mode (storage is XHTML: namespaced tags, self-closing elements,
 // CDATA bodies), with HTML entities (&nbsp;, &rsquo;, …) decoded by `entities` afterwards, since
 // XML mode decodes only the five XML ones.
+import { tableContext } from "../wiki/table";
 import { parseDocument } from "htmlparser2";
 import type { ChildNode, Element } from "domhandler";
 import { decodeHTML } from "entities";
@@ -162,7 +163,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   // at the outer table, before inline conversion or nested tables flatten them.
   type Extra = { label: string; markdown: string };
   let extras: Extra[] | undefined;
-  let listNumber = 0, tableNumber = 0;
+  let listNumber = 0, tableNumber = 0, cellContext = "";
   function afterTable(label: string, markdown = "") {
     const slot = { label, markdown };
     extras!.push(slot);
@@ -550,7 +551,8 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     if (!rows.length) return [];
     if (!inCell) { extras = []; listNumber = 0; }
     // Reserve the parent's place before traversing its own child tables.
-    const nested = inCell && extras ? afterTable("Table " + ++tableNumber) : undefined;
+    const number = inCell && extras ? ++tableNumber : 0;
+    const nested = number ? afterTable("Table " + number + cellContext) : undefined;
     const grid: { text: string; th: boolean }[][] = [];
     const pending: Map<number, { left: number; th: boolean }> = new Map();
     let merged = false, blocky = false;
@@ -561,8 +563,11 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
       for (const cell of kidEls(tr).filter((x) => x.name === "td" || x.name === "th")) {
         fillSpans();
         const th = cell.name === "th";
+        const previousContext = cellContext;
+        cellContext = tableContext(c ? row[0]?.text ?? "" : "", r && grid[0]?.[c]?.th ? grid[0][c].text : "");
         inCell++;
         const bs = flow(kids(cell));
+        cellContext = previousContext;
         if (bs.length > 1 || bs.some((b) => /^(\s*[-*+] |\s*\d+\. |>|```|\|)/m.test(b))) blocky = true;
         const text = flattenBlocks(bs).replace(/^(\s*<br>\s*)+|(\s*<br>\s*)+$/g, "").replace(/(\*\*|\*|~~)((?:<br>)+)$/, "$2$1").replace(/<br>(\*\*|\*|~~)$/, "$1").trim();
         inCell--;
@@ -591,7 +596,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     if (nested) {
       nested.markdown = out.join("\n");
       note("table:nested", "approximate", "Inner table follows its parent");
-      return [`See ${nested.label.toLowerCase()} below`];
+      return [`See table ${number} below`];
     }
     const blocks = extras ?? [];
     extras = undefined;

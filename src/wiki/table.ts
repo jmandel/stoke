@@ -120,3 +120,12 @@ export function cellLines(value: string) {
     return {from, raw, text: raw.slice(prefix.length), prefix, mark: box?.[2], at: from + (box?.[1].length ?? 0)};
   });
 }
+
+// A caption repeats only short, plain labels. Don't duplicate mentions, links,
+// action items or other active Markdown from a parent cell.
+export function tableContext(row: string, column: string): string {
+  const labels = [row, column].map((s) => s.trim()).filter((s) =>
+    /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,/()&+–—-]{0,63}$/u.test(s) && !/^See (table|list) \d+ below/i.test(s)
+  );
+  return labels.length ? " — " + [...new Set(labels)].join(" · ") : "";
+}

@@ -93,6 +93,20 @@ async function type(p, key, text) {
     await b.getByRole("button", { name: "Refresh comparison" }).click({ timeout: 5000 });
     await b.getByRole("button", { name: "Merge into draft", exact: true }).click();
     await waitText(a, "Offline addition");
+    await canvas(a).focus();
+    await a.keyboard.press("Control+End");
+    await canvas(a).evaluate((editor) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "Scenario\tResults\nReview\tFlattened");
+      clipboardData.setData(
+        "text/html",
+        `<table><tr><th>Scenario</th><th>Results</th></tr>
+        <tr><td>Review</td><td><table><tr><th>Test</th><th>Outcome</th></tr>
+        <tr><td>A|B</td><td><input type="checkbox" checked>passed</td></tr></table></td></tr></table>`,
+      );
+      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    });
+    for (const peer of [a, b]) await peer.locator(".wr-grid table").nth(1).waitFor({ timeout: 5000 });
     await a.getByRole("button", { name: "Review changes" }).click();
     await a.getByRole("button", { name: "Publish", exact: true }).click();
     await a.waitForURL(origin + "/pages/" + id);
@@ -105,7 +119,23 @@ async function type(p, key, text) {
       ],
       { input: saved, encoding: "utf8" },
     );
-    assert.equal(published.trim(), "Offline addition Agenda\n\nNotes\nShared later during review");
+    assert.equal(
+      published.trim(),
+      [
+        "Offline addition Agenda\n\nNotes\nShared later during review",
+        "| Scenario | Results |\n| --- | --- |\n| Review | See table 1 below |",
+        "**Table 1 — Review · Results**",
+        "| Test | Outcome |\n| --- | --- |\n| A\\|B | ☑ passed |",
+      ].join("\n\n"),
+    );
+    await a.reload();
+    await a.locator(".folio-article table").nth(1).waitFor({ timeout: 6000 });
+    await a.getByRole("link", { name: "See table 1 below" }).click({ timeout: 3000 });
+    await a.waitForURL(origin + "/pages/" + id + "#stoke-table-1", { timeout: 3000 });
+    assert.equal(await a.locator(":target").textContent(), "Table 1 — Review · Results");
+    await a.goto(url);
+    await a.locator(".wr-grid table").nth(1).waitFor({ timeout: 6000 });
+    console.log("Clipboard grids shared, published, read back and reopened in Write.");
     console.log("Recovered disconnected edits after a later peer checkpoint and published both.");
   } finally {
     await browser.close();
