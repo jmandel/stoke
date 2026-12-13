@@ -114,13 +114,16 @@ async function build() {
        DELETE FROM activity USING source_revisions r
          WHERE activity.target=r.target AND activity.version='cf-'||r.source_version
          AND activity.event_kind='page_edit' AND activity.scenario='synthetic' AND r.availability='recovered';
-       INSERT INTO activity (event_id,recorded,action,target,actor,version,event_kind,evidence,scenario)
-         SELECT 'revision-'||split_part(target,'/',2)||'-'||source_version, edited,
-         CASE WHEN source_version='1' THEN 'C' ELSE 'U' END,target,NULL,'cf-'||source_version,
-         'page_edit','List/'||batch,'source' FROM source_revisions WHERE availability='recovered';
        UPDATE activity SET version='cf-'||r.source_version,actor=NULL,scenario='source',evidence='List/'||r.batch
          FROM source_revisions r WHERE activity.target=r.target AND activity.recorded=r.edited
-         AND activity.event_kind='page_publish' AND r.availability='snapshot';
+         AND activity.event_kind='page_publish' AND r.edited IS NOT NULL;
+       INSERT INTO activity (event_id,recorded,action,target,actor,version,event_kind,evidence,scenario)
+         SELECT 'revision-'||split_part(r.target,'/',2)||'-'||r.source_version, r.edited,
+         CASE WHEN r.source_version='1' THEN 'C' ELSE 'U' END,r.target,NULL,'cf-'||r.source_version,
+         CASE WHEN r.availability='snapshot' THEN 'page_publish' ELSE 'page_edit' END,'List/'||r.batch,'source'
+         FROM source_revisions r WHERE r.edited IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM activity a WHERE a.target=r.target AND a.version='cf-'||r.source_version AND a.scenario='source'
+         );
        DELETE FROM view_counts WHERE target NOT IN (SELECT 'Composition/'||id FROM pages UNION ALL SELECT 'Task/'||id FROM issues);
        DELETE FROM activity WHERE target NOT IN (SELECT 'Composition/'||id FROM pages UNION ALL SELECT 'Task/'||id FROM issues);
        DELETE FROM attendance WHERE page NOT IN (SELECT 'Composition/'||id FROM pages);

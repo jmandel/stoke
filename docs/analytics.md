@@ -105,4 +105,4 @@ WHERE target = 'Composition/cf-40743450'
 ORDER BY version DESC
 ```
 
-The underlying R4 List entries contain only page references, version numbers, availability and verified dates. No old text or identities are copied. A missing version has a null date. Each recovered version replaces its estimated edit on the activity timeline. The original seed archive is unchanged. The separate page_versions view uses HAPI's own version IDs. Never join those numbers directly to Confluence ordinals.
+The underlying R4 List entries contain only page references, version numbers, availability and verified dates. No old text or identities are copied. A missing version has a null date. The snapshot marks the latest version in the source export. A Stoke page can still be based on an earlier import. Source dates and Stoke publication dates remain distinct when they differ. Each recovered version replaces its estimated edit on the activity timeline. The original seed archive is unchanged. The separate page_versions view uses HAPI's own version IDs. Never join those numbers directly to Confluence ordinals.

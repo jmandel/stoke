@@ -48,7 +48,7 @@ export function SourceHistory({ id, hint }: { id: string; hint?: string }) {
               .filter(Boolean)
               .join(" · ")}
           </div>
-          <div>Snapshot at v{row.latest}. Earlier entries show dates only.</div>
+          <div>Confluence export at v{row.latest}. This index shows dates only.</div>
         </>
       ) : (
         <div>{row === undefined ? "Checking revision history…" : "Earlier revision details are unavailable."}</div>
