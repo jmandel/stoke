@@ -19,12 +19,11 @@ export function Pin({id,label}:{id:string;label:string}){
   return <button className="icon-button" aria-pressed={pinned} title={(pinned?"Unpin ":"Pin ")+label} onClick={()=>pin(id)}><Star size={16} fill={pinned?"currentColor":"none"}/></button>
 }
 function SpaceRow({space:s}:{space:Space}){
-  const tree=useTree(s.id);
   return <div className="space-row">
-    <Link to={tree?.home?"/pages/"+tree.home.id:"/s/"+s.key}><SpaceMark code={s.key}/><b>{s.name}</b></Link>
+    <Link to={"/s/"+s.key}><SpaceMark code={s.key}/><b>{s.name}</b></Link>
     <span className="mono">{s.key}</span>
-    <Link to={"/s/"+s.key+"/pages"} title={"Browse pages in "+s.key}>{tree?.byId.size.toLocaleString()??"…"}</Link>
-    <Link to={issueUrl(s)} className="space-jump">Issues <ArrowUpRight size={14}/></Link>
+    <Link to={"/s/"+s.key+"/pages"} className="space-jump" aria-label={"Pages in "+s.key}>Pages <ArrowUpRight size={14}/></Link>
+    <Link to={issueUrl(s)} aria-label={"Issues in "+s.key} className="space-jump">Issues <ArrowUpRight size={14}/></Link>
     <Pin id={"space:"+s.id} label={s.name}/>
   </div>
 }
@@ -35,7 +34,7 @@ export function Spaces(){
   return <article className="landing">
     <div className="heading"><h1>Spaces</h1><div className="find-field"><Search size={15}/><input type="search" placeholder="Filter spaces" value={q} onChange={e=>set(e.target.value)}/></div></div>
     <div className="tabs"><button aria-pressed={!starred} onClick={()=>toggle(false)}>All spaces</button><button aria-pressed={starred} onClick={()=>toggle(true)}>Pinned</button></div>
-    <div className="space-row eyebrow"><span>Name</span><span>Key</span><span>Pages</span><span>Work</span></div>
+    <div className="space-row eyebrow"><span>Name</span><span>Key</span><span className="space-links-label">Open</span></div>
     {list.map(s=><SpaceRow key={s.id} space={s}/>)}
     {!list.length&&<p className="muted">{starred?"Star a space to pin it to Home.":"No matching spaces."}</p>}
   </article>

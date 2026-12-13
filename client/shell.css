@@ -68,7 +68,8 @@
 .journal h2,.hub-split section>h2{margin-bottom:10px}
 .space-row{display:grid;grid-template-columns:minmax(180px,1fr) 14% 14% 12% 32px;align-items:center;gap:12px;padding:15px 8px;border-bottom:1px solid var(--line)}
 .space-row a{display:flex;gap:12px;align-items:center;color:var(--ink)}
-.space-row b{font-weight:560}
+.space-row b{font-weight:520}
+.space-links-label{grid-column:3/5}
 .space-row .space-jump{font-size:13px;color:var(--accent);gap:4px}
 .space-row .mono{font-size:12px;color:var(--muted)}
 .space-intro{display:inline-flex;align-items:center;gap:7px;font-size:13px;margin-bottom:24px}

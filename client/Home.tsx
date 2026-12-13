@@ -6,8 +6,6 @@ import {useWorkspace,Link,layer} from "./workspace";
 import {read,all} from "./api";
 import {SpaceMark} from "./SpaceMark";
 import {IssueRows} from "./issues/Issues";
-import {useTree} from "./tree";
-import {pageIcon} from "./Spaces";
 import {AgentButton} from "./Agent";
 import {aboutTarget} from "../src/agent/targets";
 
@@ -38,9 +36,8 @@ function Journal({title,items,icon}:{title:string;items:Item[];icon:React.ReactN
   if(!items.length)return null;
   return <section className="journal"><h2>{title}</h2>{items.map(item=><Link className="paper-row" key={item.href} to={item.href}>{icon}<span>{item.title}<small>{item.detail}</small></span>{item.at&&<time>{day(item.at)}</time>}</Link>)}</section>
 }
-function Signal({id,name,code}:{id:string;name:string;code:string}){
-  const tree=useTree(id);
-  return <Link to={"/s/"+code} className="home-space"><SpaceMark code={code}/><span>{name}<small>{tree?tree.byId.size.toLocaleString()+" pages":code}</small></span><ChevronRight size={15}/></Link>
+function SpaceShortcut({name,code}:{name:string;code:string}){
+  return <Link to={"/s/"+code} className="home-space"><SpaceMark code={code}/><span>{name}<small>{code}</small></span><ChevronRight size={15}/></Link>
 }
 export function Home(){
   const {me,pins,spaces,trackers,users}=useWorkspace();
@@ -89,7 +86,7 @@ export function Home(){
         <Journal title="Drafts" items={drafts} icon={<FilePenLine size={16}/>}/>
         <section>
           <div className="heading"><h2>{favorites.length?"Pinned spaces":"Spaces"}</h2><Link className="text-link" to="/spaces">Browse <ArrowUpRight size={14}/></Link></div>
-          {(favorites.length?favorites:spaces.filter(s=>s.id!=="jira-other").slice(0,5)).map(s=><Signal key={s.id} id={s.id} name={s.name} code={s.key}/>)}
+          {(favorites.length?favorites:spaces.filter(s=>s.id!=="jira-other").slice(0,5)).map(s=><SpaceShortcut key={s.id} name={s.name} code={s.key}/>)}
         </section>
         <Journal title="Saved searches" icon={<Bookmark size={15}/>} items={saved}/>
         <section>
