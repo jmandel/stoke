@@ -137,3 +137,13 @@ and this specification
 **PNG** captures the current chart. **Spec + data** downloads a portable Vega-Lite file with the query result, including columns the chart may hide, plus SQL and the table name in usermeta.stoke. Check the file before sharing. **Load spec** opens JSON for review. Apply reruns the saved query against the currently open snapshot. Closing the chart discards local edits. The separate server SQL editor can save a query to a Library.
 
 The first visualization downloads the chart runtime and selected Parquet file. The proxy fetches and verifies a pinned Parquet extension from DuckDB on first use. After loading, interactions stay in the tab. The chart frame uses an interpreted expression runtime and blocks external data URLs. Memory and rendering capacity depend on the device. The chart editor converts SQL integers and decimals to JavaScript numbers, so use Parquet for exact high-precision work.
+
+## Work with an agent
+
+Choose **Chart examples** to open an editable SQL and Vega-Lite pair. Try [Voting patterns](https://stoke.exe.xyz/analytics?report=vote_activity&chart=1), [Editing calendar](https://stoke.exe.xyz/analytics?report=page_editing&chart=1), [Issue landscape](https://stoke.exe.xyz/analytics?view=issues&chart=1) or [Revision distribution](https://stoke.exe.xyz/analytics?report=page_history&chart=1).
+
+**Agent** on a report or view prepares a prompt with the underlying dataset, the snapshot and its SQL. **Chart agent** also copies the current visualization editor text, including unapplied changes. The prompt omits transient hover and brush selections. Check the instructions before sharing, especially if your own SQL or JSON contains sensitive information. Choosing **Copy prompt** puts text on the clipboard. Public downloads and local analysis need no token.
+
+An agent can fetch [charts.json](https://stoke.exe.xyz/analytics/charts.json) for all examples. The response identifies the generation, timestamp and each chart's table, Parquet path, definition, SQL, specification and UI path. Use the same generation for [catalog.json](https://stoke.exe.xyz/analytics/catalog.json) and charts.json by appending `?generation=<generation>`. If a snapshot expires, refetch all inputs together. Community reports and edited SQL can require multiple catalog files. Their results have no dedicated Parquet file.
+
+Ask for a .vl.json file with the SQL and table in usermeta.stoke. In the corresponding dataset, choose **Visualize** and **Load spec**. Check the SQL and Vega-Lite tabs before applying. Report blocks on wiki pages also have a **Report agent** action.

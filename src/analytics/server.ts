@@ -1,3 +1,4 @@
+import { chartExamples } from "./presets";
 import { reportLibrary, savedSql } from "./library";
 import { selectOnly } from "./query";
 import { AnalyticsError, query } from "./query";
@@ -112,7 +113,10 @@ export async function analytics(
           (await Bun.file(import.meta.dir + "/../../docs/analytics-history.md").text()),
         { headers: { "content-type": "text/plain;charset=utf-8" } }
       );
-    const pinned = run || custom ? p.get("generation") : null;
+    const pinned =
+      run || custom || path === "/analytics/catalog.json" || path === "/analytics/charts.json"
+        ? p.get("generation")
+        : null;
     if (pinned) p.delete("generation");
     const id = file?.[1] ?? job?.[2] ?? pinned ?? (await Bun.file(root + "/current").text()).trim();
     if (!generation.test(id)) invalid("Unknown snapshot.", 404);
@@ -126,6 +130,26 @@ export async function analytics(
       "x-stoke-snapshot": cat.snapshot,
       "x-content-type-options": "nosniff",
     });
+    if (path === "/analytics/charts.json") {
+      const examples = chartExamples.flatMap(({ name, title, help, sql, spec, path }) => {
+        const source = items.find((x) => x.name === name);
+        return source
+          ? [
+              {
+                title,
+                help,
+                path,
+                table: name,
+                parquet: source.parquet,
+                definition: source.definition,
+                sql,
+                spec: { ...spec, usermeta: { stoke: { table: name, sql } } },
+              },
+            ]
+          : [];
+      });
+      return Response.json({ generation: id, snapshot: cat.snapshot, examples }, { headers });
+    }
     if (path === "/analytics/catalog.json") return Response.json(cat, { headers });
     if (file || /^\/fhir\/(Library|ViewDefinition)\/analytics-/.test(path)) {
       const item = items.find((x) => (file ? [x.definition, x.parquet].includes(path) : x.canonical.endsWith(path)));

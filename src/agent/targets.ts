@@ -14,6 +14,7 @@ export interface AgentTarget {
   title: string;
   /** Token scopes that fit it, narrowest first, each with a name for toasts ("the issue SIA-4"). "account" is always offered after these. */
   scopes: TargetScope[];
+  suggestions?: {label:string;task:string}[];
   prompt: (c: PromptContext) => string;
   /** The object's main request, as curl (the token comes from $STOKE_TOKEN). */
   curl: (origin: string) => string;

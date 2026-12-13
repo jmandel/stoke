@@ -43,11 +43,12 @@ function Handoff({target,close}:{target:AgentTarget;close:()=>void}){
       <div className="flex"><SquareTerminal size={19}/><h2>Bring your agent</h2><button className="icon-button push" onClick={close} aria-label="Close"><X/></button></div>
       <div className="handoff-body">
       <p className="muted">Copy instructions for your own agent to work with {target.what}. Nothing is sent to an AI service.</p>
+      {target.suggestions&&<div className="agent-tasks">{target.suggestions.map(x=><button key={x.label} type="button" className="button small" onClick={()=>{setTask(x.task);dialog.current?.querySelector("textarea")?.focus()}}>{x.label}</button>)}</div>}
       <label>Task<textarea className="input" autoFocus rows={3} placeholder="What would you like help with?" value={task} onChange={e=>setTask(e.target.value)}/></label>
       <label>Access<select className="input" value={scope} onChange={e=>setScope(e.target.value)}>
         <option value="">Read only · no token</option>
         {target.scopes.map(x=><option key={x.value} value={x.value}>{x.name}</option>)}
-        {!target.scopes.length&&spaces.map(s=><option key={s.id} value={"space:"+s.id}>Write in {s.name} ({s.key})</option>)}
+        {target.section!=="analytics"&&!target.scopes.length&&spaces.map(s=><option key={s.id} value={"space:"+s.id}>Write in {s.name} ({s.key})</option>)}
         <option value="account">Write with my full account</option>
       </select></label>
       {scope&&<>{target.section==="query"&&!/^issues?:/.test(scope)&&<p>Search filters do not limit write access. The grant covers {scope==="account"?"your entire account":"the entire selected space"}.</p>}<p>{owner||"An account"} will authorize the agent to {scopeSummary(scope)}. Only share the copied token with a trusted agent.</p>

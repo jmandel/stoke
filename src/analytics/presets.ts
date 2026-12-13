@@ -146,6 +146,45 @@ AND source_version IS NOT NULL`,
       },
     });
   }
+  if (name === "vote_activity")
+    items.push({
+      title: "Voting patterns",
+      help: "Each point is a month. Select a range of tally volumes to see when contested decisions clustered. A motion can cover several issues.",
+      sql: `SELECT month || '-01' AS month, tallies, issues_voted_on, contested,
+  round(100.0 * contested / nullif(tallies, 0), 1) AS pct
+FROM vote_activity WHERE tallies > 0 AND try_cast(month || '-01' AS DATE) IS NOT NULL`,
+      spec: {
+        ...root,
+        vconcat: [
+          {
+            width: "container",
+            height: 220,
+            params: [{ name: "picked", select: { type: "interval", encodings: ["x"] } }],
+            mark: { type: "circle", size: 80, tooltip: true },
+            encoding: {
+              x: { field: "tallies", type: "quantitative", title: "Recorded tallies" },
+              y: { field: "pct", type: "quantitative", title: "With opposition (%)" },
+              color: { condition: { param: "picked", value: colors[0] }, value: "#a5afc2" },
+              tooltip: [
+                { field: "month" },
+                { field: "tallies" },
+                { field: "issues_voted_on" },
+                { field: "contested" },
+                { field: "pct" },
+              ],
+            },
+          },
+          {
+            width: "container",
+            height: 120,
+            transform: [{ filter: { param: "picked" } }],
+            mark: { type: "tick", thickness: 3, size: 14, tooltip: true, color: colors[3] },
+            encoding: { x: xMonth, y: { field: "contested", type: "quantitative", title: "Contested" } },
+          },
+        ],
+      },
+    });
+  if (!fields.length) return items;
   const dims = [
     "state",
     "space",
@@ -214,3 +253,8 @@ WHERE "${a}" IS NOT NULL GROUP BY 1 ORDER BY n DESC LIMIT 15`,
   });
   return items;
 }
+
+export const chartExamples = ["page_editing", "issues", "page_history", "vote_activity"].map((name) => {
+  const item = presets(name, [])[0];
+  return { ...item, name, path: "/analytics?" + (name === "issues" ? "view" : "report") + "=" + name + "&chart=1" };
+});

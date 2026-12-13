@@ -1,12 +1,15 @@
+import {AgentButton} from "./Agent";
+import {analyticsTarget,type DataSource} from "../src/agent/analytics";
+import { presets } from "../src/analytics/presets";
 import React, { useEffect, useState } from "react";
 import { Link } from "./workspace";
 import { ChartNoAxesColumn, X } from "lucide-react";
 type Engine = typeof import("./chartEngine");
 type Session = Awaited<ReturnType<Engine["open"]>>;
 const engine = "/analytics/engine-v1/engine.js";
-type Dataset = { name: string; parquet: string; rows: number };
+type Dataset = DataSource & {parquet:string;rows:number;generation:string;snapshot:string;href:string};
 export function ChartBuilder({ dataset }: { dataset: Dataset }) {
-  const [shown, show] = useState(false);
+  const [shown, show] = useState(()=>new URLSearchParams(location.search).get("chart")==="1");
   return (
     <>
       <button
@@ -52,7 +55,7 @@ function ChartSession({ dataset }: { dataset: Dataset }) {
         <span>DuckDB in this tab · {dataset.rows.toLocaleString()} rows</span>
       </div>
       {db ? (
-        <Builder db={db} name={dataset.name} />
+        <Builder db={db} dataset={dataset} />
       ) : error ? (
         <p role="alert">{error}</p>
       ) : (
@@ -61,7 +64,7 @@ function ChartSession({ dataset }: { dataset: Dataset }) {
     </section>
   );
 }
-import { presets } from "./vegaPresets";
+
 const pretty = (v: unknown) => JSON.stringify(v, null, 2);
 function download(name: string, url: string) {
   const a = document.createElement("a");
@@ -74,7 +77,8 @@ function save(name: string, data: unknown) {
   download(name, url);
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
-function Builder({ db, name }: { db: Session; name: string }) {
+function Builder({ db, dataset }: { db: Session; dataset: Dataset }) {
+  const {name}=dataset;
   const examples = React.useMemo(() => presets(name, db.fields), [name, db]);
   const [index, pick] = useState(0);
   const example = examples[index];
@@ -261,6 +265,7 @@ function Builder({ db, name }: { db: Session; name: string }) {
       <div className="ac-heading">
         <span>{output?.rows.length.toLocaleString()} query rows</span>
         <div className="ac-buttons">
+          <AgentButton label="Chart agent" target={analyticsTarget({source:dataset,generation:dataset.generation,snapshot:dataset.snapshot,href:dataset.href+"&chart=1",sql,chart:{title:original?example.title:"Custom chart",code,dirty:!!dirty||!!error||pending,fields:db.fields}})}/>
           <input
             type="file"
             ref={file}

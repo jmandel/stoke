@@ -339,6 +339,7 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
       `The issue: ${f}/Task/${t.id} (key ${x.key}, version ${v}, state ${column ?? "?"}, priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"})`,
       ...(tr ? [`Its tracker: ${f}/Basic/${tr.id}; its workflow (states, transitions and their forms): ${f}/Basic/${tr.workflow}; workflows guide: ${c.origin}/llms-full.txt?section=workflows`] : []),
       `On the site: ${c.origin}/browse/${x.key}`,
+      `For analytics, download the issues and transitions Parquet files listed in ${c.origin}/analytics/catalog.json. Filter issues.id = '${t.id}' and transitions.issue = 'Task/${t.id}'. Activity history uses target = 'Task/${t.id}'. See ${c.origin}/llms-full.txt?section=analytics.`,
       `Same issue by key: ${f}/Task?identifier=${SYS_ISSUE_KEY}|${x.key}`,
     ],
     requests: [
@@ -489,6 +490,7 @@ export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
     subscribe: { topic: "object-activity", filters: [`focus=Composition/${p.id}`], what: `the page “${p.title}”, its draft or its comments` },
     goal: draftOnly ? "Prepare my changes in the shared draft. Show me the diff and leave publication to a human." : `Help with the wiki page “${p.title}”${x.space ? ` in ${x.space.name} (${x.space.key})` : ""}: summarize it, or edit it as I ask. Edits go into the page's shared draft; show me what you changed and publish only after I confirm.`,
     pointers: [
+      `For analytics, read ${c.origin}/analytics/catalog.json once and download the named Parquet files from that generation. Filter pages.id and page_versions.page_id by '${p.id}', or source_revisions.target and view_counts.target by 'Composition/${p.id}'. For any fenced report block, match its name in reports and use its parquet path. These files cover published data only. See ${c.origin}/llms-full.txt?section=analytics.`,
       ...(meeting ? [
         `Meeting series: ${JSON.stringify(meeting.series)}. Local date: ${meeting.day} (${meeting.zone}).`,
         "Preserve Composition.event and the time zone. Keep fixed agenda links alongside live queries. Leave attendance, votes and approvals unrecorded unless explicitly supplied.",

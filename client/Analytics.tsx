@@ -1,3 +1,6 @@
+import {AgentButton} from "./Agent";
+import {analyticsTarget} from "../src/agent/analytics";
+import {chartExamples} from "../src/analytics/presets";
 import {ChartBuilder} from "./ChartBuilder";
 import { reportLibrary, savedSql, sqlProfile } from "../src/analytics/library";
 import { all, write } from "./api";
@@ -206,6 +209,7 @@ export default function Analytics() {
   const href = useWorkspace((s) => s.href);
   const { catalog, status } = useCatalog();
   const [mobile, show] = useState(false);
+  const [examples, gallery] = useState(false);
   const params = new URL(href, location.origin).searchParams;
   if (!catalog) return status;
   const sql = params.get("sql");
@@ -240,15 +244,22 @@ export default function Analytics() {
             <SquareTerminal size={14} />
             New query
           </Link>
+          <button className="button small" onClick={()=>gallery(true)}><ChartNoAxesColumn size={14}/>Chart examples</button>
+          {examples&&<Overlay heading="SQL → Vega-Lite" close={()=>gallery(false)}>
+            <p className="muted">Open a chart to explore the complete export. Edit the query or the Vega-Lite specification in your browser.</p>
+            <div className="chart-examples">{chartExamples.map(e=><Link key={e.name} to={e.path} onClick={()=>gallery(false)}>
+              <strong>{e.title} <ArrowUpRight size={14}/></strong><code>{e.name}</code><span>{e.help}</span>
+            </Link>)}</div>
+          </Overlay>}
           <a href="/analytics/guide" target="_blank" rel="noopener">
             Guide
           </a>
-          <a href={catalogPath} target="_blank" rel="noopener" title="Open snapshot catalog as JSON">
+          <a href={catalogPath+"?generation="+catalog.generation} target="_blank" rel="noopener" title="Open snapshot catalog as JSON">
             <Database size={14} /> Snapshot · <time dateTime={catalog.snapshot}>{stamp(catalog.snapshot)}</time>
           </a>
         </div>
         {target && /^(Task|Composition)\/[a-zA-Z0-9.-]{1,64}$/.test(target) ? (
-          <ActivityHistory generation={catalog.generation} key={target} target={target} />
+          <ActivityHistory catalog={catalog} key={target} target={target} />
         ) : selected || sql !== null ? (
           <Workbench key={href} subject={selected} initial={sql} catalog={catalog} />
         ) : (
@@ -339,6 +350,7 @@ function Workbench({
           <Link2 size={15} />
           Copy link
         </button>
+        <AgentButton target={analyticsTarget({generation:catalog.generation,snapshot:catalog.snapshot,source:subject,sql,custom:edited,href:subject?address(subject):"/analytics?sql="})}/>
         {edited && (
           <button className="button" disabled={!sql.trim()} onClick={() => save(true)}>
             Save report
@@ -391,7 +403,7 @@ function Workbench({
             <ArrowDownToLine size={14} />
             Parquet · {size(subject.bytes)}
           </a>
-          <ChartBuilder key={subject.parquet} dataset={subject}/>
+          <ChartBuilder key={subject.parquet} dataset={{...subject,generation:catalog.generation,snapshot:catalog.snapshot,href:address(subject)}}/>
         </div>
       )}
       {view && schema && (
@@ -619,6 +631,7 @@ export function AnalyticsReport({ name }: { name: string }) {
         {report.title} <ArrowUpRight size={14} />
       </Link>
       <small>Snapshot · {stamp(catalog.snapshot)}</small>
+      <AgentButton label="Report agent" target={analyticsTarget({generation:catalog.generation,snapshot:catalog.snapshot,source:report,sql:report.sql,href:address(report)})}/>
       {report.simulated && (
         <p className="an-sim">
           <FlaskConical size={15} />
@@ -630,7 +643,8 @@ export function AnalyticsReport({ name }: { name: string }) {
   );
 }
 
-function ActivityHistory({ target, generation }: { target: string; generation: string }) {
+function ActivityHistory({ target, catalog }: { target: string; catalog: Catalog }) {
+  const generation=catalog.generation;
   const imported = /^Composition\/cf-[0-9]+$/.test(target);
   const [mode, setMode] = useState("all");
   const query = useMemo(
@@ -663,6 +677,7 @@ ORDER BY recorded DESC, evidence DESC`,
             {imported && <option value="source">Confirmed Confluence revisions</option>}
           </select>
         </label>
+        <AgentButton target={analyticsTarget({generation,snapshot:catalog.snapshot,source:mode==="source"?catalog.views.find(x=>x.name==="source_revisions"):catalog.reports.find(x=>x.name==="activity_history"),custom:true,sql:query.sql,href:"/analytics?target="+target})}/>
         <Link className="button" to={"/analytics?sql=" + encodeURIComponent(query.sql)}>
           Open in SQL editor
         </Link>
