@@ -477,8 +477,8 @@ export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
       ...pageRequests(c, x),
       request(c, "POST", `${f}/Communication`, { body: { resourceType: "Communication", status: "completed", partOf: [{ reference: `Composition/${p.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] }, auth: true, note: "Comment on the page:" }),
     ],
-    rules: draftOnly ? [...PAGE_RULES.slice(0,3), "Only save the shared draft. This token cannot publish, upload, comment or vote."] : [...PAGE_RULES, "Show me a summary of your change (or the diff) before publishing."],
-    verify: draftOnly ? [`Read back ${f}/Composition/${draftId}, check the Markdown and confirm the published version remains unchanged.`] : [`GET ${f}/Composition/${p.id}/_history shows a new version after publishing, and ${f}/Composition?_id=${draftId} is empty.`, `On the site, ${c.origin}/pages/${p.id} shows the change.`],
+    rules: draftOnly ? [...PAGE_RULES.slice(0,3), "For attendance follow the draft section.entry to its in-progress QuestionnaireResponse and PUT that with its own If-Match. Preserve manual decisions and roles. Only save the shared draft. This token cannot publish, upload, comment or vote."] : [...PAGE_RULES, "Show me a summary of your change (or the diff) before publishing."],
+    verify: draftOnly ? [`Read back ${f}/Composition/${draftId}, check the Markdown and confirm the published version remains unchanged.`] : [`GET ${f}/Composition/${p.id}/_history shows a new version after publishing, and the shared draft remains available.`, `On the site, ${c.origin}/pages/${p.id} shows the change.`],
   });
 }
 

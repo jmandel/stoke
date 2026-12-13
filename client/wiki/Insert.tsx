@@ -25,7 +25,7 @@ import { imageMarkdown, isImageType, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE } from "../
 import { EMBED_KINDS, embedsOf } from "../../src/blocks/model";
 import { issueKey, type InsertionPoint } from "../../src/wiki/format";
 import { blankTable } from "../../src/wiki/table";
-import { motionText } from "../../src/wiki/minutes";
+import { motionText,parseMotion,issueList,outcomes,type Motion } from "../../src/wiki/motion";
 import type { Page } from "../../src/wiki/model";
 import { useWorkspace } from "../workspace";
 import { useTree } from "../tree";
@@ -93,6 +93,7 @@ export function Insert({
   image?: File;
   close: () => void;
 }) {
+  const priorMotion=parseMotion(point.source||"");
   const [roll,setRoll]=useState(()=>parseAttendance(point.source||"")??emptyAttendance());
   const [slot, choose] = useState(kind);
   const [search, find] = useState("");
@@ -147,14 +148,14 @@ export function Insert({
           break;
         case "motion":
           result = motionText({
+            id:priorMotion?.id??crypto.randomUUID(),
             question: text,
             moved: val("moved"),
             seconded: val("seconded"),
-            outcome: val("outcome"),
-            yes: +val("yes"),
-            no: +val("no"),
-            abstain: +val("abstain"),
-            keys: val("keys"),
+            outcome: val("outcome") as Motion["outcome"],
+            ...(["yes","no","abstain"].some(k=>val(k))&&{tally:["yes","no","abstain"].map(k=>val(k)?Number(val(k)):NaN) as Motion["tally"]}),
+            issues:issueList(val("keys")),
+            withdrawn:issueList(val("withdrawn")),
           });
           break;
         case "issue": {
@@ -390,27 +391,28 @@ export function Insert({
           )}
           {slot === "motion" && (
             <>
-              {field("text", "Motion", "What was proposed?", point.selected)}
+              <label>Motion
+                <textarea data-initial name="text" className="input" required rows={3} placeholder="What was proposed?" defaultValue={priorMotion?.question??point.selected}/>
+              </label>
               <div className="folio-fields">
-                {field("moved", "Moved by")}
-                {field("seconded", "Seconded by")}
+                {field("moved", "Moved by","",priorMotion?.moved,false)}
+                {field("seconded", "Seconded by","",priorMotion?.seconded,false)}
               </div>
-              <div className="folio-fields">
-                {digit("yes", "For")}
-                {digit("no", "Against")}
-                {digit("abstain", "Abstain")}
-              </div>
-              <label>
-                Outcome
-                <select className="input" name="outcome">
-                  {["Carried", "Failed", "Deferred", "Withdrawn"].map((o) => (
-                    <option key={o}>{o}</option>
-                  ))}
+              <label>Outcome
+                <select className="input" name="outcome" defaultValue={priorMotion?.outcome??"Proposed"}>
+                  {outcomes.map(o=><option key={o}>{o}</option>)}
                 </select>
               </label>
-              <label>
-                Related issues
-                <textarea className="input" name="keys" placeholder="One key or link per line" />
+              <div className="folio-fields">
+                {["For","Against","Abstain"].map((label,i)=><label key={label}>{label}
+                  <input type="number" min={0} name={["yes","no","abstain"][i]} className="input" defaultValue={priorMotion?.tally?.[i]}/>
+                </label>)}
+              </div>
+              <label>Included issues
+                <textarea className="input" name="keys" placeholder="Keys or browse links" defaultValue={priorMotion?.issues.join(", ")}/>
+              </label>
+              <label>Withdrawn issues
+                <input className="input" name="withdrawn" placeholder="Keys excluded from the decision" defaultValue={priorMotion?.withdrawn.join(", ")}/>
               </label>
               <small>This records the vote in the minutes. Issue states stay unchanged.</small>
             </>

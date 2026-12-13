@@ -65,16 +65,3 @@ ${agenda}
 ${openActions}
 `;
 }
-
-export interface Motion {
-  question: string; moved: string; seconded: string; outcome: string;
-  yes: number; no: number; abstain: number; keys: string;
-}
-export function motionText(m: Motion) {
-  return [
-    "**Motion** · " + m.question.trim(),
-    `Moved by ${m.moved.trim()} · Seconded by ${m.seconded.trim()}`,
-    `**${m.outcome}** · ${m.yes} for, ${m.no} against, ${m.abstain} abstaining`,
-    agendaReferences(m.keys),
-  ].filter(Boolean).join("\n\n");
-}

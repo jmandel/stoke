@@ -2,8 +2,9 @@
 // No changes to the original feedback, accounts or tracker counter.
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
-const origin = "http://127.0.0.1:8798",
-  local = "http://127.0.0.1:8196/fhir/";
+const motion=process.argv.includes("--motion");
+const origin = motion?"http://127.0.0.1:18879":"http://127.0.0.1:8798",
+  local = motion?"http://127.0.0.1:8197/fhir/":"http://127.0.0.1:8196/fhir/";
 const n = 900000000 + require("node:crypto").randomInt(80000000);
 const keys = ["FHIR-" + n, "FHIR-" + (n + 1)],
   paths = keys.map((k) => "Task/jira-" + k.toLowerCase());
@@ -162,6 +163,32 @@ async function cleanup() {
       console.log(name, "verified");
       return task;
     }
+    let citation;
+    if(motion){
+      await p.goto(origin+"/pages/new?space=FHIRI&minutes&series="+label+"&day=2028-01-10");
+      await button("Create draft").click();
+      await button("Motion").click();
+      const dialog=p.getByRole("dialog");
+      for (const [name,value] of Object.entries({text:"Test change",moved:"Test mover",seconded:"Test second",yes:"7",no:"0",abstain:"1",keys:keys[0],withdrawn:keys[1]}))
+        await dialog.locator('[name="'+name+'"]').fill(value);
+      await dialog.locator('[name=outcome]').selectOption("Carried");
+      await dialog.getByRole("button",{name:"Insert",exact:true}).click();
+      await p.getByTitle("Edit Motion",{exact:true}).click();
+      assert.equal(await dialog.locator('[name=yes]').inputValue(),"7");
+      await button("Update").click();
+      await button("Review changes").click();
+      await button("Publish").click();
+      await button("Copy motion link").click();
+      await p.waitForFunction(async()=> (await navigator.clipboard.readText()).includes("&motion="));
+      citation=await p.evaluate(()=>navigator.clipboard.readText());
+      assert.equal(new URL(citation).origin,origin);
+      await p.goto(citation);
+      await p.locator(".recorded-motion.targeted").waitFor();
+      await p.setViewportSize({width:320,height:800});
+      assert(await p.locator(".recorded-motion").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      await p.setViewportSize({width:1420,height:880});
+      console.log("Editable motion and published citation verified");
+    }
     const note = "Simulated proposal rationale";
     await move("Propose disposition", "triaged", async () => {
       await field("Resolution").selectOption({ label: "Persuasive" });
@@ -172,7 +199,14 @@ async function cleanup() {
       assert.equal(await field("Resolution").evaluate((x) => x.selectedOptions[0].text), "Persuasive");
       await button("Use as note").click();
       assert((await field("Note").inputValue()).includes(note));
-      await field("Vote as minuted").fill("Demo motion 7-0-1");
+      if(motion){
+        await form.locator(".iq-motion-source summary").click();
+        await field("Motion link").fill(citation);
+        await button("Check motion").click();
+        await button("Copy vote and citation").click();
+        const saved=await field("Note").inputValue();
+        assert(saved.includes(note)&&saved.includes("&motion="));
+      }else await field("Vote as minuted").fill("Demo motion 7-0-1");
     });
     await move("Apply", "applied", async () => field("Applied for Version").fill("Test release"));
     await move("Publish", "published");
@@ -184,7 +218,7 @@ async function cleanup() {
     assert(!JSON.stringify(reopened).includes("Demo motion"));
     const answers = (await fhir("QuestionnaireResponse?subject=" + paths[0])).entry.map((e) => e.resource);
     assert.equal(answers.length, 5);
-    assert(answers.some((x) => JSON.stringify(x).includes("Demo motion")));
+    assert(answers.some((x) => JSON.stringify(x).includes(motion?"&motion=":"Demo motion")));
     assert(answers.some((x) => JSON.stringify(x).includes("Test reconsideration")));
     assert.equal((await fhir(paths[1])).meta.versionId, "2");
     for (const width of [1420, 390]) {

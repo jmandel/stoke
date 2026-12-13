@@ -1,3 +1,5 @@
+import { MotionEvidence } from "./MotionEvidence";
+import { taskToIssue } from "../../src/model";
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { EXT } from "../../src/model";
 import { targetOf } from "../../src/workflow/engine";
@@ -173,6 +175,20 @@ export function Form({
         return (
           <section className="iq-group" key={key}>
             <h3>{item.text}</h3>
+            {key==="vote" && context.issue?.resourceType==="Task" && item.item?.some(x=>x.linkId==="resolutionvote") && q.item?.some(x=>x.linkId==="note") &&
+              <MotionEvidence issueKey={taskToIssue(context.issue).key} apply={(values,citation)=>{
+                const answers={...state.answers};
+                for(const field of childItems(item)){
+                  if(!Object.hasOwn(values,field.linkId))continue;
+                  const answer=toAnswer(field,values[field.linkId]);
+                  const path=keyOf(instancePrefix(key,0),field.linkId);
+                  if(answer) answers[path]=[answer];
+                  else delete answers[path];
+                }
+                const note=answers.note?.[0]?.valueString??"";
+                if(!note.includes(citation))answers.note=[{valueString:[note,citation].filter(Boolean).join("\n\n")}];
+                update({...state,answers});
+              }}/>}
             {Array.from({ length: n }, (_, i) => (
               <div key={i}>{renderQuestions(childItems(item), instancePrefix(key, i))}</div>
             ))}

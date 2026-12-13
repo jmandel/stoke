@@ -9,33 +9,7 @@ const options = (items: Record<string, string>) =>
       {text}
     </option>
   ));
-export function AttendanceRead({ value: a }: { value: Attendance }) {
-  return (
-    <section className="roll-read" aria-label="Attendance">
-      <div className="roll-total">{a.people.length ? summary(a) : "Attendance not recorded"}</div>
-      {(a.rule || a.note || a.decision !== "unrecorded") && (
-        <div className="roll-quorum">
-          <b>Quorum · {quorum[a.decision]}</b>
-          {a.rule && <span>{a.rule}</span>}
-          {a.note && <span>{a.note}</span>}
-        </div>
-      )}
-      {a.people.map((p, i) => (
-        <div className="roll-person" key={i}>
-          <div>
-            <strong>{p.name}</strong>
-            <small>{roles[p.role]}</small>
-          </div>
-          <span className="roll-mark" data-mark={p.mark}>
-            {p.mark === "present" && <Check size={15} />}
-            {marks[p.mark]}
-          </span>
-          {p.note && <span className="roll-note">{p.note}</span>}
-        </div>
-      ))}
-    </section>
-  );
-}
+export { AttendanceRead } from "../../src/wiki/AttendanceRead";
 
 export function AttendanceEdit({ value: a, change }: { value: Attendance; change: (a: Attendance) => void }) {
   const users = useWorkspace((s) => s.users);

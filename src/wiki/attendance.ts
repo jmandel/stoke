@@ -1,3 +1,4 @@
+import { fencedBlocks } from "./fences";
 // The block is part of the versioned Composition, just like the rest of the minutes.
 export const roles = { chair: "Chair", cochair: "Co-chair", member: "Member", exofficio: "Ex officio", guest: "Guest" };
 export const marks = {
@@ -67,25 +68,8 @@ export function parseAttendance(raw: string): Attendance | undefined {
   return out;
 }
 
-// Only recognize standalone, complete blocks. Leave examples inside other fences alone.
-export function attendanceBlocks(text: string) {
-  const blocks: { from: number; to: number; attendance: Attendance }[] = [];
-  if (!text.includes("```attendance")) return blocks;
-  let fence = "",
-    start = 0;
-  for (const m of text.matchAll(/^ {0,3}(`{3,}|~{3,})(.*)$/gm)) {
-    if (!fence) {
-      fence = m[1];
-      start = m.index;
-      continue;
-    }
-    if (!m[1].startsWith(fence) || m[2].trim()) continue;
-    fence = "";
-    const to = m.index + m[0].length;
-    const attendance = parseAttendance(text.slice(start, to));
-    if (attendance) blocks.push({ from: start, to, attendance });
-  }
-  return blocks;
+export function attendanceBlocks(text:string){
+ return fencedBlocks(text,"attendance",parseAttendance).map(({from,to,value})=>({from,to,attendance:value}));
 }
 
 export function nextAttendance(a: Attendance): Attendance {

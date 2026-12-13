@@ -1,3 +1,4 @@
+import {isAttendanceResponse as isRoll} from "../wiki/attendance-fhir";
 import { draftIdOf, EXT_PAGE, isDraft, isPageResource } from "../wiki/model";
 // Agent tokens on the proxy (docs/agent-pivots.md, "Tokens"): the /auth/agent-tokens
 // endpoints, bearer verification, the per-write scope check and the Provenance agents for a
@@ -102,7 +103,10 @@ export function agentAuth(d: Deps) {
       case "Basic": return r.code?.coding?.some((c: any) => c.system === CS_KIND && c.code === "sprint") && r.subject?.reference === `Group/${groupId}`;
       case "Questionnaire": return spaceOf(r) === groupId;
       case "Composition": return r.subject?.reference === `Group/${groupId}`;
-      case "QuestionnaireResponse": { const f = await d.resolveForm(r.questionnaire); return Boolean(f && spaceOf(f) === groupId); }
+      case "QuestionnaireResponse": {
+        if(isRoll(r)&&/^Composition\/[a-z0-9.-]+-draft$/i.test(r.subject?.reference))
+          return (await d.read(r.subject.reference))?.subject?.reference==="Group/"+groupId;
+        const f = await d.resolveForm(r.questionnaire); return Boolean(f && spaceOf(f) === groupId); }
       case "Communication": {
         const about = r.partOf?.[0]?.reference as string | undefined;
         if (!about || depth > 2) return false;
@@ -128,6 +132,11 @@ export function agentAuth(d: Deps) {
     const s = a.scope;
     if (s.kind === "account") return;
     if (s.kind === "draft") {
+      if(w.method==="PUT"&&isRoll(w.current)&&isRoll(w.resource)&&w.current.subject?.reference==="Composition/"+draftIdOf(s.id)&&
+         w.resource.subject?.reference===w.current.subject.reference){
+        const draft=await d.read(w.current.subject.reference);
+        if(draft?.extension?.some((e:any)=>e.url===EXT_PAGE.draftOf&&e.valueReference?.reference==="Composition/"+s.id))return;
+      }
       if (w.type !== "Composition" || w.method !== "PUT" || w.id !== draftIdOf(s.id) || !w.resource)
         throw refuse("only edits to the specified shared draft are permitted");
       for (const r of [w.current, w.resource]) {
@@ -155,6 +164,7 @@ export function agentAuth(d: Deps) {
       return;
     }
     if (s.kind === "form") {
+      if (isRoll(w.current) || isRoll(w.resource)) throw refuse("attendance requires access to the shared draft");
       if (w.type !== "QuestionnaireResponse" || w.method === "DELETE") throw refuse("it may only create and amend responses to its form");
       for (const r of [w.resource, w.current]) if (r && (r.questionnaire ?? "").split("|")[0] !== s.url) throw refuse(`the response is to ${r.questionnaire ?? "no form"}, not ${s.url}`);
       return;

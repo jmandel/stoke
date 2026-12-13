@@ -39,7 +39,7 @@ import { syntaxTree } from "@codemirror/language";
 import { Overlay } from "./Overlay";
 import { Insert } from "./Insert";
 
-export type Slot = Pick["kind"] | "choose" | "motion";
+export type Slot = Pick["kind"] | "choose";
 export const Canvas = React.memo(function Canvas({
   session: s,
   title,
@@ -77,7 +77,7 @@ export const Canvas = React.memo(function Canvas({
   const open = (kind: Slot, pick?: Pick, image?: File) => {
     const v = editor.current;
     if (!v) return;
-    const point = insertionPoint(v, pick ?? { kind: kind === "choose" || kind === "motion" ? "action" : kind });
+    const point = insertionPoint(v, pick ?? { kind: kind === "choose" ? "action" : kind });
     setDialog({ kind, point, image });
   };
   // Palette commands write at the selection. Meeting shortcuts go to a named

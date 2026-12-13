@@ -1350,13 +1350,17 @@ function BatchTransition({ items, close, finish, move, tracker }: BulkProps & { 
     </Sheet>
   );
 }
+function linkedMotions(text: string) {
+  return text.split(/\[Carried motion\]\((\/pages\/[a-z0-9.-]+\?version=\d+&motion=[a-z0-9.-]+)\)/i)
+    .map((part, i) => i % 2 ? <Link key={i} to={part}>Carried motion</Link> : part);
+}
 function Answers({ response }: { response: QuestionnaireResponse }) {
   const lines = (items: QuestionnaireResponse["item"]): ReactNode =>
     items?.map((x, i) => (
       <div key={i}>
         {x.answer && (
           <p>
-            <strong>{x.text || x.linkId}</strong> · {x.answer.map(answerText).join(", ")}
+            <strong>{x.text || x.linkId}</strong> · {linkedMotions(x.answer.map(answerText).join(", "))}
           </p>
         )}
         {lines(x.item)}

@@ -205,3 +205,15 @@ Run `scripts/workspace.sh --rehearsal serve` and then `node scripts/check-create
 
 - `node scripts/check-proportions.cjs` measures avatar frames, loaded avatar images, Lucide icons and horizontal overflow in Chromium at 320, 390, 575, 768 and 1366 pixels. It checks FHIR-3002, the FHIR register and discussion on page 144967060. Before correction all 30 comment avatars on the issue stretched at 390 pixels and two breadcrumb icons on the wiki measured 13 by 16. After correction all 15 route and width combinations passed. A separate dark-mode touch viewport on the tailnet measured a 22 by 22 pixel discussion avatar.
 - This check only covers geometry in those three views. The final UX audit above remains open.
+
+### Minutes as working records
+
+A minute-taker marks attendance directly in the draft. The table uses the same renderer for authoring and reading. **Edit attendance** changes participants, roles, notes and the chair's quorum determination. New names default to guest. The next weekly page carries forward the standing roster with marks cleared. Historical imports stay as written.
+
+- Follow the draft Composition's section.entry to the in-progress QuestionnaireResponse. Use Questionnaire/stoke-attendance-v1 for the item definitions. A draft-scoped agent can PUT the response with its own If-Match. An ordinary form token has no authority over meeting minutes.
+- Stoke writes the response and the collaborative text projection in a single HAPI transaction. Either side can trigger the write. Provenance records the actor. Always rediscover the reference after changing the structure of the page. Removed rolls and prior snapshots can still exist in FHIR and a search by subject alone does not identify the active roll.
+- Publication links a completed, immutable response. Unchanged rolls can share the same snapshot between publications. Prior publications retain their own attendance and motion text. Earlier pages gain response links when saved through the proxy.
+- Meeting capacity is historical context. Work group participation, dated co-chair terms and closed FMG and TSC membership need separate sources. No verified roster, Zoom connection or automated eligibility determination is implied.
+- A motion records a question, outcome, optional tally and explicit included and withdrawn issues. The resolution form can check a published motion link and import vote details with a citation. A user still decides and submits the resolution through its workflow.
+
+Run `node scripts/check-attendance.cjs` and `node scripts/check-triage.cjs --motion` on the rehearsal workspace. Both create synthetic minutes there. The first uses a mobile editor, a second human editor and a scoped agent. The second follows an issue from a proposal through resolution, application, publication and reopening. Keep a final independent UX audit open, including long rosters, keyboard navigation, screen readers, coarse pointer controls and layout stability.

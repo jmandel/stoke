@@ -1,3 +1,5 @@
+import { motions } from "../../src/wiki/motion";
+import { PublishedMotions, MotionRead } from "./Motion";
 import { attendanceBlocks } from "../../src/wiki/attendance";
 import { AttendanceRead } from "./Attendance";
 import { namedPath } from "../../src/views";
@@ -277,10 +279,12 @@ export const Document = React.memo(function Document({
   page,
   text,
   editable = false,
+  published = false,
 }: {
   page: Page;
   text: string;
   editable?: boolean;
+  published?:boolean;
 }) {
   const users = useWorkspace((s) => s.users);
   const [markerPrefix] = useState(() => crypto.randomUUID());
@@ -387,11 +391,17 @@ export const Document = React.memo(function Document({
       if (start < lines.length) elements.push(prose(start, lines.length));
       return <React.Fragment key={i}>{elements}</React.Fragment>;
     });
+  const evidence=useMemo(()=>published&&page.versionId&&text.includes("```motion")?{
+    page:page.id,version:page.versionId,ids:motions(text).map(b=>b.value.id)
+  }:null,[published,page.id,page.versionId,text]);
   return (
+    <PublishedMotions.Provider value={evidence}>
     <div className="folio-article" ref={article}>
       <div>{body(parts.main)}</div>
       {parts.aside && <aside>{body(parts.aside)}</aside>}
+      {evidence&&new URLSearchParams(location.search).has("motion")&&!evidence.ids.includes(new URLSearchParams(location.search).get("motion")!)&&<p role="status">Motion unavailable in this version.</p>}
     </div>
+    </PublishedMotions.Provider>
   );
 });
 
@@ -454,13 +464,13 @@ function ActionCheck({ id, item }: { id: string; item: StoredItem }) {
 }
 
 const Piece = React.memo(function Piece({text,className}:{text:string;className?:string}){
- const blocks=attendanceBlocks(text);
+ const blocks=[...attendanceBlocks(text),...motions(text)].sort((a,b)=>a.from-b.from);
  if(!blocks.length)return <Markdown text={text} className={className}/>;
  let start=0;
  const parts:React.ReactNode[]=[];
  for(const b of blocks){
    if(b.from>start)parts.push(<Markdown key={"p"+start} text={text.slice(start,b.from)} className={className}/>);
-   parts.push(<AttendanceRead key={"a"+b.from} value={b.attendance}/>);
+   parts.push("attendance" in b?<AttendanceRead key={"a"+b.from} value={b.attendance}/>:<MotionRead key={"m"+b.from} motion={b.value}/>);
    start=b.to;
  }
  if(start<text.length)parts.push(<Markdown key={"p"+start} text={text.slice(start)} className={className}/>);

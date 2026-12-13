@@ -517,7 +517,8 @@ const issueProfile = {
   ] },
 };
 
-const resources: any[] = [
+import { attendanceQuestionnaire } from "../src/wiki/attendance-fhir";
+const resources: any[] = [attendanceQuestionnaire,
   ...codeSystems, labelCs,
   ...codeSystems.map(valueSet), valueSet(labelCs),
   ...defs.map(extensionSD), linkSD, createsIssueSD, importSourceSD, propertySD, actionSD, ...trackerSDs, shortcutSD, issueProfile, trackerProfile, workflowProfile, fieldSetProfile,
@@ -624,7 +625,7 @@ resources.push(...topicResources);
 // Refresh only the definitions that depend on installed workflows. A fresh
 // install needs the search parameters before writing its first workflow.
 const workflowDefinitions = new Set([CS_ISSUE_TYPE, CS_STATE, CS_RESOLUTION, CS_TRANSITION, EXT.workflowPage, PROFILE_WORKFLOW]);
-const wikiDefinitions = new Set([CS_WIKI,vsOf(CS_WIKI),...Object.values(selectors),...Object.values(EXT_PAGE)]);
+const wikiDefinitions = new Set([attendanceQuestionnaire.url,CS_WIKI,vsOf(CS_WIKI),...Object.values(selectors),...Object.values(EXT_PAGE)]);
 const selected = wikiOnly ? resources.filter(r=>wikiDefinitions.has(r.url)) : workflowsOnly
   ? resources.filter(r => workflowDefinitions.has(r.url))
   : resources;

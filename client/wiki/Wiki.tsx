@@ -305,7 +305,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
               </div>
               {!version && !template && <Track page={page} />}
               {!version && <ProposalActions page={page} changed={!!changed} />}
-              <Document page={page} text={text} editable={!version} />
+              <Document page={page} text={text} editable={!version} published={!isDraft} />
               {!version && <Attachments subject={ref} />}
               {!version && children.length > 0 && (
                 <nav className="folio-children" aria-label="Child pages">

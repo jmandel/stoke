@@ -1,4 +1,8 @@
-import { parseAttendance,summary } from "./attendance";
+import { createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { AttendanceRead } from "./AttendanceRead";
+import { parseMotion } from "./motion";
+import { parseAttendance,type Attendance } from "./attendance";
 // Visual editing is a projection. Keep the CodeMirror ranges, Y.Text, undo and
 // agent-facing source identical when changing modes. Nothing is parsed to HTML
 // and serialized back. Anything we don't recognize remains visible and editable.
@@ -9,7 +13,7 @@ import { splitBlocks } from "../blocks/model";
 import { GridWidget } from "./gridWidget";
 import { gridOf } from "./table";
 
-export type Picker = "attendance" | "link" | "image" | "list" | "page" | "include" | "date" | "mention" | "table" | "issue" | "outline" | "file" | "action" | "properties";
+export type Picker = "motion" | "attendance" | "link" | "image" | "list" | "page" | "include" | "date" | "mention" | "table" | "issue" | "outline" | "file" | "action" | "properties";
 export interface Pick { kind: Picker | "callout" | "warning" | "code" | "rule"; source?: string; from?: number; url?: string }
 export type OpenPicker = (pick: Pick) => void;
 
@@ -38,6 +42,43 @@ class Tick extends WidgetType {
       v.dispatch({ changes: { from: this.pos + 1, to: this.pos + 2, insert: input.checked ? "x" : " " }, userEvent: "input.check" });
     };
     return input;
+  }
+}
+
+const rollRoots = new WeakMap<HTMLElement, Root>();
+class RollWidget extends WidgetType {
+  constructor(readonly pick: Pick, readonly open: OpenPicker, readonly value: Attendance) { super(); }
+  override eq(o: RollWidget) { return this.pick.from === o.pick.from && this.pick.source === o.pick.source; }
+  override toDOM(view: EditorView) {
+    const host = document.createElement("div");
+    rollRoots.set(host, createRoot(host));
+    this.updateDOM(host, view);
+    return host;
+  }
+  override updateDOM(host: HTMLElement, view: EditorView) {
+    const root = rollRoots.get(host);
+    if (!root) return false;
+    root.render(createElement(AttendanceRead, {
+      value: this.value, edit: () => this.open(this.pick),
+      mark: (i, status) => {
+        const { from, source } = this.pick;
+        if (from == null || !source || view.state.readOnly || view.state.sliceDoc(from, from + source.length) !== source) return;
+        // Replace just this cell, leaving concurrent edits and source formatting intact.
+        const line = view.state.doc.line(view.state.doc.lineAt(from).number + 2 + i);
+        const cell = /^(?:(?:\\.|[^|\\])*\|){2}\s*/.exec(line.text);
+        if (!cell) return;
+        const start = line.from + cell[0].length;
+        const end = start + this.value.people[i].mark.length;
+        view.dispatch({ changes: { from: start, to: end, insert: status }, userEvent: "input.attendance" });
+      },
+    }));
+    requestAnimationFrame(() => { if (host.isConnected) view.requestMeasure(); });
+    return true;
+  }
+  override destroy(host: HTMLElement) {
+    const root = rollRoots.get(host);
+    rollRoots.delete(host);
+    queueMicrotask(() => root?.unmount());
   }
 }
 
@@ -114,9 +155,14 @@ function project(state: EditorState, open: OpenPicker) {
         return false;
       case "FencedCode": case "CodeBlock": {
         const raw=source.slice(from,to);
+        const motion=parseMotion(raw);
+        if(motion && doc.lineAt(from).from===from){
+          hide(from,to,new EditBlock({kind:"motion",from,source:raw},open,"Motion",motion.outcome+" · "+motion.question),true);
+          return false;
+        }
         const roll=parseAttendance(raw);
         if(roll && doc.lineAt(from).from===from){
-          hide(from,to,new EditBlock({kind:"attendance",from,source:raw},open,"Attendance",summary(roll)),true);
+          hide(from,to,new RollWidget({kind:"attendance",from,source:raw},open,roll),true);
           return false;
         }
         for (let i = doc.lineAt(from).number; i <= doc.lineAt(to).number; i++) line(doc.line(i).from, "wr-code");

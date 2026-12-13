@@ -413,3 +413,8 @@
 .iq-comment-log time{color:var(--muted);display:inline-block;font-size:12px}
 .iq-comment-log .redline{margin:6px 0 14px}
 .iq-conflict{padding:10px;background:var(--wash);border-left:3px solid var(--accent);font-size:14px}
+.iq-motion-source{padding:10px 12px;background:var(--wash);border-radius:6px;margin:6px 0 12px;font-size:14px;overflow-wrap:anywhere}
+.iq-motion-source summary{cursor:pointer;color:var(--accent);font-weight:550}
+.iq-motion-source>.flex{margin:10px 0}
+.iq-motion-source .flex input{min-width:0;flex:1 1 160px}
+.iq-motion-source>small{display:block;margin:10px 0}
