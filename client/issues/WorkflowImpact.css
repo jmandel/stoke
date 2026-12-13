@@ -1,0 +1,141 @@
+.iq-workflow .impact-top,
+.iq-workflow .impact-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  font-size: 13px;
+}
+.iq-workflow .impact-top {
+  margin-top: 12px;
+}
+.iq-workflow .impact-note,
+.iq-workflow .impact-message {
+  margin: 6px 0 12px;
+  font-size: 13px;
+  color: var(--subtle);
+}
+.iq-workflow .impact-summary {
+  padding: 10px 0 0;
+  min-height: 64px;
+  border-top: 1px solid var(--line);
+}
+.iq-workflow .impact-summary strong {
+  font-size: 14px;
+}
+.iq-workflow .impact-summary [role="status"] div {
+  font-size: 12px;
+  color: var(--subtle);
+  margin-top: 2px;
+}
+.iq-workflow .impact-table thead th {
+  z-index: 1;
+}
+.iq-workflow .impact-table thead th:last-child {
+  text-align: right;
+  width: 32%;
+  padding-right: 14px;
+}
+.iq-workflow .impact-table tbody th {
+  position: static;
+  padding: 0;
+  background: none;
+}
+.iq-workflow .impact-table tbody td {
+  padding: 0 8px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.iq-workflow .impact-table tbody a {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-height: 42px;
+  font-weight: 560;
+}
+.iq-workflow .impact-table tbody label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 9px;
+  cursor: pointer;
+  min-height: 46px;
+}
+.iq-workflow .impact-table input {
+  flex: none;
+  accent-color: var(--accent);
+  height: 16px;
+  width: 16px;
+}
+.iq-workflow .impact-table small {
+  color: var(--muted);
+  display: inline;
+  margin-left: 12px;
+}
+.iq-workflow .impact-table .impact-picked {
+  background: var(--soft);
+}
+.iq-workflow .impact-table tbody tr:not(.impact-picked):hover {
+  background: var(--wash);
+}
+@media (max-width: 720px) {
+  .iq-workflow .impact-table small {
+    display: none;
+  }
+  .iq-workflow .impact-note {
+    font-size: 12px;
+  }
+  .iq-workflow .impact-top {
+    margin-top: 6px;
+  }
+  .iq-workflow .impact-summary {
+    font-size: 12px;
+    min-height: 100px;
+  }
+  .iq-workflow .impact-table thead th:last-child {
+    width: 36%;
+  }
+  .iq-workflow .impact-table tbody a {
+    min-height: 46px;
+  }
+  .iq-workflow .iq-view-choice .iq-states button {
+    min-height: 40px;
+  }
+}
+@media (max-width: 475px) {
+  .iq-workflow .iq-view-choice .iq-spacer,
+  .iq-workflow .iq-view-choice > .iq-state {
+    display: none;
+  }
+  .iq-workflow .iq-view-choice .iq-states {
+    width: 100%;
+  }
+  .iq-workflow .iq-view-choice .iq-states button {
+    flex: 1;
+  }
+}
+@media (max-height: 600px) {
+  .iq-workflow .iq-sheet-body:has(.impact-table) {
+    overflow: auto;
+  }
+  .iq-workflow .iq-map.impact-table {
+    min-height: 200px;
+  }
+}
+@media (max-width: 360px) {
+  .iq-workflow .impact-summary {
+    min-height: 120px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .impact-top button[aria-busy="true"] svg {
+    animation: impact-refresh 1s linear infinite;
+  }
+}
+@keyframes impact-refresh {
+  to {
+    transform: rotate(360deg);
+  }
+}

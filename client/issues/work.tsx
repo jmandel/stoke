@@ -1,3 +1,4 @@
+import { WorkflowImpact } from "./WorkflowImpact";
 import {Publication,useDeadline} from "./Publication";
 import {pollBlock} from "../../src/workflow/poll";
 import { describeStep, issueHistory } from "./history";
@@ -1589,7 +1590,7 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
   const me = useWorkspace((s) => s.me);
   const [focus, select] = useState(i.status),
     [example, preview] = useState<Transition>();
-  const [matrix, diagram] = useState(false),
+  const [view, setView] = useState<"actions" | "matrix" | "impact">("actions"),
     [destination, limit] = useState("");
   const states = t.states.filter((s) => s.code === i.status || supportsState(t, s.code, i.type));
   const groups = [{ name: "Creation", code: "" }, ...states];
@@ -1605,7 +1606,7 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
   function selectSource(code: string, to = "") {
     select(code);
     limit(to);
-    diagram(false);
+    setView("actions");
   }
   return (
     <Sheet className="iq-workflow" title={t.key === "PSS" ? typeName(t, i.type) : t.workflowName} width={960} close={close}>
@@ -1614,18 +1615,21 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
         <State i={i} />
         <span className="iq-spacer" />
         <small>
-          {states.length} states · {t.transitions.filter((m) => appliesToType(m, i.type)).length} transitions
+          {view === "impact" ? t.states.length : states.length} states · {view === "impact" ? t.transitions.length : t.transitions.filter((m) => appliesToType(m, i.type)).length} transitions
         </small>
         <div className="iq-states">
-          <button aria-pressed={!matrix} onClick={() => diagram(false)}>
+          <button aria-pressed={view === "actions"} onClick={() => setView("actions")}>
             Actions
           </button>
-          <button aria-pressed={matrix} onClick={() => diagram(true)}>
+          <button aria-pressed={view === "matrix"} onClick={() => setView("matrix")}>
             Matrix
+          </button>
+          <button aria-pressed={view === "impact"} onClick={() => setView("impact")}>
+            Impact
           </button>
         </div>
       </div>
-      {matrix ? (
+      {view === "impact" ? <WorkflowImpact tracker={t} /> : view === "matrix" ? (
         <>
           <p className="muted">
             Rows show the source, columns show the destination. Choose a count to inspect actions. The diagonal shows actions that keep the same
