@@ -1,0 +1,99 @@
+// Read-only browser check against a built snapshot. The only allowed POST
+// runs SELECT over approved relations. Do not choose an identity or edit data.
+// STOKE_ORIGIN=http://127.0.0.1:8798 node scripts/check-analytics.cjs
+const { chromium } = require("playwright-core");
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const origin = new URL(process.env.STOKE_ORIGIN || "http://127.0.0.1:8798").origin;
+const sql = "SELECT count(*) AS issue_count FROM issues";
+
+async function check(browser, width) {
+  const mobile = width < 500;
+  const page = await browser.newPage({
+    viewport: { width, height: 840 },
+    hasTouch: mobile,
+    isMobile: mobile,
+    colorScheme: mobile ? "dark" : "light",
+    serviceWorkers: "block",
+  });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.setDefaultTimeout(20000);
+  const at = (path) => page.goto(origin + path, { waitUntil: "domcontentloaded" });
+  const click = (el) => (mobile ? el.tap() : el.click());
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const link = (name) => page.getByRole("link", { name });
+  const checkWidth = async () =>
+    assert.ok(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      "Analytics overflows viewport"
+    );
+  await page.route("**/*", (route) => {
+    const req = route.request(),
+      url = new URL(req.url());
+    if (url.origin !== origin) return route.abort();
+    if (req.method() === "GET") return route.continue();
+    if (url.pathname === "/analytics/query" && req.method() === "POST" && req.postDataJSON().sql === sql)
+      return route.continue();
+    return route.abort();
+  });
+  try {
+    await at("/analytics?report=reopens");
+    await page.locator(".an-results").waitFor();
+    await button("Copy embed").waitFor();
+    assert.equal(await page.locator(".an-main .an-sim").count(), 0);
+    await checkWidth();
+
+    if (mobile) await click(button("Browse analytics"));
+    const finder = page.getByRole("searchbox", { name: "Find reports, views or columns" });
+    await finder.fill("issues");
+    await click(page.locator('.an-entries a[href="/analytics?view=issues"]:visible'));
+    await page.locator(".an-results").waitFor();
+    await click(page.getByRole("button", { name: /^Columns/ }));
+    await page.locator(".an-schema td").filter({ hasText: "businessStatus" }).first().waitFor();
+    await checkWidth();
+    if (!mobile) {
+      const pending = page.waitForEvent("download");
+      await click(link(/^Parquet/));
+      const download = await pending;
+      const path = await download.path();
+      assert.ok(path, "Parquet download failed");
+      const file = await fs.readFile(path);
+      assert.equal(file.subarray(0, 4).toString(), "PAR1");
+      assert.equal(file.subarray(-4).toString(), "PAR1");
+      await download.delete();
+    }
+    await click(button("Edit SQL"));
+    const editor = page.getByRole("textbox", { name: "SQL", exact: true });
+    await editor.fill(sql);
+    await click(button("Run query"));
+    await page.getByRole("columnheader", { name: "issue_count" }).waitFor();
+    const count = Number(await page.locator(".an-scroll:not(.an-schema) td").first().innerText());
+    assert.ok(count > 0);
+    await checkWidth();
+    await at("/analytics?sql=" + encodeURIComponent(sql));
+    await editor.waitFor();
+    assert.equal(await editor.inputValue(), sql);
+    assert.equal(await page.locator(".an-results").count(), 0, "Shared SQL must wait for an explicit run");
+    await at("/analytics?report=simulated_history");
+    await page.locator(".an-main .an-sim").waitFor();
+    await page.locator(".an-results").waitFor();
+    await page.getByRole("columnheader", { name: "scenario" }).waitFor();
+    await checkWidth();
+    assert.deepEqual(errors, []);
+    console.log(width, "analytics passed,", count, "issues");
+  } finally {
+    await page.close();
+  }
+}
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || "/usr/bin/chromium" });
+  try {
+    for (const width of [1366, 390]) await check(browser, width);
+  } finally {
+    await browser.close();
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});
