@@ -34,6 +34,8 @@ bash scripts/release.sh "$revision" | gzip > "stoke-$revision.tar.gz"
 
 Extract into a fresh release directory and run `bun install --frozen-lockfile`. Keep the existing HAPI volumes, analytics directory and simulation settings. Check installed definitions against the release with [the conformance check](../scripts/check-conformance.ts). The [feedback options](workflows.md#create-an-issue) live in HAPI and only need refreshing when the source list changes.
 
+Before enabling [FHIR feedback permissions](workflows.md#who-can-change-fhir-feedback), check `Group/stoke-issue-admins`. A fresh demo seed includes Demo User. For an existing editable simulation, run `bun scripts/demo-admin.ts` against the intended local demo database (set `STOKE_REHEARSAL=1` for the isolated stack on 8197). The script only creates a missing group. The account picker makes these permissions available to any visitor who selects that identity.
+
 Start a private preview on loopback with its own port and matching public URL. Forward that port over SSH and run the checks from the checkout with Playwright available.
 
 ```sh

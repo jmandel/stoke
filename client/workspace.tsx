@@ -1,3 +1,5 @@
+import {adminGroup, administrators, grantSystem} from "../src/workflow/access";
+import {rosterSystem, rosterId, termsOf} from "../src/wiki/membership";
 import {pageRoute} from "../src/wiki/urls";
 import React from "react";
 import { create } from "zustand";
@@ -27,10 +29,17 @@ export const useWorkspace=create<State>((set,get)=>({
   async reload(){
     try {
       const [groups,definitions,people]=await Promise.all([
-        all("Group?identifier="+encodeURIComponent(SYS_SPACE_KEY+"|")+"&_count=200"),all(TRACKERS_QUERY),read<User[]>("Practitioner/$directory"),
+        all("Group?identifier="+encodeURIComponent([SYS_SPACE_KEY,rosterSystem,grantSystem].map(system=>system+"|").join(","))+"&_count=200"),all(TRACKERS_QUERY),read<User[]>("Practitioner/$directory"),
       ]);
       const users=new Map(people.map(u=>[u.id,u]));
-      set({...joinTrackers(definitions),users,spaces:groups.map(groupToSpace).sort((a,b)=>a.name.localeCompare(b.name)),loading:false,failure:""});
+      const byId=new Map(groups.map(g=>[g.id,g]));
+      const admins=administrators(byId.get(adminGroup));
+      const spaces=groups.filter(g=>g.identifier?.some((x:any)=>x.system===SYS_SPACE_KEY)).map(groupToSpace);
+      for(const space of spaces){
+        const roster=byId.get(rosterId(space.id));
+        space.authority={terms:roster?termsOf(roster):[],administrators:admins};
+      }
+      set({...joinTrackers(definitions),users,spaces:spaces.sort((a,b)=>a.name.localeCompare(b.name)),loading:false,failure:""});
       selectUser(users.has(get().me)?get().me:"");
     } catch(e:any){set({loading:false,failure:e.message})}
   }

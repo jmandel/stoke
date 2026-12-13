@@ -3,7 +3,8 @@
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const motion=process.argv.includes("--motion");
-const rehearsal=motion||process.argv.includes("--rehearsal");
+const access=process.argv.includes("--access");
+const rehearsal=access||motion||process.argv.includes("--rehearsal");
 const origin = rehearsal?"http://127.0.0.1:18879":"http://127.0.0.1:8798",
   local = rehearsal?"http://127.0.0.1:8197/fhir/":"http://127.0.0.1:8196/fhir/";
 const n = 900000000 + require("node:crypto").randomInt(80000000);
@@ -81,6 +82,7 @@ async function fixture() {
   for (const [i, key] of keys.entries()) {
     const src = await fhir("Task/jira-fhir-" + [60100, 60093][i]);
     assert.equal(src.businessStatus.coding[0].code, "triaged");
+    if(access) src.requester={reference:"Practitioner/jira-import"};
     src.id = paths[i].slice(5);
     delete src.text;
     delete src.meta;
@@ -126,6 +128,7 @@ async function cleanup() {
         ? r.continue()
         : r.abort(),
     );
+    if(access) return await require("./check-issue-access.cjs")(p,paths[0],keys[0]);
     await p.addInitScript(() => localStorage.setItem("stoke.person", "u-you"));
     await p.setExtraHTTPHeaders({ "cache-control": "no-store" });
     const button = (name) => p.getByRole("button", { name, exact: true });

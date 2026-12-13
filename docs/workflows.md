@@ -87,6 +87,23 @@ Open **History** on the issue to check who recorded a decision and which transit
 
 Publishing an issue key such as `FHIR-52350` in the prose of a page is enough. **Linked issues** on the page shows current issue states and dispositions alongside the preserved text. FMG submissions appear separately because they preserve the revision submitted for review. Use **Request FMG review** on an IG proposal or choose the published revision when creating an FMG publication request.
 
+## Who can change FHIR feedback?
+
+The FHIR tracker checks the responsible space on the stored Task. The space comes from the `issue-space` reference, even if the Work Group field or a page mentioning the issue says something else.
+
+| Action | Who can do it |
+| --- | --- |
+| File feedback, comment, propose a disposition that leaves status unchanged | Signed-in participants |
+| Withdraw an open issue | Original submitter (`Task.requester`), chair, co-chair or issue administrator |
+| Provide requested information while waiting for input | Current assignee (`Task.owner`), chair, co-chair or issue administrator |
+| Other status changes, including recording a resolution | Chair, co-chair or issue administrator |
+| Edit the submitted summary or description, change assignment or responsible group, delete the issue | Chair, co-chair or issue administrator |
+| Change elected terms in **Members & terms** | Issue administrator |
+
+The original submitter is fixed. The current workflow still determines which actions exist in each state. When proposing without triage, choose the transition whose destination equals the current state. A commenter can always supply information in discussion without moving the issue.
+
+Current chair and co-chair terms come from `Group/roster-<space-id>` with inclusive dates in UTC. The demo’s operator-managed `Group/stoke-issue-admins` gives Demo User administrative access independently of elected terms. A token has its owner’s permissions within its scope. Recheck each issue with `$validate-transition` before submitting. A successful check reserves no rights.
+
 ## Record a vote from published minutes
 
 In the minutes, use **Copy motion link**. In the issue’s resolution form, open **Use a published motion**, paste the link and choose **Check motion**. Verify the question and disposition before choosing **Copy vote and citation**. Review the resulting fields and note before saving. A proposed disposition can change during discussion.
@@ -159,13 +176,13 @@ all in one transaction, with If-Match on the Task. A plain `POST Task` is refuse
 
 ### Edits outside transitions
 
-A direct `PUT` or `PATCH` of an issue may change anything except what the workflow controls: the state (`businessStatus`), `Task.status`, the resolution, the resolved time, and the custom fields the workflow lists as locked (`workflow-locked-field`). Those are refused (403) with the transitions available from the issue's state. Summary, description, assignee, labels, links, sprint, rank and unlocked fields (Work Group, Specification) stay ordinary edits, with the field-level patches and conflict handling they had. A restore of an older version is refused when it would change any of those.
+Direct edits cannot change the workflow state, resolution, resolved time or locked fields. The proxy checks the resulting Task for both PUT and PATCH. See [FHIR feedback permissions](#who-can-change-fhir-feedback) for additional restrictions on submitted text and assignments.
 
 The FHIR workflow locks Resolution Description, Change Category, Change Impact, Applied for Version and the vote; the Connectathon workflow locks the decision fields (outcome, decision, decided on).
 
 ### Who may make a transition
 
-By the person's place in the issue's space (its Group): `anyone` (any account), `members` (a `Group.member`, a lead included), `leads` (the space's lead, or a member with `member-role` lead). An agent token acts as its owner and stays inside its scope: a transition writes the Task, and the token's scope is judged on that write (an `issue:` token only on its issue, a `space:` token only on issues owned by its space).
+For FHIR tracker status changes, use the [issue permissions](#who-can-change-fhir-feedback). Other actions use the transition’s role in the responsible space (Group). `anyone` (any account), `members` (a `Group.member`, a lead included), `leads` (the space's lead, or a member with `member-role` lead). An agent token acts as its owner and stays inside its scope: a transition writes the Task, and the token's scope is judged on that write (an `issue:` token only on its issue, a `space:` token only on issues owned by its space).
 
 Automatic moves that are not transitions: submitting a response to a form request moves the request to its workflow's first done state, and a form with `form-creates-issue` creates an issue in the workflow's start state; both are proxy writes with their own Provenance.
 
@@ -177,7 +194,7 @@ Workflows, field sets and transition forms are written through FHIR under the pr
 
 A proposal records the suggested disposition. The issue can stay Triaged while the group discusses it. To record a decision, run the appropriate resolution transition. A change requiring implementation can then proceed to Applied and Published. Reopening starts a new decision cycle.
 
-The [FHIR workflow template](../src/workflow/hl7.ts) defines the transitions, resolution choices and forms. The installed workflow determines eligibility. The [demo configuration](../scripts/demo-workflows.ts) can relax member requirements. A workflow role cannot establish quorum or ballot eligibility.
+The [FHIR workflow template](../src/workflow/hl7.ts) defines the transitions, resolution choices and forms. The [demo configuration](../scripts/demo-workflows.ts) relaxes member requirements for some imported workflows. It cannot grant FHIR status changes. A workflow role cannot establish quorum or ballot eligibility.
 
 ## Imported issues
 

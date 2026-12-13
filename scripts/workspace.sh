@@ -114,6 +114,7 @@ case "${1:-}" in
     bun scripts/link-pss.ts "$data/jira/jira.db"
     bun scripts/import-jira-events.ts --apply
     bun scripts/demo-workflows.ts
+    bun scripts/demo-admin.ts
     if [[ -n "${STOKE_FEEDBACK_OPTIONS:-}" ]]; then bun scripts/import-feedback-options.ts "$STOKE_FEEDBACK_OPTIONS"; fi
     # Resolve page links after the complete set of tracker keys and accounts is known.
     bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages-linked.json"

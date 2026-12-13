@@ -23,6 +23,7 @@ export function requiredSection(source: string, markdown: string, heading: strin
 }
 
 const sources = {
+  issues: [ "workflows.md", "Who can change FHIR feedback?" ],
   workflows: [ "workflows.md", "Record a vote from published minutes" ],
   "create-issue": [ "workflows.md", "Create an issue" ],
   architecture: [ "fhir-design.md", "Architecture" ],

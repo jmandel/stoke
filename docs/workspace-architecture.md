@@ -39,6 +39,8 @@ Trusted replay can supply historical actors and times and bypass selected checks
 
 ## Follow a disposition from form to commit
 
+See [where issue permissions live](security-model.md#where-issue-permissions-live) for the boundary between FHIR records, the proxy’s policy checks and browser controls.
+
 A tracker is a Basic resource that selects workflow and field definitions. An issue is a Task. Each action has a Questionnaire. Its completed QuestionnaireResponse preserves the answers. **A proposal can leave the Task Triaged.** Recording the group's decision is a separate transition. A ballot, when applicable, adds its own participation rules.
 
 ```mermaid

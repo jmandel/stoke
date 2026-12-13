@@ -3,6 +3,7 @@ import { Users } from "lucide-react";
 import { roles, attendanceBlocks } from "../../src/wiki/attendance";
 import { dayAt } from "../../src/wiki/minutes";
 import { compositionToPage } from "../../src/wiki/model";
+import { permitted } from "../../src/workflow/access";
 import { capacities, onDay, rosterFor, rosterId, termsOf, type Term } from "../../src/wiki/membership";
 import { useWorkspace, identify, notify } from "../workspace";
 import { read, write, ApiError } from "../api";
@@ -45,6 +46,7 @@ function Manage({ space, close }: { space: string; close: () => void }) {
 
 type Pick = { name: string; role: Term["role"] };
 function Roster({ space, terms, version }: { space: string; terms: Term[]; version: string }) {
+  const manage=useWorkspace(s=>permitted(s.spaces.find(g=>g.id===space)?.authority,s.me,"manage-terms"));
   const users = useWorkspace((s) => s.users);
   const refresh = useWorkspace((s) => s.refresh);
   const [day, show] = useState(() => dayAt(Intl.DateTimeFormat().resolvedOptions().timeZone));
@@ -89,6 +91,7 @@ function Roster({ space, terms, version }: { space: string; terms: Term[]; versi
       show(editing.term.start);
       select(null);
       refresh();
+      await useWorkspace.getState().reload();
       notify("Term saved");
     } catch (e: any) {
       fail(e.message);
@@ -125,7 +128,8 @@ function Roster({ space, terms, version }: { space: string; terms: Term[]; versi
   return (
     <>
       <p className="muted">
-        These terms supply names and roles for minutes. They don’t grant issue permissions, a vote or quorum.
+        Current chairs and co-chairs can edit submitted FHIR feedback and move it through the workflow.
+        Terms also supply the attendance list for minutes. {manage ? "Changing a term can change access immediately." : "Issue administrators manage terms."}
       </p>
       {problem && <p role="alert">{problem}</p>}
       {editing && term ? (
@@ -231,16 +235,16 @@ function Roster({ space, terms, version }: { space: string; terms: Term[]; versi
             <button className="button" onClick={() => expand(!history)} aria-pressed={history}>
               All terms
             </button>
-            <button className="button primary" onClick={() => begin(-1)}>
+            {manage && <button className="button primary" onClick={() => begin(-1)}>
               Add term
-            </button>
+            </button>}
           </div>
           <p>
             {activeIds.size} {activeIds.size === 1 ? "person" : "people"} with recorded terms on this date
           </p>
           {terms.map((t, i) =>
             history || (t.start <= day && (!t.end || t.end >= day)) ? (
-              <button className="folio-jump" key={i} onClick={() => begin(i)}>
+              <button className="folio-jump" key={i} disabled={!manage} onClick={() => begin(i)}>
                 <span>
                   {users.get(t.person)?.name ?? t.person} · {roles[t.role]}
                   <br />
@@ -251,7 +255,7 @@ function Roster({ space, terms, version }: { space: string; terms: Term[]; versi
               </button>
             ) : null,
           )}
-          <details>
+          {manage && <details>
             <summary>Review names from minutes</summary>
             <p>Check identities and appointment dates before adding anyone. Guests are excluded.</p>
             <form onSubmit={fromPage}>
@@ -266,7 +270,7 @@ function Roster({ space, terms, version }: { space: string; terms: Term[]; versi
                 {p.name} · {roles[p.role]}
               </button>
             ))}
-          </details>
+          </details>}
         </>
       )}
     </>

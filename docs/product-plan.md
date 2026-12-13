@@ -15,6 +15,8 @@ Keep this table focused on what is repeatable. A passed rehearsal covers its fix
 | Connectathon | [Track rehearsal](../scripts/check-event.cjs) exercises two systems, report publication and mobile discovery. [Mobile coverage](../scripts/check-event-reader.cjs) includes all 26 imported tracks. The local [import check](../scripts/check-workspace.ts) accounts for every expected track, issue and page. | Audit missing attachments and untranslated queries separately from record counts. |
 | External agent | [Scoped minutes editing](../scripts/check-agent-minutes.cjs) checks conflicting edits, a discarded reply, a preserved human note, attributable writes, refused publication, revocation and human publication. | [Scoped creation](../scripts/check-create-guide.cjs) verifies retry and attribution. An issue-scoped token previews the chair’s exact answers. Both stale preview and stale write are refused after the chair commits. Check a multi-issue motion with a changed item next. |
 
+The [permission rehearsal](../scripts/check-issue-access.cjs) covers a term ending between preview and submission, reassignment, withdrawal and protected text. Run `node scripts/check-triage.cjs --access` on the isolated rehearsal.
+
 The [feedback guide](workflows.md#create-an-issue) covers editable links and agent submissions. The [browser rehearsal](../scripts/check-feedback.cjs) checks option lists and saved values.
 
 The [local WGM rehearsal](load-driver.md) covers simultaneous editing, shared issue views, saved decisions and fresh reads. Repeat under sustained load with real browser rendering and network latency. Backup restoration, HAPI upgrades and private-workspace readiness remain separate release checks.

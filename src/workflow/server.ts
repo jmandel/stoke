@@ -18,7 +18,7 @@ import { createReceipt } from "./createReceipt";
 import { previousNote } from "./context";
 import { changedReview, hasReviewData, readReviewRequest, reviewIdentifier, reviewInputs, type ReviewRound } from "./review";
 import { EXT_FORM, responseFrom, buildItems, canonicalOf, populateState, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
-import { CAT_EXT_GROUP } from "../connectathon/model";
+import { authorityFor, chairAction, restriction } from "./access";
 import { applyTransition, normalizedItems, transitionSummary, allowedFrom, definitionItems } from "./engine";
 
 export interface WfPrincipal { practitioner?: string; method?: string; agent?: { label: string; device?: string }; time?: string }
@@ -91,18 +91,6 @@ export function workflowServer(d: WfDeps) {
     const g = id ? await d.readCached(`Group/${id}`) : s ? (await d.read(`Group?identifier=${encodeURIComponent(`${SYS_SPACE_KEY}|${s}`)}`))?.entry?.[0]?.resource : undefined;
     if (!g?.identifier?.some((i: any) => i.system === SYS_SPACE_KEY)) throw d.deny(422, `No space ${s || "(none given)"}: give its key (SIA) or Group/<id>`, "invalid");
     return g;
-  }
-
-  // ---------- who may ----------
-  /** Is this person allowed to make the transition, by their place in the issue's space? */
-  function mayMake(t: Transition, who: string | undefined, space: any): string | undefined {
-    if (t.who === "anyone") return undefined;
-    const sp = groupToSpace(space);
-    const member = (space.member || []).find((m: any) => m.entity?.reference === `Practitioner/${who}`);
-    const lead = sp.lead === who || (member?.extension || []).some((e: any) => e.url === CAT_EXT_GROUP.memberRole && e.valueCode === "lead");
-    if (t.who === "leads" && !lead) return `${t.name} is for the leads of ${sp.name}`;
-    if (t.who === "members" && !member && !lead) return `${t.name} is for members of ${sp.name}; ask a lead to add you`;
-    return undefined;
   }
 
   // ---------- context ----------
@@ -187,7 +175,10 @@ export function workflowServer(d: WfDeps) {
     }
     const space = await d.readCached(`Group/${taskSpaceId(task)}`);
     // The importer replays what already happened elsewhere, under that system's permissions.
-    const no = p.method === "import" ? undefined : mayMake(t, who, space);
+    const responsible = space && groupToSpace(space);
+    if (p.method !== "import" && responsible && chairAction(tr.key, issue.status, t))
+      responsible.authority = await authorityFor(responsible.id, d.read);
+    const no = p.method === "import" ? undefined : restriction(t, responsible, who, tr.key, issue);
     if (no) throw d.deny(403, no);
     const recordId = importerRecordId(body, p);
     const q = await formOf(t);
@@ -286,7 +277,7 @@ export function workflowServer(d: WfDeps) {
     const candidates = createTransitions(tr,arg(body,"issueType")).filter(x=>x.form.split("|")[0]===canonical);
     const t = pickTransition(tr, arg(body, "transition") ?? (candidates.length===1 ? candidates[0].code : undefined), true);
     if (!appliesToType(t,arg(body,"issueType"))) throw d.deny(422, "Issue type does not match this Create transition", "invalid");
-    const no = p.method === "import" ? undefined : mayMake(t, who, space);
+    const no = p.method === "import" ? undefined : restriction(t, groupToSpace(space), who, tr.key);
     if (no) throw d.deny(403, no);
     // The importer may give the key and id a mirrored issue has elsewhere.
     const key: string | undefined = arg(body, "key"), id: string | undefined = arg(body, "id");

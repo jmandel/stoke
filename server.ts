@@ -13,8 +13,9 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import index from "./index.html";
 import {
   CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, TRACKERS_QUERY, basicToTracker, groupToSpace, issueToTask, joinTrackers, startState,
-  addInvolved, commentPeople, involvedOf, practitionerToUser, taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
+  addInvolved, commentPeople, involvedOf, practitionerToUser, taskToIssue, taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
 } from "./src/model";
+import { adminGroup, administrators, authorityFor, permitted } from "./src/workflow/access";
 import { workflowServer } from "./src/workflow/server";
 import {schedulePrefix, scheduleIdOf, sessionsOf, schedule, visitResponse, visitsOf} from "./src/wiki/quarters";
 import { EXT_FORM, canonicalOf, spaceOf, isPublic, ownerOf, versionNumber } from "./src/forms/model";
@@ -467,6 +468,20 @@ const RULES: Record<string, Rule> = {
     if (w.method === "DELETE" && !cur) return; // nothing there: HAPI answers as for any delete
     // The tracker (with its workflow and field set); the tracker and the key never change.
     const tr = await trackerFor(cur ?? r);
+    // Authorize against the stored issue, never a proposed owner or destination.
+    if (cur && tr.key === "FHIR" && !w.importer) {
+      const before=taskToIssue(cur), after=r && taskToIssue(r);
+      if (after && before.reporter!==after.reporter) throw new Denied(403,"The original submitter cannot change.");
+      const text=!after || before.summary!==after.summary || before.description!==after.description;
+      const assignment=after && (before.space!==after.space || before.assignee!==after.assignee ||
+        JSON.stringify(before.fields.workgroup)!==JSON.stringify(after.fields.workgroup));
+      if(text || assignment || w.remap){
+        const access=await authorityFor(before.space, read);
+        if((text&&!permitted(access,who,after?"edit-text":"delete")) || (assignment&&!permitted(access,who,"assign-group")) ||
+          (w.remap&&!permitted(access,who,"transition")))
+          throw new Denied(403,"Only a co-chair of the responsible group or an issue administrator can change the submitted text, assignment or responsible group, move its status or delete this issue.");
+      }
+    }
     // State, resolution and the workflow's locked fields change only through a transition.
     if (r && cur && !w.transition && !w.remap) workflows.checkDirectEdit(cur, r, tr, Boolean(w.importer));
     if (r && !cur && !w.creating) throw new Denied(403, `Issues are created by their workflow's Create transition: POST Task/$create {tracker, space, questionnaireResponse} (the form is the transition's; GET Task/$populate?tracker=${tr.key}&space=<key> pre-fills it)`);
@@ -611,12 +626,15 @@ const RULES: Record<string, Rule> = {
       throw new Denied(403, `Basic resources must be a saved filter, a tracker, a workflow or a field set (code ${CS_KIND}|filter, |tracker, |workflow or |field-set); sprints were removed`);
     }
   },
-  async Group(w) {
+  async Group(w, who) {
     const r = w.resource, cur = w.current;
+    if(w.id===adminGroup)throw new Denied(403,"Issue administrators are managed by the workspace operator.");
     const space=rosterSpace(r)??rosterSpace(cur);
     if(space||w.id?.startsWith("roster-")){
       if(!space||!/^[A-Za-z0-9.-]{1,57}$/.test(space)||w.method!=="PUT"||w.id!==rosterId(space)||cur&&rosterSpace(cur)!==space)
         throw new Denied(403,"Update the group roster in place.");
+      if(!w.importer&&(!who||!administrators(await read("Group/"+adminGroup)).includes(who)))
+        throw new Denied(403,"Only issue administrators can change terms that grant work group permissions.");
       if(cur&&!w.ifMatch)throw new Denied(428,"Supply the roster version in If-Match.","required");
       if(!(await readCached("Group/"+space))?.identifier?.some((i:any)=>i.system===SYS_SPACE_KEY))throw new Denied(422,"Unknown roster space.","invalid");
       let terms;

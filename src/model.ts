@@ -139,7 +139,7 @@ export interface Workflow {
   /** Short name in URLs and the query language (fhir-feedback). Unique among workflows. */
   key: string; name: string; description?: string;
   states: WorkflowState[]; resolutions: TrackerResolution[]; types: TrackerType[]; transitions: Transition[];
-  /** Custom fields that change only through a transition (a direct edit is refused). Every other field, and summary, description, assignee, labels…, is edited freely. */
+  /** Custom fields that change only through a transition (a direct edit is refused). Tracker permissions also apply to direct edits. */
   requiresPage?: boolean;
   locked: string[];
   /** Where it is mirrored from (https://jira.hl7.org): written by its import (scripts), never through the proxy. */
@@ -276,7 +276,7 @@ export interface Issue {
   raw?: any;
 }
 
-export interface Space { id: string; versionId?: string; key: string; name: string; description: string; lead?: string; color: string; source?: string; trackers: string[]; members: string[]; shortcuts?: Shortcut[]; raw?: any }
+export interface Space { authority?: import("./workflow/access").Authority; id: string; versionId?: string; key: string; name: string; description: string; lead?: string; color: string; source?: string; trackers: string[]; members: string[]; shortcuts?: Shortcut[]; raw?: any }
 /** A link in a space's sidebar, above its pages (EXT.spaceShortcut). */
 export interface Shortcut { title: string; url: string }
 export interface User { id: string; name: string; login?: string; avatar?: string; email?: string }

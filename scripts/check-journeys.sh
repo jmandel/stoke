@@ -15,6 +15,7 @@ check() {
   local name=$1
   local label=$name
   if [[ ${2:-} == --batch ]]; then label=$name-batch; fi
+  if [[ ${2:-} == --access ]]; then label=$name-access; fi
   shift
   local start=$SECONDS
   if timeout 180 node "scripts/check-$name.cjs" --rehearsal "$@" >"$TMPDIR/$label.log" 2>&1; then
@@ -27,6 +28,7 @@ check() {
 check search
 check triage --motion
 check triage --batch
+check triage --access
 check issue-history
 check coedit
 check threads

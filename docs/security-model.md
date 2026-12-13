@@ -39,6 +39,25 @@ The grant limits each submitted transaction entry. Resource and workflow rules s
 
 **An issue-scoped agent can read other public issues.** The scope limits writes and subscription filters. It provides no confidentiality boundary for public search or downloads.
 
+## Where issue permissions live
+
+Stoke uses [FHIR R4](https://hl7.org/fhir/R4/resourcelist.html). The [R5 Permission resource](https://hl7.org/fhir/R5/permission.html) describes declarative access policies and has Trial Use status. Stoke does not store or evaluate Permission resources. HAPI stores the facts that determine access. Bun applies [the action rules](../src/workflow/access.ts) before it sends writes to HAPI. React uses the same rules to explain disabled controls. A client cannot authorize itself.
+
+| Fact | Source |
+| --- | --- |
+| Responsible group, original submitter, current assignee | Stored Task’s `issue-space` reference, `requester` and `owner` |
+| Actions available from this state and issue type | The tracker's workflow Basic and transition Questionnaire |
+| Who currently chairs the group | [Group.member](https://hl7.org/fhir/R4/group.html) on `Group/roster-<space-id>`, with a capacity and inclusive term dates checked against the current UTC day |
+| Who manages terms and has administrative access to FHIR issues | Active members of `Group/stoke-issue-admins`. The [demo setup](../scripts/demo-admin.ts) seeds Demo User. The operator maintains this Group directly in HAPI. |
+
+For example, consider **Provide requested information**. The [workflow handler](../src/workflow/server.ts) reads the Task and checks its version, type and source state. The FHIR tracker permits the current assignee, responsible chair or co-chair, or an issue administrator to respond. The server validates the form, checks any agent scope and writes the Task, QuestionnaireResponse and Provenance together. If assignment changes after a preview, a stale request fails. Reading the newer version and trying again as the former assignee fails the role check.
+
+The [action table](workflows.md#who-can-change-fhir-feedback) covers the other exceptions. Other trackers retain their workflow roles. A meeting roll, a page mention and a ballot registration confer no issue authority. The public account picker still lets visitors impersonate an administrator.
+
+### Extending the policy
+
+Today the action grants are code. The identities and term dates are data. A future delegation could give a named practitioner or a group permission to record a particular transition in one work group for a limited period. That would require a narrower grant than the current general transition privilege. If those rules need to travel between systems, evaluate Permission as the exchange format. The receiving service must still evaluate each attempted change against the current issue and authenticated caller.
+
 ## Which changes are allowed?
 
 In `server.ts`, follow `write`, `buildTransaction`, `check`, `RULES` and `sendChecked`. The generic path rejects unsupported resource types. Bun evaluates the proposed result of a patch or restore against the current resource. HAPI then enforces the transaction's version conditions. Client-side button visibility has no authority.
@@ -47,7 +66,7 @@ In `server.ts`, follow `write`, `buildTransaction`, `check`, `RULES` and `sendCh
 | --- | --- |
 | Task | Create issues through `Task/$create`. The tracker and key remain fixed. Only workflow actions can change state, resolution and locked fields. A linked submission retains its published page revision. |
 | Communication | The author controls edits and deletion. Removing the parent can also remove comments. Bun sets the original posting time and checks thread references. |
-| Group | Ordinary space edits cover members and associated trackers. A separate term roster uses a stable ID, validated participants and a version check on replacement. These checks do not restrict membership administration to elected officers. |
+| Group | Ordinary space edits cover members and associated trackers. A separate term roster uses a stable ID, validated participants and a version check on replacement. Only issue administrators may edit terms. The proxy refuses changes to the administrator Group. |
 | Basic | Saved filters and workspace preferences belong to their users. Trackers, workflows and field sets have their own consistency checks. Clients cannot repurpose arbitrary Basic records or assign tracker counters. |
 | Composition | Edit the shared preliminary draft, then publish. Direct replacement of published text is blocked. Narrow operations can move or archive a page, tick an action or rename a label. Bun derives searchable properties and references from the content. |
 | Questionnaire | An ordinary form's owner controls revisions. A new version uses a new resource with the same canonical URL. Retire forms with answers. Generated and workflow forms follow their own rules. |
@@ -56,7 +75,7 @@ In `server.ts`, follow `write`, `buildTransaction`, `check`, `RULES` and `sendCh
 
 ### Why an action can be unavailable
 
-The workflow engine evaluates the stored transition against the current issue state and role. “Anyone” requires an account. Member and lead checks use the responsible space's membership. The server validates the answers against the applicable Questionnaire. The demo deliberately opens some imported member transitions to signed-in participants.
+The workflow engine evaluates the stored transition against the current issue state and role. “Anyone” requires an account. Member and lead checks use the responsible space's membership. The server validates the answers against the applicable Questionnaire. The [FHIR tracker](workflows.md#who-can-change-fhir-feedback) applies a separate status policy using the saved issue, term roster and administrator Group. The demo opens some other imported member transitions to signed-in participants.
 
 For example, proposing a disposition can leave the issue Triaged. Resolving it requires its own eligible transition. Neither authoring the proposal nor appearing on a meeting roll grants that permission. Check the active workflow, issue space and actor before diagnosing a missing action.
 

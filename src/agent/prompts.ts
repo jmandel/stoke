@@ -1,3 +1,4 @@
+import { requiredRole } from "../workflow/access";
 import {issueKeyPattern, mentionSearch} from "../wiki/issueMentions";
 import {pageUrl} from "../wiki/urls";
 import {rosterGuide} from "../wiki/membership";
@@ -320,7 +321,7 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
   const tr = x.tracker;
   // The transitions its workflow offers from the issue's state (each a form: $populate, then $transition).
   const here = tr ? transitionsFrom(tr,column,t.code?.coding?.find((x:any)=>x.system===CS_ISSUE_TYPE)?.code) : [];
-  const hereText = here.map((x) => `${x.code} (${x.name} → ${tr?.states.find((s) => s.code === x.to)?.name ?? x.to}; ${x.who})`).join(", ");
+  const hereText = here.map((x) => `${x.code} (${x.name} → ${tr?.states.find((s) => s.code === x.to)?.name ?? x.to}; ${requiredRole(tr!.key,column,x)})`).join(", ");
   const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${t.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] };
   return assemble(c, {
     section: "issues", writes: true,

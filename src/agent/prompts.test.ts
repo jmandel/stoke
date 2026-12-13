@@ -106,7 +106,7 @@ describe("issue prompt", () => {
     expect(c.partOf[0].reference).toBe("Task/t42");
   });
   test("status changes are the workflow's transitions from the issue's state, made with $populate and $transition", () => {
-    expect(p).toContain("start (Start → In progress; anyone), decide (Decide → Done; members), finish (Done → Done; anyone)");
+    expect(p).toContain("start (Start → In progress; Signed in), decide (Decide → Done; Member or lead), finish (Done → Done; Signed in)");
     expect(p).toContain(`GET ${O}/fhir/Task/t42/$populate?transition=start`);
     expect(p).toContain(`POST ${O}/fhir/Task/t42/$transition`);
     expect(p).toContain('If-Match: W/"7"');

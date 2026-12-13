@@ -48,7 +48,7 @@ import {
   type Transition,
 } from "../../src/model";
 import { onNotice, watchObject } from "../../src/live/client";
-import { CAT_EXT_GROUP } from "../../src/connectathon/model";
+import { permitted, requiredRole, restriction } from "../../src/workflow/access";
 import { dispositionHeading, preferredActions, proposedAction } from "../../src/workflow/preferred";
 import { applyTransition, definitionItems } from "../../src/workflow/engine";
 import { answerText, questions, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../../src/forms/model";
@@ -83,16 +83,6 @@ function params(parts: any[]) {
 const qrParam = (resource: QuestionnaireResponse) => ({ name: "questionnaireResponse", resource });
 async function transition(i: Issue, move: Transition, qr: QuestionnaireResponse, preview = false) {
   return write("POST", "Task/" + i.id + (preview ? "/$validate-transition" : "/$transition"), params([{ name: "transition", valueCode: move.code }, qrParam(qr)]), guard(i));
-}
-
-// This is a preview of eligibility from the loaded Group. The server rechecks
-// both the membership and the selected task version at submission time.
-function restriction(move: Transition, space: Space | undefined, me: string) {
-  if (!space || move.who === "anyone") return "";
-  const member = space.raw?.member?.find((m: any) => m.entity?.reference === "Practitioner/" + me);
-  const lead = space.lead === me || member?.extension?.some((x: any) => x.url === CAT_EXT_GROUP.memberRole && x.valueCode === "lead");
-  if (lead || (move.who === "members" && member)) return "";
-  return move.name + " requires " + (move.who === "leads" ? "a lead" : "a member") + " of " + space.name + ".";
 }
 
 function isProposal(t: Tracker, m: Transition) {
@@ -154,13 +144,13 @@ function WorkflowForm({
   const draft = { resourceType: "Task", status: "draft", intent: "order" };
   return (
     <>
-      {move && restriction(move, space, me) && <p role="alert">{restriction(move, space, me)}</p>}
+      {move && restriction(move, space, me,tracker.key,issue) && <p role="alert">{restriction(move, space, me,tracker.key,issue)}</p>}
       {move && issue && (
         <div className="iq-flow">
           <State i={issue} />
           <ArrowRight />
           {stateName(tracker, move.to)}
-          <small>{move.who === "anyone" ? "" : move.who + " only"}</small>
+          <small>{requiredRole(tracker.key,issue.status,move)}</small>
         </div>
       )}
       {tracker.key === "PSS" && issue?.type === "pss-approval" && issue.status === "review" && move && (
@@ -782,6 +772,9 @@ function Reference({ type, id }: { type: string; id: string }) {
 
 function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker; close: () => void }) {
   const d = useDirectory();
+  const authority=d.spaces.find(space=>space.id===i.space)?.authority;
+  const text=t.key!=="FHIR"||permitted(authority,d.me,"edit-text");
+  const assign=t.key!=="FHIR"||permitted(authority,d.me,"assign-group");
   const [current, update] = useState(i),
     [assignee, set] = useState(i.assignee || ""),
     [busy, wait] = useState(false),
@@ -835,22 +828,23 @@ function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker;
           save();
         }}
       >
+        {!text && <small>Only a co-chair of the responsible group or an issue administrator can edit the submitted text and assignment.</small>}
         <label>
           Summary
-          <input className="input" required value={current.summary} onChange={(e) => patch({ summary: e.target.value })} />
+          <input className="input" readOnly={!text} required value={current.summary} onChange={(e) => patch({ summary: e.target.value })} />
         </label>
         <label>
           Description
-          <textarea rows={6} className="input" value={current.description} onChange={(e) => patch({ description: e.target.value })} />
+          <textarea rows={6} readOnly={!text} className="input" value={current.description} onChange={(e) => patch({ description: e.target.value })} />
         </label>
         <div className="iq-fields">
           <label>
             Assignee
-            <PersonInput value={assignee} set={set} />
+            {assign ? <PersonInput value={assignee} set={set} /> : <input className="input" readOnly value={d.users.get(assignee)?.name||assignee||"Unassigned"} />}
           </label>
           <label>
             Responsible space
-            <select className="input" value={current.space} onChange={(e) => patch({ space: e.target.value })}>
+            <select className="input" disabled={!assign} value={current.space} onChange={(e) => patch({ space: e.target.value })}>
               {d.spaces.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -907,7 +901,7 @@ function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker;
                   {f.name}
                   {f.multiple ? " · one per line" : ""}
                   {f.options?.length && !f.multiple ? (
-                    <select className="input" value={v} onChange={(e) => setValues(e.target.value)}>
+                    <select className="input" disabled={!assign&&f.key==="workgroup"} value={v} onChange={(e) => setValues(e.target.value)}>
                       <option value="">None</option>
                       {f.options.map((o) => (
                         <option key={o}>{o}</option>
@@ -917,6 +911,7 @@ function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker;
                     <textarea
                       className="input"
                       value={v}
+                      readOnly={!assign && f.key === "workgroup"}
                       rows={f.multiple || f.type === "markdown" ? 3 : 1}
                       onChange={(e) => setValues(e.target.value)}
                     />
@@ -1160,12 +1155,13 @@ export function Bulk({ items, close, finish }: BulkProps) {
       )
     : [];
   const move = moves.find((m) => mode === "tx/" + m.code);
+  const mayAssign=items.every(i=>tracker(i).key!=="FHIR"||permitted(d.spaces.find(s=>s.id===i.space)?.authority,d.me,"assign-group"));
   const blocked = move
     ? items.filter((i) =>
         restriction(
           move,
           d.spaces.find((s) => s.id === i.space),
-          d.me,
+          d.me,t.key,i,
         ),
       )
     : [];
@@ -1218,7 +1214,7 @@ export function Bulk({ items, close, finish }: BulkProps) {
             >
               <option value="label">Add label</option>
               <option value="priority">Set priority</option>
-              <option value="assignee">Assign</option>
+              <option value="assignee" disabled={!mayAssign}>Assign</option>
               {moves.length > 0 && (
                 <optgroup label="Shared transitions">
                   {moves.map((m) => (
@@ -1230,7 +1226,7 @@ export function Bulk({ items, close, finish }: BulkProps) {
               )}
             </select>
             {move ? (
-              <p>Review each form before submitting. {move.who !== "anyone" && "Requires " + move.who + " access in each space."}</p>
+              <p>Review each form before submitting.</p>
             ) : mode === "label" ? (
               <input className="input" placeholder="Label" value={value} onChange={(e) => set(e.target.value)} />
             ) : mode === "priority" ? (
@@ -1249,7 +1245,7 @@ export function Bulk({ items, close, finish }: BulkProps) {
         )}
         {!!blocked.length && (
           <p role="alert">
-            Your current space roles may prevent this action on {blocked.map((i) => i.key).join(", ")}. The server checks each issue again at
+            Your current role does not allow this action on {blocked.map((i) => i.key).join(", ")}. The server checks each issue again at
             submission.
           </p>
         )}
@@ -1274,7 +1270,7 @@ export function Bulk({ items, close, finish }: BulkProps) {
               </button>
             </>
           ) : (
-            <button className="button primary" disabled={!move && !ready} onClick={() => inspect(true)}>
+            <button className="button primary" disabled={move ? !!blocked.length : !ready} onClick={() => inspect(true)}>
               {move ? "Review forms" : "Preview edit"}
             </button>
           )}
@@ -1435,16 +1431,6 @@ function editProposal(t: Tracker, i: Issue) {
   const candidates = transitionsFrom(t, i.status, i.type).filter((m) => isProposal(t, m));
   return candidates.find((m) => m.to === i.status) || candidates[0];
 }
-function Membership({ space, move }: { space: Space; move: Transition }) {
-  return (
-    <div className="iq-membership">
-      <span>
-        {move.who === "leads" ? "Only leads" : "Members and leads"} of {space.name} can{" "}
-        {move.code.startsWith("resolve-") ? "resolve this issue" : "take this action"}.
-      </span>
-    </div>
-  );
-}
 function ProposalNote({ issue: i, tracker: t }: { issue: Issue; tracker: Tracker }) {
   const edit = editProposal(t, i);
   const { data: value } = useData<QuestionnaireResponse | undefined>(i.id + "-" + i.versionId + "-" + edit?.code, async (signal) => {
@@ -1459,7 +1445,7 @@ function ProposalActions({ issue: i, tracker: t, space, pick }: FlowProps) {
   const me = useWorkspace((s) => s.me);
   const edit = editProposal(t, i);
   const next = proposedAction(t, i);
-  const blocked = next && (!me || !space || restriction(next, space, me));
+  const blocked = next && (!me || !space || restriction(next, space, me,t.key,i));
   return (
     <>
       <div className="iq-proposal-buttons">
@@ -1476,7 +1462,7 @@ function ProposalActions({ issue: i, tracker: t, space, pick }: FlowProps) {
           </button>
         )}
       </div>
-      {next && blocked && me && space && <Membership space={space} move={next} />}
+      {next && blocked && me && space && <div className="iq-membership">{restriction(next,space,me,t.key,i)}</div>}
       {(next?.code.startsWith("resolve-") || next?.code === "defer") && (
         <small>
           Review the disposition and record the work group’s vote from the minutes in the resolution form.
@@ -1498,7 +1484,7 @@ function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
   const menuId = useId();
   useDeadline(i.fields.pollend?.[0]);
   const moves = transitionsFrom(t, i.status, i.type);
-  const reason = (m: Transition) => (!space ? "Responsible space unavailable" : !me ? "Choose an account first" : pollBlock(i,m.code,Date.now()) || restriction(m, space, me));
+  const reason = (m: Transition) => (!space ? "Responsible space unavailable" : !me ? "Choose an account first" : pollBlock(i,m.code,Date.now()) || restriction(m, space, me,t.key,i));
   const proposed = dispositionHeading(t, i) === "Proposed disposition";
   const next = proposed ? proposedAction(t, i) : undefined;
   const edit = proposed ? editProposal(t, i) : undefined;
@@ -1634,7 +1620,7 @@ function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
         </button>
         {map && <WorkflowMap issue={i} tracker={t} space={space} pick={choose} close={() => inspect(false)} />}
       </div>
-      {me && space && locked && !proposed && <Membership space={space} move={locked} />}
+      {me && space && locked && !proposed && <div className="iq-membership">{reason(locked)}</div>}
     </>
   );
 }
@@ -1773,8 +1759,8 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
               <tbody>
                 {rows.map(({ s, move: m }) => {
                   const current = s.code === i.status;
-                  const role = m.who === "anyone" ? "Signed in" : m.who === "members" ? "Member or lead" : "Lead";
-                  const blocked = !space ? "Missing space" : !me ? "Choose an account" : pollBlock(i,m.code,Date.now()) || restriction(m, space, me);
+                  const role = requiredRole(t.key,s.code,m);
+                  const blocked = !space ? "Missing space" : !me ? "Choose an account" : pollBlock(i,m.code,Date.now()) || restriction(m, space, me,t.key,i);
                   return (
                     <tr key={s.code + "-" + m.code} className={current ? "iq-here" : ""}>
                       <td>{s.name}</td>
