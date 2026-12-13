@@ -1,3 +1,4 @@
+import { account } from "../src/port/importIdentity";
 import {publicReplacer} from "./public-text";
 // Port a Confluence export (HL7 confluence.hl7.org, REST JSON with storage-format bodies) into Stoke
 // (docs/confluence-port.md), straight to HAPI with the same stamping as the proxy, like
@@ -228,7 +229,7 @@ function person(u: any): { id: string; handle: string; name: string } | undefine
   const hit = personIdByKey.get(key);
   if (hit) return hit;
   const full = known ?? u;
-  const name = (full.displayName ?? full.username ?? "Unknown").trim();
+  const name = account.label((full.displayName ?? full.username ?? "Unknown").trim());
   if (full.missing) return undefined;
   const reuse = byName.get(name.toLowerCase());
   if (reuse) {
@@ -237,17 +238,19 @@ function person(u: any): { id: string; handle: string; name: string } | undefine
     personIdByKey.set(key, r);
     return r;
   }
-  let id = `cf-${slug(full.username ?? name) || slug(key)}`;
-  if ([...people.values()].some((p) => p.id === id && p.identifier[0].value !== key)) id = `${id}-${key.slice(-6)}`;
+  const safeKey = account.label(key);
+  const username = account.masked(full.username) ? undefined : full.username;
+  let id = `cf-${slug(account.label(full.username ?? name)) || slug(safeKey)}`;
+  if ([...people.values()].some((p) => p.id === id && p.identifier[0].value !== safeKey)) id = `${id}-${safeKey.slice(-6)}`;
   const av = avatarOf.get(key);
   const avType = av ? (() => { try { return sniffImage(new Uint8Array(readFileSync(av.file).subarray(0, 32))); } catch { return undefined; } })() : undefined;
   const photoId = `cf-avatar-${id}`.slice(0, 64);
   if (!people.has(id)) {
     people.set(id, withSource({
       resourceType: "Practitioner", id, active: false, name: [{ text: name }],
-      identifier: [{ system: `${CONFLUENCE}/user-key`, value: key }, ...(full.username ? [{ system: `${CONFLUENCE}/username`, value: full.username }] : [])],
+      identifier: [{ system: `${CONFLUENCE}/user-key`, value: safeKey }, ...(username ? [{ system: `${CONFLUENCE}/username`, value: username }] : [])],
       ...(avType ? { photo: [{ contentType: avType, url: `/fhir/Binary/${photoId}` }] } : {}),
-    }, { url: `${CONFLUENCE}/display/~${encodeURIComponent(full.username ?? key)}`, note: "Imported Confluence account (no sign-in; mentions and authorship only)" }));
+    }, { url: account.masked(full.username ?? key) ? CONFLUENCE : `${CONFLUENCE}/display/~${encodeURIComponent(full.username ?? key)}`, note: "Imported Confluence account (no sign-in; mentions and authorship only)" }));
     if (avType) avatarBins.push({ resourceType: "Binary", id: photoId, contentType: avType, securityContext: { reference: `Practitioner/${id}` }, data: readFileSync(av.file).toString("base64") });
   }
   const r = { id, handle: id, name };
@@ -290,7 +293,7 @@ for (const t of FORMS_ONLY || (scoped && !refreshLinks) ? [] : trackers.filter((
 }
 const jiraFilters: Record<string, string> = opt("--jira-filters") ? JSON.parse(readFileSync(resolve(opt("--jira-filters")!), "utf8")) : {};
 const mirroredPeople = new Set((await searchAll("Practitioner?_count=1000&_elements=id")).map((x: any) => x.id).filter((id: string) => id.startsWith("jira-")));
-const jqlCtx = { trackers, filter: (id: string) => jiraFilters[id], user: (u: string) => { const id = `jira-${slug(u)}`; return mirroredPeople.has(id) ? id : undefined; } };
+const jqlCtx = { trackers, filter: (id: string) => jiraFilters[id], user: (u: string) => { const id = `jira-${slug(account.label(u))}`; return mirroredPeople.has(id) ? id : undefined; } };
 console.log(`trackers ${trackers.map((t) => `${t.key}${t.source ? " (mirror)" : ""}`).join(", ") || "none"}; ${mirroredKeys.size} mirrored issue keys; ${Object.keys(jiraFilters).length} saved Jira filters`);
 
 const templateIds = new Map(spaceKeys.map(space => [space, new Set(cTemplates.filter(t => t.space===space).map(({t})=>String(t.templateId)))]));
@@ -310,7 +313,7 @@ function contextFor(p: any, template = false): ConvertContext {
     pageById: (id) => { const hit = pagesById.get(id); return hit && reaches(hit, p) ? hit.title : undefined; },
     pagePath: (r) => { const hit = "id" in r ? (pagesById.has(r.id) ? { id: r.id } : undefined) : byTitle.get(`${r.spaceKey ?? p.space.key}|${r.title}`); return hit ? `/pages/cf-${hit.id}` : undefined; },
     // A bare username nobody exported (a voter) is shown as written, without making an account.
-    user: (u) => (!u.userKey && u.username && ![...cUsers.values()].some((x) => x.username === u.username) ? { name: u.username } : person(u)),
+    user: (u) => (!u.userKey && u.username && ![...cUsers.values()].some((x) => x.username === u.username) ? { name: account.label(u.username) } : person(u)),
     vote: (title) => votes.get(p.id)?.get(title),
     attachment: (a) => {
       const owner = a.page ? byTitle.get(`${a.page.spaceKey ?? p.space.key}|${a.page.title}`) : p;
@@ -345,6 +348,8 @@ for (const p of FORMS_ONLY || refreshRolls ? [] : cPages) {
   if (refreshLinks && !p.body?.storage?.value?.includes("create-from-template")) continue;
   if (refreshActions && !p.body?.storage?.value?.includes("tasks-report-macro")) continue;
   const out = convertStorage(p.body?.storage?.value ?? "", contextFor(p));
+  // The conversion hint in the page Markdown includes the last editor.
+  if (account.masked(p.version?.by?.displayName)) p.version.by.displayName = account.label(p.version.by.displayName);
   const { markdown: md, grade, notes, labels, url } = portedPageMarkdown(p, out);
   if (refreshLinks) {
     if (!notes.some(n=>n.what==="macro:create-from-template" && n.grade==="exact" && !n.detail)) continue;

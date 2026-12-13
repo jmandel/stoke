@@ -1,3 +1,4 @@
+import { account } from "../src/port/importIdentity";
 import {publicReplacer} from "./public-text";
 import { recordCheck } from "./seed-report";
 import { Database } from "bun:sqlite";
@@ -78,6 +79,8 @@ for (const row of db.query<{ key: string; data: string }, []>("select key,data f
   originalMoves(issue, planner);
   for (const h of issue.changelog?.histories || []) {
     for (const r of fieldChangeRecords("Task/jira-" + issue.key.toLowerCase(), h, fhirTime(h.created)!)) {
+      const who = r.agent[0].who;
+      who.display = account.label(who.display);
       if (fieldChanges.has(r.id)) throw Error("Duplicate Jira field change identifier");
       fieldChanges.set(r.id, r);
     }

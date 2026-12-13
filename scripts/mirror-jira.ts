@@ -1,3 +1,4 @@
+import { account } from "../src/port/importIdentity";
 import {publicReplacer} from "./public-text";
 // Mirror HL7 Jira projects into Stoke as live trackers whose issues have a Stoke history
 // (docs/confluence-port.md "Jira", docs/workflows.md "Importing history").
@@ -187,19 +188,32 @@ const people: People = {
     if (!u?.username && !u?.name) return undefined;
     const k = (u.username ?? u.name)!.toLowerCase();
     if (personId.has(k)) return personId.get(k);
-    const id = (u.name && byName.get(u.name.trim().toLowerCase())) ?? `jira-${slug(u.username ?? u.name!)}`;
+    const name = u.name && account.label(u.name);
+    const display = name ?? account.label(u.username!);
+    const id = (name && byName.get(name.trim().toLowerCase())) ?? `jira-${slug(account.label(u.username ?? u.name!))}`;
     personId.set(k, id);
     if (!nameOf.has(id) && !newPeople.has(id)) {
       newPeople.set(id, {
-        resourceType: "Practitioner", id, active: false, name: [{ text: u.name ?? u.username }],
-        extension: [importSourceExt({ url: `${JIRA}/secure/ViewProfile.jspa?name=${encodeURIComponent(u.username ?? "")}`, title: u.name, imported: TODAY, note: "Imported HL7 Jira account (no sign-in)" })],
+        resourceType: "Practitioner", id, active: false, name: [{ text: display }],
+        extension: [importSourceExt({ url: account.masked(u.username) ? JIRA : `${JIRA}/secure/ViewProfile.jspa?name=${encodeURIComponent(u.username ?? "")}`, title: name, imported: TODAY, note: "Imported HL7 Jira account (no sign-in)" })],
       });
-      nameOf.set(id, u.name ?? u.username ?? id);
+      nameOf.set(id, display ?? id);
     }
     return id;
   },
-  handle: (username: string) => personId.get(username.toLowerCase()) ?? `jira-${slug(username)}`,
+  handle: (username: string) => personId.get(username.toLowerCase()) ?? `jira-${slug(account.label(username))}`,
 };
+// Resolve email-based mentions before converting descriptions, even if the
+// first mention precedes the reporter whose name matches a Confluence user.
+if (process.env.STOKE_SPACES === "public") {
+  const register = (u: any) => { if (account.masked(u?.username)) people.id(u); };
+  for (const p of projects) for (const d of docs.get(p)!) {
+    register(d.reporter); register(d.assignee);
+    if (!d.reporter) register(d.creator);
+    for (const c of d.comments ?? []) register(c.author);
+    for (const h of d.changelog?.histories ?? []) register(h.author);
+  }
+}
 if (!nameOf.has(IMPORTER.id)) { newPeople.set(IMPORTER.id, { resourceType: "Practitioner", id: IMPORTER.id, active: false, name: [{ text: IMPORTER.name }] }); nameOf.set(IMPORTER.id, IMPORTER.name); }
 if (!nameOf.has(UNKNOWN.id)) { newPeople.set(UNKNOWN.id, { resourceType: "Practitioner", id: UNKNOWN.id, active: false, name: [{ text: UNKNOWN.name }] }); nameOf.set(UNKNOWN.id, UNKNOWN.name); }
 // Links to ported Confluence pages and mirrored issues point inside Stoke (src/port/links.ts).
