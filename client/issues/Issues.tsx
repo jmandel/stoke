@@ -257,7 +257,11 @@ export function Issues() {
   const workflow = path.match(/^\/issues\/workflows\/([a-zA-Z0-9.-]{1,64})$/);
   if (workflow) return <WorkflowEdit key={workflow[1]} id={workflow[1]} />;
   if (path === "/t/BALLOT") return <Ballots/>;
-  if (path.startsWith("/browse/")) return <Detail key={href + me} code={path.slice(8)} revision={new URL(href, location.origin).searchParams.get("revision")} />;
+  if (path.startsWith("/browse/")) {
+    const revision = new URL(href, location.origin).searchParams.get("revision");
+    // Tabs and comment anchors are navigation within the same working copy.
+    return <Detail key={JSON.stringify([path, me, revision])} code={path.slice(8)} revision={revision} />;
+  }
   if (path === "/issues/new") return <CreateIssue key={me + href} />;
   const tracker = path.startsWith("/t/") ? path.slice(3) : undefined;
   const space = view.data ? undefined : params.get("space") || undefined;
