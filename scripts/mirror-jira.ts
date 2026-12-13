@@ -78,6 +78,8 @@ let replaced = 0, replacedTotal = 0;
  * were already removed (e.g. by a delete-expunge of the importer's historical times); never on its own.
  */
 const FRESH = args.includes("--fresh");
+const BACKFILL_ONLY = args.includes("--backfill-only");
+if (BACKFILL_ONLY && (FRESH || MODE !== "bulk")) throw Error("--backfill-only requires bulk mode without --fresh");
 const LIMIT = Number(opt("--limit") ?? 0);
 const KEYS = opt("--keys")?.split(",").map((k) => k.trim().toUpperCase());
 const SECRET = process.env.STOKE_IMPORT_SECRET;
@@ -237,7 +239,10 @@ const stampOf = (t: any) => {
 };
 /** Changed in Stoke since its import: a Provenance after the import by a person who is not the importer. */
 async function divergedSince(taskId: string, since: string): Promise<string | undefined> {
-  const ps = (await fhir("GET", `Provenance?target=Task/${taskId}&recorded=gt${encodeURIComponent(since)}&_elements=agent,recorded,activity&_count=100`)).entry?.map((e: any) => e.resource) ?? [];
+  const path = `Provenance?target=Task/${taskId}&recorded=gt${encodeURIComponent(since)}&_elements=agent,recorded,activity&_count=100`;
+  const first = await fhir("GET", path + "&_total=accurate");
+  const rows = first.entry ?? [];
+  const ps = rows.length === first.total ? rows.map((e: any) => e.resource) : await all(path);
   const p = ps.find((x: any) => (x.agent || []).some((a: any) => a.who?.reference?.startsWith("Practitioner/") && !(a.extension || []).some((e: any) => e.valueCoding?.code === "import")));
   return p ? `${p.activity?.text ?? p.activity?.coding?.[0]?.display ?? "changed"} at ${p.recorded}` : undefined;
 }
@@ -298,6 +303,15 @@ for (const p of projects) {
 console.log(`${jobs.length} issues to replay, ${backfills.length} field updates, ${unchanged} unchanged, ${diverged.length} changed in Stoke since their import (left alone), ${newPeople.size} new accounts; planned in ${Date.now() - t0} ms`);
 for (const x of diverged.slice(0, 20)) console.log(`  diverged: ${x}`);
 
+// A scoped upgrade writes only matching Task revisions and their Provenance.
+// Refuse any mixed import before writing the first transaction.
+if (BACKFILL_ONLY && jobs.length) throw Error("The export includes issues needing replay. Run a full preserving refresh.");
+for (let i = 0; i < backfills.length; i += 100) {
+  await writeBatch(backfills.slice(i, i + 100), "Imported Scheduling and Request in-person from Jira", true);
+}
+if (backfills.length) console.log(DRY ? "Planned" : "Applied", backfills.length, "meeting field backfills, existing workflow history retained");
+if (BACKFILL_ONLY) process.exit(0);
+
 // ---------- people, spaces, trackers (direct: the import's own records) ----------
 const ps = [...newPeople.values()];
 for (let i = 0; i < ps.length; i += 200) await writeBatch(ps.slice(i, i + 200), "mirrored Jira accounts");
@@ -331,10 +345,6 @@ if (opt("--dropped-links")) await Bun.write(opt("--dropped-links")!, droppedLink
 const endProblems = new Map<string, number>();
 let equal = 0;
 const t1 = Date.now();
-for (let i = 0; i < backfills.length; i += 100) {
-  await writeBatch(backfills.slice(i, i + 100), "Imported Scheduling and Request in-person from Jira", true);
-}
-if (backfills.length) console.log(backfills.length, "meeting field backfills, existing workflow history retained");
 if (MODE === "bulk") await bulk(); else await replay();
 const secs = (Date.now() - t1) / 1000;
 

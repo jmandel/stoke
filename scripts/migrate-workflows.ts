@@ -31,6 +31,8 @@ const args = process.argv.slice(2);
 const HAPI = (args[0] ?? "").replace(/\/$/, "");
 const DRY = args.includes("--dry-run");
 const FORMS_ONLY = args.includes("--forms-only");
+const FIELDS_ONLY = args.includes("--field-sets-only");
+if (FIELDS_ONLY && FORMS_ONLY) throw Error("Choose either --field-sets-only or --forms-only");
 /** Write changed native templates (Basic, Connectathon track) too, as new versions of their forms. */
 const UPDATE_TEMPLATES = args.includes("--update-templates");
 if (!HAPI || HAPI.startsWith("--")) { console.error("usage: bun scripts/migrate-workflows.ts <hapi-base> [--dry-run] [--forms-only] [--update-templates]"); process.exit(2); }
@@ -80,7 +82,7 @@ for (const fs of fieldSets.values()) {
   if (cur && !fs.source && !UPDATE_TEMPLATES) { notes.push(`field set ${fs.name}: differs from the template, left as it is (--update-templates writes it)`); continue; }
   writes.push({ resource: next, current: cur, why: `${cur ? "field set" : "new field set"} ${fs.name}` });
 }
-for (const t of templates) {
+for (const t of FIELDS_ONLY ? [] : templates) {
   const next = workflowToBasic(t.workflow), cur = basicsNow.get(t.workflow.id);
   if (cur && !same(next, cur) && !t.workflow.source && !UPDATE_TEMPLATES) notes.push(`workflow ${t.workflow.name}: differs from the template, left as it is (--update-templates writes it)`);
   else if (!cur || !same(next, cur)) writes.push({ resource: next, current: cur, why: `${cur ? "workflow" : "new workflow"} ${t.workflow.name}` });
@@ -107,7 +109,7 @@ const MIRRORS: Record<string, Template> = { FHIR: FHIR_FEEDBACK, HTA, UP: UTG, P
 const usedByTrack = (id: string) => groups.some((g: any) => spaceKindOf(g) === "track" && (g.extension || []).some((e: any) => e.url === EXT.spaceTracker && e.valueReference?.reference === `Basic/${id}`));
 interface Plan { tracker: any; template: Template; fieldSet: FieldSet; old: { states: any[]; resolutions: any[] } }
 const plans: Plan[] = [];
-for (const b of selected ? [] : trackers) {
+for (const b of selected || FIELDS_ONLY ? [] : trackers) {
   const rec = basicToTracker(b);
   const key = rec.key;
   const source = ext(b, EXT.trackerSource)?.valueUrl as string | undefined;
