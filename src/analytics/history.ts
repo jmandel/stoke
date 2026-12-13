@@ -2,6 +2,7 @@
 import { EXT, NS, SYS_ISSUE_KEY } from "../model";
 import { archiveRoot } from "../wiki/archive";
 import { CS_WIKI, EXT_PAGE, isDraft } from "../wiki/model";
+import { readBallotLink } from "../workflow/ballot-links";
 import type { View } from "./catalog";
 
 export const auditView: View = {
@@ -111,11 +112,14 @@ export function* history(r: any, asOf = Date.now()): Generator<any> {
   } else if (r.resourceType === "Provenance") {
     // Single-target ordinary issue edits only. Transition, import batch,
     // comment and page provenance would duplicate other rows.
-    if (r.target?.length !== 1 || !r.activity?.coding?.some((c:any) =>
-      c.system === "http://terminology.hl7.org/CodeSystem/v3-DataOperation" && c.code === "UPDATE")) return;
+    if (r.target?.length !== 1) return;
     const at = instant(r.recorded);
+    if (!(at <= asOf)) return;
+    const ballot = readBallotLink(r);
+    if (!ballot && !r.activity?.coding?.some((c:any) =>
+      c.system === "http://terminology.hl7.org/CodeSystem/v3-DataOperation" && c.code === "UPDATE")) return;
     const hit = /^(Task\/[a-zA-Z0-9.-]{1,64})(?:\/_history\/([a-zA-Z0-9.-]{1,64}))?$/.exec(r.target[0].reference);
-    if (hit && at <= asOf) yield event(at, hit[1], "U", "issue_edit", "replay", hit[2] && "hapi-" + hit[2]);
+    if (hit) yield event(at, hit[1], "U", ballot ? "ballot_link_" + ballot.action : "issue_edit", "replay", hit[2] && "hapi-" + hit[2]);
   } else if (r.resourceType === "Composition") {
     const published = instant(r.date);
     const source = r.extension?.find((e:any) => e.url === NS + "/StructureDefinition/import-source");

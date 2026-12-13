@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { auditRow, auditView, history } from "./history";
 import { projector } from "./project";
+import { linkProvenance } from "../workflow/ballot-links";
 import { EXT, SYS_ISSUE_KEY } from "../model";
 import { importSourceExt } from "../connectathon/model";
 import { pageComposition, markdownToSections, EXT_PAGE } from "../wiki/model";
@@ -75,4 +76,13 @@ test("exclude drafts, marked resources, duplicate creation answers and batch pro
     transition("create"),transition("create-review"),
     {...edit,target:[...edit.target,{reference:"QuestionnaireResponse/step"}]},
   ]) expect([...history(item,clock)]).toHaveLength(0);
+});
+
+test("ballot link changes remain distinct from votes and issue resolutions",()=>{
+  for (const action of ["add","remove"] as const) {
+    const link = linkProvenance({issue:"FHIR-1",history:"123",at,key:"BALLOT-1",action});
+    const rows = [...history(link,clock)].map(auditRow);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({action:"U",target:"Task/jira-fhir-1",event_kind:"ballot_link_"+action});
+  }
 });

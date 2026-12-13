@@ -24,12 +24,13 @@ Change the issue key to explore another history. For actual workflow analysis us
 | replay | issue_create | Task.authoredOn. The corresponding creation form is counted once through the issue. |
 | replay | transition | QuestionnaireResponse.authored for a completed or amended workflow step, including steps that leave the status unchanged. |
 | replay | issue_edit | Provenance.recorded for single-target Task updates. Some updates come from import maintenance. |
+| replay | ballot_link_add, ballot_link_remove | Provenance.recorded for Jira link changes. No voter, position or withdrawal is inferred. |
 | replay | comment | Communication.sent. The target is the issue or page under discussion. |
 | replay | page_publish | Composition.date and, when available and earlier, the date of the imported publication. |
 | synthetic | page_edit | The imported Confluence revision count gives a scale for earlier edits. Times are generated backwards from publication, mostly minutes apart with some gaps of up to two weeks. |
 | synthetic | view | Modeled opens around issues, transitions, comments and publications. Some decisions get a burst of readers within three minutes. Some pages continue to receive visits for years. |
 
-Replay means that a timestamp exists in Stoke. Source conversions can themselves include inferred workflow steps. Synthetic rows never imply that an earlier page body or a real access record is available. The import hint is bounded at 1,000 revisions per page. Without a hint, no earlier revisions are invented. The timeline uses current eligible resources, so removed and archived content can disappear from later snapshots. It omits intervening native page versions. Consult the page revision view for stored versions.
+Replay means that a timestamp exists in Stoke. Source conversions can themselves include inferred workflow steps. Synthetic rows never imply that an earlier page body or a real access record is available. The import hint is bounded at 1,000 revisions per page. Without a hint, no earlier revisions are invented. The timeline uses current eligible resources, so removed and archived content can disappear from later snapshots. It omits intervening native page versions. Consult `page_versions` for stored versions.
 
 ## Field guide
 
