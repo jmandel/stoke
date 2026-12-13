@@ -371,3 +371,23 @@ test("recover only matching grid text from a sanitized field, without attributes
   expect(recoverFieldTable("Intro\nA B\nEntry Check",body)).toEqual({intro:"Intro",table:"| A | B |\n| --- | --- |\n| Entry | ☑ Check |"});
   expect(recoverFieldTable("Intro\nA B\n[redacted] Check",body)).toBeUndefined();
 });
+
+describe("task report scope", () => {
+  const report = (p: Record<string,string>) => md(macro("tasks-report-macro",p),{...ctx,pagePath:r=>"id" in r&&r.id!=="999"?"/pages/cf-"+r.id:undefined});
+  test("default incomplete, multiple locations, exact labels and page size",()=>{
+    const text=report({spaces:"FHIRI,FMG",pages:"34,56",labels:"notes, weekly",pageSize:"10"});
+    expect(text).toContain('(space IN ("FHIRI", "FMG") OR branch IN ("cf-34", "cf-56"))');
+    expect(text).toContain('label IN ("notes", "weekly")');
+    expect(text).toContain('done = false');
+    expect(embedsOf(text)[0].limit).toBe(10);
+    expect(report({status:"complete",reverseSort:"true",sortBy:"page title"})).toContain("done = true\nORDER BY page DESC");
+  });
+  test("never silently broaden when a selector cannot be represented",()=>{
+    const invalid:Record<string,string>[]=[{pages:"999"},{spaces:"outside"},{labels:"fhir-ig-proposal-pending"},{createddateFrom:"01-09-2019"},{assignees:"unmapped"},{other:"unsupported"}];
+    for(const params of invalid){
+      const text=report(params);
+      expect(text).toContain("Action report unavailable");
+      expect(embedsOf(text)).toEqual([]);
+    }
+  });
+});

@@ -63,6 +63,12 @@ export const SYNTAX: SyntaxSection[] = [
         fhir: "Use the Basic id from /issues?view=<id>. $render returns the versioned view reference and effectiveQuery. A retired or missing view yields an error. A fixed Markdown table can link to /browse/<key>?revision=Task/<id>/_history/<version>.",
       },
       {
+        id: "lists-action-reports", title: "Action reports",
+        text: "Use branch with a page ID to include the page and its descendants. A label matches an entire value in the source page’s comma-separated Labels property. Use IN to match any listed label. An action needs an owner or the explicit Unassigned marker.",
+        example: "```actions\nbranch = \"cf-66921404\"\nlabel IN (\"meeting-notes\", \"weekly\")\ndone = false\nORDER BY due ASC\nlimit 20\n```",
+        fhir: "Composition searches follow parent-page, then use _id for branch membership. Branches over 100 pages or 12 levels need a smaller selection.",
+      },
+      {
         id: "lists-windows", title: "Time windows",
         text: [
           `A date field compared with a window keeps a list to recent (or coming) things: \`updated > -30d\` is changed in the last 30 days, \`created > -7d\` made in the last week, \`due < 14d\` due within two weeks. A window is a number and a unit: h (hours), d (days), w (weeks), m (months of 30 days), y (years of 365 days); a minus sign is the past, none the future. \`today\` and a date (2026-01-31) work too, compared by day. Windows: ${DATE_WINDOWS.map(([w, h]) => `\`${w}\` (${h})`).join(", ")}.`,

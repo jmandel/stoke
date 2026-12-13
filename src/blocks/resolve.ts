@@ -1,3 +1,4 @@
+import { branchIds } from "./branch";
 import { join, parts, requireView, validViewId } from "../views";
 import { EXT_TOTAL_AT_LEAST } from "../orSearch";
 // The live-list resolver (docs/page-blocks.md, "Live lists"): one list's query compiled to a FHIR
@@ -162,6 +163,8 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
       { name: "due", hint: "Due date (by …)", ops: [...DATE, "is EMPTY", "is not EMPTY"] },
       { name: "text", hint: "Words in the item", ops: ["~"] },
       { name: "page", hint: "The page's title", ops: ["=", "~"] },
+      { name: "branch", hint: "A page ID and its descendants, including the page itself", ops: ["=", "in"], param: eqParam("_id") },
+      { name: "label", hint: "Any exact label on the source page", ops: EQ },
       ...PAGE_SCOPES,
     ],
     columns: [
@@ -271,7 +274,7 @@ function propCell(ctx: ResolveCtx, v?: PropValue): Cell {
 
 // ---------- the engine ----------
 /** What a field means on one row: tokens for = and IN (resolved ids, lower-cased words), texts for ~, dates and numbers for comparisons. */
-interface Values { tokens: string[]; texts?: string[]; dates?: string[]; numbers?: number[] }
+interface Values { exact?: string[]; tokens: string[]; texts?: string[]; dates?: string[]; numbers?: number[] }
 const V = (tokens: (string | undefined)[], extra: Omit<Values, "tokens"> = {}): Values => ({ tokens: tokens.filter((t): t is string => Boolean(t)).map((t) => t.toLowerCase()), ...extra });
 const words = (s?: string): Values => V([propToken(s ?? "")], { texts: [s ?? ""] });
 
@@ -292,6 +295,10 @@ function check(n: Node | null, src: Source, resolved: Map<Clause, string[]>): bo
   const v = src.values(n.field);
   if (!v) return true;
   const want = (resolved.get(n) ?? n.values).map((x) => x.toLowerCase());
+  if (v.exact) {
+    const matched = (resolved.get(n) ?? n.values).some(w => v.exact!.includes(n.field==="label"?w.toLowerCase():w));
+    return isEq(n.op) ? matched : !matched;
+  }
   const hit = () => want.some((w) => v.tokens.includes(w) || v.tokens.includes(propToken(w)) || (v.dates ?? []).some((d) => d.slice(0, 10) === w));
   const empty = !v.tokens.length && !(v.texts ?? []).some(Boolean) && !(v.dates ?? []).some(Boolean);
   switch (n.op) {
@@ -455,6 +462,7 @@ export const itemWords = (text: string) => text.replace(/\s+(?:by|due)\s+\S.*$/i
 
 function actionSources(c: any, ctx: ResolveCtx): Source[] {
   const b = pageBits(c, ctx);
+  const labels = pageProps(c).filter(p=>p.key==="labels").flatMap(p=>p.text.split(",").map(s=>s.trim()));
   return actionsOf(c).map((a) => ({
     id: `${c.id}#${a.id}`, ref: `Composition/${c.id}`, href: b.href, done: a.done,
     refs(field) {
@@ -473,6 +481,8 @@ function actionSources(c: any, ctx: ResolveCtx): Source[] {
       if (field === "due") return V([], { dates: a.due ? [a.due] : [] });
       if (field === "text") return V([], { texts: [a.text] });
       if (field === "page") return words(b.title);
+      if (field === "branch") return V([c.id], { exact:[c.id] });
+      if (field === "label") return V(labels, { exact:labels.map(x=>x.toLowerCase()) });
       return V([]);
     },
     cell(col) {
@@ -648,6 +658,11 @@ async function fetchSources(kind: EmbedKind, root: Node | null, ctx: ResolveCtx,
     if (!f && !def.free) throw new Error(`Unknown field “${c.field}” for ${def.plural}; try ${def.fields.map((x) => x.name).join(", ")}`);
     if (f && !f.ops.some((o) => o.toLowerCase() === c.op)) throw new Error(`${c.field} supports ${f.ops.join(", ")}`);
     if (resolved.has(c)) continue;
+    if (kind === "actions" && c.field === "branch") {
+      if (clausesOf(root).filter(x=>x.field==="branch").length>1) throw Error("Use branch IN (...) for multiple page roots.");
+      resolved.set(c,await branchIds(c.values, io));
+      continue;
+    }
     if (f?.resolve) resolved.set(c, await Promise.all(c.values.map((v) => resolveValue(f.resolve!, v, ctx, io))));
     else if (!f && def.free === "property") resolved.set(c, c.values.map((v) => (v.startsWith("@") || /^me$/i.test(v) ? person(v) ?? v : v)));
   }
@@ -677,7 +692,20 @@ async function fetchSources(kind: EmbedKind, root: Node | null, ctx: ResolveCtx,
   if (opts.sort) params.push(`_sort=${opts.sort}`);
   const max = opts.max ?? (kind === "people" ? 2000 : MAX_ROWS);
   const search = searchFor(kind, params, opts.lean, Math.min(MAX_ROWS, max));
-  const { resources, more } = await fetchAll(io, search, max);
+  // Mixed task reports can cover a space plus branches in other spaces.
+  // Narrow each side independently before applying the read bound.
+  const location = kind === "actions" && (root?.kind==="and" ? root.items : [root]).find(n =>
+    n?.kind==="or" && n.items.length===2 && n.items.every(x =>
+      x.kind==="clause" && ["space","branch"].includes(x.field) && isEq(x.op) && usable(x)));
+  const searches = location && location.kind==="or" ? location.items.map(item=>{
+    const c=item as Clause;
+    const scope=field(c.field)!.param!(c.op,resolved.get(c)??c.values)!;
+    return searchFor(kind,[...params,scope],opts.lean,Math.min(MAX_ROWS,max));
+  }) : [search];
+  const pages = await Promise.all(searches.map(path=>fetchAll(io,path,max)));
+  const resources = pages.length===1 ? pages[0].resources :
+    [...new Map(pages.flatMap(p=>p.resources).map(r=>[r.id,r])).values()];
+  const more = pages.some(p=>p.more);
   let sources: Source[];
   if (kind === "pages") sources = resources.filter((c) => !isDraftC(c)).flatMap((c) => pageSources(c, ctx));
   else if (kind === "actions") sources = resources.filter((c) => !isDraftC(c)).flatMap((c) => actionSources(c, ctx));
@@ -690,7 +718,7 @@ async function fetchSources(kind: EmbedKind, root: Node | null, ctx: ResolveCtx,
     for (const q of resources) { const cur = latest.get(q.url ?? q.id); if (!cur || (parseInt(q.version ?? "1") || 1) > (parseInt(cur.version ?? "1") || 1)) latest.set(q.url ?? q.id, q); }
     sources = [...latest.values()].flatMap((q) => formSources(q, ctx));
   } else sources = resources.flatMap((p) => personSources(p, ctx));
-  return { sources, resolved, search, more };
+  return { sources, resolved, search: searches[0], searches, more };
 }
 
 async function resolveGeneric(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result> {
@@ -702,7 +730,7 @@ async function resolveGeneric(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result
   // the rows read are the same, so "N more" and the filter cover them all.
   const first = parsed.order[0];
   const sort = e.kind === "pages" && first?.field.toLowerCase() === "updated" ? (first.dir === "desc" ? "-date" : "date") : undefined;
-  const { sources, resolved, search, more } = await fetchSources(e.kind, root, ctx, io, { sort });
+  const { sources, resolved, searches, more } = await fetchSources(e.kind, root, ctx, io, { sort });
   const { columns, notes } = columnsFor(e, def);
   const matched = sources.filter((s) => check(root, s, resolved));
   const counted = await countColumns(e.kind, columns, matched.map((s) => (f?: string) => s.refs(f)), ctx, io);
@@ -711,7 +739,7 @@ async function resolveGeneric(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result
     cells: Object.fromEntries(columns.map((c) => [c.id, c.count ? counted.cell(c, k) : s.cell(c)])),
   }));
   sortRows(rows, parsed.order, columns, def);
-  return { kind: e.kind, columns, rows: rows.slice(0, MAX_ROWS), total: rows.length, truncated: more || rows.length > MAX_ROWS, searches: [...counted.searches, search], notes: [...notes, ...counted.notes] };
+  return { kind: e.kind, columns, rows: rows.slice(0, MAX_ROWS), total: rows.length, truncated: more || rows.length > MAX_ROWS, ...(more ? { approximate:true } : {}), searches: [...counted.searches, ...searches], notes: [...notes, ...counted.notes] };
 }
 
 // ---------- count columns ----------

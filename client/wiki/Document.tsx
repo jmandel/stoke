@@ -161,7 +161,7 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
       ) : !data ? (
         <span className="spinner" />
       ) : !rows.length ? (
-        <p className="muted">No matching {embed.kind}.</p>
+        <p className="muted">{data.truncated ? "No matches in the portion searched." : "No matching "+embed.kind+"."}</p>
       ) : (
         <div className="folio-scroll">
           <table>
@@ -245,7 +245,7 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
       {data?.notes.map((line, i) => (
         <small key={i}>{line}</small>
       ))}
-      {data?.truncated && <small>Only the first {rows.length} matches are shown. Refine the query to see more.</small>}
+      {data?.truncated && <small>{data.approximate ? "Partial results. Narrow the query to search the full selection." : "Only the first "+rows.length+" matches are shown. Refine the query to see more."}</small>}
     </section>
   );
 }

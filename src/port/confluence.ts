@@ -852,13 +852,54 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     return [fence([...(lines.length ? lines : ["in this space"]), "ORDER BY updated DESC", "show title, updated"].join("\n"), "pages")];
   }
   function tasksReport(m: Element): string[] {
-    const status = param(m, "status");
-    const lines = ["in this space"];
-    if (status === "incomplete") lines.push("done = false");
-    else if (status === "complete") lines.push("done = true");
-    const lost = [param(m, "labels") ? `labels ${param(m, "labels")}` : "", param(m, "assignees") ? "assignees" : "", param(m, "pages") ? "pages" : ""].filter(Boolean);
-    note("macro:tasks-report-macro", lost.length ? "approximate" : "exact", lost.length ? `not carried over: ${lost.join(", ")}` : undefined);
-    return [fence([...lines, "ORDER BY due"].join("\n"), "actions")];
+    const values = (key:string) => (param(m,key)??"").split(",").map(x=>x.trim()).filter(Boolean);
+    const unavailable = (why:string) => {
+      note("macro:tasks-report-macro","lossy",why);
+      const link = ctx.pageId && /^\d+$/.test(ctx.pageId) ? " [Original report]("+cBase+"/pages/viewpage.action?pageId="+ctx.pageId+")" : "";
+      return [`**Action report unavailable.** ${why}${link}`];
+    };
+    // Creation belongs to the individual action. Neither the page date nor
+    // the due date is a substitute for its creation history.
+    if(param(m,"createddateFrom"))return unavailable("The export lacks individual task creation dates for the report’s start date filter.");
+    if(param(m,"assignees")||param(m,"assignee")||param(m,"creator"))return unavailable("The original people filter needs account mapping.");
+    const known = new Set(["spaces","pages","spaceAndPage","labels","pageSize","status","columns","sortBy","reverseSort"]);
+    if([...params(m).keys()].some(k=>!known.has(k)))return unavailable("An original filter is unsupported.");
+    const status=param(m,"status")||"incomplete";
+    if(!["complete","incomplete"].includes(status))return unavailable("Unknown task status.");
+    const spaces=new Set(values("spaces")), pages=new Set(values("pages"));
+    for(const location of values("spaceAndPage")){
+      const match=/^(space|page):(.+)$/.exec(location);
+      if(!match)return unavailable("The original location could not be identified.");
+      (match[1]==="space"?spaces:pages).add(match[2]);
+    }
+    const names:string[]=[];
+    for(const key of spaces){
+      const name=key===ctx.spaceKey?key:ctx.space?.(key);
+      if(!name||!/^[\w.-]+$/.test(name))return unavailable("A selected space is outside this import.");
+      names.push(name);
+    }
+    const roots:string[]=[];
+    for(const id of pages){
+      if(!/^\d+$/.test(id)||!ctx.pagePath?.({id}))return unavailable("A selected page is outside this import.");
+      roots.push("cf-"+id);
+    }
+    const clause=(field:string,list:string[])=>{
+      const vs=list.map(v=>JSON.stringify(v));
+      return vs.length===1?field+" = "+vs[0]:field+" IN ("+vs.join(", ")+")";
+    };
+    const locations=[names.length&&clause("space",names),roots.length&&clause("branch",roots)].filter(Boolean);
+    const lines:string[]=[];
+    if(locations.length)lines.push(locations.length>1?"("+locations.join(" OR ")+")":String(locations[0]));
+    const labels=values("labels");
+    if(labels.some(l=>!/^[-.\p{L}\p{N}_]+$/u.test(l)||STATE_LABELS.some(s=>s.re.test(l))))return unavailable("An original label needs manual mapping.");
+    if(labels.length)lines.push(clause("label",labels));
+    lines.push("done = "+String(status==="complete"));
+    const sort=param(m,"sortBy"), size=Number(param(m,"pageSize")||20);
+    const order=sort==="assignee"?"owner":sort==="page title"?"page":"due";
+    lines.push("ORDER BY "+order+(param(m,"reverseSort")==="true"?" DESC":" ASC"));
+    lines.push("limit "+(Number.isInteger(size)&&size>0?Math.min(200,size):20));
+    note("macro:tasks-report-macro","approximate","Stoke action items only. Checklist boxes without an owner or an explicit Unassigned marker are excluded.");
+    return [fence(lines.join("\n"),"actions")];
   }
   function details(m: Element): string[] {
     const body = child(m, "ac:rich-text-body");

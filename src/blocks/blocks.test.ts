@@ -510,3 +510,24 @@ describe("following a named issue search", () => {
     }
   });
 });
+
+test("action reports include roots and descendants, exact labels, and only the requested state",async()=>{
+ const make=(id:string,labels:string)=>page(id,id,"g-ev","- [ ] @anne Follow up\n- [x] @anne Closed\n\n## Properties\n\n- Labels: "+labels);
+ const rows=[make("a","meeting, weekly"),make("b","weekly-other"),make("c","alpha_beta"),make("d","alpha-beta"),make("outside","weekly")];
+ const io:IO={async get(path){
+   const q=new URLSearchParams(path.split("?")[1]);
+   const parent=q.get("parent-page");
+   const items=q.get("_elements")==="id" ?
+     (parent===null?["a"]:parent==="Composition/a"?["b","d"]:parent==="Composition/b,Composition/d"?["c"]:[]).map(id=>({id})):rows;
+   return {resourceType:"Bundle",entry:items.map(resource=>({resource}))};
+ }};
+ const query=embed('```actions\nbranch = "a"\nlabel in ("weekly", "ALPHA_BETA")\ndone = false\n```');
+ const result=await resolveEmbed(query,ctx,io);
+ expect(result.error).toBeUndefined();
+ expect(result.searches[0]).toContain("_id=a,b,d,c");
+ expect(result.rows.map(r=>r.ref)).toEqual(["Composition/a","Composition/c"]);
+ const missing=await resolveEmbed(query,ctx,{get:async()=>({resourceType:"Bundle"})});
+ expect(missing.error).toContain("missing or archived");
+ const partial=await resolveEmbed(query,ctx,{get:async()=>({resourceType:"Bundle",link:[{relation:"next"}]})});
+ expect(partial.error).toContain("whole branch");
+});
