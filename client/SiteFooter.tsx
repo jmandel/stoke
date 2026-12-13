@@ -1,6 +1,5 @@
 import React from "react";
 import { ArrowUpRight } from "lucide-react";
-import logo from "../src/logo.svg";
 import { Link } from "./workspace";
 
 const repo = "https://github.com/jmandel/stoke";
@@ -18,10 +17,6 @@ function Outside({title, external}: typeof projectLinks[number]) {
 export const SiteFooter = React.memo(function SiteFooter() {
   return <footer className="site-footer">
     <nav aria-label="Site directory">
-      <div className="site-about">
-        <Link to="/"><img src={logo} width="26" height="26" alt=""/>Stoke</Link>
-        <p>Built on FHIR</p>
-      </div>
       <div>
         <h2>Workspace</h2>
         <Link to="/spaces">Spaces</Link>

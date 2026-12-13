@@ -230,7 +230,7 @@ export function QuickFind(){
   return <div className="find-trigger" onClick={()=>input.current?.focus()}>
     <Search size={16}/>
     <input id="global-find" ref={input} role="combobox" aria-label="Find in Stoke" type="search" autoComplete="off" spellCheck={false}
-      placeholder="Find issues, pages, people…" aria-expanded={open} aria-controls="matches" aria-autocomplete="list"
+      placeholder="Search Stoke" aria-expanded={open} aria-controls="matches" aria-autocomplete="list"
       aria-activedescendant={open&&entries[at]?"find-match-"+at:undefined}
       onFocus={()=>{show(true);search()}} onBlur={close} onInput={()=>search()}
       onKeyDown={e=>{
