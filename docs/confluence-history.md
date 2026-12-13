@@ -40,3 +40,11 @@ bun scripts/load-revision-index.ts < "$work/index.json"
 ```
 
 Run the loader on the matching demo host. It defaults to the local demo. Set ANALYTICS_DB_CONTAINER=stoke-public-db-1 for the public demo. HAPI checks page references. For a smaller demo, filter the metadata to that demo's inventory first. Rerun with a fresh index as retrieval progresses. Supply the last successfully loaded index as the optional fourth argument to revision-index.cjs to keep existing batch offsets stable when the crawler resumes in a different order. Save the new output separately until the load succeeds. Existing List entries must match in order. The loader only appends and refuses to shrink a batch. The next analytics build picks up those Lists. The private downloader never writes to the site.
+
+## Measure what is missing
+
+Run `bun scripts/history-coverage.ts "$work/pages.json" "$work/private.db"` while the reader runs. It reads a consistent SQLite snapshot and reports aggregate counts. Earlier versions exclude the current page. Pending versions have no recorded outcome. Only pages where every earlier ordinal was attempted enter the page classifications.
+
+On December 13, among the first 1,235 completely checked multi-version pages, 793 had every earlier version, 425 had no accessible earlier versions, and 17 lacked only the earliest block of revisions. None had a 404 after an accessible historical version. The reader prioritizes certain spaces and edit dates, so extrapolating this sample to the entire wiki would be unreliable.
+
+For an administrator comparison, select a page in each affected category and compare its version ordinals with a preserved backup, checking migration dates and configured retention. A prefix pattern alone cannot tell us why revisions are inaccessible. Keep any recovered bodies in the private staging area and apply the same public inventory checks before extracting metadata.
