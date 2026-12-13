@@ -3,7 +3,8 @@ const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const origin = "http://127.0.0.1:18879",
-  owner = "u-you";
+  owner = "u-you",
+  reviewer = "sim-ballot-a";
 const id = "thread-" + crypto.randomUUID();
 async function api(path, method = "GET", body, version, who = owner) {
   const u = new URL(path, origin + "/fhir/");
@@ -38,6 +39,9 @@ async function type(p, key, text) {
 (async () => {
   const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", args: ["--no-sandbox"] });
   try {
+    // A missing identity opens the sign-in picker when posting. Check the
+    // clean seed up front so setup failures never look like lost replies.
+    for (const person of [owner, reviewer]) assert.equal((await api("Practitioner/" + person)).id, person);
     const page = JSON.parse(
       execFileSync(
         "bun",
@@ -67,9 +71,10 @@ async function type(p, key, text) {
     const location = origin + "/pages/" + id;
     for (const [p, user] of [
       [a, owner],
-      [b, "u-joshbot"],
+      [b, reviewer],
     ]) {
       p.setDefaultTimeout(9500);
+      await p.route("**/*", (r) => r.request().url().startsWith(origin + "/") ? r.continue() : r.abort());
       await p.addInitScript((user) => localStorage.setItem("stoke.person", user), user);
       p.on("pageerror", (e) => console.error(e.message));
       p.on("response", async (r) => {
@@ -138,7 +143,7 @@ async function type(p, key, text) {
     const log = await comments();
     assert.equal(log.length, 4);
     assert.equal(log.filter((c) => c.inResponseTo?.[0].reference === "Communication/" + root.id).length, 3);
-    assert.equal(log.filter((c) => c.sender.reference === "Practitioner/u-joshbot").length, 2);
+    assert.equal(log.filter((c) => c.sender.reference === "Practitioner/" + reviewer).length, 2);
     await a.goto(url);
     await waitText(a, "Notes");
     await button(a, /^Comments(, \d+)?$/).click();
