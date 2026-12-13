@@ -20,6 +20,10 @@ The median week had 1,788 Jira events affecting 871 distinct issues. The median 
 
 The Confluence count includes page creation, the last visible edit for a revised page, comments and attachment creation. The snapshot omits intermediate saves and pages subsequently deleted. Attachment creation can include automated uploads. It cannot establish attendance, read volumes, draft saves or plug-in check-in traffic. A page created in advance and edited again after the WGM can contribute zero. Never add the two systems' author counts to estimate attendance.
 
+The busiest 90-minute window in each week had observable wiki activity in **10–14 distinct spaces**. The busiest fixed 15-minute Jira interval had **9–12 distinct authors**. These are separate maxima. Quiet readers, group meetings without a save, and parallel sessions in one space are invisible. Conversely, an active space may have no one at the meeting.
+
+One account generated 216 of 216 events in Rotterdam’s busiest minute and 48 of 48 in Pittsburgh’s. Simulate bulk operations separately from the arrival of people at a new session. The seven peak five-minute Jira totals were 38, 51, 50, 59, 52, 319 and 41 in chronological order.
+
 ## Model for a quarter change
 
 - In session, 100–200 active readers making a navigation every 15–25 seconds at 2.5 FHIR reads per navigation gives **10–33 reads/s**. The 2.5 comes from the tested mix, with overhead for bootstraps, searches and comments.
@@ -45,4 +49,65 @@ Zero failed requests or journeys in these stages. The later stage reused search 
 
 Six separate fresh Chromium contexts during the 32-reader stage opened the FHIR-I tree in 916–1,437 ms, opened its first page in 167–301 ms and measured 19–46 ms per search keystroke through two animation frames. Three were 390 pixels wide and three were 1366. No overflow or uncaught errors were detected. The browser probe deliberately excludes subscriptions and writes.
 
-These results support the normal browsing estimate. A full quarter-change test still needs synchronized arrivals, attendance writes, subscription traffic, different group sizes, co-editing and a cold cache. The 200 reads/s planning target has not been established as capacity.
+These results support the normal browsing estimate. The attendance and editing tests below isolate two distinct parts of the meeting. A cold start with both happening simultaneously remains untested.
+
+### Quarter change with browsing and attendance
+
+In a separate one-minute run on build `a1376b1`, 300 tabs watched 20 rolls. The driver sent five self-check-ins per second while attempting 50 navigation journeys per second. All 300 records were verified, all 4,500 notifications arrived and all 300 tabs saw their complete roll. There were 7,315 browsing requests and 4,485 roll refreshes in about 60 seconds, or roughly 195 reads/s including drain time. The driver skipped 75 of 3,000 planned journey starts when busy. No completed journey failed.
+
+**The tail was slow.** Median check-in time was 22 ms, p95 was 3.37 s. First visibility on a viewer's roll took 631 ms at median and 5.17 s at p95. Browsing HTTP p95 was 1.11 s. This is a stress result, insufficient to claim comfortable capacity at 200 reads/s. The proxy saw up to 118 concurrent upstream requests. Cache warmth, the shared generator CPU and VM scheduling may affect the result. The two-VM attempts lost the relay, so these figures use loopback.
+
+## In-session minutes and issue work
+
+Josh's scenario uses 20 work groups. For each group, 2–3 people take minutes and 20 others follow the same draft in edit mode. That makes 440–460 concurrent tabs. Each group considers 100 candidates per hour and resolves 10. One person screens all 100. Everyone in the room opens each issue discussed, including every issue put to a vote. Count the screener once. The number discussed is unknown.
+
+| Issues discussed per group per hour | Issue views per hour across 20 groups | Mean views/s |
+| ---: | ---: | ---: |
+| 10 (only voted items) | 6,300 | 1.75 |
+| 30 (illustrative) | 14,900 | 4.14 |
+| 100 (stress test) | 45,000 | 12.50 |
+
+For 450 tabs, views/hour = 2,000 + 430 × issues discussed per group. Each room generates a burst of 22–23 views over 1.2 seconds when a link is shared. The 200 resolution votes per hour are included in those discussions. A view means opening an existing issue with its comments and attachments. The test also queries filtered lists. Each decision uses two workflow forms, proposal and resolution with vote, and checks the saved state and version. Fixture creation is outside the timed interval.
+
+For comparison, count FHIR changelog entries going from Submitted, Triaged or Waiting for Input to either resolved state. In chronological order the seven peak rolling hours had 26, 21, 27, 19, 55, 31 and 25 such transitions. Weekly totals were 163, 193, 256, 189, 283, 185 and 218. These count recorded transitions, which can lag the meeting and exclude outcomes such as deferral. A 200/hour stress rate is 3.6 times the largest observed hourly count. Issue views are an assumption throughout.
+
+[Run the mixed session](load-driver.md#weeklong-minutes-with-issue-work) for 72 seconds. Ten groups have two writers and ten have three. Each of 50 writers appends one five-character batch and moves their cursor every second. Each of the 400 followers sends awareness every five seconds. That produces about 180 incoming messages/s plus two draft checkpoints per second. The server sends a copy to every tab watching that draft. Excluding echoes, each second carries 1,080 typing deliveries and about 2,800 awareness deliveries. The latter are cursor and presence updates.
+
+Each synthetic draft has 48,344 characters. In the eligible export, a title containing WGM or working group meeting and a reference to minutes, plus mentions of Monday and Thursday, identified 206 candidate pages. Median plain-text length was 6,084 characters, p90 was 35,083 and p95 was 48,057. This is a rough size comparison, since the test uses Markdown.
+
+### Baseline with one person opening each issue
+
+Build `a1376b1`, December 13 UTC. The 72-second session used 450 independent Yjs documents and streams on the same VM as Stoke, HAPI and PostgreSQL. There were 20 shared drafts and 70 distinct simulated editing accounts, with separate sessions for followers across rooms. All 20 drafts converged, matched the subsequent FHIR reads and left the corresponding published versions unchanged. All 40 views and four workflow decisions completed. No session errors were recorded.
+
+| Operation | Count | Median | p95 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Join message | 450 | 17 ms | 34 ms | 49 ms |
+| Send typing batch | 3,600 | 2 ms | 7 ms | 79 ms |
+| Apply typing batch on a peer | 77,760 | 2 ms | 8 ms | 76 ms |
+| Checkpoint and announce | 140 | 53 ms | 138 ms | 200 ms |
+| Filtered issue list | 20 | 126 ms | 168 ms | 211 ms |
+| Issue detail only | 40 | 9 ms | 36 ms | 58 ms |
+
+The four resolve POSTs took 46 ms at median and 64 ms at maximum. Form population, proposal and verification are separate requests. Over 71 seconds of overlap the VM averaged 36.7% CPU work and 2% steal. Minimum available memory was 796 MiB. The 12,924 live messages in this interval incurred zero HAPI calls according to the proxy route counters.
+
+A previous attempt from the generator VM reached 450 subscriptions but lost the SSH forward under traffic. Peer delays reached seconds on that path. Running locally removes that relay and includes the generator's CPU use. Neither run estimates phone rendering time, remote network latency or hour-long stability. Repeated full-state reconnects during testing also exposed overcounting against the server's shared document budget. The fix accounts for missing Yjs changes on reconnect. Regression tests cover unchanged reconnects and actual exhaustion separately.
+
+### Every participant opens every issue
+
+All three runs verified 20 saved drafts, all 77,760 expected typing deliveries and four recorded resolutions, with no reported errors. With 450 tabs in 20 rooms, sharing links multiplied the 40 issue opens to 900. The protocol driver made three reads per view. **The fresh proxy needed just 120 HAPI calls for 2,700 reads.** Each new issue cost one upstream search apiece for the issue, comments and attachments. The other reads produced 2,579 cache hits and one request that joined a pending lookup. The previously used proxy needed 12 HAPI calls and served 2,688 hits. This reuse depends on participants requesting the same data at nearly the same time.
+
+All runs here used server `a1376b1` and the workload in `86acda5` on December 13 UTC. Each ran on loopback for 72 seconds. “Fresh” means only the Bun proxy restarted. HAPI and PostgreSQL stayed running.
+
+| Operation | Count per run | Used proxy | Fresh proxy | Fresh proxy plus wiki browsing |
+| --- | ---: | ---: | ---: | ---: |
+| Apply typing batch on a peer, p95 | 77,760 | 12 ms | 9 ms | 7 ms |
+| Checkpoint and announce, p95 | 140 | 926 ms | 190 ms | 219 ms |
+| Filtered issue list, p95 | 20 | 1,283 ms | 468 ms | 274 ms |
+| Issue, comments and attachments together, p95 | 900 | 20 ms | 17 ms | 14 ms |
+| Slowest resolve POST | 4 | 1,286 ms | 83 ms | 240 ms |
+
+Some operations stalled together even with a warm cache. During one second of the first run, 13 Composition writes averaged 904 ms, including 881 ms attributed to HAPI. A workflow transition took 1,282 ms, including 1,245 ms upstream. The VM observer recorded 27 concurrent upstream calls at that sample. The proxy served only one of 20 filtered lists from cache over this run. The data supports investigating short periods of contention around saves and searches. It cannot establish the cause of the stall or a repeatable effect of cache warmth.
+
+In the final run, 45 of the 450 participants also looked for wiki pages. They opened 180 pages, 133 distinct. The p95 was 10 ms for loading and locally filtering an outline, 113 ms for the first four parallel palette searches and 30 ms for fetching a page with comments and attachments. The slowest palette search took 523 ms. Of the 360 component searches, 177 hit the cache. All 90 searches restricted to the current author went upstream. The driver used 14 terms and skipped full-text fallback, debounce, macro expansion and rendering.
+
+Over a 71-second interval starting with the first observer sample showing a filtered issue list, the wiki run averaged 39.0% CPU work and 1.7% steal. Minimum available memory was 696 MiB. Of 1,088 HAPI calls during that interval, zero were attributable to the 12,920 live message POSTs. During initial setup, live message POSTs incurred 70 upstream calls. The two runs without wiki browsing averaged 40.5% and 37.9% CPU work over comparable intervals. The short runs establish that the workloads completed together. Sustained load, remote browsers, more varied search terms and overlapping check-ins still need measurement.
