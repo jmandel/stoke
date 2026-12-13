@@ -37,6 +37,46 @@ const triageCheck: Check = (r) =>
   search("Task", true)(r) &&
   r.total >= rows(r).length &&
   rows(r).every((x) => fhirKey(x) && x.businessStatus?.coding?.some((c: Resource) => c.code === "triaged"));
+export const states = [
+  "triaged",
+  "submitted",
+  "waiting-for-input",
+  "resolved-change-required",
+  "resolved-no-change",
+  "applied",
+  "published",
+  "deferred",
+  "duplicate",
+];
+const terms =
+  "minutes 2026 resource patient encounter observation medication search profile extensions operation definition value coding terminology questionnaire implementation guide version publication ballot normative agenda work group document plan project request connectathon track example status update mapping code reference bundle review report resolution proposal elements cardinality family history workflow data validation test".split(
+    " ",
+  );
+export function filterPage(i: number, sizes: number[]) {
+  const stateIndex = i % sizes.length;
+  const round = Math.floor(i / sizes.length);
+  const order = round % 2 ? "modified,_id" : "-modified,_id";
+  const offset = 50 * (Math.floor(round / 2) % Math.min(8, Math.ceil(sizes[stateIndex] / 50)));
+  return { stateIndex, order, offset };
+}
+export function validPage(b: Resource, state: string, offset: number, total: number, order: string) {
+  if (!search("Task", true)(b) || b.total !== total || rows(b).length !== Math.min(50, total - offset)) return false;
+  const tasks = rows(b);
+  if (new Set(tasks.map((t) => t.id)).size !== tasks.length) return false;
+  return tasks.every((t, i) => {
+    const time = Date.parse(t.lastModified);
+    if (
+      !t.id ||
+      !Number.isFinite(time) ||
+      !fhirKey(t) ||
+      !t.businessStatus?.coding?.some((c: Resource) => c.code === state)
+    )
+      return false;
+    if (!i) return true;
+    const previous = Date.parse(tasks[i - 1].lastModified);
+    return order.startsWith("-") ? time <= previous : time >= previous;
+  });
+}
 const out = (o: Resource) => console.log(JSON.stringify({ at: new Date().toISOString(), ...o }));
 
 function cpu(): Cpu {
@@ -94,8 +134,8 @@ function byName(samples: Sample[]) {
 }
 class Miss extends Error {}
 export function endpoint(mode: string, host: string) {
-  if (mode === "rehearsal") return "http://127.0.0.1:18879/fhir/";
-  if (host === "stoke-loadgen" && ["probe", "smoke", "ramp", "scale"].includes(mode))
+  if (mode === "rehearsal" || mode === "broad-rehearsal") return "http://127.0.0.1:18879/fhir/";
+  if (host === "stoke-loadgen" && ["probe", "smoke", "ramp", "scale", "broad"].includes(mode))
     return "http://127.0.0.1:18799/fhir/";
   throw Error("Use rehearsal locally. Remote probe, smoke, ramp and scale require stoke-loadgen and its test relay.");
 }
@@ -103,6 +143,7 @@ async function main() {
   const [mode, ...extra] = process.argv.slice(2);
   if (extra.length) throw Error("Expected exactly one profile");
   const origin = endpoint(mode, hostname());
+  const broad = mode === "broad" || mode === "broad-rehearsal";
   const req: Sample[] = [],
     visits: Sample[] = [];
   async function get(name: string, path: string, check: Check): Promise<Resource> {
@@ -147,6 +188,24 @@ async function main() {
   if (!rows(trackers).some((r) => r.id === "tracker-fhir") || !targetSpaces.length) throw new Miss("seed-missing");
   const tasks = await get("triage", triaged, triageCheck);
   const keys = rows(tasks).map(fhirKey);
+  const sizes: number[] = [];
+  if (broad) {
+    keys.length = 0;
+    for (const state of states) {
+      const matches = await get(
+        "discover",
+        triaged.replace("|triaged", "|" + state).replace("_count=50", "_count=200") +
+          "&_elements=identifier,businessStatus,lastModified",
+        (r) =>
+          search("Task", true)(r) &&
+          r.total >= rows(r).length &&
+          rows(r).every((t) => fhirKey(t) && t.businessStatus?.coding?.some((c: Resource) => c.code === state)),
+      );
+      sizes.push(matches.total);
+      keys.push(...rows(matches).map(fhirKey));
+    }
+    if (new Set(keys).size !== keys.length) throw new Miss("overlapping-states");
+  }
   const pages: { space: string; id: string }[] = [];
   const outline = (id: string) => get("outline", "Group/" + id + "/$outline", byType("title"));
   for (const space of targetSpaces) {
@@ -154,7 +213,7 @@ async function main() {
     const candidates = list
       .filter((x) => !x.template && /^cf-\d+$/.test(x.id))
       .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
-    for (const r of candidates.slice(0, 50)) pages.push({ space, id: r.id });
+    for (const r of candidates.slice(0, broad ? undefined : 50)) pages.push({ space, id: r.id });
   }
   if (!pages.length) throw new Miss("pages-missing");
   out({
@@ -181,6 +240,7 @@ async function main() {
         search("DocumentReference"),
       ),
     );
+  const seen = new Map<string, Set<number>>();
   const jobs = {
     boot: () =>
       parallel(
@@ -209,9 +269,21 @@ async function main() {
       );
       await related("Task/" + rows(hit)[0].id);
     },
-    triage: () => get("triage", triaged, triageCheck),
+    triage: (i: number) => {
+      if (!broad) return get("triage", triaged, triageCheck);
+      const { stateIndex, offset, order } = filterPage(i, sizes);
+      const state = states[stateIndex];
+      return get(
+        "list",
+        triaged
+          .replace("|triaged", "|" + state)
+          .replace("-modified,_id", order)
+          .replace("_offset=0", "_offset=" + offset),
+        (r) => validPage(r, state, offset, sizes[stateIndex], order),
+      );
+    },
     find: (i: number) => {
-      const term = ["minutes", "2026", "infrastructure", "2025", "FHIR"][i % 5];
+      const term = broad ? terms[i % terms.length] : ["minutes", "2026", "infrastructure", "2025", "FHIR"][i % 5];
       return parallel(
         get(
           "issueSuggestions",
@@ -252,10 +324,27 @@ async function main() {
     "triage",
     "find",
   ];
+  const next = { boot: 0, tree: 0, page: 0, issue: 0, find: 0, triage: 0 };
   async function visit(name: Job, i: number) {
     const t = performance.now();
     let error: string | undefined;
     try {
+      if (broad) {
+        const stride = { page: 337, issue: 107, find: 17, triage: 1, tree: 1, boot: 1 }[name];
+        const n = next[name]++ * stride;
+        const lengths = {
+          issue: keys.length,
+          page: pages.length,
+          tree: targetSpaces.length,
+          find: terms.length,
+          boot: 1,
+        };
+        const index = name === "triage" ? n : n % lengths[name];
+        const visited = seen.get(name) ?? new Set<number>();
+        visited.add(index);
+        seen.set(name, visited);
+        i = index;
+      }
       await jobs[name](i);
     } catch (e) {
       if (!(e instanceof Miss)) throw e;
@@ -265,6 +354,7 @@ async function main() {
   }
   async function stage(users: number, seconds: number) {
     visits.length = req.length = 0;
+    seen.clear();
     let t = performance.now(),
       lastCPU = cpu(),
       lastReq = 0,
@@ -318,25 +408,33 @@ async function main() {
       http: summary(req),
       journeys: summary(visits),
       routes: byName(req),
+      ...(broad && {
+        distinct: Object.fromEntries([...seen].filter(([k]) => k !== "triage").map(([k, v]) => [k, v.size])),
+      }),
       jobs: byName(visits),
     });
     if (stop || visits.some((v) => v.error)) throw new Miss("failed-journeys");
   }
   await stage(0, 0);
   const stages =
-    mode === "ramp"
+    mode === "broad"
       ? [
-          [1, 20],
-          [4, 40],
-          [8, 45],
+          [8, 30],
+          [32, 60],
         ]
-      : mode === "scale"
+      : mode === "ramp"
         ? [
+            [1, 20],
+            [4, 40],
             [8, 45],
-            [16, 60],
-            [32, 60],
           ]
-        : [];
+        : mode === "scale"
+          ? [
+              [8, 45],
+              [16, 60],
+              [32, 60],
+            ]
+          : [];
   for (const [users, duration] of stages) await stage(users, duration);
 }
 if (import.meta.main)

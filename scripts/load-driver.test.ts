@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { endpoint, summary, appDuration } from "./load-driver";
+import { endpoint, summary, appDuration, filterPage, validPage } from "./load-driver";
 
 test("only the read-only rehearsal profile is available away from stoke-loadgen", () => {
   expect(endpoint("rehearsal", "development")).toBe("http://127.0.0.1:18879/fhir/");
-  for (const mode of ["probe", "smoke", "ramp", "scale"]) {
+  for (const mode of ["probe", "smoke", "ramp", "scale", "broad"]) {
     expect(() => endpoint(mode, "development")).toThrow();
     expect(endpoint(mode, "stoke-loadgen")).toBe("http://127.0.0.1:18799/fhir/");
   }
@@ -36,4 +36,31 @@ test("app timing keeps submillisecond precision and excludes missing or failed r
   const r = { name: "read", bytes: 12, ms: 130 };
   const result = summary([{ ...r, appMs: 1.5 }, { ...r, appMs: 2.1 }, { ...r, appMs: 17, error: "validation" }, r]);
   expect(result.appMs).toEqual({ count: 2, p50: 1.5, p95: 2.1, p99: 2.1, max: 2.1 });
+});
+
+test("broad profile alternates sort directions and bounds offsets to each state's last page", () => {
+  const pages = Array.from({ length: 40 }, (_, i) => filterPage(i, [17, 51, 750]));
+  expect(pages[0]).toEqual({ stateIndex: 0, order: "-modified,_id", offset: 0 });
+  expect(pages[3]).toEqual({ stateIndex: 0, order: "modified,_id", offset: 0 });
+  expect(pages[7].offset).toBe(50);
+  expect(pages[13].offset).toBe(0);
+  expect(pages.every((x) => x.offset < [17, 51, 750][x.stateIndex] && x.offset <= 350)).toBe(true);
+});
+
+test("broad profile rejects wrong counts, states, sort order and repeated rows", () => {
+  const entry = [1, 2].map((n) => ({
+    resource: {
+      resourceType: "Task",
+      id: String(n),
+      identifier: [{ value: "FHIR-" + n }],
+      businessStatus: { coding: [{ code: "triaged" }] },
+      lastModified: "2026-01-0" + n,
+    },
+  }));
+  const b = { resourceType: "Bundle", type: "searchset", total: 52, entry };
+  expect(validPage(b, "triaged", 50, 52, "modified,_id")).toBe(true);
+  expect(validPage(b, "triaged", 50, 51, "modified,_id")).toBe(false);
+  expect(validPage(b, "applied", 50, 52, "modified,_id")).toBe(false);
+  expect(validPage(b, "triaged", 50, 52, "-modified,_id")).toBe(false);
+  expect(validPage({ ...b, entry: [entry[0], entry[0]] }, "triaged", 50, 52, "modified,_id")).toBe(false);
 });
