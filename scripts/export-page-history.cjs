@@ -88,7 +88,11 @@ run().catch((e) => {
   console.error(
     "Paused",
     e.name,
-    /^(Unexpected|Invalid manifest|Low disk|Sign-in required)/.test(e.message) ? e.message : "Check session or network"
+    /^(Unexpected|Invalid manifest|Low disk|Sign-in required)/.test(e.message)
+      ? e.message
+      : e.message.match(
+          /Execution context was destroyed|Failed to fetch|closed|Timeout|SQLite|locked|Protocol error|Invalid URL/i
+        )?.[0] ?? "Check session or network"
   );
   process.exit(1);
 });
