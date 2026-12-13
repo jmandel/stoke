@@ -1,3 +1,4 @@
+import {browserEngine} from "./src/analytics/browser";
 import { viewEndpoint } from "./src/analytics/counts";
 import {analytics,analyticsRoot,describeAnalytics,publication} from "./src/analytics/server";
 import { rosterId,rosterSpace,rosterFor,termsOf } from "./src/wiki/membership";
@@ -2395,6 +2396,7 @@ const server = Bun.serve({
   development: DEV,
   routes: {
     ...shellRoutes,
+    "/analytics/engine-v1/*": browserEngine,
     "/analytics/view": analyticsRoot && process.env.STOKE_COUNT_VIEWS==="1" ? viewEndpoint(analyticsRoot,UPSTREAM) : () => new Response(null,{status:204}),
     "/analytics/*": req=>analytics(req,requestBase(req)),
     "/fhir": counted(async (req) => gzipped(req, await fhirBaseRoute(req))),

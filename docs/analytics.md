@@ -106,3 +106,34 @@ ORDER BY version DESC
 ```
 
 The underlying R4 List entries contain only page references, version numbers, availability and verified dates. No old text or identities are copied. A missing version has a null date. The snapshot marks the latest version in the source export. A Stoke page can still be based on an earlier import. Source dates and Stoke publication dates remain distinct when they differ. Each recovered version replaces its estimated edit on the activity timeline. The original seed archive is unchanged. The separate page_versions view uses HAPI's own version IDs. Never join those numbers directly to Confluence ordinals.
+
+## Visualize a Parquet snapshot
+
+Open [page editing](https://stoke.exe.xyz/analytics?report=page_editing) and choose **Visualize**. Select a work group in the calendar to update the detail chart. Try brushing a region of the [issues](https://stoke.exe.xyz/analytics?view=issues) scatterplot, or compare the distribution of original version numbers in [page history](https://stoke.exe.xyz/analytics?report=page_history). Historical editing counts depend on which revisions were recovered.
+
+Every published Parquet dataset offers a chart editor. **SQL** operates on the entire selected file in a DuckDB-Wasm worker. Use the table name and columns shown above the editor. One SELECT or WITH statement can return up to 50,000 rows for plotting. Aggregate larger populations in DuckDB. **Vega-Lite** accepts a [Vega-Lite 6 specification](https://vega.github.io/vega-lite/docs/) with `"data": {"name": "stoke"}`. Use transforms, layers, facets, parameters, selections and linked charts. Choose Apply or press Ctrl/⌘ + Enter. For example, on issues use this query
+
+```sql
+SELECT state, issue_type, count(*) AS issues
+FROM issues
+GROUP BY state, issue_type
+```
+
+and this specification
+
+```json
+{
+  "data": {"name": "stoke"},
+  "width": "container",
+  "mark": {"type": "circle", "tooltip": true},
+  "encoding": {
+    "x": {"field": "state", "type": "nominal"},
+    "y": {"field": "issue_type", "type": "nominal"},
+    "size": {"field": "issues", "type": "quantitative"}
+  }
+}
+```
+
+**PNG** captures the current chart. **Spec + data** downloads a portable Vega-Lite file with the query result, including columns the chart may hide, plus SQL and the table name in usermeta.stoke. Check the file before sharing. **Load spec** opens JSON for review. Apply reruns the saved query against the currently open snapshot. Closing the chart discards local edits. The separate server SQL editor can save a query to a Library.
+
+The first visualization downloads the chart runtime and selected Parquet file. The proxy fetches and verifies a pinned Parquet extension from DuckDB on first use. After loading, interactions stay in the tab. The chart frame uses an interpreted expression runtime and blocks external data URLs. Memory and rendering capacity depend on the device. The chart editor converts SQL integers and decimals to JavaScript numbers, so use Parquet for exact high-precision work.

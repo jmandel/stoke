@@ -1,3 +1,4 @@
+import {ChartBuilder} from "./ChartBuilder";
 import { reportLibrary, savedSql, sqlProfile } from "../src/analytics/library";
 import { all, write } from "./api";
 import { identify, go } from "./workspace";
@@ -390,6 +391,7 @@ function Workbench({
             <ArrowDownToLine size={14} />
             Parquet · {size(subject.bytes)}
           </a>
+          <ChartBuilder key={subject.parquet} dataset={subject}/>
         </div>
       )}
       {view && schema && (
