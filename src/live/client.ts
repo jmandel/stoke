@@ -2,7 +2,7 @@
 //
 // What the page shows is registered with watchSpace(key) / watchObject("Task/x") /
 // watchPresence("space:KEY" | "subject:Task/x") / watchDoc("Composition/<page id>-draft"); the
-// client keeps at most five stored Subscriptions for the tab (sse channel, end ~15 min, renewed by
+// client keeps at most five Subscriptions in proxy memory for the tab (sse channel, end ~15 min, renewed by
 // the proxy while the stream is connected):
 //   - space-activity with space=<the spaces watched>
 //   - object-activity with focus=<the objects watched>

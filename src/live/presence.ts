@@ -1,4 +1,4 @@
-// Presence messages (docs/live-events-design.md, "Presence"): who is viewing or editing what.
+// Presence messages (docs/realtime-design.md, "Presence"): who is viewing or editing what.
 // Shared by the proxy (src/live/server/presence.ts), the browser (src/live/presenceClient.ts),
 // scripts/conformance.ts (the CodeSystem) and the agent guide.
 //

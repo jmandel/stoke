@@ -1,4 +1,4 @@
-// Stored Subscriptions (docs/realtime-design.md, "2. Subscriptions"; docs/security-model.md,
+// Subscription lifecycle (docs/realtime-design.md, "2. Subscriptions"; docs/security-model.md,
 // "Subscriptions"). Every Subscription is created, changed and deleted only
 // through the proxy, one at a time (POST Subscription, PUT/DELETE Subscription/<id>). The rules:
 //
@@ -42,7 +42,7 @@ export const MAX_PER_OWNER = 40;
 // Without an account there is nothing to count against but the client address, and a whole venue can
 // share one (NAT). Tab Subscriptions are in memory (~2 kB each) and a refused tab polls instead, which
 // costs more, so the per-address cap is only a fairness bound: no one address can take more than half
-// of MAX_ANON_TOTAL, which bounds memory (docs/security-model.md, 5b). ANON_SUBSCRIPTIONS_PER_ADDRESS overrides.
+// of MAX_ANON_TOTAL, which bounds memory (docs/realtime-design.md, Delivery limits). ANON_SUBSCRIPTIONS_PER_ADDRESS overrides.
 export const MAX_ANON = Number(process.env.ANON_SUBSCRIPTIONS_PER_ADDRESS || 1500);
 export const MAX_ANON_TOTAL = 3000;
 export const END_TAB = 15 * 60_000;

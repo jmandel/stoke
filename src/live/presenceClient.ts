@@ -1,4 +1,4 @@
-// Presence in the browser (docs/live-events-design.md, "Presence"): what this tab tells others,
+// Presence in the browser (docs/realtime-design.md, "Presence"): what this tab tells others,
 // and who else is here.
 //
 // Sending: pages say what they show with useHere(subject, space) (the most recently mounted one

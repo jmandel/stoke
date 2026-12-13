@@ -31,14 +31,11 @@ The [deployment configuration](../deploy/docker-compose.yml) keeps Postgres inte
 
 **Treat the entire demo as public, including drafts and history.** A person can pick another account. A recorded actor tells us which identity was used. It cannot prove who was at the keyboard.
 
-1. **Identity.** `principal` resolves trusted import credentials, agent bearer tokens, signed GitHub sessions or the demo's `X-Stoke-Acting-As` header. Otherwise the caller is anonymous. Invalid credentials fail. Enabling GitHub still leaves the picked-account path available.
-2. **Scope.** An [agent token](../src/agent/server.ts) acts for a Practitioner, with a Device identifying the agent. Scope further limits writes. A space-scoped token still has public read access. Agent updates to existing resources require a version precondition.
-3. **Resource rules.** The ordinary write path in [server.ts](../server.ts) checks the current resource and proposed result against `RULES`. Unsupported writes fail. Patches and restores pass through guarded replacement checks. A comment edit can depend on authorship. A completed public form permits anonymous submission.
-4. **Process rules.** A workflow can require a signed-in participant, member or lead. For issue transitions the relevant membership comes from the responsible space's Group. A meeting roster, attendance, ballot registration and tracker selection each answer different questions. The demo seed relaxes member requirements on imported workflows where verified rosters are unavailable.
+Bun resolves an identity, checks any delegated token scope, then evaluates the requested change against the current resource and its process rules. GitHub sign-in leaves the demo picker available. Token scopes limit writes and subscriptions. Reads, shared caches and downloadable snapshots assume public data.
 
-Trusted replay can supply historical actors and times and bypass selected role and answer checks. Seeds, account maintenance and token administration can also write directly to HAPI. A direct write bypasses application policy. Later detection of the version cannot retroactively validate it.
+For instance, a workflow can require membership in the issue's responsible space. The demo opens some imported actions to signed-in participants. A meeting roll or ballot registration cannot establish workflow membership.
 
-For private use, require verified identities, restrict administration of membership and workflows, and enforce visibility across direct reads, searches, linked resources, history, attachments, caches, subscriptions and exports. Shared read caches and downloadable snapshots currently assume public data. See the [permission reference](security-model.md).
+Trusted replay can supply historical actors and times and bypass selected checks. Bulk seeds and account maintenance can also write directly to HAPI. Later detection of a version cannot retroactively validate it. See [permissions and attribution](security-model.md) for the rules, exceptions and prerequisites for private use.
 
 ## Follow a disposition from form to commit
 
@@ -82,23 +79,17 @@ Run `node scripts/check-submission.cjs` with playwright-core available on NODE_P
 
 ## How clients stay current
 
-After a successful transaction Bun uses the same change list to invalidate [cached reads](../src/readCache.ts), update derived views and [route notifications](../src/live/server/index.ts). The [history backstop](../src/live/server/backstop.ts) polls HAPI every four seconds with a five-second overlap, deduplicates resource versions and gives the normal commit path a poll to claim them. It picks up eligible out-of-band changes. Large imports can outrun it. Rebuild derived views after a reset.
+Bun uses the same committed changes to invalidate [cached reads](../src/readCache.ts), update derived views and notify clients. A history poll picks up eligible out-of-band changes. Browser tabs use temporary Subscriptions in Bun memory. Agent and webhook registrations persist in HAPI.
 
-| Listener | Registration | Delivery and recovery |
-| --- | --- | --- |
-| Browser tab | Non-token SSE Subscriptions in Bun memory | One multiplexed HTTP stream. Recreate missing registrations after restart. |
-| Agent using a token | Subscription persisted in HAPI | Reconnect to the stream and reconcile any gap. |
-| HTTPS webhook | Subscription persisted in HAPI | Bun performs handshake, delivery, retries and suspension after repeated failures. |
-
-The [tab client](../src/live/client.ts) changes up to five filters as the user navigates between spaces, objects, resource kinds, presence and documents. It opens `GET /fhir/$stream?subscription=id1,id2`. Server-sent events carry R4 backport notification Bundles, heartbeats and separate presence and document frames. A list can schedule a refresh while an open issue watches its own changes. [Client reads](../client/useData.ts) discard obsolete requests.
-
-On reconnect, `Last-Event-ID` requests replay. IDs are global, so a jump between numbers is normal. The [replay buffer](../src/live/server/bus.ts) holds at most ten minutes, 5,000 events or 32 MiB, whichever limit comes first. On an explicit gap, reread authoritative state. Persisting a Subscription preserves the registration. It provides no durable queue or exactly-once delivery.
+A tab receives server-sent events over one HTTP connection. A notification can trigger a fresh read while the user's input and focus stay local. Replay is bounded. After a gap, the client must reconcile with saved data.
 
 ## What happens while two people type?
 
 1. The [editor](../client/wiki/Studio.tsx) joins a shared draft through `POST /fhir/$process-message`. Bun checks draft write permission. [Document sessions](../src/live/server/docs.ts) exchange Yjs updates to Markdown and title. Awareness carries cursors. [Presence](../src/live/server/presence.ts) expires when clients stop renewing it.
 2. Editors see changes through the stream before HAPI sees a new version. The [elected editor](../src/wiki/coedit.ts) checkpoints the shared text to preliminary `Composition/{id}-draft` with `If-Match`. After a restart clients rejoin from the saved draft and reconcile available local changes. Uncheckpointed edits can be lost if every copy disappears.
 3. `Composition/{id}/$publish` checks the draft version and optionally the caller's published-page version. It writes a new published Composition version, credits contributors from draft Provenance and keeps the shared draft open. See [editor recovery](editor-recovery.md).
+
+See [live synchronization](realtime-design.md) for the wire protocol, subscription lifecycle and recovery after a disconnect.
 
 ## Operating boundaries
 

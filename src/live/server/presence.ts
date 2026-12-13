@@ -1,4 +1,4 @@
-// Presence on the proxy (docs/live-events-design.md, "Presence"; docs/security-model.md,
+// Presence on the proxy (docs/realtime-design.md, "Presence"; docs/security-model.md,
 // "Presence"): POST /fhir/$process-message with a presence message Bundle (src/live/presence.ts).
 //
 //  - Never stored: nothing goes to HAPI. The message is checked, stamped, fanned out on the bus
