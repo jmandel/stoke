@@ -45,6 +45,11 @@ const published = {
     EXT_PAGE.draftOf
   )}.empty() and type.coding.where(system='${CS_WIKI}' and (code='wiki-page' or code='wiki-template')).exists() and category.coding.where(system='${CS_WIKI}' and code='archived').empty()`,
 };
+// The importer writes a single bounded leading comment. Emit only fixed
+// categories from it. Never export the original hint, author or page text.
+const hint = `section.first().extension('${EXT_PAGE.markdown}').value.first().substring(0,1500)`;
+const prefix = "^<!-- Ported from Confluence [^>]*[.] Port: ";
+const mark = (pattern: string) => `${hint}.matches('${prefix}${pattern}')`;
 const completed = "(status='completed' or status='amended')";
 const links = { forEach: ext(EXT.link), child: { relation: value("type"), target: ref("target") } };
 const basic = (system: string) => ({ resource: "Basic", where: identifier(system) + ".exists()" });
@@ -149,6 +154,20 @@ export const views: View[] = [
       meeting_date: "event.first().period.start",
       meeting_zone: value(EXT_PAGE.meetingZone),
       track_event: ref(TRACK_EVENT),
+    },
+  },
+  {
+    name: "page_imports",
+    title: "Confluence import quality",
+    ...published,
+    description: "One currently published Confluence page retaining its conversion note. Grades describe original conversion, not later edits. Flags cover visible notes only. The importer caps long notes, so flagged counts are lower bounds.",
+    where: `${published.where} and id.startsWith('cf-') and ${mark("(exact|approximate|lossy|dropped)")} `.trim(),
+    columns: {
+      page_id: "id",
+      grade: `iif(${mark("exact")}, 'exact', iif(${mark("approximate")}, 'approximate', iif(${mark("lossy")}, 'lossy', 'dropped')))`,
+      linked_image: mark("[^>]*image:link-only"),
+      missing_media: mark("[^>]*(image:missing|attachment:missing|image:unknown-source)"),
+      jira_fallback: mark("[^>]*macro:jira-query( ×[0-9]+)? [(]lossy[)]"),
     },
   },
   {

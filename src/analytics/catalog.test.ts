@@ -217,3 +217,11 @@ test("Meeting fields expose presence and a date without people or prose",()=>{
  expect(JSON.stringify(row)).not.toContain("private words");
  expect(rows("issues",{...task,extension:[]})[0].in_person_requested).toBe("false");
 });
+
+test("Conversion quality exports fixed flags from the opening note only", () => {
+ const page=(md:string)=>pageComposition({id:"cf-123",space:"wg",title:"test",sections:[{markdown:md}]});
+ const hint="<!-- Ported from Confluence https://example.org (version 8, last edited by sample on 2025-02-04). Port: lossy: image:link-only ×2 (lossy); macro:jira-query ×4 (lossy) -->";
+ expect(rows("page_imports",page(hint+"\n\nimage:missing"))).toEqual([{page_id:"cf-123",grade:"lossy",linked_image:"true",missing_media:"false",jira_fallback:"true"}]);
+ expect(rows("page_imports",page("No hint\n"+hint))).toEqual([]);
+ expect(rows("page_imports",page(hint.replace("×4 (lossy)","(approximate)")))[0].jira_fallback).toBe("false");
+});

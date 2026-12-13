@@ -13,6 +13,7 @@ const domains: Record<string, string[]> = {
   "Pages and publishing": [
     "pages",
     "page_versions",
+    "page_imports",
     "source_revisions",
     "page_actions",
     "page_properties",
@@ -71,6 +72,7 @@ for (const t of [
   "page_actions",
   "page_properties",
   "page_versions",
+    "page_imports",
   "attendance_snapshots",
 ])
   related(t, "pages", "page_id");
@@ -128,6 +130,7 @@ const dimensions: Record<string, string> = {
   issue_fields: "field_key",
   submitted_pages: "page",
   page_versions: "page_id",
+  page_imports:"grade, linked_image, jira_fallback",
   track_leads: "event",
   track_participation: "track",
   forms: "status, role",
