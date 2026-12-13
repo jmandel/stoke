@@ -14,6 +14,7 @@ import { PIN } from "../src/preferenceModel";
 import { TRACK_EVENT, TRACK_LEAD, CAT_EXT_GROUP, CS_SPACE_KIND } from "../src/connectathon/model";
 import { CAT_EXT } from "../src/connectathon/questionnaires";
 import { EXT_FORM } from "../src/forms/model";
+import { selectors } from "../src/wiki/threads";
 import { CS_WIKI, EXT_PAGE, SECTION_CODES } from "../src/wiki/model";
 import { ISSUE_FIELDS } from "../src/forms/extract";
 import { AGENT_TOKEN_KIND, AUTH_METHODS, CS_AUTH_METHOD, CS_DEVICE_TYPE, EXT_AGENT, EXT_AUTH_METHOD } from "../src/agent/model";
@@ -25,6 +26,7 @@ import { EXT_PROP, PROP_TYPES } from "../src/blocks/properties";
 import { EXT_ACTION } from "../src/blocks/checklist";
 import { EXT_MENTION } from "../src/blocks/model";
 
+const wikiOnly = process.argv.includes("--wiki-only");
 const workflowsOnly = process.argv.includes("--workflows-only");
 const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
 /** The issue fields a form's answers can fill (form-creates-issue, field.target). */
@@ -122,6 +124,9 @@ const codeSystems = [
     { code: "participation", display: "Participation", definition: "A track's sign-up form: one response per participating system; only its author may change it. Its choices are the roles and scenarios on the track page, and the proxy rewrites it when that page is published." },
   ]),
   codeSystem(CS_WIKI, "Wiki page codes", "Codes for wiki pages (Composition): the page type (Composition.type), the home-page category (Composition.category) and the coded sections (Composition.section.code).", [
+    { code: "thread-resolved", display: "Resolved", definition: "A resolution reply or a comment already resolved when imported." },
+    { code: "thread-reopened", display: "Reopened", definition: "A reply reopening a thread." },
+    { code: "thread-unplaced", display: "Detached at source", definition: "The source comment had already lost its passage." },
     { code: "archived", display: "Archived", definition: "Composition.category for a published page in an archived branch." },
     { code: "wiki-page", display: "Wiki page", definition: "Composition.type: a page in a space (subject = the space Group)." },
     { code: "wiki-template", display: "Wiki page template", definition: "Composition.type: a page that new pages in the space start from (a copy; the new page's from-template names the version)." },
@@ -141,7 +146,7 @@ const codeSystems = [
 // Labels are free text that people type, so this code system is a fragment: it lists
 // the labels in use when this script last ran, and any other code is allowed too.
 const labelsInUse = new Set<string>();
-for (let url: string | undefined = workflowsOnly ? undefined : `Task?_elements=extension&_count=1000`; url;) {
+for (let url: string | undefined = workflowsOnly || wikiOnly ? undefined : `Task?_elements=extension&_count=1000`; url;) {
   const b: any = await fhir("GET", url.replace(/^.*?\/fhir\/?/, ""));
   for (const e of b.entry || []) for (const x of e.resource.extension || []) if (x.url === EXT.label && x.valueCoding?.code) labelsInUse.add(x.valueCoding.code);
   url = b.link?.find((l: any) => l.relation === "next")?.url;
@@ -153,7 +158,7 @@ const labelCs = {
 };
 
 // ---- extensions ----
-type Ctx = "Task" | "Basic" | "Group" | "Group.member" | "Practitioner" | "Questionnaire" | "Questionnaire.item" | "QuestionnaireResponse" | "Composition" | "Composition.section" | "Composition.category";
+type Ctx = "Communication" | "Task" | "Basic" | "Group" | "Group.member" | "Practitioner" | "Questionnaire" | "Questionnaire.item" | "QuestionnaireResponse" | "Composition" | "Composition.section" | "Composition.category";
 interface ExtDef { url: string; title: string; description: string; context: Ctx | Ctx[]; max: "1" | "*"; type: string; targets?: string[]; binding?: string }
 const defs: ExtDef[] = [
   { url: EXT.sprint, title: "Sprint", description: "The sprint (a Basic with code sprint) the issue is planned into.", context: "Task", max: "1", type: "Reference", targets: ["Basic"] },
@@ -201,6 +206,11 @@ const defs: ExtDef[] = [
   // wiki pages (src/wiki/model.ts)
   { url: EXT_PAGE.markdown, title: "Section Markdown", description: "The section's text as Markdown, the source the page is edited and rendered from. Composition.section.text is generated from it.", context: "Composition.section", max: "1", type: "markdown" },
   { url: EXT_PAGE.sectionDisplay, title: "Section display", description: "How a page shows the section: `aside` puts it in the page's side column (beside the main column on wide screens, after it on phones), written in Markdown as `## Title {aside}`; the section's title is the heading without the marker. Clients may ignore it and show the section in order.", context: "Composition.section", max: "1", type: "code" },
+  { url: selectors.version, title: "Comment edition", description: "The Composition history URI of the quoted text or a source URI for an imported selection.", context: "Communication", max: "1", type: "uri" },
+  { url: selectors.marker, title: "Marked text", description: "Text inside the source marker at export when the page has changed since the original quote.", context: "Communication", max: "1", type: "string" },
+  { url: selectors.exact, title: "Comment quote", description: "Exact rendered text selected by the commenter.", context: "Communication", max: "1", type: "string" },
+  { url: selectors.prefix, title: "Quote prefix", description: "Rendered text immediately before the selection.", context: "Communication", max: "1", type: "string" },
+  { url: selectors.suffix, title: "Quote suffix", description: "Rendered text immediately following the selection.", context: "Communication", max: "1", type: "string" },
   { url: EXT_PAGE.archiveRoot, title: "Archived branch root", description: "Reference from the archived category to the page that was archived together with its descendants.", context: "Composition.category", max: "1", type: "Reference", targets: ["Composition"] },
   { url: EXT_PAGE.parent, title: "Parent page", description: "The page this page sits under in its space's page tree.", context: "Composition", max: "1", type: "Reference", targets: ["Composition"] },
   { url: EXT_PAGE.order, title: "Page order", description: "The page's place among its siblings in the page tree; lower comes first.", context: "Composition", max: "1", type: "decimal" },
@@ -614,7 +624,8 @@ resources.push(...topicResources);
 // Refresh only the definitions that depend on installed workflows. A fresh
 // install needs the search parameters before writing its first workflow.
 const workflowDefinitions = new Set([CS_ISSUE_TYPE, CS_STATE, CS_RESOLUTION, CS_TRANSITION, EXT.workflowPage, PROFILE_WORKFLOW]);
-const selected = workflowsOnly
+const wikiDefinitions = new Set([CS_WIKI,vsOf(CS_WIKI),...Object.values(selectors),...Object.values(EXT_PAGE)]);
+const selected = wikiOnly ? resources.filter(r=>wikiDefinitions.has(r.url)) : workflowsOnly
   ? resources.filter(r => workflowDefinitions.has(r.url))
   : resources;
 for (const r of selected) {

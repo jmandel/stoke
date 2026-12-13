@@ -87,7 +87,7 @@ async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,
     const ref=c.partOf?.[0]?.reference;
     const target=comments.find((r:any)=>r.resourceType+"/"+r.id===ref);
     const url=target?.resourceType==="Composition"&&!archiveRoot(target)?"/pages/"+ref.slice(12):target?.resourceType==="Task"?"/browse/"+taskToIssue(target).key:"";
-    if(url)hits.push(item(c.payload?.[0]?.contentString?.slice(0,105)||"Comment",url+"#"+c.id,"Comment",<FileText/>));
+    if(url)hits.push(item(c.payload?.[0]?.contentString?.slice(0,105)||"Comment",url+(target?.resourceType==="Composition"?"?comment=":"#")+c.id,"Comment",<FileText/>));
   }
   return sorted();
 }

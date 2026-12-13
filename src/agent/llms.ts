@@ -17,6 +17,7 @@ import { CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, joinTracker, 
 import { EXT_FORM } from "../forms/model";
 import { TRACK_EVENT, TRACK_LEAD } from "../connectathon/model";
 import { trackTemplateId } from "../connectathon/pages";
+import { selectors } from "../wiki/threads";
 import { CS_WIKI, EXT_PAGE } from "../wiki/model";
 import { DEFAULT_LIFETIME_DAYS, EXT_AGENT, TOKEN_PREFIX } from "./model";
 import { LLMS_SECTIONS, type LlmsSection } from "./llms-sections";
@@ -217,6 +218,8 @@ HL7's FHIR specification feedback workflow (trackers FHIR and any work group's o
     comments: `A comment is a Communication: \`status\` completed, \`partOf\` [{reference: "Task/<id>"}] (or any other resource), \`payload\` [{contentString: "<Markdown>"}], \`recipient\` = each @-mentioned Practitioner.
 - List: GET ${f}/Communication?part-of=Task/<id>&_sort=sent&_include=Communication:sender
 - Post: POST ${f}/Communication. The proxy sets \`sender\` (you) and \`sent\` (now).
+- Page discussion: partOf points to Composition/<page id>. For an inline comment include extension ${selectors.version} valueUri Composition/<page id>/_history/<version> and ${selectors.exact} valueString with the selected rendered text. Optional valueString extensions ${selectors.prefix} and ${selectors.suffix} disambiguate repeated text. Imported comments can have an original Confluence URI instead of a Stoke revision.
+- Reply on the same page with inResponseTo [{reference:"Communication/<root id>"}]. Resolve or reopen by posting a reply with category coding system ${CS_WIKI} and code thread-resolved or thread-reopened. Use the latest such message by sent time, falling back to the imported root category. A link to a message is ${o}/pages/<page id>?comment=<message id>.
 - Edit your own: PUT ${f}/Communication/<id> with If-Match. Only the sender may edit or delete a comment.`,
 
     images: `Images in Markdown (issue descriptions, comments, wiki pages) are FHIR Binary resources on this server.

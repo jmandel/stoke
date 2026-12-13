@@ -36,6 +36,7 @@ import { countingFetch, noteCache, opsMetrics, routeKey, serverTiming, track, ty
 import { accountHandles, pageStamper, compositionMarkdown } from "./src/blocks/stamp";
 import { renderBlocks } from "./src/blocks/render";
 import { archivedAs, archiveRoot } from "./src/wiki/archive";
+import { validateThread } from "./src/wiki/threads";
 import { descendants, transferSummary } from "./src/wiki/transfer";
 import { branchIds, placements, placed, type Placement } from "./src/wiki/placement";
 import { outlineService, outlineRow, type OutlineRow } from "./src/wiki/outlineServer";
@@ -568,6 +569,7 @@ const RULES: Record<string, Rule> = {
     // New comments get the server's clock, so they can't be backdated; edits keep the original time.
     if (r && w.method === "POST") r.sent = w.time ?? new Date().toISOString();
     if (r && w.method === "PUT" && cur?.sent) r.sent = cur.sent;
+    if (r) {const problem = await validateThread(r,read,cur); if(problem)throw new Denied(422,problem,"invalid");}
     if (r) await involveInIssue(r, all, extra);
   },
   async Basic(w, who) {

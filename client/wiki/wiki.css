@@ -262,3 +262,24 @@
 .organize .folio-fields label {min-width:0}
 .organize .folio-choices {display:flex;gap:6px}
 .folio-article strong[id^="stoke-table-"] {scroll-margin-top:calc(var(--topbar) + 24px)}
+::highlight(stoke-comments) {background:#f9c84145}
+::highlight(stoke-selected) {background:#f9c84195;color:#282112}
+.quote-pick {position:fixed;z-index:60;box-shadow:0 4px 18px #14244333}
+.threads {font-size:14px;min-width:0;overflow-wrap:anywhere}
+.thread-filter,.thread-who,.thread-actions,.thread-context {display:flex;align-items:center;gap:7px}
+.thread-who strong {flex:1}
+.thread-who .icon-button {width:25px;height:25px}
+.thread-filter {min-height:38px;justify-content:space-between;margin-top:20px;color:var(--muted);font-size:13px}
+.thread-filter select {border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:6px;padding:5px 8px}
+.thread-context,.thread-quote {background:var(--wash);border-left:3px solid #c99218;margin:0 0 10px;padding:8px 10px;line-height:1.45}
+.thread-context span,.thread-quote span,.thread-quote button {display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;min-width:0;flex:1}
+.thread-quote button {text-align:left;color:var(--ink);background:none;border:0;padding:0;font:inherit;cursor:pointer}
+.thread-quote button:hover {text-decoration:underline}
+.thread-quote small {display:block;color:var(--muted);margin-top:6px}
+.thread-replies {border-left:1px solid var(--line);padding-left:14px;margin:14px 0}
+.thread-state {display:inline-block;color:var(--muted);margin-left:8px}
+.thread-message {scroll-margin-block:24px;margin-bottom:12px}
+.thread-message .markdown {font-size:14px;margin-top:5px}
+.thread-active {box-shadow:-3px 0 var(--accent)}
+.threads ol>li {padding-inline:10px}
+.threads ol {padding-left:3px}

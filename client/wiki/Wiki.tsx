@@ -31,10 +31,10 @@ import { commToComment, type Comment } from "../../src/model";
 import { compositionToPage, isPageResource, draftIdOf, type Page } from "../../src/wiki/model";
 import { toText } from "../../src/wiki/draft";
 import { onNotice, watchObject } from "../../src/live/client";
-import { read, all, write } from "../api";
+import { read, all } from "../api";
 import { Link, go, identify, notify, useWorkspace } from "../workspace";
 import { AgentButton } from "../Agent";
-import { Markdown } from "../Markdown";
+import { Discussion } from "./Discussion";
 import { Document } from "./Document";
 import { NewPage } from "./NewPage";
 import { Studio } from "./Studio";
@@ -74,7 +74,9 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
   const [draft, setDraft] = useState<Page>();
   const [comments, setComments] = useState<Comment[]>([]);
   const [error, fail] = useState("");
-  const [panel, open] = useState<"comments" | "versions" | "issues" | null>(activity === "history" ? "versions" : activity === "issues" ? "issues" : null);
+  const sheet=React.useRef<HTMLElement>(null);
+  const initial=new URLSearchParams(location.search).get("comment") || location.hash.slice(1);
+  const [panel, open] = useState<"comments" | "versions" | "issues" | null>(new URLSearchParams(location.search).has("comment") || activity==="comments" ? "comments" : activity === "history" ? "versions" : activity === "issues" ? "issues" : null);
   const [organizing, organize] = useState(false);
   const [copied, setCopied] = useState(false);
   const [cycle, setCycle] = useState(0);
@@ -104,11 +106,11 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
       }
       setPage((prev) => (prev?.versionId && prev.versionId === p.versionId ? prev : p));
       fail("");
-      if (version) return;
       all("Communication?part-of=" + ref + "&_sort=-sent&_count=100", c.signal).then(
-        (r) => setComments(r.map(commToComment)),
+        (r) => {setComments(r.map(commToComment));if(location.hash&&r.some(x=>x.id===location.hash.slice(1)))open("comments");},
         () => {},
       );
+      if (version) return;
       if (current)
         all("Composition?_id=" + draftIdOf(id), c.signal).then(
           (r) => setDraft(r[0] && compositionToPage(r[0])),
@@ -199,7 +201,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
           <button className="icon-button" aria-label={copied ? "Copied" : "Copy link"} onClick={share} title="Copy link">
             {copied ? <Check /> : <Link2 />}
           </button>
-          {!version && !isDraft && (
+          {!isDraft && (
             <button
               className="button quiet small"
               aria-label="Comments"
@@ -239,7 +241,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
       {archived && !version && <ArchiveNotice page={page} refresh={refresh}/>}
       {organizing && <Organize page={page} onClose={()=>organize(false)}/>}
       <div className="folio-reading">
-        <article className="folio-sheet">
+        <article className="folio-sheet" ref={sheet}>
           {version && (
             <div className="folio-banner">
               <Link to={url}>
@@ -331,9 +333,9 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
           </header>
           {panel === "issues" && space && !template && !isDraft && <PageIssues page={page} space={space.key} />}
           {panel === "versions" && <Versions page={page} />}
-          {!version && (
+          {!isDraft && (
             <div hidden={panel !== "comments"}>
-              <Discussion target={ref} comments={comments} refresh={refresh} />
+              <Discussion page={page} comments={comments} refresh={refresh} article={sheet} active={panel==="comments"} show={v=>open(v?"comments":null)} historical={!!version} initial={initial}/>
             </div>
           )}
         </aside>
@@ -372,68 +374,5 @@ function Versions({ page }: { page: Page }) {
         </li>
       ))}
     </ol>
-  );
-}
-
-function Discussion({ target, comments, refresh }: { target: string; comments: Comment[]; refresh: () => void }) {
-  const [body, setBody] = useState("");
-  const [busy, setBusy] = useState(false);
-  const users = useWorkspace((s) => s.users);
-  const send = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const uid = useWorkspace.getState().me || (await identify());
-    if (!uid || !body.trim() || busy) return;
-    setBusy(true);
-    const handles = new Set([...body.matchAll(/(?:^|\s)@([\w-]+)/g)].map((m) => m[1].toLowerCase()));
-    const recipient = [...users.values()]
-      .filter((u) => handles.has((u.login || u.id).toLowerCase()))
-      .map((u) => ({ reference: "Practitioner/" + u.id }));
-    try {
-      await write("POST", "Communication", {
-        resourceType: "Communication",
-        status: "completed",
-        partOf: [{ reference: target }],
-        sender: { reference: "Practitioner/" + uid },
-        sent: new Date().toISOString(),
-        payload: [{ contentString: body.trim() }],
-        ...(recipient.length ? { recipient } : {}),
-      });
-      setBody("");
-      refresh();
-    } catch (e) {
-      notify(String(e), "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <>
-      <form onSubmit={send}>
-        <textarea
-          className="input"
-          rows={3}
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          placeholder="Write a comment…"
-          aria-label="New comment"
-        />
-        <button className="button primary small" disabled={!body.trim() || busy}>
-          Post comment
-        </button>
-      </form>
-      <ol>
-        {comments.map((c) => (
-          <li key={c.id}>
-            <strong>
-              <Avatar id={c.author} size={24} />
-              {users.get(c.author || "")?.name ?? c.author}
-            </strong>
-            <time>{date(c.created)}</time>
-            <Markdown text={c.body} />
-          </li>
-        ))}
-      </ol>
-      {!comments.length && <p className="muted">No comments yet.</p>}
-    </>
   );
 }
