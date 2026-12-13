@@ -1,12 +1,13 @@
 import { NS } from "../model";
 import { TOPICS, topicUrl } from "../live/topics";
+import { FMG } from "../workflow/fmg";
 import { BASIC, CONNECTATHON } from "../workflow/templates";
 import { FHIR_FEEDBACK, HTA, PSS, UTG } from "../workflow/hl7";
 import { definitions } from "./definitions";
 
 // Deliberately no instance data. The publisher uses installed workflows and
 // observed labels. Public reference downloads only include shipped templates.
-const templates = [FHIR_FEEDBACK, PSS, UTG, HTA, BASIC, CONNECTATHON];
+const templates = [FHIR_FEEDBACK, PSS, UTG, HTA, BASIC, CONNECTATHON, FMG];
 export function shipped() {
   return definitions(templates.map((t) => t.workflow));
 }
@@ -23,10 +24,10 @@ function entry(resource: any) {
       ? "Extension"
       : "Profile"
     : type;
-  const title: string = topic?.title ?? resource.title ?? resource.base?.join(", ") + "?" + resource.code;
+  const title: string = topic?.title ?? (type==="OperationDefinition"?"$"+resource.code+" · "+resource.title:resource.title) ?? resource.base?.join(", ") + "?" + resource.code;
   const description: string = topic?.description ?? resource.description ?? "";
   const bases: string[] = unique(
-    resource.base ??
+    resource.base ?? resource.resource ??
       resource.context?.map((c: any) => c.expression.split(".")[0]) ??
       topic?.triggers.map((t) => t.resource) ??
       (kind === "Profile" ? [resource.type] : [])

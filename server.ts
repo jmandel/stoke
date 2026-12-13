@@ -1,3 +1,4 @@
+import { describeStoke, stokeOperation } from "./src/conformance/operations";
 import { reference } from "./src/conformance/reference";
 import {browserEngine} from "./src/analytics/browser";
 import { viewEndpoint } from "./src/analytics/counts";
@@ -1847,6 +1848,8 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     if (e instanceof Denied) return refuse(e.status, e.code, e.message);
     return refuse(503, "transient", "Could not establish who this request acts as; nothing was done");
   }
+  const op = req.method === "GET" && stokeOperation(url.pathname, process.env.STOKE_DEMO === "1");
+  if (op) return fhirResponse(op, 200, new Headers({ "content-type": "application/fhir+json" }));
   if (/^\/fhir\/(?:\$sql-(?:run|export)$|(?:ViewDefinition|Library)\/analytics-)/.test(url.pathname))
     return analytics(req,publicBase(),analyticsRoot,read);
   // $populate also answers a GET (Task/<id>/$populate?transition=resolve, Task/$populate?tracker=SIA&space=SIA).
@@ -2130,6 +2133,7 @@ async function fromHapi(path: string, headers: Headers, method = "GET", body?: s
   // The CapabilityStatement names Stoke (on the HAPI version underneath) and points agents at the guide.
   if (method === "GET" && /^metadata(\?|$)/.test(path) && r.ok && /json/.test(r.headers.get("content-type") ?? "")) {
     const cs = await r.json();
+    describeStoke(cs, process.env.STOKE_DEMO === "1");
     cs.patchFormat = [JSON_PATCH_TYPE, "application/fhir+json"];
     cs.software = { name: "Stoke", ...(cs.software?.name ? { version: `on ${cs.software.name} ${cs.software.version ?? ""}`.trim() } : {}) };
     cs.implementation = { ...(cs.implementation || {}), description: `Stoke (${publicBase()}); guide for agents: ${publicBase()}/llms.txt`, url: `${publicBase()}/fhir` };

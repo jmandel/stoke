@@ -10,6 +10,8 @@
 //   Comment  -> Communication (partOf = Task, or any other resource)
 //   Activity -> Task/_history (version diffs)
 
+import { narrativeOf, paragraphs } from "./narrative";
+
 export const BASE = "https://stoke.exe.xyz/fhir";
 export const NS = "https://stoke.exe.xyz/fhir";
 export const CS_KIND = `${NS}/CodeSystem/kind`;
@@ -433,10 +435,14 @@ export function basicToWorkflow(b: any): Workflow {
     raw: b,
   };
 }
+function definitionText(d: { name: string; key: string; description?: string }, details:string) {
+  return { ...narrativeOf([[1, d.name + " (" + d.key + ")"], ...paragraphs(d.description), [0, details]]), status: "extensions" };
+}
 export function workflowToBasic(w: Workflow): any {
   return {
     resourceType: "Basic", ...(w.id ? { id: w.id } : {}),
     meta: { profile: [PROFILE_WORKFLOW] },
+    text: definitionText(w, w.states.map(s => s.name).join(", ")),
     identifier: [{ system: SYS_WORKFLOW_KEY, value: w.key }],
     code: { coding: [{ system: CS_KIND, code: "workflow" }], text: w.name },
     extension: [
@@ -479,6 +485,7 @@ export function fieldSetToBasic(f: FieldSet): any {
   return {
     resourceType: "Basic", ...(f.id ? { id: f.id } : {}),
     meta: { profile: [PROFILE_FIELD_SET] },
+    text: definitionText(f, f.fields.map(field => field.name).join(", ")),
     identifier: [{ system: SYS_FIELD_SET_KEY, value: f.key }],
     code: { coding: [{ system: CS_KIND, code: "field-set" }], text: f.name },
     extension: [
@@ -512,6 +519,7 @@ export function trackerToBasic(t: TrackerRecord): any {
     resourceType: "Basic",
     ...(t.id ? { id: t.id } : {}),
     meta: { profile: [PROFILE_TRACKER] },
+    text: definitionText(t, `Workflow Basic/${t.workflow} · Field set Basic/${t.fieldSet}`),
     identifier: [{ system: SYS_TRACKER_KEY, value: t.key }],
     code: { coding: [{ system: CS_KIND, code: "tracker" }], text: t.name },
     extension: [

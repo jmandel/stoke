@@ -290,6 +290,7 @@ curl -s -X POST '${f}/Composition/<id>/$publish' -H 'If-Match: W/"<draft version
     spaces: `A space is a Group (type practitioner) with identifier ${SYS_SPACE_KEY}|<KEY>, \`name\`, \`member\` → Practitioners, extensions for description, lead and colour, and ${EXT.spaceTracker} → each tracker it uses, in order (the first is where its new issues go by default). A space's key is not an issue-key prefix: those belong to trackers.
 - All spaces: GET ${f}/Group?identifier=${SYS_SPACE_KEY}|
 - Its issues (across trackers): GET ${f}/Task?space=Group/<id>; open ones: &status:not=completed,cancelled
+- GET ${f}/Practitioner/$directory returns the compact JSON account directory.
 - Its page outline (every page's title and place, light): GET ${f}/Group/<id>/$outline
 - Its forms: Questionnaires whose useContext.valueReference is Group/<id> (R4 has no search parameter for it: GET ${f}/Questionnaire?_sort=-_lastUpdated&_count=200 and filter).
 - Spaces can't be created or deleted through the API; an update may only change members or the trackers it uses.`,

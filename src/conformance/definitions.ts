@@ -1,3 +1,4 @@
+import { operations } from "./operations";
 import {
   CS_ISSUE_TYPE, CS_KIND, CS_LABEL, CS_LINK_TYPE, CS_RESOLUTION, CS_STATE, EXT, FIELD_TYPES, NS,
   CS_TRANSITION, PROFILE_FIELD_SET, PROFILE_ISSUE, PROFILE_TRACKER, PROFILE_WORKFLOW, ROLES, SYS_FIELD_SET_KEY, SYS_ISSUE_KEY, SYS_SOURCE, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY,
@@ -599,7 +600,7 @@ export function definitions(workflowsOnServer: Workflow[], {wikiOnly=false,workf
   }
 
   // The custom SearchParameters (search-params.ts). Run this before loading data: HAPI indexes a resource when it is written.
-  resources.push(...SEARCH_PARAMS.map(searchParameter));
+  resources.push(...SEARCH_PARAMS.map(searchParameter), ...operations);
 
   // Every canonical must resolve on this server, so the id is the last part of the URL.
   for (const r of resources) if (r.url !== `${NS}/${r.resourceType}/${r.id}`) throw new Error(`id/url mismatch: ${r.url}`);

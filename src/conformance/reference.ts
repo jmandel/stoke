@@ -37,6 +37,7 @@ function index(c: Catalog, p: URLSearchParams) {
   );
   const kinds = [
     "Profile",
+    "OperationDefinition",
     "SearchParameter",
     "Extension",
     "Questionnaire",
@@ -47,7 +48,7 @@ function index(c: Catalog, p: URLSearchParams) {
   return shell(
     "FHIR reference",
     `<small>STOKE / FHIR R4</small><h1>FHIR reference</h1>
- <p>Explore the definitions shipped with Stoke. Profiles show differentials. Workflow codes come from the six bundled workflows. Local labels and installed custom workflows are excluded.</p>
+ <p>Explore the definitions shipped with Stoke. Profiles show differentials. Workflow codes come from the bundled workflows. Local labels and installed custom workflows are excluded.</p>
  <div class="links"><a href="/reference/definitions.json">Download FHIR Bundle</a><a href="/reference/index.json">JSON index</a><a href="/fhir/metadata">Server capabilities</a></div>
  <form action="/reference"><input type="search" aria-label="Find definitions" name="q" placeholder="Name, path, code or canonical" value="${esc(
    q
@@ -125,6 +126,10 @@ function detail(c: Catalog, e: Entry) {
           return [code(el.id), esc(el.min ?? "–"), esc(el.max ?? "–"), constraints.filter(Boolean).join("<br>")];
         })
       );
+  } else if (e.kind === "OperationDefinition") {
+    const paths = [r.system && "", r.type && r.resource?.[0] + "/", r.instance && r.resource?.[0] + "/<id>/"].filter(v=>typeof v==="string");
+    body = "<h2>Invocation</h2>" + paths.map(path=>"<p>"+code("/fhir/"+path+"$"+r.code)+"</p>").join("") +
+      "<p>"+(r.affectsState ? "Can change state." : "Read only.")+' See the <a href="/llms-full.txt">agent guide</a> for usage and <a href="/fhir/metadata">server capabilities</a> for enabled operations.</p>';
   } else if (e.kind === "SearchParameter") {
     body =
       "<h2>" +
