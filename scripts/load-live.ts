@@ -41,6 +41,7 @@ async function api(path: string, method = "GET", data?: any, actor?: string) {
     },
     body: JSON.stringify(data),
   }).catch(e => {
+    log({phase:"transport", operation, code:String(e?.code || e?.name).slice(0,50)});
     throw new Fault(operation + (e?.name === "TimeoutError" ? " timeout" : " transport"));
   });
   if (!r.ok) throw new Fault(operation + " " + r.status);

@@ -37,7 +37,8 @@ const full = mode !== "smoke",
   seconds = quarter ? 5400 : sustained ? 180 : mode === "pair" ? 36 : full ? 72 : 12,
   followers = full ? 20 : 2;
 const now = () => performance.now();
-const sent = new Map<string, number>(),
+let retries = 0, duplicates = 0;
+const sent = new Map<string, {at:number; received:number; room:string}>(),
   peer: number[] = [],
   save: number[] = [],
   post: number[] = [],
@@ -47,7 +48,8 @@ let awareness = 0,
   expected = 0;
 const docs: Y.Doc[] = [];
 type Room = Awaited<ReturnType<typeof draft>>;
-function tab(r: Room, who: string, leader: boolean) {
+function tab(r: Room, who: string, slot: number) {
+  const leader = slot === 0;
   const y = new Y.Doc(),
     session = crypto.randomUUID();
   docs.push(y);
@@ -67,7 +69,15 @@ function tab(r: Room, who: string, leader: boolean) {
       state: code === "join" ? Y.encodeStateVector(y) : undefined,
     });
     const start = now();
-    const result = await api("$process-message", "POST", b, who);
+    const result = await api("$process-message", "POST", b, who).catch(async error => {
+      // Only replay the exact same CRDT update or presence clock. Never
+      // replay a draft write or issue transition after an ambiguous result.
+      if (!(error instanceof Fault) || error.message !== "POST $process-message transport" ||
+          (code !== "awareness" && code !== "update")) throw error;
+      log({phase: "retry", code, retries: ++retries});
+      await Bun.sleep(100);
+      return api("$process-message", "POST", b, who);
+    });
     if (code === "join") joins.push(now() - start);
     if (code === "update") post.push(now() - start);
     return result;
@@ -80,9 +90,12 @@ function tab(r: Room, who: string, leader: boolean) {
       if (m.code === "awareness") awareness++;
       if (m.code === "update" && m.update) {
         const t = sent.get(Buffer.from(m.update).toString("base64"));
-        if (t === undefined) throw new Fault("unknown update");
+        if (!t || t.room !== r.doc) throw new Fault("unknown update");
+        // At most 23 participants per room. Count a peer only once per edit.
+        if (t.received & (1 << slot)) { duplicates++; return; }
+        t.received |= 1 << slot;
         Y.applyUpdate(y, m.update);
-        peer.push(now() - t);
+        peer.push(now() - t.at);
       }
     });
     const answer = docParams(await send("join", leader ? r.seed : seedDoc(r.title, r.text, origin)));
@@ -102,7 +115,7 @@ function tab(r: Room, who: string, leader: boolean) {
     const vector = Y.encodeStateVector(y);
     text.insert(text.length, " note");
     const update = Y.encodeStateAsUpdate(y, vector);
-    sent.set(Buffer.from(update).toString("base64"), now());
+    sent.set(Buffer.from(update).toString("base64"), {at:now(), received:0, room:r.doc});
     expected += peers;
     await send("update", update);
   }
@@ -124,7 +137,7 @@ async function run() {
       owner = i * 3;
     const r = await draft(base, people[owner], i);
     const tabs = Array.from({ length: writers + followers }, (_, j) =>
-      tab(r, people[quarter ? nextPerson++ : j < writers ? owner + j : groups * 3 + j - writers], j === 0),
+      tab(r, people[quarter ? nextPerson++ : j < writers ? owner + j : groups * 3 + j - writers], j),
     );
     rooms.push({ r, writers, tabs });
   }
@@ -203,7 +216,7 @@ async function run() {
     phase: "typing",
     elapsed: (now() - start) / 1000,
     expected,
-    awareness,
+    awareness, retries, duplicates,
     post: stats(post),
     peer: stats(peer),
     checkpoints: stats(save),

@@ -157,6 +157,8 @@ The local `quarter` profile runs for 90 minutes after fixture creation. It uses 
 
 While the stage is running, use `node scripts/load-browser.cjs 3 --rehearsal` with playwright-core and Chromium installed. Each pair opens fresh 1366 and 390 pixel contexts with 60 ms emulated network latency. The probe opens the FHIR-I tree, navigates into a page and back, types a filter, checks the empty state and restores the tree. It excludes live streams and external requests. `dispatch` measures synchronous input processing and `keys` includes two animation frames. Neither measures when the filtered results arrive.
 
+The driver counts each edit once per recipient. It reports duplicate deliveries and retries separately. After a transport failure it can resend the identical Yjs edit or presence update once. It never repeats a vote or a draft write on an uncertain response.
+
 Require a zero exit, zero split replicas and incomplete rooms, a matching number of expected and observed typing deliveries (`peer.n`), the expected number of verified drafts, and an empty cleanup error map. The JSON records show milliseconds. The timings cover protocol exchanges and Yjs application on this host.
 
 #### Local rehearsal results · December 13, 2026
