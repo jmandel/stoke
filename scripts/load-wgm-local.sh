@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-[[ $# == 1 && ( $1 == pair || $1 == community ) ]] || { echo 'Expected pair or community' >&2; exit 2; }
+[[ $# == 1 && ( $1 == pair || $1 == community || $1 == sustained ) ]] || { echo 'Expected pair, community or sustained' >&2; exit 2; }
 export TMPDIR="$HOME/hobby/.agent-scratch/stoke-build/rehearsal"
 mkdir -p "$TMPDIR"
 exec 3>"$TMPDIR/wgm-local.lock"
@@ -15,7 +15,7 @@ curl --noproxy '*' --max-time 10 -fsS "$upstream/Group/cf-fhiri" -o /dev/null
 if (exec 4<>/dev/tcp/127.0.0.1/18880) 2>/dev/null; then echo 'Port 18880 in use' >&2; exit 1; fi
 log=$(mktemp "$TMPDIR/wgm-local.XXXXXX")
 echo "Proxy log at $log" >&2
-env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" PORT=18880 STOKE_DEMO=1 \
+env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" PORT=18880 NODE_ENV=production STOKE_DEMO=1 \
   STOKE_DEMO_BIND=127.0.0.1 PUBLIC_URL="$proxy" FHIR_UPSTREAM="$upstream" \
   STOKE_BINARY_SWEEP=off bun --no-env-file server.ts >"$log" 2>&1 &
 pid=$!
@@ -28,4 +28,4 @@ done
 grep -qF "Stoke on :18880 -> $upstream " "$log"
 curl --noproxy '*' --max-time 5 -fsS "$proxy/ops/stats" -o /dev/null
 env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" STOKE_WGM_REHEARSAL="$pid" \
-  BUN_CONFIG_MAX_HTTP_REQUESTS=640 timeout 240s bun --no-env-file scripts/load-wgm.ts "$1"
+  BUN_CONFIG_MAX_HTTP_REQUESTS=640 timeout 360s bun --no-env-file scripts/load-wgm.ts "$1"

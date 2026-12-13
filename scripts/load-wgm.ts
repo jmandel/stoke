@@ -21,7 +21,9 @@ import { seedDoc } from "../src/wiki/coedit";
 import { draft } from "./wgm-draft";
 import { pageWork } from "./wgm-pages";
 import { issueWork } from "./wgm-issues";
-const [mode, ...extra] = process.argv.slice(2);
+const [stage, ...extra] = process.argv.slice(2);
+const sustained = !!process.env.STOKE_WGM_REHEARSAL && stage === "sustained";
+const mode = sustained ? "community" : stage;
 if (process.env.STOKE_WGM_REHEARSAL && ["pair", "community"].includes(mode) && !extra.length) useRehearsalProxy();
 else if (
   !["stoke-load", "stoke-loadgen"].includes(hostname()) ||
@@ -31,7 +33,7 @@ else if (
   throw Error("Use smoke, session or community on the isolated load VMs");
 const full = mode !== "smoke",
   groups = mode === "pair" ? 2 : full ? 20 : 1,
-  seconds = mode === "pair" ? 36 : full ? 72 : 12,
+  seconds = sustained ? 180 : mode === "pair" ? 36 : full ? 72 : 12,
   followers = full ? 20 : 2;
 const now = () => performance.now();
 const sent = new Map<string, number>(),
@@ -200,10 +202,21 @@ async function run() {
     peer: stats(peer),
     checkpoints: stats(save),
   });
-  for (const { r, tabs, writers } of rooms) {
+  // An interrupted schedule leaves fewer edits than planned even when all
+  // replicas agree. Report that separately and never checkpoint a failed run.
+  const split = rooms.filter(({ tabs }) => {
     const value = tabs[0].text.toString();
-    if (value !== r.text + " note".repeat(writers * seconds) || tabs.some((t) => t.text.toString() !== value))
-      throw new Fault("diverged");
+    return tabs.some(t => t.text.toString() !== value);
+  }).length;
+  const incomplete = rooms.filter(({ r, tabs, writers }) =>
+    tabs[0].text.toString() !== r.text + " note".repeat(writers * seconds)
+  ).length;
+  log({ phase: "replicas", split, incomplete });
+  if (split) throw new Fault("diverged");
+  if (incomplete) throw new Fault("incomplete typing schedule");
+  if (process.exitCode) return;
+  for (const { r, tabs } of rooms) {
+    const value = tabs[0].text.toString();
     await tabs[0].checkpoint();
     await r.verify(value);
     verified++;

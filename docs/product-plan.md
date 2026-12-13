@@ -23,7 +23,12 @@ The [permission rehearsal](../scripts/check-issue-access.cjs) covers a term endi
 
 The [feedback guide](workflows.md#create-an-issue) covers editable links and agent submissions. The [browser rehearsal](../scripts/check-feedback.cjs) checks option lists and saved values.
 
-The [local WGM rehearsal](load-driver.md) covers simultaneous editing, shared issue views, saved decisions and fresh reads. Repeat under sustained load with real browser rendering and network latency. Backup restoration, HAPI upgrades and private-workspace readiness remain separate release checks.
+## Reliability and remaining work
+
+- **Recovery.** The [isolated disk restore](binary-storage.md#isolated-storage-tests) recovered the versioned attachment, its bytes and its page link from cold copies of PostgreSQL, Lucene and file storage. Off-host backups and HAPI upgrades still need separate rehearsals.
+- **FHIR.** The [local conformance check](fhir-reference.md) checked 183 installed definitions and 24 advertised operations. The sampled profiles passed validation with warnings and rejected copies missing their identifiers.
+- **Responsiveness.** The [local WGM rehearsal](load-driver.md) exercises shared minutes, issue views, decisions and fresh reads. The browser probe separates input processing from rendering. Check cold outline builds and the slowest draft saves before drawing capacity conclusions.
+- **Outstanding evidence.** Test native selection on Android, run attachment recovery with the original files and verify analytics against a fresh snapshot. Keep private-workspace readiness separate from demo acceptance.
 
 ## Release checks
 

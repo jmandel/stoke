@@ -28,6 +28,7 @@ function fail(e: unknown) {
 }
 async function api(path: string, method = "GET", data?: any, actor?: string) {
   if (!base) throw new Fault("wrong host");
+  const operation = method + " " + path.split(/[/?]/)[0];
   const r = await fetch(base + path, {
     method,
     redirect: "error",
@@ -39,8 +40,10 @@ async function api(path: string, method = "GET", data?: any, actor?: string) {
       ...(actor ? { "X-Stoke-Acting-As": actor } : {}),
     },
     body: JSON.stringify(data),
+  }).catch(e => {
+    throw new Fault(operation + (e?.name === "TimeoutError" ? " timeout" : " transport"));
   });
-  if (!r.ok) throw new Fault(method + " " + path.split(/[/?]/)[0] + " " + r.status);
+  if (!r.ok) throw new Fault(operation + " " + r.status);
   return method === "DELETE" ? r.text() : (r.json() as Promise<any>);
 }
 async function batch<T>(items: T[], job: (item: T) => Promise<void>) {

@@ -145,30 +145,35 @@ Use a disposable, seeded `stoke-rehearsal` with FHIR-I, FMG, FHIR and at least 3
 ```sh
 scripts/load-wgm-local.sh pair
 scripts/load-wgm-local.sh community
+scripts/load-wgm-local.sh sustained
 ```
 
-The wrapper checks the Docker binding of rehearsal HAPI on loopback port 8197, starts a fresh local proxy on 18880 and closes that proxy on exit. It leaves HAPI running. There is no URL argument. A lock excludes concurrent drivers, and the driver has a four-minute limit including setup and cleanup. It leaves clearly marked test accounts, issues, pages, drafts and workflow history on the disposable database. Allow a normal exit so the driver can close subscriptions and undo any temporary group membership. A forced stop may leave those changes in place.
+The wrapper checks the Docker binding of rehearsal HAPI on loopback port 8197, starts a fresh production build of the local proxy on 18880 and closes that proxy on exit. It leaves HAPI running. There is no URL argument. A lock excludes concurrent drivers, and the driver has a six-minute limit including setup and cleanup. It leaves clearly marked test accounts, issues, pages, drafts and workflow history on the disposable database. Allow a normal exit so the driver can close subscriptions and undo any temporary group membership. A forced stop may leave those changes in place.
 
-`pair` runs 45 tabs in two rooms over 36 seconds, including 45 issue views and one decision. `community` runs the 20-room profile below with browsing. The driver now reopens the just-cached issue through the same search for **each reader in the voting room** after the vote. It rejects stale versions or states. Those reads are reported as `afterVote`, separately from initial views. This checks cache invalidation on reread. The driver does not measure automatic refresh of open issue tabs.
+`pair` runs 45 tabs in two rooms over 36 seconds, including 45 issue views and one decision. `community` runs the 20-room profile below with browsing. `sustained` extends the same mix to three minutes on the local rehearsal. The driver reopens the just-cached issue through the same search for **each reader in the voting room** after the vote. It rejects stale versions or states. Those reads are reported as `afterVote`, separately from initial views. This checks cache invalidation on reread. The driver does not measure automatic refresh of open issue tabs.
 
-Require a zero exit, a matching number of expected and observed typing deliveries (`peer.n`), the expected number of verified drafts, and an empty cleanup error map. The JSON records show milliseconds. The timings cover protocol exchanges and Yjs application on this host.
+While the stage is running, use `node scripts/load-browser.cjs 3 --rehearsal` with playwright-core and Chromium installed. Each pair opens fresh 1366 and 390 pixel contexts with 60 ms emulated network latency. The probe opens the FHIR-I tree, navigates into a page and back, types a filter, checks the empty state and restores the tree. It excludes live streams and external requests. `dispatch` measures synchronous input processing and `keys` includes two animation frames. Neither measures when the filtered results arrive.
 
-#### December 13, 2026 local result
+Require a zero exit, zero split replicas and incomplete rooms, a matching number of expected and observed typing deliveries (`peer.n`), the expected number of verified drafts, and an empty cleanup error map. The JSON records show milliseconds. The timings cover protocol exchanges and Yjs application on this host.
 
-A single 72-second community run on the shared development host completed with zero reported errors. It used a fresh development proxy, a running rehearsal HAPI with 55,309 Tasks before the pair run, and Bun 1.4.4. The 450 sessions used 70 simulated identities because the same 20 reader accounts followed different documents across rooms. Every copy converged, all 20 saved drafts matched and the 20 published pages remained unchanged. All 450 subscriptions closed. Four synthetic decisions were verified, including the resolved state and version in every voting-room reread.
+#### Local rehearsal results · December 13, 2026
+
+The three-minute production build run completed on the shared development host. Fifty editors and 400 followers used 70 test identities across 20 rooms. Every copy converged, all 20 saved drafts matched and all 20 published pages stayed unchanged. The driver closed all 450 subscriptions. Ten decisions were verified, including the new version and resolved state on each voting-room reread.
 
 | Operation | Count | Median ms | p95 ms | Maximum ms |
 | --- | ---: | ---: | ---: | ---: |
-| Apply peer edit | 77,760 of 77,760 | 3 | 146 | 631 |
-| Draft checkpoint and announcement | 140 | 70 | 1,034 | 1,434 |
-| Filtered issue list | 20 | 18 | 384 | 492 |
-| Issue with comments and attachments | 900 | 2 | 327 | 1,273 |
-| Post-vote issue reread | 92 | 7 | 38 | 39 |
-| Four simultaneous palette searches | 90 | 89 | 371 | 569 |
-| Wiki page with comments and attachments | 180 | 17 | 318 | 1,079 |
-| Load and filter an outline | 90 | 8 | 473 | 4,124 |
+| Apply peer edit | 194,400 of 194,400 | 3 | 7 | 70 |
+| Draft checkpoint and announcement | 340 | 62 | 301 | 596 |
+| Filtered issue list | 20 | 18 | 431 | 691 |
+| Issue with comments and attachments | 2,250 | 1 | 29 | 2,891 |
+| Post-vote issue reread | 230 | 9 | 16 | 16 |
+| Four simultaneous palette searches | 225 | 14 | 236 | 3,588 |
+| Wiki page with comments and attachments | 450 | 9 | 34 | 2,851 |
+| Load and filter an outline | 225 | 8 | 18 | 6,039 |
 
-The slowest outline included a cold build for 1,737 pages in FHIR. Three cold builds took 1.44–4.11 seconds each according to the proxy. This run tested correctness under simultaneous activity. It cannot establish sustained capacity, browser latency, or a speed comparison with a different machine.
+Twelve fresh Chromium sessions on the same host visited the already built FHIR-I directory during this run. With 60 ms of emulated network latency, median time to a visible tree was 1,048 ms. Median synchronous input processing took 0.5 ms across 84 keystrokes. The directory waits 150 ms after typing before updating results unless the user presses Enter.
+
+A preceding development run stopped after 136 seconds with two transport or response errors. Its slowest completed checkpoint took 10.6 seconds. All expected edit deliveries up to interruption arrived, but final persistence was unverified. The builds and host conditions differed. The repeat establishes one successful run, with no evidence that the timeout is fixed. Measure cold outline reads and storage contention over a full session before estimating capacity.
 
 ### Load VM
 

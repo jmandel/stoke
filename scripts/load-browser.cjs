@@ -1,9 +1,10 @@
 // Fresh Chromium contexts. External assets, writes and live streams are excluded.
 const { hostname } = require("node:os");
-const { chromium } = require("playwright");
+const local = process.argv[3] === "--rehearsal";
+const { chromium } = require(local ? "playwright-core" : "playwright");
 const { performance } = require("node:perf_hooks");
 const assert = require("node:assert/strict");
-const origin = "http://127.0.0.1:18799";
+const origin = local ? "http://127.0.0.1:18880" : "http://127.0.0.1:18799";
 async function visit(browser, width) {
   const touch = width < 600;
   const context = await browser.newContext({
@@ -13,6 +14,13 @@ async function visit(browser, width) {
     serviceWorkers: "block",
   });
   const p = await context.newPage();
+  if (local) {
+    const cdp = await context.newCDPSession(p);
+    await cdp.send("Network.enable");
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: false, latency: 60, downloadThroughput: -1, uploadThroughput: -1,
+    });
+  }
   const errors = [];
   p.on("pageerror", () => errors.push("uncaught"));
   p.on("response", (r) => {
@@ -48,21 +56,29 @@ async function visit(browser, width) {
   );
   const page = await time(() => p.locator(".directory-tree a").first().click(), ".folio-sheet h1");
   const back = await time(() => p.locator('.folio-ribbon a[href="/s/FHIRI/pages"]').click(), ".directory-tree ul ul a");
-  const keys = await p.evaluate(async () => {
+  const { keys, dispatch } = await p.evaluate(async () => {
     const input = document.querySelector('[aria-label="Search pages"]');
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-    const results = [];
+    const keys = [], dispatch = [];
     input.focus();
     for (const c of "minutes") {
       const start = performance.now();
       setter.call(input, input.value + c);
       input.dispatchEvent(new Event("input", { bubbles: true }));
+      dispatch.push(Math.round((performance.now() - start) * 10) / 10);
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-      results.push(Math.round(performance.now() - start));
+      keys.push(Math.round(performance.now() - start));
     }
-    return results;
+    return { keys, dispatch };
   });
   await p.locator(".index-entry").first().waitFor();
+  const search = p.getByRole("searchbox", { name: "Search pages" });
+  assert.equal(await search.inputValue(), "minutes");
+  await search.fill("no-match-" + crypto.randomUUID());
+  await search.press("Enter");
+  await p.getByText("No matches in this space.", { exact: true }).waitFor();
+  await search.fill("");
+  await p.locator(".directory-tree ul ul a").first().waitFor();
   const stats = await p.evaluate(() => ({
     longTasks: window.tasks.length,
     longest: Math.round(Math.max(0, ...window.tasks)),
@@ -71,14 +87,14 @@ async function visit(browser, width) {
   }));
   assert.equal(stats.overflow, false);
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ at, width, tree, toggle, page, back, keys, ...stats }));
+  console.log(JSON.stringify({ at, width, tree, toggle, page, back, keys, dispatch, ...stats }));
   await context.close();
 }
 (async () => {
-  assert.equal(hostname(), "stoke-loadgen");
+  if (!local) assert.equal(hostname(), "stoke-loadgen");
   const count = Number(process.argv[2] ?? 1);
   assert(Number.isInteger(count) && count >= 1 && count <= 6);
-  const b = await chromium.launch({ args: ["--no-sandbox"] });
+  const b = await chromium.launch({ executablePath: local ? "/usr/bin/chromium" : undefined, args: ["--no-sandbox"] });
   try {
     for (let i = 0; i < count; i++) for (const width of [1366, 390]) await visit(b, width);
   } finally {
