@@ -59,6 +59,15 @@ In a separate one-minute run on build `a1376b1`, 300 tabs watched 20 rolls. The 
 
 [Four follow-up runs with a fresh proxy](load-host.md#keeping-check-ins-responsive-during-a-cold-search-burst) tested schedule caching and limits on simultaneous cold searches. On `48d7abc`, check-in p95 was 64 ms and visibility p95 was 705 ms. All 300 marks and 4,500 deliveries were verified. Issue lists and suggestions slowed during the opening search burst.
 
+### Why cold searches still take seconds
+
+On `48d7abc`, 134 sorted issue list misses consumed 32.4 seconds of HAPI time across two search slots. List p95 was 2,604 ms. Issue suggestions had a p95 of 1,118 ms even though their 50 misses averaged just 67 ms upstream. The two routes share a queue.
+
+The load VM ran HAPI 9.0.0 with ten database connections and Lucene full-text search enabled. Read-only PostgreSQL `EXPLAIN ANALYZE` runs using query shapes from `pg_stat_statements` showed where time went. A published FHIR issue list grouped 28,952 matches to return 200 IDs in 120 ms. A `summary:contains=minutes` lookup scanned 56,008 normalized summaries to find eight matches in 13 ms. These timings cover individual SQL statements outside the burst.
+
+1. **Test adjacent page reuse first.** For tracker and state filters sorted by modification date with ID as a tiebreaker, compare ordinary 50-row pages with 200 ordered IDs and 50 full Tasks fetched by `_id` as in `src/orSearch.ts`. Invalidate on matching writes. Verify IDs, order and totals against direct HAPI results, including after transitions. Measure one-page visits separately because the extra fetch may hurt them.
+2. **Then test scheduling.** Give small suggestions bounded preference while keeping both slots available to lists when suggestions are idle. Repeat the mixed run with a fresh proxy. Compare list, suggestion and check-in p95 and p99, skipped starts and errors.
+
 ## In-session minutes and issue work
 
 Josh's scenario uses 20 work groups. For each group, 2–3 people take minutes and 20 others follow the same draft in edit mode. That makes 440–460 concurrent tabs. Each group considers 100 candidates per hour and resolves 10. One person screens all 100. Everyone in the room opens each issue discussed, including every issue put to a vote. Count the screener once. The number discussed is unknown.
