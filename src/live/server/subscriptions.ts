@@ -1,5 +1,5 @@
 // Stored Subscriptions (docs/realtime-design.md, "2. Subscriptions"; docs/security-model.md,
-// "Subscriptions"). Every Subscription lives in HAPI and is created, changed and deleted only
+// "Subscriptions"). Every Subscription is created, changed and deleted only
 // through the proxy, one at a time (POST Subscription, PUT/DELETE Subscription/<id>). The rules:
 //
 //  - Shape: the R4 backport profile. criteria = a topic canonical (src/live/topics.ts), filters in
@@ -31,7 +31,7 @@
 //    changes are not events.
 import { randomBytes, createHmac, createCipheriv, createDecipheriv, createHash } from "node:crypto";
 import { parseScope } from "../../agent/model";
-import { BP, CS_CHANNEL_TYPE, EXT_SUB, TOPICS, attrsAccept, filtersAccept, formatFilters, parseFilters, topicCode, topicDef, topicUrl, triggers, type Filters } from "../topics";
+import { BP, BROWSER_TAB_TAG, CS_CHANNEL_TYPE, EXT_SUB, TOPICS, attrsAccept, filtersAccept, formatFilters, parseFilters, topicCode, topicDef, topicUrl, triggers, type Filters } from "../topics";
 import { notificationBundle, statusParameters, type NotifiedEvent } from "../notification";
 import type { Bus, BusEvent } from "./bus";
 import type { factsBuilder } from "./facts";
@@ -46,6 +46,10 @@ export const MAX_PER_OWNER = 40;
 export const MAX_ANON = Number(process.env.ANON_SUBSCRIPTIONS_PER_ADDRESS || 1500);
 export const MAX_ANON_TOTAL = 3000;
 export const END_TAB = 15 * 60_000;
+// Allow a full heartbeat watchdog (75 s) and the longest retry (15 s).
+export const TAB_RECONNECT_MS = 90_000;
+const isTab = (raw: any) => Array.isArray(raw.meta?.tag) &&
+  raw.meta.tag.some((t: any) => t?.system === BROWSER_TAB_TAG.system && t.code === BROWSER_TAB_TAG.code);
 export const MAX_FILTERS = 6;
 export const MAX_VALUES = 20;
 export const MAX_FAILURES = 6;
@@ -69,7 +73,7 @@ export interface Sub {
   memory?: boolean;
   // runtime (this process)
   count: number; recent: number[];
-  streams: number; lastStream?: number;
+  streams: number; tabIdleSince?: number;
   failures: number; queue: BusEvent[]; sending: boolean; retryAt?: number;
 }
 
@@ -143,10 +147,13 @@ export function subscriptions(d: Deps) {
   /** Store a freshly parsed Subscription, carrying over what this process knows about the previous version. */
   const keep = (s: Sub, prev?: Sub) => {
     if (prev) {
-      s.count = prev.count; s.recent = prev.recent; s.streams = prev.streams; s.lastStream = prev.lastStream;
+      s.count = prev.count; s.recent = prev.recent; s.streams = prev.streams;
       // A status change (e.g. re-activated after a suspension) starts delivery afresh.
       if (prev.status === s.status) { s.failures = prev.failures; s.retryAt = prev.retryAt; s.queue = prev.queue; }
     }
+    // A tab may vanish between its POST and its first stream. A successful
+    // PUT also gives a waiting client a fresh window to attach.
+    if (s.memory && !s.streams && isTab(s.raw)) s.tabIdleSince = Date.now();
     subs.set(s.id, s);
     return s;
   };
@@ -185,6 +192,8 @@ export function subscriptions(d: Deps) {
 
   // ---------- the rules ----------
   const owns = (s: Sub, p: LivePrincipal) => (s.owner ? s.owner === p.practitioner : !p.practitioner && s.client === clientHash(p.ip));
+  const abandoned = (s: Sub, now: number) =>
+    s.memory && !s.streams && s.tabIdleSince != null && now - s.tabIdleSince >= TAB_RECONNECT_MS;
   const live = (s: Sub) => s.status === "active" || s.status === "requested" || s.status === "error";
 
   function checkEndpoint(u: string | undefined): string | undefined {
@@ -327,10 +336,18 @@ export function subscriptions(d: Deps) {
       if (why) throw deny(403, why);
     }
     if (!cur) {
-      const mine = [...subs.values()].filter((s) => live(s) && (p.practitioner ? s.owner === p.practitioner : !s.owner && s.client === clientHash(p.ip)));
+      // Reclaim abandoned tabs before applying the caps, even between sweeps.
+      const client = p.practitioner ? undefined : clientHash(p.ip);
+      let mine = 0, anonymous = 0;
+      for (const s of subs.values()) {
+        if (abandoned(s, now)) { forget(s.id); continue; }
+        if (!live(s)) continue;
+        if (!s.owner) anonymous++;
+        if (p.practitioner ? s.owner === p.practitioner : !s.owner && s.client === client) mine++;
+      }
       const cap = p.practitioner ? MAX_PER_OWNER : MAX_ANON;
-      if (mine.length >= cap) throw deny(429, `At most ${cap} live Subscriptions per ${p.practitioner ? "account" : "client address without an account"}; delete some first (GET /fhir/Subscription?status=active lists them)`, "throttled");
-      if (!p.practitioner && [...subs.values()].filter((s) => live(s) && !s.owner).length >= MAX_ANON_TOTAL) throw deny(429, `At most ${MAX_ANON_TOTAL} live Subscriptions without an account on this server; choose an account to get live updates`, "throttled");
+      if (mine >= cap) throw deny(429, `At most ${cap} live Subscriptions per ${p.practitioner ? "account" : "client address without an account"}; delete some first (GET /fhir/Subscription?status=active lists them)`, "throttled");
+      if (!p.practitioner && anonymous >= MAX_ANON_TOTAL) throw deny(429, `At most ${MAX_ANON_TOTAL} live Subscriptions without an account on this server; choose an account to get live updates`, "throttled");
     }
 
     // The stored resource: the client's fields, normalized, with the server's stamps.
@@ -341,7 +358,10 @@ export function subscriptions(d: Deps) {
       : [{ url: BP.filterCriteria, valueString: `${resourceFor(def, def.filters[0].name)}?${def.filters[0].name}=*` }];
     const out: any = {
       resourceType: "Subscription", ...(cur ? { id: cur.id } : {}),
-      meta: { profile: [BP.subscriptionProfile] },
+      meta: {
+        profile: [BP.subscriptionProfile],
+        ...(inMemory(channel, p) && (!cur || cur.memory) && isTab(body) ? { tag: [BROWSER_TAB_TAG] } : {}),
+      },
       extension: [
         { url: EXT_SUB.owner, valueReference: me ? { reference: me } : { display: "Anonymous" } },
         ...(p.method === "token" && p.tokenId ? [{ url: EXT_SUB.token, valueReference: { reference: `Basic/${p.tokenId}` } }] : cur?.token ? [ext(cur.raw, EXT_SUB.token)] : []),
@@ -540,7 +560,7 @@ export function subscriptions(d: Deps) {
   /** A stream attached to these Subscriptions: renew their end while connected. */
   function attached(s: Sub, on: boolean) {
     s.streams += on ? 1 : -1;
-    s.lastStream = Date.now();
+    if (s.memory && isTab(s.raw)) s.tabIdleSince = s.streams ? undefined : Date.now();
     if (on) renew(s);
   }
   function renew(s: Sub) {
@@ -549,7 +569,11 @@ export function subscriptions(d: Deps) {
   }
   async function sweep() {
     const now = Date.now();
+    for (const [k, binding] of bindings) if (binding.until <= now) bindings.delete(k);
     for (const s of [...subs.values()]) {
+      // A previous HAPI delete may have yielded while this entry changed.
+      if (subs.get(s.id) !== s) continue;
+      if (abandoned(s, now)) { forget(s.id); continue; }
       if (s.streams > 0) { renew(s); continue; }
       if (s.end && s.end < now) {
         if (s.memory) { forget(s.id); continue; }
@@ -578,6 +602,11 @@ export function subscriptions(d: Deps) {
   const bindings = new Map<string, { subs: string[]; p: LivePrincipal; until: number }>();
   function bindingToken(ids: string[], p: LivePrincipal) {
     const t = `jfb_${randomBytes(24).toString("base64url")}`;
+    // A freshly issued one-minute token must have time to bind.
+    for (const id of ids) {
+      const s = subs.get(id);
+      if (s?.tabIdleSince != null) s.tabIdleSince = Date.now();
+    }
     bindings.set(t, { subs: ids, p, until: Date.now() + 60_000 });
     for (const [k, v] of bindings) if (v.until < Date.now()) bindings.delete(k);
     return { token: t, expires: new Date(Date.now() + 60_000).toISOString() };

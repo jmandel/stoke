@@ -3,13 +3,13 @@
 // small in-memory stand-in, so these run without HAPI.
 import { afterAll, describe, expect, test } from "bun:test";
 import { Bus, type ChangeEvent } from "./server/bus";
-import { MAX_ANON, subscriptions } from "./server/subscriptions";
+import { MAX_ANON, MAX_PER_OWNER, TAB_RECONNECT_MS, subscriptions } from "./server/subscriptions";
 import { MAX_QUEUED, streams } from "./server/stream";
 import { factsBuilder } from "./server/facts";
 import { BP, CS_CHANNEL_TYPE, filtersAccept, parseFilters, topicUrl, triggers, type Facts } from "./topics";
 import { readNotification } from "./notification";
 import { liveEvents } from "./server";
-import { EXT_SUB } from "./topics";
+import { BROWSER_TAB_TAG, EXT_SUB } from "./topics";
 
 const facts = (x: Partial<Facts>): Facts => ({ type: "Task", id: "t1", version: "2", action: "update", kind: "issue", about: [], ...x });
 const change = (x: Partial<Facts>) => ({ kind: "change" as const, facts: facts(x), actor: { method: "picked" as const, practitioner: "u-you" }, source: "proxy" as const });
@@ -302,6 +302,87 @@ describe("browser-tab Subscriptions are held in memory", () => {
   const route = (live: ReturnType<typeof mkLive>, method: string, path: string, p: any, body?: any) =>
     live.route(new Request(`https://jf.test/fhir/${path}`, { method, body: body ? JSON.stringify(body) : undefined }), path, p, "10.0.0.1");
   const other = { practitioner: "u-other", method: "picked" };
+
+  const tab = () => ({ ...sseSub("space=SIA"), meta: { tag: [BROWSER_TAB_TAG] } });
+
+  test("abrupt disconnects keep the same tab through a reconnect, then release it after the last stream closes", async () => {
+    const { subs, sse, bus } = setup();
+    const { id } = (await subs.write("POST", undefined, tab(), you)).body;
+    const url = `https://jf.test/fhir/$stream?subscription=${id}`;
+    // The socket may have gone away while the proxy resolved the account.
+    const gone = new AbortController();
+    gone.abort();
+    sse.handle(new Request(url, { signal: gone.signal }), you, refuse);
+    expect(sse.count()).toBe(0);
+    expect(subs.get(id)!.streams).toBe(0);
+    const a = new AbortController();
+    const b = new AbortController();
+    sse.handle(new Request(url, { signal: a.signal }), you, refuse);
+    sse.handle(new Request(url, { signal: b.signal }), you, refuse);
+    await subs.write("PUT", id, { ...tab(), id }, you);
+    const current = subs.get(id)!;
+    a.abort();
+    expect(current.streams).toBe(1);
+    expect(current.tabIdleSince).toBeUndefined();
+    await subs.sweep();
+    expect(subs.get(id)).toBe(current);
+    b.abort();
+    expect(current.streams).toBe(0);
+    expect(current.tabIdleSince).toBeDefined();
+    const last = bus.latest;
+    const missed = bus.publish(change({ id: "missed", space: "SIA" }));
+    await tick();
+    current.tabIdleSince = Date.now() - (TAB_RECONNECT_MS - 1000);
+    await subs.sweep();
+    const resumed = sse.handle(new Request(url, { headers: { "last-event-id": String(last) } }), you, refuse);
+    expect(resumed.status).toBe(200);
+    expect(current.tabIdleSince).toBeUndefined();
+    const replay = await frames(resumed, (f) => f.length >= 2);
+    expect(replay[1].id).toBe(String(missed.seq));
+    await tick();
+    expect(current.tabIdleSince).toBeDefined();
+    current.tabIdleSince = Date.now() - TAB_RECONNECT_MS;
+    await subs.sweep();
+    expect(sse.count()).toBe(0);
+    expect(subs.get(id)).toBeUndefined();
+    expect(sse.handle(new Request(url), you, refuse).status).toBe(404);
+  });
+
+  test("a never-attached tab consumes quota through the grace period but cannot block the next run", async () => {
+    const live = mkLive();
+    for (let i = 0; i < MAX_PER_OWNER; i++)
+      expect((await route(live, "POST", "Subscription", you, tab()))!.status).toBe(201);
+    expect((await route(live, "POST", "Subscription", you, tab()))!.status).toBe(429);
+    for (const s of live.subs.all()) {
+      expect(s.tabIdleSince).toBeDefined();
+      s.tabIdleSince = Date.now() - TAB_RECONNECT_MS;
+    }
+    // Even before the next sweep, quota admission reclaims abandoned tabs.
+    expect((await route(live, "POST", "Subscription", you, tab()))!.status).toBe(201);
+    expect(live.subs.all()).toHaveLength(1);
+  });
+
+  test("only opted-in tabs age out, including anonymous tabs, and issuing a binding token gives time to attach", async () => {
+    const { subs, sse } = setup();
+    const explicit = (await subs.write("POST", undefined, { ...sseSub("space=SIA"), reason: "Live updates for a browser tab (space)" }, you)).body;
+    const agent = (await subs.write("POST", undefined, tab(), { ...you, method: "token", tokenId: "at-1", scope: "account" })).body;
+    for (const resource of [explicit, agent]) {
+      const response = sse.handle(new Request(`https://jf.test/fhir/$stream?subscription=${resource.id}`), you, refuse);
+      await response.body!.cancel();
+      expect(subs.get(resource.id)!.tabIdleSince).toBeUndefined();
+    }
+    const { id } = (await subs.write("POST", undefined, tab(), {})).body;
+    const anon = subs.get(id)!;
+    expect(anon.tabIdleSince).toBeDefined();
+    anon.tabIdleSince = Date.now() - TAB_RECONNECT_MS;
+    subs.bindingToken([id], {});
+    await subs.sweep();
+    expect(subs.get(id)).toBe(anon);
+    anon.tabIdleSince = Date.now() - TAB_RECONNECT_MS;
+    await subs.sweep();
+    expect(subs.get(id)).toBeUndefined();
+    expect(subs.all().map((s) => s.id)).toEqual([explicit.id, agent.id]);
+  });
 
   test("an sse Subscription without a token is never written to HAPI, yet reads, updates and deletes like a stored one", async () => {
     const live = mkLive();

@@ -96,6 +96,7 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
     function close() {
       if (closed) return;
       closed = true;
+      req.signal?.removeEventListener("abort", close);
       timers.forEach(clearInterval);
       unlisten();
       unclose();
@@ -128,11 +129,13 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
           if (missed === "gap") send("gap", { lastEventId: String(last), oldest: String(bus.oldestComplete), subscriptions: ids }, bus.latest);
           else missed.forEach(deliver);
         }
+        if (closed) return; // replay exceeded the queue limit
         unlisten = bus.listen(deliver);
         unclose = subs.onClose(onEnded);
         // Presence and other current-state topics: what is true now, then live messages.
         const sendReplay = (s: Sub) => { for (const r of replay?.(s) ?? []) send(r.event, { topic: r.topic, subscriptions: [s.id], attrs: r.attrs, actor: r.actor, data: r.data, replay: true }); };
         mine.forEach(sendReplay);
+        if (closed) return;
         unupdate = subs.onUpdate((id) => { if (!ids.includes(id)) return; const s = subs.get(id); if (s) sendReplay(s); });
         const hb = Math.min(...mine.map((s) => s.heartbeat ?? 30)) * 1000;
         timers.push(setInterval(() => { for (const s of current()) send("heartbeat", notificationBundle({ base, subscription: s.id, topic: topicUrl(s.topic), status: s.status, type: "heartbeat", eventsSinceStart: s.count })); }, hb));
@@ -141,7 +144,8 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
       },
       cancel() { close(); },
     }, new ByteLengthQueuingStrategy({ highWaterMark: 64_000 }));
-    req.signal?.addEventListener("abort", close);
+    if (req.signal?.aborted) close();
+    else if (!closed) req.signal?.addEventListener("abort", close, { once: true });
     return new Response(body, {
       headers: {
         "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive",
