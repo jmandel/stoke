@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Planner, endDiff, factsOf, parseVote, planIssue, simulate, taskIdOf, voteText, type People } from "./replay";
+import { currentMirrorMapping, Planner, endDiff, factsOf, parseVote, planIssue, simulate, taskIdOf, voteText, type People } from "./replay";
 import { FHIR_FEEDBACK, HTA } from "./hl7";
 
 const people: People = { id: (u) => (u?.username ? `jira-${u.username.toLowerCase()}` : undefined), handle: (u) => `jira-${u}`, fallback: "jira-unknown" };
@@ -156,4 +156,24 @@ test("UP voter requirement keeps explicit No distinct from no answer", () => {
   const proposal = { ...base, key: "UP-1", project: "UP", status: "Consensus Review", updated_at: base.created_at };
   expect(factsOf(proposal, people, md).end.fields.osgvoterrequirementmet).toBeUndefined();
   expect(factsOf({ ...proposal, osg_voter_requirement_met: ["No"] }, people, md).end.fields.osgvoterrequirementmet).toEqual(["No"]);
+});
+
+test("meeting preparation fields retain multiple labels and requester display names through replay", () => {
+  const { sim } = run({
+    ...base, key: "FHIR-90001", status: "Submitted", updated_at: base.created_at,
+    scheduling: ["week-1", "q2"], in_person_requested_by: [lloyd, grahame],
+  });
+  expect(sim.problems).toEqual([]);
+  expect(sim.result!.fields.scheduling).toEqual(["week-1", "q2"]);
+  expect(sim.result!.fields.requestinperson).toEqual([lloyd.name, grahame.name]);
+});
+
+test("preserving refresh only replays v3 issues touched by the added fields, including cleared values", () => {
+  expect(currentMirrorMapping("mirror-jira v3", base)).toBeTrue();
+  expect(currentMirrorMapping("mirror-jira v3", { ...base, scheduling: ["q1"] })).toBeFalse();
+  expect(currentMirrorMapping("mirror-jira v3", { ...base, in_person_requested_by: [lloyd] })).toBeFalse();
+  const cleared = { ...base, changelog: { histories: [{ items: [{ field: "Request in-person", to: null }] }] } };
+  expect(currentMirrorMapping("mirror-jira v3", cleared)).toBeFalse();
+  expect(currentMirrorMapping("mirror-jira v4", cleared)).toBeTrue();
+  expect(currentMirrorMapping("mirror-jira v4 (links pending)", base)).toBeFalse();
 });

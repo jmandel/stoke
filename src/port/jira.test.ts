@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { jiraToMarkdown } from "./jira";
 import { jqlColumns, translateJql } from "./jql";
-import { UTG } from "../workflow/hl7";
+import { HL7_FIELDS, UTG } from "../workflow/hl7";
 import type { Tracker } from "../model";
 
 describe("Jira markup", () => {
@@ -61,7 +61,7 @@ describe("JQL", () => {
     expect(bad("filter=23033")).toMatch(/saved Jira filter/);
     expect(bad(`project = PSS AND status = Consensus-Review`)).toMatch(/project PSS is not mirrored/);
     expect(bad(`issueFunction in inBallot("2024-Jan - FHIR R6 Comment")`)).toMatch(/no Stoke field/);
-    expect(bad(`cf[11401] = block-vote-3`)).toMatch(/no Stoke field/);
+    expect(bad(`cf[99999] = block-vote-3`)).toMatch(/no Stoke field/);
     expect(bad(`status = Nope`)).toMatch(/not a status/);
   });
   test("columns", () => {
@@ -101,4 +101,24 @@ test("UP consensus review retains unanswered and negative voter checks and repor
     query: '(tracker = UP AND status = "Consensus Review" AND (osgvoterrequirementmet IS EMPTY OR osgvoterrequirementmet = No))',
     dropped: ["ORDER BY Proposal Type"],
   });
+});
+
+test("scheduling and requests are distinct from grouping, including combined queries and table columns", () => {
+  const trackers = [{ ...FHIR, fields: HL7_FIELDS.fields }];
+  expect(translateJql('project = FHIR AND cf[11401] = week-1 AND "Request in-person" IS NOT EMPTY', { trackers }))
+    .toMatchObject({ query: "tracker = FHIR AND scheduling = week-1 AND requestinperson IS NOT EMPTY" });
+  expect(translateJql("cf[11000] = someuser", { trackers })).toHaveProperty("error");
+  expect(jqlColumns("customfield_11000,cf[11401],Grouping", trackers).show)
+    .toEqual(["Request in-person", "Scheduling", "Grouping"]);
+});
+
+test("saved filter failures reveal neither the saved query nor nested diagnostics on imported pages", () => {
+  for (const filter of [
+    () => "reporter = privateUser",
+    (id: string) => id === "1" ? "filter = 2" : "project = privateProject",
+    () => "filter = 1",
+  ]) {
+    expect(translateJql("filter = 1", { ...ctx, filter }))
+      .toEqual({ error: "Stoke cannot reproduce this saved Jira filter" });
+  }
 });

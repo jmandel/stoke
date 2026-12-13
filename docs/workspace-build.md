@@ -282,3 +282,11 @@ The editor changes labels and action roles, previews roles, retires states, and 
 - Unit coverage includes 1,501 issues on a tracker beyond the first 500, incomplete scans, stale versions, absent counts, queue order and the 2,000-issue transaction limit.
 
 See the [concurrent editing runs](load-collab.md) for up to eight real browser sessions, and the [broader read profile](load-driver.md) for all nine FHIR states. The 32-reader profile passed 2,971 requests and kept journey p95 at 191 ms. The slower proxy path was filtered issue lists, at 164 ms p95.
+
+## Meeting preparation in imported issue tables
+
+The v4 Jira mirror keeps Scheduling separate from Grouping and imports Request in-person as a list of requester display names. The latter supports Jira presence tests such as `"Request in-person" IS NOT EMPTY`. An account comparison stays a Jira link because a display name cannot establish identity. Scheduling labels come from the raw search response for the same issue key and update timestamp. A flattened-only snapshot cannot recover omitted labels. Refresh checks v3 histories for changes to either field, including values later cleared, and skips reprocessing unrelated v3 issues.
+
+On the current local export, 1,175 FHIR issues have scheduling labels and 5,892 have in-person requests. The 6,906 distinct issues replayed with zero end-state differences in a standalone simulation. The 1,801 issues with planning warnings also had those warnings without these mappings. On the seven-space export, 140 of 537 Jira tables translated exactly, 36 approximately and 361 stayed links. This adds seven live tables and restores columns on four others. Missing saved filters remain a major source gap. When a saved filter fails, keep the originating page's Jira link and omit nested definition text from diagnostics.
+
+Verified on the rehearsal HAPI with three temporary Tasks covering Scheduling, Grouping and combined requester presence and absence checks. A full refreshed seed and visual verification of the affected pages remain pending.

@@ -47,6 +47,7 @@ function lex(s: string): Tok[] {
 /** Jira field (name or cf[id]) -> what it is in Stoke. Custom fields map to the tracker field of that name. */
 const CUSTOM: Record<string, string> = {
   "cf[12600]": "OSGVoter Requirement Met", "cf[10423]": "Proposal Type",
+  "cf[11401]": "Scheduling", "cf[11000]": "Request in-person",
   "cf[11400]": "Work Group", "cf[11302]": "Specification", "cf[11402]": "Grouping", "cf[11301]": "Related Page(s)", "cf[11300]": "Related Artifact(s)",
   "cf[11808]": "Raised in Version", "cf[11807]": "Applied for Version", "cf[10902]": "Selected Ballot", "cf[10512]": "Change Category", "cf[10511]": "Change Impact",
 };
@@ -99,11 +100,14 @@ export function translateJql(jql: string, ctx: JqlContext, depth = 0): JqlResult
     if (lower === "filter") {
       const op = toks[p++]?.v;
       const id = value();
-      const sub = op === "=" ? ctx.filter?.(id) : undefined;
-      if (!sub) fail(`filter ${id}: a saved Jira filter (its JQL was not exported)`);
+      if (op !== "=") fail("Only equality is supported for a saved Jira filter");
+      const sub = ctx.filter?.(id);
+      if (!sub || typeof sub !== "string") fail("This saved Jira filter was not exported");
       if (depth > 2) fail("filters nest too deep");
       const r = translateJql(sub!, ctx, depth + 1);
-      if ("error" in r) fail(`filter ${id} (${sub}): ${r.error}`);
+      // These diagnostics become public page text. Never include the filter
+      // definition or a nested error (it may quote a clause or a person).
+      if ("error" in r) fail("Stoke cannot reproduce this saved Jira filter");
       const ok = r as Exclude<JqlResult, { error: string }>;
       // Only a standalone filter supplies the table sort. A caller may override it.
       if (p === 3 && !peek()) {
@@ -163,6 +167,9 @@ export function translateJql(jql: string, ctx: JqlContext, depth = 0): JqlResult
         const f = fieldNamed(field.slice(7));
         if (!f) fail(`${raw}: the mirrored trackers have no such field`);
         if (f!.type === "markdown" || !["=", "!=", "in", "not in", "is empty", "is not empty"].includes(op)) fail(`${raw} ${op}: unsupported field comparison`);
+        // Requesters are display names in this export. Jira comparisons use
+        // account identifiers. Only presence checks are equivalent.
+        if (f!.key === "requestinperson" && vs.length) fail("Only empty checks are supported for Request in-person");
         const query = list(f!.key, vs.map((v) => {
           const code = optionValue(v);
           // The Jira mirror expands work group codes to their display names.

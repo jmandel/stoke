@@ -43,6 +43,8 @@ export const HL7_FIELDS: FieldSet = {
     f("relatedurl", "Related URL", "link"),
     f("selectedballot", "Selected Ballot", "choice", true),
     f("grouping", "Grouping", "choice", true),
+    f("scheduling", "Scheduling", "choice", true),
+    f("requestinperson", "Request in-person", "choice", true),
     f("changecategory", "Change Category", "choice", false, ["Clarification", "Correction", "Enhancement"]),
     f("changeimpact", "Change Impact", "choice", false, ["Non-substantive", "Compatible, substantive", "Non-compatible"]),
     f("resolutiondescription", "Resolution Description", "markdown"),

@@ -54,7 +54,7 @@ import { loadServerLinks, serverResolver } from "../src/port/serverLinks";
 import { FHIR_FEEDBACK, HTA, PSS, UTG } from "../src/workflow/hl7";
 import type { Template } from "../src/workflow/templates";
 import {
-  IMPORTER, JIRA, MIRROR_VERSION, Planner, draftTaskOf, stampDone, withFinalStamp, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
+  IMPORTER, JIRA, MIRROR_VERSION, currentMirrorMapping, Planner, draftTaskOf, stampDone, withFinalStamp, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
   type Facts, type People, type Plan, type Simulated,
 } from "../src/workflow/replay";
 
@@ -245,7 +245,11 @@ async function divergedSince(taskId: string, since: string): Promise<string | un
 // Issues an earlier mirror version wrote are re-imported, unless someone other than the importer changed them in Stoke.
 const changedInStoke = new Map<string, string>();
 {
-  const older = [...serverTasks.values()].filter((t) => FRESH || stampOf(t).note !== MIRROR_VERSION).map((t) => t.id);
+  const older: string[] = [];
+  for (const p of projects) for (const doc of docs.get(p)!) {
+    const id = taskIdOf(doc.key), task = serverTasks.get(id);
+    if (task && (FRESH || !currentMirrorMapping(stampOf(task).note, doc))) older.push(id);
+  }
   let k = 0;
   await Promise.all(Array.from({ length: 12 }, async () => { while (k < older.length) { const id = older[k++]; const why = await divergedSince(id, "1900-01-01T00:00:00Z"); if (why) changedInStoke.set(id, why); } }));
   if (older.length) console.log(`${older.length} issues from an earlier mirror version to re-import; ${changedInStoke.size} changed in Stoke (left alone)`);
@@ -273,9 +277,9 @@ for (const p of projects) {
     if (f.duplicateOf && !allKeys.has(f.duplicateOf)) { dupDropped.push(`${f.key} -> ${f.duplicateOf}`); f.duplicateOf = undefined; }
     const cur = serverTasks.get(f.taskId);
     const st = stampOf(cur);
-    if (!FRESH && cur && st.note === MIRROR_VERSION && st.lastEdited === f.updated) { unchanged++; continue; }
+    const refresh = !FRESH && cur && currentMirrorMapping(st.note, d);
+    if (refresh && st.lastEdited === f.updated) { unchanged++; continue; }
     // A refresh replays from where Stoke has the issue; an earlier mirror's snapshot (not replayed) is imported afresh.
-    const refresh = !FRESH && cur && st.note === MIRROR_VERSION;
     if (cur && !refresh && changedInStoke.has(f.taskId)) { diverged.push(`${f.key}: ${changedInStoke.get(f.taskId)} (not re-imported)`); continue; }
     if (refresh) {
       const why = await divergedSince(f.taskId, st.lastEdited ?? cur.meta.lastUpdated);

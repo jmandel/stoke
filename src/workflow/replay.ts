@@ -30,7 +30,15 @@ import { stampNarrative } from "../narrative";
 
 export const JIRA = "https://jira.hl7.org";
 /** Bump when the mapping changes: every issue is planned again once. */
-export const MIRROR_VERSION = "mirror-jira v3";
+export const MIRROR_VERSION = "mirror-jira v4";
+/** v4 only adds scheduling and in-person requests. Preserve unaffected v3
+ * histories, including when a smaller export is used for a targeted refresh. */
+export function currentMirrorMapping(note: string | undefined, doc: any): boolean {
+  if (note === MIRROR_VERSION) return true;
+  if (note !== "mirror-jira v3" || doc.scheduling?.length || doc.in_person_requested_by?.length) return false;
+  return !doc.changelog?.histories?.some((h: any) =>
+    h.items?.some((it: any) => /^(scheduling|request in-person)$/i.test(it.field)));
+}
 export const SNAPSHOT_NOTE = "Synthesised from the HL7 Jira snapshot: Jira's change history was not exported, so this step is the shortest path the workflow allows to the issue's state, at a plausible time.";
 export const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "none";
 export const taskIdOf = (key: string) => `jira-${key.toLowerCase()}`;
@@ -40,6 +48,7 @@ const hash = (s: string) => createHash("sha1").update(s).digest("hex");
 export const FIELD_PROPS: [string, string][] = [
   ["work_group", "workgroup"], ["specification", "specification"], ["raised_in_version", "raisedinversion"], ["applied_for_version", "appliedforversion"],
   ["related_artifacts", "relatedartifacts"], ["related_pages", "relatedpages"], ["related_sections", "relatedsections"], ["related_url", "relatedurl"],
+  ["scheduling", "scheduling"], ["in_person_requested_by", "requestinperson"],
   ["selected_ballot", "selectedballot"], ["grouping", "grouping"], ["change_category", "changecategory"], ["change_impact", "changeimpact"],
   ["resolution_description", "resolutiondescription"], ["resolution_vote", "resolutionvote"], ["vote_date", "votedate"], ["proposal_type", "proposaltype"],
   ["osg_voter_requirement_met", "osgvoterrequirementmet"],
@@ -48,6 +57,7 @@ export const FIELD_PROPS: [string, string][] = [
 const FIELD_NAMES: Record<string, string> = {
   "work group": "workgroup", specification: "specification", "raised in version": "raisedinversion", "applied for version": "appliedforversion",
   "related artifact(s)": "relatedartifacts", "related page(s)": "relatedpages", "related section(s)": "relatedsections", "related url": "relatedurl",
+  scheduling: "scheduling", "request in-person": "requestinperson",
   "selected ballot": "selectedballot", grouping: "grouping", "change category": "changecategory", "change impact": "changeimpact",
   "resolution description": "resolutiondescription", "resolution vote": "resolutionvote", "vote date": "votedate", "proposal type": "proposaltype",
   "osgvoter requirement met": "osgvoterrequirementmet",
