@@ -2,7 +2,7 @@
 //
 // What the page shows is registered with watchSpace(key) / watchObject("Task/x") /
 // watchPresence("space:KEY" | "subject:Task/x") / watchDoc("Composition/<page id>-draft"); the
-// client keeps at most four stored Subscriptions for the tab (sse channel, end ~15 min, renewed by
+// client keeps at most five stored Subscriptions for the tab (sse channel, end ~15 min, renewed by
 // the proxy while the stream is connected):
 //   - space-activity with space=<the spaces watched>
 //   - object-activity with focus=<the objects watched>
@@ -20,7 +20,7 @@
 // While the stream is down, `status` is "polling" and pages fall back to their timers (useLive).
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { FHIR_BASE, ownWrites } from "../fhir";
-import { BP, CS_CHANNEL_TYPE, topicUrl } from "./topics";
+import { BP, BROWSER_TAB_TAG, CS_CHANNEL_TYPE, topicUrl } from "./topics";
 import { readNotification } from "./notification";
 
 export type LiveStatus = "off" | "connecting" | "live" | "polling";
@@ -40,6 +40,8 @@ const BACKOFF = [1000, 2000, 4000, 8000, 15000];
 
 let actingAs = "";
 let enabled = false;
+let suspended = false;
+let syncing: { dirty: boolean } | undefined;
 let status: LiveStatus = "off";
 const statusSubs = new Set<() => void>();
 const listeners = new Set<(n: Notice) => void>();
@@ -53,7 +55,7 @@ const docReady = new Set<() => void>();
 const kinds = new Map<string, number>();
 type SlotName = "space" | "object" | "presence" | "doc" | "kind";
 const SLOTS: SlotName[] = ["space", "object", "presence", "doc", "kind"];
-interface Slot { id?: string; resource?: any; want?: string; busy?: Promise<void> }
+interface Slot { id?: string; want?: string }
 const slots: Record<SlotName, Slot> = { space: {}, object: {}, presence: {}, doc: {}, kind: {} };
 let lastEventId: string | undefined;
 let conn: AbortController | undefined;
@@ -113,6 +115,8 @@ export function onDocReady(fn: () => void) { docReady.add(fn); return () => { do
 export const docLive = () => status === "live" && Boolean(slots.doc.id) && connIds.split(",").includes(slots.doc.id!);
 
 function schedule() {
+  if (!enabled || suspended) return;
+  if (syncing) { syncing.dirty = true; return; }
   clearTimeout(syncTimer);
   syncTimer = setTimeout(() => { sync().catch(() => {}); }, 50);
 }
@@ -121,6 +125,7 @@ const TOPIC_OF: Record<SlotName, string> = { space: "space-activity", object: "o
 function subscriptionBody(slot: SlotName, filter: string, id?: string) {
   return {
     resourceType: "Subscription", ...(id ? { id } : {}), status: "requested",
+    meta: { tag: [BROWSER_TAB_TAG] },
     reason: `Live updates for a browser tab (${slot})`,
     end: new Date(Date.now() + 15 * 60_000).toISOString(),
     criteria: topicUrl(TOPIC_OF[slot]),
@@ -137,7 +142,11 @@ function subscriptionBody(slot: SlotName, filter: string, id?: string) {
 
 /** Make the tab's Subscriptions match what is watched, then (re)connect the stream if their ids changed. */
 async function sync() {
-  if (!enabled) return;
+  if (!enabled || suspended) return;
+  // One batch at a time. Watches can change while a POST is in flight. Reconcile
+  // against the latest filters after it finishes instead of creating a second ID.
+  if (syncing) { syncing.dirty = true; return; }
+  const batch = syncing = { dirty: false };
   const want = {
     space: spaces.size ? `space=${[...spaces.keys()].slice(0, 20).join(",")}` : undefined,
     object: objects.size ? `focus=${[...objects.keys()].slice(0, 20).join(",")}` : undefined,
@@ -146,8 +155,11 @@ async function sync() {
     kind: kinds.size ? `kind=${[...kinds.keys()].sort().join(",")}` : undefined,
   };
   await Promise.all(SLOTS.map((k) => syncSlot(k, want[k])));
+  if (syncing !== batch) return; // page hidden, owner changed or stream invalidated
+  syncing = undefined;
+  if (batch.dirty) return schedule();
   const ids = SLOTS.map((k) => slots[k].id).filter(Boolean).join(",");
-  if (!ids) { disconnect(); setStatus("off"); return; }
+  if (!ids) { disconnect(); setStatus(SLOTS.some(k => want[k]) ? "polling" : "off"); return; }
   if (ids !== connIds || !conn) connect(ids);
 }
 
@@ -162,23 +174,28 @@ function presenceFilter() {
 
 async function syncSlot(k: SlotName, filter: string | undefined) {
   const s = slots[k];
-  if (s.want === filter && (s.id || !filter)) return;
+  const owner = actingAs;
+  if (s.want === filter && Boolean(s.id) === Boolean(filter)) return;
   s.want = filter;
   try {
     if (!filter) {
-      if (s.id) { const id = s.id; s.id = undefined; s.resource = undefined; await fetch(`${FHIR_BASE}/Subscription/${id}`, { method: "DELETE", headers: headers() }); }
+      if (s.id) { const id = s.id; s.id = undefined; await release(id, owner); }
       return;
     }
     if (s.id) {
       const r = await fetch(`${FHIR_BASE}/Subscription/${s.id}`, { method: "PUT", headers: headers(), body: JSON.stringify(subscriptionBody(k, filter, s.id)) });
-      if (r.ok) { s.resource = await r.json(); return; }
+      if (slots[k] !== s || r.ok) return;
+      if (![403, 404, 410].includes(r.status)) throw new Error(`HTTP ${r.status}`);
       s.id = undefined; // swept or gone: make a new one
     }
     const r = await fetch(`${FHIR_BASE}/Subscription`, { method: "POST", headers: headers(), body: JSON.stringify(subscriptionBody(k, filter)) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    s.resource = await r.json();
-    s.id = s.resource.id;
+    const { id } = await r.json();
+    // This slot may already have been retired, possibly under a different owner.
+    if (slots[k] !== s) { await release(id, owner); return; }
+    s.id = id;
   } catch {
+    if (slots[k] !== s) return;
     s.want = undefined; // try again on the next sync
     setStatus("polling");
     retry();
@@ -195,7 +212,7 @@ function retry() {
   clearTimeout(retryTimer);
   const ms = BACKOFF[Math.min(failures, BACKOFF.length - 1)];
   failures++;
-  retryTimer = setTimeout(() => { if (enabled) { disconnect(); sync().catch(() => {}); } }, ms);
+  retryTimer = setTimeout(() => { if (enabled && !suspended) { disconnect(); sync().catch(() => {}); } }, ms);
 }
 
 function connect(ids: string) {
@@ -215,7 +232,15 @@ function connect(ids: string) {
 
 async function read(ac: AbortController, ids: string) {
   const r = await fetch(`${FHIR_BASE}/$stream?subscription=${ids}`, { headers: headers(lastEventId ? { "last-event-id": lastEventId, accept: "text/event-stream" } : { accept: "text/event-stream" }), signal: ac.signal, cache: "no-store" });
-  if (r.status === 404 || r.status === 403) { for (const k of SLOTS) { slots[k].want = undefined; slots[k].id = undefined; } throw new Error("subscriptions gone"); }
+  if (conn !== ac) return;
+  if (r.status === 404 || r.status === 403) {
+    // Even a single missing ID rejects the entire stream. Retire its siblings
+    // before rebuilding, preserving the replay cursor for this same owner.
+    dropAll(actingAs, true);
+    setStatus("polling");
+    retry();
+    return;
+  }
   if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = "";
@@ -223,7 +248,7 @@ async function read(ac: AbortController, ids: string) {
   try {
     for (;;) {
       const { value, done } = await reader.read();
-      if (done) return;
+      if (done || conn !== ac) return;
       clearTimeout(watchdog);
       watchdog = setTimeout(() => ac.abort(), HEARTBEAT_GRACE_MS);
       buf += value;
@@ -287,19 +312,34 @@ function emit(n: Notice) {
 }
 
 /** Delete the tab's Subscriptions (as `who`); keepalive so it survives the page going away. */
-function dropAll(who: string) {
+function release(id: string, who: string) {
+  return fetch(`${FHIR_BASE}/Subscription/${id}`, { method: "DELETE", keepalive: true, headers: { accept: "application/fhir+json", ...(who ? { "x-stoke-acting-as": who } : {}) } }).catch(() => {});
+}
+
+function dropAll(who: string, preserveCursor = false) {
+  clearTimeout(syncTimer);
+  clearTimeout(retryTimer);
+  syncing = undefined;
   disconnect();
   for (const k of SLOTS) {
     const id = slots[k].id;
     slots[k] = {};
-    if (id) fetch(`${FHIR_BASE}/Subscription/${id}`, { method: "DELETE", keepalive: true, headers: { accept: "application/fhir+json", ...(who ? { "x-stoke-acting-as": who } : {}) } }).catch(() => {});
+    if (id) void release(id, who);
   }
-  lastEventId = undefined;
+  if (!preserveCursor) { lastEventId = undefined; failures = 0; }
 }
 
 if (typeof window !== "undefined") {
-  window.addEventListener("pagehide", () => { if (enabled) dropAll(actingAs); });
-  window.addEventListener("pageshow", (e) => { if ((e as PageTransitionEvent).persisted && enabled) schedule(); });
+  window.addEventListener("pagehide", () => {
+    suspended = true;
+    dropAll(actingAs, true);
+    setStatus("off");
+  });
+  window.addEventListener("pageshow", () => {
+    if (!suspended) return;
+    suspended = false;
+    schedule();
+  });
 }
 
 /** Test hook: the tab's Subscription ids. */
