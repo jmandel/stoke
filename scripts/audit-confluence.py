@@ -7,21 +7,21 @@ import json, re, sqlite3, sys
 root = Path(
     sys.argv[1]
     if len(sys.argv) > 1
-    else "~/hobby/fhir-community-search/exports/confluence"
+    else "~/hobby/fhir-community-search/exports"
 ).expanduser()
 
 
 def connect(filename):
     db = sqlite3.connect(
-        (root / filename).resolve().as_uri() + "?mode=ro&immutable=1", uri=True
+        (root / filename).resolve().as_uri() + "?mode=ro", uri=True
     )
     db.execute("pragma query_only=on")
     db.execute("pragma temp_store=memory")
     return db
 
 
-db = connect("data.db")
-raw = connect("raw.db")
+db = connect("community.db")
+raw = connect("community.db")
 pages = dict(
     db.execute("""select p.id, p.space_key from pages p join spaces s using(space_key)
  where p.is_deleted=0 and p.space_key!='HL7BM' and s.excluded_reason is null
@@ -32,10 +32,7 @@ counts = Counter()
 parents = {}
 field_types = defaultdict(Counter)
 actions = Counter()
-filter_file = root.parent / "jira" / "jira.db.filters.json"
-filter_ids = (
-    set(json.loads(filter_file.read_text())) if filter_file.is_file() else set()
-)
+filter_ids = {row[0] for row in db.execute("select id from filters")}
 refs = Counter()
 ancestors = {}
 quarter_fields = Counter()

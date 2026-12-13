@@ -4,8 +4,8 @@ from pathlib import Path
 import concurrent.futures, json, re, sqlite3, sys, urllib.request
 from bs4 import BeautifulSoup
 
-root = Path.home() / "hobby/fhir-community-search/exports/confluence/data.db"
-db = sqlite3.connect(root.as_uri() + "?mode=ro&immutable=1", uri=True)
+root = Path.home() / "hobby/fhir-community-search/exports/community.db"
+db = sqlite3.connect(root.as_uri() + "?mode=ro", uri=True)
 db.execute("pragma temp_store=memory")
 base = "http://127.0.0.1:" + ("8196" if "--demo" in sys.argv else "8197") + "/fhir/"
 

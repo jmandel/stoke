@@ -3,7 +3,7 @@ from collections import defaultdict
 from pathlib import Path
 import json, os, re, sqlite3, sys, urllib.request
 
-root = Path(os.getenv("STOKE_EXPORTS", "~/hobby/fhir-community-search/exports")).expanduser() / "confluence"
+root = Path(os.getenv("STOKE_EXPORTS", "~/hobby/fhir-community-search/exports")).expanduser()
 base = "http://127.0.0.1:" + ("8798" if "--demo" in sys.argv else "18879") + "/fhir/"
 
 
@@ -13,20 +13,20 @@ class Local(urllib.request.HTTPRedirectHandler):
 
 
 def connect(name):
-    db = sqlite3.connect((root / name).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+    db = sqlite3.connect((root / name).resolve().as_uri() + "?mode=ro", uri=True)
     db.execute("pragma query_only=on")
     db.execute("pragma temp_store=memory")
     return db
 
 
-pages = dict(connect("data.db").execute("""
+pages = dict(connect("community.db").execute("""
 select p.id,p.space_key from pages p join spaces s using(space_key)
 where p.is_deleted=0 and p.status='current' and s.excluded_reason is null
 and p.space_key in ('BRR','CDS','FHIRI','FHIR','FMG','HDH','TSC')
 and not exists(select 1 from excluded_pages x where x.id=p.id)
 """))
 choices = defaultdict(list)
-rows = connect("raw.db").execute("""
+rows = connect("community.db").execute("""
 select page_id,params_json from page_macros where macro_name='confiform-field-definition' order by page_id,seq
 """)
 for pid, params in rows:

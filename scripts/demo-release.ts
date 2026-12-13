@@ -147,7 +147,7 @@ export function freeze(
   return index;
 }
 if (import.meta.main) {
-  const [mode, data, archive, out] = Bun.argv.slice(2);
+  const [mode, data, archive, out, finalDirectory] = Bun.argv.slice(2);
   if (!["request", "prepare", "coverage"].includes(mode) || !out)
     throw Error("Invalid release stage");
   mkdirSync(out, { recursive: true, mode: 0o700 });
@@ -155,18 +155,18 @@ if (import.meta.main) {
     writeFileSync(join(out, file + ".json"), JSON.stringify(value), {
       mode: 0o600,
     });
-  const read = (path: string) => JSON.parse(readFileSync(path, "utf8"));
-  const snapshot = resolve(data, "confluence/data.db");
+  const snapshot = resolve(data, "community.db");
   const pages = releasePages(snapshot);
   save("pages", pages);
   const files = stageFiles(
     snapshot,
     pages,
     out,
-    mode === "request" ? undefined : archive
+    mode === "request" ? undefined : archive,
+    finalDirectory
   );
   if (mode === "request") process.exit(0);
-  const raw = new Database(resolve(data, "confluence/raw.db"), {
+  const raw = new Database(snapshot, {
     readonly: true,
   });
   const owner = new Set(pages.map((p) => p.id)),
@@ -182,16 +182,23 @@ if (import.meta.main) {
       for (const m of q.matchAll(/\bfilter\s*=\s*["']?([1-9]\d{0,12})\b/gi))
         ids.add(m[1]);
   }
-  raw.close();
-  const initial = read(resolve(data, "jira/jira.db.filters.json"));
-  const extra = resolve(archive, "dependencies.json");
-  const filters = releaseFilters(
-    initial,
-    existsSync(extra) ? read(extra) : {},
-    ids
+  const initial = Object.fromEntries(
+    (
+      raw
+        .query("select id,jql from filters where jql is not null")
+        .all() as any[]
+    ).map((r) => [r.id, r.jql])
   );
+  const extra = Object.fromEntries(
+    (raw.query("select * from filter_dependencies").all() as any[]).map((r) => [
+      r.id,
+      { ...r, shared: r.shared === 1 },
+    ])
+  );
+  raw.close();
+  const filters = releaseFilters(initial, extra, ids);
   save("filters", filters);
-  const history = resolve(archive, "revisions.db");
+  const history = snapshot;
   const frozen = resolve(out, "history.db");
   if (mode === "prepare")
     save("revision-index", freeze(history, frozen, pages, snapshot));

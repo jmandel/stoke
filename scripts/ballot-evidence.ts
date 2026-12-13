@@ -10,7 +10,7 @@ function open(path: string) {
   db.exec("pragma query_only=on; pragma temp_store=memory");
   return db;
 }
-const jira = open("jira/jira.db");
+const jira = open("community.db");
 const rows = (db: Database, query: string) => db.query(query).iterate() as Iterable<any>;
 const restricted = new Set([...rows(jira, "select key from restricted")].map((r) => r.key));
 const decode = (body: Uint8Array) => JSON.parse(gunzipSync(body).toString());
@@ -139,7 +139,7 @@ const byProject = [
 ];
 jira.close();
 
-const cf = open("confluence/data.db");
+const cf = open("community.db");
 const visible =
   "from pages p join spaces s on p.space_key=s.space_key where p.status='current' and p.is_deleted=0 and s.excluded_reason is null and p.space_key!='HL7BM' and p.id not in (select id from excluded_pages)";
 const pages = new Set<number>();

@@ -9,6 +9,6 @@ export const demoSpaces =
     ? publicSpaces(
         (process.env.STOKE_EXPORTS ||
           process.env.HOME + "/hobby/fhir-community-search/exports") +
-          "/confluence/data.db"
+          "/community.db"
       )
     : ["FHIRI", "FMG", "FHIR", "BRR", "CDS", "HDH", "TSC"];

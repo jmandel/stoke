@@ -10,7 +10,7 @@ import { demoBase, rehearsal } from "./demo-target";
 
 if (!rehearsal) throw Error("Run with STOKE_REHEARSAL=1");
 const db = new Database(
-  (process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/jira/jira.db",
+  (process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/community.db",
   { readonly: true },
 );
 const data = { scheduling: new Map<string, string[]>(), requestinperson: new Map<string, string[]>() };

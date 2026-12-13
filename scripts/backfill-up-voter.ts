@@ -12,7 +12,7 @@ if (args.length > 1 || args.some(x => x !== "--apply"))
   throw Error("Usage: bun scripts/backfill-up-voter.ts [--apply]");
 const apply = args.includes("--apply");
 const def = HL7_FIELDS.fields.find(f => f.key === "osgvoterrequirementmet")!;
-const dbPath = (process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/jira/jira.db";
+const dbPath = (process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/community.db";
 const db = new Database(dbPath, { readonly: true });
 const source = new Map<string, string>();
 try {

@@ -5,11 +5,11 @@ matching pages independently of Stoke's query engine. Never emit item text."""
 import collections, concurrent.futures, json, pathlib, sqlite3, sys, urllib.request
 
 base = "http://127.0.0.1:" + ("8798" if "--demo" in sys.argv else "18879") + "/fhir/"
-root = pathlib.Path.home() / "hobby/fhir-community-search/exports/confluence"
+root = pathlib.Path.home() / "hobby/fhir-community-search/exports"
 
 
 def db(name):
-    return sqlite3.connect((root / name).as_uri() + "?mode=ro&immutable=1", uri=True)
+    return sqlite3.connect((root / name).as_uri() + "?mode=ro", uri=True)
 
 
 class Local(urllib.request.HTTPRedirectHandler):
@@ -25,13 +25,13 @@ def get(path):
 spaces = {"FHIR", "FHIRI", "TSC", "FMG", "CDS", "BRR", "HDH"}
 pages = {
     str(p): (s, str(parent), set(json.loads(labels or "[]")))
-    for p, s, parent, labels in db("data.db").execute(
+    for p, s, parent, labels in db("community.db").execute(
         "select id,space_key,parent_id,labels_json from pages where is_deleted=0 and space_key!='HL7BM' and id not in(select id from excluded_pages)"
     )
     if s in spaces
 }
 reports = collections.defaultdict(list)
-for p, params in db("raw.db").execute(
+for p, params in db("community.db").execute(
     "select page_id,params_json from page_macros where macro_name='tasks-report-macro' order by page_id,seq"
 ):
     if str(p) in pages:

@@ -48,11 +48,11 @@ verify() {
   local -x STOKE_VERIFICATION_DIR="${1:-}"
   bun scripts/check-workspace.ts
   bun scripts/import-jira-events.ts --check
-  bun scripts/link-pss.ts "$data/jira/jira.db" --dry-run
+  bun scripts/link-pss.ts "$data/community.db" --dry-run
 }
 archive="${STOKE_ARCHIVE:-$data/../.archive}"
 collector="$data/../archive/collect.cjs"
-export STOKE_ARCHIVE="$archive" STOKE_EXPORTS="$data"
+export STOKE_ARCHIVE="$archive" STOKE_EXPORTS="$data" COMMUNITY_DB="$data/community.db"
 case "${1:-}" in
   archive)
     mkdir -p "$archive"
@@ -73,7 +73,7 @@ case "${1:-}" in
     flock -n 8 || exit 1
     build=$(mktemp -d "$TMPDIR/prepare.XXXXXX")
     trap 'find "$build" -depth -delete' EXIT
-    bun scripts/demo-release.ts prepare "$data" "$archive" "$build"
+    bun scripts/demo-release.ts prepare "$data" "$archive" "$build" "$TMPDIR/prepared"
     if [[ -d "$TMPDIR/prepared" ]]; then
       [[ -f "$TMPDIR/prepared/coverage.json" && ! -L "$TMPDIR/prepared" ]] || exit 1
       find "$TMPDIR/prepared" -depth -delete
@@ -115,8 +115,8 @@ case "${1:-}" in
     unset GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET STOKE_IMPORT_SECRET
     exec bun server.ts ;;
   seed|refresh|reseed)
-    filters="$data/jira/jira.db.filters.json"
-    for file in "$data"/jira/jira.db "$filters" "$data"/confluence/data.db "$data"/../confluence/export-port.ts "$event"/{tracks,event,templates}.json; do
+    exporter="$data/../confluence/export-port.ts"
+    for file in "$data/community.db" "$exporter" "$event"/{tracks,event,templates}.json; do
       [[ -r "$file" && -s "$file" ]] || { echo "Missing source file $file" >&2; exit 1; }
     done
     exec 8>"$TMPDIR/seed.lock"
@@ -132,6 +132,13 @@ case "${1:-}" in
       fi
     }
     trap finish_seed EXIT
+    # A seed needs a fixed read snapshot while the collectors keep writing.
+    bun -e 'import {Database} from "bun:sqlite";const db=new Database(Bun.argv[1],{readonly:true});db.run("vacuum into ?",[Bun.argv[2]])' "$data/community.db" "$out/community.db"
+    data="$out"
+    export STOKE_EXPORTS="$data"
+    filters="$out/filters.json"
+    bun -e 'import {Database} from "bun:sqlite";const db=new Database(Bun.argv[1],{readonly:true});console.log(JSON.stringify(Object.fromEntries(db.query("select id,jql from filters where jql is not null").all().map(r=>[r.id,r.jql]))))' "$data/community.db" > "$filters"
+    export STOKE_JIRA_FILTERS="$filters"
     echo "Seed summary: $TMPDIR/last-seed.json"
     if [[ ${STOKE_SPACES:-} == public ]]; then
       bun scripts/demo-release.ts prepare "$data" "$archive" "$out/release"
@@ -143,9 +150,9 @@ case "${1:-}" in
     mode=$1
     report_seed begin
     marker_args=()
-    if [[ -r "$data/confluence/raw.db" ]]; then marker_args=(--raw-db "$data/confluence/raw.db"); fi
+    if [[ -r "$data/community.db" ]]; then marker_args=(--raw-db "$data/community.db"); fi
     spaces=$(bun -e 'import {demoSpaces} from "./scripts/demo-target";console.log(demoSpaces.join(","))')
-    bun "$data/../confluence/export-port.ts" --db "$data/confluence/data.db" --out "$out/port" --space "$spaces"
+    bun "$exporter" --db "$data/community.db" --out "$out/port" --space "$spaces"
     if [[ $1 == reseed ]]; then
       discard
     fi
@@ -159,8 +166,8 @@ case "${1:-}" in
     bun scripts/conformance.ts "$hapi" --workflows-only
     bun scripts/import-connectathon.ts "$hapi" --data "$event" --layout-dir="$out/port/pages"
     STOKE_HISTORY_DB="" bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$filters" --report "$out/pages.json"
-    bun scripts/mirror-jira.ts "$hapi" --db "$data/jira/jira.db" --projects FHIR,HTA,UP,PSS --mode bulk
-    bun scripts/link-pss.ts "$data/jira/jira.db"
+    bun scripts/mirror-jira.ts "$hapi" --db "$data/community.db" --projects FHIR,HTA,UP,PSS --mode bulk
+    bun scripts/link-pss.ts "$data/community.db"
     bun scripts/import-jira-events.ts --apply
     bun scripts/demo-workflows.ts
     bun scripts/demo-admin.ts

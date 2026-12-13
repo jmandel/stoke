@@ -10,9 +10,7 @@ test("seed run distinguishes checked imports, changed input and failures without
     const data = join(out, "exports");
     for (const f of [
       "confluence/export-port.ts",
-      "exports/jira/jira.db",
-      "exports/jira/jira.db.filters.json",
-      "exports/confluence/data.db",
+      "exports/community.db",
       "event.json",
       "tracks.json",
       "templates.json",
@@ -80,7 +78,7 @@ test("seed run distinguishes checked imports, changed input and failures without
     expect(checked.verification.pss).toEqual({ subtasks: 1, parents: 1 });
     expect(JSON.stringify(checked)).not.toContain("private-fixture-content");
     expect(run("begin").exitCode).toBe(0);
-    await Bun.write(join(data, "jira/jira.db-wal"), "changed");
+    await Bun.write(join(data, "community.db-wal"), "changed");
     expect(run("finish").exitCode).toBe(1);
     expect((await report()).status).toBe("source changed");
     expect(run("failed").exitCode).toBe(0);

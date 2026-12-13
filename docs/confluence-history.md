@@ -1,6 +1,6 @@
 # From community exports to Stoke
 
-The source is the read-only Confluence and Jira snapshot in `fhir-community-search/exports`. Its sibling `.archive` adds historical bodies, attachment bytes and saved filter dependencies. Both are private. Stoke reads these inputs locally, applies the [demo publication policy](public-demo.md) and writes FHIR resources. Analytics reads the same revision inventory from FHIR.
+The community collectors share one private SQLite database, `fhir-community-search/exports/community.db`. It includes pages, Jira issues, revisions, attachment bytes and filter dependencies. Stoke reads a consistent snapshot, applies the [demo publication policy](public-demo.md) and writes FHIR resources. Analytics reads the same revision inventory from FHIR. The community search releases use a separate, narrower policy.
 
 ## Run the pipeline
 

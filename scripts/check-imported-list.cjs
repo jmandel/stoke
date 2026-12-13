@@ -9,7 +9,7 @@ const expected = JSON.parse(
     `
   import {Database} from "bun:sqlite";
   import {isRestricted} from "./src/workflow/replay";
-  const db = new Database((process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/jira/jira.db",{readonly:true});
+  const db = new Database((process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/community.db",{readonly:true});
   const keys = [];
   for(const {data} of db.query("SELECT data FROM issues WHERE key LIKE 'UP-%' AND key NOT IN (SELECT key FROM restricted)").iterate()){
     const x = JSON.parse(data);

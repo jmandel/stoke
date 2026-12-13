@@ -51,7 +51,7 @@ function within(iso: string, apply: (week: Week, minute: number) => void) {
     if (minute >= 0 && minute < 7200) apply(week, minute);
   }
 }
-const jira = new Database(root + "/jira/jira.db", { readonly: true });
+const jira = new Database(root + "/community.db", { readonly: true });
 const source = jiraSelection();
 source.include(jira);
 jira.close();
@@ -95,7 +95,7 @@ for (const [key, i] of source.byKey) {
   }
   for (const c of i.comments ?? []) event(c.created_at, "comments", c.author?.username);
 }
-const wiki = new Database(root + "/confluence/data.db", { readonly: true });
+const wiki = new Database(root + "/community.db", { readonly: true });
 wiki.exec("pragma temp_store=memory");
 const permitted =
   " FROM pages p join spaces s using(space_key) WHERE p.is_deleted=0 and p.status='current' and p.space_key!='HL7BM' and s.excluded_reason is null and not exists(select 1 from excluded_pages e where e.id=p.id)";

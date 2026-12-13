@@ -14,23 +14,17 @@ async function hash(path: string) {
 export async function snapshot(data: string, event: string) {
   const files: Record<string, string> = {};
   for (const name of [
-    "confluence/data.db",
-    "confluence/raw.db",
-    "jira/jira.db",
-    "jira/jira.db.filters.json",
+    "community.db",
     "connectathon/event.json",
     "connectathon/templates.json",
     "connectathon/tracks.json",
   ]) {
-    const path = name === "jira/jira.db.filters.json" && process.env.STOKE_JIRA_FILTERS
-      ? process.env.STOKE_JIRA_FILTERS
-      : name.startsWith("connectathon/") ? join(event, name.split("/")[1]) : join(data, name);
-    if (name === "confluence/raw.db" && !existsSync(path)) continue;
+    const path = name.startsWith("connectathon/") ? join(event, name.split("/")[1]) : join(data, name);
     files[name] = await hash(path);
     if (name.endsWith(".db") && statSync(path + "-wal", { throwIfNoEntry: false })?.size)
       files[name + "-wal"] = await hash(path + "-wal");
   }
-  for (const key of ["STOKE_IMAGE_INDEX", "STOKE_DOWNLOAD_INDEX", "STOKE_HISTORY_DB"]) {
+  for (const key of ["STOKE_JIRA_FILTERS","STOKE_IMAGE_INDEX", "STOKE_DOWNLOAD_INDEX", "STOKE_HISTORY_DB"]) {
     if (process.env[key]) files[key] = await hash(process.env[key]!);
   }
   return { id: digest(JSON.stringify(files)), files };

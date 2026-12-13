@@ -2,7 +2,13 @@ import { MAX_IMAGE_BYTES } from "../src/binary/model";
 import { downloadPolicy, extension, planDownloads } from "./attachment-policy";
 
 import { Database } from "bun:sqlite";
-import { readFileSync, writeFileSync, lstatSync, existsSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  lstatSync,
+  existsSync,
+} from "node:fs";
 import { resolve } from "node:path";
 
 import { convertStorage } from "../src/port/confluence";
@@ -11,11 +17,28 @@ export function stageFiles(
   snapshot: string,
   pages: { id: number; space_key: string }[],
   out: string,
-  archive?: string
+  archive?: string,
+  finalDirectory = out
 ) {
   const db = new Database(snapshot, { readonly: true });
-  const storage = archive && resolve(archive, "files/wanted"),
-    downloads = archive && resolve(archive, "files/sample");
+  const blobs =
+    archive &&
+    db.query(
+      "select b.* from file_transfers t join attachment_blobs b on b.sha256=t.sha256 where t.key=? and t.status=200 order by t.id desc limit 1"
+    );
+  const stage = (key: string, size: number) => {
+    if (!blobs) return;
+    const row = blobs.get(key) as any;
+    if (!row) return;
+    const bytes =
+      row.codec === "zstd" ? Bun.zstdDecompressSync(row.data) : row.data;
+    if (bytes.length !== size || digest(bytes) !== row.sha256)
+      throw Error("Invalid archived attachment");
+    const file = resolve(out, "files", key);
+    writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
+    return file;
+  };
+  if (blobs) mkdirSync(resolve(out, "files"), { mode: 0o700 });
   const body = db.query("select body_storage from pages where id=?");
   const attachments = db.query(
     "select id,title,media_type,file_size,version_number from attachments where page_id=? and space_key=?"
@@ -121,9 +144,8 @@ export function stageFiles(
         unsupported++;
         continue;
       }
-      if (!storage) continue;
-      const file = resolve(storage, target.key);
-      if (!existsSync(file)) continue;
+      const file = stage(target.key, target.size);
+      if (!file) continue;
       const entry = {
         file,
         page,
@@ -137,26 +159,29 @@ export function stageFiles(
         invalid++;
         continue;
       }
-      pending.push({ ...entry, sha256: digest(image.bytes) });
+      pending.push({
+        ...entry,
+        file: resolve(finalDirectory, "files", target.key),
+        sha256: digest(image.bytes),
+      });
     }
     if (count) owners++;
   }
-  db.close();
   const { ordered, coverage } = planDownloads(inventory, inline, policy);
   const sample = ordered.map(({ space, ext, name, ...target }) => {
     if (target.size > MAX_IMAGE_BYTES) {
       unsupported++;
       return target;
     }
-    if (downloads) {
-      const file = resolve(downloads, target.key);
-      if (existsSync(file)) {
+    if (blobs) {
+      const file = stage(target.key, target.size);
+      if (file) {
         const stat = lstatSync(file);
         if (!stat.isFile() || stat.size !== target.size) invalid++;
         else
           documents.push({
             ...target,
-            file,
+            file: resolve(finalDirectory, "files", target.key),
             name,
             sha256: digest(readFileSync(file)),
           });
@@ -164,6 +189,7 @@ export function stageFiles(
     }
     return target;
   });
+  db.close();
   const approval = archive && resolve(archive, "approved-sha256.json");
   const reviewed = new Set<string>(
     approval && existsSync(approval)

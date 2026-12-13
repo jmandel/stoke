@@ -13,8 +13,8 @@ const base = demoBase + "/";
 const data =
   process.env.STOKE_EXPORTS ||
   process.env.HOME + "/hobby/fhir-community-search/exports";
-const jira = new Database(data + "/jira/jira.db", { readonly: true });
-const cf = new Database(data + "/confluence/data.db", { readonly: true });
+const jira = new Database(data + "/community.db", { readonly: true });
+const cf = new Database(data + "/community.db", { readonly: true });
 async function read(path: string) {
   const r = await fetch(base + path, {
     headers: { accept: "application/fhir+json", "cache-control": "no-cache" },

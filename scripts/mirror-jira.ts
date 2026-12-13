@@ -5,7 +5,7 @@ import {publicReplacer} from "./public-text";
 //
 //   bun scripts/mirror-jira.ts <hapi-base> --db <jira-export.db> [--db <another.db>] [--projects FHIR,HTA,UP,PSS] [--mode bulk|replay]
 //       [--app <stoke base> --concurrency 8] [--keys FHIR-1,FHIR-2] [--limit N] [--dry-run]
-//   e.g. bun scripts/mirror-jira.ts http://localhost:18081/fhir --db ~/hobby/fhir-community-search/exports/jira/jira.db
+//   e.g. bun scripts/mirror-jira.ts http://localhost:18081/fhir --db ~/hobby/fhir-community-search/exports/community.db
 //        STOKE_IMPORT_SECRET=… bun scripts/mirror-jira.ts http://localhost:18081/fhir --db … --mode replay --app http://localhost:8000
 //
 // Reads the SQLite database Josh's fhir-community-search writes (`bun run jira:download`, table `issues`,

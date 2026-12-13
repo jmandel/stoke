@@ -20,7 +20,7 @@ const opt = process.argv.slice(2);
 if (opt.length > 1 || !["--apply", "--check", undefined].includes(opt[0]))
   throw Error("Usage: bun scripts/import-jira-events.ts [--apply|--check]");
 const db = new Database(
-  (process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/jira/jira.db",
+  (process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/community.db",
   { readonly: true },
 );
 const events = new Map<string, BallotLink>();

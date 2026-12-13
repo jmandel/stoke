@@ -10,7 +10,7 @@ import { taskIdOf } from "../src/workflow/replay";
 const local = demoBase;
 const dbPath =
   process.argv[2] ||
-  (process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/jira/jira.db";
+  (process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/community.db";
 if (!dbPath.endsWith(".db") || process.argv.slice(3).some((a) => a !== "--dry-run"))
   throw Error("Usage: bun scripts/link-pss.ts path/to/jira.db [--dry-run]");
 function links() {

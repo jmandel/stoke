@@ -9,7 +9,7 @@ import { isRestricted, slug, taskIdOf } from "../src/workflow/replay";
 import { demoBase } from "./demo-target";
 
 const db = new Database(
-  (process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/jira/jira.db",
+  (process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/community.db",
   { readonly: true },
 );
 const comments = new Map<string, number>(),
