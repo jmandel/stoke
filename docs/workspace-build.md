@@ -223,3 +223,9 @@ Run `node scripts/check-attendance.cjs` and `node scripts/check-triage.cjs --mot
 The port retains one retired Questionnaire per source page containing votes, with an item group per macro, stable source macro IDs where available, individual choices, comment fields and the plugin settings. Linked prose remains in the page. The current export lacks rendered survey results. Missing results never imply zero votes. The compact layout applies to two-column agenda tables. Other layouts retain the original converted prose.
 
 The demo import produced 388 definitions with 1,872 items. Running `scripts/port-confluence.ts` with the local HAPI base, `--export <port directory> --polls-only` again left all 388 unchanged. `node scripts/check-polls.cjs --demo` compares the archive and the FHIR resource for page 510234652 at three viewport sizes. The rehearsal refused submission to that retired form with HTTP 403. Authoring an active sheet with an electorate, a deadline, partial submissions and independent outcomes still needs implementation.
+
+### Confluence behavior audit and simultaneous editing
+
+[Audit findings](confluence-behavior-audit.md) cover attendance, event directories, decisions, embedded agenda queries and external dependencies across the full read-only page export. Run `python3 scripts/audit-confluence.py` to reproduce the aggregates.
+
+`node scripts/check-coedit.cjs --rehearsal` verifies peer avatar dimensions, visible cursor names, access to Review changes at 320, 390 and 1,366 pixels, reconnection, shared tables and publication. Mobile keeps avatars and the save icon while omitting the redundant editor count. The final whole-site UX review remains open.
