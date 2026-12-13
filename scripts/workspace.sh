@@ -50,7 +50,38 @@ verify() {
   bun scripts/import-jira-events.ts --check
   bun scripts/link-pss.ts "$data/jira/jira.db" --dry-run
 }
+archive="${STOKE_ARCHIVE:-$data/../.archive}"
+collector="$data/../archive/collect.cjs"
+export STOKE_ARCHIVE="$archive" STOKE_EXPORTS="$data"
 case "${1:-}" in
+  archive)
+    mkdir -p "$archive"
+    exec 7>"$archive/collect.lock"
+    flock -n 7 || { echo 'Archive collection already running' >&2; exit 1; }
+    request=$(mktemp -d "$TMPDIR/request.XXXXXX")
+    trap 'find "$request" -depth -delete' EXIT
+    bun scripts/demo-release.ts request "$data" "$archive" "$request"
+    node "$collector" "$request"
+    ;;
+  coverage)
+    check=$(mktemp -d "$TMPDIR/coverage.XXXXXX")
+    trap 'find "$check" -depth -delete' EXIT
+    bun scripts/demo-release.ts coverage "$data" "$archive" "$check"
+    ;;
+  prepare)
+    exec 8>"$TMPDIR/prepare.lock"
+    flock -n 8 || exit 1
+    build=$(mktemp -d "$TMPDIR/prepare.XXXXXX")
+    trap 'find "$build" -depth -delete' EXIT
+    bun scripts/demo-release.ts prepare "$data" "$archive" "$build"
+    if [[ -d "$TMPDIR/prepared" ]]; then
+      [[ -f "$TMPDIR/prepared/coverage.json" && ! -L "$TMPDIR/prepared" ]] || exit 1
+      find "$TMPDIR/prepared" -depth -delete
+    fi
+    mv "$build" "$TMPDIR/prepared"
+    trap - EXIT
+    echo "Private release inputs: $TMPDIR/prepared"
+    ;;
   up) bootstrap ;;
   stop) compose stop ;;
   check) verify ;;
@@ -84,20 +115,33 @@ case "${1:-}" in
     unset GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET STOKE_IMPORT_SECRET
     exec bun server.ts ;;
   seed|refresh|reseed)
-    if [[ -n "${STOKE_HISTORY_DB:-}" ]]; then
-      [[ "${STOKE_SPACES:-}" == public && -s "$STOKE_HISTORY_DB" ]] || { echo "History needs STOKE_SPACES=public and a readable archive" >&2; exit 1; }
-      sqlite3 -readonly "$STOKE_HISTORY_DB" 'SELECT page,version,status,data FROM revisions LIMIT 0' >/dev/null
-    fi
-    filters="${STOKE_JIRA_FILTERS:-$data/jira/jira.db.filters.json}"
+    filters="$data/jira/jira.db.filters.json"
     for file in "$data"/jira/jira.db "$filters" "$data"/confluence/data.db "$data"/../confluence/export-port.ts "$event"/{tracks,event,templates}.json; do
       [[ -r "$file" && -s "$file" ]] || { echo "Missing source file $file" >&2; exit 1; }
     done
+    exec 8>"$TMPDIR/seed.lock"
+    flock -n 8 || { echo "Another seed is running" >&2; exit 1; }
     out=$(mktemp -d "$TMPDIR/seed.XXXXXX")
-    echo "Local seed log directory: $out"
+    finish_seed() {
+      if [[ -s "$out/summary.json" ]]; then
+        report_seed failed || true
+        mv "$out/summary.json" "$TMPDIR/last-seed.json"
+      fi
+      if [[ "$out" == "$TMPDIR"/seed.?????? && ! -L "$out" ]]; then
+        find "$out" -depth -delete
+      fi
+    }
+    trap finish_seed EXIT
+    echo "Seed summary: $TMPDIR/last-seed.json"
+    if [[ ${STOKE_SPACES:-} == public ]]; then
+      bun scripts/demo-release.ts prepare "$data" "$archive" "$out/release"
+      filters="$out/release/filters.json"
+      export STOKE_JIRA_FILTERS="$filters" STOKE_HISTORY_DB="$out/release/history.db"
+      export STOKE_IMAGE_INDEX="$out/release/images.json" STOKE_DOWNLOAD_INDEX="$out/release/downloads.json"
+    fi
     report_seed() { bun scripts/seed-report.ts "$1" "$out" "$data" "$event" "$mode"; }
     mode=$1
     report_seed begin
-    trap 'report_seed failed' EXIT
     marker_args=()
     if [[ -r "$data/confluence/raw.db" ]]; then marker_args=(--raw-db "$data/confluence/raw.db"); fi
     spaces=$(bun -e 'import {demoSpaces} from "./scripts/demo-target";console.log(demoSpaces.join(","))')
@@ -123,14 +167,16 @@ case "${1:-}" in
     if [[ -n "${STOKE_FEEDBACK_OPTIONS:-}" ]]; then bun scripts/import-feedback-options.ts "$STOKE_FEEDBACK_OPTIONS"; fi
     # Resolve page links after the complete set of tracker keys and accounts is known.
     bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$filters" --report "$out/pages-linked.json"
+    if [[ ${STOKE_SPACES:-} == public ]]; then
+      bun scripts/load-revision-index.ts < "$out/release/revision-index.json"
+    fi
     bun scripts/seed-ballot.ts
     bun scripts/seed-profile.ts
     bun scripts/seed-requests.ts
     verify "$out"
     report_seed finish
-    trap - EXIT
     # Finish inside the parsed case even if the script was edited during a long import.
     exit 0
     ;;
-  *) echo 'Usage: scripts/workspace.sh [--rehearsal] up|seed|refresh|reseed|check|feedback-options|seed-activity|analytics|serve|stop|reset-demo-only' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/workspace.sh [--rehearsal] archive|coverage|prepare|up|seed|refresh|reseed|check|feedback-options|seed-activity|analytics|serve|stop|reset-demo-only' >&2; exit 2 ;;
 esac

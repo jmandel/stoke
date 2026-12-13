@@ -22,6 +22,9 @@ Stop the foreground proxy with Ctrl+C before rebuilding. Start it again with `sc
 
 | Command | Effect |
 | --- | --- |
+| `scripts/workspace.sh archive` | Resume [private source collection](docs/confluence-history.md) for the demo. |
+| `scripts/workspace.sh coverage` | Check history, files and saved filter coverage offline. |
+| `scripts/workspace.sh prepare` | Preview the reviewed demo inputs locally. |
 | `scripts/workspace.sh seed` | Start the local services and import into an empty workspace. |
 | `scripts/workspace.sh refresh` | Merge the exports into the existing workspace. Skip open wiki drafts, locally published pages and Jira issues that diverged locally. Import-managed definitions may change. |
 | **`scripts/workspace.sh reseed`** | **Delete all demo data** including drafts, accounts, local edits and history. Recreate Postgres and Lucene volumes, rotate the session secret, import from scratch and audit the result. A failed rebuild after deletion requires another import. |
@@ -32,7 +35,7 @@ Stop the foreground proxy with Ctrl+C before rebuilding. Start it again with `sc
 
 The default Docker Compose project is `stoke-workspace` with HAPI on loopback port 8196. Use `scripts/workspace.sh --rehearsal reseed` for a second project with its own volumes and session secret. Use the same flag before `serve` or `check` to work with that instance. The rehearsal uses HAPI port 8197 and proxy port 18879. Import reports under `~/hobby/.agent-scratch/stoke-build` are private and survive resets. Browser preferences also survive.
 
-Each new seed, refresh or reseed writes a local `summary.json` in its printed log directory. It records the source SHA-256 fingerprints, converter revision, selected spaces, page grades and Jira table counts without copying page titles or queries. A run reaches `verified` after workspace checks and matching input fingerprints at both ends. Changed inputs fail verification after import and do not roll back writes. An interrupted run may still say `running`. Check the process before retrying. If a clean build stops during Jira replay, run `reseed` again on that disposable instance. The importer holds forward references for a final pass, and `refresh` can skip a partially linked issue whose source timestamp already matches.
+Each seed, refresh or reseed replaces the private `last-seed.json` in its workspace scratch directory. The temporary import tree is removed on exit. It records the source SHA-256 fingerprints, converter revision, selected spaces, page grades and Jira table counts without copying page titles or queries. A run reaches `verified` after workspace checks and matching input fingerprints at both ends. Changed inputs fail verification after import and do not roll back writes. Check the summary timestamp before relying on it after an interruption. If a clean build stops during Jira replay, run `reseed` again on that disposable instance. The importer holds forward references for a final pass, and `refresh` can skip a partially linked issue whose source timestamp already matches.
 
 ## Explore the demo
 
@@ -42,7 +45,7 @@ Each new seed, refresh or reseed writes a local `summary.json` in its printed lo
 - [Create an issue](docs/workflows.md#create-an-issue) covers editable reporting links, available options and scoped API submissions. [Live agent guide](http://127.0.0.1:8798/llms-full.txt?section=create-issue)
 - [Agent instructions](http://127.0.0.1:8798/llms.txt) describe access through the proxy. Keep credentials local.
 - Open [Issues → BALLOT](http://127.0.0.1:8798/t/BALLOT) to explore imported Selected Ballot links or a separate US Core simulation. Before opening, join with a demo account or use the seeded Member A and B accounts. As Ballot demo · Coordinator open the round. Switch to a member, open FHIR-60100 or FHIR-60093 and choose a position. Close as coordinator. A member can retract an unresolved negative or withdraw one after a work group disposition. Finalizing locks this exercise. A fresh seed after reset restores registration. No action reaches HL7.
-- The seed covers Jira FHIR, HTA, UP and PSS plus Confluence FHIR-I, FMG, FHIR, BRR, CDS, HDH and TSC. The export has incomplete attachment data and lacks individual ballot records. See the [verification guide](docs/workspace-build.md) for known limitations.
+- The default local seed covers Jira FHIR, HTA, UP and PSS plus Confluence FHIR-I, FMG, FHIR, BRR, CDS, HDH and TSC. The export has incomplete attachment data and lacks individual ballot records. See the [verification guide](docs/workspace-build.md) for known limitations.
 - See [workflows](docs/workflows.md), [permissions](docs/security-model.md), [live synchronization](docs/realtime-design.md) and [agent guides](docs/agent-pivots.md). The client is in `client/`, the proxy in `server.ts` and shared FHIR logic in `src/`.
 
 ## Test

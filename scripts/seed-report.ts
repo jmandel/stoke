@@ -30,7 +30,7 @@ export async function snapshot(data: string, event: string) {
     if (name.endsWith(".db") && statSync(path + "-wal", { throwIfNoEntry: false })?.size)
       files[name + "-wal"] = await hash(path + "-wal");
   }
-  for (const key of ["STOKE_IMAGE_INDEX", "STOKE_DOWNLOAD_INDEX"]) {
+  for (const key of ["STOKE_IMAGE_INDEX", "STOKE_DOWNLOAD_INDEX", "STOKE_HISTORY_DB"]) {
     if (process.env[key]) files[key] = await hash(process.env[key]!);
   }
   return { id: digest(JSON.stringify(files)), files };
@@ -156,6 +156,7 @@ if (import.meta.main) {
       rehearsal,
       spaces: demoSpaces,
       converter,
+      coverage: existsSync(join(out,"release/coverage.json")) ? await Bun.file(join(out,"release/coverage.json")).json() : undefined,
       source: await snapshot(data, event),
       status: "running",
     });

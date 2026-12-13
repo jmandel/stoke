@@ -29,15 +29,4 @@ Both columns are dry runs on the same reviewed pages. The public supplement adds
 
 Run `bun test src/port/childQuery.test.ts` for conversion, paging, invalidation, duplicate parents, unsupported queries and overflow checks.
 
-## Refresh saved filter dependencies
-
-Use a private directory and the dry-run report from the approved inventory. The reader uses Node 24 or later, playwright-core and a signed-in Chrome session at the local debugging endpoint.
-
-```sh
-umask 077
-node scripts/export-jira-filters.cjs "$report" "$data/jira/jira.db.filters.json" "$work/filters"
-```
-
-The reader follows numeric filter references in untranslated queries, including dependencies of recovered filters. It requests the Jira filter definitions, without executing them. Reuse the directory to resume an interrupted run on the same snapshot. Use a fresh directory to refresh sharing permissions.
-
-Both output maps preserve the supplied baseline. The public.json candidate adds only definitions explicitly marked global by Jira. Review the baseline and additions before passing the map to the porter with `--jira-filters` or to workspace.sh through STOKE_JIRA_FILTERS. The private.json comparison also includes definitions visible only to the signed-in account. Keep it and dependencies.json out of the public seed. Missing and unsupported filters retain the original Jira fallback.
+The [archive collector](confluence-history.md) discovers saved filter references directly from Confluence macro parameters. Coverage counts unavailable unique filter IDs separately from the number of affected tables.

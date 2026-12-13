@@ -2,6 +2,8 @@
 
 The editable demo at [stoke.exe.xyz](https://stoke.exe.xyz/) runs independently of the tailnet. Anyone can select an identity. Changes, agent actions and votes in this instance have no official standing. Never enter confidential information. Treat every resource, including historical versions, as public.
 
+See the [archive and import guide](confluence-history.md) for collection, offline coverage and file review.
+
 ## Release scope
 
 The December 13 build uses 37 HL7 International work group spaces and eight product family or management spaces. [The reviewed keys](../scripts/public-spaces.ts) must also match current, included global spaces in the restriction-filtered export. The only additional Group is the Jira fallback for issues without a confirmed work group mapping. The four imported trackers are FHIR, HTA, UP and PSS. The application also provides demonstration workflows such as ballots.

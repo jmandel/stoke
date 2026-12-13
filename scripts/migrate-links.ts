@@ -1,8 +1,7 @@
 // Links in mirrored Jira text, in place (docs/confluence-port.md, "Links"): issue descriptions, Markdown
 // field values (resolution descriptions) and comments of every mirrored tracker get the link rules of
 // src/port/links.ts: a link to a ported Confluence page or a mirrored issue points inside Stoke, the rest
-// stays as written. Ported pages get the same rules from the converter: run
-// scripts/migrate-ported-pages.ts for them (it reports the same counts).
+// stays as written. Ported pages use the same rules on the next workspace refresh.
 //
 // Writes go to HAPI directly, 50 to a transaction, each PUT guarded by its version (If-Match), with a
 // Provenance per transaction marked as an import (so a later mirror run does not take it for an edit

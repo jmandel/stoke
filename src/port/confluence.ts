@@ -1084,8 +1084,7 @@ export function summarizeNotes(notes: PortNote[]): string {
   return [...m].map(([k, v]) => `${k.split("|")[0]}${v.n > 1 ? ` ×${v.n}` : ""} (${v.grade})`).join("; ");
 }
 /**
- * A ported page's whole Markdown (scripts/port-confluence.ts and scripts/migrate-ported-pages.ts write
- * the same): the opening hint (where it came from, the version and its last editor, the grade and its
+ * A ported page's whole Markdown includes the opening hint (where it came from, the version and its last editor, the grade and its
  * notes), the converted body, then `## Properties` from `details` macros and labels.
  */
 export function portedPageMarkdown(p: any, out: Converted, confluenceBase = CONFLUENCE): { markdown: string; grade: Grade; notes: PortNote[]; labels: string[]; url: string } {
