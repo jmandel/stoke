@@ -25,8 +25,17 @@ const button = (p, name) => p.getByRole("button", { name, exact: true });
       );
       await p.addInitScript(() => localStorage.setItem("stoke.person", "u-you"));
       p.setDefaultTimeout(8000);
-      await p.goto(origin + "/pages/new?space=FHIRI");
       const title = p.getByPlaceholder("Give the page a name");
+      if (process.argv.includes("--imported")) {
+        await p.goto(origin + "/pages/cf-108070589");
+        const restored = p.locator('a.create-child[href*="template=' + template + '"]');
+        await restored.click();
+        await title.waitFor();
+        assert.equal(new URL(p.url()).searchParams.get("parent"), "cf-108070589");
+        assert.ok(/\d{4}-\d{2}-\d{2}/.test(await title.inputValue()));
+        console.log(width, "px FHIRI imported template link and date passed");
+      }
+      await p.goto(origin + "/pages/new?space=FHIRI");
       await title.fill("Template check " + id);
       await button(p, "Create draft").click();
       await p.locator(".folio-insert").click();

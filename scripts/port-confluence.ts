@@ -38,7 +38,7 @@ import { embedsOf, splitAsides, MAX_EMBEDS } from "../src/blocks/model";
 import { Database } from "bun:sqlite";
 import { markerContexts } from "../src/port/commentMarkers";
 import { quoteExtensions } from "../src/wiki/threads";
-import { CS_WIKI, pageComposition, markdownToSections, draftIdOf, sectionsToMarkdown, compositionToPage } from "../src/wiki/model";
+import { CS_WIKI, withNarrative, fhirSections, pageComposition, markdownToSections, draftIdOf, sectionsToMarkdown, compositionToPage } from "../src/wiki/model";
 import { referencesOf, stampPage, isTemplate } from "../src/blocks/stamp";
 import { upgradeRoll } from "../src/port/attendance";
 import { refreshActionReports } from "../src/port/actionRefresh";
@@ -53,8 +53,9 @@ const opt = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1
 const BASE = (args.find((a, i) => !a.startsWith("--") && !["--raw-db", "--export", "--report", "--imported", "--dump", "--yield-key", "--jira-filters"].includes(args[i - 1])) ?? "").replace(/\/$/, "");
 const refreshRolls = args.includes("--refresh-attendance");
 const refreshActions = args.includes("--refresh-action-reports");
-const scoped = refreshActions || refreshRolls;
-if (scoped && (args.includes("--overwrite-edits") || refreshActions && refreshRolls || args.includes("--polls-only") || args.includes("--comments-only"))) throw Error("Run one scoped refresh at a time without --overwrite-edits");
+const refreshLinks = args.includes("--refresh-template-links");
+const scoped = refreshActions || refreshRolls || refreshLinks;
+if (scoped && (args.includes("--overwrite-edits") || [refreshActions,refreshRolls,refreshLinks].filter(Boolean).length > 1 || args.includes("--polls-only") || args.includes("--comments-only"))) throw Error("Run one scoped refresh at a time without --overwrite-edits");
 const POLLS_ONLY = args.includes("--polls-only");
 const QUARTERS_ONLY = args.includes("--quarters-only");
 const FORMS_ONLY = POLLS_ONLY || QUARTERS_ONLY;
@@ -277,7 +278,7 @@ const imageTypeOf = (b: any): string | undefined => { try { return sniffImage(ne
 // their JQL: --jira-filters <file.json> maps filter id -> JQL (fetched from Jira with the export).
 const trackers = joinTrackers(await searchAll(TRACKERS_QUERY)).trackers;
 const mirroredKeys = new Set<string>();
-for (const t of FORMS_ONLY || scoped ? [] : trackers.filter((x) => x.source)) {
+for (const t of FORMS_ONLY || (scoped && !refreshLinks) ? [] : trackers.filter((x) => x.source)) {
   for (const task of await searchAll(`Task?tracker=Basic/${t.id}&_count=1000&_elements=identifier`)) {
     const k = task.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value;
     if (k) mirroredKeys.add(k);
@@ -333,10 +334,19 @@ const pageOrder = (p: any) => {
   const pos = p.extensions?.position;
   return typeof pos === "number" ? pos : Number.isFinite(Number(pos)) && pos !== "none" ? Number(pos) : undefined;
 };
+// For this scoped upgrade re-render the source both ways so unrelated changes
+// to stored content never get folded into a template-link refresh.
+const priorSections = new Map<string, any[]>();
 for (const p of FORMS_ONLY || refreshRolls ? [] : cPages) {
+  if (refreshLinks && !p.body?.storage?.value?.includes("create-from-template")) continue;
   if (refreshActions && !p.body?.storage?.value?.includes("tasks-report-macro")) continue;
   const out = convertStorage(p.body?.storage?.value ?? "", contextFor(p));
   const { markdown: md, grade, notes, labels, url } = portedPageMarkdown(p, out);
+  if (refreshLinks) {
+    if (!notes.some(n=>n.what==="macro:create-from-template" && n.grade==="exact" && !n.detail)) continue;
+    const old = convertStorage(p.body.storage.value, {...contextFor(p),templateIds:undefined});
+    priorSections.set("cf-"+p.id, fhirSections(markdownToSections(portedPageMarkdown(p,old).markdown)));
+  }
   const editor = person(p.version?.by), creator = person(p.history?.createdBy);
   const lastEdited = p.version?.when;
   // Tree: the nearest ancestor that is imported (Confluence lists ancestors root first).
@@ -375,7 +385,13 @@ for (const { space, t } of cTemplates) {
   const ctx = contextFor({ id: `tpl-${t.templateId}`, title: t.name, space: { key: space } }, true);
   const out = convertStorage(body, ctx);
   const props = templateProperties(out.properties, t.labels ?? []);
-  const md = [`<!-- Ported from the Confluence template "${t.name.replace(/--/g, "–")}" (${t.templateId}) in ${space}${t.originalTemplate?.moduleKey ? `, from the blueprint ${t.originalTemplate.moduleKey}` : ""}. -->`, out.markdown.trim(), props.length ? "## Properties" : "", props.map((x) => `- ${x.key}: ${x.value}`).join("\n")].filter(Boolean).join("\n\n") + "\n";
+  const render = (props: typeof out.properties) => [`<!-- Ported from the Confluence template "${t.name.replace(/--/g, "–")}" (${t.templateId}) in ${space}${t.originalTemplate?.moduleKey ? `, from the blueprint ${t.originalTemplate.moduleKey}` : ""}. -->`, out.markdown.trim(), props.length ? "## Properties" : "", props.map((x) => `- ${x.key}: ${x.value}`).join("\n")].filter(Boolean).join("\n\n") + "\n";
+  const md = render(props);
+  if (refreshLinks) {
+    const old = render(out.properties);
+    if (old===md) continue;
+    priorSections.set("cf-tpl-"+t.templateId,fhirSections(markdownToSections(old)));
+  }
   const grade = pageLevelGrade(out.notes);
   templateReports.push({ id: t.templateId, name: t.name, space, grade, notes: out.notes });
   compositions.push(withSource(pageComposition({ id: `cf-tpl-${t.templateId}`, title: t.name, space: groupId(space), type: "wiki-template", sections: markdownToSections(md), author: IMPORTER, date: `${IMPORTED}T00:00:00Z` }), { url: `${CONFLUENCE}/display/${space}`, title: t.name, note: `Confluence template ${t.templateId}; port ${grade}` }));
@@ -538,7 +554,19 @@ async function plan(rs: any[]) {
         const count=reports.find(p=>"cf-"+p.id===r.id)?.notes.filter(n=>n.what==="macro:tasks-report-macro").length??0;
         r=refreshActionReports(cur,r,count);
       }
-      const converted = !refreshActions && r.resourceType==="Composition" ? upgradeRoll(refreshRolls ? cur : r, IMPORTER) : undefined;
+      if (refreshLinks) {
+        const body = (sections:any[]) => JSON.stringify(canon(sections)).replace(/<!-- Ported from Confluence .*? -->/, "");
+        if (!cur || !priorSections.has(r.id)) throw Error("Missing source page "+r.id);
+        if (body(cur.section)===body(r.section)) { t.unchanged++; continue; }
+        if (body(cur.section)!==body(priorSections.get(r.id)!)) {
+          t.kept++;
+          kept.push(r.id+" (source body differs)");
+          continue;
+        }
+        r=withNarrative({...cur,section:r.section});
+        delete r.meta;
+      }
+      const converted = !refreshLinks && !refreshActions && r.resourceType==="Composition" ? upgradeRoll(refreshRolls ? cur : r, IMPORTER) : undefined;
       if (converted) r=converted.page;
       else if(refreshRolls){t.unchanged++;continue;}
       // The wiki export has no authority over separately linked accounts.
@@ -596,12 +624,12 @@ if(refreshRolls){
   await write(pending);
   process.exit(0);
 }
-if (refreshActions) {
+if (refreshLinks || refreshActions) {
   const existing = new Set(serverPages.map(p=>p.id));
-  const selected = new Set(reports.filter(p=>p.notes.some(n=>n.what==="macro:tasks-report-macro")).map(p=>"cf-"+p.id));
+  const selected = refreshLinks ? new Set(priorSections.keys()) : new Set(reports.filter(p=>p.notes.some(n=>n.what==="macro:tasks-report-macro")).map(p=>"cf-"+p.id));
   const pages = compositions.filter(c=>existing.has(c.id)&&selected.has(c.id));
   const pending = await plan(pages);
-  console.log("Refresh action reports", pages.length, "pages",JSON.stringify(tally.Composition), "kept",kept);
+  console.log(refreshLinks ? "Refresh template links" : "Refresh action reports", pages.length, "pages",JSON.stringify(tally.Composition), "kept",kept);
   if (REPORT) writeFileSync(REPORT,JSON.stringify({ids:pages.map(c=>c.id),changes:pending.map(p=>p.r.id),kept}));
   await write(pending);
   process.exit(0);

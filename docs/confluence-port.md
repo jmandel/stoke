@@ -32,7 +32,7 @@ bun scripts/port-confluence.ts http://localhost:18081/fhir --export <dir> [--dry
 
 ## 2. Mapping
 
-Grades: **exact** (same content, same function), **approximate** (content kept, form or behaviour changes), **lossy** (content or function partly lost), **dropped** (removed, with a note). A page's grade is the worst grade among its notes. Dropped navigation that Stoke provides itself (`create-from-template`, `pagetreesearch`, `livesearch`, `contributors`, `page-info`, `listlabels`, `anchor`) counts as approximate at page level. Any other drop counts as lossy.
+Grades: **exact** (same content, same function), **approximate** (content kept, form or behaviour changes), **lossy** (content or function partly lost), **dropped** (removed, with a note). A page's grade is the worst grade among its notes. Dropped navigation that Stoke provides itself (`pagetreesearch`, `livesearch`, `contributors`, `page-info`, `listlabels`, `anchor`) counts as approximate at page level. Any other drop counts as lossy.
 
 ### 2.1 Structure
 
@@ -107,7 +107,7 @@ Site-wide = pages using the macro across all 165 spaces (CQL counts from the sur
 | `attachments`, `gallery` | 408 / 2 | 7 / 7 | a list of the page's files with sizes; images | approximate |
 | `drawio`, `gliffy` | 224 | 61 / 57 | the preview PNG as an image (47); without a preview, a link (14) | approximate / lossy |
 | `vote` (survey plugin) | 764 | 13 / 3 | Results are not in the storage format, but the rendered view (`body.view`, one request per vote page) has counts, voters' usernames and comments. A vote becomes a results table, or one line per choice inside a table cell (e-vote pages put each vote in a cell): "affirmative: 10 (David Pyke, …)". Emails in the plugin's mailto links are not read. | approximate (a snapshot; voting is closed) |
-| `create-from-template` | 2,651 | 10 / 8 | dropped ("New page" offers the space's templates) | dropped (counted approximate) |
+| `create-from-template` | 2,651 | 10 / 8 | direct same-space template IDs become links under the source page. Repeated targets share one action. The Connectathon 44 and IG directories provide their own controls | exact for direct links, approximate for repeats, lossy for unresolved targets |
 | HL7 request forms (`stu-publication-request`, `out-of-cycle-ballot-request`, `stu-extension-request`, `errata-request`, …) and ConfiForms (`confiform*`) | 38 and more | 16 / 16 and 5 / 4 | dropped, with "*(Form … was not ported: it needs a Stoke form.)*". Their bodies are field definitions, rules and email templates that Confluence never shows, so keeping them (the first version did) printed the plumbing. | dropped |
 | `table-filter`, `table-plus`, `div`, `roundrect`, `auibutton`, sliders, tabs | 1,675 / 735 / … | 45 / 12 | contents kept, controls and styling dropped; buttons become links | approximate |
 | `contributors`, `page-info`, `listlabels`, `livesearch`, `pagetreesearch`, `blog-posts`, `calendar`, `chart`, `sql`, … | | 9 / 9 | dropped, each with the reason | dropped |
@@ -361,3 +361,11 @@ Then restart the app on stoke-port (read cache and outlines). After a re-export 
 - `src/port/confluence.ts` also has `portedPageMarkdown` (the hint, body and properties both scripts write) and `shortcutsFromExport`.
 - `src/port/jql.ts` (JQL → the query language) and `src/port/jira.ts` (Jira markup → Markdown), with tests in `jira.test.ts`; `scripts/mirror-jira.ts` (the Jira mirror).
 - The export tooling is not in the repo (it drives a signed-in browser): `~/hobby/.agent-scratch/trackers/bin/cf-export.ts` (Confluence, bulk REST with the session cookie read over CDP into memory) and `jira-export.ts` (raw Jira REST). The importer reads the same directory layout either way: `pages/<id>.json`, `templates/<SPACE>.json`, `users/`, `comments/`, `views/`, `binaries/index.json`, `spaces.json`, `meta.json`. The exports used for seeding other servers are in `~/hobby/fhir-community-search/exports/` (see its README): the Confluence database and its `export-port` output, and the Jira history export (`jira/export-history.ts`, `jira/merge-exports.ts` in that repo).
+
+## Creating child pages from templates
+
+In the editor, **Insert → Template link** lets an author choose the space, template and parent page, then set a label and optional title suggestion. The result is an ordinary Markdown link to `/pages/new`. Opening it expands `@currentDate`, `@spaceKey` and `@spaceName`. The title stays editable. Creating the draft records a reference to the parent and the version of the template used.
+
+In the seven-space rehearsal export, 42 of 184 creation buttons named a template ID present in their own space. These yielded 28 links on 27 pages after collapsing 11 repeats and deferring three buttons to existing directory controls. The other 142 need more information. The converter records a loss for those, including blueprints without a direct match. Global labels on templates become Properties so new pages can appear in label-based lists.
+
+To upgrade an existing local seed, pass `--refresh-template-links --dry-run` with the original export arguments. Review the counts before omitting `--dry-run`. This mode only updates previously imported pages and templates. It skips open drafts, local edits and content that differs from the previous conversion. Run `node scripts/check-template-links.cjs --imported` only against the disposable rehearsal instance on port 18879. It creates pages.
