@@ -19,6 +19,8 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 
 ## Page organization
 
+Run `bun scripts/check-agent-pages.ts` against the local demo to follow the live agent guide through the Connectathon 44 directory, participation forms and response searches for 26 imported track pages.
+
 Use **Move, copy or archive page** in a published page’s toolbar. Move keeps the branch in its space. A single transaction updates the root page and its draft, plus positions for any affected siblings. Children retain their existing parent references. Editorial dates and bylines stay intact. The move has its own Provenance. A position before a sibling or at the end may require numbering previously alphabetical siblings. The preview shows how many. An agent needs permission for every affected page. The `pages` section of the agent guide documents `Composition/<id>/$move`.
 
 Copy starts a separate shared draft of the published title and Markdown sections in any destination space. The preview flags ambiguous or missing local wiki links, changed title matches and original binary references. It does not clone a process, transfer signups, duplicate files or copy the discussion. The demo has open reads and no parent-specific access inheritance. Cross-space moves and inherited-access comparison remain open.

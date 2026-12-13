@@ -15,7 +15,8 @@ import { BASIC } from "../workflow/templates";
 import { FHIR_FEEDBACK } from "../workflow/hl7";
 import { CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, joinTracker, SYS_ISSUE_KEY, SYS_SOURCE, SYS_SPACE_KEY, SYS_TRACKER_KEY } from "../model";
 import { EXT_FORM } from "../forms/model";
-import { CS_SPACE_KIND } from "../connectathon/model";
+import { TRACK_EVENT, TRACK_LEAD } from "../connectathon/model";
+import { trackTemplateId } from "../connectathon/pages";
 import { CS_WIKI, EXT_PAGE } from "../wiki/model";
 import { DEFAULT_LIFETIME_DAYS, EXT_AGENT, TOKEN_PREFIX } from "./model";
 import { LLMS_SECTIONS, type LlmsSection } from "./llms-sections";
@@ -82,15 +83,14 @@ async function conformance(ctx: LlmsContext): Promise<string> {
   return rows.length ? rows.join("\n") : "(The FHIR server could not be reached to list them; search StructureDefinition, CodeSystem and ValueSet by url.)";
 }
 
-/** Connectathon event and track spaces on this server, listed live. */
-async function connectathonSpaces(ctx: LlmsContext): Promise<string> {
-  const rows = await once("cat", async () => {
-    const b = await ctx.read(`Group?code=${encodeURIComponent(`${CS_SPACE_KIND}|event`)}&_count=50&_elements=identifier,name`);
-    const t = await ctx.read(`Group?code=${encodeURIComponent(`${CS_SPACE_KIND}|track`)}&_summary=count`);
-    const key = (g: any) => g.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value;
-    return { events: (b?.entry || []).map((e: any) => `- ${e.resource.name} (space ${key(e.resource)}, Group/${e.resource.id})`), tracks: t?.total ?? 0 };
-  });
-  return rows.events.length ? `Events on this server:\n${rows.events.join("\n")}\nTrack spaces: ${rows.tracks}.` : "There are no Connectathon events on this server yet.";
+const eventSearch = "Composition?subject=Group/cf-fhir&status=final,amended&category:not=archived&property=" +
+  encodeURIComponent(NS + "/property/connectathon-number|") + "&_elements=id,title&_count=50";
+async function connectathonPages(ctx: LlmsContext): Promise<string> {
+  const b = await ctx.read(eventSearch);
+  return (b?.entry || []).map(({resource:r}:any) => {
+    const template = "Composition/" + trackTemplateId(r.id);
+    return `- Event Composition/${r.id} · template ${template} · directory GET ${ctx.publicUrl}/fhir/Composition?status=final,amended&category:not=archived&from-template:below=${encodeURIComponent(template + "/_history/")}&_elements=title,status,extension&_count=100`;
+  }).join("\n");
 }
 
 function queryExamples(): string {
@@ -152,9 +152,9 @@ export async function llmsShort(ctx: LlmsContext): Promise<string> {
 
 export async function llmsFull(ctx: LlmsContext, only?: string): Promise<string> {
   const o = ctx.publicUrl, f = `${o}/fhir`;
-  const [rules, conf, cat] = await Promise.all([proxyRules(), conformance(ctx), connectathonSpaces(ctx)]);
+  const [rules, conf, cat] = await Promise.all([proxyRules(), conformance(ctx), connectathonPages(ctx)]);
   const sections: Record<LlmsSection, string> = {
-    overview: `Stoke is a workspace on an unmodified HAPI FHIR R4 server: issues (one list everywhere, scoped by tracker, space or person), comments, history, links, query search, forms with responses, and Connectathon event and track spaces. There is no application database: the browser reads and writes FHIR through a proxy at ${f}, and so can you.
+    overview: `Stoke is a workspace on an unmodified HAPI FHIR R4 server: issues (one list everywhere, scoped by tracker, space or person), comments, history, links, query search, forms with responses, and Connectathon event and track pages. There is no application database: the browser reads and writes FHIR through a proxy at ${f}, and so can you.
 - The site: ${o} (issue pages are ${o}/browse/<KEY-n>, forms ${o}/forms/<Questionnaire id>, responses ${o}/responses/<id>, wiki pages ${o}/pages/<Composition id>, spaces ${o}/s/<KEY>)
 - The FHIR page: ${o}/fhir?q=<FHIR query> shows any read.
 - How it works: ${o}/about`,
@@ -250,7 +250,7 @@ Form → issue: a form with the ${EXT_FORM.createsIssue} extension creates an is
 - \`section\`: each has a \`title\`, optional \`code\` (${CS_WIKI}|summary, links, description, roles, scenarios, key-dates, properties; role and scenario for the sub-sections under Roles and Scenarios), the Markdown source in the extension ${EXT_PAGE.markdown} (valueMarkdown) and a generated \`text\`. The text before the first heading is the summary section (no title). The proxy writes every narrative: each section's, and the Composition's \`text\` = the whole page as plain text, so Composition?_text=<words> finds a page by any word in it.
 - As one Markdown text: the summary, then "## <section title>" + its Markdown; under "## Roles" and "## Scenarios" each "### <name>" is a sub-section. "<!-- … -->" is a hint: kept, never shown. Live lists, page properties, ![[…]] reuse, callouts and action items: ${o}/llms-full.txt?section=pages-syntax.
 - The page tree: extension ${EXT_PAGE.parent} (valueReference Composition/<parent>) and ${EXT_PAGE.order} (valueDecimal). A page made from a template has ${EXT_PAGE.fromTemplate} (valueUri Composition/<template>/_history/<version>).
-- Read: GET ${f}/Composition/<id>; a space's pages: GET ${f}/Composition?subject=Group/<id>&status=final,amended; versions: GET ${f}/Composition/<id>/_history; who published each: GET ${f}/Provenance?target=Composition/<id>
+- Read: GET ${f}/Composition/<id>; a space's pages: GET ${f}/Composition?subject=Group/<id>&status=final,amended&category:not=archived; versions: GET ${f}/Composition/<id>/_history; who published each: GET ${f}/Provenance?target=Composition/<id>
 Editing is draft, then publish:
 1. The shared draft is Composition/<page id>-draft (status preliminary, extension ${EXT_PAGE.draftOf} → Composition/<page id>, same subject, type and category as the page). GET ${f}/Composition?_id=<page id>-draft (empty: no draft yet).
 2. Write it: PUT ${f}/Composition/<page id>-draft with the whole draft: a copy of the page (or the current draft) with status preliminary, the draft-of extension, your new title and sections. Send If-Match: W/"<draft versionId>" when the draft exists (409: someone else saved it since you read it; re-read, merge, retry); none when you create it. The proxy adds you to the draft's author list (its contributors), sets date and regenerates every section's \`text\` from the Markdown, so send the Markdown extension and leave \`text\` as it is.
@@ -258,6 +258,8 @@ Editing is draft, then publish:
 4. Discard unpublished changes: DELETE ${f}/Composition/<page id>-draft (open editors go back to the published text).
 
 Moving a published branch within a space is separate from publishing text. Inspect GET ${f}/Group/<space id>/$outline and confirm the destination with the user. Send POST ${f}/Composition/<id>/$move with If-Match: W/"<published versionId>" and {"resourceType":"Parameters","parameter":[{"name":"parent","valueReference":{"reference":"Composition/<parent id>"}}]}. Use {"name":"root","valueBoolean":true} instead of parent for the space root. Optionally add a before valueReference to a sibling or last valueBoolean true. Explicit reordering may write sibling positions and requires authority over those pages too. Default order is alphabetical after numbered siblings. The operation keeps the page id, children, and existing draft. A 409 requires a fresh review.
+
+Archive a branch via POST ${f}/Composition/<id>/$archive. Count the root and all its descendants in the current outline. Send If-Match for the published root and {"resourceType":"Parameters","parameter":[{"name":"count","valueInteger":<reviewed page count>}]}. GET ${f}/Composition?subject=Group/<space id>&category=archived&status=final,amended lists archived pages. Group them by the ${EXT_PAGE.archiveRoot} valueReference in the archived category. POST $restore to that root with its current version and group count. Earlier independent archives stay archived. Direct links and shared drafts remain accessible. Restore before publishing. A 409 calls for rechecking the branch.
 
 People may be editing the draft live in the browser at the same time (they type into one shared text; the editor saves it as the draft every few seconds). You need nothing special for that: write the draft with PUT or PATCH and If-Match as above (409: re-read and retry). The open editors merge your change into what is on their screens without losing anyone's typing, and you are listed as a contributor. Prefer a JSON Patch of just the sections you change (with a \`test\` of their old text) over a PUT of the whole draft.
 Optional, for agents that want to type live alongside people: join as a co-editor (a Yjs peer). POST ${f}/$process-message with message Bundles whose MessageHeader.eventCoding is ${CS_DOC}|join, update, awareness or checkpoint, and a Parameters payload: doc (valueString Composition/<page id>-draft), session (your random id), lineage (from the join answer), update (valueBase64Binary: a Yjs update to Y.Text "markdown" and Y.Map "meta" key "title"; for join your whole state, seeded from the saved draft), state (join: your state vector). The join answer carries the session's lineage, base (the saved version) and the update you lack; if its lineage differs from yours, start over from its update. Typing arrives on a Subscription to topic ${topicUrl("doc-update")} with filter doc=<doc> as \`event: doc-update\` frames. You need the same rights as for writing the draft; the server stamps who you are; at most ${DOC_BURST} messages at once, then ${Math.round(1000 / DOC_REFILL_MS)} a second. Nothing is stored until someone saves the draft.
@@ -281,20 +283,16 @@ ${SEARCH_PARAMS.map((p) => `- ${p.base}?${p.code}= (${p.type}): ${p.description}
     query: `The site's search box takes Stoke's query language and compiles it to FHIR searches (src/query.ts). Simple queries use one search. Task/$or merges overlapping branches and returns a paged searchset Bundle. Follow next links against the FHIR base. A total-at-least extension means a lower bound. For a lower bound, restart with &_total=accurate to read beyond the 1,000-row preview. Verify distinct keys against the exact total. Above ${MAX_BRANCHES} branches the compiler uses _filter where supported.
 Fields: ${FIELDS.map((x) => `${x.name} (${x.hint}; ${x.ops.join(", ")})`).join("; ")}.
 \`text ~ "…"\` is full-text search: GET ${f}/Task?_text=… over the issue's narrative, which holds its summary and whole description. Case does not matter; every word must match the start of a word ("kick" finds "kickoff"); "a quoted phrase" matches in order; \`a | b\` matches either. \`summary ~\` matches characters anywhere in the summary (summary:contains).
-Full text beyond issues: wiki pages and forms carry all their text in their narrative too (Composition?_text=…&status=final,amended, Questionnaire?_text=…); comments are plain strings (Communication?_content=…); people by name (Practitioner?name:contains=…).
+Full text beyond issues: wiki pages and forms carry all their text in their narrative too (Composition?_text=…&status=final,amended&category:not=archived, Questionnaire?_text=…); comments are plain strings (Communication?_content=…); people by name (Practitioner?name:contains=…).
 Examples:
 ${queryExamples()}`,
 
     conformance: `Every canonical URL in the data resolves on this server (StructureDefinition/<last part of the url>). Validate an issue: POST ${f}/Task/$validate?profile=${NS}/StructureDefinition/issue
 ${conf}`,
 
-    connectathon: `HL7 Connectathons run in the workspace as spaces:
-- An event is a Group (a space) with \`code\` ${CS_SPACE_KIND}|event; each track is a Group with \`code\` ${CS_SPACE_KIND}|track and the part-of-event extension pointing at its event. Find them: GET ${f}/Group?code=${CS_SPACE_KIND}|track
-- Landing pages are wiki pages (section pages): the event's and each track's page is a Composition with subject = the Group and category ${CS_WIKI}|home. GET ${f}/Composition?subject=Group/<track id>&category=${CS_WIKI}|home&status=final,amended. A track page's "## Roles" and "## Scenarios" sections hold one "###" sub-section per role or scenario; those names are the sign-up form's choices, and publishing the page updates the form.
-- Leads are Group.member entries with the member-role extension = lead.
-- Sign-ups are QuestionnaireResponses to the track's participation form, with subject = the track Group: one response per system. The track's participants list is made from them.
-- Open questions are decision issues: Tasks with \`code\` ${CS_ISSUE_TYPE}|decision in the track space.
-- An agent helps a track by: signing a system up (fill the participation form), editing the track page (its draft, then publish once the person confirms; section pages), and triaging decisions (comment, update status). The form rules above apply: validate, show the person the answers, submit only after they confirm.
+    connectathon: `HL7 Connectathon events and tracks are wiki pages. Find the demo events in the FHIR space with GET ${f}/${eventSearch}. For each directory below, keep published pages with ${TRACK_EVENT} pointing to that event. The example track is a sample, outside the imported track count. Leads may appear as ${TRACK_LEAD} references or as text in the page.
+- Create a track by reserving a title-only preliminary Composition in the event's space. Use the event as parent (${EXT_PAGE.parent} valueReference) and the event template version (${EXT_PAGE.fromTemplate} valueUri Composition/<template id>/_history/<version>). Fill its shared draft and publish using the pages guide. Publication creates the directory entry and participation form. Report-outs can be ordinary sections or separate pages.
+- Read GET ${f}/Questionnaire/<track page id>-participation. For one system, validate and show the person their answers before submitting a QuestionnaireResponse with subject Composition/<track page id>. For the roster, GET ${f}/QuestionnaireResponse?subject=Composition/<track page id>. Keep completed or amended responses for this form's canonical URL and exclude examples.
 ${cat}`,
 
     "agent-tokens": `Agent tokens are made on the site (agent menu → Copy prompt, or ${o}/settings/agent-tokens) by the person you work for. The bearer string is ${TOKEN_PREFIX}<id>.<secret>; send it as \`Authorization: Bearer …\`.
