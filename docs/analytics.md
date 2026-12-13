@@ -170,3 +170,7 @@ Choose **Chart examples** to open an editable SQL and Vega-Lite pair. Try [Votin
 An agent can fetch [charts.json](https://stoke.exe.xyz/analytics/charts.json) for all examples. The response identifies the generation, timestamp and each chart's table, Parquet path, definition, SQL, specification and UI path. Use the same generation for [catalog.json](https://stoke.exe.xyz/analytics/catalog.json) and charts.json by appending `?generation=<generation>`. If a snapshot expires, refetch all inputs together. Community reports and edited SQL can require multiple catalog files. Their results have no dedicated Parquet file.
 
 Ask for a .vl.json file with the SQL and table in usermeta.stoke. In the corresponding dataset, choose **Visualize** and **Load spec**. Check the SQL and Vega-Lite tabs before applying. Report blocks on wiki pages also have a **Report agent** action.
+
+### Confluence import review
+
+Open [Import review](/analytics#review=imports) to find widely referenced pages with conversion losses. Choose a space and problem, sort by distinct referring pages or confirmed source revisions, and share the filtered URL. The browser joins five snapshot files in DuckDB. Expand “What the counts mean” for the SQL. The page_imports definition reads the original bounded conversion note on published Compositions. Pages without a retained grade are outside the denominator. Flags overlap and can undercount when the note was truncated. A later manual fix can leave the original grade intact.

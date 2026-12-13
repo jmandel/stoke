@@ -67,10 +67,11 @@ export function analyticsTarget(x: Context): AgentTarget {
         ...(s?.definition ? ["Definition " + o + s.definition] : []),
         "# Reproduce",
         ...(x.inputs ? [
+          s?.name==="page_imports" ? "Use DuckDB and apply the page URL filters after the query. Count distinct referring pages. Flags describe conversion and can undercount. Missing dates mean incomplete history." :
           "Run locally in DuckDB. Attribute events to current work groups. Distinguish proposed dispositions from decisions. The SQL covers the full dashboard scope before interactive filtering.",
           ...x.inputs.map(v => `curl -fsS '${o}${v.parquet}' -o ${v.name}.parquet`),
           ...x.inputs.map(v => `CREATE VIEW "${v.name}" AS SELECT * FROM read_parquet('${v.name}.parquet'); -- ${v.rows} rows`),
-          "For Load spec use usermeta.stoke.table = "+s?.name+" in this dashboard’s SQL & Vega-Lite editor.",
+          s?.name==="page_imports" ? "Rank pages for manual inspection. Keep source material private." : "For Load spec use usermeta.stoke.table = "+s?.name+" in this dashboard’s SQL & Vega-Lite editor.",
         ] : table
           ? [
               "The full " +

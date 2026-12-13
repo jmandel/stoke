@@ -1,3 +1,4 @@
+import {ImportQuality} from "./ImportQuality";
 import {Dictionary} from "./Dictionary";
 import {useFragment} from "./analyticsLinks";
 import {Workgroup} from "./Workgroup";
@@ -218,6 +219,7 @@ export default function Analytics() {
   const fragment = new URLSearchParams(useFragment());
   if (!catalog) return status;
   if(href.split("?")[0]==="/analytics/definitions")return <Dictionary catalog={catalog} name={params.get("view")}/>;
+  if(fragment.get("review")==="imports")return <ImportQuality catalog={catalog} params={fragment}/>;
   if(fragment.has("dashboard")) return <Workgroup catalog={catalog} params={fragment}/>;
   if (params.has("dashboard")) {
     fragment.forEach((value, key) => params.set(key, value));
@@ -257,6 +259,7 @@ export default function Analytics() {
           </Link>
           <Link className="button small" to="/analytics/definitions">Data dictionary</Link>
           <Link className="button small" to="/analytics#dashboard=agenda">FHIR dashboards</Link>
+          <Link className="button small" to="/analytics#review=imports">Import review</Link>
           <button className="button small" onClick={()=>gallery(true)}><ChartNoAxesColumn size={14}/>Chart examples</button>
           {examples&&<Overlay heading="SQL → Vega-Lite" close={()=>gallery(false)}>
             <p className="muted">Open a chart to explore the complete export. Edit the query or the Vega-Lite specification in your browser.</p>

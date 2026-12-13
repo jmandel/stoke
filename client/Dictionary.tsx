@@ -174,6 +174,7 @@ function Detail({ view: v, catalog: c }: { view: View; catalog: Catalog }) {
     (r) => r.parquet && new RegExp('\\b(?:from|join)\\s+"?' + v.name + "\\b", "i").test(r.sql)
   );
   const relevant = stories.filter(([id]) => id === v.name);
+  if (v.name === "page_imports") relevant.push([v.name,"","","/analytics#review=imports","Import review"]);
   if (["issues", "issue_fields", "trackers", "spaces", "comments"].includes(v.name))
     relevant.push([v.name, "", "", "/analytics#dashboard=agenda", "Meeting preparation"]);
   if (["issues", "transitions", "issue_fields"].includes(v.name))

@@ -58,3 +58,5 @@
 .wg-list a span:last-of-type{text-align:center}
 .wg-list small{font-size:12px}
 }
+.quality pre{padding:12px;background:var(--wash);white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 var(--mono)}
+.quality .wg-list b{font-size:12px}
