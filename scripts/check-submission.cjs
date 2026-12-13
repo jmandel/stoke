@@ -36,7 +36,7 @@ async function api(method, path, body, version, expected = [200, 201, 204]) {
 }
 async function followup(page, first) {
   const newIds = [];
-  async function step(action, values, target) {
+  async function step(action, values, target, rejectIncomplete = false) {
     const path = target ? "Task/" + target.id : "Task";
     const args = [{ name: "transition", valueCode: action }];
     if (!target) {
@@ -76,6 +76,10 @@ async function followup(page, first) {
         },
       });
     }
+    if (rejectIncomplete) {
+      await api("POST", path + "/$transition", request, target.meta.versionId, [422]);
+      return;
+    }
     const result = await api("POST", path + (target ? "/$transition" : "/$create"), request, target?.meta.versionId);
     if (!target && result.focus?.reference === ref) newIds.push(result.id);
     assert.equal(result.input[0].valueUri, ref + "/_history/2");
@@ -89,6 +93,21 @@ async function followup(page, first) {
     await page.goto(origin + "/pages/cf-66928708");
     await page.getByRole("link", { name: "FMG queue", exact: true }).click();
     await page.getByText(info.summary, { exact: true }).first().waitFor();
+    if (process.argv.includes("--terms")) {
+      assert.equal(origin, "http://127.0.0.1:18879");
+      const request = "Task/" + revised.id;
+      const before = await api("GET", request);
+      const dates = [];
+      await require("./check-membership.cjs")(async decisiondate => {
+        dates.push(decisiondate);
+        // Attendance and the date do not establish a motion or tally.
+        await step("approve", { decisiondate }, revised, true);
+        assert.deepEqual(await api("GET", request), before);
+      });
+      assert.deepEqual(dates, ["2038-01-31", "2038-02-01"]);
+      vote.decisiondate = dates[1];
+      console.log("Pending proposal unchanged after incomplete decisions on both sides of a term boundary.");
+    }
     const approved = await step("approve", vote, revised);
     assert.equal(approved.businessStatus.coding[0].code, "approved");
     assert.equal((await api("GET", "Task/" + first.id)).businessStatus.coding[0].code, "returned");

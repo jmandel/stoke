@@ -36,12 +36,11 @@ check coedit
 check threads
 check mentions
 check placement
-check membership
 check attendance
 check agent-minutes
 check agent-selection
 check quarters --mobile
-check submission --fmg
+check submission --fmg --terms
 check review
 check ballot
 check track-grid

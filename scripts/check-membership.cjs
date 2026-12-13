@@ -35,7 +35,7 @@ async function token(scope) {
 async function revoke(t) {
   assert((await fetch(origin + "/auth/agent-tokens/" + t.id + "/revoke", { method: "POST", headers: act })).ok);
 }
-(async () => {
+async function checkMembership(onRoll) {
   const before = await read(path);
   assert(!before?.member?.length, "Use a rehearsal with an empty FMG roster.");
   const group = await read("Group/cf-fmg");
@@ -115,6 +115,7 @@ async function revoke(t) {
       await roll.getByText(label, { exact: true }).waitFor();
       assert.equal(await roll.locator(".roll-person").count(), 1);
       assert.equal(await roll.locator("select").first().inputValue(), "unmarked");
+      await onRoll?.(day);
     }
     console.log(
       "Reviewed 10 FMG roles without granting membership. Verified two dated terms, agenda rolls, HAPI validation, scope, conflicts, attribution, unchanged space permissions.",
@@ -134,4 +135,6 @@ async function revoke(t) {
     )
       assert((await put({ ...after, member: [] }, act)).ok);
   }
-})();
+}
+module.exports = checkMembership;
+if (require.main === module) checkMembership();
