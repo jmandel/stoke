@@ -40,7 +40,7 @@ export function AttendanceRead({ value: a }: { value: Attendance }) {
 export function AttendanceEdit({ value: a, change }: { value: Attendance; change: (a: Attendance) => void }) {
   const users = useWorkspace((s) => s.users);
   const [name, setName] = useState("");
-  const [role, setRole] = useState<Attendee["role"]>("member");
+  const [role, setRole] = useState<Attendee["role"]>("guest");
   const [expanded, expand] = useState<number>();
   const input = useRef<HTMLInputElement>(null);
   const list = useId();
@@ -55,6 +55,7 @@ export function AttendanceEdit({ value: a, change }: { value: Attendance; change
     if (!name.trim()) return;
     change({ ...a, people: [...a.people, { name: name.trim(), role, mark: "unmarked", note: "" }] });
     setName("");
+    setRole("guest");
     expand(undefined);
     input.current?.focus();
   }
@@ -66,6 +67,7 @@ export function AttendanceEdit({ value: a, change }: { value: Attendance; change
       <div className="roll-scroll">
         <details className="roll-rules">
           <summary>Quorum · {quorum[a.decision]}</summary>
+          <p>Record the chair’s determination. Attendance marks do not establish voting eligibility.</p>
           <label>
             Rule for this meeting series
             <input className="input" value={a.rule} onChange={(e) => change({ ...a, rule: e.target.value })} />
@@ -205,7 +207,7 @@ export function AttendanceEdit({ value: a, change }: { value: Attendance; change
           </button>
         </div>
         <small>
-          Standard minutes carry the roster and rule forward. Guests, marks, notes and the quorum decision stay here.
+          Roles describe this meeting only. Standard minutes carry forward the standing roster and quorum rule, excluding guests.
         </small>
       </div>
     </div>
