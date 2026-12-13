@@ -12,7 +12,7 @@ import {
 import { workflowServer } from "./src/workflow/server";
 import { EXT_FORM, canonicalOf, spaceOf, isPublic, ownerOf, versionNumber } from "./src/forms/model";
 import { extractIssue, readMapping, typeFromAnswer } from "./src/forms/extract";
-import { requestInput, completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
+import { requestDate, requestInput, completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
 import { agentAuth, type Agent } from "./src/agent/server";
 import { VIA_TYPES, basicToToken, formatScope, isTokenBasic, setVia, tokenState } from "./src/agent/model";
 import { liveEvents } from "./src/live/server";
@@ -404,6 +404,8 @@ async function requestForm(body:any,p:Principal) {
   const who=p.practitioner;
   if(!who)throw new Denied(401,"Choose an account first","login");
   const {form,assignee,tracker="REQUEST"}=body??{};
+  let due: string | undefined;
+  try { due=requestDate(body?.due); } catch(e) { throw new Denied(422,(e as Error).message,"invalid"); }
   if(![form,assignee].every(x=>typeof x==="string" && /^[A-Za-z0-9.-]{1,64}$/.test(x) && !/^\.+$/.test(x)))throw new Denied(422,"Provide the form and assignee ids","invalid");
   const q=await read("Questionnaire/"+form);
   if(!q || q.status!=="active" || formRoleOf(q) || q.extension?.some((e:any)=>e.url===EXT_FORM.workflow))throw new Denied(422,"Choose an active standalone questionnaire","invalid");
@@ -416,7 +418,7 @@ async function requestForm(body:any,p:Principal) {
   const tr=await workflows.loadTracker(id);
   if(!tr.types.some(t=>t.code==="fill-form"))throw new Denied(422,"Tracker does not accept form requests","invalid");
   const now=new Date().toISOString();
-  const resource=issueToTask({id:"",key:"",tracker:id,space,summary:q.title||q.name||q.id,description:"Please complete the requested form.",type:"fill-form",status:startState(tr),done:false,priority:"routine",labels:[],fields:{},links:[],reporter:who,assignee,created:now,updated:now},tr);
+  const resource=issueToTask({id:"",key:"",tracker:id,space,summary:q.title||q.name||q.id,description:"Please complete the requested form.",type:"fill-form",status:startState(tr),done:false,priority:"routine",labels:[],fields:{},links:[],reporter:who,assignee,due,created:now,updated:now},tr);
   delete resource.id;
   resource.input=requestInput(canonicalOf(q));
   return send([{type:"Task",method:"POST",creating:true,resource}],p,true);

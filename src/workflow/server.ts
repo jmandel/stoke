@@ -263,7 +263,7 @@ export function workflowServer(d: WfDeps) {
       const group=groups[index];
       const qr=responseFrom(q,{type:"pss-approval",summary:group.name+" review of "+scope.key,description:round.question});
       const prepared=await prepareCreate({transition:transition.code,issueType:"pss-approval",
-        issue:{resourceType:"Task",status:"draft",intent:"order",partOf:[{reference:"Task/"+parent.id}],input:reviewInputs(round)},
+        issue:{resourceType:"Task",status:"draft",intent:"order",partOf:[{reference:"Task/"+parent.id}],...(request.due && {restriction:{period:{end:request.due}}}),input:reviewInputs(round)},
         questionnaireResponse:qr},p,{tr,space,q});
       if(prepared instanceof Response)return prepared;
       // The zero slot is shared by every retry, even with reordered or

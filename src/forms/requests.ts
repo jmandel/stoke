@@ -13,6 +13,16 @@
 // holds for any client. Pure functions: used by the browser and by the proxy.
 import { CS_ISSUE_TYPE, issueToTask, taskToIssue, type Tracker } from "../model";
 
+/** A calendar deadline in Task.restriction.period.end. Never shift it by a browser timezone. */
+export function requestDate(value: unknown): string | undefined {
+  if (value === undefined) return;
+  if (typeof value !== "string" || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value) ||
+      value.startsWith("0000") || !Number.isFinite(Date.parse(value)) ||
+      new Date(value).toISOString().slice(0,10) !== value)
+    throw Error("Choose a valid due date in YYYY-MM-DD format.");
+  return value;
+}
+
 export const FILL_FORM = "fill-form";
 /** SDC's temporary code system for Task-based form requests (questionnaire, questionnaire-response). */
 export const SDC_TEMP = "http://hl7.org/fhir/uv/sdc/CodeSystem/temp";

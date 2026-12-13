@@ -18,6 +18,14 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 - [ ] Independent quality pass on imported content, responsive design, accessibility, data integrity, runtime and documentation. Record actual measured evidence before completion.
 - [ ] Final UX audit after feature integration. Walk the site on desktop and phone, including light and dark themes, touch, keyboard, loading, empty, error and long-content states. Inspect the actual screens alongside the measurements. Check proportions of photos, initials, icons, control spacing, text wrapping, overflow, focus, scrolling, jumpiness and input latency. Exercise Home, search, spaces, page trees, wiki reading and writing, comments, issue tables and detail, workflow forms, reviews, events, ballots and agent access. Rerun affected journeys after fixes and record remaining device gaps.
 
+## Requests in Inbox
+
+Open **Inbox → Requests**. For me and Sent by me show personal form requests and PSS approvals with an explicit assignee or sender. Include completed to reach the response or decision. Work groups lists open PSS approvals even without an individual assignee. The recipient filter is linkable. The queue subscribes to issue changes and links to the original Task and workflow. It does not give the viewer a new role.
+
+All 735 imported PSS approval Tasks in the seed use the fallback Jira space. Of these, 44 are in Review and none of those 44 has an assignee. The group queue labels these as Group unspecified. The importer cannot infer a recipient from the presence of sponsor fields. It also cannot establish that a Jira reporter sent a formal round. Native rounds carry the roster, specific question and submitted Task revision. The parent shows missing responses. Both PSS rounds and form requests allow an optional calendar deadline in Task.restriction.period.end.
+
+On the rehearsal server, run `node scripts/check-review.cjs --rehearsal` and `node scripts/check-form-inbox.cjs`. The first exercises live group and sender views, two rounds, independent replies, version guards and different deadlines. The second sends a form to a different account, submits from Inbox and verifies that the owner can navigate to that exact response. It leaves the answered request on the rehearsal instance. Chromium on loopback and the tailnet displayed all 44 unmapped approvals across six viewport widths from 320 to 1366 pixels. Requests expressed only in free text, including the FHIR Waiting for Input note, still lack a structured addressee.
+
 ## Mentions in Inbox
 
 Open Mentions from Home or Inbox. Use @ and part of a name in issue or wiki comments, then tap a person or use the arrow keys and Enter or Tab. The editor inserts a login or Practitioner id. Posted comments link the matched recipients to their profiles. The parser accepts complete FHIR ids, including imported ids longer than the old 39-character limit.

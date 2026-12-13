@@ -65,3 +65,10 @@ test("a missing request is visible, standalone links stay separate, same-version
   expect(partial.requests.size).toBe(1);
   expect(partial.round.groups).toHaveLength(2);
 });
+
+test("review due dates are optional calendar dates, independent of the approved scope", () => {
+  expect(readReviewRequest({...input,reviewDue:"2028-02-29"}).due).toBe("2028-02-29");
+  expect(readReviewRequest(input).due).toBeUndefined();
+  for (const reviewDue of ["2027-02-29", "2026-07-12T10:00:00Z", "2026-13-01", ["2026-10-02","2026-10-03"]])
+    expect(()=>readReviewRequest({...input,reviewDue})).toThrow();
+});

@@ -87,6 +87,7 @@ function RequestRound({ issue, seed, close }: { issue: Issue; seed?: ReviewRound
   const [token] = useState(() => crypto.randomUUID());
   const [selected, choose] = useState<string[]>(() => seed?.groups.map((g) => g.id) ?? []);
   const [query, search] = useState("");
+  const [due, setDue] = useState("");
   const [question, edit] = useState(seed?.question ?? "");
   const [busy, wait] = useState(false),
     [error, fail] = useState("");
@@ -106,6 +107,7 @@ function RequestRound({ issue, seed, close }: { issue: Issue; seed?: ReviewRound
           { name: "reviewRound", valueUuid: "urn:uuid:" + token },
           { name: "reviewScope", valueUri: scope.uri },
           { name: "reviewQuestion", valueString: question.trim() },
+          ...(due ? [{ name: "reviewDue", valueDate: due }] : []),
           ...selected.map((id) => ({ name: "reviewGroup", valueReference: { reference: "Group/" + id } })),
         ],
       });
@@ -144,6 +146,10 @@ function RequestRound({ issue, seed, close }: { issue: Issue; seed?: ReviewRound
           onChange={(e) => edit(e.target.value)}
           placeholder="What should each group review?"
         />
+      </label>
+      <label>
+        Due date (optional)
+        <input className="input" type="date" value={due} disabled={busy} onChange={e=>setDue(e.target.value)} />
       </label>
       <label>
         Work groups
@@ -243,7 +249,7 @@ export function Rounds({ issue, rounds }: { issue: Issue; rounds: Grouped[] }) {
                 g.item ? (
                   <Link key={g.id} className="iq-linked-row" to={"/browse/" + g.item.key}>
                     <span className="mono">{g.item.key}</span>
-                    <span>{g.name}</span>
+                    <span>{g.name}{g.item.due && <small> · Due {g.item.due}</small>}</span>
                     <State i={g.item} />
                   </Link>
                 ) : (

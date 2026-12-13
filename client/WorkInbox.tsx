@@ -2,15 +2,18 @@ import React, { useEffect, useState } from "react";
 import { Link, identify, useWorkspace } from "./workspace";
 import { all } from "./api";
 import { actionsOf, ownerSystem } from "../src/blocks/checklist";
+import { Requests } from "./Requests";
 import { Mentions } from "./Mentions";
 import { IssueRows } from "./issues/Issues";
 
 export function WorkInbox({ me }: { me: string }) {
-  const mentions =
-    new URL(
-      useWorkspace((s) => s.href),
-      location.origin,
-    ).searchParams.get("view") === "mentions";
+  const params = new URL(
+    useWorkspace((s) => s.href),
+    location.origin,
+  ).searchParams;
+  const view = params.get("view");
+  const mentions = view === "mentions";
+  const requests = view === "requests";
   return (
     <article className="landing home">
       <h1>Inbox</h1>
@@ -23,14 +26,23 @@ export function WorkInbox({ me }: { me: string }) {
       ) : (
         <>
           <nav className="tabs" aria-label="Inbox">
-            <Link to="/inbox" aria-current={!mentions ? "page" : undefined}>
+            <Link to="/inbox" aria-current={!mentions && !requests ? "page" : undefined}>
               My work
+            </Link>
+            <Link to="/inbox?view=requests" aria-current={requests ? "page" : undefined}>
+              Requests
             </Link>
             <Link to="/inbox?view=mentions" aria-current={mentions ? "page" : undefined}>
               Mentions
             </Link>
           </nav>
-          {mentions ? <Mentions me={me} /> : <Assignments me={me} />}
+          {requests ? (
+            <Requests key={params.get("scope")} me={me} params={params} />
+          ) : mentions ? (
+            <Mentions me={me} />
+          ) : (
+            <Assignments me={me} />
+          )}
         </>
       )}
     </article>

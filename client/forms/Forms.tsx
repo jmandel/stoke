@@ -523,6 +523,7 @@ export function FormRequest({ issue }: { issue: import("../../src/model").Issue 
 }
 const Ask = memo(function Ask({ q }: { q: Questionnaire }) {
   const users = useWorkspace((s) => s.users);
+  const [due, setDue] = useState("");
   const [person, pick] = useState(""),
     [busy, wait] = useState(false),
     [failure, fail] = useState("");
@@ -544,7 +545,7 @@ const Ask = memo(function Ask({ q }: { q: Questionnaire }) {
     wait(true);
     fail("");
     try {
-      const out = await write("POST", "Task/$request-form", { form: q.id, assignee: id });
+      const out = await write("POST", "Task/$request-form", { form: q.id, assignee: id, due: due || undefined });
       const task =
         out.resourceType === "Task"
           ? out
@@ -575,6 +576,7 @@ const Ask = memo(function Ask({ q }: { q: Questionnaire }) {
             <option key={u.id} value={label(u)} />
           ))}
         </datalist>
+        <label>Due date (optional) <input className="input" type="date" value={due} onChange={e=>setDue(e.target.value)} disabled={busy}/></label>
         <button className="button" disabled={busy} onClick={send}>
           Send request
         </button>

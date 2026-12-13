@@ -1,3 +1,4 @@
+import { requestDate } from "../forms/requests";
 import { NS, taskSpaceId, taskToIssue, type Issue } from "../model";
 
 export const reviewIdentifier = NS + "/sid/review-request";
@@ -44,7 +45,10 @@ export function readReviewRequest(body: any) {
     })
     .sort();
   if (!groups.length || new Set(groups).size !== groups.length) throw Error("Choose one or more distinct review groups.");
-  return { id: id.slice(9), scope, question: question.trim(), groups };
+  const dates = values("reviewDue", "valueDate");
+  const due = dates.length ? requestDate(one("reviewDue","valueDate")) : undefined;
+  if (dates.length && !due) throw Error("Supply reviewDue as a date.");
+  return { id: id.slice(9), scope, question: question.trim(), groups, ...(due && {due}) };
 }
 
 // A HAPI Reference loses the version suffix. Keep the exact URI on each
