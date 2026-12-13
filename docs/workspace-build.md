@@ -31,3 +31,11 @@ Use the [rehearsal instructions](../README.md#rehearse-the-end-to-end-journeys) 
 After changing HAPI or its search configuration, run `bun scripts/check-paging.ts` against the local seeded HAPI instance on port 8196. It follows HAPI's next links and compares unique Task and Communication IDs with independent counts. Pause writes during this comparison. Investigate a mismatch before relying on a full scan.
 
 For performance work, see [search scheduling](search-scheduling.md) and the [WGM workload model](wgm-traffic.md). Measure the target deployment with its own dataset and concurrency.
+
+### Preparing the next call
+
+On published minutes for a recurring series, use **Create next week’s minutes**. Choose **Include a live issue list** to reuse a query from the last published meeting or write a new one. The query remains editable. Add specific keys to the minutes for a permanent record of what was discussed.
+
+Under **Open actions**, choose **Previous minutes only** to display unfinished checklist items from that page. This uses the page ID, so a rename does not break the list. Items stay on their original page. Choose **All pages in this space** to include older work. A template can also supply its own action lists.
+
+Run `node scripts/check-agent-minutes.cjs --rehearsal` with the isolated stack running to exercise a scoped edit, conflict recovery, human publication and creation of the following draft. Use `node scripts/check-event-reader.cjs` for a read-only layout check of all imported Connectathon 44 tracks on the local demo.
