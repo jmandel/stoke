@@ -54,7 +54,7 @@ export const SYNTAX: SyntaxSection[] = [
       {
         id: "lists-block", title: "A list block",
         text: `A code block named after a kind shows a live list. The body is a query: clauses joined with AND, OR and NOT, one per line or on one line (lines are joined with AND), an optional ORDER BY line, an optional \`show\` line naming the columns, and an optional \`limit N\` line. A list shows its first ${PAGE_SIZE} rows, then "Show ${PAGE_SIZE} more" and how many more there are; \`limit N\` makes that page N rows (\`limit 5\` for a short side list). Every list can be sorted by clicking a column, filtered when it has many rows, and exported as CSV (all its rows). It updates when what it shows changes. A page shows at most ${MAX_EMBEDS} lists, each reading at most ${MAX_ROWS} rows.`,
-        example: "```issues\nspace = SIA AND status != Done\nORDER BY key\nshow key, summary, assignee, status\n```",
+        example: "```issues\ntracker = FHIR AND space = FHIRI AND done = false\nORDER BY key\nshow key, summary, assignee, status\n```",
         fhir: "Each list is compiled to one FHIR search (the header shows it): clauses joined by AND at the top level that have a search parameter narrow the search; the whole query is then checked on each row. Issues compile to Task searches as in Search.",
       },
       {
@@ -206,7 +206,7 @@ export function llmsPagesSyntax(f: string): string {
     `- Renames: POST ${f}/Composition/<template id>/$rename with property and to renames a declared key on the template and every page made from it; POST ${f}/Composition/<page id>/$rename with title (the old title) rewrites [[…]] references to the page's current title. One transaction each.`,
     "## Worked example",
     "A minutes page that rolls up open decisions, carries forward open action items and reuses the antitrust statement:",
-    ["## Properties", "", "- Date: 2027-01-12", "- Chair: @jmandel", "", "![[Antitrust statement]]", "", "## Open decisions", "", "```issues", "space = SIA AND type = Decision AND status != Done", "show key, summary, assignee", "```", "", "## Carried forward", "", "```actions", "space = this space AND done = false", "ORDER BY due", "```", "", "## Actions", "", "- [ ] @lloydbot Post the test data by 2027-01-15"].map((l) => `    ${l}`).join("\n"),
+    ["## Properties", "", "- Date: 2027-01-12", "- Chair: @jmandel", "", "![[Antitrust statement]]", "", "## Triaged issues", "", "```issues", "tracker = FHIR AND space = FHIRI AND status = Triaged", "show key, summary, assignee", "```", "", "## Carried forward", "", "```actions", "space = this space AND done = false", "ORDER BY due", "```", "", "## Actions", "", "- [ ] @lloydbot Post the test data by 2027-01-15"].map((l) => `    ${l}`).join("\n"),
     `Then GET ${f}/Composition/<id>/$render shows each list's rows; the new action item is on the page as an action-item extension and in lloydbot's Inbox.`,
   ].join("\n");
 }

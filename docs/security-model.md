@@ -24,12 +24,14 @@ Anonymous visitors can submit a completed response to an active public form, sub
 
 ## What an agent can change
 
-Use an `Authorization: Bearer` header. Never put a token in a link, copied prompt or webhook URL. The [token service](../src/agent/server.ts) stores a keyed digest in Basic and identifies the agent with a Device. Expiry and revocation apply to reads and writes. The service caches records briefly and evicts them on revocation.
+Use an `Authorization: Bearer` header. Never put a token in a link, copied prompt or webhook URL. The token service stores a keyed digest in Basic and identifies the agent with a Device. Expiry and revocation apply to reads and writes. The service caches records briefly and evicts them on revocation.
 
 | Scope | Examples within the grant |
 | --- | --- |
+| `draft:<page id>` | Edit the shared draft and attached in-progress attendance responses. This grant excludes publishing, deleting, voting and file uploads. |
 | `form:<canonical URL>` | Submit and amend the account's answers to that form |
 | `issue:<Task id>` | Update that issue and contribute comments on it |
+| `issues:<Task id>,<Task id>,…` | Update a fixed set of 2–50 distinct Tasks and post or edit your own comments. Rerunning a query cannot expand this grant. |
 | `space:<Group id>` | Create issues in the space, edit its drafts and publish pages |
 | `account` | Exercise the account's ordinary permissions across the workspace |
 
@@ -39,7 +41,7 @@ The grant limits each submitted transaction entry. Resource and workflow rules s
 
 ## Which changes are allowed?
 
-In [server.ts](../server.ts), follow `write`, `buildTransaction`, `check`, `RULES` and `sendChecked`. The generic path rejects unsupported resource types. Bun evaluates the proposed result of a patch or restore against the current resource. HAPI then enforces the transaction's version conditions. Client-side button visibility has no authority.
+In `server.ts`, follow `write`, `buildTransaction`, `check`, `RULES` and `sendChecked`. The generic path rejects unsupported resource types. Bun evaluates the proposed result of a patch or restore against the current resource. HAPI then enforces the transaction's version conditions. Client-side button visibility has no authority.
 
 | Resource | Rule to remember |
 | --- | --- |
@@ -54,7 +56,7 @@ In [server.ts](../server.ts), follow `write`, `buildTransaction`, `check`, `RULE
 
 ### Why an action can be unavailable
 
-The [workflow engine](../src/workflow/engine.ts) evaluates the stored transition against the current issue state and role. “Anyone” requires an account. Member and lead checks use the responsible space's membership. The [server](../src/workflow/server.ts) validates the answers against the applicable Questionnaire. The demo deliberately opens some imported member transitions to signed-in participants.
+The workflow engine evaluates the stored transition against the current issue state and role. “Anyone” requires an account. Member and lead checks use the responsible space's membership. The server validates the answers against the applicable Questionnaire. The demo deliberately opens some imported member transitions to signed-in participants.
 
 For example, proposing a disposition can leave the issue Triaged. Resolving it requires its own eligible transition. Neither authoring the proposal nor appearing on a meeting roll grants that permission. Check the active workflow, issue space and actor before diagnosing a missing action.
 
@@ -64,7 +66,7 @@ A schedule owner revises the schedule while preserving existing session IDs. Eit
 
 ### Images and attachments
 
-The [upload handler](../src/binary/server.ts) checks content, size, rate and the referenced target. A DocumentReference must link the caller's own upload to its original page or issue. The uploader can remove the attachment record. The [sweeper](../src/binary/sweep.ts) rechecks references before collecting unused bytes. See [Binary storage](binary-storage.md) for backend configuration. File ownership controls modification. Readers can still retrieve public files.
+The upload handler checks content, size, rate and the referenced target. A DocumentReference must link the caller's own upload to its original page or issue. The uploader can remove the attachment record. The sweeper rechecks references before collecting unused bytes. File ownership controls modification. Readers can still retrieve public files.
 
 ## Subscriptions
 

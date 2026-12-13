@@ -74,7 +74,7 @@ export function agentAuth(d: Deps) {
     const h = req.headers.get("authorization");
     if (!h) return;
     const m = /^Bearer\s+(\S+)$/i.exec(h.trim());
-    if (!m) throw d.deny(401, "Authorization must be `Bearer jft_<id>.<secret>` (an agent token from /settings/agent-tokens)", "login");
+    if (!m) throw d.deny(401, "Authorization must be `Bearer jft_<id>.<secret>` (an agent token from /agents)", "login");
     if (!d.pepper) throw noPepper();
     const tm = new RegExp(`^${TOKEN_PREFIX}([A-Za-z0-9-]{1,64})\\.([A-Za-z0-9_-]{43,})$`).exec(m[1]);
     const t = tm ? await load(tm[1]) : undefined;
@@ -205,7 +205,7 @@ export function agentAuth(d: Deps) {
 
   /** For every caller: agent-token records are never written through /fhir. */
   function guard(w: AgentWrite) {
-    if (w.type === "Basic" && (isTokenBasic(w.resource) || isTokenBasic(w.current))) throw d.deny(403, "Agent tokens are managed with /auth/agent-tokens (or /settings/agent-tokens), not written through /fhir");
+    if (w.type === "Basic" && (isTokenBasic(w.resource) || isTokenBasic(w.current))) throw d.deny(403, "Agent tokens are managed with /auth/agent-tokens (or /agents), not written through /fhir");
   }
 
   /** Provenance agents for a write: the user as author, plus the token's Device as performer on their behalf. */

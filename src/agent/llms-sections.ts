@@ -1,5 +1,6 @@
-// The sections of /llms-full.txt (src/agent/llms.ts); `?section=<id>` serves one. Shared with the
-// prompt builders, which link to the section for their object.
+// Shared by the browser prompt builders and both agent guide endpoints.
+export const ABOUT_STOKE = "Stoke is a workspace for the HL7 community. HAPI stores the work as FHIR R4 resources. Stoke checks permissions and workflow rules through its FHIR endpoint.";
+
 /** Section ids of /llms-full.txt; `?section=<id>` serves one. Prompts link to them. */
 export const LLMS_SECTIONS = {
   overview: "What Stoke is",

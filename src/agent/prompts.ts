@@ -13,7 +13,7 @@ import { EXT_FORM, VALUE_KEY, canonicalOf, findItem, formTitle, isPublic, option
 import { conditionText } from "../forms/tree";
 import { issueSearchPath, type Compiled } from "../query";
 import { TOKEN_PLACEHOLDER, scopeSummary } from "./model";
-import { sectionUrl, type LlmsSection } from "./llms-sections";
+import { ABOUT_STOKE, sectionUrl, type LlmsSection } from "./llms-sections";
 import { BP, CS_CHANNEL_TYPE, topicUrl } from "../live/topics";
 import { EXT_PAGE, draftIdOf, meetingOf } from "../wiki/model";
 
@@ -53,9 +53,6 @@ interface Parts {
 }
 /** What "subscribe to changes" means for an object: a topic and its filters. */
 interface SubscribeTo { topic: string; filters: string[]; what: string }
-
-/** One paragraph on what Stoke is, the opening of every prompt. */
-export const ABOUT_STOKE = "Stoke is a workspace (spaces, issues, forms, wiki pages, Connectathon events and tracks) stored entirely as standard FHIR R4 resources on a HAPI server, behind a small proxy that enforces who may write what. There is no other database: issues are Tasks, comments are Communications, forms are Questionnaires (answers are QuestionnaireResponses), wiki pages are Compositions and spaces are Groups. Everything on the site can be read with plain FHIR REST calls.";
 
 /** The safety rules every prompt ends its rules with. */
 const SAFETY = [
@@ -337,9 +334,9 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
     goal: `Work on the issue ${x.key}: “${x.summary}”. Read it with its comments and links, do what I ask, post progress as a comment, and update its status as the work moves.${x.goalExtra ? ` ${x.goalExtra}` : ""}`,
     pointers: [
       `The issue: ${f}/Task/${t.id} (key ${x.key}, version ${v}, state ${column ?? "?"}, priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"})`,
-      ...(tr ? [`Its tracker: ${f}/Basic/${tr.id}; its workflow (states, transitions and their forms): ${f}/Basic/${tr.workflow}; workflows guide: ${c.origin}/llms-full.txt?section=workflows`] : []),
+      ...(tr ? [`Its tracker: ${f}/Basic/${tr.id}; its workflow (states, transitions and their forms): ${f}/Basic/${tr.workflow}; workflows guide: ${sectionUrl(c.origin, "workflows")}`] : []),
       `On the site: ${c.origin}/browse/${x.key}`,
-      `For analytics, download the issues and transitions Parquet files listed in ${c.origin}/analytics/catalog.json. Filter issues.id = '${t.id}' and transitions.issue = 'Task/${t.id}'. Activity history uses target = 'Task/${t.id}'. See ${c.origin}/llms-full.txt?section=analytics.`,
+      `For analytics, download the issues and transitions Parquet files listed in ${c.origin}/analytics/catalog.json. Filter issues.id = '${t.id}' and transitions.issue = 'Task/${t.id}'. Activity history uses target = 'Task/${t.id}'. See ${sectionUrl(c.origin, "analytics")}.`,
       `Same issue by key: ${f}/Task?identifier=${SYS_ISSUE_KEY}|${x.key}`,
     ],
     requests: [
@@ -490,7 +487,7 @@ export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
     subscribe: { topic: "object-activity", filters: [`focus=Composition/${p.id}`], what: `the page “${p.title}”, its draft or its comments` },
     goal: draftOnly ? "Prepare my changes in the shared draft. Show me the diff and leave publication to a human." : `Help with the wiki page “${p.title}”${x.space ? ` in ${x.space.name} (${x.space.key})` : ""}: summarize it, or edit it as I ask. Edits go into the page's shared draft; show me what you changed and publish only after I confirm.`,
     pointers: [
-      `For analytics, read ${c.origin}/analytics/catalog.json once and download the named Parquet files from that generation. Filter pages.id and page_versions.page_id by '${p.id}', or source_revisions.target and view_counts.target by 'Composition/${p.id}'. For any fenced report block, match its name in reports and use its parquet path. These files cover published data only. See ${c.origin}/llms-full.txt?section=analytics.`,
+      `For analytics, read ${c.origin}/analytics/catalog.json once and download the named Parquet files from that generation. Filter pages.id and page_versions.page_id by '${p.id}', or source_revisions.target and view_counts.target by 'Composition/${p.id}'. For any fenced report block, match its name in reports and use its parquet path. These files cover published data only. See ${sectionUrl(c.origin, "analytics")}.`,
       ...(meeting ? [
         `Meeting series: ${JSON.stringify(meeting.series)}. Local date: ${meeting.day} (${meeting.zone}).`,
         "Preserve Composition.event and the time zone. Keep fixed agenda links alongside live queries. Leave attendance, votes and approvals unrecorded unless explicitly supplied.",
@@ -547,11 +544,10 @@ export function consolePrompt(c: PromptContext, x: { path: string; resourceType?
   const f = fhirBase(c);
   return assemble(c, {
     section: "overview", writes: Boolean(c.token),
-    about: "The FHIR page: one FHIR read against Stoke's server, as the site shows it.",
+    about: "A FHIR read against Stoke.",
     goal: `Use this FHIR request against Stoke as the starting point for what I ask: <describe the task>.`,
     pointers: [
       `The request: GET ${f}/${x.path}${x.resourceType ? ` (returns a ${x.resourceType}${x.total != null ? `, total ${x.total}` : ""})` : ""}`,
-      `On the FHIR page: ${c.origin}/fhir?q=${encodeURIComponent(x.path)}`,
       `The full guide, with every search parameter and write rule: ${c.origin}/llms-full.txt`,
     ],
     requests: [
@@ -562,7 +558,7 @@ export function consolePrompt(c: PromptContext, x: { path: string; resourceType?
       "Reads are open. Writes go through the proxy's rules (llms-full.txt, section write-rules): one resource by id; change fields with PATCH (JSON Patch with `test`), whole resources with PUT and If-Match.",
       "Follow a Bundle's next link for more pages.",
     ],
-    verify: ["Compare with the same request on the FHIR page."],
+    verify: ["Repeat the read and compare the returned resource versions."],
   });
 }
 
@@ -573,7 +569,7 @@ export function aboutPrompt(c: PromptContext): string {
     section: "overview", writes: Boolean(c.token),
     about: "How it works: the design write-up for the whole site.",
     goal: "Learn how Stoke stores a workspace on a plain FHIR server, then help me with: <describe the task>.",
-    pointers: [`FHIR API: ${f}`, `How it works (for people): ${c.origin}/about`, `Full guide for agents: ${c.origin}/llms-full.txt`],
+    pointers: [`FHIR API: ${f}`, `Agent access: ${c.origin}/agents`, `Full guide for agents: ${c.origin}/llms-full.txt`],
     requests: [
       request(c, "GET", `${c.origin}/llms-full.txt`, { note: "Read the guide first:" }),
       request(c, "GET", `${f}/Group?identifier=${SYS_SPACE_KEY}|`, { note: "The spaces:" }),

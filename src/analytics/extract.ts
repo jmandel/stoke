@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { eligible } from "./project";
 
-// One MVCC snapshot. HAPI 8.10 stores identity and tags outside the JSON.
+// One MVCC snapshot. HAPI stores identity and tags outside the JSON.
 // Base64 is only a record framing device, including for multiline JSON.
 const sql = `
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;

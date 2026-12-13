@@ -1,11 +1,4 @@
-// HL7 Jira's workflows, defined once and shared: the FHIR project's "Specification Feedback" workflow
-// (Jira: HL7-SPEC: Specification Feedback Workflow2), and the HTA and UTG (UP) workflows. The mirrored
-// trackers FHIR, HTA and UP reference them (scripts/mirror-jira.ts); a work group can start a native
-// tracker on the FHIR one. How each state and transition was derived, with its evidence, is in
-// docs/workflows.md ("HL7 Jira's FHIR workflow"): the June 2026 snapshot has no change history, so the
-// graph comes from HL7's documents (ballot reconciliation checklist, the CGW Jira checklist, FHIR-I and
-// FMG minutes, the buttons on a captured issue page) and from what the snapshot's fields imply.
-
+// Shared workflow templates for imported HL7 Jira trackers. See docs/workflows.md.
 import { type FieldDef, type FieldSet, type TrackerResolution, type TrackerType, type Transition, type WorkflowState } from "../model";
 import { answer, fieldItem, item, noteItem, issueField, formUrl, transitionForm } from "./forms";
 import type { Template } from "./templates";

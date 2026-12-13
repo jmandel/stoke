@@ -2,19 +2,14 @@ import {simulationHost, simulationNotice} from "../simulation";
 import {rosterGuide} from "../wiki/membership";
 import {quarterGuide} from "../wiki/quarters";
 // /llms.txt and /llms-full.txt: what an LLM agent needs to read and write Stoke.
-// Generated at request time from the code and the server's own data wherever possible, so the
-// guide can't drift: the write rules are the proxy's own comment block in server.ts, the
-// writable types come from its RULES table, the SearchParameters from scripts/search-params.ts,
-// the query fields from src/querySuggest.ts (compiled with src/query.ts), the conformance resources
-// and Connectathon forms are listed live from the FHIR server, and the mapping tables and HAPI
-// limits are the sections of docs/fhir-design.md. Prose that has no other home is written here.
+// Shared prose comes from checked documentation sections. Resource types, search
+// parameters, topics and query examples come from the implementation.
 import { ballotQuery } from "../ballot/model";
 import { ballotLinkTag } from "../workflow/ballot-links";
-import design from "../../docs/fhir-design.md" with { type: "text" };
+import { guideBlocks } from "./guideBlocks";
 import { SEARCH_PARAMS } from "../../scripts/search-params";
 import { FIELDS } from "../querySuggest";
 import { compileQuery, issueSearchPath, MAX_BRANCHES } from "../query";
-import { BASIC } from "../workflow/templates";
 import { FHIR_FEEDBACK } from "../workflow/hl7";
 import { CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, joinTracker, SYS_ISSUE_KEY, SYS_SOURCE, SYS_SPACE_KEY, SYS_TRACKER_KEY } from "../model";
 import { EXT_FORM } from "../forms/model";
@@ -23,7 +18,7 @@ import { trackTemplateId } from "../connectathon/pages";
 import { selectors } from "../wiki/threads";
 import { CS_WIKI, EXT_PAGE } from "../wiki/model";
 import { DEFAULT_LIFETIME_DAYS, EXT_AGENT, TOKEN_PREFIX } from "./model";
-import { LLMS_SECTIONS, type LlmsSection } from "./llms-sections";
+import { ABOUT_STOKE, LLMS_SECTIONS, type LlmsSection } from "./llms-sections";
 import { llmsPagesSyntax } from "../blocks/syntax";
 import { BP, CS_CHANNEL_TYPE, EXT_SUB, TOPICS, topicUrl } from "../live/topics";
 import { CS_PRESENCE, PRESENCE_STATES, PRESENCE_TTL, TTL_MAX, TTL_MIN } from "../live/presence";
@@ -40,25 +35,6 @@ export interface LlmsContext {
   githubEnabled: boolean;
 }
 
-
-/** A `## Heading` section of docs/fhir-design.md, or a `**Bold.**` paragraph group within it. */
-function designSection(start: RegExp, stop: RegExp): string {
-  const lines = design.split("\n");
-  const i = lines.findIndex((l) => start.test(l));
-  if (i < 0) return "";
-  const out: string[] = [];
-  for (const l of lines.slice(i + 1)) { if (stop.test(l)) break; out.push(l); }
-  return out.join("\n").trim();
-}
-
-/** The block comment above the proxy's `interface Write` in server.ts: the write rules as the code states them. */
-async function proxyRules(): Promise<string> {
-  try {
-    const src = await Bun.file(new URL("../../server.ts", import.meta.url)).text();
-    const m = /\/\/ ---------- writes ----------\n([\s\S]*?)\ninterface Write/.exec(src);
-    return m ? m[1].split("\n").map((l) => l.replace(/^\/\/ ?/, "")).join("\n").trim() : "";
-  } catch { return ""; }
-}
 
 const cached = new Map<string, { at: number; v: any }>();
 async function once<T>(key: string, f: () => Promise<T>, ms = 60_000): Promise<T> {
@@ -99,15 +75,13 @@ async function connectathonPages(ctx: LlmsContext): Promise<string> {
 
 function queryExamples(): string {
   // Example names only: the compiled URLs show the shape (ids stand in for the real tracker and space ids).
-  const sia = joinTracker({ id: "<SIA tracker id>", key: "SIA", name: "SMART Imaging Access", counter: 0, workflow: BASIC.workflow.id, fieldSet: BASIC.fieldSet.id }, BASIC.workflow, BASIC.fieldSet);
   const fhirT = joinTracker({ id: "<FHIR tracker id>", key: "FHIR", name: "FHIR", counter: 0, workflow: FHIR_FEEDBACK.workflow.id, fieldSet: FHIR_FEEDBACK.fieldSet.id }, FHIR_FEEDBACK.workflow, FHIR_FEEDBACK.fieldSet);
-  const ctx = { me: "", userByName: (s: string) => s, issueIdByKey: (k: string) => k.toLowerCase(), trackers: [sia, fhirT], spaceIdByKey: (k: string) => `<${k} space id>` };
+  const ctx = { me: "", userByName: (s: string) => s, issueIdByKey: (k: string) => k.toLowerCase(), trackers: [fhirT], spaceIdByKey: (k: string) => `<${k} space id>` };
   const examples = [
-    `type = Bug AND done = false ORDER BY priority, updated DESC`,
-    `tracker = SIA AND type = Decision AND done = false ORDER BY key`,
-    `space = FHIRI AND status in ("In Progress", "In Review") ORDER BY updated DESC`,
+    `tracker = FHIR AND done = false ORDER BY priority, updated DESC`,
+    `tracker = FHIR AND space = FHIRI AND status = Triaged ORDER BY updated DESC`,
     `tracker = FHIR AND workgroup = "FHIR Infrastructure" AND status != Applied`,
-    `(tracker = SIA AND status = "In Review") OR text ~ "DICOMweb"`,
+    `(tracker = FHIR AND status = Submitted) OR text ~ "Questionnaire"`,
   ];
   return examples.map((q) => {
     try {
@@ -125,7 +99,7 @@ function demoNotice(ctx: LlmsContext) {
 function header(ctx: LlmsContext) {
   return `# Stoke
 
-${demoNotice(ctx)}> A workspace that lives in FHIR: issues, comments, forms, wiki pages and Connectathon tracks, whose only datastore is a plain HAPI FHIR R4 server. Every screen is FHIR REST calls through a small proxy at ${ctx.publicUrl}/fhir.`;
+${demoNotice(ctx)}> ${ABOUT_STOKE}`;
 }
 
 export async function llmsShort(ctx: LlmsContext): Promise<string> {
@@ -139,39 +113,39 @@ export async function llmsShort(ctx: LlmsContext): Promise<string> {
 - Change fields with PATCH: a JSON Patch (\`Content-Type: application/json-patch+json\`) that \`test\`s each field you change with the value you read, then sets it. A failed test is 409 naming the path (someone changed that field since you read it); nothing is saved. Details: ${o}/llms-full.txt?section=issues
 
 ## What is where
-- Issue = Task (identifier = key like SIA-3; extension issue-tracker → its tracker, a Basic that owns the key prefix, workflow and fields; extension issue-space → the space that owns it). Comment = Communication (partOf = the resource). Person = Practitioner. Space = Group. Sprint and saved filter = Basic. Form = Questionnaire; filled form = QuestionnaireResponse. Wiki page = Composition (subject = the space; Markdown sections; edits go to a shared draft, then $publish: ${o}/llms-full.txt?section=pages). Image in Markdown = Binary, shown as ![alt](/fhir/Binary/<id>) (upload: ${o}/llms-full.txt?section=images). Audit = Provenance.
-- Find an issue: GET ${o}/fhir/Task?identifier=${SYS_ISSUE_KEY}|SIA-3
+- Issue = Task (identifier = key like FHIR-60118; extension issue-tracker → its tracker, a Basic that owns the key prefix, workflow and fields; extension issue-space → the space that owns it). Comment = Communication (partOf = the resource). Person = Practitioner. Space = Group. Saved filter = Basic. Form = Questionnaire; filled form = QuestionnaireResponse. Wiki page = Composition (subject = the space; Markdown sections; edits go to a shared draft, then $publish: ${o}/llms-full.txt?section=pages). Image in Markdown = Binary, shown as ![alt](/fhir/Binary/<id>) (upload: ${o}/llms-full.txt?section=images). Audit = Provenance.
+- Find an issue: GET ${o}/fhir/Task?identifier=${SYS_ISSUE_KEY}|FHIR-60118
 - Its comments: GET ${o}/fhir/Communication?part-of=Task/<id>&_sort=sent
 
 ## Auth
-- With an agent token (preferred): \`Authorization: Bearer ${TOKEN_PREFIX}<id>.<secret>\`. Writes act as the token's owner, limited to its scope (form, issue, space or account), and show on the site as "<owner> via agent (<label>)". Tokens last ${DEFAULT_LIFETIME_DAYS} days by default and are created, listed and revoked at ${o}/settings/agent-tokens. A revoked, expired or unknown token gets 401.
-- Without a token: \`X-Stoke-Acting-As: <Practitioner id>\` acts as that account (there are no passwords${ctx.githubEnabled ? "; a GitHub sign-in session takes precedence" : ""}). Without either, the only write accepted is a submitted response to a public form.
+- With an agent token (preferred): \`Authorization: Bearer ${TOKEN_PREFIX}<id>.<secret>\`. Writes act as the token's owner, limited to its scope, and show on the site as "<owner> via agent (<label>)". Tokens last ${DEFAULT_LIFETIME_DAYS} days by default and can be reviewed or revoked at ${o}/agents. A revoked, expired or unknown token gets 401.
+- Without a token: \`X-Stoke-Acting-As: <Practitioner id>\` acts as that account (there are no passwords${ctx.githubEnabled ? "; a GitHub sign-in session takes precedence" : ""}). Anonymous visitors may submit completed public forms and open temporary read streams.
 
 ## Changes as they happen
-- Subscribe instead of polling: POST ${o}/fhir/Subscription naming a topic (${TOPICS.filter((t) => t.source !== "message").map((t) => t.code).join(", ")}) with filters, then either read GET ${o}/fhir/$stream?subscription=<id> (server-sent events) or have notifications POSTed to your HTTPS endpoint (rest-hook). Details: ${o}/llms-full.txt?section=subscriptions
+- Subscribe instead of polling: POST ${o}/fhir/Subscription naming a topic (${TOPICS.filter((t) => t.source !== "message").map((t) => t.code).join(", ")}) with filters, then either read GET ${o}/fhir/$stream?subscription=<id> (server-sent events) ${process.env.STOKE_DEMO === "1" ? "or reconnect with Last-Event-ID. Outbound webhooks are disabled here" : "or request delivery to an HTTPS endpoint (rest-hook)"}. Details: ${o}/llms-full.txt?section=subscriptions
 - Optional: tell people what you are looking at or editing (they see "<owner> via agent (<label>)" on the page): POST ${o}/fhir/$process-message. Details: ${o}/llms-full.txt?section=presence
 
 ## More
 - Analytics: ${o}/analytics/definitions explains the views. ${o}/analytics/catalog.json lists named views, reports, definitions and Parquet files. Guide: ${o}/llms-full.txt?section=analytics
 - Full guide: ${o}/llms-full.txt (one section: ${o}/llms-full.txt?section=<id>, ids: ${Object.keys(LLMS_SECTIONS).join(", ")})
-- How it works (for people): ${o}/about
+- Agent access: ${o}/agents
 - Every object on the site has an agent menu (the robot icon at the top right) that copies a prompt with the exact requests for it.
 `;
 }
 
 export async function llmsFull(ctx: LlmsContext, only?: string): Promise<string> {
   const o = ctx.publicUrl, f = `${o}/fhir`;
-  const [rules, conf, cat] = await Promise.all([proxyRules(), conformance(ctx), connectathonPages(ctx)]);
+  const [conf, cat] = await Promise.all([conformance(ctx), connectathonPages(ctx)]);
   const sections: Record<LlmsSection, string> = {
-    overview: `Stoke is a workspace on an unmodified HAPI FHIR R4 server: issues (one list everywhere, scoped by tracker, space or person), comments, history, links, query search, forms with responses, and Connectathon event and track pages. There is no application database: the browser reads and writes FHIR through a proxy at ${f}, and so can you.
+    overview: `Stoke organizes pages in spaces and issues in trackers. Read and update these resources through ${f}.
 - The site: ${o} (issue pages are ${o}/browse/<KEY-n>, forms ${o}/forms/<Questionnaire id>, responses ${o}/responses/<id>, wiki pages ${o}/p/<title-slug>/<id> (cf-123 appears as 123, native numeric ids use ~123, legacy ${o}/pages/<Composition id> links still work), spaces ${o}/s/<KEY>)
-- The FHIR page: ${o}/fhir?q=<FHIR query> shows any read.
-- How it works: ${o}/about`,
+- Capabilities: ${f}/metadata
+- Agent access: ${o}/agents`,
 
     auth: `Reads need nothing. For writes, the proxy decides who you are:
 1. \`Authorization: Bearer ${TOKEN_PREFIX}<id>.<secret>\`: an agent token. You act as its owner, within its scope (section agent-tokens). An unknown, expired or revoked token is refused with 401, reads included.
 2. ${ctx.githubEnabled ? "A GitHub sign-in session cookie (browsers only).\n3. " : ""}\`X-Stoke-Acting-As: <Practitioner id>\`: act as that existing account. There are no passwords; anyone may pick or create an account (POST ${f}/Practitioner with a name).
-Without any of these, the only accepted write is a completed QuestionnaireResponse to a public form (recorded as "Anonymous").
+Anonymous visitors may submit completed public forms and open temporary read streams.
 The proxy overwrites who-did-it fields with the actor: Task modified-by, Communication.sender and sent, a saved filter's author, a new form's owner and publisher, a response's author and authored.`,
 
     analytics: `Browse ${o}/analytics/definitions or link a specific view via ${o}/analytics/definitions?view=transitions. The dictionary shows row meaning, FHIRPath filters, repeated elements, SQL examples and join conditions. Read ${o}/analytics/catalog.json first. Use its snapshot timestamp and generation-specific file links. Definitions are ViewDefinition JSON or SQLQuery Library resources. Only approved public demo data. Actor references can identify people.
@@ -183,14 +157,13 @@ Share dashboard filters in the fragment, e.g. ${o}/analytics#dashboard=agenda&gr
 GET ${o}/analytics/charts.json?generation=<catalog generation> for the editable SQL and Vega-Lite 6 examples. Each example includes a page path, table name, inputs with Parquet paths, SQL and spec. Resolve paths against ${o}. Download each input without credentials and register it under the exact table name in DuckDB. Use the same generation for joins. If a link expires, refresh every input together. Resolve every SQL input against the snapshot catalog. Charts may join source views and derived reports.
 To give the user an editable chart, return a .vl.json file with data.name "stoke" and usermeta.stoke set to {"table":"<catalog name>","sql":"<single SELECT or WITH across catalog tables>"}. Stoke binds the query result to datasets.stoke when the user chooses Load spec → Apply. Use up to 50000 rows after aggregation. External data URLs are disabled. The user can inspect both editors before running a file.
 Embed a named report as a fenced Markdown block with opening fence of three backticks followed by report, the report name alone on the next line, and a closing fence.`,
-    architecture: designSection(/^## Architecture/, /^## /),
+    architecture: guideBlocks.architecture,
 
-    mapping: designSection(/^## Resource mappings/, /^\*\*Forms\.\*\*/),
+    mapping: guideBlocks.mapping,
 
     "write-rules": `Writable resource types: ${ctx.writable.join(", ")}. Everything else (including Provenance, Device and agent-token Basics) is read-only through ${f}.
-The rules as the proxy states them (server.ts):
 
-${rules}
+${guideBlocks["write-rules"]}
 
 PATCH (JSON Patch or FHIRPath Patch) is applied by the proxy to the current version; every rule above runs on the result, as if you had PUT it.
 
@@ -260,7 +233,7 @@ HL7's FHIR specification feedback workflow (trackers FHIR and any work group's o
 - Remove one by value: a FHIRPath Patch delete of Task.extension.where(url = '${EXT.link}' and extension.where(url = 'type').value = 'relates to' and extension.where(url = 'target').value.reference = 'Task/<other id>')
 - Inward links to something: GET ${f}/Task?link-target=<Type>/<id>`,
 
-    forms: `${designSection(/^\*\*Forms\.\*\*/, /^A link is stored once/)}
+    forms: `${guideBlocks.forms}
 
 Filling a form as an agent:
 1. Read the form: GET ${f}/Questionnaire?url=<form url> (each version is its own resource; use the one whose \`status\` is active, or the exact url|version you were given).
@@ -337,15 +310,11 @@ ${conf}`,
 - Read GET ${f}/Questionnaire/<track page id>-participation. For one system, validate and show the person their answers before submitting a QuestionnaireResponse with subject Composition/<track page id>. For the roster, GET ${f}/QuestionnaireResponse?subject=Composition/<track page id>. Keep completed or amended responses for this form's canonical URL and exclude examples.
 ${cat}`,
 
-    "agent-tokens": `Agent tokens are made on the site (agent menu → Copy prompt, or ${o}/settings/agent-tokens) by the person you work for. The bearer string is ${TOKEN_PREFIX}<id>.<secret>; send it as \`Authorization: Bearer …\`.
-Scopes, enforced on every write:
-- draft:<page id> permits updates to the shared draft Composition and its attached in-progress attendance responses. Its draft-of must refer to that exact page. Use If-Match for an existing draft. It cannot publish, vote, upload files or edit other resources.
-- form:<Questionnaire url>: create and amend your own responses to that form (any version), plus $validate.
-- issues:<Task id>,<Task id>,... permits updates and comments only on the 2–50 distinct Tasks named in the grant. Changing a query or a browser selection never changes the grant. Check each latest version against the selected revision before editing. No attachments.
-- issue:<Task id>: update that Task (If-Match), add links from it, post and edit your own comments on it.
-- space:<Group id>: what the account may write, limited to resources in that space (its Tasks, comments on them, its forms and their responses, its wiki pages and their drafts, the counter bump that creates an issue).
-- account: everything the account may write.
-Every agent PUT that changes an existing resource must carry If-Match (a PUT that creates one, such as a page's first draft, needs none; a PATCH needs none: the proxy guards the version it applies the patch to). Scope is judged on the result of a patch, so a patch that would move an issue out of a space-scoped token's space is refused. Reads stay open. Tokens cannot create or manage tokens.
+    "agent-tokens": `Create a token from the Agent menu when copying a prompt. Review and revoke grants at ${o}/agents.
+Send the bearer string as \`Authorization: Bearer ${TOKEN_PREFIX}<id>.<secret>\`.
+
+${guideBlocks["agent-tokens"]}
+
 Attribution: each write made with a token gets a Provenance whose agents are the owner (author) and the token's Device (performer, onBehalfOf the owner); Tasks, comments and responses also carry the ${EXT_AGENT.via} extension naming the Device. The site shows such writes as "<owner> via agent (<label>)". All writes of one token: GET ${f}/Provenance?agent=Device/<device id>`,
 
     subscriptions: `Instead of polling, subscribe. Stoke implements topic-based Subscriptions as in the Subscriptions R4 Backport IG: a Subscription names a topic (criteria) and narrows it with filters; notifications are R4 backport notification Bundles (type history, first entry a SubscriptionStatus Parameters, then one entry per changed resource, id-only by default).
@@ -354,6 +323,7 @@ ${TOPICS.map((t) => `- ${t.code}: ${t.description}${t.filters.length ? ` Filters
 Filters go in criteria's extension ${BP.filterCriteria} (valueString), one per extension, as name=value or Type?name=value; comma-separated values are alternatives, separate filters must all hold. Use only the topic's filters.
 
 Channels:
+${process.env.STOKE_DEMO === "1" ? "This demo permits SSE only. The rest-hook instructions below apply to deployments with outbound webhooks enabled." : ""}
 - sse (for agents that can hold a connection, and browser tabs): channel.type "rest-hook" with the extension ${BP.channelType} = ${CS_CHANNEL_TYPE}|sse. Read GET ${f}/$stream?subscription=<id>[,<id>…] (up to 5) with your Authorization header. Frames: \`event: fhir-notification\` (handshake on connect, then event-notification Bundles), \`event: heartbeat\` (every heartbeatPeriod, default 30 s), \`event: gap\` (events you missed can't be replayed, e.g. after a server restart: re-read what you care about). Each frame's \`id:\` is the event number; reconnect with \`Last-Event-ID: <it>\` to get what you missed (the server keeps about 10 minutes). For EventSource (no headers): POST ${f}/Subscription/<id>/$binding-token and add &binding-token=<token> to the stream URL (works once, within 60 s).
 - rest-hook (for servers): channel.endpoint = your https:// URL, optional channel.header ["Name: value"] your endpoint can check. On create the server POSTs a handshake Bundle; if your endpoint does not answer 2xx the Subscription is refused (422). Notifications are POSTed with retries and backoff; after 6 failures in a row the Subscription becomes status error (PUT it with status requested to try again, after another handshake).
 - Content: channel._payload extension ${BP.payloadContent} = id-only (default; GET what changed), full-resource (the new version is in the Bundle) or empty.
@@ -369,8 +339,8 @@ Rules (the proxy's, for Subscriptions):
 Operations: GET ${f}/Subscription/<id>/$status (a searchset with its SubscriptionStatus), GET ${f}/Subscription/<id>/$events?eventsSinceNumber=<n>&eventsUntilNumber=<n> (what is still buffered; an error parameter says when earlier events are gone).
 Event numbers increase across the whole server (they are not consecutive per Subscription), so a missed range is announced with \`gap\`, never inferred.
 
-Example: tell me when issue SIA-3 (Task/<id>) or its comments change.
-curl -s -X POST '${f}/Subscription' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d '{"resourceType":"Subscription","status":"requested","reason":"watch SIA-3","criteria":"${topicUrl("object-activity")}","_criteria":{"extension":[{"url":"${BP.filterCriteria}","valueString":"focus=Task/<id>"}]},"channel":{"type":"rest-hook","_type":{"extension":[{"url":"${BP.channelType}","valueCoding":{"system":"${CS_CHANNEL_TYPE}","code":"sse"}}]},"payload":"application/fhir+json"}}'
+Example: tell me when issue FHIR-60118 (Task/<id>) or its comments change.
+curl -s -X POST '${f}/Subscription' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d '{"resourceType":"Subscription","status":"requested","reason":"watch FHIR-60118","criteria":"${topicUrl("object-activity")}","_criteria":{"extension":[{"url":"${BP.filterCriteria}","valueString":"focus=Task/<id>"}]},"channel":{"type":"rest-hook","_type":{"extension":[{"url":"${BP.channelType}","valueCoding":{"system":"${CS_CHANNEL_TYPE}","code":"sse"}}]},"payload":"application/fhir+json"}}'
 curl -sN '${f}/$stream?subscription=<id from the response>' -H 'Authorization: Bearer <TOKEN>'
 Example: POST every submitted response to a form to your server.
 curl -s -X POST '${f}/Subscription' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d '{"resourceType":"Subscription","status":"requested","reason":"new responses","criteria":"${topicUrl("form-response-submitted")}","_criteria":{"extension":[{"url":"${BP.filterCriteria}","valueString":"form=<Questionnaire url>"}]},"channel":{"type":"rest-hook","endpoint":"https://<your server>/fhir-notify","header":["X-Secret: <a secret you check>"],"payload":"application/fhir+json"}}'
@@ -407,10 +377,10 @@ curl -s -X POST '${f}/QuestionnaireResponse' -H 'Content-Type: application/fhir+
 # Who changed what
 curl -s -H 'Accept: application/fhir+json' '${f}/Provenance?target=Task/<id>&_include=Provenance:agent'`,
 
-    limits: designSection(/^\*\*Friction\*\*/, /^\*\*Verdict/),
+    limits: guideBlocks.limits,
   };
   if (only) {
-    const s = sections[only as LlmsSection];
+    const s = Object.hasOwn(sections, only) ? sections[only as LlmsSection] : undefined;
     return s == null ? `No section "${only}". Sections: ${Object.keys(LLMS_SECTIONS).join(", ")}\n` : `# Stoke guide: ${LLMS_SECTIONS[only as LlmsSection]}\n\n${demoNotice(ctx)}${s}\n\nFull guide: ${o}/llms-full.txt\n`;
   }
   return `${header(ctx)}

@@ -191,84 +191,8 @@ async function upstream(method: string, path: string, body?: any) {
 }
 
 // ---------- writes ----------
-// Every write is checked against a few explicit rules, stamped with the acting user, and
-// sent to the FHIR server as one transaction that also records a Provenance per change.
-//  - Only the types in RULES can be written, one resource at a time by id: POST Type,
-//    PUT Type/id, DELETE Type/id. No conditional or bulk URLs, and the same rules apply to
-//    each entry of a transaction Bundle.
-//  - Tasks (issues): anyone may create, edit and delete them, except in a read-only (mirrored)
-//    tracker, whose issues only its import writes, straight to HAPI. An issue names its tracker
-//    (issue-tracker -> a tracker Basic; never changes) and the space that owns it (issue-space ->
-//    a space Group; may change: the issue moves). A create carries no key: the proxy takes the next
-//    number from the tracker's counter (a PUT of the tracker under If-Match in the same transaction;
-//    a lost race rebuilds and retries) and stamps <prefix>-<n>; a key never changes. Its state,
-//    resolution, type and custom fields must be the tracker's, and Task.status must be the one its
-//    state (or a done state's resolution) is written as. A form request (code fill-form) needs
-//    owner = a Practitioner and input = an existing form's canonical. Deleting an issue that a
-//    form response created also drops that response's response-issue reference.
-//  - Communications (comments, on any resource): only the sender may edit or delete one,
-//    except that deleting the resource a comment is on deletes it in the same transaction.
-//    Nobody comments here on an issue of a read-only tracker (discuss it where it lives).
-//  - Basic: saved filters only to their author (sprints are gone: an old one may only be deleted). Trackers: any
-//    account may create one (a new key prefix, counter 0, not read-only, with states, resolutions
-//    and types) and change its name, description, workflow, types and fields; its key, counter,
-//    source and read-only flag never change through the proxy, a read-only tracker not at all, and
-//    a tracker with issues can't be deleted.
-//  - Group (spaces): no creates or deletes. An update may change the members (open to everyone for
-//    now) and the trackers it uses (space-tracker -> tracker Basics, in order); nothing else.
-//    A member is a Practitioner reference, optionally with a member-role extension (lead).
-//  - Questionnaire (forms): a create is stamped with the form-owner extension and publisher
-//    (the acting user). Only the owner may change or delete a form; its url and version never
-//    change; a new version (new id, same url) may be added only by the owner; a form with
-//    responses cannot be deleted (retire it instead).
-//  - QuestionnaireResponse: a create is stamped with author = the acting user. Without an
-//    account a response is accepted only for a form with form-public = true, only submitted
-//    (completed), and recorded as author "Anonymous". The form (questionnaire canonical) must
-//    resolve and be active. Only the author may update one: in-progress -> in-progress or
-//    completed, completed or amended -> amended. The author or the form's owner may delete it.
-//    When a response becomes completed, in the same transaction:
-//      - the fill-form Task it answers (form-request extension) moves to Done, with the
-//        response as its output;
-//      - if the form has the form-creates-issue mapping, a new issue is created in the mapped
-//        space, in its first tracker (counter bump on the tracker under If-Match + Task POST), linked to the response,
-//        and the response gets a response-issue extension pointing at it.
-//  - Connectathon participation forms (Questionnaires with the connectathon-form extension) are
-//    generated from the track page (its Roles and Scenarios) by scripts/import-connectathon.ts, and
-//    rewritten by this proxy when the track page is published; they can't be changed through /fhir.
-//    Their responses never take anonymous writes, and a response's subject never changes.
-//  - Composition (wiki pages and templates, src/wiki/model.ts): any account may create a page or
-//    template in a space (subject = an existing space Group, status final) and write a page's
-//    shared draft (Composition/<page id>-draft: status preliminary, draft-of -> the page, same
-//    space and type). Publish shared text through POST Composition/<id>/$publish, which
-//    copies the draft into the page as a new version (the draft stays: it is the shared working
-//    copy), with a Provenance naming the publisher and everyone who wrote the draft since the
-//    last publish; a direct PUT or PATCH of a
-//    published page is refused. Only $move can change the space. $archive and $restore manage
-//    the archive category. Type and draft-of are immutable and
-//    the home-page category is the import's to set. author[] is stamped (a page: its creator, then
-//    whoever publishes or contributed; a draft: its contributors), attester = the publisher, date =
-//    now, and the narrative is generated from the Markdown; naming anyone else as author or
-//    attester is refused. parent-page must be another page of the same space, without cycles. A
-//    page with child pages can't be deleted. Publishing a track's home page rewrites the track's
-//    participation form when its roles or scenarios changed.
-//  - Binary (images in Markdown): POST one at a time, an accepted image type checked against the
-//    bytes, at most 5 MB, securityContext = what it belongs to; immutable; the uploader may delete
-//    it within a day. Rules, serving and rate limit in src/binary/server.ts; sweeper in sweep.ts.
-//  - Provenance is written only by this proxy, with the acting user (or "Anonymous") as the agent.
-//  - PATCH Type/id (JSON Patch with `test`, or FHIRPath Patch; also as transaction entries): the
-//    proxy reads the current version, applies the patch itself (src/patch.ts) and treats the
-//    result as a PUT of that version: the same rules, token scope and stamping run on the
-//    computed result, it is written with If-Match on the version read, and its Provenance records
-//    the patch. A race (someone saved in between) re-reads and re-applies, up to 4 times. A failed
-//    `test` is 409 naming the path. Conditional or bulk PATCH (a query URL) is refused.
-//  - PUT Type/id with X-Stoke-Restore-From: <versionId> writes that earlier version again as a
-//    new version (the body is ignored), under the same rules; its Provenance says what it restores.
-//  - Subscription: one at a time (POST Subscription, PUT or DELETE Subscription/<id>), never in a
-//    transaction; the owner is stamped (a forged owner is refused) and only the owner may change,
-//    delete or stream one; agent tokens stay inside their scope; at most 25 per account; without an
-//    account only the sse channel, 6 per client address, ending within 15 minutes; rest-hook
-//    endpoints are https and must answer a handshake. Rules in src/live/server/subscriptions.ts.
-// Writes without an account are refused (401), except creating a QuestionnaireResponse.
+// See docs/security-model.md for the rules shared with /llms-full.txt.
+// RULES and operation handlers below enforce them.
 interface Write {
   createOnly?: boolean;
   fromRoll?: string;
@@ -2265,7 +2189,7 @@ async function tokenRoute(req: Request): Promise<Response> {
   try { p = await principal(req); } catch (e) {
     return Response.json({ error: e instanceof Denied ? e.message : "Could not establish who you are" }, { status: e instanceof Denied ? e.status : 503 });
   }
-  if (p.method === "token") return Response.json({ error: "Agent tokens cannot create or manage tokens; use the site (/settings/agent-tokens) as yourself" }, { status: 403 });
+  if (p.method === "token") return Response.json({ error: "Agent tokens cannot create or manage tokens; use the site (/agents) as yourself" }, { status: 403 });
   if (githubEnabled && p.method !== "github") return Response.json({ error: "Sign in with GitHub to create or manage agent tokens" }, { status: 401 });
   const res = await agents.route(req, p.practitioner);
   if (req.method !== "GET") cache.wrote(["Basic", "Device"]); // token records are written straight to HAPI

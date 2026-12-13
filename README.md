@@ -41,12 +41,13 @@ Each new seed, refresh or reseed writes a local `summary.json` in its printed lo
 - To simulate publication, open a release page, choose **Linked issues → Create linked issue**, select **FMG** and **Publication request**, then enter the version and evidence. After approval and referral, open a simulated TSC e-vote or record a call decision. The [source cases](docs/fmg-evidence.md) explain which decisions the export documents.
 - [Agent instructions](http://127.0.0.1:8798/llms.txt) describe access through the proxy. Keep credentials local.
 - Open [Issues → BALLOT](http://127.0.0.1:8798/t/BALLOT) to explore imported Selected Ballot links or a separate US Core simulation. Before opening, join with a demo account or use the seeded Member A and B accounts. As Ballot demo · Coordinator open the round. Switch to a member, open FHIR-60100 or FHIR-60093 and choose a position. Close as coordinator. A member can retract an unresolved negative or withdraw one after a work group disposition. Finalizing locks this exercise. A fresh seed after reset restores registration. No action reaches HL7.
-- The seed covers Jira FHIR, HTA, UP and PSS plus Confluence FHIR-I, FMG, FHIR, BRR, CDS, HDH and TSC. The export has incomplete attachment data and lacks individual ballot records. See the [build log](docs/workspace-build.md) for known limitations.
-- Read the [PRD](docs/stoke-prd.md) and [workflow design](docs/workflows.md). The client is in `client/`, the proxy in `server.ts` and shared FHIR logic in `src/`.
+- The seed covers Jira FHIR, HTA, UP and PSS plus Confluence FHIR-I, FMG, FHIR, BRR, CDS, HDH and TSC. The export has incomplete attachment data and lacks individual ballot records. See the [verification guide](docs/workspace-build.md) for known limitations.
+- See [workflows](docs/workflows.md), [permissions](docs/security-model.md), [live synchronization](docs/realtime-design.md) and [agent guides](docs/agent-pivots.md). The client is in `client/`, the proxy in `server.ts` and shared FHIR logic in `src/`.
 
 ## Test
 
 ```sh
+bun run check:docs
 bun run typecheck
 CONNECTATHON_DATA="$HOME/hobby/jirafhir/data/connectathon" CONNECTATHON_FHIR=http://127.0.0.1:8196/fhir bun test src client scripts/*.test.ts
 ```
@@ -75,13 +76,13 @@ With the rehearsal proxy running, `node scripts/check-tab-lifecycle.cjs` opens t
 With the regular demo running on port 8798 and the same browser dependencies available, run these read-only checks. The accessibility check covers thirteen routes with four viewport and theme combinations. It exits with an error on browser exceptions, horizontal document overflow or violations detected by the configured axe rules.
 
 ```sh
-for test in entry layout discovery proportions tree-performance issue-workbench wiki-layout accessibility
+for test in entry layout discovery proportions tree-performance issue-workbench wiki-layout accessibility guide-links
 do
   node "scripts/check-$test.cjs" || break
 done
 ```
 
-See the [integration evidence](docs/workspace-build.md) and [load model and measurements](docs/wgm-traffic.md) for scope and limitations.
+See the [workspace checks](docs/workspace-build.md) and [load model and measurements](docs/wgm-traffic.md) for scope and limitations.
 
 ## License
 

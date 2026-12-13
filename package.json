@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "start": "bun server.ts",
+    "check:docs": "bun test scripts/documentation.test.ts src/agent",
     "typecheck": "tsc --noEmit -p ."
   },
   "devDependencies": {
