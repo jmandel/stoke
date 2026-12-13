@@ -31,3 +31,31 @@ export async function scanAll(path:string,get:Get){
   for await(const rows of scanPages(path,get))result.push(...rows);
   return result;
 }
+
+// HAPI applies _offset to each database chunk of a Lucene search and can
+// count candidates before applying the remaining filters. Use its search
+// session instead. Never send a request to a host supplied in a paging link.
+export async function* fullTextPages(path:string,get:Get) {
+  const type=path.split("?")[0];
+  const visited = new Set<string>();
+  const seen = new Set<string>();
+  while(path){
+    if(visited.has(path))throw Error("Repeated full-text paging link");
+    visited.add(path);
+    const b=await get(path);
+    if(b?.resourceType!=="Bundle")throw Error("Invalid full-text result");
+    const matches:any[]=[],included:any[]=[];
+    for(const e of b.entry??[]){
+      const r=e.resource;
+      if(e.search?.mode==="include"){included.push(r);continue}
+      if(r?.resourceType!==type||!r.id||seen.has(r.id))throw Error("Full-text results changed. Run the search again.");
+      seen.add(r.id);matches.push(r);
+    }
+    const next=b.link?.find((l:any)=>l.relation==="next")?.url;
+    yield {matches,included,more:!!next};
+    if(!next)break;
+    const query=new URL(next,"http://localhost/fhir/").search;
+    if(!new URLSearchParams(query).get("_getpages")||!matches.length)throw Error("Invalid full-text paging link");
+    path=query;
+  }
+}

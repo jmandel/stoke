@@ -396,7 +396,13 @@ export function compileQuery(src: string, ctx: QueryContext): Compiled {
   const tree = combineChoices(pushNot(root));
   const branches = branchCount(tree) <= MAX_BRANCHES ? branchesOf(tree) : [];
   const plain = (b: Clause[]) => b.flatMap((c) => compileClause(c, ctx).params);
-  if (branches.length === 1) return { query: qs(plain(branches[0])), usesFilter: false, sort };
+  if (branches.length === 1) {
+    const params = plain(branches[0]), query = qs(params);
+    // Even one full-text branch needs the proxy's ordered ID scan. HAPI
+    // can count Lucene matches before the other filters are applied.
+    const text = params.some(([k]) => k === "_text");
+    return { query, usesFilter: false, sort, ...(text ? { branches: [query.split("&_sort=")[0]] } : {}) };
+  }
 
   // Top-level conjuncts can always be plain params; the rest becomes one _filter expression.
   const filterQuery = (): Compiled => {

@@ -103,3 +103,21 @@ test("exact unions page past the preview and preserve the mode in next links", a
     if (n > 5000) expect(result.bundle.link[0].url).toContain("_total=accurate");
   }
 });
+
+test("scoped full text follows HAPI pages, ignores candidate counts and orders the actual matches", async () => {
+  const {get}=fakeHapi(5,[0,5],[0,5]);
+  const calls:string[]=[];
+  const page=(ids:number[],more:boolean)=>({resourceType:"Bundle",total:850,
+    entry:ids.map(i=>({resource:{resourceType:"Task",id:"t"+i,lastModified:"2025-01-0"+(i+1)}})),
+    link:more?[{relation:"next",url:"https://hapi.invalid/fhir?_getpages=local-id&_getpagesoffset=2"}]:[]});
+  const result=await orSearch({get:async path=>{
+    calls.push(path);
+    if(path.startsWith("Task?_id="))return get(path);
+    if(path.startsWith("?_getpages="))return page([4],false);
+    return page([0,1],true);
+  }},["Task?space=Group/a&_text=minutes"],"-modified",2,0);
+  expect(result.total).toBe(3);
+  expect(result.bundle.entry.map((e:any)=>e.resource.id)).toEqual(["t4","t1"]);
+  expect(calls[0]).not.toContain("_offset");
+  expect(calls[1]).toBe("?_getpages=local-id&_getpagesoffset=2");
+});
