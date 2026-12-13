@@ -12,7 +12,7 @@ The 45-space snapshot passed the source comparison for 31,062 pages and 55,308 J
 
 ## Refresh procedure
 
-Build in a clean disposable rehearsal stack, with its proxy stopped. This deletes the **local rehearsal** volumes. Never reuse a broader snapshot. Refreshing in place can retain excluded records in history or the search index.
+Build in a clean disposable rehearsal stack, with its proxy stopped. This deletes the **local rehearsal** volumes including external Binary data. Never reuse a broader snapshot. Refreshing in place can retain excluded records in history or the search index.
 
 ```sh
 STOKE_SPACES=public scripts/workspace.sh --rehearsal reseed
@@ -21,6 +21,6 @@ STOKE_SPACES=public scripts/workspace.sh --rehearsal check
 
 Check the printed private summary for verified status. Compare its keys against the approved set and check the expected four trackers, imported counts and legacy links. Ship only the verified HAPI data and its matching Lucene index. Never copy the export databases, filters, logs or original conversion directories to the VM.
 
-The first release used a stopped PostgreSQL 16.16 and HAPI 8.10.0 volume pair on matching x86-64 images. Use the [pinned overrides](../deploy/public.override.yml) with the base Compose file. The VM uses project `stoke-public`, HAPI bound on loopback 8197, and the systemd `stoke` service on port 8000. Its public simulation settings include `NODE_ENV=production`, `STOKE_DEMO=1`, `STOKE_DEMO_BIND=::` and `PUBLIC_URL=https://stoke.exe.xyz`. This permits the public demo identity picker and disables outbound webhooks. Keep the import credential unset.
+The first release used a stopped PostgreSQL 16.16 and HAPI 8.10.0 volume pair on matching x86-64 images. Use the [pinned overrides](../deploy/public.override.yml) with the base Compose file and [disk storage](../deploy/binary-disk.yml) as the last overlay. The VM uses project `stoke-public`, HAPI bound on loopback 8197, and the systemd `stoke` service on port 8000. Its public simulation settings include `NODE_ENV=production`, `STOKE_DEMO=1`, `STOKE_DEMO_BIND=::` and `PUBLIC_URL=https://stoke.exe.xyz`. This permits the public demo identity picker and disables outbound webhooks. Keep the import credential unset.
 
 Include client, src, index.html, server.ts, package files, scripts/search-params.ts and docs/fhir-design.md in the application release. Test the agent guide and queries through a private preview before switching traffic. Check the space list, counts, full-text search, banner, page hierarchy, issue detail and both Connectathon views after the switch. Plan additional disk capacity or a separate staging host for the next full replacement. The current disk does not fit a second full snapshot alongside the active one.

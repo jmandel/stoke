@@ -16,7 +16,7 @@ services:
     command: postgres -c shared_buffers=256MB -c effective_cache_size=1GB -c work_mem=8MB -c maintenance_work_mem=64MB -c max_connections=40 -c random_page_cost=1.1
     volumes: ["pgdata:/var/lib/postgresql/data"]
   hapi:
-    image: hapiproject/hapi:latest
+    image: hapiproject/hapi:v9.0.0-1@sha256:08afec00897a5813b165ff2e8b03ca075986493518bd7a279b9f7c0b89de152f
     restart: unless-stopped
     depends_on: [db]
     ports: ["127.0.0.1:8080:8080"]

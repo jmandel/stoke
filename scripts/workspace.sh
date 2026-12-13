@@ -22,7 +22,7 @@ else
 fi
 hapi="http://127.0.0.1:$STOKE_LOCAL_PORT/fhir"
 compose() {
-  docker --context default compose -p "$project" -f deploy/docker-compose.yml -f deploy/demo.override.yml "$@"
+  docker --context default compose -p "$project" -f deploy/docker-compose.yml -f deploy/demo.override.yml -f deploy/binary-disk.yml "$@"
 }
 bootstrap() {
   compose up -d
@@ -39,7 +39,7 @@ discard() {
     echo "Stop the demo proxy on $proxy before discarding the database." >&2
     exit 1
   fi
-  echo "Discarding $project database and Lucene volumes"
+  echo "Discarding $project database, Binary and Lucene volumes"
   compose down --volumes
   rm -f "$TMPDIR/session-secret"
   if [[ -d "$TMPDIR/analytics/local" ]]; then mv "$TMPDIR/analytics/local" "$TMPDIR/analytics/reset-$(date +%s)-$$"; fi

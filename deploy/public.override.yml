@@ -4,7 +4,6 @@ services:
   db:
     image: postgres@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
   hapi:
-    image: hapiproject/hapi@sha256:55213612779ab3eeec919226b7bad378f0061ade823393a61d7dd46dd5087a3d
     ports: !override ["127.0.0.1:8197:8080"]
     environment:
       hapi.fhir.search_prefetch_thresholds: "13,503,2003,5003,10003,25003,50003,100003,200003,-1"

@@ -1,0 +1,20 @@
+# Include on each start once enabled. Keep this volume with pgdata through restore.
+services:
+  binary-init:
+    image: postgres@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    user: "0:0"
+    entrypoint: ["sh", "-ec", "chown 65532:65532 /objects && chmod 700 /objects"]
+    volumes: ["binary-data:/objects"]
+    network_mode: none
+  hapi:
+    depends_on:
+      binary-init:
+        condition: service_completed_successfully
+    volumes: ["binary-data:/objects"]
+    environment:
+      hapi.fhir.binary_storage_enabled: "true"
+      hapi.fhir.binary_storage_mode: FILESYSTEM
+      hapi.fhir.binary_storage_filesystem_base_directory: /objects
+      hapi.fhir.binary_storage_minimum_binary_size: "1"
+volumes:
+  binary-data:
