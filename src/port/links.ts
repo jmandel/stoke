@@ -210,3 +210,9 @@ export class LinkTally {
     ].join("\n");
   }
 }
+
+export function issueKey(url: string) {
+  const jira = jiraTarget(url);
+  if (jira && "key" in jira) return jira.key;
+  return /^(?:https?:\/\/[^\s/]+)?\/browse\/([A-Z][A-Z0-9_]+-\d+)\b/.exec(url)?.[1];
+}

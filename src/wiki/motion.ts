@@ -1,5 +1,5 @@
 import { fencedBlocks } from "./fences";
-import { issueKey } from "./format";
+import { issueKey } from "../port/links";
 
 export const outcomes = ["Proposed", "Carried", "Failed", "Deferred", "Withdrawn"] as const;
 export type Motion = {

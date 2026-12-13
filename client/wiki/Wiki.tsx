@@ -41,7 +41,12 @@ import { AgentButton } from "../Agent";
 import { Discussion, PageNotes } from "./Discussion";
 import { Document } from "./Document";
 import { NewPage } from "./NewPage";
-import { Studio } from "./Studio";
+const Studio = React.lazy(() => import("./Studio").then(({Studio}) => ({default:Studio}), () => ({
+  default: () => <div className="folio-empty" role="alert">
+    <p>The editor could not load. Check your connection and reload this page.</p>
+    <button className="button" onClick={() => location.reload()}>Reload</button>
+  </div>
+})));
 
 export default React.memo(function Wiki() {
   const path = useWorkspace((s) => s.path);
@@ -53,7 +58,9 @@ export default React.memo(function Wiki() {
   if (!id || !/^[\w.-]+$/.test(id)) return <p>Unknown page.</p>;
   if (mode === "edit")
     return me ? (
-      <Studio key={me + href} id={id} restore={query.get("restore")} />
+      <React.Suspense fallback={<div className="folio-empty" role="status">Opening editor…</div>}>
+        <Studio key={me + href} id={id} restore={query.get("restore")} />
+      </React.Suspense>
     ) : (
       <div className="folio-empty">
         <h1>Open the shared draft</h1>

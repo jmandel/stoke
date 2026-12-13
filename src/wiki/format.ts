@@ -4,7 +4,7 @@ import type { EditorState, TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { ySyncFacet } from "y-codemirror.next";
 import { attendanceChanges } from "./attendance";
-import { jiraTarget } from "../port/links";
+export {issueKey} from "../port/links";
 import type { Pick, Picker } from "./visual";
 
 export function toggleInline(state: EditorState, mark: string): TransactionSpec {
@@ -67,12 +67,6 @@ export function insertBlock(markdown: string, before: string, after: string) {
 export function linkDestination(url: string) {
   if (!/^(https?:\/\/|mailto:|\/(?!\/))[^\s\x00-\x1f<>\\]+$/i.test(url)) return;
   return url.replaceAll("(", "%28").replaceAll(")", "%29").replaceAll("|", "%7C");
-}
-
-export function issueKey(url: string) {
-  const jira = jiraTarget(url);
-  if (jira && "key" in jira) return jira.key;
-  return /^(?:https?:\/\/[^\s/]+)?\/browse\/([A-Z][A-Z0-9_]+-\d+)\b/.exec(url)?.[1];
 }
 
 /** A dialog may stay open while other people edit. Follow positions using Yjs.

@@ -1,4 +1,4 @@
-import { issueKey } from "./format";
+import { issueKey } from "../port/links";
 import { CS_WIKI } from "./model";
 import { stripHints } from "../narrative";
 import { pageUrl } from "./urls";

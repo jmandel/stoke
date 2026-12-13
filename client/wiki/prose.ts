@@ -1,4 +1,4 @@
-import {issueKey} from "../../src/wiki/format";
+import {issueKey} from "../../src/port/links";
 import {pageUrl} from "../../src/wiki/urls";
 import { splitRef, storedTarget, type PageLink } from "../../src/blocks/model";
 

@@ -2,7 +2,7 @@
 // identify the page even when its author changes the title or moves it.
 import { hashText } from "../live/doc";
 import { attendanceText, emptyAttendance } from "./attendance";
-import { issueKey } from "./format";
+import { issueKey } from "../port/links";
 
 export interface Meeting { series: string; day: string; zone: string }
 

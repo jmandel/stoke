@@ -12,7 +12,7 @@ const bundle = JSON.parse(
       `
 import {pageComposition} from "./src/wiki/model";
 import {SYS_SPACE_KEY} from "./src/model";
-const compiled=await Bun.build({entrypoints:["index.html"],minify:true,publicPath:"/",target:"browser",define:{"process.env.NODE_ENV":JSON.stringify("production")}});
+const compiled=await Bun.build({entrypoints:["index.html"],minify:true,splitting:true,publicPath:"/",target:"browser",define:{"process.env.NODE_ENV":JSON.stringify("production")}});
 if(!compiled.success) throw Error(JSON.stringify(compiled.logs));
 const [page,group]=[
   {...pageComposition({id:"test-minutes",title:"WGM minutes",author:"u-you",space:"cf-fhiri",sections:[{markdown:"Agenda\\n\\nDiscussion"}]}),meta:{versionId:"1"}},

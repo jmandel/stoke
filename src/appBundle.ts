@@ -41,7 +41,7 @@ function serve(req: Request, f: File): Response {
  */
 export async function appBundle(entry: string) {
   const t0 = performance.now();
-  const out = await Bun.build({ entrypoints: [entry], minify: true, publicPath: "/", target: "browser", define: { "process.env.NODE_ENV": '"production"' } });
+  const out = await Bun.build({ entrypoints: [entry], minify: true, splitting: true, publicPath: "/", target: "browser", define: { "process.env.NODE_ENV": '"production"' } });
   if (!out.success) throw new AggregateError(out.logs, "Building the app failed");
   const routes: Record<string, (req: Request) => Response> = {};
   let index: File | undefined;

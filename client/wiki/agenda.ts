@@ -1,6 +1,6 @@
 import { parseQuery, type Node } from "../../src/query";
 import { parseEmbedBody } from "../../src/blocks/model";
-import { issueKey } from "../../src/wiki/format";
+import { issueKey } from "../../src/port/links";
 import { join, parts, viewPath } from "../issues/query";
 
 /** Preserve prose. Expand only lines made entirely of issue references and
