@@ -1,3 +1,4 @@
+import {pageUrl} from "../src/wiki/urls";
 import { type Space, type User, taskToIssue } from "../src/model";
 import { compile, requestPath } from "./issues/query";
 import { fullTextPages } from "../src/scan";
@@ -113,7 +114,7 @@ export async function discover(s: Search, spaces: Space[], users: Map<string, Us
       if (archiveRoot(r) || !["final", "amended"].includes(r.status) || (ref && r.subject?.reference !== ref)) continue;
       hits.push({
         title: r.title || r.id,
-        to: "/pages/" + r.id,
+        to: pageUrl(r),
         context: code(r.subject?.reference?.split("/")[1]) || "Page",
         when: r.date,
       });
@@ -141,7 +142,7 @@ export async function discover(s: Search, spaces: Space[], users: Map<string, Us
         title: (pos ? "…" : "") + text.slice(pos, pos + 220) + (text.length > pos + 220 ? "…" : ""),
         context: issue?.key || target.title || "Page",
         when: r.sent,
-        to: issue ? "/browse/" + issue.key + "#" + r.id : "/pages/" + target.id + "?comment=" + r.id,
+        to: issue ? "/browse/" + issue.key + "#" + r.id : pageUrl(target) + "?comment=" + r.id,
       });
     }
   }

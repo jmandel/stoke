@@ -95,7 +95,7 @@ const url = origin + "/pages/" + id + "/edit";
     await topic.fill("Revised minutes");
     await a.getByRole("button", { name: "Review changes" }).click();
     await a.getByRole("button", { name: "Publish", exact: true }).click();
-    await a.waitForURL(origin + "/pages/" + id);
+    await a.waitForURL(origin + "/p/*/" + id);
     const current = await api(ref);
     assert(
       JSON.stringify(current).includes(

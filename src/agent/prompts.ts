@@ -1,3 +1,4 @@
+import {pageUrl} from "../wiki/urls";
 import {rosterGuide} from "../wiki/membership";
 import {quarterGuide,schedulePrefix} from "../wiki/quarters";
 // Prompt builders for the agent menu (docs/agent-pivots.md, "Prompt structure"). Pure: each
@@ -416,7 +417,7 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
     pointers: [
       `The ${kind}: ${f}/Group/${g.id} (identifier ${SYS_SPACE_KEY}|${x.key})`,
       `On the site: ${c.origin}/s/${x.key}`,
-      ...(x.page ? [`Its page “${x.page.title}”: ${f}/Composition/${x.page.id} (version ${x.page.versionId ?? "?"}; edit on the site: ${c.origin}/pages/${x.page.id}/edit)`] : []),
+      ...(x.page ? [`Its page “${x.page.title}”: ${f}/Composition/${x.page.id} (version ${x.page.versionId ?? "?"}; edit on the site: ${c.origin}${pageUrl(x.page)}/edit)`] : []),
     ],
     requests: [
       ...(x.page ? pageRequests(c, { page: x.page }) : []),
@@ -496,7 +497,7 @@ export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
       ...(p.parent ? [`Parent: ${f}/Composition/${p.parent}`] : []),
       ...(p.fromTemplate ? [`Template revision: ${f}/${p.fromTemplate}`] : []),
       `The page: ${f}/Composition/${p.id} (version ${p.versionId ?? "?"})`,
-      `On the site: ${c.origin}/pages/${p.id} (editor: ${c.origin}/pages/${p.id}/edit)`,
+      `On the site: ${c.origin}${pageUrl(p)} (editor: ${c.origin}${pageUrl(p)}/edit)`,
       x.draft ? `It has unpublished changes in its draft (Composition/${draftId}, version ${x.draft.versionId}); start from the draft, not the page.` : "Check for a draft before creating one.",
     ],
     requests: draftOnly ? pageRequests(c,x,true) : [
@@ -504,7 +505,7 @@ export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
       request(c, "POST", `${f}/Communication`, { body: { resourceType: "Communication", status: "completed", partOf: [{ reference: `Composition/${p.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] }, auth: true, note: "Comment on the page:" }),
     ],
     rules: draftOnly ? [...PAGE_RULES.slice(1,3), "For attendance follow the draft section.entry to its in-progress QuestionnaireResponse and PUT that with its own If-Match. Preserve manual decisions and roles. Only save the shared draft. This token cannot publish, upload, comment or vote."] : [...PAGE_RULES, "Show me a summary of your change (or the diff) before publishing."],
-    verify: draftOnly ? [`Read back ${f}/Composition/${draftId}, repeat GET ${f}/Composition/${p.id}/$render?draft=true and confirm the page version remains unchanged.`] : [`GET ${f}/Composition/${p.id}/_history shows a new version after publishing, and the shared draft remains available.`, `On the site, ${c.origin}/pages/${p.id} shows the change.`],
+    verify: draftOnly ? [`Read back ${f}/Composition/${draftId}, repeat GET ${f}/Composition/${p.id}/$render?draft=true and confirm the page version remains unchanged.`] : [`GET ${f}/Composition/${p.id}/_history shows a new version after publishing, and the shared draft remains available.`, `On the site, ${c.origin}${pageUrl(p)} shows the change.`],
   });
 }
 

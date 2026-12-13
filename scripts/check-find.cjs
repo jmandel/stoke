@@ -54,7 +54,7 @@ const stats = (values) => {
         }, q);
         assert(sample.focus && sample.href, q + " focus or match missing");
         if (q === "FHIR-60118") assert.equal(sample.href, "/browse/FHIR-60118");
-        if (q === "minutes") assert(sample.href.startsWith("/pages/"));
+        if (q === "minutes") assert(sample.href.startsWith("/p/"));
         local.push(sample.first);
         remote.push(sample.settled);
         typing.push(sample.key);

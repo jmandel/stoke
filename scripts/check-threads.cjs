@@ -166,7 +166,7 @@ async function type(p, key, text) {
     await a.keyboard.press("ArrowRight");
     await button(a, "Review changes").click();
     await button(a, "Publish").click();
-    await a.waitForURL(location);
+    await a.waitForURL(origin + "/p/*/" + id);
     await a.goto(permalink);
     await a.getByLabel("Filter threads").selectOption("unplaced");
     await a

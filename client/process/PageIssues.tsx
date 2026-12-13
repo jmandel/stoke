@@ -1,3 +1,4 @@
+import {pageUrl} from "../../src/wiki/urls";
 import { useEffect, useState } from "react";
 import { stateName, taskToIssue } from "../../src/model";
 import type { Page } from "../../src/wiki/model";
@@ -7,7 +8,7 @@ import { all, read } from "../api";
 import { useData } from "../useData";
 import { Link, useWorkspace } from "../workspace";
 
-export const versionUrl = (v: SubmittedPage) => "/pages/" + v.id + "?version=" + v.version;
+export const versionUrl = (v: SubmittedPage, title?:string) => pageUrl({id:v.id,title}) + "?version=" + v.version;
 
 export function PageIssues({ page, space }: { page: Page; space: string }) {
   const trackers = useWorkspace((s) => s.trackers);
@@ -40,7 +41,7 @@ export function PageIssues({ page, space }: { page: Page; space: string }) {
                 {pageRef && (
                   <>
                     {" "}
-                    · <Link to={versionUrl(pageRef)}>Version {pageRef.version}</Link>
+                    · <Link to={versionUrl(pageRef,page.title)}>Version {pageRef.version}</Link>
                   </>
                 )}
               </div>
@@ -58,10 +59,10 @@ export function IssuePage({ task }: { task: any }) {
   return (
     <div className="iq-source-page">
       <span>Submitted page</span>
-      <Link to={versionUrl(v)}>
+      <Link to={versionUrl(v,task.focus?.display)}>
         {task.focus?.display || v.id} · Version {v.version}
       </Link>
-      <Link to={"/pages/" + v.id + "?activity=issues"}>Current page</Link>
+      <Link to={pageUrl({id:v.id,title:task.focus?.display}) + "?activity=issues"}>Current page</Link>
     </div>
   );
 }

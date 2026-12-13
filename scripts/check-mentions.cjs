@@ -97,7 +97,7 @@ const ref = "Composition/" + id;
     assert.equal(await match.count(), 0);
     await api(ref, "PUT", page);
     await match.waitFor();
-    assert.equal(await match.getAttribute("href"), "/pages/" + id);
+    assert.equal((await match.getAttribute("href")).split("/").at(-1), id);
     await a.goto(origin + "/pages/" + id);
     await button(a, /^Comments(, \d+)?$/).tap();
     const comment = a.getByLabel("New comment");

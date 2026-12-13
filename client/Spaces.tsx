@@ -1,3 +1,4 @@
+import {pageUrl} from "../src/wiki/urls";
 import {TreeTail,TREE_BATCH} from "./TreeTail";
 import {PageHierarchy} from "./PageHierarchy";
 import {Members} from "./wiki/Membership";
@@ -111,7 +112,7 @@ export function SpaceTree({space}:{space:Space}){
 
   const create="/pages/new?space="+space.key+(active?"&parent="+active:"");
   return <div className="space-context">
-    <div className="space-id"><Link to={tree?.home?"/pages/"+tree.home.id:"/s/"+space.key} title={space.name+" home"}><SpaceMark code={space.key}/><b>{space.name}</b></Link><button className="icon-button" onClick={()=>layer("spaces")} title="Switch space"><ChevronsUpDown size={16}/></button></div>
+    <div className="space-id"><Link to={"/s/"+space.key} title={space.name+" home"}><SpaceMark code={space.key}/><b>{space.name}</b></Link><button className="icon-button" onClick={()=>layer("spaces")} title="Switch space"><ChevronsUpDown size={16}/></button></div>
     <Link className="tree-issues" to={issueUrl(space)}><ListChecks size={16}/>Issues in {space.key}<ArrowUpRight size={14}/></Link>
     <div className="tree-head"><Link className="eyebrow" to={"/s/"+space.key+"/pages"} title="Browse all pages">Pages</Link>
       <button className="icon-button push" title="Find in these pages" aria-pressed={search} onClick={()=>{setSearch(!search);filter("")}}><Search size={15}/></button>
@@ -119,7 +120,7 @@ export function SpaceTree({space}:{space:Space}){
     </div>
     {search&&<input autoFocus type="search" className="input tree-filter" value={query} placeholder="Title or label" onChange={e=>filter(e.target.value)} onKeyDown={e=>{if(e.key==="Escape"){filter("");setSearch(false);return}
       if(!filtering)return;
-      if(e.key==="Enter"&&shown.length){go("/pages/"+shown[Math.max(0,selected)].r.id);return}
+      if(e.key==="Enter"&&shown.length){go(pageUrl(shown[Math.max(0,selected)].r));return}
       const delta=({ArrowDown:1,ArrowUp:-1,PageUp:-Math.max(1,Math.floor(viewport/height)),PageDown:Math.max(1,Math.floor(viewport/height))} as Record<string,number>)[e.key];
       if(delta){e.preventDefault();move(selected+delta)}
 }}/>}
@@ -148,7 +149,7 @@ export function SpaceTree({space}:{space:Space}){
     {filtering&&<div aria-hidden style={{height:start*height}}/>}
     {shown.slice(start,end).map(({r,depth,branch},index)=>{const i=start+index;return <div role="treeitem" id={"match-"+i} aria-selected={filtering?i===selected:undefined} aria-setsize={filtering?shown.length:undefined} aria-posinset={filtering?i+1:undefined} aria-level={depth+1} aria-expanded={branch?open.has(r.id):undefined} data-node={i} key={r.id} className="branch" style={{paddingLeft:Math.min(depth,7)*13+3}}>
       {branch?<button aria-label={(open.has(r.id)?"Collapse ":"Expand ")+r.title} onClick={()=>toggle(r.id)}>{open.has(r.id)?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>:<span/>}
-      <Link to={"/pages/"+r.id} aria-current={active===r.id?"page":undefined} title={tree?.path(r.id).map(x=>x.title).join(" / ")}>
+      <Link to={r.home?"/s/"+space.key:pageUrl(r)} aria-current={active===r.id?"page":undefined} title={tree?.path(r.id).map(x=>x.title).join(" / ")}>
         {branch?<Folder size={15}/>:pageIcon(r)}<span>{r.title}{query&&r.parent&&<small>{tree?.byId.get(r.parent)?.title}</small>}</span>
       </Link>
     </div>})}
@@ -175,7 +176,11 @@ export function SpaceLanding({space}:{space:Space}){
  const index=path===root+"/pages"||path===root+"/templates";
  useEffect(()=>{
    if(!tree||index)return;
-   if(path===root||path===root+"/") go(tree.home?"/pages/"+tree.home.id:root+"/pages",true);
+   if(path!==root&&path!==root+"/")return;
+   if(!tree.home){go(root+"/pages"+location.search+location.hash,true);return}
+   // Resolve the space alias without navigating away from its public URL.
+   const pagePath="/pages/"+tree.home.id;
+   if(useWorkspace.getState().path===path)useWorkspace.setState({path:pagePath,href:pagePath+location.search});
  },[path,tree,index,root]);
  if(!tree&&failed)return <p className="empty" role="alert">Couldn’t load the pages in {space.key}. <button className="button" onClick={()=>{fail(false);retry(n=>n+1)}}>Retry</button></p>;
  if(!tree)return <div className="spinner"/>;
@@ -200,7 +205,7 @@ function PageDirectory({space,tree,templates}:{space:Space;tree:Tree;templates:b
  const base="/s/"+space.key;
  const limit=50;
  const first=Math.min(start,Math.max(0,Math.floor((items.length-1)/limit)*limit));
- const home=tree.home?"/pages/"+tree.home.id:base+"/pages";
+ const home=tree.home?base:base+"/pages";
  const add="/pages/new?space="+space.key+(templates?"&type=wiki-template":tree.home?"&parent="+tree.home.id:"");
  return <article className="space-hub page-index">
   <div className="flex"><Link to="/spaces">Spaces</Link><ChevronRight size={14}/><Link to={home}>{space.name}</Link><Pin id={"space:"+space.id} label={space.name}/></div>
@@ -218,8 +223,8 @@ function PageDirectory({space,tree,templates}:{space:Space;tree:Tree;templates:b
     <Link className="push" to={base+(templates?"/pages":"/templates")}>{templates?"All pages":"Templates"}</Link>
     {!templates&&<SpaceArchive space={space.id}/>}
   </div>
-  {browsing?<PageHierarchy tree={tree} space={space.id}/>:items.slice(first,first+limit).map(r=><div key={r.id} className="index-entry">
-   <Link className="paper-row" to={"/pages/"+r.id}>{pageIcon(r)}<span>{r.title}
+  {browsing?<PageHierarchy tree={tree} space={space.id} spaceKey={space.key}/>:items.slice(first,first+limit).map(r=><div key={r.id} className="index-entry">
+   <Link className="paper-row" to={r.home?"/s/"+space.key:pageUrl(r)}>{pageIcon(r)}<span>{r.title}
     {r.home?<small>Space home</small>:r.parent&&tree.byId.has(r.parent)?<small>{tree.path(r.parent).map(p=>p.title).join(" / ")}</small>:null}
    </span><time>{r.date?.slice(0,10)}</time></Link>
    {templates&&<Link className="button small" to={"/pages/new?space="+space.key+"&template="+r.id}>Use template</Link>}

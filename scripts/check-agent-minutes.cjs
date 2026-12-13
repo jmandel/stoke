@@ -51,8 +51,8 @@ const get = async (url, headers = {}) => {
     await p.goto(origin + "/pages/new?" + params);
     await p.getByLabel("Include a live issue list").check();
     await button("Create draft").click();
-    await p.waitForURL(/\/pages\/minutes-.*\/edit$/);
-    const id = new URL(p.url()).pathname.split("/")[2];
+    await p.waitForURL(/\/p\/[^/]+\/minutes-.*\/edit$/);
+    const id = new URL(p.url()).pathname.split("/")[3];
     const page = f + "Composition/" + id,
       draft = page + "-draft";
     const reserved = await get(page);

@@ -1,3 +1,5 @@
+import {usePageAddress} from "./usePageAddress";
+import {pageUrl} from "../../src/wiki/urls";
 import { archiveRoot } from "../../src/wiki/archive";
 import { ArchiveNotice } from "./Archive";
 import { Organize } from "./Organize";
@@ -81,7 +83,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
   const [copied, setCopied] = useState(false);
   const [cycle, setCycle] = useState(0);
   const ref = "Composition/" + id;
-  const url = "/pages/" + id;
+  const url = page ? pageUrl(page) : "/pages/" + id;
   const refresh = () => setCycle((n) => n + 1);
   useEffect(() => {
     const unwatch = watchObject(ref),
@@ -129,6 +131,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
   useEffect(() => {
     if (space) useWorkspace.getState().focusSpace(space.key);
   }, [space?.key]);
+  usePageAddress(page, tree?.home?.id === id ? space?.key : undefined);
   if (error)
     return (
       <div className="folio-empty">
@@ -183,7 +186,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
         <nav>
           {space && (
             <>
-              <Link to={tree?.home?"/pages/"+tree.home.id:"/s/" + space.key} title={space.name+" home"}>{space.key}</Link>
+              <Link to={"/s/" + space.key} title={space.name+" home"}>{space.key}</Link>
               <ChevronRight />
               <Link to={"/s/" + space.key + (template?"/templates":"/pages")}>{template ? "Templates" : "Pages"}</Link>
             </>
@@ -191,7 +194,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
           {page.parent && page.parent!==tree?.home?.id && (
             <>
               <ChevronRight />
-              <Link to={"/pages/" + page.parent}>{tree?.byId.get(page.parent)?.title || "Parent page"}</Link>
+              <Link to={pageUrl({id:page.parent,title:tree?.byId.get(page.parent)?.title})}>{tree?.byId.get(page.parent)?.title || "Parent page"}</Link>
             </>
           )}
         </nav>
@@ -279,9 +282,9 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
                   </button>
                 )}
                 {changed && <Link to={url + "/edit"}>Unpublished changes</Link>}
-                {today && !version && <Link to={"/pages/" + today.id}>Open today’s minutes</Link>}
+                {today && !version && <Link to={pageUrl(today)}>Open today’s minutes</Link>}
                 {meeting && upcoming && !version && space && existing?.id !== today?.id && existing && (
-                  <Link to={"/pages/" + existing.id}>Next week’s minutes</Link>
+                  <Link to={pageUrl(existing)}>Next week’s minutes</Link>
                 )}
                 {meeting && upcoming && !version && space && !existing && (
                   <Link
@@ -313,7 +316,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
                     Child pages <span>{children.length}</span>
                   </h2>
                   {children.map((child) => (
-                    <Link key={child.id} to={"/pages/" + child.id}>
+                    <Link key={child.id} to={pageUrl(child)}>
                       <ChevronRight />
                       {child.title}
                     </Link>
@@ -364,7 +367,7 @@ function Versions({ page }: { page: Page }) {
     <ol>
       {records.map((v) => (
         <li key={v.versionId}>
-          <Link to={"/pages/" + page.id + "?version=" + v.versionId}>Version {v.versionId}</Link>
+          <Link to={pageUrl(page) + "?version=" + v.versionId}>Version {v.versionId}</Link>
           <time>{date(v.lastUpdated)}</time>
           <strong>
             <Avatar id={v.publishedBy} size={22} />

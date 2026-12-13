@@ -63,10 +63,10 @@ const button = (p, name) => p.getByRole("button", { name, exact: true });
     await button(p, "Review changes").tap();
     await button(p, "Publish").tap();
     // The draft and reader use the same roll. Wait for publication before reading the snapshot.
-    await p.waitForURL((url) => /^\/pages\/minutes-[^/]+$/.test(url.pathname));
+    await p.waitForURL((url) => /^\/p\/[^/]+\/minutes-[^/]+$/.test(url.pathname));
     const read = p.locator(".roll-read");
     await read.getByText("Left early").waitFor();
-    const pageId = new URL(p.url()).pathname.split("/")[2];
+    const pageId = new URL(p.url()).pathname.split("/")[3];
     const act = { "X-Stoke-Acting-As": "u-importer", "content-type": "application/json" };
     const token = await fetch(origin + "/auth/agent-tokens", {
       method: "POST",
@@ -149,7 +149,7 @@ const button = (p, name) => p.getByRole("button", { name, exact: true });
       await active.locator(".roll-person").filter({ hasText: "Test chair" }).getByText("Joined 10:15").waitFor();
       await button(editor, "Review changes").click();
       await button(editor, "Publish").click();
-      await editor.waitForURL(origin + "/pages/" + pageId);
+      await editor.waitForURL(origin + "/p/*/" + pageId);
       const final = await response("");
       assert.equal(final.status, "completed");
       assert(JSON.stringify(final).includes("Joined 10:15"));

@@ -13,7 +13,7 @@ test("Reading copy preserves source-like spans and resolves stored references fi
     () => "another",
   );
   expect(copy).toBe(
-    "[FHIR-13](/browse/FHIR-13) `FHIR-14`\n[Example](https://example.org/FHIR-3)\n~~~\nFHIR-4\n~~~\n[Old title#First visit](/pages/cf-9#first-visit)\nABC-1",
+    "[FHIR-13](/browse/FHIR-13) `FHIR-14`\n[Example](https://example.org/FHIR-3)\n~~~\nFHIR-4\n~~~\n[Old title#First visit](/p/old-title/9#first-visit)\nABC-1",
   );
 });
 test("Local meeting identity is stable, specific to a space, series and date", () => {
@@ -68,5 +68,5 @@ test("A bare URL stops at an imported table line break before a wiki link", () =
     new Set(["FHIR"]),
     () => undefined,
   );
-  expect(copy).toBe(`| ${url}<br>[${title}](/pages/cf-40743678) |`);
+  expect(copy).toBe(`| ${url}<br>[${title}](/p/fhir-structured-data-capture-minutes/40743678) |`);
 });

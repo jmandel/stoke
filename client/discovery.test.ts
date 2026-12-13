@@ -41,6 +41,6 @@ test("search uses HAPI full-text paging, with no phantom next page from the cand
   });
   expect(calls[0]).toContain("subject=Group/cf-fhiri");
   expect(calls[1]).toBe("?_getpages=abc");
-  expect(res.hits.map((h) => h.to)).toEqual(["/pages/20"]);
+  expect(res.hits.map((h) => h.to)).toEqual(["/p/minutes/~20"]);
   expect(res.more).toBeFalse();
 });

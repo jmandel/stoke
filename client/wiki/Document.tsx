@@ -1,3 +1,4 @@
+import {pageUrl} from "../../src/wiki/urls";
 import {isLegacyWiki} from "../../src/port/legacyWiki";
 import {QuarterSummary} from "../forms/Week";
 import {fencedBlocks} from "../../src/wiki/fences";
@@ -282,7 +283,7 @@ function Inclusion({ page, reference }: { page: Page; reference: Transclusion })
   }, [target, reference.section, revision]);
   return (
     <section className="folio-inclusion">
-      {target ? <Link to={"/pages/" + target.split("/")[1]}>{reference.ref}</Link> : <span>{reference.ref}</span>}
+      {target ? <Link to={pageUrl({id:target.split("/")[1],title:reference.ref})}>{reference.ref}</Link> : <span>{reference.ref}</span>}
       {text == null ? <small>Included section unavailable</small> : <Markdown wiki text={text} />}
     </section>
   );

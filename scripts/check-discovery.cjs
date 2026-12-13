@@ -31,7 +31,7 @@ const base = "http://127.0.0.1:8798";
         return await items.evaluateAll((a) => a.map((el) => el.getAttribute("href")));
       };
       await p.goto(base + "/s/FHIRI");
-      await p.waitForURL("**/pages/**");
+      await p.waitForURL("**/p/**");
       await input.focus();
       await input.fill("minutes");
       const local = p.locator(".jump-more a").filter({ hasText: "In FHIRI" });

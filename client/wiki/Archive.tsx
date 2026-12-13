@@ -1,3 +1,4 @@
+import {pageUrl} from "../../src/wiki/urls";
 import { useEffect, useState } from "react";
 import { Archive } from "lucide-react";
 import { archiveRoot } from "../../src/wiki/archive";
@@ -104,7 +105,7 @@ function ArchivedPages({ space, close }: { space: string; close: () => void }) {
             <span className="spinner" />
           ) : found.length ? (
             found.map((p) => (
-              <Link key={p.id} className="paper-row" to={"/pages/" + p.id}>
+              <Link key={p.id} className="paper-row" to={pageUrl(p)}>
                 {p.title}
               </Link>
             ))

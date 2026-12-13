@@ -74,7 +74,7 @@ async function check(browser, width) {
       sessionStorage.setItem(prefix + "cf-fhiri", JSON.stringify([...opened]));
     return records
       .filter((r) => !byId.has(r.parent) || opened.has(r.parent))
-      .map((r) => "/pages/" + r.id)
+      .map((r) => r.home ? "/s/FHIRI" : r.id)
       .sort();
   });
   assert(expected.length > 200, "Not enough pages in the seeded archive");
@@ -103,7 +103,11 @@ async function check(browser, width) {
     await rows.last().evaluate((el) => el.scrollIntoView({ block: "end" }));
     await rows.nth(count).waitFor({ state: "attached" });
   }
-  const paths = await rows.locator("a").evaluateAll((links) => links.map((a) => a.pathname).sort());
+  const paths = await rows.locator("a").evaluateAll((links) => links.map((a) => {
+    if (a.pathname.startsWith("/s/")) return a.pathname;
+    const key = a.pathname.split("/").pop();
+    return /^\d+$/.test(key) ? "cf-" + key : key.replace(/^~/, "");
+  }).sort());
   assert(paths.length === expected.length && paths.every((path, i) => expected[i] === path), "Incomplete page tree");
   if (mobile) {
     await page.locator(".nav-trigger").click();

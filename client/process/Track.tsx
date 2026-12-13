@@ -1,3 +1,4 @@
+import {pageUrl} from "../../src/wiki/urls";
 import { useState } from "react";
 import { ArrowLeft, Users, CalendarDays, ArrowUpRight, Plus } from "lucide-react";
 import { all, read, write } from "../api";
@@ -89,7 +90,7 @@ function Directory({ page }: { page: Page }) {
             {!query && !missing && imported > 0 && " · " + imported + " imported"}
           </summary>
           {results.map((t) => (
-            <Link className="ct-line" key={t.id} to={"/pages/" + t.id}>
+            <Link className="ct-line" key={t.id} to={pageUrl(t)}>
               <span>
                 <strong>
                   {t.example && "Example · "}
@@ -158,7 +159,7 @@ function Kickoff({ page, close }: { page: Page; close: () => void }) {
       <small>This updates the track’s shared page draft. Publishing the page also updates the event directory.</small>
       {error && (
         <p role="alert">
-          {error} <Link to={"/pages/" + page.id + "/edit"}>Open draft</Link>
+          {error} <Link to={pageUrl(page) + "/edit"}>Open draft</Link>
         </p>
       )}
       <div className="ct-bar">
@@ -205,7 +206,7 @@ function Roster({ page, event }: { page: Page; event: string }) {
   const existing = edit === "new" ? undefined : edit;
   const signup = async () => {
     if (!me) {
-      if (await identify()) go("/pages/" + page.id + "?join");
+      if (await identify()) go(pageUrl(page) + "?join");
       return;
     }
     correct(false);
@@ -306,7 +307,7 @@ function Roster({ page, event }: { page: Page; event: string }) {
             className="button small quiet"
             onClick={async () => {
               if (me) correct(true);
-              else if (await identify()) go("/pages/" + page.id + "?kickoff");
+              else if (await identify()) go(pageUrl(page) + "?kickoff");
             }}
           >
             {kickoff.when ? "Edit kickoff" : "Add kickoff"}

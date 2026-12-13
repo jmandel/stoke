@@ -20,6 +20,7 @@ async function check(browser, width) {
   const article = p.locator(".folio-article");
   const people = article.locator('aside a[href^="/people/"]');
   await people.first().waitFor();
+  await p.waitForURL(base+"/s/FHIRI");
   const ids = await people.evaluateAll(all => all.map(a => a.pathname.split("/").pop()));
   for (const id of ["cf-grahamegrieve","cat-gino-canessa","cf-jmandel","cat-lloyd-mckenzie","cat-corey-spears","cf-bvdh","cat-richard-ettema"])
     assert.ok(ids.includes(id), id);
@@ -41,9 +42,16 @@ async function check(browser, width) {
   await follow(people.filter({hasText:"Josh Mandel"}).first());
   await p.locator("h1", {hasText:"Josh Mandel"}).waitFor();
   await p.goBack({waitUntil:"domcontentloaded"});
-  const minutes = article.locator('td a[href="/pages/cf-40743678"]');
+  const minutes = article.locator('td a[href="/p/fhir-structured-data-capture-minutes/40743678"]');
   await follow(minutes.first());
   await p.locator("h1", {hasText:"FHIR Structured Data Capture Minutes"}).waitFor();
+  const current = base + "/p/fhir-structured-data-capture-minutes/40743678";
+  await p.waitForURL(current);
+  await p.goBack({waitUntil:"domcontentloaded"});
+  await people.first().waitFor();
+  await p.waitForURL(base+"/s/FHIRI");
+  await p.goto(base+"/p/previous-title/40743678?activity=history#section", {waitUntil:"domcontentloaded"});
+  await p.waitForURL(current+"?activity=history#section");
   assert.deepEqual(errors, []);
   console.log(width, "co-chairs, participant and minutes passed");
   await p.close();

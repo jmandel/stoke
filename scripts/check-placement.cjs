@@ -114,7 +114,7 @@ const prepared = JSON.parse(
     await editor.keyboard.insertText(" after move");
     await editor.getByRole("button", { name: "Review changes" }).click();
     await editor.getByRole("button", { name: "Publish", exact: true }).click();
-    await editor.waitForURL(origin + "/pages/" + a);
+    await editor.waitForURL(origin + "/p/*/" + a);
     const published = await api(ref(a));
     assert.equal(parent(published), ref(b));
     assert(JSON.stringify(published).includes("Unpublished addition after move"));
@@ -147,7 +147,7 @@ const prepared = JSON.parse(
     await dlg.getByLabel("Draft title").fill(title + " Copy");
     assert(await dlg.evaluate((d) => d.scrollWidth <= d.clientWidth));
     await dlg.getByRole("button", { name: "Create copy as draft" }).click();
-    await p.waitForURL(/\/pages\/[^/]+\/edit$/);
+    await p.waitForURL(/\/p\/[^/]+\/[^/]+\/edit$/);
     const copy = p.url().split("/").at(-2);
     assert(copy !== a);
     ids.push(copy);
@@ -302,12 +302,12 @@ const prepared = JSON.parse(
     await editor.keyboard.insertText(" after transfer");
     await editor.getByRole("button", { name: "Review changes" }).click();
     await editor.getByRole("button", { name: "Publish", exact: true }).click();
-    await editor.waitForURL(origin + "/pages/" + c);
+    await editor.waitForURL(origin + "/p/*/" + c);
     const saved = await api(ref(c));
     assert.equal(saved.subject.reference, "Group/cf-fmg");
     assert.equal(parent(saved), ref(a));
     assert(JSON.stringify(saved).includes("edit during archive after transfer"));
-    await editor.locator('.folio-article a[href="/pages/' + a + '"]').waitFor();
+    await editor.locator('.folio-article a[href$="/' + a + '"]').waitFor();
     console.log(
       "Cross-space transfer, stale review, scope checks, archives, pending children, drafts and history passed.",
     );

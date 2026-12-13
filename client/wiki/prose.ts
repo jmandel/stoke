@@ -1,3 +1,4 @@
+import {pageUrl} from "../../src/wiki/urls";
 import { splitRef, storedTarget, type PageLink } from "../../src/blocks/model";
 
 export const fragment = (title: string) =>
@@ -41,7 +42,7 @@ export function readingCopy(
             const id = target?.startsWith("Composition/") ? target.slice(12) : find(page);
             if (!id || !/^[-a-zA-Z0-9.]+$/.test(id)) return whole;
             return (
-              "[" + ref.replace(/[[\]\\]/g, "\\$&") + "](/pages/" + id + (section ? "#" + fragment(section) : "") + ")"
+              "[" + ref.replace(/[[\]\\]/g, "\\$&") + "](" + pageUrl({id,title:page}) + (section ? "#" + fragment(section) : "") + ")"
             );
           },
         );

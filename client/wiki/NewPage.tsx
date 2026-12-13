@@ -1,3 +1,4 @@
+import {pageUrl} from "../../src/wiki/urls";
 import { suggestedTitle } from "../../src/wiki/creation";
 import {useRoster,fetchRoster} from "./Membership";
 import {expectedRoll} from "../../src/wiki/membership";
@@ -129,7 +130,7 @@ export function NewPage({ query }: { query: URLSearchParams }) {
         throw e;
       });
       useWorkspace.getState().refresh();
-      go("/pages/" + page.id + "/edit", true);
+      go(pageUrl(page) + "/edit", true);
     } catch (e) {
       fail((e as Error).message);
     } finally {
@@ -302,14 +303,14 @@ export function NewPage({ query }: { query: URLSearchParams }) {
                 Minutes already exist on this date.
                 {same.map((r) => (
                   <p key={r.id}>
-                    <Link to={"/pages/" + r.id}>Open {r.title}</Link>
+                    <Link to={pageUrl(r)}>Open {r.title}</Link>
                   </p>
                 ))}
               </div>
             )}
             {!same.length && prior && (
               <small>
-                Includes the published version of <Link to={"/pages/" + prior.id}>{prior.title}</Link> for approval.
+                Includes the published version of <Link to={pageUrl(prior)}>{prior.title}</Link> for approval.
               </small>
             )}
             <label>

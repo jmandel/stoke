@@ -1,3 +1,4 @@
+import {pageUrl} from "../src/wiki/urls";
 import React,{useState,useEffect} from "react";
 import {CalendarDays,ArrowUpRight,ChevronRight,FilePenLine,History,Bookmark,Globe2,FileText,Inbox,Star,PanelsTopLeft,ClipboardCheck,SquareTerminal} from "lucide-react";
 import {activeViews, namedPath, filterSearch} from "../src/views";
@@ -9,7 +10,7 @@ import {IssueRows} from "./issues/Issues";
 import {AgentButton} from "./Agent";
 import {aboutTarget} from "../src/agent/targets";
 
-type Item={title:string;href:string;detail:string;at?:string};
+type Item={title:string;href:string;detail:string;address?:string;at?:string};
 function visits(me:string):Item[]{
   try{return JSON.parse(sessionStorage.getItem("recent."+me)||"[]")}catch{return []}
 }
@@ -20,9 +21,9 @@ export function useTrail(){
     const record=()=>{
       const heading=document.querySelector("main h1")?.textContent?.trim();
       const name=spaces.find(x=>"/s/"+x.key===path)?.name||heading;
-      if(!name||name==="Loading…"||href!==location.pathname+location.search)return false;
+      if(!name||name==="Loading…"||href!==useWorkspace.getState().href)return false;
       const detail=path.startsWith("/browse/")?path.slice(8):path.startsWith("/pages/")?"Page":path.startsWith("/s/")?"Space":"Issues";
-      const list=[{title:name,href,detail,at:new Date().toISOString()},...visits(me).filter(x=>x.href!==href)].slice(0,15);
+      const list=[{title:name,href,address:location.pathname+location.search,detail,at:new Date().toISOString()},...visits(me).filter(x=>x.href!==href)].slice(0,15);
       try{sessionStorage.setItem("recent."+me,JSON.stringify(list))}catch{}
       return true;
     };
@@ -34,7 +35,7 @@ export function useTrail(){
 const day=(date?:string)=>date?new Date(date).toLocaleDateString("en",{month:"short",day:"numeric"}):"";
 function Journal({title,items,icon}:{title:string;items:Item[];icon:React.ReactNode}){
   if(!items.length)return null;
-  return <section className="journal"><h2>{title}</h2>{items.map(item=><Link className="paper-row" key={item.href} to={item.href}>{icon}<span>{item.title}<small>{item.detail}</small></span>{item.at&&<time>{day(item.at)}</time>}</Link>)}</section>
+  return <section className="journal"><h2>{title}</h2>{items.map(item=><Link className="paper-row" key={item.href} to={item.address||item.href}>{icon}<span>{item.title}<small>{item.detail}</small></span>{item.at&&<time>{day(item.at)}</time>}</Link>)}</section>
 }
 function SpaceShortcut({name,code}:{name:string;code:string}){
   return <Link to={"/s/"+code} className="home-space"><SpaceMark code={code}/><span>{name}<small>{code}</small></span><ChevronRight size={15}/></Link>
@@ -52,13 +53,13 @@ export function Home(){
   const views:Record<string,string>={"Recent activity":"ORDER BY updated DESC",...(me?{"Assigned to me":"assignee = currentUser() AND done = false ORDER BY updated DESC","Reported by me":"reporter = currentUser() ORDER BY updated DESC"}:{})};
   useEffect(()=>{
     const ac=new AbortController(), signal=ac.signal;
-    read("Composition?type=wiki-page&status=amended,final&category:not=archived&_sort=-date&_count=9&_elements=id,title,subject,date",signal).then(b=>setRows((b.entry||[]).map(({resource:r}:any)=>({title:r.title,href:"/pages/"+r.id,detail:spaces.find(s=>r.subject?.reference==="Group/"+s.id)?.name||"Page",at:r.date})))).catch(()=>{});
+    read("Composition?type=wiki-page&status=amended,final&category:not=archived&_sort=-date&_count=9&_elements=id,title,subject,date",signal).then(b=>setRows((b.entry||[]).map(({resource:r}:any)=>({title:r.title,href:pageUrl(r),detail:spaces.find(s=>r.subject?.reference==="Group/"+s.id)?.name||"Page",at:r.date})))).catch(()=>{});
     if(!me)return ()=>ac.abort();
     read("Composition?status=preliminary&author=Practitioner/"+me+"&_sort=-_lastUpdated&_count=80&_elements=title,meta,extension",signal).then(b=>{
       const items=new Map<string,Item>();
       for(const {resource:r} of b.entry||[]){
         const id=r.extension?.find((x:any)=>x.url===EXT_PAGE.draftOf)?.valueReference?.reference?.split("/")[1]||r.id;
-        if(!items.has(id))items.set(id,{title:r.title||"Untitled",at:r.meta.lastUpdated,href:"/pages/"+id+"/edit",detail:"Shared draft"});
+        if(!items.has(id))items.set(id,{title:r.title||"Untitled",at:r.meta.lastUpdated,href:pageUrl({id,title:r.title})+"/edit",detail:"Shared draft"});
       }
       setDrafts([...items.values()]);
     }).catch(()=>{});

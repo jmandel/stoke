@@ -1,3 +1,4 @@
+import {pageRoute} from "../src/wiki/urls";
 import React from "react";
 import { create } from "zustand";
 import { all,read,write,ApiError } from "./api";
@@ -15,7 +16,10 @@ interface State{
 
   pins:string[]; collapsed:boolean;
 }
-const route=()=>({path:location.pathname,href:location.pathname+location.search});
+const route=()=>{
+  const path=pageRoute(location.pathname);
+  return {path,href:path+location.search};
+};
 export const useWorkspace=create<State>((set,get)=>({
   ...route(), me:localStorage.getItem("stoke.person")||"", spaces:[],users:new Map(),trackers:[],workflows:[],fieldSets:[],
   activeSpace:"",focusSpace:activeSpace=>{if(get().activeSpace!==activeSpace)set({activeSpace})},pins:[],collapsed:false,

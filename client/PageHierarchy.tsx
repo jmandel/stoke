@@ -1,3 +1,4 @@
+import {pageUrl} from "../src/wiki/urls";
 import { TreeTail, TREE_BATCH } from "./TreeTail";
 import React, { useState } from "react";
 import { ChevronRight, ChevronDown, FileText, Home } from "lucide-react";
@@ -5,7 +6,7 @@ import { Link } from "./workspace";
 import type { Tree } from "./tree";
 
 // Render only visible branches. Keep sibling order from the FHIR outline.
-export function PageHierarchy({ tree, space }: { tree: Tree; space: string }) {
+export function PageHierarchy({ tree, space, spaceKey }: { tree: Tree; space: string; spaceKey:string }) {
   const key = "directory." + space;
   const [limit, reveal] = useState(TREE_BATCH);
   const [expanded, expand] = useState<Set<string>>(() => {
@@ -51,7 +52,7 @@ export function PageHierarchy({ tree, space }: { tree: Tree; space: string }) {
                     <FileText size={15} />
                   </span>
                 )}
-                <Link to={"/pages/" + row.id}>
+                <Link to={row.home ? "/s/"+spaceKey : pageUrl(row)}>
                   {row.home && <Home size={15} />}
                   <span>{row.title}</span>
                   {count > 0 && <small title={count + " child pages"}>{count}</small>}

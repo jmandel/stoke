@@ -30,7 +30,7 @@ async function remove(path) {
   async function publish() {
     await button("Review changes").click();
     await button("Publish").click();
-    await p.waitForURL(origin + "/pages/" + id);
+    await p.waitForURL(origin + "/p/*/" + id);
     await p.locator(".ct-panel").waitFor();
   }
   try {
@@ -39,8 +39,8 @@ async function remove(path) {
     await p.getByText("New track page", { exact: true }).click();
     await p.getByPlaceholder("Give the page a name").fill(title);
     await button("Create draft").click();
-    await p.waitForURL(/\/pages\/[a-f0-9-]{36}\/edit/);
-    id = new URL(p.url()).pathname.split("/")[2];
+    await p.waitForURL(/\/p\/[^/]+\/[a-f0-9-]{36}\/edit/);
+    id = new URL(p.url()).pathname.split("/")[3];
     await publish();
     console.log("Track published from event template");
     for (const system of ["A", "B"]) {
@@ -72,7 +72,7 @@ async function remove(path) {
     await p.locator(".ct-kick input[type=date]").fill("2026-05-12");
     await p.getByLabel("Time and zone").fill("11:00 UTC");
     await button("Save to draft and review").click();
-    await p.waitForURL(origin + "/pages/" + id + "/edit");
+    await p.waitForURL(origin + "/p/*/" + id + "/edit");
     await button("Source").click();
     await p.locator(".cm-content").first().click();
     await p.keyboard.press("Control+End");

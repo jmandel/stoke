@@ -1,3 +1,5 @@
+import {usePageAddress} from "./usePageAddress";
+import {pageUrl} from "../../src/wiki/urls";
 import { archiveRoot } from "../../src/wiki/archive";
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
@@ -105,7 +107,8 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
   const [discard, ask] = useState(false);
   const [old, setOld] = useState<Page>();
   const [summary, describe] = useState("");
-  const permalink = "/pages/" + s.page.id;
+  usePageAddress(s.page, undefined, true);
+  const permalink = pageUrl(s.page);
   const [base] = useState(() => ({ title: s.title, markdown: s.text.toString() }));
   const [title, setTitle] = useState(base.title);
   const [peers, people] = useState("");

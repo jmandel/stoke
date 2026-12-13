@@ -76,7 +76,7 @@ function response(q) {
     await p.locator(".wgm-panel").getByText("Live attendance").waitFor();
     await button("Review changes").click();
     await button("Publish").click();
-    await p.waitForURL((url) => /^\/pages\/minutes-[^/]+$/.test(url.pathname));
+    await p.waitForURL((url) => /^\/p\/[^/]+\/minutes-[^/]+$/.test(url.pathname));
     const link = p.getByText("View or update attendance →");
     await link.waitFor();
     const minutes = p.url();
@@ -299,7 +299,7 @@ function response(q) {
       await matrix.waitFor();
       await button("Review changes").click();
       await button("Publish").click();
-      await p.waitForURL(/\/pages\/[^/]+$/);
+      await p.waitForURL(/\/p\/[^/]+\/[^/]+$/);
       await p.reload();
       await matrix.waitFor();
       assert.equal(await matrix.locator("td[data-mark=partial]").count(), 1);

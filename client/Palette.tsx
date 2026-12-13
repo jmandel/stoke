@@ -1,3 +1,4 @@
+import {pageUrl} from "../src/wiki/urls";
 import {simulationHost, simulationNotice} from "../src/simulation";
 import {findPath} from "./discovery";
 import {archiveRoot} from "../src/wiki/archive";
@@ -38,7 +39,7 @@ async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,
   if(space){
     const matches=currentOutline(space.id)?.search(term)??[];
     for(const row of matches.slice(0,24)){
-      hits.push({...item(row.title,"/pages/"+row.id,space.key,<FileText/>),date:row.date,local:true});
+      hits.push({...item(row.title,pageUrl(row),space.key,<FileText/>),date:row.date,local:true});
     }
   }
   let people=0;
@@ -80,7 +81,7 @@ async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,
   const addPage=(p:any)=>{
     const code=spaces.find(x=>"Group/"+x.id===p.subject?.reference)?.key;
     const byMe=p.author?.some(mine)||p.attester?.some((a:any)=>mine(a.party));
-    hits.push({...item(p.title,"/pages/"+p.id,code||"Page",<FileText/>),local:!!code&&code===here,date:p.date,mine:byMe});
+    hits.push({...item(p.title,pageUrl(p),code||"Page",<FileText/>),local:!!code&&code===here,date:p.date,mine:byMe});
   };
   issues.forEach(addIssue);
   pages.forEach(addPage);
@@ -97,7 +98,7 @@ async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,
   for(const c of comments.filter((r:any)=>r.resourceType==="Communication")){
     const ref=c.partOf?.[0]?.reference;
     const target=comments.find((r:any)=>r.resourceType+"/"+r.id===ref);
-    const url=target?.resourceType==="Composition"&&!archiveRoot(target)?"/pages/"+ref.slice(12):target?.resourceType==="Task"?"/browse/"+taskToIssue(target).key:"";
+    const url=target?.resourceType==="Composition"&&!archiveRoot(target)?pageUrl(target):target?.resourceType==="Task"?"/browse/"+taskToIssue(target).key:"";
     if(url)hits.push(item(c.payload?.[0]?.contentString?.slice(0,105)||"Comment",url+(target?.resourceType==="Composition"?"?comment=":"#")+c.id,"Comment",<FileText/>));
   }
   return sorted();

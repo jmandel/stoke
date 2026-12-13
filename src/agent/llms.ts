@@ -163,7 +163,7 @@ export async function llmsFull(ctx: LlmsContext, only?: string): Promise<string>
   const [rules, conf, cat] = await Promise.all([proxyRules(), conformance(ctx), connectathonPages(ctx)]);
   const sections: Record<LlmsSection, string> = {
     overview: `Stoke is a workspace on an unmodified HAPI FHIR R4 server: issues (one list everywhere, scoped by tracker, space or person), comments, history, links, query search, forms with responses, and Connectathon event and track pages. There is no application database: the browser reads and writes FHIR through a proxy at ${f}, and so can you.
-- The site: ${o} (issue pages are ${o}/browse/<KEY-n>, forms ${o}/forms/<Questionnaire id>, responses ${o}/responses/<id>, wiki pages ${o}/pages/<Composition id>, spaces ${o}/s/<KEY>)
+- The site: ${o} (issue pages are ${o}/browse/<KEY-n>, forms ${o}/forms/<Questionnaire id>, responses ${o}/responses/<id>, wiki pages ${o}/p/<title-slug>/<id> (cf-123 appears as 123, native numeric ids use ~123, legacy ${o}/pages/<Composition id> links still work), spaces ${o}/s/<KEY>)
 - The FHIR page: ${o}/fhir?q=<FHIR query> shows any read.
 - How it works: ${o}/about`,
 

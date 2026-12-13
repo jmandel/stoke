@@ -1,3 +1,4 @@
+import {pageUrl} from "../../src/wiki/urls";
 import {isLegacyWiki} from "../../src/port/legacyWiki";
 import { WorkflowImpact } from "./WorkflowImpact";
 import {Publication,useDeadline} from "./Publication";
@@ -747,7 +748,7 @@ function Reference({ type, id }: { type: string; id: string }) {
   if (value.resourceType !== "Task")
     return (
       <p>
-        {type} · <Link to={"/pages/" + value.id}>{value.title || id}</Link>
+        {type} · <Link to={pageUrl(value)}>{value.title || id}</Link>
       </p>
     );
   const i = taskToIssue(value);

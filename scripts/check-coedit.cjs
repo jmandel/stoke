@@ -153,7 +153,7 @@ async function type(p, key, text) {
     for (const peer of [a, b]) await peer.locator(".wr-grid table").nth(2).waitFor({ timeout: 5000 });
     await a.getByRole("button", { name: "Review changes" }).click();
     await a.getByRole("button", { name: "Publish", exact: true }).click();
-    await a.waitForURL(origin + "/pages/" + id);
+    await a.waitForURL(origin + "/p/*/" + id);
     const saved = JSON.stringify(await api(ref));
     const published = execFileSync(
       "bun",
@@ -180,7 +180,7 @@ async function type(p, key, text) {
       frozen,
     );
     await a.getByRole("link", { name: "See table 1 below" }).click({ timeout: 3000 });
-    await a.waitForURL(origin + "/pages/" + id + "#stoke-table-1", { timeout: 3000 });
+    await a.waitForURL(origin + "/p/*/" + id + "#stoke-table-1", { timeout: 3000 });
     assert.equal(await a.locator(":target").textContent(), "Table 1 — Review · Results");
     await a.goto(url);
     await a.locator(".wr-grid table").nth(2).waitFor({ timeout: 6000 });

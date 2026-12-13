@@ -18,7 +18,7 @@ const origin = "http://127.0.0.1:" + (process.argv.includes("--demo") ? "8798" :
     for (const width of [390, 320, 841, 1366]) {
       await p.setViewportSize({ width, height: 800 });
       await p.goto(origin + "/s/FHIRI");
-      await p.waitForURL("**/pages/cf-40743450");
+      await p.waitForURL("**/s/FHIRI");
       await p.locator('[aria-label="Move, copy or archive page"]').click();
       const modal = p.locator(".organize");
       for (const action of ["Move branch", "Copy page", "Archive"]) {
@@ -76,7 +76,7 @@ const origin = "http://127.0.0.1:" + (process.argv.includes("--demo") ? "8798" :
       await p.goBack();
       await p.waitForURL("**/s/FHIRI/pages");
       await p.goBack();
-      await p.waitForURL("**/pages/cf-40743450");
+      await p.waitForURL("**/s/FHIRI");
       console.log(width, "root, move/copy/archive, navigation, directory, templates, Back passed");
     }
   } finally {

@@ -1,3 +1,4 @@
+import {pageUrl} from "../src/wiki/urls";
 import { useEffect, useState } from "react";
 import { FileText } from "lucide-react";
 import { onNotice, watchKind } from "../src/live/client";
@@ -29,7 +30,7 @@ async function mentions(me: string, kind: "comment" | "page", limit: number, sig
     for (const { resource: r, search } of bundle.entry ?? []) {
       if (!r || search?.mode === "include") continue;
       if (kind === "page" && r.resourceType === "Composition") {
-        rows.push({ id: r.id, to: "/pages/" + r.id, title: r.title, at: r.meta.lastUpdated });
+        rows.push({ id: r.id, to: pageUrl(r), title: r.title, at: r.meta.lastUpdated });
       } else if (
         kind === "comment" &&
         r.resourceType === "Communication" &&
@@ -40,7 +41,7 @@ async function mentions(me: string, kind: "comment" | "page", limit: number, sig
         if (!target) continue;
         const task = target.resourceType === "Task" ? taskToIssue(target) : null;
         if (!task && (!isPageResource(target) || target.status === "preliminary")) continue;
-        const base = task ? "/browse/" + task.key : "/pages/" + target.id;
+        const base = task ? "/browse/" + task.key : pageUrl(target);
         rows.push({
           id: r.id,
           to: base + "?comment=" + r.id,

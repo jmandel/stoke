@@ -1,3 +1,4 @@
+import {pageUrl} from "../../src/wiki/urls";
 import { MentionInput } from "../MentionInput";
 import { peopleIndex } from "../mentionHandles";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
@@ -285,7 +286,7 @@ export function Discussion({ page, comments, refresh, article, active, show, his
             type="button"
             className="icon-button"
             onClick={() =>
-              navigator.clipboard.writeText(location.origin + "/pages/" + page.id + "?comment=" + c.id).then(
+              navigator.clipboard.writeText(location.origin + pageUrl(page) + "?comment=" + c.id).then(
                 () => notify("Comment link copied"),
                 () => notify("Could not copy the link", "error"),
               )
@@ -386,7 +387,7 @@ export function Discussion({ page, comments, refresh, article, active, show, his
       {historical && (
         <p className="muted">
           Current discussion shown against version {page.versionId}.{" "}
-          <Link to={"/pages/" + page.id + (focus ? "?comment=" + focus : "?activity=comments")}>
+          <Link to={pageUrl(page) + (focus ? "?comment=" + focus : "?activity=comments")}>
             Return to current page
           </Link>
         </p>
@@ -440,7 +441,7 @@ export function Discussion({ page, comments, refresh, article, active, show, his
                     {!ranges.has(root.id) && (virtual ? "Outside visible text · " : "Unplaced · ")}
                     {q.version.startsWith(target + "/_history/") ? (
                       <Link
-                        to={"/pages/" + page.id + "?version=" + q.version.split("/").at(-1) + "&comment=" + root.id}
+                        to={pageUrl(page) + "?version=" + q.version.split("/").at(-1) + "&comment=" + root.id}
                       >
                         Original version {q.version.split("/").at(-1)}
                       </Link>

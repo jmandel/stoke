@@ -1,3 +1,4 @@
+import {pageUrl} from "../src/wiki/urls";
 import React, { useEffect, useState } from "react";
 import { Link, identify, useWorkspace } from "./workspace";
 import { all } from "./api";
@@ -108,7 +109,7 @@ function Assignments({ me }: { me: string }) {
           ) : items.length ? (
             items.map((a) => (
               <p key={a.page.id + a.id}>
-                <Link to={"/pages/" + a.page.id}>{a.text}</Link>{" "}
+                <Link to={pageUrl(a.page)}>{a.text}</Link>{" "}
                 <small>
                   {a.page.title} {a.due}
                 </small>
