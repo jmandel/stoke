@@ -80,6 +80,12 @@ async function check(browser, width) {
     await page.locator(".an-results").waitFor();
     await page.getByRole("columnheader", { name: "scenario" }).waitFor();
     await checkWidth();
+    for (const [report, column] of [["page_history","confirmed"],["page_editing","repeat_edits"]]) {
+      await at("/analytics?report="+report);
+      await page.getByRole("columnheader", {name:column, exact:true}).waitFor();
+      assert.equal(await page.locator(".an-main .an-sim").count(), 0);
+      await checkWidth();
+    }
     assert.deepEqual(errors, []);
     console.log(width, "analytics passed,", count, "issues");
   } finally {
