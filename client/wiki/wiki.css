@@ -510,3 +510,14 @@
 @media (pointer:coarse), (max-width:670px) {
   .folio-canvas .wr-cell-line input[type=checkbox] {width:22px;height:22px;margin:10px;flex:none}
 }
+.source-options{max-height:32vh;overflow:auto;margin-top:8px}
+.source-options button{display:flex;align-items:baseline;gap:10px;text-align:left;color:var(--ink);font:inherit;padding:8px 4px;border:0;border-top:1px solid var(--line);width:100%;background:none;cursor:pointer}
+.source-options button:hover{background:var(--paper)}
+.source-options b{color:var(--accent);min-width:3em}
+.source-options small{display:block;color:var(--muted)}
+.source-revisions>.button{margin-top:8px}
+.folio-pop[open]:has(.revision-controls){width:min(930px,96vw);height:90dvh;display:flex;flex-direction:column;overflow:hidden}
+.revision-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:0 16px}
+.revision-controls select{min-width:0}
+.revision-reading{overflow:auto;overscroll-behavior:contain;flex:1;min-height:0;border-top:1px solid var(--line);padding:12px 4px;overflow-wrap:anywhere}
+.revision-reading .redline{white-space:pre-wrap}

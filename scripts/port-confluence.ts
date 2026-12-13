@@ -1,3 +1,4 @@
+import { revisionDocuments } from "./source-revisions";
 import { pageDownload } from "../src/port/pageDownload";
 import { imageResolver } from "../src/port/pageImage";
 import { account } from "../src/port/importIdentity";
@@ -59,8 +60,11 @@ const BASE = (args.find((a, i) => !a.startsWith("--") && !["--raw-db", "--export
 const refreshRolls = args.includes("--refresh-attendance");
 const refreshActions = args.includes("--refresh-action-reports");
 const refreshLinks = args.includes("--refresh-template-links");
-const scoped = refreshActions || refreshRolls || refreshLinks;
-if (scoped && (args.includes("--overwrite-edits") || [refreshActions,refreshRolls,refreshLinks].filter(Boolean).length > 1 || args.includes("--polls-only") || args.includes("--comments-only"))) throw Error("Run one scoped refresh at a time without --overwrite-edits");
+const historyOnly = args.includes("--history-only");
+if (process.env.STOKE_HISTORY_DB && process.env.STOKE_SPACES !== "public") throw Error("Source history requires the reviewed STOKE_SPACES=public port");
+if (historyOnly && !process.env.STOKE_HISTORY_DB) throw Error("Set STOKE_HISTORY_DB for --history-only");
+const scoped = historyOnly || refreshActions || refreshRolls || refreshLinks;
+if (scoped && (args.includes("--overwrite-edits") || [historyOnly,refreshActions,refreshRolls,refreshLinks].filter(Boolean).length > 1 || args.includes("--polls-only") || args.includes("--comments-only"))) throw Error("Run one scoped refresh at a time without --overwrite-edits");
 const POLLS_ONLY = args.includes("--polls-only");
 const QUARTERS_ONLY = args.includes("--quarters-only");
 const FORMS_ONLY = POLLS_ONLY || QUARTERS_ONLY;
@@ -104,7 +108,7 @@ import {withheldPages} from "./public-spaces";
 const readRestricted = (p:any) => (process.env.STOKE_SPACES === "public" && withheldPages.has(String(p?.id))) || sourceRestricted(p);
 const exportedById = new Map(exportedPages.map((p) => [p.id, p]));
 const unknown = exportedPages.filter((p) => readRestricted(p) === undefined || (p.ancestors ?? []).some((a: any) => readRestricted(a) === undefined && readRestricted(exportedById.get(a.id)) === undefined));
-if (unknown.length && !args.includes("--dry-run")) {
+if (unknown.length && (process.env.STOKE_HISTORY_DB || !args.includes("--dry-run"))) {
   console.error(`${unknown.length} of ${exportedPages.length} pages (or their ancestors) carry no read-restriction information; re-export with restrictions.read expanded (pages and ancestors). Nothing written.`);
   process.exit(2);
 }
@@ -118,6 +122,7 @@ const cSpaces: Record<string, any> = existsSync(join(EXPORT, "spaces.json")) ? l
 const cUsers = new Map<string, any>(readDir("users").map((f) => { const u = load(`users/${f}`); return [u.userKey ?? f.replace(/\.json$/, ""), u]; }));
 const cComments = new Map<string, any[]>(readDir("comments").filter((f) => !restrictedIds.has(f.replace(/\.json$/, ""))).map((f) => [f.replace(/\.json$/, ""), load(`comments/${f}`)]));
 const cTemplates: { space: string; t: any }[] = readDir("templates").flatMap((f) => (load(`templates/${f}`) as any[]).map((t) => ({ space: f.replace(/\.json$/, ""), t })));
+let sourceVersions = 0;
 const downloads = new Map<string, {entry:any; attachment:any; url:string}>();
 if (process.env.STOKE_DOWNLOAD_INDEX) {
   const owners = new Map(cPages.map(page => [String(page.id), page]));
@@ -309,7 +314,7 @@ const downloadUrl = (a: any) => `${CONFLUENCE}${(a._links?.download ?? "").repla
 // their JQL: --jira-filters <file.json> maps filter id -> JQL (fetched from Jira with the export).
 const trackers = joinTrackers(await searchAll(TRACKERS_QUERY)).trackers;
 const mirroredKeys = new Set<string>();
-for (const t of FORMS_ONLY || (scoped && !refreshLinks) ? [] : trackers.filter((x) => x.source)) {
+for (const t of FORMS_ONLY || (scoped && !refreshLinks && !historyOnly) ? [] : trackers.filter((x) => x.source)) {
   for (const task of await searchAll(`Task?tracker=Basic/${t.id}&_count=1000&_elements=identifier`)) {
     const k = task.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value;
     if (k) mirroredKeys.add(k);
@@ -369,7 +374,7 @@ const pageOrder = (p: any) => {
 // For this scoped upgrade re-render the source both ways so unrelated changes
 // to stored content never get folded into a template-link refresh.
 const priorSections = new Map<string, any[]>();
-for (const p of FORMS_ONLY || refreshRolls ? [] : cPages) {
+for (const p of FORMS_ONLY || refreshRolls || historyOnly ? [] : cPages) {
   if (refreshLinks && !p.body?.storage?.value?.includes("create-from-template")) continue;
   if (refreshActions && !p.body?.storage?.value?.includes("tasks-report-macro")) continue;
   const out = convertStorage(p.body?.storage?.value ?? "", contextFor(p));
@@ -637,6 +642,27 @@ async function write(pending: Pending[], size = 50) {
 
 // People and spaces first; then pages parents-first (links to pages not written yet are added in a
 // second pass); then images, comments.
+async function writeRevisions(pages: any[]) {
+  if (!process.env.STOKE_HISTORY_DB) return;
+  const revisions = [];
+  for (const version of revisionDocuments(process.env.STOKE_HISTORY_DB,pages,contextFor)) {
+    sourceVersions++;
+    revisions.push(version);
+    if (revisions.length === 20) await write(await plan(revisions.splice(0)));
+  }
+  await write(await plan(revisions));
+}
+if (historyOnly) {
+  const live = new Map(serverPages.map(c => [c.id, c]));
+  const eligible = cPages.filter(p => {
+    const c = live.get("cf-" + p.id);
+    return c?.subject?.reference === "Group/" + groupId(p.space.key) &&
+      importSourceOf(c)?.pageId === String(p.id) && !archiveRoot(c);
+  });
+  await writeRevisions(eligible);
+  console.log("Source versions", sourceVersions, tally.DocumentReference);
+  process.exit(0);
+}
 if(refreshRolls){
   const ids=new Set(cPages.filter(p=>p.space.key==="FMG"&&/quorum/i.test(p.body?.storage?.value??"")).map(p=>"cf-"+p.id));
   const pages=serverPages.filter(c=>ids.has(c.id)&&c.subject?.reference==="Group/cf-fmg"&&importSourceOf(c)?.pageId===c.id.slice(3));
@@ -706,6 +732,7 @@ for (const {entry,attachment} of downloads.values()) {
   if (!file) throw Error("File changed during import");
   await write(await plan([file.binary,file.document]));
 }
+await writeRevisions(cPages);
 await write(await plan(avatarBins), 10);
 }
 // Parents precede replies even when a transaction boundary splits a discussion.
@@ -724,7 +751,7 @@ for (const r of reports) for (const n of r.notes) {
 const gradeShare = Object.fromEntries(GRADES.map((g) => [g, reports.filter((r) => r.grade === g).length]));
 const report = {
   imported: IMPORTED, base: BASE, dryRun: DRY, commentsOnly:COMMENTS_ONLY, markers, seconds: Math.round((Date.now() - t0) / 1000),
-  pages: reports.length, templates: templateReports.length, comments: comms.length, images: imageCount, downloads: downloads.size, people: people.size,
+  pages: reports.length, templates: templateReports.length, comments: comms.length, images: imageCount, downloads: downloads.size, sourceVersions, people: people.size,
   reusedPeople: [...personIdByKey.values()].filter((p) => !p.id.startsWith("cf-")).map((p) => p.id),
   spaces: Object.fromEntries([...stokeKey]),
   pageGrades: gradeShare,

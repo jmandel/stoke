@@ -123,7 +123,7 @@ export function conversion(report: any) {
     throw Error("Jira table totals disagree");
   return {
     ...counts(["pages", "templates", "comments", "images"], report),
-    ...counts(["downloads"], {downloads:report.downloads ?? 0}),
+    ...counts(["downloads","sourceVersions"], {downloads:report.downloads ?? 0,sourceVersions:report.sourceVersions ?? 0}),
     pageGrades: counts(["exact", "approximate", "lossy", "dropped"], report.pageGrades),
     tables,
     queryGaps: queryGaps(report, tables.untranslated),

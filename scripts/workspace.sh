@@ -84,6 +84,10 @@ case "${1:-}" in
     unset GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET STOKE_IMPORT_SECRET
     exec bun server.ts ;;
   seed|refresh|reseed)
+    if [[ -n "${STOKE_HISTORY_DB:-}" ]]; then
+      [[ "${STOKE_SPACES:-}" == public && -s "$STOKE_HISTORY_DB" ]] || { echo "History needs STOKE_SPACES=public and a readable archive" >&2; exit 1; }
+      sqlite3 -readonly "$STOKE_HISTORY_DB" 'SELECT page,version,status,data FROM revisions LIMIT 0' >/dev/null
+    fi
     filters="${STOKE_JIRA_FILTERS:-$data/jira/jira.db.filters.json}"
     for file in "$data"/jira/jira.db "$filters" "$data"/confluence/data.db "$data"/../confluence/export-port.ts "$event"/{tracks,event,templates}.json; do
       [[ -r "$file" && -s "$file" ]] || { echo "Missing source file $file" >&2; exit 1; }
@@ -110,7 +114,7 @@ case "${1:-}" in
     bun scripts/migrate-workflows.ts "$hapi"
     bun scripts/conformance.ts "$hapi" --workflows-only
     bun scripts/import-connectathon.ts "$hapi" --data "$event" --layout-dir="$out/port/pages"
-    bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$filters" --report "$out/pages.json"
+    STOKE_HISTORY_DB="" bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$filters" --report "$out/pages.json"
     bun scripts/mirror-jira.ts "$hapi" --db "$data/jira/jira.db" --projects FHIR,HTA,UP,PSS --mode bulk
     bun scripts/link-pss.ts "$data/jira/jira.db"
     bun scripts/import-jira-events.ts --apply

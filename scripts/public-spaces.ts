@@ -5,6 +5,7 @@ import { Database } from "bun:sqlite";
 const workingGroups = "Ant ARD ATT BRR CBCP CDS CGP CGW CIC CIMI CONF CQIWC EC EHR EST FHIRI FM HCD HSS IMIN INM ITS LHS MH MnM OO PA PC PE PHAR PHWG PS PUB SD SEC SOA VOC".split(" ");
 const productFamilies = "CDA CPF FHIR FMG TA TSMG V2MG VPF".split(" ");
 const approved = new Set([...workingGroups,...productFamilies]);
+export const approvedSpace = (key:string) => approved.has(key);
 
 // export-port reconstructs empty restriction arrays from this filtered snapshot.
 // Refuse unexpected content before writing a single page to the staging store.

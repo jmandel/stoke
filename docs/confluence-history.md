@@ -8,7 +8,7 @@ The first run intersects the actual public Stoke inventory with the reviewed rel
 
 ## Reproduce or resume privately
 
-Use the same community snapshot that seeded Stoke. Keep the output outside the repository and web root. The browser must already be signed in to Confluence at its local debugging endpoint. The reader uses a dedicated tab, no cookie export, and only GET requests. It needs Node 24 or later with playwright-core available. The inventory command needs the DuckDB CLI and uses the public pages Parquet file.
+Use the same community snapshot that seeded Stoke. Keep the output outside the repository and web root. The browser must already be signed in to Confluence at its local debugging endpoint. The reader uses a dedicated tab, no cookie export, and only GET requests. It needs Node 24 or later with playwright-core available. The archive inventory uses all active global spaces in the filtered community export. Board, excluded pages and their descendants stay out. Approved demo spaces take priority.
 
 ```sh
 set -eu
@@ -16,11 +16,7 @@ umask 077
 work="$HOME/hobby/.agent-scratch/stoke-history"
 mkdir -p "$work"
 snapshot="$HOME/hobby/fhir-community-search/exports/confluence/data.db"
-origin=https://stoke.exe.xyz
-path=$(curl -fsS "$origin/analytics/catalog.json" | jq -er '.views[] | select(.name=="pages") | .parquet')
-curl -fsS "$origin$path" -o "$work/pages.parquet"
-duckdb -list -noheader -c "SELECT substr(id,4) FROM '$work/pages.parquet' WHERE regexp_full_match(id,'cf-[0-9]+')" >"$work/pageids"
-bun scripts/history-scope.ts "$snapshot" "$work/pageids" >"$work/pages.json"
+bun scripts/history-scope.ts "$snapshot" --archive >"$work/pages.json"
 node scripts/export-page-history.cjs "$work/pages.json" "$work/private.db"
 ```
 
@@ -28,14 +24,25 @@ To resume, repeat only the final command with the same files. Check progress wit
 
 ## Publication boundary
 
-Even a public page can have old text that someone removed for privacy. This archive stays private. The public demo, its FHIR history, and Parquet snapshots have no dependency on it. Before importing any revision, recheck eligibility, run the conversion and redaction pipeline for that revision, review the output and preserve the source version separately from the HAPI version. Replace inferred events for recovered revisions to avoid double counting. A missing version is a gap and has no reconstructible diff.
+Keep the raw archive on the import host. A demo seed with `STOKE_HISTORY_DB` reads only versions belonging to eligible current pages in the reviewed port. The current page and its ancestors must pass the normal read checks. The source ID, version and space must match. This applies the current public decision to older versions when historical permissions are unavailable. Removed text may become visible again.
+
+The public converter masks password, passcode, client secret and API key values in recognized fields and links. Email-based account names get stable aliases. Ordinary contact text survives. These rules run before encoding historical Markdown. They cannot identify arbitrary confidential prose.
+
+To add recovered history to existing pages without editing live pages or drafts, set `port` to the reviewed Confluence port directory and run
+
+```sh
+STOKE_SPACES=public STOKE_HISTORY_DB="$work/private.db" \
+  bun scripts/port-confluence.ts http://127.0.0.1:8196/fhir --history-only --export "$port"
+```
+
+Supply the same `--jira-filters` file and reviewed attachment indexes as the original port for consistent links. The importer stores the converted original and its recovered predecessors as superseded DocumentReferences. Open History on the page to read or compare them. Comparisons span the two chosen versions, even across gaps. Historical attachments may resolve to current files. Source ordinals remain separate from Stoke edits in Composition history.
 
 ## Load verified metadata
 
-Keep the same manifest order and snapshot throughout a run. The first command reads the private archive locally. Only the resulting four fields (page ID, version number, state and timestamp) may be transferred to the demo importer. Never transfer the archive itself.
+Keep the same manifest order and snapshot throughout a run. The first command reads the private archive locally. For analytics use a separate manifest filtered to the demo. Run `bun scripts/history-scope.ts "$snapshot" "$work/pageids" >"$work/demo.json"` with one numeric Confluence ID per line, then use that manifest below. This index carries page ID, version number, state and timestamp. Never transfer the archive itself.
 
 ```sh
-node scripts/revision-index.cjs "$work/pages.json" "$snapshot" "$work/private.db" > "$work/index.json"
+node scripts/revision-index.cjs "$work/demo.json" "$snapshot" "$work/private.db" > "$work/index.json"
 bun scripts/load-revision-index.ts < "$work/index.json"
 ```
 
@@ -44,8 +51,6 @@ Run the loader on the matching demo host. It defaults to the local demo. Set ANA
 ## Measure what is missing
 
 Run `bun scripts/history-coverage.ts "$work/pages.json" "$work/private.db"` while the reader runs. It reads a consistent SQLite snapshot and reports aggregate counts. Earlier versions exclude the current page. Pending versions have no recorded outcome. Only pages where every earlier ordinal was attempted enter the page classifications.
-
-On December 13, among the first 1,235 completely checked multi-version pages, 793 had every earlier version, 425 had no accessible earlier versions, and 17 lacked only the earliest block of revisions. None had a 404 after an accessible historical version. The reader prioritizes certain spaces and edit dates, so extrapolating this sample to the entire wiki would be unreliable.
 
 For an administrator comparison, select a page in each affected category and compare its version ordinals with a preserved backup, checking migration dates and configured retention. A prefix pattern alone cannot tell us why revisions are inaccessible. Keep any recovered bodies in the private staging area and apply the same public inventory checks before extracting metadata.
 

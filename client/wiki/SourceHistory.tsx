@@ -1,10 +1,164 @@
 import React, { useEffect, useState } from "react";
+import { read } from "../api";
+import { Markdown } from "../Markdown";
+import { Redline } from "../Redline";
+import { Overlay } from "./Overlay";
+import { scanAll } from "../../src/scan";
+
+type Revision = { id: string; n: number; date: string; by?: string; title: string };
+const date = (s: string) =>
+  new Date(s).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+async function fetchText(r: Revision, page: string, signal: AbortSignal) {
+  const doc = await read("DocumentReference/" + r.id, signal);
+  const file = doc.content?.[0]?.attachment;
+  if (
+    doc.id !== r.id ||
+    doc.status !== "superseded" ||
+    doc.context?.related?.[0]?.reference !== "Composition/" + page ||
+    file?.contentType !== "text/markdown" ||
+    !file.data
+  )
+    throw Error("Unavailable revision");
+  return new TextDecoder().decode(Uint8Array.from(atob(file.data), (c) => c.charCodeAt(0)));
+}
+
+function Body({ page, version, older }: { page: string; version: Revision; older?: Revision }) {
+  const [content, set] = useState<string[] | null>();
+  useEffect(() => {
+    const ctrl = new AbortController();
+    Promise.all([version, ...(older ? [older] : [])].map((r) => fetchText(r, page, ctrl.signal))).then(
+      (value) => {
+        if (!ctrl.signal.aborted) set(value);
+      },
+      () => {
+        if (!ctrl.signal.aborted) set(null);
+      }
+    );
+    return () => ctrl.abort();
+  }, [page, version, older]);
+  if (content === undefined) return <p role="status">Opening version {version.n}…</p>;
+  if (content === null) return <p role="alert">This revision could not be opened. Try another version.</p>;
+  const [after, before] = content;
+  return (
+    <>
+      <h2>{version.title}</h2>
+      <p className="muted">{[version.by, date(version.date)].filter(Boolean).join(" · ")}</p>
+      {older && older.title !== version.title && <p>Previously titled “{older.title}”</p>}
+      {older ? (
+        before === after ? (
+          <p>The page text is unchanged.</p>
+        ) : (
+          <Redline before={before} after={after} />
+        )
+      ) : (
+        <Markdown wiki text={after} />
+      )}
+    </>
+  );
+}
+
+function SourceReader({
+  page,
+  rows,
+  initial,
+  close,
+}: {
+  page: string;
+  rows: Revision[];
+  initial: number;
+  close: () => void;
+}) {
+  const [index, select] = useState(initial);
+  const [compare, choose] = useState(-1);
+  const version = rows[index],
+    older = rows[compare];
+  const label = (r: Revision) => "v" + r.n + " · " + date(r.date);
+  return (
+    <Overlay heading="Confluence history" close={close}>
+      <div className="revision-controls">
+        <label>
+          Version
+          <select
+            className="input"
+            value={index}
+            onChange={(e) => {
+              const next = Number(e.target.value);
+              select(next);
+              if (compare <= next) choose(-1);
+            }}
+          >
+            {rows.map((r, i) => (
+              <option key={r.id} value={i}>
+                {label(r)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Compare with
+          <select
+            className="input"
+            disabled={index === rows.length - 1}
+            value={compare}
+            onChange={(e) => choose(Number(e.target.value))}
+          >
+            <option value={-1}>Read this version</option>
+            {rows.map(
+              (r, i) =>
+                i > index && (
+                  <option key={r.id} value={i}>
+                    {label(r)}
+                  </option>
+                )
+            )}
+          </select>
+        </label>
+      </div>
+      <article className="revision-reading folio-article" key={version.id + "-" + compare}>
+        <Body page={page} version={version} older={older} />
+      </article>
+    </Overlay>
+  );
+}
 
 type Inventory = { latest: number; confirmed: number; missing: number; versions: string };
 export function SourceHistory({ id, hint }: { id: string; hint?: string }) {
+  const [versions, loaded] = useState<Revision[] | null>();
+  const [open, show] = useState(-1);
+  useEffect(() => {
+    if (!/^cf-\d+$/.test(id)) return;
+    const ctrl = new AbortController();
+    const prefix = "cf-rev-" + id.slice(3) + "-";
+    scanAll(
+      "DocumentReference?related=Composition/" +
+        id +
+        "&status=superseded&_elements=date,author,description&_count=500",
+      (path) => read(path, ctrl.signal)
+    )
+      .then((docs) => {
+        if (ctrl.signal.aborted) return;
+        loaded(
+          docs
+            .filter((d) => d.id.startsWith(prefix) && /^\d+$/.test(d.id.slice(prefix.length)))
+            .map((d) => ({
+              id: d.id,
+              n: Number(d.id.slice(prefix.length)),
+              date: d.date,
+              by: d.author?.[0]?.display,
+              title: d.description,
+            }))
+            .sort((a, b) => b.n - a.n)
+        );
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) loaded(null);
+      });
+    return () => ctrl.abort();
+  }, [id]);
   const [row, set] = useState<Inventory | null>();
   useEffect(() => {
-    if (!/^cf-[0-9]+$/.test(id)) return;
+    if (!/^cf-[0-9]+$/.test(id) || versions === undefined || versions?.length) return;
     const c = new AbortController();
     // Aggregate consecutive ranges before applying the interactive row limit.
     const sql = `WITH numbered AS (
@@ -33,12 +187,41 @@ export function SourceHistory({ id, hint }: { id: string; hint?: string }) {
         if (!c.signal.aborted) set(null);
       });
     return () => c.abort();
-  }, [id]);
+  }, [id, versions]);
+  if (versions?.length) {
+    const last = versions[0].n;
+    return (
+      <section className="source-revisions">
+        <strong>
+          Confluence · {versions.length} of {last} versions
+        </strong>
+        {versions.length < last && (
+          <div className="muted">{last - versions.length} versions unavailable in this import</div>
+        )}
+        <button className="button small" onClick={() => show(0)}>
+          Read and compare
+        </button>
+        <div className="source-options">
+          {versions.map((v, i) => (
+            <button key={v.id} onClick={() => show(i)}>
+              <b>v{v.n}</b>
+              <span>
+                {date(v.date)}
+                {v.by && <small>{v.by}</small>}
+              </span>
+            </button>
+          ))}
+        </div>
+        {open >= 0 && <SourceReader page={id} rows={versions} initial={open} close={() => show(-1)} />}
+      </section>
+    );
+  }
   const pending = row ? row.latest - row.confirmed - row.missing : 0;
   return (
     <section className="source-revisions">
       <strong>
-        Confluence {row ? "· " + row.confirmed + " of " + row.latest + " confirmed" : hint ? "· version " + hint : ""}
+        Confluence{" "}
+        {row ? "· " + row.confirmed + " of " + row.latest + " confirmed" : hint ? "· version " + hint : ""}
       </strong>
       {row ? (
         <>
@@ -51,7 +234,9 @@ export function SourceHistory({ id, hint }: { id: string; hint?: string }) {
           <div>Confluence export at v{row.latest}. This index shows dates only.</div>
         </>
       ) : (
-        <div>{row === undefined ? "Checking revision history…" : "Earlier revision details are unavailable."}</div>
+        <div>
+          {row === undefined ? "Checking revision history…" : "Earlier revision details are unavailable."}
+        </div>
       )}
     </section>
   );
