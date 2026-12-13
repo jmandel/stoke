@@ -1,3 +1,4 @@
+import {isLegacyWiki} from "../../src/port/legacyWiki";
 import {QuarterSummary} from "../forms/Week";
 import {fencedBlocks} from "../../src/wiki/fences";
 import {parseQuarterBlock} from "../../src/wiki/quarters";
@@ -213,6 +214,8 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
                           <Link to={dest} target={interactive ? undefined : "_blank"} rel="noopener">
                             {label}
                           </Link>
+                        ) : isLegacyWiki(dest || "") ? (
+                          <span title={dest}>{label} <em>(defunct wiki)</em></span>
                         ) : /^https?:\/\//.test(dest) ? (
                           <a href={dest} rel="noreferrer">
                             {label}

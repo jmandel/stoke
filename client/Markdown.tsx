@@ -1,3 +1,4 @@
+import {isLegacyWiki} from "../src/port/legacyWiki";
 import {creationFromPath} from "../src/wiki/creation";
 import React,{useMemo} from "react";
 import {marked} from "marked";
@@ -22,6 +23,16 @@ export function Markdown({text,className="",recipients}:{text:string;className?:
       if(!/^\/fhir\/Binary\/[\w.-]+$/.test(el.getAttribute("src")||""))el.replaceWith(document.createTextNode(el.alt||"[external image]"));
     }
     for(const a of result.querySelectorAll("a")){
+      if (isLegacyWiki(a.href)) {
+        const cite=document.createElement("span");
+        cite.title=a.href;
+        cite.append(...a.childNodes," ");
+        const reason=document.createElement("em");
+        reason.textContent="(defunct wiki)";
+        cite.append(reason);
+        a.replaceWith(cite);
+        continue;
+      }
       if(/^https?:\/\/jira.hl7.org\/browse\/[A-Z]+-\d+$/.test(a.href))a.href=a.pathname;
       if(a.origin===location.origin && creationFromPath(a.pathname+a.search))a.classList.add("create-child");
       if(a.origin!==location.origin){a.target="_blank";a.rel="noopener noreferrer"}

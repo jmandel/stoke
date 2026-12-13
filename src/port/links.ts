@@ -10,7 +10,9 @@
 //   …/download/attachments/…                                   -> kept (files are not ported)
 //   jira.hl7.org/browse/KEY, …/projects/P/issues/KEY           -> KEY (a live chip), "label (KEY)"
 //   jira.hl7.org/issues/?jql=…, IssueNavigator ?jqlQuery=…     -> a Stoke issue search, when it translates
-// A target Stoke does not hold (a page outside the port, wiki.hl7.org, a saved filter) is kept.
+// Keep live external references. For the retired wiki, link the migrated page
+// when known or leave a readable, inert citation.
+import {isLegacyWiki} from "./legacyWiki";
 
 export const CONFLUENCE_HOST = "confluence.hl7.org", JIRA_HOST = "jira.hl7.org";
 /** The HL7 sites a port copies from: a link left pointing there is marked "external" with its host (src/markdown.tsx). */
@@ -90,6 +92,7 @@ export const isLegacyHost = (host?: string) => Boolean(host && LEGACY_HOSTS.incl
 /** Where a Confluence page lives in Stoke: `title` when `[[title]]` resolves to it (same space or a unique title), else only its path. */
 export interface PageHit { title?: string; path: string; sections?: string[] }
 export interface LinkResolver {
+  legacyWiki?: (href: string) => string | undefined;
   /** A Confluence page Stoke holds (ported here), else undefined: exported elsewhere counts as not here. */
   page(t: ConfluenceTarget): PageHit | undefined;
   /** A Jira key Stoke holds (a mirrored issue). */
@@ -117,6 +120,16 @@ export function rewriteLink(href: string, label: string, r: LinkResolver, outcom
   // A label that is itself a URL (Jira writes [url|other url]) gets the same rules first, so one pass is final.
   const bare = label.trim().replace(/^<|>$/g, "");
   if (/^https?:\/\/\S+$/.test(bare) && bare !== href.trim()) label = rewriteLink(bare, "", r) ?? label;
+  if (isLegacyWiki(href)) {
+    const path = r.legacyWiki?.(href);
+    const text = label && !isLegacyWiki(bare) ? label : "`" + href.replaceAll("`", "%60") + "`";
+    if (path) {
+      outcome?.({kind:"page", href});
+      return "[" + text + "](" + path + ")";
+    }
+    outcome?.({kind:"external", href, host:"wiki.hl7.org", why:"defunct wiki"});
+    return text + " *(defunct wiki)*";
+  }
   const ct = confluenceTarget(href, relative);
   if (ct) {
     const hit = r.page(ct);
@@ -151,16 +164,27 @@ export function rewriteLink(href: string, label: string, r: LinkResolver, outcom
  */
 export function rewriteMarkdownLinks(md: string, r: LinkResolver, outcome?: (o: LinkOutcome) => void): string {
   if (!md || !/https?:|confluence\.hl7|jira\.hl7/i.test(md)) return md;
+  return rewriteUnprotected(md,r,outcome);
+}
+
+// Run after converting Confluence storage, which can contain bare URLs
+// alongside anchors. Leave every other already-converted link alone.
+export function rewriteLegacyProse(md:string,r:LinkResolver,outcome?:(o:LinkOutcome)=>void) {
+  return /wiki\.hl7\.org/i.test(md) ? rewriteUnprotected(md,r,outcome,true) : md;
+}
+
+function rewriteUnprotected(md:string,r:LinkResolver,outcome?: (o:LinkOutcome)=>void,legacyOnly=false) {
   // Code (fences and inline) and hints (<!-- … -->, the port's note naming the source page) are left alone.
   const parts = md.split(/(^ {0,3}(?:```|~~~)[^\n]*\n[\s\S]*?^ {0,3}(?:```|~~~)[ \t]*$|`[^`\n]+`|<!--[\s\S]*?-->)/m);
-  return parts.map((part, i) => (i % 2 ? part : rewriteProse(part, r, outcome))).join("");
+  return parts.map((part, i) => (i % 2 ? part : rewriteProse(part, r, outcome,legacyOnly))).join("");
 }
-function rewriteProse(s: string, r: LinkResolver, outcome?: (o: LinkOutcome) => void): string {
+function rewriteProse(s: string, r: LinkResolver, outcome?: (o: LinkOutcome) => void,legacyOnly=false): string {
   // [label](url "title"), <url>, bare url: one pass, so a rewritten link is not seen again.
   return s.replace(/(!?)\[((?:\\.|[^\]\\])*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)|<((?:https?:)?\/\/[^>\s]+)>|((?:https?:\/\/)[^\s<>()\]]+[^\s<>()\].,;:!?'"])/g,
     (whole, bang: string, label: string, url: string, angle: string, bare: string) => {
       if (bang) return whole;
       const href = url ?? angle ?? bare;
+      if (legacyOnly && !isLegacyWiki(href)) return whole;
       return rewriteLink(href, url ? label : "", r, outcome) ?? whole;
     });
 }

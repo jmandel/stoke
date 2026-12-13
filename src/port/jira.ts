@@ -40,7 +40,9 @@ function prose(s: string, ctx: JiraMarkupContext): string {
   // {panel}, {color} and the like: keep the text.
   s = s.replace(/\{(?:panel|color|div|section|column)(?::[^}]*)?\}/g, "");
   return s.split("\n").map((line) => {
-    let l = line;
+    // Jira indentation on a pasted link is presentation. Markdown would
+    // treat the line as code. Explicit code and noformat blocks bypass prose.
+    let l = /^(?: {4,}|\t)\s*(?:\[[^\]\n]*\|?|<)?https?:\/\/(?:www\.)?wiki\.hl7\.org(?:\/|$)/i.test(line) ? line.trimStart() : line;
     const h = /^\s*h([1-6])\.\s+(.*)$/.exec(l);
     if (h) return `${"#".repeat(Number(h[1]))} ${inline(h[2], ctx)}`;
     if (/^\s*bq\.\s+/.test(l)) return `> ${inline(l.replace(/^\s*bq\.\s+/, ""), ctx)}`;

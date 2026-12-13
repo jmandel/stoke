@@ -259,6 +259,8 @@ function person(u: any): { id: string; handle: string; name: string } | undefine
 }
 
 // ---------- pages: titles, tree, attachments ----------
+import {createLegacyWikiResolver} from "../src/port/legacyWiki";
+const legacyWiki = createLegacyWikiResolver(cPages);
 const pagesById = new Map(cPages.map(p => [p.id, p]));
 const byTitle = new Map<string, any>(); // `${space}|${title}` -> page
 const duplicateTitles = new Set<string>();
@@ -310,6 +312,7 @@ function contextFor(p: any, template = false): ConvertContext {
     pageId: p.id, spaceKey: p.space?.key, title: p.title, template,
     // [[Title]] when that reaches the page (its own space, or a title no other ported page has), else a plain link (pagePath).
     page: (r) => { const hit = byTitle.get(`${r.spaceKey ?? p.space.key}|${r.title}`); return hit && reaches(hit, p) ? hit.title : undefined; },
+    legacyWiki,
     pageById: (id) => { const hit = pagesById.get(id); return hit && reaches(hit, p) ? hit.title : undefined; },
     pagePath: (r) => { const hit = "id" in r ? (pagesById.has(r.id) ? { id: r.id } : undefined) : byTitle.get(`${r.spaceKey ?? p.space.key}|${r.title}`); return hit ? `/pages/cf-${hit.id}` : undefined; },
     // A bare username nobody exported (a voter) is shown as written, without making an account.

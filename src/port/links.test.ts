@@ -49,7 +49,12 @@ describe("rewriting", () => {
   });
   test("pages not here, attachments, other sites and code stay as written", () => {
     const md = "[x](https://confluence.hl7.org/display/FHIRI/Not+Ported) https://confluence.hl7.org/download/attachments/1/a.pdf [w](https://wiki.hl7.org/FHIR) `https://confluence.hl7.org/x/DAH9Aw`\n\n```\nhttps://jira.hl7.org/browse/FHIR-123\n```";
-    expect(rewriteMarkdownLinks(md, r)).toBe(md);
+    expect(rewriteMarkdownLinks(md, r)).toBe(md.replace("[w](https://wiki.hl7.org/FHIR)", "w *(defunct wiki)*"));
+    const local = {...r, legacyWiki: () => "/pages/cf-123"};
+    expect(rewriteMarkdownLinks("[w](https://wiki.hl7.org/FHIR)", local)).toBe("[w](/pages/cf-123)");
+    const gone = rewriteMarkdownLinks("https://wiki.hl7.org/FHIR", r);
+    expect(gone).toContain("defunct wiki");
+    expect(rewriteMarkdownLinks(gone, r)).toBe(gone);
   });
   test("mirrored issues become chips; translated JQL a Stoke search; others stay; counts", () => {
     const t = new LinkTally();
@@ -70,4 +75,16 @@ describe("rewriting", () => {
     expect(convertStorage(`<p><ac:structured-macro ac:name="auibutton"><ac:parameter ac:name="title">Go</ac:parameter><ac:parameter ac:name="url"><a href="https://confluence.hl7.org/x/DAH9Aw">x</a></ac:parameter></ac:structured-macro></p>`, ctx).markdown.trim()).toBe("[[Tiny Target]]");
     expect(convertStorage('<p><a href="https://confluence.hl7.org/x/DAH9Aw">t</a> <a href="https://jira.hl7.org/browse/FHIR-123">https://jira.hl7.org/browse/FHIR-123</a> <a href="/display/FMG/Minutes">FMG minutes</a></p>', ctx).markdown.trim()).toBe("[[Tiny Target]] FHIR-123 [FMG minutes](/pages/cf-3)");
   });
+});
+
+test("migrated and defunct references in storage and indented Jira prose respect code",()=>{
+  const url="https://wiki.hl7.org/index.php?title=Test_Article";
+  const legacyWiki=(s:string)=>s===url?"/pages/cf-12":undefined;
+  const links:LinkResolver={legacyWiki, page:()=>undefined, issue:()=>false};
+  const page=convertStorage(`<p><a href="${url}">The article</a> and ${url}</p><p><a href="https://wiki.hl7.org/Unknown">Missing</a></p>`,{legacyWiki});
+  expect(page.markdown.match(/\/pages\/cf-12/g)).toHaveLength(2);
+  expect(page.markdown).toContain("Missing *(defunct wiki)*");
+  const jira=jiraToMarkdown(`A link\n\n    [article|${url}]\n\n{code}\n${url}\n{code}`,{links});
+  expect(jira).toContain("\n[article](/pages/cf-12)");
+  expect(jira).toContain("\n"+url+"\n");
 });

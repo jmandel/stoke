@@ -1,3 +1,4 @@
+import {isLegacyWiki} from "../../src/port/legacyWiki";
 import { WorkflowImpact } from "./WorkflowImpact";
 import {Publication,useDeadline} from "./Publication";
 import {pollBlock} from "../../src/workflow/poll";
@@ -526,7 +527,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
             {fields.map((f) => (
               <div key={f.key} className="iq-dl">
                 <dt>{f.name}</dt>
-                <dd>{f.type === "markdown" ? <Markdown text={i.fields[f.key].join("\n")} /> : i.fields[f.key].join(", ")}</dd>
+                <dd>{f.type === "markdown" ? <Markdown text={i.fields[f.key].join("\n")} /> : i.fields[f.key].map(value=>isLegacyWiki(value) ? value+" (defunct wiki)" : value).join(", ")}</dd>
               </div>
             ))}
           </dl>

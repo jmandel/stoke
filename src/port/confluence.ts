@@ -12,7 +12,7 @@ import { tableContext } from "../wiki/table";
 import { parseDocument } from "htmlparser2";
 import type { ChildNode, Element } from "domhandler";
 import { decodeHTML } from "entities";
-import { rewriteLink, type LinkOutcome, type LinkResolver } from "./links";
+import { rewriteLink, rewriteLegacyProse, type LinkOutcome, type LinkResolver } from "./links";
 
 export type Grade = "exact" | "approximate" | "lossy" | "dropped";
 export const GRADES: Grade[] = ["exact", "approximate", "lossy", "dropped"];
@@ -29,6 +29,7 @@ export interface ConvertContext {
   page?: (ref: PageRef) => string | undefined;
   /** The Stoke title of an imported page by Confluence page id. */
   pageById?: (id: string) => string | undefined;
+  legacyWiki?: LinkResolver["legacyWiki"];
   /**
    * An imported page that `[[Title]]` would not reach (its title is used by another page in another
    * space, so page() and pageById() leave it out): its Stoke path, for a plain link.
@@ -217,6 +218,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   }
   // Links written as URLs (Confluence pages in any URL form, Jira issues and searches): src/port/links.ts.
   const links: LinkResolver = {
+    legacyWiki: ctx.legacyWiki,
     page: (t) => {
       const title = t.id ? ctx.pageById?.(t.id) : t.title ? ctx.page?.({ title: t.title, spaceKey: t.space }) : undefined;
       if (title) return { title, path: t.id ? `/pages/cf-${t.id}` : "" };
@@ -229,7 +231,8 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   const heard = (o: LinkOutcome) => {
     if (o.kind !== "external") { note(`link:to-${o.kind}`, "exact"); return; }
     if (o.host === "confluence.hl7.org") note("link:page-not-imported", "approximate", o.href);
-    else if (o.host === "jira.hl7.org" || o.host === "wiki.hl7.org") note("link:external", "exact", `${o.href}${o.why ? ` (${o.why})` : ""}`);
+    else if (o.host === "wiki.hl7.org") note("link:defunct-wiki", "approximate", o.href);
+    else if (o.host === "jira.hl7.org") note("link:external", "exact", `${o.href}${o.why ? ` (${o.why})` : ""}`);
   };
   const urlLink = (href: string, label: string) => rewriteLink(href, label, links, heard, true);
 
@@ -1012,7 +1015,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   let blocks = [...flow(kids(root)), ...asides];
   let markdown = blocks.join("\n\n").replace(/\n{3,}/g, "\n\n").trim();
   markdown = markdown ? markdown + "\n" : "";
-  return { markdown, properties, notes };
+  return { markdown: rewriteLegacyProse(markdown, links, heard), properties, notes };
 }
 
 /** A property key as Stoke can read it: one line, no colon or "<", at most 60 characters. */
