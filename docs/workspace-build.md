@@ -18,6 +18,12 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 - [ ] Independent quality pass on imported content, responsive design, accessibility, data integrity, runtime and documentation. Record actual measured evidence before completion.
 - [ ] Final UX audit after feature integration. Walk the site on desktop and phone, including light and dark themes, touch, keyboard, loading, empty, error and long-content states. Inspect the actual screens alongside the measurements. Check proportions of photos, initials, icons, control spacing, text wrapping, overflow, focus, scrolling, jumpiness and input latency. Exercise Home, search, spaces, page trees, wiki reading and writing, comments, issue tables and detail, workflow forms, reviews, events, ballots and agent access. Rerun affected journeys after fixes and record remaining device gaps.
 
+## Issue comment revisions
+
+Edit in place while keeping a separate new-comment draft. Switching between Discussion and History preserves both during the visit. Open Edited to compare revisions. A competing save retains the draft and requires reviewing the intervening change before replacing it. This uses the original Communication, its version guard and server-side sender check. Jira supplied only the imported comment body, so earlier edits in Jira cannot be reconstructed.
+
+On the rehearsal instance, `node scripts/check-issue-comments.cjs` holds a write while a second tab saves, verifies the rejected stale edit and the author's retry, then reads three versions with another account that cannot edit. An unbounded HAPI history request returned only versions 3 and 2 immediately after the retry. The shared history reader for issues, comments and pages now uses the same lower bound that returned all three. Word-level comparisons reuse the wiki display. Very large comparisons fall back to showing both texts.
+
 ## Following issues
 
 Use the eye beside the issue key to follow it. Inbox shows the latest 20 followed issues by modification time and links to the full issue query. The query contains explicit keys, so sharing that link shares the list. This is a live list, with no unread markers or outbound notifications. Each follow uses one of the existing 250 preference slots in the user's FHIR Basic. All 55,308 Jira search records have only isWatching, self and watchCount under watches. Those fields cannot identify the individual watchers. Each person starts with their own empty list.

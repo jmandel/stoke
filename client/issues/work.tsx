@@ -30,7 +30,6 @@ import {
   createTransitions,
   supportsState,
   typeName,
-  commToComment,
   issueToTask,
   PRIORITIES,
   stateName,
@@ -48,10 +47,11 @@ import { applyTransition, definitionItems } from "../../src/workflow/engine";
 import { answerText, questions, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../../src/forms/model";
 import { issueTargetFor } from "../../src/agent/targets";
 import { useWorkspace, Link, go, identify, notify, pin } from "../workspace";
-import { all, read, write } from "../api";
+import { all, read, write, instanceHistory } from "../api";
 import { Avatar } from "../Avatar";
 import { FormRequest } from "../forms/Forms";
 import { AgentButton } from "../Agent";
+import { IssueComments } from "./IssueComments";
 import { Markdown } from "../Markdown";
 import { Ballot } from "../process/Panels";
 import { Attachments } from "../Attachments";
@@ -936,15 +936,8 @@ function PersonInput({ value, set }: { value: string; set: (x: string) => void }
 function Discussion({ issue: i }: { issue: Issue }) {
   const d = useDirectory();
   const [history, set] = useState(false);
-  const [message, type] = useState(""),
-    [busy, wait] = useState(false),
-    [editing, edit] = useState<any>();
   const target = "Task/" + i.id;
   const [search, filter] = useState("");
-  const comment = new URL(
-    useWorkspace((s) => s.href),
-    location.origin,
-  ).searchParams.get("comment");
   const { data: records, error: historyError } = useData(history ? target + "-records" : "", async (s) => {
     const [changes, forms] = await Promise.all([
       all("Provenance?target=" + target + "&_count=200", s),
@@ -955,48 +948,9 @@ function Discussion({ issue: i }: { issue: Issue }) {
   const tracker = d.trackers.find(t => t.id === i.tracker);
   const links = records?.links.filter(link =>
     ("ballot " + link.key + " " + (link.action === "add" ? "added" : "removed") + " " + link.history).toLowerCase().includes(search.trim().toLowerCase()));
-  const { data: value, error } = useData(target + history, (s) =>
-    history
-      ? all(target + "/_history?_since=1970-01-01T00:00:00Z&_count=100", s)
-      : all("Communication?part-of=" + target + "&_sort=-sent&_count=100", s),
+  const { data: value, error } = useData(history ? target + "-versions" : "", (s) =>
+    instanceHistory(target, s),
   );
-  useEffect(() => {
-    if (!history && comment && value) document.getElementById("comment-" + comment)?.scrollIntoView({ block: "center" });
-  }, [!history && comment && !!value]);
-  async function send() {
-    if (!message.trim() || busy || !(await identify())) return;
-    wait(true);
-    try {
-      const handles = Array.from(message.replace(/```[\s\S]*?```|`[^`]*`/g, "").matchAll(/(?:^|\s)@([\w.-]+)/g), (m) =>
-        m[1].replace(/\.$/, "").toLowerCase(),
-      );
-      const recipient = [...d.users.values()]
-        .filter((u) => handles.includes((u.login || u.id).toLowerCase()) || handles.includes(u.id.toLowerCase()))
-        .map((u) => ({ reference: "Practitioner/" + u.id }));
-      await write(
-        editing ? "PUT" : "POST",
-        editing ? "Communication/" + editing.id : "Communication",
-        {
-          resourceType: "Communication",
-          status: "completed",
-          sent: new Date().toISOString(),
-          sender: { reference: "Practitioner/" + useWorkspace.getState().me },
-          partOf: [{ reference: target }],
-          ...editing,
-          recipient,
-          payload: [{ contentString: message.trim() }],
-        },
-        editing ? { "If-Match": 'W/"' + editing.meta.versionId + '"' } : {},
-      );
-      edit(undefined);
-      type("");
-      d.refresh();
-    } catch (e: any) {
-      notify(e.message, "error");
-    } finally {
-      wait(false);
-    }
-  }
   return (
     <div className="iq-notes">
       <div className="iq-line">
@@ -1009,34 +963,7 @@ function Discussion({ issue: i }: { issue: Issue }) {
           History
         </button>
       </div>
-      {!history && (
-        <>
-          <textarea
-            id={"reply-" + i.id}
-            className="input"
-            placeholder="Add a comment, @mention someone…"
-            rows={message ? 4 : 2}
-            value={message}
-            onChange={(e) => type(e.target.value)}
-          />
-          {message && (
-            <div className="iq-actions">
-              <button
-                className="button quiet"
-                onClick={() => {
-                  type("");
-                  edit(undefined);
-                }}
-              >
-                Cancel
-              </button>
-              <button className="button primary" disabled={busy} onClick={send}>
-                {editing ? "Save edit" : "Post comment"}
-              </button>
-            </div>
-          )}
-        </>
-      )}
+      <div hidden={history}><IssueComments key={target} issue={i} visible={!history} /></div>
       {error && <p role="alert">{error}</p>}
       {history && (
         <input
@@ -1049,8 +976,7 @@ function Discussion({ issue: i }: { issue: Issue }) {
       )}
       {history && historyError && <p role="alert">{historyError}</p>}
       {history && (!value || !records) && !error && !historyError && <p role="status">Loading history…</p>}
-      {value?.map((r, n) => {
-        if (history) {
+      {history && value?.map((r, n) => {
           const version = taskToIssue(r),
             prev = value[n + 1] && taskToIssue(value[n + 1]);
           const event = records?.native.get(version.versionId || "");
@@ -1112,46 +1038,6 @@ function Discussion({ issue: i }: { issue: Issue }) {
               )}
             </details>
           );
-        }
-        const c = commToComment(r);
-        return (
-          <section key={c.id} className={comment === c.id ? "iq-emphasis" : ""} id={"comment-" + c.id}>
-            <div className="iq-line iq-byline">
-              <Avatar id={c.author} size={22} />
-              <div className="iq-spacer">
-                <b>{user(d, c.author)}</b>
-                <time dateTime={c.created} title={new Date(c.created).toLocaleString()}>
-                  {new Date(c.created).toLocaleString(undefined, {dateStyle:"medium", timeStyle:"short"})}
-                </time>
-              </div>
-              <button
-                className="icon-button"
-                title="Copy comment link"
-                onClick={() =>
-                  navigator.clipboard.writeText(location.origin + "/browse/" + i.key + "?comment=" + c.id).then(
-                    () => notify("Link copied"),
-                    () => notify("Could not copy link", "error"),
-                  )
-                }
-              >
-                <Link2 />
-              </button>
-              {c.author === d.me && (
-                <button
-                  className="button quiet small"
-                  onClick={() => {
-                    edit(r);
-                    type(c.body);
-                    document.getElementById("reply-" + i.id)?.focus();
-                  }}
-                >
-                  Edit
-                </button>
-              )}
-            </div>
-            <Markdown text={c.body} />
-          </section>
-        );
       })}
       {history && links && links.length > 0 && (
         <details className="iq-ballot-log" key={search ? "match" : "all"} open={!!search}>

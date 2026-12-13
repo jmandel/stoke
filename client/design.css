@@ -94,3 +94,8 @@ html,.branches,.jump-options{scrollbar-gutter:stable}
 dialog[open]{overscroll-behavior:contain}
 .handoff .primary{width:195px;max-width:100%}
 .handoff-body>*{flex:none}
+
+.redline {max-height:45dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--wash);padding:16px;font:14px/1.58 var(--sans)}
+.redline ins {background:#21a54c29;text-decoration:none}
+.redline del {background:#fa532c29}
+.redline del+ins{margin-inline-start:.28em}

@@ -156,9 +156,6 @@
 .folio-palette button svg {color:var(--accent)}
 .folio-fields {display:flex;gap:14px}
 .folio-fields label {flex:1}
-.folio-redline {max-height:45dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--wash);padding:16px;font:14px/1.58 var(--sans)}
-.folio-redline ins {background:#21a54c29;text-decoration:none}
-.folio-redline del {background:#fa532c29}
 @container folio (max-width:930px) {
   .folio-notes {position:fixed;right:0;z-index:20;width:min(405px,100%);box-shadow:0 16px 40px #10163018}
   .folio-tools button {min-width:29px}

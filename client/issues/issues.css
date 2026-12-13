@@ -406,3 +406,10 @@
 .iq-batch section{padding:12px 6px;border-top:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
 .iq-batch details{margin-top:6px}
 .iq-batch summary{cursor:pointer;color:var(--accent)}
+
+.iq-composer>.iq-line{justify-content:flex-end;margin-top:6px}
+.iq-edited{min-height:24px;border:0;background:none;color:var(--accent);font-size:12px;padding:2px 0;text-decoration:underline;cursor:pointer}
+.iq-comment-log{padding:0 0 0 12px;list-style:none;border-left:2px solid var(--line)}
+.iq-comment-log time{color:var(--muted);display:inline-block;font-size:12px}
+.iq-comment-log .redline{margin:6px 0 14px}
+.iq-conflict{padding:10px;background:var(--wash);border-left:3px solid var(--accent);font-size:14px}

@@ -38,3 +38,9 @@ export async function all<T=any>(path:string,signal?:AbortSignal):Promise<T[]>{
   }
   return out;
 }
+
+// HAPI caches the count on unbounded instance history and can drop the oldest
+// versions immediately after a write. A lower bound bypasses that count.
+export function instanceHistory(path:string, signal:AbortSignal, count=100) {
+  return all(path+"/_history?_since=1970-01-01T00:00:00Z&_count="+count,signal);
+}

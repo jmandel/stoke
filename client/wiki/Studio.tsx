@@ -13,7 +13,7 @@ import {
   RotateCcw,
   Users,
 } from "lucide-react";
-import diff from "fast-diff";
+import { Redline } from "../Redline";
 import { CoSession, type Publication, type CoState } from "../../src/wiki/coedit";
 import { toText } from "../../src/wiki/draft";
 import { compositionToPage, isPageResource, type Page } from "../../src/wiki/model";
@@ -442,24 +442,5 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
         </Overlay>
       )}
     </section>
-  );
-}
-
-function Redline({ before, after }: { before: string; after: string }) {
-  const change = useMemo(() => (before.length + after.length < 50000 ? diff(before, after) : null), [before, after]);
-  return (
-    <pre className="folio-redline">
-      {change ? (
-        change.map(([sign, part], i) =>
-          sign === 1 ? <ins key={i}>{part}</ins> : sign === -1 ? <del key={i}>{part}</del> : part,
-        )
-      ) : (
-        <>
-          <del>{before}</del>
-          {"\n"}
-          <ins>{after}</ins>
-        </>
-      )}
-    </pre>
   );
 }

@@ -31,7 +31,7 @@ import { commToComment, type Comment } from "../../src/model";
 import { compositionToPage, isPageResource, draftIdOf, type Page } from "../../src/wiki/model";
 import { toText } from "../../src/wiki/draft";
 import { onNotice, watchObject } from "../../src/live/client";
-import { read, all } from "../api";
+import { read, all, instanceHistory } from "../api";
 import { Link, go, identify, notify, useWorkspace } from "../workspace";
 import { AgentButton } from "../Agent";
 import { Discussion } from "./Discussion";
@@ -350,7 +350,7 @@ function Versions({ page }: { page: Page }) {
   const users = useWorkspace((s) => s.users);
   useEffect(() => {
     const c = new AbortController();
-    all("Composition/" + page.id + "/_history?_count=50", c.signal).then(
+    instanceHistory("Composition/" + page.id, c.signal, 50).then(
       (r) => setRecords(r.filter((x) => isPageResource(x) && x.status !== "preliminary").map(compositionToPage)),
       (e) => {
         if (!c.signal.aborted) fail(e.message);
