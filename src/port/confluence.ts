@@ -1146,3 +1146,20 @@ export function recoverFieldTable(field: string, storage: string) {
     if (length===expected.length) return {intro:lines.slice(0,i).join("\n"),table:convertStorage(markup).markdown.trim()};
   }
 }
+
+// Read the macro definitions, even when Confluence's separate rendered view
+// (which contains the submitted votes) was not part of the export.
+export function pollItems(storage: string) {
+  if (!storage.includes('"vote"') && !storage.includes("'vote'")) return [];
+  const doc = parseDocument(storage, { xmlMode:true, recognizeCDATA:true, decodeEntities:false }) as unknown as Element;
+  return descendants(doc,"ac:structured-macro").filter(m=>attr(m,"ac:name")==="vote").map(m=>{
+    const text=child(m,"ac:plain-text-body");
+    const flags:Record<string,boolean>={};
+    for(const name of ["changeableVotes","visibleVoters","alwaysShowResults","showComments"]){
+      const value=param(m,name);
+      if(value==="true"||value==="false")flags[name]=value==="true";
+    }
+    return {id:attr(m,"ac:macro-id"),title:param(m,"title"),flags,
+      options:text?kidsText(text).split("\n").map(s=>s.trim()).filter(Boolean):[]};
+  });
+}

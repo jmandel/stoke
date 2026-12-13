@@ -217,3 +217,9 @@ A minute-taker marks attendance directly in the draft. The table uses the same r
 - A motion records a question, outcome, optional tally and explicit included and withdrawn issues. The resolution form can check a published motion link and import vote details with a citation. A user still decides and submits the resolution through its workflow.
 
 Run `node scripts/check-attendance.cjs` and `node scripts/check-triage.cjs --motion` on the rehearsal workspace. Both create synthetic minutes there. The first uses a mobile editor, a second human editor and a scoped agent. The second follows an issue from a proposal through resolution, application, publication and reopening. Keep a final independent UX audit open, including long rosters, keyboard navigation, screen readers, coarse pointer controls and layout stability.
+
+### Archived voting sheets
+
+The port retains one retired Questionnaire per source page containing votes, with an item group per macro, stable source macro IDs where available, individual choices, comment fields and the plugin settings. Linked prose remains in the page. The current export lacks rendered survey results. Missing results never imply zero votes. The compact layout applies to two-column agenda tables. Other layouts retain the original converted prose.
+
+The demo import produced 388 definitions with 1,872 items. Running `scripts/port-confluence.ts` with the local HAPI base, `--export <port directory> --polls-only` again left all 388 unchanged. `node scripts/check-polls.cjs --demo` compares the archive and the FHIR resource for page 510234652 at three viewport sizes. The rehearsal refused submission to that retired form with HTTP 403. Authoring an active sheet with an electorate, a deadline, partial submissions and independent outcomes still needs implementation.

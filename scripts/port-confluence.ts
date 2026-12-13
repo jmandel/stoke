@@ -40,6 +40,7 @@ import { markerContexts } from "../src/port/commentMarkers";
 import { quoteExtensions } from "../src/wiki/threads";
 import { CS_WIKI, pageComposition, markdownToSections, draftIdOf, sectionsToMarkdown, compositionToPage } from "../src/wiki/model";
 import { referencesOf, stampPage, isTemplate } from "../src/blocks/stamp";
+import { archivedPoll } from "../src/port/polls";
 import { convertStorage, pageLevelGrade, portedPageMarkdown, summarizeNotes, votesFromView, shortcutsFromExport, GRADES, type Grade, type PortNote, type ConvertContext, type VoteResult } from "../src/port/confluence";
 import { sniffImage, MAX_IMAGE_BYTES } from "../src/binary/model";
 
@@ -47,6 +48,7 @@ import { sniffImage, MAX_IMAGE_BYTES } from "../src/binary/model";
 const args = process.argv.slice(2);
 const opt = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const BASE = (args.find((a, i) => !a.startsWith("--") && !["--raw-db", "--export", "--report", "--imported", "--dump", "--yield-key", "--jira-filters"].includes(args[i - 1])) ?? "").replace(/\/$/, "");
+const POLLS_ONLY = args.includes("--polls-only");
 const COMMENTS_ONLY = args.includes("--comments-only");
 const DRY = args.includes("--dry-run"), OVERWRITE = args.includes("--overwrite-edits");
 const EXPORT = opt("--export") ? resolve(opt("--export")!) : "";
@@ -106,15 +108,18 @@ const votes = new Map<string, Map<string, VoteResult>>(
 // ---------- restricted pages already on the server: removed (an earlier port did not check) ----------
 {
   const gone: string[] = [];
-  for (const id of COMMENTS_ONLY ? [] : restrictedIds) {
+  for (const id of COMMENTS_ONLY || POLLS_ONLY ? [] : restrictedIds) {
     const ref = `Composition/cf-${id}`;
     if (!(await req("GET", ref)).ok) continue;
     gone.push(id);
     if (DRY) continue;
     const comments = await searchAll(`Communication?part-of=${ref}&_elements=id`);
-    const provs = await searchAll(`Provenance?target=${ref},${ref}-draft${comments.length ? "," + comments.map((c: any) => `Communication/${c.id}`).join(",") : ""}&_elements=id`);
+    const poll = "Questionnaire/cf-poll-" + id;
+    const hasPoll = (await req("GET",poll)).ok;
+    const provs = await searchAll(`Provenance?target=${ref},${ref}-draft${hasPoll ? "," + poll : ""}${comments.length ? "," + comments.map((c: any) => `Communication/${c.id}`).join(",") : ""}&_elements=id`);
     const r = await req("POST", "", { resourceType: "Bundle", type: "transaction", entry: [
       ...provs.map((x: any) => ({ request: { method: "DELETE", url: `Provenance/${x.id}` } })),
+      ...(hasPoll ? [{request:{method:"DELETE",url:poll}}] : []),
       ...comments.map((c: any) => ({ request: { method: "DELETE", url: `Communication/${c.id}` } })),
       { request: { method: "DELETE", url: `${ref}-draft` } }, { request: { method: "DELETE", url: ref } },
     ] });
@@ -257,7 +262,7 @@ const imageTypeOf = (b: any): string | undefined => { try { return sniffImage(ne
 // their JQL: --jira-filters <file.json> maps filter id -> JQL (fetched from Jira with the export).
 const trackers = joinTrackers(await searchAll(TRACKERS_QUERY)).trackers;
 const mirroredKeys = new Set<string>();
-for (const t of trackers.filter((x) => x.source)) {
+for (const t of POLLS_ONLY ? [] : trackers.filter((x) => x.source)) {
   for (const task of await searchAll(`Task?tracker=Basic/${t.id}&_count=1000&_elements=identifier`)) {
     const k = task.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value;
     if (k) mirroredKeys.add(k);
@@ -311,7 +316,7 @@ const pageOrder = (p: any) => {
   const pos = p.extensions?.position;
   return typeof pos === "number" ? pos : Number.isFinite(Number(pos)) && pos !== "none" ? Number(pos) : undefined;
 };
-for (const p of cPages) {
+for (const p of POLLS_ONLY ? [] : cPages) {
   const out = convertStorage(p.body?.storage?.value ?? "", contextFor(p));
   const { markdown: md, grade, notes, labels, url } = portedPageMarkdown(p, out);
   const editor = person(p.version?.by), creator = person(p.history?.createdBy);
@@ -526,7 +531,9 @@ async function plan(rs: any[]) {
         if (!r.extension.some((e: any) => e.url === EXT.spaceShortcut)) r.extension.push(...(cur.extension || []).filter((e: any) => e.url === EXT.spaceShortcut));
         if (cur.member?.length) r.member = cur.member;
       }
-      if (cur && same(cur, r)) { t.unchanged++; continue; }
+      // Questionnaire.item.text is authored content. The generic comparator skips narrative text.
+      const labels=(q:any)=>JSON.stringify(q.item?.map((i:any)=>i.text));
+      if (cur && same(cur, r) && (r.resourceType !== "Questionnaire" || labels(cur) === labels(r))) { t.unchanged++; continue; }
       if (cur) t.updated++; else t.created++;
       out.push({ r, activity: cur ? "UPDATE" : "CREATE", ifMatch: cur ? `W/"${cur.meta.versionId}"` : undefined });
     }
@@ -550,8 +557,15 @@ async function write(pending: Pending[], size = 50) {
 
 // People and spaces first; then pages parents-first (links to pages not written yet are added in a
 // second pass); then images, comments.
+const polls=COMMENTS_ONLY ? [] : cPages.flatMap(p=>archivedPoll(p)??[]);
+if(POLLS_ONLY) {
+  await write(await plan(polls));
+  console.log("Poll definitions", JSON.stringify(tally.Questionnaire),polls.reduce((n,q)=>n+q.item.length,0),"items");
+  process.exit(0);
+}
 if (!COMMENTS_ONLY) {
 await write(await plan([...people.values()]));
+await write(await plan(polls));
 await write(await plan([...keyChanges, ...groups]));
 const existing = new Set(serverPages.map((p) => p.id));
 const depthOf = (c: any) => { let d = 0, x = c; while (x) { const pid = (x.extension || []).find((e: any) => e.url.endsWith("/parent-page"))?.valueReference?.reference?.replace("Composition/", ""); x = pid ? incomingById.get(pid) : undefined; d++; if (d > 50) break; } return d; };

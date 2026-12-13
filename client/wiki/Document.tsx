@@ -1,3 +1,4 @@
+import { PollArchive, PollText, ArchiveNotice } from "./PollArchive";
 import { motions } from "../../src/wiki/motion";
 import { PublishedMotions, MotionRead } from "./Motion";
 import { attendanceBlocks } from "../../src/wiki/attendance";
@@ -335,6 +336,7 @@ export const Document = React.memo(function Document({
     root.addEventListener("folio-sections", assign);
     return () => root.removeEventListener("folio-sections", assign);
   }, [text, tree]);
+  const archive=/^cf-\d+$/.test(page.id)&&text.includes("macro:vote")&&text.includes(" (options: ")&&text.includes("**Vote:");
   const parts = useMemo(() => splitAsides(text), [text]);
   let lists = 0,
     inclusions = 0;
@@ -352,7 +354,10 @@ export const Document = React.memo(function Document({
         ) : (
           <small key={i}>Inclusion limit reached</small>
         );
-      const readProse = (source: string) => readingCopy(source, links, keys, (title) => names.get(title.toLowerCase()));
+      const readProse = (source: string) => readingCopy(archive ? source
+        .replace(/^- ## /gm,"- ")
+        .replace(/!\[\]\(https:\/\/confluence\.hl7\.org\/download\/resources\/[^)]+\/comment_add\.png\)/g,"comment button")
+        : source, links, keys, (title) => names.get(title.toLowerCase()));
       if (!stored.length) return <Prose key={i} text={readProse(item.text)} />;
       // Mark the position before wiki and issue links change line lengths.
       const source = item.text.split("\n");
@@ -397,7 +402,10 @@ export const Document = React.memo(function Document({
   return (
     <PublishedMotions.Provider value={evidence}>
     <div className="folio-article" ref={article}>
-      <div>{body(parts.main)}</div>
+      <div><PollArchive.Provider value={archive}>
+        {archive && <ArchiveNotice page={page.id}/>}
+        {body(parts.main)}
+      </PollArchive.Provider></div>
       {parts.aside && <aside>{body(parts.aside)}</aside>}
       {evidence&&new URLSearchParams(location.search).has("motion")&&!evidence.ids.includes(new URLSearchParams(location.search).get("motion")!)&&<p role="status">Motion unavailable in this version.</p>}
     </div>
@@ -465,7 +473,7 @@ function ActionCheck({ id, item }: { id: string; item: StoredItem }) {
 
 const Piece = React.memo(function Piece({text,className}:{text:string;className?:string}){
  const blocks=[...attendanceBlocks(text),...motions(text)].sort((a,b)=>a.from-b.from);
- if(!blocks.length)return <Markdown text={text} className={className}/>;
+ if(!blocks.length)return <PollText text={text} className={className}/>;
  let start=0;
  const parts:React.ReactNode[]=[];
  for(const b of blocks){
