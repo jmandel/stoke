@@ -104,7 +104,7 @@ function App(){
   },[]);
   const change=(n:number)=>{const w=Math.max(216,Math.min(460,n));resize(w);localStorage.setItem("stoke.rail",String(w))};
   const content=failure?<div className="empty"><p>{failure}</p><button className="button" onClick={()=>useWorkspace.getState().reload()}>Try again</button></div>:loading?<div className="empty"><span className="spinner"/></div>
-    :path==="/analytics"?<Analytics/>:path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
+    :(path==="/analytics"||path==="/analytics/definitions")?<Analytics/>:path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
     :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/inbox"?<WorkInbox key={me} me={me}/>:path==="/reviews"?<Reviews key={me}/>:<Auxiliary key={path+me}/>;
   return <>
     {publicSimulation?<PublicHeader/>:<Masthead/>}

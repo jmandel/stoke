@@ -2396,6 +2396,7 @@ const server = Bun.serve({
   development: DEV,
   routes: {
     ...shellRoutes,
+    "/analytics/definitions": shell ? countedStatic(shell.index, "GET /analytics/definitions") : index,
     "/analytics/engine-v1/*": browserEngine,
     "/analytics/view": analyticsRoot && process.env.STOKE_COUNT_VIEWS==="1" ? viewEndpoint(analyticsRoot,UPSTREAM) : () => new Response(null,{status:204}),
     "/analytics/*": req=>analytics(req,requestBase(req)),

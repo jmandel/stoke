@@ -1,3 +1,4 @@
+import {Dictionary} from "./Dictionary";
 import {useFragment} from "./analyticsLinks";
 import {Workgroup} from "./Workgroup";
 import {AgentButton} from "./Agent";
@@ -38,6 +39,7 @@ type Entry = {
   rows: number;
 };
 type View = Entry & {
+  canonical: string;
   resource: string;
   columns: Record<string, string>;
 };
@@ -215,6 +217,7 @@ export default function Analytics() {
   const params = new URL(href, location.origin).searchParams;
   const fragment = new URLSearchParams(useFragment());
   if (!catalog) return status;
+  if(href.split("?")[0]==="/analytics/definitions")return <Dictionary catalog={catalog} name={params.get("view")}/>;
   if(fragment.has("dashboard")) return <Workgroup catalog={catalog} params={fragment}/>;
   if (params.has("dashboard")) {
     fragment.forEach((value, key) => params.set(key, value));
@@ -252,6 +255,7 @@ export default function Analytics() {
             <SquareTerminal size={14} />
             New query
           </Link>
+          <Link className="button small" to="/analytics/definitions">Data dictionary</Link>
           <Link className="button small" to="/analytics#dashboard=agenda">FHIR dashboards</Link>
           <button className="button small" onClick={()=>gallery(true)}><ChartNoAxesColumn size={14}/>Chart examples</button>
           {examples&&<Overlay heading="SQL → Vega-Lite" close={()=>gallery(false)}>
@@ -337,6 +341,7 @@ function Workbench({
         <div className="eyebrow">{edited ? "Custom SQL" : report ? "Report" : view?.resource + " view"}</div>
         <h1>{subject?.title || "SQL query"}</h1>
         {subject && <p>{subject.description}</p>}
+        {view && <Link to={"/analytics/definitions?view="+view.name}>View definition and joins →</Link>}
         {simulated && (
           <div className="an-sim">
             <FlaskConical size={16} />

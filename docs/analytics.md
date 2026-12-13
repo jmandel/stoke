@@ -1,5 +1,7 @@
 # Analytics in Stoke
 
+Start with the [SQL on FHIR data dictionary](https://stoke.exe.xyz/analytics/definitions). Search for a column, pick a resource type or open [workflow history](https://stoke.exe.xyz/analytics/definitions?view=transitions). **Run in browser** loads only that view’s Parquet file and executes the example locally using DuckDB-Wasm. **Edit SQL** opens the general query editor. Each entry links to the current canonical ViewDefinition and the exact JSON for the displayed snapshot. Use the listed join conditions to follow references between tables. Where a definition has a forEach expression, the fields beneath it are relative to each match.
+
 [Open Analytics](https://stoke.exe.xyz/analytics). Pick a report, inspect its SQL, change it and run it. The table shows a preview. The Parquet link downloads every row of the selected published dataset. Each report and data view has a machine-readable **Definition**. For a page, open Versions → Activity history. For an issue, open History → Activity history.
 
 Start with [time to first resolution](https://stoke.exe.xyz/analytics?report=time_to_resolution), [workgroup voting](https://stoke.exe.xyz/analytics?report=vote_activity) or [readership](https://stoke.exe.xyz/analytics?report=readership). Readership separates anonymous observed opens from seeded traffic. There is no original Confluence browser log. The [activity guide](analytics-history.md) explains how the timeline was built.
