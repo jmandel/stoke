@@ -1,6 +1,6 @@
-# Live events and presence: design
+# Presence design history
 
-Status: presence decided Dec 2026 and built (stream E3, see "As built" below). Shared editing beyond advisory awareness: built for wiki pages in stream E4 (docs/realtime-design.md, section 5 "As built"); cursors there travel as co-editing awareness, not presence.
+See [workspace architecture](workspace-architecture.md#how-clients-stay-current) for the current protocol and recovery behavior. This document preserves the original presence design and implementation notes.
 
 ## Change events (explored, not decided)
 

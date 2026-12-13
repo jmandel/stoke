@@ -373,3 +373,15 @@ Running the suite again exposed a product defect. The same person had accumulate
 In the two-tab Chromium check the server reclaimed the two disconnected IDs after 92 seconds. Both IDs on the connected tab survived. Navigating away released the remaining IDs without waiting for expiry.
 
 On the rebuilt rehearsal database, two consecutive runs of `scripts/check-journeys.sh` passed all 23 journeys each without restarting the proxy or HAPI between them. The checks covered shared editing and recovery, comment threads, mentions, branch moves and authorization, membership terms, attendance, scoped agents, issue search and workflow, partial bulk failures and retry, FMG decisions and publication, PSS group replies, ballot eligibility, archived polling grids, Connectathon track sign-up, issue creation, comment revisions, following and Inbox completion. The final shared demo passed the entry, layout and discovery checks. Home, the FHIR-I tree, FHIR tracker, Connectathon 44 and agent guide returned HTTP 200 over the tailnet.
+
+## HAPI paging investigation
+
+HAPI starter 8.10.0 reproduced an early end to normal paging in a separate local instance with 4,200 Tasks. The starter maps max_page_size to the default maximum fetch size (1,000 here). The packaged prefetch thresholds are 13, 503, 2,003 and -1. [SearchTask](https://github.com/hapifhir/hapi-fhir/blob/v8.10.0/hapi-fhir-jpaserver-base/src/main/java/ca/uhn/fhir/jpa/search/builder/tasks/SearchTask.java#L594-L645) passes a null maximum at -1. [SearchBuilder](https://github.com/hapifhir/hapi-fhir/blob/v8.10.0/hapi-fhir-jpaserver-base/src/main/java/ca/uhn/fhir/jpa/search/builder/SearchBuilder.java#L3191-L3222) falls back to the default and raises it in increments of 1,000 while every hit is already known. After skipping 2,004 records it accepted 996 new ones. With no later threshold the search was marked finished at 3,000.
+
+| Page size | Packaged thresholds | Extra 5,003 before -1 |
+| --- | ---: | ---: |
+| 200 with accurate total | 3,000 | 4,200 |
+| 500 | 3,000 | 4,200 |
+| 1,000 | 3,000 | 4,200 |
+
+The demo adds explicit thresholds through 200,003. That gives headroom for the observed dataset. It is a finite workaround. Recheck on HAPI upgrades or substantial growth with `bun scripts/check-paging.ts`. This probe compares unique IDs from unmodified next links against independent counts for Tasks and Communications.

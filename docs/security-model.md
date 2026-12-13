@@ -1,21 +1,21 @@
 # Security model
 
-Status: Dec 2026. "Pick any account" is a deliberately open identity layer. Everything below it is real security, so replacing the identity layer later (for example, requiring GitHub sign-in) changes nothing underneath.
+This is the detailed permission reference for the [workspace architecture](workspace-architecture.md). The demo permits identity selection and public reads. GitHub sign-in alone leaves both in place. Treat all recorded identities as simulation data.
 
 ## Layers
 
 | Layer | What it does | Where |
 |---|---|---|
-| 1. Network | HAPI listens only on the VM's localhost. The only way in is the Bun server. | `deploy/` |
+| 1. Network | Public clients reach HAPI through Bun. Trusted local processes can access HAPI directly. | `deploy/` |
 | 2. Identity (open, pluggable) | One function, `principal(req)`, decides who a request acts as. | `server.ts` |
 | 3. Token scope | A token write must stay inside the token's scope. | `src/agent/server.ts` |
 | 4. Write rules | Per-type rules on who may create, change or delete what. | `server.ts` (`RULES`) |
-| 5. Stamping and Provenance | The proxy writes who did it, and clients can't forge it. | `server.ts`, `src/agent/server.ts` |
+| 5. Stamping and Provenance | Bun stamps the resolved identity. In the demo, the caller can choose that identity. | `server.ts`, `src/agent/server.ts` |
 | 6. Reads | Reads are open to everyone (images are served by the proxy with safe headers). | `server.ts`, `src/binary/server.ts` |
 
 ## 1. Network
 
-- HAPI is never exposed. Everything reaches it through the proxy, which allows writes only through the rules below.
+- Keep HAPI off the public network. Bun enforces the rules below for application clients.
 - Some writes go straight to HAPI from the server and never through `/fhir`:
   - creating and revoking agent tokens and their Devices
   - GitHub account upserts
@@ -32,7 +32,7 @@ Status: Dec 2026. "Pick any account" is a deliberately open identity layer. Ever
 | `picked` | `X-Stoke-Acting-As: <Practitioner id>`. Anyone may act as any existing account. | A claim |
 | `import` | `Authorization: Bearer stoke-import.<STOKE_IMPORT_SECRET>` with `X-Stoke-Acting-As` (the person who made a change elsewhere, a mirrored account included) and optionally `X-Stoke-Time`. Exists only when the server has `STOKE_IMPORT_SECRET`. | Server credential |
 
-- Without any of these the request is anonymous. The only write an anonymous request can make is a completed response to a public form.
+- Without any of these the request is anonymous. Anonymous callers can submit completed public forms and register temporary browser subscriptions.
 - A header naming no account is refused (401); it doesn't fall back to anonymous. A bad token is refused too.
 - Everything below this layer uses only this object. Token minting (`/auth/agent-tokens`) uses the same resolver:
   - A token can never mint or manage tokens.

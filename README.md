@@ -2,7 +2,7 @@
 
 Stoke is a local demonstration of an HL7 workspace built with React, Zustand, Bun and FHIR R4. HAPI stores the application data. Spaces contain trees of wiki pages. Trackers manage issues across spaces. Forms appear where a workflow, template or sign-up calls for one.
 
-[Analytics and Parquet exports](docs/analytics.md) · [Activity data sources](docs/analytics-history.md)
+[Architecture and trust boundaries](docs/workspace-architecture.md) · [Analytics and Parquet exports](docs/analytics.md) · [Activity data sources](docs/analytics-history.md)
 
 ## Run the workspace
 
@@ -42,7 +42,7 @@ Each new seed, refresh or reseed writes a local `summary.json` in its printed lo
 - [Agent instructions](http://127.0.0.1:8798/llms.txt) describe access through the proxy. Keep credentials local.
 - Open [Issues → BALLOT](http://127.0.0.1:8798/t/BALLOT) to explore imported Selected Ballot links or a separate US Core simulation. Before opening, join with a demo account or use the seeded Member A and B accounts. As Ballot demo · Coordinator open the round. Switch to a member, open FHIR-60100 or FHIR-60093 and choose a position. Close as coordinator. A member can retract an unresolved negative or withdraw one after a work group disposition. Finalizing locks this exercise. A fresh seed after reset restores registration. No action reaches HL7.
 - The seed covers Jira FHIR, HTA, UP and PSS plus Confluence FHIR-I, FMG, FHIR, BRR, CDS, HDH and TSC. The export has incomplete attachment data and lacks individual ballot records. See the [build log](docs/workspace-build.md) for known limitations.
-- Read the [PRD](docs/stoke-prd.md), [architecture](docs/workspace-architecture.md) and [workflow design](docs/workflows.md). The client is in `client/`, the proxy in `server.ts` and shared FHIR logic in `src/`.
+- Read the [PRD](docs/stoke-prd.md) and [workflow design](docs/workflows.md). The client is in `client/`, the proxy in `server.ts` and shared FHIR logic in `src/`.
 
 ## Test
 
