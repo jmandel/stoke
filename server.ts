@@ -43,6 +43,7 @@ import { archivedAs, archiveRoot } from "./src/wiki/archive";
 import { validateThread } from "./src/wiki/threads";
 import { descendants, transferSummary } from "./src/wiki/transfer";
 import { branchIds, placements, placed, type Placement } from "./src/wiki/placement";
+import { warmWorkspace } from "./src/warmWorkspace";
 import { outlineService, outlineRow, type OutlineRow } from "./src/wiki/outlineServer";
 import { orSearch } from "./src/orSearch";
 import { MAX_BRANCHES } from "./src/query";
@@ -2411,5 +2412,9 @@ const server = Bun.serve({
 });
 console.log(`Stoke on :${PORT} -> ${UPSTREAM} (GitHub sign-in ${githubEnabled ? "on" : "off"})`);
 live.start();
+if (!DEV && process.env.STOKE_WARM_GROUPS !== undefined) {
+  void warmWorkspace(process.env.STOKE_WARM_GROUPS, directoryJson, outline.json,
+    kind => console.warn("Workspace warm-up failed (" + kind + "). The next visit will retry."));
+}
 // Hourly: delete images older than a day that no current resource refers to (src/binary/sweep.ts).
 if (process.env.STOKE_BINARY_SWEEP !== "off") startSweeper({ upstream: UPSTREAM });

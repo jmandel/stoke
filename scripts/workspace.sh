@@ -55,6 +55,7 @@ case "${1:-}" in
   reset-demo-only) discard ;;
   serve)
     export PORT="$proxy" PUBLIC_URL="http://127.0.0.1:$proxy" FHIR_UPSTREAM="$hapi" STOKE_DEMO=1
+    export STOKE_WARM_GROUPS="${STOKE_WARM_GROUPS-cf-fhiri,cf-fmg,cf-fhir}"
     # Recognize an existing Tailscale Serve route. Starting Stoke never opens a listener on the network.
     unset STOKE_TAILNET_URL
     if command -v tailscale >/dev/null && config=$(tailscale serve status --json 2>/dev/null); then

@@ -57,7 +57,7 @@ root="$HOME/stoke-workspace-load"
 cd "$root/current"
 exec env -i HOME="$root" PATH=/usr/local/bin:/usr/bin:/bin \
   TMPDIR="$HOME/hobby/.agent-scratch/stoke-workspace-load" \
-  STOKE_DEMO=1 NODE_ENV=production STOKE_BINARY_SWEEP=off \
+  STOKE_DEMO=1 STOKE_WARM_GROUPS=cf-fhiri,cf-fmg,cf-fhir NODE_ENV=production STOKE_BINARY_SWEEP=off \
   SESSION_SECRET="$(cat "$root/session")" PORT=8799 \
   PUBLIC_URL=http://127.0.0.1:8799 FHIR_UPSTREAM=http://127.0.0.1:8080/fhir \
   /usr/local/bin/bun server.ts
