@@ -20,7 +20,7 @@ export const SiteFooter = React.memo(function SiteFooter() {
     <nav aria-label="Site directory">
       <div className="site-about">
         <Link to="/"><img src={logo} width="26" height="26" alt=""/>Stoke</Link>
-        <p>A workspace for the HL7 community, built on FHIR.</p>
+        <p>Built on FHIR</p>
       </div>
       <div>
         <h2>Workspace</h2>
