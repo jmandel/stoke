@@ -188,6 +188,25 @@ export function SpaceLanding({space}:{space:Space}){
  return <PageDirectory key={path+location.search} space={space} tree={tree} templates={path.endsWith("/templates")}/>;
 }
 
+// Keep the large label selector, hierarchy and result list out of the input event.
+function DirectorySearch({templates, initial, apply}: {templates:boolean; initial:string; apply:(value:string)=>void}) {
+ const [text, setText] = useState(initial);
+ const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+ useEffect(() => () => clearTimeout(timer.current), []);
+ function update(value:string, immediate=false) {
+   clearTimeout(timer.current);
+   if(immediate || !value) apply(value);
+   else timer.current = setTimeout(() => apply(value), 150);
+ }
+ return <div className="find-field">
+  <Search size={16}/>
+  <input type="search" aria-label={templates?"Search templates":"Search pages"}
+   placeholder={templates?"Template title":"Page title or label"} value={text}
+   onChange={e=>{setText(e.target.value); update(e.target.value)}}
+   onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing)update(e.currentTarget.value,true)}}/>
+ </div>
+}
+
 function PageDirectory({space,tree,templates}:{space:Space;tree:Tree;templates:boolean}){
  useHere("Group/"+space.id,space.key);
  const [query,search]=useState(()=>new URLSearchParams(location.search).get("q")||"");
@@ -214,7 +233,7 @@ function PageDirectory({space,tree,templates}:{space:Space;tree:Tree;templates:b
     <Link className="button primary" to={add}><Plus size={15}/>{templates?"New template":"New page"}</Link></div>
   </div>
   <div className="flex page-browse">
-   <div className="find-field"><Search size={16}/><input type="search" aria-label={templates?"Search templates":"Search pages"} placeholder={templates?"Template title":"Page title or label"} value={query} onChange={e=>{search(e.target.value);offset(0)}}/></div>
+   <DirectorySearch templates={templates} initial={query} apply={value=>{search(value);offset(0)}}/>
    {!templates&&labels.length>0&&<select className="input" aria-label="Filter by label" value={label} onChange={e=>{filter(e.target.value);offset(0)}}><option value="">All labels</option>{labels.map(l=><option key={l}>{l}</option>)}</select>}
    <select className="input" aria-label="Page view" value={order} onChange={e=>{sort(e.target.value);offset(0)}}>{!templates&&<option value="tree">{query.trim()||label?"Matches":"Page tree"}</option>}<option value="date">Recently edited</option><option value="title">Title A–Z</option></select>
   </div>
