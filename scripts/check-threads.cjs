@@ -2,7 +2,7 @@
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const origin = "http://127.0.0.1:8798",
+const origin = "http://127.0.0.1:18879",
   owner = "u-you";
 const id = "thread-" + crypto.randomUUID();
 async function api(path, method = "GET", body, version, who = owner) {
@@ -132,7 +132,7 @@ async function type(p, key, text) {
     await b.getByLabel("Filter threads").selectOption("open");
     await b.getByText("No matching threads").waitFor();
     await a.reload();
-    await button(a, "Comments").click();
+    await button(a, /^Comments(, \d+)?$/).click();
     await button(a, "Reopen").click();
     await button(a, "Resolve").waitFor();
     const log = await comments();
@@ -141,7 +141,7 @@ async function type(p, key, text) {
     assert.equal(log.filter((c) => c.sender.reference === "Practitioner/u-joshbot").length, 2);
     await a.goto(url);
     await waitText(a, "Notes");
-    await button(a, "Comments").click();
+    await button(a, /^Comments(, \d+)?$/).click();
     await a.getByTitle("Show passage").first().waitFor();
     await canvas(a).focus();
     await a.keyboard.press("Control+Home");

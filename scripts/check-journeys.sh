@@ -13,18 +13,27 @@ curl -fsS --noproxy '*' http://127.0.0.1:8197/fhir/Group/cf-fhiri -o /dev/null
 failures=0
 check() {
   local name=$1
+  local label=$name
+  if [[ ${2:-} == --batch ]]; then label=$name-batch; fi
   shift
   local start=$SECONDS
-  if timeout 180 node "scripts/check-$name.cjs" --rehearsal "$@" >"$TMPDIR/$name.log" 2>&1; then
-    echo "PASS $name $((SECONDS-start))s"
+  if timeout 180 node "scripts/check-$name.cjs" --rehearsal "$@" >"$TMPDIR/$label.log" 2>&1; then
+    echo "PASS $label $((SECONDS-start))s"
   else
-    echo "FAIL $name $((SECONDS-start))s"
+    echo "FAIL $label $((SECONDS-start))s"
     failures=$((failures+1))
   fi
 }
 check search
 check triage --motion
+check triage --batch
+check issue-history
 check coedit
+check threads
+check mentions
+check placement
+check membership
+check attendance
 check agent-minutes
 check agent-selection
 check quarters --mobile
@@ -33,4 +42,9 @@ check review
 check ballot
 check track-grid
 check event
+check polls
+check create
+check issue-comments
+check follow
+check form-inbox
 exit "$failures"

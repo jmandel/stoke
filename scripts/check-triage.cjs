@@ -3,8 +3,9 @@
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const motion=process.argv.includes("--motion");
-const origin = motion?"http://127.0.0.1:18879":"http://127.0.0.1:8798",
-  local = motion?"http://127.0.0.1:8197/fhir/":"http://127.0.0.1:8196/fhir/";
+const rehearsal=motion||process.argv.includes("--rehearsal");
+const origin = rehearsal?"http://127.0.0.1:18879":"http://127.0.0.1:8798",
+  local = rehearsal?"http://127.0.0.1:8197/fhir/":"http://127.0.0.1:8196/fhir/";
 const n = 900000000 + require("node:crypto").randomInt(80000000);
 const keys = ["FHIR-" + n, "FHIR-" + (n + 1)],
   paths = keys.map((k) => "Task/jira-" + k.toLowerCase());
