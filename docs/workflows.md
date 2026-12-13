@@ -87,6 +87,16 @@ Open **History** on the issue to check who recorded a decision and which transit
 
 Publishing an issue key such as `FHIR-52350` in the prose of a page is enough. **Linked issues** on the page shows current issue states and dispositions alongside the preserved text. FMG submissions appear separately because they preserve the revision submitted for review. Use **Request FMG review** on an IG proposal or choose the published revision when creating an FMG publication request.
 
+## Record a vote from published minutes
+
+In the minutes, use **Copy motion link**. In the issue’s resolution form, open **Use a published motion**, paste the link and choose **Check motion**. Verify the question and disposition before choosing **Copy vote and citation**. Review the resulting fields and note before saving. A proposed disposition can change during discussion.
+
+For an agent using the FHIR feedback workflow, follow the same checks.
+
+1. Read the exact revision at `GET /fhir/Composition/<page>/_history/<version>` from the link `/pages/<page>?version=<version>&motion=<id>`. Verify a published revision and one matching fenced `motion` block. Only copy a vote when the outcome is `Carried`, the key appears in `issues` and it is absent from `withdrawn`. An agenda mention or a matching date alone supplies no vote.
+2. Read the current Task and populate its chosen transition. In the response’s `vote` group, map `moved` and `seconded` to `votemover` and `voteseconder`. Map the three `tally` integers in order to `votefor`, `voteagainst` and `voteabstain`. Preserve zeroes. Use the meeting day for `votedate` when recorded. Leave missing counts unknown. Use `votetext` for a vote recorded in words. The form calculates `resolutionvote`. Append the versioned motion link to the existing top-level `note`.
+3. Show the proposed answers and evidence. Send the same Parameters and Task version in `If-Match` to `$validate-transition` and, after confirmation, `$transition`. Validation checks the form and permissions. The caller checks the evidence. A conflict requires reading the new issue and history before deciding whether anything remains to record. Never retry with just a newer version number.
+
 ## The model
 
 Three shared definitions, all `Basic` resources, and the issue itself:

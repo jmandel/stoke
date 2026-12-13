@@ -20,6 +20,62 @@ async function fhir(path, entry) {
   assert(r.ok, "Fixture " + path + " " + r.status);
   return r.json();
 }
+// Hold the chair's request while a scoped agent reviews the exact same
+// version and answers. After the chair commits, the agent is out of date.
+async function checkDecision(page, submit, citation) {
+  assert(motion && rehearsal);
+  const actor={"x-stoke-acting-as":"u-you"};
+  const issued=await page.request.post(origin+"/auth/agent-tokens",{
+    headers:actor,data:{scope:"issue:"+paths[0].slice(5),label:"Motion rehearsal"}
+  });
+  assert.equal(issued.ok(),true,"Issue token HTTP "+issued.status());
+  const token=await issued.json();
+  const url=origin+"/fhir/"+paths[0]+"/$transition";
+  const count=async type=>(await fhir(type+"?"+(type==="Provenance"?"target":"subject")+"="+paths[0]+"&_summary=count")).total;
+  let held;
+  try {
+    const intercepted=Promise.withResolvers();
+    await page.route(url,route=>intercepted.resolve(route),{times:1});
+    await Promise.all([page.waitForRequest(url),submit.click()]);
+    held=await intercepted.promise;
+    const request=held.request();
+    const data=request.postDataJSON();
+    const before=await fhir(paths[0]);
+    const version=request.headers()["if-match"];
+    assert.equal(version,'W/"'+before.meta.versionId+'"');
+    const items=data.parameter.find(x=>x.name==="questionnaireResponse").resource.item;
+    assert(items.find(x=>x.linkId==="note").answer[0].valueString.includes(new URL(citation).search));
+    const vote=items.find(x=>x.linkId==="vote").item;
+    const answer=id=>vote.find(x=>x.linkId===id).answer[0];
+    assert.deepEqual(["votefor","voteagainst","voteabstain"].map(id=>answer(id).valueInteger),[7,0,1]);
+    assert.equal(answer("votedate").valueDate,"2028-01-10");
+    const options={data,headers:{"content-type":"application/fhir+json","if-match":version,authorization:"Bearer "+token.token}};
+    const preview=url.replace("$transition","$validate-transition");
+    const original=await Promise.all([count("Provenance"),count("QuestionnaireResponse")]);
+    const check=await page.request.post(preview,options);
+    assert.equal(check.status(),200);
+    assert.equal((await check.json()).resourceType,"OperationOutcome");
+    assert.equal((await fhir(paths[0])).meta.versionId,before.meta.versionId);
+    assert.deepEqual(await Promise.all([count("Provenance"),count("QuestionnaireResponse")]),original);
+    const done=page.waitForResponse(url);
+    await held.continue();
+    held=undefined;
+    const saved=await done;
+    assert.equal(saved.status(),200);
+    for(const target of [preview,url]){
+      const stale=await page.request.post(target,options);
+      assert.equal(stale.status(),409);
+      assert.equal((await stale.json()).issue[0].code,"conflict");
+    }
+    assert.equal((await fhir(paths[0])).meta.versionId,(await saved.json()).meta.versionId);
+    assert.deepEqual(await Promise.all([count("Provenance"),count("QuestionnaireResponse")]),original.map(n=>n+1));
+    console.log("Agent checked the cited resolution without writing. Stale preview and submit rejected after one human decision.");
+  } finally {
+    if(held)await held.abort();
+    const revoked=await page.request.post(origin+"/auth/agent-tokens/"+token.id+"/revoke",{headers:actor});
+    assert(revoked.ok());
+  }
+}
 async function fixture() {
   const entry = [];
   for (const [i, key] of keys.entries()) {
@@ -155,7 +211,9 @@ async function cleanup() {
       await form.waitFor();
       if (fill) await fill();
       const result = p.waitForResponse((r) => r.url().endsWith("/$transition"));
-      await form.locator("button.primary").click();
+      const submit=form.locator("button.primary");
+      if(motion && expected==="resolved-change-required") await checkDecision(p,submit,citation);
+      else await submit.click();
       const res = await result;
       assert(res.ok(), name + " status " + res.status());
       const task = await res.json();
