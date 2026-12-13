@@ -33,6 +33,7 @@ import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
 import {scanAll} from "./src/scan";
 import { queuedSearch, searchConcurrency } from "./src/searchConcurrency";
+import { taskSearchWindow } from "./src/taskSearchWindow";
 import { taskSearchWithTotal } from "./src/readCacheTotals";
 import { cacheWrites, depsOf, readCache, type CacheWrite } from "./src/readCache";
 import { localPath } from "./src/localPath";
@@ -2108,8 +2109,10 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     const key = scope + path;
     const bypass = /no-store/i.test(req.headers.get("cache-control") ?? "");
     const { value, how } = await cache.get(key, deps, async (signal) => {
-      const res = await runSearch(path, () => taskSearchWithTotal(cache, path, scope, bypass,
-        (p) => searchFromHapi(p, headers), (p) => fromHapi(p, headers), searchStats), signal);
+      const load = (query: string) => taskSearchWithTotal(cache, query, scope, bypass,
+        (p) => query === path ? searchFromHapi(p, headers) : fromHapi(p, headers), (p) => fromHapi(p, headers), searchStats);
+      const res = await runSearch(path, () => bypass || headers.has("prefer") || !/json|^\*\/\*$/.test(headers.get("accept") || "*/*")
+        ? load(path) : taskSearchWindow(cache, path, scope, load, searchStats), signal);
       if (!res) return {
         status: 503, headers: [["content-type", "application/fhir+json"], ["retry-after", "2"]],
         body: JSON.stringify(outcome("transient", "Search is busy. Try again in a few seconds.")),
@@ -2159,7 +2162,7 @@ async function searchFromHapi(path: string, headers: Headers): Promise<Response>
   searchStats.unstored++;
   return new Response(text, { status: res.status, headers: res.headers });
 }
-const searchStats = { unstored: 0, retried: 0, totalsReused: 0, totalsRetried: 0 };
+const searchStats = { unstored: 0, retried: 0, totalsReused: 0, totalsRetried: 0, windowsBuilt: 0, windowsReused: 0, windowsRetried: 0 };
 const UNSTORED_MIN_COUNT = 100;
 
 /** Responses at least this long are gzipped for clients that accept it. */
