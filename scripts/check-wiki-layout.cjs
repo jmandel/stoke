@@ -76,7 +76,7 @@ async function check(browser, width, colorScheme) {
     if (!mobile) return;
     const test = await p.locator(".folio-ribbon").evaluate((el) => {
       const actions = el.querySelector(":scope > div"),
-        comments = el.querySelector('[aria-label="Comments"]');
+        comments = el.querySelector('[aria-label^="Comments"]');
       const edit = el.querySelector("button.primary"),
         saved = el.querySelector(".folio-saved");
       const pos = edit.offsetTop;
@@ -102,7 +102,7 @@ async function check(browser, width, colorScheme) {
   }
   const button = (name) => p.getByRole("button", { name, exact: true });
   const panel = async (name) => {
-    await button("Comments").click();
+    await button(/^Comments(, \d+)?$/).click();
     await p.locator(".thread-message").first().waitFor();
     await p.waitForTimeout(220);
     await bounds(name);

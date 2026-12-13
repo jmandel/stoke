@@ -24,7 +24,7 @@ const origin = "http://127.0.0.1:8798";
     ];
     for (const [path, selector] of scenarios) {
       await page.goto(origin + path);
-      if (path.startsWith("/pages/")) await page.getByRole("button", { name: "Comments", exact: true }).click();
+      if (path.startsWith("/pages/")) await page.getByRole("button", { name: /^Comments(, \d+)?$/ }).click();
       await page.locator(selector).first().waitFor({ state: "attached" });
       for (const width of [320, 390, 575, 768, 1366]) {
         await page.setViewportSize({ width, height: 840 });

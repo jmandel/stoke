@@ -435,7 +435,7 @@
 @container folio (max-width:365px) {
   .folio:not(.folio-studio)>.folio-ribbon .primary {padding-inline:8px}
   .folio:not(.folio-studio)>.folio-ribbon .primary svg {display:none}
-  .folio-ribbon .button[aria-label="Comments"] {width:40px;flex-direction:column;gap:0;font-size:10px;line-height:12px}
+  .folio-ribbon .button[aria-label^="Comments"] {width:40px;flex-direction:column;gap:0;font-size:10px;line-height:12px}
   .folio-studio .folio-saved {margin-right:0}
   .folio-studio .folio-ribbon>div {column-gap:2px}
   .folio-studio .folio-people>span {margin-left:-12px}

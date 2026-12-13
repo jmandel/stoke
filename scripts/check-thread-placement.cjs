@@ -32,7 +32,7 @@ assert(!report.dryRun);
           const { id, count } = jobs.pop();
           try {
             await p.goto(origin + "/pages/cf-" + id);
-            await p.getByRole("button", { name: "Comments", exact: true }).click();
+            await p.getByRole("button", { name: /^Comments(, \d+)?$/ }).click();
             await p.waitForFunction(
               (n) =>
                 document.querySelectorAll(".thread-quote").length === n &&

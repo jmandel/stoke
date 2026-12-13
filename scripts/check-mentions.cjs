@@ -99,7 +99,7 @@ const ref = "Composition/" + id;
     await match.waitFor();
     assert.equal(await match.getAttribute("href"), "/pages/" + id);
     await a.goto(origin + "/pages/" + id);
-    await button(a, "Comments").tap();
+    await button(a, /^Comments(, \d+)?$/).tap();
     const comment = a.getByLabel("New comment");
     await comment.fill("Page note @u-imp");
     await a.getByRole("option").filter({ hasText: "@u-importer" }).tap();

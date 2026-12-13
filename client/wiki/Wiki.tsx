@@ -204,7 +204,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
           {!isDraft && (
             <button
               className="button quiet small"
-              aria-label="Comments"
+              aria-label={comments.length ? `Comments, ${comments.length}` : "Comments"}
               title="Comments"
               aria-expanded={panel === "comments"}
               onClick={() => open(panel === "comments" ? null : "comments")}

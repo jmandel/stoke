@@ -238,7 +238,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
             <button
               className="button small quiet"
               title="Comments"
-              aria-label="Comments"
+              aria-label={threads.data?.length ? `Comments, ${threads.data?.length}` : "Comments"}
               aria-expanded={comments}
               onClick={() => discuss(!comments)}
             >
