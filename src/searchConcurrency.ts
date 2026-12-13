@@ -3,7 +3,7 @@ import { availableParallelism } from "node:os";
 // When a burst of cold, sorted issue lists and substring searches reaches HAPI
 // at once, unrelated calls can wait seconds. Queue only these misses
 // after cache coalescing so point reads, writes and live roll updates can pass.
-function competes(path: string) {
+export function queuedSearch(path: string) {
   const split = path.indexOf("?");
   if (split < 0) return false;
   const type = path.slice(0, split);
@@ -13,13 +13,13 @@ function competes(path: string) {
   return Array.from(params.keys()).some((key) => key.endsWith(":contains"));
 }
 
-// A slow search may be waiting on I/O. Allow a second per core. Never keep
-// disconnected waiters or hold a live request indefinitely behind stalled work.
-export function searchConcurrency(limit = 2 * availableParallelism(), waitMs = 4000) {
+// The 2-vCPU mixed attendance runs in docs/load-host.md favored one search per core.
+// Drop disconnected waiters and bound how long a search may wait to start.
+export function searchConcurrency(limit = availableParallelism(), waitMs = 4000) {
   const waiting = new Set<() => void>();
   let active = 0;
   return async function run<T>(path: string, search: () => Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
-    if (!competes(path)) return search();
+    if (!queuedSearch(path)) return search();
     if (signal?.aborted) return;
     if (active < limit) active++;
     else {

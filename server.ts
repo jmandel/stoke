@@ -29,7 +29,7 @@ import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, is
 import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
 import {scanAll} from "./src/scan";
-import { searchConcurrency } from "./src/searchConcurrency";
+import { queuedSearch, searchConcurrency } from "./src/searchConcurrency";
 import { taskSearchWithTotal } from "./src/readCacheTotals";
 import { cacheWrites, depsOf, readCache, type CacheWrite } from "./src/readCache";
 import { localPath } from "./src/localPath";
@@ -2110,7 +2110,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       // Compressed once here and kept only compressed (FHIR JSON shrinks ~10-20x): a cache hit costs no
       // compression, and the cache holds ~15 times more. The rare client without gzip gets it inflated.
       return text.length >= GZIP_MIN ? { status: res.status, headers: [...res.headers], gz: Bun.gzipSync(text) } : { status: res.status, headers: [...res.headers], body: text };
-    }, bypass, req.signal);
+    }, bypass, queuedSearch(path) ? req.signal : undefined);
     noteCache(how);
     const out = new Headers(value.headers);
     out.set("x-stoke-cache", how);
