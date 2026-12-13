@@ -91,7 +91,7 @@ test("a shared search can be dropped only when its last caller disconnects", asy
 
 const suggestion = "Task?_sort=-modified&summary%3Acontains=minutes&_elements=identifier,description&_count=16";
 const list = "Task?_sort=-modified,_id&_count=50&_offset=0&_total=accurate";
-test("a busy palette gets one burst before each waiting list without reserving capacity", async () => {
+test("a busy palette gets two bursts before each waiting list without reserving capacity", async () => {
   const run = searchConcurrency(2);
   const gate = Promise.withResolvers<void>();
   const order:string[] = [];
@@ -104,10 +104,10 @@ test("a busy palette gets one burst before each waiting list without reserving c
   queue(suggestion,"S1");
   queue("Composition?_elements=title&title:contains=sample&_count=24","S2");
   queue("Questionnaire?_elements=title&title:contains=sample&_count=8","S3");
-  for(let i=4;i<=10;i++)queue(suggestion,"S"+i);
+  for(let i=4;i<=15;i++)queue(suggestion,"S"+i);
   gate.resolve();
   await Promise.all(results);
-  expect(order).toEqual(["L0","L1","S1","S2","S3","L2","S4","S5","S6","L3","S7","S8","S9","L4","S10"]);
+  expect(order).toEqual(["L0","L1","S1","S2","S3","S4","S5","S6","L2","S7","S8","S9","S10","S11","S12","L3","S13","S14","S15","L4"]);
 });
 
 test("abandoned suggestions never consume a turn or stall a waiting list", async () => {

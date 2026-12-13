@@ -31,11 +31,11 @@ export function searchConcurrency(limit = availableParallelism(), waitMs = 4000)
   const ordinary = new Set<() => void>();
   const suggestions = new Set<() => void>();
   // One palette action starts three requests (issue, page and form). With
-  // both queues occupied, let at most one such burst pass before a list.
+  // both queues occupied, let at most two such bursts pass before a list.
   // Both slots stay usable by either class. Never preempt an upstream read.
   let passed = 0;
   function release() {
-    const prefer = suggestions.size && (!ordinary.size || passed < 3);
+    const prefer = suggestions.size && (!ordinary.size || passed < 6);
     const next = (prefer ? suggestions : ordinary).values().next().value;
     passed = prefer && ordinary.size ? passed + 1 : 0;
     if (next) next();
