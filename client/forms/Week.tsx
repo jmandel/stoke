@@ -50,6 +50,7 @@ function Summary({ q, focus }: { q: Questionnaire; focus: string }) {
   const group = useGroup(q),
     name = useName(),
     { data, error } = useRoll(q);
+  const me = useWorkspace(s => s.me);
   const sessions = sessionsOf(q).filter((s) => !focus || s.id === focus);
   const link = "/forms/" + q.id + (focus ? "?session=" + focus : "");
   return (
@@ -60,13 +61,18 @@ function Summary({ q, focus }: { q: Questionnaire; focus: string }) {
         </strong>
         <small>Live attendance</small>
       </div>
+      {focus && sessions.length > 0 && <strong>{sessions[0].title}</strong>}
+      {sessions.length > 0 && data && (
+        me ? <Entries key={[q.id,focus,me].join("/")} q={q} person={me} response={data.find(r=>r.person===me)?.r}
+          focus={focus} day={focus.slice(0,10)} embedded /> :
+          <button type="button" className="button" onClick={()=>void identify()}>Sign in to check in</button>
+      )}
       {!sessions.length ? (
         <p role="alert">Session unavailable</p>
       ) : !data ? (
         <Wait error={error} />
       ) : focus ? (
         <>
-          <strong>{sessions[0].title}</strong>
           {data
             .filter((row) => row.visits[focus])
             .map(({ person, visits }) => (
@@ -118,7 +124,7 @@ function RollTable({
             </tr>
           )}
           <tr>
-            <th>Participant</th>
+            <th>Person</th>
             {cols.map((c) => (
               <th key={c.id} title={c.title}>
                 Q{c.id.slice(12)}
@@ -316,8 +322,10 @@ function Entries({
   day,
   focus,
   warn,
+  embedded = false,
 }: {
-  warn: (dirty: boolean) => void;
+  embedded?: boolean;
+  warn?: (dirty: boolean) => void;
   q: Questionnaire;
   person: string;
   response?: Response;
@@ -326,6 +334,10 @@ function Entries({
 }) {
   const name = useName(),
     refresh = useWorkspace((s) => s.refresh);
+  const [expanded, expand] = useState(false);
+  const days = [...new Set(sessionsOf(q).map(s => s.id.slice(0,10)))].sort();
+  const [chosen, choose] = useState(() => day || days.find(d => d === new Date().toLocaleDateString("sv-SE")) || days[0]);
+  if (embedded) day = chosen;
   const [draft, set] = useState<{ base: Visits; edits: Visits; conflicts: string[] }>();
   const [error, fail] = useState(""),
     [busy, lock] = useState(false);
@@ -352,7 +364,8 @@ function Entries({
     set(!conflicts.length && JSON.stringify(next) === JSON.stringify(draft.base)
       ? undefined : { ...draft, edits: next, conflicts });
   }
-  async function save() {
+  async function save(change = draft) {
+    const draft = change;
     if (!draft || busy || draft.conflicts.length) return;
     lock(true);
     fail("");
@@ -363,6 +376,7 @@ function Entries({
         const { merged, conflicts } = reviewVisits(draft.base, draft.edits, base);
         if (conflicts.length) {
           remember(prior);
+          expand(true);
           set({ base, edits: merged, conflicts });
           return;
         }
@@ -392,20 +406,43 @@ function Entries({
   const dirty = pending || (!!draft && JSON.stringify(draft.base) !== JSON.stringify(draft.edits));
   const describe = (v?: Visit) => v ? marks[v.mark] + (v.note ? " · " + v.note : "") : "Unmarked";
   useEffect(() => {
-    warn(dirty);
+    warn?.(dirty);
     if (!dirty) return;
     const prevent = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", prevent);
     return () => window.removeEventListener("beforeunload", prevent);
   }, [dirty]);
+  if (embedded && !expanded) {
+    const visit = current[focus];
+    const count = Object.keys(current).length;
+    return <div className="wgm-checkin">
+      <div className="wgm-line">
+        <strong>{name(person)} · {focus ? marks[visit?.mark ?? "unmarked"] : count + " of " + sessionsOf(q).length + " marked"}</strong>
+        {focus && !visit && (
+          <button type="button" className="button primary" disabled={busy} onClick={() => void save({
+            base:current, edits:{...current,[focus]:{mark:"present"}}, conflicts:[]
+          })}>Mark me present</button>
+        )}
+        <button type="button" className="button" disabled={busy} onClick={()=>expand(true)}>
+          {focus && !visit ? "Other status" : !focus && !count ? "Check in" : "Edit my attendance"}
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </div>;
+  }
   return (
-    <section className="wgm-panel">
+    <section className={embedded ? "wgm-checkin" : "wgm-panel"}>
+      {embedded && !focus && <nav className="wgm-calendar" aria-label="Check-in days">
+        {days.map(d=><button type="button" key={d} aria-pressed={d===day} onClick={()=>choose(d)}>
+          <span>{dayLabel(d).split(",")[0]}</span>{d.slice(5).replace("-","/")}
+        </button>)}
+      </nav>}
       <strong>
         {name(person)} · {dayLabel(day)}
       </strong>
       <small>Mark partial attendance if you moved between groups. Leave unknown quarters blank.</small>
       {sessionsOf(q)
-        .filter((s) => s.id.startsWith(day))
+        .filter((s) => embedded && focus ? s.id === focus : s.id.startsWith(day))
         .map((s) => {
           const v = edits[s.id];
           return (
@@ -436,7 +473,7 @@ function Entries({
                 aria-label={"Notes for " + s.title}
                 disabled={!v || busy}
                 value={v?.note || ""}
-                placeholder="Time or notes"
+                placeholder="Notes"
                 onChange={(e) => v && edit(s.id, { ...v, note: e.target.value })}
               />
             </div>
@@ -460,9 +497,10 @@ function Entries({
       )}
       {error && <p role="alert">{error}</p>}
       <div className="wgm-line">
-        <button className="button primary" disabled={!dirty || busy || pending} onClick={save}>
+        <button className="button primary" type="button" disabled={!dirty || busy || pending} onClick={()=>void save()}>
           Save attendance
         </button>
+        {embedded && !dirty && <button type="button" className="button" disabled={busy} onClick={()=>expand(false)}>Done</button>}
         {dirty && (
           <button
             className="button"

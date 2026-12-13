@@ -244,7 +244,7 @@ Each group and event gets an active Questionnaire with Group useContext and stab
 
 Run `node scripts/check-quarters.cjs` and `node scripts/check-quarters.cjs --mobile` against rehearsal. The test creates two schedules, omits Friday Q4, checks scoped agent creation and updates, HAPI validation, conflicting and independent changes, and reloads both forms of published minutes. The data is synthetic and confined to rehearsal. Use `node scripts/check-attendance.cjs` for the separate single-call snapshot path.
 
-Still open for group rolls are a frozen publication option, delegated recorders beyond the schedule owner, and a way to review competing edits to one quarter without discarding independent local changes. The current editor requires a Practitioner identity for each weekly entry. Single-call rolls continue to support free-text guests.
+Still open for group rolls are a frozen publication option and delegated recorders beyond the schedule owner. The current editor requires a Practitioner identity for each weekly entry. Single-call rolls continue to support free-text guests.
 
 ## Converting real FMG attendance
 
@@ -306,3 +306,13 @@ The preserving v4 refresh on 8798 updated 6,906 Tasks, added 9,538 history event
 - `node scripts/check-find.cjs` measured 25 local Chromium samples. Input through two frames took 42 ms at p95, with suggestions settled in 219 ms at p95. Layout and space navigation checks passed. Type checking and 566 tests passed.
 
 HAPI's full-text count path returned 222 for the 21 matching scoped Tasks. Page counts were also inflated and explicit offsets skipped matches. Following HAPI next links produced 500, 500 and 321 distinct pages. Stoke follows the search session and merges matching Task IDs before sorting and paging structured text queries. Broad cold searches can take seconds. A local “ballot” query took 2.17 seconds for the first 20 of 2,341 matches. Measure that separately from typing latency.
+
+### Check-in from working group minutes
+
+Run `python3 scripts/audit-confluence.py` against the restriction-filtered export. It finds 780 ConfiForms registration buttons labeled Check In or Sign In on 724 pages in 51 spaces. Of those pages, 602 contain quarter checkbox fields, 678 include entry editing and 688 include a table. These are page-level intersections. The 390 separate conference-call attendance macros have no parameters in the extract. Their runtime behavior remains unverified.
+
+Add **Attendance → Working group meeting** in the page editor. A single session offers **Mark me present** when unmarked, with **Other status** for partial attendance or notes. A whole week offers **Check in** with a day selector. A returning attendee can edit their own marks. These controls write the same live QuestionnaireResponse as the full attendance form. Check-in is visible independently of publishing the page and never grants voting rights. Archived form layouts supply choices only.
+
+On the isolated rehearsal, `node scripts/check-quarters.cjs` and its `--mobile` variant verified self check-in, corrections from the weekly page, and keeping either recorded or local answers during a conflict without discarding another quarter's notes. `node scripts/check-quarter-layouts.cjs` checked BRR, FHIR-I and CDS layouts. The single-call roll has a separate publication snapshot. `node scripts/check-attendance.cjs` verified a draft-scoped agent and a human editing distinct attendees concurrently, publication, attribution, same-person conflicts and refusal of a revoked token. Changes to quorum, membership or ambiguous identities still require review.
+
+A real HAPI 409 during agent token revocation exposed a race with the last-used timestamp. Revocation now blocks local use immediately, retries version conflicts and reports a failed commit as unconfirmed. The affected test grant was revoked and its Basic, inactive Device and token list were checked before and after restarting the rehearsal proxy.

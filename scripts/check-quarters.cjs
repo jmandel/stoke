@@ -80,6 +80,19 @@ function response(q) {
     const link = p.getByText("View or update attendance →");
     await link.waitFor();
     const minutes = p.url();
+    const checkin = p.locator(".wgm-checkin");
+    const savedMark = p.waitForResponse(r=>r.url().includes("/QuestionnaireResponse/visit-") && r.request().method()==="PUT" && r.ok());
+    await button("Mark me present").click();
+    const self = await (await savedMark).json();
+    assert.equal(self.subject.reference,"Practitioner/u-you");
+    assert.equal(self.author.reference,self.subject.reference);
+    assert.equal(self.item.length,1);
+    assert.equal(self.item[0].linkId,"2028-01-11-q2");
+    assert.equal(self.item[0].item[0].answer[0].valueCoding.code,"present");
+    await p.reload();
+    await button("Edit my attendance").waitFor();
+    assert.equal(p.url(),minutes);
+    assert(await checkin.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     await link.click();
     const path = new URL(p.url()).pathname;
     const q = await get("Questionnaire/" + path.split("/").pop());
@@ -232,8 +245,9 @@ function response(q) {
       const matrix = p.getByRole("table", { name: "Whole meeting attendance" });
       await matrix.waitFor();
       assert.equal(await matrix.locator("tbody tr").first().locator("td").count(), 20);
+      await p.setViewportSize({width:process.argv.includes("--mobile")?320:1366,height:860});
       await p.goto(minutes);
-      await p.locator(".wgm-panel").getByText("Partial").waitFor();
+      await p.locator(".wgm-panel").getByText("Partial",{exact:true}).waitFor();
       await p.goto(
         origin + "/pages/new?space=FHIRI&minutes&series=" + encodeURIComponent(title + " week") + "&day=2028-01-10",
       );
@@ -251,6 +265,19 @@ function response(q) {
       await matrix.waitFor();
       assert.equal(await matrix.locator("td[data-mark=partial]").count(), 1);
       assert.equal(await p.locator(".wgm-panel a").getAttribute("href"), path);
+      await button("Edit my attendance").click();
+      await p.getByRole("navigation",{name:"Check-in days"}).getByRole("button",{name:/Tue/}).click();
+      assert.equal(await field.inputValue(),"partial");
+      await third.selectOption("present");
+      await button("Save attendance").click();
+      await button("Done").waitFor();
+      const ownRoll=await get("QuestionnaireResponse/"+a.id);
+      assert.equal(ownRoll.item.length,2);
+      assert.equal(ownRoll.item[0].item[0].answer[0].valueCoding.code,"partial");
+      assert.equal(ownRoll.item[1].item[0].answer[0].valueCoding.code,"present");
+      assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await button("Done").click();
+      console.log("Single-quarter self check-in and weekly amendment from published minutes passed");
       console.log(
         "Two groups, 19 sessions, partial attendance, version conflicts, independent merge, attribution and published live roll passed.",
       );

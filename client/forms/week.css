@@ -146,7 +146,7 @@
     grid-template-columns: 135px minmax(0, 1fr);
   }
   .wgm-entry label select {
-    width: 105px;
+    width: 108px;
     padding-inline: 4px;
   }
   .wgm-entry .input {
@@ -246,3 +246,11 @@
 .wgm-review span:first-child { width: 70px; color: var(--muted); }
 .wgm-review span + span { flex: 1 1 100px; }
 .wgm-review button { min-height: 44px; min-width: 122px; }
+.wgm-checkin {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  border-block: 1px solid var(--line);
+  padding-block: 10px;
+}
+.wgm-checkin button, .wgm-checkin .wgm-entry .input { min-height: 44px; }

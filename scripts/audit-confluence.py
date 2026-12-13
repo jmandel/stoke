@@ -63,6 +63,8 @@ for page, seq, name, params, parent in raw.execute(
     if parent is not None:
         mark(page, "nested/" + parents.get((page, parent), "?") + "/" + name)
     p = json.loads(params or "{}")
+    if name == "confiform-entry-register" and p.get("registrationButtonLabel", "").casefold() in {"check in", "sign in"}:
+        mark(page, "selfCheckIn")
     if name == "confiform-field-definition" and p.get("type") == "checkbox_group":
         mark(page, "checkboxField")
     if name == "confiform-field-definition":
@@ -325,3 +327,10 @@ print("Quarter field counts per page", Counter(quarter_fields.values()).most_com
 print("Pages with Q5 fields", len(groups["hasQ5"]))
 print("Pages with Q0 fields", len(groups["hasQ0"]))
 print("Outside FMG/TSC", Counter(count for p,count in quarter_fields.items() if pages[p] not in ("FMG","TSC")))
+
+checkins = groups["selfCheckIn"]
+print("Self check-in buttons", counts["selfCheckIn"], "pages", len(checkins),
+      "spaces", len({pages[p] for p in checkins}),
+      "pages with quarter fields", len(checkins & groups["quarterField"]),
+      "pages with entry editing", len(checkins & groups["confiform-entry-edit"]),
+      "pages with table", len(checkins & groups["confiform-table"]))
