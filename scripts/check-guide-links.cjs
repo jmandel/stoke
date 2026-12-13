@@ -40,6 +40,10 @@ async function guide(path) {
         continue;
       }
       await page.goto(origin + path);
+      if (path === "/reference") {
+        await page.getByRole("searchbox", {name:"Find definitions"}).waitFor();
+        continue;
+      }
       await page.locator(".site-footer").waitFor();
       const main = page.locator(".surface > main");
       const title = await main.locator("h1").first().innerText({timeout:10000});

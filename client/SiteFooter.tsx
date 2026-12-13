@@ -35,7 +35,7 @@ export const SiteFooter = React.memo(function SiteFooter() {
         <h2>Agents &amp; API</h2>
         <Link to="/agents">Agent access</Link>
         <a href="/llms.txt">Agent guide</a>
-        <a href="/fhir/metadata">FHIR capabilities</a>
+        <a href="/reference">FHIR reference</a>
         <Outside title="Architecture" external={repo + "/blob/main/docs/workspace-architecture.md"}/>
       </div>
       <div>

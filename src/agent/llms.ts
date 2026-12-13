@@ -107,6 +107,7 @@ export async function llmsShort(ctx: LlmsContext): Promise<string> {
   return `${header(ctx)}
 
 ## Endpoint
+- Stoke FHIR definitions: ${o}/reference (search), ${o}/reference/index.json (index), ${o}/reference/definitions.json (R4 collection Bundle). Check installed resources on the live endpoint.
 - FHIR R4 API: ${o}/fhir (JSON: send \`Accept: application/fhir+json\`). CapabilityStatement: ${o}/fhir/metadata
 - Reads are open to anyone: any search, read, \`_history\`, \`$validate\`.
 - Writes are limited to ${ctx.writable.join(", ")} (plus creating a Practitioner account), one resource per request by id (POST Type, PUT Type/id with If-Match, PATCH Type/id, DELETE Type/id) or a transaction Bundle POSTed to ${o}/fhir. The proxy checks who may change what, stamps the author, and records a Provenance for every write.
@@ -231,6 +232,7 @@ HL7's FHIR specification feedback workflow (trackers FHIR and any work group's o
     links: `Links are stored once, on the issue they were made from, as the complex extension ${EXT.link} with parts \`type\` (blocks, is blocked by, relates to, duplicates) and \`target\` (a Reference to any resource).
 - Add one: PATCH the source Task (Content-Type: application/json-patch+json): [{"op": "add", "path": "/extension/-", "value": {"url": "${EXT.link}", "extension": [{"url": "type", "valueCode": "relates to"}, {"url": "target", "valueReference": {"reference": "Task/<other id>"}}]}}]
 - Remove one by value: a FHIRPath Patch delete of Task.extension.where(url = '${EXT.link}' and extension.where(url = 'type').value = 'relates to' and extension.where(url = 'target').value.reference = 'Task/<other id>')
+- Published mentions in minutes and other pages: GET ${f}/Composition?_text=%22FHIR-52350%22&status=final,amended&type=wiki-page&category:not=archived. Replace the key, keep the quotes, follow paging links and check text.div for the exact key. Cite the matching Composition version. A mention cannot establish a decision. Check QuestionnaireResponse?subject=Task/<id> and Provenance?target=Task/<id>.
 - Inward links to something: GET ${f}/Task?link-target=<Type>/<id>`,
 
     forms: `${guideBlocks.forms}
@@ -302,7 +304,7 @@ Full text beyond issues: wiki pages and forms carry all their text in their narr
 Examples:
 ${queryExamples()}`,
 
-    conformance: `Every canonical URL in the data resolves on this server (StructureDefinition/<last part of the url>). Validate an issue: POST ${f}/Task/$validate?profile=${NS}/StructureDefinition/issue
+    conformance: `Search bundled definitions at ${o}/reference or read ${o}/reference/index.json. Compare the definitions with the installed resources on this server. Validate an issue: POST ${f}/Task/$validate?profile=${NS}/StructureDefinition/issue
 ${conf}`,
 
     connectathon: `HL7 Connectathon events and tracks are wiki pages. Find the demo events in the FHIR space with GET ${f}/${eventSearch}. For each directory below, keep published pages with ${TRACK_EVENT} pointing to that event. The example track is a sample, outside the imported track count. Leads may appear as ${TRACK_LEAD} references or as text in the page.

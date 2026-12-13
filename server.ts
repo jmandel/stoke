@@ -1,3 +1,4 @@
+import { reference } from "./src/conformance/reference";
 import {browserEngine} from "./src/analytics/browser";
 import { viewEndpoint } from "./src/analytics/counts";
 import {analytics,analyticsRoot,describeAnalytics,publication} from "./src/analytics/server";
@@ -2345,6 +2346,8 @@ const server = Bun.serve({
     "/auth/callback": githubCallback,
     "/auth/agent-tokens": tokenRoute,
     "/auth/agent-tokens/*": tokenRoute,
+    "/reference": reference,
+    "/reference/*": reference,
     "/llms.txt": async (req) => new Response(await llmsShort(llmsContext(req)), { headers: { "content-type": "text/plain; charset=utf-8" } }),
     "/llms-full.txt": async (req) => new Response(await llmsFull(llmsContext(req), new URL(req.url).searchParams.get("section") ?? undefined), { headers: { "content-type": "text/plain; charset=utf-8" } }),
     // Cheap numbers for ops: the read cache and the live layer.
