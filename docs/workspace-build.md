@@ -263,3 +263,9 @@ Use `--quarters-only` with the original Confluence export to load 40 reusable la
 ## Space navigation and mobile regression checks
 
 The space name opens its published home page. Pages opens the expandable hierarchy, with search, recent and alphabetical views, including pages outside the home branch. A space without a published home opens its directory. Templates have their own listing. Run `node scripts/check-space-navigation.cjs --demo` for the FHIR-I root, menu tap target, branch dialog controls, directory and browser history at 320, 390, 841 and 1366 pixels. Recheck on physical Android in the closing UX review. Track outstanding acceptance and coverage gaps in [the quality review](workspace-quality-review.md).
+
+## Load and workflow checks
+
+[Deployment](load-host.md) and [read load tests](load-driver.md) cover an isolated proxy, generator, browser probe, VM observation and a direct HAPI count comparison. Two closed-loop profiles passed up to 32 simultaneous readers with a small working set. Larger working sets, write pressure and co-editing under load remain open.
+
+At 390 pixels the reader showed a recorded disposition on FHIR-57829 while Apply remained available. A triaged proposal still displayed as a proposal on FHIR-60118. The header and proposal controls use the same workflow-state rule. Reopening clears the resolution and vote even if the description remains.
