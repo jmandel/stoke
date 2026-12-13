@@ -31,6 +31,52 @@ FROM transitions WHERE authored IS NOT NULL
 GROUP BY ALL ORDER BY month DESC, actions DESC`,
   },
   {
+    name: "page_history",
+    title: "Page revision history",
+    description:
+      "Which pages changed most? Source numbers include gaps. Confirmed counts include the import snapshot. Stoke versions include maintenance. Pending revisions have not been checked.",
+    sql: `WITH inventory AS (
+  SELECT target, max(CAST(source_version AS INTEGER)) AS source_version,
+    count(edited) AS confirmed, count(*) FILTER (WHERE availability='missing') AS unavailable,
+    max(CAST(source_version AS INTEGER))-count(*) AS pending,
+    min(CAST(source_version AS INTEGER)) FILTER (WHERE edited IS NOT NULL) AS earliest_version,
+    min(edited) AS first_known, max(edited) AS latest_known
+  FROM source_revisions GROUP BY target
+), revisions AS (
+  SELECT page_id, count(*) AS stoke_versions, count(DISTINCT published) AS publication_dates
+  FROM page_versions GROUP BY page_id
+)
+SELECT p.title, s.space_key AS space, i.source_version, i.confirmed, i.unavailable, i.pending,
+       i.earliest_version, r.stoke_versions, r.publication_dates, i.first_known, i.latest_known,
+       'Composition/'||p.id AS target
+FROM pages p JOIN revisions r ON r.page_id=p.id
+LEFT JOIN inventory i ON i.target='Composition/'||p.id
+LEFT JOIN spaces s ON p.space='Group/'||s.id
+WHERE p.page_type='wiki-page'
+ORDER BY confirmed DESC NULLS LAST, stoke_versions DESC, target`,
+  },
+  {
+    name: "page_editing",
+    title: "Page editing by month",
+    description:
+      "Recorded publication dates by work group. Counts each confirmed Confluence revision once and later Stoke publications once per page and timestamp. Earlier coverage varies as history is recovered.",
+    sql: `WITH publications AS (
+  SELECT target, edited AS stamp, 'Confluence' AS origin FROM source_revisions WHERE edited IS NOT NULL
+  UNION ALL
+  SELECT DISTINCT 'Composition/'||v.page_id, v.published, 'Stoke'
+  FROM page_versions v LEFT JOIN source_revisions r
+    ON r.target='Composition/'||v.page_id AND r.availability='snapshot'
+  WHERE v.published IS NOT NULL AND (r.target IS NULL OR CAST(v.published AS TIMESTAMPTZ)>CAST(r.edited AS TIMESTAMPTZ))
+)
+SELECT left(stamp,7) AS month, s.space_key AS space, origin,
+       count(*) AS publications, count(DISTINCT target) AS pages_edited,
+       count(*)-count(DISTINCT target) AS repeat_edits
+FROM publications a JOIN pages p ON a.target='Composition/'||p.id
+LEFT JOIN spaces s ON p.space='Group/'||s.id
+WHERE p.page_type='wiki-page'
+GROUP BY ALL ORDER BY month DESC, publications DESC, space`,
+  },
+  {
     name: "page_activity",
     title: "Page discussions",
     description: "Published pages with the most discussion entries and dates of recent activity.",

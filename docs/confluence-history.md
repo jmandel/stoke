@@ -29,3 +29,14 @@ To resume, repeat only the final command with the same files. Check progress wit
 ## Publication boundary
 
 Even a public page can have old text that someone removed for privacy. This archive stays private. The public demo, its FHIR history, and Parquet snapshots have no dependency on it. Before importing any revision, recheck eligibility, run the conversion and redaction pipeline for that revision, review the output and preserve the source version separately from the HAPI version. Replace inferred events for recovered revisions to avoid double counting. A missing version is a gap and has no reconstructible diff.
+
+## Load verified metadata
+
+Keep the same manifest order and snapshot throughout a run. The first command reads the private archive locally. Only the resulting four fields (page ID, version number, state and timestamp) may be transferred to the demo importer. Never transfer the archive itself.
+
+```sh
+node scripts/revision-index.cjs "$work/pages.json" "$snapshot" "$work/private.db" > "$work/index.json"
+bun scripts/load-revision-index.ts < "$work/index.json"
+```
+
+Run the loader on the matching demo host. It defaults to the local demo. Set ANALYTICS_DB_CONTAINER=stoke-public-db-1 for the public demo. HAPI checks page references. For a smaller demo, filter the metadata to that demo's inventory first. Rerun with a fresh index as retrieval progresses. Existing List entries must match in order. The loader only appends and refuses to shrink a batch. The next analytics build picks up those Lists. The private downloader never writes to the site.

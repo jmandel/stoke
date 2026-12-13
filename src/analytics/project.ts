@@ -1,3 +1,4 @@
+import { prefix } from "./revisions";
 import { measure } from "./counts";
 import fhirpath from "fhirpath";
 import r4 from "fhirpath/fhir-context/r4";
@@ -40,6 +41,7 @@ export function eligible(r: any) {
             !t.reference.split("/")[1].endsWith("-draft")
         )
       );
+    case "List": return r.id?.startsWith(prefix) && r.status==="current" && r.mode==="snapshot";
     case "MeasureReport": return r.measure === measure && r.status === "complete" && r.type === "summary";
     case "Task":
     case "Group":

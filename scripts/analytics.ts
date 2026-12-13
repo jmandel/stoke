@@ -1,3 +1,4 @@
+import { revisionView } from "../src/analytics/revisions";
 import { countsView } from "../src/analytics/counts";
 import { mkdir, rename, rm, readdir, stat } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -16,7 +17,7 @@ const dir = root + "/building-" + generation;
 await mkdir(root, { recursive: true });
 await mkdir(dir);
 const log = (...v: any[]) => console.log(new Date().toISOString(), ...v);
-const defs = [...views, countsView, auditView];
+const defs = [...views, revisionView, countsView, auditView];
 const names = new Set<string>();
 const ident = (s: string) => {
   if (!/^[a-z][a-z0-9_]*$/.test(s)) throw Error("Invalid column " + s);
@@ -109,6 +110,17 @@ async function build() {
     });
   }
   sql(`COPY (SELECT 'Composition/'||id FROM pages UNION ALL SELECT 'Task/'||id FROM issues) TO 'targets.txt' (FORMAT CSV, HEADER false);
+       DELETE FROM source_revisions WHERE target NOT IN (SELECT 'Composition/'||id FROM pages);
+       DELETE FROM activity USING source_revisions r
+         WHERE activity.target=r.target AND activity.version='cf-'||r.source_version
+         AND activity.event_kind='page_edit' AND activity.scenario='synthetic' AND r.availability='recovered';
+       INSERT INTO activity (event_id,recorded,action,target,actor,version,event_kind,evidence,scenario)
+         SELECT 'revision-'||split_part(target,'/',2)||'-'||source_version, edited,
+         CASE WHEN source_version='1' THEN 'C' ELSE 'U' END,target,NULL,'cf-'||source_version,
+         'page_edit','List/'||batch,'source' FROM source_revisions WHERE availability='recovered';
+       UPDATE activity SET version='cf-'||r.source_version,actor=NULL,scenario='source',evidence='List/'||r.batch
+         FROM source_revisions r WHERE activity.target=r.target AND activity.recorded=r.edited
+         AND activity.event_kind='page_publish' AND r.availability='snapshot';
        DELETE FROM view_counts WHERE target NOT IN (SELECT 'Composition/'||id FROM pages UNION ALL SELECT 'Task/'||id FROM issues);
        DELETE FROM activity WHERE target NOT IN (SELECT 'Composition/'||id FROM pages UNION ALL SELECT 'Task/'||id FROM issues);
        DELETE FROM attendance WHERE page NOT IN (SELECT 'Composition/'||id FROM pages);

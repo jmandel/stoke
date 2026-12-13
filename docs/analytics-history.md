@@ -32,6 +32,7 @@ Change the issue key to explore another history. For actual workflow analysis us
 | replay | issue_edit | Provenance.recorded for single-target Task updates. Some updates come from import maintenance. |
 | replay | ballot_link_add, ballot_link_remove | Provenance.recorded for Jira link changes. No voter, position or withdrawal is inferred. |
 | replay | comment | Communication.sent. The target is the issue or page under discussion. |
+| source | page_edit, page_publish | Verified Confluence version date. Replaces a synthetic edit for the same page and ordinal. No actor is inferred. |
 | replay | page_publish | Composition.date and, when available and earlier, the date of the imported publication. |
 | synthetic | page_edit | The imported Confluence revision count gives a scale for earlier edits. Times are generated backwards from publication, mostly minutes apart with some gaps of up to two weeks. |
 | synthetic | view | Modeled opens around issues, transitions, comments and publications. Some decisions get a burst of readers within three minutes. Some pages continue to receive visits for years. |
@@ -43,5 +44,5 @@ Replay means that a timestamp exists in Stoke. Source conversions can themselves
 - `action` uses the FHIR AuditEvent codes C, U and R for create, update and read. For a comment, C means someone posted a comment on the target.
 - `actor` is always fictional, including on replay rows. A pool of 2,048 synthetic handles makes repeat-visitor analysis possible. These handles have no mapping to people or accounts.
 - `target` is a relative Task or Composition reference. `evidence` identifies the source resource that seeded the event. No message or page text is copied.
-- `version` uses `hapi-` for a known server version and `cf-` for an estimated earlier Confluence revision. An unknown version is null.
+- `version` uses `hapi-` for a known server version and `cf-` for the original Confluence ordinal, with scenario indicating verified or estimated timing. An unknown version is null.
 - `recorded` is UTC. Rows after the snapshot time are excluded. The same input, generator version and cutoff yield the same rows regardless of processing order. Source changes can change the replay rows. Use `event_id` within a snapshot and refresh the simulation as a whole.

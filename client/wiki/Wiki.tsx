@@ -1,3 +1,4 @@
+import {SourceHistory} from "./SourceHistory";
 import {useViewCount} from "../useViewCount";
 import {usePageAddress} from "./usePageAddress";
 import {pageUrl} from "../../src/wiki/urls";
@@ -365,10 +366,12 @@ function Versions({ page }: { page: Page }) {
   }, [page.id, page.versionId]);
   if (issue) return <p role="alert">{issue}</p>;
   if (!records) return <span className="spinner" />;
-  const source = /^cf-\d+$/.test(page.id) && /^<!-- Ported from Confluence \S+ \(version (\d+),/.exec(toText(page))?.[1];
+  const source = /^<!-- Ported from Confluence \S+ \(version (\d+),/.exec(toText(page))?.[1];
   return (
     <>
-    {/^cf-\d+$/.test(page.id) && <p>Stoke history starts with the imported Confluence snapshot{source ? " (version "+source+")" : ""}. Earlier page text is unavailable. Import maintenance can also create versions.</p>}
+    {/^cf-\d+$/.test(page.id) && <SourceHistory key={page.id} id={page.id} hint={source}/>}
+    <strong>Stoke versions</strong>
+    <div className="muted">Includes import maintenance.</div>
     <ol>
       {records.map((v) => (
         <li key={v.versionId}>

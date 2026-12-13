@@ -629,16 +629,19 @@ export function AnalyticsReport({ name }: { name: string }) {
 }
 
 function ActivityHistory({ target, generation }: { target: string; generation: string }) {
-  const [reads, showReads] = useState(true);
+  const imported = /^Composition\/cf-[0-9]+$/.test(target);
+  const [mode, setMode] = useState("all");
   const query = useMemo(
     () => ({
-      sql: `SELECT recorded, event_kind, scenario, actor, version, evidence, views
+      sql: mode === "source" ? `SELECT CAST(source_version AS INTEGER) AS version, edited, availability
+FROM source_revisions WHERE target = '${target}' AND edited IS NOT NULL
+ORDER BY version DESC` : `SELECT recorded, event_kind, scenario, actor, version, evidence, views
 FROM activity_history
-WHERE target = '${target}'${reads ? "" : " AND views = 0"}
+WHERE target = '${target}'${mode === "all" ? "" : " AND views = 0"}
 ORDER BY recorded DESC, evidence DESC`,
       limit: 1000,
     }),
-    [target, reads]
+    [target, mode]
   );
   return (
     <>
@@ -647,12 +650,16 @@ ORDER BY recorded DESC, evidence DESC`,
         <h1>{target}</h1>
         <div className="an-sim">
           <FlaskConical size={16} />
-          Replay uses recorded dates. Synthetic rows estimate missing activity. Observed opens are anonymous.
+          {mode === "source" ? "Original version numbers and timestamps. Gaps can be unavailable or pending." : "Synthetic rows estimate missing history. Seeded actors are fictional. Observed opens are anonymous."}
         </div>
       </div>
       <div className="an-actions">
         <label>
-          <input type="checkbox" checked={reads} onChange={(e) => showReads(e.target.checked)} /> Include views
+          <select className="button" aria-label="History filter" value={mode} onChange={e=>setMode(e.target.value)}>
+            <option value="all">All activity</option>
+            <option value="changes">Changes and comments</option>
+            {imported && <option value="source">Confirmed Confluence revisions</option>}
+          </select>
         </label>
         <Link className="button" to={"/analytics?sql=" + encodeURIComponent(query.sql)}>
           Open in SQL editor

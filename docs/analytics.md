@@ -91,3 +91,18 @@ Stoke accepts targets from the latest snapshot and flushes batches to R4 Measure
 ## What counts as a revision?
 
 The December Confluence archive has one snapshot per page. A source version number above one is evidence of previous edits. It cannot tell us their content or timing. The Versions panel offers the latest 50 Stoke records. The page_versions export includes all retained eligible published Composition versions of currently public pages and templates, including maintenance. It exposes metadata only. The generated earlier events in activity never create recoverable versions.
+
+## Explore page editing
+
+Open [Page revision history](https://stoke.exe.xyz/analytics?report=page_history) to compare the original version number, confirmed revisions, unavailable versions and work still pending. Follow a target to Activity history and choose **Confirmed Confluence revisions** for the original numbers and timestamps. [Page editing by month](https://stoke.exe.xyz/analytics?report=page_editing) counts confirmed source versions plus distinct later Stoke publication timestamps, grouped by the current space. Repeat edits are publications after the first for that page in a given month and source. Historical coverage is partial and changes with each backfill.
+
+For the FHIR-I homepage, try this query.
+
+```sql
+SELECT CAST(source_version AS INTEGER) AS version, edited, availability
+FROM source_revisions
+WHERE target = 'Composition/cf-40743450'
+ORDER BY version DESC
+```
+
+The underlying R4 List entries contain only page references, version numbers, availability and verified dates. No old text or identities are copied. A missing version has a null date. Each recovered version replaces its estimated edit on the activity timeline. The original seed archive is unchanged. The separate page_versions view uses HAPI's own version IDs. Never join those numbers directly to Confluence ordinals.

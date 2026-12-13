@@ -442,3 +442,7 @@
   .folio-studio .folio-people>span:first-child {margin-left:0}
   .folio-studio .folio-people>small {font-size:10px;margin-left:3px}
 }
+
+.source-revisions {margin:14px 0 18px;background:var(--wash);padding:12px 14px;border-radius:9px;font-size:13px;line-height:1.55;overflow-wrap:anywhere;min-height:106px}
+.source-revisions strong {display:block;font-size:14px;margin-bottom:4px}
+.source-revisions+strong+.muted {font-size:13px}
