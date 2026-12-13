@@ -6,6 +6,7 @@
 // Parsing: htmlparser2 in XML mode (storage is XHTML: namespaced tags, self-closing elements,
 // CDATA bodies), with HTML entities (&nbsp;, &rsquo;, …) decoded by `entities` afterwards, since
 // XML mode decodes only the five XML ones.
+import { importCheckbox } from "./checkbox";
 import { creationMarkdown, creationPath } from "../wiki/creation";
 import { igIndex, igTemplate } from "../wiki/igProposal";
 import { tableContext } from "../wiki/table";
@@ -581,7 +582,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
         inCell--;
         const cs = Math.max(1, Number(attr(cell, "colspan") ?? 1) || 1), rs = Math.max(1, Number(attr(cell, "rowspan") ?? 1) || 1);
         if (cs > 1 || rs > 1) merged = true;
-        row[c] = { text, th };
+        row[c] = { text: importCheckbox(text), th };
         if (rs > 1) pending.set(c, { left: rs - 1, th });
         for (let k = 1; k < cs; k++) { row[c + k] = { text: "", th }; if (rs > 1) pending.set(c + k, { left: rs - 1, th }); }
         c += cs;

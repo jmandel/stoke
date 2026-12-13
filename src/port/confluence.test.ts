@@ -422,3 +422,9 @@ describe("template creation",()=>{
     expect(templateProperties([],["fhir-ig-proposal-pending","fhir-ig-proposal"].map(name=>({prefix:"global",name})))).toEqual([{key:"Status",value:"Pending"},{key:"Labels",value:"fhir-ig-proposal"}]);
   });
 });
+
+test("import literal checkbox cells as hand-editable Markdown", () => {
+  const out = md("<table><tr><th>Present</th><th>Notes</th></tr><tr><td>☑</td><td>☐ Next<br/>☑ Done<br/>[X] Ready</td></tr></table><p>Symbol ☑ here</p>");
+  expect(out).toContain("| [x] | [ ] Next<br>[x] Done<br>[x] Ready |");
+  expect(out).toContain("Symbol ☑ here");
+});

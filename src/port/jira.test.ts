@@ -122,3 +122,8 @@ test("saved filter failures reveal neither the saved query nor nested diagnostic
       .toEqual({ error: "Stoke cannot reproduce this saved Jira filter" });
   }
 });
+
+test("checkboxes in Jira tables and lists use Markdown", () => {
+  expect(jiraToMarkdown("|☑|☐|")).toBe("|[x]|[ ]|");
+  expect(jiraToMarkdown("| ☑ | ☐ Next |\n* ☑ Done\nSymbol ☑ here")).toBe("| [x] | [ ] Next |\n- [x] Done\nSymbol ☑ here");
+});

@@ -8,6 +8,7 @@
 //   [text|https://x]     -> [text](https://x)
 //   [~username]          -> @<the account the username was mirrored as>
 
+import { importCheckbox } from "./checkbox";
 import { rewriteMarkdownLinks, type LinkOutcome, type LinkResolver } from "./links";
 
 export interface JiraMarkupContext {
@@ -52,11 +53,13 @@ function prose(s: string, ctx: JiraMarkupContext): string {
       const marks = li[1];
       const depth = marks.length - 1;
       const bullet = marks.endsWith("#") ? "1." : "-";
-      return `${"  ".repeat(depth)}${bullet} ${inline(li[2], ctx)}`;
+      return `${"  ".repeat(depth)}${bullet} ${importCheckbox(inline(li[2], ctx))}`;
     }
     if (/^\s*-{4,}\s*$/.test(l)) return "---";
     // Tables: ||head|| and |cell| rows stay readable as pipe rows.
     if (/^\s*\|\|/.test(l)) { const cells = l.trim().replace(/^\|\||\|\|$/g, "").split("||"); return `| ${cells.map((c) => inline(c, ctx)).join(" | ")} |\n|${cells.map(() => " --- ").join("|")}|`; }
+    if (/^\s*\|/.test(l)) l = l.replace(/(?<!\\)\|([ \t]*[☐☑])(?=\s|\||$)/g,
+      (_, box) => "|" + importCheckbox(box));
     l = inline(l, ctx);
     return l;
   }).join("\n");
