@@ -559,7 +559,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
           className="icon-button"
           title="Copy issue link"
           onClick={() =>
-            navigator.clipboard.writeText(location.origin + path).then(
+            navigator.clipboard.writeText(!compact && new URLSearchParams(location.search).has("tab") ? location.href : location.origin + path).then(
               () => notify("Link copied"),
               () => notify("Could not copy link", "error"),
             )
@@ -648,7 +648,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
                   )}
                 </details>
               )}
-              <Discussion key={i.id} issue={i} />
+              <Discussion key={i.id} issue={i} compact={compact} />
             </>
           )}
         </div>
@@ -945,9 +945,27 @@ function PersonInput({ value, set }: { value: string; set: (x: string) => void }
   );
 }
 
-function Discussion({ issue: i }: { issue: Issue }) {
+function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
   const d = useDirectory();
-  const [tab, setTab] = useState<"discussion"|"history"|"pages">("discussion");
+  const href = useWorkspace(s=>s.href);
+  const requested = compact ? null : new URL(href,location.origin).searchParams.get("tab");
+  type Tab = "discussion" | "history" | "pages";
+  const [localTab,choose] = useState<Tab>("discussion");
+  const tab = compact ? localTab : requested==="history" || (requested==="pages" && issueKeyPattern.test(i.key)) ? requested : "discussion";
+  const tabs = useRef<HTMLDivElement>(null);
+  const initial = useRef(!compact && tab!=="discussion");
+  useEffect(()=>{
+    if (!initial.current) return;
+    initial.current=false;
+    tabs.current?.scrollIntoView({block:"start"});
+  },[]);
+  function setTab(next:Tab) {
+    if (compact) return choose(next);
+    const url=new URL(location.href);
+    if (next==="discussion") url.searchParams.delete("tab");
+    else url.searchParams.set("tab",next);
+    go(url.pathname+url.search,true);
+  }
   const history = tab === "history";
   const target = "Task/" + i.id;
   const [search, filter] = useState("");
@@ -966,7 +984,7 @@ function Discussion({ issue: i }: { issue: Issue }) {
   );
   return (
     <div className="iq-notes">
-      <div className="iq-line iq-note-tabs">
+      <div ref={tabs} className="iq-line iq-note-tabs">
         <button className="button quiet" aria-pressed={tab==="discussion"} onClick={() => setTab("discussion")}>
           <MessageSquare />
           Discussion

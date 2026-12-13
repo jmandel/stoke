@@ -479,7 +479,7 @@
 }
 
 .iq-notes{container-type:inline-size}
-.iq-notes .iq-note-tabs{flex-wrap:nowrap}
+.iq-notes .iq-note-tabs{flex-wrap:nowrap;scroll-margin-top:calc(var(--topbar) + 16px)}
 .iq-mention{display:block;border-top:1px solid var(--line);padding:11px 0}
 .iq-mention span{font-weight:600}
 .iq-mention small{display:block;color:var(--muted);font-size:12px}

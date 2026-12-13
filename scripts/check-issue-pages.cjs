@@ -10,11 +10,13 @@ const origin=process.env.STOKE_ORIGIN || "http://127.0.0.1:8798";
    const errors=[];
    p.on("pageerror",e=>errors.push(e.message));
    p.setDefaultTimeout(12000);
-   await p.goto(origin+"/browse/FHIR-52350");
+   await p.goto(origin+"/browse/FHIR-52350?tab=pages");
    const tabs=p.locator(".iq-note-tabs");
-   await tabs.getByRole("button",{name:"Pages",exact:true}).click();
+
    const a=p.locator('.iq-mention[href*="/513540888?"]');
    await a.waitFor();
+   assert(await a.evaluate(e=>e.getBoundingClientRect().top>0 && e.getBoundingClientRect().bottom<innerHeight));
+   assert(await tabs.evaluate(e=>e.getBoundingClientRect().top>=45));
    assert.equal(await a.locator("mark").innerText(),"FHIR-52350");
    assert(await tabs.evaluate(e=>e.scrollWidth<=e.clientWidth));
    assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
