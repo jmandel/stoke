@@ -9,7 +9,7 @@ export interface Edit { from: number; to: number; insert: string }
  * A 3-way merge as edits to `ours`: what `theirs` changed relative to `base`, moved onto `ours`
  * (which may have changed `base` too). Text both deleted stays deleted; text `ours` inserted
  * inside a range `theirs` deleted is kept; where both inserted at the same place, ours comes
- * first. The edits are sorted for applying from the end (see applyEdits).
+ * first. Identical changes to the same range are shared. The edits are sorted for applying from the end (see applyEdits).
  */
 export function threeWay(base: string, ours: string, theirs: string): Edit[] {
   if (theirs === base) return [];
@@ -17,7 +17,8 @@ export function threeWay(base: string, ours: string, theirs: string): Edit[] {
   const at = new Int32Array(base.length).fill(-1);
   const gap = new Int32Array(base.length + 1);
   let b = 0, o = 0;
-  for (const [op, s] of diff(base, ours)) {
+  const oursDiff = diff(base, ours);
+  for (const [op, s] of oursDiff) {
     if (op === diff.INSERT) { o += s.length; continue; }
     for (let k = 0; k < s.length; k++, b++) {
       gap[b] = o;
@@ -25,18 +26,20 @@ export function threeWay(base: string, ours: string, theirs: string): Edit[] {
     }
   }
   gap[base.length] = o;
-  // What theirs did, in base positions.
-  const changes: Edit[] = [];
-  b = 0;
-  for (const [op, s] of diff(base, theirs)) {
-    if (op === diff.EQUAL) { b += s.length; continue; }
-    const last = changes[changes.length - 1];
-    const cur = last && last.to === b ? last : (changes.push({ from: b, to: b, insert: "" }), changes[changes.length - 1]);
-    if (op === diff.DELETE) { cur.to += s.length; b += s.length; } else cur.insert += s;
+  // Both copies may already contain a broadcast change newer than the
+  // durable checkpoint. Replaying it would duplicate text and whole rows.
+  const local = new Map(changesIn(oursDiff).map(edit => [edit.from, edit]));
+  const changes = changesIn(diff(base, theirs));
+  const insertions = new Set<string>();
+  for (const edit of local.values()) {
+    if (edit.from === edit.to) insertions.add(insertionKey(base, edit));
   }
   // Onto ours: delete the characters of each changed range that ours still has, insert at its start.
   const out: (Edit & { k: number })[] = [];
   changes.forEach((c, k) => {
+    const existing = local.get(c.from);
+    if (existing && existing.to === c.to && existing.insert === c.insert) return;
+    if (c.from === c.to && insertions.has(insertionKey(base,c))) return;
     let run: Edit | undefined;
     for (let i = c.from; i < c.to; i++) {
       if (at[i] < 0) { run = undefined; continue; }
@@ -48,6 +51,35 @@ export function threeWay(base: string, ours: string, theirs: string): Edit[] {
   // From the end; at one position deletes first, and later changes before earlier ones, so that
   // applying them one by one leaves inserts in base order.
   return out.sort((x, y) => y.from - x.from || (y.to - y.from) - (x.to - x.from) || y.k - x.k).map(({ from, to, insert }) => ({ from, to, insert }));
+}
+
+// A row insertion can be aligned on either side of the identical " |\n"
+// ending of its neighbors. Compare the leftmost equivalent representation,
+// without moving the actual edit or changing the shared text offsets.
+function insertionKey(base:string, edit:Edit) {
+  const s = edit.insert;
+  let pos = edit.from, start = 0;
+  while (pos > 0 && base[pos-1] === s[(start || s.length)-1]) {
+    pos--;
+    start = (start || s.length)-1;
+  }
+  return pos + ":" + s.slice(start) + s.slice(0,start);
+}
+
+function changesIn(parts: ReturnType<typeof diff>): Edit[] {
+  const changes: Edit[] = [];
+  let pos = 0;
+  for (const [op, s] of parts) {
+    if (op === diff.EQUAL) { pos += s.length; continue; }
+    let edit = changes.at(-1);
+    if (!edit || edit.to !== pos) {
+      edit = { from: pos, to: pos, insert: "" };
+      changes.push(edit);
+    }
+    if (op === diff.DELETE) { edit.to += s.length; pos += s.length; }
+    else edit.insert += s;
+  }
+  return changes;
 }
 
 /** Apply edits sorted as threeWay returns them. */

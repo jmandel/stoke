@@ -100,3 +100,11 @@ describe("seeding and merging into Yjs", () => {
     expect(a.getText("markdown").toString()).toBe(b.getText("markdown").toString());
   });
 });
+
+test("offline recovery keeps a shared paste once, including adjacent independent changes", () => {
+  const base = "| Q1 | A |\n| Q2 |  | Scribe |\n\nClosing";
+  const shared = "| Q1 updated | A |\n| Quarter 2 | Task A | Scribe |\n| Q3 | Task B |  |\n\nClosing";
+  const restored = shared.replace("Scribe","Backup scribe");
+  expect(merge3(base, shared + " report", restored)).toBe(restored + " report");
+  expect(merge3("a b","a X b","a b X ")).toBe("a X b X ");
+});
