@@ -1262,13 +1262,18 @@ function send(writes: Write[], p: Principal, single: boolean, prefer?: string): 
 async function sendChecked(writes: Write[], p: Principal, single: boolean, prefer?: string): Promise<Response> {
   // A new issue bumps its tracker's counter under If-Match. If someone else took that number
   // first (409), build the transaction again from fresh reads.
+  // HAPI externalizes a new Binary at STORAGE_PRECOMMIT_RESOURCE_CREATED.
+  // Requesting its representation inside the transaction can try to read
+  // the bytes before that hook runs (HAPI-1330). Keep Provenance atomic.
+  const upload = single && writes[0]?.type === "Binary" && writes[0].method === "POST";
+  const reply = upload ? "return=minimal" : single ? "return=representation" : prefer ?? "return=minimal";
   let r: Response, res: any, sent: any, checked: Write[] = [];
   for (let tries = 0; ; tries++) {
     const { tx, bumpsCounter, checked: c } = await buildTransaction(structuredClone(writes), p, tries > 0);
     sent = tx; checked = c;
     r = await fetch(UPSTREAM, {
       method: "POST",
-      headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", prefer: single ? "return=representation" : prefer ?? "return=minimal" },
+      headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", prefer: reply },
       body: JSON.stringify(tx),
     });
     res = await r.json();
@@ -1297,6 +1302,14 @@ async function sendChecked(writes: Write[], p: Principal, single: boolean, prefe
   }
   // Answer a single write the way a plain POST/PUT/DELETE would be answered.
   const e = res.entry[0];
+  if (upload && !e.resource) {
+    const created = /(?:^|\/)Binary\/([A-Za-z0-9.-]+)\/_history\/([^/?]+)/.exec(e.response?.location ?? "");
+    if (created) {
+      const { contentType, securityContext } = sent.entry[0].resource;
+      e.resource = { resourceType: "Binary", id: created[1], contentType, securityContext,
+        meta: { versionId: created[2], lastUpdated: e.response.lastModified } };
+    }
+  }
   if (e.resource?.resourceType === "Binary") delete e.resource.data; // the caller has the bytes; answer with the id
   if (e.response?.location) headers.set("location", `${UPSTREAM}/${e.response.location}`);
   if (e.response?.etag) headers.set("etag", e.response.etag.startsWith("W/") ? e.response.etag : `W/"${e.response.etag}"`);
