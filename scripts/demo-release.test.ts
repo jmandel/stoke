@@ -105,15 +105,14 @@ test("rank before size filtering, rotate spaces, exclude inline duplicates", () 
     ext: i < 4 ? "png" : "pdf",
     size: i === 3 ? 500000 : 499999,
   }));
-  const { top, ordered } = planDownloads(inventory, new Set(["1"]), {
-    bytesBelow: 500000,
-    priorityExtensions: 1,
-    priorityPerExtension: 2,
+  const { coverage, ordered } = planDownloads(inventory, new Set(["1"]), {
+    inlineImages: "all",
+    maxFileBytes: 20000000,
+    otherFiles: { bytesBelow: 500000, priorityPerExtension: 2 },
   });
-  expect(top).toEqual([{ ext: "png", total: 4, eligible: 2 }]);
-  expect(ordered.filter((x) => x.priority).map((x) => x.key)).toEqual([
-    "0",
-    "2",
+  expect(coverage).toEqual([
+    { ext: "png", total: 4, belowLimit: 2, aboveLimit: 0 },
+    { ext: "pdf", total: 2, belowLimit: 2, aboveLimit: 0 },
   ]);
   expect(ordered.map((x) => x.key)).toEqual(["0", "4", "2", "5"]);
   expect(extension("Minutes.v1.JSON")).toBe("json");
@@ -129,9 +128,10 @@ test("a policy override changes the cutoff and rejects invalid limits", async ()
         path,
         JSON.stringify({
           inlineImages: "all",
+          maxFileBytes: 20000000,
           otherFiles: {
             bytesBelow,
-            priorityExtensions: 50,
+
             priorityPerExtension: 8,
           },
         })
@@ -168,4 +168,22 @@ test("cross-page inline images survive the download cutoff and renderer limits",
     db.close();
     rmSync(dir, { recursive: true });
   }
+});
+
+test("every extension can exceed the soft cutoff up to the inclusive hard cap", () => {
+  const inventory = [20000001, 20000000, 500001, 500000, 3, 21000000].map(
+    (size, i) => ({
+      size,
+      key: String(i),
+      ext: i < 4 ? "mov" : i === 4 ? "pdf" : "mp3",
+      space: "WG",
+    })
+  );
+  const { ordered, coverage } = planDownloads(inventory, new Set(), {
+    inlineImages: "all",
+    maxFileBytes: 20000000,
+    otherFiles: { bytesBelow: 500000, priorityPerExtension: 3 },
+  });
+  expect(ordered.map((x) => x.size)).toEqual([500000, 3, 500001, 20000000]);
+  expect(coverage.find((x) => x.ext === "mp3")?.aboveLimit).toBe(0);
 });

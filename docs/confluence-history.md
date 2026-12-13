@@ -23,8 +23,9 @@ For an existing [isolated rehearsal](workspace-build.md), run `STOKE_SPACES=publ
 [The attachment policy](../scripts/attachment-policy.json) governs both collection and preparation. To change it locally, copy the JSON file, edit it and export `STOKE_ATTACHMENT_POLICY` with the absolute path before running the commands above. Each request freezes the policy. Rerun archive after a change to reuse verified files and fetch the difference.
 
 - `inlineImages` accepts `all` or `none`. All includes references across approved pages and originals too large for the editor. Unsupported formats and sizes retain source links. External URLs are never crawled.
-- `otherFiles.bytesBelow` sets an exclusive byte limit for ordinary downloads. Use 0 to skip them or 1000000 for files under 1 MB. The maximum is 5242881 to fit the 5 MiB import limit.
-- `priorityExtensions` ranks lowercase filename extensions across the inventory before size filtering. For each leading extension, the queue takes up to `priorityPerExtension` eligible files, rotating among spaces. Inline images follow this first batch. Remaining eligible downloads rotate among extensions and spaces. Inspect attachment-types.json in the preview for counts.
+- `maxFileBytes` caps every individual download, including inline images, at 20,000,000 bytes by default. The worker enforces the frozen limit again before fetching. Files over Stoke’s 5 MiB Binary limit stay in the private archive and retain source links.
+- `otherFiles.bytesBelow` selects all ordinary files strictly below 500,000 bytes by default.
+- `otherFiles.priorityPerExtension` requests up to eight examples of every filename extension. Small files rotate among spaces. If there are too few, the smallest larger files within the hard cap fill the gap. Inline images follow this first batch, then remaining small files rotate among extensions and spaces. Set both ordinary file settings to zero to collect inline images alone. Inspect attachment-types.json in the preview for counts.
 
 ## What crosses the publication boundary
 

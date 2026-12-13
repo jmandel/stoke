@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import defaults from "./attachment-policy.json";
-import { MAX_IMAGE_BYTES } from "../src/binary/model";
 
 export function downloadPolicy(path = process.env.STOKE_ATTACHMENT_POLICY) {
   const policy = path ? JSON.parse(readFileSync(path, "utf8")) : defaults;
@@ -8,15 +7,13 @@ export function downloadPolicy(path = process.env.STOKE_ATTACHMENT_POLICY) {
   if (
     !["all", "none"].includes(policy?.inlineImages) ||
     !other ||
-    ![
-      other.bytesBelow,
-      other.priorityExtensions,
-      other.priorityPerExtension,
-    ].every((n) => Number.isSafeInteger(n) && n >= 0) ||
-    other.bytesBelow > MAX_IMAGE_BYTES + 1
+    ![policy.maxFileBytes, other.bytesBelow, other.priorityPerExtension].every(
+      (n) => Number.isSafeInteger(n) && n >= 0
+    ) ||
+    other.bytesBelow > policy.maxFileBytes + 1
   )
     throw Error(
-      "Invalid attachment policy. Use inlineImages all or none and nonnegative integer limits within the Binary size ceiling."
+      "Invalid attachment policy. Use inlineImages all or none and nonnegative integer limits within maxFileBytes."
     );
   return policy as typeof defaults;
 }
@@ -35,38 +32,57 @@ function* rotate<T>(groups: T[][]) {
 
 export function planDownloads<
   T extends { space: string; ext: string; size: number; key: string }
->(inventory: T[], inline: Set<string>, policy: typeof defaults.otherFiles) {
+>(
+  inventory: T[],
+  inline: Set<string>,
+  { maxFileBytes, otherFiles: policy }: typeof defaults
+) {
   const counts = new Map<string, number>();
+  const larger = new Map<string, T[]>();
   const buckets = new Map<string, Map<string, T[]>>();
   for (const item of inventory) {
     const { ext, space, size, key } = item;
     if (ext) counts.set(ext, (counts.get(ext) ?? 0) + 1);
-    if (inline.has(key) || size >= policy.bytesBelow) continue;
+    if (size > maxFileBytes || inline.has(key)) continue;
+    if (size >= policy.bytesBelow) {
+      if (ext) {
+        if (!larger.has(ext)) larger.set(ext, []);
+        larger.get(ext)!.push(item);
+      }
+      continue;
+    }
     if (!buckets.has(ext)) buckets.set(ext, new Map());
     const spaces = buckets.get(ext)!;
     if (!spaces.has(space)) spaces.set(space, []);
     spaces.get(space)!.push(item);
   }
-  const top = [...counts]
-    .sort(([a, n], [b, m]) => m - n || a.localeCompare(b))
-    .slice(0, policy.priorityExtensions);
-  const popular = new Set(top.map(([ext]) => ext));
-  const groups = [...buckets].map(([ext, spaces]) =>
-    [...rotate([...spaces.values()])].map((item, i) => ({
-      ...item,
-      priority: popular.has(ext) && i < policy.priorityPerExtension,
-    }))
+  const types = [...counts].sort(
+    ([a, n], [b, m]) => m - n || a.localeCompare(b)
   );
-  const ordered = [...rotate(groups)];
-  return {
-    ordered,
-    top: top.map(([ext, total]) => ({
+  const coverage = [];
+  const groups = [];
+  for (const [ext, total] of types) {
+    const small = [...rotate([...(buckets.get(ext)?.values() ?? [])])];
+    const need = Math.max(0, policy.priorityPerExtension - small.length);
+    const extra = need
+      ? (larger.get(ext) ?? [])
+          .sort((a, b) => a.size - b.size || a.key.localeCompare(b.key))
+          .slice(0, need)
+      : [];
+    coverage.push({
       ext,
       total,
-      eligible: [...(buckets.get(ext)?.values() ?? [])].reduce(
-        (sum, items) => sum + items.length,
-        0
-      ),
-    })),
-  };
+      belowLimit: small.length,
+      aboveLimit: extra.length,
+    });
+    groups.push(
+      [...small, ...extra].map((item, i) => ({
+        ...item,
+        priority: i < policy.priorityPerExtension,
+      }))
+    );
+  }
+  const unnamed = [...rotate([...(buckets.get("")?.values() ?? [])])];
+  groups.push(unnamed.map((item) => ({ ...item, priority: false })));
+  return { ordered: [...rotate(groups)], coverage };
 }

@@ -1,3 +1,4 @@
+import { MAX_IMAGE_BYTES } from "../src/binary/model";
 import { downloadPolicy, extension, planDownloads } from "./attachment-policy";
 
 import { Database } from "bun:sqlite";
@@ -109,6 +110,7 @@ export function stageFiles(
         continue;
       }
       const { space, ext, name: filename, ...target } = source;
+      if (target.size > policy.maxFileBytes) continue;
       const renderable = imageIdentity(page, a);
       count++;
       total += target.size;
@@ -140,8 +142,12 @@ export function stageFiles(
     if (count) owners++;
   }
   db.close();
-  const { ordered, top } = planDownloads(inventory, inline, policy.otherFiles);
+  const { ordered, coverage } = planDownloads(inventory, inline, policy);
   const sample = ordered.map(({ space, ext, name, ...target }) => {
+    if (target.size > MAX_IMAGE_BYTES) {
+      unsupported++;
+      return target;
+    }
     if (downloads) {
       const file = resolve(downloads, target.key);
       if (existsSync(file)) {
@@ -168,7 +174,7 @@ export function stageFiles(
   const files = documents.filter((x) => reviewed.has(x.sha256));
   for (const [file, data] of [
     ["attachment-policy", policy],
-    ["attachment-types", top],
+    ["attachment-types", coverage],
     ["images", images],
     ["downloads", files],
     ["wanted", wanted],
