@@ -255,7 +255,21 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
   const maxBytes = opts.maxBytes ?? 64 * 2 ** 20, maxEntryBytes = opts.maxEntryBytes ?? 2 * 2 ** 20, ttl = opts.ttlMs ?? 5 * 60_000;
   const entries = new Map<string, Entry>();
   /** Requests in flight, with the write sequence number when each was sent. */
-  const inflight = new Map<string, { p: Promise<Cached>; seq: number; deps: Dep[] }>();
+  const inflight = new Map<string, { p: Promise<Cached>; seq: number; deps: Dep[]; clients?: ReturnType<typeof clients> }>();
+  // A cache miss may serve several callers. Abandon queued work only when
+  // every caller is gone. A background load has no caller to disconnect.
+  function clients() {
+    const controller = new AbortController();
+    let count = 0;
+    function join(signal?: AbortSignal) {
+      count++;
+      const leave = () => { if (--count === 0) controller.abort(); };
+      if (signal?.aborted) leave();
+      else signal?.addEventListener("abort", leave, { once: true });
+      return () => signal?.removeEventListener("abort", leave);
+    }
+    return { join, signal: controller.signal };
+  }
   /** Writes since the oldest request in flight was sent (to judge what those requests may have missed). */
   let log: { seq: number; w: CacheWrite }[] = [];
   let seq = 0;
@@ -309,8 +323,8 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
    * The answer for `key`: from the cache when still current, else from `load` (coalesced with an
    * identical request in flight). `how` says which.
    */
-  async function get(key: string, deps: Dep[], load: () => Promise<Cached>, bypass = false): Promise<{ value: Cached; how: "hit" | "miss" | "coalesced" | "bypass" }> {
-    if (bypass) { stats.bypassed++; return { value: await load(), how: "bypass" }; }
+  async function get(key: string, deps: Dep[], load: (signal?: AbortSignal) => Promise<Cached>, bypass = false, signal?: AbortSignal): Promise<{ value: Cached; how: "hit" | "miss" | "coalesced" | "bypass" }> {
+    if (bypass) { stats.bypassed++; return { value: await load(signal), how: "bypass" }; }
     const e = entries.get(key);
     if (e) {
       if (Date.now() - e.at < ttl) {
@@ -325,12 +339,19 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
       drop(key);
     }
     const f = inflight.get(key);
-    if (f && !staleSince(f.deps, f.seq)) { stats.coalesced++; return { value: await f.p, how: "coalesced" }; }
+    if (f && !f.clients?.signal.aborted && !staleSince(f.deps, f.seq)) {
+      stats.coalesced++;
+      const detach = f.clients?.join(signal);
+      try { return { value: await f.p, how: "coalesced" }; }
+      finally { detach?.(); }
+    }
     stats.misses++;
     // A re-fetch keeps the answer's hit history (so a hot answer stays hot across writes).
     const prevHits = warmHistory.get(key)?.hits ?? 0, prevLastHit = warmHistory.get(key)?.lastHit ?? 0;
     warmHistory.delete(key);
-    const mine = { p: load(), seq, deps }; // seq before the request goes out: a write after this may make the answer stale
+    const listeners = signal ? clients() : undefined;
+    const detach = listeners?.join(signal);
+    const mine = { p: load(listeners?.signal), seq, deps, clients: listeners }; // seq before the request goes out: a write after this may make the answer stale
     inflight.set(key, mine);
     try {
       const value = await mine.p;
@@ -344,6 +365,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
       }
       return { value, how: "miss" };
     } finally {
+      detach?.();
       if (inflight.get(key) === mine) inflight.delete(key);
       prune();
     }

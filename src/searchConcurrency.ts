@@ -13,19 +13,36 @@ function competes(path: string) {
   return Array.from(params.keys()).some((key) => key.endsWith(":contains"));
 }
 
-export function searchConcurrency(limit = availableParallelism()) {
-  const waiting: (() => void)[] = [];
+// A slow search may be waiting on I/O. Allow a second per core. Never keep
+// disconnected waiters or hold a live request indefinitely behind stalled work.
+export function searchConcurrency(limit = 2 * availableParallelism(), waitMs = 4000) {
+  const waiting = new Set<() => void>();
   let active = 0;
-  return async function run<T>(path: string, search: () => Promise<T>): Promise<T> {
+  return async function run<T>(path: string, search: () => Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
     if (!competes(path)) return search();
+    if (signal?.aborted) return;
     if (active < limit) active++;
-    else await new Promise<void>((resume) => waiting.push(resume));
+    else {
+      const admitted = await new Promise<boolean>((resolve) => {
+        const finish = (ok: boolean) => {
+          clearTimeout(timeout);
+          waiting.delete(resume);
+          signal?.removeEventListener("abort", drop);
+          resolve(ok);
+        };
+        const resume = () => finish(true);
+        const drop = () => finish(false);
+        const timeout = setTimeout(drop, waitMs);
+        signal?.addEventListener("abort", drop, { once: true });
+        waiting.add(resume);
+      });
+      if (!admitted) return;
+    }
     try {
-      return await search();
+      if (!signal?.aborted) return await search();
     } finally {
-      // Transfer the slot directly to the next waiter, even on upstream failure.
-      const resume = waiting.shift();
-      if (resume) resume();
+      const next = waiting.values().next().value;
+      if (next) next();
       else active--;
     }
   };

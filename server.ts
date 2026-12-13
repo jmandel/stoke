@@ -2097,16 +2097,20 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     const scope = `${publicBase()}\n${headers.get("accept") ?? ""}\n${headers.get("prefer") ?? ""}\n`;
     const key = scope + path;
     const bypass = /no-store/i.test(req.headers.get("cache-control") ?? "");
-    const { value, how } = await cache.get(key, deps, async () => {
+    const { value, how } = await cache.get(key, deps, async (signal) => {
       const res = await runSearch(path, () => taskSearchWithTotal(cache, path, scope, bypass,
-        (p) => searchFromHapi(p, headers), (p) => fromHapi(p, headers), searchStats));
+        (p) => searchFromHapi(p, headers), (p) => fromHapi(p, headers), searchStats), signal);
+      if (!res) return {
+        status: 503, headers: [["content-type", "application/fhir+json"], ["retry-after", "2"]],
+        body: JSON.stringify(outcome("transient", "Search is busy. Try again in a few seconds.")),
+      };
       // Raw bytes (see fromHapi) pass through once, never kept.
       if (res.headers.get("content-type") === "application/octet-stream") return { status: res.status, headers: [...res.headers], body: "", raw: await res.arrayBuffer() };
       const text = await res.text();
       // Compressed once here and kept only compressed (FHIR JSON shrinks ~10-20x): a cache hit costs no
       // compression, and the cache holds ~15 times more. The rare client without gzip gets it inflated.
       return text.length >= GZIP_MIN ? { status: res.status, headers: [...res.headers], gz: Bun.gzipSync(text) } : { status: res.status, headers: [...res.headers], body: text };
-    }, bypass);
+    }, bypass, req.signal);
     noteCache(how);
     const out = new Headers(value.headers);
     out.set("x-stoke-cache", how);
