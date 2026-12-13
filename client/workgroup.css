@@ -1,0 +1,60 @@
+.wg{max-width:1120px;margin:0 auto;padding:24px clamp(14px,3vw,42px) 80px;font-size:14px;font-variant-numeric:tabular-nums}
+.wg header,.wg-line,.wg nav,.wg-filters,.wg-key,.wg-slices,.wg footer{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.wg header,.wg p,.wg small,.wg details,.wg-key{color:var(--muted);font-size:13px}
+.wg time{margin-left:auto}
+.wg-line{margin:18px 0 14px}
+.wg h1,.wg h2,.wg h3{font-weight:650;letter-spacing:-.035em;margin:0 auto 0 0;font-size:clamp(21px,3vw,28px)}
+.wg h2{font-size:20px;margin-top:23px}
+.wg h3{font-size:17px}
+.wg p{line-height:1.55;margin:5px 0 14px}
+.wg-filters label{display:grid;gap:5px;flex:1;min-width:0;color:var(--subtle);font-size:12px;font-weight:560}
+.wg select,.wg input{background:var(--paper);color:var(--ink);border:1px solid var(--line);padding:8px;border-radius:6px;font-size:14px;font-weight:400;max-width:100%;min-width:0}
+.wg nav{border-bottom:1px solid var(--line);margin-top:14px;gap:20px;flex-wrap:nowrap}
+.wg nav a{padding:11px 0;color:var(--subtle);border-bottom:3px solid transparent;font-weight:540}
+.wg nav a[aria-current]{color:var(--accent);border-color:currentColor}
+.wg-matrix{display:grid;gap:4px;align-items:stretch}
+.wg-matrix small{text-align:center;align-self:center;padding-bottom:4px}
+.wg-matrix small:first-child{text-align:left}
+.wg-matrix button,.wg-weeks button,.wg-slices button{color:var(--ink);font:inherit;padding:7px;border:none;min-height:40px;border-radius:5px;background:var(--wash)}
+.wg-matrix button:has(strong){display:flex;align-items:center;justify-content:space-between;text-align:left;background:none;gap:5px;padding-left:0}
+.wg :is(.wg-matrix,.wg-weeks,.wg-slices) button:hover{box-shadow:inset 0 0 0 1px var(--accent)}
+.wg :is(.wg-matrix,.wg-weeks,.wg-slices) button[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--accent);color:var(--accent);background:var(--soft)}
+.wg-slices{margin:16px 0 12px;gap:6px}
+.wg-slices button{font-size:13px;padding:8px 12px}
+.wg-slices strong{margin-left:4px}
+.wg summary{cursor:pointer;width:fit-content}
+.wg-key span{display:flex;align-items:center;gap:5px}
+.wg-key i{width:10px;height:10px;border-radius:2px}
+.wg-c0{background:#6264d5}.wg-c1{background:#aaa5fb}.wg-c2{background:#13988b}.wg-c3{background:#e59141}
+.wg-weeks{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));margin:12px 0}
+.wg-weeks button{display:block;min-width:0;background:transparent;font-size:12px;padding:6px 0}
+.wg-weeks div{height:71px;display:flex;flex-direction:column;align-items:center}
+.wg-weeks div:first-of-type{justify-content:end;border-bottom:1px solid var(--subtle)}
+.wg-weeks i{width:62%;max-width:44px}
+.wg-weeks small{display:block;margin-top:6px}
+.wg-list a{border-top:1px solid var(--line);padding:12px 0;display:grid;gap:10px;grid-template-columns:105px 1fr 17% 95px;color:var(--ink);line-height:1.45;overflow-wrap:anywhere}
+.wg-list a:hover{background:var(--wash);text-decoration:none}
+.wg-list code{color:var(--accent);font-size:13px}
+.wg-list small{display:block;margin-top:3px}
+.wg-list b{font-weight:530;text-align:right}
+.wg footer{justify-content:center}
+@media(max-width:680px){
+.wg{font-size:13px;padding-top:15px}
+.wg time{margin:0;width:100%;font-size:12px}
+.wg h1,.wg h3,.wg input{width:100%}
+.wg nav{gap:10px;text-align:center;align-items:stretch}
+.wg nav a{flex:1;display:grid;place-items:center}
+.wg select,.wg input{font-size:16px;height:44px}
+.wg-matrix{gap:2px}
+.wg-matrix small,.wg-key{font-size:11px}
+.wg-matrix button{padding:3px;min-height:44px}
+.wg-matrix button:has(strong){display:block;font-size:12px}
+.wg-matrix strong{display:block}
+.wg-weeks button,.wg-weeks small{font-size:10px;white-space:nowrap}
+.wg-weeks button:nth-child(even) small{visibility:hidden}
+.wg-slices button{min-height:44px;padding:7px 9px}
+.wg-list a{grid-template-columns:auto 1fr auto;gap:6px;font-size:12px}
+.wg-list a span:first-of-type{grid-row:2;grid-column:1/-1;font-size:14px}
+.wg-list a span:last-of-type{text-align:center}
+.wg-list small{font-size:12px}
+}

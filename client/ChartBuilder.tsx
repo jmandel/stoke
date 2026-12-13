@@ -5,7 +5,7 @@ import React, { useEffect, useState } from "react";
 import { Link } from "./workspace";
 import { ChartNoAxesColumn, X } from "lucide-react";
 type Engine = typeof import("./chartEngine");
-type Session = Awaited<ReturnType<Engine["open"]>>;
+export type Session = Awaited<ReturnType<Engine["open"]>>;
 const engine = "/analytics/engine-v1/engine.js";
 type Dataset = DataSource & {parquet:string;rows:number;generation:string;snapshot:string;href:string};
 export function ChartBuilder({ dataset }: { dataset: Dataset }) {
@@ -77,9 +77,9 @@ function save(name: string, data: unknown) {
   download(name, url);
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
-function Builder({ db, dataset }: { db: Session; dataset: Dataset }) {
+export function Builder({ db, dataset, inputs, custom }: { db: Session; dataset: Omit<Dataset,"parquet"> & {parquet?:string}; inputs?: DataSource[]; custom?: ReturnType<typeof presets> }) {
   const {name}=dataset;
-  const examples = React.useMemo(() => presets(name, db.fields), [name, db]);
+  const examples = React.useMemo(() => custom ?? presets(name, db.fields), [name, db, custom]);
   const [index, pick] = useState(0);
   const example = examples[index];
   const [sql, editSQL] = useState(example.sql);
@@ -215,7 +215,7 @@ function Builder({ db, dataset }: { db: Session; dataset: Dataset }) {
         <div className="ac-edit">
           <small>
             {tab === "SQL"
-              ? "Table " + name + " · " + db.fields.join(", ")
+              ? inputs ? "Tables · "+inputs.map(x=>x.name).join(", ") : "Table " + name + " · " + db.fields.join(", ")
               : "Bind query rows with data.name = stoke. Local values and transformations are supported."}
           </small>
           <textarea
@@ -235,7 +235,7 @@ function Builder({ db, dataset }: { db: Session; dataset: Dataset }) {
               Reset example
             </button>
             {tab === "SQL" ? (
-              <Link to={"/analytics?sql=" + encodeURIComponent(sql)}>Open in SQL editor ↗</Link>
+              inputs ? <span>Runs in this browser</span> : <Link to={"/analytics?sql=" + encodeURIComponent(sql)}>Open in SQL editor ↗</Link>
             ) : (
               <a target="_blank" rel="noopener" href="https://vega.github.io/vega-lite/docs/">
                 Vega-Lite reference ↗
@@ -265,7 +265,7 @@ function Builder({ db, dataset }: { db: Session; dataset: Dataset }) {
       <div className="ac-heading">
         <span>{output?.rows.length.toLocaleString()} query rows</span>
         <div className="ac-buttons">
-          <AgentButton label="Chart agent" target={analyticsTarget({source:dataset,generation:dataset.generation,snapshot:dataset.snapshot,href:dataset.href+"&chart=1",sql,chart:{title:original?example.title:"Custom chart",code,dirty:!!dirty||!!error||pending,fields:db.fields}})}/>
+          <AgentButton label="Chart agent" target={analyticsTarget({inputs,source:dataset,generation:dataset.generation,snapshot:dataset.snapshot,href:inputs?dataset.href:dataset.href+"&chart=1",sql,chart:{title:original?example.title:"Custom chart",code,dirty:!!dirty||!!error||pending,fields:inputs?inputs.map(x=>x.name):db.fields}})}/>
           <input
             type="file"
             ref={file}

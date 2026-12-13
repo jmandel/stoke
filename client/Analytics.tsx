@@ -1,3 +1,4 @@
+import {Workgroup} from "./Workgroup";
 import {AgentButton} from "./Agent";
 import {analyticsTarget} from "../src/agent/analytics";
 import {chartExamples} from "../src/analytics/presets";
@@ -40,7 +41,7 @@ type View = Entry & {
   columns: Record<string, string>;
 };
 type Report = Entry & { sql: string };
-type Catalog = { snapshot: string; generation: string; views: View[]; reports: Report[] };
+export type Catalog = { snapshot: string; generation: string; views: View[]; reports: Report[] };
 type Row = Record<string, unknown>;
 type Query = { name?: string; sql?: string; limit: number };
 
@@ -212,6 +213,7 @@ export default function Analytics() {
   const [examples, gallery] = useState(false);
   const params = new URL(href, location.origin).searchParams;
   if (!catalog) return status;
+  if(params.has("dashboard")) return <Workgroup catalog={catalog} params={params}/>;
   const sql = params.get("sql");
   const target = params.get("target");
   const selected = params.has("view")
@@ -244,6 +246,7 @@ export default function Analytics() {
             <SquareTerminal size={14} />
             New query
           </Link>
+          <Link className="button small" to="/analytics?dashboard=agenda">FHIR dashboards</Link>
           <button className="button small" onClick={()=>gallery(true)}><ChartNoAxesColumn size={14}/>Chart examples</button>
           {examples&&<Overlay heading="SQL → Vega-Lite" close={()=>gallery(false)}>
             <p className="muted">Open a chart to explore the complete export. Edit the query or the Vega-Lite specification in your browser.</p>

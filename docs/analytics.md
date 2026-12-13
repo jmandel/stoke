@@ -4,6 +4,18 @@
 
 Start with [time to first resolution](https://stoke.exe.xyz/analytics?report=time_to_resolution), [workgroup voting](https://stoke.exe.xyz/analytics?report=vote_activity) or [readership](https://stoke.exe.xyz/analytics?report=readership). Readership separates anonymous observed opens from seeded traffic. There is no original Confluence browser log. The [activity guide](analytics-history.md) explains how the timeline was built.
 
+## Prepare for a FHIR work group call
+
+Open **FHIR dashboards** from Issues or Analytics. Choose the group and specification. The URL carries both choices. Issue links open in a separate tab so your list stays in place.
+
+- [Meeting preparation](https://stoke.exe.xyz/analytics?dashboard=agenda) breaks open issues down by time in state. Select a **Proposed** cell to find dispositions to discuss. Submitted and Triaged items with a resolution value are still open. Waiting for input takes precedence. **Comments after request** finds conversations worth checking, including possible automated comments. Scheduling labels and in-person requests are hints. Check their context before scheduling a vote.
+- [Decision flow](https://stoke.exe.xyz/analytics?dashboard=flow) shows twelve seven-day periods ending yesterday UTC. Select a week to inspect arrivals above the line and departures below it. New and returning issues add to the queue. Resolution actions and other exits subtract from it. Other exits include direct application, deferral, withdrawal and duplication. Moving among the three open states has no effect. One issue can return several times. These are recorded workflow events. Counting individual votes requires different evidence.
+- [Changes to apply](https://stoke.exe.xyz/analytics?dashboard=delivery) follows resolved changes until application. Select older unassigned work or non-compatible changes and inspect the issue before assigning follow-up. Days measure time since entry to the current state, regardless of edits or previous owners. Missing entries have unknown age.
+
+All three use current work group and specification, including for transferred issues. The group comes from the Jira work group field with a space fallback. Transition history includes replayed Jira actions. These views describe the FHIR workflow. Other trackers use different states.
+
+**SQL & Vega-Lite** opens a remixable chart with the underlying rows for the selected group and specification. Table search and cell selections are local drilldowns. The browser registers six Parquet files from the same snapshot in DuckDB-Wasm. It joins `issues` to `trackers` and `spaces`, pivots `issue_fields` once per issue, and reads `transitions` and `comments` for event times. A worker keeps that data available when switching tabs. Dashboard queries run entirely in the browser. **Agent** supplies the download commands, SQL and snapshot. **Chart agent** adds the current Vega-Lite source.
+
 ## Write and reuse a report
 
 Try this in **New query** to see proposals that left the issue in its existing state. Click a view in the catalog and open Columns to see the underlying FHIRPath.

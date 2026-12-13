@@ -37,6 +37,7 @@ const ref = (url: string) => value(url) + ".reference";
 const identifier = (system: string) => `identifier.where(system='${system}').value`;
 const code = (element: string, system: string) => `${element}.coding.where(system='${system}').code`;
 const tr = ext(EXT.transitionRecord);
+const currentField=(key:string)=>`${ext(EXT.issueField)}.where(extension('key').value='${key}').extension('value').value`;
 const issue = { resource: "Task", where: identifier(SYS_ISSUE_KEY) + ".exists()" };
 const published = {
   resource: "Composition",
@@ -84,7 +85,7 @@ export const views: View[] = [
     title: "Issues",
     ...issue,
     description:
-      "One current issue per Task. Workgroup and assignee are current, even for issues that moved. State is the workflow code, separate from Task status.",
+      "One current issue per Task. Workgroup and assignee are current, even for issues that moved. State is the workflow code. Resolution can be a proposal on open issues. Resolved is Task completion, not necessarily the decision date. Flags describe current fields without requesters or free text.",
     columns: {
       id: "id",
       issue_key: identifier(SYS_ISSUE_KEY),
@@ -103,6 +104,10 @@ export const views: View[] = [
       updated: "lastModified",
       resolved: "executionPeriod.end",
       due: "restriction.period.end",
+      in_person_requested: currentField("requestinperson")+".exists()",
+      disposition_text_present: currentField("resolutiondescription")+".exists()",
+      vote_record_present: currentField("resolutionvote")+".exists()",
+      vote_date: currentField("votedate")+".first()",
     },
   },
   {
@@ -121,6 +126,7 @@ export const views: View[] = [
       to_state: tr + "." + value("to"),
       authored: "authored",
       actor: "author.reference",
+      jira_replay: "id.startsWith('jr-')",
       questionnaire: "questionnaire",
     },
   },

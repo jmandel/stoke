@@ -206,3 +206,14 @@ test("Jira source changes preserve original states but omit requesters and field
   expect(projected[0]).toMatchObject({ history_id: "12", field_code: "11000" });
   expect(JSON.stringify(projected)).not.toContain("hidden");
 });
+
+test("Meeting fields expose presence and a date without people or prose",()=>{
+ const task={resourceType:"Task",identifier:[{system:SYS_ISSUE_KEY,value:"FHIR-1"}],extension:[
+ ...["requestinperson","requestinperson","resolutionvote","resolutiondescription"].map(key=>fieldExtension({type:key==="resolutiondescription"?"markdown":"text",key},"private words")),
+ fieldExtension({key:"votedate",type:"date"},"2025-01-02")
+ ]};
+ const row=rows("issues",task)[0];
+ expect(row).toMatchObject({in_person_requested:"true",disposition_text_present:"true",vote_date:"2025-01-02",vote_record_present:"true"});
+ expect(JSON.stringify(row)).not.toContain("private words");
+ expect(rows("issues",{...task,extension:[]})[0].in_person_requested).toBe("false");
+});

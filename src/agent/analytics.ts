@@ -15,6 +15,7 @@ type Context = {
   generation: string;
   snapshot: string;
   source?: DataSource;
+  inputs?: DataSource[];
   sql: string;
   href: string;
   chart?: { title: string; code: string; dirty: boolean; fields: string[] };
@@ -65,7 +66,12 @@ export function analyticsTarget(x: Context): AgentTarget {
         "Guide " + o + "/llms-full.txt?section=analytics",
         ...(s?.definition ? ["Definition " + o + s.definition] : []),
         "# Reproduce",
-        ...(table
+        ...(x.inputs ? [
+          "Run locally in DuckDB. Attribute events to current work groups. Distinguish proposed dispositions from decisions. The SQL covers the full dashboard scope before interactive filtering.",
+          ...x.inputs.map(v => `curl -fsS '${o}${v.parquet}' -o ${v.name}.parquet`),
+          ...x.inputs.map(v => `CREATE VIEW "${v.name}" AS SELECT * FROM read_parquet('${v.name}.parquet'); -- ${v.rows} rows`),
+          "For Load spec use usermeta.stoke.table = "+s?.name+" in this dashboard’s SQL & Vega-Lite editor.",
+        ] : table
           ? [
               "The full " +
                 table +
@@ -86,18 +92,18 @@ export function analyticsTarget(x: Context): AgentTarget {
         "For additional tables use that same catalog. If expired, fetch " +
           o +
           "/analytics/catalog.json and refresh ALL inputs together. Report the new timestamp.",
-        "For a server preview POST application/json to " +
+        ...(x.inputs ? [] : ["For a server preview POST application/json to " +
           o +
           "/analytics/query?generation=" +
           encodeURIComponent(x.generation) +
-          " with {sql, limit} (maximum 1000).",
+          " with {sql, limit} (maximum 1000)."]),
         ...(x.chart
           ? [
               "Chart editor " +
                 (x.chart.dirty
                   ? "has unapplied changes. This is the draft, which can differ from the rendered chart."
                   : "matches the applied settings. Interactive brush and hover state are not included."),
-              "Local fields " + x.chart.fields.join(", "),
+              (x.inputs ? "Local tables " : "Local fields ") + x.chart.fields.join(", "),
               "Current chart SQL and Vega-Lite source (JSON-encoded editor text)",
               JSON.stringify({ sql: x.sql, vegaLite: x.chart.code }),
             ]
@@ -116,7 +122,7 @@ export function analyticsTarget(x: Context): AgentTarget {
             ]
           : []),
         "# Return the work",
-        "For a chart, return a Vega-Lite 6 .vl.json file with data.name set to stoke and usermeta.stoke containing table and sql. Use one read-only SELECT or WITH over the chosen export and aggregate to at most 50,000 rows. No external URLs. I can use Visualize → Load spec, review both editors and Apply.",
+        x.inputs ? "Use Vega-Lite 6, data.name = stoke, usermeta.stoke with table and sql, one SELECT or WITH across these files and no external URLs." : "For a chart, return a Vega-Lite 6 .vl.json file with data.name set to stoke and usermeta.stoke containing table and sql. Use one read-only SELECT or WITH over the chosen export and aggregate to at most 50,000 rows. No external URLs. I can use Visualize → Load spec, review both editors and Apply.",
         ...(table ? ["Set usermeta.stoke.table to " + table + "."] : []),
         ...(x.custom
           ? [
