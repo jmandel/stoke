@@ -75,11 +75,53 @@ async function verification(out: string) {
   return results;
 }
 
+// Counts only. A raw diagnostic can include filter text, names and URLs.
+// Unknown diagnostics remain visible in "other" rather than disappearing.
+function queryGaps(report: any, missing: number) {
+  const totals = { absentFilter: 0, unsupportedFilter: 0, absentProject: 0, unsupportedFunction: 0, other: missing };
+  for (const detail of report.jira.untranslated ?? []) {
+    if (typeof detail?.jql !== "string") continue;
+    const { tables } = counts(["tables"], detail);
+    const message = detail.jql;
+    if (message.endsWith("(This saved Jira filter was not exported)")) totals.absentFilter += tables;
+    else if (message.endsWith("(Stoke cannot reproduce this saved Jira filter)")) totals.unsupportedFilter += tables;
+    else if (/\(project [^()]+ is not mirrored\)$/.test(message)) totals.absentProject += tables;
+    else if (/\(issueFunction has no Stoke field\)$/i.test(message)) totals.unsupportedFunction += tables;
+    else continue;
+    totals.other -= tables;
+  }
+  if (totals.other < 0) throw Error("Untranslated query counts exceed total");
+  return totals;
+}
+
+function attachmentGaps(report: any) {
+  // Files on a page, references in prose, and distinct imported Binaries
+  // have different denominators. Do not subtract one from another.
+  if (!Array.isArray(report.elements) || !Array.isArray(report.perPage)) return;
+  const references = (what: string, grade?: string) => report.elements
+    .filter((e: any) => e.what === what && (!grade || e.grade === grade))
+    .reduce((n: number, e: any) => n + counts(["count"], e).count, 0);
+  return {
+    listedFiles: report.perPage.reduce((n: number, page: any) => n + counts(["attachments"],page).attachments, 0),
+    filesLinkedExternally: references("attachment:link", "approximate"),
+    fileReferencesMissing: references("attachment:missing"),
+    inlineImagesEmbedded: references("image"),
+    inlineImagesLinkOnly: references("image:link-only"),
+    inlineImagesMissing: references("image:missing"),
+    externalImageUrls: references("image:external"),
+  };
+}
+
 export function conversion(report: any) {
+  const tables = counts(["total", "exact", "approximate", "untranslated"], report.jira.jqlTables);
+  if (tables.exact + tables.approximate + tables.untranslated !== tables.total)
+    throw Error("Jira table totals disagree");
   return {
     ...counts(["pages", "templates", "comments", "images"], report),
     pageGrades: counts(["exact", "approximate", "lossy", "dropped"], report.pageGrades),
-    tables: counts(["total", "exact", "approximate", "untranslated"], report.jira.jqlTables),
+    tables,
+    queryGaps: queryGaps(report, tables.untranslated),
+    attachments: attachmentGaps(report),
   };
 }
 

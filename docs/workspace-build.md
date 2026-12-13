@@ -17,6 +17,8 @@ A successful import establishes structural consistency. It cannot establish that
 | Attachments | Check that a referenced file has retrievable bytes. Metadata alone cannot restore a missing attachment. See [storage](binary-storage.md). |
 | Connectathon | Follow an event to its track pages, inspect roles and open a participant form. See [Connectathon pages](connectathon-design.md). |
 
+In the seed summary, `queryGaps` counts untranslated table occurrences by cause. Check the available filters and mirrored projects before changing the parser. In `attachments`, distinguish listed files from references in page bodies. One file can appear several times. A link-only image has no embedded bytes in that conversion. A missing reference means the converter could not identify the target. Keep the detailed report local because diagnostics can include source text.
+
 ## Check a complete journey
 
 Use the [rehearsal instructions](../README.md#rehearse-the-end-to-end-journeys) for browser dependencies and isolation. Each script declares its expected target and prerequisites. Verify them before running a write test.

@@ -16,13 +16,13 @@ Use one positive `hasChild` clause joined with AND. The nested query supports up
 
 The 45-space rehearsal covered 31,062 pages. I reran conversion on approved pages containing `parentsOf(`, checking both the parsed issue block and its position within the page's live block limit. All 134 affected pages produced a live table. Of these, 128 constrain parent status and six omit it. A read-only check against the local HAPI mirror found three matching children linked to two qualifying PSS parents, one in Consensus Review. These counts describe that mirror at the time of the check.
 
-| Jira query tables | Rehearsal | Projected after reimport |
+| Jira query tables | Rehearsal | Current dry run |
 | --- | ---: | ---: |
-| Exact | 733 | 733 |
-| Approximate | 126 | 260 |
+| Exact | 733 | 737 |
+| Approximate | 126 | 256 |
 | Untranslated | 3,633 | 3,499 |
 | Total | 4,492 | 4,492 |
 
-The projection adds only the measured change from these 134 tables. Existing pages need reimport to see it. Unavailable saved filters account for 1,921 unresolved references. The full Jira export contains just 25 saved filter definitions. Another 1,388 tables refer to projects outside the mirror. Guessing those queries could turn a narrow agenda into a misleading list.
+The dry run reconverts the entire approved export. Of the 993 translated tables, 971 produce parseable blocks and 962 also fit within the per-page display limit. Existing pages need reimport to see it. Unavailable saved filters account for 1,921 unresolved references. The full Jira export contains just 25 saved filter definitions. Another 1,388 tables refer to projects outside the mirror. Of the remaining tables, 71 reference unsupported saved filters, 35 use an unsupported issue function and 84 have other diagnostics. Guessing those queries could turn a narrow agenda into a misleading list.
 
 Run `bun test src/port/childQuery.test.ts` for conversion, paging, invalidation, duplicate parents, unsupported queries and overflow checks.

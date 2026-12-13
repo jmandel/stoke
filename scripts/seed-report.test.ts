@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { recordCheck } from "./seed-report";
+import { conversion, recordCheck } from "./seed-report";
 
 test("seed run distinguishes checked imports, changed input and failures without publishing page details", async () => {
   const out = mkdtempSync(join(homedir(), "hobby/.agent-scratch/seed-test-"));
@@ -91,4 +91,29 @@ test("seed run distinguishes checked imports, changed input and failures without
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
+});
+
+test("conversion gaps distinguish files, image references and unavailable Jira dependencies", () => {
+  const report = {
+    pages: 1, templates: 0, comments: 0, images: 0,
+    pageGrades: { exact: 0, approximate: 0, lossy: 1, dropped: 0 },
+    perPage: [{ title: "private", attachments: 2 }],
+    elements: [{what:"image:link-only",count:3,details:["private"]},{what:"attachment:missing",count:1}],
+    jira: {
+      jqlTables: {total: 10, exact: 1, approximate: 1, untranslated: 8},
+      untranslated: [
+        {jql:"private (This saved Jira filter was not exported)",tables:3},
+        {jql:"private (project PRIVATE is not mirrored)",tables:2},
+        {jql:"private (issueFunction has no Stoke field)",tables:1},
+        {jql:"private (Stoke cannot reproduce this saved Jira filter)",tables:1},
+        {jql:"private (something else)",tables:1}
+      ]
+    }
+  };
+  const summary=conversion(report);
+  expect(summary.queryGaps).toEqual({absentFilter:3,absentProject:2,unsupportedFunction:1,unsupportedFilter:1,other:1});
+  expect(summary.attachments).toMatchObject({listedFiles:2,inlineImagesLinkOnly:3,fileReferencesMissing:1});
+  expect(JSON.stringify(summary)).not.toMatch(/private/i);
+  report.jira.untranslated[0].tables=8;
+  expect(()=>conversion(report)).toThrow("exceed total");
 });
