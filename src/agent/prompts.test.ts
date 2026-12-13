@@ -223,8 +223,18 @@ describe("page prompt", () => {
     expect(p).toContain("POST https://jf.test/fhir/Composition/page-x/$publish");
     expect(p).toMatch(/publish only after I confirm/);
   });
+  test("a reserved minutes page points to the shared draft, pinned template and live query results", () => {
+    const page = compositionToPage(pageComposition({ id:"minutes-x", title:"Minutes", space:"grp", parent:"home",
+      fromTemplate:"Composition/tpl/_history/4", author:"u-you", sections:[],
+      meeting:{series:"Work group",day:"2028-03-21",zone:"America/New_York"} }));
+    const prompt = pagePrompt(withToken("draft:minutes-x"), {page, draft:{versionId:"6",authors:["u-you"]}});
+    for(const part of ['"Work group"', "2028-03-21 (America/New_York)", "/Composition/home", "/Composition/tpl/_history/4",
+      "GET https://jf.test/fhir/Composition/minutes-x-draft", "GET https://jf.test/fhir/Composition/minutes-x/$render?draft=true",
+      'If-Match: W/"6"', "section.entry","pages-syntax"]) expect(prompt).toContain(part);
+    for(const part of ["$publish","/$move","copy the page's","POST https://jf.test/fhir/Communication"]) expect(prompt).not.toContain(part);
+  });
   test("the draft body is the page with status preliminary and draft-of", () => {
-    const d = bodies(p).find((b) => b.id === "page-x-draft");
+    const d = bodies(pagePrompt(withToken("space:grp"), {page})).find((b) => b.id === "page-x-draft");
     expect(d.status).toBe("preliminary");
     expect(d.extension.some((e: any) => e.url.endsWith("/draft-of") && e.valueReference.reference === "Composition/page-x")).toBe(true);
   });

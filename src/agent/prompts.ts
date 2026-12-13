@@ -14,7 +14,7 @@ import { issueSearchPath, type Compiled } from "../query";
 import { TOKEN_PLACEHOLDER, scopeSummary } from "./model";
 import { sectionUrl, type LlmsSection } from "./llms-sections";
 import { BP, CS_CHANNEL_TYPE, topicUrl } from "../live/topics";
-import { EXT_PAGE, draftIdOf } from "../wiki/model";
+import { EXT_PAGE, draftIdOf, meetingOf } from "../wiki/model";
 
 /** Where the site is and what the agent may do. `token` absent = read-only prompt. */
 export interface PromptContext {
@@ -445,7 +445,7 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
 // ---------- wiki pages ----------
 export interface PagePromptInput { page: { parent?:string; fromTemplate?:string; id: string; title: string; space?: string; versionId?: string; raw: any }; draft?: { versionId?: string; authors: string[] }; space?: { key: string; name: string } }
 /** Reading, drafting and publishing a page: shared by the page prompt and a Connectathon event or track's. */
-function pageRequests(c: PromptContext, x: PagePromptInput): string[] {
+function pageRequests(c: PromptContext, x: PagePromptInput, draftOnly = false): string[] {
   const f = fhirBase(c), p = x.page, draftId = draftIdOf(p.id);
   const draftBody = {
     ...Object.fromEntries(Object.entries(p.raw).filter(([k]) => !["meta", "text", "attester"].includes(k))),
@@ -454,10 +454,20 @@ function pageRequests(c: PromptContext, x: PagePromptInput): string[] {
     section: "<the sections: title, code, extension section-markdown with the Markdown; copy the page's and change what you edit>",
   };
   return [
-    request(c, "GET", `${f}/Composition/${p.id}`, { note: "Read the page (sections: title, code, Markdown in the section-markdown extension):" }),
-    request(c, "GET", `${f}/Composition?_id=${draftId}`, { note: "Read its draft (an empty Bundle: none yet):" }),
-    request(c, "PUT", `${f}/Composition/${draftId}`, { body: draftBody, auth: true, ifMatch: x.draft ? `W/"${x.draft.versionId}"` : undefined, note: `Save your edit as the draft (the whole Composition; ${x.draft ? "If-Match: the draft version you read" : "no If-Match when creating it"}):` }),
-    request(c, "POST", `${f}/Composition/${p.id}/$publish`, { auth: true, ifMatch: `W/"<draft versionId>"`, note: "Publish the draft, only after I confirm (no body):" }),
+    request(c, "GET", `${f}/Composition/${p.id}`, { note: "Read the page metadata. A preliminary page can be a title-only reservation." }),
+    request(c, "GET", x.draft ? `${f}/Composition/${draftId}` : `${f}/Composition?_id=${draftId}`, {
+      note: x.draft ? "Read the latest shared draft, including meta.versionId, sections and references:" : "Look for a shared draft first. Use the Bundle entry.resource if present:",
+    }),
+    request(c, "GET", `${f}/Composition/${p.id}/$render${x.draft ? "?draft=true" : ""}`, {
+      note: "Resolve live lists and includes. Use ?draft=true whenever working with a draft. Check each embed for errors, effectiveQuery, total, truncated and row references:",
+    }),
+    request(c, "PUT", `${f}/Composition/${draftId}`, {
+      body: x.draft ? "<the complete draft Composition from GET, with only the requested edits>" : draftBody,
+      auth: true, ifMatch: x.draft ? `W/"${x.draft.versionId || "<latest draft versionId>"}"` : undefined,
+      note: x.draft ? "Use the draft version from the latest GET for If-Match. Keep its metadata, section.entry references and untouched sections:" :
+        "Only use this creation example if no draft exists. Otherwise edit the full existing draft and send If-Match with its latest version:",
+    }),
+    ...(!draftOnly ? [request(c, "POST", `${f}/Composition/${p.id}/$publish`, { auth: true, ifMatch: `W/"<draft versionId>"`, note: "Publish the draft, only after I confirm (no body):" })] : []),
   ];
 }
 const PAGE_RULES = [
@@ -469,6 +479,7 @@ const PAGE_RULES = [
 
 export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
   const draftOnly = c.scope?.startsWith("draft:");
+  const meeting = meetingOf(x.page.raw);
   const f = fhirBase(c), p = x.page, draftId = draftIdOf(p.id);
   return assemble(c, {
     section: "pages", writes: true,
@@ -477,18 +488,23 @@ export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
     subscribe: { topic: "object-activity", filters: [`focus=Composition/${p.id}`], what: `the page “${p.title}”, its draft or its comments` },
     goal: draftOnly ? "Prepare my changes in the shared draft. Show me the diff and leave publication to a human." : `Help with the wiki page “${p.title}”${x.space ? ` in ${x.space.name} (${x.space.key})` : ""}: summarize it, or edit it as I ask. Edits go into the page's shared draft; show me what you changed and publish only after I confirm.`,
     pointers: [
+      ...(meeting ? [
+        `Meeting series: ${JSON.stringify(meeting.series)}. Local date: ${meeting.day} (${meeting.zone}).`,
+        "Preserve Composition.event and the time zone. Keep fixed agenda links alongside live queries. Leave attendance, votes and approvals unrecorded unless explicitly supplied.",
+      ] : []),
+      `Page syntax and resolved queries: ${sectionUrl(c.origin, "pages-syntax")}`,
       ...(p.parent ? [`Parent: ${f}/Composition/${p.parent}`] : []),
       ...(p.fromTemplate ? [`Template revision: ${f}/${p.fromTemplate}`] : []),
       `The page: ${f}/Composition/${p.id} (version ${p.versionId ?? "?"})`,
       `On the site: ${c.origin}/pages/${p.id} (editor: ${c.origin}/pages/${p.id}/edit)`,
-      x.draft ? `It has unpublished changes in its draft (Composition/${draftId}, version ${x.draft.versionId}); start from the draft, not the page.` : "It has no draft yet: your first PUT creates it.",
+      x.draft ? `It has unpublished changes in its draft (Composition/${draftId}, version ${x.draft.versionId}); start from the draft, not the page.` : "Check for a draft before creating one.",
     ],
-    requests: draftOnly ? pageRequests(c,x).slice(0,3) : [
+    requests: draftOnly ? pageRequests(c,x,true) : [
       ...pageRequests(c, x),
       request(c, "POST", `${f}/Communication`, { body: { resourceType: "Communication", status: "completed", partOf: [{ reference: `Composition/${p.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] }, auth: true, note: "Comment on the page:" }),
     ],
-    rules: draftOnly ? [...PAGE_RULES.slice(0,3), "For attendance follow the draft section.entry to its in-progress QuestionnaireResponse and PUT that with its own If-Match. Preserve manual decisions and roles. Only save the shared draft. This token cannot publish, upload, comment or vote."] : [...PAGE_RULES, "Show me a summary of your change (or the diff) before publishing."],
-    verify: draftOnly ? [`Read back ${f}/Composition/${draftId}, check the Markdown and confirm the published version remains unchanged.`] : [`GET ${f}/Composition/${p.id}/_history shows a new version after publishing, and the shared draft remains available.`, `On the site, ${c.origin}/pages/${p.id} shows the change.`],
+    rules: draftOnly ? [...PAGE_RULES.slice(1,3), "For attendance follow the draft section.entry to its in-progress QuestionnaireResponse and PUT that with its own If-Match. Preserve manual decisions and roles. Only save the shared draft. This token cannot publish, upload, comment or vote."] : [...PAGE_RULES, "Show me a summary of your change (or the diff) before publishing."],
+    verify: draftOnly ? [`Read back ${f}/Composition/${draftId}, repeat GET ${f}/Composition/${p.id}/$render?draft=true and confirm the page version remains unchanged.`] : [`GET ${f}/Composition/${p.id}/_history shows a new version after publishing, and the shared draft remains available.`, `On the site, ${c.origin}/pages/${p.id} shows the change.`],
   });
 }
 
