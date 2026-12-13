@@ -29,6 +29,7 @@ const ISSUE_FIELDS: { name: string; hint: string; ops: string[] }[] = [
   { name: "commenter", hint: "_has:Communication", ops: ["=", "in"] },
   { name: "mentioned", hint: "@-mentioned in a comment", ops: ["=", "in"] },
   { name: "labels", hint: "Label extension", ops: ["=", "!=", "in", "not in", "is EMPTY"] },
+  { name: "haschild", hint: 'Has a child matching an issue query, e.g. "resolution IS EMPTY"', ops: ["="] },
   { name: "parent", hint: "Epic / parent (chained part-of)", ops: ["=", "!=", "in", "not in", "is EMPTY"] },
   { name: "text", hint: "Words in the summary or description (full text)", ops: ["~"] },
   { name: "summary", hint: "Summary contains the characters", ops: ["~"] },

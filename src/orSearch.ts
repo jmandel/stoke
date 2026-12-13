@@ -2,6 +2,7 @@
 // Large interactive searches first show a bounded preview. Every page reads
 // only its own full Tasks from HAPI. The proxy can cache ordered IDs using the
 // same write invalidation as the individual FHIR searches.
+import {hasChild,matchingParents} from "./childSearch";
 import { fullTextPages, scanPages } from "./scan";
 export const MAX_WINDOW = 1000;
 export const EXACT_TOTAL = 5000;
@@ -74,7 +75,8 @@ async function orderedIds(io: OrIO, branches: string[], sort: string) {
   const { cmp, elements } = sortPlan(sort);
   const found = new Map<string, any>();
   // Read into a single map so overlapping branches never multiply working memory.
-  for (const branch of branches) {
+  const expanded = branches.length===1 && hasChild(branches[0]) ? await matchingParents(branches[0],io.get) : branches;
+  for (const branch of expanded) {
     if(fullText(branch)){
       for await(const {matches} of fullTextPages(branch+"&_elements="+elements+"&_total=none&_count=1000",io.get)){
         for(const row of matches)found.set(row.id,row);
@@ -108,7 +110,9 @@ export async function orSearch(
   const want = Math.min(MAX_WINDOW, offset + count);
   let ids: string[] = [];
   let total: number | undefined, atLeast: number | undefined;
-  if (!accurate && !branches.some(fullText)) {
+  const child=branches.some(hasChild);
+  if(child && branches.length!==1)throw Error("Use hasChild with AND only");
+  if (!accurate && !child && !branches.some(fullText)) {
     const heads = await Promise.all(
       branches.map(async (br) => {
         const rows: any[] = [];

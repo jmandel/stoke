@@ -6,6 +6,7 @@
 //   project = FHIR AND "Work Group" = "FHIR Infrastructure" AND status != Applied
 //   -> tracker = FHIR AND workgroup = "FHIR Infrastructure" AND status != Applied
 import { fieldKey, type Tracker } from "../model";
+import { compileQuery } from "../query";
 import { WORK_GROUPS } from "../workflow/hl7";
 
 export interface JqlContext {
@@ -68,6 +69,7 @@ export function translateJql(jql: string, ctx: JqlContext, depth = 0): JqlResult
   let toks: Tok[];
   try { toks = lex(jql.trim()); } catch (e: any) { return { error: `cannot read the JQL: ${e.message}` }; }
   const dropped: string[] = [];
+  let child = false;
   let p = 0;
   let inheritedOrder: string | undefined;
   const peek = () => toks[p];
@@ -96,6 +98,23 @@ export function translateJql(jql: string, ctx: JqlContext, depth = 0): JqlResult
   const clause = (): string => {
     const raw = value();
     const lower = raw.toLowerCase();
+    // ScriptRunner parentsOf takes a JQL string. Restrict the port to the
+    // positive, conjunctive form. A child must match every nested criterion.
+    if (lower === "issuefunction" && kw("IN") && /^parentsOf\(/i.test(toks[p+1]?.v ?? "")) {
+      const call = /^parentsOf\(\s*(["'])(.+)\1\s*\)$/i.exec(toks[p+1].v);
+      if (!call || child || depth || toks.some(t=>t.t==="word" && /^(OR|NOT)$/i.test(t.v)))
+        return fail("Only one positive parentsOf in a conjunction is supported");
+      const inner = translateJql(call[2], { ...ctx, filter: undefined }, depth + 1);
+      if ("error" in inner || inner.order || inner.dropped.length)
+        return fail("Unsupported child issue query");
+      p+=2;
+      child = true;
+      // Jira text search also indexes comments. Stoke indexes the issue's
+      // summary and description. Report that difference rather than claiming
+      // the same full-text semantics in both products.
+      if (/\btext ~ /i.test(inner.query)) dropped.push("Jira child text search includes comments");
+      return "hasChild = " + q(inner.query);
+    }
     // filter = 23033: the saved filter's own JQL, when the export has it.
     if (lower === "filter") {
       const op = toks[p++]?.v;
@@ -204,6 +223,12 @@ export function translateJql(jql: string, ctx: JqlContext, depth = 0): JqlResult
     }
     if (p < toks.length) fail(`unexpected “${peek().v}”`);
     if (!query) fail("an empty query lists every issue");
+    if (child) {
+      // The child grammar is a subset of the issue grammar. Reject unsupported
+      // operations at import time rather than inserting a broken live block.
+      try { compileQuery(query, {trackers:ctx.trackers, me:"", userByName:u=>u, spaceIdByKey:()=>undefined, issueIdByKey:()=>undefined}); }
+      catch { return {error:"Unsupported child issue query"}; }
+    }
     return { query, order, dropped };
   } catch (e: any) {
     return { error: e.message };

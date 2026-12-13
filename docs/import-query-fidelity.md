@@ -1,0 +1,28 @@
+# Live Jira tables in imported pages
+
+Some TSMG and TA pages list PSS issues where one child both mentions External and remains unresolved. Most of the tables add a Consensus Review constraint on the parent. Stoke converts the Jira ScriptRunner function `issueFunction in parentsOf(...)` into an issue query that also works in the issue workbench.
+
+```text
+tracker = PSS AND type = "Project Scope Statement"
+AND hasChild = "text ~ External AND resolution IS EMPTY"
+AND status = Consensus-Review
+```
+
+Stoke runs the inner query once against Tasks with a parent. Both child conditions must hold on the same Task. Stoke follows `Task.partOf`, removes duplicate parent IDs and applies the outer filters to those parents. The list changes as issues change. Jira text search can match comments, while Stoke searches the summary and description. The importer grades these tables as **approximate** for that reason.
+
+Use one positive `hasChild` clause joined with AND. The nested query supports up to 16 simple search parameters. Nested joins, OR inside the child query, child sorting and use in count columns are unsupported. The proxy rejects searches over 1,000 matching child Tasks or 1,000 distinct parents. A failed lookup raises an error. Zero matching children gives an empty table.
+
+## Public release measurement
+
+The 45-space rehearsal covered 31,062 pages. I reran conversion on approved pages containing `parentsOf(`, checking both the parsed issue block and its position within the page's live block limit. All 134 affected pages produced a live table. Of these, 128 constrain parent status and six omit it. A read-only check against the local HAPI mirror found three matching children linked to two qualifying PSS parents, one in Consensus Review. These counts describe that mirror at the time of the check.
+
+| Jira query tables | Rehearsal | Projected after reimport |
+| --- | ---: | ---: |
+| Exact | 733 | 733 |
+| Approximate | 126 | 260 |
+| Untranslated | 3,633 | 3,499 |
+| Total | 4,492 | 4,492 |
+
+The projection adds only the measured change from these 134 tables. Existing pages need reimport to see it. Unavailable saved filters account for 1,921 unresolved references. The full Jira export contains just 25 saved filter definitions. Another 1,388 tables refer to projects outside the mirror. Guessing those queries could turn a narrow agenda into a misleading list.
+
+Run `bun test src/port/childQuery.test.ts` for conversion, paging, invalidation, duplicate parents, unsupported queries and overflow checks.

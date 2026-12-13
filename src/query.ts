@@ -15,6 +15,7 @@
 //  - more than MAX_BRANCHES: one FHIR `_filter` expression. A few clause kinds (chained
 //    sprint state, `_has` commenter, IS EMPTY, key, updated, resolved, due) have no
 //    `_filter` form on HAPI, so there they must sit at the top level, ANDed with the rest.
+import { childParam,childParams } from "./childSearch";
 import { PRIORITIES, CS_STATE, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION, fieldKey, fieldSystem, fieldToken, type FieldDef, type Tracker } from "./model";
 
 export interface QueryContext {
@@ -277,6 +278,7 @@ function compileClause(c: Clause, ctx: QueryContext): Leaf {
     return { params, filter: neg ? and(codes.map((v) => `${param} ne ${fq(v)}`)) : or(codes.map((v) => `${param} eq ${fq(v)}`)) };
   };
   switch (c.field) {
+    case "haschild": throw Error("Use hasChild with AND only");
     case "project":
       throw new Error("“project” is gone: use tracker (the key prefix, tracker = FHIR) or space (the space that owns an issue, space = FHIRI)");
     case "tracker": {
@@ -396,6 +398,23 @@ export function compileQuery(src: string, ctx: QueryContext): Compiled {
   const tree = combineChoices(pushNot(root));
   const branches = branchCount(tree) <= MAX_BRANCHES ? branchesOf(tree) : [];
   const plain = (b: Clause[]) => b.flatMap((c) => compileClause(c, ctx).params);
+  // Keep child filters inside a single Task/$or branch. They are never
+  // forwarded as ordinary HAPI parameters or expanded into independent _has.
+  if (branches.length === 1 && branches[0].some(c=>c.field==="haschild")) {
+    const children=branches[0].filter(c=>c.field==="haschild");
+    if(children.length!==1 || children[0].op!=="=")throw Error('Use hasChild = "issue query" once, joined with AND');
+    const inner=parseQuery(children[0].values[0]);
+    const clauses=inner.root?.kind==="and"?inner.root.items:[inner.root];
+    const filters=clauses.flatMap(c=>{
+      if(!c||c.kind!=="clause"||c.field==="haschild"||inner.order.length)throw Error("hasChild takes simple clauses joined with AND");
+      return compileClause(c,ctx).params;
+    });
+    const child=childParams(new URLSearchParams(filters).toString());
+    const params=plain(branches[0].filter(c=>c.field!=="haschild"));
+    params.push([childParam,child.toString()]);
+    const branch=qs(params).split("&_sort=")[0];
+    return {query:branch,branches:[branch],sort,usesFilter:false,accurate:true};
+  }
   if (branches.length === 1) {
     const params = plain(branches[0]), query = qs(params);
     // Even one full-text branch needs the proxy's ordered ID scan. HAPI

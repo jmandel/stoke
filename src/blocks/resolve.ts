@@ -1,3 +1,4 @@
+import { hasChild } from "../childSearch";
 import { branchIds } from "./branch";
 import { join, parts, requireView, validViewId } from "../views";
 import { EXT_TOTAL_AT_LEAST } from "../orSearch";
@@ -845,6 +846,7 @@ async function countOne(outer: EmbedKind, spec: CountSpec, rows: ((field?: strin
     const swap = new Map<Clause, Node | null>(joins.map((j, i) => [j.clause, { kind: "clause", field: j.clause.field, op: "in", values: union[i] }]));
     const text = nodeText(replaceClauses(root, swap)!);
     const compiled = compileQuery(text, await issueQueryCtx(text, ctx, io));
+    if (compiled.branches?.some(hasChild)) throw Error("hasChild is supported in the issue list, not in count columns");
     const paths = (compiled.branches ?? [compiled.query]).map((p) => `${p}&_elements=extension,owner,requester&_count=${MAX_ROWS}`);
     const got = await Promise.all(paths.map((p) => fetchAll(io, p, MAX_COUNTED)));
     const tasks = [...new Map(got.flatMap((g) => g.resources).map((t) => [t.id, t])).values()];
