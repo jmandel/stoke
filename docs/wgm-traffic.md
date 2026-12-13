@@ -1,6 +1,10 @@
 # Sizing a working group meeting
 
-For a 400–500 person in-person meeting I would test 300 connected people, 100–200 actively navigating, and a separate minute when 300 people check in. [HL7 counted 461 attendees in Atlanta](https://hl7news.hl7.org/2025/01/17/update-from-headquarters/) and [371 in person plus 47 remote in Pittsburgh](https://hl7news.hl7.org/2026/01/07/update-from-hq/). Connectathon counts are separate. The numbers below assume one Stoke tab per person. An issue tab alongside minutes adds a connection and may add presence traffic.
+Plan for **450 people following live minutes in 20 rooms**. In the [shared issue scenario](#every-participant-opens-every-issue), 50 write, 400 watch, and all open each issue their group discusses. Forty-five also browse the wiki. A separate [quarter change](#quarter-change-with-browsing-and-attendance) concentrates 300 check-ins in one minute. An issue open here means a view. One person opening a link and the whole room following it have different costs.
+
+The busiest test still exposed slow cold searches. Check-in reached 705 ms p95 from submission to visibility while issue lists took 2.60 s p95. In the 72-second in-session run with wiki browsing, issue detail took 14 ms p95. Both timings use loopback on the load VM and exclude rendering. We have yet to measure a full session across the network.
+
+For context, [HL7 counted 461 attendees in Atlanta](https://hl7news.hl7.org/2025/01/17/update-from-headquarters/) and [371 in person plus 47 remote in Pittsburgh](https://hl7news.hl7.org/2026/01/07/update-from-hq/). Connectathon counts are separate. The initial quarter-change model assumes one Stoke tab per person. An issue tab alongside minutes adds a connection and may add presence traffic.
 
 ## What the historical exports show
 

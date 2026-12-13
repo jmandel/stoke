@@ -46,14 +46,38 @@ Each new seed, refresh or reseed writes a local `summary.json` in its printed lo
 
 ```sh
 bun run typecheck
-CONNECTATHON_DATA="$HOME/hobby/jirafhir/data/connectathon" CONNECTATHON_FHIR=http://127.0.0.1:8196/fhir bun test src client
+CONNECTATHON_DATA="$HOME/hobby/jirafhir/data/connectathon" CONNECTATHON_FHIR=http://127.0.0.1:8196/fhir bun test src client scripts/*.test.ts
 ```
 
 ### Rehearse the end-to-end journeys
 
 Use a separate rehearsal stack on ports 8197 and 18879. From the worktree root, run `scripts/workspace.sh --rehearsal seed` once, then `scripts/workspace.sh --rehearsal serve`. To rebuild an existing disposable rehearsal, stop its proxy and use `scripts/workspace.sh --rehearsal reseed`. That deletes the rehearsal database and index. The shared workspace is separate.
 
-With Node, Chromium at `/usr/bin/chromium` and `playwright-core` on the Node module path, run `scripts/check-journeys.sh` in another terminal. It exercises the FHIR issue lifecycle, co-editing, scoped agents, attendance, FMG and PSS decisions, ballots and Connectathon 44. Tests create temporary records and consume local issue numbers. Logs stay under `~/hobby/.agent-scratch/`. Run `scripts/workspace.sh --rehearsal check` for a separate read-only import audit.
+Use Node and Chromium at `/usr/bin/chromium`. In another terminal at the worktree root, run the following commands. The browser dependencies stay in their own scratch directory.
+
+```sh
+export TMPDIR="$HOME/hobby/.agent-scratch"
+mkdir -p "$TMPDIR"
+checks=$(mktemp -d "$TMPDIR/ui.XXXXXX")
+npm install --prefix "$checks" --no-audit --no-fund playwright-core@1.66.0 axe-core@4.14.1
+export NODE_PATH="$checks/node_modules"
+scripts/check-journeys.sh
+```
+
+The journey suite exercises the FHIR issue lifecycle, co-editing, scoped agents, attendance, FMG and PSS decisions, ballots and Connectathon 44. Tests consume local issue numbers and leave some examples in the rehearsal copy, including a comment with revision history. Logs stay under `~/hobby/.agent-scratch/`. Run `scripts/workspace.sh --rehearsal check` for a separate read-only import audit.
+
+### Check the browser experience
+
+With the regular demo running on port 8798 and the same browser dependencies available, run these read-only checks. The accessibility check covers thirteen routes with four viewport and theme combinations. It exits with an error on browser exceptions, horizontal document overflow or violations detected by the configured axe rules.
+
+```sh
+for test in entry layout discovery proportions tree-performance issue-workbench wiki-layout accessibility
+do
+  node "scripts/check-$test.cjs" || break
+done
+```
+
+See the [integration evidence](docs/workspace-build.md) and [load model and measurements](docs/wgm-traffic.md) for scope and limitations.
 
 ## License
 
