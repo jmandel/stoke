@@ -47,7 +47,7 @@ export function agentAuth(d: Deps) {
   const cache = new Map<string, { t: TokenRecord; at: number }>();
   // Tokens revoked through this server. A lookup that started before a revoke can finish after it;
   // without this it would put the old, unrevoked record back in the cache for CACHE_FOR.
-  const revokedHere = new Map<string, string>();
+  const revokedHere = new Set<string>();
 
   async function put(path: string, body: any, ifMatch?: string) {
     const r = await fetch(`${d.upstream}/${path}`, { method: "PUT", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", ...(ifMatch ? { "if-match": `W/"${ifMatch}"` } : {}) }, body: JSON.stringify(body) });
@@ -56,16 +56,15 @@ export function agentAuth(d: Deps) {
   }
   async function transaction(entry: any[]) {
     const r = await fetch(d.upstream, { method: "POST", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" }, body: JSON.stringify({ resourceType: "Bundle", type: "transaction", entry }) });
-    if (!r.ok) throw new Error(`transaction: ${r.status} ${(await r.text()).slice(0, 300)}`);
+    if (!r.ok) throw Object.assign(new Error(`Agent transaction failed (${r.status})`), { status: r.status });
     return r.json();
   }
   async function load(id: string, fresh = false): Promise<TokenRecord | undefined> {
     const c = cache.get(id);
-    if (!fresh && c && Date.now() - c.at < CACHE_FOR) return revokedHere.has(id) && !c.t.revoked ? { ...c.t, revoked: revokedHere.get(id) } : c.t;
+    if (!fresh && c && Date.now() - c.at < CACHE_FOR) return c.t;
     const b = await d.read(`Basic/${id}`);
     if (!b || !isTokenBasic(b)) { cache.delete(id); return; }
     const t = basicToToken(b);
-    if (!t.revoked && revokedHere.has(id)) t.revoked = revokedHere.get(id);
     cache.set(id, { t, at: Date.now() });
     return t;
   }
@@ -81,6 +80,7 @@ export function agentAuth(d: Deps) {
     const t = tm ? await load(tm[1]) : undefined;
     const want = t?.secretHash, got = tm ? hash(tm[2]) : "";
     if (!t || !want || want.length !== got.length || !timingSafeEqual(Buffer.from(want), Buffer.from(got))) throw d.deny(401, "Unknown agent token", "login");
+    if (revokedHere.has(t.id)) throw d.deny(401, "This agent token was revoked", "login");
     const state = tokenState(t);
     if (state !== "active") throw d.deny(401, `This agent token was ${state === "revoked" ? `revoked on ${t.revoked}` : `valid until ${t.expires}`}; ask its owner for a new one`, "login");
     const scope = parseScope(t.scope);
@@ -89,7 +89,7 @@ export function agentAuth(d: Deps) {
     if (!t.lastUsed || Date.now() - Date.parse(t.lastUsed) > LAST_USED_EVERY) {
       t.lastUsed = new Date().toISOString();
       // If-Match: a revocation saved in between must not be overwritten by this stale copy.
-      load(t.id, true).then((cur) => cur && !cur.revoked && cur.versionId && put(`Basic/${t.id}`, tokenToBasic({ ...cur, lastUsed: t.lastUsed }), cur.versionId)).catch(() => {});
+      load(t.id, true).then((cur) => cur && !revokedHere.has(t.id) && !cur.revoked && cur.versionId && put(`Basic/${t.id}`, tokenToBasic({ ...cur, lastUsed: t.lastUsed }), cur.versionId)).catch(() => {});
     }
     return { token: t.id, device: t.device, label: t.label, owner: t.owner, scope };
   }
@@ -236,16 +236,37 @@ export function agentAuth(d: Deps) {
     const seen = new Set<string>();
     return out.filter((t) => !seen.has(t.id) && seen.add(t.id)).sort((x, y) => y.created.localeCompare(x.created));
   }
-  async function revoke(t: TokenRecord, owner: string) {
-    const revoked = { ...t, revoked: new Date().toISOString() };
-    revokedHere.set(t.id, revoked.revoked);
-    await transaction([
-      { resource: tokenToBasic(revoked), request: { method: "PUT", url: `Basic/${t.id}` } },
-      { resource: tokenDevice(revoked, await d.practitionerName(owner)), request: { method: "PUT", url: `Device/${t.device}` } },
-    ]);
-    cache.delete(t.id);
-    return revoked;
+  // Block use immediately. Only report success after the Basic and Device
+  // transaction commits. A last-used update can race the owner's request.
+  async function revoke(t: TokenRecord, owner: string): Promise<TokenRecord | undefined> {
+    const timestamp = new Date().toISOString();
+    revokedHere.add(t.id);
+    try {
+      const name = await d.practitionerName(owner);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const revoked = { ...t, revoked: timestamp };
+        try {
+          await transaction([
+            { resource: tokenToBasic(revoked), request: { method: "PUT", url: `Basic/${t.id}`,
+              ...(t.versionId && { ifMatch: `W/"${t.versionId}"` }) } },
+            { resource: tokenDevice(revoked, name), request: { method: "PUT", url: `Device/${t.device}` } },
+          ]);
+          return revoked;
+        } catch (e: any) {
+          if (![409, 412].includes(e.status)) return;
+          const current = await load(t.id, true);
+          if (!current || current.owner !== owner || current.device !== t.device) return;
+          if (current.revoked) return current;
+          t = current;
+        }
+      }
+    } catch {
+      return;
+    } finally {
+      cache.delete(t.id);
+    }
   }
+  const revokeError = () => err(503, "Could not confirm revocation in FHIR. Retry revocation before leaving this page.");
   async function checkTarget(s: Scope): Promise<string | undefined> {
     if (s.kind === "form") return (await d.resolveForm(s.url)) ? undefined : `No form has the url ${s.url}`;
     if (s.kind === "draft") {
@@ -280,14 +301,17 @@ export function agentAuth(d: Deps) {
     if (req.method !== "POST") return err(405, `${req.method} is not supported here`);
     if (path === "revoke-all") {
       const live = (await mine(user)).filter((t) => tokenState(t) === "active");
-      for (const t of live) await revoke(t, user);
+      let failed = false;
+      for (const t of live) if (!await revoke(t, user)) failed = true;
+      if (failed) return revokeError();
       return json({ revoked: live.length });
     }
     const rm = /^([A-Za-z0-9-]{1,64})\/revoke$/.exec(path);
     if (rm) {
       const t = await load(rm[1], true);
       if (!t || t.owner !== user) return err(404, `You have no agent token ${rm[1]}`);
-      return json(publicView(t.revoked ? t : await revoke(t, user)));
+      const result = t.revoked ? t : await revoke(t, user);
+      return result ? json(publicView(result)) : revokeError();
     }
     if (path) return err(404, "Not found");
     const body: any = await req.json().catch(() => ({}));

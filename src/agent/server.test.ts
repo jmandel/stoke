@@ -53,3 +53,39 @@ test("the token list and Revoke all cover every page of an account's tokens", as
   const after: any = await (await call("GET", "")).json();
   expect(after.tokens.filter((t: any) => t.state === "active").length).toBe(0);
 }, 60_000);
+
+test("local denial never substitutes for a committed revocation after last-use races or storage failure", async () => {
+  const id = "at-race";
+  const t: TokenRecord = {
+    id, device: "agent-race", label: "Test", scope: "account", owner: "u-test",
+    created: "2026-01-01T00:00:00Z", expires: "2099-01-01T00:00:00Z", secretHash: "x",
+  };
+  let stored = { ...tokenToBasic(t), meta: { versionId: "1" } };
+  const versions: string[] = [];
+  const service = Bun.serve({
+    hostname:"127.0.0.1", port: 0,
+    async fetch(req) {
+      const {entry}: any = await req.json();
+      versions.push(entry[0].request.ifMatch);
+      if (versions.length===1) return new Response(null,{status:503});
+      if (versions.length===2) {
+        stored = {...tokenToBasic({...t,lastUsed:"2026-02-02T00:00:00Z"}),meta:{versionId:"2"}};
+        return new Response(null,{status:409});
+      }
+      stored = entry[0].resource;
+      return Response.json({resourceType:"Bundle",type:"transaction-response"});
+    }
+  });
+  try {
+    const api=agentAuth({
+      upstream:service.url.origin, pepper:"test",deny:(s,m)=>new Error(m),
+      read:async()=>stored,resolveForm:async()=>undefined,practitionerName:async()=>"Test",
+    });
+    const revoke=()=>api.route(new Request("http://x/auth/agent-tokens/"+id+"/revoke",{method:"POST"}),t.owner);
+    expect((await revoke()).status).toBe(503);
+    expect((await revoke()).status).toBe(200);
+    expect(versions).toEqual(['W/"1"','W/"1"','W/"2"']);
+    expect(JSON.stringify(stored)).toContain("revoked");
+    expect(JSON.stringify(stored)).toContain("2026-02-02T00:00:00Z");
+  }finally{service.stop(true)}
+});
