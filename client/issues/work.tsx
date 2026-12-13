@@ -42,7 +42,7 @@ import {
 } from "../../src/model";
 import { onNotice, watchObject } from "../../src/live/client";
 import { CAT_EXT_GROUP } from "../../src/connectathon/model";
-import { preferredActions, proposedAction } from "../../src/workflow/preferred";
+import { dispositionHeading, preferredActions, proposedAction } from "../../src/workflow/preferred";
 import { applyTransition, definitionItems } from "../../src/workflow/engine";
 import { answerText, questions, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../../src/forms/model";
 import { issueTargetFor } from "../../src/agent/targets";
@@ -475,8 +475,9 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
   };
   const scope = tr.key === "PSS" && i.type === "project-scope-statement";
   const showChildren = linksOpen ?? false;
-  const proposed = hasProposal(tr, i);
-  const fields = tr.fields.filter((f) => i.fields[f.key]?.length && !(proposed && f.key === "resolutiondescription"));
+  const heading = dispositionHeading(tr, i);
+  const proposed = heading === "Proposed disposition";
+  const fields = tr.fields.filter((f) => i.fields[f.key]?.length && !(heading && f.key === "resolutiondescription"));
   const facts = (
     <aside className="iq-facts">
       <div className="iq-line">
@@ -501,7 +502,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
         <dd>{sp ? <Link to={"/s/" + sp.key}>{sp.name}</Link> : i.space}</dd>
         <dt>Labels</dt>
         <dd>{i.labels.join(", ") || "—"}</dd>
-        {i.resolution && !proposed && (
+        {i.resolution && !heading && (
           <>
             <dt>Disposition</dt>
             <dd>{field(i, "resolution", d)}</dd>
@@ -584,18 +585,18 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
           {tr.workflowKey==="fmg"&&i.type==="publication-request"&&<Publication issue={i}/> }
         </>
       )}
-      {proposed && (
-        <section className="iq-proposal">
+      {heading && (
+        <section className="iq-proposal" data-disposition={proposed ? "proposed" : "recorded"}>
           <h3>
-            Proposed disposition <strong>{field(i, "resolution", d)}</strong>
+            {heading} <strong>{field(i, "resolution", d)}</strong>
           </h3>
           {i.fields.resolutiondescription?.length ? (
             <Markdown text={i.fields.resolutiondescription.join("\n")} />
           ) : (
             <small>No resolution description provided.</small>
           )}
-          {!fixed && <ProposalActions issue={i} tracker={tr} space={sp} pick={pick} />}
-          {!fixed && settled && <ProposalNote issue={i} tracker={tr} />}
+          {proposed && !fixed && <ProposalActions issue={i} tracker={tr} space={sp} pick={pick} />}
+          {proposed && !fixed && settled && <ProposalNote issue={i} tracker={tr} />}
         </section>
       )}
       <div className="iq-body">
@@ -1376,9 +1377,6 @@ function Answers({ response }: { response: QuestionnaireResponse }) {
 }
 
 type FlowProps = { issue: Issue; tracker: Tracker; space?: Space; pick: (t: Transition) => void };
-function hasProposal(t: Tracker, i: Issue) {
-  return t.key === "FHIR" && !i.done && !!i.resolution;
-}
 function editProposal(t: Tracker, i: Issue) {
   const candidates = transitionsFrom(t, i.status, i.type).filter((m) => isProposal(t, m));
   return candidates.find((m) => m.to === i.status) || candidates[0];
@@ -1447,7 +1445,7 @@ function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
   useDeadline(i.fields.pollend?.[0]);
   const moves = transitionsFrom(t, i.status, i.type);
   const reason = (m: Transition) => (!space ? "Responsible space unavailable" : !me ? "Choose an account first" : pollBlock(i,m.code,Date.now()) || restriction(m, space, me));
-  const proposed = hasProposal(t, i);
+  const proposed = dispositionHeading(t, i) === "Proposed disposition";
   const next = proposed ? proposedAction(t, i) : undefined;
   const edit = proposed ? editProposal(t, i) : undefined;
   const onCard = (m: Transition) => m.code === next?.code || m.code === edit?.code;

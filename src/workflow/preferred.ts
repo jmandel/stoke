@@ -1,10 +1,29 @@
 import { transitionsFrom, type Issue, type Tracker, type Transition } from "../model";
 import counts from "./counts.json";
 
+// The vote settles a disposition. Implementation and publication can still
+// be outstanding, so Task.status and the derived done flag cannot decide this.
+export function dispositionHeading(t: Pick<Tracker,"key">, i: Pick<Issue,"resolution"|"status">) {
+  if (t.key !== "FHIR" || !i.resolution) return;
+  switch (i.status) {
+    case "submitted":
+    case "triaged":
+    case "waiting-for-input":
+      return "Proposed disposition";
+    case "resolved-change-required":
+    case "resolved-no-change":
+    case "deferred":
+    case "duplicate":
+    case "applied":
+    case "published":
+      return "Disposition";
+  }
+}
+
 // Only when there is an explicit proposal. Never infer the substance of a
 // decision from its frequency. These codes match the FHIR disposition forms.
 export function proposedAction(t: Tracker, i: Issue): Transition | undefined {
-  if (t.key !== "FHIR" || i.done || !i.resolution || !["submitted", "triaged", "waiting-for-input"].includes(i.status)) return;
+  if (dispositionHeading(t, i) !== "Proposed disposition") return;
   const byDisposition: Record<string, string> = {
     persuasive: "resolve-change",
     "persuasive-with-modification": "resolve-change",
