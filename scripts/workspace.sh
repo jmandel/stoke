@@ -77,6 +77,10 @@ case "${1:-}" in
     done
     out=$(mktemp -d "$TMPDIR/seed.XXXXXX")
     echo "Local seed log directory: $out"
+    report_seed() { bun scripts/seed-report.ts "$1" "$out" "$data" "$event" "$mode"; }
+    mode=$1
+    report_seed begin
+    trap 'report_seed failed' EXIT
     marker_args=()
     if [[ -r "$data/confluence/raw.db" ]]; then marker_args=(--raw-db "$data/confluence/raw.db"); fi
     spaces=$(bun -e 'import {demoSpaces} from "./scripts/demo-target";console.log(demoSpaces.join(","))')
@@ -104,6 +108,8 @@ case "${1:-}" in
     bun scripts/seed-profile.ts
     bun scripts/seed-requests.ts
     verify
+    report_seed finish
+    trap - EXIT
     ;;
   *) echo 'Usage: scripts/workspace.sh [--rehearsal] up|seed|refresh|reseed|check|serve|stop|reset-demo-only' >&2; exit 2 ;;
 esac

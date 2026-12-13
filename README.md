@@ -30,6 +30,8 @@ Stop the foreground proxy with Ctrl+C before rebuilding. Start it again with `sc
 
 The default Docker Compose project is `stoke-workspace` with HAPI on loopback port 8196. Use `scripts/workspace.sh --rehearsal reseed` for a second project with its own volumes and session secret. Use the same flag before `serve` or `check` to work with that instance. The rehearsal uses HAPI port 8197 and proxy port 18879. Import reports under `~/hobby/.agent-scratch/stoke-build` are private and survive resets. Browser preferences also survive.
 
+Each new seed, refresh or reseed writes a local `summary.json` in its printed log directory. It records the source SHA-256 fingerprints, converter revision, selected spaces, page grades and Jira table counts without copying page titles or queries. A run reaches `verified` after workspace checks and matching input fingerprints at both ends. Changed inputs fail verification after import and do not roll back writes. An interrupted run may still say `running`. Check the process before retrying.
+
 ## Explore the demo
 
 - Try [FHIR issues](http://127.0.0.1:8798/issues), [FHIR Infrastructure](http://127.0.0.1:8798/s/FHIRI) or [Connectathon 44](http://127.0.0.1:8798/pages/cf-498537691). Its 26 tracks are child pages in FHIR.
