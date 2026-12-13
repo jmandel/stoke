@@ -100,7 +100,10 @@ export function Builder({
   const fragment = useFragment();
   const args = chartArgs();
   const requested = args.has("chart") ? Number(args.get("chart")) - 1 : (studio?.start ?? 0);
-  const index = Number.isInteger(requested) && requested >= 0 && requested < examples.length ? requested : 0;
+  const index =
+    Number.isInteger(requested) && requested >= 0 && requested < examples.length
+      ? requested
+      : (studio?.start ?? 0);
   const example = examples[index];
   const [sql, setSQL] = useState(example.sql);
   function editSQL(s: string) {
@@ -194,7 +197,9 @@ export function Builder({
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
   }, [name]);
+  const currentRun = React.useRef(0);
   async function run(text: string, source: string) {
+    const runId = ++currentRun.current;
     fail("");
     warn("");
     busy(true);
@@ -211,6 +216,7 @@ export function Builder({
         output?.sql === text
           ? output.rows
           : await db.query("SELECT * FROM (" + statement + "\n) AS chart_rows LIMIT 50001");
+      if (runId !== currentRun.current) return;
       if (data.length > 50000) throw Error("Over 50,000 query rows. Aggregate or filter the data in SQL.");
       const rows = JSON.parse(JSON.stringify(data, (_, v) => (typeof v === "bigint" ? Number(v) : v)));
       if (!rows.length) throw Error("No matching rows. Change the SQL and apply again.");
@@ -240,6 +246,7 @@ export function Builder({
       }
       publish({ spec, rows, sql: text, code: source });
     } catch (e) {
+      if (runId !== currentRun.current) return;
       fail((e as Error).message);
       busy(false);
     }
@@ -307,20 +314,6 @@ export function Builder({
   return (
     <>
       <div className="ac-toolbar">
-        {examples.length > 1 && (
-          <select
-            aria-label="Visualization"
-            value={index}
-            disabled={pending}
-            onChange={(e) => choose(Number(e.target.value))}
-          >
-            {examples.map((x, i) => (
-              <option key={i} value={i}>
-                {x.title}
-              </option>
-            ))}
-          </select>
-        )}
         <div className="ac-tabs">
           {["Chart", "SQL", "Vega-Lite"].map((t) => (
             <button key={t} aria-pressed={tab === t} onClick={() => select(t)}>
@@ -338,10 +331,7 @@ export function Builder({
           </button>
         )}
       </div>
-      <div className="ac-contract">
-        DuckDB in this browser · SQL rows → <code>stoke</code> → Vega-Lite 6
-      </div>
-      {inputs && inputs.length > 0 && (
+      {tab === "SQL" && inputs && inputs.length > 0 && (
         <div className="ac-sources">
           {inputs.map((f) => (
             <a key={f.name} href={f.parquet} download>

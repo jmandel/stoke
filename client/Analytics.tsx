@@ -1,7 +1,8 @@
+import { ActionMenu } from "./ActionMenu";
 import { AnalyticsHome } from "./AnalyticsHome";
 import { ImportQuality } from "./ImportQuality";
 import { Dictionary } from "./Dictionary";
-import { useFragment } from "./analyticsLinks";
+import { setChart, useFragment } from "./analyticsLinks";
 import { Workgroup } from "./Workgroup";
 import { AgentButton } from "./Agent";
 import { analyticsTarget } from "../src/agent/analytics";
@@ -251,26 +252,29 @@ export default function Analytics() {
         <CatalogList catalog={catalog} selected={selected} />
       </aside>
       {mobile && (
-        <Overlay heading="Analytics catalog" close={() => show(false)}>
+        <Overlay heading="Browse analytics" close={() => show(false)}>
+          <Link className="an-directory" to="/analytics/definitions" onClick={() => show(false)}>
+            Data dictionary →
+          </Link>
           <CatalogList catalog={catalog} selected={selected} close={() => show(false)} />
         </Overlay>
       )}
       <div className="an-main">
-        <div className="an-top">
-          <button className="button an-browse" onClick={() => show(true)}>
-            Browse analytics <ChevronDown size={14} />
+        <nav className="an-top" aria-label="Analytics navigation">
+          <Link to="/analytics" className="an-root">
+            Analytics
+          </Link>
+          <button aria-label="Browse analytics" className="an-browse" onClick={() => show(true)}>
+            Browse <ChevronDown size={14} />
           </button>
-          <Link className="button small an-new" to="/analytics?sql=">
+          <Link className="an-new" to="/analytics?sql=">
             <SquareTerminal size={14} />
             New query
           </Link>
-          <Link className="button small" to="/analytics/definitions">
+          <Link className="an-dict" to="/analytics/definitions">
             Data dictionary
           </Link>
-          <Link className="button small" to="/analytics">
-            All examples
-          </Link>
-        </div>
+        </nav>
         {target && /^(Task|Composition)\/[a-zA-Z0-9.-]{1,64}$/.test(target) ? (
           <ActivityHistory catalog={catalog} key={target} target={target} />
         ) : selected || sql !== null ? (
@@ -301,7 +305,6 @@ function Workbench({
     : view
       ? 'SELECT * FROM "' + view.name + '" LIMIT 1000'
       : "";
-  const [sql, set] = useState(initial ?? base);
 
   const manual = initial !== null || !!subject?.name.startsWith("saved_");
 
@@ -321,6 +324,10 @@ function Workbench({
     if (list.length && !manual) return [...list, main];
     return [main];
   }, [subject, initial]);
+  const selected = Number(new URLSearchParams(useFragment()).get("chart")) - 1;
+  const index = examples[selected] ? selected : examples.length - 1;
+  const preset = index !== examples.length - 1 ? examples[index] : undefined;
+  const [sql, set] = useState(examples[index].sql);
   const [schema, inspect] = useState(false);
   const [saving, save] = useState(false);
   const [busy, busyState] = useState(false);
@@ -339,8 +346,6 @@ function Workbench({
       busyState(false);
     }
   }
-  const selected = new URLSearchParams(useFragment()).get("chart");
-  const preset = selected && !manual ? examples[Number(selected) - 1] : undefined;
   const edited = !subject || sql !== (preset?.sql ?? base);
   const calendar = !edited && view?.name === "activity" && preset?.title === "Workgroup activity calendar";
   const link =
@@ -356,19 +361,120 @@ function Workbench({
   }, []);
   return (
     <>
-      <div className="an-heading">
-        <div className="eyebrow">{edited ? "Custom SQL" : report ? "Report" : view?.resource + " view"}</div>
-        <h1>{!edited && preset ? preset.title : subject?.title || "SQL query"}</h1>
-        {calendar ? (
+      <div className="an-titlebar">
+        <h1>
+          {examples.length > 1 ? (
+            <label className="an-switch">
+              <span>{examples[index].title}</span>
+              <ChevronDown size={18} />
+              <select
+                aria-label="Visualization"
+                value={index}
+                onChange={(e) => {
+                  const i = Number(e.target.value);
+                  set(examples[i].sql);
+                  setChart(i + 1);
+                }}
+              >
+                {examples.map((item, i) => (
+                  <option key={i} value={i}>
+                    {item.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            subject?.title || "SQL query"
+          )}
+        </h1>
+        <button
+          className="an-icon"
+          aria-label={edited ? "Copy SQL link" : "Copy link"}
+          title={edited ? "Copy SQL link" : "Copy link"}
+          onClick={() => copy(edited ? location.origin + link : location.href, "Link copied")}
+        >
+          <Link2 size={18} />
+        </button>
+        <ActionMenu label="Report actions">
+          {subject?.parquet && (
+            <small>
+              {subject.name} · {subject.rows.toLocaleString()} rows
+            </small>
+          )}
+          {view && preset && (
+            <Link to={"/analytics/definitions?view=" + view.name}>View definition and joins</Link>
+          )}
+          {view && (
+            <button aria-expanded={schema} onClick={() => inspect(!schema)}>
+              <Columns3 size={16} />
+              {schema ? "Hide columns" : "Columns"} · {Object.keys(view.columns).length}
+            </button>
+          )}
+          {subject?.parquet && (
+            <a href={subject.parquet} download>
+              <ArrowDownToLine size={16} />
+              Parquet · {size(subject.bytes)}
+            </a>
+          )}
+          <button disabled={!sql.trim()} onClick={() => save(true)}>
+            Save SQL
+          </button>
+          {report && (
+            <button
+              disabled={edited}
+              title={edited ? "Only published reports can be embedded" : undefined}
+              onClick={() => copy("```report\n" + report.name + "\n```", "Report block copied for a wiki page")}
+            >
+              <CodeXml size={15} />
+              Copy embed
+            </button>
+          )}
+          {subject && (
+            <a href={subject.definition} target="_blank" rel="noopener">
+              <FileJson2 size={15} />
+              Definition
+            </a>
+          )}
+        </ActionMenu>
+      </div>
+
+      {saving && (
+        <Overlay heading="Save a public report" close={() => save(false)}>
+          <label>
+            Report title
+            <input
+              className="input"
+              data-initial=""
+              maxLength={140}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </label>
           <p>
-            Issue creation, edits, transitions, comments and page publications and edits over 365 complete UTC
-            days. Excludes views and simulated activity. Pages count toward their space. Issues count toward the
-            first current workgroup alphabetically, falling back to their space.
+            The title and SQL will be public. Leave out credentials and private information. Changes can be saved
+            as a new report.
           </p>
+          <button className="button primary" disabled={!title.trim() || busy} onClick={publish}>
+            {busy ? "Saving…" : "Save to Library"}
+          </button>
+        </Overlay>
+      )}
+      <div className="an-heading">
+        {calendar ? (
+          <details>
+            <summary>How activity is counted</summary>
+            <p>
+              Issue creation, edits, transitions, comments and page publications and edits over 365 complete UTC
+              days. Excludes views and simulated activity. Pages count toward their space. Issues count toward the
+              first current workgroup alphabetically, falling back to their space.
+            </p>
+          </details>
         ) : (
           subject && (!preset || edited) && <p>{subject.description}</p>
         )}
-        {view && <Link to={"/analytics/definitions?view=" + view.name}>View definition and joins →</Link>}
+        {view && !preset && (
+          <Link to={"/analytics/definitions?view=" + view.name}>View definition and joins →</Link>
+        )}
         {simulated && !calendar && (
           <div className="an-sim">
             <FlaskConical size={16} />
@@ -376,75 +482,6 @@ function Workbench({
           </div>
         )}
       </div>
-      <div className="an-actions">
-        {view && (
-          <button className="button" aria-expanded={schema} onClick={() => inspect(!schema)}>
-            <Columns3 size={15} />
-            Columns · {Object.keys(view.columns).length}
-          </button>
-        )}
-        <button
-          className="button"
-          onClick={() => copy(edited ? location.origin + link : location.href, "Link copied")}
-        >
-          <Link2 size={15} />
-          {edited ? "Copy SQL link" : "Copy link"}
-        </button>
-
-        {edited && (
-          <button className="button" disabled={!sql.trim()} onClick={() => save(true)}>
-            Save SQL
-          </button>
-        )}
-        {saving && (
-          <Overlay heading="Save a public report" close={() => save(false)}>
-            <label>
-              Report title
-              <input
-                className="input"
-                data-initial=""
-                maxLength={140}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-            </label>
-            <p>
-              The title and SQL will be public. Leave out credentials and private information. Changes can be saved
-              as a new report.
-            </p>
-            <button className="button primary" disabled={!title.trim() || busy} onClick={publish}>
-              {busy ? "Saving…" : "Save to Library"}
-            </button>
-          </Overlay>
-        )}
-        {report && (
-          <button
-            className="button"
-            disabled={edited}
-            title={edited ? "Only published reports can be embedded" : undefined}
-            onClick={() => copy("```report\n" + report.name + "\n```", "Report block copied for a wiki page")}
-          >
-            <CodeXml size={15} />
-            Copy embed
-          </button>
-        )}
-        {subject && (
-          <a className="button quiet" href={subject.definition} target="_blank" rel="noopener">
-            <FileJson2 size={15} />
-            Definition
-          </a>
-        )}
-      </div>
-      {subject?.parquet && (
-        <div className="an-source">
-          <code>{subject.name}</code>
-          <span>Snapshot export · {subject.rows.toLocaleString()} rows</span>
-          <a href={subject.parquet} download>
-            <ArrowDownToLine size={14} />
-            Parquet · {size(subject.bytes)}
-          </a>
-        </div>
-      )}
       {view && schema && (
         <div className="an-scroll an-schema" tabIndex={0}>
           <table>

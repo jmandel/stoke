@@ -1,3 +1,4 @@
+import {ActionMenu} from "./ActionMenu";
 import React, { useEffect, useState } from "react";
 import { ArrowRight, Database, Play, Search, Link2 } from "lucide-react";
 import { connections, sampleSql, sections } from "../src/analytics/dictionary";
@@ -58,9 +59,11 @@ export function Dictionary({ catalog, name }: { catalog: Catalog; name: string |
     <div className="dict">
       <header>
         <Link to="/analytics">Analytics</Link> / {name ? <Link to={root}>Data dictionary</Link> : "Data dictionary"}
-        <span>Snapshot · {catalog.snapshot.slice(0, 16).replace("T", " ")} UTC</span>
+        <ActionMenu label="Dictionary options">
+        <small>Snapshot · {catalog.snapshot.slice(0, 16).replace("T", " ")} UTC</small>
         <a href={"/analytics/catalog.json?generation=" + catalog.generation}>Catalog JSON</a>
         <a href="/analytics/guide">Guide</a>
+        </ActionMenu>
       </header>
       {name ? (
         view ? (
@@ -198,9 +201,8 @@ function Detail({ view: v, catalog: c }: { view: View; catalog: Catalog }) {
     <>
       <div className="dict-head">
         <h1>{v.title}</h1>
-        <button className="button small" onClick={copyView}>
-          <Link2 size={14} />
-          Copy link
+        <button className="an-icon" aria-label="Copy link" title="Copy link" onClick={copyView}>
+          <Link2 size={18} />
         </button>
         <AgentButton
           target={analyticsTarget({

@@ -565,7 +565,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
         </button>
         {fixed ? <Link className="button small" to={currentPath}>Open current issue</Link> : (
           <>
-            <button className="button small quiet" onClick={editable}>
+            <button className="button small quiet" aria-label="Edit" title="Edit issue" onClick={editable}>
               <Edit3 /> Edit
             </button>
             <AgentButton

@@ -37,7 +37,9 @@ async function check(browser, width) {
   try {
     await at("/analytics?report=reopens");
     await page.locator(".an-results").waitFor();
+    await click(button("Report actions"));
     await button("Copy embed").waitFor();
+    await page.keyboard.press("Escape");
     assert.equal(await page.locator(".an-main .an-sim").count(), 0);
     await checkWidth();
 
@@ -46,11 +48,13 @@ async function check(browser, width) {
     await finder.fill("issues");
     await click(page.locator('.an-entries a[href="/analytics?view=issues"]:visible'));
     await page.locator(".an-results").waitFor();
+    await click(button("Report actions"));
     await click(page.getByRole("button", { name: /^Columns/ }));
     await page.locator(".an-schema td").filter({ hasText: "businessStatus" }).first().waitFor();
     await checkWidth();
     if (!mobile) {
       const pending = page.waitForEvent("download");
+      await click(button("Report actions"));
       await click(link(/^Parquet/));
       const download = await pending;
       const path = await download.path();

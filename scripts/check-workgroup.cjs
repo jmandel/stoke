@@ -45,6 +45,8 @@ const origin = process.env.STOKE_ORIGIN || "http://127.0.0.1:18931";
       await p.locator(".wg h3").filter({ hasText: "Submitted" }).waitFor();
       await p.locator(".wg input[type=search]").fill("impossible-match-173123");
       assert.equal(await p.locator(".wg-list a").count(), 0);
+      await p.evaluate(() => window.scrollTo(0,0));
+      await p.waitForFunction(() => window.scrollY===0);
       await p.locator(".wg nav a").nth(1).click();
       await ready(".wg-weeks");
       assert(
@@ -64,6 +66,8 @@ const origin = process.env.STOKE_ORIGIN || "http://127.0.0.1:18931";
         .locator(".wg h3")
         .filter({ hasText: /20\d\d-/ })
         .waitFor();
+      await p.evaluate(() => window.scrollTo(0,0));
+      await p.waitForFunction(() => window.scrollY===0);
       await p.locator(".wg nav a").last().click();
       await ready(".wg-matrix");
       console.log(await p.locator(".wg-slices").innerText());

@@ -1,3 +1,4 @@
+import {Link2 as LinkSymbol} from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { Link, go } from "./workspace";
 import type { Catalog } from "./Analytics";
@@ -171,8 +172,8 @@ function Review({
       </header>
       <div className="wg-line">
         <h1>Confluence import review</h1>
-        <button className="button small" onClick={copyView}>
-          Copy link
+        <button className="an-icon" aria-label="Copy link" title="Copy link" onClick={copyView}>
+          <LinkSymbol size={18}/>
         </button>
         <AgentButton
           target={analyticsTarget({

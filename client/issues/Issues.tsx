@@ -568,26 +568,28 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
         <button className="icon-button" title={currentView ? "Copy link to saved view" : "Copy search link"} onClick={() => copy((currentView ? namedPath(currentView.id) : viewPath(q, columns)) + (accurate ? "&total=accurate" : ""))}>
           <Link2 />
         </button>
-        <button
-          className="button quiet"
-          onClick={() => {
-            if (!me) {
-              identify();
-              return;
-            }
-            editView(canUpdate ? source : undefined);
-            setTitle(source ? source.title + (canUpdate ? "" : " (copy)") : "");
-            show("save");
-          }}
-        >
-          <BookmarkPlus />
-          {canUpdate ? "Save changes" : source ? "Save a copy" : "Save view"}
-        </button>
-        {data && <AgentButton disabled={busy || !!error} target={searchTarget({ query: q, compiled: data.c, total: data.approx ? undefined : total })} />}
-        <Link className="button primary" to={"/issues/new?" + new URLSearchParams({ tracker: tr?.key || "", space: exact("space") || "" })}>
-          <Plus />
-          New issue
-        </Link>
+        <div className="iq-head-actions">
+          <button
+            className="button quiet"
+            onClick={() => {
+              if (!me) {
+                identify();
+                return;
+              }
+              editView(canUpdate ? source : undefined);
+              setTitle(source ? source.title + (canUpdate ? "" : " (copy)") : "");
+              show("save");
+            }}
+          >
+            <BookmarkPlus />
+            {canUpdate ? "Save changes" : source ? "Save a copy" : "Save view"}
+          </button>
+          {data && <AgentButton disabled={busy || !!error} target={searchTarget({ query: q, compiled: data.c, total: data.approx ? undefined : total })} />}
+          <Link className="button primary" to={"/issues/new?" + new URLSearchParams({ tracker: tr?.key || "", space: exact("space") || "" })}>
+            <Plus />
+            New issue
+          </Link>
+        </div>
       </header>
 
       <Filters query={q} key={q} rows={rows} run={run} advanced={advanced} toggle={switchMode} />

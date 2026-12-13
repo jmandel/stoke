@@ -39,9 +39,9 @@
 .wg-list b{font-weight:530;text-align:right}
 .wg footer{justify-content:center}
 @media(max-width:680px){
-.wg{font-size:13px;padding-top:15px}
-.wg time{margin:0;width:100%;font-size:12px}
-.wg h1,.wg h3,.wg input{width:100%}
+.wg{font-size:13px;padding-top:4px}
+.wg time{font-size:11px}.wg header{border-bottom:1px solid var(--line);min-height:44px;gap:6px}.wg>.wg-line{margin:6px 0;flex-wrap:nowrap;gap:0}.wg-line .agent-launch{font-size:0;gap:0;width:44px;height:44px;padding:0;flex:none;background:transparent;border:none;box-shadow:none}
+.wg h3,.wg input{width:100%}
 .wg nav{gap:10px;text-align:center;align-items:stretch}
 .wg nav a{flex:1;display:grid;place-items:center}
 .wg select,.wg input{font-size:16px;height:44px}
@@ -64,3 +64,8 @@
 .wg .wg-weeks{display:grid;grid-template-columns:repeat(auto-fit,minmax(72px,1fr));gap:5px}
 .wg .wg-weeks button{padding:6px;background:var(--wash);font-size:12px}
 .wg .wg-weeks strong{display:block}
+@media(max-width:420px){
+ .wg-filters{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+ .wg-filters label{grid-template-columns:84px minmax(0,1fr);align-items:center}
+ .wg header{font-size:12px}
+}

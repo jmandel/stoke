@@ -1,3 +1,4 @@
+import { Link2 as LinkSymbol } from "lucide-react";
 import { copyView, replaceFragment } from "./analyticsLinks";
 import { AnalyticsLoading, engine, initialProgress } from "./AnalyticsLoading";
 import type { Dashboard } from "../src/analytics/workgroupSql";
@@ -86,7 +87,7 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
   const example = {
     title,
     sql,
-    spec: visual(mode,end),
+    spec: visual(mode, end),
     help: chartHelp[mode],
   };
 
@@ -96,12 +97,14 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
         <Link to="/analytics">Analytics</Link>
         <span> / </span>
         <Link to="/t/FHIR">FHIR tracker</Link>
-        <time>Snapshot · {snapshot.slice(0, 16).replace("T", " ")} UTC</time>
+        <time dateTime={snapshot} title={snapshot}>
+          Snapshot · {snapshot.slice(0, 10)}
+        </time>
       </header>
       <div className="wg-line">
         <h1>Work group dashboards</h1>
-        <button className="button small" onClick={copyView}>
-          Copy link
+        <button className="an-icon" aria-label="Copy link" title="Copy link" onClick={copyView}>
+          <LinkSymbol size={18} />
         </button>
       </div>
       <div className="wg-filters">
@@ -390,7 +393,8 @@ function Panel({
           }}
         />
       </div>
-      <div className="wg-list">
+      <div className="wg-list" style={search ? { minHeight: "calc(100svh - var(--topbar) - 100px)" } : undefined}>
+        {!list.length && <p role="status">No matching {unit}.</p>}
         {list.slice(page * 25, page * 25 + 25).map((r, i) => (
           <a key={i} href={"/browse/" + r.issue_key} target="_blank" rel="noopener">
             <code>{r.issue_key}</code>
@@ -421,34 +425,30 @@ function Panel({
           </a>
         ))}
       </div>
-      {!list.length ? (
-        <p>No matching {unit}.</p>
-      ) : (
-        list.length > 25 && (
-          <footer>
-            <button
-              className="button"
-              disabled={!page}
-              onClick={() => {
-                turn(page - 1);
-                listTop.current?.scrollIntoView();
-              }}
-            >
-              Previous
-            </button>
-            {page + 1} / {Math.ceil(list.length / 25)}
-            <button
-              className="button"
-              disabled={(page + 1) * 25 >= list.length}
-              onClick={() => {
-                turn(page + 1);
-                listTop.current?.scrollIntoView();
-              }}
-            >
-              Next
-            </button>
-          </footer>
-        )
+      {list.length > 25 && (
+        <footer>
+          <button
+            className="button"
+            disabled={!page}
+            onClick={() => {
+              turn(page - 1);
+              listTop.current?.scrollIntoView();
+            }}
+          >
+            Previous
+          </button>
+          {page + 1} / {Math.ceil(list.length / 25)}
+          <button
+            className="button"
+            disabled={(page + 1) * 25 >= list.length}
+            onClick={() => {
+              turn(page + 1);
+              listTop.current?.scrollIntoView();
+            }}
+          >
+            Next
+          </button>
+        </footer>
       )}
     </>
   );
