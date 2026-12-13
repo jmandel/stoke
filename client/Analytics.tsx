@@ -1,3 +1,6 @@
+import { reportLibrary, savedSql, sqlProfile } from "../src/analytics/library";
+import { all, write } from "./api";
+import { identify, go } from "./workspace";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowDownToLine,
@@ -38,14 +41,18 @@ type Row = Record<string, unknown>;
 type Query = { name?: string; sql?: string; limit: number };
 
 const catalogPath = "/analytics/catalog.json";
-const runPath = (name: string, limit: number) =>
-  "/fhir/$sql-run?subject=" + encodeURIComponent(name) + "&_limit=" + limit;
+const runPath = (name: string, limit: number, generation: string) =>
+  "/fhir/$sql-run?" +
+  (name.startsWith("saved_") ? "subjectReference=Library/" + name.slice(6) : "subject=" + encodeURIComponent(name)) +
+  "&_limit=" +
+  limit +
+  "&generation=" +
+  generation;
 const address = (x: View | Report) =>
   "/analytics?" + ("sql" in x ? "report" : "view") + "=" + encodeURIComponent(x.name);
 const size = (n: number) =>
   n < 1024 ? n + " B" : n < 1048576 ? Math.ceil(n / 1024) + " KiB" : (n / 1048576).toFixed(1) + " MiB";
-const stamp = (iso: string) =>
-  new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const stamp = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 async function json(url: string, signal: AbortSignal, body?: object) {
   const response = await fetch(
@@ -65,6 +72,8 @@ async function json(url: string, signal: AbortSignal, body?: object) {
 }
 
 function useCatalog() {
+  const library = useWorkspace((s) => (s.href.includes("report=saved_") ? s.href : ""));
+
   const [catalog, set] = useState<Catalog>();
   const [error, fail] = useState("");
   const [attempt, retry] = useState(0);
@@ -75,12 +84,33 @@ function useCatalog() {
       .then((data) => {
         if (!Array.isArray(data.views) || !Array.isArray(data.reports)) throw Error("Invalid analytics catalog.");
         set(data);
+        all("Library?_profile=" + encodeURIComponent(sqlProfile) + "&_count=100", c.signal)
+          .then((resources) => {
+            if (c.signal.aborted) return;
+            const saved = resources.flatMap((r) => {
+              const sql = savedSql(r);
+              return !sql
+                ? []
+                : [
+                    {
+                      name: "saved_" + r.id,
+                      definition: "/fhir/Library/" + r.id,
+                      sql,
+                      title: r.title,
+                      description: "Community report · saved in FHIR Library/" + r.id,
+                      simulated: /\b(activity|activity_history|readership)\b/i.test(sql),
+                    },
+                  ];
+            });
+            if (saved.length) set({ ...data, reports: [...data.reports, ...saved] });
+          })
+          .catch(() => {});
       })
       .catch((e) => {
         if (!c.signal.aborted) fail(e.message);
       });
     return () => c.abort();
-  }, [attempt]);
+  }, [attempt, library]);
   return {
     catalog,
     status: error ? (
@@ -113,9 +143,7 @@ function CatalogList({ catalog, selected, close }: { catalog: Catalog; selected?
   const sections = [
     {
       label: "Reports",
-      entries: catalog.reports.filter((r) =>
-        [r.name, r.title, r.description].join(" ").toLowerCase().includes(term)
-      ),
+      entries: catalog.reports.filter((r) => [r.name, r.title, r.description].join(" ").toLowerCase().includes(term)),
     },
     {
       label: "Data views",
@@ -145,19 +173,8 @@ function CatalogList({ catalog, selected, close }: { catalog: Catalog; selected?
                 {label} · {entries.length}
               </div>
               {entries.map((x) => (
-                <Link
-                  key={x.name}
-                  to={address(x)}
-                  aria-current={x === selected ? "page" : undefined}
-                  onClick={close}
-                >
-                  {x.simulated ? (
-                    <FlaskConical size={16} />
-                  ) : "sql" in x ? (
-                    <ChartNoAxesColumn size={16} />
-                  ) : (
-                    <Table2 size={16} />
-                  )}
+                <Link key={x.name} to={address(x)} aria-current={x === selected ? "page" : undefined} onClick={close}>
+                  {"sql" in x ? <ChartNoAxesColumn size={16} /> : <Table2 size={16} />}
                   <span>
                     {x.title}
                     {"resource" in x && (
@@ -165,7 +182,6 @@ function CatalogList({ catalog, selected, close }: { catalog: Catalog; selected?
                         {x.name} · {x.rows.toLocaleString()}
                       </small>
                     )}
-                    {x.simulated && <b className="an-mark">Simulated</b>}
                   </span>
                 </Link>
               ))}
@@ -192,6 +208,7 @@ export default function Analytics() {
   const params = new URL(href, location.origin).searchParams;
   if (!catalog) return status;
   const sql = params.get("sql");
+  const target = params.get("target");
   const selected = params.has("view")
     ? catalog.views.find((v) => v.name === params.get("view"))
     : params.has("report")
@@ -222,11 +239,16 @@ export default function Analytics() {
             <SquareTerminal size={14} />
             New query
           </Link>
+          <a href="/analytics/guide" target="_blank" rel="noopener">
+            Guide
+          </a>
           <a href={catalogPath} target="_blank" rel="noopener" title="Open snapshot catalog as JSON">
             <Database size={14} /> Snapshot · <time dateTime={catalog.snapshot}>{stamp(catalog.snapshot)}</time>
           </a>
         </div>
-        {selected || sql !== null ? (
+        {target && /^(Task|Composition)\/[a-zA-Z0-9.-]{1,64}$/.test(target) ? (
+          <ActivityHistory generation={catalog.generation} key={target} target={target} />
+        ) : selected || sql !== null ? (
           <Workbench key={href} subject={selected} initial={sql} catalog={catalog} />
         ) : (
           <p role="alert">
@@ -251,11 +273,28 @@ function Workbench({
   const report = subject && "sql" in subject ? subject : undefined;
   const base = report?.sql || (view ? 'SELECT * FROM "' + view.name + '"' : "");
   const [sql, set] = useState(initial ?? base);
-  const [editor, edit] = useState(initial !== null);
+  const [editor, edit] = useState(initial !== null || !!subject?.name.startsWith("saved_"));
   const [schema, inspect] = useState(false);
+  const [saving, save] = useState(false);
+  const [busy, busyState] = useState(false);
+  const [title, setTitle] = useState("");
+  async function publish() {
+    if (!title.trim() || !sql.trim() || busy) return;
+    busyState(true);
+    try {
+      if (!(await identify())) return;
+      const r = await write<any>("POST", "Library", reportLibrary(title.trim(), sql));
+      if (!r.id) throw new Error("Missing report ID.");
+      go("/analytics?report=saved_" + r.id);
+    } catch (e) {
+      notify((e as Error).message, "error");
+    } finally {
+      busyState(false);
+    }
+  }
   const [limit, cap] = useState(100);
   const [query, run] = useState<Query | undefined>(() =>
-    subject && initial === null ? { name: subject.name, limit } : undefined
+    subject && !subject.name.startsWith("saved_") && initial === null ? { name: subject.name, limit } : undefined
   );
   const edited = !subject || sql !== base;
   const link =
@@ -280,8 +319,7 @@ function Workbench({
         {simulated && (
           <div className="an-sim">
             <FlaskConical size={16} />
-            Simulated activity includes generated events. It cannot establish who actually viewed or edited a
-            resource.
+            Data source · Demo backstory. Seeded views and actors are fictional. Observed opens are anonymous.
           </div>
         )}
       </div>
@@ -300,6 +338,32 @@ function Workbench({
           <Link2 size={15} />
           Copy link
         </button>
+        {edited && (
+          <button className="button" disabled={!sql.trim()} onClick={() => save(true)}>
+            Save report
+          </button>
+        )}
+        {saving && (
+          <Overlay heading="Save a public report" close={() => save(false)}>
+            <label>
+              Report title
+              <input
+                className="input"
+                data-initial=""
+                maxLength={140}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            </label>
+            <p>
+              The title and SQL will be public. Leave out credentials and private information. Changes can be saved as a
+              new report.
+            </p>
+            <button className="button primary" disabled={!title.trim() || busy} onClick={publish}>
+              {busy ? "Saving…" : "Save to Library"}
+            </button>
+          </Overlay>
+        )}
         {report && (
           <button
             className="button"
@@ -318,7 +382,7 @@ function Workbench({
           </a>
         )}
       </div>
-      {subject?.parquet && (
+      {!edited && subject?.parquet && (
         <div className="an-source">
           <code>{subject.name}</code>
           <span>{subject.rows.toLocaleString()} rows</span>
@@ -396,19 +460,23 @@ function Workbench({
           </div>
         </div>
       )}
-      {query ? <Results query={query} stale={stale} /> : <p>Review your SQL and run the query when ready.</p>}
+      {query ? (
+        <Results generation={catalog.generation} query={query} stale={stale} />
+      ) : (
+        <p>Review your SQL and run the query when ready.</p>
+      )}
     </>
   );
 }
 
-function Results({ query, stale = false }: { query: Query; stale?: boolean }) {
+function Results({ query, stale = false, generation }: { query: Query; stale?: boolean; generation: string }) {
   const [result, set] = useState<{ request: Query; rows?: Row[]; error?: string }>();
   const [attempt, retry] = useState(0);
   useEffect(() => {
     const c = new AbortController();
     const request = query.name
-      ? json(runPath(query.name, query.limit), c.signal)
-      : json("/analytics/query", c.signal, { sql: query.sql, limit: query.limit });
+      ? json(runPath(query.name, query.limit, generation), c.signal)
+      : json("/analytics/query?generation=" + generation, c.signal, { sql: query.sql, limit: query.limit });
     request
       .then((data) => {
         if (!Array.isArray(data)) throw Error("Unexpected result format.");
@@ -418,7 +486,7 @@ function Results({ query, stale = false }: { query: Query; stale?: boolean }) {
         if (!c.signal.aborted) set({ request: query, error: e.message });
       });
     return () => c.abort();
-  }, [query, attempt]);
+  }, [query, attempt, generation]);
   if (!result || result.request !== query)
     return (
       <div className="an-status" role="status">
@@ -442,6 +510,7 @@ function Results({ query, stale = false }: { query: Query; stale?: boolean }) {
     );
   return (
     <div>
+      {query.name === "readership" && <TrafficPlot rows={result.rows} />}
       <div className="an-results">
         <h2>{stale ? "Previous results" : "Results"}</h2>
         <small role="status">
@@ -449,7 +518,7 @@ function Results({ query, stale = false }: { query: Query; stale?: boolean }) {
           {result.rows.length.toLocaleString()} {result.rows.length === 1 ? "row" : "rows"}
         </small>
         {query.name && (
-          <a className="push" download href={runPath(query.name, query.limit) + "&_format=csv"}>
+          <a className="push" download href={runPath(query.name, query.limit, generation) + "&_format=csv"}>
             <ArrowDownToLine size={14} />
             CSV preview
           </a>
@@ -497,7 +566,13 @@ const DataTable = React.memo(function DataTable({ rows }: { rows: Row[] }) {
                       {peaks[i] > 0 && typeof v === "number" && (
                         <span aria-hidden="true" style={{ width: "calc((100% - 14px) * " + v / peaks[i] + ")" }} />
                       )}
-                      {v == null ? <em className="muted">null</em> : cell(v)}
+                      {col === "target" && /^(Task|Composition)\/[a-zA-Z0-9.-]{1,64}$/.test(String(v)) ? (
+                        <Link to={"/analytics?target=" + v}>{String(v)}</Link>
+                      ) : v == null ? (
+                        <em className="muted">null</em>
+                      ) : (
+                        cell(v)
+                      )}
                     </td>
                   );
                 })}
@@ -545,10 +620,107 @@ export function AnalyticsReport({ name }: { name: string }) {
       {report.simulated && (
         <p className="an-sim">
           <FlaskConical size={15} />
-          Simulated activity
+          Data source · Demo backstory
         </p>
       )}
-      <Results query={query} />
+      <Results generation={catalog.generation} query={query} />
     </section>
+  );
+}
+
+function ActivityHistory({ target, generation }: { target: string; generation: string }) {
+  const [reads, showReads] = useState(true);
+  const query = useMemo(
+    () => ({
+      sql: `SELECT recorded, event_kind, scenario, actor, version, evidence, views
+FROM activity_history
+WHERE target = '${target}'${reads ? "" : " AND views = 0"}
+ORDER BY recorded DESC, evidence DESC`,
+      limit: 1000,
+    }),
+    [target, reads]
+  );
+  return (
+    <>
+      <div className="an-heading">
+        <div className="eyebrow">Activity history</div>
+        <h1>{target}</h1>
+        <div className="an-sim">
+          <FlaskConical size={16} />
+          Replay uses recorded dates. Synthetic rows estimate missing activity. Observed opens are anonymous.
+        </div>
+      </div>
+      <div className="an-actions">
+        <label>
+          <input type="checkbox" checked={reads} onChange={(e) => showReads(e.target.checked)} /> Include views
+        </label>
+        <Link className="button" to={"/analytics?sql=" + encodeURIComponent(query.sql)}>
+          Open in SQL editor
+        </Link>
+      </div>
+      <Results generation={generation} query={query} />
+    </>
+  );
+}
+
+// Give the time axis equal calendar intervals, including empty months.
+function TrafficPlot({ rows }: { rows: Row[] }) {
+  const months = new Map<string, number[]>();
+  for (const row of rows) {
+    const month = String(row.month);
+    if (!/^\d{4}-\d\d$/.test(month)) continue;
+    const pair = months.get(month) ?? [0, 0];
+    pair[row.resource === "Task" ? 0 : 1] = Number(row.views);
+    months.set(month, pair);
+  }
+  const keys = [...months.keys()].sort();
+  const [hover, select] = useState<string>();
+  if (!keys.length) return null;
+  const end = keys.at(-1)!;
+  const dates: string[] = [];
+  const d = new Date(end + "-01T00:00:00Z");
+  for (let n = 0; n < 24; n++) {
+    dates.unshift(d.toISOString().slice(0, 7));
+    d.setUTCMonth(d.getUTCMonth() - 1);
+  }
+  const peak = Math.max(1, ...dates.map((m) => (months.get(m) || [0, 0]).reduce((a, b) => a + b)));
+  const label = (month: string) => {
+    const [issues, pages] = months.get(month) ?? [0, 0];
+    return month + " · " + issues.toLocaleString() + " issue views · " + pages.toLocaleString() + " page views";
+  };
+  return (
+    <figure className="an-plot">
+      <figcaption>
+        <strong>Views</strong>
+        <span className="an-legend">
+          Issues <i /> Pages
+        </span>
+        <span>24 months through {end}</span>
+      </figcaption>
+      <div className="an-bars" onMouseLeave={() => select(undefined)}>
+        {dates.map((month) => {
+          const [a, b] = months.get(month) ?? [0, 0];
+          return (
+            <button
+              key={month}
+              title={label(month)}
+              aria-label={label(month)}
+              onFocus={() => select(month)}
+              onClick={() => select(month)}
+              onPointerEnter={() => select(month)}
+            >
+              <i style={{ height: (100 * a) / peak + "%" }} />
+              <i style={{ height: (100 * b) / peak + "%" }} />
+            </button>
+          );
+        })}
+      </div>
+      <div className="an-axis">
+        {[0, 6, 12, 18, 23].map((i) => (
+          <span key={i}>{dates[i]}</span>
+        ))}
+      </div>
+      <div className="an-note">{label(hover || end)}</div>
+    </figure>
   );
 }

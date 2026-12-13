@@ -1,3 +1,4 @@
+import {useViewCount} from "../useViewCount";
 import {usePageAddress} from "./usePageAddress";
 import {pageUrl} from "../../src/wiki/urls";
 import { archiveRoot } from "../../src/wiki/archive";
@@ -132,6 +133,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
     if (space) useWorkspace.getState().focusSpace(space.key);
   }, [space?.key]);
   usePageAddress(page, tree?.home?.id === id ? space?.key : undefined);
+  useViewCount(!error && !version && page?.id===id && page && !archiveRoot(page.raw) && ["final","amended"].includes(page.raw.status) ? "Composition/"+id : undefined);
   if (error)
     return (
       <div className="folio-empty">
@@ -335,7 +337,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
             </button>
           </header>
           {panel === "issues" && space && !template && !isDraft && <PageIssues page={page} space={space.key} />}
-          {panel === "versions" && <Versions page={page} />}
+          {panel === "versions" && <><Link to={"/analytics?target=Composition/"+page.id}>Activity history</Link><Versions page={page} /></>}
           {!isDraft && (
             <div hidden={panel !== "comments"}>
               <Discussion page={page} comments={comments} refresh={refresh} article={sheet} active={panel==="comments"} show={v=>open(v?"comments":null)} historical={!!version} initial={initial}/>
@@ -363,7 +365,10 @@ function Versions({ page }: { page: Page }) {
   }, [page.id, page.versionId]);
   if (issue) return <p role="alert">{issue}</p>;
   if (!records) return <span className="spinner" />;
+  const source = /^cf-\d+$/.test(page.id) && /^<!-- Ported from Confluence \S+ \(version (\d+),/.exec(toText(page))?.[1];
   return (
+    <>
+    {/^cf-\d+$/.test(page.id) && <p>Stoke history starts with the imported Confluence snapshot{source ? " (version "+source+")" : ""}. Earlier page text is unavailable. Import maintenance can also create versions.</p>}
     <ol>
       {records.map((v) => (
         <li key={v.versionId}>
@@ -377,5 +382,6 @@ function Versions({ page }: { page: Page }) {
         </li>
       ))}
     </ol>
+    </>
   );
 }

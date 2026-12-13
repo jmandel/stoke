@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly public Stoke analytics
+
+[Timer]
+OnCalendar=*-*-* *:12:00 UTC
+Persistent=true
+Unit=stoke-analytics.service
+
+[Install]
+WantedBy=timers.target

@@ -42,6 +42,7 @@ discard() {
   echo "Discarding $project database and Lucene volumes"
   compose down --volumes
   rm -f "$TMPDIR/session-secret"
+  if [[ -d "$TMPDIR/analytics/local" ]]; then mv "$TMPDIR/analytics/local" "$TMPDIR/analytics/reset-$(date +%s)-$$"; fi
 }
 verify() {
   local -x STOKE_VERIFICATION_DIR="${1:-}"
@@ -53,8 +54,17 @@ case "${1:-}" in
   up) bootstrap ;;
   stop) compose stop ;;
   check) verify ;;
+  seed-activity)
+    export ANALYTICS_DB_CONTAINER="$project-db-1"
+    flock -n "$TMPDIR/snapshot.lock" bun scripts/seed-activity.ts
+    ;;
+  analytics)
+    export STOKE_ANALYTICS_DIR="$TMPDIR/analytics/local" ANALYTICS_DB_CONTAINER="$project-db-1"
+    flock -n "$TMPDIR/snapshot.lock" bun scripts/analytics.ts
+    ;;
   reset-demo-only) discard ;;
   serve)
+    export STOKE_ANALYTICS_DIR="$TMPDIR/analytics/local"
     export PORT="$proxy" PUBLIC_URL="http://127.0.0.1:$proxy" FHIR_UPSTREAM="$hapi" STOKE_DEMO=1
     export STOKE_WARM_GROUPS="${STOKE_WARM_GROUPS-cf-fhiri,cf-fmg,cf-fhir}"
     # Recognize an existing Tailscale Serve route. Starting Stoke never opens a listener on the network.
@@ -114,5 +124,5 @@ case "${1:-}" in
     # Finish inside the parsed case even if the script was edited during a long import.
     exit 0
     ;;
-  *) echo 'Usage: scripts/workspace.sh [--rehearsal] up|seed|refresh|reseed|check|serve|stop|reset-demo-only' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/workspace.sh [--rehearsal] up|seed|refresh|reseed|check|seed-activity|analytics|serve|stop|reset-demo-only' >&2; exit 2 ;;
 esac

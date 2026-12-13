@@ -2,6 +2,8 @@
 
 Stoke is a local demonstration of an HL7 workspace built with React, Zustand, Bun and FHIR R4. HAPI stores the application data. Spaces contain trees of wiki pages. Trackers manage issues across spaces. Forms appear where a workflow, template or sign-up calls for one.
 
+[Analytics and Parquet exports](docs/analytics.md) · [Activity data sources](docs/analytics-history.md)
+
 ## Run the workspace
 
 Install Bun and Docker with Compose. The full demo uses private local source extracts that are excluded from Git. By default it reads `~/hobby/fhir-community-search/exports` and `~/hobby/jirafhir/data/connectathon`. Override the paths with `STOKE_EXPORTS` and `STOKE_TRACK_DATA`. The Confluence exporter must be alongside the exports at `../confluence/export-port.ts`.

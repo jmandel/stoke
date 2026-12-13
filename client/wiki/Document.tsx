@@ -1,3 +1,4 @@
+import {AnalyticsReport} from "../Analytics";
 import {pageUrl} from "../../src/wiki/urls";
 import {isLegacyWiki} from "../../src/port/legacyWiki";
 import {QuarterSummary} from "../forms/Week";
@@ -485,13 +486,15 @@ function ActionCheck({ id, item }: { id: string; item: StoredItem }) {
 }
 
 const Piece = React.memo(function Piece({text,className}:{text:string;className?:string}){
- const blocks=[...attendanceBlocks(text),...motions(text),...fencedBlocks(text,"quarters",parseQuarterBlock).map(({from,to,value})=>({from,to,week:value}))].sort((a,b)=>a.from-b.from);
+ const reports=fencedBlocks(text,"report",raw=>/^```report\s*\n([a-z][a-zA-Z0-9_.-]*)\s*\n```$/.exec(raw.trim())?.[1])
+   .slice(0,8).map(({from,to,value})=>({from,to,report:value}));
+ const blocks=[...reports,...attendanceBlocks(text),...motions(text),...fencedBlocks(text,"quarters",parseQuarterBlock).map(({from,to,value})=>({from,to,week:value}))].sort((a,b)=>a.from-b.from);
  if(!blocks.length)return <PollText text={text} className={className}/>;
  let start=0;
  const parts:React.ReactNode[]=[];
  for(const b of blocks){
    if(b.from>start)parts.push(<Markdown wiki key={"p"+start} text={text.slice(start,b.from)} className={className}/>);
-   parts.push("week" in b?<QuarterSummary key={"w"+b.from} {...b.week}/>:"attendance" in b?<AttendanceRead key={"a"+b.from} value={b.attendance}/>:<MotionRead key={"m"+b.from} motion={b.value}/>);
+   parts.push("report" in b?<AnalyticsReport key={"r"+b.from} name={b.report}/>:"week" in b?<QuarterSummary key={"w"+b.from} {...b.week}/>:"attendance" in b?<AttendanceRead key={"a"+b.from} value={b.attendance}/>:<MotionRead key={"m"+b.from} motion={b.value}/>);
    start=b.to;
  }
  if(start<text.length)parts.push(<Markdown wiki key={"p"+start} text={text.slice(start)} className={className}/>);

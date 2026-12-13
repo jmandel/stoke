@@ -1,4 +1,4 @@
-// Derived demo data only. Never submit these to HAPI or interpret as security logs.
+// Seeded traffic and derived action dates. Neither is a security audit trail.
 import { EXT, NS, SYS_ISSUE_KEY } from "../model";
 import { archiveRoot } from "../wiki/archive";
 import { CS_WIKI, EXT_PAGE, isDraft } from "../wiki/model";
@@ -6,24 +6,37 @@ import { readBallotLink } from "../workflow/ballot-links";
 import type { View } from "./catalog";
 
 export const auditView: View = {
-  name: "simulated_activity",
+  name: "activity",
   resource: "AuditEvent",
-  title: "Simulated activity",
-  description: "Demo only. Replay uses source timestamps. Synthetic rows model earlier page revisions and reads. All actors are fictional. Join target to Task/id or Composition/id, evidence to the source record.",
+  title: "Activity events",
+  description:
+    "One event per action on a page or issue. Join target to Task/id or Composition/id and evidence to the source record. Scenario records the data origin.",
   columns: {
-    event_id: "id", recorded: "recorded", action: "action", target: "entity[0].what.reference",
-    actor: "agent[0].who.identifier.value", version: "entity[0].detail[0].value",
-    event_kind: "subtype[0].code", evidence: "entity[1].what.reference", scenario: "meta.tag[1].code",
+    event_id: "id",
+    recorded: "recorded",
+    action: "action",
+    target: "entity[0].what.reference",
+    actor: "agent[0].who.identifier.value",
+    version: "entity[0].detail[0].value",
+    event_kind: "subtype[0].code",
+    evidence: "entity[1].what.reference",
+    scenario: "meta.tag[1].code",
   },
 };
 
 // This fast path applies only to the exact AuditEvents constructed below.
 // The test runs the published FHIRPath columns against the same events.
-export function auditRow(e: any): Record<string,string|null> {
+export function auditRow(e: any): Record<string, string | null> {
   return {
-    event_id: e.id, recorded: e.recorded, action: e.action, target: e.entity[0].what.reference,
-    actor: e.agent[0].who.identifier.value, version: e.entity[0].detail?.[0].valueString ?? null,
-    event_kind: e.subtype[0].code, evidence: e.entity[1].what.reference, scenario: e.meta.tag[1].code,
+    event_id: e.id,
+    recorded: e.recorded,
+    action: e.action,
+    target: e.entity[0].what.reference,
+    actor: e.agent[0].who.identifier.value,
+    version: e.entity[0].detail?.[0].valueString ?? null,
+    event_kind: e.subtype[0].code,
+    evidence: e.entity[1].what.reference,
+    scenario: e.meta.tag[1].code,
   };
 }
 
@@ -36,7 +49,7 @@ const parent = /^(Task|Composition)\/[a-zA-Z0-9.-]{1,64}$/;
 
 // Seed each source separately, so streaming order and the number of input rows
 // cannot change a person's synthetic reads. The generator never reads real names.
-function seed(key: string) {
+function seedFor(key: string) {
   let h = 2166136261;
   for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
   return h >>> 0;
@@ -55,10 +68,10 @@ function revisionCount(r: any) {
   return n ? Math.min(1000, Math.max(1, Number(n[1]))) : 1;
 }
 
-export function* history(r: any, asOf = Date.now()): Generator<any> {
+export function* history(r: any, asOf = Date.now(), seed = true): Generator<any> {
   if (!r?.id || !localId.test(r.id) || r.meta?.security?.length || !Number.isFinite(asOf)) return;
   const evidence = r.resourceType + "/" + r.id;
-  const basis = seed(evidence);
+  const basis = seedFor(evidence);
   const prefix = "sim-" + Bun.hash.xxHash64(evidence).toString(36);
   let sequence = 0;
   let rand = basis;
@@ -66,12 +79,29 @@ export function* history(r: any, asOf = Date.now()): Generator<any> {
     rand = (Math.imul(1664525, rand) + 1013904223) >>> 0;
     return Math.floor((rand / 4294967296) * n);
   }
-  function event(t: number, target: string, action: "R"|"U"|"C", kind: string, scenario: "synthetic"|"replay", version?: string) {
+  function event(
+    t: number,
+    target: string,
+    action: "R" | "U" | "C",
+    kind: string,
+    scenario: "synthetic" | "replay",
+    version?: string
+  ) {
     const actor = "sim-" + (1 + pick(2048));
     return {
-      resourceType: "AuditEvent", id: prefix + "-" + sequence++,
-      meta: { tag: [{ system, code: "simulated" }, { system, code: scenario }] },
-      type, subtype: [{ system, code: kind }], action, recorded: new Date(t).toISOString(), outcome: "0",
+      resourceType: "AuditEvent",
+      id: prefix + "-" + (scenario === "replay" ? "r-" : "") + sequence++,
+      meta: {
+        tag: [
+          { system, code: "simulated" },
+          { system, code: scenario },
+        ],
+      },
+      type,
+      subtype: [{ system, code: kind }],
+      action,
+      recorded: new Date(t).toISOString(),
+      outcome: "0",
       agent: [{ requestor: true, who: { identifier: { system: NS + "/sid/simulated-actor", value: actor } } }],
       source: { observer },
       entity: [
@@ -81,6 +111,7 @@ export function* history(r: any, asOf = Date.now()): Generator<any> {
     };
   }
   function* views(target: string, at: number, n: number, delay: number, version?: string, until = Infinity) {
+    if (!seed) return;
     for (let i = 0; i < n; i++) {
       const t = at + 1000 + pick(delay);
       const row = event(t, target, "R", "view", "synthetic", version);
@@ -89,16 +120,24 @@ export function* history(r: any, asOf = Date.now()): Generator<any> {
   }
   if (r.resourceType === "Task") {
     const at = instant(r.authoredOn);
-    if (!(at <= asOf) || !r.identifier?.some((x:any) => x.system === SYS_ISSUE_KEY)) return;
+    if (!(at <= asOf) || !r.identifier?.some((x: any) => x.system === SYS_ISSUE_KEY)) return;
     yield event(at, evidence, "C", "issue_create", "replay");
     yield* views(evidence, at, pick(3), day);
   } else if (r.resourceType === "QuestionnaireResponse") {
     const at = instant(r.authored);
     const target = r.subject?.reference;
-    const record = r.extension?.find((e:any) => e.url === EXT.transitionRecord);
-    const code = record?.extension?.find((e:any) => e.url === "code")?.valueCode;
+    const record = r.extension?.find((e: any) => e.url === EXT.transitionRecord);
+    const code = record?.extension?.find((e: any) => e.url === "code")?.valueCode;
     // Creation is anchored on Task.authoredOn. Don't double count its answer.
-    if (!(at <= asOf) || !["completed","amended"].includes(r.status) || !parent.test(target) || !target.startsWith("Task/") || !code || /^create($|-)/.test(code)) return;
+    if (
+      !(at <= asOf) ||
+      !["completed", "amended"].includes(r.status) ||
+      !parent.test(target) ||
+      !target.startsWith("Task/") ||
+      !code ||
+      /^create($|-)/.test(code)
+    )
+      return;
     yield event(at, target, "U", "transition", "replay");
     // A shared link around a decision can bring a group to the same issue.
     const burst = /^(resolve-|reopen$|defer$)/.test(code) && pick(4) === 0;
@@ -116,26 +155,45 @@ export function* history(r: any, asOf = Date.now()): Generator<any> {
     const at = instant(r.recorded);
     if (!(at <= asOf)) return;
     const ballot = readBallotLink(r);
-    if (!ballot && !r.activity?.coding?.some((c:any) =>
-      c.system === "http://terminology.hl7.org/CodeSystem/v3-DataOperation" && c.code === "UPDATE")) return;
+    if (
+      !ballot &&
+      !r.activity?.coding?.some(
+        (c: any) => c.system === "http://terminology.hl7.org/CodeSystem/v3-DataOperation" && c.code === "UPDATE"
+      )
+    )
+      return;
     const hit = /^(Task\/[a-zA-Z0-9.-]{1,64})(?:\/_history\/([a-zA-Z0-9.-]{1,64}))?$/.exec(r.target[0].reference);
-    if (hit) yield event(at, hit[1], "U", ballot ? "ballot_link_" + ballot.action : "issue_edit", "replay", hit[2] && "hapi-" + hit[2]);
+    if (hit)
+      yield event(
+        at,
+        hit[1],
+        "U",
+        ballot ? "ballot_link_" + ballot.action : "issue_edit",
+        "replay",
+        hit[2] && "hapi-" + hit[2]
+      );
   } else if (r.resourceType === "Composition") {
     const published = instant(r.date);
-    const source = r.extension?.find((e:any) => e.url === NS + "/StructureDefinition/import-source");
-    const imported = instant(source?.extension?.find((x:any) => x.url === "last-edited")?.valueDateTime);
+    const source = r.extension?.find((e: any) => e.url === NS + "/StructureDefinition/import-source");
+    const imported = instant(source?.extension?.find((x: any) => x.url === "last-edited")?.valueDateTime);
     // Keep old revisions anchored to Confluence even when a demo user republishes.
     const newer = imported < published;
     const at = newer ? imported : published;
     const until = newer ? published : Infinity;
-    if (!(at <= asOf) || !["final","amended"].includes(r.status) || isDraft(r) || archiveRoot(r) ||
-        !r.type?.coding?.some((c:any) => c.system === CS_WIKI && c.code === "wiki-page")) return;
+    if (
+      !(at <= asOf) ||
+      !["final", "amended"].includes(r.status) ||
+      isDraft(r) ||
+      archiveRoot(r) ||
+      !r.type?.coding?.some((c: any) => c.system === CS_WIKI && c.code === "wiki-page")
+    )
+      return;
     const count = revisionCount(r);
     const current = r.meta?.versionId && "hapi-" + r.meta.versionId;
     const version = newer ? undefined : current;
     yield event(at, evidence, count > 1 ? "U" : "C", "page_publish", "replay", version);
     let end = at;
-    for (let i = count - 1; i > 0; i--) {
+    for (let i = count - 1; seed && i > 0; i--) {
       // Work backwards from the known publication. Most edits cluster together.
       const earlier = end - 60000 - (pick(4) === 0 ? pick(14 * day) : pick(3600000));
       const revision = "cf-" + i;

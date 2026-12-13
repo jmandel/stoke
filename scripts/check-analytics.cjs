@@ -75,7 +75,7 @@ async function check(browser, width) {
     await editor.waitFor();
     assert.equal(await editor.inputValue(), sql);
     assert.equal(await page.locator(".an-results").count(), 0, "Shared SQL must wait for an explicit run");
-    await at("/analytics?report=simulated_history");
+    await at("/analytics?report=activity_history");
     await page.locator(".an-main .an-sim").waitFor();
     await page.locator(".an-results").waitFor();
     await page.getByRole("columnheader", { name: "scenario" }).waitFor();

@@ -4,6 +4,7 @@
 export const LLMS_SECTIONS = {
   overview: "What Stoke is",
   auth: "Auth: acting as someone, agent tokens",
+  analytics: "Analytics, SQL and Parquet exports",
   architecture: "Architecture",
   mapping: "How the workspace maps onto FHIR",
   "write-rules": "Write rules (the proxy)",

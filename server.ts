@@ -1,3 +1,5 @@
+import { viewEndpoint } from "./src/analytics/counts";
+import {analytics,analyticsRoot,describeAnalytics,publication} from "./src/analytics/server";
 import { rosterId,rosterSpace,rosterFor,termsOf } from "./src/wiki/membership";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { submittedPage, submissionError } from "./src/wiki/submission";
@@ -527,6 +529,11 @@ async function stampRolls(w:Write,who:string,extra:Extra[]){
 }
 
 const RULES: Record<string, Rule> = {
+  async Library(w) {
+    if(w.method!=="POST"||w.ifNoneExist)throw new Denied(403,"Save a new report to keep existing shared links stable.");
+    try{w.resource=await publication(w.resource)}
+    catch(e){throw new Denied(422,(e as Error).message,"invalid")}
+  },
   async Task(w, who, all, extra) {
     const r = w.resource, cur = w.current;
     if (w.method === "DELETE" && !cur) return; // nothing there: HAPI answers as for any delete
@@ -1900,6 +1907,8 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     if (e instanceof Denied) return refuse(e.status, e.code, e.message);
     return refuse(503, "transient", "Could not establish who this request acts as; nothing was done");
   }
+  if (/^\/fhir\/(?:\$sql-(?:run|export)$|(?:ViewDefinition|Library)\/analytics-)/.test(url.pathname))
+    return analytics(req,publicBase(),analyticsRoot,read);
   // $populate also answers a GET (Task/<id>/$populate?transition=resolve, Task/$populate?tracker=SIA&space=SIA).
   const popOp = req.method === "GET" && /^Task\/(?:([A-Za-z0-9.-]{1,64})\/)?\$populate$/.exec(url.pathname.replace(/^\/fhir\/?/, ""));
   if (popOp) {
@@ -2182,6 +2191,7 @@ async function fromHapi(path: string, headers: Headers, method = "GET", body?: s
     cs.patchFormat = [JSON_PATCH_TYPE, "application/fhir+json"];
     cs.software = { name: "Stoke", ...(cs.software?.name ? { version: `on ${cs.software.name} ${cs.software.version ?? ""}`.trim() } : {}) };
     cs.implementation = { ...(cs.implementation || {}), description: `Stoke (${publicBase()}); guide for agents: ${publicBase()}/llms.txt`, url: `${publicBase()}/fhir` };
+    if(analyticsRoot) for(const rest of cs.rest||[]) if(rest.mode==="server")describeAnalytics(rest);
     for (const rest of cs.rest || []) rest.documentation = `Stoke: a workspace that lives in FHIR, on this server. Reads are open; writes follow the proxy's rules. Agents: start at ${publicBase()}/llms.txt (full guide ${publicBase()}/llms-full.txt).`;
     return fhirResponse(cs, 200, new Headers({ "content-type": r.headers.get("content-type")! }));
   }
@@ -2385,6 +2395,8 @@ const server = Bun.serve({
   development: DEV,
   routes: {
     ...shellRoutes,
+    "/analytics/view": analyticsRoot && process.env.STOKE_COUNT_VIEWS==="1" ? viewEndpoint(analyticsRoot,UPSTREAM) : () => new Response(null,{status:204}),
+    "/analytics/*": req=>analytics(req,requestBase(req)),
     "/fhir": counted(async (req) => gzipped(req, await fhirBaseRoute(req))),
     "/fhir/$stream": (req, srv) => track("live", "GET $stream", () => streamRoute(req, srv)),
     "/fhir/*": counted(async (req) => gzipped(req, await proxy(req))),

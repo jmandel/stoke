@@ -1,3 +1,4 @@
+import Analytics from "./Analytics";
 import {simulationHost, simulationNotice} from "../src/simulation";
 import {Find} from "./Find";
 import {Avatar,avatarInitials} from "./Avatar";
@@ -58,7 +59,7 @@ function Masthead(){
   return <header className="masthead">
     <button className="nav-trigger" aria-label="Navigation" onClick={()=>layer("navigation")}><Menu/></button>
     <Link to="/" className="wordmark"><img src={logo} width="31" height="31" alt=""/>Stoke</Link>
-    <nav aria-label="Workspace">{([["Home","/","home"],["Spaces","/spaces","spaces s pages"],["Issues","/issues","issues t browse"],["Inbox","/inbox","inbox"]] as const).map(([label,path,parts])=>
+    <nav aria-label="Workspace">{([["Home","/","home"],["Spaces","/spaces","spaces s pages"],["Issues","/issues","issues t browse"],["Inbox","/inbox","inbox"],["Analytics","/analytics","analytics"]] as const).map(([label,path,parts])=>
       <Link key={path} to={path} aria-current={parts.split(" ").includes(selected)?"page":undefined}>{label}</Link>)}</nav>
     <QuickFind/>
     <button className="create-trigger" aria-label="Create" onClick={()=>layer("create")}><Plus size={17}/><span>Create</span></button>
@@ -103,7 +104,7 @@ function App(){
   },[]);
   const change=(n:number)=>{const w=Math.max(216,Math.min(460,n));resize(w);localStorage.setItem("stoke.rail",String(w))};
   const content=failure?<div className="empty"><p>{failure}</p><button className="button" onClick={()=>useWorkspace.getState().reload()}>Try again</button></div>:loading?<div className="empty"><span className="spinner"/></div>
-    :path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
+    :path==="/analytics"?<Analytics/>:path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
     :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/inbox"?<WorkInbox key={me} me={me}/>:path==="/reviews"?<Reviews key={me}/>:<Auxiliary key={path+me}/>;
   return <>
     {publicSimulation?<PublicHeader/>:<Masthead/>}

@@ -1,0 +1,18 @@
+[Unit]
+Description=Refresh Stoke public analytics snapshot
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=exedev
+WorkingDirectory=/home/exedev/app
+Environment=STOKE_ANALYTICS_DIR=/home/exedev/analytics-data
+Environment=ANALYTICS_DB_CONTAINER=stoke-public-db-1
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/flock -n /home/exedev/analytics-data/build.lock /usr/local/bin/bun scripts/analytics.ts
+Nice=10
+CPUQuota=80%
+MemoryMax=1050M
+TimeoutStartSec=30min
+UMask=0077

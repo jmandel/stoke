@@ -1,0 +1,93 @@
+# Analytics in Stoke
+
+[Open Analytics](https://stoke.exe.xyz/analytics). Pick a report, inspect its SQL, change it and run it. The table shows a preview. The Parquet link downloads every row of the selected published dataset. Each report and data view has a machine-readable **Definition**. For a page, open Versions → Activity history. For an issue, open History → Activity history.
+
+Start with [time to first resolution](https://stoke.exe.xyz/analytics?report=time_to_resolution), [workgroup voting](https://stoke.exe.xyz/analytics?report=vote_activity) or [readership](https://stoke.exe.xyz/analytics?report=readership). Readership separates anonymous observed opens from seeded traffic. There is no original Confluence browser log. The [activity guide](analytics-history.md) explains how the timeline was built.
+
+## Write and reuse a report
+
+Try this in **New query** to see proposals that left the issue in its existing state. Click a view in the catalog and open Columns to see the underlying FHIRPath.
+
+```sql
+SELECT s.space_key, count(*) AS proposals,
+       count(DISTINCT t.issue) AS issues
+FROM transitions t
+JOIN issues i ON t.issue = 'Task/' || i.id
+LEFT JOIN spaces s ON i.workgroup = 'Group/' || s.id
+WHERE t.action = 'propose' AND t.from_state = t.to_state
+GROUP BY s.space_key
+ORDER BY proposals DESC
+```
+
+Use **Copy link** to share a query for inspection. The URL contains the SQL. Use **Save report** to create a public R4 Library and a Provenance record. A change saves a new report so old links keep their meaning. All queries on the demo are public. Keep confidential information, tokens and personal details out of SQL and titles. Opening a shared custom query in the editor requires an explicit Run.
+
+Choose **Copy embed** on a published report. Paste the block in a page's Markdown source. A page reader sees results from the snapshot available when the page loads. An embed uses a report name, never arbitrary SQL in Markdown.
+
+```report
+reopens
+```
+
+## Choose the right rows
+
+- **Issues** exposes current ownership and state. Join references with their resource prefix. Tracker, space and assignee today may differ from those at the time of a decision. JIRA is the fallback space for unmapped workgroups.
+- **Workflow history** uses QuestionnaireResponse.authored. Jira replay can involve reconstructed steps. Original Jira status changes describe exceptions to that mapping. Adding both counts would double count some work.
+- **Issue votes** gives individual tallies. One motion may cover several issues. **Imported ballot links** records link additions and removals, with no inference of position, eligibility or current membership.
+- **Pages** includes published templates. Filter page_type = 'wiki-page' for ordinary pages. Page versions reflect actual retained FHIR versions, including import maintenance. Their count cannot establish how many edits people made. The same applies to imported issue updates.
+- **Comments** and **Page actions** provide structured metadata. Bodies, drafts, attachment bytes, credentials and the account directory are excluded. Resource references can still identify people. Only explicitly modeled events appear in attendance, track participation, ballot and form views. A zero-row table can mean that a historical process used free text.
+- View columns are UTF-8 strings or null, including dates, numbers and booleans. Use try_cast for arithmetic. Keep the original date precision where important. Aggregated reports can have numeric columns. Independent repeating elements have separate tables to avoid multiplying rows.
+
+## Files, API and external tools
+
+GET [the catalog](https://stoke.exe.xyz/analytics/catalog.json) once per job. Resolve the relative definition and parquet paths against the site origin. Read all files from the same generation. The public service builds hourly at 12 minutes past the hour UTC and retains the two most recent successful generations. Save files you need for longer. On HTTP 410, get a new catalog and restart the entire download. The snapshot field is the database clock at the beginning of extraction. An older timestamp can mean a refresh failed.
+
+```sh
+base=https://stoke.exe.xyz
+curl -fsS "$base/analytics/catalog.json" -o catalog.json
+for name in issues transitions; do
+  path=$(jq -er --arg name "$name" '.views[] | select(.name==$name) | .parquet' catalog.json)
+  curl -fS "$base$path" -o "$name.parquet" || exit 1
+done
+duckdb -c "SELECT state, count(*) FROM 'issues.parquet' GROUP BY state"
+```
+
+Stoke implements a subset of the [SQL on FHIR 2026 operations](https://build.fhir.org/ig/HL7/sql-on-fhir/en/operations.html) on the R4 proxy. The guide is evolving. Stoke publishes ViewDefinition JSON directly and uses SQLQuery Library resources for reports. Built-in definitions are generated from source and served at their canonical paths. User reports are regular HAPI R4 Libraries. A ViewDefinition here describes projection over an already selected public corpus, with historical versions for page_versions and archived and replayed AuditEvents for activity.
+
+- GET /fhir/metadata advertises the operations. GET /llms-full.txt?section=analytics gives agent instructions.
+- GET /fhir/$sql-run?subject=reopens&_limit=100 supports catalog names, subjectCanonical, or subjectReference such as Library/analytics-reopens. For a saved report use subjectReference=Library/{id}. POST also accepts FHIR Parameters. The preview defaults to 100 rows and is bounded at 1,000 rows and 4 MB. _format supports json, ndjson and csv. Treat spreadsheet cells as untrusted data.
+- POST /analytics/query with application/json accepts {"sql":"SELECT count(*) FROM issues","limit":100}. This Stoke extension runs one DuckDB SELECT or WITH statement. The optional generation query parameter pins previews and custom queries to a catalog. Do not include semicolons except at the end.
+- POST /fhir/Library with a signed-in identity to save an active SQLQuery Library with a title and one base64 UTF-8 application/sql attachment. Use the SQLQuery profile from a catalog report. Stoke regenerates the canonical URL, name and declared catalog dependencies. GET /fhir/Library?_profile=http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery lists community reports.
+- POST /fhir/$sql-export returns 202 and Content-Location. GET that URL and follow the 303 to the Parameters manifest. Each output contains name and location. These are prebuilt Parquet exports of built-in subjects only. No persistent per-request job or cancellation is needed. Unsupported filters, inline subjects and other export formats are rejected. There is no patient/group scoping or incremental _since feed. GET /fhir/$sql-export?subject=issues&subject=transitions is also supported.
+
+```json
+{
+  "resourceType": "Parameters",
+  "parameter": [
+    {"name":"subject","part":[{"name":"subjectCanonical","valueCanonical":"https://stoke.exe.xyz/fhir/ViewDefinition/analytics-issues"}]},
+    {"name":"subject","part":[{"name":"subjectCanonical","valueCanonical":"https://stoke.exe.xyz/fhir/ViewDefinition/analytics-transitions"}]},
+    {"name":"_format","valueCode":"parquet"}
+  ]
+}
+```
+
+## Run and maintain
+
+Use a public-only, disposable Stoke dataset. Never enable this on a database containing confidential resources. A direct database read bypasses proxy authorization. The extractor excludes security-labeled resources and filters drafts and archives, but it cannot implement user-specific access. Limit publication at the source. The seed is optional for a new site. Without it, the demo has no invented page or issue reads. A security change requires retiring old downloads as well as refreshing the data. Users may already have copies.
+
+On the Linux demo host, install DuckDB CLI 1.5.x, bubblewrap, util-linux, Bun and Docker. With the local workspace seeded and HAPI running, run `scripts/workspace.sh seed-activity` once for the demo backstory, then `scripts/workspace.sh analytics` and `scripts/workspace.sh serve`. Rerun `scripts/workspace.sh analytics` to refresh. For custom deployments, set STOKE_ANALYTICS_DIR for both the worker and server, set ANALYTICS_DB_CONTAINER for the worker and run `bun scripts/analytics.ts`. Keep the directory outside the web root. Launch only one worker per directory. The public demo uses deploy/stoke-analytics.service and deploy/stoke-analytics.timer. Check the worker journal and the catalog timestamp after an upgrade.
+
+The worker uses one read-only repeatable-read PostgreSQL snapshot with bounded cursor fetches. The adapter targets HAPI 8.10 JSON in HFJ_RES_VER.RES_TEXT_VC. It restores IDs, timestamps, version IDs and current tags and refuses unrecognized storage encodings. Historical tagged page versions are omitted. Projection uses the R4 FHIRPath engine and a checked fast path for generated AuditEvents. DuckDB builds the query database and compressed Parquet files. A successful generation replaces the current pointer atomically. A failed generation leaves the previous one available. A hard stop may leave an unpublished building directory for the operator to remove.
+
+The web process does not query PostgreSQL for analytics. Each preview runs in a new network-isolated bubblewrap namespace with a read-only analytics database, DuckDB safe mode and process limits. Three workers can run concurrently. A host that cannot start the sandbox fails closed. No query can request a connection to HAPI. For larger analyses download the files.
+
+Run `bun test src/analytics` with STOKE_ANALYTICS_DIR pointing to a built snapshot for integration checks. Run `node scripts/check-analytics.cjs` with playwright-core and Chromium installed against a running server. Set STOKE_ORIGIN to choose the server.
+
+
+## What counts as a view?
+
+Set STOKE_COUNT_VIEWS=1 on the public demo server to enable counting. Opening a current page or issue for 350 ms in a visible tab sends only its FHIR reference, without credentials or a referrer. Reopening counts again. Search results, API reads and version previews do not count. The analytics collector retains no IP, user identity or visitor token. Counts cannot measure distinct visitors or prove someone reviewed an issue.
+
+Stoke accepts targets from the latest snapshot and flushes batches to R4 MeasureReport every five minutes. Sum `CAST(views AS BIGINT)` in `view_counts` by target and UTC hour. The next hourly snapshot makes them available. Newly created pages may miss opens until indexed. Abrupt shutdown, blocked scripts or prolonged storage outages can lose counts. Automated browsers and repeated requests can inflate them.
+
+## What counts as a revision?
+
+The December Confluence archive has one snapshot per page. A source version number above one is evidence of previous edits. It cannot tell us their content or timing. The Versions panel offers the latest 50 Stoke records. The page_versions export includes all retained eligible published Composition versions of currently public pages and templates, including maintenance. It exposes metadata only. The generated earlier events in activity never create recoverable versions.

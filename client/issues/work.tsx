@@ -1,3 +1,4 @@
+import {useViewCount} from "../useViewCount";
 import {pageUrl} from "../../src/wiki/urls";
 import {isLegacyWiki} from "../../src/port/legacyWiki";
 import { WorkflowImpact } from "./WorkflowImpact";
@@ -437,6 +438,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
   const [linksOpen, showLinks] = useState<boolean>();
   // Skip secondary requests and expensive Markdown parsing while stepping through results.
   const [settled, settle] = useState(!compact);
+  useViewCount(!error && !fixed && settled && i?.key===code && i.id ? "Task/"+i.id : undefined);
   useEffect(() => {
     if (!compact) return;
     const timer = setTimeout(() => settle(true), 125);
@@ -980,6 +982,7 @@ function Discussion({ issue: i }: { issue: Issue }) {
           placeholder="Filter by person, field, transition or ballot key"
         />
       )}
+      {history && <Link to={"/analytics?target="+target}>Activity history</Link>}
       {history && historyError && <p role="alert">{historyError}</p>}
       {history && (!value || !records) && !error && !historyError && <p role="status">Loading history…</p>}
       {history && value?.map((r, n) => {
