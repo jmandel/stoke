@@ -17,6 +17,14 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 - [x] Agent handoff across new routes, scoped writes, negative permission tests and verification through FHIR. Isolate outbound effects.
 - [ ] Independent quality pass on imported content, responsive design, accessibility, data integrity, runtime and documentation. Record actual measured evidence before completion.
 
+## Discussion on published pages
+
+Select text in the reader and choose **Comment** or press Ctrl+Alt+M. Each new anchored Communication carries the exact quote, nearby text and published Composition version URI. Replies reference the root through `inResponseTo`. Resolution and reopening are attributed messages. The discussion remains accessible from `/pages/<id>?comment=<message id>` when a passage changes. Version links show current discussion against a historical page, with editing disabled. Text inside a changing query result is excluded.
+
+- Run `node scripts/check-threads.cjs` for two-account desktop and phone coverage of selection, replies, resolution, reopening, deleted text and returning to the cited edition.
+- Run `bun scripts/check-imported-threads.ts <port directory> <written report>` with `STOKE_REHEARSAL=1` for rehearsal or unset for the local demo. Both HAPI instances retained 1,360 Communications on 443 pages, including 369 replies and 434 original selections. Confluence marked 123 inline threads resolved and 62 detached. The raw marker lookup recovered context for 346 selections. The importer reads only matching comment IDs and page IDs from the raw database.
+- Run `node scripts/check-thread-placement.cjs <written report> <port directory>` against the local demo to measure visible passage links in Chromium. Across 127 pages, matching improved from 195 to 312 of 434 after using the marker IDs and whitespace normalization. The remaining 122 include 62 detached at source and 60 without a clear match. The check counts available highlights and does not establish that each one is semantically correct.
+
 ## Page organization
 
 Run `bun scripts/check-agent-pages.ts` against the local demo to follow the live agent guide through the Connectathon 44 directory, participation forms and response searches for 26 imported track pages.

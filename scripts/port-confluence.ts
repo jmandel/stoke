@@ -23,7 +23,7 @@
 //                               lists' `updated` / `updated by` show)
 //   Composition/cf-tpl-<id>     each space template, as a wiki template
 //   Binary/cf-att-<id>          images the pages show (png, jpeg, gif, webp; at most 5 MB)
-//   Communication/cf-c-<id>     page comments (replies flattened, "In reply to …")
+//   Communication/cf-c-<id>     page comments, replies and available inline selections
 // Every resource carries import-source (Confluence URL, page id, last editor and date, the port grade
 // and notes). A resource is written only if it differs from what the server has, in transactions with
 // a Provenance by u-importer, so a second run writes nothing. A page published in Stoke since (its
@@ -35,7 +35,10 @@ import { EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY, TRACKERS_QUERY, joinTrackers, shortc
 import { jqlColumns, translateJql } from "../src/port/jql";
 import { eventPageOf, withWikiPlacement, importSourceExt, importSourceOf, CAT_EXT_GROUP } from "../src/connectathon/model";
 import { embedsOf, splitAsides, MAX_EMBEDS } from "../src/blocks/model";
-import { pageComposition, markdownToSections, draftIdOf, sectionsToMarkdown, compositionToPage } from "../src/wiki/model";
+import { Database } from "bun:sqlite";
+import { markerContexts } from "../src/port/commentMarkers";
+import { quoteExtensions } from "../src/wiki/threads";
+import { CS_WIKI, pageComposition, markdownToSections, draftIdOf, sectionsToMarkdown, compositionToPage } from "../src/wiki/model";
 import { referencesOf, stampPage, isTemplate } from "../src/blocks/stamp";
 import { convertStorage, pageLevelGrade, portedPageMarkdown, summarizeNotes, votesFromView, shortcutsFromExport, GRADES, type Grade, type PortNote, type ConvertContext, type VoteResult } from "../src/port/confluence";
 import { sniffImage, MAX_IMAGE_BYTES } from "../src/binary/model";
@@ -43,7 +46,8 @@ import { sniffImage, MAX_IMAGE_BYTES } from "../src/binary/model";
 // ---------- arguments ----------
 const args = process.argv.slice(2);
 const opt = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
-const BASE = (args.find((a, i) => !a.startsWith("--") && !["--export", "--report", "--imported", "--dump", "--yield-key", "--jira-filters"].includes(args[i - 1])) ?? "").replace(/\/$/, "");
+const BASE = (args.find((a, i) => !a.startsWith("--") && !["--raw-db", "--export", "--report", "--imported", "--dump", "--yield-key", "--jira-filters"].includes(args[i - 1])) ?? "").replace(/\/$/, "");
+const COMMENTS_ONLY = args.includes("--comments-only");
 const DRY = args.includes("--dry-run"), OVERWRITE = args.includes("--overwrite-edits");
 const EXPORT = opt("--export") ? resolve(opt("--export")!) : "";
 const REPORT = opt("--report");
@@ -102,7 +106,7 @@ const votes = new Map<string, Map<string, VoteResult>>(
 // ---------- restricted pages already on the server: removed (an earlier port did not check) ----------
 {
   const gone: string[] = [];
-  for (const id of restrictedIds) {
+  for (const id of COMMENTS_ONLY ? [] : restrictedIds) {
     const ref = `Composition/cf-${id}`;
     if (!(await req("GET", ref)).ok) continue;
     gone.push(id);
@@ -356,18 +360,41 @@ for (const { space, t } of cTemplates) {
 
 // ---------- comments ----------
 const comms: any[] = [];
+// Read only marker IDs for already-included comments on the same allowed page.
+const rawPath=opt("--raw-db");
+const markerDB=rawPath?new Database(rawPath,{readonly:true}):undefined;
+const markerQuery=markerDB?.query("SELECT data FROM raw_items WHERE kind='comment' AND id=? AND page_id=?");
+function markerFor(cm:any,pageId:string){
+  const key=cm.extensions?.inlineProperties?.markerRef;
+  if(key)return key;
+  const row=markerQuery?.get(cm.id,pageId) as {data:Uint8Array}|undefined;
+  if(!row)return;
+  const source=JSON.parse(new TextDecoder().decode(Bun.zstdDecompressSync(row.data)));
+  return source.extensions?.inlineProperties?.markerRef;
+}
+let markers=0;
 for (const [pageId, list] of cComments) {
   const p = pagesById.get(pageId);
   if (!p) continue;
+  const context=list.some(c=>c.extensions?.inlineProperties)?markerContexts(p.body?.storage?.value??""):undefined;
   for (const cm of list) {
     const who = person(cm.version?.by);
     const out = convertStorage(cm.body?.storage?.value ?? "", contextFor(p));
     const parentC = (cm.ancestors ?? []).filter((a: any) => a.type === "comment").pop();
-    const parentWho = parentC ? list.find((x: any) => x.id === parentC.id)?.version?.by?.displayName : undefined;
-    const body = `${parentC ? `*In reply to ${parentWho ?? "a comment"}:*\n\n` : ""}${out.markdown.trim() || "(empty)"}`;
+    const parent = parentC && list.some(x=>x.id===parentC.id) ? parentC.id : undefined;
+    const body = out.markdown.trim() || "(empty)";
+    const exact = cm.extensions?.inlineProperties?.originalSelection;
+    const state = cm.extensions?.resolution;
+    const anchor=exact && state!=="dangling" ? context?.(markerFor(cm,pageId)) : undefined;
+    if(anchor)markers++;
+    const source = CONFLUENCE + "/pages/viewpage.action?pageId=" + pageId + "&focusedCommentId=" + cm.id;
+    const category = state==="resolved" ? "thread-resolved" : state==="dangling" ? "thread-unplaced" : undefined;
     // import-source is not allowed on Communication (scripts/conformance.ts); the comment id says where it came from.
     comms.push({
       resourceType: "Communication", id: `cf-c-${cm.id}`, status: "completed",
+      ...(parent ? {inResponseTo:[{reference:"Communication/cf-c-"+parent}]} : {}),
+      ...(exact && !parent ? {extension:quoteExtensions({version:source,exact,prefix:"",suffix:"",...anchor,marker:anchor?.marker!==exact?anchor?.marker:undefined})} : {}),
+      ...(category ? {category:[{coding:[{system:CS_WIKI,code:category}]}]} : {}),
       identifier: [{ system: `${CONFLUENCE}/comment-id`, value: cm.id }],
       partOf: [{ reference: `Composition/cf-${pageId}` }], sent: cm.version?.when ?? cm.history?.createdDate,
       ...(who ? { sender: { reference: `Practitioner/${who.id}` } } : {}),
@@ -376,6 +403,7 @@ for (const [pageId, list] of cComments) {
   }
 }
 
+markerDB?.close();
 // ---------- images ----------
 const bins: any[] = [];
 const usedBinary = new Set(compositions.flatMap((c) => [...JSON.stringify(c).matchAll(/\/fhir\/Binary\/(cf-att-\d+)/g)].map((m) => m[1])));
@@ -522,6 +550,7 @@ async function write(pending: Pending[], size = 50) {
 
 // People and spaces first; then pages parents-first (links to pages not written yet are added in a
 // second pass); then images, comments.
+if (!COMMENTS_ONLY) {
 await write(await plan([...people.values()]));
 await write(await plan([...keyChanges, ...groups]));
 const existing = new Set(serverPages.map((p) => p.id));
@@ -545,7 +574,10 @@ if (!DRY && deferred.length) {
   await write(await plan(deferred));
 }
 await write(await plan([...bins, ...avatarBins]), 10);
-await write(await plan(comms));
+}
+// Parents precede replies even when a transaction boundary splits a discussion.
+await write(await plan(comms.filter(c=>!c.inResponseTo)));
+await write(await plan(comms.filter(c=>c.inResponseTo)));
 
 // ---------- report ----------
 const byWhat = new Map<string, { what: string; grade: Grade; count: number; pages: Set<string>; details: Map<string, number> }>();
@@ -558,7 +590,7 @@ for (const r of reports) for (const n of r.notes) {
 }
 const gradeShare = Object.fromEntries(GRADES.map((g) => [g, reports.filter((r) => r.grade === g).length]));
 const report = {
-  imported: IMPORTED, base: BASE, dryRun: DRY, seconds: Math.round((Date.now() - t0) / 1000),
+  imported: IMPORTED, base: BASE, dryRun: DRY, commentsOnly:COMMENTS_ONLY, markers, seconds: Math.round((Date.now() - t0) / 1000),
   pages: reports.length, templates: templateReports.length, comments: comms.length, images: bins.length, people: people.size,
   reusedPeople: [...personIdByKey.values()].filter((p) => !p.id.startsWith("cf-")).map((p) => p.id),
   spaces: Object.fromEntries([...stokeKey]),

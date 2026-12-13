@@ -65,6 +65,8 @@ case "${1:-}" in
     done
     out=$(mktemp -d "$TMPDIR/seed.XXXXXX")
     echo "Local seed log directory: $out"
+    marker_args=()
+    if [[ -r "$data/confluence/raw.db" ]]; then marker_args=(--raw-db "$data/confluence/raw.db"); fi
     spaces=$(bun -e 'import {demoSpaces} from "./scripts/demo-target";console.log(demoSpaces.join(","))')
     bun "$data/../confluence/export-port.ts" --db "$data/confluence/data.db" --out "$out/port" --space "$spaces"
     if [[ $1 == reseed ]]; then
@@ -79,13 +81,13 @@ case "${1:-}" in
     bun scripts/migrate-workflows.ts "$hapi"
     bun scripts/conformance.ts "$hapi" --workflows-only
     bun scripts/import-connectathon.ts "$hapi" --data "$event" --layout-dir="$out/port/pages"
-    bun scripts/port-confluence.ts "$hapi" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages.json"
+    bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages.json"
     bun scripts/mirror-jira.ts "$hapi" --db "$data/jira/jira.db" --projects FHIR,HTA,UP,PSS --mode bulk
     bun scripts/link-pss.ts "$data/jira/jira.db"
     bun scripts/import-jira-events.ts --apply
     bun scripts/demo-workflows.ts
     # Resolve page links after the complete set of tracker keys and accounts is known.
-    bun scripts/port-confluence.ts "$hapi" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages-linked.json"
+    bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages-linked.json"
     bun scripts/seed-ballot.ts
     bun scripts/seed-profile.ts
     bun scripts/seed-requests.ts
