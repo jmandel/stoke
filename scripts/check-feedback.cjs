@@ -2,7 +2,7 @@
 const assert=require("node:assert/strict");
 const {chromium}=require("playwright-core");
 const demo=process.argv.includes("--demo");
-const origin=demo?"http://127.0.0.1:8798":"http://127.0.0.1:18879";
+const origin=demo?new URL(process.env.STOKE_ORIGIN || "http://127.0.0.1:8798").origin:"http://127.0.0.1:18879";
 const params=new URLSearchParams({tracker:"FHIR",specification:"FHIR-core",raisedinversion:"R5",relatedurl:"http://hl7.org/fhir/R5/patient.html",workgroup:"FHIR Infrastructure"});
 const headers={"X-Stoke-Acting-As":"u-you"};
 (async()=>{

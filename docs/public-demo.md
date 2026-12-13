@@ -23,4 +23,24 @@ Check the printed private summary for verified status. Compare its keys against 
 
 Use the [pinned overrides](../deploy/public.override.yml) with the base Compose file and [disk storage](../deploy/binary-disk.yml) as the last overlay. The VM uses project `stoke-public`, HAPI bound on loopback 8197, and the systemd `stoke` service on port 8000. Its public simulation settings include `NODE_ENV=production`, `STOKE_DEMO=1`, `STOKE_DEMO_BIND=::` and `PUBLIC_URL=https://stoke.exe.xyz`. This permits the public demo identity picker and disables outbound webhooks. Keep the import credential unset.
 
-Include client, src, index.html, server.ts, package files, scripts/search-params.ts, docs/fhir-design.md, docs/security-model.md and docs/analytics.md in the application release. Test the agent guide and queries through a private preview before switching traffic. Check the space list, counts, full-text search, banner, page hierarchy, issue detail and both Connectathon views after the switch. Plan additional disk capacity or a separate staging host for the next full replacement. The current disk does not fit a second full snapshot alongside the active one.
+## Update the application on the existing demo
+
+Use [the release script](../scripts/release.sh) to package a committed revision. It includes the Markdown sources for the agent and analytics guides. CI builds the server and maintenance scripts from the extracted archive to catch missing imports.
+
+```sh
+revision=$(git rev-parse HEAD)
+bash scripts/release.sh "$revision" | gzip > "stoke-$revision.tar.gz"
+```
+
+Extract into a fresh release directory and run `bun install --frozen-lockfile`. Keep the existing HAPI volumes, analytics directory and simulation settings. Check installed definitions against the release with [the conformance check](../scripts/check-conformance.ts). The [feedback options](workflows.md#create-an-issue) live in HAPI and only need refreshing when the source list changes.
+
+Start a private preview on loopback with its own port and matching public URL. Forward that port over SSH and run the checks from the checkout with Playwright available.
+
+```sh
+export STOKE_ORIGIN=http://127.0.0.1:18080
+node scripts/check-guide-links.cjs
+node scripts/check-feedback.cjs --demo
+node scripts/check-issue-pages.cjs
+```
+
+Stop the preview. Switch both the systemd service working directory and the analytics job’s `~/app` symlink to the release. Reload systemd and restart `stoke`. Repeat the checks with the public origin and verify the simulation banner, space list, counts, full-text search, page hierarchy and Connectathon views. Keep the previous release available to switch both paths back if checks fail.

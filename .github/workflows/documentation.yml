@@ -13,3 +13,11 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run check:docs
+      - name: Check imports from the application archive
+        shell: bash
+        run: |
+          release=$(mktemp -d "${RUNNER_TEMP}/stoke.XXXXXXXX")
+          bash scripts/release.sh | tar -xf - -C "$release"
+          ln -s "$PWD/node_modules" "$release/node_modules"
+          cd "$release"
+          bun build --target=bun --packages external --outdir build server.ts scripts/*.ts
