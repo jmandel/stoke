@@ -1913,10 +1913,19 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
         return refuse(503, "exception", "The ballot could not be checked. Reload the current position.");
       }
     }
-    const wfOp = /^(?:Task\/([A-Za-z0-9.-]{1,64})\/\$(transition|populate)|Task\/\$(create|populate|request-form)|Basic\/([A-Za-z0-9.-]{1,64})\/\$(update-workflow))(?:\?.*)?$/.exec(path);
+    const wfOp = /^(?:Task\/([A-Za-z0-9.-]{1,64})\/\$(transition|validate-transition|populate)|Task\/\$(create|populate|request-form)|Basic\/([A-Za-z0-9.-]{1,64})\/\$(update-workflow))(?:\?.*)?$/.exec(path);
     if (req.method === "POST" && wfOp) {
       try {
         if (wfOp[3] === "request-form") return await requestForm(json,p);
+        if (wfOp[2] === "validate-transition") {
+          // Build exactly the transaction that would be sent, including scope checks.
+          // A separate operation keeps older servers from interpreting previews as writes.
+          return await workflows.transition(wfOp[1], json, p, req.headers.get("if-match") ?? undefined, async (writes, summary) => {
+            await buildTransaction(writes, p, true);
+            return fhirResponse({ resourceType: "OperationOutcome",
+              issue: [{ severity: "information", code: "informational", diagnostics: summary }] }, 200);
+          });
+        }
         if (wfOp[2] === "transition") return await workflows.transition(wfOp[1], json, p, req.headers.get("if-match") ?? undefined);
         if (wfOp[2] === "populate" || wfOp[3] === "populate") return await workflows.populate(wfOp[1], json ?? Object.fromEntries(url.searchParams), p);
         if (wfOp[3] === "create") return await workflows.create(json, p);

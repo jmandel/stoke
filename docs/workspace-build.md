@@ -149,3 +149,7 @@ An issues block containing `follow Basic/<id>` uses the current view when the li
 On this demo host, `tailscale serve --bg --https=8798 http://127.0.0.1:8798` publishes the workspace only within the tailnet. Use a free Serve port. Restart `scripts/workspace.sh serve` after adding or removing the route. The script recognizes the existing HTTPS proxy in Tailscale Serve status. It leaves both Bun and HAPI on loopback. To remove this route run `tailscale serve --https=8798 off`.
 
 The shared instance uses the prebuilt browser bundle, so restart Bun after code changes. Both addresses reach the same FHIR data and live editing process. Agent docs and cached FHIR links use the requested configured address. Browser storage stays separate per origin. Anyone with access to the demo can use its account chooser and edit data.
+
+### Reviewing a batch
+
+Run `node scripts/check-triage.cjs --batch` against the local demo. Two disposable FHIR issues exercise withdrawal, restoration, a stale revision, a simulated failure on the second save and a retry. The script verifies that preview wrote no answers or Task revisions and that each issue finished with exactly one transition record. `Task/<id>/$validate-transition` prepares and checks the same transaction as submission without sending it to HAPI. The check does not reserve issues. Each actual transition uses its own If-Match and transaction. Withdrawing an item here removes it from the pending batch only.

@@ -164,7 +164,8 @@ export function workflowServer(d: WfDeps) {
   }
 
   // ---------- $transition ----------
-  async function transition(taskId: string, body: any, p: WfPrincipal, ifMatch?: string): Promise<Response> {
+  async function transition(taskId: string, body: any, p: WfPrincipal, ifMatch?: string,
+    preview?: (writes: any[], summary: string) => Promise<Response>): Promise<Response> {
     const who = p.practitioner;
     if (!who) throw d.deny(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before making a transition", "login");
     const task = await d.read(`Task/${taskId}`);
@@ -199,10 +200,12 @@ export function workflowServer(d: WfDeps) {
     const name = await d.practitionerName(who);
     const summary = transitionSummary(tr, t, r, name);
     const rec = record(q, r.state, ctx, t, tr, issue.status, `Task/${taskId}`, who, now, recordId);
-    const res = await d.send([
+    const writes = [
       { method: "PUT", type: "Task", id: taskId, resource: next, ifMatch: `W/"${task.meta.versionId}"`, transition: activity(t, summary, qrUrl, p.time) },
       recordWrite(rec, qrUrl, recordId),
-    ], p, true);
+    ];
+    if (preview) return preview(writes, summary);
+    const res = await d.send(writes, p, true);
     // Someone else changed the issue between our read and the write (HAPI's If-Match): say what it is now.
     if (res.status === 409 || res.status === 412) {
       const now = await d.read(`Task/${taskId}`);

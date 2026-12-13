@@ -91,6 +91,47 @@ async function cleanup() {
     await p.locator(".iq-sheet").waitFor({ state: "hidden" });
     for (const path of paths) assert(JSON.stringify(await fhir(path)).includes(label));
     console.log("Keyboard selection and transactional bulk edit verified");
+    if (process.argv.includes("--batch")) {
+      await p.goto(origin + "/issues?q=" + encodeURIComponent("key IN (" + keys.join(", ") + ") ORDER BY key"));
+      await rows.first().focus();
+      for (const key of ["x", "j", "x"]) await p.keyboard.press(key);
+      await button("Review & edit").click();
+      await p.getByLabel("Bulk action").selectOption("tx/propose");
+      await button("Review forms").click();
+      for (const key of keys) {
+        await button("Stage " + key).waitFor();
+        await p.locator(".iq-sheet form").getByLabel("Resolution", { exact: true }).first().selectOption({ label: "Persuasive" });
+        await p.locator(".iq-sheet form").getByLabel("Resolution Description", { exact: true }).first().fill("Test proposal " + key);
+        await button("Stage " + key).click();
+      }
+      await button("Withdraw").last().click();
+      await button("Restore to batch").click();
+      assert.equal(await p.locator(".iq-sheet form").getByLabel("Resolution Description", { exact: true }).first().inputValue(), "Test proposal " + keys[1]);
+      await button("Stage " + keys[1]).click();
+      const check = p.waitForRequest(r => r.url().endsWith("/$validate-transition"));
+      await button("Check changes").click();
+      await button("Submit 2 changes").waitFor();
+      const preview = await check;
+      const conflict = await p.request.post(preview.url(), { data: preview.postDataJSON(), headers: {
+        "x-stoke-acting-as": "u-you", "if-match": 'W/"1"', "content-type": "application/fhir+json" }});
+      assert.equal(conflict.status(), 409);
+      for (const path of paths) {
+        assert.equal((await fhir(path)).meta.versionId,"2");
+        assert.equal((await fhir("QuestionnaireResponse?subject=" + path)).entry?.length || 0, 0);
+      }
+      await p.route("**/" + paths[1] + "/$transition", route => route.fulfill({status:503, json:{error:"Simulated network failure"}}), {times:1});
+      await button("Submit 2 changes").click();
+      await p.getByText("Simulated network failure").waitFor();
+      await button("Check changes").click();
+      await button("Submit 1 change").click();
+      await p.getByText(/2 saved .*0 pending/).waitFor();
+      for (const path of paths) {
+        assert.equal((await fhir(path)).meta.versionId,"3");
+        assert.equal((await fhir("QuestionnaireResponse?subject=" + path)).entry.length, 1);
+      }
+      console.log("Staged revision checks, withdrawal, partial completion and retry verified.");
+      return;
+    }
     await rows.first().focus();
     await p.keyboard.press("Enter");
     await p.locator(".iq-preview h1").waitFor();

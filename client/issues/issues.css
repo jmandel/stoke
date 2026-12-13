@@ -400,3 +400,7 @@
 .publication-counts b {font-variant-numeric:tabular-nums;font-size:17px}
 .publication-response {border-top:1px solid var(--line);padding:6px 0}
 .publication summary {color:var(--accent);cursor:pointer}
+.iq-form-sheet .iq-sheet-body>.iq-batch{flex:1;min-height:140px;overflow:auto;scrollbar-gutter:stable}
+.iq-batch section{padding:12px 6px;border-top:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
+.iq-batch details{margin-top:6px}
+.iq-batch summary{cursor:pointer;color:var(--accent)}

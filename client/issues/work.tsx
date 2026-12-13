@@ -73,8 +73,8 @@ function params(parts: any[]) {
   return { resourceType: "Parameters", parameter: parts };
 }
 const qrParam = (resource: QuestionnaireResponse) => ({ name: "questionnaireResponse", resource });
-async function transition(i: Issue, move: Transition, qr: QuestionnaireResponse) {
-  return write("POST", "Task/" + i.id + "/$transition", params([{ name: "transition", valueCode: move.code }, qrParam(qr)]), guard(i));
+async function transition(i: Issue, move: Transition, qr: QuestionnaireResponse, preview = false) {
+  return write("POST", "Task/" + i.id + (preview ? "/$validate-transition" : "/$transition"), params([{ name: "transition", valueCode: move.code }, qrParam(qr)]), guard(i));
 }
 
 // This is a preview of eligibility from the loaded Group. The server rechecks
@@ -98,6 +98,7 @@ function WorkflowForm({
   done,
   cancel,
   stage,
+  staged,
   creation,
   page,
   pageTitle,
@@ -111,6 +112,7 @@ function WorkflowForm({
   space: Space;
   done: (i: Issue) => void;
   cancel: () => void;
+  staged?: QuestionnaireResponse;
   stage?: (qr: QuestionnaireResponse) => void;
 }) {
   const me = useWorkspace((s) => s.me);
@@ -171,7 +173,7 @@ function WorkflowForm({
         key={path}
         questionnaire={value.q}
         externalType={!!creation}
-        response={value.qr}
+        response={staged && staged.questionnaire === value.qr.questionnaire ? staged : value.qr}
         previousResponse={value.previousResponse}
         context={{ issue: issue?.raw || draft, user: value.person, space: space.raw }}
         onCancel={cancel}
@@ -1318,82 +1320,117 @@ export function Bulk({ items, close, finish }: BulkProps) {
 function BatchTransition({ items, close, finish, move, tracker }: BulkProps & { move: Transition; tracker: Tracker }) {
   const d = useDirectory();
   const [step, set] = useState(0);
-  const [drafts, save] = useState<Record<string, QuestionnaireResponse>>({});
-  const [done, record] = useState<Record<string, string>>({}),
-    [failed, report] = useState<Record<string, string>>({});
-  const [busy, wait] = useState(false);
+  type Row = { draft?: QuestionnaireResponse; withdrawn?: boolean; checked?: string; error?: string; saved?: string };
+  const [rows, update] = useState<Record<string, Row>>({});
+  const [busy, wait] = useState<"checking" | "saving" | "">("");
   const current = items[step];
   const space = current && d.spaces.find((s) => s.id === current.space);
-  const completed = Object.keys(done).length;
-  async function commit() {
-    if (busy || !d.me) return;
-    wait(true);
-    for (const i of items) {
-      if (done[i.id]) continue;
-      if (d.me !== useWorkspace.getState().me) break;
-      try {
-        const result = await transition(i, move, drafts[i.id]);
-        record((prev) => ({ ...prev, [i.id]: "Saved · v" + result.meta.versionId }));
-      } catch (e: any) {
-        report((prev) => ({ ...prev, [i.id]: e.message }));
+  const completed = items.filter((i) => rows[i.id]?.saved).length;
+  const excluded = items.filter((i) => rows[i.id]?.withdrawn).length;
+  const pending = items.filter((i) => !rows[i.id]?.saved && !rows[i.id]?.withdrawn);
+  const checked = pending.every((i) => rows[i.id]?.checked);
+  const ready = pending.length > 0 && pending.every((i) => rows[i.id]?.draft);
+  function patch(id: string, change: Row) {
+    update((prev) => ({ ...prev, [id]: { ...prev[id], ...change } }));
+  }
+  function next(change: Row) {
+    patch(current.id, { ...change, error: undefined, checked: undefined });
+    const remaining = items.findIndex((i) => i !== current && !rows[i.id]?.draft && !rows[i.id]?.withdrawn);
+    set(remaining < 0 ? items.length : remaining);
+  }
+  async function run(preview: boolean) {
+    if (!ready || busy || !d.me || (!preview && !checked)) return;
+    wait(preview ? "checking" : "saving");
+    try {
+      for (const i of pending) {
+        if (d.me !== useWorkspace.getState().me) break;
+        patch(i.id, { checked: undefined, error: undefined });
+        try {
+          const result = await transition(i, move, rows[i.id].draft!, preview);
+          if (preview) {
+            if (result?.resourceType !== "OperationOutcome" || result.issue?.[0]?.severity !== "information")
+              throw Error("Could not confirm this change.");
+            patch(i.id, { checked: result.issue[0].diagnostics || "Ready" });
+          } else {
+            if (result?.id !== i.id || !result.meta?.versionId) throw Error("Check the issue history before retrying.");
+            patch(i.id, { saved: result.meta.versionId });
+          }
+        } catch (e: any) {
+          patch(i.id, { error: e.message });
+        }
       }
+    } finally {
+      wait("");
     }
-    wait(false);
   }
   function leave() {
-    if (!busy) {
-      if (completed) finish();
-      else close();
-    }
+    if (busy) return;
+    if (completed) finish();
+    else close();
   }
   return (
-    <Sheet
-      className="iq-form-sheet"
-      title={move.name + " · " + (current ? step + 1 + " of " + items.length : completed + " saved")}
-      close={leave}
-      width={620}
-    >
-      {current && space ? (
+    <Sheet className="iq-form-sheet" title={move.name + " · " + (current ? step + 1 + " of " + items.length : "Review")} close={leave} width={680}>
+      {current ? (
         <>
-          <p>
-            <b>{current.key}</b> · {current.summary}
-          </p>
-          <WorkflowForm
+          <div className="iq-line">
+            <b>{current.key}</b>
+            <small>v{current.versionId}</small>
+            <span />
+            <button className="button small" onClick={() => next({ withdrawn: true })}>Withdraw from batch</button>
+          </div>
+          <p>{current.summary}</p>
+          {space ? <WorkflowForm
             key={current.id}
             issue={current}
             tracker={tracker}
             space={space}
             move={move}
             done={() => {}}
-            cancel={leave}
-            stage={(qr) => {
-              save({ ...drafts, [current.id]: qr });
-              set(step + 1);
-            }}
-          />
+            cancel={rows[current.id]?.draft ? () => set(items.length) : leave}
+            staged={rows[current.id]?.draft}
+            stage={(draft) => next({ draft, withdrawn: false })}
+          /> : <p role="alert">Unknown space. Withdraw this issue or reload the selection.</p>}
         </>
-      ) : current ? (
-        <p role="alert">Unknown space. Clear selection and reload.</p>
       ) : (
         <>
-          <p>Each change is checked and saved separately against the selected revision. A retry skips confirmed changes.</p>
-          <div className="iq-list">
-            {items.map((i) => (
-              <details key={i.id}>
-                <summary>
-                  {i.key} · v{i.versionId} · {done[i.id] || failed[i.id] || "Ready"}
-                </summary>
-                <Answers response={drafts[i.id]} />
-              </details>
-            ))}
+          <p role="status">
+            {completed} saved · {excluded} withdrawn · {pending.length} pending
+            {busy === "checking" && " · Checking revisions, permissions and answers…"}
+          </p>
+          <p className="muted">Each issue saves separately. The server checks revisions and permissions again when you submit.</p>
+          <div className="iq-batch">
+            {items.map((i, n) => {
+              const row = rows[i.id];
+              return (
+                <section key={i.id}>
+                  <div className="iq-line">
+                    <b>{i.key}</b>
+                    <small>v{i.versionId}</small>
+                    <span />
+                    {row.saved ? (
+                      <Link to={"/browse/" + i.key + "?revision=Task/" + i.id + "/_history/" + row.saved} target="_blank">Saved · v{row.saved}</Link>
+                    ) : row.withdrawn ? (
+                      <button className="button quiet small" disabled={!!busy} onClick={() => set(n)}>Restore to batch</button>
+                    ) : (
+                      <>
+                        <button className="button quiet small" disabled={!!busy} onClick={() => set(n)}>Revise</button>
+                        <button className="button quiet small" disabled={!!busy} onClick={() => patch(i.id, { withdrawn: true, checked: undefined })}>Withdraw</button>
+                      </>
+                    )}
+                  </div>
+                  <div>{i.summary}</div>
+                  {row.withdrawn ? <small>Withdrawn · No change</small> : row.error ? <p role="alert">{row.error}</p>
+                    : row.checked ? <p>{row.checked}</p> : null}
+                  {row.draft && <details><summary>Review answers</summary><Answers response={row.draft} /></details>}
+                </section>
+              );
+            })}
           </div>
           <div className="iq-actions">
-            <button className="button quiet" disabled={busy} onClick={leave}>
-              {completed ? "Finish" : "Cancel"}
-            </button>
-            {completed < items.length && (
-              <button className="button primary" disabled={busy} onClick={commit}>
-                {busy ? "Saving…" : Object.keys(failed).length ? "Retry pending" : "Submit " + items.length + " changes"}
+            <button className="button quiet" disabled={!!busy} onClick={leave}>{completed ? "Finish" : "Cancel"}</button>
+            {!!pending.length && (
+              <button className="button primary" disabled={!!busy || !ready} onClick={() => run(!checked)}>
+                {busy === "saving" ? "Saving…" : busy ? "Checking…" : !checked ? "Check changes" : "Submit " + pending.length + (pending.length === 1 ? " change" : " changes")}
               </button>
             )}
           </div>
