@@ -3,6 +3,7 @@ import { formTarget } from "../agent/targets";
 import {
   reviewVisits,
   schedule,
+  scheduleIdOf,
   sessionsOf,
   visitResponse,
   visitsOf,
@@ -55,4 +56,14 @@ test("Agent handoff uses the specific group form and stable PUT method", () => {
   expect(prompt).toContain("If-Match");
   expect(prompt).not.toContain("POST http://localhost/fhir/QuestionnaireResponse");
   expect(target.scopes[0].value).toBe("form:" + q.url);
+});
+
+test("Only exact single-version WGM canonicals address a cached schedule", () => {
+  const canonical = q.url + "|1";
+  expect(scheduleIdOf(canonical)).toBe(q.id!);
+  for (const invalid of [
+    q.url!, q.url + "|2", canonical + "|1", "https://elsewhere.invalid/" + canonical,
+    ...["wgm-", "other", "wgm-" + "x".repeat(61), "wgm-one/../../Task", "wgm-x?test=1", "wgm-a%2Fb"]
+      .map(id => canonical.replace(q.id!, id)),
+  ]) expect(scheduleIdOf(invalid)).toBeUndefined();
 });

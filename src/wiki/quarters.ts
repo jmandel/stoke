@@ -4,6 +4,14 @@ import { spaceOf, withSpace, canonicalOf, type Questionnaire, type Questionnaire
 import { marks } from "./attendance";
 
 export const schedulePrefix = NS + "/Questionnaire/wgm-";
+// A WGM schedule always has one version and its canonical contains the complete resource ID.
+// Only this reserved namespace can be read by ID instead of searching a canonical across forms.
+const scheduleIdPattern = /^wgm-[A-Za-z0-9.-]{1,60}$/;
+export function scheduleIdOf(canonical: string): string | undefined {
+  if (!canonical.startsWith(schedulePrefix) || !canonical.endsWith("|1")) return;
+  const id = canonical.slice((NS + "/Questionnaire/").length, -2);
+  return scheduleIdPattern.test(id) ? id : undefined;
+}
 export const scheduleCode = { system: NS + "/CodeSystem/kind", code: "working-group-attendance" };
 const markSystem = NS + "/CodeSystem/attendance-mark";
 export type Session = { id: string; title: string };
@@ -43,7 +51,7 @@ export function schedule(id: string, space: string, title: string, sessions: Ses
 }
 export function sessionsOf(q: Questionnaire): Session[] {
   if (
-    !q.id?.match(/^wgm-[A-Za-z0-9.-]{1,60}$/) ||
+    !q.id?.match(scheduleIdPattern) ||
     q.url !== NS + "/Questionnaire/" + q.id ||
     q.version !== "1" ||
     !q.title?.trim() ||

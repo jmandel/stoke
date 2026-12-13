@@ -11,7 +11,7 @@ import {
   addInvolved, commentPeople, involvedOf, practitionerToUser, taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
 } from "./src/model";
 import { workflowServer } from "./src/workflow/server";
-import {schedulePrefix, sessionsOf, schedule, visitResponse, visitsOf} from "./src/wiki/quarters";
+import {schedulePrefix, scheduleIdOf, sessionsOf, schedule, visitResponse, visitsOf} from "./src/wiki/quarters";
 import { EXT_FORM, canonicalOf, spaceOf, isPublic, ownerOf, versionNumber } from "./src/forms/model";
 import { extractIssue, readMapping, typeFromAnswer } from "./src/forms/extract";
 import { requestDate, requestInput, completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
@@ -955,7 +955,9 @@ const RULES: Record<string, Rule> = {
         throw new Denied(403,"Use the attendee’s response for this group and event.");
       if (cur && !w.ifMatch) throw new Denied(428,"Supply the attendance version in If-Match.","required");
       const person=refId(r.subject?.reference,"Practitioner");
-      const form=await resolveForm(r.questionnaire);
+      // Schedule writes prime this exact cache entry. Every mark can reuse it without a canonical search.
+      const scheduleId=scheduleIdOf(r.questionnaire);
+      const form=scheduleId && await readCached("Questionnaire/"+scheduleId);
       if (!person || !/^[A-Za-z0-9.-]{1,64}$/.test(person) || r.subject.reference!=="Practitioner/"+person || !form || form.status!=="active" || canonicalOf(form)!==r.questionnaire || r.status!=="in-progress" ||
           !await readCached("Practitioner/"+person)) throw new Denied(422,"Choose a participant and active schedule version.","invalid");
       if (who!==person && ownerOf(form)!==who)
