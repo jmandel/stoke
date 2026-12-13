@@ -44,7 +44,7 @@ import { upgradeRoll } from "../src/port/attendance";
 import { refreshActionReports } from "../src/port/actionRefresh";
 import { archivedQuarters } from "../src/port/quarterPattern";
 import { archivedPoll } from "../src/port/polls";
-import { convertStorage, pageLevelGrade, portedPageMarkdown, summarizeNotes, votesFromView, shortcutsFromExport, GRADES, type Grade, type PortNote, type ConvertContext, type VoteResult } from "../src/port/confluence";
+import { convertStorage, templateProperties, pageLevelGrade, portedPageMarkdown, summarizeNotes, votesFromView, shortcutsFromExport, GRADES, type Grade, type PortNote, type ConvertContext, type VoteResult } from "../src/port/confluence";
 import { sniffImage, MAX_IMAGE_BYTES } from "../src/binary/model";
 
 // ---------- arguments ----------
@@ -288,6 +288,7 @@ const mirroredPeople = new Set((await searchAll("Practitioner?_count=1000&_eleme
 const jqlCtx = { trackers, filter: (id: string) => jiraFilters[id], user: (u: string) => { const id = `jira-${slug(u)}`; return mirroredPeople.has(id) ? id : undefined; } };
 console.log(`trackers ${trackers.map((t) => `${t.key}${t.source ? " (mirror)" : ""}`).join(", ") || "none"}; ${mirroredKeys.size} mirrored issue keys; ${Object.keys(jiraFilters).length} saved Jira filters`);
 
+const templateIds = new Map(spaceKeys.map(space => [space, new Set(cTemplates.filter(t => t.space===space).map(({t})=>String(t.templateId)))]));
 function contextFor(p: any, template = false): ConvertContext {
   return {
     issueKey: (k) => mirroredKeys.has(k),
@@ -297,6 +298,7 @@ function contextFor(p: any, template = false): ConvertContext {
       const cols = jqlColumns(columns, trackers);
       return { query: t.query, order: t.order, show: cols.show, dropped: [...t.dropped, ...cols.dropped.map((c) => `column ${c}`)] };
     },
+    templateIds: templateIds.get(p.space?.key),
     pageId: p.id, spaceKey: p.space?.key, title: p.title, template,
     // [[Title]] when that reaches the page (its own space, or a title no other ported page has), else a plain link (pagePath).
     page: (r) => { const hit = byTitle.get(`${r.spaceKey ?? p.space.key}|${r.title}`); return hit && reaches(hit, p) ? hit.title : undefined; },
@@ -372,7 +374,7 @@ for (const { space, t } of cTemplates) {
   const body = t.body?.storage?.value ?? "";
   const ctx = contextFor({ id: `tpl-${t.templateId}`, title: t.name, space: { key: space } }, true);
   const out = convertStorage(body, ctx);
-  const props = out.properties;
+  const props = templateProperties(out.properties, t.labels ?? []);
   const md = [`<!-- Ported from the Confluence template "${t.name.replace(/--/g, "–")}" (${t.templateId}) in ${space}${t.originalTemplate?.moduleKey ? `, from the blueprint ${t.originalTemplate.moduleKey}` : ""}. -->`, out.markdown.trim(), props.length ? "## Properties" : "", props.map((x) => `- ${x.key}: ${x.value}`).join("\n")].filter(Boolean).join("\n\n") + "\n";
   const grade = pageLevelGrade(out.notes);
   templateReports.push({ id: t.templateId, name: t.name, space, grade, notes: out.notes });

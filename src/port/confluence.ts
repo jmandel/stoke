@@ -6,6 +6,8 @@
 // Parsing: htmlparser2 in XML mode (storage is XHTML: namespaced tags, self-closing elements,
 // CDATA bodies), with HTML entities (&nbsp;, &rsquo;, …) decoded by `entities` afterwards, since
 // XML mode decodes only the five XML ones.
+import { creationMarkdown, creationPath } from "../wiki/creation";
+import { igIndex, igTemplate } from "../wiki/igProposal";
 import { tableContext } from "../wiki/table";
 import { parseDocument } from "htmlparser2";
 import type { ChildNode, Element } from "domhandler";
@@ -21,6 +23,8 @@ export interface PageRef { title: string; spaceKey?: string }
 export interface ConvertContext {
   /** The Confluence page being converted (for relative references). */
   pageId?: string; spaceKey?: string; title?: string;
+  /** Confluence template IDs actually imported in the page's own space. */
+  templateIds?: ReadonlySet<string>;
   /** The Stoke title of an imported page, or undefined if the page is not imported. */
   page?: (ref: PageRef) => string | undefined;
   /** The Stoke title of an imported page by Confluence page id. */
@@ -138,6 +142,7 @@ function isInlineMacro(m: Element) {
 }
 
 export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Converted {
+  const creations = new Set<string>();
   const doc = parseDocument(xhtml, { xmlMode: true, recognizeCDATA: true, recognizeSelfClosing: true, decodeEntities: false });
   const notes: PortNote[] = [];
   const note = (what: string, grade: Grade, detail?: string) => notes.push({ what, grade, ...(detail ? { detail } : {}) });
@@ -748,7 +753,30 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
         note("macro:vote", "lossy", "options kept; votes and voters are stored by the plugin");
         return [`**Vote${title ? `: ${escapeText(title)}` : ""}**${opts.length ? ` (options: ${opts.map((o) => escapeText(o)).join(" · ")})` : ""}`];
       }
-      case "create-from-template": case "create-page": case "createpage": note(`macro:${name}`, "dropped", "New page offers the space's templates"); return [];
+      case "create-from-template": {
+        const id = param(m,"templateId");
+        const key = ctx.spaceKey && ctx.space?.(ctx.spaceKey);
+        if (ctx.template || !key || !ctx.pageId || !/^\d+$/.test(ctx.pageId) || !id || !/^\d+$/.test(id) || !ctx.templateIds?.has(id)
+            || [...params(m).keys()].some(k => !["templateId","templateName","title","buttonLabel","createButtonLabel"].includes(k))) {
+          note("macro:create-from-template", "lossy", "no matching local template and parent");
+          return [];
+        }
+        const parent = "cf-" + ctx.pageId, template = "cf-tpl-" + id;
+        if (key === "FHIR" && ((parent === igIndex && template === igTemplate) || (parent === "cf-498537691" && id === "92930070"))) {
+          note("macro:create-from-template", "exact", "directory provides creation");
+          return [];
+        }
+        const creation = {space:key, parent, template, title};
+        const path = creationPath(creation);
+        if (creations.has(path)) {
+          note("macro:create-from-template", "approximate", "same creation offered earlier on this page");
+          return [];
+        }
+        creations.add(path);
+        note("macro:create-from-template", "exact");
+        return [creationMarkdown(param(m, "buttonLabel") || param(m, "createButtonLabel") || "Create from template", creation)];
+      }
+      case "create-page": case "createpage": note(`macro:${name}`, "dropped", "New page offers the space's templates"); return [];
       case "html": case "html-bobswift": case "html-include": case "iframe": case "widget": case "widget-connector": case "gadget": case "style": case "css": {
         const url = param(m, "url") ?? param(m, "src");
         if (!url && /^\s*(<style[\s\S]*?<\/style>\s*)+$/i.test(plainBody(m))) { note(`macro:${name}`, "approximate", "CSS only (styling dropped)"); return []; }
@@ -1014,6 +1042,20 @@ export const STATE_LABELS: { re: RegExp; key: string; value: (m: RegExpExecArray
   { re: /^fhir-ig-proposal-(pending|approved|retracted|withdrawn|rejected)$/, key: "Status", value: (m) => m[1][0].toUpperCase() + m[1].slice(1) },
   { re: /^(approved|pending|draft|final|retired|superseded|withdrawn|in-progress|complete|completed)$/, key: "Status", value: (m) => m[1][0].toUpperCase() + m[1].slice(1).replace(/-/g, " ") },
 ];
+// Apply the same label convention to a template and its eventual child pages.
+// Keep explicit fields from a details table, and merge a pre-existing Labels row.
+export function templateProperties(fields: Converted["properties"], labels: {prefix?:string;name:string}[]) {
+  const props = fields.map(p => ({...p}));
+  const { properties, rest } = labelsToProperties(labels.filter(l=>l.prefix==="global").map(l=>l.name));
+  for (const p of properties) if (!props.some(x=>x.key.toLowerCase()===p.key.toLowerCase())) props.push(p);
+  if (rest.length) {
+    const prior = props.find(p=>p.key.toLowerCase()==="labels");
+    if (prior) prior.value = [...new Set([...prior.value.split(",").map(s=>s.trim()).filter(Boolean), ...rest])].join(", ");
+    else props.push({key:"Labels",value:rest.join(", ")});
+  }
+  return props;
+}
+
 /** Split labels into state properties and the rest. Two state labels for one key are both kept, joined, and flagged. */
 export function labelsToProperties(labels: string[]): { properties: { key: string; value: string }[]; rest: string[]; conflicts: string[] } {
   const props = new Map<string, string[]>();
@@ -1028,7 +1070,7 @@ export function labelsToProperties(labels: string[]): { properties: { key: strin
 }
 
 /** Navigation and chrome Stoke provides itself: dropping these loses no content, so they don't make a page lossy. */
-export const BENIGN_DROPS = new Set(["macro:create-from-template", "macro:pagetreesearch", "macro:livesearch", "macro:contributors", "macro:contributors-summary", "macro:page-info", "macro:listlabels", "macro:popular-labels", "macro:anchor", "macro:change-history", "macro:search", "macro:recently-used-labels", "macro:related-labels", "macro:space-details", "macro:index"]);
+export const BENIGN_DROPS = new Set(["macro:pagetreesearch", "macro:livesearch", "macro:contributors", "macro:contributors-summary", "macro:page-info", "macro:listlabels", "macro:popular-labels", "macro:anchor", "macro:change-history", "macro:search", "macro:recently-used-labels", "macro:related-labels", "macro:space-details", "macro:index"]);
 /** A page's grade for the report: a benign drop counts as approximate, any other drop as lossy. */
 export const pageLevelGrade = (notes: PortNote[]) => pageGrade(notes.map((n) => (n.grade === "dropped" && BENIGN_DROPS.has(n.what) ? { ...n, grade: "approximate" as Grade } : n.grade === "dropped" ? { ...n, grade: "lossy" as Grade } : n)));
 /** The notes that are not exact, counted: "macro:jira ×19 (approximate); …". */

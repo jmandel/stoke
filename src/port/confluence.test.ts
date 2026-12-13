@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { recoverFieldTable, convertStorage, labelsToProperties, pageGrade, cleanKey, votesFromView, shortcutsFromExport, type ConvertContext } from "./confluence";
+import { recoverFieldTable, convertStorage, templateProperties, labelsToProperties, pageGrade, cleanKey, votesFromView, shortcutsFromExport, type ConvertContext } from "./confluence";
 import { markdownToSections } from "../wiki/model";
 import { propLines } from "../blocks/properties";
 import { embedsOf, transclusionsOf, pageLinksOf, mentionsOf } from "../blocks/model";
@@ -389,5 +389,36 @@ describe("task report scope", () => {
       expect(text).toContain("Action report unavailable");
       expect(embedsOf(text)).toEqual([]);
     }
+  });
+});
+
+describe("template creation",()=>{
+  const local={...ctx,templateIds:new Set(["22","92930070","67272751"])};
+  const shortcut=macro("create-from-template",{templateId:"22",buttonLabel:"Prepare minutes",title:"@currentDate @spaceKey"});
+  test("offer a local creation link in context without duplicating an identical target",()=>{
+    const text=md(shortcut+"<p>Directory</p>"+shortcut,local);
+    expect(text).toBe("[Prepare minutes](/pages/new?space=FHIRI&parent=cf-1&template=cf-tpl-22&title=%40currentDate+%40spaceKey)\n\nDirectory");
+  });
+  test("a blueprint, missing template, unknown destination or macro on a template never invents a child",()=>{
+    for(const c of [ctx,{...local,template:true},{...local,spaceKey:"ELSEWHERE"}]){
+      expect(md(shortcut,c)).toBe("");
+      expect(notes(shortcut,c)[0].grade).toBe("lossy");
+    }
+    for(const params of [{blueprintModuleCompleteKey:"decisions-blueprint"},{templateId:"22",parentId:"5"}] as Record<string,string>[])
+      expect(md(macro("create-from-template",params),local)).toBe("");
+  });
+  test("do not offer the app's two existing shortcuts a second time",()=>{
+    for(const [pageId,templateId] of [["66928708","67272751"],["498537691","92930070"]]){
+      const source=macro("create-from-template",{templateId});
+      const page={...local,pageId,spaceKey:"FHIR",space:()=> "FHIR"};
+      expect(md(source,page)).toBe("");
+      expect(notes(source,page)[0].grade).toBe("exact");
+    }
+  });
+  test("bring global labels into a supplied template alongside existing fields",()=>{
+    const properties=[{key:"Labels",value:"existing"},{key:"Status",value:"Draft"}];
+    expect(templateProperties(properties,["existing","another","approved"].map(name=>({prefix:"global",name})).concat({prefix:"personal",name:"private"}))).toEqual([{key:"Labels",value:"existing, another"},properties[1]]);
+    expect(properties[0].value).toBe("existing");
+    expect(templateProperties([],["fhir-ig-proposal-pending","fhir-ig-proposal"].map(name=>({prefix:"global",name})))).toEqual([{key:"Status",value:"Pending"},{key:"Labels",value:"fhir-ig-proposal"}]);
   });
 });
