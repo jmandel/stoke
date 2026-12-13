@@ -1,9 +1,10 @@
+import {simulationHost, simulationNotice} from "../src/simulation";
 import {Find} from "./Find";
 import {Avatar,avatarInitials} from "./Avatar";
 import Forms from "./forms/Forms";
 import React,{useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
-import {Plus,PanelLeft,Search,Menu,Inbox,SquareTerminal,UserRound,X,Check,Ellipsis,CircleAlert} from "lucide-react";
+import {FlaskConical,Plus,PanelLeft,Search,Menu,Inbox,SquareTerminal,UserRound,X,Check,Ellipsis,CircleAlert} from "lucide-react";
 import {Link,useChrome,useWorkspace,layer,identify,go,notify} from "./workspace";
 import {SpaceTree,SpaceLanding,Spaces} from "./Spaces";
 import {Home,useTrail} from "./Home";
@@ -14,6 +15,30 @@ import Wiki from "./wiki/Wiki";
 import {WorkInbox} from "./WorkInbox";
 import Reviews from "./process/Reviews";
 import logo from "../src/logo.svg";
+
+const publicSimulation = location.hostname === simulationHost;
+
+function PublicHeader(){
+  const header = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(()=>{
+    // The notice can wrap after fonts load, during zoom or on rotation.
+    // Keep every sticky rail, popover and editor on the same boundary.
+    const element = header.current!;
+    const root = document.documentElement.style;
+    const measure = () => root.setProperty("--topbar", element.getBoundingClientRect().height + "px");
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => { observer.disconnect(); root.removeProperty("--topbar"); };
+  },[]);
+  return <div className="public-header" ref={header}>
+    <div role="note" className="simulation-notice">
+      <FlaskConical size={15} aria-hidden="true"/>
+      <span><strong>Simulation</strong> {simulationNotice}</span>
+    </div>
+    <Masthead/>
+  </div>;
+}
 
 function Masthead(){
   const path=useWorkspace(s=>s.path), user=useWorkspace(s=>s.users.get(s.me));
@@ -27,7 +52,7 @@ function Masthead(){
     <QuickFind/>
     <button className="create-trigger" aria-label="Create" onClick={()=>layer("create")}><Plus size={17}/><span>Create</span></button>
     <div className="utilities">
-      <span className="demo" title="Local sandbox · all changes stay here">Demo</span>
+      {!publicSimulation&&<span className="demo" title="Local sandbox · all changes stay here">Demo</span>}
       <Link to="/agents" title="Agent access" aria-label="Agent access"><SquareTerminal size={18}/></Link>
       <button className="person-trigger" onClick={()=>layer(user?"profile":"account")} aria-label={user?initials+" · "+user.name+" · Account":"Choose account"}>
         {user?<Avatar user={user}/>:<><UserRound size={16}/><span>Choose account</span></>}
@@ -70,7 +95,7 @@ function App(){
     :path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
     :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/inbox"?<WorkInbox key={me} me={me}/>:path==="/reviews"?<Reviews key={me}/>:<Auxiliary key={path+me}/>;
   return <>
-    <Masthead/>
+    {publicSimulation?<PublicHeader/>:<Masthead/>}
     <div className="surface">
       {hasRail&&<aside className={"rail"+(collapsed?" mini":"")} style={{width:collapsed?40:width}}>
         <button className="icon-button collapse" aria-label={collapsed?"Show page tree":"Hide page tree"} title="Toggle page tree  [" onClick={toggle}><PanelLeft size={16}/></button>

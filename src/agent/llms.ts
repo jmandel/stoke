@@ -1,3 +1,4 @@
+import {simulationHost, simulationNotice} from "../simulation";
 import {rosterGuide} from "../wiki/membership";
 import {quarterGuide} from "../wiki/quarters";
 // /llms.txt and /llms-full.txt: what an LLM agent needs to read and write Stoke.
@@ -117,10 +118,14 @@ function queryExamples(): string {
   }).join("\n");
 }
 
+function demoNotice(ctx: LlmsContext) {
+  return new URL(ctx.publicUrl).hostname === simulationHost ? `> **Simulation.** ${simulationNotice} Never post confidential information.\n\n` : "";
+}
+
 function header(ctx: LlmsContext) {
   return `# Stoke
 
-> A workspace that lives in FHIR: issues, comments, forms, wiki pages and Connectathon tracks, whose only datastore is a plain HAPI FHIR R4 server. Every screen is FHIR REST calls through a small proxy at ${ctx.publicUrl}/fhir.`;
+${demoNotice(ctx)}> A workspace that lives in FHIR: issues, comments, forms, wiki pages and Connectathon tracks, whose only datastore is a plain HAPI FHIR R4 server. Every screen is FHIR REST calls through a small proxy at ${ctx.publicUrl}/fhir.`;
 }
 
 export async function llmsShort(ctx: LlmsContext): Promise<string> {
@@ -396,7 +401,7 @@ curl -s -H 'Accept: application/fhir+json' '${f}/Provenance?target=Task/<id>&_in
   };
   if (only) {
     const s = sections[only as LlmsSection];
-    return s == null ? `No section "${only}". Sections: ${Object.keys(LLMS_SECTIONS).join(", ")}\n` : `# Stoke guide: ${LLMS_SECTIONS[only as LlmsSection]}\n\n${s}\n\nFull guide: ${o}/llms-full.txt\n`;
+    return s == null ? `No section "${only}". Sections: ${Object.keys(LLMS_SECTIONS).join(", ")}\n` : `# Stoke guide: ${LLMS_SECTIONS[only as LlmsSection]}\n\n${demoNotice(ctx)}${s}\n\nFull guide: ${o}/llms-full.txt\n`;
   }
   return `${header(ctx)}
 

@@ -1,3 +1,4 @@
+import {simulationHost, simulationNotice} from "../src/simulation";
 import {findPath} from "./discovery";
 import {archiveRoot} from "../src/wiki/archive";
 import {Avatar} from "./Avatar";
@@ -167,7 +168,7 @@ export function Palette(){
   }}>
     <div className="palette-content">
       <header><h2>{title}</h2><button className="icon-button push" aria-label="Close" onClick={dismiss}><X size={17}/></button></header>
-      {mode==="account"&&<p className="muted">Simulate a participant here. Changes stay in this local demo.</p>}
+      {mode==="account"&&<p className="muted">{location.hostname === simulationHost ? simulationNotice : "Simulate a participant here. Changes stay in this local demo."}</p>}
       {isSearch&&<div className="find-field"><Search size={16}/><input autoFocus spellCheck={false} type="search" role="combobox" aria-label={title} aria-expanded="true" aria-autocomplete="list" aria-controls="palette-list" aria-activedescendant={entries[at]?"palette-"+at:undefined} placeholder={"Search by name"} value={q} onChange={e=>{type(e.target.value);point(0)}}/></div>}
       <div className="palette-list">
       <div className="palette-choices" id="palette-list" role={isSearch?"listbox":undefined} aria-label={isSearch?title:undefined}>

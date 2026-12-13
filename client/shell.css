@@ -1,4 +1,11 @@
-.masthead{position:sticky;top:0;z-index:60;background:var(--navy);color:#ecf0fa;display:flex;align-items:center;gap:13px;height:var(--topbar);padding:0 22px;font-size:13px;box-shadow:0 1px 0 #0e162425}
+.public-header{position:sticky;top:0;z-index:60}
+.public-header>.masthead{position:relative}
+.simulation-notice{display:flex;justify-content:center;align-items:baseline;gap:6px;padding:6px 14px;background:#ffebce;color:#5b3412;font-size:12px;line-height:1.45}
+.simulation-notice svg{align-self:flex-start;margin-top:1px}
+.simulation-notice strong{font-weight:720;margin-right:5px}
+:root[data-theme=dark] .simulation-notice{background:#49301e;color:#ffe4c0}
+@media(max-width:580px){.simulation-notice{padding:5px 10px;text-wrap:pretty}}
+.masthead{position:sticky;top:0;z-index:60;background:var(--navy);color:#ecf0fa;display:flex;align-items:center;gap:13px;height:var(--nav-height);padding:0 22px;font-size:13px;box-shadow:0 1px 0 #0e162425}
 .masthead a{color:inherit;text-decoration:none}
 .masthead :focus-visible{outline-color:#ccd3ff}
 .wordmark{display:flex;align-items:center;gap:5px;font-weight:730;font-size:22px;color:white;letter-spacing:-.055em;margin-right:12px}
