@@ -59,7 +59,8 @@ code,pre,kbd,.mono{font-family:var(--mono);letter-spacing:-.018em}
 .palette{margin:10vh auto 0;padding:0;max-height:80dvh}
 .palette-content{padding:15px;display:grid;gap:12px}
 .palette header{display:flex;align-items:center;padding-left:6px}
-.palette-list{max-height:52dvh;overflow:auto;display:grid;gap:2px}
+.palette-list{max-height:52dvh;overflow:auto}
+.palette-choices{display:grid;gap:2px}
 .palette-option{padding:10px;justify-content:start;text-align:left;font-size:13px;gap:12px;border-radius:6px}
 .palette-option svg{width:17px;height:17px;color:var(--muted)}
 .palette-option small{margin-left:auto;font:11px var(--mono);white-space:nowrap}

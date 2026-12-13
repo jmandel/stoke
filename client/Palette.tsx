@@ -169,7 +169,8 @@ export function Palette(){
       <header><h2>{title}</h2><button className="icon-button push" aria-label="Close" onClick={dismiss}><X size={17}/></button></header>
       {mode==="account"&&<p className="muted">Simulate a participant here. Changes stay in this local demo.</p>}
       {isSearch&&<div className="find-field"><Search size={16}/><input autoFocus spellCheck={false} type="search" role="combobox" aria-label={title} aria-expanded="true" aria-autocomplete="list" aria-controls="palette-list" aria-activedescendant={entries[at]?"palette-"+at:undefined} placeholder={"Search by name"} value={q} onChange={e=>{type(e.target.value);point(0)}}/></div>}
-      <div className="palette-list" id="palette-list" role={isSearch?"listbox":undefined} aria-label={isSearch?title:undefined}>
+      <div className="palette-list">
+      <div className="palette-choices" id="palette-list" role={isSearch?"listbox":undefined} aria-label={isSearch?title:undefined}>
         {entries.map((x,i)=><button key={i} className="palette-option" id={"palette-"+i}
           role={isSearch?"option":undefined} aria-selected={isSearch?at===i:undefined} tabIndex={isSearch?-1:0}
           data-active={isSearch&&at===i} onFocus={()=>point(i)} onMouseDown={e=>{if(isSearch)e.preventDefault()}}
@@ -177,6 +178,7 @@ export function Palette(){
         {x.icon||icon}<span>{x.title}</span><small>{x.detail}</small></button>)}
       </div>
       {!entries.length&&<p role="status" className="muted">No matches</p>}
+      </div>
       {mode==="navigation"&&s&&<SpaceTree space={s}/>}
     </div>
   </dialog>
