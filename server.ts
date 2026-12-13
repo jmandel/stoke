@@ -29,6 +29,7 @@ import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, is
 import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
 import {scanAll} from "./src/scan";
+import { searchConcurrency } from "./src/searchConcurrency";
 import { taskSearchWithTotal } from "./src/readCacheTotals";
 import { cacheWrites, depsOf, readCache, type CacheWrite } from "./src/readCache";
 import { localPath } from "./src/localPath";
@@ -71,6 +72,7 @@ const SECRET = process.env.SESSION_SECRET ?? randomBytes(32).toString("hex");
 const githubEnabled = Boolean(GH_ID && GH_SECRET);
 /** GET /fhir answers, kept until a write could change them (src/readCache.ts). READ_CACHE_MB=0 turns it off. */
 const cache = readCache({ maxBytes: Number(process.env.READ_CACHE_MB ?? 64) * 2 ** 20, warm: process.env.READ_CACHE_WARM !== "0" });
+const runSearch = searchConcurrency();
 const cacheOn = process.env.READ_CACHE_MB !== "0";
 
 
@@ -2096,8 +2098,8 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     const key = scope + path;
     const bypass = /no-store/i.test(req.headers.get("cache-control") ?? "");
     const { value, how } = await cache.get(key, deps, async () => {
-      const res = await taskSearchWithTotal(cache, path, scope, bypass,
-        (p) => searchFromHapi(p, headers), (p) => fromHapi(p, headers), searchStats);
+      const res = await runSearch(path, () => taskSearchWithTotal(cache, path, scope, bypass,
+        (p) => searchFromHapi(p, headers), (p) => fromHapi(p, headers), searchStats));
       // Raw bytes (see fromHapi) pass through once, never kept.
       if (res.headers.get("content-type") === "application/octet-stream") return { status: res.status, headers: [...res.headers], body: "", raw: await res.arrayBuffer() };
       const text = await res.text();
