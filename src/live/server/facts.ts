@@ -62,8 +62,14 @@ export function factsBuilder(read: Read) {
           if (cur.partOf?.[0]?.reference) x.about.push(cur.partOf[0].reference);
           break;
         }
+        case "DocumentReference":
         case "Communication": {
-          const about = cur.partOf?.[0]?.reference as string | undefined;
+          // The upload is complete when the attachment points to its parent.
+          // Use the same route on removal, with the previous resource above.
+          const about: string | undefined = type === "DocumentReference"
+            ? cur.context?.related?.[0]?.reference
+            : cur.partOf?.[0]?.reference;
+          if (type === "DocumentReference" && !/^(Task|Composition)\/[a-zA-Z0-9.-]+$/.test(about ?? "")) break;
           if (about) {
             x.about.push(about);
             const [t, tid] = about.split("/");
@@ -76,7 +82,7 @@ export function factsBuilder(read: Read) {
               }
             }
           }
-          x.mentioned = (cur.recipient || []).map((p: any) => p.reference?.replace("Practitioner/", "")).filter(Boolean);
+          if (type === "Communication") x.mentioned = (cur.recipient || []).map((p: any) => p.reference?.replace("Practitioner/", "")).filter(Boolean);
           break;
         }
         case "Basic": {
@@ -138,6 +144,7 @@ export function kindOf(type: string, r: any): Kind {
   switch (type) {
     case "Task": return "issue";
     case "Communication": return "comment";
+    case "DocumentReference": return "attachment";
     case "Group": return "space";
     case "Questionnaire": return "form";
     case "QuestionnaireResponse": return "response";

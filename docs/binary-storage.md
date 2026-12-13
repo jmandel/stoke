@@ -4,6 +4,12 @@ The starter image in deploy/docker-compose.yml pins v9.0.0-1 by digest. It serve
 
 Clients still read /fhir/Binary/{id}. The proxy checks uploads and serves inert downloads. Page and issue files use DocumentReference.context.related and content.attachment.url. Inline images use Binary URLs directly. HAPI can find documents through a page with `DocumentReference?related:Composition.title=BinaryLabMinutes`. The chain follows the related reference. The file URL itself is a URL, so it does not provide a FHIR reference chain into Binary.
 
+## Transaction responses
+
+The proxy commits each Binary and its Provenance together. HAPI defers writing new bytes to its precommit hook. Asking for a representation inside that transaction can trigger HAPI-1330 when the response tries to read the object too early. The proxy requests a minimal response for Binary creation and returns the assigned ID and version from the transaction location with the validated content type and security context. Read the Binary after commit to retrieve bytes.
+
+Attachment lists update when a DocumentReference appears or disappears. The subscription uses its related Task or Composition. Uploading an unlinked Binary alone leaves the list unchanged. The [weekly editor rehearsal](editor-recovery.md#rehearse-a-full-working-group-week) checks this path through the proxy.
+
 ## Operations
 
 - Keep the same Compose project and include the storage overlay on every subsequent start. Back up pgdata and binary-data together with writes stopped. Restore them together. Preserve the matching Lucene volume or rebuild the index. An earlier PostgreSQL-only backup cannot restore new external objects.

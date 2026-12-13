@@ -58,6 +58,20 @@ describe("topics", () => {
     // A name that Object.prototype also has is just a name (not an inherited value).
     expect(parseFilters(["constructor=x", "tostring=y"])).toEqual({ constructor: ["x"], tostring: ["y"] } as any);
   });
+  test("page and issue subscribers see an attachment arrive and leave", async () => {
+    const facts = factsBuilder(async () => undefined);
+    for (const reference of ["Composition/wgm", "Task/fhir"]) {
+      const file = { context: { related: [{ reference }] } };
+      for (const action of ["create", "delete"] as const) {
+        const x = await facts.build("DocumentReference", "doc", "1", action,
+          action === "create" ? file : undefined, action === "delete" ? file : undefined);
+        expect(x.kind).toBe("attachment");
+        expect(filtersAccept({ focus: [reference] }, x)).toBe(true);
+        expect(filtersAccept({ focus: ["Composition/elsewhere"] }, x)).toBe(false);
+        expect(triggers("comment-posted", x)).toBe(false);
+      }
+    }
+  });
   test("triggers and filters", () => {
     const done = facts({ issueType: "decision", column: "done", prevColumn: "review", space: "SIA" });
     expect(triggers("decision-decided", done)).toBe(true);
