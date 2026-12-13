@@ -89,9 +89,24 @@ function usePage(q: string, start: number, count: number, held = false, accurate
   // Holding a selection delays live refreshes. Clearing it does not re-fetch
   // an identical page unless an update arrived while it was frozen.
   const fetched = useRef("");
-  const signature = JSON.stringify([q, start, count, me, revision, fresh, accurate]);
+  // Stepping off the edge of the preview needs the adjacent page to get
+  // its first/last key. Hand that same response to the list exactly once.
+  // A new query, identity, live notification or revision invalidates it.
+  const incoming = useRef<{signature:string; page:Page} | null>(null);
+  const signatureAt = (offset:number) => JSON.stringify([q, offset, count, me, revision, fresh, accurate]);
+  const signature = signatureAt(start);
+  const adjacent = incoming.current?.signature === signature ? incoming.current.page : undefined;
+  const adopt = (offset:number, page:Page) => { incoming.current = {signature:signatureAt(offset),page}; };
   const token = held ? null : signature;
   useEffect(() => {
+    incoming.current = null;
+    if (adjacent && !loading) {
+      fetched.current = signature;
+      set(adjacent);
+      fail("");
+      wait(false);
+      return;
+    }
     if (loading || held || token === fetched.current) {
       if (!held && token === fetched.current) fail("");
       if (held || fetched.current === token) wait(false);
@@ -118,7 +133,7 @@ function usePage(q: string, start: number, count: number, held = false, accurate
       });
     return () => ctl.abort();
   }, [token, loading, trackers]);
-  return { data, error, busy };
+  return { data:adjacent ?? data, error, busy, adopt };
 }
 export function IssueRows({ query, space, columns, limit = 8 }: { query: string; space?: string; columns?: string[]; limit?: number }) {
   const directory = useDirectory();
@@ -268,13 +283,13 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
   const [exporting, exportingNow] = useState(false);
   const active = params.get("selectedIssue");
   const saved = useSaved();
-  const savedOrder = [...saved].sort(
+  const savedOrder = useMemo(() => [...saved].sort(
     (a, b) => Number(pins.includes("filter:" + b.id)) - Number(pins.includes("filter:" + a.id)) || a.title.localeCompare(b.title),
-  );
+  ), [saved, pins]);
   const stable = useRef("");
   const accurate = params.get("total")==="accurate";
   const signature = JSON.stringify([q, offset, accurate]);
-  const { data, busy, error } = usePage(q, offset, limit, !!selected.length || (!!active && stable.current === signature), accurate);
+  const { data, busy, error, adopt } = usePage(q, offset, limit, !!selected.length || (!!active && stable.current === signature), accurate);
   useEffect(() => {
     if (!busy && !error && data) stable.current = signature;
   }, [busy, error, data]);
@@ -338,6 +353,11 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
     change({ selectedIssue: key }, !!active);
     history.replaceState({ ...history.state, issueList: source }, "");
   };
+  const crossing = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    crossing.current?.abort();
+    crossing.current = null;
+  }, [d.href]);
   const step = async (delta: number) => {
     if (!data || index < 0 || busy) return;
     const relative = index + delta;
@@ -349,14 +369,19 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
     if (absolute < 0 || absolute >= max || selected.length) return;
     // Locate the adjacent issue using the same stable page order as the table.
     const nextOffset = Math.floor(absolute / limit) * limit;
+    if (crossing.current) return;
+    const request = crossing.current = new AbortController();
     try {
-      const next = await fetchPage(data.c, nextOffset, limit);
-      if (d.href !== useWorkspace.getState().href) return;
+      const next = await fetchPage(data.c, nextOffset, limit, request.signal);
+      if (request.signal.aborted || d.href !== useWorkspace.getState().href) return;
       const nextIssue = next.rows[absolute - nextOffset];
       if (!nextIssue) throw Error("Results changed. Refresh the list to continue.");
+      adopt(nextOffset, next);
       change({ offset: String(nextOffset), selectedIssue: nextIssue.key }, true);
     } catch (e: any) {
-      notify(e.message, "error");
+      if (!request.signal.aborted) notify(e.message, "error");
+    } finally {
+      if (crossing.current === request) crossing.current = null;
     }
   };
   useEffect(() => {
@@ -421,8 +446,8 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
         e.ctrlKey ||
         e.metaKey ||
         panel ||
-        document.querySelector("dialog[open], .modal-backdrop, [aria-modal=true]") ||
-        (e.target as Element)?.closest("input,textarea,select,[contenteditable]")
+        (e.target as Element)?.closest("input,textarea,select,[contenteditable]") ||
+        document.querySelector("dialog[open], .modal-backdrop, [aria-modal=true]")
       )
         return;
       if (active) {

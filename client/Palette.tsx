@@ -8,7 +8,7 @@ import React,{useEffect,useState,useRef} from "react";
 import {Search,Plus,ArrowUpRight,ArrowRight,ArrowLeft,LogOut,FilePenLine,ClipboardCheck,ChevronRight,X,SquareTerminal,UserRound,Settings2,BookOpen,KeyRound,Layers,CalendarDays,FileText,ListChecks,HelpCircle,Moon,Sun} from "lucide-react";
 import {useChrome,useWorkspace,go,layer,selectUser,dismiss,identify,Link} from "./workspace";
 import {read} from "./api";
-import {taskToIssue} from "../src/model";
+import {taskToIssue,type User} from "../src/model";
 import {SpaceMark} from "./SpaceMark";
 import {rankMatches,type Match} from "./rank";
 import {currentOutline} from "./tree";
@@ -16,6 +16,19 @@ import {SpaceTree} from "./Spaces";
 type Entry=Match&{title:string;detail?:string;icon?:React.ReactNode;to?:string;run?:()=>void;external?:string};
 const icon=<ArrowUpRight size={16}/>;
 const item=(title:string,to:string,detail?:string,icon?:React.ReactNode)=>({title,to,detail,icon});
+// A directory is replaced wholesale when the workspace reloads. Share the
+// searchable strings across keystrokes and both account and navigation search.
+function indexPeople(users:Map<string,User>){
+  return [...users.values()].map(person=>({person,text:(person.name+" "+person.id+" "+(person.login||"")).toLowerCase()}));
+}
+const indexes=new WeakMap<Map<string,User>,ReturnType<typeof indexPeople>>();
+function directory(users:Map<string,User>){
+  const prior=indexes.get(users);
+  if(prior)return prior;
+  const index=indexPeople(users);
+  indexes.set(users,index);
+  return index;
+}
 async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,immediate:boolean,failed:Set<string>):Promise<Entry[]>{
   const {spaces,users,trackers,me,activeSpace,path}=useWorkspace.getState();
   const here=activeSpace||path.match(/^\/s\/([^/]+)/)?.[1];
@@ -44,7 +57,7 @@ async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,
     }
   }
   let people=0;
-  for(const u of users.values())if(includes(u.name+" "+u.id+" "+(u.login||""))){
+  for(const {person:u,text} of directory(users))if(text.includes(term)){
     const direct=u.login?.toLowerCase()===term;
     if(people++<24||direct)hits.push({...item(u.name,"/people/"+u.id,"Person",<Avatar user={u}/>),direct});
   }
@@ -67,13 +80,6 @@ async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,
   };
   const pagesUrl="Composition?type=wiki-page&status=amended,final&category:not=archived&_elements=title,subject,date,author,attester&_sort=-date&";
   const issuesUrl="Task?_elements=identifier,description,lastModified,owner,requester&_sort=-modified&";
-  const [issues,pages,forms,own]=await Promise.all([
-    fetchMatches("issues",issuesUrl+"summary:contains="+v,16),
-    fetchMatches("pages",pagesUrl+"title:contains="+v,24),
-    fetchMatches("forms","Questionnaire?status=active&title:contains="+v+"&_elements=title,date"),
-    me?fetchMatches("pages",pagesUrl+"title:contains="+v+"&author=Practitioner/"+me,5):[]
-  ]);
-  if(signal.aborted)return [];
   const mine=(ref:any)=>!!me&&ref?.reference==="Practitioner/"+me;
   const addIssue=(t:any)=>{
     const i=taskToIssue(t);
@@ -84,25 +90,45 @@ async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,
     const byMe=p.author?.some(mine)||p.attester?.some((a:any)=>mine(a.party));
     hits.push({...item(p.title,pageUrl(p),code||"Page",<FileText/>),local:!!code&&code===here,date:p.date,mine:byMe});
   };
-  issues.forEach(addIssue);
-  pages.forEach(addPage);
-  own.forEach(addPage);
-  for(const f of forms)hits.push({...item(f.title||f.id,"/forms/"+f.id,"Form",<FilePenLine/>),date:f.date});
+  // A slow issue search must not block pages, forms, or people. Coalesce
+  // sources finishing in the same frame, and never repaint a cancelled search
+  // (including when the user has frozen the order with the arrow keys).
+  let frame=0;
+  const append=async(rows:Promise<any[]>,add:(r:any,i:number,batch:any[])=>void)=>{
+    const batch=await rows;
+    if(signal.aborted||!batch.length)return;
+    batch.forEach(add);
+    if(!frame&&!immediate)frame=requestAnimationFrame(()=>{
+      frame=0;
+      if(!signal.aborted)suggest(sorted());
+    });
+  };
+  await Promise.all([
+    append(fetchMatches("issues",issuesUrl+"summary:contains="+v,16),addIssue),
+    append(fetchMatches("pages",pagesUrl+"title:contains="+v,24),addPage),
+    append(fetchMatches("forms","Questionnaire?status=active&title:contains="+v+"&_elements=title,date"),
+      f=>hits.push({...item(f.title||f.id,"/forms/"+f.id,"Form",<FilePenLine/>),date:f.date})),
+    ...(me?[append(fetchMatches("pages",pagesUrl+"title:contains="+v+"&author=Practitioner/"+me,5),addPage)]:[])
+  ]);
+  cancelAnimationFrame(frame);frame=0;
+  if(signal.aborted)return [];
   const titles=sorted();
   if(titles.length>=8)return titles;
   if(titles.length)suggest(titles);
-  const [moreIssues,morePages,comments]=await Promise.all([
-    fetchMatches("issues",issuesUrl+"_text="+v),fetchMatches("pages",pagesUrl+"_text="+v),
-    fetchMatches("comments","Communication?_content="+v+"&_sort=-sent&_include=Communication:part-of")
-  ]);
-  moreIssues.forEach(addIssue);morePages.forEach(addPage);
-  for(const c of comments.filter((r:any)=>r.resourceType==="Communication")){
+  const addComment=(c:any,_:number,comments:any[])=>{
+    if(c.resourceType!=="Communication")return;
     const ref=c.partOf?.[0]?.reference;
     const target=comments.find((r:any)=>r.resourceType+"/"+r.id===ref);
     const url=target?.resourceType==="Composition"&&!archiveRoot(target)?pageUrl(target):target?.resourceType==="Task"?"/browse/"+taskToIssue(target).key:"";
     if(url)hits.push(item(c.payload?.[0]?.contentString?.slice(0,105)||"Comment",url+(target?.resourceType==="Composition"?"?comment=":"#")+c.id,"Comment",<FileText/>));
-  }
-  return sorted();
+  };
+  await Promise.all([
+    append(fetchMatches("issues",issuesUrl+"_text="+v),addIssue),
+    append(fetchMatches("pages",pagesUrl+"_text="+v),addPage),
+    append(fetchMatches("comments","Communication?_content="+v+"&_sort=-sent&_include=Communication:part-of"),addComment),
+  ]);
+  cancelAnimationFrame(frame);
+  return signal.aborted?[]:sorted();
 }
 
 export function Palette(){
@@ -122,7 +148,7 @@ export function Palette(){
   const t=path.match(/^\/t\/([^/]+)/)?.[1];
   const signIn={title:"Choose account",icon:<UserRound/>,run:()=>layer("account")};
   const theme=document.documentElement.dataset.theme;
-  const people=React.useMemo(()=>mode==="account"?[...users.values()].filter(u=>matches(u.name+" "+u.id+" "+(u.login||""))).sort((a,b)=>{
+  const people=React.useMemo(()=>mode==="account"?directory(users).filter(x=>x.text.includes(q.toLowerCase())).map(x=>x.person).sort((a,b)=>{
     if(q.trim()){
       const rank=(u:typeof a)=>[u.login,u.id.replace(/^(cf|jira)-/,""),u.name].reduce((n,v)=>Math.min(n,!v?3:v.toLowerCase()===q.toLowerCase()?0:v.toLowerCase().startsWith(q.toLowerCase())?1:2),3);
       return rank(a)-rank(b)||Number(a.name.endsWith("-bot"))-Number(b.name.endsWith("-bot"))||a.name.localeCompare(b.name);
