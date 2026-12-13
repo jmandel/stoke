@@ -41,6 +41,8 @@ export const LINK_TYPES_PAGE = { transcludes: "transcludes", links: "links to", 
 export const EXT_MENTION = `${NS}/StructureDefinition/page-mention`;
 
 export interface Embed {
+  /** A saved issue view. Empty means a malformed or repeated reference. */
+  follow?: string;
   kind: EmbedKind;
   /** The query (the body's lines other than `show` and ORDER BY, each ANDed). */
   query: string;
@@ -131,14 +133,17 @@ export function countSpec(col: string): CountSpec | undefined {
 export const countKindsOf = (e: Embed): EmbedKind[] => (e.show ?? []).flatMap((n) => { const c = countSpec(n); return c && isEmbedKind(c.kind) ? [c.kind] : []; });
 
 /** The body of a live list: its query lines, ORDER BY and show line. */
-export function parseEmbedBody(body: string, bodyFrom = 0): Pick<Embed, "query" | "order" | "show" | "showSpans" | "limit"> {
+export function parseEmbedBody(body: string, bodyFrom = 0): Pick<Embed, "query" | "follow" | "order" | "show" | "showSpans" | "limit"> {
   const parts: string[] = [];
+  let follow: string | undefined;
   let order: string | undefined, show: string[] | undefined, showSpans: Embed["showSpans"], limit: number | undefined;
   let at = bodyFrom;
   for (const raw of body.split("\n")) {
     const line = raw.trim();
     const sm = /^show\b\s*(.*)$/i.exec(line);
-    if (sm) {
+    if (/^follow(?:\s|$)/i.test(line)) {
+      follow = follow === undefined ? /^follow\s+Basic\/(\S+)$/i.exec(line)?.[1] || "" : "";
+    } else if (sm) {
       show = [];
       showSpans = [];
       const kw = raw.search(/show\b/i) + 4;
@@ -156,7 +161,7 @@ export function parseEmbedBody(body: string, bodyFrom = 0): Pick<Embed, "query" 
     at += raw.length + 1;
   }
   const query = parts.length <= 1 ? parts[0] ?? "" : parts.map((p) => `(${p})`).join(" AND ");
-  return { query, ...(order ? { order } : {}), ...(show ? { show, showSpans } : {}), ...(limit ? { limit } : {}) };
+  return { query, ...(follow !== undefined ? { follow } : {}), ...(order ? { order } : {}), ...(show ? { show, showSpans } : {}), ...(limit ? { limit } : {}) };
 }
 
 /** A page's Markdown as prose, live lists and transclusions, in order. Other code fences are prose. */

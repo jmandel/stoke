@@ -485,3 +485,28 @@ test("table actions keep cell and line boundaries through ticking and assignment
   expect(actionItems("## Attendance\n"+md,h=>h)).toEqual([]);
   expect(actionItems("```\n"+md+"\n```",h=>h)).toEqual([]);
 });
+
+describe("following a named issue search", () => {
+  test("resolves the view for the reader and combines local clauses and columns", async () => {
+    const { viewResource } = await import("../views");
+    const raw = { ...viewResource("Assigned", "assignee = currentUser() ORDER BY updated DESC", ["key", "summary"]),
+      id: "my-view", meta: { versionId: "3" }, author: { reference: "Practitioner/u-anne" } };
+    const log: string[] = [];
+    const io = { get: async (path: string) => path === "Basic/my-view" ? raw : fakeIO(log).get(path) };
+    const block = embed("```issues\nfollow Basic/my-view\ndone = false\nORDER BY key\n```");
+    const result = await resolveEmbed(block, { ...ctx, me: "u-bob" }, io);
+    expect(result.error).toBeUndefined();
+    expect(result.followed?.query).toBe("assignee = currentUser() AND done = false ORDER BY key ASC");
+    expect(result.columns.map(c => c.id)).toEqual(["key", "summary"]);
+    expect(log.join()).toContain("u-bob");
+    expect(log.join()).not.toContain("u-anne");
+  });
+  test("invalid or missing references cannot become unfiltered lists", async () => {
+    for (const name of ["..", "a/b", "unknown", "x?query", "a\nfollow Basic/b"]) {
+      const log: string[] = [];
+      const r = await resolveEmbed(embed("```issues\nfollow Basic/" + name + "\n```"), ctx, fakeIO(log));
+      expect(r.error).toBeTruthy();
+      expect(log).toEqual(name === "unknown" ? ["Basic/unknown"] : []);
+    }
+  });
+});

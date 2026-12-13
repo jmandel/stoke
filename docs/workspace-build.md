@@ -135,3 +135,11 @@ Select rows in Issues and choose **Copy snapshot**. Paste into Write at the end 
 
 - `node scripts/check-triage.cjs` captures two selected rows, changes them, processes a vote through reopening, checks both the frozen and current links at 1420 and 390 px and rejects a mismatched key.
 - `node scripts/check-coedit.cjs` pastes a revision table alongside nested HTML, checks both editors, publishes, reads the exact Markdown from HAPI and verifies the published link after reload.
+
+### Saved views and live page lists
+
+Home and Issues use `/issues?view=<id>` for named views. Saving changes uses the owner's Basic version with If-Match. Editing the query creates a local variation. Copying that search link shares its expression and columns. Retiring a view preserves the resource, removes it from discovery and gives linked pages a retirement notice. Demo views are shared with all readers.
+
+An issues block containing `follow Basic/<id>` uses the current view when the list loads. Additional conditions narrow the list. A local order or column selection overrides the inherited choice. The alternative is to copy the expression into the page. Both options evaluate currentUser() as the reader. The agent guide covers this in pages-syntax.
+
+`node scripts/check-search.cjs` compares the saved OR search, agent request, CSV, wiki, $render and Open all. It then changes the shared view to one row and checks the copied query, outdated edit and retirement paths.

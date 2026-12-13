@@ -1,28 +1,12 @@
 import { tableMarkdown } from "../../src/wiki/table";
-import { parseQuery, compileQuery, type Node, type QueryContext } from "../../src/query";
-import { PRIORITIES, NS, type Issue, type Tracker, type Space, type User, statusLabel, typeName, resolutionName } from "../../src/model";
+import { compileQuery, type QueryContext } from "../../src/query";
+import { PRIORITIES, type Issue, type Tracker, type Space, type User, statusLabel, typeName, resolutionName } from "../../src/model";
 export const defaultFields = ["key", "summary", "status", "assignee", "priority", "updated"];
 export const openQuery = "done = false ORDER BY updated DESC";
 export const viewPath = (q: string, columns?: string[]) =>
   "/issues?" + new URLSearchParams({ q, ...(columns?.length ? { cols: columns.join(",") } : {}) });
-export const atom = (v: string) => (/^(?:[\w.-]+|currentUser\(\))$/i.test(v) && !/^(and|not|or)$/i.test(v) ? v : JSON.stringify(v));
-export type Parsed = ReturnType<typeof parseQuery>;
-export function render(n: Node): string {
-  if (n.kind === "not") return "NOT (" + render(n.item) + ")";
-  if (n.kind === "and" || n.kind === "or") return "(" + n.items.map(render).join(" " + n.kind.toUpperCase() + " ") + ")";
-  if (n.kind !== "clause") throw Error("Unknown expression");
-  const raw = n.values.map(atom).join(", ");
-  return atom(n.field) + " " + n.op.toUpperCase() + (n.op.endsWith("in") ? " (" + raw + ")" : raw ? " " + raw : "");
-}
-export function parts(query: string) {
-  const { root, order } = parseQuery(query);
-  const terms = root?.kind === "and" ? root.items : root ? [root] : [];
-  return { terms, order };
-}
-export function join(terms: Node[], order: Parsed["order"]) {
-  const body = terms.map(render).join(" AND ");
-  return [body, order.length ? "ORDER BY " + order.map((o) => o.field + " " + o.dir.toUpperCase()).join(", ") : ""].filter(Boolean).join(" ");
-}
+import { parts, join } from "../../src/views";
+export { parts, join, render, atom, type Parsed, columnExt } from "../../src/views";
 export function scoped(query: string, tracker?: string, space?: string) {
   if (!tracker && !space) return query;
   const { terms, order } = parts(query);
@@ -70,7 +54,6 @@ export const names: Record<string, string> = {
   resolved: "Resolved",
 };
 export const name = (x: string) => names[x] || x[0].toUpperCase() + x.slice(1);
-export const columnExt = NS + "/StructureDefinition/filter-column";
 export const user = (d: Directory, id?: string) => (id ? d.users.get(id)?.name || id : "Unassigned");
 export function field(i: Issue, id: string, d: Directory) {
   const t = d.trackers.find((t) => t.id === i.tracker);

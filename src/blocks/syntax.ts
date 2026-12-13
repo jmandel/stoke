@@ -58,6 +58,11 @@ export const SYNTAX: SyntaxSection[] = [
         fhir: "Each list is compiled to one FHIR search (the header shows it): clauses joined by AND at the top level that have a search parameter narrow the search; the whole query is then checked on each row. Issues compile to Task searches as in Search.",
       },
       {
+        id: "lists-saved", title: "Following a saved issue view",
+        text: "In an issues block, use one line `follow Basic/<id>` to use the owner's latest query and columns. Extra conditions narrow the results. A local `show` or `ORDER BY` overrides that part of the view. Copy the expression into the page for independent live results. Both evaluate currentUser() for the reader. To capture the exact versions discussed, select issues in the workbench and paste Copy snapshot into the page.",
+        fhir: "Use the Basic id from /issues?view=<id>. $render returns the versioned view reference and effectiveQuery. A retired or missing view yields an error. A fixed Markdown table can link to /browse/<key>?revision=Task/<id>/_history/<version>.",
+      },
+      {
         id: "lists-windows", title: "Time windows",
         text: [
           `A date field compared with a window keeps a list to recent (or coming) things: \`updated > -30d\` is changed in the last 30 days, \`created > -7d\` made in the last week, \`due < 14d\` due within two weeks. A window is a number and a unit: h (hours), d (days), w (weeks), m (months of 30 days), y (years of 365 days); a minus sign is the past, none the future. \`today\` and a date (2026-01-31) work too, compared by day. Windows: ${DATE_WINDOWS.map(([w, h]) => `\`${w}\` (${h})`).join(", ")}.`,

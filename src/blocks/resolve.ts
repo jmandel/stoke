@@ -1,3 +1,4 @@
+import { join, parts, requireView, validViewId } from "../views";
 import { EXT_TOTAL_AT_LEAST } from "../orSearch";
 // The live-list resolver (docs/page-blocks.md, "Live lists"): one list's query compiled to a FHIR
 // search, run, checked row by row and turned into cells. Shared by the page renderer in the
@@ -235,6 +236,7 @@ export interface Cell {
 export interface Row { id: string; ref: string; href: string; cells: Record<string, Cell>; done?: boolean }
 export interface Column { id: string; label: string; count?: CountSpec }
 export interface Result {
+  followed?: { id: string; title: string; version: string; query: string };
   kind: EmbedKind; columns: Column[]; rows: Row[];
   /** How many matched (when known), and whether the list was cut at MAX_ROWS. */
   total: number; truncated: boolean; approximate?: boolean;
@@ -966,6 +968,19 @@ async function resolveIssues(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result>
 /** Resolve one live list. Never throws: an error in the query comes back as `error`. */
 export async function resolveEmbed(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result> {
   try {
+    if (e.follow !== undefined) {
+      if (e.kind !== "issues" || !validViewId(e.follow)) throw Error("Use one follow Basic/<id> line in an issues list.");
+      const ref = "Basic/" + e.follow;
+      const v = requireView(await io.get(ref), e.follow);
+      const base = parts(v.q);
+      const local = parts([e.query, e.order].filter(Boolean).join(" "));
+      const query = join([...base.terms, ...local.terms], local.order.length ? local.order : base.order);
+      const show = e.show || (v.columns.length ? v.columns.map((id) => id.replace(/^field:/, "")) : undefined);
+      const result = await resolveIssues({ ...e, query, order: undefined, show }, ctx, io);
+      result.searches.unshift(ref);
+      result.followed = { id: v.id, title: v.title, version: v.version, query };
+      return result;
+    }
     return e.kind === "issues" ? await resolveIssues(e, ctx, io) : await resolveGeneric(e, ctx, io);
   } catch (err: any) {
     return { kind: e.kind, columns: [], rows: [], total: 0, truncated: false, searches: [], error: String(err?.message ?? err), notes: [] };

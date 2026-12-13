@@ -1427,6 +1427,10 @@ async function renderPage(pageId: string, draft: boolean, p: Principal): Promise
       ...out.embeds.map(({ embed, result }) => ({
         name: "embed", part: [
           { name: "kind", valueCode: embed.kind }, ...str("query", embed.body),
+          ...(result.followed ? [
+            { name: "view", valueReference: { reference: "Basic/" + result.followed.id + "/_history/" + result.followed.version, display: result.followed.title } },
+            ...str("effectiveQuery", result.followed.query),
+          ] : []),
           ...result.searches.map((s) => ({ name: "search", valueString: `${PUBLIC_URL}/fhir/${s}` })),
           { name: "total", valueInteger: result.total }, ...(result.approximate?[{name:"totalIsLowerBound",valueBoolean:true}]:[]), { name: "truncated", valueBoolean: result.truncated }, { name: "pageSize", valueInteger: embed.limit ?? PAGE_SIZE },
           ...str("error", result.error), ...result.notes.map((n) => ({ name: "note", valueString: n })),

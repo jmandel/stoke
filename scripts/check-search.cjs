@@ -82,6 +82,7 @@ async function keys(url) {
     await p.goto(origin + "/issues");
     await p.getByRole("link", { name: id, exact: true }).first().click();
     await p.locator(".iq-tools [role=status] strong").waitFor();
+    assert.equal(new URL(p.url()).searchParams.get("view"), view.id);
     await button("Agent").click();
     await p.locator(".handoff summary").click();
     const prompt = await p.locator(".handoff pre").innerText();
@@ -129,6 +130,11 @@ async function keys(url) {
                   "show key, status",
                   "limit 100",
                   "\x60\x60\x60",
+                  "",
+                  "\x60\x60\x60issues",
+                  "follow Basic/" + view.id,
+                  "show key, status",
+                  "\x60\x60\x60",
                 ].join("\n"),
               },
             ],
@@ -153,7 +159,12 @@ async function keys(url) {
       );
     same(rendered, agent.slice(0, 200), "FHIR render");
     await p.goto(origin + "/pages/" + id);
-    const list = p.locator(".folio-list");
+    const list = p.locator(".folio-list").first();
+    const followed = p.locator(".folio-list").nth(1);
+    await followed.getByRole("link", {name: "Following " + id}).waitFor();
+    const linked = render.parameter.filter(x => x.name === "embed")[1].part;
+    assert.equal(linked.find(x => x.name === "view").valueReference.reference, "Basic/" + view.id + "/_history/1");
+    assert.equal(linked.find(x => x.name === "total").valueInteger, agent.length);
     await list.locator("tbody tr").first().waitFor();
     const screen = () => list.locator("tbody tr td:first-child").allTextContents();
     const wiki = await screen();
@@ -169,6 +180,40 @@ async function keys(url) {
     const tab = await opened;
     await tab.locator("tr[data-key]").first().waitFor();
     same(await tab.locator("tr[data-key]").evaluateAll((rows) => rows.map((r) => r.dataset.key)), rows, "Open all");
+    const viewURL = origin + "/issues?view=" + view.id;
+    const editURL = origin + "/issues?" + new URLSearchParams({ q: "key = " + rows[0], fromView: view.id, base: "1" });
+    await tab.goto(editURL);
+    await tab.getByRole("button", { name: "Save changes" }).click();
+    await tab.getByRole("note").filter({ hasText: "following" }).waitFor();
+    await tab.getByRole("button", { name: "Update shared view" }).click();
+    await tab.waitForURL(viewURL);
+    await tab.locator("tr[data-key]").first().waitFor();
+    assert.equal(await tab.locator("tr[data-key]").count(), 1);
+    await p.reload();
+    await followed.locator("tbody tr").first().waitFor();
+    assert.equal(await followed.locator("tbody tr").count(), 1);
+    await list.locator("tbody tr").first().waitFor();
+    assert.equal(await list.locator("tbody tr").count(), 100);
+    const results = async () => (await api(ref + "/$render")).parameter.filter(x => x.name === "embed")
+      .map(x => Object.fromEntries(x.part.map(y => [y.name, y.valueString ?? y.valueInteger])));
+    const [copy, live] = await results();
+    assert.equal(copy.total, agent.length);
+    assert.equal(live.total, 1);
+    await tab.goto(editURL);
+    await tab.getByRole("button", { name: "Save a copy" }).click();
+    await tab.getByRole("alert").filter({ hasText: "shared view changed" }).waitFor();
+    await tab.keyboard.press("Escape");
+    await tab.getByTitle("Browse views").click();
+    tab.once("dialog", d => d.accept());
+    await tab.locator(".iq-saved").filter({hasText:id}).getByTitle("Retire shared view").click();
+    await tab.locator(".iq-saved").filter({hasText:id}).waitFor({state:"detached"});
+    await tab.goto(viewURL);
+    await tab.getByRole("alert").filter({hasText:"retired"}).waitFor();
+    assert.equal(await tab.locator("tr[data-key]").count(), 0);
+    const [unchanged, retired] = await results();
+    assert.equal(unchanged.total, agent.length);
+    assert.match(retired.error, /retired/);
+    console.log("Named and copied searches diverged on edit. Stale updates and retired links guarded.");
     console.log(
       "Saved OR search + work group facet",
       agent.length,

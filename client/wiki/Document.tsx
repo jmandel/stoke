@@ -1,3 +1,4 @@
+import { namedPath } from "../../src/views";
 import { linkTables } from "./tableLinks";
 import { createPortal } from "react-dom";
 import { fragment, readingCopy, proseChunks } from "./prose";
@@ -47,14 +48,13 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
   const [extra, refine] = useState("");
   const body = extra ? embed.body + "\n" + extra : embed.body;
   const canTick = interactive && embed.kind === "actions";
-  const browse =
-    embed.kind === "issues"
-      ? issueNavigator(
-          body,
-          key,
-          data?.columns.map((c) => c.id),
-        )
-      : undefined;
+  const followed = data?.followed;
+  const columns = data?.columns.map((c) => c.id);
+  const browse = embed.kind !== "issues" ? undefined
+    : embed.follow === undefined ? issueNavigator(body, key, columns)
+    : !followed ? undefined
+    : extra || embed.query || embed.order || embed.show ? issueNavigator(followed.query, key, columns)
+    : namedPath(followed.id);
   const apply = () => {
     refine(pending.trim());
     order({ col: "", sign: 1 });
@@ -95,7 +95,8 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
     <section className="folio-list">
       <header>
         <Radio />
-        Live {embed.kind}
+        {followed ? <Link to={namedPath(followed.id)}>Following {followed.title}</Link>
+          : embed.follow !== undefined ? "Saved view" : embed.kind === "issues" ? "Live issues · Page query" : "Live " + embed.kind}
         {data && !data.error && (
           <span>
             {data.approximate && "≥"}
@@ -149,7 +150,7 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
           </button>
         </small>
       )}
-      {(query || data?.error) && <pre>{body || "All"}</pre>}
+      {(query || data?.error) && <pre>{body || "All"}{followed && "\n\nEffective query · view revision " + followed.version + "\n" + followed.query}</pre>}
       {failure || data?.error ? (
         <p role="alert">{failure || data?.error}</p>
       ) : !data ? (

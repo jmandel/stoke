@@ -1,3 +1,5 @@
+import { activeViews, filterSearch, namedPath, requireView, retireView, validViewId, viewResource, type Saved } from "../../src/views";
+import { useData } from "../useData";
 import { Ballots } from "../process/Ballots";
 import { useShallow } from "zustand/react/shallow";
 import { useDirectory } from "./useDirectory";
@@ -29,11 +31,11 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Trash2,
+  Archive,
   UserRound,
   X,
 } from "lucide-react";
-import { CS_KIND, EXT, NS, taskToIssue, type Issue } from "../../src/model";
+import { NS, taskToIssue, type Issue } from "../../src/model";
 import { queryFields, type Compiled } from "../../src/query";
 import { searchTarget } from "../../src/agent/targets";
 import { onNotice, watchKind } from "../../src/live/client";
@@ -41,7 +43,7 @@ import { Avatar } from "../Avatar";
 import { AgentButton } from "../Agent";
 import { go, Link, useWorkspace, notify, identify, pin } from "../workspace";
 import { all, read, write } from "../api";
-import { columnExt, compile, csv, revisionTable, defaultFields, field, join, names, openQuery, parts, requestPath, scoped, viewPath } from "./query";
+import { compile, csv, revisionTable, defaultFields, field, join, names, openQuery, parts, requestPath, scoped, viewPath } from "./query";
 import { Columns, Filters, Sheet } from "./tools";
 import { Detail, CreateIssue, Bulk } from "./work";
 
@@ -196,24 +198,14 @@ const Cell = memo(function Cell({ i, k, d }: { i: Issue; k: string; d: ReturnTyp
   );
 });
 
-type Saved = { id: string; title: string; q: string; columns: string[]; owner: string };
 function useSaved() {
   const { revision, me } = useWorkspace(useShallow(({ me, revision }) => ({ me, revision })));
   const [views, set] = useState<Saved[]>([]);
   useEffect(() => {
     const abort = new AbortController();
-    all("Basic?code=" + encodeURIComponent(CS_KIND + "|filter") + "&_count=200", abort.signal)
+    all(filterSearch, abort.signal)
       .then((rows) => {
-        if (!abort.signal.aborted)
-          set(
-            rows.map((r) => ({
-              id: r.id,
-              title: r.code.text,
-              owner: r.author?.reference?.split("/")[1],
-              q: r.extension?.find((e: any) => e.url === EXT.query)?.valueString || "",
-              columns: (r.extension || []).filter((e: any) => e.url === columnExt).map((e: any) => e.valueString),
-            })),
-          );
+        if (!abort.signal.aborted) set(activeViews(rows));
       })
       .catch((e) => {
         if (!abort.signal.aborted) notify(e.message, "error");
@@ -234,22 +226,28 @@ async function copy(path: string) {
 
 export function Issues() {
   const { path, href, me, loading } = useWorkspace(useShallow(({ path, href, me, loading }) => ({ path, href, me, loading })));
-  if (loading) return <div className="spinner" />;
+  const params = new URL(href, location.origin).searchParams;
+  const id = path === "/issues" ? params.get("view") : null;
+  const view = useData(id === null ? "" : "filter:" + id, async (signal) => {
+    if (!id || !validViewId(id)) throw Error("Invalid saved view link.");
+    return requireView(await read("Basic/" + id, signal), id);
+  });
+  if (id !== null && view.error) return <div className="iq-empty"><p role="alert">{view.error}</p><Link to="/issues">Back to issues</Link></div>;
+  if (loading || (id !== null && !view.data)) return <div className="spinner" />;
   if (path === "/t/BALLOT") return <Ballots/>;
   if (path.startsWith("/browse/")) return <Detail key={href + me} code={path.slice(8)} revision={new URL(href, location.origin).searchParams.get("revision")} />;
   if (path === "/issues/new") return <CreateIssue key={me + href} />;
-  const params = new URL(href, location.origin).searchParams;
   const tracker = path.startsWith("/t/") ? path.slice(3) : undefined;
-  const space = params.get("space") || undefined;
-  let q = params.get("q") ?? openQuery;
+  const space = view.data ? undefined : params.get("space") || undefined;
+  let q = view.data?.q ?? params.get("q") ?? openQuery;
   try {
     q = scoped(q, tracker, space);
   } catch {}
   const offset = Number(params.get("offset"));
-  return <Navigator key={me} tracker={tracker} q={q} offset={Number.isSafeInteger(offset) && offset > 0 ? offset : 0} params={params} />;
+  return <Navigator key={me} currentView={view.data} tracker={tracker} q={q} offset={Number.isSafeInteger(offset) && offset > 0 ? offset : 0} params={params} />;
 }
 export default Issues;
-function Navigator({ q, offset, tracker, params }: { q: string; offset: number; tracker?: string; params: URLSearchParams }) {
+function Navigator({ currentView, q, offset, tracker, params }: { currentView?: Saved; q: string; offset: number; tracker?: string; params: URLSearchParams }) {
   const d = useWorkspace(
     useShallow(({ me, trackers, users, spaces, pins, href, path, refresh }) => ({ me, trackers, users, spaces, pins, href, path, refresh })),
   );
@@ -280,7 +278,7 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
     () => ({ ...names, ...Object.fromEntries([...queryFields(trackers)].map(([k, v]) => ["field:" + k, v.name])) }),
     [trackers],
   );
-  const rawColumns = params.get("cols");
+  const rawColumns = currentView?.columns.join(",") ?? params.get("cols");
   const defaults = tracker === "PSS" ? pssColumns : defaultFields;
   const columns = useMemo(() => {
     const chosen = [...new Set((rawColumns?.split(",") || []).map((k) => (labels[k] ? k : "field:" + k)).filter((k) => labels[k]))];
@@ -301,14 +299,19 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
         ]
       : []),
   ];
-  const currentView = saved.find((v) => v.q === q && v.columns.join() === columns.join());
+  const sourceId = currentView?.id || params.get("fromView");
+  const sourceVersion = currentView?.version || params.get("base");
+  const source = currentView || saved.find((v) => v.id === sourceId);
+  const [editingView, editView] = useState<Saved>();
+  const [saving, setSaving] = useState(false);
+  const canUpdate = !!me && source?.owner === me && !!sourceVersion && source.version === sourceVersion;
   let clauses: ReturnType<typeof parts> = { terms: [], order: [] };
   try {
     clauses = parts(q);
   } catch {}
   const exact = (field: string) => clauses.terms.flatMap((n) => (n.kind === "clause" && n.field === field && n.op === "=" ? n.values : []))[0];
   const tr = trackers.find((t) => t.key === (tracker || exact("tracker"))?.toUpperCase());
-  const header = currentView?.title || views.find((v) => v.q === q)?.title || tr?.name || "Custom search";
+  const header = currentView?.title || (source && source.title + " · Modified") || views.find((v) => v.q === q)?.title || tr?.name || "Custom search";
   const close = () => show("");
   const focusedTarget = selected.length
     ? searchTarget({
@@ -322,7 +325,8 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
     for (const [k, v] of Object.entries(values)) v ? search.set(k, v) : search.delete(k);
     go(d.path + "?" + search, replace);
   };
-  const run = useCallback((query: string) => go(viewPath(query.trim(), columns)), [columns]);
+  const origin = sourceId && sourceVersion ? "&" + new URLSearchParams({ fromView: sourceId, base: sourceVersion }) : "";
+  const run = useCallback((query: string) => go(viewPath(query.trim(), columns) + origin), [columns, origin]);
   const switchMode = useCallback(() => toggle((v) => !v), []);
   const open = (key: string) => {
     const source = active ? history.state?.issueList : d.href;
@@ -417,21 +421,21 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
     return () => document.removeEventListener("keydown", keys);
   });
   async function save() {
-    if (!title.trim() || !(await identify())) return;
+    if (!title.trim() || saving || !(await identify())) return;
+    setSaving(true);
     try {
-      await write("POST", "Basic", {
-        resourceType: "Basic",
-        code: { coding: [{ system: CS_KIND, code: "filter" }], text: title.trim() },
-        extension: [
-          { url: EXT.query, valueString: q || "ORDER BY updated DESC" },
-          ...columns.map((valueString) => ({ url: columnExt, valueString })),
-        ],
-      });
+      const body = viewResource(title, q, columns, editingView);
+      const result = editingView
+        ? await write("PUT", "Basic/" + editingView.id, body, { "If-Match": 'W/"' + editingView.version + '"' })
+        : await write("POST", "Basic", body);
       d.refresh();
       close();
+      go(namedPath(result.id));
       notify("Saved " + title.trim());
     } catch (e: any) {
       notify(e.message, "error");
+    } finally {
+      setSaving(false);
     }
   }
   async function copyRevisions() {
@@ -514,7 +518,7 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
         </button>
       </p>
       {savedOrder.map((v) => (
-        <Link key={v.id} to={viewPath(v.q, v.columns)} aria-current={currentView === v ? "page" : undefined}>
+        <Link key={v.id} to={namedPath(v.id)} aria-current={currentView?.id === v.id ? "page" : undefined}>
           {pins.includes("filter:" + v.id) ? <Pin /> : <Bookmark />}
           <span>{v.title}</span>
         </Link>
@@ -541,7 +545,7 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
             <Pin />
           </button>
         )}
-        <button className="icon-button" title="Copy search link" onClick={() => copy(viewPath(q, columns) + (accurate ? "&total=accurate" : ""))}>
+        <button className="icon-button" title={currentView ? "Copy link to saved view" : "Copy search link"} onClick={() => copy((currentView ? namedPath(currentView.id) : viewPath(q, columns)) + (accurate ? "&total=accurate" : ""))}>
           <Link2 />
         </button>
         <button
@@ -551,12 +555,13 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
               identify();
               return;
             }
-            setTitle(currentView ? currentView.title + " (copy)" : "");
+            editView(canUpdate ? source : undefined);
+            setTitle(source ? source.title + (canUpdate ? "" : " (copy)") : "");
             show("save");
           }}
         >
           <BookmarkPlus />
-          Save view
+          {canUpdate ? "Save changes" : source ? "Save a copy" : "Save view"}
         </button>
         {data && <AgentButton disabled={busy || !!error} target={searchTarget({ query: q, compiled: data.c, total: data.approx ? undefined : total })} />}
         <Link className="button primary" to={"/issues/new?" + new URLSearchParams({ tracker: tr?.key || "", space: exact("space") || "" })}>
@@ -791,7 +796,8 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
           defaults={defaults}
           save={(ids) => {
             close();
-            change({ cols: ids.join(",") }, true);
+            if (currentView) go(viewPath(q, ids) + origin);
+            else change({ cols: ids.join(",") }, true);
           }}
           close={close}
         />
@@ -836,7 +842,7 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
         </Sheet>
       )}
       {panel === "save" && (
-        <Sheet title="Save view" close={close}>
+        <Sheet title={editingView ? "Update shared view" : "Save view"} close={close}>
           <form
             className="iq-editor"
             onSubmit={(e) => {
@@ -844,6 +850,17 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
               save();
             }}
           >
+            {canUpdate && source && <label>
+              Save as
+              <select className="input" value={editingView ? "update" : "copy"} onChange={(e) => {
+                const update = e.target.value === "update";
+                editView(update ? source : undefined);
+                setTitle(source.title + (update ? "" : " (copy)"));
+              }}>
+                <option value="update">Update {source.title}</option>
+                <option value="copy">Create a separate copy</option>
+              </select>
+            </label>}
             <input
               autoFocus
               className="input"
@@ -856,8 +873,10 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
             <code>{q || "All issues"}</code>
             <small>{columns.map((k) => labels[k]).join(" · ")}</small>
             <p>Everyone in Stoke can open this view. Filters for the current user follow the viewer.</p>
-            <button className="button primary" disabled={!title.trim()}>
-              Save view
+            {editingView && <p role="note">Updating changes every link and page following this view. Copied queries and snapshots stay unchanged.</p>}
+            {source && source.version !== sourceVersion && <p role="alert">The shared view changed. Save a copy or reopen the latest version.</p>}
+            <button className="button primary" disabled={saving || !title.trim()}>
+              {editingView ? "Update shared view" : "Save view"}
             </button>
           </form>
         </Sheet>
@@ -876,7 +895,7 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
             .filter((v) => (v.q + " " + v.title).toLowerCase().includes(filter.toLowerCase()))
             .map((v) => {
               const key = "filter:" + v.id,
-                path = viewPath(v.q, v.columns);
+                path = namedPath(v.id);
               return (
                 <section className="iq-saved" key={v.id}>
                   <div className="iq-line">
@@ -901,18 +920,19 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
                     {v.owner === me && (
                       <button
                         className="icon-button"
-                        title="Delete"
+                        title="Retire shared view"
                         onClick={async () => {
-                          if (confirm("Remove “" + v.title + "” for everyone? References to this view may stop working."))
+                          if (confirm("Retire “" + v.title + "” for everyone? Links and pages following it will show a retirement notice."))
                             try {
-                              await write("DELETE", "Basic/" + v.id);
+                              await write("PUT", "Basic/" + v.id, retireView(v), { "If-Match": 'W/"' + v.version + '"' });
+                              if (currentView?.id === v.id) go("/issues");
                               d.refresh();
                             } catch (e: any) {
                               notify(e.message, "error");
                             }
                         }}
                       >
-                        <Trash2 />
+                        <Archive />
                       </button>
                     )}
                   </div>

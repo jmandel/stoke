@@ -1,3 +1,4 @@
+import { validViewId } from "../views";
 // The page editor's help with the building blocks (docs/page-blocks.md): it checks the Markdown as
 // you type (underlining unknown kinds, fields, columns, properties, forms, templates and pages,
 // with "did you mean") and completes inside live lists (the query bar's typeahead), in the
@@ -107,6 +108,8 @@ export function checkPage(md: string, v: EditorVocab): Diagnostic[] {
     if (b.type !== "embed") continue;
     const e = b.embed;
     const def = LIST_KINDS[e.kind];
+    if (e.follow !== undefined && (e.kind !== "issues" || !validViewId(e.follow)))
+      add(e.bodyFrom, e.bodyTo, "Use one follow Basic/<id> line in an issues list.", "error");
     try { parseQuery([e.query, e.order].filter(Boolean).join(" ")); } catch (err: any) { add(e.bodyFrom, e.bodyTo, `${err.message}`, "error"); }
     const tpl = templateOf(e, v);
     const fieldNames = e.kind === "issues" ? ISSUE_FIELDS.map((f) => f.name) : def.fields.map((f) => f.name);

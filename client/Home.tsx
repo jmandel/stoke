@@ -1,6 +1,6 @@
 import React,{useState,useEffect} from "react";
 import {CalendarDays,ArrowUpRight,ChevronRight,FilePenLine,History,Bookmark,Globe2,FileText,Inbox,Star,PanelsTopLeft,ClipboardCheck,SquareTerminal} from "lucide-react";
-import {CS_KIND,EXT,NS} from "../src/model";
+import {activeViews, namedPath, filterSearch} from "../src/views";
 import {EXT_PAGE} from "../src/wiki/model";
 import {useWorkspace,Link,layer} from "./workspace";
 import {read,all} from "./api";
@@ -65,11 +65,9 @@ export function Home(){
       }
       setDrafts([...items.values()]);
     }).catch(()=>{});
-    all("Basic?code="+encodeURIComponent(CS_KIND+"|filter")+"&_count=100",signal).then(rs=>setSaved(rs.filter(r=>r.author?.reference==="Practitioner/"+me||pins.includes("filter:"+r.id)).map(r=>{
-      const q=r.extension?.find((x:any)=>x.url===EXT.query)?.valueString??"";
-      const cols=r.extension?.filter((x:any)=>x.url===NS+"/StructureDefinition/filter-column").map((x:any)=>x.valueString).join(",");
-      return {title:r.code.text,href:"/issues?q="+encodeURIComponent(q)+(cols?"&cols="+encodeURIComponent(cols):""),detail:q};
-    }))).catch(()=>{});
+    all(filterSearch,signal).then(rs=>setSaved(activeViews(rs)
+      .filter(v=>v.owner===me||pins.includes("filter:"+v.id))
+      .map(v=>({title:v.title,href:namedPath(v.id),detail:v.q})))).catch(()=>{});
     return ()=>ac.abort();
   },[me,pins,spaces]);
   return <article className="landing home">
