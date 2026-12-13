@@ -79,7 +79,7 @@ function Preview({ impact, refresh, busy }: { impact: Impact; refresh: () => voi
     <>
       <div className="impact-top">
         <div>
-          <strong>{impact.trackers.join(", ")}</strong> · {fmt(impact.total)} issues · All issue types
+          <strong>{impact.trackers.join(", ")}</strong> · {fmt(impact.total)} {impact.total === 1 ? "issue" : "issues"} · All issue types
         </div>
         <button className="button quiet small" aria-busy={busy} disabled={busy} onClick={refresh}>
           <RefreshCw /> Refresh
@@ -125,7 +125,7 @@ function Preview({ impact, refresh, busy }: { impact: Impact; refresh: () => voi
                         rel="noopener"
                         target="_blank"
                         aria-label={
-                          "Open " + fmt(c.count) + " " + c.tracker + " issues in " + row.name + " in a new tab"
+                          "Open " + fmt(c.count) + " " + c.tracker + (c.count === 1 ? " issue in " : " issues in ") + row.name + " in a new tab"
                         }
                       >
                         {name}

@@ -89,7 +89,7 @@ function Editor({ impact, reload }: { impact: Impact; reload: () => void }) {
       <div className="heading">
         <h1>{current.name}</h1>
         <small>
-          Version {current.versionId} · {impact.total.toLocaleString()} issues
+          Version {current.versionId} · {impact.total.toLocaleString()} {impact.total === 1 ? "issue" : "issues"}
         </small>
       </div>
       {current.source ? (
