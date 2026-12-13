@@ -197,8 +197,8 @@ async function cleanup() {
     assert(new URL(p.url()).searchParams.get("q").includes(keys[1]));
     const form = p.locator(".iq-sheet form");
     const field = (name) => form.getByLabel(name, { exact: true }).first();
-    async function move(name, expected, fill) {
-      await p.goto(origin + "/browse/" + keys[0]);
+    async function openAction(key, name) {
+      await p.goto(origin + "/browse/" + key);
       await p.locator(".iq-flow").first().waitFor();
       if (await button(name).count()) await button(name).click();
       else {
@@ -209,6 +209,9 @@ async function cleanup() {
           .click();
       }
       await form.waitFor();
+    }
+    async function move(name, expected, fill) {
+      await openAction(keys[0],name);
       if (fill) await fill();
       const result = p.waitForResponse((r) => r.url().endsWith("/$transition"));
       const submit=form.locator("button.primary");
@@ -246,7 +249,15 @@ async function cleanup() {
       await p.setViewportSize({width:320,height:800});
       assert(await p.locator(".recorded-motion").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
       await p.setViewportSize({width:1420,height:880});
-      console.log("Editable motion and published citation verified");
+      await openAction(keys[1],"Resolve: change required");
+      await form.locator(".iq-motion-source summary").click();
+      await field("Motion link").fill(citation);
+      await button("Check motion").click();
+      await form.getByText(keys[1]+" was withdrawn from this motion.",{exact:true}).waitFor();
+      assert.equal(await button("Copy vote and citation").count(),0);
+      assert.equal(await field("Note").inputValue(),"");
+      await form.getByRole("button",{name:"Cancel",exact:true}).click();
+      console.log("Published motion excluded the withdrawn issue");
     }
     const note = "Simulated proposal rationale";
     await move("Propose disposition", "triaged", async () => {
