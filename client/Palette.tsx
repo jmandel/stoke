@@ -110,7 +110,7 @@ export function Palette(){
   const ref=useRef<HTMLDialogElement>(null);
   const isSearch=mode==="account"||mode==="spaces";
   React.useLayoutEffect(()=>{
-    const dlg=ref.current!;dlg.showModal();dlg.querySelector("input")?.focus();return ()=>dlg.close();
+    const dlg=ref.current!;dlg.showModal();dlg.querySelector<HTMLElement>(".find-field input, .palette-option")?.focus();return ()=>dlg.close();
   },[]);
   const matches=(s:string)=>s.toLowerCase().includes(q.toLowerCase());
   const links=spaces.filter(s=>matches(s.name+" "+s.key)).map(s=>item(s.name,"/s/"+s.key,s.key,<SpaceMark code={s.key}/>));
@@ -154,20 +154,29 @@ export function Palette(){
   };
   const title=({account:"Choose a demo account",find:"Find in Stoke",create:"Create",profile:"Account",spaces:"Switch space",help:"Shortcuts",navigation:"Navigate"} as const)[mode!];
   return <dialog aria-label={title} className="palette" ref={ref} onCancel={dismiss} onClick={e=>{if(e.target===e.currentTarget)dismiss()}} onKeyDown={e=>{
-    if(!entries.length)return;
+    const target=e.target as HTMLElement;
+    if(!entries.length||e.nativeEvent.isComposing||!target.matches(".palette-option, .find-field input"))return;
     if(["ArrowDown","ArrowUp"].includes(e.key)){
       const n=(at+(e.key==="ArrowDown"?1:-1)+entries.length)%entries.length;
-      point(n);ref.current?.querySelectorAll(".palette-option")[n]?.scrollIntoView({block:"nearest"});e.preventDefault();
+      const option=ref.current?.querySelectorAll<HTMLButtonElement>(".palette-option")[n];
+      point(n);
+      if(!isSearch)option?.focus({preventScroll:true});
+      option?.scrollIntoView({block:"nearest"});e.preventDefault();
     }
     if(e.key==="Enter"&&(e.target as HTMLElement).tagName==="INPUT"){e.preventDefault();void pick(entries[at])}
   }}>
     <div className="palette-content">
       <header><h2>{title}</h2><button className="icon-button push" aria-label="Close" onClick={dismiss}><X size={17}/></button></header>
       {mode==="account"&&<p className="muted">Simulate a participant here. Changes stay in this local demo.</p>}
-      {isSearch&&<div className="find-field"><Search size={16}/><input autoFocus spellCheck={false} type="search" placeholder={"Search by name"} value={q} onChange={e=>{type(e.target.value);point(0)}}/></div>}
-      <div className="palette-list">{entries.map((x,i)=><button key={i} className="palette-option" data-active={at===i} onMouseMove={()=>point(i)} onClick={()=>pick(x)}>
+      {isSearch&&<div className="find-field"><Search size={16}/><input autoFocus spellCheck={false} type="search" role="combobox" aria-label={title} aria-expanded="true" aria-autocomplete="list" aria-controls="palette-list" aria-activedescendant={entries[at]?"palette-"+at:undefined} placeholder={"Search by name"} value={q} onChange={e=>{type(e.target.value);point(0)}}/></div>}
+      <div className="palette-list" id="palette-list" role={isSearch?"listbox":undefined} aria-label={isSearch?title:undefined}>
+        {entries.map((x,i)=><button key={i} className="palette-option" id={"palette-"+i}
+          role={isSearch?"option":undefined} aria-selected={isSearch?at===i:undefined} tabIndex={isSearch?-1:0}
+          data-active={isSearch&&at===i} onFocus={()=>point(i)} onMouseDown={e=>{if(isSearch)e.preventDefault()}}
+          onMouseMove={()=>{if(isSearch)point(i)}} onClick={()=>pick(x)}>
         {x.icon||icon}<span>{x.title}</span><small>{x.detail}</small></button>)}
-        {!entries.length&&<p className="muted">No matches</p>}</div>
+      </div>
+      {!entries.length&&<p role="status" className="muted">No matches</p>}
       {mode==="navigation"&&s&&<SpaceTree space={s}/>}
     </div>
   </dialog>

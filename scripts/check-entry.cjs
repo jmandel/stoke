@@ -35,6 +35,26 @@ const origin = "http://127.0.0.1:8798";
         await p.locator(".page-index").waitFor();
         assert.equal(outlines.length, 1);
       }
+      if (path === "/" && !process.argv.includes("--measure")) {
+        const focused = () => p.evaluate(() => document.activeElement.id);
+        await p.locator(".create-trigger").click();
+        assert.equal(await focused(), "palette-0");
+        await p.keyboard.press("ArrowDown");
+        assert.equal(await focused(), "palette-1");
+        await p.keyboard.press("Escape");
+        await p.locator(".create-trigger:focus").waitFor({timeout:2000});
+        await p.locator(".person-trigger").click();
+        await p.keyboard.press("ArrowDown");
+        await p.keyboard.press("Enter");
+        const box = p.locator(".palette [role=combobox]:focus");
+        await box.waitFor({timeout:2000});
+        await p.keyboard.press("ArrowDown");
+        assert.equal(await box.getAttribute("aria-activedescendant"), "palette-1");
+        await box.fill("no-such-user-00000000");
+        await p.locator(".palette [role=status]").waitFor({timeout:2000});
+        assert.equal(await box.getAttribute("aria-activedescendant"), null);
+        await p.keyboard.press("Escape");
+      }
       await p.close();
     }
   } finally {
