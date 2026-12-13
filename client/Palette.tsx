@@ -13,7 +13,7 @@ import {SpaceMark} from "./SpaceMark";
 import {rankMatches,type Match} from "./rank";
 import {currentOutline} from "./tree";
 import {SpaceTree} from "./Spaces";
-type Entry=Match&{title:string;detail?:string;icon?:React.ReactNode;to?:string;run?:()=>void;external?:string};
+type Entry=Match&{title:string;hint?:string;detail?:string;icon?:React.ReactNode;to?:string;run?:()=>void;external?:string};
 const icon=<ArrowUpRight size={16}/>;
 const item=(title:string,to:string,detail?:string,icon?:React.ReactNode)=>({title,to,detail,icon});
 // A directory is replaced wholesale when the workspace reloads. Share the
@@ -148,15 +148,17 @@ export function Palette(){
   const t=path.match(/^\/t\/([^/]+)/)?.[1];
   const signIn={title:"Choose account",icon:<UserRound/>,run:()=>layer("account")};
   const theme=document.documentElement.dataset.theme;
-  const people=React.useMemo(()=>mode==="account"?directory(users).filter(x=>x.text.includes(q.toLowerCase())).map(x=>x.person).sort((a,b)=>{
+  const demoAdmin=spaces.some(s=>s.authority?.administrators.includes("u-you"));
+  const people=React.useMemo(()=>mode==="account"?directory(users).filter(x=>x.text.includes(q.toLowerCase())||
+    (demoAdmin&&x.person.id==="u-you"&&"issue administrator".includes(q.toLowerCase()))).map(x=>x.person).sort((a,b)=>{
     if(q.trim()){
       const rank=(u:typeof a)=>[u.login,u.id.replace(/^(cf|jira)-/,""),u.name].reduce((n,v)=>Math.min(n,!v?3:v.toLowerCase()===q.toLowerCase()?0:v.toLowerCase().startsWith(q.toLowerCase())?1:2),3);
       return rank(a)-rank(b)||Number(a.name.endsWith("-bot"))-Number(b.name.endsWith("-bot"))||a.name.localeCompare(b.name);
     }
     const order=(id:string)=>["u-you"].indexOf(id);
     return (order(a.id)+1||99)-(order(b.id)+1||99)||a.name.localeCompare(b.name);
-  }).slice(0,25).map(u=>({title:u.name,detail:u.login?"@"+u.login:u.id.replace(/^(cf|jira)-/,""),icon:<Avatar user={u}/>,run:()=>selectUser(u.id)})):
-    [],[users,q,mode]);
+  }).slice(0,25).map(u=>({title:u.name,...(u.id==="u-you"&&demoAdmin?{hint:"Issue administrator · Try the full FHIR workflow"}:{}),detail:u.login?"@"+u.login:u.id.replace(/^(cf|jira)-/,""),icon:<Avatar user={u}/>,run:()=>selectUser(u.id)})):
+    [],[users,q,mode,demoAdmin]);
   const entries:Entry[]=mode==="account"?people:mode==="spaces"?links:
     mode==="create"?[
       item("Issue",t?"/issues/new?tracker="+t:"/issues/new"+arg,t||s?.key,<ListChecks/>),
@@ -204,7 +206,7 @@ export function Palette(){
           role={isSearch?"option":undefined} aria-selected={isSearch?at===i:undefined} tabIndex={isSearch?-1:0}
           data-active={isSearch&&at===i} onFocus={()=>point(i)} onMouseDown={e=>{if(isSearch)e.preventDefault()}}
           onMouseMove={()=>{if(isSearch)point(i)}} onClick={()=>pick(x)}>
-        {x.icon||icon}<span>{x.title}</span><small>{x.detail}</small></button>)}
+        {x.icon||icon}{x.hint?<span className="account-hint"><strong>{x.title}</strong><span>{x.hint}</span></span>:<><span>{x.title}</span><small>{x.detail}</small></>}</button>)}
       </div>
       {!entries.length&&<p role="status" className="muted">No matches</p>}
       </div>

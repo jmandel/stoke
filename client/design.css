@@ -108,3 +108,7 @@ dialog[open]{overscroll-behavior:contain}
 .mention-list small{display:block;font-size:12px;color:var(--muted)}
 .mention-list [role=option]:hover{background:var(--wash)}
 .mention-list [role=option][aria-selected=true]{background:var(--soft);color:var(--accent)}
+.palette-list .palette-option>span.account-hint{display:grid;gap:2px;white-space:normal;line-height:1.4}
+.account-hint>span{font-size:12px}
+.palette-choices{grid-template-columns:minmax(0,1fr)}
+.palette-choices .palette-option small{max-width:44%;overflow:hidden;text-overflow:ellipsis}
