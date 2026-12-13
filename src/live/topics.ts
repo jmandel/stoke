@@ -15,6 +15,9 @@
 // "Task.status=done"; values separated by commas are alternatives, separate filters all apply.
 import { NS } from "../model";
 
+/** Browser clients opt into idle cleanup. Explicit SSE consumers retain their requested lifetime. */
+export const BROWSER_TAB_TAG = { system: `${NS}/CodeSystem/subscription-lifecycle`, code: "browser-tab" };
+
 export const TOPIC_BASE = `${NS}/SubscriptionTopic`;
 export const topicUrl = (code: string) => `${TOPIC_BASE}/${code}`;
 export const topicCode = (url: string | undefined): string | undefined => {
