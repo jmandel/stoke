@@ -1,0 +1,58 @@
+import { expect, test } from "bun:test";
+import { recoveryCopies } from "./recovery";
+
+const prefix = "stoke.unsaved.editor.Composition/minutes-draft";
+const base = { title: "Minutes", text: "Agenda" };
+const copy = (text: string, at: number) =>
+  JSON.stringify({
+    ...base,
+    text,
+    baseText: base.text,
+    baseTitle: base.title,
+    at,
+  });
+
+function local(entries: Record<string, string>) {
+  return {
+    get length() {
+      return Object.keys(entries).length;
+    },
+    getItem(key: string) {
+      return entries[key] ?? null;
+    },
+    removeItem(key: string) {
+      delete entries[key];
+    },
+    key(i: number) {
+      return Object.keys(entries)[i] ?? null;
+    },
+  } as Storage;
+}
+
+test("only closed copies for this editor and draft are offered, including legacy storage", () => {
+  const store = local({
+    [prefix]: copy("Legacy copy", 2),
+    [prefix + ":first"]: copy("First", 1),
+    [prefix + ":second"]: copy("Second", 3),
+    [prefix + ":still-open"]: copy("Running", 4),
+    [prefix + ":invalid"]: "{",
+    [prefix + "-more"]: copy("Another page", 6),
+    ["stoke.unsaved.other.Composition/minutes-draft:tab"]: copy("Another account", 7),
+  });
+  const entries = recoveryCopies(store, prefix, new Set([prefix + ":still-open"]), base);
+  expect(entries.map((x) => x.text)).toEqual(["Second", "Legacy copy", "First"]);
+  expect(store.length).toBe(7);
+});
+
+test("consecutive already-saved backups are cleared without losing the next copy", () => {
+  const store = local({
+    [prefix + ":a"]: copy("Agenda", 1),
+    [prefix + ":b"]: copy("New agenda", 2),
+    [prefix + ":c"]: copy("Early attendance", 3),
+    [prefix + ":d"]: copy("New agenda", 4),
+  });
+  const entries = recoveryCopies(store, prefix, new Set([prefix + ":d"]), { ...base, text: "New agenda" });
+  expect(entries.map((x) => x.text)).toEqual(["Early attendance"]);
+  expect(store.length).toBe(2);
+  expect(store.getItem(prefix + ":d")).toBeTruthy();
+});

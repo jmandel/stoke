@@ -23,6 +23,7 @@
 //    and its version becomes the base. A 409 on save does the same, then saves again.
 //  - Crash safety: unsaved text is kept in localStorage per editor and draft. A later peer save
 //    does not establish that this editor’s changes reached the server.
+import { activeSlots, holdSlot, recoveryCopies, type SavedCopy } from "./recovery";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from "y-protocols/awareness";
@@ -82,7 +83,7 @@ export interface CoState {
   error?: string;
   storageFailed?: boolean;
   /** Unsaved text from this editor that differs from the saved draft. */
-  restore?: { at: number };
+  restore?: { key:string; at:number }[];
   /** Whether there is anything to publish (the text differs from the published page). */
   changed: boolean;
   /** Saved, and the published page has exactly this text. */
@@ -130,7 +131,9 @@ export class CoSession {
   /** The published page's title and text (normalized hash), to tell whether there is anything to publish. */
   private publishedHash = "";
   private normMemo = { key: "", hash: "" };
-  private copy?: { text: string; title: string; baseText: string; baseTitle: string; at: number };
+  private readonly copyPrefix: string;
+  private readonly copyKey: string;
+  private copies: SavedCopy[] = [];
   /** When each other editor (awareness client id) was last heard from. */
   private heard = new Map<number, number>();
   private renewedAt = 0;
@@ -141,6 +144,8 @@ export class CoSession {
 
   constructor(readonly pageId: string, readonly me: { id: string; name: string }) {
     this.doc = `Composition/${draftIdOf(pageId)}`;
+    this.copyPrefix = `stoke.unsaved.${this.me.id}.${this.doc}`;
+    this.copyKey = this.copyPrefix + ":" + randomId();
   }
 
   // ---------- state for React ----------
@@ -199,7 +204,8 @@ export class CoSession {
     window.addEventListener("pagehide", onHide);
     this.offs.push(() => window.removeEventListener("pagehide", onHide));
     this.tickTimer = setInterval(() => this.tick(), TICK_MS);
-    this.readCopy();
+    this.offs.push(holdSlot(this.copyKey));
+    void this.readCopies();
     if (docLive()) this.join();
     // Show the editor once joined, or after a while without a server (offline: typing is kept).
     await Promise.race([this.whenJoined, new Promise((r) => setTimeout(r, JOIN_WAIT_MS))]);
@@ -592,54 +598,83 @@ export class CoSession {
   }
   fail(error: string) { this.set({ ready: true, error }); }
 
-  // ---------- this device's copy ----------
-  private get copyKey() { return `stoke.unsaved.${this.me.id}.${this.doc}`; }
-  private readCopy() {
+  // ---------- recovery on this device ----------
+  private async readCopies() {
+    const active = await activeSlots(this.copyKey);
+    if (this.closed) return;
     try {
-      const c = JSON.parse(localStorage.getItem(this.copyKey) ?? "null");
-      if (!c || typeof c.text !== "string") return;
-      if (typeof c.baseText !== "string" || typeof c.title !== "string" || typeof c.baseTitle !== "string") return;
-      if (hashText(c.title, c.text) !== this.baseHash && (c.baseText !== c.text || c.baseTitle !== c.title)) { this.copy = c; this.set({ restore: { at: c.at } }); }
-      else localStorage.removeItem(this.copyKey);
-    } catch {}
+      this.copies = recoveryCopies(localStorage, this.copyPrefix, active, this.saved);
+      this.updateCopies();
+    } catch { /* Failure to write an edit is surfaced by saveCopy. */ }
+  }
+  private updateCopies() {
+    this.set({ restore: this.copies.length ? this.copies.map(({key,at})=>({key,at})) : undefined });
   }
   private writeCopy(dirty: boolean, now: number) {
-    if (this.copy) return; // Never replace a pending recovery with an incoming peer edit.
     if (!dirty) { if (this.localAt) this.clearCopy(); return; }
-    if (now - this.localAt < 500 || this.lastChange < this.localAt) return;
-    this.localAt = now;
+    if (this.state.storageFailed ? now - this.localAt < 2000 :
+        now - this.localAt < 500 || this.lastChange < this.localAt) return;
+    this.saveCopy(this.title, this.text.toString(), now);
+  }
+  private saveCopy(title: string, text: string, now: number) {
     try {
       localStorage.setItem(this.copyKey, JSON.stringify({
-        text:this.text.toString(), title:this.title, baseText:this.base.text ?? this.saved.text,
+        text, title, baseText:this.base.text ?? this.saved.text,
         baseTitle:this.base.title ?? this.saved.title, at:now,
       }));
+      this.localAt = now;
       if (this.state.storageFailed) this.set({storageFailed:false});
-    } catch { this.set({storageFailed:true}); }
+      return true;
+    } catch { this.localAt=now; this.set({storageFailed:true}); return false; }
   }
-  private clearCopy() { if (this.state.storageFailed) this.set({storageFailed:false}); this.localAt = 0; try { if (!this.state.restore) localStorage.removeItem(this.copyKey); } catch {} }
-  previewCopy() {
-    const c = this.copy;
+  private clearCopy() {
+    if (this.state.storageFailed) this.set({storageFailed:false});
+    this.localAt = 0;
+    try { localStorage.removeItem(this.copyKey); } catch {}
+  }
+  previewCopy(key = this.copies[0]?.key) {
+    const c = this.copies.find(copy=>copy.key===key);
     if (!c) return;
     const text = this.text.toString(), title = this.title;
     const edits = c.text === text ? [] : threeWay(c.baseText, text, c.text);
-    return { text, title, edits, merged: applyEdits(text, edits), mergedTitle: c.title !== c.baseTitle ? c.title : title };
+    return { copy:c, text, title, edits, merged: applyEdits(text, edits), mergedTitle: c.title !== c.baseTitle ? c.title : title };
   }
-  resolveCopy(keep: boolean, preview?: ReturnType<CoSession["previewCopy"]>) {
-    if (keep) {
-      if (!preview || preview.title !== this.title || preview.text !== this.text.toString()) return false;
-      this.ydoc.transact(() => {
-        applyToText(this.text, preview.edits);
-        if (preview.mergedTitle !== this.title) this.meta.set("title", preview.mergedTitle);
-      }, "merge");
-    }
-    this.copy = undefined;
-    this.set({ restore: undefined });
-    try { localStorage.removeItem(this.copyKey); } catch {}
-    if (keep && this.isDirty()) {
-      this.localAt = 0;
-      this.writeCopy(true, Date.now());
-    }
-    return true;
+  async resolveCopy(keep: boolean, preview: NonNullable<ReturnType<CoSession["previewCopy"]>>) {
+    // Two windows can be reviewing the same abandoned copy. Serialize the
+    // check and removal, and never wait for a copy with an active owner.
+    if (typeof navigator==="undefined" || !navigator.locks) return this.applyCopy(keep,preview);
+    try {
+      return await navigator.locks.request(preview.copy.key,{ifAvailable:true},lock=>
+        lock ? this.applyCopy(keep,preview) : "active");
+    } catch { return "storage"; }
+  }
+  private applyCopy(keep: boolean, preview: NonNullable<ReturnType<CoSession["previewCopy"]>>) {
+    if (this.closed) return "missing";
+    const { copy } = preview;
+    if (keep && (preview.title !== this.title || preview.text !== this.text.toString())) return "changed";
+    try {
+      // A second recovery window might have consumed this copy during review.
+      const current = JSON.parse(localStorage.getItem(copy.key) ?? "null");
+      if (!current || !this.copies.includes(copy) || current.at !== copy.at ||
+          current.title !== copy.title || current.text !== copy.text) {
+        void this.readCopies();
+        return "missing";
+      }
+      if (keep) {
+        // Save the combined work first. Quota failure must not consume the
+        // selected source or silently drop any pending edits in this tab.
+        if (hashText(preview.mergedTitle,preview.merged)!==this.baseHash &&
+            !this.saveCopy(preview.mergedTitle,preview.merged,Date.now())) return "storage";
+        this.ydoc.transact(() => {
+          applyToText(this.text, preview.edits);
+          if (preview.mergedTitle !== this.title) this.meta.set("title", preview.mergedTitle);
+        }, "merge");
+      }
+      localStorage.removeItem(copy.key);
+    } catch { return "storage"; }
+    this.copies = this.copies.filter(c=>c!==copy);
+    this.updateCopies();
+    return "done";
   }
 }
 

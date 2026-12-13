@@ -446,3 +446,21 @@
 .source-revisions {margin:14px 0 18px;background:var(--wash);padding:12px 14px;border-radius:9px;font-size:13px;line-height:1.55;overflow-wrap:anywhere;min-height:106px}
 .source-revisions strong {display:block;font-size:14px;margin-bottom:4px}
 .source-revisions+strong+.muted {font-size:13px}
+
+/* Keep the comparison and its actions in place when switching recovered copies. */
+.folio-pop[open]:has(.folio-recovery){height:min(670px,90dvh);display:flex;flex-direction:column;overflow:hidden}
+.folio-recovery{display:flex;flex-direction:column;min-height:0;flex:1}
+.folio-recovery select{display:block;width:100%;margin-top:6px}
+.folio-recovery .redline{min-height:0;flex:1;max-height:none;margin-block:8px}
+.folio-recovery footer{flex-wrap:wrap;margin-top:10px;gap:8px}
+.folio-recovery footer .quiet{margin-right:auto}
+@media(max-width:520px){
+ .folio-recovery footer .button{min-height:42px}
+ .folio-recovery footer .primary{width:100%}
+}
+@media(max-height:480px){
+ .folio-pop[open]:has(.folio-recovery){overflow:auto;display:block}
+ .folio-recovery .redline{flex:auto;min-height:110px}
+}
+
+.folio-article a.folio-cited-issue{background:#ffe297;color:#482800;box-shadow:0 0 0 2px #ffe297;border-radius:2px}

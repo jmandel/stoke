@@ -104,6 +104,25 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
   const [busy, wait] = useState(false);
   const [snapshot, review] = useState<Publication>();
   const [recovery, inspectCopy] = useState<ReturnType<CoSession["previewCopy"]>>();
+  const [recoveryError, recoveryFail] = useState("");
+  const compare = (key?: string) => {
+    recoveryFail("");
+    inspectCopy(s.previewCopy(key));
+  };
+  const resolveLocal = async (merge:boolean) => {
+    if (!recovery) return;
+    const result = await s.resolveCopy(merge, recovery);
+    if (result === "active") {
+      recoveryFail("Another tab is using this copy. Try again when it closes.");
+      return;
+    }
+    if (result === "missing") notify("The local copy changed or was removed. Review the available copies again.", "error");
+    if (result === "storage") {
+      recoveryFail("This browser could not update recovery storage. Copy the local text before closing.");
+      return;
+    }
+    if (result !== "changed") inspectCopy(undefined);
+  };
   const [discard, ask] = useState(false);
   const [old, setOld] = useState<Page>();
   const [summary, describe] = useState("");
@@ -264,45 +283,55 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
       {state.storageFailed && <p role="alert">This browser could not keep a recovery copy. Keep the editor open until the draft saves or copy your work elsewhere.</p>}
       {state.restore && (
         <div className="folio-banner">
-          Unsaved changes on this device · {new Date(state.restore.at).toLocaleString()}
-          <button className="button small" onClick={() => inspectCopy(s.previewCopy())}>
+          {state.restore.length === 1
+            ? "Unsaved changes on this device · " + new Date(state.restore[0].at).toLocaleString()
+            : state.restore.length + " unsaved copies on this device"}
+          <button className="button small" onClick={() => compare()}>
             Review local changes
           </button>
         </div>
       )}
       {recovery && (
         <Overlay heading="Review local changes" close={() => inspectCopy(undefined)}>
-          <p>Check how your local changes would update the shared draft. Other editors will see the merged text.</p>
-          <Redline
-            before={recovery.title + "\n\n" + recovery.text}
-            after={recovery.mergedTitle + "\n\n" + recovery.merged}
-          />
-          {outdated && <p role="alert">The shared draft changed. Refresh the comparison before merging.</p>}
-          <footer>
-            <button
-              className="button"
-              onClick={() => {
-                s.resolveCopy(false);
-                inspectCopy(undefined);
-              }}
-            >
-              Discard local copy
-            </button>
-            {outdated ? (
-              <button className="button primary" onClick={() => inspectCopy(s.previewCopy())}>
-                Refresh comparison
-              </button>
-            ) : (
-              <button
-                className="button primary"
-                onClick={() => {
-                  if (s.resolveCopy(true, recovery)) inspectCopy(undefined);
-                }}
-              >
-                Merge into draft
-              </button>
+          <div className="folio-recovery">
+            {state.restore && state.restore.length > 1 && (
+              <label>
+                Local copy
+                <select aria-label="Local copy" value={recovery.copy.key} onChange={e=>compare(e.target.value)}>
+                  {state.restore.map(({key,at},i)=>(
+                    <option key={key} value={key}>Copy {i+1} · {new Date(at).toLocaleString()}</option>
+                  ))}
+                </select>
+              </label>
             )}
-          </footer>
+            <p>Review this copy against the current draft. Merging shares the changes with other editors.</p>
+            <Redline
+              before={recovery.title + "\n\n" + recovery.text}
+              after={recovery.mergedTitle + "\n\n" + recovery.merged}
+            />
+            {(outdated || recoveryError) && <p role="alert">{recoveryError || "The shared draft changed. Refresh the comparison before merging."}</p>}
+            <footer>
+              <button className="button quiet" onClick={() => {
+                if (!navigator.clipboard) return recoveryFail("Clipboard access is unavailable in this browser.");
+                navigator.clipboard.writeText(recovery.copy.text).then(
+                  ()=>notify("Local Markdown copied"),
+                  ()=>recoveryFail("Allow clipboard access to copy the local text."),
+                );
+              }}>
+                Copy text
+              </button>
+              <button className="button" onClick={() => resolveLocal(false)}>Discard local copy</button>
+              {outdated ? (
+                <button className="button primary" onClick={() => compare(recovery.copy.key)}>
+                  Refresh comparison
+                </button>
+              ) : (
+                <button className="button primary" onClick={() => resolveLocal(true)}>
+                  Merge into draft
+                </button>
+              )}
+            </footer>
+          </div>
         </Overlay>
       )}
       <div className="studio-body">
