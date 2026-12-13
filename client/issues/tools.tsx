@@ -85,7 +85,7 @@ export function Columns({
             {ids.map((k, i) => (
               <div className="iq-line" key={k}>
                 <Check />
-                <span>{labels[k]}</span>
+                <span className="iq-spacer">{labels[k]}</span>
                 <button className="icon-button" disabled={!i} onClick={() => move(i, -1)} title={"Move " + k + " up"}>
                   <ArrowUp />
                 </button>

@@ -16,7 +16,7 @@
 .iq-head,.iq-filter-head,.iq-mode,.iq-chip,.iq-chips,.iq-search,.iq-tools,.iq-page,.iq-state,.iq-keys,.iq-picked,.iq-option,.iq-line,.iq-actions,.iq-control,.iq-preview-bar,.iq-flow,.iq-person,.iq-more,.iq-compact,.iq-priority,.iq-check {display:flex;align-items:center;gap:8px}
 .iq-head,.iq-filter,.iq-tools,.iq-keys,.iq-picked {padding-inline:var(--inset);flex:none}
 .iq-head {padding-top:23px;padding-bottom:19px;flex-wrap:wrap}
-.iq-heading,.iq-spacer,.iq-line>span {flex:1;min-width:0}
+.iq-heading,.iq-spacer {flex:1;min-width:0}
 .iq-heading h1 {font-size:26px;margin-top:4px;line-height:1.2;letter-spacing:-.044em}
 .iq-heading {min-width:min(230px,100%)}
 .iq-filter {padding-bottom:14px;border-bottom:1px solid var(--line)}
@@ -154,6 +154,8 @@
 .iq-notes .input {width:100%;margin:12px 0 0;resize:vertical}
 .iq-notes section,.iq-notes details {font-size:13px;border-bottom:1px solid var(--line);padding:12px 0}
 .iq-notes .iq-line {gap:6px}
+.iq-byline .iq-spacer {display:flex;align-items:baseline;flex-wrap:wrap;gap:1px 8px;line-height:1.4;overflow-wrap:anywhere}
+.iq-byline time {color:var(--muted);font-size:12px}
 .iq-mini {padding:14px 26px 48px}
 .iq-mini .iq-body {display:block}
 .iq-mini .iq-facts {border:none;padding:12px}

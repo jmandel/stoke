@@ -524,7 +524,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
         <Link className="mono" to={path}>
           {i.key}
         </Link>
-        <span />
+        <span className="iq-spacer" />
         <button
           className="icon-button"
           title="Copy issue link"
@@ -1096,11 +1096,14 @@ function Discussion({ issue: i }: { issue: Issue }) {
         const c = commToComment(r);
         return (
           <section key={c.id} className={comment === c.id ? "iq-emphasis" : ""} id={"comment-" + c.id}>
-            <div className="iq-line">
+            <div className="iq-line iq-byline">
               <Avatar id={c.author} size={22} />
-              <b>{user(d, c.author)}</b>
-              <small>{new Date(c.created).toLocaleString()}</small>
-              <span />
+              <div className="iq-spacer">
+                <b>{user(d, c.author)}</b>
+                <time dateTime={c.created} title={new Date(c.created).toLocaleString()}>
+                  {new Date(c.created).toLocaleString(undefined, {dateStyle:"medium", timeStyle:"short"})}
+                </time>
+              </div>
               <button
                 className="icon-button"
                 title="Copy comment link"
@@ -1293,7 +1296,7 @@ export function Bulk({ items, close, finish }: BulkProps) {
           {items.map((i) => (
             <div key={i.id} className="iq-line">
               <b>{i.key}</b>
-              <span>{i.summary}</span>
+              <span className="iq-spacer">{i.summary}</span>
               <small>v{i.versionId}</small>
             </div>
           ))}
@@ -1377,7 +1380,7 @@ function BatchTransition({ items, close, finish, move, tracker }: BulkProps & { 
           <div className="iq-line">
             <b>{current.key}</b>
             <small>v{current.versionId}</small>
-            <span />
+            <span className="iq-spacer" />
             <button className="button small" onClick={() => next({ withdrawn: true })}>Withdraw from batch</button>
           </div>
           <p>{current.summary}</p>
@@ -1408,7 +1411,7 @@ function BatchTransition({ items, close, finish, move, tracker }: BulkProps & { 
                   <div className="iq-line">
                     <b>{i.key}</b>
                     <small>v{i.versionId}</small>
-                    <span />
+                    <span className="iq-spacer" />
                     {row.saved ? (
                       <Link to={"/browse/" + i.key + "?revision=Task/" + i.id + "/_history/" + row.saved} target="_blank">Saved · v{row.saved}</Link>
                     ) : row.withdrawn ? (
@@ -1701,7 +1704,7 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
       <div className="iq-line iq-view-choice">
         <strong className="mono">{i.key}</strong>
         <State i={i} />
-        <span />
+        <span className="iq-spacer" />
         <small>
           {states.length} states · {t.transitions.filter((m) => appliesToType(m, i.type)).length} transitions
         </small>
@@ -1865,7 +1868,7 @@ function FormOutline({ move: m, close }: { move: Transition; close: () => void }
           <p className="muted">The form may hide questions based on earlier answers. An asterisk marks required questions when shown.</p>
           {questions(q).map(({ item, sections }) => (
             <div className="iq-line" key={item.linkId}>
-              <span>
+              <span className="iq-spacer">
                 {sections.length ? sections.join(" / ") + " / " : ""}
                 {item.text || item.linkId}
                 {item.required ? " *" : ""}

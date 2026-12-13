@@ -903,7 +903,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
                       {v.title}
                     </Link>
                     <small>{d.users.get(v.owner)?.name || v.owner}</small>
-                    <span />
+                    <span className="iq-spacer" />
                     <button
                       className="icon-button"
                       onClick={() => {

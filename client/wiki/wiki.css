@@ -18,7 +18,7 @@
 .folio-ribbon nav {color:var(--muted);min-width:0;white-space:nowrap;overflow:hidden;gap:7px}
 .folio-ribbon nav a {color:inherit;overflow:hidden;text-overflow:ellipsis}
 .folio-space, .folio-ribbon nav>a:first-child {font:12px var(--mono);letter-spacing:.025em;color:var(--ink);flex:none}
-.folio-ribbon nav>svg.lucide {width:13px;opacity:.55}
+.folio-ribbon nav>svg.lucide {width:13px;height:13px;opacity:.55}
 .folio-ribbon>div {flex:none;gap:6px}
 .folio-ribbon button[aria-expanded=true] {background:var(--wash);color:var(--accent)}
 .folio-reading {display:flex;align-items:start}

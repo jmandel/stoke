@@ -16,6 +16,7 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 - [x] Periodic ballot overlay and independent submission records. Exercise registered and unregistered voters, close, disposition, withdrawal and at-close evidence.
 - [x] Agent handoff across new routes, scoped writes, negative permission tests and verification through FHIR. Isolate outbound effects.
 - [ ] Independent quality pass on imported content, responsive design, accessibility, data integrity, runtime and documentation. Record actual measured evidence before completion.
+- [ ] Final UX audit after feature integration. Walk the site on desktop and phone, including light and dark themes, touch, keyboard, loading, empty, error and long-content states. Inspect the actual screens alongside the measurements. Check proportions of photos, initials, icons, control spacing, text wrapping, overflow, focus, scrolling, jumpiness and input latency. Exercise Home, search, spaces, page trees, wiki reading and writing, comments, issue tables and detail, workflow forms, reviews, events, ballots and agent access. Rerun affected journeys after fixes and record remaining device gaps.
 
 ## Discussion on published pages
 
@@ -157,3 +158,14 @@ The shared instance uses the prebuilt browser bundle, so restart Bun after code 
 ### Reviewing a batch
 
 Run `node scripts/check-triage.cjs --batch` against the local demo. Two disposable FHIR issues exercise withdrawal, restoration, a stale revision, a simulated failure on the second save and a retry. The script verifies that preview wrote no answers or Task revisions and that each issue finished with exactly one transition record. `Task/<id>/$validate-transition` prepares and checks the same transaction as submission without sending it to HAPI. The check does not reserve issues. Each actual transition uses its own If-Match and transaction. Withdrawing an item here removes it from the pending batch only.
+
+### Issue creation and retries
+
+The browser gives an open Create form one random requestId. Agents can send the same parameter to Task/$create. The immutable creation QuestionnaireResponse uses a deterministic logical id scoped to the person, agent device and request. Its identifier holds a digest of the submitted answers and target. After a lost response the proxy checks this receipt in HAPI. An identical retry returns the existing Task and changed answers produce a conflict. Leaving the form and starting again gives a new requestId. The existing multi-recipient PSS operation uses its own review round identity.
+
+Run `scripts/workspace.sh --rehearsal serve` and then `node scripts/check-create.cjs`. The probe advances the isolated PSS tracker once and deletes the test issue. Four concurrent submissions and a lost browser response produced one Task, one QuestionnaireResponse and one Provenance targeting them. HAPI on 8197 enforced If-Match W/"0" on a new receipt PUT. A separate disposable probe showed that ifNoneMatch "*" alone allowed overwriting an existing resource in a transaction. Retest this HAPI behavior when changing servers.
+
+### UX audit evidence so far
+
+- `node scripts/check-proportions.cjs` measures avatar frames, loaded avatar images, Lucide icons and horizontal overflow in Chromium at 320, 390, 575, 768 and 1366 pixels. It checks FHIR-3002, the FHIR register and discussion on page 144967060. Before correction all 30 comment avatars on the issue stretched at 390 pixels and two breadcrumb icons on the wiki measured 13 by 16. After correction all 15 route and width combinations passed. A separate dark-mode touch viewport on the tailnet measured a 22 by 22 pixel discussion avatar.
+- This check only covers geometry in those three views. The final UX audit above remains open.

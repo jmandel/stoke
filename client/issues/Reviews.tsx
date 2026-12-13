@@ -43,7 +43,7 @@ function SubmittedScope({ scope }: { scope: ScopeVersion }) {
       <div className="iq-line">
         <b className="mono">{issue.key}</b>
         <State i={issue} />
-        <span />
+        <span className="iq-spacer" />
         <Link to={"/browse/" + issue.key}>
           Current issue <ArrowRight />
         </Link>
@@ -74,7 +74,7 @@ export function ReviewContext({ issue }: { issue: Issue }) {
     <div className="iq-reviewed-scope">
       <div className="iq-line">
         <b>Review for {group?.name}</b>
-        <span />
+        <span className="iq-spacer" />
         <ScopeButton scope={round.scope} label={"View scope · Version " + round.scope.version} />
       </div>
       <p>{round.question}</p>
@@ -130,7 +130,7 @@ function RequestRound({ issue, seed, close }: { issue: Issue; seed?: ReviewRound
     >
       <div className="iq-line">
         <b className="mono">{issue.key}</b>
-        <span />
+        <span className="iq-spacer" />
         <ScopeButton scope={scope} label={"Check scope · Version " + issue.versionId} />
       </div>
       <small>Each group gets its own approval request for this version. Later edits stay separate.</small>
@@ -202,7 +202,7 @@ export function Rounds({ issue, rounds }: { issue: Issue; rounds: Grouped[] }) {
     <>
       <div className="iq-line">
         <h3>Work group reviews</h3>
-        <span />
+        <span className="iq-spacer" />
         <button className="button small" disabled={!issue.versionId} onClick={() => open()}>
           <ClipboardList />
           Start review round
@@ -223,7 +223,7 @@ export function Rounds({ issue, rounds }: { issue: Issue; rounds: Grouped[] }) {
               <b>
                 Round {rounds.length - index} · Version {round.scope.version}
               </b>
-              <span />
+              <span className="iq-spacer" />
               <small>{new Date(created).toLocaleString()}</small>
             </div>
             <p>{round.question}</p>
@@ -256,7 +256,7 @@ export function Rounds({ issue, rounds }: { issue: Issue; rounds: Grouped[] }) {
               <button className="button small quiet" onClick={() => open(round)}>
                 Reuse roster
               </button>
-              <span />
+              <span className="iq-spacer" />
               <Link
                 className="iq-more"
                 to={viewPath("key IN (" + [...requests.values()].map((i) => i.key).join(", ") + ")", ["key", "space", "status", "updated"])}
