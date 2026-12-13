@@ -262,8 +262,8 @@
 .organize .folio-fields label {min-width:0}
 .organize .folio-choices {display:flex;gap:6px}
 .folio-article strong[id^="stoke-table-"] {scroll-margin-top:calc(var(--topbar) + 24px)}
-::highlight(stoke-comments) {background:#f9c84145}
-::highlight(stoke-selected) {background:#f9c84195;color:#282112}
+::highlight(stoke-comments) {background:#ffdf688c;text-decoration:underline #bb8100}
+::highlight(stoke-selected) {background:#ffce45;color:#282112;text-decoration:underline #946000}
 .quote-pick {position:fixed;z-index:60;box-shadow:0 4px 18px #14244333}
 .threads {font-size:14px;min-width:0;overflow-wrap:anywhere}
 .thread-filter,.thread-who,.thread-actions,.thread-context {display:flex;align-items:center;gap:7px}
@@ -283,3 +283,25 @@
 .thread-active {box-shadow:-3px 0 var(--accent)}
 .threads ol>li {padding-inline:10px}
 .threads ol {padding-left:3px}
+.studio-body {display:flex;flex:1;min-height:0}
+.studio-body>.folio-desk {min-width:0}
+.studio-body>.folio-notes {height:100%;top:0}
+.thread-scope {font-size:13px;margin:0 0 10px}
+@container folio (max-width:670px) {
+  .folio-notes:is(:has(>.threads),:has(>div:not([hidden])>.threads)) {inset:auto 0 0;width:100%;height:min(65dvh,600px);padding:0 18px calc(20px + env(safe-area-inset-bottom));border:1px solid var(--line);border-radius:18px 18px 0 0;box-shadow:0 -8px 32px #060b1a42;overscroll-behavior:contain}
+  .folio-notes:has(.threads)>header {position:sticky;top:0;background:var(--paper);z-index:2;padding:9px 0;border-bottom:1px solid var(--line);margin-bottom:12px}
+  .folio-notes .threads :is(.button,select) {min-height:40px}
+  .folio-notes textarea {font-size:16px}
+}
+.thread-back {color:var(--accent)}
+.threads li form {padding-top:12px}
+.threads li form button+button {margin-left:6px}
+.threads ol {margin-top:6px}
+.threads .thread-message time {font-variant-numeric:tabular-nums}
+@container folio (max-width:670px) {
+  .folio-notes:has(.thread-back) header {margin-bottom:0}
+  .folio-notes:has(.thread-back) ol {margin:0}
+  .folio-notes:has(.thread-back) li {padding:6px 0 12px;border:0}
+  .folio-notes .thread-message {margin-bottom:10px}
+  .folio-notes .thread-actions {gap:10px}
+}

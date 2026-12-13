@@ -8,7 +8,11 @@ export function textIndex(root: HTMLElement) {
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let n = walk.nextNode(); n; n = walk.nextNode()) {
     const node = n as Text;
-    if (!node.length || !node.parentElement?.closest(".markdown") || node.parentElement.closest(".folio-list"))
+    if (
+      !node.length ||
+      !node.parentElement?.closest(".markdown, .cm-line") ||
+      node.parentElement.closest(".folio-list, .cm-widgetBuffer, .cm-ySelectionInfo, [contenteditable=false]")
+    )
       continue;
     nodes.push({ node, start: text.length });
     text += node.data;

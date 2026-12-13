@@ -58,7 +58,12 @@ async function type(p, key, text) {
     );
     await api(ref, "PUT", page);
     const a = await browser.newPage({ viewport: { width: 1440, height: 900 } }),
-      b = await browser.newPage({ viewport: { width: 390, height: 830 } });
+      b = await browser.newPage({
+        hasTouch: true,
+        isMobile: true,
+        colorScheme: "dark",
+        viewport: { width: 390, height: 830 },
+      });
     const location = origin + "/pages/" + id;
     for (const [p, user] of [
       [a, owner],
@@ -95,15 +100,35 @@ async function type(p, key, text) {
     await a.locator(".folio-article strong").click();
     await a.locator(".thread-active").waitFor();
     const permalink = location + "?comment=" + root.id;
-    await b.goto(permalink);
+    await b.goto(location);
+    const phrase = b.locator(".folio-article strong");
+    await phrase.evaluate((el) => {
+      const r = new Range();
+      r.selectNodeContents(el.firstChild);
+      getSelection().removeAllRanges();
+      getSelection().addRange(r);
+    });
+    await b.waitForTimeout(240);
+    assert.equal(await button(b, "Comment").count(), 0);
+    assert.equal(await b.evaluate(() => getSelection().toString()), "open issues");
+    await b.evaluate(() => getSelection().removeAllRanges());
+    await b.waitForFunction(() => CSS.highlights.get("stoke-comments")?.size === 1);
+    await phrase.tap();
+    await button(b, "← All comments").waitFor();
+    assert.equal(await b.getByLabel("New comment").count(), 0);
     await button(b, "Reply").click();
     await b.getByLabel("Reply text").fill("From the live list.");
+    if (process.env.THREAD_SHOTS) await b.screenshot({ path: process.env.TMPDIR + "/thread-reply.png" });
     await button(b, "Post reply").click();
     await b.locator(".thread-replies").getByText("From the live list.").waitFor();
     assert(await b.locator(".folio-notes").evaluate((el) => el.scrollWidth <= el.clientWidth));
     await button(b, "Resolve").click();
     await button(b, "Reopen").waitFor();
-    if(process.env.THREAD_SHOTS){await b.screenshot({path:process.env.TMPDIR+"/thread-phone.png"});await a.screenshot({path:process.env.TMPDIR+"/thread-wide.png"});}
+    if (process.env.THREAD_SHOTS) {
+      await b.screenshot({ path: process.env.TMPDIR + "/thread-phone.png" });
+      await a.screenshot({ path: process.env.TMPDIR + "/thread-wide.png" });
+    }
+    await button(b, "← All comments").tap();
     await b.getByLabel("Filter threads").selectOption("open");
     await b.getByText("No matching threads").waitFor();
     await a.reload();
@@ -116,9 +141,24 @@ async function type(p, key, text) {
     assert.equal(log.filter((c) => c.sender.reference === "Practitioner/u-joshbot").length, 2);
     await a.goto(url);
     await waitText(a, "Notes");
+    await button(a, "Comments").click();
+    await a.getByTitle("Show passage").first().waitFor();
+    await canvas(a).focus();
+    await a.keyboard.press("Control+Home");
+    await a.keyboard.press("Shift+End");
+    await button(a, "Comment").click();
+    await a.locator(".thread-context").getByText("Agenda").waitFor();
+    await a.getByLabel("New comment").fill("From the editor");
+    await button(a, "Post comment").click();
+    await a.locator(".thread-message").getByText("From the editor").waitFor();
+    await button(a, "Close panel").click();
     await canvas(a).focus();
     await a.keyboard.press("Control+a");
     await a.keyboard.insertText("The agenda was revised.");
+    await a.keyboard.press("Control+a");
+    await a.waitForTimeout(250);
+    assert.equal(await button(a, "Comment").count(), 0);
+    await a.keyboard.press("ArrowRight");
     await button(a, "Review changes").click();
     await button(a, "Publish").click();
     await a.waitForURL(location);
@@ -127,9 +167,10 @@ async function type(p, key, text) {
     await a
       .locator(".thread-quote")
       .getByText(/Unplaced/)
+      .first()
       .waitFor();
-    await a.getByRole("link", { name: "Original version 1" }).click();
-    await a.getByTitle("Show passage").waitFor();
+    await a.getByRole("link", { name: "Original version 1" }).first().click();
+    await a.getByTitle("Show passage").first().waitFor();
     await a.waitForFunction(() => CSS.highlights.get("stoke-selected")?.size === 1);
     assert.equal(await button(a, "Resolve").count(), 0);
     console.log("Anchored thread, reply, resolve, reopen, narrow layout, deleted passage and original version passed.");

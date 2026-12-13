@@ -2,6 +2,8 @@ import { archiveRoot } from "../../src/wiki/archive";
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   ArrowLeft,
+  MessageSquare,
+  X,
   Check,
   ChevronRight,
   Cloud,
@@ -18,7 +20,10 @@ import { compositionToPage, isPageResource, type Page } from "../../src/wiki/mod
 import { pageTarget } from "../../src/agent/targets";
 import { AgentButton } from "../Agent";
 import { go, notify, useWorkspace } from "../workspace";
-import { read } from "../api";
+import { all, read } from "../api";
+import { onNotice } from "../../src/live/client";
+import { commToComment } from "../../src/model";
+import { Discussion } from "./Discussion";
 import { Document } from "./Document";
 import { Overlay } from "./Overlay";
 import { Presence } from "./Presence";
@@ -65,6 +70,34 @@ const wordCount = (text: string) => (text.match(/\S+/g) || []).length.toLocaleSt
 
 function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: string | null }) {
   const space = useWorkspace((w) => w.spaces.find((item) => item.id === s.page.space));
+  const article = React.useRef<HTMLElement>(null);
+  const [comments, discuss] = useState(false);
+  const [cycle, reload] = useState(0);
+  const published = s.page.status !== "preliminary";
+  const source = useMemo(() => (published ? toText(s.page) : ""), [s.page, published]);
+  const [threads, setThreads] = useState<{ data?: ReturnType<typeof commToComment>[]; error?: string }>({});
+  const target = "Composition/" + s.page.id;
+  useEffect(
+    () =>
+      onNotice((n) => {
+        if (n.slot === "gap" || (!n.own && n.refs.some((ref) => ref === target || ref.startsWith(target + "/"))))
+          reload((n) => n + 1);
+      }),
+    [target],
+  );
+  useEffect(() => {
+    if (!published) return;
+    const c = new AbortController();
+    all("Communication?part-of=" + target + "&_sort=-sent&_count=100", c.signal).then(
+      (rs) => {
+        if (!c.signal.aborted) setThreads({ data: rs.map(commToComment) });
+      },
+      (e) => {
+        if (!c.signal.aborted) setThreads((prev) => ({ ...prev, error: e.message }));
+      },
+    );
+    return () => c.abort();
+  }, [published, target, cycle]);
   const [view, mode] = useState<"Write" | "Source" | "Preview">("Write");
   const [busy, wait] = useState(false);
   const [snapshot, review] = useState<Publication>();
@@ -146,7 +179,9 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
     }
   };
   const outdated = recovery && (recovery.title !== title || recovery.text !== markdown);
-  const stale = snapshot && (snapshot.title !== title || snapshot.markdown !== markdown || snapshot.page.versionId !== state.pageVersion);
+  const stale =
+    snapshot &&
+    (snapshot.title !== title || snapshot.markdown !== markdown || snapshot.page.versionId !== state.pageVersion);
   const publish = () =>
     perform(async () => {
       if (!snapshot || stale) return;
@@ -173,7 +208,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
           ? "Draft saved"
           : "Published";
   return (
-    <section className="folio folio-studio">
+    <section className="folio folio-studio" ref={article}>
       <header className="folio-ribbon">
         <nav>
           <button className="icon-button" title="Close editor" aria-label="Close" disabled={busy} onClick={close}>
@@ -199,6 +234,18 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
             {!state.online ? <CloudOff /> : pending ? <Cloud /> : <Check />}
             {status}
           </span>
+          {published && (
+            <button
+              className="button small quiet"
+              title="Comments"
+              aria-label="Comments"
+              aria-expanded={comments}
+              onClick={() => discuss(!comments)}
+            >
+              <MessageSquare />
+              {threads.data?.length || ""}
+            </button>
+          )}
           <AgentButton target={pageTarget({ page: s.page, draft: s.base?.draft, space })} />
           <button
             className="button primary"
@@ -254,13 +301,37 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
           </footer>
         </Overlay>
       )}
-      <Canvas session={s} title={title} mode={view} />
-      {view === "Preview" && (
-        <article className="folio-sheet folio-preview">
-          <h1>{title}</h1>
-          <Document page={s.page} text={markdown} />
-        </article>
-      )}
+      <div className="studio-body">
+        <Canvas session={s} title={title} mode={view} />
+        {view === "Preview" && (
+          <article className="folio-sheet folio-preview">
+            <h1>{title}</h1>
+            <Document page={s.page} text={markdown} />
+          </article>
+        )}
+        {published && (
+          <aside className="folio-notes" hidden={!comments}>
+            <header>
+              <h2>Comments</h2>
+              <button className="icon-button" aria-label="Close panel" onClick={() => discuss(false)}>
+                <X />
+              </button>
+            </header>
+            {threads.error && <p role="alert">{threads.error}</p>}
+            <Discussion
+              page={s.page}
+              comments={threads.data ?? []}
+              refresh={() => reload((n) => n + 1)}
+              article={article}
+              active={comments}
+              show={discuss}
+              historical={false}
+              initial=""
+              editing={{ mode: view, published: source }}
+            />
+          </aside>
+        )}
+      </div>
       <footer className="folio-bottom">
         <nav aria-label="Draft view">
           {(["Write", "Source", "Preview"] as const).map((v) => (
@@ -310,7 +381,9 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
               ? "First publication"
               : "Changes since version " + snapshot.page.versionId}
           </p>
-          {archiveRoot(snapshot.page.raw) && <p role="alert">Draft saved. Restore the archived branch before publishing.</p>}
+          {archiveRoot(snapshot.page.raw) && (
+            <p role="alert">Draft saved. Restore the archived branch before publishing.</p>
+          )}
           <Redline
             before={snapshot.page.status === "preliminary" ? "" : snapshot.page.title + "\n\n" + toText(snapshot.page)}
             after={snapshot.draft.title + "\n\n" + toText(snapshot.draft)}
@@ -334,7 +407,11 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
               <PencilLine />
               Keep editing
             </button>
-            <button className="button primary" disabled={busy || stale || !!archiveRoot(snapshot.page.raw)} onClick={publish}>
+            <button
+              className="button primary"
+              disabled={busy || stale || !!archiveRoot(snapshot.page.raw)}
+              onClick={publish}
+            >
               Publish
             </button>
           </footer>
