@@ -1,9 +1,11 @@
+import { activityCalendar } from "./calendar";
 export const schema = "https://vega.github.io/schema/vega-lite/v6.json";
 const root = { $schema: schema, data: { name: "stoke" } };
 const colors = ["#6667dc", "#15a796", "#e4893c", "#cc5781", "#538ed0", "#9b70cf"];
 const xMonth = { field: "month", type: "temporal", title: null, axis: { format: "%b %y", tickCount: 6 } };
-export function presets(name: string, fields: string[]) {
+export function presets(name: string, fields: string[], snapshot?: string) {
   const items: { title: string; help: string; sql: string; spec: any }[] = [];
+  if (name === "activity" && snapshot) items.push(activityCalendar(snapshot));
   if (name === "page_editing") {
     items.push({
       title: "Editing calendar",
@@ -254,7 +256,56 @@ WHERE "${a}" IS NOT NULL GROUP BY 1 ORDER BY n DESC LIMIT 15`,
   return items;
 }
 
-export const chartExamples = ["page_editing", "issues", "page_history", "vote_activity"].map((name) => {
+import { reports } from "./reports";
+const builtins = ["page_editing", "issues", "page_history", "vote_activity"].map((name) => {
   const item = presets(name, [])[0];
-  return { ...item, name, path: "/analytics?" + (name === "issues" ? "view" : "report") + "=" + name + "#chart=1" };
+  return {
+    ...item,
+    name,
+    path: "/analytics?" + (name === "issues" ? "view" : "report") + "=" + name + "#chart=1",
+  };
 });
+
+// The initial chart for a report uses its original SQL, including any joins.
+export function reportSpec(name: string) {
+  const frame = { ...root, width: "container", height: 270 };
+  if (name === "time_to_resolution")
+    return {
+      ...frame,
+      mark: { type: "line", point: true, tooltip: { content: "data" } },
+      encoding: {
+        x: { field: "opened", type: "ordinal", title: "Year opened", axis: { labelAngle: -40 } },
+        y: { field: "median_days", type: "quantitative", title: "Median days to first resolution" },
+      },
+    };
+  if (name === "readership")
+    return {
+      ...frame,
+      mark: { type: "bar", tooltip: true },
+      encoding: {
+        x: { field: "month", type: "ordinal", axis: { labelOverlap: true } },
+        y: { field: "views", type: "quantitative" },
+        color: { field: "resource", type: "nominal", legend: { orient: "bottom" } },
+      },
+    };
+  return {};
+}
+
+export const chartExamples = (snapshot: string) => [
+  {
+    ...activityCalendar(snapshot),
+    path: "/analytics?view=activity#chart=1",
+    name: "activity",
+    inputs: ["activity", "issues", "issue_fields", "pages", "spaces"],
+  },
+  ...builtins.map((e) => ({ ...e, inputs: [e.name] })),
+  ...reports
+    .filter((r) => ["time_to_resolution", "readership"].includes(r.name))
+    .map((r) => ({
+      ...r,
+      help: r.description,
+      path: "/analytics?report=" + r.name,
+      spec: reportSpec(r.name),
+      inputs: r.name === "time_to_resolution" ? ["issues", "transitions"] : ["activity", "view_counts"],
+    })),
+];

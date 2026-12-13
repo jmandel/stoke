@@ -1,5 +1,4 @@
-// Read-only browser check against a built snapshot. The only allowed POST
-// runs SELECT over approved relations. Do not choose an identity or edit data.
+// Read-only browser check against a built snapshot. Block all writes and server queries.
 // STOKE_ORIGIN=http://127.0.0.1:8798 node scripts/check-analytics.cjs
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
@@ -33,8 +32,6 @@ async function check(browser, width) {
       url = new URL(req.url());
     if (url.origin !== origin) return route.abort();
     if (req.method() === "GET") return route.continue();
-    if (url.pathname === "/analytics/query" && req.method() === "POST" && req.postDataJSON().sql === sql)
-      return route.continue();
     return route.abort();
   });
   try {
@@ -63,10 +60,10 @@ async function check(browser, width) {
       assert.equal(file.subarray(-4).toString(), "PAR1");
       await download.delete();
     }
-    await click(button("Edit SQL"));
-    const editor = page.getByRole("textbox", { name: "SQL", exact: true });
+    await click(button("SQL"));
+    const editor = page.getByRole("textbox", { name: "SQL source", exact: true });
     await editor.fill(sql);
-    await click(button("Run query"));
+    await click(button("Apply"));
     await page.getByRole("columnheader", { name: "issue_count" }).waitFor();
     const count = Number(await page.locator(".an-scroll:not(.an-schema) td").first().innerText());
     assert.ok(count > 0);

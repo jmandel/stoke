@@ -1,3 +1,4 @@
+import { schema } from "./presets";
 // All dashboard inputs are raw snapshot views. No dependence on SQL-run,
 // saved reports, local time or a secondary analytics API.
 export const dashboards = {
@@ -90,4 +91,36 @@ FROM active i LEFT JOIN clocks k ON k.id=i.id LEFT JOIN discussion d ON i.id=d.i
 ORDER BY days DESC NULLS LAST,i.issue_key`
   );
 }
-export const standalone = (sql: string) => "WITH feedback AS (\n" + baseSQL + "\n)\n" + sql.replace(/^WITH /, ", ");
+export const standalone = (sql: string) =>
+  "WITH feedback AS (\n" + baseSQL + "\n)\n" + sql.replace(/^WITH /, ", ");
+
+export const kinds = {
+  agenda: ["Submitted", "Triaged", "Proposed", "Waiting for input"],
+  delivery: ["Assigned", "Unassigned"],
+  flow: ["Opened", "Returned", "Decided", "Other exit"],
+};
+export function visual(mode: Dashboard) {
+  const flow = mode === "flow";
+  return {
+    $schema: schema,
+    data: { name: "stoke" },
+    width: "container",
+    height: 250,
+    mark: { type: "bar", tooltip: true },
+    encoding: {
+      x: flow
+        ? { field: "week", type: "ordinal", title: "Week index · 0 is the oldest" }
+        : { field: "days", bin: { maxbins: 24 }, type: "quantitative", title: "Days in current state" },
+      y: { aggregate: "count", type: "quantitative", title: flow ? "Events" : "Issues" },
+      color: {
+        field: "kind",
+        type: "nominal",
+        legend: { orient: "bottom", columns: 2, title: null },
+        scale: {
+          domain: kinds[mode],
+          range: ["#6166d9", "#9393ed", "#119788", "#d98333"].slice(0, kinds[mode].length),
+        },
+      },
+    },
+  };
+}

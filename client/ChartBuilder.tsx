@@ -6,65 +6,59 @@ import { analyticsTarget } from "../src/agent/analytics";
 import { presets } from "../src/analytics/presets";
 import React, { useEffect, useState } from "react";
 import { Link } from "./workspace";
-import { ChartNoAxesColumn, X } from "lucide-react";
+import { Encoding, starter } from "./Encoding";
 type Engine = typeof import("./chartEngine");
 export type Session = Awaited<ReturnType<Engine["openFiles"]>>;
-type Dataset = DataSource & { parquet: string; rows: number; generation: string; snapshot: string; href: string };
-export function ChartBuilder({ dataset }: { dataset: Dataset }) {
-  useFragment();
-  const number = Number(chartArgs().get("chart"));
-  const shown = Number.isInteger(number) && number > 0;
-  return (
-    <>
-      <button
-        className="button small"
-        aria-expanded={shown}
-        onClick={() => setChart(shown ? 0 : 1)}
-        title="Explore the full Parquet file using DuckDB in this tab"
-      >
-        {shown ? <X size={15} /> : <ChartNoAxesColumn size={15} />}
-        {shown ? "Close chart" : "Visualize"}
-      </button>
-      {shown && <ChartSession dataset={dataset} key={dataset.parquet} />}
-    </>
-  );
-}
-function ChartSession({ dataset }: { dataset: Dataset }) {
+type Dataset = DataSource & { generation: string; snapshot: string; href: string };
+export function ChartBuilder({
+  dataset,
+  files,
+  examples,
+  start,
+  onSQL,
+  manual,
+  table,
+}: {
+  dataset: Dataset;
+  files: (DataSource & { parquet: string })[];
+  examples: ReturnType<typeof presets>;
+  start: number;
+  onSQL: (s: string) => void;
+  manual: boolean;
+  table: (r: any[], sql: string) => React.ReactNode;
+}) {
   const [db, set] = useState<Session>();
-  const [error, fail] = useState("");
   const [progress, report] = useState(initialProgress);
+  const [inputs, discover] = useState<DataSource[]>([]);
+  const [error, fail] = useState("");
   useEffect(() => {
     const c = new AbortController();
-    const timer = setTimeout(() => {
-      fail("Chart engine timed out. Close and retry.");
-      c.abort();
-    }, 60000);
     (import(engine) as Promise<Engine>)
-      .then((m) => m.openFiles([dataset], c.signal, report))
+      .then((m) =>
+        m.openFiles(files, c.signal, report, (found) => discover(files.filter((f) => found.includes(f))))
+      )
       .then((d) => {
         if (!c.signal.aborted) set(d);
       })
       .catch((e) => {
         if (!c.signal.aborted) fail(e.message);
-      })
-      .finally(() => clearTimeout(timer));
-    return () => {
-      clearTimeout(timer);
-      c.abort();
-    };
-  }, [dataset.parquet]);
+      });
+    return () => c.abort();
+  }, []);
   return (
     <section className="an-builder" aria-label="Chart builder">
-      <div className="ac-heading">
-        <strong>Vega-Lite</strong>
-        <span>DuckDB in this tab · {dataset.rows.toLocaleString()} rows</span>
-      </div>
       {db ? (
-        <Builder db={db} dataset={dataset} />
+        <Builder
+          db={db}
+          inputs={inputs}
+          custom={examples}
+          dataset={dataset}
+          studio={{ start, onSQL, manual, table, progress }}
+        />
       ) : error ? (
         <p role="alert">{error}</p>
       ) : (
-        <AnalyticsLoading files={[dataset]} progress={progress} />
+        <AnalyticsLoading files={inputs} progress={progress} />
       )}
     </section>
   );
@@ -87,9 +81,17 @@ export function Builder({
   dataset,
   inputs,
   custom,
+  studio,
 }: {
   db: Session;
-  dataset: Omit<Dataset, "parquet"> & { parquet?: string };
+  dataset: Dataset;
+  studio?: {
+    start: number;
+    onSQL: (s: string) => void;
+    manual: boolean;
+    table: (r: any[], sql: string) => React.ReactNode;
+    progress: typeof initialProgress;
+  };
   inputs?: DataSource[];
   custom?: ReturnType<typeof presets>;
 }) {
@@ -97,15 +99,25 @@ export function Builder({
   const examples = React.useMemo(() => custom ?? presets(name, db.fields), [name, db, custom]);
   const fragment = useFragment();
   const args = chartArgs();
-  const requested = Number(args.get("chart")) - 1;
+  const requested = args.has("chart") ? Number(args.get("chart")) - 1 : (studio?.start ?? 0);
   const index = Number.isInteger(requested) && requested >= 0 && requested < examples.length ? requested : 0;
   const example = examples[index];
-  const [sql, editSQL] = useState(example.sql);
+  const [sql, setSQL] = useState(example.sql);
+  function editSQL(s: string) {
+    setSQL(s);
+    studio?.onSQL(s);
+  }
   const [code, edit] = useState(pretty(example.spec));
-  const tab = args.get("tab") === "sql" ? "SQL" : args.get("tab") === "vega" ? "Vega-Lite" : "Chart";
+  const first = React.useRef(true);
+  const tab =
+    (studio?.manual && !args.has("tab")) || args.get("tab") === "sql"
+      ? "SQL"
+      : args.get("tab") === "vega"
+        ? "Vega-Lite"
+        : "Chart";
   function select(t: string) {
     const a = chartArgs();
-    if (t === "Chart") a.delete("tab");
+    if (t === "Chart") a.set("tab", "chart");
     else a.set("tab", t === "SQL" ? "sql" : "vega");
     replaceFragment(a);
   }
@@ -117,13 +129,15 @@ export function Builder({
   const [warning, warn] = useState("");
   const [ready, init] = useState(false);
   const [width, resize] = useState(0);
+  const [settled, settle] = useState(false);
   const [pending, busy] = useState(true);
-  const [height, size] = useState(480);
+  const [height, size] = useState(330);
   const file = React.useRef<HTMLInputElement>(null);
   const [output, publish] = useState<{ spec: any; rows: any[]; sql: string; code: string }>();
   const frame = React.useRef<HTMLIFrameElement>(null);
   useEffect(() => {
     let timer: number;
+    resize(frame.current!.clientWidth);
     const observer = new ResizeObserver(([entry]) => {
       clearTimeout(timer);
       timer = window.setTimeout(() => resize(Math.round(entry.contentRect.width)), 150);
@@ -140,6 +154,8 @@ export function Builder({
       if (!frame.current || e.source !== frame.current.contentWindow) return;
       const m = e.data;
       if (m.ready) init(true);
+      if (m.id != null && m.id !== renderID.current) return;
+      if (m.error || m.done) settle(true);
       if (
         m.param &&
         m.id === renderID.current &&
@@ -152,16 +168,19 @@ export function Builder({
         if (m.value == null) a.delete(key);
         else {
           const row = Array.isArray(m.value) && m.value.length === 1 ? m.value[0] : null;
-          const scalar = row && typeof row === "object" && Object.keys(row).length === 1 ? Object.values(row)[0] : null;
+          const scalar =
+            row && typeof row === "object" && Object.keys(row).length === 1 ? Object.values(row)[0] : null;
           a.set(
             key,
-            typeof scalar === "string" && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(scalar) ? scalar : JSON.stringify(m.value)
+            typeof scalar === "string" && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(scalar)
+              ? scalar
+              : JSON.stringify(m.value)
           );
         }
         lastSelection.current = JSON.stringify([...a].filter(([k]) => k.startsWith("p.")));
         replaceFragment(a);
       }
-      if (Number.isFinite(m.height)) size(Math.min(1200, Math.max(160, m.height)));
+      if (Number.isFinite(m.height) && m.height > 40) size(Math.min(1600, Math.max(160, m.height)));
       if (m.error) {
         fail(m.error);
         busy(false);
@@ -180,9 +199,11 @@ export function Builder({
     warn("");
     busy(true);
     try {
-      const spec = JSON.parse(source);
-      if (!spec || Array.isArray(spec) || typeof spec !== "object") throw Error("Expected a Vega-Lite specification.");
-      if (spec.data?.url) throw Error("Use data.name = stoke to bind local query results. External URLs are disabled.");
+      let spec = JSON.parse(source);
+      if (!spec || Array.isArray(spec) || typeof spec !== "object")
+        throw Error("Expected a Vega-Lite specification.");
+      if (spec.data?.url)
+        throw Error("Use data.name = stoke to bind local query results. External URLs are disabled.");
       const statement = text.trim().replace(/;$/, "");
       if (!/^(select|with)\b/i.test(statement) || statement.includes(";"))
         throw Error("Enter a single SELECT or WITH query.");
@@ -192,7 +213,27 @@ export function Builder({
           : await db.query("SELECT * FROM (" + statement + "\n) AS chart_rows LIMIT 50001");
       if (data.length > 50000) throw Error("Over 50,000 query rows. Aggregate or filter the data in SQL.");
       const rows = JSON.parse(JSON.stringify(data, (_, v) => (typeof v === "bigint" ? Number(v) : v)));
+      if (!rows.length) throw Error("No matching rows. Change the SQL and apply again.");
+      if (
+        source === "{}" ||
+        (output &&
+          output.sql !== text &&
+          source === pretty(starter(output.rows)) &&
+          Object.keys(rows[0]).join() !== Object.keys(output.rows[0]).join())
+      ) {
+        spec = starter(rows);
+        source = pretty(spec);
+        edit(source);
+      }
       if (!spec.data) spec.data = { name: "stoke" };
+      for (const p of spec.params || []) {
+        const key = spec.usermeta?.stoke?.optionsFrom?.[p.name];
+        if (typeof key === "string" && p.bind?.input === "select") {
+          p.bind.options = [
+            ...new Set(rows.map((r: any) => r[key]).filter((v: any) => typeof v === "string")),
+          ].sort();
+        }
+      }
       spec.datasets = { ...spec.datasets, stoke: rows };
       linkable.current = text === example.sql && source === pretty(example.spec);
       if (!linkable.current) {
@@ -209,10 +250,13 @@ export function Builder({
   useEffect(() => {
     editSQL(example.sql);
     edit(pretty(example.spec));
-    void run(example.sql, pretty(example.spec));
+    if (first.current && studio?.manual) {
+      busy(false);
+    } else void run(example.sql, pretty(example.spec));
+    first.current = false;
   }, [index]);
   function render() {
-    if (!output || !ready) return;
+    if (!output || !ready || !width) return;
     lastSelection.current = selection;
     post({
       id: ++renderID.current,
@@ -238,10 +282,15 @@ export function Builder({
     try {
       const spec = JSON.parse(await f.text());
       const stored = spec.usermeta?.stoke;
-      if (stored?.table && stored.table !== name)
+      if (!studio && stored?.table && stored.table !== name)
         throw Error("Open the " + stored.table + " dataset to use this chart.");
       if (typeof stored?.sql === "string") editSQL(stored.sql);
       if (stored && spec.datasets) delete spec.datasets.stoke;
+      if (stored) {
+        delete stored.sql;
+        delete stored.inputs;
+        delete stored.table;
+      }
       edit(pretty(spec));
       select("Vega-Lite");
       fail("");
@@ -249,22 +298,34 @@ export function Builder({
       fail((e as Error).message);
     }
   }
-  const original = output?.sql === example.sql && output.code === pretty(example.spec);
+  const recipe = (spec: any, text: string) => ({
+    ...spec,
+    usermeta: {
+      ...spec.usermeta,
+      stoke: { ...spec.usermeta?.stoke, table: name, inputs: inputs?.map((x) => x.name) ?? [name], sql: text },
+    },
+  });
+  const original =
+    output?.sql === example.sql &&
+    (output.code === pretty(example.spec) ||
+      (pretty(example.spec) === "{}" && output.code === pretty(starter(output.rows))));
   return (
     <>
       <div className="ac-toolbar">
-        <select
-          aria-label="Visualization"
-          value={index}
-          disabled={pending}
-          onChange={(e) => choose(Number(e.target.value))}
-        >
-          {examples.map((x, i) => (
-            <option key={i} value={i}>
-              {x.title}
-            </option>
-          ))}
-        </select>
+        {examples.length > 1 && (
+          <select
+            aria-label="Visualization"
+            value={index}
+            disabled={pending}
+            onChange={(e) => choose(Number(e.target.value))}
+          >
+            {examples.map((x, i) => (
+              <option key={i} value={i}>
+                {x.title}
+              </option>
+            ))}
+          </select>
+        )}
         <div className="ac-tabs">
           {["Chart", "SQL", "Vega-Lite"].map((t) => (
             <button key={t} aria-pressed={tab === t} onClick={() => select(t)}>
@@ -272,18 +333,36 @@ export function Builder({
             </button>
           ))}
         </div>
-        {tab !== "Chart" && (
-          <button className="button primary small" disabled={pending} onClick={() => run(sql, code)}>
+        {(tab !== "Chart" || !output || dirty) && (
+          <button
+            className="button primary small"
+            disabled={pending || !sql.trim()}
+            onClick={() => run(sql, code)}
+          >
             Apply
           </button>
         )}
       </div>
+      <div className="ac-contract">
+        DuckDB in this browser · SQL rows → <code>stoke</code> → Vega-Lite 6
+      </div>
+      {inputs && inputs.length > 0 && (
+        <div className="ac-sources">
+          {inputs.map((f) => (
+            <a key={f.name} href={f.parquet} download>
+              {f.name}.parquet
+            </a>
+          ))}
+        </div>
+      )}
       {tab !== "Chart" && (
         <div className="ac-edit">
           <small>
             {tab === "SQL"
               ? inputs
-                ? "Tables · " + inputs.map((x) => x.name).join(", ")
+                ? studio
+                  ? "Join any snapshot tables by name. Apply runs the SQL and updates the chart."
+                  : "Inputs · " + inputs.map((x) => x.name).join(", ")
                 : "Table " + name + " · " + db.fields.join(", ")
               : "Bind query rows with data.name = stoke. Local values and transformations are supported."}
           </small>
@@ -317,28 +396,48 @@ export function Builder({
           </div>
         </div>
       )}
+      {output && tab === "Chart" && (
+        <Encoding
+          rows={output.rows}
+          source={code}
+          disabled={pending || !!dirty}
+          change={(s) => {
+            const text = pretty(s);
+            edit(text);
+            void run(sql, text);
+          }}
+        />
+      )}
+      {output && tab === "Vega-Lite" && (
+        <p className="ac-contract">Fields · {Object.keys(output.rows[0] || {}).join(", ")}</p>
+      )}
+      {studio && pending && studio.progress.phase !== "Running SQL" && (
+        <AnalyticsLoading progress={studio.progress} files={inputs || []} />
+      )}
       {error && <p role="alert">{error}</p>}
       {warning && <p className="muted">{warning}</p>}
       <div className="ac-caption" role="status">
         {pending
           ? "Rendering…"
-          : dirty
-          ? "Unapplied changes · Review SQL and specification before applying"
-          : original
-          ? example.help
-          : output?.rows.length + " input rows"}
+          : !output
+            ? "Review SQL and Vega-Lite, then Apply to run locally."
+            : dirty
+              ? "Unapplied changes · Review SQL and specification before applying"
+              : original
+                ? example.help
+                : output?.rows.length + " input rows"}
       </div>
       <iframe
         ref={frame}
         sandbox="allow-scripts"
         title="Interactive Vega-Lite chart"
-        src="/analytics/engine-v1/plot.html?params=1"
-        style={{ height }}
+        src="/analytics/engine-v1/plot.html?params=2"
+        style={{ height: output ? height : 0 }}
       />
       <div className="ac-heading">
-        <span>{output?.rows.length.toLocaleString()} query rows</span>
+        {output && <span>{output.rows.length.toLocaleString()} query rows</span>}
         <div className="ac-buttons">
-          {!inputs && original && !dirty && (
+          {!studio && !inputs && original && !dirty && (
             <button className="button small" onClick={copyView}>
               Copy chart link
             </button>
@@ -371,30 +470,61 @@ export function Builder({
               e.target.value = "";
             }}
           />
+          <button
+            className="button small"
+            disabled={!output || pending || !!dirty || !!error}
+            onClick={() =>
+              save(
+                name + ".recipe.vl.json",
+                recipe({ ...output!.spec, datasets: { ...output!.spec.datasets, stoke: undefined } }, output!.sql)
+              )
+            }
+          >
+            Save recipe
+          </button>
           <button className="button small" disabled={pending} onClick={() => file.current?.click()}>
             Load spec
           </button>
           <button
             className="button small"
-            disabled={!output || pending || !!error}
+            disabled={!output || pending || !!error || !!dirty}
             onClick={() => post({ export: "png" })}
           >
             PNG
           </button>
           <button
             className="button small"
-            disabled={!output || pending || !!error}
-            onClick={() =>
-              save(name + ".vl.json", {
-                ...output!.spec,
-                usermeta: { ...output!.spec.usermeta, stoke: { table: name, sql: output!.sql } },
-              })
-            }
+            disabled={!output || pending || !!error || !!dirty}
+            onClick={() => save(name + ".vl.json", recipe(output!.spec, output!.sql))}
           >
             Spec + data
           </button>
         </div>
       </div>
+      {output && studio && settled && (
+        <>
+          <div className="an-results">
+            <h2>{dirty || error ? "Previous results" : "Results"}</h2>
+            <small>{output.rows.length.toLocaleString()} rows</small>
+            <button
+              className="button small push"
+              onClick={() => {
+                const columns = Object.keys(output.rows[0]);
+                const cell = (v: any) => '"' + String(v ?? "").replaceAll('"', '""') + '"';
+                const csv = [columns, ...output.rows.map((r) => columns.map((c) => r[c]))]
+                  .map((r) => r.map(cell).join(","))
+                  .join("\r\n");
+                const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+                download(name + ".csv", url);
+                setTimeout(() => URL.revokeObjectURL(url), 5000);
+              }}
+            >
+              CSV
+            </button>
+          </div>
+          {studio.table(output.rows, output.sql)}
+        </>
+      )}
     </>
   );
 }

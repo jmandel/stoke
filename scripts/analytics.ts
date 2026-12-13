@@ -34,7 +34,7 @@ function sql(script: string) {
       "-json",
       "tables.db",
       "-c",
-      "SET threads=1; SET memory_limit='256MB'; SET preserve_insertion_order=false; SET temp_directory='spill'; " +
+      "SET TimeZone='UTC'; SET threads=1; SET memory_limit='256MB'; SET preserve_insertion_order=false; SET temp_directory='spill'; " +
         script,
     ],
     { cwd: dir }

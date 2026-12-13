@@ -1,7 +1,7 @@
 import React from "react";
 import type { Progress } from "./chartEngine";
 
-export const engine = "/analytics/engine-v1/engine.js?progress=1";
+export const engine = "/analytics/engine-v1/engine.js?progress=2";
 export const initialProgress: Progress = { phase: "Loading the analytics engine", received: 0, complete: 0 };
 export function AnalyticsLoading({ progress, files }: { progress: Progress; files: { bytes?: number }[] }) {
   const [seconds, elapsed] = React.useState(0);

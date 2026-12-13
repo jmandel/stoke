@@ -1,23 +1,26 @@
 import { copyView, replaceFragment } from "./analyticsLinks";
 import { AnalyticsLoading, engine, initialProgress } from "./AnalyticsLoading";
-import type { Dashboard } from "./workgroupSql";
+import type { Dashboard } from "../src/analytics/workgroupSql";
 import React, { useEffect, useMemo, useState } from "react";
 import { Link, go } from "./workspace";
-import type { Catalog } from "./Analytics";
+import { type Catalog, DataTable } from "./Analytics";
 import type { Session } from "./ChartBuilder";
 import { Builder } from "./ChartBuilder";
-import { AgentButton } from "./Agent";
-import { analyticsTarget } from "../src/agent/analytics";
-import { schema } from "../src/analytics/presets";
-import { allGroups, defaultGroup, baseSQL, dashboards, reportSQL, standalone, tables } from "./workgroupSql";
+
+import {
+  kinds,
+  visual,
+  allGroups,
+  defaultGroup,
+  baseSQL,
+  dashboards,
+  reportSQL,
+  standalone,
+  tables,
+} from "../src/analytics/workgroupSql";
 
 type Row = Record<string, any>;
 type Workspace = { db: Session; scopes: Row[] };
-const kinds = {
-  agenda: ["Submitted", "Triaged", "Proposed", "Waiting for input"],
-  delivery: ["Assigned", "Unassigned"],
-  flow: ["Opened", "Returned", "Decided", "Other exit"],
-};
 const fmt = (n: number) => n.toLocaleString("en-US");
 const age = (d: number | null) => (d == null ? 4 : d < 30 ? 0 : d < 90 ? 1 : d < 180 ? 2 : 3);
 const bands = ["0–29", "30–89", "90–179", "180+", "Unknown"];
@@ -26,31 +29,6 @@ const labels = {
   flow: "Are we keeping up?",
   delivery: "Which decisions still need implementation?",
 };
-function visual(mode: Dashboard) {
-  const flow = mode === "flow";
-  return {
-    $schema: schema,
-    data: { name: "stoke" },
-    width: "container",
-    height: 250,
-    mark: { type: "bar", tooltip: true },
-    encoding: {
-      x: flow
-        ? { field: "week", type: "ordinal", title: "Week index · 0 is the oldest" }
-        : { field: "days", bin: { maxbins: 24 }, type: "quantitative", title: "Days in current state" },
-      y: { aggregate: "count", type: "quantitative", title: flow ? "Events" : "Issues" },
-      color: {
-        field: "kind",
-        type: "nominal",
-        legend: { orient: "bottom", columns: 2, title: null },
-        scale: {
-          domain: kinds[mode],
-          range: ["#6166d9", "#9393ed", "#119788", "#d98333"].slice(0, kinds[mode].length),
-        },
-      },
-    },
-  };
-}
 export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSearchParams }) {
   const { snapshot, generation } = catalog;
   const files = useMemo(() => catalog.views.filter((v) => tables.includes(v.name)), [catalog.views]);
@@ -76,19 +54,22 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
   const [ws, set] = useState<Workspace>();
   const [error, fail] = useState("");
   const [progress, report] = useState(initialProgress);
-  const [result, put] = useState<{ query: string; rows: Row[] }>();
+  const [inputs, discover] = useState<Array<Catalog["views"][number] | Catalog["reports"][number]>>([]);
   const query = reportSQL(mode, end, group, spec);
   const sql = standalone(query);
-  const editing = params.has("edit");
+
   useEffect(() => {
     const c = new AbortController();
     (async () => {
       if (files.length !== tables.length) throw Error("Incomplete snapshot. Please reload.");
       const m = (await import(engine)) as typeof import("./chartEngine");
-      const db = await m.openFiles(files, c.signal, report);
+      const sources = [...catalog.views, ...catalog.reports].filter((x) => x.parquet);
+      const db = await m.openFiles(sources, c.signal, report, (found) =>
+        discover(sources.filter((x) => found.includes(x)))
+      );
       report((p) => ({ ...p, phase: "Matching issues to work groups" }));
-      await db.query("CREATE TEMP TABLE feedback AS " + baseSQL);
-      const scopes = await db.query("SELECT DISTINCT wg,spec FROM feedback ORDER BY 1,2");
+
+      const scopes = await db.query("SELECT DISTINCT wg,spec FROM (" + baseSQL + ") feedback ORDER BY 1,2");
       if (!c.signal.aborted) set({ db, scopes });
     })().catch((e) => {
       if (!c.signal.aborted) {
@@ -98,22 +79,6 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
     });
     return () => c.abort();
   }, [files]);
-  useEffect(() => {
-    if (!ws) return;
-    let stale = false;
-    fail("");
-    ws.db
-      .query(query)
-      .then((rows) => {
-        if (!stale) put({ query, rows });
-      })
-      .catch((e) => {
-        if (!stale) fail(e.message);
-      });
-    return () => {
-      stale = true;
-    };
-  }, [ws, query]);
   const opts = (values: string[]) => [...new Set(values)].sort().map((x) => <option key={x}>{x}</option>);
   const title = dashboards[mode],
     name = "wg_" + mode;
@@ -121,9 +86,9 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
     title,
     sql,
     spec: visual(mode),
-    help: "Query all six Parquet tables locally. Reset example restores this work group and specification.",
+    help: "Select a group or specification above to refine the SQL.",
   };
-  const rows = result?.query === query ? result.rows : null;
+
   return (
     <div className="wg">
       <header>
@@ -134,26 +99,9 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
       </header>
       <div className="wg-line">
         <h1>Work group dashboards</h1>
-        <Link className="button small" to={viewLink + (editing ? "" : "&edit=1")}>
-          {editing ? "Dashboard" : "SQL & Vega-Lite"}
-        </Link>
-        {!editing && (
-          <button className="button small" onClick={copyView}>
-            Copy link
-          </button>
-        )}
-        {!editing && (
-          <AgentButton
-            target={analyticsTarget({
-              generation,
-              snapshot,
-              href: viewLink,
-              inputs: files,
-              source: { name, title },
-              sql,
-            })}
-          />
-        )}
+        <button className="button small" onClick={copyView}>
+          Copy link
+        </button>
       </div>
       <div className="wg-filters">
         <label>
@@ -190,23 +138,30 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
             Reload dashboard
           </button>
         </p>
-      ) : !rows || !ws ? (
-        <AnalyticsLoading
-          files={files}
-          progress={ws ? { ...progress, phase: "Calculating " + title.toLowerCase() } : progress}
-        />
-      ) : editing ? (
+      ) : !ws ? (
+        <AnalyticsLoading files={inputs} progress={progress} />
+      ) : (
         <section className="an-builder">
           <Builder
             key={query}
             db={ws.db}
-            inputs={files}
+            inputs={inputs}
             custom={[example]}
-            dataset={{ name, title, rows: rows.length, snapshot, generation, href: viewLink + "&edit=1" }}
+            studio={{
+              start: 0,
+              manual: false,
+              progress,
+              onSQL: () => {},
+              table: (rows, applied) =>
+                applied === sql ? (
+                  <Panel params={current} mode={mode} rows={rows} snapshot={end} />
+                ) : (
+                  <DataTable rows={rows} />
+                ),
+            }}
+            dataset={{ name, title, snapshot, generation, href: viewLink }}
           />
         </section>
-      ) : (
-        <Panel params={current} key={query} mode={mode} rows={rows} snapshot={end} />
       )}
     </div>
   );
@@ -305,52 +260,27 @@ function Panel({
   function graph() {
     if (flow) {
       const weeks = Array.from({ length: 12 }, (_, i) => rows.filter((r) => r.week === i));
-      const parts = weeks.map((w) => groups.map((k) => w.filter((r) => r.kind === k).length));
-      const max = Math.max(1, ...parts.flatMap((p) => [p[0] + p[1], p[2] + p[3]]));
       return (
-        <>
-          <div className="wg-key">
-            {groups.map((k, i) => (
-              <span key={k}>
-                <i className={"wg-c" + i} />
-                {k} {fmt(count(k))}
-              </span>
-            ))}
-          </div>
-          <div className="wg-weeks">
-            {weeks.map((w, i) => {
-              const [a, b, c, d] = parts[i];
-              const bar = (n: number, j: number) => <i className={"wg-c" + j} style={{ height: (70 * n) / max }} />;
-              return button(
-                day(i * 7) + " – " + day(i * 7 + 6),
-                <>
-                  <b>{a + b}</b>
-                  <div>
-                    {bar(b, 1)}
-                    {bar(a, 0)}
-                  </div>
-                  <div>
-                    {bar(c, 2)}
-                    {bar(d, 3)}
-                  </div>
-                  <b>{c + d}</b>
-                  <small>
-                    {day(i * 7)
-                      .slice(5)
-                      .replace("-", "/")}
-                  </small>
-                </>,
-                w
-              );
-            })}
-          </div>
-        </>
+        <div className="wg-weeks">
+          {weeks.map((w, i) =>
+            button(
+              day(i * 7) + " – " + day(i * 7 + 6),
+              <>
+                {day(i * 7).slice(5)} <strong>{w.length}</strong>
+              </>,
+              w
+            )
+          )}
+        </div>
       );
     }
     const cols = bands.slice(0, rows.some((r) => r.days == null) ? 5 : 4);
-    const max = Math.max(1, ...groups.map((k) => count(k)));
+
     return (
-      <div className="wg-matrix" style={{ gridTemplateColumns: "minmax(88px,1.5fr) repeat(" + cols.length + ",1fr)" }}>
+      <div
+        className="wg-matrix"
+        style={{ gridTemplateColumns: "minmax(88px,1.5fr) repeat(" + cols.length + ",1fr)" }}
+      >
         <small>Days in state</small>
         {cols.map((k) => (
           <small key={k}>{k}</small>
@@ -366,12 +296,7 @@ function Panel({
             )}
             {cols.map((v, j) => {
               const data = cards.get(k)!.filter((r) => age(r.days) === j);
-              return button(k + " · " + v + " days", fmt(data.length), data, {
-                backgroundColor:
-                  "color-mix(in srgb,var(--accent) " +
-                  (data.length ? 6 + 32 * Math.sqrt(data.length / max) : 0) +
-                  "%,var(--wash))",
-              });
+              return button(k + " · " + v + " days", fmt(data.length), data);
             })}
           </React.Fragment>
         ))}
@@ -383,7 +308,17 @@ function Panel({
   const selected = filter === undefined ? [] : facets.get(filter)!;
   const list = search
     ? selected.filter((r) =>
-        [r.issue_key, r.title, r.spec, r.scheduling, r.assignee, r.target_version, r.action, r.impact, r.resolution]
+        [
+          r.issue_key,
+          r.title,
+          r.spec,
+          r.scheduling,
+          r.assignee,
+          r.target_version,
+          r.action,
+          r.impact,
+          r.resolution,
+        ]
           .join(" ")
           .toLowerCase()
           .includes(search.trim().toLowerCase())
@@ -404,14 +339,14 @@ function Panel({
             " · " +
             (delta > 0 ? "+" : "") +
             delta +
-            " net change in the decision queue. Entries above the line, exits below. Select a week to inspect events."
+            " net change in the decision queue. Select a week below to inspect events."
           : agenda
-          ? fmt(old.length) +
-            " open issues have spent at least 180 days in the same state. Select a row or cell to build a discussion list."
-          : fmt(old.length) +
-            " changes have awaited application for at least 180 days. " +
-            fmt(old.filter((r) => !r.assignee).length) +
-            " of those have no current assignee."}
+            ? fmt(old.length) +
+              " open issues have spent at least 180 days in the same state. Select a row or cell to build a discussion list."
+            : fmt(old.length) +
+              " changes have awaited application for at least 180 days. " +
+              fmt(old.filter((r) => !r.assignee).length) +
+              " of those have no current assignee."}
       </p>
       {chart}
       <div className="wg-slices">

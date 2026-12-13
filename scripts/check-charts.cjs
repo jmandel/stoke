@@ -22,11 +22,8 @@ const origin = process.env.STOKE_ORIGIN || "http://127.0.0.1:18931";
       const ready = () => p.locator(".ac-caption:not(:has-text('Rendering'))").waitFor();
       for (const report of ["report=page_editing", "view=issues", "report=page_history"]) {
         calls.length = 0;
-        await p.goto(origin + "/analytics?" + report);
-        await p.locator(".an-results").waitFor();
-        assert(!calls.some((u) => u.includes("engine-v1")));
         const start = Date.now();
-        await button("Visualize").click();
+        await p.goto(origin + "/analytics?" + report + "#chart=1");
         await ready();
         assert.equal(await p.locator(".an-builder [role=alert]").count(), 0);
         await frame.locator("svg").first().waitFor();

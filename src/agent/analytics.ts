@@ -68,10 +68,10 @@ export function analyticsTarget(x: Context): AgentTarget {
         "# Reproduce",
         ...(x.inputs ? [
           s?.name==="page_imports" ? "Use DuckDB and apply the page URL filters after the query. Count distinct referring pages. Flags describe conversion and can undercount. Missing dates mean incomplete history." :
-          "Run locally in DuckDB. Attribute events to current work groups. Distinguish proposed dispositions from decisions. The SQL covers the full dashboard scope before interactive filtering.",
+          "Run locally in DuckDB. Check the SQL before interpreting workgroup attribution or interactive filters. Distinguish proposed dispositions from decisions.",
           ...x.inputs.map(v => `curl -fsS '${o}${v.parquet}' -o ${v.name}.parquet`),
           ...x.inputs.map(v => `CREATE VIEW "${v.name}" AS SELECT * FROM read_parquet('${v.name}.parquet'); -- ${v.rows} rows`),
-          s?.name==="page_imports" ? "Rank pages for manual inspection. Keep source material private." : "For Load spec use usermeta.stoke.table = "+s?.name+" in this dashboard’s SQL & Vega-Lite editor.",
+          s?.name==="page_imports" ? "Rank pages for manual inspection. Keep source material private." : "For Load spec use usermeta.stoke.table = "+s?.name+" in the chart editor.",
         ] : table
           ? [
               "The full " +
@@ -123,11 +123,11 @@ export function analyticsTarget(x: Context): AgentTarget {
             ]
           : []),
         "# Return the work",
-        x.inputs ? "Use Vega-Lite 6, data.name = stoke, usermeta.stoke with table and sql, one SELECT or WITH across these files and no external URLs." : "For a chart, return a Vega-Lite 6 .vl.json file with data.name set to stoke and usermeta.stoke containing table and sql. Use one read-only SELECT or WITH over the chosen export and aggregate to at most 50,000 rows. No external URLs. I can use Visualize → Load spec, review both editors and Apply.",
+        x.inputs ? "Use Vega-Lite 6, data.name = stoke, usermeta.stoke with table and sql, one SELECT or WITH across these files and no external URLs." : "For a chart, return a Vega-Lite 6 .vl.json file with data.name set to stoke and usermeta.stoke containing table and sql. Use one read-only SELECT or WITH across catalog exports and aggregate to at most 50,000 rows. No external URLs. I can use Load spec, review both editors and Apply.",
         ...(table ? ["Set usermeta.stoke.table to " + table + "."] : []),
         ...(x.custom
           ? [
-              "The SQL editor can reference multiple tables. The browser chart editor uses one export at a time. If necessary return multi-table SQL separately for the server editor.",
+              "The SQL editor can reference multiple tables. Join catalog tables in the same snapshot and map the SQL aliases to Vega-Lite fields.",
             ]
           : []),
         "Cite the snapshot and report what you counted. Never infer votes from ballot links or distinct readers from anonymous opens.",

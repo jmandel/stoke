@@ -1,3 +1,4 @@
+import { dashboards, defaultGroup, reportSQL, standalone, tables, visual, type Dashboard } from "./workgroupSql";
 import { chartExamples } from "./presets";
 import { reportLibrary, savedSql } from "./library";
 import { selectOnly } from "./query";
@@ -131,7 +132,7 @@ export async function analytics(
       "x-content-type-options": "nosniff",
     });
     if (path === "/analytics/charts.json") {
-      const examples = chartExamples.flatMap(({ name, title, help, sql, spec, path }) => {
+      const examples = chartExamples(cat.snapshot).flatMap(({ name, title, help, sql, spec, path, inputs }) => {
         const source = items.find((x) => x.name === name);
         return source
           ? [
@@ -143,16 +144,44 @@ export async function analytics(
                 parquet: source.parquet,
                 definition: source.definition,
                 sql,
-                spec: { ...spec, usermeta: { stoke: { table: name, sql } } },
+                inputs: items
+                  .filter((x) => inputs.includes(x.name))
+                  .map(({ name, parquet }) => ({ name, parquet })),
+                spec: {
+                  ...spec,
+                  usermeta: { stoke: { ...(spec as any).usermeta?.stoke, table: name, inputs, sql } },
+                },
               },
             ]
           : [];
       });
-      return Response.json({ generation: id, snapshot: cat.snapshot, examples }, { headers });
+      const inputs = items.filter((x) => tables.includes(x.name)).map(({ name, parquet }) => ({ name, parquet }));
+      const workgroups =
+        inputs.length === tables.length
+          ? (Object.keys(dashboards) as Dashboard[]).map((mode) => {
+              const sql = standalone(reportSQL(mode, cat.snapshot, defaultGroup, ""));
+              const table = "wg_" + mode;
+              return {
+                title: dashboards[mode],
+                help: "Default workgroup: " + defaultGroup,
+                path: "/analytics#dashboard=" + mode,
+                table,
+                sql,
+                inputs,
+                spec: { ...visual(mode), usermeta: { stoke: { table, inputs: tables, sql } } },
+              };
+            })
+          : [];
+      return Response.json(
+        { generation: id, snapshot: cat.snapshot, examples: [...examples, ...workgroups] },
+        { headers }
+      );
     }
     if (path === "/analytics/catalog.json") return Response.json(cat, { headers });
     if (file || /^\/fhir\/(Library|ViewDefinition)\/analytics-/.test(path)) {
-      const item = items.find((x) => (file ? [x.definition, x.parquet].includes(path) : x.canonical.endsWith(path)));
+      const item = items.find((x) =>
+        file ? [x.definition, x.parquet].includes(path) : x.canonical.endsWith(path)
+      );
       if (!item) invalid("Unknown artifact.", 404);
       const parquet = path === item.parquet;
       const name = item.name + (parquet ? ".parquet" : ".json");
@@ -262,14 +291,19 @@ export async function analytics(
       limit = Number(p.get("_limit") ?? 100);
       const accept = req.headers.get("accept")?.split(",")[0].split(";")[0];
       format =
-        p.get("_format") ?? (accept === "text/csv" ? "csv" : accept === "application/x-ndjson" ? "ndjson" : "json");
+        p.get("_format") ??
+        (accept === "text/csv" ? "csv" : accept === "application/x-ndjson" ? "ndjson" : "json");
       if (!["json", "ndjson", "csv"].includes(format))
         invalid("Run supports JSON, CSV and NDJSON. Use $sql-export for full Parquet.");
       if (format === "csv") headers.set("content-disposition", 'attachment; filename="' + name + '.csv"');
     }
     headers.set(
       "content-type",
-      format === "csv" ? "text/csv; charset=utf-8" : format === "ndjson" ? "application/x-ndjson" : "application/json"
+      format === "csv"
+        ? "text/csv; charset=utf-8"
+        : format === "ndjson"
+          ? "application/x-ndjson"
+          : "application/json"
     );
     const runQuery = () => query(base + "/tables.db", sql, limit, format);
     if (!known || limit !== 100 || format !== "json") return new Response(await runQuery(), { headers });

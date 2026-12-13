@@ -137,10 +137,11 @@ addEventListener("message", async (e) => {
         }, 80);
       });
     }
+    document.querySelectorAll("form,.vega-bindings").forEach(el=>plot.prepend(el));
     resize();
-    send({ done: true, warnings: warnings.slice(0, 3) });
+    send({ id, done: true, warnings: warnings.slice(0, 3) });
   } catch (err) {
-    send({ error: (err as Error).message });
+    send({ id:e.data.id,error: (err as Error).message });
   }
 });
 send({ ready: true });

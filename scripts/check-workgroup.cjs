@@ -39,9 +39,11 @@ const origin = process.env.STOKE_ORIGIN || "http://127.0.0.1:18931";
       await ready(".wg-list a");
       console.log(width, Date.now() - start, "ms", await p.locator(".wg-slices").innerText());
       await shot("agenda");
+      await p.getByRole("button", { name: "Save recipe" }).and(p.locator(":enabled")).waitFor();
+      await p.locator(".wg-matrix button").first().scrollIntoViewIfNeeded();
       await p.locator(".wg-matrix button").first().click();
-      assert.match(await p.locator(".wg h3").innerText(), /Submitted/);
-      await p.locator(".wg input").fill("impossible-match-173123");
+      await p.locator(".wg h3").filter({ hasText: "Submitted" }).waitFor();
+      await p.locator(".wg input[type=search]").fill("impossible-match-173123");
       assert.equal(await p.locator(".wg-list a").count(), 0);
       await p.locator(".wg nav a").nth(1).click();
       await ready(".wg-weeks");
@@ -50,13 +52,18 @@ const origin = process.env.STOKE_ORIGIN || "http://127.0.0.1:18931";
           .locator(".wg-weeks button")
           .evaluateAll(
             (nodes) =>
-              nodes.length === 12 && nodes.every((n) => n.offsetHeight > 160 && n.scrollWidth <= n.clientWidth + 2)
+              nodes.length === 12 && nodes.every((n) => n.offsetHeight >= 40 && n.scrollWidth <= n.clientWidth + 2)
           )
       );
       console.log(await p.locator(".wg-slices").innerText());
       await shot("flow");
+      await p.getByRole("button", { name: "Save recipe" }).and(p.locator(":enabled")).waitFor();
+      await p.locator(".wg-weeks button").last().scrollIntoViewIfNeeded();
       await p.locator(".wg-weeks button").last().click();
-      assert.match(await p.locator(".wg h3").innerText(), /20\d\d-/);
+      await p
+        .locator(".wg h3")
+        .filter({ hasText: /20\d\d-/ })
+        .waitFor();
       await p.locator(".wg nav a").last().click();
       await ready(".wg-matrix");
       console.log(await p.locator(".wg-slices").innerText());
@@ -68,11 +75,10 @@ const origin = process.env.STOKE_ORIGIN || "http://127.0.0.1:18931";
       await p.waitForURL(/spec=FHIR-core/);
       await ready(".wg-matrix");
       await shot("delivery");
-      await p.getByText("SQL & Vega-Lite", { exact: true }).click();
       await p.frameLocator("iframe[title='Interactive Vega-Lite chart']").locator("svg").first().waitFor();
       await p.getByRole("button", { name: "SQL", exact: true }).click();
       assert.match(await p.locator(".ac-edit textarea").inputValue(), /spec='FHIR-core'/);
-      assert.equal(requests.filter((u) => u.includes(".parquet")).length, 6);
+      assert.equal(requests.filter((u) => u.endsWith(".parquet")).length, 6);
       assert(!requests.some((u) => u.includes("/analytics/query") || u.includes("$sql-run")));
       assert.deepEqual(errors, []);
       await p.close();

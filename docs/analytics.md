@@ -1,5 +1,9 @@
 # Analytics in Stoke
 
+[Analytics](https://stoke.exe.xyz/analytics) follows one issue from HAPI to a chart. The SQL on FHIR ViewDefinition for [issues](https://stoke.exe.xyz/analytics/definitions?view=issues) projects Task.authoredOn into the created column. The exporter writes these rows to Parquet. The [resolution query](https://stoke.exe.xyz/analytics?report=time_to_resolution#tab=sql) joins issues to transitions in DuckDB-Wasm in your browser. [Vega-Lite](https://stoke.exe.xyz/analytics?report=time_to_resolution#tab=vega) maps the resulting columns to marks. Change a SQL alias and the corresponding field in the specification together.
+
+The snapshot also includes derived report files for download and reuse in queries. Interactive reports run SQL locally over the files their queries reference. The server query endpoints below remain available for API clients.
+
 Start with the [SQL on FHIR data dictionary](https://stoke.exe.xyz/analytics/definitions). Search for a column, pick a resource type or open [workflow history](https://stoke.exe.xyz/analytics/definitions?view=transitions). **Run in browser** loads only that view’s Parquet file and executes the example locally using DuckDB-Wasm. **Edit SQL** opens the general query editor. Each entry links to the current canonical ViewDefinition and the exact JSON for the displayed snapshot. Use the listed join conditions to follow references between tables. Where a definition has a forEach expression, the fields beneath it are relative to each match.
 
 [Open Analytics](https://stoke.exe.xyz/analytics). Pick a report, inspect its SQL, change it and run it. The table shows a preview. The Parquet link downloads every row of the selected published dataset. Each report and data view has a machine-readable **Definition**. For a page, open Versions → Activity history. For an issue, open History → Activity history.
@@ -16,7 +20,7 @@ Open **FHIR dashboards** from Issues or Analytics. Choose the group and specific
 
 All three use current work group and specification, including for transferred issues. The group comes from the Jira work group field with a space fallback. Transition history includes replayed Jira actions. These views describe the FHIR workflow. Other trackers use different states.
 
-**SQL & Vega-Lite** opens a remixable chart with the underlying rows for the selected group and specification. Table search and cell selections are local drilldowns. The browser registers six Parquet files from the same snapshot in DuckDB-Wasm. It joins `issues` to `trackers` and `spaces`, pivots `issue_fields` once per issue, and reads `transitions` and `comments` for event times. A worker keeps that data available when switching dashboards. The loading bar measures Parquet bytes. Starting DuckDB and joining the data can continue after the files arrive. A browser can privately cache generation-specific Parquet files. Each reuse requires server validation against the published snapshot. The catalog remains uncached. Dashboard queries run entirely in the browser. **Agent** supplies the download commands, SQL and snapshot. **Chart agent** adds the current Vega-Lite source.
+Each dashboard opens an editable chart with the underlying rows for the selected group and specification. Table search and cell selections are local drilldowns. Across these dashboards the browser registers six Parquet files on demand from the same snapshot in DuckDB-Wasm. It joins `issues` to `trackers` and `spaces`, pivots `issue_fields` once per issue, and reads `transitions` and `comments` for event times. A worker keeps that data available when switching dashboards. The loading bar measures Parquet bytes. Starting DuckDB and joining the data can continue after the files arrive. A browser can privately cache generation-specific Parquet files. Each reuse requires server validation against the published snapshot. The catalog remains uncached. Dashboard queries run entirely in the browser. **Agent** supplies the download commands, SQL and snapshot. **Chart agent** adds the current Vega-Lite source.
 
 ### Link to a view
 
@@ -42,7 +46,7 @@ GROUP BY s.space_key
 ORDER BY proposals DESC
 ```
 
-Use **Copy link** to share a query for inspection. The URL contains the SQL. Use **Save report** to create a public R4 Library and a Provenance record. A change saves a new report so old links keep their meaning. All queries on the demo are public. Keep confidential information, tokens and personal details out of SQL and titles. Opening a shared custom query in the editor requires an explicit Run.
+Use **Copy link** to share a query for inspection. The URL contains the SQL. Use **Save report** to create a public R4 Library and a Provenance record. A change saves a new report so old links keep their meaning. All queries on the demo are public. Keep confidential information, tokens and personal details out of SQL and titles. Opening a shared custom query in the editor requires an explicit Apply.
 
 Choose **Copy embed** on a published report. Paste the block in a page's Markdown source. A page reader sees results from the snapshot available when the page loads. An embed uses a report name, never arbitrary SQL in Markdown.
 
@@ -100,7 +104,7 @@ On the Linux demo host, install DuckDB CLI 1.5.x, bubblewrap, util-linux, Bun an
 
 The worker uses one read-only repeatable-read PostgreSQL snapshot with bounded cursor fetches. The adapter targets HAPI 8.10 JSON in HFJ_RES_VER.RES_TEXT_VC. It restores IDs, timestamps, version IDs and current tags and refuses unrecognized storage encodings. Historical tagged page versions are omitted. Projection uses the R4 FHIRPath engine and a checked fast path for generated AuditEvents. DuckDB builds the query database and compressed Parquet files. A successful generation replaces the current pointer atomically. A failed generation leaves the previous one available. A hard stop may leave an unpublished building directory for the operator to remove.
 
-The web process does not query PostgreSQL for analytics. Each preview runs in a new network-isolated bubblewrap namespace with a read-only analytics database, DuckDB safe mode and process limits. Three workers can run concurrently. A host that cannot start the sandbox fails closed. No query can request a connection to HAPI. For larger analyses download the files.
+The web process does not query PostgreSQL for analytics. Each API preview runs in a new network-isolated bubblewrap namespace with a read-only analytics database, DuckDB safe mode and process limits. Three workers can run concurrently. A host that cannot start the sandbox fails closed. No query can request a connection to HAPI. For larger analyses download the files.
 
 Run `bun test src/analytics` with STOKE_ANALYTICS_DIR pointing to a built snapshot for integration checks. Run `node scripts/check-analytics.cjs` with playwright-core and Chromium installed against a running server. Set STOKE_ORIGIN to choose the server.
 
@@ -132,9 +136,11 @@ The underlying R4 List entries contain only page references, version numbers, av
 
 ## Visualize a Parquet snapshot
 
-Open [page editing](https://stoke.exe.xyz/analytics?report=page_editing) and choose **Visualize**. Select a work group in the calendar to update the detail chart. Try brushing a region of the [issues](https://stoke.exe.xyz/analytics?view=issues) scatterplot, or compare the distribution of original version numbers in [page history](https://stoke.exe.xyz/analytics?report=page_history). Historical editing counts depend on which revisions were recovered.
+Open the [workgroup activity calendar](https://stoke.exe.xyz/analytics?view=activity#chart=1) for daily, weekday and hourly counts over 365 complete UTC days. It counts source and replay events for page publication and editing, issue creation and editing, transitions and comments. It excludes simulated traffic and reads. Pages use the current space. Issues use the alphabetically first current workgroup with a space fallback.
 
-Every published Parquet dataset offers a chart editor. **SQL** operates on the entire selected file in a DuckDB-Wasm worker. Use the table name and columns shown above the editor. One SELECT or WITH statement can return up to 50,000 rows for plotting. Aggregate larger populations in DuckDB. **Vega-Lite** accepts a [Vega-Lite 6 specification](https://vega.github.io/vega-lite/docs/) with `"data": {"name": "stoke"}`. Use transforms, layers, facets, parameters, selections and linked charts. Choose Apply or press Ctrl/⌘ + Enter. For example, on issues use this query
+Open [page editing](https://stoke.exe.xyz/analytics?report=page_editing#chart=1). Select a work group in the calendar to update the detail chart. Try brushing a region of the [issues](https://stoke.exe.xyz/analytics?view=issues) scatterplot, or compare the distribution of original version numbers in [page history](https://stoke.exe.xyz/analytics?report=page_history). Historical editing counts depend on which revisions were recovered.
+
+Every published Parquet dataset offers a chart editor. **SQL** operates on any combination of catalog files from one snapshot in a DuckDB-Wasm worker. Use the table name and columns shown above the editor. One SELECT or WITH statement can return up to 50,000 rows for plotting. Aggregate larger populations in DuckDB. **Vega-Lite** accepts a [Vega-Lite 6 specification](https://vega.github.io/vega-lite/docs/) with `"data": {"name": "stoke"}`. Use transforms, layers, facets, parameters, selections and linked charts. Choose Apply or press Ctrl/⌘ + Enter. For example, on issues use this query
 
 ```sql
 SELECT state, issue_type, count(*) AS issues
@@ -157,19 +163,19 @@ and this specification
 }
 ```
 
-**PNG** captures the current chart. **Spec + data** downloads a portable Vega-Lite file with the query result, including columns the chart may hide, plus SQL and the table name in usermeta.stoke. Check the file before sharing. **Load spec** opens JSON for review. Apply reruns the saved query against the currently open snapshot. Closing the chart discards local edits. The separate server SQL editor can save a query to a Library.
+**Save recipe** downloads the editable SQL and Vega-Lite JSON without result rows. **PNG** captures the current chart. **Spec + data** downloads a portable Vega-Lite file with the query result, including columns the chart may hide, plus SQL and the table name in usermeta.stoke. Check the file before sharing. **Load spec** opens JSON for review. Apply reruns the saved query against the currently open snapshot. Closing the chart discards local edits. Save report stores the SQL alone in a FHIR Library.
 
-The first visualization downloads the chart runtime and selected Parquet file. The proxy fetches and verifies a pinned Parquet extension from DuckDB on first use. After loading, interactions stay in the tab. The chart frame uses an interpreted expression runtime and blocks external data URLs. Memory and rendering capacity depend on the device. The chart editor converts SQL integers and decimals to JavaScript numbers, so use Parquet for exact high-precision work.
+The first visualization downloads the chart runtime and selected Parquet file. The proxy fetches and verifies pinned Parquet and ICU extensions from DuckDB on first use. After loading, interactions stay in the tab. The chart frame uses an interpreted expression runtime and blocks external data URLs. Memory and rendering capacity depend on the device. The chart editor converts SQL integers and decimals to JavaScript numbers, so use Parquet for exact high-precision work.
 
 ## Work with an agent
 
-Choose **Chart examples** to open an editable SQL and Vega-Lite pair. Try [Voting patterns](https://stoke.exe.xyz/analytics?report=vote_activity#chart=1), [Editing calendar](https://stoke.exe.xyz/analytics?report=page_editing#chart=1), [Issue landscape](https://stoke.exe.xyz/analytics?view=issues#chart=1) or [Revision distribution](https://stoke.exe.xyz/analytics?report=page_history#chart=1).
+Pick a chart on the analytics homepage to open an editable SQL and Vega-Lite pair. Try [Voting patterns](https://stoke.exe.xyz/analytics?report=vote_activity#chart=1), [Editing calendar](https://stoke.exe.xyz/analytics?report=page_editing#chart=1), [Issue landscape](https://stoke.exe.xyz/analytics?view=issues#chart=1) or [Revision distribution](https://stoke.exe.xyz/analytics?report=page_history#chart=1).
 
 **Agent** on a report or view prepares a prompt with the underlying dataset, the snapshot and its SQL. **Chart agent** also copies the current visualization editor text, including unapplied changes. The prompt omits transient hover and brush selections. Check the instructions before sharing, especially if your own SQL or JSON contains sensitive information. Choosing **Copy prompt** puts text on the clipboard. Public downloads and local analysis need no token.
 
 An agent can fetch [charts.json](https://stoke.exe.xyz/analytics/charts.json) for all examples. The response identifies the generation, timestamp and each chart's table, Parquet path, definition, SQL, specification and UI path. Use the same generation for [catalog.json](https://stoke.exe.xyz/analytics/catalog.json) and charts.json by appending `?generation=<generation>`. If a snapshot expires, refetch all inputs together. Community reports and edited SQL can require multiple catalog files. Their results have no dedicated Parquet file.
 
-Ask for a .vl.json file with the SQL and table in usermeta.stoke. In the corresponding dataset, choose **Visualize** and **Load spec**. Check the SQL and Vega-Lite tabs before applying. Report blocks on wiki pages also have a **Report agent** action.
+Ask for a .vl.json file with the SQL and table in usermeta.stoke. In the corresponding dataset, choose **Load spec**. Check the SQL and Vega-Lite tabs before applying. Report blocks on wiki pages also have a **Report agent** action.
 
 ### Confluence import review
 

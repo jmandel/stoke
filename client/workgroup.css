@@ -60,3 +60,7 @@
 }
 .quality pre{padding:12px;background:var(--wash);white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 var(--mono)}
 .quality .wg-list b{font-size:12px}
+.wg .an-builder{max-width:100%;box-sizing:border-box}
+.wg .wg-weeks{display:grid;grid-template-columns:repeat(auto-fit,minmax(72px,1fr));gap:5px}
+.wg .wg-weeks button{padding:6px;background:var(--wash);font-size:12px}
+.wg .wg-weeks strong{display:block}
