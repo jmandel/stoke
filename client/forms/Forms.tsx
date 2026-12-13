@@ -1,3 +1,4 @@
+import {Week} from "./Week";
 import {protectedBallot} from "../../src/ballot/model";
 import { launch, match } from "./context";
 import { useState, useMemo, memo } from "react";
@@ -86,6 +87,7 @@ function Route() {
   if (id === "new" && kind === "forms") return me ? <Builder space={params.get("space") || ""} /> : <SignIn />;
   if (!data) return <Wait error={error} />;
   const { q, list, qr } = data;
+  if(q?.id?.startsWith("wgm-"))return <Week q={q} focus={params.get("session")||""} initial={qr?.subject?.reference?.slice(13)}/>;
   if (qr) return <Submission key={qr.meta?.versionId} qr={qr} q={q} />;
   if (!q) return <p>Form unavailable</p>;
   const own = !!me && me === ownerOf(q) && !workflow(q) && !formRoleOf(q);

@@ -4,7 +4,7 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 
 ## Milestones and evidence
 
-- [ ] Test [group-owned working group meeting attendance](confluence-behavior-audit.md#1-make-an-attendance-list-work-in-two-directions) from weekly and per-session minutes, including a participant splitting one quarter across groups and a scoped agent correcting attendance concurrently with a recorder.
+- [x] Test [group-owned working group meeting attendance](confluence-behavior-audit.md#1-make-an-attendance-list-work-in-two-directions) from weekly and per-session minutes, including a participant splitting one quarter across groups and a scoped agent correcting attendance concurrently with a recorder.
 
 - [x] Agenda reports preserve label, branch and space scopes. `scripts/port-confluence.ts --refresh-action-reports` updates only report blocks on unedited imports. Run `python3 scripts/check-action-reports.py` on rehearsal or add `--demo` for the shared instance. Independent source selection matched 38 live reports across 33 pages on both instances (317 rows in rehearsal and 315 on the shared demo at verification). Three reports need missing task creation dates and one needs an absent space. Chromium checked scoped and unavailable reports at 320, 390 and 1366 px. Branches over 100 pages or 12 levels require narrower filters.
 
@@ -233,3 +233,15 @@ The demo import produced 388 definitions with 1,872 items. Running `scripts/port
 [Audit findings](confluence-behavior-audit.md) cover attendance, event directories, decisions, embedded agenda queries and external dependencies across the full read-only page export. Run `python3 scripts/audit-confluence.py` to reproduce the aggregates.
 
 `node scripts/check-coedit.cjs --rehearsal` verifies peer avatar dimensions, visible cursor names, access to Review changes at 320, 390 and 1,366 pixels, reconnection, shared tables and publication. Mobile keeps avatars and the save icon while omitting the redundant editor count. The final whole-site UX review remains open.
+
+## Working group meeting attendance
+
+In the graphical editor choose **Insert → Attendance → Working group meeting**. Create a group schedule, deselect quarters the group skips and choose the whole meeting or one session. Other pages in the space can select the same schedule. Creating a schedule is an independent write. It remains available if the draft is abandoned.
+
+A `quarters` block contains a Questionnaire ID and an optional session linkId. The whole-week view is a person-by-quarter matrix. The single-session view lists marks and notes. Both are live in draft and published minutes. The schedule owner can record for participants. People can make their own corrections, including partial attendance in simultaneous sessions across groups. There is no inference about voting rights. Other groups meeting on that date appear beside the personal entry form. The date match does not establish that they belong to the same event.
+
+Each group and event gets an active Questionnaire with Group useContext and stable date/quarter groups. HAPI indexes the code on the items for Questionnaire?code. Each attendee gets a separate in-progress QuestionnaireResponse with Practitioner subject. The author is the latest recorder. The proxy stamps agent identity and Provenance. The agent guide and form prompt specify the stable ID, PUT and If-Match contract. A second writer can merge independent session changes. If the same answer changed, Stoke preserves the local edit and shows the latest recorded value.
+
+Run `node scripts/check-quarters.cjs` and `node scripts/check-quarters.cjs --mobile` against rehearsal. The test creates two schedules, omits Friday Q4, checks scoped agent creation and updates, HAPI validation, conflicting and independent changes, and reloads both forms of published minutes. The data is synthetic and confined to rehearsal. Use `node scripts/check-attendance.cjs` for the separate single-call snapshot path.
+
+Still open for group rolls are a frozen publication option, delegated recorders beyond the schedule owner, and a way to review competing edits to one quarter without discarding independent local changes. The current editor requires a Practitioner identity for each weekly entry. Single-call rolls continue to support free-text guests.

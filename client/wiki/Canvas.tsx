@@ -1,3 +1,4 @@
+import {QuarterSummary} from "../forms/Week";
 import { isProposalSource } from "../../src/wiki/igProposal";
 import { ProposalGuide } from "./Proposal";
 import React, { useEffect, useRef, useState } from "react";
@@ -163,7 +164,7 @@ export const Canvas = React.memo(function Canvas({
       doc: s.text.toString(),
       selection: { anchor: /^#{1,6} +/.exec(s.text.toString())?.[0].length ?? 0 },
       extensions: [
-        projection.of(visual ? visualProjection((p) => open(p.kind, p)) : []),
+        projection.of(visual ? visualProjection((p) => open(p.kind, p),(form,session)=><QuarterSummary form={form} session={session}/>) : []),
         EditorView.lineWrapping,
         EditorView.contentAttributes.of({ "aria-label": "Page content", "aria-multiline": "true" }),
         placeholder("Start writing or type / to insert a block"),
@@ -218,7 +219,7 @@ export const Canvas = React.memo(function Canvas({
   useEffect(() => {
     if (mode === "Preview") return;
     if (projected.current !== visual) {
-      editor.current?.dispatch({ effects: projection.reconfigure(visual ? visualProjection((p) => open(p.kind, p)) : []) });
+      editor.current?.dispatch({ effects: projection.reconfigure(visual ? visualProjection((p) => open(p.kind, p),(form,session)=><QuarterSummary form={form} session={session}/>) : []) });
       projected.current = visual;
     }
     editor.current?.requestMeasure();

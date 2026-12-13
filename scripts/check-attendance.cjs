@@ -62,6 +62,8 @@ const button = (p, name) => p.getByRole("button", { name, exact: true });
     assert(await roll.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
     await button(p, "Review changes").tap();
     await button(p, "Publish").tap();
+    // The draft and reader use the same roll. Wait for publication before reading the snapshot.
+    await p.waitForURL((url)=>/^\/pages\/minutes-[^/]+$/.test(url.pathname));
     const read = p.locator(".roll-read");
     await read.getByText("Left early").waitFor();
     const pageId = new URL(p.url()).pathname.split("/")[2];

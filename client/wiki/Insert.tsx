@@ -1,3 +1,6 @@
+import {QuarterInsert,insertRoll} from "./QuarterInsert";
+import {parseQuarterBlock} from "../../src/wiki/quarters";
+import type {Questionnaire} from "../../src/forms/model";
 import { AttendanceEdit } from "./Attendance";
 import { attendanceText,emptyAttendance,parseAttendance } from "../../src/wiki/attendance";
 import React, { useEffect, useState } from "react";
@@ -93,6 +96,9 @@ export function Insert({
   image?: File;
   close: () => void;
 }) {
+  const priorWeek=parseQuarterBlock(point.source||"");
+  const [weekly,setWeekly]=useState(!!priorWeek);
+  const [created,remember]=useState<Questionnaire>();
   const priorMotion=parseMotion(point.source||"");
   const [roll,setRoll]=useState(()=>parseAttendance(point.source||"")??emptyAttendance());
   const [slot, choose] = useState(kind);
@@ -142,6 +148,7 @@ export function Insert({
           result = "@" + who;
           break;
         case "attendance":
+          if(weekly&&page.space){result=await insertRoll(data,page.space,created,remember);break;}
           if (val("pendingParticipant"))throw Error("Add the participant with + or clear the name before saving.");
           if (roll.people.some(p=>!p.name.trim()))throw Error("Enter a name for each participant.");
           result=attendanceText(roll);
@@ -289,7 +296,12 @@ export function Insert({
         </>
       ) : (
         <form onSubmit={send}>
-          {slot === "attendance" && <AttendanceEdit value={roll} change={a => { fail(""); setRoll(a); }} />}
+          {slot==="attendance" && page.space&&!point.source&&<div className="wgm-line">
+            <button type="button" aria-pressed={!weekly} onClick={()=>setWeekly(false)}>Single roll</button>
+            <button type="button" aria-pressed={weekly} onClick={()=>setWeekly(true)}>Working group meeting</button>
+          </div>}
+          {slot==="attendance" && weekly&&page.space&&<QuarterInsert space={page.space} prior={priorWeek} created={created}/>}
+          {slot === "attendance" && !weekly && <AttendanceEdit value={roll} change={a => { fail(""); setRoll(a); }} />}
           {slot === "list" && (
             <>
               <label>

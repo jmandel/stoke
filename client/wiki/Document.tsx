@@ -1,3 +1,6 @@
+import {QuarterSummary} from "../forms/Week";
+import {fencedBlocks} from "../../src/wiki/fences";
+import {parseQuarterBlock} from "../../src/wiki/quarters";
 import { PollArchive, PollText, ArchiveNotice } from "./PollArchive";
 import { motions } from "../../src/wiki/motion";
 import { PublishedMotions, MotionRead } from "./Motion";
@@ -472,13 +475,13 @@ function ActionCheck({ id, item }: { id: string; item: StoredItem }) {
 }
 
 const Piece = React.memo(function Piece({text,className}:{text:string;className?:string}){
- const blocks=[...attendanceBlocks(text),...motions(text)].sort((a,b)=>a.from-b.from);
+ const blocks=[...attendanceBlocks(text),...motions(text),...fencedBlocks(text,"quarters",parseQuarterBlock).map(({from,to,value})=>({from,to,week:value}))].sort((a,b)=>a.from-b.from);
  if(!blocks.length)return <PollText text={text} className={className}/>;
  let start=0;
  const parts:React.ReactNode[]=[];
  for(const b of blocks){
    if(b.from>start)parts.push(<Markdown key={"p"+start} text={text.slice(start,b.from)} className={className}/>);
-   parts.push("attendance" in b?<AttendanceRead key={"a"+b.from} value={b.attendance}/>:<MotionRead key={"m"+b.from} motion={b.value}/>);
+   parts.push("week" in b?<QuarterSummary key={"w"+b.from} {...b.week}/>:"attendance" in b?<AttendanceRead key={"a"+b.from} value={b.attendance}/>:<MotionRead key={"m"+b.from} motion={b.value}/>);
    start=b.to;
  }
  if(start<text.length)parts.push(<Markdown key={"p"+start} text={text.slice(start)} className={className}/>);

@@ -1,3 +1,4 @@
+import {quarterGuide} from "../wiki/quarters";
 // /llms.txt and /llms-full.txt: what an LLM agent needs to read and write Stoke.
 // Generated at request time from the code and the server's own data wherever possible, so the
 // guide can't drift: the write rules are the proxy's own comment block in server.ts, the
@@ -250,6 +251,9 @@ Filling a form as an agent:
 4. Show the person you are working for the answers, and submit only after they confirm.
 5. Submit: POST ${f}/QuestionnaireResponse. Answering a form request? Add the extension {"url": "${EXT_FORM.request}", "valueReference": {"reference": "Task/<request id>"}}: the request moves to Done in the same transaction.
 6. Amend later: PUT ${f}/QuestionnaireResponse/<id> with \`status\` amended and If-Match. Only the author may.
+
+${quarterGuide}
+
 Form → issue: a form with the ${EXT_FORM.createsIssue} extension creates an issue from each submitted response; the response then has ${EXT_FORM.responseIssue} → the Task.`,
 
     "pages-syntax": llmsPagesSyntax(f),
@@ -267,7 +271,10 @@ Editing is draft, then publish:
 
 Imported Confluence polls: a voting sheet on Composition/cf-<number> has its original definition at GET ${f}/Questionnaire/cf-poll-<number>. Read the page for context and instructions. Each group is one item with its own choices and optional comment. Retired definitions are historical. Missing results mean unknown, never zero votes. Never submit responses to these archives.
 
-Attendance: read the shared draft, then follow its section.entry references to QuestionnaireResponse/roll-… . GET ${f}/Questionnaire/stoke-attendance-v1 for the schema. Edit the in-progress response directly with PUT and its own If-Match, keeping subject, status and questionnaire. Each participant group has name, role, mark and optional detail (time or notes). Copy coding systems from the form. Confirm ambiguous identities. Preserve manual notes and roles. Arrival is evidence of presence only. Never infer a voting right or quorum from attendance. On conflict re-read the draft and response and reconcile before retrying. Stoke updates the visible draft in the same transaction. Published minutes reference immutable completed responses.
+
+${quarterGuide}
+
+Single roll attendance: read the shared draft, then follow its section.entry references to QuestionnaireResponse/roll-… . GET ${f}/Questionnaire/stoke-attendance-v1 for the schema. Edit the in-progress response directly with PUT and its own If-Match, keeping subject, status and questionnaire. Each participant group has name, role, mark and optional detail (time or notes). Copy coding systems from the form. Confirm ambiguous identities. Preserve manual notes and roles. Arrival is evidence of presence only. Never infer a voting right or quorum from attendance. On conflict re-read the draft and response and reconcile before retrying. Stoke updates the visible draft in the same transaction. Published minutes reference immutable completed responses.
 
 Moving a published branch within a space is separate from publishing text. Inspect GET ${f}/Group/<space id>/$outline and confirm the destination with the user. Send POST ${f}/Composition/<id>/$move with If-Match: W/"<published versionId>" and {"resourceType":"Parameters","parameter":[{"name":"parent","valueReference":{"reference":"Composition/<parent id>"}}]}. Use {"name":"root","valueBoolean":true} instead of parent for the space root. Optionally add a before valueReference to a sibling or last valueBoolean true. Explicit reordering may write sibling positions and requires authority over those pages too. Default order is alphabetical after numbered siblings. The operation keeps the page id, children, and existing draft. A 409 requires a fresh review.
 

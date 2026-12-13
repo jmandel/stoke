@@ -1,0 +1,187 @@
+.wgm-panel {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: clamp(10px, 2vw, 18px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin: 16px 0;
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+.wgm-panel small {
+  display: block;
+  color: var(--muted);
+}
+.wgm-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wgm-line > strong:first-child {
+  margin-right: auto;
+}
+.wgm-line > button[aria-pressed] {
+  border-radius: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  font-weight: 500;
+}
+.wgm-line > button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--soft);
+  border-color: var(--accent);
+}
+.wgm-line > .input {
+  flex: 1;
+  min-width: 150px;
+}
+.wgm-days {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.wgm-scroll {
+  overflow: auto;
+}
+.wgm-scroll table {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+}
+.wgm-scroll :is(td, th) {
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+  min-width: 90px;
+}
+.wgm-entry {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  align-items: center;
+  gap: 6px;
+  border-left: 3px solid transparent;
+  padding-left: 6px;
+}
+.wgm-entry[data-focus="true"] {
+  border-color: var(--accent);
+}
+.wgm-entry label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.wgm-entry label select {
+  width: 124px;
+  flex: none;
+}
+.wgm-entry .input {
+  min-height: 38px;
+  min-width: 0;
+}
+.wgm-calendar {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.wgm-calendar button {
+  display: grid;
+  gap: 1px;
+  flex: 1 0 42px;
+  padding: 6px 1px;
+  font-size: 12px;
+  color: var(--muted);
+  border-radius: 7px;
+  border: 1px solid var(--line);
+}
+.wgm-calendar button span {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.wgm-calendar button[aria-pressed="true"] {
+  background: var(--soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.wgm-scroll td[data-mark="present"],
+.wgm-scroll td[data-mark="partial"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.wgm-sign,
+.wgm-panel .wgm-key {
+  display: none;
+}
+.wgm-panel {
+  container-type: inline-size;
+}
+@container (max-width:570px) {
+  .wgm-scroll :is(td, th) {
+    min-width: 0;
+    padding: 6px 3px;
+  }
+  .wgm-scroll :is(td, th):not(:first-child) {
+    text-align: center;
+    width: 12%;
+  }
+  .wgm-scroll td .button {
+    padding: 3px;
+    text-align: left;
+  }
+  .wgm-sign,
+  .wgm-panel .wgm-key {
+    display: block;
+  }
+  .wgm-sign {
+    font-size: 16px;
+  }
+  .wgm-word {
+    display: none;
+  }
+  .wgm-entry {
+    grid-template-columns: 135px minmax(0, 1fr);
+  }
+  .wgm-entry label select {
+    width: 105px;
+    padding-inline: 4px;
+  }
+  .wgm-entry .input {
+    font-size: 13px;
+  }
+}
+
+.wgm-whole .wgm-word {
+  display: none;
+}
+.wgm-whole .wgm-sign,
+.wgm-whole .wgm-key {
+  display: block;
+}
+.wgm-whole table :is(th, td):not(:first-child) {
+  min-width: 30px;
+  white-space: nowrap;
+  text-align: center;
+  width: auto;
+  padding: 6px 4px;
+}
+.wgm-whole table :is(th, td):first-child {
+  position: sticky;
+  left: 0;
+  background: var(--paper);
+  border-right: 1px solid var(--line);
+  min-width: 96px;
+  max-width: 156px;
+}
+.wgm-whole th[scope="colgroup"] {
+  font-weight: 600;
+  background: var(--wash);
+  border-right: 1px solid var(--line);
+}
+.wgm-whole td[data-mark="present"],
+.wgm-whole td[data-mark="partial"] {
+  background: var(--soft);
+}

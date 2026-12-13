@@ -1,3 +1,4 @@
+import { parseQuarterBlock } from "./quarters";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { AttendanceRead } from "./AttendanceRead";
@@ -82,6 +83,27 @@ class RollWidget extends WidgetType {
   }
 }
 
+type RenderWeek=(form:string,session:string)=>React.ReactNode;
+class QuarterWidget extends WidgetType{
+ constructor(readonly pick:Pick,readonly open:OpenPicker,readonly week:{form:string;session:string},readonly render:RenderWeek){super()}
+ override eq(o:QuarterWidget){return this.pick.from===o.pick.from&&this.pick.source===o.pick.source}
+ override toDOM(view:EditorView){
+ const host=document.createElement("div");
+ const root=createRoot(host);
+ rollRoots.set(host,root);
+ root.render(createElement("div",null,this.render(this.week.form,this.week.session),
+ createElement("button",{type:"button",title:"Edit Working group attendance",className:"button",onClick:()=>this.open(this.pick)},"Change attendance view")));
+ const observer=new ResizeObserver(()=>view.requestMeasure());
+ observer.observe(host);
+ this.cleanup=()=>observer.disconnect();
+ return host
+ }
+ cleanup?:()=>void;
+ override destroy(host:HTMLElement){
+ this.cleanup?.();
+ const root=rollRoots.get(host);rollRoots.delete(host);queueMicrotask(()=>root?.unmount());
+ }
+}
 class EditBlock extends WidgetType {
   constructor(readonly pick: Pick, readonly open: OpenPicker, readonly title: string, readonly detail: string, readonly image?: string) { super(); }
   override eq(o: EditBlock) { return this.pick.from === o.pick.from && this.pick.source === o.pick.source; }
@@ -105,7 +127,7 @@ class EditBlock extends WidgetType {
   }
 }
 
-function project(state: EditorState, open: OpenPicker) {
+function project(state: EditorState, open: OpenPicker, renderWeek?:RenderWeek) {
   const { doc } = state;
   const parts: Range<Decoration>[] = [], hidden: Range<Decoration>[] = [];
   const hide = (from: number, to: number, widget?: WidgetType, block = false) => {
@@ -158,6 +180,11 @@ function project(state: EditorState, open: OpenPicker) {
         const motion=parseMotion(raw);
         if(motion && doc.lineAt(from).from===from){
           hide(from,to,new EditBlock({kind:"motion",from,source:raw},open,"Motion",motion.outcome+" · "+motion.question),true);
+          return false;
+        }
+        const week=parseQuarterBlock(raw);
+        if(week&&doc.lineAt(from).from===from){
+          hide(from,to,renderWeek?new QuarterWidget({kind:"attendance",from,source:raw},open,week,renderWeek):new EditBlock({kind:"attendance",from,source:raw},open,"Working group attendance",week.session||"Whole meeting"),true);
           return false;
         }
         const roll=parseAttendance(raw);
@@ -224,10 +251,10 @@ function project(state: EditorState, open: OpenPicker) {
   return { visible: Decoration.set(parts, true), atomic: Decoration.set(hidden, true) };
 }
 
-export function visualProjection(open: OpenPicker) {
+export function visualProjection(open: OpenPicker, renderWeek?:RenderWeek) {
   return StateField.define({
-    create: (s) => project(s, open),
-    update: (prev, tr) => tr.docChanged || syntaxTree(tr.startState) !== syntaxTree(tr.state) ? project(tr.state, open) : prev,
+    create: (s) => project(s, open,renderWeek),
+    update: (prev, tr) => tr.docChanged || syntaxTree(tr.startState) !== syntaxTree(tr.state) ? project(tr.state, open,renderWeek) : prev,
     provide: (field) => [
       EditorView.decorations.from(field, (p) => p.visible),
       EditorView.atomicRanges.of((v) => v.state.field(field).atomic),

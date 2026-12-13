@@ -34,7 +34,7 @@ export function formTarget(x: FormPromptInput): AgentTarget {
     title: formTitle(q),
     scopes: [{ value: `form:${q.url}`, name: `the form “${formTitle(q)}”` }, ...(space ? [{ value: `space:${space}`, name: `the space ${x.space?.key ?? space}` }] : [])],
     prompt: (c) => formPrompt(c, x),
-    curl: (o) => curlFor("POST", `${F(o)}/QuestionnaireResponse/$validate`, { body: responseSkeleton(q, { request: x.request?.ref }) }),
+    curl: (o) => q.id?.startsWith("wgm-")?curlFor("GET", F(o)+"/Questionnaire/"+q.id):curlFor("POST", `${F(o)}/QuestionnaireResponse/$validate`, { body: responseSkeleton(q, { request: x.request?.ref }) }),
     section: "forms",
     subscribe: true,
   };

@@ -1,3 +1,4 @@
+import {quarterGuide,schedulePrefix} from "../wiki/quarters";
 // Prompt builders for the agent menu (docs/agent-pivots.md, "Prompt structure"). Pure: each
 // takes the real object (the FHIR resource as read) plus where the site is and what token the
 // agent gets, and returns the prompt text. Same skeleton everywhere:
@@ -205,6 +206,13 @@ export interface FormPromptInput {
 }
 export function formPrompt(c: PromptContext, x: FormPromptInput): string {
   const q = x.form, f = fhirBase(c), title = formTitle(q);
+  if(q.url?.startsWith(schedulePrefix))return assemble(c,{
+    section:"forms",writes:true,about:"Working group attendance · "+title,
+    goal:"Help me record or correct attendance for specific quarters. Confirm identities and show me the changes before writing.",
+    pointers:[f+"/Questionnaire/"+q.id,canonicalOf(q),c.origin+"/forms/"+q.id],
+    requests:[request(c,"GET",f+"/Questionnaire/"+q.id,{note:"Read the actual sessions and choices."})],
+    rules:[quarterGuide],verify:["Check subject, marks and notes. Report outcomes separately for each group."]
+  });
   const required = [] as string[];
   walkItems(q.item, (i) => { if (i.required && i.type !== "display") required.push(quoted(i)); });
   const body = responseSkeleton(q, { request: x.request?.ref });
