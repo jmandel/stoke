@@ -140,7 +140,7 @@ Open on the document, with title, location, draft state, collaborators and publi
 2. Show who is reading or editing, where collaborators are working and whether changes are local, saving, saved, offline or conflicting. Show acting agents and the people they represent. Presence expires when a client disappears.
 3. Merge concurrent edits, including concurrent edits in a table and adjacent to a live block. Preserve selection and local undo. After a disconnect, recover unsent work or offer a recoverable copy and conflict review. No silent last-writer overwrite.
 4. **Close** leaves the draft available. **Review changes** compares it with the published version. **Publish** makes one version visible with contributor attribution, publisher, date and optional summary. Detect intervening edits. Warn before discarding another person's work.
-5. Retain version-specific links, diffs, inline threads, replies and resolutions. Keep a route to comments whose anchor was removed. Restore a prior version as a draft. Preserve an edition cited by an approval, including any relied-on file versions and embedded material.
+5. Retain version-specific links, diffs, inline threads, replies and resolutions. On touchscreens, open Comments and choose **Choose a sentence** in the reader or editor. Tap the sentence, review the quote and post. Ordinary selection stays available for copying. Keep a route to comments whose anchor was removed. Restore a prior version as a draft. Preserve an edition cited by an approval, including any relied-on file versions and embedded material.
 
 ### P4 · Templates and registries
 

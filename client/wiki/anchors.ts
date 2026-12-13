@@ -68,3 +68,35 @@ export function textIndex(root: HTMLElement) {
   }
   return { capture, find };
 }
+
+// Use the rendered sentence under a tap. Keep ranges inside a single block,
+// including across emphasis, and let the normal quote index reject widgets.
+export function sentenceAt(root: HTMLElement, x: number, y: number, version: string) {
+  const doc = document as Document & { caretRangeFromPoint?: (x:number,y:number)=>Range|null };
+  const caret = doc.caretPositionFromPoint?.(x,y);
+  const range = caret ? null : doc.caretRangeFromPoint?.(x,y);
+  const node = caret?.offsetNode ?? range?.startContainer;
+  if (!(node instanceof Text) || !root.contains(node)) return;
+  const block = node.parentElement?.closest(".cm-line,p,li,h1,h2,h3,h4,h5,h6,td,th,pre,blockquote");
+  if (!block || !root.contains(block)) return;
+  const walk = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  const nodes: {node: Text; start:number}[] = [];
+  let text = "", offset = -1;
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    if (n === node) offset = text.length + (caret?.offset ?? range!.startOffset);
+    nodes.push({node:n as Text, start:text.length});
+    text += n.textContent;
+  }
+  if (offset < 0 || !text.trim()) return;
+  const part = new Intl.Segmenter("en", {granularity:"sentence"}).segment(text).containing(Math.min(text.length-1,offset));
+  if (!part || !part.segment.trim()) return;
+  const from = part.index + part.segment.length - part.segment.trimStart().length;
+  const end = part.index + part.segment.trimEnd().length;
+  const first = nodes.find(t => t.start+t.node.length > from)!;
+  const last = nodes.find(t => t.start+t.node.length >= end)!;
+  const selected = new Range();
+  selected.setStart(first.node,from-first.start);
+  selected.setEnd(last.node,end-last.start);
+  if (![...selected.getClientRects()].some(r=>x>=r.left-4 && x<=r.right+4 && y>=r.top-5 && y<=r.bottom+5)) return;
+  return textIndex(root).capture(selected,version);
+}

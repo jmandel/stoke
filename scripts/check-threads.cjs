@@ -144,6 +144,27 @@ async function type(p, key, text) {
     assert.equal(log.length, 4);
     assert.equal(log.filter((c) => c.inResponseTo?.[0].reference === "Communication/" + root.id).length, 3);
     assert.equal(log.filter((c) => c.sender.reference === "Practitioner/" + reviewer).length, 2);
+    // Tap a single sentence across formatting without selecting browser text.
+    await b.goto(location + "?activity=comments");
+    await button(b, "Choose a sentence").tap();
+    await b.locator(".passage-picker button").tap();
+    await b.getByLabel("New comment").fill("Keep this thought");
+    await button(b, "Choose a sentence").tap();
+    await phrase.tap();
+    await b.locator(".thread-context").getByText("Review open issues before voting.", {exact:true}).waitFor();
+    assert.equal(await b.getByLabel("New comment").inputValue(), "Keep this thought");
+    assert.equal(await b.evaluate(() => getSelection().toString()), "");
+    await button(b, "Post comment").tap();
+    await b.locator(".thread-message").getByText("Keep this thought").waitFor();
+    const posted = (await comments()).find(c=>c.payload[0].contentString==="Keep this thought");
+    assert(posted.extension.some(e=>e.valueString==="Review open issues before voting."));
+    await b.goto(url);
+    await waitText(b,"Notes");
+    await button(b, /^Comments(, \d+)?$/).tap();
+    await button(b, "Choose a sentence").tap();
+    await canvas(b).getByText("Notes", {exact:true}).tap({ position:{x:16,y:10} });
+    await b.locator(".thread-context").getByText("Notes", {exact:true}).waitFor();
+    await b.close();
     await a.goto(url);
     await waitText(a, "Notes");
     await button(a, /^Comments(, \d+)?$/).click();

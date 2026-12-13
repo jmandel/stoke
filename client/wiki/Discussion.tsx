@@ -1,7 +1,7 @@
 import {pageUrl} from "../../src/wiki/urls";
 import { MentionInput } from "../MentionInput";
 import { peopleIndex } from "../mentionHandles";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, type ReactNode, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Check, Link2, MessageSquarePlus, X } from "lucide-react";
 import { CS_WIKI, type Page } from "../../src/wiki/model";
@@ -11,7 +11,31 @@ import { Avatar } from "../Avatar";
 import { Markdown } from "../Markdown";
 import { identify, Link, notify, useWorkspace } from "../workspace";
 import { write } from "../api";
-import { textIndex } from "./anchors";
+import { sentenceAt, textIndex } from "./anchors";
+
+// Older Android Chrome anchors fixed descendants to a query container.
+// Keep the sheet outside the article and above the on-screen keyboard.
+export function PageNotes({open, children}: {open:boolean; children:ReactNode}) {
+  const [phone] = useState(() => matchMedia("(max-width: 670px)").matches);
+  const host = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = host.current, view = window.visualViewport;
+    if (!open || !el || !view) return;
+    function place() {
+      el!.style.height = view!.height + "px";
+      el!.style.top = view!.offsetTop + "px";
+    }
+    place();
+    view.addEventListener("resize",place);
+    view.addEventListener("scroll",place);
+    return () => {
+      view.removeEventListener("resize",place);
+      view.removeEventListener("scroll",place);
+    };
+  }, [open]);
+  const notes = <aside className="folio-notes" hidden={!open}>{children}</aside>;
+  return phone ? createPortal(<div className="folio notes-viewport" ref={host} hidden={!open}>{notes}</div>, document.body) : notes;
+}
 
 type Pick = { quote: Quote; left: number; top: number };
 type Props = {
@@ -47,6 +71,38 @@ export function Discussion({ page, comments, refresh, article, active, show, his
       suffix: editing.published.slice(end, end + 48),
     };
   }
+  const target = "Composition/" + page.id;
+  const edition = target + "/_history/" + page.versionId;
+  const touch = navigator.maxTouchPoints > 0 || matchMedia("(pointer: coarse)").matches;
+  const [choosing, choose] = useState(false);
+  useEffect(() => {
+    if (!choosing) return;
+    const root = article.current?.querySelector<HTMLElement>(surface);
+    if (!root || active || historical) { choose(false); return; }
+    root.classList.add("choose-passage");
+    const prevent = (e:Event) => { e.preventDefault(); e.stopPropagation(); };
+    function tap(e:MouseEvent) {
+      prevent(e);
+      const q = sentenceAt(root!, e.clientX, e.clientY, edition);
+      if (!q) return notify("Tap the words of a sentence in the page.", "error");
+      choose(false);
+      compose("", q);
+    }
+    function escape(e:KeyboardEvent) {
+      if (e.key === "Escape") { choose(false); show(true); }
+    }
+    root.addEventListener("mousedown",prevent,true);
+    root.addEventListener("contextmenu",prevent,true);
+    root.addEventListener("click",tap,true);
+    document.addEventListener("keydown",escape);
+    return () => {
+      root.classList.remove("choose-passage");
+      root.removeEventListener("mousedown",prevent,true);
+      root.removeEventListener("contextmenu",prevent,true);
+      root.removeEventListener("click",tap,true);
+      document.removeEventListener("keydown",escape);
+    };
+  }, [choosing, active, surface, historical, edition, editing?.published]);
   useEffect(() => {
     if (!pick) return;
     const key = (e: KeyboardEvent) => {
@@ -65,8 +121,6 @@ export function Discussion({ page, comments, refresh, article, active, show, his
   const [ranges, setRanges] = useState(new Map<string, Range>());
   const input = useRef<HTMLTextAreaElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const target = "Composition/" + page.id;
-  const edition = target + "/_history/" + page.versionId;
   const groups = useMemo(() => threads(comments), [comments]);
   const current = groups.find((g) => g.root.id === focus || g.replies.some((r) => r.id === focus));
   const rootId = current?.root.id;
@@ -311,6 +365,12 @@ export function Discussion({ page, comments, refresh, article, active, show, his
         void send(reply);
       }}
     >
+      {touch && !reply && !quote && typeof Intl.Segmenter === "function" && (
+        <button className="button small passage-start" type="button" disabled={busy}
+          onClick={() => { choose(true); show(false); }}>
+          <MessageSquarePlus size={16}/> Choose a sentence
+        </button>
+      )}
       {editing && <p className="muted thread-scope">Comments appear immediately on the published page.</p>}
       {quote && (
         <div className="thread-context">
@@ -368,6 +428,11 @@ export function Discussion({ page, comments, refresh, article, active, show, his
   );
   return (
     <div className="threads" ref={panel}>
+      {choosing && createPortal(
+        <div className="passage-picker" role="status">
+          Tap a sentence to quote it
+          <button className="button small" onClick={() => { choose(false); show(true); }}>Cancel</button>
+        </div>, document.body)}
       {pick &&
         createPortal(
           <button

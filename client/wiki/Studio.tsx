@@ -25,7 +25,7 @@ import { go, notify, useWorkspace } from "../workspace";
 import { all, read } from "../api";
 import { onNotice } from "../../src/live/client";
 import { commToComment } from "../../src/model";
-import { Discussion } from "./Discussion";
+import { Discussion, PageNotes } from "./Discussion";
 import { Document } from "./Document";
 import { Overlay } from "./Overlay";
 import { Presence } from "./Presence";
@@ -343,7 +343,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
           </article>
         )}
         {published && (
-          <aside className="folio-notes" hidden={!comments}>
+          <PageNotes open={comments}>
             <header>
               <h2>Comments</h2>
               <button className="icon-button" aria-label="Close panel" onClick={() => discuss(false)}>
@@ -362,7 +362,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
               initial=""
               editing={{ mode: view, published: source }}
             />
-          </aside>
+          </PageNotes>
         )}
       </div>
       <footer className="folio-bottom">

@@ -38,7 +38,7 @@ import { onNotice, watchObject } from "../../src/live/client";
 import { read, all, instanceHistory } from "../api";
 import { Link, go, identify, notify, useWorkspace } from "../workspace";
 import { AgentButton } from "../Agent";
-import { Discussion } from "./Discussion";
+import { Discussion, PageNotes } from "./Discussion";
 import { Document } from "./Document";
 import { NewPage } from "./NewPage";
 import { Studio } from "./Studio";
@@ -330,7 +330,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
             </>
           )}
         </article>
-        <aside className="folio-notes" hidden={!panel}>
+        <PageNotes open={!!panel}>
           <header>
             <h2>{panel === "versions" ? "Versions" : panel === "issues" ? "Linked issues" : "Comments"}</h2>
             <button className="icon-button" aria-label="Close panel" onClick={() => open(null)}>
@@ -347,7 +347,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
               <Discussion page={page} comments={comments} refresh={refresh} article={sheet} active={panel==="comments"} show={v=>open(v?"comments":null)} historical={!!version} initial={initial}/>
             </div>
           )}
-        </aside>
+        </PageNotes>
       </div>
     </div>
   );

@@ -467,3 +467,12 @@
 .folio-mentions h3{margin-bottom:2px}
 .folio-mentions>p{font-size:13px;margin-top:0}
 .folio-mention-pages{display:flex;align-items:center;gap:6px;justify-content:space-between;font-size:12px;flex-wrap:wrap}
+
+.choose-passage, .choose-passage * {user-select:none!important;-webkit-user-select:none!important;cursor:crosshair}
+.passage-picker {position:fixed;z-index:90;bottom:calc(14px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;gap:12px;align-items:center;justify-content:space-between;width:min(360px,calc(100% - 24px));padding:6px 8px 6px 15px;background:var(--paper);border:1px solid var(--line);border-radius:12px;box-shadow:0 4px 22px #10163033;font-size:14px}
+.passage-picker .button {min-height:44px}
+.threads .passage-start {margin-bottom:10px}
+.folio.notes-viewport {position:fixed;inset:0 0 auto;height:100dvh;pointer-events:none;background:transparent;z-index:100}
+.notes-viewport .folio-notes {position:absolute;pointer-events:auto;inset:0 0 auto auto;height:100%;width:min(100%,420px)}
+.notes-viewport .folio-notes:is(:has(>.threads),:has(>div:not([hidden])>.threads)) {inset:auto 0 0 auto;height:min(65dvh,100%,600px)}
+.notes-viewport .thread-context span {max-height:4.35em;overflow:auto;display:block}
