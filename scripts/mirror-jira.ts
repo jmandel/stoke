@@ -371,7 +371,9 @@ async function bulk() {
     tally(j.f, sim.result);
     if (!sim.task) continue;
     batchIds.push(j.f.taskId);
-    const own = new Set([...writtenIds, j.f.taskId]);
+    // This job can reference itself and already committed issues. Copying
+    // the whole committed set for every issue makes a full import quadratic.
+    const available = (id: string) => id === j.f.taskId || writtenIds.has(id);
     // A re-import: the earlier history goes in the same transaction (deletes are done before writes).
     if (j.replace) {
       batch.push({ __delete: `QuestionnaireResponse?subject=Task/${j.f.taskId}` }, { __delete: `Provenance?target=Task/${j.f.taskId}` });
@@ -380,11 +382,11 @@ async function bulk() {
     }
     // HAPI checks every reference: a link or a duplicate's record naming an issue written later goes in again at the end.
     const res = [sim.task, ...sim.resources];
-    const pending = res.filter((r) => r.resourceType !== "Provenance" && refsIn(r).some((id) => !own.has(id)));
+    const pending = res.filter((r) => r.resourceType !== "Provenance" && refsIn(r).some((id) => !available(id)));
     for (const r of res) {
       if (!pending.includes(r)) { batch.push(r); continue; }
       later.push(r);
-      batch.push(stripRefs(r, own));
+      batch.push(stripRefs(r, available));
     }
     if (batch.length >= 100) await flush();
     if (++n % 5000 === 0) console.log(`  ${n} issues planned and sent (${Math.round((Date.now() - t1) / 1000)} s)`);
@@ -403,7 +405,7 @@ async function bulk() {
           const missing = /Resource Task\/([A-Za-z0-9.-]+) not found/.exec((e as Error).message)?.[1];
           if (!missing) throw e;
           droppedLinks.push(`${r.resourceType}/${r.id} -> Task/${missing} (not on the server)`);
-          await writeBatch([stripRefs(r, new Set([...writtenIds].filter((x) => x !== missing)), true)]);
+          await writeBatch([stripRefs(r, (id) => id !== missing && writtenIds.has(id), true)]);
         }
       }
     }
@@ -418,11 +420,11 @@ async function expungeDeleted() {
   }
 }
 /** A resource without the references HAPI cannot resolve yet (issue links, a duplicate's answer). */
-function stripRefs(r: any, have: Set<string>, final = false) {
+function stripRefs(r: any, have: (id: string) => boolean, final = false) {
   const x = structuredClone(r);
   // Held back for the last pass: the stamp says so, so a run that stops before it re-imports this issue.
   if (!final && x.resourceType === "Task") for (const e of x.extension || []) if (e.url === CAT_EXT_GROUP.importSource) for (const p of e.extension || []) if (p.url === "note") p.valueString = `${MIRROR_VERSION} (links pending)`;
-  const ok = (ref?: string) => !ref?.startsWith("Task/") || have.has(ref.slice(5));
+  const ok = (ref?: string) => !ref?.startsWith("Task/") || have(ref.slice(5));
   if (x.resourceType === "Task") x.extension = x.extension.filter((e: any) => e.url !== EXT.link || ok(e.extension?.find((p: any) => p.url === "target")?.valueReference?.reference));
   if (x.resourceType === "QuestionnaireResponse") {
     const visit = (items: any[]) => { for (const it of items || []) { it.answer = (it.answer || []).map((a: any) => (a.valueReference && !ok(a.valueReference.reference) ? { valueString: a.valueReference.display } : a)); visit(it.item); } };
