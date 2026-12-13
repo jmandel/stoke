@@ -16,14 +16,16 @@ Use one positive `hasChild` clause joined with AND. The nested query supports up
 
 The 45-space rehearsal covered 31,062 pages. I reran conversion on approved pages containing `parentsOf(`, checking both the parsed issue block and its position within the page's live block limit. All 134 affected pages produced a live table. Of these, 128 constrain parent status and six omit it. A read-only check against the local HAPI mirror found three matching children linked to two qualifying PSS parents, one in Consensus Review. These counts describe that mirror at the time of the check.
 
-| Jira query tables | Rehearsal | Current dry run |
+| Jira query tables | Original 25 filters | With 27 more globally shared filters |
 | --- | ---: | ---: |
-| Exact | 733 | 737 |
-| Approximate | 126 | 256 |
-| Untranslated | 3,633 | 3,499 |
+| Exact | 737 | 824 |
+| Approximate | 256 | 315 |
+| Untranslated | 3,499 | 3,353 |
 | Total | 4,492 | 4,492 |
+| Parsed as live blocks | 971 | 1,116 |
+| Within display limits | 962 | 1,107 |
 
-The dry run reconverts the entire approved export. Of the 993 translated tables, 971 produce parseable blocks and 962 also fit within the per-page display limit. Existing pages need reimport to see it. Unavailable saved filters account for 1,921 unresolved references. The full Jira export contains just 25 saved filter definitions. Another 1,388 tables refer to projects outside the mirror. Of the remaining tables, 71 reference unsupported saved filters, 35 use an unsupported issue function and 84 have other diagnostics. Guessing those queries could turn a narrow agenda into a misleading list.
+Both columns are dry runs on the same reviewed pages. The public supplement adds 145 displayable tables on reimport. The 202 other recovered definitions were visible to the signed-in reader but lacked an explicit global grant. They stay out of the public supplement. Another 62 IDs returned HTTP 400. Queries can also depend on projects outside the issue mirror or on unsupported Jira functions.
 
 Run `bun test src/port/childQuery.test.ts` for conversion, paging, invalidation, duplicate parents, unsupported queries and overflow checks.
 
