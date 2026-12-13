@@ -228,7 +228,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
           )}
           <span
             role="status"
-            className="folio-saved"
+            className="folio-saved" title={status}
             data-coedit={state.online ? (pending ? "saving" : "saved") : "offline"}
           >
             {!state.online ? <CloudOff /> : pending ? <Cloud /> : <Check />}
@@ -248,12 +248,12 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
           )}
           <AgentButton target={pageTarget({ page: s.page, draft: s.base?.draft, space })} />
           <button
-            className="button primary"
+            className="button primary" aria-label="Review changes"
             disabled={busy || !state.changed || !title.trim()}
             onClick={() => perform(async () => review(await s.review()))}
           >
             <FileCheck2 />
-            Review changes
+            <span>Review<span className="folio-changes"> changes</span></span>
           </button>
         </div>
       </header>

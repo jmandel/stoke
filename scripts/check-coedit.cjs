@@ -2,7 +2,7 @@
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const origin = "http://127.0.0.1:8798",
+const origin = process.argv.includes("--rehearsal") ? "http://127.0.0.1:18879" : "http://127.0.0.1:8798",
   owner = "u-you";
 const id = "coedit-" + crypto.randomUUID();
 async function api(path, method = "GET", body, version) {
@@ -60,17 +60,51 @@ async function type(p, key, text) {
     async function open(who) {
       const p = await browser.newPage();
       await p.addInitScript((id) => localStorage.setItem("stoke.person", id), who);
+      await p.route("**/*", (r) =>
+        r
+          .request()
+          .url()
+          .startsWith(origin + "/")
+          ? r.continue()
+          : r.abort(),
+      );
       await p.goto(url);
       await waitText(p, "Notes");
       return p;
     }
     const a = await open(owner),
-      b = await open("u-joshbot");
+      b = await open("u-importer");
     await a.getByText("2 editing", { exact: true }).waitFor();
     const start = performance.now();
     await type(a, "Control+End", "Shared");
     await waitText(b, "Shared");
     console.log("Peer edit seen in", Math.round(performance.now() - start), "ms");
+    const verifyPeer = async (p, name, width) => {
+      await p.setViewportSize({ width, height: 850 });
+      const avatar = p.locator('.folio-people [data-state="editing"] .avatar').first();
+      await avatar.waitFor({ timeout: 10000 });
+      await p.locator(".cm-ySelectionInfo").filter({ hasText: name }).waitFor({ timeout: 8000 });
+      await p.waitForFunction(() => getComputedStyle(document.querySelector(".cm-ySelectionInfo")).opacity === "1");
+      assert(await avatar.evaluate((el) => el.offsetHeight === el.offsetWidth && el.offsetWidth >= 24));
+      for (const el of [
+        avatar,
+        p.locator(".cm-ySelectionInfo").first(),
+        p.getByRole("button", { name: "Review changes", exact: true }),
+      ]) {
+        const box = await el.boundingBox();
+        assert(
+          box && box.x >= 0 && box.x + box.width <= (await p.evaluate(() => document.documentElement.clientWidth)),
+          name + " visible at " + width,
+        );
+      }
+    };
+    await verifyPeer(b, "Demo User", 390);
+    await canvas(b).focus();
+    await b.keyboard.press("Control+Home");
+    await verifyPeer(a, "Import Bot", 1366);
+    await verifyPeer(a, "Import Bot", 320);
+    for (const p of [a, b]) await p.setViewportSize({ width: 1366, height: 850 });
+    console.log("Circular editing avatars, labeled cursors and header actions visible on both peers");
     await a.getByText("Draft saved", { exact: true }).waitFor();
     await b.context().setOffline(true);
     await type(b, "Control+Home", "Offline addition ");
@@ -141,7 +175,10 @@ async function type(p, key, text) {
     );
     await a.reload();
     await a.locator(".folio-article table").nth(2).waitFor({ timeout: 6000 });
-    assert.equal(await a.getByRole("link", { name: "FHIR-60100 · v1" }).getAttribute("href", { timeout: 3000 }), frozen);
+    assert.equal(
+      await a.getByRole("link", { name: "FHIR-60100 · v1" }).getAttribute("href", { timeout: 3000 }),
+      frozen,
+    );
     await a.getByRole("link", { name: "See table 1 below" }).click({ timeout: 3000 });
     await a.waitForURL(origin + "/pages/" + id + "#stoke-table-1", { timeout: 3000 });
     assert.equal(await a.locator(":target").textContent(), "Table 1 — Review · Results");

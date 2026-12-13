@@ -364,3 +364,19 @@
 .folio-article .poll-sheet .markdown p{margin:0}
 .poll-sheet>.poll-choices{margin:0 0 12px}
 .poll-choices{margin-top:8px;color:var(--muted);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+@container folio (max-width:670px) {
+  .folio-studio .folio-ribbon{flex-wrap:nowrap;padding-inline:6px}
+  .folio-studio .folio-ribbon nav{flex:none}
+  .folio-studio .folio-ribbon>div{min-width:0;flex:auto;justify-content:flex-end}
+  .folio-studio .folio-people{margin:0 auto 0 4px}
+  .folio-studio .folio-people>span{margin-left:-6px}
+  .folio-studio .folio-people small{max-width:5em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .folio-studio .folio-presence,.folio-changes{display:none}
+  .folio-studio .folio-ribbon .agent-launch{font-size:0;gap:0}
+  .folio-studio .folio-ribbon .button{min-height:36px;padding-inline:8px}
+}
+@container folio (max-width:480px) {
+  .folio-studio .folio-saved:not([data-coedit=offline]){font-size:0;gap:0}
+  .folio-studio .folio-people small:not(:last-child),.folio-studio .folio-people>span>small{display:none}
+  .folio-studio .folio-ribbon .primary svg{display:none}
+}

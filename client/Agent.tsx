@@ -8,7 +8,7 @@ import {request} from "./api";
 
 export function AgentButton({target,disabled}:{target:AgentTarget;disabled?:boolean}){
   const [open,set]=useState(false);
-  return <><button className="button small" disabled={disabled} onClick={()=>set(true)}><SquareTerminal size={15}/>Agent</button>
+  return <><button className="button small agent-launch" aria-label="Agent" title="Agent" disabled={disabled} onClick={()=>set(true)}><SquareTerminal size={15}/>Agent</button>
     {open && createPortal(<Handoff target={target} close={()=>set(false)}/>,document.body)}</>;
 }
 function Handoff({target,close}:{target:AgentTarget;close:()=>void}){

@@ -10,7 +10,7 @@
 :root[data-theme=dark]{color-scheme:dark;--ink:#e2e7f5;--paper:#171c29;--wash:#111622;--muted:#a3adc3;--line:#30394d;--strong:#454f65;--accent:#a4aeff;--subtle:#c0c9da;--soft:#282f54}
 *{box-sizing:border-box}
 body,h1,h2,h3,h4,p{margin:0}
-body{min-width:320px}
+body{min-width:0}
 h1,h2,h3,h4{line-height:1.25;font-weight:640;text-wrap:pretty}
 h1{font-size:28px;letter-spacing:-.045em}
 h2{font-size:17px;letter-spacing:-.03em}
