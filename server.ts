@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { submittedPage, submissionError } from "./src/wiki/submission";
 // Stoke server: serves the SPA, proxies /fhir to the FHIR server, and signs
 // users in with GitHub. All application data lives in the FHIR server.
@@ -50,6 +51,12 @@ import { propsOf, renamePropLabel } from "./src/blocks/properties";
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
 const PUBLIC_URL = process.env.PUBLIC_URL ?? "https://stoke.exe.xyz";
+// One demo process owns all drafts and streams. Only serve links for configured origins.
+const tailnet = process.env.STOKE_DEMO === "1" ? process.env.STOKE_TAILNET_URL : undefined;
+const tailHost = tailnet && new URL(tailnet).host;
+const requestBase = (req: Request) => tailnet && req.headers.get("host") === tailHost ? tailnet : PUBLIC_URL;
+const origins = new AsyncLocalStorage<string>();
+const publicBase = () => origins.getStore() ?? PUBLIC_URL;
 // Every call to HAPI is counted and timed against the request that made it (src/opsMetrics.ts, /ops/stats).
 globalThis.fetch = countingFetch(UPSTREAM, globalThis.fetch);
 const GH_ID = process.env.GITHUB_CLIENT_ID;
@@ -1431,12 +1438,12 @@ async function renderPage(pageId: string, draft: boolean, p: Principal): Promise
             { name: "view", valueReference: { reference: "Basic/" + result.followed.id + "/_history/" + result.followed.version, display: result.followed.title } },
             ...str("effectiveQuery", result.followed.query),
           ] : []),
-          ...result.searches.map((s) => ({ name: "search", valueString: `${PUBLIC_URL}/fhir/${s}` })),
+          ...result.searches.map((s) => ({ name: "search", valueString: `${publicBase()}/fhir/${s}` })),
           { name: "total", valueInteger: result.total }, ...(result.approximate?[{name:"totalIsLowerBound",valueBoolean:true}]:[]), { name: "truncated", valueBoolean: result.truncated }, { name: "pageSize", valueInteger: embed.limit ?? PAGE_SIZE },
           ...str("error", result.error), ...result.notes.map((n) => ({ name: "note", valueString: n })),
           ...result.columns.map((col) => ({ name: "column", valueString: col.label })),
           ...result.rows.map((row) => ({ name: "row", part: [
-            { name: "resource", valueReference: { reference: row.ref } }, { name: "link", valueString: `${PUBLIC_URL}${row.href}` },
+            { name: "resource", valueReference: { reference: row.ref } }, { name: "link", valueString: `${publicBase()}${row.href}` },
             ...result.columns.map((col) => ({ name: "cell", part: [{ name: "column", valueString: col.label }, { name: "text", valueString: row.cells[col.id]?.text ?? "" }, ...(row.cells[col.id]?.problem ? [{ name: "problem", valueString: row.cells[col.id]!.problem }] : [])] })),
           ] })),
         ],
@@ -1717,12 +1724,12 @@ async function renamePages(id: string, body: any, p: Principal): Promise<Respons
 /** Send a FHIR response to the browser, with server URLs rewritten to point back through this proxy. */
 function fhirResponse(body: any, status: number, headers = new Headers()) {
   const out = new Headers();
-  headers.forEach((v, k) => out.set(k, v.replace(UPSTREAM, `${PUBLIC_URL}/fhir`)));
+  headers.forEach((v, k) => out.set(k, v.replace(UPSTREAM, `${publicBase()}/fhir`)));
   out.set("access-control-allow-origin", "*");
   out.set("access-control-expose-headers", "etag, location, content-location, last-modified");
   out.set("x-content-type-options", "nosniff");
   const text = body == null ? "" : typeof body === "string" ? body : JSON.stringify(body);
-  return new Response(text.replaceAll(UPSTREAM, `${PUBLIC_URL}/fhir`), { status, headers: out });
+  return new Response(text.replaceAll(UPSTREAM, `${publicBase()}/fhir`), { status, headers: out });
 }
 
 /** Request bodies in memory at once, all requests together (see bodyBudget). */
@@ -1965,7 +1972,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
   if (deps) {
     // Always current from HAPI on a miss: its own time-based search cache must not answer for us.
     headers.set("cache-control", "no-cache");
-    const key = `${headers.get("accept") ?? ""}\n${headers.get("prefer") ?? ""}\n${path}`;
+    const key = `${publicBase()}\n${headers.get("accept") ?? ""}\n${headers.get("prefer") ?? ""}\n${path}`;
     const { value, how } = await cache.get(key, deps, async () => {
       const res = await searchFromHapi(path, headers);
       // Raw bytes (see fromHapi) pass through once, never kept.
@@ -2045,8 +2052,8 @@ async function fromHapi(path: string, headers: Headers, method = "GET", body?: s
     const cs = await r.json();
     cs.patchFormat = [JSON_PATCH_TYPE, "application/fhir+json"];
     cs.software = { name: "Stoke", ...(cs.software?.name ? { version: `on ${cs.software.name} ${cs.software.version ?? ""}`.trim() } : {}) };
-    cs.implementation = { ...(cs.implementation || {}), description: `Stoke (${PUBLIC_URL}); guide for agents: ${PUBLIC_URL}/llms.txt`, url: `${PUBLIC_URL}/fhir` };
-    for (const rest of cs.rest || []) rest.documentation = `Stoke: a workspace that lives in FHIR, on this server. Reads are open; writes follow the proxy's rules. Agents: start at ${PUBLIC_URL}/llms.txt (full guide ${PUBLIC_URL}/llms-full.txt).`;
+    cs.implementation = { ...(cs.implementation || {}), description: `Stoke (${publicBase()}); guide for agents: ${publicBase()}/llms.txt`, url: `${publicBase()}/fhir` };
+    for (const rest of cs.rest || []) rest.documentation = `Stoke: a workspace that lives in FHIR, on this server. Reads are open; writes follow the proxy's rules. Agents: start at ${publicBase()}/llms.txt (full guide ${publicBase()}/llms-full.txt).`;
     return fhirResponse(cs, 200, new Headers({ "content-type": r.headers.get("content-type")! }));
   }
   // Raw bytes from HAPI (a Binary read that missed binary.serve: /fhir//Binary/x, /fhir/Binary/x/,
@@ -2124,7 +2131,7 @@ async function tokenRoute(req: Request): Promise<Response> {
 
 /** Live events: bus, topics, stored Subscriptions, the $stream SSE channel (src/live/server). */
 const live = liveEvents({
-  upstream: UPSTREAM, publicUrl: PUBLIC_URL, production: process.env.NODE_ENV === "production", pepper: SECRET,
+  upstream: UPSTREAM, publicUrl: tailnet || PUBLIC_URL, production: process.env.NODE_ENV === "production", pepper: SECRET,
   // The live layer's lookups (a subject's space for presence and events, forms, tokens) come through the read cache.
   read: (path: string) => readCached(path),
   deny: (status, message, code) => new Denied(status, message, code),
@@ -2218,10 +2225,10 @@ const binary = binaryProxy({ upstream: UPSTREAM, read, deny: (status, message, c
 const uploads = uploadLimits(uploadLimitsFromEnv(process.env));
 
 /** What /llms.txt and /llms-full.txt are generated from (src/agent/llms.ts). */
-const llmsContext = () => ({ publicUrl: PUBLIC_URL, read, writable: Object.keys(RULES), githubEnabled });
+const llmsContext = (req: Request) => ({ publicUrl: requestBase(req), read, writable: Object.keys(RULES), githubEnabled });
 
 /** Production: the app shell bundled once and served precompressed (src/appBundle.ts). Development: Bun's HTML import (hot reload). */
-const DEV = process.env.NODE_ENV !== "production";
+const DEV = !tailnet && process.env.NODE_ENV !== "production";
 const shell = DEV ? undefined : await appBundle(`${import.meta.dir}/index.html`);
 
 /** Which class a /fhir request counts under in /ops/stats. */
@@ -2235,7 +2242,7 @@ const fhirPath = (req: Request) => { const u = new URL(req.url); return u.pathna
 const counted = (fn: (req: Request) => Promise<Response>) => (req: Request) => {
   const path = fhirPath(req);
   return track(fhirClass(req, path), routeKey(req.method, path), async () => {
-    const res = await fn(req);
+    const res = await origins.run(requestBase(req), () => fn(req));
     if (!res.headers.has("server-timing")) { const st = serverTiming(); if (st) try { res.headers.set("server-timing", st); } catch { /* immutable headers */ } }
     return res;
   });
@@ -2267,8 +2274,8 @@ const server = Bun.serve({
     "/auth/callback": githubCallback,
     "/auth/agent-tokens": tokenRoute,
     "/auth/agent-tokens/*": tokenRoute,
-    "/llms.txt": async () => new Response(await llmsShort(llmsContext()), { headers: { "content-type": "text/plain; charset=utf-8" } }),
-    "/llms-full.txt": async (req) => new Response(await llmsFull(llmsContext(), new URL(req.url).searchParams.get("section") ?? undefined), { headers: { "content-type": "text/plain; charset=utf-8" } }),
+    "/llms.txt": async (req) => new Response(await llmsShort(llmsContext(req)), { headers: { "content-type": "text/plain; charset=utf-8" } }),
+    "/llms-full.txt": async (req) => new Response(await llmsFull(llmsContext(req), new URL(req.url).searchParams.get("section") ?? undefined), { headers: { "content-type": "text/plain; charset=utf-8" } }),
     // Cheap numbers for ops: the read cache and the live layer.
     "/ops/stats": (req) => Response.json({ readCache: cacheOn ? cache.stats() : "off", live: live.stats(), ...opsMetrics(new URL(req.url).searchParams.has("routes")), searches: searchStats, memoryMB: Object.fromEntries(Object.entries(process.memoryUsage()).map(([k, v]) => [k, Math.round(v / 2 ** 20)])), ...(new URL(req.url).searchParams.has("heap") ? { heap: (() => { const h = require("bun:jsc").heapStats(); return { objects: h.objectCount, top: Object.entries(h.objectTypeCounts).sort((a: any, b: any) => b[1] - a[1]).slice(0, 15) }; })() } : {}) }, { headers: { "cache-control": "no-store" } }),
     "/auth/logout": () => new Response(null, { status: 302, headers: { location: "/", "set-cookie": "stoke_session=; Path=/; Max-Age=0" } }),

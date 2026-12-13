@@ -55,6 +55,17 @@ case "${1:-}" in
   reset-demo-only) discard ;;
   serve)
     export PORT="$proxy" PUBLIC_URL="http://127.0.0.1:$proxy" FHIR_UPSTREAM="$hapi" STOKE_DEMO=1
+    # Recognize an existing Tailscale Serve route. Starting Stoke never opens a listener on the network.
+    unset STOKE_TAILNET_URL
+    if command -v tailscale >/dev/null && config=$(tailscale serve status --json 2>/dev/null); then
+      host=$(bun -e '
+        const cfg = await Bun.stdin.json();
+        for (const [host, site] of Object.entries(cfg.Web || {})) {
+          if (/^[a-z0-9.-]+\.ts\.net:\d+$/.test(host) && cfg.TCP?.[host.split(":")[1]]?.HTTPS &&
+              site.Handlers?.["/"]?.Proxy === process.env.PUBLIC_URL) { console.log(host); break; }
+        }' <<<"$config")
+      if [[ -n "$host" ]]; then export STOKE_TAILNET_URL="https://$host"; fi
+    fi
     [[ -s "$TMPDIR/session-secret" ]] || openssl rand -hex 32 > "$TMPDIR/session-secret"
     export SESSION_SECRET="$(cat "$TMPDIR/session-secret")"
     unset GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET STOKE_IMPORT_SECRET

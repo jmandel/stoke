@@ -143,3 +143,9 @@ Home and Issues use `/issues?view=<id>` for named views. Saving changes uses the
 An issues block containing `follow Basic/<id>` uses the current view when the list loads. Additional conditions narrow the list. A local order or column selection overrides the inherited choice. The alternative is to copy the expression into the page. Both options evaluate currentUser() as the reader. The agent guide covers this in pages-syntax.
 
 `node scripts/check-search.cjs` compares the saved OR search, agent request, CSV, wiki, $render and Open all. It then changes the shared view to one row and checks the copied query, outdated edit and retirement paths.
+
+### Optional tailnet demo access
+
+On this demo host, `tailscale serve --bg --https=8798 http://127.0.0.1:8798` publishes the workspace only within the tailnet. Use a free Serve port. Restart `scripts/workspace.sh serve` after adding or removing the route. The script recognizes the existing HTTPS proxy in Tailscale Serve status. It leaves both Bun and HAPI on loopback. To remove this route run `tailscale serve --https=8798 off`.
+
+The shared instance uses the prebuilt browser bundle, so restart Bun after code changes. Both addresses reach the same FHIR data and live editing process. Agent docs and cached FHIR links use the requested configured address. Browser storage stays separate per origin. Anyone with access to the demo can use its account chooser and edit data.
