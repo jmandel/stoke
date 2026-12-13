@@ -29,6 +29,7 @@ import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, is
 import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
 import {scanAll} from "./src/scan";
+import { taskSearchWithTotal } from "./src/readCacheTotals";
 import { depsOf, readCache, type CacheWrite } from "./src/readCache";
 import { localPath } from "./src/localPath";
 import { MAX_IMAGE_BODY } from "./src/binary/model";
@@ -2100,16 +2101,19 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
   if (deps) {
     // Always current from HAPI on a miss: its own time-based search cache must not answer for us.
     headers.set("cache-control", "no-cache");
-    const key = `${publicBase()}\n${headers.get("accept") ?? ""}\n${headers.get("prefer") ?? ""}\n${path}`;
+    const scope = `${publicBase()}\n${headers.get("accept") ?? ""}\n${headers.get("prefer") ?? ""}\n`;
+    const key = scope + path;
+    const bypass = /no-store/i.test(req.headers.get("cache-control") ?? "");
     const { value, how } = await cache.get(key, deps, async () => {
-      const res = await searchFromHapi(path, headers);
+      const res = await taskSearchWithTotal(cache, path, scope, bypass,
+        (p) => searchFromHapi(p, headers), (p) => fromHapi(p, headers), searchStats);
       // Raw bytes (see fromHapi) pass through once, never kept.
       if (res.headers.get("content-type") === "application/octet-stream") return { status: res.status, headers: [...res.headers], body: "", raw: await res.arrayBuffer() };
       const text = await res.text();
       // Compressed once here and kept only compressed (FHIR JSON shrinks ~10-20x): a cache hit costs no
       // compression, and the cache holds ~15 times more. The rare client without gzip gets it inflated.
       return text.length >= GZIP_MIN ? { status: res.status, headers: [...res.headers], gz: Bun.gzipSync(text) } : { status: res.status, headers: [...res.headers], body: text };
-    }, /no-store/.test(req.headers.get("cache-control") ?? ""));
+    }, bypass);
     noteCache(how);
     const out = new Headers(value.headers);
     out.set("x-stoke-cache", how);
@@ -2148,7 +2152,7 @@ async function searchFromHapi(path: string, headers: Headers): Promise<Response>
   searchStats.unstored++;
   return new Response(text, { status: res.status, headers: res.headers });
 }
-const searchStats = { unstored: 0, retried: 0 };
+const searchStats = { unstored: 0, retried: 0, totalsReused: 0, totalsRetried: 0 };
 const UNSTORED_MIN_COUNT = 100;
 
 /** Responses at least this long are gzipped for clients that accept it. */

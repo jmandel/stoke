@@ -348,8 +348,15 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
 
   return {
     get, wrote, wroteResources, put,
+    // A derived answer (such as a list's total) can be reused while its
+    // original entry is still current and writes have not invalidated it.
+    revision: () => seq,
+    peek: (key: string) => {
+      const e = entries.get(key);
+      return e && Date.now() - e.at < ttl ? e.value : undefined;
+    },
     stats: () => ({ ...stats, entries: entries.size, bytes, maxBytes, inflight: inflight.size, log: log.length, hitRate: stats.hits + stats.misses + stats.coalesced ? +((stats.hits + stats.coalesced) / (stats.hits + stats.misses + stats.coalesced)).toFixed(3) : 0 }),
-    clear: () => { entries.clear(); bytes = 0; },
+    clear: () => { seq++; entries.clear(); bytes = 0; },
   };
 }
 export type ReadCache = ReturnType<typeof readCache>;
