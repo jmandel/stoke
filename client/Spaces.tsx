@@ -1,3 +1,4 @@
+import {PageHierarchy} from "./PageHierarchy";
 import {Members} from "./wiki/Membership";
 import {SpaceArchive} from "./wiki/Archive";
 import React,{useState,useEffect,useMemo,useRef} from "react";
@@ -177,14 +178,16 @@ function PageDirectory({space,tree,templates}:{space:Space;tree:Tree;templates:b
  useHere("Group/"+space.id,space.key);
  const [query,search]=useState("");
  const [label,filter]=useState("");
- const [order,sort]=useState(templates?"title":"date");
+ const [order,sort]=useState(templates?"title":"tree");
+ const browsing=order==="tree"&&!query.trim()&&!label;
  const [start,offset]=useState(0);
  const labels=useMemo(()=>Array.from(new Set(tree.latest.flatMap(p=>p.labels??[]))).sort(),[tree]);
  const items=useMemo(()=>{
+   if(browsing)return tree.latest;
    const q=query.trim().toLowerCase();
    const rows=templates?tree.templates.filter(t=>t.title.toLowerCase().includes(q)):tree.search(q).filter(r=>!label||r.labels?.includes(label));
    return order==="title"?rows.sort((a,b)=>a.title.localeCompare(b.title)):rows.sort((a,b)=>(b.date||"").localeCompare(a.date||""));
- },[query,label,order,tree,templates]);
+ },[query,label,order,tree,templates,browsing]);
  const base="/s/"+space.key;
  const limit=50;
  const first=Math.min(start,Math.max(0,Math.floor((items.length-1)/limit)*limit));
@@ -199,20 +202,20 @@ function PageDirectory({space,tree,templates}:{space:Space;tree:Tree;templates:b
   <div className="flex page-browse">
    <div className="find-field"><Search size={16}/><input type="search" aria-label={templates?"Search templates":"Search pages"} placeholder={templates?"Template title":"Page title or label"} value={query} onChange={e=>{search(e.target.value);offset(0)}}/></div>
    {!templates&&labels.length>0&&<select className="input" aria-label="Filter by label" value={label} onChange={e=>{filter(e.target.value);offset(0)}}><option value="">All labels</option>{labels.map(l=><option key={l}>{l}</option>)}</select>}
-   <select className="input" aria-label="Sort by" value={order} onChange={e=>{sort(e.target.value);offset(0)}}><option value="date">Recently edited</option><option value="title">Title A–Z</option></select>
+   <select className="input" aria-label="Page view" value={order} onChange={e=>{sort(e.target.value);offset(0)}}>{!templates&&<option value="tree">{query.trim()||label?"Matches":"Page tree"}</option>}<option value="date">Recently edited</option><option value="title">Title A–Z</option></select>
   </div>
   <div className="flex page-jump">
-    <span className="muted" role="status">{items.length>limit?(first+1)+"–"+Math.min(first+limit,items.length)+" of ":""}{items.length.toLocaleString()} {templates?"templates":"pages"}</span>
+    <span className="muted" role="status">{!browsing&&items.length>limit?(first+1)+"–"+Math.min(first+limit,items.length)+" of ":""}{items.length.toLocaleString()} {templates?"templates":"pages"}</span>
     <Link className="push" to={base+(templates?"/pages":"/templates")}>{templates?"All pages":"Templates"}</Link>
     {!templates&&<SpaceArchive space={space.id}/>}
   </div>
-  {items.slice(first,first+limit).map(r=><div key={r.id} className="index-entry">
+  {browsing?<PageHierarchy tree={tree} space={space.id}/>:items.slice(first,first+limit).map(r=><div key={r.id} className="index-entry">
    <Link className="paper-row" to={"/pages/"+r.id}>{pageIcon(r)}<span>{r.title}
-    {r.home?<small>Space home</small>:r.parent&&tree.byId.has(r.parent)?<small>{tree.byId.get(r.parent)?.title}</small>:null}
+    {r.home?<small>Space home</small>:r.parent&&tree.byId.has(r.parent)?<small>{tree.path(r.parent).map(p=>p.title).join(" / ")}</small>:null}
    </span><time>{r.date?.slice(0,10)}</time></Link>
    {templates&&<Link className="button small" to={"/pages/new?space="+space.key+"&template="+r.id}>Use template</Link>}
   </div>)}
   {!items.length&&<p className="muted">{query||label?"No matches in this space.":templates?"No templates yet.":"No published pages yet."}</p>}
-  {items.length>limit&&<nav className="flex page-jump" aria-label="Page directory results">{[-1,1].map(n=><button className="button" key={n} disabled={first+n*limit<0||first+n*limit>=items.length} onClick={()=>{offset(first+n*limit);window.scrollTo(0,0)}}>{n<0?"Previous":"Next"}</button>)}</nav>}
+  {!browsing&&items.length>limit&&<nav className="flex page-jump" aria-label="Page directory results">{[-1,1].map(n=><button className="button" key={n} disabled={first+n*limit<0||first+n*limit>=items.length} onClick={()=>{offset(first+n*limit);window.scrollTo(0,0)}}>{n<0?"Previous":"Next"}</button>)}</nav>}
  </article>
 }

@@ -25,7 +25,7 @@ export function Members({ space }: { space: string }) {
   const [open, show] = useState(false);
   return (
     <>
-      <button className="button" onClick={() => show(true)}>
+      <button className="button members-launch" aria-label="Members &amp; terms" title="Members &amp; terms" onClick={() => show(true)}>
         <Users />
         Members &amp; terms
       </button>

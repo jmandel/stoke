@@ -47,6 +47,19 @@ const origin = "http://127.0.0.1:" + (process.argv.includes("--demo") ? "8798" :
       const pages = p.locator(".folio-ribbon nav").getByText("Pages", { exact: true });
       await pages.click();
       await p.waitForURL("**/s/FHIRI/pages");
+      const hierarchy = p.getByRole("navigation", { name: "Page hierarchy" });
+      const home = hierarchy.locator("button").first();
+      await home.waitFor();
+      assert.equal(await home.getAttribute("aria-expanded"), "true");
+      const folders = hierarchy.locator("ul ul button");
+      const folder = folders.first();
+      await folder.click();
+      await hierarchy.locator("ul ul ul a").first().waitFor();
+      await folder.click();
+      await home.click();
+      assert.equal(await folders.count(), 0);
+      await home.click();
+      await p.getByLabel("Page view", { exact: true }).selectOption("date");
       await p.locator(".index-entry").first().waitFor();
       assert.equal(await p.locator(".index-entry").count(), 50);
       assert(
@@ -55,6 +68,9 @@ const origin = "http://127.0.0.1:" + (process.argv.includes("--demo") ? "8798" :
       );
       await p.getByLabel("Search pages", { exact: true }).fill("minutes");
       await p.locator(".index-entry").first().waitFor();
+      await p.getByLabel("Page view", { exact: true }).selectOption("tree");
+      await p.getByLabel("Search pages", { exact: true }).clear();
+      await hierarchy.waitFor();
       await p.locator(".page-index").getByText("Templates", { exact: true }).click();
       await p.waitForURL("**/s/FHIRI/templates");
       await p.goBack();
