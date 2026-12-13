@@ -42,14 +42,14 @@ const stats = (values) => {
             while (!test() && performance.now() - start < 6000) await frame();
             return Math.round(performance.now() - start);
           };
-          const first = await wait(() => document.querySelector(".jump-options a"));
+          const first = await wait(() => document.querySelector(".jump-options [role=option]"));
           const settled = await wait(() => !document.querySelector(".jump-options [role=status]"));
           return {
             first,
             settled,
             key: Math.round(key),
             focus: el === document.activeElement,
-            href: document.querySelector(".jump-options a")?.getAttribute("href"),
+            href: document.querySelector(".jump-options [role=option]")?.getAttribute("href"),
           };
         }, q);
         assert(sample.focus && sample.href, q + " focus or match missing");

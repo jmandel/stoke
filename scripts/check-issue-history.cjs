@@ -33,7 +33,7 @@ const origin = rehearsal ? "http://127.0.0.1:18879" : "http://127.0.0.1:8798";
         keys.filter((key) => key === keys[0]),
       );
       assert(await log.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
-      if (rehearsal) {
+      if (rehearsal || process.argv.includes("--demo")) {
         await page.locator(".iq-notes input[type=search]").fill("Scheduling");
         const edits = page.locator(".iq-source-change").filter({hasText:"Scheduling"});
         assert.equal(await edits.count(), 2);

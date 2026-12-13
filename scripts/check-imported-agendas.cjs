@@ -2,7 +2,7 @@
 // whose live searches can legitimately have no matches today.
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright-core");
-const url = "http://127.0.0.1:18879";
+const url = process.argv.includes("--demo") ? "http://127.0.0.1:8798" : "http://127.0.0.1:18879";
 const pages = new Map([
   [104761933, 1],
   [101362827, 1],

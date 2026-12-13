@@ -1,3 +1,4 @@
+import {findPath} from "./discovery";
 import {archiveRoot} from "../src/wiki/archive";
 import {Avatar} from "./Avatar";
 import React,{useEffect,useState,useRef} from "react";
@@ -174,6 +175,8 @@ export function QuickFind(){
   const [result,display]=useState<{q:string;hits:Entry[]}>({q:"",hits:[]});
   const [busy,load]=useState(false);
   const href=useWorkspace(s=>s.href);
+  const here=useWorkspace(s=>s.activeSpace);
+  const results=(q:string,space?:string)=>findPath({q,space,mode:"pages"});
   const spaces=useWorkspace(s=>s.spaces),trackers=useWorkspace(s=>s.trackers);
   const shortcuts=React.useMemo(()=>[
     ...trackers.map(t=>item(t.name,"/t/"+t.key,t.key,<ListChecks/>)),
@@ -195,7 +198,7 @@ export function QuickFind(){
         if(!ctrl.signal.aborted)display({q,hits:partial});
       },now);
       if(ctrl.signal.aborted)return;
-      if(now&&hits[0]?.to){close();go(hits[0].to);return}
+      if(now){close();go(hits[0]?.to||results(q));return}
       display({q,hits});load(false);
     },now?0:30);
     ctrl.signal.addEventListener("abort",()=>clearTimeout(timer),{once:true});
@@ -212,6 +215,8 @@ export function QuickFind(){
         if(e.key==="Enter"){
           e.preventDefault();
           const q=e.currentTarget.value.trim();
+          if(q&&(e.ctrlKey||e.metaKey)){close();go(results(q));return}
+          if(q&&!busy&&!entries.length){close();go(results(q));return}
           const key=q.match(/^(?:https?:\/\/[^/]+\/browse\/)?([a-z][a-z0-9]*-\d+)(?:[?#].*)?$/i)?.[1];
           if(key&&(busy||at===0)){close();go("/browse/"+key.toUpperCase());return}
           if((busy&&!entries.length)||result.q!==q){search(true);return}
@@ -225,11 +230,18 @@ export function QuickFind(){
         }
       }}/>
     <kbd>{navigator.platform.includes("Mac")?"⌘ K":"Ctrl K"}</kbd>
-    {open&&<div className="jump-options" id="matches" role="listbox" onMouseDown={e=>e.preventDefault()} onClick={e=>e.stopPropagation()}>
+    {open&&<div className="jump-options" onMouseDown={e=>e.preventDefault()} onClick={e=>e.stopPropagation()}>
+      {result.q&&<div className="jump-more">
+        <Link to={results(result.q)} onClick={close}><Search size={14}/>Search all Stoke</Link>
+        {here&&<Link to={results(result.q,here)} onClick={close}>In {here}</Link>}
+        <kbd>{navigator.platform.includes("Mac")?"⌘":"Ctrl"} ↵</kbd>
+      </div>}
+      <div id="matches" role="listbox">
       {!entries.length&&!busy?<p>No matches</p>:entries.map((x,i)=>
         <Link key={x.to} id={"find-match-"+i} role="option" aria-selected={at===i} className="palette-option" data-active={at===i} to={x.to!} onClick={close}>
           {x.icon}<span>{x.title}</span><small>{x.mine?"Yours · ":""}{x.detail}{x.date?" · "+x.date.slice(0,10):""}</small>
         </Link>)}
+      </div>
       {busy&&<p role="status">Searching…</p>}
     </div>}
   </div>

@@ -171,12 +171,12 @@ export function SpaceLanding({space}:{space:Space}){
  if(!tree&&failed)return <p className="empty" role="alert">Couldn’t load the pages in {space.key}. <button className="button" onClick={()=>{fail(false);retry(n=>n+1)}}>Retry</button></p>;
  if(!tree)return <div className="spinner"/>;
  if(!index)return path===root||path===root+"/"?<div className="spinner"/>:<p className="empty">Unknown space link. <Link to={root}>Open {space.key}</Link></p>;
- return <PageDirectory key={path} space={space} tree={tree} templates={path.endsWith("/templates")}/>;
+ return <PageDirectory key={path+location.search} space={space} tree={tree} templates={path.endsWith("/templates")}/>;
 }
 
 function PageDirectory({space,tree,templates}:{space:Space;tree:Tree;templates:boolean}){
  useHere("Group/"+space.id,space.key);
- const [query,search]=useState("");
+ const [query,search]=useState(()=>new URLSearchParams(location.search).get("q")||"");
  const [label,filter]=useState("");
  const [order,sort]=useState(templates?"title":"tree");
  const browsing=order==="tree"&&!query.trim()&&!label;
