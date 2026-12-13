@@ -40,10 +40,10 @@ export function pollRows(table: Tokens.Table) {
 
 export function PollText({ text, className }: { text: string; className?: string }) {
   const archive = useContext(PollArchive);
-  if (!archive || !text.includes("**Vote:")) return <Markdown text={text} className={className} />;
+  if (!archive || !text.includes("**Vote:")) return <Markdown wiki text={text} className={className} />;
   const tokens = marked.lexer(text);
   // Keep reference-style links intact when a page needs a shared definition map.
-  if (Object.keys(tokens.links).length) return <Markdown text={text} className={className} />;
+  if (Object.keys(tokens.links).length) return <Markdown wiki text={text} className={className} />;
   const parts: React.ReactNode[] = [];
   let offset = 0;
   for (const token of tokens) {
@@ -53,12 +53,12 @@ export function PollText({ text, className }: { text: string; className?: string
     const start = text.indexOf(token.raw, offset);
     if (start < 0) continue;
     if (start > offset)
-      parts.push(<Markdown key={"before" + offset} text={text.slice(offset, start)} className={className} />);
+      parts.push(<Markdown wiki key={"before" + offset} text={text.slice(offset, start)} className={className} />);
     const shared = rows.length > 1 && rows.every((r) => r.options === rows[0].options);
     parts.push(
       <section key={start} className="poll-sheet">
         <header>
-          <Markdown text={token.header[0].text} />
+          <Markdown wiki text={token.header[0].text} />
           <span>
             {rows.length} {rows.length === 1 ? "item" : "items"}
           </span>
@@ -68,9 +68,9 @@ export function PollText({ text, className }: { text: string; className?: string
           {rows.map((r, i) => (
             <li key={i}>
               <div className="poll-question">
-                <Markdown text={r.title} />
+                <Markdown wiki text={r.title} />
               </div>
-              <Markdown text={r.question} />
+              <Markdown wiki text={r.question} />
               {!shared && <div className="poll-choices">Choices · {r.options}</div>}
             </li>
           ))}
@@ -79,6 +79,6 @@ export function PollText({ text, className }: { text: string; className?: string
     );
     offset = start + token.raw.length;
   }
-  if (offset < text.length) parts.push(<Markdown key="tail" text={text.slice(offset)} className={className} />);
+  if (offset < text.length) parts.push(<Markdown wiki key="tail" text={text.slice(offset)} className={className} />);
   return <>{parts}</>;
 }

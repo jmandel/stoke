@@ -283,7 +283,7 @@ function Inclusion({ page, reference }: { page: Page; reference: Transclusion })
   return (
     <section className="folio-inclusion">
       {target ? <Link to={"/pages/" + target.split("/")[1]}>{reference.ref}</Link> : <span>{reference.ref}</span>}
-      {text == null ? <small>Included section unavailable</small> : <Markdown text={text} />}
+      {text == null ? <small>Included section unavailable</small> : <Markdown wiki text={text} />}
     </section>
   );
 }
@@ -455,7 +455,7 @@ function Tick({ id, item, text }: { id: string; item: StoredItem; text: string }
   return (
     <div className="folio-tick">
       <ActionCheck id={id} item={item} />
-      <Markdown text={text} />
+      <Markdown wiki text={text} />
     </div>
   );
 }
@@ -489,11 +489,11 @@ const Piece = React.memo(function Piece({text,className}:{text:string;className?
  let start=0;
  const parts:React.ReactNode[]=[];
  for(const b of blocks){
-   if(b.from>start)parts.push(<Markdown key={"p"+start} text={text.slice(start,b.from)} className={className}/>);
+   if(b.from>start)parts.push(<Markdown wiki key={"p"+start} text={text.slice(start,b.from)} className={className}/>);
    parts.push("week" in b?<QuarterSummary key={"w"+b.from} {...b.week}/>:"attendance" in b?<AttendanceRead key={"a"+b.from} value={b.attendance}/>:<MotionRead key={"m"+b.from} motion={b.value}/>);
    start=b.to;
  }
- if(start<text.length)parts.push(<Markdown key={"p"+start} text={text.slice(start)} className={className}/>);
+ if(start<text.length)parts.push(<Markdown wiki key={"p"+start} text={text.slice(start)} className={className}/>);
  return <>{parts}</>;
 });
 

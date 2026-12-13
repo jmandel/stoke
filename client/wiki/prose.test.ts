@@ -58,3 +58,15 @@ test("Chunking never splits a fence, reference or imported HTML", () => {
   expect(proseChunks(source + "\n\n[id]: /url", 7)).toHaveLength(1);
   expect(proseChunks("<div>\n" + source + "\n</div>", 7)).toHaveLength(1);
 });
+
+test("A bare URL stops at an imported table line break before a wiki link", () => {
+  const title = "FHIR Structured Data Capture Minutes";
+  const url = "https://example.org/j/FHIR-12?pwd=REDACTED";
+  const copy = readingCopy(
+    `| ${url}<br>[[${title}]] |`,
+    [{ type: "links to", text: title, target: "Composition/cf-40743678" }],
+    new Set(["FHIR"]),
+    () => undefined,
+  );
+  expect(copy).toBe(`| ${url}<br>[${title}](/pages/cf-40743678) |`);
+});

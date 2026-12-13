@@ -32,7 +32,7 @@ export function readingCopy(
           (_, name) => "> **" + name.charAt(0).toUpperCase() + name.slice(1).toLowerCase() + "**  ",
         )
         .replace(
-          /`[^`]*`|<[^>]*>|https?:\/\/\S+|!?\[[^\]]*\]\([^)]*\)|\[\[([^\]]+)\]\]|\b([A-Z][A-Z0-9_]+)-\d+\b/g,
+          /`[^`]*`|<[^>]*>|https?:\/\/[^\s<>]+|!?\[[^\]]*\]\([^)]*\)|\[\[([^\]]+)\]\]|\b([A-Z][A-Z0-9_]+)-\d+\b/g,
           (whole, ref, tracker) => {
             if (tracker && keys.has(tracker)) return "[" + whole + "](/browse/" + whole + ")";
             if (!ref) return whole;
