@@ -4,6 +4,8 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 
 ## Milestones and evidence
 
+- [ ] Test [group-owned working group meeting attendance](confluence-behavior-audit.md#1-make-an-attendance-list-work-in-two-directions) from weekly and per-session minutes, including a participant splitting one quarter across groups and a scoped agent correcting attendance concurrently with a recorder.
+
 - [x] Agenda reports preserve label, branch and space scopes. `scripts/port-confluence.ts --refresh-action-reports` updates only report blocks on unedited imports. Run `python3 scripts/check-action-reports.py` on rehearsal or add `--demo` for the shared instance. Independent source selection matched 38 live reports across 33 pages on both instances (317 rows in rehearsal and 315 on the shared demo at verification). Three reports need missing task creation dates and one needs an absent space. Chromium checked scoped and unavailable reports at 320, 390 and 1366 px. Branches over 100 pages or 12 levels require narrower filters.
 
 - [x] Dedicated worktree, isolated Compose project and loopback HAPI on 8196. PRD and supporting design notes committed on branch.

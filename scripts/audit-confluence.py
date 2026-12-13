@@ -38,6 +38,7 @@ filter_ids = (
 )
 refs = Counter()
 ancestors = {}
+quarter_fields = Counter()
 
 
 def mark(page, key):
@@ -87,6 +88,9 @@ for page, seq, name, params, parent in raw.execute(
         and re.search(r"\bQ[1-5]\b", p.get("fieldLabel", ""), re.I)
     ):
         mark(page, "quarterField")
+        quarter_fields[page] += 1
+        if re.search(r"\bQ5\b", p["fieldLabel"], re.I):
+            mark(page, "hasQ5")
     if name == "create-from-template":
         for t in ["@currentdate", "@spacekey", "@spacename"]:
             if t in p.get("title", "").lower():
@@ -314,3 +318,6 @@ print(
         & groups["table-filter"]
     ),
 )
+
+print("Quarter field counts per page", Counter(quarter_fields.values()).most_common(10))
+print("Pages with Q5 fields", len(groups["hasQ5"]))
