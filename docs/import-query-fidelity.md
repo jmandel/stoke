@@ -26,3 +26,16 @@ The 45-space rehearsal covered 31,062 pages. I reran conversion on approved page
 The dry run reconverts the entire approved export. Of the 993 translated tables, 971 produce parseable blocks and 962 also fit within the per-page display limit. Existing pages need reimport to see it. Unavailable saved filters account for 1,921 unresolved references. The full Jira export contains just 25 saved filter definitions. Another 1,388 tables refer to projects outside the mirror. Of the remaining tables, 71 reference unsupported saved filters, 35 use an unsupported issue function and 84 have other diagnostics. Guessing those queries could turn a narrow agenda into a misleading list.
 
 Run `bun test src/port/childQuery.test.ts` for conversion, paging, invalidation, duplicate parents, unsupported queries and overflow checks.
+
+## Refresh saved filter dependencies
+
+Use a private directory and the dry-run report from the approved inventory. The reader uses Node 24 or later, playwright-core and a signed-in Chrome session at the local debugging endpoint.
+
+```sh
+umask 077
+node scripts/export-jira-filters.cjs "$report" "$data/jira/jira.db.filters.json" "$work/filters"
+```
+
+The reader follows numeric filter references in untranslated queries, including dependencies of recovered filters. It requests the Jira filter definitions, without executing them. Reuse the directory to resume an interrupted run on the same snapshot. Use a fresh directory to refresh sharing permissions.
+
+Both output maps preserve the supplied baseline. The public.json candidate adds only definitions explicitly marked global by Jira. Review the baseline and additions before passing the map to the porter with `--jira-filters` or to workspace.sh through STOKE_JIRA_FILTERS. The private.json comparison also includes definitions visible only to the signed-in account. Keep it and dependencies.json out of the public seed. Missing and unsupported filters retain the original Jira fallback.

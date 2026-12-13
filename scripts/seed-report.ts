@@ -22,11 +22,16 @@ export async function snapshot(data: string, event: string) {
     "connectathon/templates.json",
     "connectathon/tracks.json",
   ]) {
-    const path = name.startsWith("connectathon/") ? join(event, name.split("/")[1]) : join(data, name);
+    const path = name === "jira/jira.db.filters.json" && process.env.STOKE_JIRA_FILTERS
+      ? process.env.STOKE_JIRA_FILTERS
+      : name.startsWith("connectathon/") ? join(event, name.split("/")[1]) : join(data, name);
     if (name === "confluence/raw.db" && !existsSync(path)) continue;
     files[name] = await hash(path);
     if (name.endsWith(".db") && statSync(path + "-wal", { throwIfNoEntry: false })?.size)
       files[name + "-wal"] = await hash(path + "-wal");
+  }
+  for (const key of ["STOKE_IMAGE_INDEX", "STOKE_DOWNLOAD_INDEX"]) {
+    if (process.env[key]) files[key] = await hash(process.env[key]!);
   }
   return { id: digest(JSON.stringify(files)), files };
 }
@@ -118,6 +123,7 @@ export function conversion(report: any) {
     throw Error("Jira table totals disagree");
   return {
     ...counts(["pages", "templates", "comments", "images"], report),
+    ...counts(["downloads"], {downloads:report.downloads ?? 0}),
     pageGrades: counts(["exact", "approximate", "lossy", "dropped"], report.pageGrades),
     tables,
     queryGaps: queryGaps(report, tables.untranslated),

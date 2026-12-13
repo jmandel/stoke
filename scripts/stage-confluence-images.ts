@@ -1,21 +1,17 @@
+import { downloadTypes } from "../src/port/pageDownload";
 // Offline only. Input is the reviewed inventory produced by history-scope.ts.
 import { Database } from "bun:sqlite";
-import { mkdirSync, writeFileSync, lstatSync, existsSync } from "node:fs";
+import { readFileSync, mkdirSync, writeFileSync, lstatSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { publicSpaces, withheldPages } from "./public-spaces";
 import { convertStorage } from "../src/port/confluence";
 import { digest, imageIdentity, pageImage } from "../src/port/pageImage";
-const [snapshot, inventory, out, storage] = Bun.argv.slice(2);
-if (!out)
-  throw Error(
-    "Expected data.db reviewed-pages.json NEW_PRIVATE_DIR [offline-image-dir]"
-  );
+const [snapshot, inventory, out, storage, downloads] = Bun.argv.slice(2);
+if (!out) throw Error("Expected data.db reviewed-pages.json NEW_PRIVATE_DIR [offline-image-dir]");
 const approved = new Set(publicSpaces(snapshot));
 const db = new Database(snapshot, { readonly: true });
 const pages = await Bun.file(inventory).json();
-const lookup = db.query(
-  "select id,space_key,version_number,parent_id from pages where is_deleted=0"
-);
+const lookup = db.query("select id,space_key,version_number,parent_id from pages where is_deleted=0");
 const all = new Map((lookup.all() as any[]).map((r) => [String(r.id), r]));
 const ids = new Set<string>();
 for (const p of pages) {
@@ -32,8 +28,7 @@ for (const p of pages) {
   ids.add(id);
   const seen = new Set();
   for (let node = page; node; node = all.get(String(node.parent_id))) {
-    if (withheldPages.has(String(node.id)) || seen.has(node.id))
-      throw Error("Excluded page tree");
+    if (withheldPages.has(String(node.id)) || seen.has(node.id)) throw Error("Excluded page tree");
     seen.add(node.id);
   }
 }
@@ -42,6 +37,11 @@ const body = db.query("select body_storage from pages where id=?");
 const attachments = db.query(
   "select id,title,media_type,file_size,version_number from attachments where page_id=? and space_key=?"
 );
+// Sample eight distinct owners per format in inventory order. Keep these
+// separate from the image allowlist, including during review and import.
+const sample: any[] = [];
+const formats = new Map(downloadTypes.map((type) => [type, new Set<string>()] as const));
+const documents: any[] = [];
 const wanted: any[] = [],
   pending: any[] = [];
 let total = 0,
@@ -52,6 +52,32 @@ for (const p of pages) {
   const page = String(p.id),
     available = attachments.all(p.id, p.space_key) as any[];
   if (!available.length) continue;
+  for (const a of available) {
+    const owners = formats.get(a.media_type);
+    if (!owners || owners.size >= 8 || owners.has(page) || !(a.file_size > 0 && a.file_size <= 5 * 1024 ** 2))
+      continue;
+    if (!Number.isSafeInteger(a.version_number) || a.version_number < 1) continue;
+    owners.add(page);
+    const target = {
+      page,
+      id: String(a.id),
+      version: a.version_number,
+      type: a.media_type,
+      size: a.file_size,
+      key: "cf-att-" + a.id + "-v" + a.version_number,
+    };
+    sample.push(target);
+    if (downloads) {
+      const file = resolve(downloads, target.key);
+      if (!existsSync(file)) continue;
+      const stat = lstatSync(file);
+      if (!stat.isFile() || stat.size !== target.size) {
+        invalid++;
+        continue;
+      }
+      documents.push({ ...target, file, name: a.title, sha256: digest(readFileSync(file)) });
+    }
+  }
   const names = new Set<string>();
   convertStorage((body.get(p.id) as any).body_storage || "", {
     attachment(ref) {
@@ -105,6 +131,8 @@ db.close();
 mkdirSync(out, { mode: 0o700 });
 for (const [file, data] of [
   ["wanted", wanted],
+  ["sample", sample],
+  ["pending-downloads", documents],
   ["pending-review", pending],
 ] as const)
   writeFileSync(resolve(out, file + ".json"), JSON.stringify(data, null, 2), {
@@ -115,6 +143,8 @@ console.log({
   pages: ids.size,
   owners,
   images: wanted.length,
+  sample: sample.length,
+  documents: documents.length,
   bytes: total,
   unmatched,
   pending: pending.length,

@@ -84,7 +84,8 @@ case "${1:-}" in
     unset GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET STOKE_IMPORT_SECRET
     exec bun server.ts ;;
   seed|refresh|reseed)
-    for file in "$data"/jira/{jira.db,jira.db.filters.json} "$data"/confluence/data.db "$data"/../confluence/export-port.ts "$event"/{tracks,event,templates}.json; do
+    filters="${STOKE_JIRA_FILTERS:-$data/jira/jira.db.filters.json}"
+    for file in "$data"/jira/jira.db "$filters" "$data"/confluence/data.db "$data"/../confluence/export-port.ts "$event"/{tracks,event,templates}.json; do
       [[ -r "$file" && -s "$file" ]] || { echo "Missing source file $file" >&2; exit 1; }
     done
     out=$(mktemp -d "$TMPDIR/seed.XXXXXX")
@@ -109,7 +110,7 @@ case "${1:-}" in
     bun scripts/migrate-workflows.ts "$hapi"
     bun scripts/conformance.ts "$hapi" --workflows-only
     bun scripts/import-connectathon.ts "$hapi" --data "$event" --layout-dir="$out/port/pages"
-    bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages.json"
+    bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$filters" --report "$out/pages.json"
     bun scripts/mirror-jira.ts "$hapi" --db "$data/jira/jira.db" --projects FHIR,HTA,UP,PSS --mode bulk
     bun scripts/link-pss.ts "$data/jira/jira.db"
     bun scripts/import-jira-events.ts --apply
@@ -117,7 +118,7 @@ case "${1:-}" in
     bun scripts/demo-admin.ts
     if [[ -n "${STOKE_FEEDBACK_OPTIONS:-}" ]]; then bun scripts/import-feedback-options.ts "$STOKE_FEEDBACK_OPTIONS"; fi
     # Resolve page links after the complete set of tracker keys and accounts is known.
-    bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages-linked.json"
+    bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$filters" --report "$out/pages-linked.json"
     bun scripts/seed-ballot.ts
     bun scripts/seed-profile.ts
     bun scripts/seed-requests.ts

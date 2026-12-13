@@ -387,3 +387,21 @@ bun scripts/stage-confluence-images.ts "$db" "$work/pages.json" "$work/checked" 
 Supply one numeric Confluence ID per line in public-page-ids.txt from the reviewed demo inventory. The inventory pass checks space, page version, parent chain and withheld trees. It targets same-page inline images, including draw.io PNG previews, with an unambiguous filename and supported metadata. Other attachments and cross-page references are outside this inventory. No network calls are made.
 
 Match the attachment and version in the backup to the key, for example `cf-att-56-v3` without an extension. Check the images visually for private content and metadata before copying approved entries from checked/pending-review.json into a separate reviewed.json array. The computed SHA-256 pins those local bytes. It cannot establish their original provenance. Set `STOKE_IMAGE_INDEX="$work/reviewed.json"` for the normal porter dry run and subsequent import. Inspect the import report. Each image becomes a version-specific Binary linked to its owner via securityContext. Both import paths validate the digest again at emission and batch up to five images at once. For non-public local fixtures only, the old binaries/index.json remains a fallback.
+
+### Stage files from Confluence
+
+Use the reviewed inventory above. The reader needs Node 24 or later, playwright-core and a signed-in Chrome session on the local debugging endpoint. It makes read-only requests for versioned Confluence attachments. Keep this workspace private.
+
+```sh
+umask 077
+node scripts/fetch-confluence-files.cjs "$db" "$work/inventory" "$work/files"
+bun scripts/stage-confluence-images.ts "$db" "$work/pages.json" "$work/checked-live" \
+  "$work/files/wanted" "$work/files/sample"
+```
+
+The first command resumes from its file journal. It checks attachment ID, owner, version, size, type and download location against the snapshot. It stops on sign-in failures, rate limits and server challenges. Resolve the cause before resuming. The second command requires a new output directory. It verifies the image signatures and prepares two separate review queues.
+
+- **Images** cover eligible same-page inline references. Review pending-review.json and the corresponding images before selecting entries for STOKE_IMAGE_INDEX.
+- **Other files** sample up to eight owners per format for PDF, Word, Excel, PowerPoint and CSV. Review pending-downloads.json and the documents, including metadata, before selecting entries for STOKE_DOWNLOAD_INDEX. A file can contain sensitive information even when the parent page is public.
+
+Pass only approved JSON arrays to the importer. The normal seed records each supplied index digest. Reviewed downloads become an inert Binary with a page security context and a DocumentReference in the page’s attachment list. The import verifies the content digest again before writing. Unsampled files and images without reviewed bytes retain their Confluence links when the export supplies an attachment. Staging never publishes files.

@@ -48,3 +48,5 @@ Run `bun scripts/history-coverage.ts "$work/pages.json" "$work/private.db"` whil
 On December 13, among the first 1,235 completely checked multi-version pages, 793 had every earlier version, 425 had no accessible earlier versions, and 17 lacked only the earliest block of revisions. None had a 404 after an accessible historical version. The reader prioritizes certain spaces and edit dates, so extrapolating this sample to the entire wiki would be unreliable.
 
 For an administrator comparison, select a page in each affected category and compare its version ordinals with a preserved backup, checking migration dates and configured retention. A prefix pattern alone cannot tell us why revisions are inaccessible. Keep any recovered bodies in the private staging area and apply the same public inventory checks before extracting metadata.
+
+For a local rehearsal with the complete reviewed inventory, use `bun scripts/load-revision-index.ts --rehearsal < "$work/index.json"`. The rehearsal HAPI instance listens on loopback port 8197. Repeat with the same index to check that zero batches change.

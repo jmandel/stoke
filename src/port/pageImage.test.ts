@@ -84,3 +84,27 @@ test("bind the exact reviewed Confluence image to its FHIR page and recheck byte
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+import { pageDownload } from "./pageDownload";
+test("a reviewed file is a versioned inert Binary and page-scoped DocumentReference", () => {
+  const dir = mkdtempSync(homedir() + "/hobby/.agent-scratch/port-file-");
+  try {
+    const file = dir + "/csv";
+    const bytes = Buffer.from("Quarter,Present\nQ1,8\n");
+    writeFileSync(file, bytes);
+    const a = {id:"att123", title:"roll.csv",version:{number:2},
+      extensions:{mediaType:"text/csv",fileSize:bytes.length}};
+    const entry = {file, size:bytes.length, page:"42", name:a.title, id:"123", version:2,
+      type:"text/csv", sha256:digest(bytes)};
+    const result = pageDownload("42",a,entry)!;
+    expect(result.link.url).toBe("/fhir/Binary/cf-file-123-v2");
+    expect(result.binary.contentType).toBe("application/octet-stream");
+    expect(result.binary.securityContext.reference).toBe("Composition/cf-42");
+    expect(result.document.context.related).toEqual([result.binary.securityContext]);
+    expect(result.document.content[0].attachment.contentType).toBe("text/csv");
+    for (const patch of [{id:"321"},{page:"45"},{version:1},{name:"x.csv"},{type:"application/pdf"}])
+      expect(pageDownload("42",a,{...entry,...patch})).toBeUndefined();
+    writeFileSync(file, Buffer.alloc(bytes.length));
+    expect(pageDownload("42",a,entry)).toBeUndefined();
+  } finally { rmSync(dir,{recursive:true}); }
+});

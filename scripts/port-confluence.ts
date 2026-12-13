@@ -1,3 +1,4 @@
+import { pageDownload } from "../src/port/pageDownload";
 import { imageResolver } from "../src/port/pageImage";
 import { account } from "../src/port/importIdentity";
 import {publicReplacer} from "./public-text";
@@ -117,6 +118,24 @@ const cSpaces: Record<string, any> = existsSync(join(EXPORT, "spaces.json")) ? l
 const cUsers = new Map<string, any>(readDir("users").map((f) => { const u = load(`users/${f}`); return [u.userKey ?? f.replace(/\.json$/, ""), u]; }));
 const cComments = new Map<string, any[]>(readDir("comments").filter((f) => !restrictedIds.has(f.replace(/\.json$/, ""))).map((f) => [f.replace(/\.json$/, ""), load(`comments/${f}`)]));
 const cTemplates: { space: string; t: any }[] = readDir("templates").flatMap((f) => (load(`templates/${f}`) as any[]).map((t) => ({ space: f.replace(/\.json$/, ""), t })));
+const downloads = new Map<string, {entry:any; attachment:any; url:string}>();
+if (process.env.STOKE_DOWNLOAD_INDEX) {
+  const owners = new Map(cPages.map(page => [String(page.id), page]));
+  for (const entry of JSON.parse(readFileSync(process.env.STOKE_DOWNLOAD_INDEX, "utf8"))) {
+    const owner = owners.get(entry.page);
+    if (!owner) continue;
+    const matches = (owner.children?.attachment?.results ?? []).filter((a:any) => a.title === entry.name);
+    const key = entry.page + "|" + entry.name;
+    const file = matches.length === 1 && pageDownload(entry.page, matches[0], entry);
+    if (!file || downloads.has(key))
+      throw Error("Invalid or ambiguous reviewed file for page " + entry.page);
+    downloads.set(key, {entry, attachment:matches[0], url:file.link.url});
+  }
+}
+const fileLink = (owner:any, a:any) => {
+  const file = downloads.get(owner.id + "|" + a.title);
+  return file?.url ?? downloadUrl(a);
+};
 const reviewedIndex = process.env.STOKE_IMAGE_INDEX;
 const imageFiles = imageResolver(
   reviewedIndex ? JSON.parse(readFileSync(reviewedIndex, "utf8"))
@@ -327,10 +346,10 @@ function contextFor(p: any, template = false): ConvertContext {
       const att = attachmentsOf(owner).find((x) => x.title === a.filename);
       const image = imageFiles.resolve(String(owner.id), att);
       if (image) return image;
-      if (att) return { url: downloadUrl(att), image: false, size: att.extensions?.fileSize };
+      if (att) return { url: fileLink(owner,att), image: false, size: att.extensions?.fileSize };
       return undefined;
     },
-    attachments: () => attachmentsOf(p).map((a) => ({ filename: a.title, url: downloadUrl(a), size: a.extensions?.fileSize })),
+    attachments: () => attachmentsOf(p).map((a) => ({ filename: a.title, url: fileLink(p,a), size: a.extensions?.fileSize })),
     space: (k) => stokeKey.get(k),
   };
 }
@@ -682,6 +701,11 @@ for (const image of imageFiles.resources(usedBinary)) {
   if (batchImages.length === 5) await write(await plan(batchImages.splice(0)));
 }
 await write(await plan(batchImages));
+for (const {entry,attachment} of downloads.values()) {
+  const file = pageDownload(entry.page,attachment,entry);
+  if (!file) throw Error("File changed during import");
+  await write(await plan([file.binary,file.document]));
+}
 await write(await plan(avatarBins), 10);
 }
 // Parents precede replies even when a transaction boundary splits a discussion.
@@ -700,7 +724,7 @@ for (const r of reports) for (const n of r.notes) {
 const gradeShare = Object.fromEntries(GRADES.map((g) => [g, reports.filter((r) => r.grade === g).length]));
 const report = {
   imported: IMPORTED, base: BASE, dryRun: DRY, commentsOnly:COMMENTS_ONLY, markers, seconds: Math.round((Date.now() - t0) / 1000),
-  pages: reports.length, templates: templateReports.length, comments: comms.length, images: imageCount, people: people.size,
+  pages: reports.length, templates: templateReports.length, comments: comms.length, images: imageCount, downloads: downloads.size, people: people.size,
   reusedPeople: [...personIdByKey.values()].filter((p) => !p.id.startsWith("cf-")).map((p) => p.id),
   spaces: Object.fromEntries([...stokeKey]),
   pageGrades: gradeShare,

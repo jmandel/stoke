@@ -1,5 +1,5 @@
 import { revisionList } from "../src/analytics/revisions";
-const port = process.env.ANALYTICS_DB_CONTAINER === "stoke-public-db-1" ? 8197 : 8196;
+const port = process.argv.includes("--rehearsal") || process.env.ANALYTICS_DB_CONTAINER === "stoke-public-db-1" ? 8197 : 8196;
 const root = "http://127.0.0.1:" + port + "/fhir/List/";
 const rows = await Bun.stdin.json();
 if (!Array.isArray(rows) || !rows.length) throw Error("Empty inventory");
