@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { currentMirrorMapping, Planner, endDiff, factsOf, parseVote, planIssue, simulate, taskIdOf, voteText, type People } from "./replay";
+import { backfillMeetingFields, stampDone, stampExt, currentMirrorMapping, Planner, endDiff, factsOf, parseVote, planIssue, simulate, taskIdOf, voteText, type People } from "./replay";
 import { FHIR_FEEDBACK, HTA } from "./hl7";
 
 const people: People = { id: (u) => (u?.username ? `jira-${u.username.toLowerCase()}` : undefined), handle: (u) => `jira-${u}`, fallback: "jira-unknown" };
@@ -168,12 +168,32 @@ test("meeting preparation fields retain multiple labels and requester display na
   expect(sim.result!.fields.requestinperson).toEqual([lloyd.name, grahame.name]);
 });
 
-test("preserving refresh only replays v3 issues touched by the added fields, including cleared values", () => {
+test("preserving refresh only rebuilds v3 Tasks with current values in the added fields", () => {
   expect(currentMirrorMapping("mirror-jira v3", base)).toBeTrue();
   expect(currentMirrorMapping("mirror-jira v3", { ...base, scheduling: ["q1"] })).toBeFalse();
   expect(currentMirrorMapping("mirror-jira v3", { ...base, in_person_requested_by: [lloyd] })).toBeFalse();
   const cleared = { ...base, changelog: { histories: [{ items: [{ field: "Request in-person", to: null }] }] } };
-  expect(currentMirrorMapping("mirror-jira v3", cleared)).toBeFalse();
+  expect(currentMirrorMapping("mirror-jira v3", cleared)).toBeTrue();
   expect(currentMirrorMapping("mirror-jira v4", cleared)).toBeTrue();
   expect(currentMirrorMapping("mirror-jira v4 (links pending)", base)).toBeFalse();
+});
+
+test("the v3 field backfill leaves the Task source and modification history alone", () => {
+  const doc = { ...base, key: "FHIR-90001", status: "Submitted", updated_at: base.created_at };
+  const { sim, f } = run(doc);
+  const old = structuredClone(sim.task);
+  old.meta = { versionId: "7" };
+  const source = stampExt(f, "2025-01-11", "mirror-jira v3");
+  old.extension = [...old.extension.filter((e: any) => e.url !== source.url), source];
+  const current = factsOf({ ...doc, scheduling: ["q2"], in_person_requested_by: [lloyd] }, people, md);
+  const next = backfillMeetingFields(old, current, "2026-12-12");
+  expect(next.meta.versionId).toEqual("7");
+  expect(next.lastModified).toEqual(old.lastModified);
+  expect(stampDone(next, current)).toBeTrue();
+  expect(JSON.stringify(next.extension)).toContain("2025-01-11");
+  expect(JSON.stringify(next.extension)).toContain("q2");
+  expect(JSON.stringify(next.extension)).toContain(lloyd.name);
+  expect(stampDone(old, current)).toBeFalse();
+  expect(() => backfillMeetingFields(old, { ...current, updated: "2026-12-11" }, "2026-12-12")).toThrow();
+  expect(() => backfillMeetingFields(next, current, "2026-12-12")).toThrow();
 });

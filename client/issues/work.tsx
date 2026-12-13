@@ -1056,8 +1056,19 @@ function Discussion({ issue: i }: { issue: Issue }) {
       )}
       {history && !!records?.timeline.length && (
         <div className="iq-replay">
-          <h4>Jira workflow history · {records.timeline.length}</h4>
+          <h4>Jira history · {records.timeline.length}</h4>
           {records.timeline.map(entry => {
+            if ("edit" in entry) {
+              const { id, field, text, author, history, at } = entry.edit;
+              if (search && ![field, text, author, history].join(" ").toLowerCase().includes(search.toLowerCase())) return null;
+              return (
+                <section key={id} className="iq-source-change">
+                  <b>{field}</b> · {text}
+                  <br />
+                  <small>{author} · Change {history} · <time dateTime={at}>{new Date(at).toLocaleString()}</time></small>
+                </section>
+              );
+            }
             if ("original" in entry) {
               const { from, to, history, at } = entry.original;
               if (search && ![from,to,history,"original Jira change"].join(" ").toLowerCase().includes(search.toLowerCase())) return null;

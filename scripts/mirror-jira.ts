@@ -54,7 +54,7 @@ import { loadServerLinks, serverResolver } from "../src/port/serverLinks";
 import { FHIR_FEEDBACK, HTA, PSS, UTG } from "../src/workflow/hl7";
 import type { Template } from "../src/workflow/templates";
 import {
-  IMPORTER, JIRA, MIRROR_VERSION, currentMirrorMapping, Planner, draftTaskOf, stampDone, withFinalStamp, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
+  IMPORTER, JIRA, MIRROR_VERSION, backfillMeetingFields, currentMirrorMapping, Planner, draftTaskOf, stampDone, withFinalStamp, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
   type Facts, type People, type Plan, type Simulated,
 } from "../src/workflow/replay";
 
@@ -117,13 +117,13 @@ const clean = (r: any) => JSON.parse(JSON.stringify(r).replace(/\\u0000/g, ""));
 
 let txCount = 0, written = 0;
 /** Write resources (PUT by id; Provenance POSTed) in one transaction, with one Provenance for the batch's direct writes when `why` is given. */
-async function writeBatch(resources: any[], why?: string) {
+async function writeBatch(resources: any[], why?: string, matchVersion = false) {
   if (!resources.length) return;
   if (DRY) { written += resources.length; return; }
   await fhir("POST", "", {
     resourceType: "Bundle", type: "transaction",
     entry: [
-      ...resources.map((r) => (r.__delete ? { request: { method: "DELETE", url: r.__delete } } : r.id ? { resource: clean(r), request: { method: "PUT", url: `${r.resourceType}/${r.id}` } } : { resource: clean(r), request: { method: "POST", url: r.resourceType } })),
+      ...resources.map((r) => (r.__delete ? { request: { method: "DELETE", url: r.__delete } } : r.id ? { resource: clean(r), request: { method: "PUT", url: `${r.resourceType}/${r.id}`, ...(matchVersion ? { ifMatch: `W/"${r.meta.versionId}"` } : {}) } } : { resource: clean(r), request: { method: "POST", url: r.resourceType } })),
       ...(why ? [{ resource: {
         resourceType: "Provenance", target: resources.filter((r) => r.id && !r.__delete).map((r) => ({ reference: `${r.resourceType}/${r.id}` })), recorded: new Date().toISOString(),
         meta: { extension: [{ url: "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path", valueString: "target" }] },
@@ -258,6 +258,7 @@ const problemCounts = new Map<string, number>();
 const note = (p: string) => { const k = p.replace(/\b[A-Z]+-\d+\b/g, "<key>"); problemCounts.set(k, (problemCounts.get(k) ?? 0) + 1); };
 interface Job { project: string; pl: Planner; f: Facts; plan: Plan; from?: any; space: any; rank: number; /** Written by an earlier mirror version: its old history goes. */ replace?: boolean }
 const jobs: Job[] = [];
+const backfills: any[] = [];
 const dupDropped: string[] = [];
 const diverged: string[] = [];
 let unchanged = 0;
@@ -281,6 +282,10 @@ for (const p of projects) {
     if (refresh && st.lastEdited === f.updated) { unchanged++; continue; }
     // A refresh replays from where Stoke has the issue; an earlier mirror's snapshot (not replayed) is imported afresh.
     if (cur && !refresh && changedInStoke.has(f.taskId)) { diverged.push(`${f.key}: ${changedInStoke.get(f.taskId)} (not re-imported)`); continue; }
+    if (!FRESH && MODE === "bulk" && cur && st.note === "mirror-jira v3" && st.lastEdited === f.updated) {
+      backfills.push(backfillMeetingFields(cur, f, TODAY));
+      continue;
+    }
     if (refresh) {
       const why = await divergedSince(f.taskId, st.lastEdited ?? cur.meta.lastUpdated);
       if (why) { diverged.push(`${f.key}: ${why}`); continue; }
@@ -326,6 +331,10 @@ if (opt("--dropped-links")) await Bun.write(opt("--dropped-links")!, droppedLink
 const endProblems = new Map<string, number>();
 let equal = 0;
 const t1 = Date.now();
+for (let i = 0; i < backfills.length; i += 100) {
+  await writeBatch(backfills.slice(i, i + 100), "Imported Scheduling and Request in-person from Jira", true);
+}
+if (backfills.length) console.log(backfills.length, "meeting field backfills, existing workflow history retained");
 if (MODE === "bulk") await bulk(); else await replay();
 const secs = (Date.now() - t1) / 1000;
 

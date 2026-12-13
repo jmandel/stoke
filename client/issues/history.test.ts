@@ -98,3 +98,37 @@ test("an original Jira move can remain visible even if the active workflow lacks
   expect(records.timeline).toEqual([{ at: move.at, original: move }]);
   expect(records.imported.length).toBe(0);
 });
+
+import { fieldChangeRecords, readFieldChange } from "../../src/workflow/source-field";
+
+test("Jira meeting preparation changes retain their source, skip empty writes and stay out of workflow actions", () => {
+  const at = "2026-01-01T00:00:00.000Z",
+    target = "Task/jira-fhir-123";
+  const h = {
+    id: "178",
+    author: { name: "Example Chair" },
+    items: [
+      { field: "Scheduling", fromString: null, toString: "" },
+      { field: "Scheduling", fromString: "None", toString: "q1" },
+      { field: "Request in-person", fromString: "Member", toString: "" },
+      { field: "Scheduling", fromString: "q1", toString: "q2" },
+      { field: "Grouping", fromString: "abc", toString: "def" },
+    ],
+  };
+  const rows = fieldChangeRecords(target, h, at);
+  expect(rows).toHaveLength(3);
+  expect(new Set(rows.map((r: any) => r.id)).size).toBe(3);
+  expect(readFieldChange(rows[0])).toMatchObject({
+    target,
+    at,
+    field: "Scheduling",
+    author: "Example Chair",
+    text: "Set to q1",
+  });
+  expect(readFieldChange(rows[1])).toMatchObject({ field: "Request in-person", text: "Cleared Member" });
+  expect(readFieldChange(rows[2])).toMatchObject({ field: "Scheduling", text: "q1 → q2" });
+  const history = issueHistory(target, [...rows, ...fieldChangeRecords("Task/jira-fhir-124", h, at)], []);
+  expect(history.timeline).toHaveLength(3);
+  expect(history.imported).toHaveLength(0);
+  expect(history.native.size).toBe(0);
+});

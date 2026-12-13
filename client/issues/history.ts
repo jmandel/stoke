@@ -1,3 +1,4 @@
+import { readFieldChange } from "../../src/workflow/source-field";
 import { readSourceMove, type SourceMove } from "../../src/workflow/source-move";
 import { readBallotLink } from "../../src/workflow/ballot-links";
 import { EXT, stateName, type Tracker } from "../../src/model";
@@ -7,6 +8,7 @@ import { authorOf, type QuestionnaireResponse } from "../../src/forms/model";
 // response, not the Task version, identifies an individual historical action.
 export function issueHistory(target: string, changes: any[], forms: QuestionnaireResponse[]) {
   const responses = new Map(forms.filter((r) => r.subject?.reference === target).map((r) => [r.id, r]));
+  const edits = [];
   const originals: SourceMove[] = [];
   const native = new Map<string, { label?: string; form?: QuestionnaireResponse }>();
   const imported = [],
@@ -23,6 +25,11 @@ export function issueHistory(target: string, changes: any[], forms: Questionnair
     imported.push({ form, author: authorOf(form), code: part("code"), from: part("from"), to: part("to"), inferred });
   }
   for (const r of changes) {
+    const edit = readFieldChange(r);
+    if (edit) {
+      if (edit.target === target) edits.push(edit);
+      continue;
+    }
     const original = readSourceMove(r);
     if (original) {
       if (original.target === target) originals.push(original);
@@ -50,6 +57,7 @@ export function issueHistory(target: string, changes: any[], forms: Questionnair
   links.sort((a, b) => b.at.localeCompare(a.at) || Number(b.history) - Number(a.history));
   const timeline = [
     ...imported.map((step) => ({ at: step.form.authored!, step })),
+    ...edits.map((edit) => ({ at: edit.at, edit })),
     ...originals.map((original) => ({ at: original.at, original })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   return { native, imported, links, timeline };

@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { demoBase } from "./demo-target";
+import { fieldChangeRecords, readFieldChange, sourceFieldTag } from "../src/workflow/source-field";
 import { sourceMoveTag, sourceMoveRecord, readSourceMove } from "../src/workflow/source-move";
 import { FHIR_FEEDBACK, HTA, PSS, UTG } from "../src/workflow/hl7";
 import { isRestricted, factsOf, Planner, planIssue, fhirTime, slug } from "../src/workflow/replay";
@@ -20,6 +21,7 @@ const db = new Database(
   { readonly: true },
 );
 const events = new Map<string, BallotLink>();
+const fieldChanges = new Map<string, any>();
 const originals = new Map<string, ReturnType<typeof sourceMoveRecord>>();
 const planners = new Map(
   Object.entries({ FHIR: FHIR_FEEDBACK, HTA, PSS, UP: UTG }).map(([key, t]) => [
@@ -72,6 +74,12 @@ for (const row of db.query<{ key: string; data: string }, []>("select key,data f
   const planner = planners.get(issue.project);
   if (!planner) continue;
   originalMoves(issue, planner);
+  for (const h of issue.changelog?.histories || []) {
+    for (const r of fieldChangeRecords("Task/jira-" + issue.key.toLowerCase(), h, fhirTime(h.created)!)) {
+      if (fieldChanges.has(r.id)) throw Error("Duplicate Jira field change identifier");
+      fieldChanges.set(r.id, r);
+    }
+  }
   for (const link of ballotLinks(issue, restricted)) {
     const id = linkProvenance(link).id;
     if (events.has(id) || id.length > 64) throw Error("Invalid or duplicate Jira link event identifier");
@@ -91,6 +99,17 @@ async function fhir(path: string, body?: any) {
   if (!res.ok) throw Error("Local HAPI returned " + res.status);
   return res.json();
 }
+const fieldCount = fieldChanges.size;
+const fieldTag = encodeURIComponent(sourceFieldTag.system + "|" + sourceFieldTag.code);
+for await (const rows of scanPages("Provenance?_tag=" + fieldTag + "&_count=1000", fhir)) {
+  for (const r of rows) {
+    const expected = fieldChanges.get(r.id);
+    if (!expected || JSON.stringify(readFieldChange(r)) !== JSON.stringify(readFieldChange(expected)))
+      throw Error("Stored Jira field change differs from the export");
+    fieldChanges.delete(r.id);
+  }
+}
+console.log({ fieldCount, missingFieldChanges: fieldChanges.size });
 const moveCount = originals.size;
 const moveTag = encodeURIComponent(sourceMoveTag.system + "|" + sourceMoveTag.code);
 for await (const rows of scanPages("Provenance?_tag=" + moveTag + "&_count=1000", fhir)) {
@@ -113,9 +132,9 @@ for await (const rows of scanPages("Provenance?_tag=" + tag + "&_count=1000", fh
   }
 }
 console.log({ source: total, feedback: feedback.size, retained: total - events.size, missing: events.size });
-if (opt[0] === "--check" && (events.size || originals.size)) process.exitCode = 1;
+if (opt[0] === "--check" && (events.size || originals.size || fieldChanges.size)) process.exitCode = 1;
 if (opt[0] === "--apply") {
-  const pending = [...originals.values(), ...Array.from(events.values(), linkProvenance)];
+  const pending = [...fieldChanges.values(), ...originals.values(), ...Array.from(events.values(), linkProvenance)];
   for (let i = 0; i < pending.length; i += 200) {
     const entry = pending.slice(i, i + 200).map((resource) => {
       return { resource, request: { method: "PUT", url: "Provenance/" + resource.id, ifNoneMatch: "*" } };

@@ -18,7 +18,7 @@
 
 import { createHash } from "crypto";
 import {
-  CS_TRANSITION, EXT, createTransitions, fieldToken, issueToTask, joinTracker, stateOf, taskToIssue, type Issue, type IssueLink, type Priority, type Tracker, type Transition,
+  CS_TRANSITION, EXT, createTransitions, fieldExtension, fieldToken, issueToTask, joinTracker, stateOf, taskToIssue, type Issue, type IssueLink, type Priority, type Tracker, type Transition,
 } from "../model";
 import { canonicalOf, findItem, responseFrom, type PrefillValues, type QItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { applyTransition, allowedFrom, definitionItems, normalizedItems, transitionSummary, type TransitionResult } from "./engine";
@@ -31,13 +31,11 @@ import { stampNarrative } from "../narrative";
 export const JIRA = "https://jira.hl7.org";
 /** Bump when the mapping changes: every issue is planned again once. */
 export const MIRROR_VERSION = "mirror-jira v4";
-/** v4 only adds scheduling and in-person requests. Preserve unaffected v3
- * histories, including when a smaller export is used for a targeted refresh. */
+/** Field history is imported independently as Provenance. Only Tasks with
+ * current values need rebuilding when moving from v3 to v4. */
 export function currentMirrorMapping(note: string | undefined, doc: any): boolean {
-  if (note === MIRROR_VERSION) return true;
-  if (note !== "mirror-jira v3" || doc.scheduling?.length || doc.in_person_requested_by?.length) return false;
-  return !doc.changelog?.histories?.some((h: any) =>
-    h.items?.some((it: any) => /^(scheduling|request in-person)$/i.test(it.field)));
+  return note === MIRROR_VERSION ||
+    (note === "mirror-jira v3" && !doc.scheduling?.length && !doc.in_person_requested_by?.length);
 }
 export const SNAPSHOT_NOTE = "Synthesised from the HL7 Jira snapshot: Jira's change history was not exported, so this step is the shortest path the workflow allows to the issue's state, at a plausible time.";
 export const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "none";
@@ -567,6 +565,21 @@ const stampOf = (task: any) => {
 };
 /** Is the issue stamped as fully imported at Jira's current version? */
 export const stampDone = (task: any, f: Facts) => { const s = stampOf(task); return s.note === MIRROR_VERSION && s.lastEdited === f.updated; };
+/** Add the v4 fields to a synchronized v3 Task without replacing any of
+ * its workflow records, links, authorship or historical timestamps. */
+export function backfillMeetingFields(task: any, f: Facts, today: string) {
+  const stamp = stampOf(task);
+  if (stamp.note !== "mirror-jira v3" || stamp.lastEdited !== f.updated || task.id !== f.taskId || !task.meta?.versionId)
+    throw Error("Expected a versioned v3 Task from the matching Jira revision");
+  const next = withFinalStamp(task, f, today);
+  const current = taskToIssue(task);
+  for (const key of ["scheduling", "requestinperson"]) {
+    if (current.fields[key]?.length) throw Error("Existing meeting fields on " + task.id + " need review");
+    for (const value of f.end.fields[key] ?? []) next.extension.push(fieldExtension({ key, type: "choice" }, value));
+  }
+  stampNarrative(next);
+  return next;
+}
 /** The Task with its import stamp marked done (the last step writes it). */
 export function withFinalStamp(task: any, f: Facts, today: string) {
   const x = structuredClone(task);
