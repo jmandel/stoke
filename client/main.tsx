@@ -18,7 +18,17 @@ import logo from "../src/logo.svg";
 
 const publicSimulation = location.hostname === simulationHost;
 
+const noticeKey = "stoke.simulationDismissed";
 function PublicHeader(){
+  const [dismissed, setDismissed] = useState(() => {
+    try { return localStorage.getItem(noticeKey) === "1"; }
+    catch { return false; }
+  });
+  function dismiss(){
+    setDismissed(true);
+    try { localStorage.setItem(noticeKey, "1"); }
+    catch { /* Storage blocked. Keep it closed for this tab. */ }
+  }
   const header = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(()=>{
     // The notice can wrap after fonts load, during zoom or on rotation.
@@ -32,10 +42,11 @@ function PublicHeader(){
     return () => { observer.disconnect(); root.removeProperty("--topbar"); };
   },[]);
   return <div className="public-header" ref={header}>
-    <div role="note" className="simulation-notice">
+    {!dismissed && <div role="note" className="simulation-notice">
       <FlaskConical size={15} aria-hidden="true"/>
       <span><strong>Simulation</strong> {simulationNotice}</span>
-    </div>
+      <button type="button" aria-label="Dismiss simulation notice" onClick={dismiss}><X size={17}/></button>
+    </div>}
     <Masthead/>
   </div>;
 }

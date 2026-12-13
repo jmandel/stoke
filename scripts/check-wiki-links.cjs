@@ -25,6 +25,19 @@ async function check(browser, width) {
     assert.ok(ids.includes(id), id);
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   const follow = locator => mobile ? locator.tap() : locator.click();
+  if (base === "https://stoke.exe.xyz") {
+    const close = p.getByRole("button", {name:"Dismiss simulation notice"});
+    if (mobile) {
+      const box = await close.boundingBox();
+      assert.ok(box.width >= 44 && box.height >= 44);
+    }
+    await follow(close);
+    await close.waitFor({state:"detached"});
+    await p.reload({waitUntil:"domcontentloaded"});
+    await people.first().waitFor();
+    assert.equal(await p.locator(".simulation-notice").count(), 0);
+    assert.ok(await p.evaluate(() => Math.abs(parseFloat(document.documentElement.style.getPropertyValue("--topbar")) - document.querySelector(".masthead").offsetHeight) < 1));
+  }
   await follow(people.filter({hasText:"Josh Mandel"}).first());
   await p.locator("h1", {hasText:"Josh Mandel"}).waitFor();
   await p.goBack({waitUntil:"domcontentloaded"});
