@@ -40,6 +40,7 @@ import { markerContexts } from "../src/port/commentMarkers";
 import { quoteExtensions } from "../src/wiki/threads";
 import { CS_WIKI, pageComposition, markdownToSections, draftIdOf, sectionsToMarkdown, compositionToPage } from "../src/wiki/model";
 import { referencesOf, stampPage, isTemplate } from "../src/blocks/stamp";
+import { upgradeRoll } from "../src/port/attendance";
 import { refreshActionReports } from "../src/port/actionRefresh";
 import { archivedPoll } from "../src/port/polls";
 import { convertStorage, pageLevelGrade, portedPageMarkdown, summarizeNotes, votesFromView, shortcutsFromExport, GRADES, type Grade, type PortNote, type ConvertContext, type VoteResult } from "../src/port/confluence";
@@ -49,8 +50,10 @@ import { sniffImage, MAX_IMAGE_BYTES } from "../src/binary/model";
 const args = process.argv.slice(2);
 const opt = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const BASE = (args.find((a, i) => !a.startsWith("--") && !["--raw-db", "--export", "--report", "--imported", "--dump", "--yield-key", "--jira-filters"].includes(args[i - 1])) ?? "").replace(/\/$/, "");
+const refreshRolls = args.includes("--refresh-attendance");
 const refreshActions = args.includes("--refresh-action-reports");
-if (refreshActions && args.includes("--overwrite-edits")) throw Error("Refresh action reports without --overwrite-edits");
+const scoped = refreshActions || refreshRolls;
+if (scoped && (args.includes("--overwrite-edits") || refreshActions && refreshRolls || args.includes("--polls-only") || args.includes("--comments-only"))) throw Error("Run one scoped refresh at a time without --overwrite-edits");
 const POLLS_ONLY = args.includes("--polls-only");
 const COMMENTS_ONLY = args.includes("--comments-only");
 const DRY = args.includes("--dry-run"), OVERWRITE = args.includes("--overwrite-edits");
@@ -111,17 +114,20 @@ const votes = new Map<string, Map<string, VoteResult>>(
 // ---------- restricted pages already on the server: removed (an earlier port did not check) ----------
 {
   const gone: string[] = [];
-  for (const id of COMMENTS_ONLY || POLLS_ONLY || refreshActions ? [] : restrictedIds) {
+  for (const id of COMMENTS_ONLY || POLLS_ONLY || scoped ? [] : restrictedIds) {
     const ref = `Composition/cf-${id}`;
     if (!(await req("GET", ref)).ok) continue;
     gone.push(id);
     if (DRY) continue;
     const comments = await searchAll(`Communication?part-of=${ref}&_elements=id`);
+    const rolls = (await Promise.all([ref,ref+"-draft"].map(subject=>searchAll("QuestionnaireResponse?subject="+subject+"&_elements=id"))))
+      .flat().filter((r:any)=>/^roll-[a-f0-9-]{36}$/.test(r.id)).map((r:any)=>"QuestionnaireResponse/"+r.id);
     const poll = "Questionnaire/cf-poll-" + id;
     const hasPoll = (await req("GET",poll)).ok;
-    const provs = await searchAll(`Provenance?target=${ref},${ref}-draft${hasPoll ? "," + poll : ""}${comments.length ? "," + comments.map((c: any) => `Communication/${c.id}`).join(",") : ""}&_elements=id`);
+    const provs = await searchAll(`Provenance?target=${ref},${ref}-draft${rolls.map(r=>","+r).join("")}${hasPoll ? "," + poll : ""}${comments.length ? "," + comments.map((c: any) => `Communication/${c.id}`).join(",") : ""}&_elements=id`);
     const r = await req("POST", "", { resourceType: "Bundle", type: "transaction", entry: [
       ...provs.map((x: any) => ({ request: { method: "DELETE", url: `Provenance/${x.id}` } })),
+      ...rolls.map(url=>({request:{method:"DELETE",url}})),
       ...(hasPoll ? [{request:{method:"DELETE",url:poll}}] : []),
       ...comments.map((c: any) => ({ request: { method: "DELETE", url: `Communication/${c.id}` } })),
       { request: { method: "DELETE", url: `${ref}-draft` } }, { request: { method: "DELETE", url: ref } },
@@ -265,7 +271,7 @@ const imageTypeOf = (b: any): string | undefined => { try { return sniffImage(ne
 // their JQL: --jira-filters <file.json> maps filter id -> JQL (fetched from Jira with the export).
 const trackers = joinTrackers(await searchAll(TRACKERS_QUERY)).trackers;
 const mirroredKeys = new Set<string>();
-for (const t of POLLS_ONLY || refreshActions ? [] : trackers.filter((x) => x.source)) {
+for (const t of POLLS_ONLY || scoped ? [] : trackers.filter((x) => x.source)) {
   for (const task of await searchAll(`Task?tracker=Basic/${t.id}&_count=1000&_elements=identifier`)) {
     const k = task.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value;
     if (k) mirroredKeys.add(k);
@@ -319,7 +325,7 @@ const pageOrder = (p: any) => {
   const pos = p.extensions?.position;
   return typeof pos === "number" ? pos : Number.isFinite(Number(pos)) && pos !== "none" ? Number(pos) : undefined;
 };
-for (const p of POLLS_ONLY ? [] : cPages) {
+for (const p of POLLS_ONLY || refreshRolls ? [] : cPages) {
   if (refreshActions && !p.body?.storage?.value?.includes("tasks-report-macro")) continue;
   const out = convertStorage(p.body?.storage?.value ?? "", contextFor(p));
   const { markdown: md, grade, notes, labels, url } = portedPageMarkdown(p, out);
@@ -497,7 +503,7 @@ async function current(type: string, id: string) {
   }
   return cur.json;
 }
-type Pending = { r: any; activity: "CREATE" | "UPDATE"; ifMatch?: string };
+type Pending = { snapshot?:any; r: any; activity: "CREATE" | "UPDATE"; ifMatch?: string };
 /** Read a few resources concurrently, retaining export order in the transaction. */
 async function plan(rs: any[]) {
   const out: Pending[] = [];
@@ -524,6 +530,9 @@ async function plan(rs: any[]) {
         const count=reports.find(p=>"cf-"+p.id===r.id)?.notes.filter(n=>n.what==="macro:tasks-report-macro").length??0;
         r=refreshActionReports(cur,r,count);
       }
+      const converted = !refreshActions && r.resourceType==="Composition" ? upgradeRoll(refreshRolls ? cur : r, IMPORTER) : undefined;
+      if (converted) r=converted.page;
+      else if(refreshRolls){t.unchanged++;continue;}
       // The wiki export has no authority over separately linked accounts.
       if (cur && r.resourceType === "Practitioner" &&
           r.identifier?.some((id:any)=>id.system===CONFLUENCE+"/user-key" &&
@@ -544,7 +553,7 @@ async function plan(rs: any[]) {
       const labels=(q:any)=>JSON.stringify(q.item?.map((i:any)=>i.text));
       if (cur && same(cur, r) && (r.resourceType !== "Questionnaire" || labels(cur) === labels(r))) { t.unchanged++; continue; }
       if (cur) t.updated++; else t.created++;
-      out.push({ r, activity: cur ? "UPDATE" : "CREATE", ifMatch: cur ? `W/"${cur.meta.versionId}"` : undefined });
+      out.push({ r, snapshot:converted?.response, activity: cur ? "UPDATE" : "CREATE", ifMatch: cur ? `W/"${cur.meta.versionId}"` : undefined });
     }
   }
   return out;
@@ -555,7 +564,11 @@ async function write(pending: Pending[], size = 50) {
     const chunk = pending.slice(i, i + size);
     const res = await req("POST", "", {
       resourceType: "Bundle", type: "transaction",
-      entry: chunk.flatMap(({ r, activity, ifMatch }) => [
+      entry: chunk.flatMap(({ r, activity, ifMatch, snapshot }) => [
+        ...(snapshot ? [
+          {resource:snapshot, request:{method:"PUT",url:"QuestionnaireResponse/"+snapshot.id}},
+          {resource:provenance("QuestionnaireResponse/"+snapshot.id,"CREATE"), request:{method:"POST",url:"Provenance"}},
+        ] : []),
         { resource: r, request: { method: "PUT", url: `${r.resourceType}/${r.id}`, ifMatch } },
         { resource: provenance(`${r.resourceType}/${r.id}`, activity), request: { method: "POST", url: "Provenance" } },
       ]),
@@ -566,6 +579,15 @@ async function write(pending: Pending[], size = 50) {
 
 // People and spaces first; then pages parents-first (links to pages not written yet are added in a
 // second pass); then images, comments.
+if(refreshRolls){
+  const ids=new Set(cPages.filter(p=>p.space.key==="FMG"&&/quorum/i.test(p.body?.storage?.value??"")).map(p=>"cf-"+p.id));
+  const pages=serverPages.filter(c=>ids.has(c.id)&&c.subject?.reference==="Group/cf-fmg"&&importSourceOf(c)?.pageId===c.id.slice(3));
+  const pending=await plan(pages);
+  console.log("Refresh attendance",pages.length,JSON.stringify(tally.Composition), "kept",kept);
+  if(REPORT)writeFileSync(REPORT,JSON.stringify({ids:pages.map(p=>p.id),changes:pending.map(p=>p.r.id),kept}));
+  await write(pending);
+  process.exit(0);
+}
 if (refreshActions) {
   const existing = new Set(serverPages.map(p=>p.id));
   const selected = new Set(reports.filter(p=>p.notes.some(n=>n.what==="macro:tasks-report-macro")).map(p=>"cf-"+p.id));

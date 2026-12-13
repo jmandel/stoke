@@ -245,3 +245,9 @@ Each group and event gets an active Questionnaire with Group useContext and stab
 Run `node scripts/check-quarters.cjs` and `node scripts/check-quarters.cjs --mobile` against rehearsal. The test creates two schedules, omits Friday Q4, checks scoped agent creation and updates, HAPI validation, conflicting and independent changes, and reloads both forms of published minutes. The data is synthetic and confined to rehearsal. Use `node scripts/check-attendance.cjs` for the separate single-call snapshot path.
 
 Still open for group rolls are a frozen publication option, delegated recorders beyond the schedule owner, and a way to review competing edits to one quarter without discarding independent local changes. The current editor requires a Practitioner identity for each weekly entry. Single-call rolls continue to support free-text guests.
+
+## Converting real FMG attendance
+
+The normal Confluence port now recognizes a complete pair of FMG roster tables. For a seeded instance, reuse the port arguments with `--refresh-attendance` to process just these tables on unedited, published pages. It leaves ambiguous marks and stacked names in their original tables. A record of quorum requires an explicit decision. An unfilled yes/no prompt remains unrecorded. Names are historical snapshots and do not confer authority.
+
+Run `python3 scripts/check-imported-attendance.py --demo` with BeautifulSoup and lxml (omit the flag for rehearsal). On both seeded instances 280 of the 394 candidate pages converted. Independent comparison to the original HTML matched 4,470 present marks, 113 regrets and 788 unmarked entries. The 114 unmatched layouts remain tables. See pages 506665068 and 200149623.
