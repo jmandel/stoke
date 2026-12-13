@@ -20,7 +20,7 @@ All three use current work group and specification, including for transferred is
 
 Use **Copy link** on a dashboard or **Copy chart link** in a preset. A link opens the latest snapshot with your controls restored. Counts can change. The fragment after `#` stays in the browser. Anyone you share the URL with can read it, including the search text.
 
-- [Older proposals for FHIR Infrastructure](https://stoke.exe.xyz/analytics#dashboard=agenda&group=FHIR+Infrastructure&slice=proposed-180-plus) uses a matrix cell. Add `&spec=FHIR-core`, `&q=FHIR-` or `&page=2` to narrow or page through results. Selecting a week preserves the 12-week window using `until` as the exclusive UTC end date.
+- [Older proposals for FHIR Infrastructure](https://stoke.exe.xyz/analytics#dashboard=agenda&group=FHIR+Infrastructure&slice=proposed-180-plus-days) uses a matrix cell. Add `&spec=FHIR-core`, `&q=FHIR-` or `&page=2` to narrow or page through results. Selecting a week preserves the 12-week window using `until` as the exclusive UTC end date.
 - [FHIR-I editing calendar](https://stoke.exe.xyz/analytics?report=page_editing#chart=1&p.groupPick=FHIRI) selects the first example and a single space. Each `p.<name>` maps to a declared Vega-Lite parameter. Multiple points and numeric brushes use URL-encoded JSON. Brush ranges are in data units, so they travel across screen sizes. Use `tab=sql` or `tab=vega` to share the corresponding editor.
 
 Links refer to published presets. Use **Spec + data** for custom edits. Links never run SQL or Vega-Lite code supplied in the fragment.
