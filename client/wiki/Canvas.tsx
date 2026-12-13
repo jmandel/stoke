@@ -31,7 +31,7 @@ import {
   Undo2,
   type LucideIcon,
 } from "lucide-react";
-import { visualProjection, type Pick } from "../../src/wiki/visual";
+import { visualProjection, writingStart, type Pick } from "../../src/wiki/visual";
 import { insertionPoint, issueKey, lineStyle, toggleInline, type InsertionPoint } from "../../src/wiki/format";
 import { clipboardGrid } from "./paste";
 import { keepScrollOnRemoteChanges } from "../../src/wiki/keepScroll";
@@ -159,10 +159,11 @@ export const Canvas = React.memo(function Canvas({
       e.preventDefault();
       return true;
     };
+    const doc = s.text.toString();
     const v = new EditorView({
       parent: host.current!,
-      doc: s.text.toString(),
-      selection: { anchor: /^#{1,6} +/.exec(s.text.toString())?.[0].length ?? 0 },
+      doc,
+      selection: { anchor: writingStart(doc) },
       extensions: [
         projection.of(visual ? visualProjection((p) => open(p.kind, p),(form,session)=><QuarterSummary form={form} session={session}/>) : []),
         EditorView.lineWrapping,
@@ -216,7 +217,7 @@ export const Canvas = React.memo(function Canvas({
       manager.destroy();
     };
   }, [s.text]);
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     if (mode === "Preview") return;
     if (projected.current !== visual) {
       editor.current?.dispatch({ effects: projection.reconfigure(visual ? visualProjection((p) => open(p.kind, p),(form,session)=><QuarterSummary form={form} session={session}/>) : []) });

@@ -265,7 +265,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
                 )}
                 <time>{date(page.published ?? page.lastUpdated ?? page.date)}</time>
                 <button
-                  aria-label="Versions"
+                  aria-label={`Version ${page.versionId}, show all versions`}
                   title="Published versions"
                   aria-expanded={panel === "versions"}
                   onClick={() => open(panel === "versions" ? null : "versions")}
