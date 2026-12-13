@@ -41,7 +41,7 @@ import { Avatar } from "../Avatar";
 import { AgentButton } from "../Agent";
 import { go, Link, useWorkspace, notify, identify, pin } from "../workspace";
 import { all, read, write } from "../api";
-import { columnExt, compile, csv, defaultFields, field, join, names, openQuery, parts, requestPath, scoped, viewPath } from "./query";
+import { columnExt, compile, csv, revisionTable, defaultFields, field, join, names, openQuery, parts, requestPath, scoped, viewPath } from "./query";
 import { Columns, Filters, Sheet } from "./tools";
 import { Detail, CreateIssue, Bulk } from "./work";
 
@@ -236,7 +236,7 @@ export function Issues() {
   const { path, href, me, loading } = useWorkspace(useShallow(({ path, href, me, loading }) => ({ path, href, me, loading })));
   if (loading) return <div className="spinner" />;
   if (path === "/t/BALLOT") return <Ballots/>;
-  if (path.startsWith("/browse/")) return <Detail key={path + me} code={path.slice(8)} />;
+  if (path.startsWith("/browse/")) return <Detail key={href + me} code={path.slice(8)} revision={new URL(href, location.origin).searchParams.get("revision")} />;
   if (path === "/issues/new") return <CreateIssue key={me + href} />;
   const params = new URL(href, location.origin).searchParams;
   const tracker = path.startsWith("/t/") ? path.slice(3) : undefined;
@@ -432,6 +432,14 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
       notify("Saved " + title.trim());
     } catch (e: any) {
       notify(e.message, "error");
+    }
+  }
+  async function copyRevisions() {
+    try {
+      await navigator.clipboard.writeText(revisionTable(selected, columns, d, labels));
+      notify("Copied fixed revisions. Paste the table into a page.");
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "Could not copy revisions", "error");
     }
   }
   async function download(which: "all" | "page" | "selected") {
@@ -715,6 +723,9 @@ function Navigator({ q, offset, tracker, params }: { q: string; offset: number; 
             }}
           >
             Review &amp; edit
+          </button>
+          <button className="button small" title="Copy a Markdown table of these columns with fixed issue revisions for a page" onClick={copyRevisions}>
+            <Copy /> Copy snapshot
           </button>
           <button className="button quiet small" onClick={() => download("selected")}>
             Export revisions

@@ -1,3 +1,4 @@
+import { tableMarkdown } from "../../src/wiki/table";
 import { parseQuery, compileQuery, type Node, type QueryContext } from "../../src/query";
 import { PRIORITIES, NS, type Issue, type Tracker, type Space, type User, statusLabel, typeName, resolutionName } from "../../src/model";
 export const defaultFields = ["key", "summary", "status", "assignee", "priority", "updated"];
@@ -124,3 +125,19 @@ export function csv(issues: Issue[], columns: string[], d: Directory, labels: Re
 export const ballotQuery = (key: string) =>
   "tracker = FHIR AND selectedballot = " + JSON.stringify(key) + " ORDER BY updated DESC";
 export const ballotFields = ["key", "summary", "status", "field:workgroup", "field:specification", "updated"];
+
+// Preserve the workbench selection as ordinary page content. The revision URL
+// identifies the exact Task even when another issue later has the same key.
+export function revisionTable(issues: Issue[], columns: string[], d: Directory, labels: Record<string, string>) {
+  const rest = columns.filter((c) => c !== "key");
+  const literal = (s: string) => s.replace(/\s+/g, " ").trim().replace(/([\\`*_[\]<>!~&])/g, "\\$1");
+  return tableMarkdown([
+    ["Issue revision", ...rest.map((c) => literal(labels[c] || c))],
+    ...issues.map((i) => {
+      if (!/^[A-Za-z0-9_-]+$/.test(i.key) || !/^[a-zA-Z0-9.-]{1,64}$/.test(i.id) || !/^\d+$/.test(i.versionId || ""))
+        throw Error("An issue has no usable revision. Refresh the results and select it again.");
+      const link = "[" + i.key + " · v" + i.versionId + "](/browse/" + i.key + "?revision=Task/" + i.id + "/_history/" + i.versionId + ")";
+      return [link, ...rest.map((c) => literal(field(i, c, d) || ""))];
+    }),
+  ]);
+}

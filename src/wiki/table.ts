@@ -99,9 +99,13 @@ export function gridEdits(grid: Grid, r: number, c: number, action: GridAction):
   }
 }
 
-/** Excel, Sheets and tab-separated text. Avoid treating ordinary indented prose as a grid. */
+/** Markdown grids, Excel, Sheets and tab-separated text. Avoid treating ordinary indented prose as a grid. */
 export function pastedGrid(text: string): string | undefined {
   const lines = text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n");
+  if (lines[0].trimStart().startsWith("|")) {
+    const grid = gridOf(lines.join("\n"));
+    if (grid) return grid.source;
+  }
   if (lines.length < 2 || !lines.every((s) => s.includes("\t"))) return;
   const data = lines.map((s) => s.split("\t"));
   if (!data.every((row) => row.length === data[0].length) || data.every((row) => !row[0])) return;

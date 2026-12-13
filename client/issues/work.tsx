@@ -391,11 +391,21 @@ export function CreateIssue() {
   );
 }
 
-export function Detail({ code, compact = false, snapshot }: { code: string; compact?: boolean; snapshot?: Issue }) {
+export function Detail({ code, compact = false, snapshot, revision = null }: { code: string; compact?: boolean; snapshot?: Issue; revision?: string | null }) {
   const d = useDirectory();
   // A search hit already contains the full Task. Display it immediately
   // while validating its current version for editing.
-  const { data: loaded, error } = useData(code, (s) => issueByKey(code, s));
+  const fixed = revision !== null;
+  const live = useData(fixed ? "" : code, (s) => issueByKey(code, s));
+  const past = useSnapshot(fixed ? code + "#" + revision : "", async (signal) => {
+    if (!revision || !/^Task\/[A-Za-z0-9.-]{1,64}\/_history\/[0-9]+$/.test(revision))
+      throw Error("Invalid issue revision.");
+    const record = taskToIssue(await read(revision, signal));
+    if (record.key !== code || revision !== "Task/" + record.id + "/_history/" + record.versionId)
+      throw Error("This revision does not match the linked issue.");
+    return record;
+  });
+  const { data: loaded, error } = fixed ? past : live;
   const [saved, remember] = useState<Issue>();
   const i = saved?.key === code && (!loaded || Number(saved.versionId) > Number(loaded.versionId)) ? saved : loaded || snapshot;
   const [linksOpen, showLinks] = useState<boolean>();
@@ -407,7 +417,7 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
     return () => clearTimeout(timer);
   }, [compact]);
   useEffect(() => {
-    if (!i) return;
+    if (!i || fixed) return;
     const target = "Task/" + i.id;
     const off = watchObject(target);
     const stop = onNotice((n) => {
@@ -417,7 +427,7 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
       stop();
       off();
     };
-  }, [i?.id]);
+  }, [i?.id, fixed]);
   const [edit, setEdit] = useState<Issue>(),
     [move, setMove] = useState<{ issue: Issue; move: Transition }>();
   const [info, details] = useState(false);
@@ -432,7 +442,8 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
   const tr = d.trackers.find((t) => t.id === i.tracker);
   const sp = d.spaces.find((s) => s.id === i.space);
   if (!tr) return <p>Tracker unavailable.</p>;
-  const path = "/browse/" + i.key;
+  const currentPath = "/browse/" + i.key;
+  const path = currentPath + (fixed ? "?revision=" + revision : "");
   const editable = async () => {
     if (await identify()) setEdit(i);
   };
@@ -496,7 +507,7 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
           </dl>
         </>
       )}
-      <a href={"/fhir/Task/" + i.id} target="_blank" rel="noreferrer" className="iq-more">
+      <a href={"/fhir/" + (revision ?? "Task/" + i.id)} target="_blank" rel="noreferrer" className="iq-more">
         Task · version {i.versionId} <ExternalLink />
       </a>
     </aside>
@@ -522,19 +533,33 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
         >
           <Link2 />
         </button>
-        <button className="button small quiet" onClick={editable}>
-          <Edit3 /> Edit
-        </button>
-        <AgentButton
-          target={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, tracker: tr, spaceKey: sp?.key, spaceId: i.space })}
-        />
+        {fixed ? <Link className="button small" to={currentPath}>Open current issue</Link> : (
+          <>
+            <button className="button small quiet" onClick={editable}>
+              <Edit3 /> Edit
+            </button>
+            <AgentButton
+              target={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, tracker: tr, spaceKey: sp?.key, spaceId: i.space })}
+            />
+          </>
+        )}
       </header>
-      {i.parent && <Reference type="Parent" id={i.parent} />}
+      {!fixed && i.parent && <Reference type="Parent" id={i.parent} />}
       <h1>{i.summary}</h1>
-      <IssuePage task={i.raw} />
-      <ReviewContext issue={i} />
-      <WorkflowBar issue={i} tracker={tr} space={sp} pick={pick} />
-      {tr.workflowKey==="fmg"&&i.type==="publication-request"&&<Publication issue={i}/> }
+      {fixed ? (
+        <div className="iq-flow">
+          <strong>Snapshot · revision {i.versionId}</strong>
+          <span>{stateName(tr, i.status)}</span>
+          <small>Read only · Issue fields at this revision</small>
+        </div>
+      ) : (
+        <>
+          <IssuePage task={i.raw} />
+          <ReviewContext issue={i} />
+          <WorkflowBar issue={i} tracker={tr} space={sp} pick={pick} />
+          {tr.workflowKey==="fmg"&&i.type==="publication-request"&&<Publication issue={i}/> }
+        </>
+      )}
       {proposed && (
         <section className="iq-proposal">
           <h3>
@@ -545,8 +570,8 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
           ) : (
             <small>No resolution description provided.</small>
           )}
-          <ProposalActions issue={i} tracker={tr} space={sp} pick={pick} />
-          {settled && <ProposalNote issue={i} tracker={tr} />}
+          {!fixed && <ProposalActions issue={i} tracker={tr} space={sp} pick={pick} />}
+          {!fixed && settled && <ProposalNote issue={i} tracker={tr} />}
         </section>
       )}
       <div className="iq-body">
@@ -562,13 +587,13 @@ export function Detail({ code, compact = false, snapshot }: { code: string; comp
               {info && facts}
             </>
           )}
-          <FormRequest issue={i} />
-          {scope && settled && <LinkedRequests issue={i} />}
-          {i.description!==reviewOf(i.raw)?.question&&<>
+          {!fixed && <FormRequest issue={i} />}
+          {!fixed && scope && settled && <LinkedRequests issue={i} />}
+          {(fixed || i.description!==reviewOf(i.raw)?.question)&&<>
             <h3>Description</h3>
             {i.description ? <Markdown text={i.description} /> : <p className="muted">No description.</p>}
           </>}
-          {settled && (
+          {!fixed && settled && (
             <>
               <Ballot issue={i} />
               <Attachments subject={"Task/" + i.id} />

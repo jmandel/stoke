@@ -78,6 +78,12 @@ async function cleanup() {
     await p.keyboard.press("j");
     await p.keyboard.press("x");
     assert.equal(await p.locator('tr[aria-selected="true"]').count(), 2);
+    await p.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+    await button("Copy snapshot").click();
+    await p.waitForFunction(async () => (await navigator.clipboard.readText()).startsWith("| Issue revision |"));
+    const table = await p.evaluate(() => navigator.clipboard.readText());
+    const links = [...table.matchAll(/\]\((\/browse\/[^)]+)\)/g)].map((m) => m[1]);
+    assert.deepEqual(links, paths.map((path, i) => "/browse/" + keys[i] + "?revision=" + path + "/_history/1"));
     await button("Review & edit").click();
     await p.getByPlaceholder("Label", { exact: true }).fill(label);
     await button("Preview edit").click();
@@ -140,6 +146,21 @@ async function cleanup() {
     assert(answers.some((x) => JSON.stringify(x).includes("Demo motion")));
     assert(answers.some((x) => JSON.stringify(x).includes("Test reconsideration")));
     assert.equal((await fhir(paths[1])).meta.versionId, "2");
+    for (const width of [1420, 390]) {
+      await p.setViewportSize({ width, height: 844 });
+      await p.goto(origin + links[0]);
+      await p.getByText("Snapshot · revision 1").waitFor();
+      assert.equal(await p.locator(".iq-facts").getByText(label).count(), 0);
+      assert.equal(await button("Edit").count(), 0);
+      assert.equal(await p.locator(".iq-detail .iq-actions, .iq-detail .iq-notes").count(), 0);
+      assert.equal(await p.locator(".iq-facts a.iq-more").getAttribute("href"), "/fhir/" + paths[0] + "/_history/1");
+      assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await p.getByText("Open current issue").click();
+      await p.locator(".iq-facts").getByText(label).first().waitFor({state:"attached"});
+    }
+    await p.goto(origin + links[0].replace(keys[0], keys[1]));
+    await p.getByRole("alert").getByText(/does not match/).or(p.getByText(/does not match/)).first().waitFor();
+    console.log("Snapshot links verified against prior and current Tasks at desktop and mobile widths.");
     console.log("History retained the proposal and vote. Reopen cleared the current decision.");
   } finally {
     await b.close();

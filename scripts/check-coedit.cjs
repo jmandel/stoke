@@ -95,6 +95,16 @@ async function type(p, key, text) {
     await waitText(a, "Offline addition");
     await canvas(a).focus();
     await a.keyboard.press("Control+End");
+    const frozen = "/browse/FHIR-60100?revision=Task/jira-fhir-60100/_history/1";
+    const snapshot = "| Issue revision | Status |\n| --- | --- |\n| [FHIR-60100 · v1](" + frozen + ") | Submitted |";
+    await canvas(a).evaluate((editor, text) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    }, snapshot);
+    await b.locator(".wr-grid table").first().waitFor({ timeout: 5000 });
+    await canvas(a).focus();
+    await a.keyboard.press("Control+End");
     await canvas(a).evaluate((editor) => {
       const clipboardData = new DataTransfer();
       clipboardData.setData("text/plain", "Scenario\tResults\nReview\tFlattened");
@@ -106,7 +116,7 @@ async function type(p, key, text) {
       );
       editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
     });
-    for (const peer of [a, b]) await peer.locator(".wr-grid table").nth(1).waitFor({ timeout: 5000 });
+    for (const peer of [a, b]) await peer.locator(".wr-grid table").nth(2).waitFor({ timeout: 5000 });
     await a.getByRole("button", { name: "Review changes" }).click();
     await a.getByRole("button", { name: "Publish", exact: true }).click();
     await a.waitForURL(origin + "/pages/" + id);
@@ -123,18 +133,20 @@ async function type(p, key, text) {
       published.trim(),
       [
         "Offline addition Agenda\n\nNotes\nShared later during review",
+        snapshot,
         "| Scenario | Results |\n| --- | --- |\n| Review | See table 1 below |",
         "**Table 1 — Review · Results**",
         "| Test | Outcome |\n| --- | --- |\n| A\\|B | ☑ passed |",
       ].join("\n\n"),
     );
     await a.reload();
-    await a.locator(".folio-article table").nth(1).waitFor({ timeout: 6000 });
+    await a.locator(".folio-article table").nth(2).waitFor({ timeout: 6000 });
+    assert.equal(await a.getByRole("link", { name: "FHIR-60100 · v1" }).getAttribute("href", { timeout: 3000 }), frozen);
     await a.getByRole("link", { name: "See table 1 below" }).click({ timeout: 3000 });
     await a.waitForURL(origin + "/pages/" + id + "#stoke-table-1", { timeout: 3000 });
     assert.equal(await a.locator(":target").textContent(), "Table 1 — Review · Results");
     await a.goto(url);
-    await a.locator(".wr-grid table").nth(1).waitFor({ timeout: 6000 });
+    await a.locator(".wr-grid table").nth(2).waitFor({ timeout: 6000 });
     console.log("Clipboard grids shared, published, read back and reopened in Write.");
     console.log("Recovered disconnected edits after a later peer checkpoint and published both.");
   } finally {
