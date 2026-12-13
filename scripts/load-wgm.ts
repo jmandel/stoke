@@ -3,21 +3,35 @@ import { hostname } from "node:os";
 import * as Y from "yjs";
 import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { docBundle, docParams, fromBase64, hashText, readDoc, type DocCode } from "../src/live/doc";
-import { base, accounts, api, batch, stream, stats, until, fail, log, cleanup, Fault } from "./load-live";
+import {
+  useRehearsalProxy,
+  base,
+  accounts,
+  api,
+  batch,
+  stream,
+  stats,
+  until,
+  fail,
+  log,
+  cleanup,
+  Fault,
+} from "./load-live";
 import { seedDoc } from "../src/wiki/coedit";
 import { draft } from "./wgm-draft";
 import { pageWork } from "./wgm-pages";
 import { issueWork } from "./wgm-issues";
 const [mode, ...extra] = process.argv.slice(2);
-if (
+if (process.env.STOKE_WGM_REHEARSAL && ["pair", "community"].includes(mode) && !extra.length) useRehearsalProxy();
+else if (
   !["stoke-load", "stoke-loadgen"].includes(hostname()) ||
   extra.length ||
   !["smoke", "session", "community"].includes(mode)
 )
   throw Error("Use smoke, session or community on the isolated load VMs");
 const full = mode !== "smoke",
-  groups = full ? 20 : 1,
-  seconds = full ? 72 : 12,
+  groups = mode === "pair" ? 2 : full ? 20 : 1,
+  seconds = mode === "pair" ? 36 : full ? 72 : 12,
   followers = full ? 20 : 2;
 const now = () => performance.now();
 const sent = new Map<string, number>(),
@@ -99,14 +113,14 @@ function tab(r: Room, who: string, leader: boolean) {
   return { who, open, type, renew, text, checkpoint };
 }
 async function run() {
-  const people = await accounts(full ? 80 : 4);
+  const people = await accounts(groups * 3 + followers);
   const rooms = [];
   for (let i = 0; i < groups; i++) {
     const writers = 2 + (i % 2),
       owner = i * 3;
     const r = await draft(base, people[owner], i);
     const tabs = Array.from({ length: writers + followers }, (_, j) =>
-      tab(r, people[j < writers ? owner + j : groups * 3 + j - writers] ?? people[j], j === 0),
+      tab(r, people[j < writers ? owner + j : groups * 3 + j - writers], j === 0),
     );
     rooms.push({ r, writers, tabs });
   }

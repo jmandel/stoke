@@ -138,6 +138,40 @@ Close the main relay as above. Smoke checks three viewers in one room. Mixed ope
 
 ## Weeklong minutes with issue work
 
+### Local rehearsal
+
+Use a disposable, seeded `stoke-rehearsal` with FHIR-I, FMG, FHIR and at least 351 triaged FHIR issues. Keep other writers off that copy for the run. Both commands **write synthetic data**. Run them separately.
+
+```sh
+scripts/load-wgm-local.sh pair
+scripts/load-wgm-local.sh community
+```
+
+The wrapper checks the Docker binding of rehearsal HAPI on loopback port 8197, starts a fresh local proxy on 18880 and closes that proxy on exit. It leaves HAPI running. There is no URL argument. A lock excludes concurrent drivers, and the driver has a four-minute limit including setup and cleanup. It leaves clearly marked test accounts, issues, pages, drafts and workflow history on the disposable database. Allow a normal exit so the driver can close subscriptions and undo any temporary group membership. A forced stop may leave those changes in place.
+
+`pair` runs 45 tabs in two rooms over 36 seconds, including 45 issue views and one decision. `community` runs the 20-room profile below with browsing. The driver now reopens the just-cached issue through the same search for **each reader in the voting room** after the vote. It rejects stale versions or states. Those reads are reported as `afterVote`, separately from initial views. This checks cache invalidation on reread. The driver does not measure automatic refresh of open issue tabs.
+
+Require a zero exit, a matching number of expected and observed typing deliveries (`peer.n`), the expected number of verified drafts, and an empty cleanup error map. The JSON records show milliseconds. The timings cover protocol exchanges and Yjs application on this host.
+
+#### December 13, 2026 local result
+
+A single 72-second community run on the shared development host completed with zero reported errors. It used a fresh development proxy, a running rehearsal HAPI with 55,309 Tasks before the pair run, and Bun 1.4.4. The 450 sessions used 70 simulated identities because the same 20 reader accounts followed different documents across rooms. Every copy converged, all 20 saved drafts matched and the 20 published pages remained unchanged. All 450 subscriptions closed. Four synthetic decisions were verified, including the resolved state and version in every voting-room reread.
+
+| Operation | Count | Median ms | p95 ms | Maximum ms |
+| --- | ---: | ---: | ---: | ---: |
+| Apply peer edit | 77,760 of 77,760 | 3 | 146 | 631 |
+| Draft checkpoint and announcement | 140 | 70 | 1,034 | 1,434 |
+| Filtered issue list | 20 | 18 | 384 | 492 |
+| Issue with comments and attachments | 900 | 2 | 327 | 1,273 |
+| Post-vote issue reread | 92 | 7 | 38 | 39 |
+| Four simultaneous palette searches | 90 | 89 | 371 | 569 |
+| Wiki page with comments and attachments | 180 | 17 | 318 | 1,079 |
+| Load and filter an outline | 90 | 8 | 473 | 4,124 |
+
+The slowest outline included a cold build for 1,737 pages in FHIR. Three cold builds took 1.44–4.11 seconds each according to the proxy. This run tested correctness under simultaneous activity. It cannot establish sustained capacity, browser latency, or a speed comparison with a different machine.
+
+### Load VM
+
 For a reproducible server-side run use the isolated target directly. This shares its CPU with the generator and excludes network travel. Running from the generator VM via the three SSH relays above is also supported, but heavy traffic has disconnected the forwards. Do not extrapolate loopback latency to the user experience.
 
 ```sh
@@ -154,7 +188,7 @@ for mode in smoke session; do
 done
 ```
 
-Allow 105 seconds of observation per session run. Substitute `load-rolls.js mixed` for the separate attendance test. Wait for each run to finish. Synthetic fixtures remain on the disposable VM. The workflow setup adds the demo recorder to the test copy of FHIR-I if absent. The 72-second run covers 40 agenda slots. Each room opens two issues. Every participant fetches the same issue, comments and attachments over a 1.2-second interval while remaining connected to the draft. The rooms are staggered. Of the 40 slots, 36 use existing triaged FHIR items. The other four use test fixtures created before timing. Only those fixtures receive proposals and resolution votes. Draft checks require all copies to agree, the final saved draft to match, and the published version to remain unchanged.
+Allow 105 seconds of observation per session run. Substitute `load-rolls.js mixed` for the separate attendance test. Wait for each run to finish. Synthetic fixtures remain on the disposable VM. The workflow setup adds the demo recorder to the test copy of FHIR-I if absent and restores membership afterwards with a version check. The 72-second run covers 40 agenda slots. Each room opens two issues. Every participant fetches the same issue, comments and attachments over a 1.2-second interval while remaining connected to the draft. The rooms are staggered. Of the 40 slots, 36 use existing triaged FHIR items. The other four use test fixtures created before timing. Only those fixtures receive proposals and resolution votes. Draft checks require all copies to agree, the final saved draft to match, and the published version to remain unchanged.
 
 The session driver uses one live subscription per tab and Yjs state in Bun. It includes join traffic, typing, awareness, checkpoint writes and announcements. It does not render a DOM, fetch every surrounding page widget or run browser recovery after a disconnect. Shared test accounts represent separate sessions. The service checks normal workflow roles. One leader per document saves every ten seconds and once after convergence.
 

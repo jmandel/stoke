@@ -86,123 +86,160 @@ export async function issueWork(
   // The older load seed lacks demo members. Give the synthetic recorder a normal group membership.
   const space = await api("space", "Group/cf-fhiri");
   const reference = "Practitioner/u-you";
+  let addedVersion: string | undefined;
   if (!space.member?.some((m: Resource) => m.entity.reference === reference)) {
-    await api(
+    const change = await api(
       "membership",
       "Group/cf-fhiri",
       { ...space, member: [...(space.member ?? []), { entity: { reference } }] },
       space.meta.versionId,
     );
+    addedVersion = change.meta?.versionId;
+    if (!addedVersion) throw Error("Missing membership version");
   }
-  const fixtures: Resource[] = [];
-  for (let i = 0; i < decisions; i++) {
-    const task = await step("create", {
-      summary: run + " " + i,
-      type: "change-request",
-      workgroup: "FHIR Infrastructure",
-      specification: "FHIR-core",
-      description: "Synthetic specification change for the isolated workload.",
-    });
-    if (state(task) !== "submitted") throw Error("Invalid new issue state");
-    fixtures.push(task);
+  try {
+    await execute();
+  } finally {
+    // Undo only our own change. If another writer changed the group, let
+    // the version precondition fail instead of reverting their update.
+    if (addedVersion) await api("membership", "Group/cf-fhiri", space, addedVersion);
   }
-  async function resolve(i: number) {
-    const disposition = {
-      resolution: "persuasive",
-      resolutiondescription: "Synthetic proposal for the isolated workload.",
-    };
-    const proposed = await step("propose", disposition, fixtures[i]);
-    if (state(proposed) !== "triaged") throw Error("Invalid proposal state");
-    const saved = await step(
-      "resolve-change",
-      {
-        ...disposition,
-        resolutiondescription: "Synthetic decision recorded in minutes.",
-        vote: {
-          votemover: "Load chair",
-          voteseconder: "Load recorder",
-          votefor: 15,
-          voteagainst: 0,
-          voteabstain: 1,
-          votedate: new Date().toISOString().slice(0, 10),
-        },
-      },
-      proposed,
-    );
-    const read = await api("verify", "Task/" + saved.id);
-    if (
-      read.id !== saved.id ||
-      read.meta.versionId !== saved.meta.versionId ||
-      state(read) !== "resolved-change-required"
-    )
-      throw Error("Resolution not confirmed");
-  }
-  const lists: Resource[][] = [];
-  async function browse(i: number) {
-    const group = i % groups;
-    const n = Math.floor(i / groups);
-    if (n % 10 === 0 || !lists[group]) {
-      const status = encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/workflow-state|triaged");
-      const page = await api(
-        "filter",
-        "Task?tracker=Basic/tracker-fhir&business-status=" +
-          status +
-          "&_sort=-modified,_id&_total=accurate&_count=50&_offset=" +
-          50 * ((group + Math.floor(n / 10)) % 8),
-      );
-      const rows: Resource[] = page.entry?.map((e: Resource) => e.resource) ?? [];
-      if (!rows.length || rows.some((x) => state(x) !== "triaged" || !key(x))) throw Error("Invalid issue list");
-      lists[group] = rows;
+
+  async function execute() {
+    const fixtures: Resource[] = [];
+    for (let i = 0; i < decisions; i++) {
+      const task = await step("create", {
+        summary: run + " " + i,
+        type: "change-request",
+        workgroup: "FHIR Infrastructure",
+        specification: "FHIR-core",
+        description: "Synthetic specification change for the isolated workload.",
+      });
+      if (state(task) !== "submitted") throw Error("Invalid new issue state");
+      fixtures.push(task);
     }
-    // Every tenth agenda item is one of our synthetic tasks. The whole room
-    // opens it before the recorder proposes and records the vote.
-    const decision = decisionsAt.get(i);
-    const list = lists[group];
-    const choice = decision === undefined ? list[(n * 7 + group) % list.length] : fixtures[decision];
+    async function resolve(i: number) {
+      const disposition = {
+        resolution: "persuasive",
+        resolutiondescription: "Synthetic proposal for the isolated workload.",
+      };
+      const proposed = await step("propose", disposition, fixtures[i]);
+      if (state(proposed) !== "triaged") throw Error("Invalid proposal state");
+      const saved = await step(
+        "resolve-change",
+        {
+          ...disposition,
+          resolutiondescription: "Synthetic decision recorded in minutes.",
+          vote: {
+            votemover: "Load chair",
+            voteseconder: "Load recorder",
+            votefor: 15,
+            voteagainst: 0,
+            voteabstain: 1,
+            votedate: new Date().toISOString().slice(0, 10),
+          },
+        },
+        proposed,
+      );
+      const read = await api("verify", "Task/" + saved.id);
+      if (
+        read.id !== saved.id ||
+        read.meta.versionId !== saved.meta.versionId ||
+        state(read) !== "resolved-change-required"
+      )
+        throw Error("Resolution not confirmed");
+      return saved;
+    }
+    const lists: Resource[][] = [];
+    async function browse(i: number) {
+      const group = i % groups;
+      const n = Math.floor(i / groups);
+      if (n % 10 === 0 || !lists[group]) {
+        const status = encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/workflow-state|triaged");
+        const page = await api(
+          "filter",
+          "Task?tracker=Basic/tracker-fhir&business-status=" +
+            status +
+            "&_sort=-modified,_id&_total=accurate&_count=50&_offset=" +
+            50 * ((group + Math.floor(n / 10)) % 8),
+        );
+        const rows: Resource[] = page.entry?.map((e: Resource) => e.resource) ?? [];
+        if (!rows.length || rows.some((x) => state(x) !== "triaged" || !key(x))) throw Error("Invalid issue list");
+        lists[group] = rows;
+      }
+      // Every tenth agenda item is one of our synthetic tasks. The whole room
+      // opens it before the recorder proposes and records the vote.
+      const decision = decisionsAt.get(i);
+      const list = lists[group];
+      const choice = decision === undefined ? list[(n * 7 + group) % list.length] : fixtures[decision];
+      await Promise.all(
+        attendees[group].map(async (actor, j) => {
+          // Followers click the same link over the next 1.2 seconds.
+          if (j) await Bun.sleep(Math.round((1200 * j) / (attendees[group].length - 1)));
+          const started = now();
+          const get = (name: string, path: string) => api(name, path, undefined, undefined, actor);
+          const detail = await get("detail", "Task?identifier=" + key(choice) + "&_count=2");
+          if (detail.entry?.length !== 1 || detail.entry[0].resource.id !== choice.id) throw Error("Issue mismatch");
+          const ref = "Task/" + choice.id;
+          await Promise.all([
+            get("comments", "Communication?part-of=" + ref + "&_sort=-sent&_count=100"),
+            get("attachments", "DocumentReference?related=" + encodeURIComponent(ref) + "&status=current&_count=100"),
+          ]);
+          (timings.view ??= []).push(now() - started);
+        }),
+      );
+      if (decision !== undefined) {
+        const saved = await resolve(decision);
+        // The issue-detail query was just cached for the whole room. A reader
+        // reopening that same link after the vote must see the new version.
+        await Promise.all(
+          attendees[group].map(async (actor) => {
+            const result = await api(
+              "afterVote",
+              "Task?identifier=" + key(choice) + "&_count=2",
+              undefined,
+              undefined,
+              actor,
+            );
+            const row = result.entry?.[0]?.resource;
+            if (
+              result.entry?.length !== 1 ||
+              row?.id !== saved.id ||
+              row.meta?.versionId !== saved.meta.versionId ||
+              state(row) !== "resolved-change-required"
+            )
+              throw Error("Stale issue after vote");
+          }),
+        );
+      }
+    }
+    const decisionsAt = new Map<number, number>();
+    for (let i = 0; i < decisions; i++) {
+      const at = Math.floor((reads * (i + 0.5)) / decisions);
+      decisionsAt.set(at, i);
+    }
+    await ready();
+    const t = now();
+    // Independent room clocks. Keep the arrival rate even during slow decisions.
     await Promise.all(
-      attendees[group].map(async (actor, j) => {
-        // Followers click the same link over the next 1.2 seconds.
-        if (j) await Bun.sleep(Math.round((1200 * j) / (attendees[group].length - 1)));
-        const started = now();
-        const get = (name: string, path: string) => api(name, path, undefined, undefined, actor);
-        const detail = await get("detail", "Task?identifier=" + key(choice) + "&_count=2");
-        if (detail.entry?.length !== 1 || detail.entry[0].resource.id !== choice.id) throw Error("Issue mismatch");
-        const ref = "Task/" + choice.id;
-        await Promise.all([
-          get("comments", "Communication?part-of=" + ref + "&_sort=-sent&_count=100"),
-          get("attachments", "DocumentReference?related=" + encodeURIComponent(ref) + "&status=current&_count=100"),
-        ]);
-        (timings.view ??= []).push(now() - started);
+      attendees.map(async (_, g) => {
+        for (let i = g; i < reads; i += groups) {
+          const wait = t + (i * seconds * 1000) / reads - now();
+          if (wait > 0) await Bun.sleep(Math.ceil(wait));
+          if (process.exitCode) throw Error("Session interrupted");
+          await browse(i);
+        }
       }),
     );
-    if (decision !== undefined) await resolve(decision);
+    console.log(
+      JSON.stringify({
+        phase: "issues",
+        agendaItems: reads,
+        views: timings.view.length,
+        elapsed: (now() - t) / 1000,
+        resolved: decisions,
+        ms: Object.fromEntries(Object.entries(timings).map(([route, times]) => [route, stats(times)])),
+      }),
+    );
   }
-  const decisionsAt = new Map<number, number>();
-  for (let i = 0; i < decisions; i++) {
-    const at = Math.floor((reads * (i + 0.5)) / decisions);
-    decisionsAt.set(at, i);
-  }
-  await ready();
-  const t = now();
-  // Independent room clocks. Keep the arrival rate even during slow decisions.
-  await Promise.all(
-    attendees.map(async (_, g) => {
-      for (let i = g; i < reads; i += groups) {
-        const wait = t + (i * seconds * 1000) / reads - now();
-        if (wait > 0) await Bun.sleep(Math.ceil(wait));
-        if (process.exitCode) throw Error("Session interrupted");
-        await browse(i);
-      }
-    }),
-  );
-  console.log(
-    JSON.stringify({
-      phase: "issues",
-      agendaItems: reads,
-      views: timings.view.length,
-      elapsed: (now() - t) / 1000,
-      resolved: decisions,
-      ms: Object.fromEntries(Object.entries(timings).map(([route, times]) => [route, stats(times)])),
-    }),
-  );
 }

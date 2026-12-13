@@ -7,7 +7,15 @@ export function testEndpoint(host: string) {
   if (host === "stoke-loadgen") return "http://127.0.0.1:18799/fhir/";
   throw Error("Live tests require the isolated load VMs");
 }
-const base = ["stoke-load", "stoke-loadgen"].includes(hostname()) ? testEndpoint(hostname()) : "";
+let base = ["stoke-load", "stoke-loadgen"].includes(hostname()) ? testEndpoint(hostname()) : "";
+// Only the local wrapper starts its own short-lived proxy. Never accept a
+// destination URL, or permit the other drivers to select a writable target.
+export function useRehearsalProxy() {
+  const pid = Number(process.env.STOKE_WGM_REHEARSAL);
+  if (base || !Number.isSafeInteger(pid) || pid <= 1) throw Error("Expected isolated rehearsal proxy");
+  process.kill(pid, 0);
+  base = "http://127.0.0.1:18880/fhir/";
+}
 const ac = new AbortController(),
   subs: string[] = [],
   errors: Record<string, number> = {};
