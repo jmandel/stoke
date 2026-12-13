@@ -1,4 +1,4 @@
-import { memo, useMemo, useEffect, useState, useRef, type ReactNode } from "react";
+import { memo, useId, useLayoutEffect, useMemo, useState, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X, Check, Search, ChevronRight, ChevronLeft, ArrowUp, ArrowDown, Plus, SquareTerminal, ListFilter } from "lucide-react";
 import { type Issue } from "../../src/model";
@@ -21,8 +21,11 @@ export function Sheet({
   width?: number;
 }) {
   const el = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  // Close before React detaches the dialog so the browser can return focus
+  // to its opener. React autoFocus alone runs while the dialog is still hidden.
+  useLayoutEffect(() => {
     const n = el.current!;
+    n.querySelector<HTMLElement>("[data-initial-focus]")?.setAttribute("autofocus", "");
     n.showModal();
     return () => n.close();
   }, []);
@@ -77,7 +80,7 @@ export function Columns({
   }
   return (
     <Sheet className="iq-columns-sheet" title="Choose columns" close={close}>
-      <input type="search" autoFocus className="input" placeholder="Find a column" value={filter} onChange={(e) => find(e.target.value)} />
+      <input type="search" data-initial-focus className="input" placeholder="Find a column" value={filter} onChange={(e) => find(e.target.value)} />
       <div className="iq-list">
         {!filter && ids.length > 0 && (
           <>
@@ -204,6 +207,18 @@ export const Filters = memo(function Filters({
       },
     });
   const suggestions = cursor < 0 ? null : optionsFor(draft, cursor);
+  const optionsId = useId();
+  const optionId = suggestions?.items[idx] ? optionsId + "-" + idx : undefined;
+  useLayoutEffect(() => {
+    // Move only the listbox. Scrolling the whole page can hide the query
+    // behind an on-screen keyboard when the user arrows through options.
+    const option = optionId ? document.getElementById(optionId) : null;
+    const list = option?.parentElement;
+    if (!option || !list) return;
+    if (option.offsetTop < list.scrollTop) list.scrollTop = option.offsetTop;
+    else if (option.offsetTop + option.offsetHeight > list.scrollTop + list.clientHeight)
+      list.scrollTop = option.offsetTop + option.offsetHeight - list.clientHeight;
+  }, [optionId]);
   const complete = (i: number) => {
     if (!suggestions?.items[i]) return;
     const insertion = suggestions.items[i].insert;
@@ -268,6 +283,9 @@ export const Filters = memo(function Filters({
                 className="input"
                 autoFocus
                 aria-label="Issue query"
+                aria-autocomplete="list"
+                aria-controls={suggestions?.items.length ? optionsId : undefined}
+                aria-activedescendant={optionId}
                 spellCheck={false}
                 value={draft}
                 onChange={(e) => {
@@ -296,6 +314,7 @@ export const Filters = memo(function Filters({
                   }
                   if (e.ctrlKey && e.key === " ") {
                     e.preventDefault();
+                    hot(0);
                     at(e.currentTarget.selectionStart);
                     return;
                   }
@@ -313,16 +332,17 @@ export const Filters = memo(function Filters({
                 }}
               />
               {suggestions?.items.length ? (
-                <div className="iq-complete">
+                <div className="iq-complete" role="listbox" id={optionsId} aria-label="Query suggestions">
                   {suggestions.items.slice(0, 8).map((o, i) => (
                     <button
                       className="iq-option"
+                      role="option"
+                      tabIndex={-1}
+                      id={optionsId + "-" + i}
                       aria-selected={i === idx}
                       key={i}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        complete(i);
-                      }}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => complete(i)}
                     >
                       {o.label}
                       <small>{o.hint}</small>
@@ -468,6 +488,8 @@ function FieldSearch({ labels, choose }: { labels: string[][]; choose: (k: strin
     <>
       <input
         autoFocus
+        data-initial-focus
+        aria-label="Filter fields"
         className="input"
         placeholder="Filter fields…"
         value={q}
@@ -553,7 +575,7 @@ function ClausePicker({
               ))}
             </div>
           )}
-          <input autoFocus className="input" placeholder="Find or type a value…" value={q} onChange={(e) => find(e.target.value)} />
+          <input autoFocus data-initial-focus className="input" placeholder="Find or type a value…" value={q} onChange={(e) => find(e.target.value)} />
           <div className="iq-list">
             {q.trim() && !choices.has(q.trim()) && (
               <button type="button" className="iq-option" onClick={() => select(q.trim())}>

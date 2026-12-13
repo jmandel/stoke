@@ -433,7 +433,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
   const [saved, remember] = useState<Issue>();
   const i = saved?.key === code && (!loaded || Number(saved.versionId) > Number(loaded.versionId)) ? saved : loaded || snapshot;
   const [linksOpen, showLinks] = useState<boolean>();
-  // Skip secondary requests when stepping rapidly through the split preview.
+  // Skip secondary requests and expensive Markdown parsing while stepping through results.
   const [settled, settle] = useState(!compact);
   useEffect(() => {
     if (!compact) return;
@@ -617,7 +617,9 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
           {!fixed && scope && settled && <LinkedRequests issue={i} />}
           {(fixed || i.description!==reviewOf(i.raw)?.question)&&<>
             <h3>Description</h3>
-            {i.description ? <Markdown text={i.description} /> : <p className="muted">No description.</p>}
+            {!settled && i.description?.length > 3000
+              ? <p className="muted" aria-busy="true">Loading description…</p>
+              : i.description ? <Markdown text={i.description} /> : <p className="muted">No description.</p>}
           </>}
           {!fixed && settled && (
             <>

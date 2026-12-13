@@ -143,10 +143,12 @@ export function IssueRows({ query, space, columns, limit = 8 }: { query: string;
       ) : (
         <p className="muted">No matches.</p>
       )}
-      <Link className="iq-more" to={viewPath(q, ids)}>
-        Open all {data.total.toLocaleString()}
-        {data.approx ? "+" : ""} <ArrowUpRight />
-      </Link>
+      {data.total > 0 && (
+        <Link className="iq-more" to={viewPath(q, ids)}>
+          Open all {data.total.toLocaleString()}
+          {data.approx ? "+" : ""} <ArrowUpRight />
+        </Link>
+      )}
     </div>
   );
 }
@@ -373,18 +375,32 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
       return () => observer.disconnect();
     }
   }, [index, active]);
-  const back = () => {
-    const focus = () =>
-      requestAnimationFrame(
-        () => table.current?.querySelector<HTMLElement>('[data-key="' + CSS.escape(active || "") + '"]')?.focus({ preventScroll: true }),
-      );
-    if (history.state?.issueList) {
-      window.addEventListener("popstate", focus, { once: true });
-      history.back();
-    } else {
-      change({ selectedIssue: "" }, true);
-      focus();
+  // Keep preview controls mounted so a keyboard user can step repeatedly.
+  // Browser Back, Escape and the visible back button share one return target.
+  const preview = useRef<HTMLElement>(null);
+  const returnRow = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (active && preview.current) {
+      const pane = preview.current;
+      if (active !== returnRow.current) {
+        pane.scrollTop = 0;
+        if (!pane.contains(document.activeElement) || document.activeElement?.matches(":disabled"))
+          pane.querySelector("button")?.focus({ preventScroll: true });
+      }
+      returnRow.current = active;
+    } else if (returnRow.current && !busy) {
+      const key = CSS.escape(returnRow.current);
+      returnRow.current = null;
+      const row = table.current?.querySelector<HTMLElement>(`[data-key="${key}"]`);
+      if (row && document.activeElement === document.body) {
+        row.focus({ preventScroll: true });
+        row.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
     }
+  }, [active, busy]);
+  const back = () => {
+    if (history.state?.issueList) history.back();
+    else change({ selectedIssue: "" }, true);
   };
   const mark = (i: Issue, n: number, range = false) => {
     if (busy || error) return;
@@ -762,7 +778,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
       {left}
       {list}
       {active && (
-        <aside key={active} className="iq-preview">
+        <aside ref={preview} aria-label={"Issue " + active} className="iq-preview">
           <div className="iq-preview-bar">
             <button className="button quiet small" onClick={back}>
               <ChevronLeft />
@@ -770,7 +786,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
             </button>
             {index >= 0 && (
               <>
-                <small>
+                <small aria-live="polite" aria-atomic="true">
                   {offset + index + 1} of {total.toLocaleString()}
                 </small>
                 <button
@@ -871,7 +887,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
               </select>
             </label>}
             <input
-              autoFocus
+              data-initial-focus
               className="input"
               required
               aria-label="View name"
@@ -895,7 +911,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
           <input
             className="input"
             type="search"
-            autoFocus
+            data-initial-focus
             placeholder="Search by name or query"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
