@@ -528,7 +528,19 @@ export function workflowServer(d: WfDeps) {
     const next = arg(body, "workflow");
     if (kindOf(next) !== "workflow" || next.id !== id) throw d.deny(400, `workflow is the new version of Basic/${id}`, "invalid");
     const map = new Map<string, string>();
-    for (const m of (body?.resourceType === "Parameters" ? (body.parameter || []).filter((x: any) => x.name === "map").map((x: any) => Object.fromEntries((x.part || []).map((y: any) => [y.name, y.valueCode ?? y.valueString]))) : body?.map ?? [])) map.set(m.from, m.to);
+    const expected = new Map<string, number>();
+    const mappings = body?.resourceType === "Parameters"
+      ? (body.parameter || []).filter((x: any) => x.name === "map").map((x: any) =>
+          Object.fromEntries((x.part || []).map((y: any) => [y.name, y.valueCode ?? y.valueString ?? y.valueInteger])))
+      : body?.map ?? [];
+    for (const m of mappings) {
+      if (map.has(m.from)) throw d.deny(422, "Give each removed state one destination.", "invalid");
+      if (m.expected !== undefined) {
+        if (!Number.isSafeInteger(m.expected) || m.expected < 0) throw d.deny(422, "Expected issue counts must be nonnegative integers.", "invalid");
+        expected.set(m.from, m.expected);
+      }
+      map.set(m.from, m.to);
+    }
     const before = basicToWorkflow(cur), after = basicToWorkflow(next);
     const codes = new Set(after.states.map((s) => s.code));
     const gone = before.states.map((s) => s.code).filter((c) => !codes.has(c));
@@ -544,9 +556,12 @@ export function workflowServer(d: WfDeps) {
       const count = await countIn(rec.id, from);
       const to = map.get(from);
       total += count;
+      if (expected.has(from)) expected.set(from, expected.get(from)! - count);
       if (!to && count) unmapped.push(`${from} (${count} in ${rec.key})`);
       if (to && count) plan.push({ rec, from, to, count });
     }
+    if ([...expected.values()].some(delta => delta !== 0))
+      throw d.deny(409, "The number of affected issues changed. Refresh the impact preview and review the mapping again.", "conflict");
     if (unmapped.length) throw d.deny(422, `Issues are in states this change removes; map each to a state of the new workflow: ${unmapped.join(", ")}`, "invalid");
     if (total > 2000) throw d.deny(409, `${total} issues would move in one transaction; move them in smaller steps first`, "too-costly");
     const seen = new Set<string>();

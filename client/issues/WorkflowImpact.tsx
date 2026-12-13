@@ -1,3 +1,4 @@
+import { Link } from "../workspace";
 import { useEffect, useState } from "react";
 import { ArrowUpRight, RefreshCw } from "lucide-react";
 import { joinTrackers, TRACKERS_QUERY, type Tracker } from "../../src/model";
@@ -87,6 +88,7 @@ function Preview({ impact, refresh, busy }: { impact: Impact; refresh: () => voi
       <p className="impact-note">
         Select states to preview removal. Renaming a state without changing its code keeps issues in place.
         {impact.workflow.source && " This imported workflow is read-only."}
+        {" "}<Link to={"/issues/workflows/"+impact.workflow.id}>{impact.workflow.source?"Inspect roles and versions":"Edit workflow"}</Link>
       </p>
       <div className="iq-map impact-table" role="region" aria-label="Issues by workflow state" tabIndex={0}>
         <table aria-label="State removal preview">

@@ -1,3 +1,4 @@
+import { WorkflowEdit } from "./WorkflowEdit";
 import { activeViews, filterSearch, namedPath, requireView, retireView, validViewId, viewResource, type Saved } from "../../src/views";
 import { useData } from "../useData";
 import { Ballots } from "../process/Ballots";
@@ -234,6 +235,8 @@ export function Issues() {
   });
   if (id !== null && view.error) return <div className="iq-empty"><p role="alert">{view.error}</p><Link to="/issues">Back to issues</Link></div>;
   if (loading || (id !== null && !view.data)) return <div className="spinner" />;
+  const workflow = path.match(/^\/issues\/workflows\/([a-zA-Z0-9.-]{1,64})$/);
+  if (workflow) return <WorkflowEdit key={workflow[1]} id={workflow[1]} />;
   if (path === "/t/BALLOT") return <Ballots/>;
   if (path.startsWith("/browse/")) return <Detail key={href + me} code={path.slice(8)} revision={new URL(href, location.origin).searchParams.get("revision")} />;
   if (path === "/issues/new") return <CreateIssue key={me + href} />;

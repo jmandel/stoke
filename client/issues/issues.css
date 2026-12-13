@@ -419,3 +419,33 @@
 .iq-motion-source>.flex{margin:10px 0}
 .iq-motion-source .flex input{min-width:0;flex:1 1 160px}
 .iq-motion-source>small{display:block;margin:10px 0}
+
+.wf-admin{max-width:1100px;margin:0 auto;padding:28px clamp(14px,4vw,48px) 72px;font-size:14px;overflow-wrap:anywhere}
+.wf-admin nav,.wf-admin small{color:var(--muted);font-size:12px}
+.wf-admin .heading{margin:14px 0}
+.wf-admin h2{font-size:18px;margin:12px 0}
+.wf-admin strong,.wf-admin small{display:block}
+.wf-admin label{display:block;font-size:12px;font-weight:500}
+.wf-admin .input{margin-top:4px;width:100%;min-width:0;font-weight:400}
+.wf-admin .wf-state{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,1fr);padding:12px 8px;gap:16px;align-items:center;border-top:1px solid var(--line)}
+.wf-admin .wf-state>*{min-width:0}
+.wf-admin .wf-state .flex{font-size:12px;gap:5px;margin-top:3px}
+.wf-admin .wf-controls{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap;border-block:1px solid var(--line);padding:12px 0;margin:12px 0}
+.wf-admin button[aria-pressed=true]{background:var(--soft);color:var(--accent);border-color:var(--accent)}
+.wf-admin .wf-check{background:var(--wash);border:1px solid var(--line);border-radius:8px;padding:4px 18px}
+.wf-admin [role=alert]{color:var(--danger)}
+.wf-admin .wf-check li{margin:6px 0}
+@media(max-width:680px){
+ .wf-admin .wf-state{grid-template-columns:minmax(0,1fr);gap:8px;padding:14px 0}
+ .wf-admin .wf-controls .flex{gap:5px}
+ .wf-admin .wf-controls button{padding:0 8px;font-size:12px;min-height:40px}
+ .wf-admin .input{min-height:42px}
+}
+.wf-admin .wf-controls{position:sticky;top:var(--topbar);z-index:4;background:var(--paper)}
+@media(max-width:680px){
+ .wf-admin .wf-status{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .wf-admin .wf-status>div{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:baseline;gap:7px}
+ .wf-admin .wf-status>div>.flex{margin-left:auto}
+ .wf-admin .wf-status select{padding-left:5px}
+}
+@media(max-height:540px){.wf-admin .wf-controls{position:static}}
