@@ -64,7 +64,9 @@ export NODE_PATH="$checks/node_modules"
 scripts/check-journeys.sh
 ```
 
-The journey suite exercises the FHIR issue lifecycle, co-editing, scoped agents, attendance, FMG and PSS decisions, ballots and Connectathon 44. Tests consume local issue numbers and leave some examples in the rehearsal copy, including a comment with revision history. Logs stay under `~/hobby/.agent-scratch/`. Run `scripts/workspace.sh --rehearsal check` for a separate read-only import audit.
+The journey suite exercises the FHIR issue lifecycle, co-editing, scoped agents, attendance, FMG and PSS decisions, ballots and Connectathon 44. Tests consume local issue numbers and leave some examples in the rehearsal copy, including a comment with revision history. Logs stay under `~/hobby/.agent-scratch/`. Run `scripts/workspace.sh --rehearsal check` for a separate read-only import audit. For a full comparison of Jira timestamps and status destinations, run `STOKE_REHEARSAL=1 bun scripts/check-jira-history.ts` when no one is writing to the rehearsal instance. Inserting or deleting records while a scan uses offsets can change page boundaries. The scan fails on duplicate IDs and count mismatches.
+
+With the rehearsal proxy running, `node scripts/check-tab-lifecycle.cjs` opens two tabs and loses one tab’s cleanup requests. Allow up to three minutes for the reconnect window and server sweep. The check verifies that the peer stays subscribed and that navigating away normally releases its subscriptions.
 
 ### Check the browser experience
 

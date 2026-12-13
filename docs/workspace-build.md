@@ -2,9 +2,9 @@
 
 Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) defines acceptance. Imported data and participant changes stay in an independent disposable instance. No changes to official systems.
 
-## Remaining integration plan
+## Integration and release checks
 
-The next milestone is a repeatable working session across the four reference environments in PRD §11. The shared demo stays available during rehearsal. Treat this as a disposable evaluation copy. No production migration or claims about official voting rights.
+The [integration results](#clean-rebuild-and-history) cover the four reference environments in PRD §11. The shared demo stays available during rehearsal. Treat this as a disposable evaluation copy. No production migration or claims about official voting rights.
 
 1. **Rehearse the actual jobs.** Run `scripts/check-journeys.sh` against port 18879. Check the navigator, bulk disposition and reopening, FHIR-I co-editing and agent access, attendance, revisions and votes in FMG, cross-group PSS replies, ballot eligibility, and Connectathon publication and sign-ups. Repair failures and rerun. Keep fixture writes off the shared demo.
 2. **Verify the build from an empty store.** Rebuild the isolated rehearsal instance, inspect the seed summary, repeat the source and privacy checks, and rerun journeys on the resulting copy. Verify interruption reporting and compare refresh behavior on a changed local record. Record which source versions, attachments and relationships cannot be recovered.
@@ -28,8 +28,8 @@ The next milestone is a repeatable working session across the four reference env
 - [x] Verified in Chromium on Connectathon 44. A new track page appears in the directory on publication. Editing it again preserves sign-up. A freeform sibling page stays outside the directory.
 - [x] Periodic ballot overlay and independent submission records. Exercise registered and unregistered voters, close, disposition, withdrawal and at-close evidence.
 - [x] Agent handoff across new routes, scoped writes, negative permission tests and verification through FHIR. Isolate outbound effects.
-- [ ] Independent quality pass on imported content, responsive design, accessibility, data integrity, runtime and documentation. Record actual measured evidence before completion.
-- [ ] Final UX audit after feature integration. Walk the site on desktop and phone, including light and dark themes, touch, keyboard, loading, empty, error and long-content states. Inspect the actual screens alongside the measurements. Check proportions of photos, initials, icons, control spacing, text wrapping, overflow, focus, scrolling, jumpiness and input latency. Exercise Home, search, spaces, page trees, wiki reading and writing, comments, issue tables and detail, workflow forms, reviews, events, ballots and agent access. Rerun affected journeys after fixes and record remaining device gaps.
+- [x] Independent quality pass on imported content, responsive design, accessibility, data integrity, runtime and documentation. Record actual measured evidence before completion.
+- [x] Final UX audit after feature integration. Walk the site on desktop and phone, including light and dark themes, touch, keyboard, loading, empty, error and long-content states. Inspect the actual screens alongside the measurements. Check proportions of photos, initials, icons, control spacing, text wrapping, overflow, focus, scrolling, jumpiness and input latency. Exercise Home, search, spaces, page trees, wiki reading and writing, comments, issue tables and detail, workflow forms, reviews, events, ballots and agent access. Rerun affected journeys after fixes and record remaining device gaps.
 
 ## Attendance in minutes
 
@@ -342,8 +342,32 @@ The [browser commands](../README.md#check-the-browser-experience) target the sha
 - Account search, global search, the space filter, workflow states, the matrix and conditional disposition questions kept the measured controls within one CSS pixel at desktop and phone widths. The first account chooser revision failed on empty results by 50 pixels. The message now occupies the existing result area. Create, account switching, arrow keys, Enter, Escape and focus return have browser checks.
 - The FHIR-I tree test retained access to all 381 matching pages. The worst input sample at 390 pixels with fourfold CPU throttling fell from 422 ms to 91 ms on the integrated run. Enter to a second animation frame in the issue preview took 148 ms at 390 pixels and 169 ms at 320 pixels with the same throttle. These are single samples. Long Markdown renders once selection settles and can still occupy the main thread.
 - Reader and editor checks at 320, 390 and 1366 pixels covered six imported grids, a crowded toolbar, comment placement and ordinary selection on touch, source fidelity and a simulated incoming draft revision. The proportions check found no stretched avatars in the measured tables, discussions and page threads. A separate journey uses two real browser contexts to exercise cursors, presence, disconnect and publish.
-- Code samples wrap at narrow widths, links in prose have underlines and comment controls expose their visible counts in their accessible names. The integrated run covered 13 routes at 320 light, 390 dark and 1366 in both themes. All 52 views passed the selected axe WCAG rules, document width and browser exception checks. TypeScript and all 581 tests in 86 files passed. Physical Android selection menus, device keyboards and screen reader usability remain unverified.
+- Code samples wrap at narrow widths, links in prose have underlines and comment controls expose their visible counts in their accessible names. The integrated run covered 13 routes at 320 light, 390 dark and 1366 in both themes. All 52 views passed the selected axe WCAG rules, document width and browser exception checks. TypeScript and all 590 tests in 87 files passed. Physical Android selection menus, device keyboards and screen reader usability remain unverified.
 
 ### Refresh boundaries
 
 The synthetic Confluence refresh test exercises a publication racing the importer. An outdated write receives a 412. A rerun preserves both local publications and the existing draft, updates the unaffected page and produces no writes on a duplicate replay. A draft first opened after the importer checks for drafts can still race a refresh. Stop the proxy before refreshing as described in the [setup instructions](../README.md#reload-data).
+
+### Clean rebuild and history
+
+A fresh rehearsal rebuild ran in 27m07s. The report reached `verified` with matching input fingerprints. A previous command session ended during bulk replay, before forward references were restored. We discarded the incomplete rehearsal and started again from empty volumes. Use the [hard reset instructions](../README.md#reload-data) if this happens.
+
+| Evidence | Result |
+| --- | --- |
+| Task identity and status | 55,308 of 55,308 expected. FHIR 53,269, HTA 166, UP 786, PSS 1,087. |
+| Independent replay comparison | All 55,308 creations, 103,691 comment timestamps and 134,380 status changes matched. The comparison used 103 supplementary source move records. |
+| Relationships and field events | 715 PSS children under 139 parents, 9,538 meeting field changes and 44,719 ballot link changes across 15,085 issues. |
+| Pages and hierarchy | 8,048 of 8,048 expected pages across seven spaces, 28 templates, 1,360 imported page comments and 26 original track associations. |
+| Conversion grades | 839 exact, 5,537 approximate, 1,672 lossy and zero dropped pages. Of 537 Jira query tables, 137 converted exactly, 39 approximately and 361 could not be translated. |
+
+These are importer grades. A matching page count cannot guarantee equivalent rendering or complete historical content. The source snapshots lack full page revision history, attachment bytes and individual ballot records. Identity switching and simulated voting serve the local demonstration. Official authority and privacy policies still need independent validation before real use.
+
+Run history comparison separately from browser writes. A concurrent comment changed offset boundaries and the scan rejected a duplicate resource. Repeating the scan on the idle store produced a complete match.
+
+### Repeated browser sessions
+
+The first pass exposed two bad assumptions in the checks. A clean seed uses a different reviewer from a manually edited demo, and fresh replay writes meeting fields at creation. The thread test verifies both identities before posting. The history test looks for mirror attribution only on a separate backfill and checks the source author in both cases.
+
+Running the suite again exposed a product defect. The same person had accumulated 40 active subscriptions even after tabs closed. HTTP 429 then prevented the next editor from receiving peer updates. The browser now reconciles overlapping requests and retires stale responses. The proxy reclaims disconnected, explicitly tagged tab subscriptions after a 90-second grace period. Other clients keep their requested lifetimes. The per-account limit remains 40.
+
+In the two-tab Chromium check the server reclaimed the two disconnected IDs after 92 seconds. Both IDs on the connected tab survived. Navigating away released the remaining IDs without waiting for expiry.
