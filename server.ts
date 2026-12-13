@@ -2381,7 +2381,7 @@ const shellRoutes = shell ? Object.fromEntries(Object.entries(shell.routes).map(
 
 const server = Bun.serve({
   port: PORT,
-  ...(process.env.STOKE_DEMO === "1" && { hostname: "127.0.0.1" }),
+  ...(process.env.STOKE_DEMO === "1" && { hostname: process.env.STOKE_DEMO_BIND || "127.0.0.1" }),
   development: DEV,
   routes: {
     ...shellRoutes,
