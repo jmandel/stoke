@@ -219,6 +219,37 @@ export function affects(d: Dep, w: CacheWrite): boolean {
   return [w.before, w.after].some((r) => r != null && d.match!(r, w.id));
 }
 
+/**
+ * What a committed transaction wrote, for the read cache: each entry's type and id (from HAPI's
+ * answer), the resource before (the version the rules checked, including a comment's Task index update) and
+ * after, with urn:uuid references resolved to what HAPI created. An update or delete the proxy
+ * added itself (Provenance cleanup, a form request closed) has no known before: its type is
+ * invalidated whole, as is any write still holding an unresolved urn:uuid reference.
+ */
+export function cacheWrites(tx: any, res: any, checked: { type: string; id?: string; current?: any }[]): CacheWrite[] {
+  const created = new Map<string, string>();
+  (tx.entry || []).forEach((e: any, k: number) => {
+    const loc = /([A-Z][A-Za-z]+\/[^/]+)\/_history\//.exec(res?.entry?.[k]?.response?.location ?? "")?.[1];
+    if (e.fullUrl && loc) created.set(e.fullUrl, loc);
+  });
+  const before = new Map(checked.filter((w) => w.id && w.current).map((w) => [`${w.type}/${w.id}`, w.current]));
+  return (tx.entry || []).map((e: any, k: number) => {
+    const method = e.request?.method;
+    const url = String(e.request?.url ?? "");
+    const type = url.split(/[/?]/)[0];
+    const id = /([A-Z][A-Za-z]+)\/([^/]+)\/_history\//.exec(res?.entry?.[k]?.response?.location ?? "")?.[2] ?? url.split("/")[1];
+    let after = method === "DELETE" ? undefined : res.entry?.[k]?.resource ?? e.resource ?? {};
+    let unresolved = false;
+    // Only a transaction that creates something has urn:uuid references to resolve (a co-edit save, a
+    // PUT of a whole page, has none: no need to serialise it again here).
+    if (after && created.size && /urn:uuid:/.test(JSON.stringify(after))) {
+      after = JSON.parse(JSON.stringify(after).replace(/urn:uuid:[0-9a-f-]{36}/g, (u) => { const r = created.get(u); if (!r) unresolved = true; return r ?? u; }));
+    }
+    const prev = before.get(`${type}/${id}`);
+    return { type, id, before: prev, after, unknownBefore: unresolved || (method !== "POST" && !prev) };
+  });
+}
+
 export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttlMs?: number; warm?: boolean } = {}) {
   const warmOn = opts.warm ?? true;
   const maxBytes = opts.maxBytes ?? 64 * 2 ** 20, maxEntryBytes = opts.maxEntryBytes ?? 2 * 2 ** 20, ttl = opts.ttlMs ?? 5 * 60_000;

@@ -30,7 +30,7 @@ import { LINEAGE_RE } from "./src/live/doc";
 import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "./src/patch";
 import {scanAll} from "./src/scan";
 import { taskSearchWithTotal } from "./src/readCacheTotals";
-import { depsOf, readCache, type CacheWrite } from "./src/readCache";
+import { cacheWrites, depsOf, readCache, type CacheWrite } from "./src/readCache";
 import { localPath } from "./src/localPath";
 import { MAX_IMAGE_BODY } from "./src/binary/model";
 import { type BodyLease, type UploadAdmission, binaryProxy, bodyBudget, readLimited, uploadLimits, uploadLimitsFromEnv } from "./src/binary/server";
@@ -307,7 +307,7 @@ interface Write {
 /** A write the proxy adds to the caller's transaction (closing a form request, creating an issue, a tracker's counter: `counter` = its id). */
 interface Extra { resource?: any; request: { ifNoneMatch?: string; method: "POST" | "PUT" | "DELETE"; url: string; ifMatch?: string; ifNoneExist?: string }; fullUrl?: string; activity: "CREATE" | "UPDATE" | "DELETE"; counter?: string;
   /** Only the proxy's index stamps (issue-involved): no "via agent" mark changes, no new narrative. */
-  indexOnly?: boolean }
+  indexOnly?: Write }
 class Denied extends Error { constructor(public status: number, message: string, public code = "forbidden", public path?: string) { super(message); } }
 
 const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
@@ -1198,9 +1198,12 @@ async function involveInIssue(c: any, all: Write[], extra: Extra[]) {
   const queued = extra.find((x) => x.request.method === "PUT" && x.request.url === `Task/${id}` && x.resource);
   if (queued) { addInvolved(queued.resource, people); return; }
   const t = await readCached(`Task/${id}`, true);
-  if (!t || !addInvolved(t, people)) return;
+  if (!t) return;
+  // addInvolved assigns a new extension array. Preserve the previous Task for
+  // cache invalidation, including its previous set of participants.
   const { meta, ...rest } = t;
-  extra.push({ resource: rest, request: { method: "PUT", url: `Task/${id}`, ifMatch: `W/"${meta.versionId}"` }, activity: "UPDATE", indexOnly: true });
+  if (!addInvolved(rest, people)) return;
+  extra.push({ resource: rest, request: { method: "PUT", url: `Task/${id}`, ifMatch: `W/"${meta.versionId}"` }, activity: "UPDATE", indexOnly: { type: "Task", method: "PUT", id, current: t } });
 }
 
 /** Check the writes and turn them into one transaction Bundle, with a Provenance for each create or update. */
@@ -1245,7 +1248,8 @@ async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
     entry.splice(writes.length + extra.indexOf(x), 0, { ...(x.fullUrl ? { fullUrl: x.fullUrl } : {}), ...(x.resource ? { resource: x.resource } : {}), request: x.request });
     if (x.activity !== "DELETE") entry.push({ resource: provenance(x.fullUrl ?? x.request.url, x.activity, p), request: { method: "POST", url: "Provenance" } });
   }
-  return { tx: { resourceType: "Bundle", type: "transaction", entry }, checked: writes, bumpsCounter: extra.some((x) => x.counter || x.indexOnly) };
+  const checked = writes.concat(extra.flatMap((x) => x.indexOnly ? [x.indexOnly] : []));
+  return { tx: { resourceType: "Bundle", type: "transaction", entry }, checked, bumpsCounter: extra.some((x) => x.counter || x.indexOnly) };
 }
 
 /**
@@ -1386,37 +1390,6 @@ function updateViews(changes:CacheWrite[]){
     else readCached("Composition/"+id,true).then(r=>{if(r)outline.committed([r],[])},()=>{});
   }
   if(written.length||deleted.length)outline.committed(written,deleted);
-}
-
-/**
- * What a committed transaction wrote, for the read cache: each entry's type and id (from HAPI's
- * answer), the resource before (the version the rules checked, for the caller's own writes) and
- * after, with urn:uuid references resolved to what HAPI created. An update or delete the proxy
- * added itself (Provenance cleanup, a form request closed) has no known before: its type is
- * invalidated whole, as is any write still holding an unresolved urn:uuid reference.
- */
-function cacheWrites(tx: any, res: any, checked: Write[]) {
-  const created = new Map<string, string>();
-  (tx.entry || []).forEach((e: any, k: number) => {
-    const loc = /([A-Z][A-Za-z]+\/[^/]+)\/_history\//.exec(res?.entry?.[k]?.response?.location ?? "")?.[1];
-    if (e.fullUrl && loc) created.set(e.fullUrl, loc);
-  });
-  const before = new Map(checked.filter((w) => w.id && w.current).map((w) => [`${w.type}/${w.id}`, w.current]));
-  return (tx.entry || []).map((e: any, k: number) => {
-    const method = e.request?.method;
-    const url = String(e.request?.url ?? "");
-    const type = url.split(/[/?]/)[0];
-    const id = /([A-Z][A-Za-z]+)\/([^/]+)\/_history\//.exec(res?.entry?.[k]?.response?.location ?? "")?.[2] ?? url.split("/")[1];
-    let after = method === "DELETE" ? undefined : res.entry?.[k]?.resource ?? e.resource ?? {};
-    let unresolved = false;
-    // Only a transaction that creates something has urn:uuid references to resolve (a co-edit save, a
-    // PUT of a whole page, has none: no need to serialise it again here).
-    if (after && created.size && /urn:uuid:/.test(JSON.stringify(after))) {
-      after = JSON.parse(JSON.stringify(after).replace(/urn:uuid:[0-9a-f-]{36}/g, (u) => { const r = created.get(u); if (!r) unresolved = true; return r ?? u; }));
-    }
-    const prev = before.get(`${type}/${id}`);
-    return { type, id, before: prev, after, unknownBefore: unresolved || (method !== "POST" && !prev) };
-  });
 }
 
 /**

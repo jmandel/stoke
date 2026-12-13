@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { affects, depsOf, readCache, type Cached, type CacheWrite, type Dep } from "./readCache";
-import { EXT } from "./model";
+import { affects, cacheWrites, depsOf, readCache, type Cached, type CacheWrite, type Dep } from "./readCache";
+import { EXT, addInvolved } from "./model";
 
 const ok = (body: string): Cached => ({ status: 200, headers: [["content-type", "application/fhir+json"]], body });
 /** A loader that counts calls and answers with the current "server" value. */
@@ -370,4 +370,26 @@ describe("membership inference boundaries", () => {
     expect(hit(path,{...edit,after:{...task,owner:{reference:"Practitioner/p2"},extension:[]}})).toBe(false);
     expect(hit(path,{...edit,after:{...task,code:{coding:[{system:"other",code:"task"}]}}})).toBe(true);
   });
+});
+
+test("a comment's conditional Task update keeps status totals and changes participant totals", async () => {
+  const cache = readCache({ warm: false });
+  const current = task("FHIR", { id: "t1", meta: { versionId: "3" } });
+  const { meta, ...rest } = current;
+  addInvolved(rest, ["p1"]);
+  addInvolved(rest, ["p2"]);
+  const paths = ["Task?status=requested&_summary=count", "Task?involves=Practitioner/p2&_summary=count",
+    "Task?status=requested&_count=20", "Task?space=Group/g-other&_count=20"];
+  for (const path of paths) cache.put(path, deps(path), ok("cached"));
+  const tx = { entry: [
+    { request: {method:"POST",url:"Communication"}, resource: {resourceType:"Communication"} },
+    { request: {method:"PUT",url:"Task/t1",ifMatch:'W/"3"'}, resource: rest },
+  ] };
+  const res = { entry: [{response:{location:"Communication/c1/_history/1"}},{response:{location:"Task/t1/_history/4"}}] };
+  const changes = cacheWrites(tx,res,[{type:"Task",id:"t1",current}]);
+  cache.wroteResources(changes);
+  expect(paths.map(path=>!!cache.peek(path))).toEqual([true,false,false,true]);
+  const unknown = cacheWrites(tx,res,[]);
+  cache.wroteResources(unknown);
+  expect(cache.stats().entries).toBe(0);
 });
