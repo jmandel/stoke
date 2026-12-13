@@ -36,7 +36,7 @@ async function run() {
         for (let attempt = 0; attempt < 5; attempt++) {
           await pause(Math.max(0, 1000 + last - Date.now()));
           last = Date.now();
-          if (n === 0 && attempt === 0) {
+          if (n % 900 === 0 && attempt === 0) {
             const response = await tab.goto(url, { waitUntil: "domcontentloaded" });
             if (new URL(tab.url()).origin !== origin) throw Error("Sign-in required");
             result = { status: response.status(), text: await response.text() };

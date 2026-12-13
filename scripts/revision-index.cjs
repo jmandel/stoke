@@ -33,4 +33,16 @@ for (const { id, version_number: max, space_key } of pages) {
   }
 }
 history.exec("COMMIT");
-process.stdout.write(JSON.stringify(rows));
+// An interrupted crawl can restart in a different order. Keep previously
+// published batch offsets fixed even if new results fill an earlier gap.
+if (process.argv[5]) {
+  const previous = JSON.parse(readFileSync(process.argv[5], "utf8"));
+  const key = r => r[0] + "/" + r[1];
+  const pending = new Map(rows.map(r => [key(r),r]));
+  for (const r of previous) {
+    if (JSON.stringify(pending.get(key(r))) !== JSON.stringify(r))
+      throw Error("Existing source revision changed");
+    pending.delete(key(r));
+  }
+  process.stdout.write(JSON.stringify(previous.concat(Array.from(pending.values()))));
+} else process.stdout.write(JSON.stringify(rows));
