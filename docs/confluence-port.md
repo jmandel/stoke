@@ -369,3 +369,21 @@ In the editor, **Insert → Template link** lets an author choose the space, tem
 In the seven-space rehearsal export, 42 of 184 creation buttons named a template ID present in their own space. These yielded 28 links on 27 pages after collapsing 11 repeats and deferring three buttons to existing directory controls. The other 142 need more information. The converter records a loss for those, including blueprints without a direct match. Global labels on templates become Properties so new pages can appear in label-based lists.
 
 To upgrade an existing local seed, pass `--refresh-template-links --dry-run` with the original export arguments. Review the counts before omitting `--dry-run`. This mode only updates previously imported pages and templates. It skips open drafts, local edits and content that differs from the previous conversion. Run `node scripts/check-template-links.cjs --imported` only against the disposable rehearsal instance on port 18879. It creates pages.
+
+### Recovering inline images from a separate backup
+
+The community SQLite export contains metadata. The public porter uses a separate reviewed image index. Without one, keep the existing link fallback. Keep all files in a private directory outside the web root.
+
+```sh
+work="$HOME/hobby/.agent-scratch/stoke-images"
+mkdir -m 700 "$work"
+db="$HOME/hobby/fhir-community-search/exports/confluence/data.db"
+bun scripts/history-scope.ts "$db" "$work/public-page-ids.txt" > "$work/pages.json"
+bun scripts/stage-confluence-images.ts "$db" "$work/pages.json" "$work/inventory"
+# Copy matching backup files into $work/files under the exact keys in wanted.json
+bun scripts/stage-confluence-images.ts "$db" "$work/pages.json" "$work/checked" "$work/files"
+```
+
+Supply one numeric Confluence ID per line in public-page-ids.txt from the reviewed demo inventory. The inventory pass checks space, page version, parent chain and withheld trees. It targets same-page inline images, including draw.io PNG previews, with an unambiguous filename and supported metadata. Other attachments and cross-page references are outside this inventory. No network calls are made.
+
+Match the attachment and version in the backup to the key, for example `cf-att-56-v3` without an extension. Check the images visually for private content and metadata before copying approved entries from checked/pending-review.json into a separate reviewed.json array. The computed SHA-256 pins those local bytes. It cannot establish their original provenance. Set `STOKE_IMAGE_INDEX="$work/reviewed.json"` for the normal porter dry run and subsequent import. Inspect the import report. Each image becomes a version-specific Binary linked to its owner via securityContext. Both import paths validate the digest again at emission and batch up to five images at once. For non-public local fixtures only, the old binaries/index.json remains a fallback.

@@ -38,7 +38,7 @@ export interface ConvertContext {
   /** A Confluence user (by user key or username): the @handle to write, and the display name. */
   user?: (ref: { userKey?: string; username?: string }) => { handle?: string; name: string } | undefined;
   /** An attachment by file name (on this page unless `page` is given): where it can be read now. */
-  attachment?: (ref: { filename: string; page?: PageRef }) => { url: string; image?: boolean; size?: number } | undefined;
+  attachment?: (ref: { filename: string; inlineImage?: boolean; page?: PageRef }) => { url: string; image?: boolean; size?: number } | undefined;
   /** This page's attachments, for the `attachments` macro. */
   attachments?: () => { filename: string; url: string; size?: number }[];
   /** A Confluence space key -> the Stoke space key, if the space is imported. */
@@ -346,7 +346,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     if (url) { note("image:external", "approximate"); return `![${alt}](${attr(url, "ri:value")})`; }
     if (att) {
       const filename = attr(att, "ri:filename") ?? "image";
-      const hit = ctx.attachment?.({ filename, page: pageRefOf(child(att, "ri:page")) });
+      const hit = ctx.attachment?.({ filename, inlineImage:true, page: pageRefOf(child(att, "ri:page")) });
       if (hit?.image) { note("image", "exact"); return `![${alt || filename.replace(/\.[a-z0-9]+$/i, "")}](${hit.url})`; }
       if (hit) { note("image:link-only", "lossy", filename); return `[${escapeText(alt || filename)}](${hit.url})`; }
       note("image:missing", "lossy", filename);
@@ -736,7 +736,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
       }
       case "drawio": case "gliffy": case "inc-drawio": {
         const dn = param(m, "diagramName") ?? param(m, "name") ?? "diagram";
-        const hit = ctx.attachment?.({ filename: `${dn}.png` });
+        const hit = ctx.attachment?.({ filename: `${dn}.png`, inlineImage:true });
         if (hit?.image) { note(`macro:${name}`, "approximate", "preview image only (not editable)"); return [`![${dn}](${hit.url})`]; }
         note(`macro:${name}`, "lossy", "no preview image");
         return [`Diagram "${escapeText(dn)}": see ${pageLink({ title: ctx.title ?? "", spaceKey: ctx.spaceKey })} on Confluence`];

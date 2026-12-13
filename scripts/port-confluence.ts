@@ -1,3 +1,4 @@
+import { imageResolver } from "../src/port/pageImage";
 import { account } from "../src/port/importIdentity";
 import {publicReplacer} from "./public-text";
 // Port a Confluence export (HL7 confluence.hl7.org, REST JSON with storage-format bodies) into Stoke
@@ -48,7 +49,7 @@ import { refreshActionReports } from "../src/port/actionRefresh";
 import { archivedQuarters } from "../src/port/quarterPattern";
 import { archivedPoll } from "../src/port/polls";
 import { convertStorage, templateProperties, pageLevelGrade, portedPageMarkdown, summarizeNotes, votesFromView, shortcutsFromExport, GRADES, type Grade, type PortNote, type ConvertContext, type VoteResult } from "../src/port/confluence";
-import { sniffImage, MAX_IMAGE_BYTES } from "../src/binary/model";
+import { sniffImage } from "../src/binary/model";
 
 // ---------- arguments ----------
 const args = process.argv.slice(2);
@@ -116,7 +117,13 @@ const cSpaces: Record<string, any> = existsSync(join(EXPORT, "spaces.json")) ? l
 const cUsers = new Map<string, any>(readDir("users").map((f) => { const u = load(`users/${f}`); return [u.userKey ?? f.replace(/\.json$/, ""), u]; }));
 const cComments = new Map<string, any[]>(readDir("comments").filter((f) => !restrictedIds.has(f.replace(/\.json$/, ""))).map((f) => [f.replace(/\.json$/, ""), load(`comments/${f}`)]));
 const cTemplates: { space: string; t: any }[] = readDir("templates").flatMap((f) => (load(`templates/${f}`) as any[]).map((t) => ({ space: f.replace(/\.json$/, ""), t })));
-const binIndex: any[] = existsSync(join(EXPORT, "binaries/index.json")) ? load("binaries/index.json") : [];
+const reviewedIndex = process.env.STOKE_IMAGE_INDEX;
+const imageFiles = imageResolver(
+  reviewedIndex ? JSON.parse(readFileSync(reviewedIndex, "utf8"))
+    : process.env.STOKE_SPACES !== "public" && existsSync(join(EXPORT, "binaries/index.json"))
+      ? load("binaries/index.json") : [],
+  !!reviewedIndex
+);
 const votes = new Map<string, Map<string, VoteResult>>(
   (existsSync(join(EXPORT, "views")) ? readdirSync(join(EXPORT, "views")).filter((f) => f.endsWith(".html")) : [])
     .map((f) => [f.replace(/\.html$/, ""), votesFromView(readFileSync(join(EXPORT, "views", f), "utf8"))]));
@@ -274,12 +281,8 @@ for (const p of cPages) titleCount.set(p.title, (titleCount.get(p.title) ?? 0) +
 /** Does [[Title]] written on page `from` reach page `to`? (Titles resolve in the page's own space first, then anywhere.) */
 const reaches = (to: any, from: any) => (to.space.key === from.space.key ? !duplicateTitles.has(`${to.space.key}|${to.title}`) : titleCount.get(to.title) === 1);
 const homeIds = new Set(Object.values(cSpaces).map((s: any) => s?.homepage?.id).filter(Boolean));
-const binaries = new Map<string, any>(); // `${pageId}|${filename}` -> index entry
-for (const b of binIndex) if (b.file) binaries.set(`${b.page}|${b.name}`, b);
 const attachmentsOf = (p: any): any[] => p.children?.attachment?.results ?? [];
 const downloadUrl = (a: any) => `${CONFLUENCE}${(a._links?.download ?? "").replace(/\?.*$/, "")}`;
-const binaryId = (attId: string) => `cf-att-${attId}`;
-const imageTypeOf = (b: any): string | undefined => { try { return sniffImage(new Uint8Array(readFileSync(b.file).subarray(0, 32))); } catch { return undefined; } };
 
 // ---------- Jira: mirrored trackers (scripts/mirror-jira.ts) ----------
 // A Jira key in a page is a live reference when its issue is mirrored; a JQL table is an issues list
@@ -322,8 +325,8 @@ function contextFor(p: any, template = false): ConvertContext {
       const owner = a.page ? byTitle.get(`${a.page.spaceKey ?? p.space.key}|${a.page.title}`) : p;
       if (!owner) return undefined;
       const att = attachmentsOf(owner).find((x) => x.title === a.filename);
-      const bin = binaries.get(`${owner.id}|${a.filename}`);
-      if (bin && att && imageTypeOf(bin) && bin.size <= MAX_IMAGE_BYTES) return { url: `/fhir/Binary/${binaryId(att.id)}`, image: true, size: bin.size };
+      const image = imageFiles.resolve(String(owner.id), att);
+      if (image) return image;
       if (att) return { url: downloadUrl(att), image: false, size: att.extensions?.fileSize };
       return undefined;
     },
@@ -456,16 +459,8 @@ for (const [pageId, list] of cComments) {
 
 markerDB?.close();
 // ---------- images ----------
-const bins: any[] = [];
-const usedBinary = new Set(compositions.flatMap((c) => [...JSON.stringify(c).matchAll(/\/fhir\/Binary\/(cf-att-\d+)/g)].map((m) => m[1])));
-for (const p of cPages) for (const a of attachmentsOf(p)) {
-  const id = binaryId(a.id);
-  if (!usedBinary.has(id)) continue;
-  const b = binaries.get(`${p.id}|${a.title}`);
-  const type = b && imageTypeOf(b);
-  if (!b || !type) continue;
-  bins.push({ resourceType: "Binary", id, contentType: type, securityContext: { reference: `Composition/cf-${p.id}` }, data: readFileSync(b.file).toString("base64") });
-}
+const usedBinary = new Set(compositions.flatMap((c) => [...JSON.stringify(c).matchAll(/\/fhir\/Binary\/(cf-att-(?:att)?\d+(?:-v\d+)?)/g)].map((m) => m[1])));
+let imageCount = 0;
 
 // ---------- stamping (as the proxy would) ----------
 const accounts = [...existingPeople, ...people.values()];
@@ -679,7 +674,15 @@ if (!DRY && deferred.length) {
   // Second pass: every page now exists, so the full links can be stored.
   await write(await plan(deferred));
 }
-await write(await plan([...bins, ...avatarBins]), 10);
+// Hold at most one small image transaction in memory, even for multi-GB exports.
+const batchImages: any[] = [];
+for (const image of imageFiles.resources(usedBinary)) {
+  imageCount++;
+  batchImages.push(image);
+  if (batchImages.length === 5) await write(await plan(batchImages.splice(0)));
+}
+await write(await plan(batchImages));
+await write(await plan(avatarBins), 10);
 }
 // Parents precede replies even when a transaction boundary splits a discussion.
 await write(await plan(comms.filter(c=>!c.inResponseTo)));
@@ -697,7 +700,7 @@ for (const r of reports) for (const n of r.notes) {
 const gradeShare = Object.fromEntries(GRADES.map((g) => [g, reports.filter((r) => r.grade === g).length]));
 const report = {
   imported: IMPORTED, base: BASE, dryRun: DRY, commentsOnly:COMMENTS_ONLY, markers, seconds: Math.round((Date.now() - t0) / 1000),
-  pages: reports.length, templates: templateReports.length, comments: comms.length, images: bins.length, people: people.size,
+  pages: reports.length, templates: templateReports.length, comments: comms.length, images: imageCount, people: people.size,
   reusedPeople: [...personIdByKey.values()].filter((p) => !p.id.startsWith("cf-")).map((p) => p.id),
   spaces: Object.fromEntries([...stokeKey]),
   pageGrades: gradeShare,
@@ -724,7 +727,7 @@ const report = {
 if (REPORT) writeFileSync(REPORT, JSON.stringify(report, null, 1));
 console.log(`Confluence port (${DRY ? "dry run, nothing written" : "written"}) into ${BASE}, import date ${IMPORTED}:
   spaces ${groups.length} (${[...stokeKey].map(([a, b]) => (a === b ? a : `${a}->${b}`)).join(", ")}), people ${people.size} new + ${report.reusedPeople.length} existing reused
-  pages ${reports.length} (exact ${gradeShare.exact}, approximate ${gradeShare.approximate}, lossy ${gradeShare.lossy}), templates ${templateReports.length}, images ${bins.length}, comments ${comms.length}
+  pages ${reports.length} (exact ${gradeShare.exact}, approximate ${gradeShare.approximate}, lossy ${gradeShare.lossy}), templates ${templateReports.length}, images ${imageCount}, comments ${comms.length}
   writes (created/updated/unchanged/kept): ${Object.entries(tally).map(([k, v]) => `${k} ${v.created}/${v.updated}/${v.unchanged}/${v.kept}`).join(", ")}
   ${kept.length ? `kept as edited in Stoke (--overwrite-edits to replace): ${kept.join(", ")}` : "nothing edited in Stoke since the last port"}
   live issue blocks: ${issueBlocks.parsed}/${issueBlocks.expected} parsed, ${issueBlocks.withinLimit} within the per-page display limit

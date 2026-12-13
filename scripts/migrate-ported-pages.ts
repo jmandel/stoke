@@ -1,3 +1,4 @@
+import { imageResolver } from "../src/port/pageImage";
 // One-off for a server that already holds a Confluence port (stoke-port), when the port itself cannot
 // re-run: scripts/port-confluence.ts refuses an export without read-restriction data (docs/confluence-port.md
 // §7 item 8), and the Dec 12 export has none. This re-converts ONLY the pages already on the server,
@@ -26,7 +27,7 @@ import { CAT_EXT_GROUP, importSourceOf } from "../src/connectathon/model";
 import { isTemplate, referencesOf, stampPage } from "../src/blocks/stamp";
 import { convertStorage, portedPageMarkdown, votesFromView, type ConvertContext, type VoteResult } from "../src/port/confluence";
 import { jqlColumns, translateJql } from "../src/port/jql";
-import { MAX_IMAGE_BYTES, sniffImage } from "../src/binary/model";
+
 import { loadServerLinks, serverResolver } from "../src/port/serverLinks";
 import { LinkTally, rewriteMarkdownLinks } from "../src/port/links";
 
@@ -70,8 +71,13 @@ const load = (p: string) => JSON.parse(readFileSync(join(EXPORT, p), "utf8"));
 const exported: any[] = readDir("pages").map((f) => load(`pages/${f}`));
 const byId = new Map(exported.map((p) => [p.id, p]));
 const cUsers = new Map<string, any>(readDir("users").map((f) => { const u = load(`users/${f}`); return [u.userKey ?? f.replace(/\.json$/, ""), u]; }));
-const binIndex: any[] = existsSync(join(EXPORT, "binaries/index.json")) ? load("binaries/index.json") : [];
-const binaries = new Map<string, any>(binIndex.filter((b) => b.file).map((b) => [`${b.page}|${b.name}`, b]));
+const reviewedIndex = process.env.STOKE_IMAGE_INDEX;
+const imageFiles = imageResolver(
+  reviewedIndex ? JSON.parse(readFileSync(reviewedIndex, "utf8"))
+    : process.env.STOKE_SPACES !== "public" && existsSync(join(EXPORT, "binaries/index.json"))
+      ? load("binaries/index.json") : [],
+  !!reviewedIndex
+);
 const votes = new Map<string, Map<string, VoteResult>>((existsSync(join(EXPORT, "views")) ? readdirSync(join(EXPORT, "views")).filter((f) => f.endsWith(".html")) : [])
   .map((f) => [f.replace(/\.html$/, ""), votesFromView(readFileSync(join(EXPORT, "views", f), "utf8"))]));
 // Read restrictions, as the port reads them: undefined when the export does not say.
@@ -125,8 +131,6 @@ console.log(`export: ${exported.length} pages (${unknownRestriction} without rea
 
 // Images: a page may show one the server lacks (written like the port does: Binary cf-att-<id>, its page as securityContext).
 const attachmentsOf = (p: any): any[] => p.children?.attachment?.results ?? [];
-const imageType = (b: any) => { try { return sniffImage(new Uint8Array(readFileSync(b.file).subarray(0, 32))); } catch { return undefined; } };
-const neededImages = new Map<string, any>();
 
 function contextFor(p: any): ConvertContext {
   const links = serverResolver(serverLinks, serverLinks.groupOf.get(String(p.space?.key).toUpperCase()));
@@ -150,9 +154,8 @@ function contextFor(p: any): ConvertContext {
       const owner = a.page ? byTitle.get(`${a.page.spaceKey ?? p.space.key}|${a.page.title}`) : p;
       if (!owner) return undefined;
       const att = attachmentsOf(owner).find((x) => x.title === a.filename);
-      const bin = binaries.get(`${owner.id}|${a.filename}`);
-      const type = bin && att ? imageType(bin) : undefined;
-      if (bin && att && type && bin.size <= MAX_IMAGE_BYTES) { neededImages.set(`cf-att-${att.id}`, { bin, type, page: owner.id }); return { url: `/fhir/Binary/cf-att-${att.id}`, image: true, size: bin.size }; }
+      const image = imageFiles.resolve(String(owner.id), att);
+      if (image) return image;
       if (att) return { url: `${CONFLUENCE}${(att._links?.download ?? "").replace(/\?.*$/, "")}`, image: false, size: att.extensions?.fileSize };
       return undefined;
     },
@@ -215,11 +218,11 @@ for (const p of ported) {
   tally.updated++;
   writes.push({ next, cur });
 }
-const images: any[] = [];
-for (const [id, x] of neededImages) if (!(await exists(`Binary/${id}?_elements=id`))) images.push({ resourceType: "Binary", id, contentType: x.type, securityContext: { reference: `Composition/cf-${x.page}` }, data: readFileSync(x.bin.file).toString("base64") });
+const images = new Set<string>();
+for (const image of imageFiles.resources()) if (!(await exists("Binary/"+image.id+"?_elements=id"))) images.add(image.id);
 console.log(linkTally.summary(40));
 if (args.includes("--links-out")) writeFileSync(args[args.indexOf("--links-out") + 1], JSON.stringify(linkTally.unresolved, null, 1)); // every legacy link not rewritten, for checking converter gaps
-console.log(`pages: ${tally.updated} ${DRY ? "would be updated" : "updated"}, ${tally.unchanged} unchanged, ${tally.kept.length} kept (published in Stoke or an open draft${tally.kept.length ? `: ${tally.kept.slice(0, 20).join(", ")}${tally.kept.length > 20 ? ", …" : ""}` : ""}), ${tally.restricted} skipped as read-restricted; images the server lacks: ${images.length}`);
+console.log(`pages: ${tally.updated} ${DRY ? "would be updated" : "updated"}, ${tally.unchanged} unchanged, ${tally.kept.length} kept (published in Stoke or an open draft${tally.kept.length ? `: ${tally.kept.slice(0, 20).join(", ")}${tally.kept.length > 20 ? ", …" : ""}` : ""}), ${tally.restricted} skipped as read-restricted; images the server lacks: ${images.size}`);
 
 // ---------- write ----------
 const provenance = (refs: string[]) => ({
@@ -232,7 +235,15 @@ const provenance = (refs: string[]) => ({
   }, request: { method: "POST", url: "Provenance" },
 });
 if (!DRY) {
-  for (let i = 0; i < images.length; i += 10) await fhir("POST", "", { resourceType: "Bundle", type: "transaction", entry: images.slice(i, i + 10).map((r) => ({ resource: r, request: { method: "PUT", url: `Binary/${r.id}` } })) });
+  const batch: any[] = [];
+  async function flushImages() {
+    if (batch.length) await fhir("POST", "", { resourceType: "Bundle", type: "transaction", entry: batch.splice(0).map((r) => ({ resource: r, request: { method: "PUT", url: "Binary/"+r.id } })) });
+  }
+  for (const image of imageFiles.resources(images)) {
+    batch.push(image);
+    if (batch.length === 5) await flushImages();
+  }
+  await flushImages();
   for (let i = 0; i < writes.length; i += 50) {
     const chunk = writes.slice(i, i + 50);
     await fhir("POST", "", { resourceType: "Bundle", type: "transaction", entry: [
