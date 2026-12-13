@@ -1,3 +1,4 @@
+import {rosterGuide} from "../wiki/membership";
 import {quarterGuide} from "../wiki/quarters";
 // /llms.txt and /llms-full.txt: what an LLM agent needs to read and write Stoke.
 // Generated at request time from the code and the server's own data wherever possible, so the
@@ -273,6 +274,9 @@ Imported Confluence polls: a voting sheet on Composition/cf-<number> has its ori
 
 
 ${quarterGuide}
+
+${rosterGuide}
+
 
 Single roll attendance: read the shared draft, then follow its section.entry references to QuestionnaireResponse/roll-… . GET ${f}/Questionnaire/stoke-attendance-v1 for the schema. Edit the in-progress response directly with PUT and its own If-Match, keeping subject, status and questionnaire. Each participant group has name, role, mark and optional detail (time or notes). Copy coding systems from the form. Confirm ambiguous identities. Preserve manual notes and roles. Arrival is evidence of presence only. Never infer a voting right or quorum from attendance. On conflict re-read the draft and response and reconcile before retrying. Stoke updates the visible draft in the same transaction. Published minutes reference immutable completed responses.
 

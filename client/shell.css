@@ -78,7 +78,7 @@
 .tabs [aria-selected=true]{border-bottom-color:var(--accent);color:var(--accent)}
 @media(max-width:1080px){
  .masthead{padding:0 12px;gap:8px}.masthead nav a{padding:0 9px}.wordmark{margin-right:4px}
- .person-trigger>span:not(.avatar),.find-trigger kbd,.demo{display:none}
+ .person-trigger>span:not(.avatar),.find-trigger kbd{display:none}
  .hub-split{grid-template-columns:minmax(0,1fr)}
 }
 @media(max-width:840px){
@@ -88,7 +88,7 @@
  .palette .space-context{height:50dvh;padding:0}
 }
 @media(max-width:580px){
- .masthead{gap:6px}.find-trigger span,.create-trigger span,.utilities>a{display:none}
+ .masthead{gap:6px}.demo{padding:2px 4px;letter-spacing:0}.find-trigger span,.create-trigger span,.utilities>a{display:none}
  .find-trigger{flex:none;padding:7px;background:none;border:none}
  .wordmark{font-size:20px}.wordmark img{width:26px;height:26px}
  .masthead .create-trigger{padding:0;width:33px}.utilities{margin:0}
@@ -165,3 +165,30 @@ nav.tabs a[aria-current=page]{color:var(--accent);border-bottom-color:var(--acce
 .request-scopes a{padding:8px 6px}
 }
 @media(max-width:400px){.request-scopes svg{display:none}}
+
+@media(max-width:360px){
+ .masthead{padding:0 7px;gap:4px}
+ .masthead .utilities{gap:4px}
+ .masthead .person-trigger{padding:4px}
+}
+.page-index .page-browse .find-field{flex:1 1 200px;min-width:0}
+.page-index .page-browse select{width:auto;max-width:min(240px,100%)}
+.page-index .page-jump{font-size:13px;padding:12px 0;min-height:58px}
+.index-entry{display:flex;align-items:center;gap:10px;min-width:0;border-top:1px solid var(--line)}
+.index-entry .paper-row{flex:1;min-width:0;margin:0;padding:10px 4px}
+.index-entry .paper-row small{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.index-entry .paper-row span{min-width:0}
+.page-index .heading>.flex{margin-left:auto}
+@media(max-width:580px){
+ .page-index .heading>.flex{margin-left:0}
+ .page-index .page-browse select{flex:1;min-width:0}
+ .page-index .page-browse .find-field{flex-basis:100%}
+ .page-index .paper-row time{display:none}
+}
+@media(max-width:840px){
+ .masthead .nav-trigger{width:48px;height:48px;flex:none;justify-content:center;margin-left:-10px}
+ .masthead .nav-trigger svg{width:21px;height:21px}
+}
+@media(max-width:360px){
+ .masthead .nav-trigger{margin-left:-7px}
+}

@@ -14,6 +14,7 @@ import { PIN } from "../src/preferenceModel";
 import { TRACK_EVENT, TRACK_LEAD, CAT_EXT_GROUP, CS_SPACE_KIND } from "../src/connectathon/model";
 import { CAT_EXT } from "../src/connectathon/questionnaires";
 import { EXT_FORM } from "../src/forms/model";
+import { capacityUrl,capacities } from "../src/wiki/membership";
 import { selectors } from "../src/wiki/threads";
 import { CS_WIKI, EXT_PAGE, SECTION_CODES } from "../src/wiki/model";
 import { ISSUE_FIELDS } from "../src/forms/extract";
@@ -32,6 +33,7 @@ const FHIR = process.argv[2] ?? "http://localhost:8080/fhir";
 /** The issue fields a form's answers can fill (form-creates-issue, field.target). */
 const CS_ISSUE_FIELD = `${NS}/CodeSystem/issue-field`;
 /** Connectathon: a Group member's role in the space (member-role), and what a connectathon form is (connectathon-form). */
+const CS_ROSTER = NS+"/CodeSystem/roster-capacity";
 const CS_MEMBER_ROLE = `${NS}/CodeSystem/member-role`;
 const CS_FORM_ROLE = `${NS}/CodeSystem/connectathon-form`;
 const DATE = "2026-12-11";
@@ -117,6 +119,7 @@ const codeSystems = [
     { code: "event", display: "Connectathon event", definition: "A connectathon event: its landing page is a response to the Event page form (subject = the Group); its tracks point at it with part-of-event." },
     { code: "track", display: "Connectathon track", definition: "A connectathon track: part-of-event names its event; its landing page is a response to the Track page form (subject = the Group)." },
   ]),
+  codeSystem(CS_ROSTER,"Roster capacity","Capacity during a recorded membership term.",Object.entries(capacities).map(([code,display])=>({code,display,definition:display+" during the specified term."}))),
   codeSystem(CS_MEMBER_ROLE, "Space member role", "A member's role in a space, in the member-role extension on Group.member.", [
     { code: "lead", display: "Lead", definition: "Leads the space (a connectathon track lead)." },
   ]),
@@ -200,6 +203,7 @@ const defs: ExtDef[] = [
   { url: TRACK_EVENT,title:"Track event",description:"The event page of this track, independent of its location in the tree.",context:"Composition",max:"1",type:"Reference",targets:["Composition"] },
   { url: TRACK_LEAD,title:"Track lead",description:"A lead of the Connectathon track.",context:"Composition",max:"*",type:"Reference",targets:["Practitioner"] },
   { url: CAT_EXT_GROUP.partOfEvent, title: "Part of event", description: "On a track's Group: the event (a Group with space-kind event) the track belongs to.", context: "Group", max: "1", type: "Reference", targets: ["Group"] },
+  { url: capacityUrl, title:"Roster capacity", description:"Capacity on a group meeting roster during member.period.", context:"Group.member",max:"1",type:"code",binding:CS_ROSTER },
   { url: CAT_EXT_GROUP.memberRole, title: "Member role", description: "A member's role in the space, e.g. lead for a connectathon track lead.", context: "Group.member", max: "*", type: "code", binding: CS_MEMBER_ROLE },
   { url: CAT_EXT_GROUP.organizationName, title: "Organization name", description: "The person's organization as written on the source page (a connectathon lead).", context: "Practitioner", max: "1", type: "string" },
   { url: CAT_EXT.formRole, title: "Connectathon form", description: "What this form is in the connectathon model: participation (a track's sign-up form). Responses to these forms follow per-role rules in the Stoke proxy.", context: "Questionnaire", max: "1", type: "code", binding: CS_FORM_ROLE },
@@ -625,7 +629,7 @@ resources.push(...topicResources);
 // Refresh only the definitions that depend on installed workflows. A fresh
 // install needs the search parameters before writing its first workflow.
 const workflowDefinitions = new Set([CS_ISSUE_TYPE, CS_STATE, CS_RESOLUTION, CS_TRANSITION, EXT.workflowPage, PROFILE_WORKFLOW]);
-const wikiDefinitions = new Set([attendanceQuestionnaire.url,CS_WIKI,vsOf(CS_WIKI),...Object.values(selectors),...Object.values(EXT_PAGE)]);
+const wikiDefinitions = new Set([capacityUrl,CS_ROSTER,vsOf(CS_ROSTER),attendanceQuestionnaire.url,CS_WIKI,vsOf(CS_WIKI),...Object.values(selectors),...Object.values(EXT_PAGE)]);
 const selected = wikiOnly ? resources.filter(r=>wikiDefinitions.has(r.url)) : workflowsOnly
   ? resources.filter(r => workflowDefinitions.has(r.url))
   : resources;

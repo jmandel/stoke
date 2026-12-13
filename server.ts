@@ -1,3 +1,4 @@
+import { rosterId,rosterSpace,rosterFor,termsOf } from "./src/wiki/membership";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { submittedPage, submissionError } from "./src/wiki/submission";
 // Stoke server: serves the SPA, proxies /fhir to the FHIR server, and signs
@@ -672,6 +673,24 @@ const RULES: Record<string, Rule> = {
   },
   async Group(w) {
     const r = w.resource, cur = w.current;
+    const space=rosterSpace(r)??rosterSpace(cur);
+    if(space||w.id?.startsWith("roster-")){
+      if(!space||!/^[A-Za-z0-9.-]{1,57}$/.test(space)||w.method!=="PUT"||w.id!==rosterId(space)||cur&&rosterSpace(cur)!==space)
+        throw new Denied(403,"Update the group roster in place.");
+      if(cur&&!w.ifMatch)throw new Denied(428,"Supply the roster version in If-Match.","required");
+      if(!(await readCached("Group/"+space))?.identifier?.some((i:any)=>i.system===SYS_SPACE_KEY))throw new Denied(422,"Unknown roster space.","invalid");
+      let terms;
+      try {terms=termsOf(r)}catch(e:any){throw new Denied(422,e.message,"invalid")}
+      const people=[...new Set(terms.map(t=>t.person))];
+      for(let i=0;i<people.length;i+=50){
+        const ids=people.slice(i,i+50);
+        const found=await read("Practitioner?_id="+ids.join(",")+"&_elements=id&_count=50");
+        if(ids.some(id=>!found?.entry?.some((e:any)=>e.resource?.id===id)))throw new Denied(422,"Unknown roster participant.","invalid");
+      }
+      w.resource=rosterFor(space,terms);
+      w.createOnly=!cur;
+      return;
+    }
     const same = w.method === "PUT" && cur && r.type === cur.type && groupSettings(r) === groupSettings(cur);
     if (!same) throw new Denied(403, "Spaces are read-only, apart from their members and the trackers they use");
     // The trackers it uses: existing trackers, each once.

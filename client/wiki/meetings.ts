@@ -1,3 +1,4 @@
+import type {Attendee} from "../../src/wiki/attendance";
 import { attendanceBlocks,attendanceText,nextAttendance } from "../../src/wiki/attendance";
 import { embedsOf } from "../../src/blocks/model";
 import type { Row, Tree } from "../tree";
@@ -13,6 +14,7 @@ export function seedMinutes(
   previous?: Page,
   template?: Page,
   includeOpenActions = !template,
+  expected?:Attendee[],
 ): Section[] {
   const defaults = markdownToSections(minutesText(meeting, agenda, previous));
   const open = "Open actions in this space";
@@ -28,7 +30,9 @@ export function seedMinutes(
   for(const section of sections){
     for(const block of attendanceBlocks(section.markdown).reverse()){
       const roster = !template && prior.length===1 ? prior[0].attendance : block.attendance;
-      section.markdown=section.markdown.slice(0,block.from)+attendanceText(nextAttendance(roster))+section.markdown.slice(block.to);
+      const next=nextAttendance(roster);
+      if(expected) next.people=expected;
+      section.markdown=section.markdown.slice(0,block.from)+attendanceText(next)+section.markdown.slice(block.to);
     }
   }
   if (!template) return sections;

@@ -25,7 +25,7 @@ test("a pair of FMG tables becomes a stable, immutable response and a graphical 
   expect(roll.ref).toBe("QuestionnaireResponse/" + result.response.id);
   expect(result.response.status).toBe("completed");
   expect(roll.block.attendance).toEqual(attendanceOf(result.response));
-  expect(roll.block.attendance.people.map((p) => p.mark)).toEqual([
+  expect(roll.block.attendance.people.map((p: {mark:string}) => p.mark)).toEqual([
     "present",
     "regrets",
     "unmarked",

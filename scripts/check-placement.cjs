@@ -200,7 +200,7 @@ const prepared = JSON.parse(
     assert(await editor.getByRole("button", { name: "Publish", exact: true }).isDisabled());
     assert(JSON.stringify(await api(ref(c + "-draft"))).includes("edit during archive"));
     await assert.rejects(api(ref(c) + "/$publish", "POST"), /409/);
-    await p.goto(origin + "/s/FHIRI");
+    await p.goto(origin + "/s/FHIRI/pages");
     await p.getByRole("button", { name: "Archived pages" }).click();
     await p.getByRole("link", { name: title + "C", exact: true }).click();
     await p.getByRole("link", { name: "View archived branch" }).click();

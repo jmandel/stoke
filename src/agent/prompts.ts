@@ -1,3 +1,4 @@
+import {rosterGuide} from "../wiki/membership";
 import {quarterGuide,schedulePrefix} from "../wiki/quarters";
 // Prompt builders for the agent menu (docs/agent-pivots.md, "Prompt structure"). Pure: each
 // takes the real object (the FHIR resource as read) plus where the site is and what token the
@@ -431,6 +432,7 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
     ],
     rules: [
       ...PATCH_RULES,
+      rosterGuide,
       `The space's own record (Group/${g.id}) is read-only apart from its members and the trackers it uses.`,
       ...(x.page ? PAGE_RULES : []),
       ...(cat ? ["Filling one of these forms follows the form rules: validate with $validate, show me the answers, submit only after I confirm."] : []),

@@ -1,3 +1,6 @@
+import { suggestedTitle } from "../../src/wiki/creation";
+import {useRoster,fetchRoster} from "./Membership";
+import {expectedRoll} from "../../src/wiki/membership";
 import { igIndex, igTemplate, proposalDraft } from "../../src/wiki/igProposal";
 import React, { useEffect, useState } from "react";
 import { ArrowRight, CalendarDays, File, LayoutTemplate } from "lucide-react";
@@ -25,7 +28,7 @@ export function NewPage({ query }: { query: URLSearchParams }) {
   const [choice, choose] = useState(query.has("minutes") || query.get("type") === "minutes" ? 1 : tpl ? 2 : 0);
   const tree = useTree(space?.id);
   const templates = tree?.templates || [];
-  const [title, name] = useState(query.get("series") || "");
+  const [title, name] = useState(() => query.get("series") || suggestedTitle(query.get("title") || "", dayAt(Intl.DateTimeFormat().resolvedOptions().timeZone), space));
   const [zone, setZone] = useState(() => query.get("zone") || Intl.DateTimeFormat().resolvedOptions().timeZone);
   const [day, date] = useState(() => query.get("day") || dayAt(Intl.DateTimeFormat().resolvedOptions().timeZone));
   const [nameOverride, rename] = useState("");
@@ -48,6 +51,11 @@ export function NewPage({ query }: { query: URLSearchParams }) {
   const [problem, fail] = useState("");
 
   const minutes = choice === 1;
+  const roster=useRoster(minutes?space?.id:undefined);
+  const [useTerms,includeTerms]=useState<boolean>();
+  const userName=(id:string)=>useWorkspace.getState().users.get(id)?.name||id;
+  const expected=expectedRoll(roster.data?.terms??[],day,userName);
+  const withTerms=useTerms??(!tpl&&!!roster.data?.terms.length);
   const proposal = choice === 2 && !templateMode && key === "FHIR" && tpl === igTemplate;
   const location = proposal ? igIndex : parent;
 
@@ -104,7 +112,14 @@ export function NewPage({ query }: { query: URLSearchParams }) {
         ...(source ? fromTemplate(source) : { sections: [] }),
       };
       if (proposal && source) data.sections = proposalDraft(source.sections, data.title);
-      if (meeting) data.sections = seedMinutes(meeting, topics, previous, source, carry ?? !tpl);
+      if (meeting) {
+        const fresh=await fetchRoster(space.id);
+        if(fresh.version!==roster.data?.version) {
+          useWorkspace.getState().refresh();
+          throw Error("Membership changed. Check the meeting roster and try again.");
+        }
+        data.sections=seedMinutes(meeting,topics,previous,source,carry??!tpl,withTerms?expectedRoll(fresh.terms,day,userName):undefined);
+      }
       const page = await startPage(data).catch(async (e) => {
         // A co-chair may have reserved the same series and day since the read.
         if (meeting && [403, 409, 412].includes(e.status)) {
@@ -255,6 +270,8 @@ export function NewPage({ query }: { query: URLSearchParams }) {
               Meeting date · {zone}
               <input type="date" required className="input" value={day} onChange={(e) => date(e.target.value)} />
             </label>
+            {roster.error&&<p role="alert">{roster.error}</p>}
+            {!!roster.data?.terms.length&&<label className="folio-check"><input type="checkbox" checked={withTerms} onChange={e=>includeTerms(e.target.checked)}/> Start the roll from group terms · {expected.length} on this date</label>}
             <details onToggle={(e) => setShowZones(e.currentTarget.open)}>
               <summary>Title and time zone</summary>
               <label>
@@ -335,7 +352,7 @@ export function NewPage({ query }: { query: URLSearchParams }) {
           <Link to={space ? "/s/" + space.key + "/pages" : "/"}>Cancel</Link>
           <button
             className="button primary"
-            disabled={busy || !space || !title.trim() || (minutes && (!tree || same.length > 0))}
+            disabled={busy || !space || !title.trim() || (minutes && (!tree || !roster.data || same.length > 0))}
           >
             Create draft
             <ArrowRight />

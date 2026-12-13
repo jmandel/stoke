@@ -1,3 +1,5 @@
+import { useRoster } from "../wiki/Membership";
+import { onDay,capacities,type Term } from "../../src/wiki/membership";
 import { useState, useEffect } from "react";
 import {
   canonicalOf,
@@ -89,7 +91,9 @@ function RollTable({
   cols,
   whole = false,
   switchPerson,
+  terms=[],
 }: {
+  terms?:Term[];
   data: { person: string; visits: Visits }[];
   cols: Session[];
   whole?: boolean;
@@ -97,6 +101,8 @@ function RollTable({
 }) {
   const name = useName();
   const days = Array.from(new Set(cols.map((c) => c.id.slice(0, 10))));
+  const expected = new Map(days.flatMap(day=>onDay(terms,day)).map(t=>[t.person,t.role]));
+  const rows = [...data,...Array.from(expected.keys()).filter(person=>!data.some(row=>row.person===person)).map(person=>({person,visits:{} as Visits}))];
   return (
     <div className={whole ? "wgm-scroll wgm-whole" : "wgm-scroll"}>
       <table aria-label={whole ? "Whole meeting attendance" : "Day attendance"}>
@@ -121,8 +127,8 @@ function RollTable({
           </tr>
         </thead>
         <tbody>
-          {data
-            .filter((r) => cols.some((c) => r.visits[c.id]))
+          {rows
+            .filter((r) => expected.has(r.person)||cols.some((c) => r.visits[c.id]))
             .sort((a, b) => name(a.person).localeCompare(name(b.person)))
             .map((r) => (
               <tr key={r.person}>
@@ -134,6 +140,7 @@ function RollTable({
                   ) : (
                     name(r.person)
                   )}
+                  {!whole&&expected.has(r.person)&&<small>{capacities[expected.get(r.person)!]}</small>}
                 </td>
                 {cols.map((c) => {
                   const v = r.visits[c.id];
@@ -166,6 +173,7 @@ function RollTable({
             </small>
           )),
       )}
+      {expected.size>0&&<small>Includes people with terms during {whole?"the meeting":"this day"}. A dash means unmarked.</small>}
       {!data.some((r) => cols.some((c) => r.visits[c.id])) && <p>No attendance recorded yet.</p>}
     </div>
   );
@@ -187,6 +195,7 @@ export function Week({ q, focus, initial }: { q: Questionnaire; focus: string; i
   const [search, find] = useState("");
   const users = useWorkspace((s) => s.users);
   const own = me === ownerOf(q);
+  const roster=useRoster(spaceOf(q));
   const sessions = sessionsOf(q);
   const days = Array.from(new Set(sessions.map((s) => s.id.slice(0, 10)))).sort();
   const [day, show] = useState(
@@ -235,11 +244,13 @@ export function Week({ q, focus, initial }: { q: Questionnaire; focus: string; i
                 {review ? "Hide roll" : "Show roll"}
               </button>
             </div>
+            {review&&roster.error&&<p role="alert">{roster.error}</p>}
             {review && (
               <RollTable
                 data={data}
                 cols={whole ? sessions : cols}
                 whole={whole}
+                terms={roster.data?.terms}
                 switchPerson={own ? switchPerson : undefined}
               />
             )}

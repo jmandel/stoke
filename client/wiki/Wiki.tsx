@@ -183,12 +183,12 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
         <nav>
           {space && (
             <>
-              <Link to={"/s/" + space.key}>{space.key}</Link>
+              <Link to={tree?.home?"/pages/"+tree.home.id:"/s/" + space.key} title={space.name+" home"}>{space.key}</Link>
               <ChevronRight />
-              <Link to={"/s/" + space.key + "/pages"}>{template ? "Templates" : "Pages"}</Link>
+              <Link to={"/s/" + space.key + (template?"/templates":"/pages")}>{template ? "Templates" : "Pages"}</Link>
             </>
           )}
-          {page.parent && (
+          {page.parent && page.parent!==tree?.home?.id && (
             <>
               <ChevronRight />
               <Link to={"/pages/" + page.parent}>{tree?.byId.get(page.parent)?.title || "Parent page"}</Link>

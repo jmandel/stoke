@@ -1,3 +1,4 @@
+import {rosterSpace,rosterId} from "../wiki/membership";
 import {isAttendanceResponse as isRoll} from "../wiki/attendance-fhir";
 import { draftIdOf, EXT_PAGE, isDraft, isPageResource } from "../wiki/model";
 // Agent tokens on the proxy (docs/agent-pivots.md, "Tokens"): the /auth/agent-tokens
@@ -99,7 +100,7 @@ export function agentAuth(d: Deps) {
     if (!r) return false;
     switch (type) {
       case "Task": return taskSpaceId(r) === groupId;
-      case "Group": return r.id === groupId;
+      case "Group": return r.id === groupId || (r.id===rosterId(groupId)&&rosterSpace(r)===groupId);
       case "Basic": return r.code?.coding?.some((c: any) => c.system === CS_KIND && c.code === "sprint") && r.subject?.reference === `Group/${groupId}`;
       case "Questionnaire": return spaceOf(r) === groupId;
       case "Composition": return r.subject?.reference === `Group/${groupId}`;
