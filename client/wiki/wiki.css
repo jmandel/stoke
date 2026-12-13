@@ -380,3 +380,9 @@
   .folio-studio .folio-people small:not(:last-child),.folio-studio .folio-people>span>small{display:none}
   .folio-studio .folio-ribbon .primary svg{display:none}
 }
+
+.folio-article .markdown a.create-child {display:inline-flex;align-items:center;gap:6px;min-height:34px;max-width:100%;padding:5px 10px;border:1px solid var(--strong);background:var(--paper);border-radius:6px;font:560 14px/1.4 var(--sans);text-decoration:none;overflow-wrap:anywhere}
+.folio-article .markdown a.create-child:before {content:"+";font-weight:500;font-size:19px;line-height:1}
+.folio-article .markdown a.create-child:hover {background:var(--soft);border-color:var(--accent)}
+.creation-parent {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:14px;overflow-wrap:anywhere}
+.creation-picker {max-height:160px;overflow-y:auto;margin-bottom:14px}

@@ -1,3 +1,4 @@
+import {creationFromPath} from "../src/wiki/creation";
 import React,{useMemo} from "react";
 import {marked} from "marked";
 import DOMPurify from "dompurify";
@@ -22,6 +23,7 @@ export function Markdown({text,className="",recipients}:{text:string;className?:
     }
     for(const a of result.querySelectorAll("a")){
       if(/^https?:\/\/jira.hl7.org\/browse\/[A-Z]+-\d+$/.test(a.href))a.href=a.pathname;
+      if(a.origin===location.origin && creationFromPath(a.pathname+a.search))a.classList.add("create-child");
       if(a.origin!==location.origin){a.target="_blank";a.rel="noopener noreferrer"}
     }
     if(users && recipients){

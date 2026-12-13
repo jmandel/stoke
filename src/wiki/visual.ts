@@ -1,3 +1,4 @@
+import { parseCreation } from "./creation";
 import { parseQuarterBlock } from "./quarters";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -14,7 +15,7 @@ import { splitBlocks } from "../blocks/model";
 import { GridWidget } from "./gridWidget";
 import { gridOf } from "./table";
 
-export type Picker = "motion" | "attendance" | "link" | "image" | "list" | "page" | "include" | "date" | "mention" | "table" | "issue" | "outline" | "file" | "action" | "properties";
+export type Picker = "creation" | "motion" | "attendance" | "link" | "image" | "list" | "page" | "include" | "date" | "mention" | "table" | "issue" | "outline" | "file" | "action" | "properties";
 export interface Pick { kind: Picker | "callout" | "warning" | "code" | "rule"; source?: string; from?: number; url?: string }
 export type OpenPicker = (pick: Pick) => void;
 
@@ -223,6 +224,14 @@ function project(state: EditorState, open: OpenPicker, renderWeek?:RenderWeek) {
       case "Strikethrough": mark(from, to, "wr-strike"); break;
       case "EmphasisMark": case "StrikethroughMark": case "CodeMark": hide(from, to); break;
       case "Link": {
+        if (doc.lineAt(from).from === from && doc.lineAt(to).to === to) {
+          const raw = source.slice(from, to);
+          const creation = parseCreation(raw);
+          if (creation) {
+            hide(from, to, new EditBlock({ kind: "creation", from, source:raw }, open, "Template link", creation.label), true);
+            return false;
+          }
+        }
         const url = n.node.getChild("URL");
         if (url) {
           const stop = source.lastIndexOf("](", url.from);

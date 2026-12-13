@@ -1,3 +1,5 @@
+import { CreationFields } from "./CreationFields";
+import { creationMarkdown } from "../../src/wiki/creation";
 import {QuarterInsert,insertRoll} from "./QuarterInsert";
 import {parseQuarterBlock} from "../../src/wiki/quarters";
 import type {Questionnaire} from "../../src/forms/model";
@@ -8,6 +10,7 @@ import {
   AtSign,
   CalendarDays,
   FileText,
+  FilePlus2,
   ImagePlus,
   Info,
   Link2,
@@ -47,6 +50,7 @@ const catalog: [Slot, string, LucideIcon][] = [
   ["motion", "Motion", Vote],
   ["issue", "Issue reference", Ticket],
   ["page", "Page link", FileText],
+  ["creation", "Template link", FilePlus2],
   ["link", "Web link", Link2],
   ["image", "Image", ImagePlus],
   ["mention", "Mention", AtSign],
@@ -177,6 +181,11 @@ export function Insert({
           break;
         case "date":
           result = day;
+          break;
+        case "creation":
+          result = creationMarkdown(text, {
+            space: val("space"), parent: val("parent"), template: val("template"), title: val("suggestion"),
+          });
           break;
         case "link":
           if (!/^(https?:\/\/|mailto:|\/(?![/\\]))[^ \n<>]+$/i.test(url))
@@ -429,6 +438,7 @@ export function Insert({
               <small>This records the vote in the minutes. Issue states stay unchanged.</small>
             </>
           )}
+          {slot === "creation" && <CreationFields page={page} source={point.source} />}
           {slot === "link" && (
             <>
               {field("url", "Address", "https://…", point.url)}
