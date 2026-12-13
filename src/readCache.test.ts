@@ -318,3 +318,56 @@ describe("read cache: refresh ahead", () => {
     expect(s.calls).toBe(1);
   });
 });
+
+describe("read cache: counts change only by membership", () => {
+  const ST = "https://stoke.exe.xyz/fhir/CodeSystem/workflow-state";
+  const task = (state: string, extra: any = {}) => ({ resourceType: "Task", id: "t1", status: "in-progress", businessStatus: { coding: [{ system: ST, code: state }] }, extension: [{ url: EXT.issueTracker, valueReference: { reference: "Basic/tracker-fhir" } }], ...extra });
+  const count = depsOf(`Task?tracker=Basic/tracker-fhir&business-status=${encodeURIComponent(`${ST}|triaged`)}&_summary=count`)!;
+  const list = depsOf(`Task?tracker=Basic/tracker-fhir&business-status=${encodeURIComponent(`${ST}|triaged`)}&_count=50`)!;
+  const hit = (deps: Dep[], w: CacheWrite) => deps.some((d) => affects(d, w));
+  test("an edit that keeps the issue in the state leaves the count, not the list", () => {
+    const w = { type: "Task", id: "t1", before: task("triaged"), after: task("triaged", { owner: { reference: "Practitioner/p1" } }) };
+    expect(hit(count, w)).toBe(false);
+    expect(hit(list, w)).toBe(true);
+  });
+  test("entering or leaving the state, a create and a delete change the count", () => {
+    expect(hit(count, { type: "Task", id: "t1", before: task("submitted"), after: task("triaged") })).toBe(true);
+    expect(hit(count, { type: "Task", id: "t1", before: task("triaged"), after: task("applied") })).toBe(true);
+    expect(hit(count, { type: "Task", id: "t1", after: task("triaged") })).toBe(true);
+    expect(hit(count, { type: "Task", id: "t1", before: task("triaged") })).toBe(true);
+    expect(hit(count, { type: "Task", id: "t1", unknownBefore: true, after: task("triaged") })).toBe(true);
+    expect(hit(count, { type: "Task", id: "t1", before: task("submitted"), after: task("applied") })).toBe(false);
+  });
+  test("a count with a filter the cache can't judge changes on any matching write", () => {
+    const fuzzy = depsOf(`Task?tracker=Basic/tracker-fhir&_text=bundle&_summary=count`)!;
+    expect(hit(fuzzy, { type: "Task", id: "t1", before: task("triaged"), after: task("triaged") })).toBe(true);
+  });
+  test("status:not is judged as none of its values", () => {
+    const open = depsOf(`Task?tracker=Basic/tracker-fhir&status:not=completed,cancelled&_summary=count`)!;
+    expect(hit(open, { type: "Task", id: "t1", before: task("triaged"), after: task("triaged", { owner: { reference: "Practitioner/p2" } }) })).toBe(false);
+    expect(hit(open, { type: "Task", id: "t1", before: task("triaged"), after: task("applied", { status: "completed" }) })).toBe(true);
+  });
+});
+
+describe("membership inference boundaries", () => {
+  const task = { status: "requested", priority: "routine", owner: { reference: "Practitioner/p1" },
+    code: { coding: [{system:"sys",code:"task"}] }, extension:[{url:EXT.involved,valueReference:{reference:"Practitioner/p2"}}] };
+  const edit = { type:"Task",id:"t",before:task,after:{...task,description:"edited"} };
+  test("unsupported, ambiguous or partially judged filters still invalidate counts", () => {
+    for (const filter of ["status:not:extra=closed","status:not=sys|requested","status:not=completed,","code:not=sys|task",
+      "code=sys|task|other","_text=a?b","_summary=data","owner:missing=true","_filter=priority%20eq%20routine","constructor=x"]) {
+      expect(hit("Task?priority=routine&"+filter+"&_summary=count",edit)).toBe(true);
+    }
+    expect(hit("Task?status=requested&_summary=count",{type:"Task",id:"t"})).toBe(true);
+    // Canonical URLs may be matched without judging version. Keep the broad invalidation.
+    expect(hit("QuestionnaireResponse?questionnaire=urn:form|2&_summary=count",{type:"QuestionnaireResponse",
+      before:{questionnaire:"urn:form|1"},after:{questionnaire:"urn:form|2"}})).toBe(true);
+  });
+  test("membership follows the complete set of involvement references", () => {
+    const path="Task?involves=Practitioner/p2&code=sys|task&_summary=count";
+    expect(hit(path,edit)).toBe(false);
+    expect(hit(path,{...edit,after:{...task,extension:[]}})).toBe(true);
+    expect(hit(path,{...edit,after:{...task,owner:{reference:"Practitioner/p2"},extension:[]}})).toBe(false);
+    expect(hit(path,{...edit,after:{...task,code:{coding:[{system:"other",code:"task"}]}}})).toBe(true);
+  });
+});

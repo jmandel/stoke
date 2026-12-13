@@ -43,7 +43,7 @@ export interface CacheWrite { type: string; id?: string; before?: any; after?: a
  * What an answer depends on: `"*"` (any write), or writes of `type` — all of them, those of one
  * resource (`id`), or those whose resource passes `match` before or after the write.
  */
-export type Dep = "*" | { type: string; id?: string; match?: (r: any, id: string | undefined) => boolean; why?: string };
+export type Dep = "*" | { type: string; id?: string; match?: (r: any, id: string | undefined) => boolean; why?: string; /** Only a resource entering or leaving the result matters (a count). */ membership?: boolean };
 
 interface Entry { value: Cached; bytes: number; at: number; deps: Dep[]; load?: () => Promise<Cached>; hits: number; lastHit: number; refreshing?: boolean }
 /** An answer read this often within WARM_WINDOW_MS is fetched again at once when a write drops it. */
@@ -79,8 +79,16 @@ const PARAMS: Record<string, Record<string, [Kind, Extract]>> = {
     identifier: ["token", (r) => arr(r.identifier)],
     status: ["token", (r) => arr(r.status)],
     owner: ["ref", (r) => arr(r.owner)],
+    requester: ["ref", (r) => arr(r.requester)],
     "part-of": ["ref", (r) => arr(r.partOf)],
     "link-target": ["ref", linkTargets],
+    // The workflow state (Task.businessStatus), type (Task.code), priority; involves = assignee, reporter, issue-involved.
+    "business-status": ["token", (r) => codings(arr(r.businessStatus))],
+    code: ["token", (r) => codings(arr(r.code))],
+    label: ["token", (r) => extValues(r, EXT.label).map((e: any) => e.valueCoding)],
+    resolution: ["token", (r) => codings(arr(r.statusReason))],
+    priority: ["token", (r) => arr(r.priority)],
+    involves: ["ref", (r) => [...arr(r.owner), ...arr(r.requester), ...extValues(r, EXT.involved).map((e: any) => e.valueReference)]],
   },
   Basic: {
     code: ["token", (r) => codings(arr(r.code))],
@@ -138,30 +146,41 @@ const uriMatch = (value: string, held: any[]) => held.some((h) => typeof h === "
 /**
  * A matcher for the filters of `Type?query`: true when a resource may be in the result. Every filter
  * must hold (repeated parameters too); a comma list is any of its values. Filters it can't judge are
- * left out. Undefined: no filter it can judge (any write of the type may change the answer).
+ * left out. Count reuse needs exact matching for every filter, so allow it only for Task searches.
  */
-function matcherOf(type: string, query: string): ((r: any, id: string | undefined) => boolean) | undefined {
+function matcherOf(type: string, query: string): { match?: (r: any, id: string | undefined) => boolean; complete: boolean } {
   const known = PARAMS[type] ?? {};
   const tests: ((r: any, id: string | undefined) => boolean)[] = [];
-  for (const [name, raw] of new URLSearchParams(query)) {
-    if (RESULT_PARAMS.has(name)) continue;
-    if (raw.includes("\\") || raw === "") continue; // escaped commas or an empty value: not judged (as if absent)
+  /** Every filter judged exactly (none left out). */
+  let complete = type === "Task";
+  for (const [key, raw] of new URLSearchParams(query)) {
+    if (RESULT_PARAMS.has(key)) continue;
+    if (raw.includes("\\") || raw === "") { complete = false; continue; } // escaped commas or an empty value: not judged (as if absent)
     const values = raw.split(",");
-    if (name === "_id") {
-      if (!values.every((v) => /^[A-Za-z0-9.-]{1,64}$/.test(v))) continue;
+    if (values.some((v) => !v || v !== v.trim())) { complete = false; continue; }
+    if (key === "_id") {
+      if (!values.every((v) => /^[A-Za-z0-9.-]{1,64}$/.test(v))) { complete = false; continue; }
       tests.push((_r, id) => id !== undefined && values.includes(id));
       continue;
     }
-    const p = known[name];
+    // Task.status is required and single-valued. Avoid inferring how a server treats
+    // :not when the field is missing or has multiple codings.
+    const negated = type === "Task" && key === "status:not";
+    const name = negated ? "status" : key;
+    const p = Object.hasOwn(known, name) ? known[name] : undefined;
     // A modifier (name:contains), _text, _lastUpdated, a parameter not listed: not judged. Leaving a
     // filter out only widens what may match, so the rest still decide (a resource failing them can't be in the result).
-    if (!p) continue;
+    if (!p) { complete = false; continue; }
     const [kind, extract] = p;
-    if (kind === "ref" && !values.every((v) => REF.test(v))) continue;
-    tests.push((r) => { const held = extract(r); return values.some((v) => (kind === "token" ? tokenMatch(v, held) : kind === "ref" ? refMatch(v, held) : uriMatch(v, held))); });
+    if (kind === "ref" && !values.every((v) => REF.test(v))) { complete = false; continue; }
+    if (kind === "token" && values.some((v) => v.split("|").length > 2 || v === "|" ||
+        ((name === "status" || name === "priority") && v.includes("|")))) { complete = false; continue; }
+    // Refs with versions or external base URLs, and identifiers, may depend on server-specific normalization.
+    if (name === "link-target" || name === "identifier") complete = false;
+    const any = (r: any) => { const held = extract(r); return values.some((v) => (kind === "token" ? tokenMatch(v, held) : kind === "ref" ? refMatch(v, held) : uriMatch(v, held))); };
+    tests.push(negated ? (r) => !any(r) : any);
   }
-  if (!tests.length) return;
-  return (r, id) => tests.every((t) => t(r, id));
+  return { match: tests.length ? (r, id) => tests.every((t) => t(r, id)) : undefined, complete: complete && tests.length > 0 };
 }
 
 /**
@@ -169,7 +188,7 @@ function matcherOf(type: string, query: string): ((r: any, id: string | undefine
  * not cacheable.
  */
 export function depsOf(path: string): Dep[] | undefined {
-  const [pathname, query = ""] = path.split("?");
+  const [pathname, query = ""] = path.split(/\?([\s\S]*)/, 2);
   const parts = pathname.split("/");
   const first = parts[0];
   // Not cached: Subscriptions (some held in memory), Binary (images: up to ~7 MB, served by src/binary), base operations.
@@ -182,8 +201,12 @@ export function depsOf(path: string): Dep[] | undefined {
   // One resource (Type/id, its _history or one version): only writes of that resource.
   if (parts[1] && parts[1] !== "_history" && parts[1] !== "_search") return [{ type: first, id: parts[1] }];
   if (parts.length > 1) return [{ type: first }]; // type-level _history, _search
-  const match = matcherOf(first, query);
-  return [match ? { type: first, match, why: query } : { type: first }];
+  const { match, complete } = matcherOf(first, query);
+  // A count (`_summary=count`) changes only when a resource enters or leaves the result, which needs every
+  // filter judged: an edit that keeps an issue in the same state (a comment stamping who is involved) leaves
+  // the status counts of its tracker alone.
+  const membership = complete && q.getAll("_summary").length === 1 && q.get("_summary") === "count";
+  return [match ? { type: first, match, why: query, ...(membership ? { membership: true } : {}) } : { type: first }];
 }
 
 /** Does this write (or one seen only by type, without `before`/`after`) affect an answer with this dependency? */
@@ -191,7 +214,8 @@ export function affects(d: Dep, w: CacheWrite): boolean {
   if (d === "*") return true;
   if (d.type !== w.type) return false;
   if (d.id !== undefined) return w.id === undefined || w.id === d.id;
-  if (!d.match || w.unknownBefore) return true;
+  if (!d.match || w.unknownBefore || (!w.before && !w.after)) return true;
+  if (d.membership) return Boolean(w.before != null && d.match(w.before, w.id)) !== Boolean(w.after != null && d.match(w.after, w.id));
   return [w.before, w.after].some((r) => r != null && d.match!(r, w.id));
 }
 
