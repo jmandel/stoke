@@ -1,0 +1,17 @@
+import {expect,test} from "bun:test";
+import {feedbackSets} from "./import-feedback-options";
+import {feedbackPrefill,optionSystem} from "../src/workflow/feedback";
+
+test("only explicit report context can seed the form",()=>{
+  const link=new URLSearchParams("specification=FHIR-core&raisedinversion=R5&relatedartifacts=A&relatedartifacts=B&relatedartifacts=A&resolution=accepted&status=resolved&relatedurl=javascript:alert(1)&issueType=bad");
+  expect(feedbackPrefill(link)).toEqual({specification:["FHIR-core"],raisedinversion:["R5"],relatedartifacts:["A","B"]});
+  expect(feedbackPrefill(new URLSearchParams())).toEqual({});
+});
+
+test("catalogue keeps Jira keys and inactive records without assuming version membership",()=>{
+  const spec={key:"FHIR-core",name:"Core",version:[{key:"R5",name:"R5"}],page:[{key:"FHIR-core-search",name:"Search"}],artifact:[{key:"FHIR-core-old",name:"Old",deprecated:true}]};
+  const sets=feedbackSets([spec,{...spec,key:"CDA-other"}],"2026-01-01T00:00:00Z");
+  expect(sets.map(s=>s.id)).toEqual(["jira-FHIR-core","jira-FHIR"]);
+  expect(sets[0].expansion.contains[2]).toEqual({system:optionSystem("relatedartifacts"),code:"FHIR-core-old",display:"Old",inactive:true});
+  expect(()=>feedbackSets([spec,spec],"")).toThrow();
+});

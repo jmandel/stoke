@@ -1,0 +1,47 @@
+// Import HL7's generated Jira dropdowns into the local demo. No connection
+// to Jira and no network request when somebody opens a reporting form.
+import { demoBase } from "./demo-target";
+import { NS } from "../src/model";
+import { familySet, optionSystem, type FeedbackOption } from "../src/workflow/feedback";
+
+const source="https://hl7.github.io/JIRA-Spec-Artifacts/SPECS.json";
+type Option={key:string;name:string;deprecated?:boolean};
+type Spec=Option & {version:Option[];page:Option[];artifact?:Option[]};
+const options=(field:string,rows:Option[]):FeedbackOption[]=>rows.map(r=>{
+  if (!r.key || !r.name) throw Error("Incomplete "+field+" option");
+  return {system:optionSystem(field),code:r.key,display:r.name,...(r.deprecated?{inactive:true}:{})};
+});
+export function feedbackSets(input:Spec[],timestamp:string) {
+  const specs=input.filter(r=>r.key.startsWith("FHIR-"));
+  if (!specs.length || new Set(specs.map(r=>r.key)).size!==specs.length) throw Error("Invalid FHIR specification list");
+  function set(id:string,title:string,contains:FeedbackOption[]) {
+    if(!/^[A-Za-z0-9.-]{1,64}$/.test(id)) throw Error("Invalid ValueSet id");
+    return {resourceType:"ValueSet",id,url:NS+"/ValueSet/"+id,title,status:"active",meta:{source},
+      expansion:{timestamp,total:contains.length,contains}};
+  }
+  return [...specs.map(s=>set("jira-"+s.key,s.name,[
+    ...options("raisedinversion",s.version),...options("relatedpages",s.page),...options("relatedartifacts",s.artifact??[]),
+  ])),set(familySet,"FHIR specifications",options("specification",specs))];
+}
+
+if(import.meta.main){
+  const file=process.argv[2];
+  const res=file ? undefined : await fetch(source,{redirect:"error"});
+  if(res && !res.ok) throw Error("HL7 options HTTP "+res.status);
+  const records=feedbackSets(res ? await res.json() : await Bun.file(file!).json(),new Date().toISOString());
+  let changed=0;
+  for(const r of records){
+    const url=demoBase+"/ValueSet/"+r.id;
+    const old=await fetch(url,{redirect:"error"});
+    if(!old.ok && old.status!==404)throw Error(r.id+" read "+old.status);
+    const saved=old.ok ? await old.json() : undefined;
+    if(saved && saved.url!==r.url)throw Error("Unexpected canonical at "+r.id);
+    if(saved?.title===r.title && Bun.deepEquals(saved.expansion?.contains,r.expansion.contains)) continue;
+    const result=await fetch(url,{method:"PUT",redirect:"error",headers:{
+      "content-type":"application/fhir+json",...(saved?{"if-match":'W/"'+saved.meta.versionId+'"'}:{"if-none-match":"*"})
+    },body:JSON.stringify(r)});
+    if(!result.ok) throw Error(r.id+" write "+result.status);
+    changed++;
+  }
+  console.log(records.length+" ValueSets, "+changed+" changed");
+}

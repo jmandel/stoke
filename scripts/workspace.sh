@@ -54,6 +54,7 @@ case "${1:-}" in
   up) bootstrap ;;
   stop) compose stop ;;
   check) verify ;;
+  feedback-options) bun scripts/import-feedback-options.ts "${@:2}" ;;
   seed-activity)
     export ANALYTICS_DB_CONTAINER="$project-db-1"
     flock -n "$TMPDIR/snapshot.lock" bun scripts/seed-activity.ts
@@ -113,6 +114,7 @@ case "${1:-}" in
     bun scripts/link-pss.ts "$data/jira/jira.db"
     bun scripts/import-jira-events.ts --apply
     bun scripts/demo-workflows.ts
+    if [[ -n "${STOKE_FEEDBACK_OPTIONS:-}" ]]; then bun scripts/import-feedback-options.ts "$STOKE_FEEDBACK_OPTIONS"; fi
     # Resolve page links after the complete set of tracker keys and accounts is known.
     bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$data/jira/jira.db.filters.json" --report "$out/pages-linked.json"
     bun scripts/seed-ballot.ts
@@ -124,5 +126,5 @@ case "${1:-}" in
     # Finish inside the parsed case even if the script was edited during a long import.
     exit 0
     ;;
-  *) echo 'Usage: scripts/workspace.sh [--rehearsal] up|seed|refresh|reseed|check|seed-activity|analytics|serve|stop|reset-demo-only' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/workspace.sh [--rehearsal] up|seed|refresh|reseed|check|feedback-options|seed-activity|analytics|serve|stop|reset-demo-only' >&2; exit 2 ;;
 esac

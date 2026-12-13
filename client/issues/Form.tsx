@@ -1,3 +1,4 @@
+import {useFeedbackOptions} from "./feedback";
 import { MotionEvidence } from "./MotionEvidence";
 import { taskToIssue } from "../../src/model";
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
@@ -20,6 +21,8 @@ import {
   optionAnswer,
   optionLabel,
   populateState,
+  prefillState,
+  type PrefillValues,
   sameAnswer,
   stateFromResponse,
   toAnswer,
@@ -88,6 +91,7 @@ export interface FormProps {
   response?: QuestionnaireResponse;
   previousResponse?: QuestionnaireResponse;
   externalType?: boolean;
+  feedback?: PrefillValues;
   context?: LaunchContext;
   submitLabel?: string;
   onDraft?: (qr: QuestionnaireResponse) => Promise<void>;
@@ -100,6 +104,7 @@ export function Form({
   response,
   previousResponse,
   externalType,
+  feedback,
   context = {},
   submitLabel = "Submit",
   onSubmit,
@@ -123,8 +128,9 @@ export function Form({
       const answers = descriptions.map((i) => initial.answers[i.linkId]).find((a) => a?.length);
       if (answers) for (const i of descriptions) initial.answers[i.linkId] = answers;
     }
-    return applyCalculated(q, initial, context);
+    return applyCalculated(q, feedback ? prefillState(q,feedback,initial) : initial, context);
   });
+  const suggestions=useFeedbackOptions(!!feedback,state.answers.specification);
   const [checking, check] = useState(false),
     [busy, wait] = useState(false),
     [error, fail] = useState("");
@@ -298,6 +304,9 @@ export function Form({
                 onChange={(e) => input(toAnswer({ ...item, answerOption: options }, e.target.value))}
               />
               <datalist id={attrs.id + "-choices"}>
+                {suggestions(linkId,answerText(a)).map(([code,label])=>
+                  <option key={code} value={code} label={label} />
+                )}
                 {options.map((o, i) => (
                   <option key={i}>{optionLabel(o)}</option>
                 ))}

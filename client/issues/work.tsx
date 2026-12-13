@@ -1,3 +1,4 @@
+import {feedbackPrefill} from "../../src/workflow/feedback";
 import {IssuePages} from "./IssuePages";
 import {issueKeyPattern} from "../../src/wiki/issueMentions";
 import {useViewCount} from "../useViewCount";
@@ -181,6 +182,7 @@ function WorkflowForm({
         key={path}
         questionnaire={value.q}
         externalType={!!creation}
+        feedback={!issue && !move && tracker.key==="FHIR" ? feedbackPrefill(new URLSearchParams(location.search)) : undefined}
         response={staged && staged.questionnaire === value.qr.questionnaire ? staged : value.qr}
         previousResponse={value.previousResponse}
         context={{ issue: issue?.raw || draft, user: value.person, space: space.raw }}
