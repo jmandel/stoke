@@ -27,18 +27,24 @@ export function queuedSearch(path: string) {
 
 // The 2-vCPU mixed attendance runs in docs/load-host.md favored one search per core.
 // Drop disconnected waiters and bound how long a search may wait to start.
-export function searchConcurrency(limit = availableParallelism(), waitMs = 4000) {
-  const ordinary = new Set<() => void>();
-  const suggestions = new Set<() => void>();
+export function searchConcurrency(limit = availableParallelism(), waitMs = 4000, now = () => performance.now()) {
+  type Waiter = { resume: () => void; at: number };
+  const ordinary = new Set<Waiter>();
+  const suggestions = new Set<Waiter>();
   // One palette action starts three requests (issue, page and form). With
   // both queues occupied, let at most two such bursts pass before a list.
   // Both slots stay usable by either class. Never preempt an upstream read.
   let passed = 0;
   function release() {
-    const prefer = suggestions.size && (!ordinary.size || passed < 6);
-    const next = (prefer ? suggestions : ordinary).values().next().value;
-    passed = prefer && ordinary.size ? passed + 1 : 0;
-    if (next) next();
+    const first = ordinary.values().next().value;
+    const small = suggestions.values().next().value;
+    // Once either queue has spent a quarter of its wait budget, serve
+    // the oldest request across both until the backlog clears.
+    const older = first && small && Math.min(first.at, small.at) <= now() - waitMs / 4;
+    const prefer = small && (!first || (older ? small.at < first.at : passed < 6));
+    const next = prefer ? small : first;
+    passed = prefer && first ? passed + 1 : 0;
+    if (next) next.resume();
     else active--;
   }
   let active = 0;
@@ -52,15 +58,15 @@ export function searchConcurrency(limit = availableParallelism(), waitMs = 4000)
       const admitted = await new Promise<boolean>((resolve) => {
         const finish = (ok: boolean) => {
           clearTimeout(timeout);
-          waiting.delete(resume);
+          waiting.delete(waiter);
           signal?.removeEventListener("abort", drop);
           resolve(ok);
         };
-        const resume = () => finish(true);
+        const waiter = {resume: () => finish(true), at: now()};
         const drop = () => finish(false);
         const timeout = setTimeout(drop, waitMs);
         signal?.addEventListener("abort", drop, { once: true });
-        waiting.add(resume);
+        waiting.add(waiter);
       });
       if (!admitted) return;
     }

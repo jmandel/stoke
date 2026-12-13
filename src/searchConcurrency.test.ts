@@ -121,3 +121,19 @@ test("abandoned suggestions never consume a turn or stall a waiting list", async
   await holder;
   expect(await Promise.all(jobs)).toEqual([42,undefined]);
 });
+
+test("older work in either queue has priority once a quarter of its wait budget is gone", async () => {
+  let time = 0;
+  const run = searchConcurrency(1, 4000, () => time);
+  const gate = Promise.withResolvers<void>();
+  const holder = run(list, () => gate.promise);
+  const order: number[] = [];
+  const jobs = [list, suggestion, list, suggestion].map((path, i) => {
+    time = i * 20;
+    return run(path, async () => order.push(i));
+  });
+  time = 1200;
+  gate.resolve();
+  await Promise.all([holder, ...jobs]);
+  expect(order).toEqual([0, 1, 2, 3]);
+});
