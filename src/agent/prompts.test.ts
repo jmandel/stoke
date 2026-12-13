@@ -147,8 +147,8 @@ describe("other prompts", () => {
 
 describe("token model", () => {
   test("scopes parse and format", () => {
-    for (const s of ["account", "issue:t-1", "space:g1", "form:https://x.test/fhir/Questionnaire/a"]) expect(formatScope(parseScope(s)!)).toBe(s);
-    for (const s of ["form:nope", "issue:", "space:a/b", "everything", "form:https://x|1"]) expect(parseScope(s)).toBeUndefined();
+    for (const s of ["account", "issues:t-1,t-2", "issue:t-1", "space:g1", "form:https://x.test/fhir/Questionnaire/a"]) expect(formatScope(parseScope(s)!)).toBe(s);
+    for (const s of ["form:nope", "issue:", "issues:t", "issues:t,t", "issues:t,", "issues:t,Task/b", "issues:"+Array.from({length:51},(_,i)=>"t"+i).join(","), "space:a/b", "everything", "form:https://x|1"]) expect(parseScope(s)).toBeUndefined();
     expect(scopeSummary("issue:t1")).toContain("Task/t1");
   });
   test("token record round-trips through Basic and states", () => {

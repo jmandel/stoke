@@ -70,6 +70,8 @@ describe("$process-message", () => {
     wrongCode.entry[0].resource.eventCoding = { system: "http://example.org/other", code: "viewing" };
     expect(await status(() => p.process(JSON.stringify(wrongCode), ada))).toBe(422);
     const tok = (scope: string) => ({ practitioner: "u-a", method: "token", scope, tokenId: "t", agent: { device: "d", label: "L" } });
+    expect(await status(() => p.process(msg({ subject: "Task/t2" }), tok("issues:t1,t2")))).toBe(200);
+    expect(await status(() => p.process(msg({ subject: "Task/t2" }), tok("issues:t1,t3")))).toBe(403);
     expect(await status(() => p.process(msg({ subject: "Task/t2" }), tok("issue:t1")))).toBe(403);
     expect(await status(() => p.process(msg({ subject: "Task/t1" }), tok("issue:t1")))).toBe(200);
     expect(await status(() => p.process(msg({ subject: "Task/t1" }), tok("space:g-sia")))).toBe(200);

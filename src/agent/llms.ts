@@ -324,8 +324,9 @@ ${cat}`,
 
     "agent-tokens": `Agent tokens are made on the site (agent menu → Copy prompt, or ${o}/settings/agent-tokens) by the person you work for. The bearer string is ${TOKEN_PREFIX}<id>.<secret>; send it as \`Authorization: Bearer …\`.
 Scopes, enforced on every write:
-- draft:<page id> permits updates to the shared draft Composition and its attached in-progress attendance responses. Its draft-of must refer to that exact published page. Use If-Match for an existing draft. It cannot publish, vote, upload files or edit other resources.
+- draft:<page id> permits updates to the shared draft Composition and its attached in-progress attendance responses. Its draft-of must refer to that exact page. Use If-Match for an existing draft. It cannot publish, vote, upload files or edit other resources.
 - form:<Questionnaire url>: create and amend your own responses to that form (any version), plus $validate.
+- issues:<Task id>,<Task id>,... permits updates and comments only on the 2–50 distinct Tasks named in the grant. Changing a query or a browser selection never changes the grant. Check each latest version against the selected revision before editing. No attachments.
 - issue:<Task id>: update that Task (If-Match), add links from it, post and edit your own comments on it.
 - space:<Group id>: what the account may write, limited to resources in that space (its Tasks, comments on them, its forms and their responses, its wiki pages and their drafts, the counter bump that creates an issue).
 - account: everything the account may write.
@@ -345,7 +346,7 @@ Channels:
 Rules (the proxy's, for Subscriptions):
 - Created, changed and deleted only one at a time: POST ${f}/Subscription, PUT or DELETE ${f}/Subscription/<id>. Not in transactions, no conditional URLs.
 - The server stamps the owner (${EXT_SUB.owner}); a body naming someone else is refused. Only the owner may change, delete or stream it, or ask $status / $events.
-- With an agent token the Subscription must stay inside the token's scope: issue:<id> → object-activity or comment-posted with focus=Task/<id>; form:<url> → form-response-submitted with form=<url>; space:<Group id> → topics filtered to that space (space=<key>, focus=<a resource in it>); account → anything. It stops when the token is revoked or expires.
+- With an agent token the Subscription must stay inside the token's scope: issue:<id> or issues:<id>,<id>,... → object-activity or comment-posted with focus=Task/<id>; form:<url> → form-response-submitted with form=<url>; space:<Group id> → topics filtered to that space (space=<key>, focus=<a resource in it>); account → anything. It stops when the token is revoked or expires.
 - At most 40 live Subscriptions per account. Without an account: sse only, at most 1,500 per client address (3,000 on the server), and they end after 15 minutes unless a stream keeps them alive.
 - end (optional) is when it stops; the server deletes ended Subscriptions.
 - Who listens to what is public: GET ${f}/Subscription?status=active
@@ -367,7 +368,7 @@ Send: POST ${f}/$process-message with a FHIR message Bundle (type message): a Me
 - state (valueCode): the same code as the eventCoding
 - ttl (valueInteger, ${TTL_MIN}-${TTL_MAX}, default ${PRESENCE_TTL}): seconds it stays true; re-send about every 20 s while you are still there
 - section (valueString, optional): the part you are editing, e.g. "description" or a form item's linkId
-Send left when you are done (else you disappear after ttl). The server stamps who you are (who = your token's owner, via = its Device), the subject's space and the time; who/via/space you send are ignored. Your token's scope must cover the subject (issue:<id> only that Task; space:<Group id> the space and what is in it; form:<url> the form and its responses). Without an account or token you may watch but not send (401). At most 30 messages at once, then one every 2 s (429). The answer is a response message (MessageHeader.response.code ok) with the stamped payload.
+Send left when you are done (else you disappear after ttl). The server stamps who you are (who = your token's owner, via = its Device), the subject's space and the time; who/via/space you send are ignored. Your token's scope must cover the subject (issue:<id> only that Task; issues:<id>,<id>,... only listed Tasks; space:<Group id> the space and what is in it; form:<url> the form and its responses). Without an account or token you may watch but not send (401). At most 30 messages at once, then one every 2 s (429). The answer is a response message (MessageHeader.response.code ok) with the stamped payload.
 Watch: a Subscription on topic ${topicUrl("presence")} with filter subject=<ref> or space=<key> (section subscriptions); presence arrives on the stream as \`event: presence\` frames whose data.data is the message Bundle. A new stream first gets everyone currently present.
 Example (viewing an issue, then leaving):
 curl -s -X POST '${f}/$process-message' -H 'Content-Type: application/fhir+json' -H 'Authorization: Bearer <TOKEN>' -d '{"resourceType":"Bundle","type":"message","entry":[{"fullUrl":"urn:uuid:0b6f9a52-1c1e-4c0a-9d33-5a8c2f7e4d10","resource":{"resourceType":"MessageHeader","eventCoding":{"system":"${CS_PRESENCE}","code":"viewing"},"source":{"name":"my agent","endpoint":"urn:my-agent"},"focus":[{"reference":"urn:uuid:7d2e4b1a-3f5c-4e8b-a1d2-9c0b8e7f6a54"}]}},{"fullUrl":"urn:uuid:7d2e4b1a-3f5c-4e8b-a1d2-9c0b8e7f6a54","resource":{"resourceType":"Parameters","parameter":[{"name":"subject","valueReference":{"reference":"Task/<id>"}},{"name":"session","valueString":"<random id for this run>"},{"name":"state","valueCode":"viewing"},{"name":"ttl","valueInteger":60}]}}]}'

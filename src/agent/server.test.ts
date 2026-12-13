@@ -89,3 +89,21 @@ test("local denial never substitutes for a committed revocation after last-use r
     expect(JSON.stringify(stored)).toContain("2026-02-02T00:00:00Z");
   }finally{service.stop(true)}
 });
+
+test("a fixed selection checks the original and replacement targets of a comment", async () => {
+  const grant = { token:"t", owner:"u-many", device:"d", label:"Selected", scope:{kind:"issues" as const, ids:["first","second"]} };
+  const comment = (...ids:string[]) => ({partOf:ids.map(id => ({reference:"Task/"+id}))});
+  const write = {type:"Communication",method:"PUT" as const,ifMatch:'W/"1"',current:comment("first"),resource:comment("first")};
+  await auth.checkScope(write,[],grant);
+  await auth.checkScope({type:"Task",id:"second",method:"PUT",ifMatch:'W/"2"'},[],grant);
+  for (const invalid of [
+    {...write,current:comment("outside")},
+    {...write,resource:comment("outside")},
+    {...write,resource:comment("first","outside")},
+    {...write,resource:comment()},
+    {...write,type:"Task",id:"outside"},
+    {...write,type:"Binary"},
+    {...write,method:"DELETE" as const},
+  ]) await expect(auth.checkScope(invalid,[],grant)).rejects.toMatchObject({status:403});
+  await expect(auth.checkScope({...write,ifMatch:undefined},[],grant)).rejects.toMatchObject({status:428});
+});

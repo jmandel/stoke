@@ -6,9 +6,9 @@ import {scopeSummary} from "../src/agent/model";
 import {useWorkspace,identify,notify,Link} from "./workspace";
 import {request} from "./api";
 
-export function AgentButton({target,disabled}:{target:AgentTarget;disabled?:boolean}){
+export function AgentButton({target,disabled,label="Agent"}:{target:AgentTarget;disabled?:boolean;label?:string}){
   const [open,set]=useState(false);
-  return <><button className="button small agent-launch" aria-label="Agent" title="Agent" disabled={disabled} onClick={()=>set(true)}><SquareTerminal size={15}/>Agent</button>
+  return <><button className="button small agent-launch" aria-label={label} title={label} disabled={disabled} onClick={()=>set(true)}><SquareTerminal size={15}/>{label}</button>
     {open && createPortal(<Handoff target={target} close={()=>set(false)}/>,document.body)}</>;
 }
 function Handoff({target,close}:{target:AgentTarget;close:()=>void}){
@@ -50,7 +50,7 @@ function Handoff({target,close}:{target:AgentTarget;close:()=>void}){
         {!target.scopes.length&&spaces.map(s=><option key={s.id} value={"space:"+s.id}>Write in {s.name} ({s.key})</option>)}
         <option value="account">Write with my full account</option>
       </select></label>
-      {scope&&<>{target.section==="query"&&<p>Search filters do not limit write access. The grant covers {scope==="account"?"your entire account":"the entire selected space"}.</p>}<p>{owner||"An account"} will authorize the agent to {scopeSummary(scope)}. Only share the copied token with a trusted agent.</p>
+      {scope&&<>{target.section==="query"&&!/^issues?:/.test(scope)&&<p>Search filters do not limit write access. The grant covers {scope==="account"?"your entire account":"the entire selected space"}.</p>}<p>{owner||"An account"} will authorize the agent to {scopeSummary(scope)}. Only share the copied token with a trusted agent.</p>
         <label>Expires after<select className="input" value={days} onChange={e=>ttl(+e.target.value)}>{[1,7,30].map(n=><option key={n} value={n}>{n} day{n>1?"s":""}</option>)}</select></label></>}
       <details onToggle={e=>expand(e.currentTarget.open)}><summary>Read the instructions</summary>{preview&&<pre>{build(scope?"[token created when copied]":undefined)}</pre>}</details>
       </div>

@@ -235,11 +235,12 @@ export function subscriptions(d: Deps) {
       allowed = Boolean(key) && (await checks[topic]?.()) === true;
     } else if (s.kind === "draft") {
       allowed = topic === "object-activity" && await only("focus", v=>v==="Composition/"+s.id)();
-    } else if (s.kind === "issue") {
-      const isTask = (v: string) => v === `Task/${s.id}`;
+    } else if (s.kind === "issue" || s.kind === "issues") {
+      const ids = s.kind === "issues" ? s.ids : [s.id];
+      const isTask = (v: string) => ids.some(id => v === `Task/${id}`);
       const checks: Record<string, () => Promise<boolean>> = {
         "object-activity": only("focus", isTask), "comment-posted": only("focus", isTask),
-        presence: only("subject", isTask), "doc-update": only("doc", (v) => v.startsWith(`Task/${s.id}#`)),
+        presence: only("subject", isTask), "doc-update": only("doc", (v) => ids.some(id => v.startsWith(`Task/${id}#`))),
       };
       allowed = (await checks[topic]?.()) === true;
     } else if (s.kind === "form") {
@@ -251,6 +252,7 @@ export function subscriptions(d: Deps) {
     if (allowed) return;
     const what = s.kind === "space" ? `the space Group/${s.id} (filter space=<its key>, or focus=<a resource in it>)`
       : s.kind === "draft" ? `Composition/${s.id} (object-activity with focus=Composition/${s.id})`
+      : s.kind === "issues" ? "the selected issues (focus=Task/<id>)"
       : s.kind === "issue" ? `Task/${s.id} (object-activity or comment-posted with focus=Task/${s.id})`
       : `the form ${s.url} (form-response-submitted with form=${s.url}, or object-activity on the form)`;
     return `The agent token's scope ${scope} allows Subscriptions only about ${what}; ${topic} with ${formatFilters(fs).join(" & ") || "no filters"} is outside it`;

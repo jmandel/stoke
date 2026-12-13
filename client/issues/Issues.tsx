@@ -714,9 +714,15 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
           <b>{selected.length} selected</b>
           {focusedTarget && (
             <AgentButton
+              label="Agent for selection"
               target={{
                 ...focusedTarget,
                 title: "Selected issues",
+                what: selected.length === 1 ? "issue " + selected[0].key : selected.length + " selected issues",
+                scopes: [{
+                  value: selected.length === 1 ? "issue:"+selected[0].id : "issues:"+selected.map(i=>i.id).join(","),
+                  name: selected.length === 1 ? "Only "+selected[0].key : "Only these "+selected.length+" issues",
+                }],
                 prompt: (ctx) =>
                   focusedTarget.prompt(ctx) +
                   "\nLimit any work to these selected revisions. Check for newer versions before editing.\n" +

@@ -148,6 +148,19 @@ export function agentAuth(d: Deps) {
       }
       return;
     }
+    if (s.kind === "issues") {
+      // Match both the existing and replacement comment. A move between
+      // issues must never pull a comment from outside the grant.
+      if (w.type === "Task" && w.method === "PUT" && w.id && s.ids.includes(w.id)) return;
+      if (w.type === "Communication" && w.method !== "DELETE" && w.resource) {
+        for (const r of [w.resource, w.current]) {
+          if (r && (r.partOf?.length !== 1 || !s.ids.some(id => r.partOf[0].reference === "Task/"+id)))
+            throw refuse("each comment must belong to one selected issue");
+        }
+        return;
+      }
+      throw refuse("only updates and comments on the selected issues are permitted");
+    }
     // Images: held to the scope of what they belong to (securityContext); a form token uploads none.
     if (w.type === "Binary" || w.type === "DocumentReference") {
       if (s.kind === "form") throw refuse("it may not upload or delete images");
@@ -273,6 +286,11 @@ export function agentAuth(d: Deps) {
       const page = await d.read("Composition/"+s.id);
       return page && isPageResource(page) && !isDraft(page) ? undefined : "Choose a published wiki page";
     }
+    if (s.kind === "issues") {
+      const bundle = await d.read("Task?_id="+s.ids.join(",")+"&_elements=id&_count="+s.ids.length);
+      const present = new Set(bundle?.entry?.map((e:any) => e.resource?.id));
+      if (s.ids.some(id => !present.has(id))) return "Some selected issues are unavailable. Refresh the list.";
+    }
     if (s.kind === "issue") return (await d.read(`Task/${s.id}`)) ? undefined : `Task/${s.id} does not exist`;
     if (s.kind === "space") return (await d.read(`Group/${s.id}`)) ? undefined : `Group/${s.id} does not exist`;
   }
@@ -317,7 +335,7 @@ export function agentAuth(d: Deps) {
     const body: any = await req.json().catch(() => ({}));
     const label = String(body.label ?? DEFAULT_LABEL).trim().slice(0, 60) || DEFAULT_LABEL;
     const scope = parseScope(String(body.scope ?? ""));
-    if (!scope) return err(400, "scope must be draft:<page id>, form:<Questionnaire url>, issue:<Task id>, space:<Group id> or account");
+    if (!scope) return err(400, "scope must be draft:<page id>, form:<Questionnaire url>, issue:<Task id>, issues:<comma-separated Task ids>, space:<Group id> or account");
     const bad = await checkTarget(scope);
     if (bad) return err(400, bad);
     const days = body.expiresInDays == null ? DEFAULT_LIFETIME_DAYS : Number(body.expiresInDays);
