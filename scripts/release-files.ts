@@ -1,4 +1,4 @@
-import { downloadTypes } from "../src/port/pageDownload";
+import { downloadPolicy, extension, planDownloads } from "./attachment-policy";
 
 import { Database } from "bun:sqlite";
 import { readFileSync, writeFileSync, lstatSync, existsSync } from "node:fs";
@@ -19,67 +19,76 @@ export function stageFiles(
   const attachments = db.query(
     "select id,title,media_type,file_size,version_number from attachments where page_id=? and space_key=?"
   );
-  // Sample eight distinct owners per format in inventory order. Keep these
-  // separate from the image allowlist, including during review and import.
-  const sample: any[] = [];
-  const formats = new Map(
-    downloadTypes.map((type) => [type, new Set<string>()] as const)
-  );
-  const documents: any[] = [];
-  const wanted: any[] = [],
+  const policy = downloadPolicy();
+  const titles = new Map<string, string | null>();
+  const ids = new Set(pages.map((p) => String(p.id)));
+  for (const row of db
+    .query("select id,title,space_key from pages where is_deleted=0")
+    .all() as any[]) {
+    if (!ids.has(String(row.id))) continue;
+    const key = row.space_key + "|" + row.title;
+    titles.set(key, titles.has(key) ? null : String(row.id));
+  }
+  const references = new Map<string, Set<string>>();
+  let unmatched = 0;
+  if (policy.inlineImages === "all")
+    for (const p of pages) {
+      const text = (body.get(p.id) as any).body_storage || "";
+      if (!/ri:attachment|drawio/i.test(text)) continue;
+      convertStorage(text, {
+        attachment(ref) {
+          if (!ref.inlineImage) return;
+          const owner = ref.page
+            ? titles.get(
+                (ref.page.spaceKey ?? p.space_key) + "|" + ref.page.title
+              )
+            : String(p.id);
+          if (!owner) {
+            unmatched++;
+            return;
+          }
+          if (!references.has(owner)) references.set(owner, new Set());
+          references.get(owner)!.add(ref.filename);
+          return undefined;
+        },
+      });
+    }
+  const inventory = [];
+  const inline = new Set<string>();
+  const documents: any[] = [],
+    wanted: any[] = [],
     pending: any[] = [];
   let total = 0,
     owners = 0,
-    unmatched = 0,
-    invalid = 0;
+    invalid = 0,
+    unsupported = 0;
   for (const p of pages) {
     const page = String(p.id),
       available = attachments.all(p.id, p.space_key) as any[];
-    if (!available.length) continue;
+    const byName = new Map();
     for (const a of available) {
-      const owners = formats.get(a.media_type);
       if (
-        !owners ||
-        owners.size >= 8 ||
-        owners.has(page) ||
-        !(a.file_size > 0 && a.file_size <= 5 * 1024 ** 2)
+        !Number.isSafeInteger(a.version_number) ||
+        a.version_number < 1 ||
+        !Number.isSafeInteger(a.file_size) ||
+        a.file_size < 1
       )
         continue;
-      if (!Number.isSafeInteger(a.version_number) || a.version_number < 1)
-        continue;
-      owners.add(page);
-      const target = {
+      const file = {
         page,
+        space: p.space_key,
+        ext: extension(a.title),
+        name: a.title,
         id: String(a.id),
         version: a.version_number,
         type: a.media_type,
         size: a.file_size,
         key: "cf-att-" + a.id + "-v" + a.version_number,
       };
-      sample.push(target);
-      if (downloads) {
-        const file = resolve(downloads, target.key);
-        if (!existsSync(file)) continue;
-        const stat = lstatSync(file);
-        if (!stat.isFile() || stat.size !== target.size) {
-          invalid++;
-          continue;
-        }
-        documents.push({
-          ...target,
-          file,
-          name: a.title,
-          sha256: digest(readFileSync(file)),
-        });
-      }
+      inventory.push(file);
+      byName.set(a.title, file);
     }
-    const names = new Set<string>();
-    convertStorage((body.get(p.id) as any).body_storage || "", {
-      attachment(ref) {
-        if (ref.inlineImage && !ref.page) names.add(ref.filename);
-        return undefined;
-      },
-    });
+    const names = references.get(page) ?? [];
     let count = 0;
     for (const name of names) {
       const hits = available.filter((r) => r.title === name);
@@ -94,14 +103,22 @@ export function stageFiles(
         version: { number: r.version_number },
         extensions: { mediaType: r.media_type, fileSize: r.file_size },
       };
-      const target = imageIdentity(page, a);
-      if (!target) {
+      const source = byName.get(name);
+      if (!source) {
         unmatched++;
         continue;
       }
+      const { space, ext, name: filename, ...target } = source;
+      const renderable = imageIdentity(page, a);
       count++;
       total += target.size;
       wanted.push(target);
+      inline.add(target.key);
+      // Preserve original bytes even when Stoke cannot safely render them.
+      if (!renderable) {
+        unsupported++;
+        continue;
+      }
       if (!storage) continue;
       const file = resolve(storage, target.key);
       if (!existsSync(file)) continue;
@@ -123,6 +140,24 @@ export function stageFiles(
     if (count) owners++;
   }
   db.close();
+  const { ordered, top } = planDownloads(inventory, inline, policy.otherFiles);
+  const sample = ordered.map(({ space, ext, name, ...target }) => {
+    if (downloads) {
+      const file = resolve(downloads, target.key);
+      if (existsSync(file)) {
+        const stat = lstatSync(file);
+        if (!stat.isFile() || stat.size !== target.size) invalid++;
+        else
+          documents.push({
+            ...target,
+            file,
+            name,
+            sha256: digest(readFileSync(file)),
+          });
+      }
+    }
+    return target;
+  });
   const approval = archive && resolve(archive, "approved-sha256.json");
   const reviewed = new Set<string>(
     approval && existsSync(approval)
@@ -132,6 +167,8 @@ export function stageFiles(
   const images = pending.filter((x) => reviewed.has(x.sha256));
   const files = documents.filter((x) => reviewed.has(x.sha256));
   for (const [file, data] of [
+    ["attachment-policy", policy],
+    ["attachment-types", top],
     ["images", images],
     ["downloads", files],
     ["wanted", wanted],
@@ -152,6 +189,9 @@ export function stageFiles(
     documents: documents.length,
     bytes: total,
     unmatched,
+    unsupported,
+    priority: sample.filter((x) => x.priority).length,
+    downloadBytes: sample.reduce((sum, x) => sum + x.size, 0),
     pending: pending.length,
     invalid,
   };

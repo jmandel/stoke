@@ -1,0 +1,8 @@
+{
+  "inlineImages": "all",
+  "otherFiles": {
+    "bytesBelow": 500000,
+    "priorityExtensions": 50,
+    "priorityPerExtension": 8
+  }
+}

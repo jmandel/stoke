@@ -95,3 +95,77 @@ test("a refresh uses FHIR order across batch boundaries and refuses changed sour
   expect(await loadIndex([[2, 2, "missing", null], ...rows], request)).toBe(1);
   await expect(loadIndex(rows, request)).rejects.toThrow("conflict");
 });
+
+import { downloadPolicy, extension, planDownloads } from "./attachment-policy";
+
+test("rank before size filtering, rotate spaces, exclude inline duplicates", () => {
+  const inventory = ["a", "a", "b", "c", "d", "d"].map((space, i) => ({
+    key: String(i),
+    space,
+    ext: i < 4 ? "png" : "pdf",
+    size: i === 3 ? 500000 : 499999,
+  }));
+  const { top, ordered } = planDownloads(inventory, new Set(["1"]), {
+    bytesBelow: 500000,
+    priorityExtensions: 1,
+    priorityPerExtension: 2,
+  });
+  expect(top).toEqual([{ ext: "png", total: 4, eligible: 2 }]);
+  expect(ordered.filter((x) => x.priority).map((x) => x.key)).toEqual([
+    "0",
+    "2",
+  ]);
+  expect(ordered.map((x) => x.key)).toEqual(["0", "4", "2", "5"]);
+  expect(extension("Minutes.v1.JSON")).toBe("json");
+  expect(extension("v.2")).toBe("");
+});
+
+test("a policy override changes the cutoff and rejects invalid limits", async () => {
+  const dir = mkdtempSync(process.env.HOME + "/hobby/.agent-scratch/policy-");
+  try {
+    const path = dir + "/rules.json";
+    for (const bytesBelow of [900000, -1, 999999999]) {
+      await Bun.write(
+        path,
+        JSON.stringify({
+          inlineImages: "all",
+          otherFiles: {
+            bytesBelow,
+            priorityExtensions: 50,
+            priorityPerExtension: 8,
+          },
+        })
+      );
+      if (bytesBelow === 900000)
+        expect(downloadPolicy(path).otherFiles.bytesBelow).toBe(900000);
+      else expect(() => downloadPolicy(path)).toThrow();
+    }
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+import { stageFiles } from "./release-files";
+test("cross-page inline images survive the download cutoff and renderer limits", async () => {
+  const dir = mkdtempSync(process.env.HOME + "/hobby/.agent-scratch/inline-");
+  const path = dir + "/source.db";
+  const db = new Database(path);
+  try {
+    db.exec(`create table pages(id integer,space_key text,title text,is_deleted integer,body_storage text);
+    insert into pages values(1,'WG','Index',0,'<ac:image><ri:attachment ri:filename="chart.png"><ri:page ri:content-title="Minutes"/></ri:attachment></ac:image>'),(2,'WG','Minutes',0,'');
+    create table attachments(id integer,page_id integer,space_key text,title text,media_type text,file_size integer,version_number integer);
+    insert into attachments values(42,2,'WG','chart.png','image/png',9000000,3)`);
+    const report = stageFiles(
+      path,
+      [1, 2].map((id) => ({ id, space_key: "WG" })),
+      dir
+    );
+    expect(report.images).toBe(1);
+    expect(report.unsupported).toBe(1);
+    expect(report.sample).toBe(0);
+    expect((await Bun.file(dir + "/wanted.json").json())[0].page).toBe("2");
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true });
+  }
+});

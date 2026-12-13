@@ -12,11 +12,19 @@ scripts/workspace.sh coverage
 scripts/workspace.sh prepare
 ```
 
-- **archive** resumes collection. Run it again after an interruption. It gets the approved pages first, then the rest of the eligible source inventory. It only requests the inline images and sample files needed for the demo. It never publishes.
+- **archive** resumes collection. Run it again after an interruption. It gets the approved pages first, then the rest of the eligible source inventory. Attachment selection is limited to the approved page inventory. It never publishes.
 - **coverage** reports current counts without changing the archive. A missing response, a missing version in a complete list and a version still waiting for a request are different outcomes.
 - **prepare** replaces the private preview under the workspace scratch directory. Inspect coverage.json and the review queues there. This includes source text. Never copy the directory to a web server.
 
 For an existing [isolated rehearsal](workspace-build.md), run `STOKE_SPACES=public scripts/workspace.sh --rehearsal refresh` with the proxy stopped. Use `seed` on an empty stack. Use `reseed` only to discard that stack. Each builds its own frozen input. The last run's counts, input digests, conversion grades and verification status are in `last-seed.json` under the selected workspace scratch directory. A preview never counts as an import.
+
+## Choose what to download
+
+[The attachment policy](../scripts/attachment-policy.json) governs both collection and preparation. To change it locally, copy the JSON file, edit it and export `STOKE_ATTACHMENT_POLICY` with the absolute path before running the commands above. Each request freezes the policy. Rerun archive after a change to reuse verified files and fetch the difference.
+
+- `inlineImages` accepts `all` or `none`. All includes references across approved pages and originals too large for the editor. Unsupported formats and sizes retain source links. External URLs are never crawled.
+- `otherFiles.bytesBelow` sets an exclusive byte limit for ordinary downloads. Use 0 to skip them or 1000000 for files under 1 MB. The maximum is 5242881 to fit the 5 MiB import limit.
+- `priorityExtensions` ranks lowercase filename extensions across the inventory before size filtering. For each leading extension, the queue takes up to `priorityPerExtension` eligible files, rotating among spaces. Inline images follow this first batch. Remaining eligible downloads rotate among extensions and spaces. Inspect attachment-types.json in the preview for counts.
 
 ## What crosses the publication boundary
 
