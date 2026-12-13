@@ -1,3 +1,4 @@
+import { codeBlock, indentJson, jsonDocument } from "../../src/wiki/format";
 import { CreationFields } from "./CreationFields";
 import { creationMarkdown } from "../../src/wiki/creation";
 import {QuarterInsert,insertRoll} from "./QuarterInsert";
@@ -60,7 +61,7 @@ const catalog: [Slot, string, LucideIcon][] = [
   ["date", "Date", CalendarDays],
   ["include", "Live section", SquareStack],
   ["callout", "Callout", Info],
-  ["code", "Code block", SquareCode],
+  ["code", "Code, JSON or Markdown", SquareCode],
   ["rule", "Divider", Minus],
   ["properties", "Side column", PanelRight],
 ];
@@ -108,6 +109,8 @@ export function Insert({
   const [created,remember]=useState<Questionnaire>();
   const priorMotion=parseMotion(point.source||"");
   const [roll,setRoll]=useState(()=>parseAttendance(point.source||"")??emptyAttendance());
+  const [syntax, setSyntax] = useState(() => jsonDocument(point.selected) ? "json" : "");
+  const example = React.useRef<HTMLTextAreaElement>(null);
   const [slot, choose] = useState(kind);
   const [search, find] = useState("");
   const [preview, setPreview] = useState(false);
@@ -209,7 +212,12 @@ export function Insert({
           result = "---";
           break;
         case "code":
-          result = "```\n" + text + "\n```";
+          {
+            const raw = String(data.get("text") || "");
+            if (!raw.trim()) throw Error("Enter some content first.");
+            if (syntax === "json") JSON.parse(raw);
+            result = syntax === "render" ? raw : codeBlock(raw, syntax);
+          }
           break;
         case "properties":
           result = "## " + text + " {aside}\n\n" + val("content");
@@ -530,7 +538,35 @@ export function Insert({
             </label>
           )}
           {slot === "properties" && field("text", "Section title")}
-          {["code", "callout", "properties"].includes(slot) && (
+          {slot === "code" && (
+            <>
+              <label>
+                Insert as
+                <select className="input" value={syntax} onChange={e => { setSyntax(e.target.value); fail(""); }}>
+                  <option value="">Plain code</option>
+                  <option value="json">JSON</option>
+                  <option value="xml">XML</option>
+                  <option value="sql">SQL</option>
+                  <option value="markdown">Markdown example (literal)</option>
+                  <option value="render">Markdown (render on page)</option>
+                </select>
+              </label>
+              <label>
+                Content
+                <textarea ref={example} name="text" className="input folio-example" rows={9}
+                  autoFocus required defaultValue={point.selected} spellCheck={false} autoCapitalize="off"
+                  autoCorrect="off" onInput={() => fail("")} />
+              </label>
+              {syntax === "json" && (
+                <button type="button" className="button small" onClick={() => {
+                  const field = example.current!;
+                  try { field.value = indentJson(field.value); fail(""); }
+                  catch (error) { fail((error as Error).message); }
+                }}>Format JSON</button>
+              )}
+            </>
+          )}
+          {["callout", "properties"].includes(slot) && (
             <label>
               Content
               <textarea

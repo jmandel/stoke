@@ -117,3 +117,45 @@ export function insertionPoint(view: EditorView, pick: Pick) {
   };
 }
 export type InsertionPoint = ReturnType<typeof insertionPoint>;
+
+// JSON.parse validates the syntax only. Re-serializing the parsed result would
+// change FHIR decimal precision, large numbers, escape sequences and key order.
+export function jsonDocument(text: string) {
+  if (!/^\s*[{\[]/.test(text)) return false;
+  try { JSON.parse(text); return true; } catch { return false; }
+}
+
+export function indentJson(input: string) {
+  JSON.parse(input);
+  const tokens = input.match(/"(?:[^"\\]|\\.)*"|[{}\[\],:]|[^\s{}\[\],:"]+/g)!;
+  let depth = 0, output = "";
+  const indent = () => "\n" + "  ".repeat(depth);
+  for (const [i, token] of tokens.entries()) {
+    if (token === "{" || token === "[") {
+      if (++depth > 100) throw Error("Too deeply nested to format. Insert without formatting.");
+      output += token;
+      if (!/^[}\]]$/.test(tokens[i+1])) output += indent();
+    } else if (token === "}" || token === "]") {
+      depth--;
+      if (!/^[{\[]$/.test(tokens[i-1])) output += indent();
+      output += token;
+    } else if (token === ",") output += "," + indent();
+    else output += token === ":" ? ": " : token;
+    if (output.length > 2_000_000) throw Error("Too large to format. Insert without formatting.");
+  }
+  return output;
+}
+
+export function codeBlock(text: string, language = "") {
+  let length = 3;
+  for (const run of text.matchAll(/^[ \t]*(`{3,})/gm)) length = Math.max(length, run[1].length+1);
+  const fence = "`".repeat(length);
+  return fence + language + "\n" + text + (text.endsWith("\n") ? "" : "\n") + fence;
+}
+
+// Do not reinterpret a sentence, a bare issue key or a single bullet.
+export function markdownBlock(text: string) {
+  return /^ {0,3}(?:#{1,6}[ \t]+\S|(?:`{3,}|~{3,})[^\n]*\n|>\s+\S|[-*+] \[[ xX]\] )/.test(text) ||
+    /^ {0,3}(?:[-*+]|\d+\.)[ \t]+.+\n {0,3}(?:[-*+]|\d+\.)[ \t]+/.test(text) ||
+    /^\|.*\|[ \t]*\n\|[ :|-]*-[ :|-]*\|/.test(text);
+}

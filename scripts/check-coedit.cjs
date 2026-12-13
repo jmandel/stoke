@@ -246,6 +246,35 @@ async function type(p, key, text) {
       editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
     });
     await b.locator(".wr-grid table").nth(3).waitFor({ timeout: 5000 });
+    const json = '{"resourceType":"Observation","valueQuantity":{"value":1.00},"note":[{"text":"FHIR-60100"}]}';
+    await canvas(a).focus();
+    await a.keyboard.press("Control+End");
+    await canvas(a).evaluate((editor, text) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    }, json);
+    await b.locator(".wr-code").filter({ hasText: "Observation" }).first().waitFor({ timeout: 5000 });
+    await canvas(a).evaluate((editor) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "## Pasted notes\n\n- **First**\n- Second");
+      clipboardData.setData("text/html", "<b>Clipboard decoration</b>");
+      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    });
+    const example = async (syntax, text) => {
+      await canvas(a).focus();
+      await a.keyboard.press("Control+End");
+      await a.locator(".folio-insert").click();
+      await a.getByRole("button", { name: "Code, JSON or Markdown" }).click();
+      const dialog = a.getByRole("dialog");
+      await dialog.getByLabel("Insert as").selectOption(syntax);
+      await dialog.getByLabel("Content", {exact:true}).fill(text);
+      if (syntax === "json") await dialog.getByRole("button", {name:"Format JSON"}).click();
+      await dialog.getByRole("button", {name:"Insert", exact:true}).click();
+    };
+    await example("json", '{"value":1.00}');
+    await example("render", "## Follow-up\n\n**Vote** on Friday");
+    await example("markdown", "## Example\n\n```json\n{}\n```");
     await a.getByRole("button", { name: "Review changes" }).click();
     await a.getByRole("button", { name: "Publish", exact: true }).click();
     await a.waitForURL(origin + "/p/*/" + id);
@@ -270,9 +299,17 @@ async function type(p, key, text) {
         "Review **timing** with [the group](/browse/FHIR-60100).",
         "- Confirm scope\n- Record motion",
         "| Quarter | Role |\n| --- | --- |\n| Q1 | Scribe |\n|  | Chair |",
+        "```json\n" + json + "\n```",
+        "## Pasted notes\n\n- **First**\n- Second",
+        '```json\n{\n  "value": 1.00\n}\n```',
+        "## Follow-up\n\n**Vote** on Friday",
+        "````markdown\n## Example\n\n```json\n{}\n```\n````",
       ].join("\n\n"),
     );
     await a.reload();
+    await a.locator(".folio-article h2").filter({hasText:"Follow-up"}).waitFor({timeout:5000});
+    assert.equal((await a.locator(".folio-article pre code").first().textContent()).trim(), json);
+    assert.equal(await a.locator(".folio-article pre a").count(), 0);
     await a.locator(".folio-article table").nth(2).waitFor({ timeout: 6000 });
     assert.equal(
       await a.getByRole("link", { name: "FHIR-60100 · v1" }).getAttribute("href", { timeout: 3000 }),

@@ -41,3 +41,22 @@ test("inserted and pasted links use safe Markdown destinations even in table cel
     expect(linkDestination(href)).toBeUndefined();
   }
 });
+
+import { codeBlock, indentJson, jsonDocument } from "./format";
+test("FHIR JSON formatting preserves numeric tokens and string escapes", () => {
+  const source = String.raw`{"value":1.00,"id":9007199254740993,"text":"test \"a,b\" }","items":[{},[]]}`;
+  expect(jsonDocument(source)).toBe(true);
+  expect(indentJson(source)).toBe(String.raw`{
+  "value": 1.00,
+  "id": 9007199254740993,
+  "text": "test \"a,b\" }",
+  "items": [
+    {},
+    []
+  ]
+}`);
+  expect(jsonDocument("[link](/pages/test)")).toBe(false);
+  expect(jsonDocument('{"invalid"}')).toBe(false);
+  expect(() => indentJson("[1,]")).toThrow();
+  expect(codeBlock("  foo\n```\nbar\n","markdown")).toBe("````markdown\n  foo\n```\nbar\n````");
+});

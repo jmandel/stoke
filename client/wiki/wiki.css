@@ -500,3 +500,10 @@
   .folio-studio {min-height:0}
   .folio-studio .folio-title {margin-top:4px; font-size:17px;max-height:32px}
 }
+.folio-pop .folio-example {font:14px/1.5 var(--mono);height:clamp(105px,35dvh,320px);tab-size:2}
+@media (max-height:560px) {
+  .folio-pop:has(.folio-example) {margin-top:2dvh;max-height:96dvh;padding:12px}
+  .folio-pop:has(.folio-example) :is(header,label) {margin-bottom:6px}
+  .folio-pop:has(.folio-example) footer {margin-top:6px}
+  .folio-pop .folio-example {height:clamp(90px,29dvh,200px)}
+}

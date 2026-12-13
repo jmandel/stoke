@@ -32,7 +32,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { visualProjection, writingStart, type Pick } from "../../src/wiki/visual";
-import { insertionPoint, issueKey, lineStyle, toggleInline, type InsertionPoint } from "../../src/wiki/format";
+import { codeBlock, jsonDocument, markdownBlock, insertionPoint, issueKey, lineStyle, toggleInline, type InsertionPoint } from "../../src/wiki/format";
 import { formatCell, tableUndoBoundary } from "../../src/wiki/gridWidget";
 import { clipboardGrid, richPaste } from "./paste";
 import { keepScrollOnRemoteChanges } from "../../src/wiki/keepScroll";
@@ -162,6 +162,24 @@ export const Canvas = React.memo(function Canvas({
         }
         open("image", undefined, file);
       } else if (host.current?.dataset.mode === "Write" && "clipboardData" in e) {
+        // A paste into an example must never become a table, issue or another fence.
+        const selection = v.state.selection.main;
+        const node = syntaxTree(v.state).resolveInner(selection.from, 1);
+        for (let part: typeof node | null = node; part; part = part.parent) {
+          if (["FencedCode", "CodeBlock", "InlineCode"].includes(part.name)) return false;
+        }
+        const plain = text.replace(/\r\n?/g, "\n");
+        const markdown = transfer?.getData("text/markdown") || (markdownBlock(plain) ? plain : "");
+        const json = !markdown && jsonDocument(text);
+        if (json || markdown) {
+          manager.stopCapturing();
+          if (json || markdownBlock(markdown))
+            insertionPoint(v, { kind: "code" }).apply(json ? codeBlock(plain, "json") : markdown, true);
+          else v.dispatch(v.state.replaceSelection(markdown), { scrollIntoView: true, userEvent: "input.paste" });
+          manager.stopCapturing();
+          e.preventDefault();
+          return true;
+        }
         const grid = clipboardGrid(text, transfer?.getData("text/html") || "", () => v.state.doc.toString());
         if (grid) insertionPoint(v, { kind: "table" }).apply(grid, true);
         else if (issueKey(text.trim())) open("issue", { kind: "issue", url: text.trim() });
