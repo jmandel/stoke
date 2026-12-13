@@ -15,7 +15,7 @@ for(const [state,sort] of [["triaged","modified"],["published","-modified"],["wa
   const path=(i:number)=>"Task?tracker=Basic/tracker-fhir&business-status="+CS_STATE+"|"+state+"&_sort="+sort+",_id&_count=50&_total=accurate&_offset="+50*i;
   const baseline:any[]=[];
   const timing:any={};
-  for(const mode of ["original","adjacent","ids"]){
+  for(const mode of ["original","adjacent","ids","direct"]){
     const cache=readCache({warm:false});
     const load=(url:string)=>taskSearchWithTotal(cache,url,origin,false,read,read);
     const times:number[]=[];
@@ -35,7 +35,7 @@ for(const [state,sort] of [["triaged","modified"],["published","-modified"],["wa
         const found=new Map(full.entry.map((e:any)=>[id(e),e]));
         b={total:baseline[0].total,entry:ids.map(k=>found.get(k))};
       }else{
-        b=await (await (mode==="adjacent"?taskSearchWindow(cache,path(i),origin,load,stats):load(path(i)))).json() as any;
+        b=await (await (mode==="adjacent"?taskSearchWindow(cache,path(i),origin,load,stats):mode==="direct" ? read(path(i)) : load(path(i)))).json() as any;
         for(const l of b.link){
           const u=new URL(l.url);
           assert.equal(u.searchParams.get("_count"),"50");
