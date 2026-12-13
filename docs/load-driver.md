@@ -108,3 +108,54 @@ Across the 125-second observation window, CPU work averaged 11.8% and steal 0.3%
 ## Quarter-change read profile
 
 On the generator use `bun load-driver.ts quarter` with the same relay and observer as `broad`. This runs 64 then 96 closed-loop readers. See [historical WGM activity, traffic assumptions and results](wgm-traffic.md) for what this measures and the remaining mixed-workload tests.
+
+## Combined browsing and live attendance
+
+This test writes only on the disposable load VM. It retains clearly labeled synthetic accounts, schedules and responses there. It reuses 15 test accounts across independent rolls. Subscriptions are deleted on exit and expire after a disconnect. Check the destination of every forward before starting.
+
+Keep the relay on 18799 above. Add two more loopback relays for streams. A single shared SSH connection dropped in the first full test. Use separate SSH connections so one busy relay need not carry both short requests and hundreds of open streams.
+
+```sh
+for port in 18800 18801; do
+  ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -M -S "$work/load-$port.ctl" \
+    -fNT -L 127.0.0.1:$port:127.0.0.1:8799 stoke-load.exe.xyz
+  ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -M -S "$work/gen-$port.ctl" \
+    -fNT -R 127.0.0.1:$port:127.0.0.1:$port stoke-loadgen.exe.xyz
+done
+bun build scripts/load-rolls.ts --target=bun --outfile="$work/load-rolls.js"
+scp scripts/load-driver.ts "$work/load-rolls.js" stoke-loadgen.exe.xyz:hobby/.agent-scratch/stoke-load-driver/
+for mode in smoke mixed; do
+  ssh stoke-loadgen.exe.xyz "cd ~/hobby/.agent-scratch/stoke-load-driver && TMPDIR=\$PWD BUN_CONFIG_MAX_HTTP_REQUESTS=640 bun load-rolls.js $mode" \
+    > "$work/$mode-$(date -u +%Y%m%dT%H%M%S).jsonl"
+done
+for port in 18800 18801; do
+  ssh -S "$work/gen-$port.ctl" -O exit stoke-loadgen.exe.xyz
+  ssh -S "$work/load-$port.ctl" -O exit stoke-load.exe.xyz
+done
+```
+
+Close the main relay as above. Smoke checks three viewers in one room. Mixed opens 300 anonymous streams across 20 schedules in FHIR-I, waits for handshakes and then runs 50 navigation attempts per second for one minute. The read driver caps concurrency at 64 journeys, reports missed starts and stops on repeated errors. Signed-in participants mark themselves present every 200 ms across successive rooms. Viewers batch notifications for 600 ms before reading the roll. Delivery and visibility timings start when the generator sends a write. Visibility ends on receiving the first roll containing that mark. This excludes browser rendering. Check the pacing record alongside the error totals, 300 verified marks and 4,500 viewer deliveries.
+
+## Weeklong minutes with issue work
+
+For a reproducible server-side run use the isolated target directly. This shares its CPU with the generator and excludes network travel. Running from the generator VM via the three SSH relays above is also supported, but heavy traffic has disconnected the forwards. Do not extrapolate loopback latency to the user experience.
+
+```sh
+work="$HOME/hobby/.agent-scratch/stoke-build"
+mkdir -p "$work"
+for script in load-wgm load-rolls; do
+  bun build "scripts/$script.ts" --target=bun --outfile="$work/$script.js"
+done
+ssh stoke-load.exe.xyz 'umask 077; mkdir -p ~/hobby/.agent-scratch/stoke-load-driver'
+scp "$work/load-wgm.js" "$work/load-rolls.js" scripts/load-driver.ts stoke-load.exe.xyz:hobby/.agent-scratch/stoke-load-driver/
+for mode in smoke session; do
+  ssh stoke-load.exe.xyz "cd ~/hobby/.agent-scratch/stoke-load-driver && TMPDIR=\$PWD BUN_CONFIG_MAX_HTTP_REQUESTS=640 bun load-wgm.js $mode" \
+    > "$work/wgm-$mode-$(date -u +%Y%m%dT%H%M%S).jsonl"
+done
+```
+
+Allow 105 seconds of observation per session run. Substitute `load-rolls.js mixed` for the separate attendance test. Wait for each run to finish. Synthetic fixtures remain on the disposable VM. The workflow setup adds the demo recorder to the test copy of FHIR-I if absent. The 72-second run covers 40 agenda slots. Each room opens two issues. Every participant fetches the same issue, comments and attachments over a 1.2-second interval while remaining connected to the draft. The rooms are staggered. Of the 40 slots, 36 use existing triaged FHIR items. The other four use test fixtures created before timing. Only those fixtures receive proposals and resolution votes. Draft checks require all copies to agree, the final saved draft to match, and the published version to remain unchanged.
+
+The session driver uses one live subscription per tab and Yjs state in Bun. It includes join traffic, typing, awareness, checkpoint writes and announcements. It does not render a DOM, fetch every surrounding page widget or run browser recovery after a disconnect. Shared test accounts represent separate sessions. The service checks normal workflow roles. One leader per document saves every ten seconds and once after convergence.
+
+Run `community` instead of `session` to add wiki browsing. Start each profile with a fresh proxy using the [load deployment procedure](load-host.md) if comparing cache misses. Leave HAPI running. Allow at least 105 seconds for observation. This profile keeps all 450 sessions active. Every tenth tab also drives a wiki journey at 18-second intervals. The 45 browsers split 180 attempts between loading and locally filtering outlines for FHIR-I, FMG and FHIR, and using the signed-in palette. The palette issues four simultaneous searches for issue summaries, page titles, forms and the person's own pages. If a result is available the browser fetches a page, comments and attachments. The driver does not perform full-text fallback or render macros. Timings exclude search debounce and typing.

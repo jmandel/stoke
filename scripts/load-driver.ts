@@ -134,8 +134,9 @@ function byName(samples: Sample[]) {
 }
 class Miss extends Error {}
 export function endpoint(mode: string, host: string) {
+  if (host === "stoke-load" && mode === "mixed-reads") return "http://127.0.0.1:8799/fhir/";
   if (mode === "rehearsal" || mode === "broad-rehearsal") return "http://127.0.0.1:18879/fhir/";
-  if (host === "stoke-loadgen" && ["probe", "smoke", "ramp", "scale", "broad", "quarter"].includes(mode))
+  if (host === "stoke-loadgen" && ["probe", "smoke", "ramp", "scale", "broad", "quarter", "mixed-reads"].includes(mode))
     return "http://127.0.0.1:18799/fhir/";
   throw Error("Use rehearsal locally. Remote profiles require stoke-loadgen and its test relay.");
 }
@@ -143,7 +144,7 @@ async function main() {
   const [mode, ...extra] = process.argv.slice(2);
   if (extra.length) throw Error("Expected exactly one profile");
   const origin = endpoint(mode, hostname());
-  const broad = mode === "quarter" || mode === "broad" || mode === "broad-rehearsal";
+  const broad = mode === "mixed-reads" || mode === "quarter" || mode === "broad" || mode === "broad-rehearsal";
   const req: Sample[] = [],
     visits: Sample[] = [];
   async function get(name: string, path: string, check: Check): Promise<Resource> {
@@ -379,6 +380,23 @@ async function main() {
     out({ phase: "start", users, seconds });
     if (!users) {
       for (const name of Object.keys(jobs) as Job[]) await visit(name, 0);
+    } else if (mode === "mixed-reads") {
+      // Pace independently of response time. Record overload instead of catching up with a burst.
+      const active = new Set<Promise<void>>();
+      let skipped = 0;
+      for (let i = 0; i < seconds * 50 && !stop; i++) {
+        const due = i * 20;
+        if (now() < due) await Bun.sleep(Math.ceil(due - now()));
+        if (active.size >= users || now() > due + 20) {
+          skipped++;
+          continue;
+        }
+        const task = visit(mix[i % mix.length], i).finally(() => active.delete(task));
+        active.add(task);
+        stop = visits.slice(-20).filter((x) => x.error).length >= 3;
+      }
+      await Promise.all(active);
+      out({ phase: "pacing", skipped });
     } else {
       const timer = setInterval(report, 5000);
       try {
@@ -417,29 +435,31 @@ async function main() {
   }
   await stage(0, 0);
   const stages =
-    mode === "quarter"
-      ? [
-          [64, 25],
-          [96, 30],
-        ]
-      : mode === "broad"
+    mode === "mixed-reads"
+      ? [[64, 60]]
+      : mode === "quarter"
         ? [
-            [8, 30],
-            [32, 60],
+            [64, 25],
+            [96, 30],
           ]
-        : mode === "ramp"
+        : mode === "broad"
           ? [
-              [1, 20],
-              [4, 40],
-              [8, 45],
+              [8, 30],
+              [32, 60],
             ]
-          : mode === "scale"
+          : mode === "ramp"
             ? [
+                [1, 20],
+                [4, 40],
                 [8, 45],
-                [16, 60],
-                [32, 60],
               ]
-            : [];
+            : mode === "scale"
+              ? [
+                  [8, 45],
+                  [16, 60],
+                  [32, 60],
+                ]
+              : [];
   for (const [users, duration] of stages) await stage(users, duration);
 }
 if (import.meta.main)

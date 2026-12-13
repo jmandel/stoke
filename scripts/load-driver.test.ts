@@ -1,9 +1,15 @@
 import { expect, test } from "bun:test";
 import { endpoint, summary, appDuration, filterPage, validPage } from "./load-driver";
 
-test("only the read-only rehearsal profile is available away from stoke-loadgen", () => {
+import { testEndpoint } from "./load-live";
+test("live operations use fixed loopback targets on the two load VMs", () => {
+  expect(() => testEndpoint("development")).toThrow();
+  for (const host of ["stoke-load", "stoke-loadgen"]) expect(testEndpoint(host)).toBe(endpoint("mixed-reads", host));
+  expect(() => endpoint("quarter", "stoke-load")).toThrow();
+});
+test("only the read-only rehearsal profile is available away from the test machines", () => {
   expect(endpoint("rehearsal", "development")).toBe("http://127.0.0.1:18879/fhir/");
-  for (const mode of ["probe", "smoke", "ramp", "scale", "broad", "quarter"]) {
+  for (const mode of ["probe", "smoke", "ramp", "scale", "broad", "quarter", "mixed-reads"]) {
     expect(() => endpoint(mode, "development")).toThrow();
     expect(endpoint(mode, "stoke-loadgen")).toBe("http://127.0.0.1:18799/fhir/");
   }

@@ -34,8 +34,11 @@ const weeks = calendar.flatMap(([event, date, offset]) =>
       pageComments: 0,
       attachments: 0,
     },
+    resolutions: new Uint32Array(7200),
     jira: new Uint32Array(7200),
     wiki: new Uint32Array(7200),
+    wikiByMinute: new Map<number, Set<string>>(),
+    jiraByMinute: new Map<number, Map<string, number>>(),
     editors: new Map<number, Set<string>>(),
   })),
 );
@@ -61,19 +64,35 @@ for (const [key, i] of source.byKey) {
       w.issues.add(key);
       if (user) {
         w.jiraPeople.add(user);
+        if (!w.jiraByMinute.has(minute)) w.jiraByMinute.set(minute, new Map());
+        const actors = w.jiraByMinute.get(minute)!;
+        actors.set(user, (actors.get(user) ?? 0) + 1);
         const bucket = Math.floor(minute / 15);
         if (!w.editors.has(bucket)) w.editors.set(bucket, new Set());
         w.editors.get(bucket)!.add(user);
       }
     });
   event(i.created_at, "created", i.creator?.username);
-  for (const h of i.changelog?.histories ?? [])
+  for (const h of i.changelog?.histories ?? []) {
+    if (
+      key.startsWith("FHIR-") &&
+      h.items.some(
+        (v: any) =>
+          v.field === "status" &&
+          /^resolved - (change required|no change)$/i.test(v.toString) &&
+          /^(submitted|triaged|waiting for input)$/i.test(v.fromString),
+      )
+    )
+      within(h.created, (w, minute) => {
+        w.resolutions[minute]++;
+      });
     event(
       h.created,
       "changes",
       h.author?.username,
       h.items.some((v: any) => v.field === "status"),
     );
+  }
   for (const c of i.comments ?? []) event(c.created_at, "comments", c.author?.username);
 }
 const wiki = new Database(root + "/confluence/data.db", { readonly: true });
@@ -94,6 +113,8 @@ function record(row: Activity, kind: "pagesCreated" | "lastEdits" | "pageComment
   within(edit ? row.version_when : row.created_at, (w, minute) => {
     w.counts[kind]++;
     w.spaces.add(row.space_key);
+    if (!w.wikiByMinute.has(minute)) w.wikiByMinute.set(minute, new Set());
+    w.wikiByMinute.get(minute)!.add(row.space_key);
     w.pages.add(row.id);
     w.wiki[minute]++;
     const user = edit ? row.version_by_key : row.creator_key;
@@ -138,8 +159,17 @@ function peak(a: Uint32Array, width: number) {
   return max;
 }
 function metrics(w: Week) {
+  const busiest = w.jiraByMinute.get(w.jira.indexOf(peak(w.jira, 1)));
+  let peakSpaces90 = 0;
+  for (const minute of w.wikiByMinute.keys()) {
+    const active = new Set<string>();
+    for (let i = minute; i < minute + 90; i++) w.wikiByMinute.get(i)?.forEach((space) => active.add(space));
+    peakSpaces90 = Math.max(peakSpaces90, active.size);
+  }
   return {
     ...w.counts,
+    peakSpaces90,
+    peakMinuteTopActorEvents: Math.max(0, ...(busiest?.values() ?? [])),
     jiraEvents: w.counts.created + w.counts.changes + w.counts.comments,
     wikiEvents: w.counts.pagesCreated + w.counts.lastEdits + w.counts.pageComments + w.counts.attachments,
     spaces: w.spaces.size,
@@ -147,6 +177,8 @@ function metrics(w: Week) {
     jiraAuthors: w.jiraPeople.size,
     wikiAuthors: w.wikiPeople.size,
     distinctIssues: w.issues.size,
+    fhirResolutionPeakHour: peak(w.resolutions, 60),
+    fhirResolutions: w.resolutions.reduce((sum, n) => sum + n, 0),
     jiraPeakMinute: peak(w.jira, 1),
     jiraPeak5: peak(w.jira, 5),
     jiraPeakHour: peak(w.jira, 60),
