@@ -47,6 +47,8 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
         .slice(0, 75) ?? [],
     [tree, term, copy, branch],
   );
+  const rootOnly =
+    !!tree && !!source && (copy ? !tree.byId.size : !cross ? branch.size === tree.byId.size : !tree.byId.size);
   const siblings = useMemo(
     () => (tree?.children.get(parent) || []).filter((r) => r.id !== page.id),
     [tree, parent, page.id],
@@ -98,7 +100,9 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
       (!parent || tree.byId.has(parent)) &&
       (copy
         ? !!name.trim()
-        : !!plan.length && (cross || parent !== (page.parent || "") || plan[0].order !== page.order));
+        : !(rootOnly && !cross) &&
+          !!plan.length &&
+          (cross || parent !== (page.parent || "") || plan[0].order !== page.order));
   function locate(id: string) {
     preview(undefined);
     under(id);
@@ -278,6 +282,7 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
                 Destination space
                 <select
                   className="input"
+                  data-initial={rootOnly || undefined}
                   value={target}
                   onChange={(e) => {
                     space(e.target.value);
@@ -292,43 +297,53 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
                 </select>
               </label>
             </div>
-            <label>
-              Find a parent in {group?.key}
-              <input
-                data-initial
-                className="input"
-                type="search"
-                placeholder="Filter page titles"
-                value={query}
-                onChange={(e) => filter(e.target.value)}
-              />
-            </label>
-            <div className="organize-results">
-              <button aria-pressed={!parent} onClick={() => locate("")}>
-                Space root{!parent && <Check />}
-              </button>
-              {!tree ? (
-                <p>Loading pages…</p>
-              ) : (
-                found.map((r) => (
-                  <button key={r.id} aria-pressed={parent === r.id} onClick={() => locate(r.id)}>
-                    <span>
-                      {r.title}
-                      <small>
-                        {tree
-                          .path(r.id)
-                          .slice(0, -1)
-                          .map((x) => x.title)
-                          .join(" / ") || group?.key}
-                      </small>
-                    </span>
-                    {parent === r.id && <Check />}
+            {rootOnly ? (
+              <p className="organize-root">
+                {tree.byId.size
+                  ? "This branch contains every page in the space. Choose another space to move it."
+                  : "This space has no published pages. The page will go at the top level."}
+              </p>
+            ) : (
+              <>
+                <label>
+                  Find a parent in {group?.key}
+                  <input
+                    data-initial
+                    className="input"
+                    type="search"
+                    placeholder="Filter page titles"
+                    value={query}
+                    onChange={(e) => filter(e.target.value)}
+                  />
+                </label>
+                <div className="organize-results">
+                  <button aria-pressed={!parent} onClick={() => locate("")}>
+                    Space root{!parent && <Check />}
                   </button>
-                ))
-              )}
-              {tree && !found.length && <p>No matching parent pages</p>}
-            </div>
-            {!copy && (
+                  {!tree ? (
+                    <p>Loading pages…</p>
+                  ) : (
+                    found.map((r) => (
+                      <button key={r.id} aria-pressed={parent === r.id} onClick={() => locate(r.id)}>
+                        <span>
+                          {r.title}
+                          <small>
+                            {tree
+                              .path(r.id)
+                              .slice(0, -1)
+                              .map((x) => x.title)
+                              .join(" / ") || group?.key}
+                          </small>
+                        </span>
+                        {parent === r.id && <Check />}
+                      </button>
+                    ))
+                  )}
+                  {tree && !found.length && <p>No matching parent pages</p>}
+                </div>
+              </>
+            )}
+            {!copy && !rootOnly && (
               <label>
                 Position
                 <select className="input" value={position} onChange={(e) => place(e.target.value)}>
