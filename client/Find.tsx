@@ -132,39 +132,42 @@ export function Find() {
             Retry
           </button>
         </p>
-      ) : !data ? (
-        <p role="status">
-          <span className="spinner" /> Searching {labels[mode].toLowerCase()}…
-        </p>
       ) : (
         <>
           <div className="discovery-paging">
             <span role="status">
-              {data.hits.length
-                ? (start + 1).toLocaleString() +
-                  "–" +
-                  (start + data.hits.length).toLocaleString() +
-                  " · " +
-                  (mode === "people" || mode === "forms"
-                    ? "Alphabetical"
-                    : mode === "comments" || (mode === "pages" && body)
-                      ? "Search order"
-                      : "Newest first")
-                : "No visible results" + (data.more || start ? " on this page" : "")}
+              {!data ? (
+                <>
+                  {" "}
+                  <span className="spinner" /> Searching {labels[mode].toLowerCase()}…
+                </>
+              ) : data.hits.length ? (
+                (start + 1).toLocaleString() +
+                "–" +
+                (start + data.hits.length).toLocaleString() +
+                " · " +
+                (mode === "people" || mode === "forms"
+                  ? "Alphabetical"
+                  : mode === "comments" || (mode === "pages" && body)
+                    ? "Search order"
+                    : "Newest first")
+              ) : (
+                "No visible results" + (data.more || start ? " on this page" : "")
+              )}
             </span>
             <button
-              disabled={!start}
+              disabled={!start || !data}
               aria-label="Previous results"
               onClick={() => go(path({ start: Math.max(0, start - size) }))}
             >
               <ArrowLeft size={16} />
             </button>
-            <button disabled={!data.more} aria-label="Next results" onClick={() => go(path({ start: start + size }))}>
+            <button disabled={!data?.more} aria-label="Next results" onClick={() => go(path({ start: start + size }))}>
               <ArrowRight size={16} />
             </button>
           </div>
           <ul>
-            {data.hits.map((hit) => (
+            {data?.hits.map((hit) => (
               <li key={hit.to}>
                 <Link to={hit.to}>
                   {hit.person ? <Avatar user={hit.person} size={24} /> : <Icon size={16} />}
@@ -175,7 +178,7 @@ export function Find() {
               </li>
             ))}
           </ul>
-          {data.more && (
+          {data?.more && (
             <button
               className="button"
               onClick={() => {

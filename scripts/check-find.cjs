@@ -81,6 +81,27 @@ const stats = (values) => {
     await input.fill("minutes");
     await input.press("Escape");
     assert.equal(await input.getAttribute("aria-expanded"), "false");
+    let fail = true;
+    await p.route("**/fhir/**", (route) => {
+      const url = new URL(route.request().url());
+      if (fail && url.searchParams.has("summary:contains"))
+        return route.fulfill({ status: 503, json: { resourceType: "OperationOutcome" } });
+      return route.fallback();
+    });
+    await input.focus();
+    await input.fill("minutes");
+    const warning = p.locator(".jump-error");
+    await warning.waitFor({ timeout: 5000 });
+    assert.match(await warning.innerText(), /search issues/);
+    assert((await p.locator("#matches [role=option]").count()) > 0);
+    assert.equal(await p.locator("#matches").getByText("No matches").count(), 0);
+    fail = false;
+    const restored = p.waitForResponse((r) => new URL(r.url()).searchParams.has("summary:contains") && r.ok());
+    await warning.getByRole("button", { name: "Retry" }).click();
+    await restored;
+    await p.locator(".jump-options [role=status]").waitFor({ state: "hidden" });
+    assert(await input.evaluate((el) => el === document.activeElement));
+    console.log("Partial failure surfaced, suggestions kept, retry recovered");
     console.log("Keyboard selection stable, Enter and Escape passed");
   } finally {
     await browser.close();

@@ -13,7 +13,7 @@ import {SpaceTree} from "./Spaces";
 type Entry=Match&{title:string;detail?:string;icon?:React.ReactNode;to?:string;run?:()=>void;external?:string};
 const icon=<ArrowUpRight size={16}/>;
 const item=(title:string,to:string,detail?:string,icon?:React.ReactNode)=>({title,to,detail,icon});
-async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,immediate:boolean):Promise<Entry[]>{
+async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,immediate:boolean,failed:Set<string>):Promise<Entry[]>{
   const {spaces,users,trackers,me,activeSpace,path}=useWorkspace.getState();
   const here=activeSpace||path.match(/^\/s\/([^/]+)/)?.[1];
   const term=q.toLowerCase();
@@ -52,14 +52,23 @@ async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,
   });
   if(signal.aborted)return [];
   const v=encodeURIComponent(q);
-  const fetchMatches=async(url:string,count=8)=>{try{return (await read(url+"&_count="+count,signal)).entry?.map((e:any)=>e.resource)??[]}catch{return []}};
+  const fetchMatches=async(source:string,url:string,count=8)=>{
+    try{
+      const bundle=await read(url+"&_count="+count,signal);
+      if(bundle.resourceType!=="Bundle")throw new Error("Expected a search result");
+      return bundle.entry?.map((e:any)=>e.resource)??[];
+    }catch{
+      if(!signal.aborted)failed.add(source);
+      return [];
+    }
+  };
   const pagesUrl="Composition?type=wiki-page&status=amended,final&category:not=archived&_elements=title,subject,date,author,attester&_sort=-date&";
   const issuesUrl="Task?_elements=identifier,description,lastModified,owner,requester&_sort=-modified&";
   const [issues,pages,forms,own]=await Promise.all([
-    fetchMatches(issuesUrl+"summary:contains="+v,16),
-    fetchMatches(pagesUrl+"title:contains="+v,24),
-    fetchMatches("Questionnaire?status=active&title:contains="+v+"&_elements=title,date"),
-    me?fetchMatches(pagesUrl+"title:contains="+v+"&author=Practitioner/"+me,5):[]
+    fetchMatches("issues",issuesUrl+"summary:contains="+v,16),
+    fetchMatches("pages",pagesUrl+"title:contains="+v,24),
+    fetchMatches("forms","Questionnaire?status=active&title:contains="+v+"&_elements=title,date"),
+    me?fetchMatches("pages",pagesUrl+"title:contains="+v+"&author=Practitioner/"+me,5):[]
   ]);
   if(signal.aborted)return [];
   const mine=(ref:any)=>!!me&&ref?.reference==="Practitioner/"+me;
@@ -80,8 +89,8 @@ async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,
   if(titles.length>=8)return titles;
   if(titles.length)suggest(titles);
   const [moreIssues,morePages,comments]=await Promise.all([
-    fetchMatches(issuesUrl+"_text="+v),fetchMatches(pagesUrl+"_text="+v),
-    fetchMatches("Communication?_content="+v+"&_sort=-sent&_include=Communication:part-of")
+    fetchMatches("issues",issuesUrl+"_text="+v),fetchMatches("pages",pagesUrl+"_text="+v),
+    fetchMatches("comments","Communication?_content="+v+"&_sort=-sent&_include=Communication:part-of")
   ]);
   moreIssues.forEach(addIssue);morePages.forEach(addPage);
   for(const c of comments.filter((r:any)=>r.resourceType==="Communication")){
@@ -172,7 +181,7 @@ export function QuickFind(){
   const input=useRef<HTMLInputElement>(null);
   const pending=useRef<AbortController|null>(null);
   const [open,show]=useState(false),[at,point]=useState(0);
-  const [result,display]=useState<{q:string;hits:Entry[]}>({q:"",hits:[]});
+  const [result,display]=useState<{q:string;hits:Entry[];failed?:string}>({q:"",hits:[]});
   const [busy,load]=useState(false);
   const href=useWorkspace(s=>s.href);
   const here=useWorkspace(s=>s.activeSpace);
@@ -194,12 +203,13 @@ export function QuickFind(){
     point(0);load(!!q);display({q,hits:[]});
     if(!q)return;
     const timer=setTimeout(async()=>{
+      const failed=new Set<string>();
       const hits=await find(q,ctrl.signal,partial=>{
         if(!ctrl.signal.aborted)display({q,hits:partial});
-      },now);
+      },now,failed);
       if(ctrl.signal.aborted)return;
-      if(now){close();go(hits[0]?.to||results(q));return}
-      display({q,hits});load(false);
+      if(now&&!failed.size){close();go(hits[0]?.to||results(q));return}
+      display({q,hits,failed:[...failed].sort().join(", ")});load(false);
     },now?0:30);
     ctrl.signal.addEventListener("abort",()=>clearTimeout(timer),{once:true});
   }
@@ -237,11 +247,15 @@ export function QuickFind(){
         <kbd>{navigator.platform.includes("Mac")?"⌘":"Ctrl"} ↵</kbd>
       </div>}
       <div id="matches" role="listbox">
-      {!entries.length&&!busy?<p>No matches</p>:entries.map((x,i)=>
+      {!entries.length&&!busy&&!result.failed?<p>No matches</p>:entries.map((x,i)=>
         <Link key={x.to} id={"find-match-"+i} role="option" aria-selected={at===i} className="palette-option" data-active={at===i} to={x.to!} onClick={close}>
           {x.icon}<span>{x.title}</span><small>{x.mine?"Yours · ":""}{x.detail}{x.date?" · "+x.date.slice(0,10):""}</small>
         </Link>)}
       </div>
+      {result.failed&&<p role="status" className="jump-error">
+        <span>Couldn’t search {result.failed}.</span>
+        <button type="button" className="button" onClick={()=>search()}>Retry</button>
+      </p>}
       {busy&&<p role="status">Searching…</p>}
     </div>}
   </div>
