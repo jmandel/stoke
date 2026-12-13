@@ -1,11 +1,10 @@
 import { Database } from "bun:sqlite";
 
-// Approved global spaces in the December 2026 public release. New spaces require review.
-const approved = new Set(
-  "ADDC AFCP AHP AP ARB ARD ASD ATT Ant BC BFG BP BPM BRR CBCP CDA CDS CFGEI CGP CGW CH CIC CIMI COD CONF CPF CQIWC CR CSD CSP DPFAH DVP EC EHR EST FA FAST FCP FCPCC FHIR FHIRI FM FMG FOTT GOC GP GRAV HA HAA HAAFCC HAAUCOREWG HAAUEREQWG HAFWG HAGOC HARMZTN HATSC HATXWG HAV2WG HB HBC2C HCADR HCD HCO HCR HD HDH HE HEU HF HFR HG HI HIN HJ HK HL7 HL7E HL7EV HL7GERM HLAT HLN HN HNETH HNZ HP HS HSA HSS HWG IAT IHEJP IMIN IMP INM ISD ITS JIC LHS MH MnM OO OOF OSSD PA PAC PC PE PH PHAR PHWG PIC PLA PMC PMF PS PSS PUB QFA RH RWM S4SN SD SEC SF SGB SOA SOF SVPR TA TPTF TSC TSMG UG USR USRPM V2MG VA VMAH VOC VPCDD2 VPF WGB".split(
-    " "
-  )
-);
+// Reviewed HL7 International work group and product family spaces. Do not
+// infer eligibility from global visibility or from a matching tracker code.
+const workingGroups = "Ant ARD ATT BRR CBCP CDS CGP CGW CIC CIMI CONF CQIWC EC EHR EST FHIRI FM HCD HSS IMIN INM ITS LHS MH MnM OO PA PC PE PHAR PHWG PS PUB SD SEC SOA VOC".split(" ");
+const productFamilies = "CDA CPF FHIR FMG TA TSMG V2MG VPF".split(" ");
+const approved = new Set([...workingGroups,...productFamilies]);
 
 // export-port reconstructs empty restriction arrays from this filtered snapshot.
 // Refuse unexpected content before writing a single page to the staging store.
