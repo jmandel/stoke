@@ -1,3 +1,4 @@
+import { recordCheck } from "./seed-report";
 import { demoBase } from "./demo-target";
 // The normalized Jira documents omit the parent relation. Join the unrestricted
 // source records on Jira key and add just Task.partOf after the bulk mirror.
@@ -124,3 +125,4 @@ console.log({
   changes: changes.length,
 });
 if (missing || conflicts || (dry && changes.length)) process.exitCode = 1;
+else if (dry) await recordCheck("pss", { subtasks: retained, parents: new Set(parents.values()).size });

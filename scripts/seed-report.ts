@@ -31,10 +31,56 @@ export async function snapshot(data: string, event: string) {
   return { id: digest(JSON.stringify(files)), files };
 }
 
+// Each passing check writes only its own aggregate counts. An interrupted
+// verification cannot be mistaken for a successful run. Never parse stdout.
+const fields = {
+  projects: ["FHIR", "HTA", "PSS", "UP"],
+  workspace: [
+    "expectedTasks",
+    "foundTasks",
+    "excludedKeys",
+    "localEdits",
+    "pssSubtasks",
+    "expectedPages",
+    "foundPages",
+    "tracks",
+  ],
+  jiraEvents: ["meetingFieldChanges", "supplementalStatusMoves", "ballotLinkEvents", "issuesWithBallotLinks"],
+  pss: ["subtasks", "parents"],
+} as const;
+type Check = keyof typeof fields;
+function counts(keys: readonly string[], input: Record<string, number>) {
+  return Object.fromEntries(
+    keys.map((key) => {
+      const value = input?.[key];
+      if (!Number.isSafeInteger(value) || value < 0) throw Error("Missing or invalid verification count: " + key);
+      return [key, value];
+    }),
+  );
+}
+export async function recordCheck<K extends Check>(
+  name: K,
+  values: Record<(typeof fields)[K][number], number>,
+  out = process.env.STOKE_VERIFICATION_DIR,
+) {
+  if (out)
+    await Bun.write(join(out, "verified-" + name + ".json"), JSON.stringify(counts(fields[name], values)) + "\n");
+}
+async function verification(out: string) {
+  const results: Partial<Record<Check, Record<string, number>>> = {};
+  for (const name of Object.keys(fields) as Check[]) {
+    const file = Bun.file(join(out, "verified-" + name + ".json"));
+    if (await file.exists()) results[name] = counts(fields[name], await file.json());
+  }
+  return results;
+}
+
 export function conversion(report: any) {
-  const { pages, templates, comments, images, pageGrades, jira } = report;
-  const { total, exact, approximate, untranslated } = jira.jqlTables;
-  return { pages, templates, comments, images, pageGrades, tables: { total, exact, approximate, untranslated } };
+  return {
+    ...counts(["pages", "templates", "comments", "images"], report),
+    pageGrades: counts(["exact", "approximate", "lossy", "dropped"], report.pageGrades),
+    tables: counts(["total", "exact", "approximate", "untranslated"], report.jira.jqlTables),
+  };
 }
 
 if (import.meta.main) {
@@ -72,8 +118,14 @@ if (import.meta.main) {
     const stable = passed ? (await snapshot(data, event)).id === run.source.id : undefined;
     const linked = join(out, "pages-linked.json");
     const converted = existsSync(linked) ? conversion(await Bun.file(linked).json()) : undefined;
-    const status = !passed ? "failed" : !stable ? "source changed" : !converted ? "missing report" : "verified";
-    await save({ ...run, finished: new Date().toISOString(), status, converted });
+    const checks = await verification(out);
+    const complete = Object.keys(checks).length === Object.keys(fields).length;
+    let status = "verified";
+    if (!passed) status = "failed";
+    else if (!stable) status = "source changed";
+    else if (!converted) status = "missing report";
+    else if (!complete) status = "missing checks";
+    await save({ ...run, finished: new Date().toISOString(), status, converted, verification: checks });
     if (passed && status !== "verified") throw new Error("Seed verification incomplete: " + status);
   } else throw new Error("Unknown seed-report phase");
 }

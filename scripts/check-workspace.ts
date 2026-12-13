@@ -1,3 +1,4 @@
+import { recordCheck } from "./seed-report";
 import { eventPageOf } from "../src/connectathon/model";
 import { demoBase, demoSpaces } from "./demo-target";
 // Compare the disposable workspace with source keys and structural facts.
@@ -33,7 +34,7 @@ const excluded = new Set<string>();
 for (const { key } of rows(jira, "select key from restricted"))
   excluded.add(key);
 const expected = new Map<string, { status: string; resolution?: string }>();
-const projects: Record<string, number> = {};
+const projects = { FHIR: 0, UP: 0, PSS: 0, HTA: 0 };
 for (const { key, data } of rows(jira, "select key,data from issues")) {
   const d = JSON.parse(data);
   if (isRestricted(d)) {
@@ -42,7 +43,7 @@ for (const { key, data } of rows(jira, "select key,data from issues")) {
   }
   if (!["FHIR", "UP", "PSS", "HTA"].includes(d.project) || excluded.has(key))
     continue;
-  projects[d.project] = (projects[d.project] || 0) + 1;
+  projects[d.project as keyof typeof projects]++;
   expected.set(key, {
     status: slug(d.status ?? "none"),
     resolution: d.resolution ? slug(d.resolution) : undefined,
@@ -137,15 +138,21 @@ for await (const resources of scanPages(
 }
 for (const id of pages.keys())
   if (!seen.has(id)) report("Missing Composition", id);
-console.log({
-  projects,
+const counts = {
   expectedTasks: total,
+  foundTasks: total - expected.size,
+  excludedKeys: excluded.size,
   localEdits,
   pssSubtasks: parents,
   expectedPages: pages.size,
   foundPages: seen.size,
   tracks,
-});
+};
+console.log({ projects, ...counts });
 for (const [reason, ids] of errors)
   console.log(reason, ids.length, ids.slice(0, 8));
 if (errors.size || !total || !tracks || !parents) process.exitCode = 1;
+else {
+  await recordCheck("projects", projects);
+  await recordCheck("workspace", counts);
+}

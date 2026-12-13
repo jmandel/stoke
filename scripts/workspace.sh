@@ -44,6 +44,7 @@ discard() {
   rm -f "$TMPDIR/session-secret"
 }
 verify() {
+  local -x STOKE_VERIFICATION_DIR="${1:-}"
   bun scripts/check-workspace.ts
   bun scripts/import-jira-events.ts --check
   bun scripts/link-pss.ts "$data/jira/jira.db" --dry-run
@@ -107,7 +108,7 @@ case "${1:-}" in
     bun scripts/seed-ballot.ts
     bun scripts/seed-profile.ts
     bun scripts/seed-requests.ts
-    verify
+    verify "$out"
     report_seed finish
     trap - EXIT
     # Finish inside the parsed case even if the script was edited during a long import.

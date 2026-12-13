@@ -1,3 +1,4 @@
+import { recordCheck } from "./seed-report";
 import { Database } from "bun:sqlite";
 import { demoBase } from "./demo-target";
 import { fieldChangeRecords, readFieldChange, sourceFieldTag } from "../src/workflow/source-field";
@@ -132,7 +133,15 @@ for await (const rows of scanPages("Provenance?_tag=" + tag + "&_count=1000", fh
   }
 }
 console.log({ source: total, feedback: feedback.size, retained: total - events.size, missing: events.size });
-if (opt[0] === "--check" && (events.size || originals.size || fieldChanges.size)) process.exitCode = 1;
+if (opt[0] === "--check") {
+  if (events.size || originals.size || fieldChanges.size) process.exitCode = 1;
+  else await recordCheck("jiraEvents", {
+    meetingFieldChanges: fieldCount,
+    supplementalStatusMoves: moveCount,
+    ballotLinkEvents: total,
+    issuesWithBallotLinks: feedback.size,
+  });
+}
 if (opt[0] === "--apply") {
   const pending = [...fieldChanges.values(), ...originals.values(), ...Array.from(events.values(), linkProvenance)];
   for (let i = 0; i < pending.length; i += 200) {
