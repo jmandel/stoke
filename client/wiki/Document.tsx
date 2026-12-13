@@ -411,7 +411,7 @@ export const Document = React.memo(function Document({
         markers.set(token, action);
         const row = source[it.line];
         source[it.line] =
-          row.slice(0, it.column) + `<span data-cell-check="${token}"></span>` + row.slice(it.column + 1);
+          row.slice(0, it.column) + `<span data-cell-check="${token}"></span>` + row.slice(it.column + (row[it.column] === "[" ? 3 : 1));
       }
       const lines = readProse(source.join("\n")).split("\n");
       const elements: React.ReactNode[] = [];

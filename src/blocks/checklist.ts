@@ -46,7 +46,7 @@ export function checklistItems(md: string, person: (handle: string) => string | 
   let fence: string | undefined;
   md.split("\n").forEach((line, i) => {
     const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-    if (f) { fence = fence ? (line.trim().startsWith(fence) ? undefined : fence) : f[1].slice(0, 3); return; }
+    if (f) { fence = fence ? (line.trim().startsWith(fence) ? undefined : fence) : f[1]; return; }
     if (fence) return;
     const add = (text: string, done: boolean, column?: number) => {
       const by = BY.exec(text);
@@ -56,9 +56,9 @@ export function checklistItems(md: string, person: (handle: string) => string | 
     };
     const m = ITEM.exec(line);
     if (m) add(m[4].trim(), m[2] !== " ");
-    else if (/^ {0,3}\|.*[☐☑]/.test(line)) {
+    else if (/^ {0,3}\|.*(?:[☐☑]|\[[ xX]\])/.test(line)) {
       for (const cell of cells(line, 0) ?? []) {
-        for (const part of cellLines(cell.value)) if (part.mark) add(part.text.trim(),part.mark === "☑",cell.from + part.at);
+        for (const part of cellLines(cell.value)) if (part.mark) add(part.text.trim(),part.checked,cell.from + part.at);
       }
     }
   });
@@ -145,6 +145,8 @@ export function tickInMarkdown(md: string, text: string, done: boolean): string 
   if (hits.length !== 1) return;
   const {line, column} = hits[0];
   const row = lines[line];
-  lines[line] = column == null ? setDone(row, done) : row.slice(0,column) + (done ? "☑" : "☐") + row.slice(column+1);
+  if (column == null) lines[line] = setDone(row, done);
+  else if (row[column] === "[") lines[line] = row.slice(0,column+1) + (done ? "x" : " ") + row.slice(column+2);
+  else lines[line] = row.slice(0,column) + (done ? "☑" : "☐") + row.slice(column+1);
   return lines.join("\n");
 }

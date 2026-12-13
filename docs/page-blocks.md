@@ -60,11 +60,11 @@ show title, Leads, Kickoff
 
 ## Action items
 
-In a table, choose **Checkbox** on the table toolbar. Shift+Enter continues in the same cell. In source, start the cell or a line after `<br>` with `☐ ` or `☑ `. Mention a person to assign the item. Use distinct descriptions if you want to tick actions in the published view. Identical labels can be edited directly in the grid.
+In a table, choose **Checkbox** on the table toolbar. Shift+Enter continues in the same cell. In source, start the cell or a line after `<br>` with `[ ] ` or `[x] `. Mention a person to assign the item. Use distinct descriptions if you want to tick actions in the published view. Identical labels can be edited directly in the grid.
 
 | Topic | Follow-up |
 | --- | --- |
-| Minutes | ☐ @anne Post the notes by 2027-01-07<br>☑ Book room |
+| Minutes | [ ] @anne Post the notes by 2027-01-07<br>[x] Book room |
 
 - `- [ ] @anne Draft the charter by 2027-01-07`: the first @person with an account is the owner, `by <date>` the due date. Lines without a person stay plain checkboxes. Not issues: no key, no workflow, no board.
 - Derived `action-item` extensions, rebuilt on every write. The `id` is stable across edits: each write matches items to those stored on the version it replaces (same text, else the same owner and at least 60 % of the words), and a new draft starts from its page's ids.

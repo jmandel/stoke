@@ -108,7 +108,7 @@ describe("tables", () => {
     const grid = (body: string) => `<table><tr><th>Topic</th><th>Notes</th></tr><tr><td>Review</td><td>${body}</td></tr></table>`;
     const text = md(grid(grid(grid("a|b") + task)) + grid("<ul><li>" + task + "</li></ul>"));
     expect(text).toContain("| Review | See table 1 below |");
-    expect(text).toContain("See table 2 below<br>☑ @jmandel send notes by 2027-01-07");
+    expect(text).toContain("See table 2 below<br>[x] @jmandel send notes by 2027-01-07");
     expect(text).toContain("| Review | a\\|b |");
     expect(text.match(/\*\*Table \d — Review · Notes\*\*/g)).toHaveLength(2);
     const items = actionItems(text, h => h === "jmandel" ? "gh-jmandel" : undefined);
@@ -368,7 +368,7 @@ describe("space shortcuts", () => {
 
 test("recover only matching grid text from a sanitized field, without attributes or task metadata", () => {
   const body = '<table><tr><th>A</th><th>B</th></tr><tr><td><a href="private-target">Entry</a></td><td><ac:task-list><ac:task><ac:task-id>hidden</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>Check</ac:task-body></ac:task></ac:task-list></td></tr></table>';
-  expect(recoverFieldTable("Intro\nA B\nEntry Check",body)).toEqual({intro:"Intro",table:"| A | B |\n| --- | --- |\n| Entry | ☑ Check |"});
+  expect(recoverFieldTable("Intro\nA B\nEntry Check",body)).toEqual({intro:"Intro",table:"| A | B |\n| --- | --- |\n| Entry | [x] Check |"});
   expect(recoverFieldTable("Intro\nA B\n[redacted] Check",body)).toBeUndefined();
 });
 

@@ -534,3 +534,14 @@ test("action reports include roots and descendants, exact labels, and only the r
  const partial=await resolveEmbed(query,ctx,{get:async()=>({resourceType:"Bundle",link:[{relation:"next"}]})});
  expect(partial.error).toContain("whole branch");
 });
+
+test("editable table marks coexist with older checkboxes and literal examples", () => {
+  const md = "| Topic | Follow-up |\n| --- | --- |\n| Q1 | [ ] @bob Act<br>[X] @anne Check<br>☑ @alex Done |";
+  expect(actionItems(md,h=>h).map(t=>[t.done,t.owner])).toEqual([[false,"bob"],[true,"anne"],[true,"alex"]]);
+  expect(tickInMarkdown(md,"@anne Check",false)).toBe(md.replace("[X]","[ ]"));
+  expect(tickInMarkdown(md,"@bob Act",true)).toBe(md.replace("[ ]","[x]"));
+  const literal = "````markdown\n```json\n{}\n```\n## Example {aside}\n" + md + "\n````";
+  expect(actionItems(literal,h=>h)).toEqual([]);
+  expect(splitAsides(literal).aside).toBe("");
+  expect(markdownToSections(literal)).toHaveLength(1);
+});

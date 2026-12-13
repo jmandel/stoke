@@ -55,7 +55,7 @@ export function clipboardGrid(text: string, html: string, source: () => string) 
           if (el.tagName === "BR") return "\n";
           if (el.tagName === "IMG") return literal(el.getAttribute("alt") ?? "");
           if (el.tagName === "INPUT" && (el as HTMLInputElement).type === "checkbox")
-            return (el as HTMLInputElement).checked ? "☑ " : "☐ ";
+            return (el as HTMLInputElement).checked ? "[x] " : "[ ] ";
           const body = Array.from(node.childNodes, (child) => read(child, level + 1)).join("");
           if (el.tagName === "A" && body.trim() && !body.includes("\n")) {
             const to = linkDestination(el.getAttribute("href")?.trim() || "");

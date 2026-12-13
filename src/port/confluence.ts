@@ -308,7 +308,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   }
   /** Blocks forced into one line (inside a table cell or a property value). */
   function flattenBlocks(bs: string[]): string {
-    return bs.map((b) => b.split("\n").map((l) => l.replace(/^>\s?/, "").replace(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/, "").replace(/^(\s*)[-*+] \[( |x)\] /, (_m, s, x) => `${s}${x === "x" ? "☑" : "☐"} `).replace(/^(\s*)[-*+] /, "$1• ").replace(/^#{2,6} (.*)$/, "**$1**").replace(/^`{3,}.*$/, "")).filter((l) => l.trim()).join(inCell ? "<br>" : "; ")).filter(Boolean).join(inCell ? "<br>" : "; ");
+    return bs.map((b) => b.split("\n").map((l) => l.replace(/^>\s?/, "").replace(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/, "").replace(/^(\s*)[-*+] \[( |x)\] /, "$1[$2] ").replace(/^(\s*)[-*+] /, "$1• ").replace(/^#{2,6} (.*)$/, "**$1**").replace(/^`{3,}.*$/, "")).filter((l) => l.trim()).join(inCell ? "<br>" : "; ")).filter(Boolean).join(inCell ? "<br>" : "; ");
   }
   function acLink(el: Element): string {
     const body = child(el, "ac:link-body"), plain = child(el, "ac:plain-text-link-body");
@@ -957,7 +957,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
         const complex = bs.length > 3 || bs.some((b) => /^\|/m.test(b));
         inCell--;
         if (complex) { leftover.push(tr); left++; continue; }
-        const segs = bs.flatMap((b) => b.split(/\n|<br>/)).map((l) => l.replace(/^\s*([-*+]|\d+\.) /, "").replace(/^[•☐☑] /, "").trim()).filter((l) => l && !/^[,;.\s]*$/.test(l));
+        const segs = bs.flatMap((b) => b.split(/\n|<br>/)).map((l) => l.replace(/^\s*([-*+]|\d+\.) /, "").replace(/^(?:[•☐☑]|\[[ xX]\]) /, "").trim()).filter((l) => l && !/^[,;.\s]*$/.test(l));
         const value = segs.reduce((acc, s) => (!acc ? s : /[:;,]$/.test(acc) ? `${acc} ${s}` : `${acc}; ${s}`), "").replace(/\s+/g, " ").trim();
         if (ctx.template && !value.replace(/<!--[\s\S]*?-->/g, "").trim()) {
           const hint = bs.join(" ").match(/<!--([\s\S]*?)-->/)?.[1]?.trim();

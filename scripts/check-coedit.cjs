@@ -294,7 +294,7 @@ async function type(p, key, text) {
         snapshot,
         "| Scenario | Results |\n| --- | --- |\n| Review | See table 1 below |",
         "**Table 1 — Review · Results**",
-        "| Test | Outcome |\n| --- | --- |\n| A\\|B | ☑ passed |",
+        "| Test | Outcome |\n| --- | --- |\n| A\\|B | [x] passed |",
         "## Agenda",
         "Review **timing** with [the group](/browse/FHIR-60100).",
         "- Confirm scope\n- Record motion",

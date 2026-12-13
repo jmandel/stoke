@@ -507,3 +507,6 @@
   .folio-pop:has(.folio-example) footer {margin-top:6px}
   .folio-pop .folio-example {height:clamp(90px,29dvh,200px)}
 }
+@media (pointer:coarse), (max-width:670px) {
+  .folio-canvas .wr-cell-line input[type=checkbox] {width:22px;height:22px;margin:10px;flex:none}
+}

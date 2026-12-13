@@ -45,7 +45,7 @@ export function toggleAsideAt(md: string, pos: number): { from: number; to: numb
   for (const line of md.split("\n")) {
     if (at > pos) break;
     const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-    if (f) fence = fence ? (line.trim().startsWith(fence) ? undefined : fence) : f[1].slice(0, 3);
+    if (f) fence = fence ? (line.trim().startsWith(fence) ? undefined : fence) : f[1];
     else if (!fence && H2_HEAD.test(line)) head = { from: at, text: line };
     at += line.length + 1;
   }

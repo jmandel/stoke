@@ -119,7 +119,7 @@ function splitAt(lines: string[], re: RegExp): { head: string[]; parts: { title:
   let fence: string | undefined;
   for (const line of lines) {
     const f = FENCE.exec(line);
-    if (f) fence = fence ? (line.trim().startsWith(fence) ? undefined : fence) : f[1].slice(0, 3);
+    if (f) fence = fence ? (line.trim().startsWith(fence) ? undefined : fence) : f[1];
     const m = !fence && !f ? re.exec(line) : null;
     if (m) parts.push({ title: m[1], lines: [] });
     else (parts.length ? parts[parts.length - 1].lines : head).push(line);

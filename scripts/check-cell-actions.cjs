@@ -2,7 +2,7 @@
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const origin = "http://127.0.0.1:8798",
+const origin = process.argv.includes("--rehearsal") ? "http://127.0.0.1:18879" : "http://127.0.0.1:8798",
   owner = "u-you";
 const id = "cells-" + crypto.randomUUID();
 async function api(path, method = "GET", body, version) {
@@ -46,7 +46,7 @@ const url = origin + "/pages/" + id + "/edit";
             title: id,
             sections: [
               {
-                markdown: `| Topic | Work |\n| --- | --- |\n| Minutes | ☐ @${assignee} Send notes by 2027-01-07<br>☑ Book room |`,
+                markdown: `| Topic | Work |\n| --- | --- |\n| Minutes | [ ] @${assignee} Send notes by 2027-01-07<br>☑ Book room |`,
               },
             ],
           }),
@@ -99,7 +99,7 @@ const url = origin + "/pages/" + id + "/edit";
     const current = await api(ref);
     assert(
       JSON.stringify(current).includes(
-        `| ☑ Revised minutes | ☑ @${assignee} Send notes by 2027-01-07<br>☑ Book room |`,
+        `| [x] Revised minutes | [x] @${assignee} Send notes by 2027-01-07<br>☑ Book room |`,
       ),
     );
     console.log(

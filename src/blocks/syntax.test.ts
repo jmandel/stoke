@@ -40,6 +40,10 @@ test("every fenced example parses as the block it shows", () => {
     if (i.id === "prose-motion") expect(parseMotion(i.example)?.outcome).toBe("Proposed");
     else if (i.id === "prose-quarters") expect(parseQuarterBlock(i.example)?.session).toBe("2028-01-11-q2");
     else if (i.id === "prose-attendance") expect(parseAttendance(i.example)?.people.length).toBe(1);
+    else if (i.id === "examples-code") {
+      expect(splitBlocks(i.example).map(b => b.type)).toEqual(["md"]);
+      expect(JSON.parse(i.example.split("\n").slice(1,-1).join("\n"))).toEqual({value:1, unit:"mg"});
+    }
     else expect(splitBlocks(i.example).some((b) => b.type === "embed")).toBe(true);
   }
 });

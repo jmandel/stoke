@@ -202,7 +202,7 @@ exports.run = async ({ api, open, source, origin, id, ref, url, owner, canvas, t
     for (const marker of [
       "Opening Notes",
       "[Issue record](/browse/FHIR-60100)",
-      "☑ Review",
+      "[x] Review",
       "| Quarter 2 | Task A | Check implementation | Backup scribe |",
       "| Q3 | Task B |",
       "Q1 updated",

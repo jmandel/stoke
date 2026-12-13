@@ -14,6 +14,14 @@ export function Markdown({text,className="",recipients,wiki=false}:{text:string;
     if(!result)return "";
     // Horizontal panning belongs to the grid, never to nearby paragraphs.
     for(const table of result.querySelectorAll("table")){
+      if (wiki) for (const cell of table.querySelectorAll("th,td")) {
+        // Plain roster entries are observations. Only indexed actions receive
+        // an interactive control in the published reader.
+        for (const node of [cell.firstChild, ...Array.from(cell.querySelectorAll("br"), br => br.nextSibling)]) {
+          if (node instanceof Text)
+            node.data = node.data.replace(/^(\s*)\[([ xX])\](?=\s|$)/, (_, space, mark) => space + (mark === " " ? "☐" : "☑"));
+        }
+      }
       const scroll=document.createElement("div");
       scroll.className="md-grid-scroll";
       table.replaceWith(scroll);

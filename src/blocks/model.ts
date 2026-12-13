@@ -223,7 +223,7 @@ export function splitAsides(md: string): { main: string; aside: string } {
   let side = false, fence: string | undefined;
   for (const line of md.split("\n")) {
     const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-    if (f) fence = fence ? (line.trim().startsWith(fence) ? undefined : fence) : f[1].slice(0, 3);
+    if (f) fence = fence ? (line.trim().startsWith(fence) ? undefined : fence) : f[1];
     if (!fence && !f && H2_ANY.test(line)) {
       const m = H2_LINE.exec(line);
       side = Boolean(m);

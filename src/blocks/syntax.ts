@@ -133,12 +133,26 @@ export const SYNTAX: SyntaxSection[] = [
     ],
   },
   {
+    id: "examples", title: "Pasting into a page",
+    items: [
+      {
+        id: "examples-code", title: "JSON and Markdown",
+        text: "In Write, paste a JSON object or array to create a code block. Paste Markdown headings, lists or tables to edit them directly. Choose Insert → Code, JSON or Markdown to validate and format JSON, or to show literal Markdown examples. In Source, paste inserts plain text. Use a longer outer fence when a sample contains its own backticks.",
+        example: '```json\n{"value": 1.00, "unit": "mg"}\n```',
+      },
+      {
+        id: "examples-table", title: "Spreadsheet ranges",
+        text: "Paste a rectangle into a cell to fill the table. Confirm before replacing existing content. Tab moves across a row and creates a row at the end. Enter moves down. Escape returns to the page. Pasting nested tables produces linked tables below the parent.",
+      },
+    ],
+  },
+  {
     id: "actions", title: "Action items",
     items: [
       {
         id: "actions-cells", title: "Checkboxes in a table",
-        text: "Select a cell and choose Checkbox. Shift+Enter starts another line in the cell. Use ☐ for open and ☑ for done at the start of a cell or after <br>. Mention a person to assign the item. The same action appears in their Inbox. Give each assignment distinct text so it can be ticked from the published page.",
-        example: "| Topic | Follow-up |\n| --- | --- |\n| Minutes | ☐ @anne Post the notes by 2027-01-07<br>☑ Book room |",
+        text: "Select a cell and choose Checkbox. Shift+Enter starts another line in the cell. Use [ ] for open and [x] for done at the start of a cell or after <br>. Mention a person to assign the item. The same action appears in their Inbox. Give each assignment distinct text so it can be ticked from the published page.",
+        example: "| Topic | Follow-up |\n| --- | --- |\n| Minutes | [ ] @anne Post the notes by 2027-01-07<br>[x] Book room |",
       },
       {
         id: "actions-lines", title: "Checklist lines that name a person",

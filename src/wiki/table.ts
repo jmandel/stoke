@@ -118,9 +118,9 @@ export function cellLines(value: string) {
   return value.split(/<br>/i).map(raw => {
     const from = start;
     start += raw.length + 4;
-    const box = /^(\s*)([☐☑])(?: |$)/.exec(raw);
+    const box = /^(\s*)([☐☑]|\[[ xX]\])(?: |$)/.exec(raw);
     const prefix = box?.[0] ?? "";
-    return {from, raw, text: raw.slice(prefix.length), prefix, mark: box?.[2], at: from + (box?.[1].length ?? 0)};
+    return {from, raw, text: raw.slice(prefix.length), prefix, mark: box?.[2], checked: /^(☑|\[[xX]\])$/.test(box?.[2] ?? ""), at: from + (box?.[1].length ?? 0)};
   });
 }
 

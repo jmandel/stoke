@@ -138,7 +138,7 @@ export class GridWidget extends WidgetType {
       const part = parts[i];
       edit(r, c, undefined, cell.value.slice(0, part.from) + fn(part) + cell.value.slice(part.from + part.raw.length));
     };
-    boxTool.onclick = () => changeLine(row, col, line, (p) => (p.mark ? p.text : "☐ " + p.text));
+    boxTool.onclick = () => changeLine(row, col, line, (p) => (p.mark ? p.text : "[ ] " + p.text));
     for (const [r, cells] of this.grid.rows.entries()) {
       const tr = table.insertRow();
       for (let c = 0; c < cells.length; c++) {
@@ -154,7 +154,7 @@ export class GridWidget extends WidgetType {
               r,
               c,
               i,
-              (p) => p.raw.slice(0, p.at - p.from) + (box.checked ? "☑" : "☐") + p.raw.slice(p.at - p.from + 1),
+              (p) => p.raw.slice(0, p.at - p.from) + (box.checked ? "[x]" : "[ ]") + p.raw.slice(p.at - p.from + (p.mark?.length ?? 0)),
             );
           const input = wrap.appendChild(document.createElement("textarea"));
           input.rows = 1;
@@ -235,7 +235,7 @@ export class GridWidget extends WidgetType {
             } else if (e.key === "Enter" && e.shiftKey) {
               e.preventDefault();
               const { value, selectionStart: a, selectionEnd: b } = input;
-              changeLine(r, c, i, (p) => p.prefix + value.slice(0, a) + "<br>" + (p.mark ? "☐ " : "") + value.slice(b));
+              changeLine(r, c, i, (p) => p.prefix + value.slice(0, a) + "<br>" + (p.mark ? "[ ] " : "") + value.slice(b));
               const next = td.querySelectorAll("textarea")[i + 1];
               next?.focus();
               next?.setSelectionRange(0, 0);
@@ -273,7 +273,7 @@ export class GridWidget extends WidgetType {
           const wrap = td.children[i];
           const box = wrap.querySelector("input")!;
           box.hidden = !part.mark;
-          box.checked = part.mark === "☑";
+          box.checked = part.checked;
           if (part.mark)
             box.setAttribute("aria-label", part.text || `Row ${r + 1}, column ${c + 1}, checkbox ${i + 1}`);
           const input = wrap.querySelector("textarea")!;
