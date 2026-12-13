@@ -42,6 +42,7 @@ import { CS_WIKI, pageComposition, markdownToSections, draftIdOf, sectionsToMark
 import { referencesOf, stampPage, isTemplate } from "../src/blocks/stamp";
 import { upgradeRoll } from "../src/port/attendance";
 import { refreshActionReports } from "../src/port/actionRefresh";
+import { archivedQuarters } from "../src/port/quarterPattern";
 import { archivedPoll } from "../src/port/polls";
 import { convertStorage, pageLevelGrade, portedPageMarkdown, summarizeNotes, votesFromView, shortcutsFromExport, GRADES, type Grade, type PortNote, type ConvertContext, type VoteResult } from "../src/port/confluence";
 import { sniffImage, MAX_IMAGE_BYTES } from "../src/binary/model";
@@ -55,7 +56,10 @@ const refreshActions = args.includes("--refresh-action-reports");
 const scoped = refreshActions || refreshRolls;
 if (scoped && (args.includes("--overwrite-edits") || refreshActions && refreshRolls || args.includes("--polls-only") || args.includes("--comments-only"))) throw Error("Run one scoped refresh at a time without --overwrite-edits");
 const POLLS_ONLY = args.includes("--polls-only");
+const QUARTERS_ONLY = args.includes("--quarters-only");
+const FORMS_ONLY = POLLS_ONLY || QUARTERS_ONLY;
 const COMMENTS_ONLY = args.includes("--comments-only");
+if (QUARTERS_ONLY && (POLLS_ONLY || COMMENTS_ONLY || scoped || args.includes("--overwrite-edits"))) throw Error("Run --quarters-only on its own");
 const DRY = args.includes("--dry-run"), OVERWRITE = args.includes("--overwrite-edits");
 const EXPORT = opt("--export") ? resolve(opt("--export")!) : "";
 const REPORT = opt("--report");
@@ -114,7 +118,7 @@ const votes = new Map<string, Map<string, VoteResult>>(
 // ---------- restricted pages already on the server: removed (an earlier port did not check) ----------
 {
   const gone: string[] = [];
-  for (const id of COMMENTS_ONLY || POLLS_ONLY || scoped ? [] : restrictedIds) {
+  for (const id of COMMENTS_ONLY || FORMS_ONLY || scoped ? [] : restrictedIds) {
     const ref = `Composition/cf-${id}`;
     if (!(await req("GET", ref)).ok) continue;
     gone.push(id);
@@ -123,12 +127,14 @@ const votes = new Map<string, Map<string, VoteResult>>(
     const rolls = (await Promise.all([ref,ref+"-draft"].map(subject=>searchAll("QuestionnaireResponse?subject="+subject+"&_elements=id"))))
       .flat().filter((r:any)=>/^roll-[a-f0-9-]{36}$/.test(r.id)).map((r:any)=>"QuestionnaireResponse/"+r.id);
     const poll = "Questionnaire/cf-poll-" + id;
-    const hasPoll = (await req("GET",poll)).ok;
-    const provs = await searchAll(`Provenance?target=${ref},${ref}-draft${rolls.map(r=>","+r).join("")}${hasPoll ? "," + poll : ""}${comments.length ? "," + comments.map((c: any) => `Communication/${c.id}`).join(",") : ""}&_elements=id`);
+    const layout = "Questionnaire/cf-quarters-" + id;
+    const definitions: string[] = [];
+    for (const path of [poll, layout]) if ((await req("GET", path)).ok) definitions.push(path);
+    const provs = await searchAll(`Provenance?target=${ref},${ref}-draft${rolls.map(r=>","+r).join("")}${definitions.map(path => "," + path).join("")}${comments.length ? "," + comments.map((c: any) => `Communication/${c.id}`).join(",") : ""}&_elements=id`);
     const r = await req("POST", "", { resourceType: "Bundle", type: "transaction", entry: [
       ...provs.map((x: any) => ({ request: { method: "DELETE", url: `Provenance/${x.id}` } })),
       ...rolls.map(url=>({request:{method:"DELETE",url}})),
-      ...(hasPoll ? [{request:{method:"DELETE",url:poll}}] : []),
+      ...definitions.map(url=>({request:{method:"DELETE",url}})),
       ...comments.map((c: any) => ({ request: { method: "DELETE", url: `Communication/${c.id}` } })),
       { request: { method: "DELETE", url: `${ref}-draft` } }, { request: { method: "DELETE", url: ref } },
     ] });
@@ -271,7 +277,7 @@ const imageTypeOf = (b: any): string | undefined => { try { return sniffImage(ne
 // their JQL: --jira-filters <file.json> maps filter id -> JQL (fetched from Jira with the export).
 const trackers = joinTrackers(await searchAll(TRACKERS_QUERY)).trackers;
 const mirroredKeys = new Set<string>();
-for (const t of POLLS_ONLY || scoped ? [] : trackers.filter((x) => x.source)) {
+for (const t of FORMS_ONLY || scoped ? [] : trackers.filter((x) => x.source)) {
   for (const task of await searchAll(`Task?tracker=Basic/${t.id}&_count=1000&_elements=identifier`)) {
     const k = task.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value;
     if (k) mirroredKeys.add(k);
@@ -325,7 +331,7 @@ const pageOrder = (p: any) => {
   const pos = p.extensions?.position;
   return typeof pos === "number" ? pos : Number.isFinite(Number(pos)) && pos !== "none" ? Number(pos) : undefined;
 };
-for (const p of POLLS_ONLY || refreshRolls ? [] : cPages) {
+for (const p of FORMS_ONLY || refreshRolls ? [] : cPages) {
   if (refreshActions && !p.body?.storage?.value?.includes("tasks-report-macro")) continue;
   const out = convertStorage(p.body?.storage?.value ?? "", contextFor(p));
   const { markdown: md, grade, notes, labels, url } = portedPageMarkdown(p, out);
@@ -598,6 +604,12 @@ if (refreshActions) {
   await write(pending);
   process.exit(0);
 }
+const layouts = COMMENTS_ONLY || POLLS_ONLY ? [] : cPages.flatMap(p => archivedQuarters(p) ?? []);
+if (QUARTERS_ONLY) {
+  await write(await plan(layouts));
+  console.log("Quarter layouts", layouts.length, JSON.stringify(tally.Questionnaire));
+  process.exit(0);
+}
 const polls=COMMENTS_ONLY ? [] : cPages.flatMap(p=>archivedPoll(p)??[]);
 if(POLLS_ONLY) {
   await write(await plan(polls));
@@ -608,6 +620,7 @@ if (!COMMENTS_ONLY) {
 await write(await plan([...people.values()]));
 await write(await plan(polls));
 await write(await plan([...keyChanges, ...groups]));
+await write(await plan(layouts));
 const existing = new Set(serverPages.map((p) => p.id));
 const depthOf = (c: any) => { let d = 0, x = c; while (x) { const pid = (x.extension || []).find((e: any) => e.url.endsWith("/parent-page"))?.valueReference?.reference?.replace("Composition/", ""); x = pid ? incomingById.get(pid) : undefined; d++; if (d > 50) break; } return d; };
 const ordered = compositions.map(page => ({ page, depth: depthOf(page) }))
