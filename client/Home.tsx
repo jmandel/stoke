@@ -80,7 +80,7 @@ export function Home(){
         {recent.length>0&&<Journal title="Pick up where you left off" items={recent.slice(0,4)} icon={<History size={16}/>}/>}
         <section className="pulse">
           <div className="heading"><h2>Issues</h2><Link to="/issues" className="text-link">Open navigator <ArrowUpRight size={14}/></Link></div>
-          {me&&<div className="tabs">{Object.keys(views).map(x=><button key={x} onClick={()=>setMode(x)} aria-selected={x===mode}>{x}</button>)}</div>}
+          {me&&<div className="tabs">{Object.keys(views).map(x=><button key={x} onClick={()=>setMode(x)} aria-pressed={x===mode}>{x}</button>)}</div>}
           <IssueRows query={views[mode]} columns={["key","summary","status","updated"]} limit={8}/>
         </section>
         <Journal title="Recently published" items={rows.slice(0,6)} icon={<FileText size={16}/>}/>

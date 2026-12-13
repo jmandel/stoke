@@ -303,12 +303,16 @@ export function agentAuth(d: Deps) {
    * The user is whoever the request acts as (GitHub session or X-Stoke-Acting-As).
    */
   async function route(req: Request, user: string | undefined): Promise<Response> {
-    if (req.headers.get("authorization")) return err(403, "Agent tokens cannot create or manage tokens; use the site (/settings/agent-tokens) as yourself");
+    if (req.headers.get("authorization")) return err(403, "Agent tokens cannot create or manage tokens; use the site (/agents) as yourself");
     if (!user) return err(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) first");
     if (!d.pepper) return err(503, "Agent tokens are disabled: the server has no SESSION_SECRET");
     const path = new URL(req.url).pathname.replace(/^\/auth\/agent-tokens\/?/, "");
     if (req.method === "GET" && !path) {
       const ts = await mine(user);
+      // The management screen needs expiry and scope immediately, even when
+      // the account has a long grant history. Omit optional per-device counts.
+      if (new URL(req.url).searchParams.get("counts") === "false")
+        return json({ tokens: ts.map(t => publicView(t)) });
       // A few counts at a time: an account can hold thousands of tokens.
       const counts: number[] = [];
       for (let i = 0; i < ts.length; i += 8) {

@@ -37,15 +37,21 @@ port = fake.port!;
 afterAll(() => fake.stop(true));
 
 const upstream = `http://localhost:${fake.port}/fhir`;
+let provenanceReads = 0;
 const auth = agentAuth({
   upstream, pepper: "p", deny: (s, m) => Object.assign(new Error(m), { status: s }),
-  read: async (path) => { const r = await fetch(`${upstream}/${path}`); return r.ok ? r.json() : undefined; },
+  read: async (path) => { if(path.startsWith("Provenance?")) provenanceReads++; const r = await fetch(`${upstream}/${path}`); return r.ok ? r.json() : undefined; },
   resolveForm: async () => undefined, practitionerName: async () => "Many",
 });
 const call = (method: string, path: string) => auth.route(new Request(`http://x/auth/agent-tokens${path}`, { method }), "u-many");
 
 test("the token list and Revoke all cover every page of an account's tokens", async () => {
+  const quick: any = await (await call("GET", "?counts=false")).json();
+  expect(quick.tokens.length).toBe(N);
+  expect(quick.tokens.every((t:any) => !("writes" in t) && !("secretHash" in t))).toBe(true);
+  expect(provenanceReads).toBe(0);
   const list: any = await (await call("GET", "")).json();
+  expect(provenanceReads).toBe(N);
   expect(list.tokens.length).toBe(N);
   const r: any = await (await call("POST", "/revoke-all")).json();
   expect(r.revoked).toBe(N);

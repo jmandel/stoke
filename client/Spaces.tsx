@@ -34,7 +34,7 @@ export function Spaces(){
   const list=spaces.filter(x=>(!starred||pins.includes("space:"+x.id))&&(x.name+" "+x.key).toLowerCase().includes(q.toLowerCase()));
   return <article className="landing">
     <div className="heading"><h1>Spaces</h1><div className="find-field"><Search size={15}/><input type="search" placeholder="Filter spaces" value={q} onChange={e=>set(e.target.value)}/></div></div>
-    <div className="tabs"><button aria-selected={!starred} onClick={()=>toggle(false)}>All spaces</button><button aria-selected={starred} onClick={()=>toggle(true)}>Pinned</button></div>
+    <div className="tabs"><button aria-pressed={!starred} onClick={()=>toggle(false)}>All spaces</button><button aria-pressed={starred} onClick={()=>toggle(true)}>Pinned</button></div>
     <div className="space-row eyebrow"><span>Name</span><span>Key</span><span>Pages</span><span>Work</span></div>
     {list.map(s=><SpaceRow key={s.id} space={s}/>)}
     {!list.length&&<p className="muted">{starred?"Star a space to pin it to Home.":"No matching spaces."}</p>}

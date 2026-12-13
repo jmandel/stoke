@@ -1,5 +1,5 @@
 import {Find} from "./Find";
-import {Avatar} from "./Avatar";
+import {Avatar,avatarInitials} from "./Avatar";
 import Forms from "./forms/Forms";
 import React,{useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
@@ -18,7 +18,7 @@ import logo from "../src/logo.svg";
 function Masthead(){
   const path=useWorkspace(s=>s.path), user=useWorkspace(s=>s.users.get(s.me));
   const selected=path.match(/^\/(\w+)/)?.[1]||"home";
-  const initials=user?.name.split(" ").map(x=>x[0]).slice(0,2).join("");
+  const initials=user && avatarInitials(user.name);
   return <header className="masthead">
     <button className="nav-trigger" aria-label="Navigation" onClick={()=>layer("navigation")}><Menu/></button>
     <Link to="/" className="wordmark"><img src={logo} width="31" height="31" alt=""/>Stoke</Link>
@@ -29,7 +29,7 @@ function Masthead(){
     <div className="utilities">
       <span className="demo" title="Local sandbox · all changes stay here">Demo</span>
       <Link to="/agents" title="Agent access" aria-label="Agent access"><SquareTerminal size={18}/></Link>
-      <button className="person-trigger" onClick={()=>layer(user?"profile":"account")} aria-label={user?user.name:"Choose account"}>
+      <button className="person-trigger" onClick={()=>layer(user?"profile":"account")} aria-label={user?initials+" · "+user.name+" · Account":"Choose account"}>
         {user?<Avatar user={user}/>:<><UserRound size={16}/><span>Choose account</span></>}
       </button>
     </div>
