@@ -3,23 +3,49 @@ import { availableParallelism } from "node:os";
 // When a burst of cold, sorted issue lists and substring searches reaches HAPI
 // at once, unrelated calls can wait seconds. Queue only these misses
 // after cache coalescing so point reads, writes and live roll updates can pass.
-export function queuedSearch(path: string) {
+function searchClass(path: string) {
   const split = path.indexOf("?");
   if (split < 0) return false;
   const type = path.slice(0, split);
   if (type !== "Task" && type !== "Composition" && type !== "Questionnaire") return false;
   const params = new URLSearchParams(path.slice(split + 1));
-  if (type === "Task" && params.has("_sort")) return true;
-  return Array.from(params.keys()).some((key) => key.endsWith(":contains"));
+  // Match the small first-page projections used by the palette. A sorted
+  // issue list with a text predicate still belongs in the ordinary queue.
+  const count = params.get("_count");
+  if (count && /^[1-9]\d?$/.test(count) && Number(count) <= 24 &&
+      params.has("_elements") && params.has(type === "Task" ? "summary:contains" : "title:contains") &&
+      !["_offset", "_total", "_include", "_revinclude", "_text", "_content"].some(key => params.has(key))) {
+    return "suggestion";
+  }
+  if (type === "Task" && params.has("_sort")) return "ordinary";
+  return Array.from(params.keys()).some((key) => key.endsWith(":contains")) ? "ordinary" : false;
+}
+
+export function queuedSearch(path: string) {
+  return !!searchClass(path);
 }
 
 // The 2-vCPU mixed attendance runs in docs/load-host.md favored one search per core.
 // Drop disconnected waiters and bound how long a search may wait to start.
 export function searchConcurrency(limit = availableParallelism(), waitMs = 4000) {
-  const waiting = new Set<() => void>();
+  const ordinary = new Set<() => void>();
+  const suggestions = new Set<() => void>();
+  // One palette action starts three requests (issue, page and form). With
+  // both queues occupied, let at most one such burst pass before a list.
+  // Both slots stay usable by either class. Never preempt an upstream read.
+  let passed = 0;
+  function release() {
+    const prefer = suggestions.size && (!ordinary.size || passed < 3);
+    const next = (prefer ? suggestions : ordinary).values().next().value;
+    passed = prefer && ordinary.size ? passed + 1 : 0;
+    if (next) next();
+    else active--;
+  }
   let active = 0;
   return async function run<T>(path: string, search: () => Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
-    if (!queuedSearch(path)) return search();
+    const kind = searchClass(path);
+    if (!kind) return search();
+    const waiting = kind === "suggestion" ? suggestions : ordinary;
     if (signal?.aborted) return;
     if (active < limit) active++;
     else {
@@ -41,9 +67,7 @@ export function searchConcurrency(limit = availableParallelism(), waitMs = 4000)
     try {
       if (!signal?.aborted) return await search();
     } finally {
-      const next = waiting.values().next().value;
-      if (next) next();
-      else active--;
+      release();
     }
   };
 }

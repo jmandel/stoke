@@ -88,3 +88,36 @@ test("a shared search can be dropped only when its last caller disconnects", asy
   waiting.resolve();
   expect((await Promise.all([a, b, again])).map((r) => r.how)).toEqual(["miss", "coalesced", "miss"]);
 });
+
+const suggestion = "Task?_sort=-modified&summary%3Acontains=minutes&_elements=identifier,description&_count=16";
+const list = "Task?_sort=-modified,_id&_count=50&_offset=0&_total=accurate";
+test("a busy palette gets one burst before each waiting list without reserving capacity", async () => {
+  const run = searchConcurrency(2);
+  const gate = Promise.withResolvers<void>();
+  const order:string[] = [];
+  const results = [0,1].map(i => run(list, async () => {order.push("L"+i);await gate.promise}));
+  expect(order).toEqual(["L0","L1"]);
+  const queue = (path:string, id:string) => results.push(run(path,async()=>{order.push(id)}));
+  queue(list,"L2");
+  queue(suggestion.replace("_count=16","_count=50"),"L3");
+  queue(suggestion+"&_total=accurate","L4");
+  queue(suggestion,"S1");
+  queue("Composition?_elements=title&title:contains=sample&_count=24","S2");
+  queue("Questionnaire?_elements=title&title:contains=sample&_count=8","S3");
+  for(let i=4;i<=10;i++)queue(suggestion,"S"+i);
+  gate.resolve();
+  await Promise.all(results);
+  expect(order).toEqual(["L0","L1","S1","S2","S3","L2","S4","S5","S6","L3","S7","S8","S9","L4","S10"]);
+});
+
+test("abandoned suggestions never consume a turn or stall a waiting list", async () => {
+  const run=searchConcurrency(1);
+  const gate=Promise.withResolvers<void>();
+  const holder=run(list,()=>gate.promise);
+  const cancel=new AbortController();
+  const jobs=[run(list, async()=>42),run(suggestion,async()=>{throw Error("abandoned")},cancel.signal)];
+  cancel.abort();
+  gate.resolve();
+  await holder;
+  expect(await Promise.all(jobs)).toEqual([42,undefined]);
+});
