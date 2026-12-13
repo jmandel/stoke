@@ -281,6 +281,30 @@ async function cleanup() {
         assert(saved.includes(note)&&saved.includes("&motion="));
       }else await field("Vote as minuted").fill("Demo motion 7-0-1");
     });
+    if(motion){
+      // A correction to published minutes must not rewrite a recorded decision.
+      const original=new URL(citation);
+      const recorded=await fhir(paths[0]);
+      await p.goto(origin+original.pathname+"/edit");
+      await p.getByTitle("Edit Motion",{exact:true}).click();
+      await p.getByRole("dialog").locator('[name=yes]').fill("8");
+      await button("Update").click();
+      await button("Review changes").click();
+      await button("Publish").click();
+      await p.locator(".motion-tally b").filter({hasText:/^8$/}).waitFor();
+      await button("Copy motion link").click();
+      await p.waitForFunction(async old=>(await navigator.clipboard.readText())!==old,citation);
+      const corrected=new URL(await p.evaluate(()=>navigator.clipboard.readText()));
+      assert.equal(corrected.searchParams.get("motion"),original.searchParams.get("motion"));
+      assert.notEqual(corrected.searchParams.get("version"),original.searchParams.get("version"));
+      await p.goto(citation);
+      assert.equal(await p.locator(".recorded-motion.targeted .motion-tally b").first().innerText(),"7");
+      assert.equal((await fhir(paths[0])).meta.versionId,recorded.meta.versionId);
+      const evidence=(await fhir("QuestionnaireResponse?subject="+paths[0])).entry.map(e=>e.resource);
+      const originalVote=evidence.find(q=>JSON.stringify(q).includes(original.search));
+      assert.equal(originalVote.item.find(x=>x.linkId==="vote").item.find(x=>x.linkId==="votefor").answer[0].valueInteger,7);
+      console.log("Corrected minutes retain a distinct version. The recorded decision still cites its original tally.");
+    }
     await move("Apply", "applied", async () => field("Applied for Version").fill("Test release"));
     await move("Publish", "published");
     const reopened = await move("Reopen", "triaged", async () => {
