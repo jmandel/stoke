@@ -150,7 +150,7 @@ export function trackTemplateSections(template: any, kickoffWindow?: { start: st
   };
   return [
     { code: "summary", markdown: hint("Short description: one or two sentences on what the track tests. It is shown under the title.") },
-    { title: "Links", code: "links", markdown: [hint("One link per line; they are shown in a row under the summary."), "- [IG (CI build)](https://build.fhir.org/ig/…)", "- [Zulip](https://chat.fhir.org/…)", "- [Join the kickoff call](https://…)"].join("\n") },
+    { title: "Links", code: "links", markdown: [hint("One link per line; they are shown in a row under the summary."), "- [IG (CI build)](https://build.fhir.org/ig/…)", "- [Zulip](https://chat.fhir.org/…)"].join("\n") },
     { title: "Properties", code: "properties", markdown: [
       hint("Shown in the header and in the event's track list. The comment after each key is its type."),
       "- Type: <!-- text -->", "- Work group: <!-- text -->",

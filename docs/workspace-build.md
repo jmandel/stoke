@@ -2,6 +2,15 @@
 
 Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) defines acceptance. Imported data and participant changes stay in an independent disposable instance. No changes to official systems.
 
+## Remaining integration plan
+
+The next milestone is a repeatable working session across the four reference environments in PRD §11. The shared demo stays available during rehearsal. Treat this as a disposable evaluation copy. No production migration or claims about official voting rights.
+
+1. **Rehearse the actual jobs.** Run `scripts/check-journeys.sh` against port 18879. Check the navigator, bulk disposition and reopening, FHIR-I co-editing and agent access, attendance, revisions and votes in FMG, cross-group PSS replies, ballot eligibility, and Connectathon publication and sign-ups. Repair failures and rerun. Keep fixture writes off the shared demo.
+2. **Verify the build from an empty store.** Rebuild the isolated rehearsal instance, inspect the seed summary, repeat the source and privacy checks, and rerun journeys on the resulting copy. Verify interruption reporting and compare refresh behavior on a changed local record. Record which source versions, attachments and relationships cannot be recovered.
+3. **Check quality across features.** Retest the page tree and long queries at phone and desktop sizes. Inspect difficult imported pages and editor round trips, permissions, attribution and the limits of source links. [WGM load testing](wgm-traffic.md) proceeds independently. Track slow saves and queueing alongside throughput.
+4. **Final UX review and handoff.** Inspect desktop and phone layouts in both themes after integration. Include keyboard and touch targets, stable dialogs, reader selection, avatar proportions, no-data states and recovery. Publish reproducible local commands, measured results and unresolved gaps. Check the running shared demo after updating it.
+
 ## Milestones and evidence
 
 - [x] Test [group-owned working group meeting attendance](confluence-behavior-audit.md#1-make-an-attendance-list-work-in-two-directions) from weekly and per-session minutes, including a participant splitting one quarter across groups and a scoped agent correcting attendance concurrently with a recorder.

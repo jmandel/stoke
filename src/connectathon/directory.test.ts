@@ -87,3 +87,13 @@ test("group each participant's systems while excluding examples, drafts, other f
   expect(participantCount(people)).toBe(1);
   expect(groupPeople(people, () => "User")).toHaveLength(1);
 });
+
+test("template kickoff placeholder is empty and is replaced or removed on date edit", () => {
+  const old = { ...base, sections: [{ title: "Links", markdown: "- [Join the kickoff call](https://…)" }] };
+  expect(kickoffOf(old).link).toBe("");
+  const dated = withKickoff(old, "2026-05-12", "11:00 UTC", "");
+  expect(kickoffOf(dated).when).toBe("2026-05-12 11:00 UTC");
+  expect(dated.sections[0].markdown).not.toContain("https://…");
+  const linked = withKickoff(old, "2026-05-12", "", "https://example.org/session");
+  expect(linked.sections[0].markdown).toBe("- [Join the kickoff call](https://example.org/session)");
+});

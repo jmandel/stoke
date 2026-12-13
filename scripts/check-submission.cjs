@@ -2,7 +2,7 @@
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const origin = "http://127.0.0.1:8798";
+const origin = process.argv.includes("--rehearsal") ? "http://127.0.0.1:18879" : "http://127.0.0.1:8798";
 const id = "probe-" + crypto.randomUUID();
 const owner = "u-you";
 const ref = "Composition/" + id;

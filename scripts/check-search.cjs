@@ -4,7 +4,7 @@ const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");
-const origin = "http://127.0.0.1:8798",
+const origin = process.argv.includes("--rehearsal") ? "http://127.0.0.1:18879" : "http://127.0.0.1:8798",
   owner = "u-you";
 const id = "search-" + crypto.randomUUID();
 const base = 'tracker = FHIR AND (status = Triaged OR (status = "Waiting for Input" AND type = "Change Request")) ORDER BY updated DESC';

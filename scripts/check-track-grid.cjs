@@ -8,7 +8,8 @@ const assert = require("node:assert/strict");
       const p = await b.newPage({ viewport: { width, height: 844 } });
       await p.addInitScript(() => localStorage.setItem("stoke.person", "u-you"));
       for (const edit of [false, true]) {
-        await p.goto("http://127.0.0.1:8798/pages/cf-504660034" + (edit ? "/edit" : ""));
+        const origin = process.argv.includes("--rehearsal") ? "http://127.0.0.1:18879" : "http://127.0.0.1:8798";
+        await p.goto(origin + "/pages/cf-504660034" + (edit ? "/edit" : ""));
         const selector = edit ? ".wr-grid table" : ".folio-article table";
         if (edit) {
           await p.locator(".folio-saved[data-coedit=saved]").waitFor({ timeout: 10000 });

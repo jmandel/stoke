@@ -49,6 +49,12 @@ bun run typecheck
 CONNECTATHON_DATA="$HOME/hobby/jirafhir/data/connectathon" CONNECTATHON_FHIR=http://127.0.0.1:8196/fhir bun test src client
 ```
 
+### Rehearse the end-to-end journeys
+
+Use a separate rehearsal stack on ports 8197 and 18879. From the worktree root, run `scripts/workspace.sh --rehearsal seed` once, then `scripts/workspace.sh --rehearsal serve`. To rebuild an existing disposable rehearsal, stop its proxy and use `scripts/workspace.sh --rehearsal reseed`. That deletes the rehearsal database and index. The shared workspace is separate.
+
+With Node, Chromium at `/usr/bin/chromium` and `playwright-core` on the Node module path, run `scripts/check-journeys.sh` in another terminal. It exercises the FHIR issue lifecycle, co-editing, scoped agents, attendance, FMG and PSS decisions, ballots and Connectathon 44. Tests create temporary records and consume local issue numbers. Logs stay under `~/hobby/.agent-scratch/`. Run `scripts/workspace.sh --rehearsal check` for a separate read-only import audit.
+
 ## License
 
 MIT

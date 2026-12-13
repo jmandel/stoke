@@ -45,7 +45,8 @@ export function kickoffOf(page: Pick<Page, "sections">) {
   const links = page.sections.find((s) => is(s, "links"));
   const when = section ? kickoffRows(section)[0]?.value || "" : "";
   const match = kickoffLink.exec(links?.markdown || "");
-  const link = match?.[2] || "";
+  // Older track templates seeded a literal ellipsis that fails browser URL validation.
+  const link = match?.[2] === "https://…" ? "" : match?.[2] || "";
   const day = parseWhen(when)?.day || parseWhen(when.slice(0, 10))?.day || "";
   return { when, day, time: day && when.startsWith(day) ? when.slice(day.length).replace(/^T/, "").trim() : "", link };
 }
@@ -98,7 +99,8 @@ export function withKickoff(page: Page, day: string, time: string, link: string)
       (md[row.valueTo] === "<" ? " " : "") +
       md.slice(row.valueTo);
   } else props.markdown = [props.markdown, "- Kickoff: " + when].filter(Boolean).join("\n");
-  if (link !== old.link) {
+  const hasRow = sections.some(s=>is(s,"links") && kickoffLink.test(s.markdown));
+  if (link !== old.link || (hasRow && !old.link)) {
     if (link && !safeMeetingLink(link)) throw Error("Use an HTTP or HTTPS link without credentials.");
     let links = unique("links");
     if (!links) {
@@ -106,7 +108,7 @@ export function withKickoff(page: Page, day: string, time: string, link: string)
       sections.push(links);
     }
     const url = link.replaceAll("(", "%28").replaceAll(")", "%29");
-    if (old.link)
+    if (hasRow)
       links.markdown = links.markdown.replace(kickoffLink, (_, prefix, _prev, suffix) =>
         url ? prefix + url + suffix : "",
       );

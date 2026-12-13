@@ -2,8 +2,8 @@
 // A work group resolves a disposable copy of a feedback Task. Only the copied fixture is removed.
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
-const origin = "http://127.0.0.1:8798",
-  local = "http://127.0.0.1:8196/fhir/";
+const origin = process.argv.includes("--rehearsal") ? "http://127.0.0.1:18879" : "http://127.0.0.1:8798",
+  local = process.argv.includes("--rehearsal") ? "http://127.0.0.1:8197/fhir/" : "http://127.0.0.1:8196/fhir/";
 const id = "ballot-test-" + crypto.randomUUID().slice(0, 8),
   seed = "ballot-us-core-demo";
 const title = "Ballot exercise " + id;
