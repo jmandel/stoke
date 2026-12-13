@@ -1,5 +1,6 @@
 import { useState, useMemo, useDeferredValue } from "react";
-import { FolderInput, Copy, Check } from "lucide-react";
+import { changeArchive } from "./Archive";
+import { Archive, FolderInput, Copy, Check } from "lucide-react";
 import { Overlay } from "./Overlay";
 import { useTree, loadTree } from "../tree";
 import { go, identify, notify, useWorkspace } from "../workspace";
@@ -15,6 +16,7 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
   const spaces = useWorkspace((s) => s.spaces);
   const [version] = useState(page.versionId);
   const stale = page.versionId !== version;
+  const [archive, archiving] = useState(false);
   const [copy, mode] = useState(false);
   const [target, space] = useState(page.space!);
   const [parent, under] = useState(page.parent || "");
@@ -74,12 +76,13 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
     ?.path(parent)
     .map((r) => r.title)
     .join(" / ");
-  const ready =
-    !stale &&
-    !!tree &&
-    !!source &&
-    (!parent || tree.byId.has(parent)) &&
-    (copy ? !!name.trim() : !!plan.length && (parent !== (page.parent || "") || plan[0].order !== page.order));
+  const ready = archive
+    ? !stale && !!source?.byId.has(page.id)
+    : !stale &&
+      !!tree &&
+      !!source &&
+      (!parent || tree.byId.has(parent)) &&
+      (copy ? !!name.trim() : !!plan.length && (parent !== (page.parent || "") || plan[0].order !== page.order));
   function locate(id: string) {
     under(id);
     place("auto");
@@ -87,6 +90,7 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
     fail("");
   }
   function change(next: boolean) {
+    archiving(false);
     mode(next);
     space(page.space!);
     locate(page.parent || "");
@@ -98,6 +102,11 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
     try {
       const author = await identify();
       if (!author) return;
+      if (archive) {
+        await changeArchive(page, branch.size);
+        onClose();
+        return;
+      }
       if (copy) {
         const created = await startPage({
           author,
@@ -142,117 +151,144 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
     >
       <div className="organize">
         <div className="folio-choices">
-          <button disabled={busy} aria-pressed={!copy} onClick={() => change(false)}>
+          <button disabled={busy} aria-pressed={!copy && !archive} onClick={() => change(false)}>
             <FolderInput /> Move branch
           </button>
           <button disabled={busy} aria-pressed={copy} onClick={() => change(true)}>
             <Copy />
             Copy page
           </button>
+          <button
+            disabled={busy}
+            aria-pressed={archive}
+            onClick={() => {
+              change(false);
+              archiving(true);
+            }}
+          >
+            <Archive /> Archive
+          </button>
         </div>
-        <div className="organize-body">
-          {copy ? (
-            <div className="folio-fields">
+        {archive ? (
+          <div className="organize-body">
+            <strong>Archive {branch.size === 1 ? "this page" : branch.size + " pages"}?</strong>
+            <p>
+              These pages leave the page tree, search and live lists. Links, history and drafts stay available. Restore
+              the branch from Archived pages in your space.
+            </p>
+            {source?.latest
+              .filter((r) => branch.has(r.id))
+              .map((r) => (
+                <div className="paper-row" key={r.id}>
+                  {r.title}
+                </div>
+              ))}
+          </div>
+        ) : (
+          <div className="organize-body">
+            {copy ? (
+              <div className="folio-fields">
+                <label>
+                  Draft title
+                  <input className="input" value={name} onChange={(e) => rename(e.target.value)} />
+                </label>
+                <label>
+                  Destination space
+                  <select
+                    className="input"
+                    value={target}
+                    onChange={(e) => {
+                      space(e.target.value);
+                      locate("");
+                    }}
+                  >
+                    {spaces.map((g) => (
+                      <option value={g.id} key={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            ) : (
+              <p>
+                <strong>{page.title}</strong> {branch.size > 1 ? "and " + (branch.size - 1) + " descendant pages" : ""}
+              </p>
+            )}
+            <label>
+              Find a parent in {group?.key}
+              <input
+                data-initial
+                className="input"
+                type="search"
+                placeholder="Filter page titles"
+                value={query}
+                onChange={(e) => filter(e.target.value)}
+              />
+            </label>
+            <div className="organize-results">
+              <button aria-pressed={!parent} onClick={() => locate("")}>
+                Space root{!parent && <Check />}
+              </button>
+              {!tree ? (
+                <p>Loading pages…</p>
+              ) : (
+                found.map((r) => (
+                  <button key={r.id} aria-pressed={parent === r.id} onClick={() => locate(r.id)}>
+                    <span>
+                      {r.title}
+                      <small>
+                        {tree
+                          .path(r.id)
+                          .slice(0, -1)
+                          .map((x) => x.title)
+                          .join(" / ") || group?.key}
+                      </small>
+                    </span>
+                    {parent === r.id && <Check />}
+                  </button>
+                ))
+              )}
+              {tree && !found.length && <p>No matching parent pages</p>}
+            </div>
+            {!copy && (
               <label>
-                Draft title
-                <input className="input" value={name} onChange={(e) => rename(e.target.value)} />
-              </label>
-              <label>
-                Destination space
-                <select
-                  className="input"
-                  value={target}
-                  onChange={(e) => {
-                    space(e.target.value);
-                    locate("");
-                  }}
-                >
-                  {spaces.map((g) => (
-                    <option value={g.id} key={g.id}>
-                      {g.name}
+                Position
+                <select className="input" value={position} onChange={(e) => place(e.target.value)}>
+                  <option value="auto">Alphabetical after ordered pages</option>
+                  {siblings.map((r) => (
+                    <option value={"before:" + r.id} key={r.id}>
+                      Before {r.title}
                     </option>
                   ))}
+                  <option value="last">Last</option>
                 </select>
               </label>
+            )}
+            <div className="organize-preview">
+              <strong>
+                {group?.key}
+                {path ? " / " + path : " / Space root"}
+              </strong>
+              <p>
+                {copy
+                  ? "Copies published text into a new shared draft. Children, discussion and version history stay with the original. Review links and live queries before publishing."
+                  : "Page links and access stay the same. Children follow their parent. Unpublished text stays in the shared draft."}
+              </p>
+              {copy && target !== page.space && (
+                <p>The destination space governs edits to this copy. All demo spaces are readable.</p>
+              )}
+              {plan.length > 1 && <p>Also sets positions on {plan.length - 1} siblings to keep them in order.</p>}
+              {issues.length > 0 && (
+                <ul>
+                  {issues.map((m) => (
+                    <li key={m}>{m}</li>
+                  ))}
+                </ul>
+              )}
             </div>
-          ) : (
-            <p>
-              <strong>{page.title}</strong> {branch.size > 1 ? "and " + (branch.size - 1) + " descendant pages" : ""}
-            </p>
-          )}
-          <label>
-            Find a parent in {group?.key}
-            <input
-              data-initial
-              className="input"
-              type="search"
-              placeholder="Filter page titles"
-              value={query}
-              onChange={(e) => filter(e.target.value)}
-            />
-          </label>
-          <div className="organize-results">
-            <button aria-pressed={!parent} onClick={() => locate("")}>
-              Space root{!parent && <Check />}
-            </button>
-            {!tree ? (
-              <p>Loading pages…</p>
-            ) : (
-              found.map((r) => (
-                <button key={r.id} aria-pressed={parent === r.id} onClick={() => locate(r.id)}>
-                  <span>
-                    {r.title}
-                    <small>
-                      {tree
-                        .path(r.id)
-                        .slice(0, -1)
-                        .map((x) => x.title)
-                        .join(" / ") || group?.key}
-                    </small>
-                  </span>
-                  {parent === r.id && <Check />}
-                </button>
-              ))
-            )}
-            {tree && !found.length && <p>No matching parent pages</p>}
           </div>
-          {!copy && (
-            <label>
-              Position
-              <select className="input" value={position} onChange={(e) => place(e.target.value)}>
-                <option value="auto">Alphabetical after ordered pages</option>
-                {siblings.map((r) => (
-                  <option value={"before:" + r.id} key={r.id}>
-                    Before {r.title}
-                  </option>
-                ))}
-                <option value="last">Last</option>
-              </select>
-            </label>
-          )}
-          <div className="organize-preview">
-            <strong>
-              {group?.key}
-              {path ? " / " + path : " / Space root"}
-            </strong>
-            <p>
-              {copy
-                ? "Copies published text into a new shared draft. Children, discussion and version history stay with the original. Review links and live queries before publishing."
-                : "Page links and access stay the same. Children follow their parent. Unpublished text stays in the shared draft."}
-            </p>
-            {copy && target !== page.space && (
-              <p>The destination space governs edits to this copy. All demo spaces are readable.</p>
-            )}
-            {plan.length > 1 && <p>Also sets positions on {plan.length - 1} siblings to keep them in order.</p>}
-            {issues.length > 0 && (
-              <ul>
-                {issues.map((m) => (
-                  <li key={m}>{m}</li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
+        )}
         {(error || stale) && (
           <p role="alert">{stale ? "The published page changed. Reopen this dialog to review it." : error}</p>
         )}
@@ -261,7 +297,7 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
             Cancel
           </button>
           <button className="button primary" disabled={!ready || busy} onClick={submit}>
-            {busy ? "Saving…" : copy ? "Create copy as draft" : "Move page"}
+            {busy ? "Saving…" : archive ? "Archive branch" : copy ? "Create copy as draft" : "Move page"}
           </button>
         </footer>
       </div>

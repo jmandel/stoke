@@ -1,3 +1,4 @@
+import {archiveRoot} from "../src/wiki/archive";
 import {Avatar} from "./Avatar";
 import React,{useEffect,useState,useRef} from "react";
 import {Search,Plus,ArrowUpRight,ArrowRight,ArrowLeft,LogOut,FilePenLine,ClipboardCheck,ChevronRight,X,SquareTerminal,UserRound,Settings2,BookOpen,KeyRound,Layers,CalendarDays,FileText,ListChecks,HelpCircle,Moon,Sun} from "lucide-react";
@@ -51,7 +52,7 @@ async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,
   if(signal.aborted)return [];
   const v=encodeURIComponent(q);
   const fetchMatches=async(url:string,count=8)=>{try{return (await read(url+"&_count="+count,signal)).entry?.map((e:any)=>e.resource)??[]}catch{return []}};
-  const pagesUrl="Composition?type=wiki-page&status=amended,final&_elements=title,subject,date,author,attester&_sort=-date&";
+  const pagesUrl="Composition?type=wiki-page&status=amended,final&category:not=archived&_elements=title,subject,date,author,attester&_sort=-date&";
   const issuesUrl="Task?_elements=identifier,description,lastModified,owner,requester&_sort=-modified&";
   const [issues,pages,forms,own]=await Promise.all([
     fetchMatches(issuesUrl+"summary:contains="+v,16),
@@ -85,7 +86,7 @@ async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,
   for(const c of comments.filter((r:any)=>r.resourceType==="Communication")){
     const ref=c.partOf?.[0]?.reference;
     const target=comments.find((r:any)=>r.resourceType+"/"+r.id===ref);
-    const url=ref?.startsWith("Composition/")?"/pages/"+ref.slice(12):target?.resourceType==="Task"?"/browse/"+taskToIssue(target).key:"";
+    const url=target?.resourceType==="Composition"&&!archiveRoot(target)?"/pages/"+ref.slice(12):target?.resourceType==="Task"?"/browse/"+taskToIssue(target).key:"";
     if(url)hits.push(item(c.payload?.[0]?.contentString?.slice(0,105)||"Comment",url+"#"+c.id,"Comment",<FileText/>));
   }
   return sorted();

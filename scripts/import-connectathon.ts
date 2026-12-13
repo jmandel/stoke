@@ -15,6 +15,7 @@
 // Track Support page's client secret (the extraction never copied them; assertNoCredentials double-checks).
 // Finally every written Questionnaire, QuestionnaireResponse and Composition is checked with HAPI's $validate.
 
+import { archiveRoot } from "../src/wiki/archive";
 import { existsSync, readFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { EXT, fieldSetToBasic, issueToTask, joinTracker, trackerToBasic, workflowToBasic, SYS_SPACE_KEY, type Issue, type IssueLink } from "../src/model";
@@ -127,7 +128,7 @@ const sameContent = (a: any, b: any) => same({ t: a.title, s: a.section }, { t: 
  */
 function merge(r: any, cur: any) {
   if (!cur) return r;
-  if (!OVERWRITE && r.resourceType === "Composition" && editedInApp(cur)) { kept.push(`${r.resourceType}/${r.id}`); return cur; }
+  if (!OVERWRITE && r.resourceType === "Composition" && (archiveRoot(cur) || editedInApp(cur))) { kept.push(`${r.resourceType}/${r.id}`); return cur; }
   if (r.resourceType === "Composition" && (r.id === CAT || cur.extension?.some((e: any) => e.url === TRACK_EVENT))) r = withWikiPlacement(r, cur);
   // A template whose headings and hints are as generated stays as it is (whatever its other metadata).
   if (r.resourceType === "Composition" && r.type?.coding?.[0]?.code === "wiki-template" && sameContent(cur, r)) return cur;

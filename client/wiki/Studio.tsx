@@ -1,3 +1,4 @@
+import { archiveRoot } from "../../src/wiki/archive";
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   ArrowLeft,
@@ -309,6 +310,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
               ? "First publication"
               : "Changes since version " + snapshot.page.versionId}
           </p>
+          {archiveRoot(snapshot.page.raw) && <p role="alert">Draft saved. Restore the archived branch before publishing.</p>}
           <Redline
             before={snapshot.page.status === "preliminary" ? "" : snapshot.page.title + "\n\n" + toText(snapshot.page)}
             after={snapshot.draft.title + "\n\n" + toText(snapshot.draft)}
@@ -332,7 +334,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
               <PencilLine />
               Keep editing
             </button>
-            <button className="button primary" disabled={busy || stale} onClick={publish}>
+            <button className="button primary" disabled={busy || stale || !!archiveRoot(snapshot.page.raw)} onClick={publish}>
               Publish
             </button>
           </footer>

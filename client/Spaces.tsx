@@ -1,3 +1,4 @@
+import {SpaceArchive} from "./wiki/Archive";
 import React,{useState,useEffect,useMemo,useRef} from "react";
 import {ArrowUpRight,CalendarDays,ChevronDown,ChevronRight,ChevronsUpDown,FileText,Folder,Layers,ListChecks,Plus,Search,SquareArrowOutUpRight,Star,X,PanelLeftClose} from "lucide-react";
 import {useWorkspace,Link,go,layer,pin} from "./workspace";
@@ -163,6 +164,7 @@ export function SpaceLanding({space}:{space:Space}) {
     <div className="flex"><Link to="/spaces" className="muted">Spaces</Link><ChevronRight size={14}/><span className="mono">{space.key}</span></div>
     <div className="heading"><h1>{space.name}</h1><Pin id={"space:"+space.id} label={space.name}/>
       <div className="push flex"><AgentButton target={spaceTarget({group:space.raw,name:space.name,key:space.key,state:[tree.byId.size+" published pages"]})}/><Link className="button primary" to={"/pages/new?space="+space.key}><Plus size={15}/>New page</Link></div></div>
+    <SpaceArchive space={space.id}/>
     {tree.home&&<Link className="space-intro" to={"/pages/"+tree.home.id}><FileText size={16}/>{tree.home.title}<ArrowUpRight size={15}/></Link>}
     <div className="hub-split"><section>
       <div className="heading"><h2>Recently edited</h2>{!!groups.length&&<select aria-label="Filter by label" value={collection} onChange={e=>show(e.target.value)}><option value="">All labels</option>{groups.map(([l,n])=><option key={l} value={l}>{l} ({n})</option>)}</select>}</div>

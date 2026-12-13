@@ -321,7 +321,7 @@ async function resolveValue(how: Resolver, v: string, ctx: ResolveCtx, io: IO): 
     case "bool": if (!/^(true|false)$/i.test(v)) throw new Error(`Use true or false (got “${v}”)`); return v.toLowerCase();
     case "page": {
       if (v === "this page") { if (!ctx.page?.id) throw new Error("“under this page” needs a page"); return ctx.page.id; }
-      const ps = (await fetchAll(io, `Composition?type=${enc(`${CS_WIKI}|wiki-page`)}&title:exact=${enc(v)}&status=final,amended&_elements=id,subject&_count=20`, 20)).resources;
+      const ps = (await fetchAll(io, `Composition?type=${enc(`${CS_WIKI}|wiki-page`)}&title:exact=${enc(v)}&status=final,amended&category:not=archived&_elements=id,subject&_count=20`, 20)).resources;
       if (!ps.length) throw new Error(`No page “${v}”`);
       return (ps.find((p) => p.subject?.reference === `Group/${ctx.page?.space}`) ?? ps[0]).id;
     }
@@ -618,7 +618,7 @@ function searchFor(kind: EmbedKind, params: string[], lean = false, count = MAX_
   // A count reads lean resources (a few elements each), so it asks for a whole page of them at once
   // (HAPI's largest, 1000) instead of following next links page by page (782 sign-ups were 5 round trips).
   const q = (base: string, extra: string[]) => `${base}?${[...extra, ...params, `_count=${lean ? 1000 : count}`].join("&")}`;
-  const pages = [`type=${enc(`${CS_WIKI}|wiki-page`)}`, "status=final,amended"];
+  const pages = [`type=${enc(`${CS_WIKI}|wiki-page`)}`, "status=final,amended&category:not=archived"];
   switch (kind) {
     // Only what lists show: the properties are stamped extensions, so the page bodies stay on the server.
     case "pages": return q("Composition", [...pages, "_elements=id,title,subject,category,date,extension,attester"]);

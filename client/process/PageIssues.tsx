@@ -77,7 +77,7 @@ export function PageChoice({ tracker, space, type }: { tracker: string; space: s
     return () => clearTimeout(timer);
   }, [query]);
   const path =
-    "Composition?type=wiki-page&status=amended,final&_elements=title,subject,date,meta&_sort=-date&_count=12" +
+    "Composition?type=wiki-page&status=amended,final&category:not=archived&_elements=title,subject,date,meta&_sort=-date&_count=12" +
     (term ? "&title:contains=" + encodeURIComponent(term) : "");
   const { data, error } = useData(path, (signal) => read(path, signal));
   return (

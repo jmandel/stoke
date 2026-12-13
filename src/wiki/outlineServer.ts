@@ -1,3 +1,4 @@
+import { archiveRoot } from "./archive";
 import {scanAll} from "../scan";
 // A space's page outline, kept by the proxy (GET /fhir/Group/<id>/$outline): one light row per
 // published page or template (id, title, parent, order, last edited, labels, home, template), so the
@@ -25,7 +26,7 @@ const ref = (r: string | undefined, type: string) => (r?.startsWith(`${type}/`) 
 
 /** The outline row for a Composition, or undefined when it is no published page (a draft, another type, entered in error). */
 export function outlineRow(c: any): OutlineRow | undefined {
-  if (c?.resourceType !== "Composition" || isDraft(c)) return;
+  if (c?.resourceType !== "Composition" || isDraft(c) || archiveRoot(c)) return;
   const type = pageTypeOf(c);
   if (type !== "wiki-page" && type !== "wiki-template") return;
   if (c.status !== "final" && c.status !== "amended") return;

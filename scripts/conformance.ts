@@ -122,6 +122,7 @@ const codeSystems = [
     { code: "participation", display: "Participation", definition: "A track's sign-up form: one response per participating system; only its author may change it. Its choices are the roles and scenarios on the track page, and the proxy rewrites it when that page is published." },
   ]),
   codeSystem(CS_WIKI, "Wiki page codes", "Codes for wiki pages (Composition): the page type (Composition.type), the home-page category (Composition.category) and the coded sections (Composition.section.code).", [
+    { code: "archived", display: "Archived", definition: "Composition.category for a published page in an archived branch." },
     { code: "wiki-page", display: "Wiki page", definition: "Composition.type: a page in a space (subject = the space Group)." },
     { code: "wiki-template", display: "Wiki page template", definition: "Composition.type: a page that new pages in the space start from (a copy; the new page's from-template names the version)." },
     { code: "home", display: "Space home page", definition: "Composition.category: the landing page of its space (a Connectathon event or track)." },
@@ -152,7 +153,7 @@ const labelCs = {
 };
 
 // ---- extensions ----
-type Ctx = "Task" | "Basic" | "Group" | "Group.member" | "Practitioner" | "Questionnaire" | "Questionnaire.item" | "QuestionnaireResponse" | "Composition" | "Composition.section";
+type Ctx = "Task" | "Basic" | "Group" | "Group.member" | "Practitioner" | "Questionnaire" | "Questionnaire.item" | "QuestionnaireResponse" | "Composition" | "Composition.section" | "Composition.category";
 interface ExtDef { url: string; title: string; description: string; context: Ctx | Ctx[]; max: "1" | "*"; type: string; targets?: string[]; binding?: string }
 const defs: ExtDef[] = [
   { url: EXT.sprint, title: "Sprint", description: "The sprint (a Basic with code sprint) the issue is planned into.", context: "Task", max: "1", type: "Reference", targets: ["Basic"] },
@@ -200,6 +201,7 @@ const defs: ExtDef[] = [
   // wiki pages (src/wiki/model.ts)
   { url: EXT_PAGE.markdown, title: "Section Markdown", description: "The section's text as Markdown, the source the page is edited and rendered from. Composition.section.text is generated from it.", context: "Composition.section", max: "1", type: "markdown" },
   { url: EXT_PAGE.sectionDisplay, title: "Section display", description: "How a page shows the section: `aside` puts it in the page's side column (beside the main column on wide screens, after it on phones), written in Markdown as `## Title {aside}`; the section's title is the heading without the marker. Clients may ignore it and show the section in order.", context: "Composition.section", max: "1", type: "code" },
+  { url: EXT_PAGE.archiveRoot, title: "Archived branch root", description: "Reference from the archived category to the page that was archived together with its descendants.", context: "Composition.category", max: "1", type: "Reference", targets: ["Composition"] },
   { url: EXT_PAGE.parent, title: "Parent page", description: "The page this page sits under in its space's page tree.", context: "Composition", max: "1", type: "Reference", targets: ["Composition"] },
   { url: EXT_PAGE.order, title: "Page order", description: "The page's place among its siblings in the page tree; lower comes first.", context: "Composition", max: "1", type: "decimal" },
   { url: EXT_PAGE.draftOf, title: "Draft of", description: "On a page's shared draft (status preliminary, id <page id>-draft): the page it is a draft of. Publishing copies the draft into the page as its next version; the draft stays as the shared working copy.", context: "Composition", max: "1", type: "Reference", targets: ["Composition"] },

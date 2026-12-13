@@ -1,3 +1,5 @@
+import { archiveRoot } from "../../src/wiki/archive";
+import { ArchiveNotice } from "./Archive";
 import { Organize } from "./Organize";
 import { ProposalActions } from "./Proposal";
 import { igIndex, igTemplate, startProposal } from "../../src/wiki/igProposal";
@@ -155,6 +157,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
       notify("Copy the link from your browser’s address bar.", "error");
     }
   };
+  const archived = archiveRoot(page.raw);
   const children = tree?.children.get(page.id) || [];
   const meeting = recurrence(tree, page);
   const zone = meeting ? meeting.zone || Intl.DateTimeFormat().resolvedOptions().timeZone : "";
@@ -208,7 +211,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
               {comments.length || ""}
             </button>
           )}
-          {space && !isDraft && !version && (
+          {space && !archived && !isDraft && !version && (
             <Link
               title={id === igTemplate || id === igIndex ? "Create IG proposal" : template ? "Use this template" : "New page underneath"}
               className="icon-button"
@@ -217,7 +220,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
               <FilePlus2 />
             </Link>
           )}
-          {space && !isDraft && !template && !version && <button className="icon-button" title="Move or copy page" aria-label="Move or copy page" onClick={async()=>{if(current||await identify())organize(true)}}><FolderInput/></button>}
+          {space && !archived && !isDraft && !template && !version && <button className="icon-button" title="Move, copy or archive page" aria-label="Move, copy or archive page" onClick={async()=>{if(current||await identify())organize(true)}}><FolderInput/></button>}
           <button className="button primary" onClick={edit}>
             {version ? (
               <>
@@ -233,6 +236,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
           </button>
         </div>
       </header>
+      {archived && !version && <ArchiveNotice page={page} refresh={refresh}/>}
       {organizing && <Organize page={page} onClose={()=>organize(false)}/>}
       <div className="folio-reading">
         <article className="folio-sheet">

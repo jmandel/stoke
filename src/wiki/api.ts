@@ -14,7 +14,7 @@ export async function getPage(id: string): Promise<Page> {
 /** The published pages and templates of some spaces (Group ids), drafts left out. */
 export async function listPages(groupIds: string[], type?: PageType): Promise<Page[]> {
   if (!groupIds.length) return [];
-  const cs = await searchAll(`Composition?subject=${groupIds.map((g) => `Group/${g}`).join(",")}&status=final,amended${type ? `&type=${encodeURIComponent(`${CS_WIKI}|${type}`)}` : ""}&_count=500`, true);
+  const cs = await searchAll(`Composition?subject=${groupIds.map((g) => `Group/${g}`).join(",")}&status=final,amended&category:not=archived${type ? `&type=${encodeURIComponent(`${CS_WIKI}|${type}`)}` : ""}&_count=500`, true);
   return cs.map(compositionToPage).filter((p) => !p.draftOf);
 }
 

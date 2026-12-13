@@ -28,6 +28,7 @@
 // and notes). A resource is written only if it differs from what the server has, in transactions with
 // a Provenance by u-importer, so a second run writes nothing. A page published in Stoke since (its
 // attester is not the importer) or with an open draft is left alone unless --overwrite-edits.
+import { archiveRoot } from "../src/wiki/archive";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY, TRACKERS_QUERY, joinTrackers, shortcutExt } from "../src/model";
@@ -473,7 +474,7 @@ async function plan(rs: any[]) {
     for (const {incoming, cur, draft} of batch) {
       let r = incoming;
       const t = (tally[r.resourceType] ??= { created: 0, updated: 0, unchanged: 0, kept: 0 });
-      if (cur && r.resourceType === "Composition" && !OVERWRITE && (editedInApp(cur) || draft)) {
+      if (cur && r.resourceType === "Composition" && !OVERWRITE && (archiveRoot(cur) || editedInApp(cur) || draft)) {
         t.kept++;
         kept.push(`${r.resourceType}/${r.id}${draft ? " (open draft)" : ""}`);
         continue;

@@ -35,7 +35,8 @@ import { stampNarrative } from "./src/narrative";
 import { countingFetch, noteCache, opsMetrics, routeKey, serverTiming, track, type ReqClass } from "./src/opsMetrics";
 import { accountHandles, pageStamper, compositionMarkdown } from "./src/blocks/stamp";
 import { renderBlocks } from "./src/blocks/render";
-import { placements, placed, type Placement } from "./src/wiki/placement";
+import { archivedAs, archiveRoot } from "./src/wiki/archive";
+import { branchIds, placements, placed, type Placement } from "./src/wiki/placement";
 import { outlineService, outlineRow, type OutlineRow } from "./src/wiki/outlineServer";
 import { orSearch } from "./src/orSearch";
 import { MAX_BRANCHES } from "./src/query";
@@ -267,6 +268,7 @@ interface Write {
    */
   editing?: string;
   placing?: boolean;
+  archiving?: boolean;
   /**
    * Set only by the proxy's workflow operations (src/workflow/server.ts): this Task write is a
    * transition (its Provenance names it: activity coding and summary, the record as a second target,
@@ -689,11 +691,15 @@ const RULES: Record<string, Rule> = {
     if (!g?.identifier?.some((i: any) => i.system === SYS_SPACE_KEY)) throw new Denied(422, `A page's subject must be a space Group (got ${subject || "none"})`, "invalid");
     const category = (c: any) => JSON.stringify((c?.category || []).flatMap((cc: any) => (cc.coding || []).map((x: any) => `${x.system}|${x.code}`)).sort());
     const draft = isDraft(r);
+    // A first draft may be copied from an archived page. Keep the archive
+    // marker on its publication only, even across a concurrent restore.
+    if (draft && archiveRoot(r)) r.category = archivedAs(r).category;
     if (cur) {
       if (isDraft(cur) !== draft) throw new Denied(403, "A draft cannot become a page, or a page a draft");
       if (pageTypeOf(cur) !== pageTypeOf(r)) throw new Denied(403, "A page's type (page or template) cannot change");
-      if (category(cur) !== category(r)) throw new Denied(403, "A page's category cannot change");
+      if (!w.archiving && category(cur) !== category(r)) throw new Denied(403, "A page's category cannot change");
     }
+    if (!draft && !w.archiving && archiveRoot(cur)) throw new Denied(409, "Restore this branch before changing its published pages.", "conflict");
     // Authorship is the proxy's to write: refuse naming anyone it would not.
     const known = new Set<string>([`Practitioner/${who}`, ...(cur?.author || []).map((a: any) => a.reference)]);
     let page: any;
@@ -704,7 +710,7 @@ const RULES: Record<string, Rule> = {
       page = pageId ? await readCached(`Composition/${pageId}`) : undefined;
       if (!page || isDraft(page)) throw new Denied(422, `draft-of must point at a page (got ${pageRef || "nothing"})`, "invalid");
       if (w.id !== draftIdOf(page.id)) throw new Denied(422, `The draft of Composition/${page.id} is Composition/${draftIdOf(page.id)}; write it with PUT`, "invalid");
-      if (page.subject?.reference !== subject || pageTypeOf(page) !== pageTypeOf(r) || category(page) !== category(r)) throw new Denied(422, "A draft has its page's space, type and category", "invalid");
+      if (page.subject?.reference !== subject || pageTypeOf(page) !== pageTypeOf(r) || category(archivedAs(page)) !== category(r)) throw new Denied(422, "A draft has its page's space, type and category", "invalid");
       if (r.status !== "preliminary") throw new Denied(422, "A draft's status is preliminary", "invalid");
       for (const a of page.author || []) known.add(a.reference);
     } else if (cur && !w.publishing && !w.editing) {
@@ -743,6 +749,8 @@ const RULES: Record<string, Rule> = {
         if (at === self || depth > 50) throw new Denied(422, `parent-page ${parentRef} would make a cycle`, "invalid");
         const p = await readCached(`Composition/${at}`);
         if (!p || isDraft(p) || p.subject?.reference !== subject) throw new Denied(422, `parent-page must be another page in the same space (got ${parentRef})`, "invalid");
+        if (archiveRoot(p) && !draft && !archiveRoot(r) && !all.some(x=>x.archiving && x.id===at && !archiveRoot(x.resource)))
+          throw new Denied(409,"Restore the archived parent first.","conflict");
         at = refId(p.extension?.find((e: any) => e.url === EXT_PAGE.parent)?.valueReference?.reference, "Composition");
       }
     }
@@ -1151,7 +1159,8 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
       writes = [{ method, ...parseUrl(method, path), resource: restoreFrom ? undefined : json, ifMatch, ifNoneExist: req.headers.get("if-none-exist") ?? undefined, restoreFrom, lineage }];
     }
   }
-  return send(writes, p, single, req.headers.get("prefer") ?? undefined);
+  const commit=()=>send(writes,p,single,req.headers.get("prefer") ?? undefined);
+  return writes.some(w=>w.type==="Composition" && !w.lineage) ? inTree(commit) : commit();
 }
 
 /** Check the writes, send them to HAPI as one transaction, and answer like the request would be answered. */
@@ -1465,6 +1474,46 @@ function inTree<T>(fn:()=>Promise<T>):Promise<T>{
   return next;
 }
 
+async function archivePage(id:string,restore:boolean,body:any,p:Principal,match:string|null) {
+  if(!p.practitioner)throw new Denied(401,"Sign in to organize pages","login");
+  if(!match)throw new Denied(428,"Supply If-Match with the version you reviewed","required");
+  const current=await read("Composition/"+id);
+  if(!current||isDraft(current)||pageTypeOf(current)!=="wiki-page"||!["final","amended"].includes(current.status))
+    throw new Denied(404,"Choose a published page","not-found");
+  if(match!=='W/"'+current.meta.versionId+'"')throw new Denied(409,"The page changed. Reload to review it.","conflict");
+  if(restore ? archiveRoot(current)!==id : !!archiveRoot(current))
+    throw new Denied(409,"Choose the root of the branch in its current state.","conflict");
+  const subject=current.subject.reference;
+  if(body?.resourceType!=="Parameters"||!Array.isArray(body.parameter)||body.parameter.length!==1||
+    body.parameter[0]?.name!=="count"||!Number.isSafeInteger(body.parameter[0].valueInteger))
+    throw new Denied(422,"Supply the reviewed branch size as count (valueInteger).","invalid");
+  const rows=await scanAll("Composition?subject="+subject+"&status=final,amended&"+
+    (restore?"category=archived&":"category:not=archived&")+"_elements=id,type,status,title,category,extension,meta&_count=500",read);
+  const ids=restore ? new Set<string>(rows.filter(c=>archiveRoot(c)===id).map(c=>c.id)) :
+    branchIds(rows.map(outlineRow).filter((r):r is OutlineRow=>!!r),id);
+  const count=paramOf(body,"count")?.valueInteger;
+  if(!ids.has(id)||count!==ids.size)throw new Denied(409,"Review the branch again. It contains "+ids.size+" published pages.","conflict");
+  const versions=new Map(rows.map(r=>[r.id,r.meta?.versionId]));
+  const list=[...ids];
+  const writes:Write[]=[];
+  for(let i=0;i<list.length;i+=25){
+    const batch=list.slice(i,i+25);
+    const pages=await scanAll("Composition?_id="+batch.join(",")+"&_count=25",read);
+    if(pages.length!==batch.length)throw new Denied(409,"A page was removed. Reload the branch.","conflict");
+    for(const r of pages){
+      const {meta,...data}=r;
+      if(r.subject?.reference!==subject || !ids.has(r.id) || archiveRoot(r)!==(restore?id:undefined) ||
+         meta.versionId!==(r.id===id?current.meta.versionId:versions.get(r.id)))
+        throw new Denied(409,"The branch changed. Review it again.","conflict");
+      writes.push({method:"PUT",type:"Composition",id:r.id,resource:archivedAs(data,restore?undefined:id),
+        ifMatch:'W/"'+meta.versionId+'"',archiving:true,placing:true,editing:(restore?"Restore":"Archive")+" branch Composition/"+id});
+    }
+  }
+  const res=await send(writes,p,false);
+  if(!res.ok)return res;
+  return fhirResponse(await read("Composition/"+id),200,new Headers({"content-type":"application/fhir+json"}));
+}
+
 async function movePage(id:string,body:any,p:Principal,match:string|null) {
   if(!p.practitioner)throw new Denied(401,"Sign in to move a page","login");
   if(body?.resourceType!=="Parameters"||!Array.isArray(body.parameter)||body.parameter.some((arg:any)=>!arg?.name))throw new Denied(400,"Supply move Parameters","invalid");
@@ -1665,7 +1714,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
   const url = new URL(req.url);
   const path = url.pathname.replace(/^\/fhir\/?/, "") + url.search;
   const refuse = (status: number, code: string, text: string, path?: string) => fhirResponse(outcome(code, text, path), status, new Headers({ "content-type": "application/fhir+json" }));
-  const pageOp = /^Composition\/([A-Za-z0-9.-]{1,64})\/\$(render|tick|rename|move)(?:\?(.*))?$/.exec(url.pathname.replace(/^\/fhir\/?/, "") + url.search);
+  const pageOp = /^Composition\/([A-Za-z0-9.-]{1,64})\/\$(render|tick|rename|move|archive|restore)(?:\?(.*))?$/.exec(url.pathname.replace(/^\/fhir\/?/, "") + url.search);
   // Tokens travel only in the Authorization header, never in a URL (where logs and Referer keep them).
   if (/jft_|access_token=/i.test(decodeURIComponent(url.search))) return refuse(400, "security", "Send agent tokens only in the Authorization header, never in the URL");
   // Who this request acts as. A bad token is refused (401) even for reads; any failure refuses (fail closed).
@@ -1816,8 +1865,10 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       }
     }
     // Page operations that write: one action item's box, renames across pages.
-    if (req.method === "POST" && (pageOp?.[2] === "tick" || pageOp?.[2] === "rename" || pageOp?.[2] === "move")) {
-      try { if(pageOp[2]==="move")return await inTree(()=>movePage(pageOp[1],json,p,req.headers.get("if-match"))); return await (pageOp[2] === "tick" ? tickItem(pageOp[1], json, p) : renamePages(pageOp[1], json, p)); } catch (e) {
+    if (req.method === "POST" && (pageOp?.[2] === "tick" || pageOp?.[2] === "rename" || pageOp?.[2] === "move" || pageOp?.[2] === "archive" || pageOp?.[2] === "restore")) {
+      try {
+        if(pageOp[2]==="archive"||pageOp[2]==="restore")return await inTree(()=>archivePage(pageOp[1],pageOp[2]==="restore",json,p,req.headers.get("if-match")));
+        if(pageOp[2]==="move")return await inTree(()=>movePage(pageOp[1],json,p,req.headers.get("if-match"))); return await (pageOp[2] === "tick" ? tickItem(pageOp[1], json, p) : renamePages(pageOp[1], json, p)); } catch (e) {
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         console.error(`$${pageOp[2]} refused after an error:`, (e as Error)?.message);
         return refuse(500, "exception", `The ${pageOp[2]} could not be checked, so it was refused; nothing was saved`);

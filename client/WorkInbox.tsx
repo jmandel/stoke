@@ -10,7 +10,7 @@ export function WorkInbox({me}:{me:string}){
   useEffect(()=>{
     if(!me)return;
     const ac=new AbortController();
-    all("Composition?action-owner-done="+encodeURIComponent(ownerSystem(me)+"|false")+"&status=final,amended&_elements=id,title,extension",ac.signal)
+    all("Composition?action-owner-done="+encodeURIComponent(ownerSystem(me)+"|false")+"&status=final,amended&category:not=archived&_elements=id,title,extension",ac.signal)
       .then(setPages).catch(e=>{if(!ac.signal.aborted)setError(e.message)});
     return ()=>ac.abort();
   },[me,revision]);

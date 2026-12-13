@@ -39,7 +39,7 @@ function Directory({ page }: { page: Page }) {
   const { data, error } = useData(page.id, async (signal) => {
     const template = "Composition/" + trackTemplateId(page.id) + "/_history/";
     const rows = await all(
-      "Composition?from-template:below=" + encodeURIComponent(template) + "&_elements=title,status,extension&_count=100",
+      "Composition?category:not=archived&from-template:below=" + encodeURIComponent(template) + "&_elements=title,status,extension&_count=100",
       signal,
     );
     return rows

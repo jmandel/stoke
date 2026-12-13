@@ -20,6 +20,7 @@ async function api(path, method = "GET", body, version) {
     },
     body: body && JSON.stringify(body),
   });
+  if (!res.ok && res.status !== 409) console.log((await res.clone().json()).issue?.[0]?.diagnostics?.slice(0, 160));
   assert(res.ok, method + " " + u.pathname + " " + res.status);
   return res.status === 204 ? undefined : res.json().catch(() => undefined);
 }
@@ -78,7 +79,7 @@ const prepared = JSON.parse(
     await editor.keyboard.insertText("Unpublished addition");
     await editor.getByText("Draft saved", { exact: true }).waitFor();
     await p.goto(origin + "/pages/" + a);
-    const open = p.getByRole("button", { name: "Move or copy page" });
+    const open = p.getByRole("button", { name: "Move, copy or archive page" });
     await open.click();
     const dlg = p.getByRole("dialog", { name: "Organize page" });
     const field = dlg.getByPlaceholder("Filter page titles");
@@ -152,6 +153,61 @@ const prepared = JSON.parse(
     assert.equal(duplicate.subject.reference, "Group/cf-fmg");
     assert(JSON.stringify(await api(ref(copy + "-draft"))).includes("after move"));
     console.log("Open editor kept placement through publish. Cross-space copy created as draft at phone width.");
+    const archive = async (x, count, op = "archive") =>
+      api(
+        ref(x) + "/$" + op,
+        "POST",
+        {
+          resourceType: "Parameters",
+          parameter: [{ name: "count", valueInteger: count }],
+        },
+        (await api(ref(x))).meta.versionId,
+      );
+    const active = async () =>
+      (await api("Group/cf-fhiri/$outline")).filter((r) => ids.includes(r.id)).map((r) => r.id);
+    await assert.rejects(archive(b, 1), /409/);
+    await archive(d, 1);
+    await p.goto(origin + "/pages/" + b);
+    await open.click();
+    await dlg.getByRole("button", { name: "Archive", exact: true }).click();
+    await dlg.getByText("Archive 3 pages?").waitFor();
+    const result = p.waitForResponse((r) => r.url().endsWith("/$archive"));
+    await dlg.getByRole("button", { name: "Archive branch" }).click();
+    const archived = await result;
+    if (!archived.ok()) console.log(await archived.text());
+    assert(archived.ok());
+    assert.deepEqual((await active()).sort(), [e, f]);
+    const search = await api(
+      "Composition?type=wiki-page&status=amended,final&category:not=archived&_id=" + [a, b, c, d].join(","),
+    );
+    assert(!search.entry?.length);
+    const previous = await api(ref(a));
+    assert.equal(previous.date, after.date);
+    assert.deepEqual(previous.author, after.author);
+    assert.equal(parent(previous), ref(b));
+    assert(JSON.stringify(await api(ref(a + "-draft"))).includes("after move"));
+    await assert.rejects(archive(d, 1, "restore"), /409/);
+    await editor.goto(origin + "/pages/" + c + "/edit");
+    await editor.locator(".cm-content").focus();
+    await editor.keyboard.press("Control+End");
+    await editor.keyboard.insertText(" edit during archive");
+    await editor.getByText("Draft saved", { exact: true }).waitFor();
+    await editor.getByRole("button", { name: "Review changes" }).click();
+    await editor.getByText(/Restore the archived branch/).waitFor();
+    assert(await editor.getByRole("button", { name: "Publish", exact: true }).isDisabled());
+    assert(JSON.stringify(await api(ref(c + "-draft"))).includes("edit during archive"));
+    await assert.rejects(api(ref(c) + "/$publish", "POST"), /409/);
+    await p.goto(origin + "/s/FHIRI");
+    await p.getByRole("button", { name: "Archived pages" }).click();
+    await p.getByRole("link", { name: title + "C", exact: true }).click();
+    await p.getByRole("link", { name: "View archived branch" }).click();
+    await p.getByRole("button", { name: "Restore 3 pages" }).click();
+    await open.waitFor();
+    assert.deepEqual((await active()).sort(), [a, b, c, e, f]);
+    assert(JSON.stringify(await api(ref(c + "-draft"))).includes("edit during archive"));
+    await archive(d, 1, "restore");
+    assert.deepEqual((await active()).sort(), [a, b, c, d, e, f]);
+    console.log("Archive, space browser, links, draft, search, independent child restore and ordering passed");
     const pair = await Promise.all([move(e, f, "1"), move(f, e, "1")]);
     assert.deepEqual(pair.map((x) => x.status).sort(), [200, 422]);
     console.log("Conflicting simultaneous moves serialized");

@@ -31,6 +31,7 @@ import { narrativeOf, paragraphs, stripHints, type Block } from "../narrative";
 
 export const CS_WIKI = `${NS}/CodeSystem/wiki`;
 export const EXT_PAGE = {
+  archiveRoot: `${NS}/StructureDefinition/archive-root`,
   /** On minutes only, the time zone of the local day in Composition.event.period. */
   meetingZone: `${NS}/StructureDefinition/meeting-time-zone`,
   /** On a published version only. Cleared at each publish unless supplied explicitly. */
