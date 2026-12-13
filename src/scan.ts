@@ -3,34 +3,51 @@
 // pages with arbitrary ordering and includes use normal FHIR paging.
 export class ScanCountMismatch extends Error {}
 type Get=(path:string)=>Promise<any>;
-export async function* scanPages(path:string,get:Get){
+export async function* scanPages(path:string,get:Get,parallelism=1){
   const [type,query]=path.split("?");
   const params=new URLSearchParams(query);
   if(!/^[A-Z][A-Za-z]+$/.test(type)||["_include","_revinclude","_offset","_summary"].some(k=>params.has(k)))throw Error("Expected one unpaged resource type");
   const size=Number(params.get("_count")||500);
   if(!Number.isSafeInteger(size)||size<=0)throw Error("Invalid scan page size");
   params.set("_sort","_id");params.set("_count",String(size));
+  if(!Number.isInteger(parallelism)||parallelism<1||parallelism>3)throw Error("Invalid scan parallelism");
+  const count = async () => {
+    const query = new URLSearchParams(params);
+    for (const key of ["_offset","_count","_sort","_elements"]) query.delete(key);
+    query.set("_summary","count");
+    const b=await get(type+"?"+query);
+    if(!Number.isSafeInteger(b?.total)||b.total<0)throw Error(type+" scan missing a valid count");
+    return b.total as number;
+  };
+  // A search result's own total may be capped. Only use a separate count
+  // for scheduling. Check again after merging the offset windows in order.
+  const target=parallelism>1 ? await count() : Infinity;
   const seen=new Set<string>();
-  for(;;){
-    params.set("_offset",String(seen.size));
-    const b=await get(type+"?"+params);
-    if(b?.resourceType!=="Bundle")throw Error(type+" scan did not return a Bundle");
-    const rows:any[]=(b.entry||[]).map((e:any)=>e.resource);
-    for(const r of rows){
-      if(r?.resourceType!==type||!r.id||seen.has(r.id))throw Error(type+" scan received a duplicate or unexpected resource");
-      seen.add(r.id);
+  while(seen.size<target){
+    const n=Math.min(parallelism,Math.ceil((target-seen.size)/size));
+    const bundles=await Promise.all(Array.from({length:n},(_,i)=>{
+      params.set("_offset",String(seen.size+i*size));
+      return get(type+"?"+params);
+    }));
+    let short=false;
+    for(const b of bundles){
+      if(b?.resourceType!=="Bundle")throw Error(type+" scan did not return a Bundle");
+      const rows:any[]=(b.entry||[]).map((e:any)=>e.resource);
+      for(const r of rows){
+        if(r?.resourceType!==type||!r.id||seen.has(r.id))throw Error(type+" scan received a duplicate or unexpected resource");
+        seen.add(r.id);
+      }
+      if(rows.length)yield rows;
+      if(rows.length<size)short=true;
     }
-    if(rows.length)yield rows;
-    if(rows.length<size)break;
+    if(short)break;
   }
-  params.delete("_offset");params.delete("_count");params.delete("_sort");params.delete("_elements");params.set("_summary","count");
-  const count=await get(type+"?"+params);
-  if(!Number.isSafeInteger(count?.total)||count.total<0)throw Error(type+" scan missing a valid count");
-  if(count.total!==seen.size)throw new ScanCountMismatch(type+" scan saw "+seen.size+" resources, expected "+count?.total);
+  const total=await count();
+  if(total!==seen.size)throw new ScanCountMismatch(type+" scan saw "+seen.size+" resources, expected "+total);
 }
-export async function scanAll(path:string,get:Get){
+export async function scanAll(path:string,get:Get,parallelism=1){
   const result:any[]=[];
-  for await(const rows of scanPages(path,get))result.push(...rows);
+  for await(const rows of scanPages(path,get,parallelism))result.push(...rows);
   return result;
 }
 

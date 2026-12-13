@@ -17,9 +17,9 @@ test("outline reads share a cutoff and retain commits made during a cold scan", 
     service.committed([page("p","new"),page("r","added")],["q"]);
     const result=JSON.parse(await pending);
     expect(result.map((x:any)=>x.title)).toEqual(["new","added"]);
-    expect(cutoffs).toHaveLength(2);
+    expect(cutoffs).toHaveLength(3);
     expect(cutoffs[0]).toMatch(/^le\d{4}/);
-    expect(cutoffs[1]).toBe(cutoffs[0]);
+    expect(new Set(cutoffs).size).toBe(1);
   } finally {hapi.stop(true)}
 });
 
@@ -43,21 +43,21 @@ test("concurrent readers share one retry when a page leaves the scan during publ
     expect(JSON.parse(first).map((r:any)=>r.id)).toEqual(["kept","added"]);
     expect(second).toEqual(first);
     expect(await service.json("a")).toEqual(first);
-    expect([reads,counts]).toEqual([2,2]);
+    expect([reads,counts]).toEqual([2,4]);
   } finally {hapi.stop(true)}
 });
 
 test("persistent count mismatch fails closed and a bad upstream response is not retried",async()=>{
   let reads=0;
   const hapi=Bun.serve({hostname:"127.0.0.1",port:0,fetch(){
-    if(++reads>4)return new Response(null,{status:503});
+    if(++reads>6)return new Response(null,{status:503});
     return Response.json({resourceType:"Bundle",total:1});
   }});
   try{
     const service=outlineService({upstream:hapi.url.origin});
     await expect(service.json("a")).rejects.toThrow("expected 1");
-    expect(reads).toBe(4);
+    expect(reads).toBe(6);
     await expect(service.json("a")).rejects.toThrow("HAPI 503");
-    expect(reads).toBe(5);
+    expect(reads).toBe(7);
   } finally {hapi.stop(true)}
 });

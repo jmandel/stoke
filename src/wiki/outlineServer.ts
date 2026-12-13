@@ -60,7 +60,7 @@ export function outlineService(opts: { upstream: string }) {
   };
   // Bound offset scans to the start of this read. A continuing bulk import can
   // otherwise insert new IDs ahead of each offset and repeat whole rows.
-  const scan=(groupId:string,until:string,extra="")=>scanAll(`Composition?subject=Group/${groupId}&type=${encodeURIComponent(`${CS_WIKI}|wiki-page`)},${encodeURIComponent(`${CS_WIKI}|wiki-template`)}&status=final,amended&${LEAN}&_count=500&_lastUpdated=le${encodeURIComponent(until)}${extra}`,get);
+  const scan=(groupId:string,until:string,extra="")=>scanAll(`Composition?subject=Group/${groupId}&type=${encodeURIComponent(`${CS_WIKI}|wiki-page`)},${encodeURIComponent(`${CS_WIKI}|wiki-template`)}&status=final,amended&${LEAN}&_count=500&_lastUpdated=le${encodeURIComponent(until)}${extra}`,get,extra ? 1 : 3);
   const maxDate = (cs: any[], prev: string) => cs.reduce((m, c) => (c.meta?.lastUpdated && c.meta.lastUpdated > m ? c.meta.lastUpdated : m), prev);
   const put = (groupId: string, o: SpaceOutline, c: any) => {
     const row = outlineRow(c);

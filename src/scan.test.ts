@@ -18,3 +18,17 @@ test("scans fail on duplicates or a wrong count",async()=>{
  await expect(scanAll("Task",hapi(1000,true))).rejects.toThrow("duplicate");
  await expect(scanAll("Task",hapi(15,false,16))).rejects.toThrow("expected 16");
 });
+test("bounded scans merge by offset, even with capped totals and slower first pages",async()=>{
+ let active=0, peak=0;
+ const get=hapi(3501);
+ const rows=await scanAll("Task?_elements=id",async path=>{
+   peak=Math.max(peak,++active);
+   await Bun.sleep(path.includes("_offset=0") ? 10 : 1);
+   active--;
+   return get(path);
+ },3);
+ expect(peak).toBe(3);
+ expect(rows.map(r=>r.id)).toEqual(Array.from({length:3501},(_,i)=>String(i)));
+ await expect(scanAll("Task",hapi(1200,true),3)).rejects.toThrow("duplicate");
+ await expect(scanAll("Task",hapi(1200,false,1201),3)).rejects.toThrow("expected 1201");
+});
