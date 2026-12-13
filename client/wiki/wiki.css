@@ -62,8 +62,20 @@
 .folio-scroll, .folio-article .markdown, .folio-canvas .wr-grid {overflow-x:auto;max-width:100%}
 .folio-list, .folio-inclusion {margin:20px 0 30px}
 .folio-list header, .folio-list footer {font-size:13px;font-weight:560;gap:7px;padding:8px 0;color:var(--muted)}
-.folio-list header>svg {color:var(--accent)}
-.folio-list header button {margin-left:auto}
+.folio-list {container-type:inline-size}
+.folio-list header {flex-wrap:wrap;row-gap:2px}
+.folio-list-title, .folio-list-actions {display:flex;align-items:center;gap:7px}
+.folio-list-title {min-width:0;overflow-wrap:anywhere}
+.folio-list-title>svg {color:var(--accent);flex:none}
+.folio-list header>span {font-variant-numeric:tabular-nums}
+.folio-list-actions {margin-inline-start:auto;gap:14px}
+.folio-list-actions :is(a,button) {white-space:nowrap;display:inline-flex;align-items:center;min-height:32px}
+@container (max-width:420px) {
+  .folio-list-actions:has(a) {flex-basis:100%;justify-content:space-between}
+}
+@media (pointer:coarse) {
+  .folio-list-actions :is(a,button), .folio-list footer button, .folio-list .folio-filter button {min-height:44px;min-width:44px}
+}
 .folio-list table {font-size:13px}
 .folio-list :is(th,td) {border-inline:0;line-height:1.48}
 .folio-list th, .folio-list .mono {white-space:nowrap;font-size:12px}
@@ -176,8 +188,6 @@
 }
 .folio-tick {display:flex;align-items:baseline;gap:3px}
 .folio-tick .markdown p {margin-bottom:4px}
-.folio-list header a {margin-left:auto;font-size:12px}
-.folio-list header a+button {margin-left:8px}
 .folio-credit .pc-strip {margin:0 0 0 auto}
 .folio-article .markdown table {display:table}
 .folio-article .markdown :is(ul,ol):has(>li>input[type=checkbox]) {padding-inline-start:0}
@@ -221,7 +231,6 @@
 .shared-file>a {flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:8px 0}
 .shared-file>a>span:first-of-type {flex:1;overflow-wrap:anywhere}
 .shared-file>a>small {white-space:nowrap}
-.folio-list header button + button {margin-left:0}
 .folio-filter {display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:8px}
 .folio-filter input {min-width:0;flex:1}
 .folio-list input[type=checkbox] {accent-color:var(--accent);cursor:pointer}

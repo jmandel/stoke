@@ -102,9 +102,11 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
   return (
     <section className="folio-list">
       <header>
-        <Radio />
-        {followed ? <Link to={namedPath(followed.id)}>Following {followed.title}</Link>
-          : embed.follow !== undefined ? "Saved view" : embed.kind === "issues" ? "Live issues · Page query" : "Live " + embed.kind}
+        <div className="folio-list-title">
+          <Radio />
+          {followed ? <Link to={namedPath(followed.id)}>Following {followed.title}</Link>
+            : embed.follow !== undefined ? "Saved view" : embed.kind === "issues" ? "Live issues · Page query" : "Live " + embed.kind}
+        </div>
         {data && !data.error && (
           <span>
             {data.approximate && "≥"}
@@ -112,20 +114,22 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
             {!data.approximate && data.truncated && data.total === rows.length ? "+" : ""}
           </span>
         )}
-        {browse && (
-          <>
-            <Link to={browse} target="_blank" rel="noopener" title="Open in a new tab">
-              Open all
-            </Link>
-            <button type="button" onClick={() => showFilter(!filtering)} aria-expanded={filtering}>
-              {extra ? "Filtered" : "Filter"}
-            </button>
-          </>
-        )}
-        <button type="button" onClick={() => inspect(!query)} aria-expanded={query}>
-          <Code2 />
-          Query
-        </button>
+        <div className="folio-list-actions">
+          {browse && (
+            <>
+              <Link to={browse} target="_blank" rel="noopener" title="Open in a new tab">
+                Open all
+              </Link>
+              <button type="button" onClick={() => showFilter(!filtering)} aria-expanded={filtering}>
+                {extra ? "Filtered" : "Filter"}
+              </button>
+            </>
+          )}
+          <button type="button" onClick={() => inspect(!query)} aria-expanded={query}>
+            <Code2 />
+            Query
+          </button>
+        </div>
       </header>
       {filtering && (
         <div className="folio-filter">
@@ -166,7 +170,8 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
       ) : !rows.length ? (
         <p className="muted">{data.truncated ? "No matches in the portion searched." : "No matching "+embed.kind+"."}</p>
       ) : (
-        <div className="folio-scroll">
+        <>
+          <div className="folio-scroll">
           <table>
             <thead>
               <tr>
@@ -222,6 +227,7 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
               ))}
             </tbody>
           </table>
+          </div>
           {rows.length > size && (
             <footer>
               <button
@@ -243,7 +249,7 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
               </button>
             </footer>
           )}
-        </div>
+        </>
       )}
       {data?.notes.map((line, i) => (
         <small key={i}>{line}</small>
