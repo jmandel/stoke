@@ -18,6 +18,12 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 - [ ] Independent quality pass on imported content, responsive design, accessibility, data integrity, runtime and documentation. Record actual measured evidence before completion.
 - [ ] Final UX audit after feature integration. Walk the site on desktop and phone, including light and dark themes, touch, keyboard, loading, empty, error and long-content states. Inspect the actual screens alongside the measurements. Check proportions of photos, initials, icons, control spacing, text wrapping, overflow, focus, scrolling, jumpiness and input latency. Exercise Home, search, spaces, page trees, wiki reading and writing, comments, issue tables and detail, workflow forms, reviews, events, ballots and agent access. Rerun affected journeys after fixes and record remaining device gaps.
 
+## Following issues
+
+Use the eye beside the issue key to follow it. Inbox shows the latest 20 followed issues by modification time and links to the full issue query. The query contains explicit keys, so sharing that link shares the list. This is a live list, with no unread markers or outbound notifications. Each follow uses one of the existing 250 preference slots in the user's FHIR Basic. All 55,308 Jira search records have only isWatching, self and watchCount under watches. Those fields cannot identify the individual watchers. Each person starts with their own empty list.
+
+Run `node scripts/check-follow.cjs` on the rehearsal instance. It follows FHIR-3002, opens the issue from Inbox, checks a second account, then unfollows as the original user.
+
 ## Discussion on published pages
 
 On desktop, select published text in the reader or editor and choose **Comment** or press Ctrl+Alt+M. An editor comment appears on the published page immediately. Draft-only text is ineligible. The editor matches against published Markdown and derives context from that revision. Some formatted selections will only match in the reader. CodeMirror renders a window of a long page, so the editor reports anchors outside the visible text separately.

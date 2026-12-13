@@ -57,15 +57,17 @@ async function loadPins(me:string){
     return r;
   }catch(e){if(!(e instanceof ApiError && [404,410].includes(e.status)))throw e}
 }
-export async function pin(key:string) {
+export async function pin(key:string,desired?:boolean) {
   const me=await identify();if(!me)return;
   try{
     const r=await loadPins(me), current=pinsOf(r);
-    const pins=current.includes(key)?current.filter(p=>p!==key):[key,...current];
+    const present=current.includes(key);
+    if(present===desired)return useWorkspace.getState().me===me;
+    const pins=present?current.filter(p=>p!==key):[key,...current];
     const id=await preferenceId(me);
     if(useWorkspace.getState().me!==me)return;
-    await write("PUT","Basic/"+id,pinResource(id,me,pins),r?{"If-Match":'W/"'+r.meta.versionId+'"'}:{});
-    if(me===useWorkspace.getState().me)useWorkspace.setState({pins});
+    await write("PUT","Basic/"+id,pinResource(id,me,pins),r?{"If-Match":'W/"'+r.meta.versionId+'"'}:{"If-Match":'W/"0"'});
+    if(me===useWorkspace.getState().me){useWorkspace.setState({pins});return true}
   }catch(e:any){notify(e.message,"error")}
 }
 let timer:ReturnType<typeof setTimeout>;

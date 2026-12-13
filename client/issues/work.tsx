@@ -10,6 +10,7 @@ import { useDirectory } from "./useDirectory";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
+  Eye,
   Workflow,
   LockKeyhole,
   FileText,
@@ -46,7 +47,7 @@ import { preferredActions, proposedAction } from "../../src/workflow/preferred";
 import { applyTransition, definitionItems } from "../../src/workflow/engine";
 import { answerText, questions, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../../src/forms/model";
 import { issueTargetFor } from "../../src/agent/targets";
-import { useWorkspace, Link, go, identify, notify } from "../workspace";
+import { useWorkspace, Link, go, identify, notify, pin } from "../workspace";
 import { all, read, write } from "../api";
 import { Avatar } from "../Avatar";
 import { FormRequest } from "../forms/Forms";
@@ -395,6 +396,24 @@ export function CreateIssue() {
   );
 }
 
+function FollowIssue({ code }: { code: string }) {
+  const key = "issue:" + code;
+  const following = useWorkspace(s => s.pins.includes(key));
+  const [busy, setBusy] = useState(false);
+  const label = following ? "Unfollow issue" : "Follow issue in Inbox";
+  return (
+    <button className="icon-button" title={label} aria-label={label} aria-pressed={following} disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          if (await pin(key, !following)) notify(following ? "Removed from followed issues" : "Following " + code + " in Inbox");
+        } finally { setBusy(false); }
+      }}>
+      <Eye />
+    </button>
+  );
+}
+
 export function Detail({ code, compact = false, snapshot, revision = null }: { code: string; compact?: boolean; snapshot?: Issue; revision?: string | null }) {
   const d = useDirectory();
   // A search hit already contains the full Task. Display it immediately
@@ -525,6 +544,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
           {i.key}
         </Link>
         <span className="iq-spacer" />
+        {!fixed && <FollowIssue code={i.key} />}
         <button
           className="icon-button"
           title="Copy issue link"

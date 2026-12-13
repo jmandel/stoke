@@ -6,6 +6,8 @@ import {IssueRows} from "./issues/Issues";
 
 export function WorkInbox({me}:{me:string}){
   const [pages,setPages]=useState<any[]>(),[error,setError]=useState("");
+  const pins=useWorkspace(s=>s.pins);
+  const followed=pins.filter(p=>p.startsWith("issue:")).map(p=>p.slice(6));
   const revision=useWorkspace(s=>s.revision);
   useEffect(()=>{
     if(!me)return;
@@ -19,6 +21,10 @@ export function WorkInbox({me}:{me:string}){
     {!me?<div className="empty"><button className="button" onClick={()=>identify()}>Choose an account to see your assignments</button></div>:<>
       <section className="pulse"><h2>Open issues assigned to me</h2>
         <IssueRows query="assignee = currentUser() AND done = false ORDER BY updated DESC" columns={["key","summary","status","updated"]} limit={20}/>
+      </section>
+      <section className="pulse"><h2>Issues I follow</h2>
+        {followed.length ? <IssueRows query={"key IN ("+followed.join(",")+") ORDER BY updated DESC"} columns={["key","summary","status","updated"]} limit={20}/>
+          : <p className="muted">Use the eye beside an issue key to see its latest updates here.</p>}
       </section>
       <section className="pulse"><h2>Action items on published pages</h2>
         {error?<p role="alert">{error}</p>:!items?<span className="spinner"/>:items.length?items.map(a=>
