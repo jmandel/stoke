@@ -1,3 +1,4 @@
+import { copyView, replaceFragment } from "./analyticsLinks";
 import { AnalyticsLoading, engine, initialProgress } from "./AnalyticsLoading";
 import type { Dashboard } from "./workgroupSql";
 import React, { useEffect, useMemo, useState } from "react";
@@ -59,12 +60,24 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
   const group = params.get("group") || defaultGroup,
     spec = params.get("spec") || "";
   const href = (dashboard = mode, g = group, s = spec) =>
-    "/analytics?" + new URLSearchParams({ dashboard, group: g, ...(s ? { spec: s } : {}) });
+    "/analytics#" + new URLSearchParams({ dashboard, group: g, ...(s ? { spec: s } : {}) });
+  // Preserve the boundaries of a selected week when the rolling window advances.
+  const until = params.get("until") || "";
+  const pinned =
+    mode === "flow" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(until) &&
+    Number.isFinite(Date.parse(until)) &&
+    until <= snapshot.slice(0, 10);
+  const end = pinned ? until : snapshot;
+  const current = new URLSearchParams(href().split("#")[1]);
+  for (const key of ["slice", "q", "page"]) if (params.get(key)) current.set(key, params.get(key)!);
+  if (pinned) current.set("until", until);
+  const viewLink = "/analytics#" + current;
   const [ws, set] = useState<Workspace>();
   const [error, fail] = useState("");
   const [progress, report] = useState(initialProgress);
   const [result, put] = useState<{ query: string; rows: Row[] }>();
-  const query = reportSQL(mode, snapshot, group, spec);
+  const query = reportSQL(mode, end, group, spec);
   const sql = standalone(query);
   const editing = params.has("edit");
   useEffect(() => {
@@ -121,15 +134,20 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
       </header>
       <div className="wg-line">
         <h1>Work group dashboards</h1>
-        <Link className="button small" to={href() + (editing ? "" : "&edit=1")}>
+        <Link className="button small" to={viewLink + (editing ? "" : "&edit=1")}>
           {editing ? "Dashboard" : "SQL & Vega-Lite"}
         </Link>
+        {!editing && (
+          <button className="button small" onClick={copyView}>
+            Copy link
+          </button>
+        )}
         {!editing && (
           <AgentButton
             target={analyticsTarget({
               generation,
               snapshot,
-              href: href(),
+              href: viewLink,
               inputs: files,
               source: { name, title },
               sql,
@@ -184,21 +202,44 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
             db={ws.db}
             inputs={files}
             custom={[example]}
-            dataset={{ name, title, rows: rows.length, snapshot, generation, href: href() + "&edit=1" }}
+            dataset={{ name, title, rows: rows.length, snapshot, generation, href: viewLink + "&edit=1" }}
           />
         </section>
       ) : (
-        <Panel key={query} mode={mode} rows={rows} snapshot={snapshot} />
+        <Panel params={current} key={query} mode={mode} rows={rows} snapshot={end} />
       )}
     </div>
   );
 }
 
-function Panel({ mode, rows, snapshot }: { mode: Dashboard; rows: Row[]; snapshot: string }) {
+function Panel({
+  mode,
+  rows,
+  snapshot,
+  params,
+}: {
+  params: URLSearchParams;
+  mode: Dashboard;
+  rows: Row[];
+  snapshot: string;
+}) {
   const listTop = React.useRef<HTMLDivElement>(null);
-  const [filter, pick] = useState(""),
-    [search, type] = useState(""),
-    [page, turn] = useState(0);
+  const search = params.get("q") || "";
+  const selectedKey = params.get("slice") || "";
+  const slug = (key: string) =>
+    key
+      .replace(/^(\d{4}-\d\d-\d\d) .*/, "week-$1")
+      .toLowerCase()
+      .replace("≥", "ge-")
+      .replace("+", "-plus")
+      .replace(/[^a-z0-9]+/g, "-");
+  function change(values: Record<string, string>, replace = false) {
+    const next = new URLSearchParams(params);
+    for (const [key, value] of Object.entries(values)) value ? next.set(key, value) : next.delete(key);
+    if (replace && location.hash.includes("dashboard=")) replaceFragment(next);
+    else go("/analytics#" + next, replace);
+  }
+  const turn = (n: number) => change({ page: n ? String(n + 1) : "" });
   const flow = mode === "flow",
     agenda = mode === "agenda",
     unit = flow ? "events" : "issues";
@@ -241,9 +282,8 @@ function Panel({ mode, rows, snapshot }: { mode: Dashboard; rows: Row[]; snapsho
   }, [mode, rows]);
   const facets = new Map(cards);
   const choose = (key: string) => {
-    pick(key === filter ? "" : key);
-    type("");
-    turn(0);
+    const slice = slug(key) === selectedKey ? "" : slug(key);
+    change({ slice, q: "", page: "", until: slice.startsWith("week-") ? snapshot.slice(0, 10) : "" });
   };
   function button(key: string, body: React.ReactNode, data: Row[], style?: React.CSSProperties) {
     facets.set(key, data);
@@ -251,7 +291,7 @@ function Panel({ mode, rows, snapshot }: { mode: Dashboard; rows: Row[]; snapsho
       <button
         key={key}
         aria-label={(key || "All") + " · " + data.length}
-        aria-pressed={filter === key}
+        aria-pressed={selectedKey === slug(key)}
         onClick={() => choose(key)}
         style={style}
       >
@@ -339,7 +379,8 @@ function Panel({ mode, rows, snapshot }: { mode: Dashboard; rows: Row[]; snapsho
     );
   }
   const chart = graph();
-  const selected = facets.get(filter) || rows;
+  const filter = [...facets.keys()].find((k) => slug(k) === selectedKey);
+  const selected = filter === undefined ? [] : facets.get(filter)!;
   const list = search
     ? selected.filter((r) =>
         [r.issue_key, r.title, r.spec, r.scheduling, r.assignee, r.target_version, r.action, r.impact, r.resolution]
@@ -348,6 +389,10 @@ function Panel({ mode, rows, snapshot }: { mode: Dashboard; rows: Row[]; snapsho
           .includes(search.trim().toLowerCase())
       )
     : selected;
+  const page = Math.min(
+    Math.max(0, Math.ceil(list.length / 25) - 1),
+    Math.max(0, Math.floor(Number(params.get("page")) || 1) - 1)
+  );
   return (
     <>
       <h2>{labels[mode]}</h2>
@@ -396,7 +441,8 @@ function Panel({ mode, rows, snapshot }: { mode: Dashboard; rows: Row[]; snapsho
       </details>
       <div className="wg-line" ref={listTop} style={{ scrollMarginTop: "calc(var(--topbar) + 16px)" }}>
         <h3>
-          {filter || "All " + unit} · {fmt(list.length)}
+          {filter === undefined ? "Selection unavailable in this snapshot" : filter || "All " + unit} ·{" "}
+          {fmt(list.length)}
         </h3>
         <input
           type="search"
@@ -404,8 +450,7 @@ function Panel({ mode, rows, snapshot }: { mode: Dashboard; rows: Row[]; snapsho
           placeholder="Filter by key, title, spec…"
           value={search}
           onChange={(e) => {
-            type(e.target.value);
-            turn(0);
+            change({ q: e.target.value, page: "" }, true);
           }}
         />
       </div>

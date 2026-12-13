@@ -8,13 +8,22 @@ Start with [time to first resolution](https://stoke.exe.xyz/analytics?report=tim
 
 Open **FHIR dashboards** from Issues or Analytics. Choose the group and specification. The URL carries both choices. Issue links open in a separate tab so your list stays in place.
 
-- [Meeting preparation](https://stoke.exe.xyz/analytics?dashboard=agenda) breaks open issues down by time in state. Select a **Proposed** cell to find dispositions to discuss. Submitted and Triaged items with a resolution value are still open. Waiting for input takes precedence. **Comments after request** finds conversations worth checking, including possible automated comments. Scheduling labels and in-person requests are hints. Check their context before scheduling a vote.
-- [Decision flow](https://stoke.exe.xyz/analytics?dashboard=flow) shows twelve seven-day periods ending yesterday UTC. Select a week to inspect arrivals above the line and departures below it. New and returning issues add to the queue. Resolution actions and other exits subtract from it. Other exits include direct application, deferral, withdrawal and duplication. Moving among the three open states has no effect. One issue can return several times. These are recorded workflow events. Counting individual votes requires different evidence.
-- [Changes to apply](https://stoke.exe.xyz/analytics?dashboard=delivery) follows resolved changes until application. Select older unassigned work or non-compatible changes and inspect the issue before assigning follow-up. Days measure time since entry to the current state, regardless of edits or previous owners. Missing entries have unknown age.
+- [Meeting preparation](https://stoke.exe.xyz/analytics#dashboard=agenda) breaks open issues down by time in state. Select a **Proposed** cell to find dispositions to discuss. Submitted and Triaged items with a resolution value are still open. Waiting for input takes precedence. **Comments after request** finds conversations worth checking, including possible automated comments. Scheduling labels and in-person requests are hints. Check their context before scheduling a vote.
+- [Decision flow](https://stoke.exe.xyz/analytics#dashboard=flow) shows twelve seven-day periods ending yesterday UTC. Select a week to inspect arrivals above the line and departures below it. New and returning issues add to the queue. Resolution actions and other exits subtract from it. Other exits include direct application, deferral, withdrawal and duplication. Moving among the three open states has no effect. One issue can return several times. These are recorded workflow events. Counting individual votes requires different evidence.
+- [Changes to apply](https://stoke.exe.xyz/analytics#dashboard=delivery) follows resolved changes until application. Select older unassigned work or non-compatible changes and inspect the issue before assigning follow-up. Days measure time since entry to the current state, regardless of edits or previous owners. Missing entries have unknown age.
 
 All three use current work group and specification, including for transferred issues. The group comes from the Jira work group field with a space fallback. Transition history includes replayed Jira actions. These views describe the FHIR workflow. Other trackers use different states.
 
 **SQL & Vega-Lite** opens a remixable chart with the underlying rows for the selected group and specification. Table search and cell selections are local drilldowns. The browser registers six Parquet files from the same snapshot in DuckDB-Wasm. It joins `issues` to `trackers` and `spaces`, pivots `issue_fields` once per issue, and reads `transitions` and `comments` for event times. A worker keeps that data available when switching dashboards. The loading bar measures Parquet bytes. Starting DuckDB and joining the data can continue after the files arrive. A browser can privately cache generation-specific Parquet files. Each reuse requires server validation against the published snapshot. The catalog remains uncached. Dashboard queries run entirely in the browser. **Agent** supplies the download commands, SQL and snapshot. **Chart agent** adds the current Vega-Lite source.
+
+### Link to a view
+
+Use **Copy link** on a dashboard or **Copy chart link** in a preset. A link opens the latest snapshot with your controls restored. Counts can change. The fragment after `#` stays in the browser. Anyone you share the URL with can read it, including the search text.
+
+- [Older proposals for FHIR Infrastructure](https://stoke.exe.xyz/analytics#dashboard=agenda&group=FHIR+Infrastructure&slice=proposed-180-plus) uses a matrix cell. Add `&spec=FHIR-core`, `&q=FHIR-` or `&page=2` to narrow or page through results. Selecting a week preserves the 12-week window using `until` as the exclusive UTC end date.
+- [FHIR-I editing calendar](https://stoke.exe.xyz/analytics?report=page_editing#chart=1&p.groupPick=FHIRI) selects the first example and a single space. Each `p.<name>` maps to a declared Vega-Lite parameter. Multiple points and numeric brushes use URL-encoded JSON. Brush ranges are in data units, so they travel across screen sizes. Use `tab=sql` or `tab=vega` to share the corresponding editor.
+
+Links refer to published presets. Use **Spec + data** for custom edits. Links never run SQL or Vega-Lite code supplied in the fragment.
 
 ## Write and reuse a report
 
@@ -152,7 +161,7 @@ The first visualization downloads the chart runtime and selected Parquet file. T
 
 ## Work with an agent
 
-Choose **Chart examples** to open an editable SQL and Vega-Lite pair. Try [Voting patterns](https://stoke.exe.xyz/analytics?report=vote_activity&chart=1), [Editing calendar](https://stoke.exe.xyz/analytics?report=page_editing&chart=1), [Issue landscape](https://stoke.exe.xyz/analytics?view=issues&chart=1) or [Revision distribution](https://stoke.exe.xyz/analytics?report=page_history&chart=1).
+Choose **Chart examples** to open an editable SQL and Vega-Lite pair. Try [Voting patterns](https://stoke.exe.xyz/analytics?report=vote_activity#chart=1), [Editing calendar](https://stoke.exe.xyz/analytics?report=page_editing#chart=1), [Issue landscape](https://stoke.exe.xyz/analytics?view=issues#chart=1) or [Revision distribution](https://stoke.exe.xyz/analytics?report=page_history#chart=1).
 
 **Agent** on a report or view prepares a prompt with the underlying dataset, the snapshot and its SQL. **Chart agent** also copies the current visualization editor text, including unapplied changes. The prompt omits transient hover and brush selections. Check the instructions before sharing, especially if your own SQL or JSON contains sensitive information. Choosing **Copy prompt** puts text on the clipboard. Public downloads and local analysis need no token.
 

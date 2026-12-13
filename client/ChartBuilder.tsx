@@ -1,21 +1,25 @@
-import {AnalyticsLoading,engine,initialProgress} from "./AnalyticsLoading";
-import {AgentButton} from "./Agent";
-import {analyticsTarget,type DataSource} from "../src/agent/analytics";
+import { copyView, useFragment, chartArgs, setChart, replaceFragment } from "./analyticsLinks";
+import { AnalyticsLoading, engine, initialProgress } from "./AnalyticsLoading";
+import { AgentButton } from "./Agent";
+import type { DataSource } from "../src/agent/analytics";
+import { analyticsTarget } from "../src/agent/analytics";
 import { presets } from "../src/analytics/presets";
 import React, { useEffect, useState } from "react";
 import { Link } from "./workspace";
 import { ChartNoAxesColumn, X } from "lucide-react";
 type Engine = typeof import("./chartEngine");
 export type Session = Awaited<ReturnType<Engine["openFiles"]>>;
-type Dataset = DataSource & {parquet:string;rows:number;generation:string;snapshot:string;href:string};
+type Dataset = DataSource & { parquet: string; rows: number; generation: string; snapshot: string; href: string };
 export function ChartBuilder({ dataset }: { dataset: Dataset }) {
-  const [shown, show] = useState(()=>new URLSearchParams(location.search).get("chart")==="1");
+  useFragment();
+  const number = Number(chartArgs().get("chart"));
+  const shown = Number.isInteger(number) && number > 0;
   return (
     <>
       <button
         className="button small"
         aria-expanded={shown}
-        onClick={() => show(!shown)}
+        onClick={() => setChart(shown ? 0 : 1)}
         title="Explore the full Parquet file using DuckDB in this tab"
       >
         {shown ? <X size={15} /> : <ChartNoAxesColumn size={15} />}
@@ -28,7 +32,7 @@ export function ChartBuilder({ dataset }: { dataset: Dataset }) {
 function ChartSession({ dataset }: { dataset: Dataset }) {
   const [db, set] = useState<Session>();
   const [error, fail] = useState("");
-  const [progress,report]=useState(initialProgress);
+  const [progress, report] = useState(initialProgress);
   useEffect(() => {
     const c = new AbortController();
     const timer = setTimeout(() => {
@@ -36,7 +40,7 @@ function ChartSession({ dataset }: { dataset: Dataset }) {
       c.abort();
     }, 60000);
     (import(engine) as Promise<Engine>)
-      .then((m) => m.openFiles([dataset], c.signal,report))
+      .then((m) => m.openFiles([dataset], c.signal, report))
       .then((d) => {
         if (!c.signal.aborted) set(d);
       })
@@ -60,7 +64,7 @@ function ChartSession({ dataset }: { dataset: Dataset }) {
       ) : error ? (
         <p role="alert">{error}</p>
       ) : (
-        <AnalyticsLoading files={[dataset]} progress={progress}/>
+        <AnalyticsLoading files={[dataset]} progress={progress} />
       )}
     </section>
   );
@@ -78,14 +82,37 @@ function save(name: string, data: unknown) {
   download(name, url);
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
-export function Builder({ db, dataset, inputs, custom }: { db: Session; dataset: Omit<Dataset,"parquet"> & {parquet?:string}; inputs?: DataSource[]; custom?: ReturnType<typeof presets> }) {
-  const {name}=dataset;
+export function Builder({
+  db,
+  dataset,
+  inputs,
+  custom,
+}: {
+  db: Session;
+  dataset: Omit<Dataset, "parquet"> & { parquet?: string };
+  inputs?: DataSource[];
+  custom?: ReturnType<typeof presets>;
+}) {
+  const { name } = dataset;
   const examples = React.useMemo(() => custom ?? presets(name, db.fields), [name, db, custom]);
-  const [index, pick] = useState(0);
+  const fragment = useFragment();
+  const args = chartArgs();
+  const requested = Number(args.get("chart")) - 1;
+  const index = Number.isInteger(requested) && requested >= 0 && requested < examples.length ? requested : 0;
   const example = examples[index];
   const [sql, editSQL] = useState(example.sql);
   const [code, edit] = useState(pretty(example.spec));
-  const [tab, select] = useState("Chart");
+  const tab = args.get("tab") === "sql" ? "SQL" : args.get("tab") === "vega" ? "Vega-Lite" : "Chart";
+  function select(t: string) {
+    const a = chartArgs();
+    if (t === "Chart") a.delete("tab");
+    else a.set("tab", t === "SQL" ? "sql" : "vega");
+    replaceFragment(a);
+  }
+  const renderID = React.useRef(0);
+  const lastSelection = React.useRef("");
+  const selection = JSON.stringify([...args].filter(([key]) => key.startsWith("p.")));
+  const linkable = React.useRef(false);
   const [error, fail] = useState("");
   const [warning, warn] = useState("");
   const [ready, init] = useState(false);
@@ -113,6 +140,27 @@ export function Builder({ db, dataset, inputs, custom }: { db: Session; dataset:
       if (!frame.current || e.source !== frame.current.contentWindow) return;
       const m = e.data;
       if (m.ready) init(true);
+      if (
+        m.param &&
+        m.id === renderID.current &&
+        linkable.current &&
+        typeof m.param === "string" &&
+        /^\w+$/.test(m.param)
+      ) {
+        const a = chartArgs();
+        const key = "p." + m.param;
+        if (m.value == null) a.delete(key);
+        else {
+          const row = Array.isArray(m.value) && m.value.length === 1 ? m.value[0] : null;
+          const scalar = row && typeof row === "object" && Object.keys(row).length === 1 ? Object.values(row)[0] : null;
+          a.set(
+            key,
+            typeof scalar === "string" && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(scalar) ? scalar : JSON.stringify(m.value)
+          );
+        }
+        lastSelection.current = JSON.stringify([...a].filter(([k]) => k.startsWith("p.")));
+        replaceFragment(a);
+      }
       if (Number.isFinite(m.height)) size(Math.min(1200, Math.max(160, m.height)));
       if (m.error) {
         fail(m.error);
@@ -146,6 +194,12 @@ export function Builder({ db, dataset, inputs, custom }: { db: Session; dataset:
       const rows = JSON.parse(JSON.stringify(data, (_, v) => (typeof v === "bigint" ? Number(v) : v)));
       if (!spec.data) spec.data = { name: "stoke" };
       spec.datasets = { ...spec.datasets, stoke: rows };
+      linkable.current = text === example.sql && source === pretty(example.spec);
+      if (!linkable.current) {
+        const a = chartArgs();
+        for (const k of [...a.keys()]) if (k.startsWith("p.")) a.delete(k);
+        replaceFragment(a);
+      }
       publish({ spec, rows, sql: text, code: source });
     } catch (e) {
       fail((e as Error).message);
@@ -153,20 +207,32 @@ export function Builder({ db, dataset, inputs, custom }: { db: Session; dataset:
     }
   }
   useEffect(() => {
+    editSQL(example.sql);
+    edit(pretty(example.spec));
     void run(example.sql, pretty(example.spec));
-  }, []);
+  }, [index]);
+  function render() {
+    if (!output || !ready) return;
+    lastSelection.current = selection;
+    post({
+      id: ++renderID.current,
+      spec: output.spec,
+      params: linkable.current ? JSON.parse(selection) : [],
+      dark: getComputedStyle(document.documentElement).colorScheme.includes("dark"),
+    });
+  }
+  useEffect(render, [output, ready, width]);
   useEffect(() => {
-    if (output && ready)
-      post({ spec: output.spec, dark: getComputedStyle(document.documentElement).colorScheme.includes("dark") });
-  }, [output, ready, width]);
+    if (selection !== lastSelection.current) render();
+  }, [selection]);
   const dirty = output && (sql !== output.sql || code !== output.code);
   function choose(i: number) {
-    const next = examples[i];
-    pick(i);
-    editSQL(next.sql);
-    edit(pretty(next.spec));
-    select("Chart");
-    void run(next.sql, pretty(next.spec));
+    setChart(i + 1);
+    if (i === index) {
+      editSQL(example.sql);
+      edit(pretty(example.spec));
+      void run(example.sql, pretty(example.spec));
+    }
   }
   async function restore(f: File) {
     try {
@@ -216,7 +282,9 @@ export function Builder({ db, dataset, inputs, custom }: { db: Session; dataset:
         <div className="ac-edit">
           <small>
             {tab === "SQL"
-              ? inputs ? "Tables · "+inputs.map(x=>x.name).join(", ") : "Table " + name + " · " + db.fields.join(", ")
+              ? inputs
+                ? "Tables · " + inputs.map((x) => x.name).join(", ")
+                : "Table " + name + " · " + db.fields.join(", ")
               : "Bind query rows with data.name = stoke. Local values and transformations are supported."}
           </small>
           <textarea
@@ -236,7 +304,11 @@ export function Builder({ db, dataset, inputs, custom }: { db: Session; dataset:
               Reset example
             </button>
             {tab === "SQL" ? (
-              inputs ? <span>Runs in this browser</span> : <Link to={"/analytics?sql=" + encodeURIComponent(sql)}>Open in SQL editor ↗</Link>
+              inputs ? (
+                <span>Runs in this browser</span>
+              ) : (
+                <Link to={"/analytics?sql=" + encodeURIComponent(sql)}>Open in SQL editor ↗</Link>
+              )
             ) : (
               <a target="_blank" rel="noopener" href="https://vega.github.io/vega-lite/docs/">
                 Vega-Lite reference ↗
@@ -260,13 +332,34 @@ export function Builder({ db, dataset, inputs, custom }: { db: Session; dataset:
         ref={frame}
         sandbox="allow-scripts"
         title="Interactive Vega-Lite chart"
-        src="/analytics/engine-v1/plot.html"
+        src="/analytics/engine-v1/plot.html?params=1"
         style={{ height }}
       />
       <div className="ac-heading">
         <span>{output?.rows.length.toLocaleString()} query rows</span>
         <div className="ac-buttons">
-          <AgentButton label="Chart agent" target={analyticsTarget({inputs,source:dataset,generation:dataset.generation,snapshot:dataset.snapshot,href:inputs?dataset.href:dataset.href+"&chart=1",sql,chart:{title:original?example.title:"Custom chart",code,dirty:!!dirty||!!error||pending,fields:inputs?inputs.map(x=>x.name):db.fields}})}/>
+          {!inputs && original && !dirty && (
+            <button className="button small" onClick={copyView}>
+              Copy chart link
+            </button>
+          )}
+          <AgentButton
+            label="Chart agent"
+            target={analyticsTarget({
+              inputs,
+              source: dataset,
+              generation: dataset.generation,
+              snapshot: dataset.snapshot,
+              href: (inputs ? dataset.href.split("#")[0] : dataset.href) + (fragment ? "#" + fragment : ""),
+              sql,
+              chart: {
+                title: original ? example.title : "Custom chart",
+                code,
+                dirty: !!dirty || !!error || pending,
+                fields: inputs ? inputs.map((x) => x.name) : db.fields,
+              },
+            })}
+          />
           <input
             type="file"
             ref={file}

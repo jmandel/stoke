@@ -16,7 +16,49 @@ addEventListener("message", async (e) => {
       return;
     }
     if (!e.data?.spec) return;
-    const { spec, dark } = e.data;
+    const { spec, dark, id } = e.data;
+    // Only declared, data-valued parameters enter the compiler. Never merge
+    // arbitrary URL objects into a spec or restore expression references.
+    const args = new Map<string, string>(e.data.params || []);
+    const fields = (v: any) => typeof v === "string" || typeof v === "boolean" || Number.isFinite(v);
+    const bindings = new Map<string, (signal: any) => unknown>();
+    for (const node of [spec, ...(spec.vconcat || []), ...(spec.hconcat || []), ...(spec.layer || [])]) {
+      for (const param of node.params || []) {
+        const name = param.name;
+        if (!/^\w+$/.test(name)) continue;
+        let saved: any;
+        try {
+          saved = JSON.parse(args.get("p." + name) || "null");
+        } catch {}
+        const select = param.select?.type || param.select;
+        if (select === "point" && Array.isArray(param.select.fields)) {
+          const keys: string[] = param.select.fields;
+          const raw = args.get("p." + name);
+          if (keys.length === 1 && raw && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(raw)) saved = [{ [keys[0]]: raw }];
+          if (Array.isArray(saved) && saved.length && saved.every((row) => keys.every((k) => fields(row?.[k])))) {
+            param.value = saved.map((row) => Object.fromEntries(keys.map((k) => [k, row[k]])));
+          }
+          bindings.set(name, (v) => v?.vlPoint?.or ?? null);
+        } else if (select === "interval") {
+          const channels = ["x", "y"].filter(
+            (k) => node.encoding?.[k]?.field && (!param.select.encodings || param.select.encodings.includes(k))
+          );
+          if (!channels.length) continue;
+          if (
+            channels.every((k) => Array.isArray(saved?.[k]) && saved[k].length === 2 && saved[k].every(Number.isFinite))
+          )
+            param.value = Object.fromEntries(channels.map((k) => [k, saved[k]]));
+          bindings.set(name, (v) =>
+            channels.every((k) => v?.[node.encoding[k].field]?.length === 2)
+              ? Object.fromEntries(channels.map((k) => [k, v[node.encoding[k].field]]))
+              : null
+          );
+        } else if (param.bind && !select && !param.expr) {
+          if (fields(saved)) param.value = saved;
+          bindings.set(name, (v) => (fields(v) ? v : null));
+        }
+      }
+    }
     const ink = dark ? "#d7dfef" : "#36405c",
       line = dark ? "#3b4659" : "#dee3ec";
     document.body.style.color = ink;
@@ -83,7 +125,18 @@ addEventListener("message", async (e) => {
         tip.style.top =
           Math.max(0, Math.min(innerHeight - tip.offsetHeight - 4, (event as MouseEvent).clientY + 12)) + "px";
       });
-    await view.runAsync();
+    const rendered = view;
+    await rendered.runAsync();
+    if (rendered !== view) return;
+    for (const [name, extract] of bindings) {
+      let timer: number;
+      rendered.addSignalListener(name, (_, value) => {
+        clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          if (rendered === view) send({ id, param: name, value: extract(value) });
+        }, 80);
+      });
+    }
     resize();
     send({ done: true, warnings: warnings.slice(0, 3) });
   } catch (err) {

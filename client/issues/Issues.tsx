@@ -512,7 +512,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
           {v.title}
         </Link>
       ))}
-      <Link to="/analytics?dashboard=agenda"><ChartNoAxesColumn/>FHIR dashboards</Link>
+      <Link to="/analytics#dashboard=agenda"><ChartNoAxesColumn/>FHIR dashboards</Link>
       <p className="eyebrow">Trackers</p>
       <Link to="/t/BALLOT"><b>BALLOT</b><span>Balloting</span></Link>
       {[...trackers]

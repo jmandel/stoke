@@ -1,0 +1,63 @@
+const { chromium } = require("playwright-core");
+const assert = require("node:assert/strict");
+const origin = process.env.STOKE_ORIGIN || "http://127.0.0.1:18931";
+(async () => {
+  const b = await chromium.launch({ executablePath: "/usr/bin/chromium" });
+  try {
+    const p = await b.newPage();
+    p.setDefaultTimeout(16000);
+    const errors = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    const hash = () => new URLSearchParams(new URL(p.url()).hash.slice(1));
+    await p.goto(origin + "/analytics#dashboard=agenda");
+    await p.locator(".wg-matrix button").first().click();
+    await p.getByLabel("Filter results").fill("FHIR-");
+    assert.equal(hash().get("slice"), "submitted");
+    await p.getByRole("button", { name: "Next", exact: true }).click();
+    assert.equal(hash().get("page"), "2");
+    const href = await p.locator(".wg-list a").first().getAttribute("href");
+    await p.reload();
+    await p.locator(".wg-list a").first().waitFor();
+    assert.equal(await p.locator(".wg-list a").first().getAttribute("href"), href);
+    assert.equal(await p.getByLabel("Filter results").inputValue(), "FHIR-");
+    await p.goBack();
+    await p.waitForFunction(() => !location.hash.includes("page=2"));
+    console.log("Dashboard OK");
+    const frame = p.frameLocator(".an-builder iframe");
+    const chart = async () => {
+      await frame.locator("svg").first().waitFor();
+      await p.locator(".ac-caption").filter({ hasNotText: "Rendering" }).waitFor();
+      await p.waitForTimeout(400);
+    };
+    await p.goto(origin + "/analytics?report=page_editing#chart=1");
+    await chart();
+    const cells = frame.locator("g.mark-rect.role-mark path");
+    await cells.first().click();
+    await p.waitForURL(/p\.groupPick/);
+    const selected = hash().get("p.groupPick");
+    console.log("Point", selected);
+    await p.reload();
+    await chart();
+    await frame.locator("g.mark-rect.role-mark path[opacity='0.24']").first().waitFor();
+    assert.equal(hash().get("p.groupPick"), selected);
+    await p.goto(origin + "/analytics?view=issues#chart=1");
+    await chart();
+    const rect = frame.locator("g.brush_brush_bg path").first();
+    const box = await rect.boundingBox();
+    await p.mouse.move(box.x + 30, box.y + 20);
+    await p.mouse.down();
+    await p.mouse.move(box.x + 170, box.y + 145, { steps: 8 });
+    await p.mouse.up();
+    await p.waitForURL(/p\.brush/);
+    const brush = hash().get("p.brush");
+    console.log("Brush", brush);
+    await p.reload();
+    await chart();
+    console.log("Restored", await rect.boundingBox());
+    assert.equal(hash().get("p.brush"), brush);
+    assert(Math.abs((await rect.boundingBox()).width - 140) < 2);
+    assert.deepEqual(errors, []);
+  } finally {
+    await b.close();
+  }
+})();

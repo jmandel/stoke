@@ -102,7 +102,7 @@ export function analyticsTarget(x: Context): AgentTarget {
               "Chart editor " +
                 (x.chart.dirty
                   ? "has unapplied changes. This is the draft, which can differ from the rendered chart."
-                  : "matches the applied settings. Interactive brush and hover state are not included."),
+                  : "matches the applied settings. The page fragment carries supported preset selections in p.<name>. Hover state is transient."),
               (x.inputs ? "Local tables " : "Local fields ") + x.chart.fields.join(", "),
               "Current chart SQL and Vega-Lite source (JSON-encoded editor text)",
               JSON.stringify({ sql: x.sql, vegaLite: x.chart.code }),

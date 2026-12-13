@@ -256,5 +256,5 @@ WHERE "${a}" IS NOT NULL GROUP BY 1 ORDER BY n DESC LIMIT 15`,
 
 export const chartExamples = ["page_editing", "issues", "page_history", "vote_activity"].map((name) => {
   const item = presets(name, [])[0];
-  return { ...item, name, path: "/analytics?" + (name === "issues" ? "view" : "report") + "=" + name + "&chart=1" };
+  return { ...item, name, path: "/analytics?" + (name === "issues" ? "view" : "report") + "=" + name + "#chart=1" };
 });

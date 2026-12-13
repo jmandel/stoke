@@ -1,3 +1,4 @@
+import {useFragment} from "./analyticsLinks";
 import {Workgroup} from "./Workgroup";
 import {AgentButton} from "./Agent";
 import {analyticsTarget} from "../src/agent/analytics";
@@ -212,8 +213,13 @@ export default function Analytics() {
   const [mobile, show] = useState(false);
   const [examples, gallery] = useState(false);
   const params = new URL(href, location.origin).searchParams;
+  const fragment = new URLSearchParams(useFragment());
   if (!catalog) return status;
-  if(params.has("dashboard")) return <Workgroup catalog={catalog} params={params}/>;
+  if(fragment.has("dashboard")) return <Workgroup catalog={catalog} params={fragment}/>;
+  if (params.has("dashboard")) {
+    fragment.forEach((value, key) => params.set(key, value));
+    return <Workgroup catalog={catalog} params={params}/>;
+  }
   const sql = params.get("sql");
   const target = params.get("target");
   const selected = params.has("view")
@@ -246,7 +252,7 @@ export default function Analytics() {
             <SquareTerminal size={14} />
             New query
           </Link>
-          <Link className="button small" to="/analytics?dashboard=agenda">FHIR dashboards</Link>
+          <Link className="button small" to="/analytics#dashboard=agenda">FHIR dashboards</Link>
           <button className="button small" onClick={()=>gallery(true)}><ChartNoAxesColumn size={14}/>Chart examples</button>
           {examples&&<Overlay heading="SQL → Vega-Lite" close={()=>gallery(false)}>
             <p className="muted">Open a chart to explore the complete export. Edit the query or the Vega-Lite specification in your browser.</p>
@@ -349,7 +355,7 @@ function Workbench({
             Columns · {Object.keys(view.columns).length}
           </button>
         )}
-        <button className="button" onClick={() => copy(location.origin + link, "Link copied")}>
+        <button className="button" onClick={() => copy(edited ? location.origin + link : location.href, "Link copied")}>
           <Link2 size={15} />
           Copy link
         </button>

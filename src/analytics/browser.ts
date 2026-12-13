@@ -40,7 +40,7 @@ export async function browserEngine(req: Request) {
   const name = new URL(req.url).pathname.split("/").pop()!;
   if (name === "plot.html")
     return new Response(
-      `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;font:13px system-ui}body{padding:2px}#plot{min-width:0}svg{display:block}#tip{position:fixed;max-width:260px;pointer-events:none;z-index:3;padding:8px 11px;background:#172039;color:white;border-radius:6px;white-space:pre-line;overflow-wrap:anywhere}form{display:flex;flex-wrap:wrap;gap:10px;margin:8px}</style></head><body><div id="plot"></div><div id="tip" hidden></div><script src="/analytics/engine-v1/plot.js"></script></body></html>`,
+      `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;font:13px system-ui}body{padding:2px}#plot{min-width:0}svg{display:block}#tip{position:fixed;max-width:260px;pointer-events:none;z-index:3;padding:8px 11px;background:#172039;color:white;border-radius:6px;white-space:pre-line;overflow-wrap:anywhere}form{display:flex;flex-wrap:wrap;gap:10px;margin:8px}</style></head><body><div id="plot"></div><div id="tip" hidden></div><script src="/analytics/engine-v1/plot.js?params=1"></script></body></html>`,
       {
         headers: {
           "content-type": "text/html",
