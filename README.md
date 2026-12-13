@@ -2,7 +2,7 @@
 
 Stoke is a local demonstration of an HL7 workspace built with React, Zustand, Bun and FHIR R4. HAPI stores the application data. Spaces contain trees of wiki pages. Trackers manage issues across spaces. Forms appear where a workflow, template or sign-up calls for one.
 
-[Architecture and trust boundaries](docs/workspace-architecture.md) · [Analytics and Parquet exports](docs/analytics.md) · [Activity data sources](docs/analytics-history.md)
+[Product plan](docs/product-plan.md) · [Architecture and trust boundaries](docs/workspace-architecture.md) · [Analytics and Parquet exports](docs/analytics.md) · [Activity data sources](docs/analytics-history.md)
 
 ## Run the workspace
 
