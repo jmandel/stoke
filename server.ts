@@ -36,6 +36,7 @@ import { countingFetch, noteCache, opsMetrics, routeKey, serverTiming, track, ty
 import { accountHandles, pageStamper, compositionMarkdown } from "./src/blocks/stamp";
 import { renderBlocks } from "./src/blocks/render";
 import { archivedAs, archiveRoot } from "./src/wiki/archive";
+import { descendants, transferSummary } from "./src/wiki/transfer";
 import { branchIds, placements, placed, type Placement } from "./src/wiki/placement";
 import { outlineService, outlineRow, type OutlineRow } from "./src/wiki/outlineServer";
 import { orSearch } from "./src/orSearch";
@@ -218,11 +219,12 @@ async function upstream(method: string, path: string, body?: any) {
 //  - Composition (wiki pages and templates, src/wiki/model.ts): any account may create a page or
 //    template in a space (subject = an existing space Group, status final) and write a page's
 //    shared draft (Composition/<page id>-draft: status preliminary, draft-of -> the page, same
-//    space and type). A published page changes only through POST Composition/<id>/$publish, which
+//    space and type). Publish shared text through POST Composition/<id>/$publish, which
 //    copies the draft into the page as a new version (the draft stays: it is the shared working
 //    copy), with a Provenance naming the publisher and everyone who wrote the draft since the
 //    last publish; a direct PUT or PATCH of a
-//    published page is refused. A page's space (subject), type, category and draft-of never change;
+//    published page is refused. Only $move can change the space. $archive and $restore manage
+//    the archive category. Type and draft-of are immutable and
 //    the home-page category is the import's to set. author[] is stamped (a page: its creator, then
 //    whoever publishes or contributed; a draft: its contributors), attester = the publisher, date =
 //    now, and the narrative is generated from the Markdown; naming anyone else as author or
@@ -269,6 +271,7 @@ interface Write {
   editing?: string;
   placing?: boolean;
   archiving?: boolean;
+  transferring?: boolean;
   /**
    * Set only by the proxy's workflow operations (src/workflow/server.ts): this Task write is a
    * transition (its Provenance names it: activity coding and summary, the record as a second target,
@@ -684,9 +687,12 @@ const RULES: Record<string, Rule> = {
       return;
     }
     if (!isPageResource(r)) throw new Denied(403, `A Composition here is a wiki page or template: type ${CS_WIKI_TYPE}|wiki-page or |wiki-template`);
-    // The space: an existing space Group, never changed.
+    // Only the proxy can change the space, in one whole-branch transaction.
+    const treePage=async(id:string)=> (w.transferring && all.find(x=>x.transferring && x.id===id)?.resource) || await readCached("Composition/"+id);
     const subject = r.subject?.reference ?? "";
-    if (cur && subject !== cur.subject?.reference) throw new Denied(403, `A page's space (subject) cannot change (${cur.subject?.reference})`);
+    if (cur && w.lineage && isDraft(cur) && subject!==cur.subject?.reference)
+      throw new Denied(409,"The page moved. Refresh the draft.","conflict");
+    if (cur && !w.transferring && subject !== cur.subject?.reference) throw new Denied(403, `A page's space (subject) cannot change (${cur.subject?.reference})`);
     const g = /^Group\/[A-Za-z0-9.-]{1,64}$/.test(subject) ? await readCached(subject) : undefined;
     if (!g?.identifier?.some((i: any) => i.system === SYS_SPACE_KEY)) throw new Denied(422, `A page's subject must be a space Group (got ${subject || "none"})`, "invalid");
     const category = (c: any) => JSON.stringify((c?.category || []).flatMap((cc: any) => (cc.coding || []).map((x: any) => `${x.system}|${x.code}`)).sort());
@@ -699,7 +705,7 @@ const RULES: Record<string, Rule> = {
       if (pageTypeOf(cur) !== pageTypeOf(r)) throw new Denied(403, "A page's type (page or template) cannot change");
       if (!w.archiving && category(cur) !== category(r)) throw new Denied(403, "A page's category cannot change");
     }
-    if (!draft && !w.archiving && archiveRoot(cur)) throw new Denied(409, "Restore this branch before changing its published pages.", "conflict");
+    if (!draft && !w.archiving && !w.transferring && archiveRoot(cur)) throw new Denied(409, "Restore this branch before changing its published pages.", "conflict");
     // Authorship is the proxy's to write: refuse naming anyone it would not.
     const known = new Set<string>([`Practitioner/${who}`, ...(cur?.author || []).map((a: any) => a.reference)]);
     let page: any;
@@ -707,9 +713,11 @@ const RULES: Record<string, Rule> = {
       const pageRef = r.extension.find((e: any) => e.url === EXT_PAGE.draftOf)?.valueReference?.reference ?? "";
       if (cur && pageRef !== cur.extension?.find((e: any) => e.url === EXT_PAGE.draftOf)?.valueReference?.reference) throw new Denied(403, "A draft's draft-of cannot change");
       const pageId = refId(pageRef, "Composition");
-      page = pageId ? await readCached(`Composition/${pageId}`) : undefined;
+      page = pageId ? await treePage(pageId) : undefined;
       if (!page || isDraft(page)) throw new Denied(422, `draft-of must point at a page (got ${pageRef || "nothing"})`, "invalid");
       if (w.id !== draftIdOf(page.id)) throw new Denied(422, `The draft of Composition/${page.id} is Composition/${draftIdOf(page.id)}; write it with PUT`, "invalid");
+      if (w.lineage && page.subject?.reference!==subject)
+        throw new Denied(409,"The page moved. Refresh the draft.","conflict");
       if (page.subject?.reference !== subject || pageTypeOf(page) !== pageTypeOf(r) || category(archivedAs(page)) !== category(r)) throw new Denied(422, "A draft has its page's space, type and category", "invalid");
       if (r.status !== "preliminary") throw new Denied(422, "A draft's status is preliminary", "invalid");
       for (const a of page.author || []) known.add(a.reference);
@@ -747,15 +755,15 @@ const RULES: Record<string, Rule> = {
       let at = refId(parentRef, "Composition");
       for (let depth = 0; at; depth++) {
         if (at === self || depth > 50) throw new Denied(422, `parent-page ${parentRef} would make a cycle`, "invalid");
-        const p = await readCached(`Composition/${at}`);
+        const p = await treePage(at);
         if (!p || isDraft(p) || p.subject?.reference !== subject) throw new Denied(422, `parent-page must be another page in the same space (got ${parentRef})`, "invalid");
-        if (archiveRoot(p) && !draft && !archiveRoot(r) && !all.some(x=>x.archiving && x.id===at && !archiveRoot(x.resource)))
+        if (archiveRoot(p) && !draft && !archiveRoot(r) && !(w.transferring && r.status==="preliminary") && !all.some(x=>x.archiving && x.id===at && !archiveRoot(x.resource)))
           throw new Denied(409,"Restore the archived parent first.","conflict");
         at = refId(p.extension?.find((e: any) => e.url === EXT_PAGE.parent)?.valueReference?.reference, "Composition");
       }
     }
-    // A server-generated placement changes only parent and order. Keep
-    // content authorship and editorial dates intact. Provenance records the move.
+    // Metadata-only operations leave content authorship and editorial dates intact.
+    // Provenance records the move, archive or restore.
     if(w.placing) {
       if(!cur)throw new Denied(409,"The page was removed while moving.","conflict");
       return;
@@ -1160,7 +1168,7 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
     }
   }
   const commit=()=>send(writes,p,single,req.headers.get("prefer") ?? undefined);
-  return writes.some(w=>w.type==="Composition" && !w.lineage) ? inTree(commit) : commit();
+  return writes.some(w=>w.type==="Composition" && (!w.lineage || !w.ifMatch)) ? inTree(commit) : commit();
 }
 
 /** Check the writes, send them to HAPI as one transaction, and answer like the request would be answered. */
@@ -1526,17 +1534,33 @@ async function movePage(id:string,body:any,p:Principal,match:string|null) {
   if((paramOf(body,"before") && !before) || (paramOf(body,"parent") && !parent) ||
     (paramOf(body,"last") && !last) || (paramOf(body,"root") && !root) ||
     root===!!parent || (parent&&!valid(parent)) || (before&&(!valid(before)||last)) ||
-    body.parameter.some((v:any)=>!["parent","root","before","last"].includes(v?.name)) ||
+    body.parameter.some((v:any)=>!["parent","root","before","last","space","preview","review"].includes(v?.name)) ||
     new Set(body.parameter.map((v:any)=>v.name)).size!==body.parameter.length)
     throw new Denied(422,"Choose a parent or root and optionally a before sibling or last position","invalid");
   const current=await read("Composition/"+id);
   if(!current||!outlineRow(current)||pageTypeOf(current)!=="wiki-page")throw new Denied(404,"Choose a published page","not-found");
   if(match!==`W/"${current.meta.versionId}"`)throw new Denied(409,"The page changed. Review its current location.","conflict");
   const group=refId(current.subject.reference,"Group")!;
-  const rows:OutlineRow[]=JSON.parse(await outline.json(group));
+  const destination=paramOf(body,"space")?.valueReference?.reference;
+  const preview=paramOf(body,"preview")?.valueBoolean===true;
+  const review=paramOf(body,"review")?.valueString;
+  if(paramOf(body,"space") && !/^Group\/[A-Za-z0-9.-]{1,64}$/.test(destination??""))
+    throw new Denied(422,"Choose a destination Group.","invalid");
+  const target=destination?refId(destination,"Group")!:group;
+  const transfer=target!==group;
+  if((paramOf(body,"preview")||paramOf(body,"review")) && !transfer)
+    throw new Denied(422,"Supply a different space to review a transfer.","invalid");
+  if(transfer){
+    const g=await readCached(destination);
+    if(!g?.identifier?.some((i:any)=>i.system===SYS_SPACE_KEY))throw new Denied(422,"Choose a space.","invalid");
+  }
+  const rows:OutlineRow[]=JSON.parse(await outline.json(target));
+  const snapshot=new Map(rows.map(r=>[r.id,r]));
   let plan:Placement[];
-  try{plan=placements(rows,id,refId(parent,"Composition"),last?"":refId(before,"Composition"))}
+  try{plan=placements(transfer?[...rows,outlineRow(current)!]:rows,id,refId(parent,"Composition"),last?"":refId(before,"Composition"))}
   catch(e){throw new Denied(422,(e as Error).message,"invalid")}
+  const children=transfer?await descendants(id,read):new Map<string,string>();
+  for(const [child,parent] of children)plan.push({id:child,parent});
   const writes:Write[]=[];
   for(let i=0;i<plan.length;i+=20){
     const batch=plan.slice(i,i+20);
@@ -1546,21 +1570,48 @@ async function movePage(id:string,body:any,p:Principal,match:string|null) {
     const found=new Map<string,any>((result.entry||[]).map((e:any)=>[e.resource.id,e.resource]));
     for(const loc of batch){
       const page=found.get(loc.id);
-      const snapshot=rows.find(r=>r.id===loc.id);
+      const child=children.has(loc.id);
+      const moving=transfer&&(loc.id===id||child);
+      const expected=moving?current.subject.reference:"Group/"+target;
+      const prior=loc.id===id?outlineRow(current):snapshot.get(loc.id);
       const actual=outlineRow(page);
-      if(!page||page.subject?.reference!==current.subject.reference||!actual||!snapshot||
-        actual.parent!==snapshot.parent||actual.order!==snapshot.order||actual.title!==snapshot.title||
+      if(!page||page.subject?.reference!==expected||isDraft(page)||
+        (child?compositionToPage(page).parent!==loc.parent:
+          !actual||!prior||actual.parent!==prior.parent||actual.order!==prior.order||actual.title!==prior.title)||
         (loc.id===id && page.meta.versionId!==current.meta.versionId))
         throw new Denied(409,"The tree changed. Reload the page and try again.","conflict");
+      if(child)loc.order=compositionToPage(page).order;
       for(const r of [page,found.get(draftIdOf(loc.id))]){
         if(!r)continue;
-        if(r!==page && compositionToPage(r).draftOf!==loc.id)throw new Denied(409,"Draft identity conflict","conflict");
+        if(r!==page && (compositionToPage(r).draftOf!==loc.id||r.subject?.reference!==expected))
+          throw new Denied(409,"Draft identity conflict","conflict");
         const {meta,...data}=r;
-        writes.push({method:"PUT",type:"Composition",id:r.id,resource:placed(data,loc),
-          ifMatch:`W/"${meta.versionId}"`,placing:true,editing:loc.id===id?
-          `Move under ${parent||"space root"}${before?" before "+before:last?" at end":""}`:"Keep sibling order while placing Composition/"+id});
+        const resource=placed(data,loc);
+        if(moving)resource.subject={reference:destination};
+        writes.push({method:"PUT",type:"Composition",id:r.id,resource,
+          ifMatch:`W/"${meta.versionId}"`,placing:true,transferring:moving,
+          editing:moving?`Move branch Composition/${id} from Group/${group} to ${destination} under ${parent||"space root"}`:
+          loc.id===id?`Move under ${parent||"space root"}${before?" before "+before:last?" at end":""}`:"Keep sibling order while placing Composition/"+id});
       }
     }
+  }
+  if(transfer){
+    const summary=transferSummary(writes.filter(w=>w.transferring).map(w=>w.resource),rows);
+    const fingerprint=sign("branch-move:"+JSON.stringify([id,destination,parent,before,last,summary,
+      writes.map(w=>[w.id,w.ifMatch,w.resource.extension?.find((e:any)=>e.url===EXT_PAGE.order)?.valueDecimal]).sort()]));
+    if(preview){
+      // Check every affected resource, including reorder writes in the destination.
+      if(p.agent) for(const w of writes){
+        w.current=await read("Composition/"+w.id);
+        await agents.checkScope(w,writes,p.agent);
+      }
+      return fhirResponse({resourceType:"Parameters", parameter:[
+        {name:"review",valueString:fingerprint},
+        ...(["pages","archived","preliminary","drafts"] as const).map(name=>({name,valueInteger:summary[name]})),
+        ...summary.warnings.map(valueString=>({name:"warning",valueString}))
+      ]},200,new Headers({"content-type":"application/fhir+json"}));
+    }
+    if(!review || review!==fingerprint)throw new Denied(409,"Review the latest branch and destination before moving.","conflict");
   }
   const res=await send(writes,p,false);
   if(!res.ok)return res;
@@ -1868,7 +1919,12 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     if (req.method === "POST" && (pageOp?.[2] === "tick" || pageOp?.[2] === "rename" || pageOp?.[2] === "move" || pageOp?.[2] === "archive" || pageOp?.[2] === "restore")) {
       try {
         if(pageOp[2]==="archive"||pageOp[2]==="restore")return await inTree(()=>archivePage(pageOp[1],pageOp[2]==="restore",json,p,req.headers.get("if-match")));
-        if(pageOp[2]==="move")return await inTree(()=>movePage(pageOp[1],json,p,req.headers.get("if-match"))); return await (pageOp[2] === "tick" ? tickItem(pageOp[1], json, p) : renamePages(pageOp[1], json, p)); } catch (e) {
+        if(pageOp[2]==="move") {
+          const run=()=>movePage(pageOp[1],json,p,req.headers.get("if-match"));
+          const preview=Array.isArray(json?.parameter)&&json.parameter.some((x:any)=>x?.name==="preview"&&x.valueBoolean===true);
+          return await (preview ? run() : inTree(run));
+        }
+        return await (pageOp[2] === "tick" ? tickItem(pageOp[1], json, p) : renamePages(pageOp[1], json, p)); } catch (e) {
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         console.error(`$${pageOp[2]} refused after an error:`, (e as Error)?.message);
         return refuse(500, "exception", `The ${pageOp[2]} could not be checked, so it was refused; nothing was saved`);

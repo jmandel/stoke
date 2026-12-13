@@ -146,7 +146,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
     }
   };
   const outdated = recovery && (recovery.title !== title || recovery.text !== markdown);
-  const stale = snapshot && (snapshot.title !== title || snapshot.markdown !== markdown);
+  const stale = snapshot && (snapshot.title !== title || snapshot.markdown !== markdown || snapshot.page.versionId !== state.pageVersion);
   const publish = () =>
     perform(async () => {
       if (!snapshot || stale) return;
@@ -327,7 +327,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
             />
           </label>
           {stale && (
-            <p role="alert">The draft changed during review. Reopen this review to include the latest edits.</p>
+            <p role="alert">The page or draft changed during review. Reopen this review to see the latest version.</p>
           )}
           <footer>
             <button className="button" disabled={busy} onClick={() => review(undefined)}>

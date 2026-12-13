@@ -24,6 +24,7 @@ async function api(path, method = "GET", body, version) {
   assert(res.ok, method + " " + u.pathname + " " + res.status);
   return res.status === 204 ? undefined : res.json().catch(() => undefined);
 }
+const reservation = id + "-R";
 const title = id.slice(0, 12);
 const [a, b, c, d, e, f] = ["A", "B", "C", "D", "E", "F"].map((x) => id + "-" + x);
 const ref = (x) => "Composition/" + x;
@@ -52,7 +53,9 @@ const prepared = JSON.parse(
           parent,
           space: "cf-fhiri",
           author: owner,
-          sections: [{ markdown: "Published content" }],
+          sections: [
+            { markdown: x === c ? "Published content [[" + title + "A]] and [[" + title + "E]]" : "Published content" },
+          ],
         })),
       ),
     },
@@ -208,13 +211,114 @@ const prepared = JSON.parse(
     await archive(d, 1, "restore");
     assert.deepEqual((await active()).sort(), [a, b, c, d, e, f]);
     console.log("Archive, space browser, links, draft, search, independent child restore and ordering passed");
+    await archive(d, 1);
+    await api(ref(reservation), "PUT", {
+      ...prepared[2],
+      id: reservation,
+      status: "preliminary",
+      section: undefined,
+      title: title + "R",
+    });
+    ids.push(reservation);
+    const fromVersion = (await api(ref(b))).meta.versionId;
+    const args = [
+      { name: "root", valueBoolean: true },
+      { name: "space", valueReference: { reference: "Group/cf-fmg" } },
+    ];
+    const moveBody = (param) => ({ resourceType: "Parameters", parameter: [...args, param] });
+    const before = await api(ref(b) + "/$move", "POST", moveBody({ name: "preview", valueBoolean: true }), fromVersion);
+    const accepted = moveBody(before.parameter.find((p) => p.name === "review"));
+    const headers = { "x-stoke-acting-as": owner, "content-type": "application/json" };
+    const endpoint = origin + "/auth/agent-tokens";
+    for (const scope of ["space:cf-fhiri", "space:cf-fmg"]) {
+      const minted = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ label: "Temporary branch transfer", scope, expiresInDays: 1 / 24 }),
+      });
+      assert.equal(minted.status, 201);
+      const grant = await minted.json();
+      try {
+        const denied = await fetch(origin + "/fhir/" + ref(b) + "/$move", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + grant.token,
+            "content-type": "application/fhir+json",
+            "if-match": 'W/"' + fromVersion + '"',
+          },
+          body: JSON.stringify(accepted),
+        });
+        assert.equal(denied.status, 403);
+      } finally {
+        const revoked = await fetch(endpoint + "/" + grant.id + "/revoke", { method: "POST", headers, body: "{}" });
+        assert(revoked.ok);
+      }
+    }
+    await p.goto(origin + "/pages/" + b);
+    await open.click();
+    await dlg.getByLabel("Destination space").selectOption("cf-fmg");
+    await dlg.getByRole("button", { name: "Review move" }).click();
+    const commit = dlg.getByRole("button", { name: "Move branch to FMG" });
+    await commit.waitFor();
+    await dlg
+      .getByText(new RegExp(title + "E · no local match"))
+      .first()
+      .waitFor();
+    await dlg.getByText(/5 pages · 2 shared drafts · 1 archived · 1 unpublished/).waitFor();
+    assert(await dlg.evaluate((d) => d.scrollWidth <= d.clientWidth));
+    await archive(d, 1, "restore");
+    await commit.click();
+    await dlg
+      .getByRole("alert")
+      .filter({ hasText: /Review the latest/ })
+      .waitFor();
+    assert.equal((await api(ref(b))).subject.reference, "Group/cf-fhiri");
+    await archive(d, 1);
+    await dlg.getByRole("button", { name: "Review move" }).click();
+    const moved = p.waitForResponse((r) => r.url().endsWith("/$move") && r.request().postData().includes('"review"'));
+    await commit.click();
+    const res = await moved;
+    if (!res.ok()) console.log((await res.json()).issue?.[0]?.diagnostics?.slice(0, 180));
+    assert(res.ok());
+    await dlg.waitFor({ state: "hidden" });
+    for (const x of [a, b, c, d, reservation, a + "-draft", c + "-draft"])
+      assert.equal((await api(ref(x))).subject.reference, "Group/cf-fmg");
+    assert.deepEqual((await active()).sort(), [e, f]);
+    const dest = async () =>
+      (await api("Group/cf-fmg/$outline"))
+        .filter((r) => ids.includes(r.id))
+        .map((r) => r.id)
+        .sort();
+    assert.deepEqual(await dest(), [a, b, c]);
+    assert.equal(parent(await api(ref(c))), ref(a));
+    assert.equal((await api(ref(a))).date, after.date);
+    assert.equal((await api(ref(b) + "/_history/" + fromVersion)).subject.reference, "Group/cf-fhiri");
+    await archive(d, 1, "restore");
+    assert.deepEqual(await dest(), [a, b, c, d]);
+    await editor.getByRole("button", { name: "Keep editing" }).click();
+    await editor.locator(".folio-space").filter({ hasText: "FMG" }).waitFor();
+    await editor.locator(".cm-content").focus();
+    await editor.keyboard.press("Control+End");
+    await editor.keyboard.insertText(" after transfer");
+    await editor.getByRole("button", { name: "Review changes" }).click();
+    await editor.getByRole("button", { name: "Publish", exact: true }).click();
+    await editor.waitForURL(origin + "/pages/" + c);
+    const saved = await api(ref(c));
+    assert.equal(saved.subject.reference, "Group/cf-fmg");
+    assert.equal(parent(saved), ref(a));
+    assert(JSON.stringify(saved).includes("edit during archive after transfer"));
+    await editor.locator('.folio-article a[href="/pages/' + a + '"]').waitFor();
+    console.log(
+      "Cross-space transfer, stale review, scope checks, archives, pending children, drafts and history passed.",
+    );
     const pair = await Promise.all([move(e, f, "1"), move(f, e, "1")]);
     assert.deepEqual(pair.map((x) => x.status).sort(), [200, 422]);
     console.log("Conflicting simultaneous moves serialized");
   } finally {
     await browser.close();
-    for (let pass = 0; pass < 3 && ids.length; pass++) {
+    for (let pass = 0; pass < 6 && ids.length; pass++) {
       for (const x of [...ids].reverse()) {
+        if (x === e && (ids.includes(c) || ids.includes(reservation))) continue; // C links to E.
         const page = await api(ref(x));
         if ((await Promise.all(ids.map((q) => api(ref(q))))).some((child) => parent(child) === ref(x))) continue;
         const draft = await fetch(origin + "/fhir/" + ref(x + "-draft"));

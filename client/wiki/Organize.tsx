@@ -24,6 +24,15 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
   const [query, filter] = useState("");
   const term = useDeferredValue(query);
   const [name, rename] = useState("Copy of " + page.title);
+  const cross = target !== page.space && !copy;
+  const [review, preview] = useState<{
+    key: string;
+    pages: number;
+    drafts: number;
+    archived: number;
+    preliminary: number;
+    warnings: string[];
+  }>();
   const [busy, wait] = useState(false);
   const [error, fail] = useState("");
   const source = useTree(page.space);
@@ -46,11 +55,16 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
   const plan = useMemo(() => {
     if (!tree || copy) return [];
     try {
-      return placements(tree.latest, page.id, parent || undefined, before);
+      return placements(
+        cross ? [...tree.latest, { id: page.id, title: page.title }] : tree.latest,
+        page.id,
+        parent || undefined,
+        before,
+      );
     } catch {
       return [];
     }
-  }, [tree, copy, page.id, parent, before]);
+  }, [tree, copy, cross, page.id, page.title, parent, before]);
   const issues = useMemo(() => {
     if (!tree || !copy) return [];
     const text = toText(page);
@@ -82,8 +96,11 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
       !!tree &&
       !!source &&
       (!parent || tree.byId.has(parent)) &&
-      (copy ? !!name.trim() : !!plan.length && (parent !== (page.parent || "") || plan[0].order !== page.order));
+      (copy
+        ? !!name.trim()
+        : !!plan.length && (cross || parent !== (page.parent || "") || plan[0].order !== page.order));
   function locate(id: string) {
+    preview(undefined);
     under(id);
     place("auto");
     filter("");
@@ -120,23 +137,46 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
         return;
       }
       const ref = (name: string, id: string) => ({ name, valueReference: { reference: "Composition/" + id } });
-      await write(
+      const result = await write(
         "POST",
         "Composition/" + page.id + "/$move",
         {
           resourceType: "Parameters",
           parameter: [
+            ...(cross
+              ? [
+                  { name: "space", valueReference: { reference: "Group/" + target } },
+                  review ? { name: "review", valueString: review.key } : { name: "preview", valueBoolean: true },
+                ]
+              : []),
             parent ? ref("parent", parent) : { name: "root", valueBoolean: true },
             ...(before === undefined ? [] : [before ? ref("before", before) : { name: "last", valueBoolean: true }]),
           ],
         },
         { "If-Match": `W/"${page.versionId}"` },
       );
+      if (cross && !review) {
+        const args = result.parameter;
+        const count = (name: string) => args.find((x: any) => x.name === name)?.valueInteger;
+        const key = args.find((x: any) => x.name === "review")?.valueString;
+        if (!key) throw Error("The server did not return a move preview.");
+        preview({
+          key,
+          pages: count("pages"),
+          drafts: count("drafts"),
+          archived: count("archived"),
+          preliminary: count("preliminary"),
+          warnings: args.filter((x: any) => x.name === "warning").map((x: any) => x.valueString),
+        });
+        return;
+      }
       useWorkspace.getState().refresh();
+      if (cross) void loadTree(page.space!, true).catch(() => {});
       void loadTree(target, true).catch(() => {});
       notify("Moved to " + (path || group?.name));
       onClose();
     } catch (e) {
+      preview(undefined);
       fail((e as Error).message);
     } finally {
       wait(false);
@@ -169,7 +209,43 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
             <Archive /> Archive
           </button>
         </div>
-        {archive ? (
+        {review ? (
+          <div className="organize-body">
+            <h3>Move {page.title}</h3>
+            <p>
+              From {spaces.find((g) => g.id === page.space)?.name} to{" "}
+              <strong>
+                {group?.name}
+                {path ? " / " + path : " / Space root"}
+              </strong>
+            </p>
+            <p>
+              {review.pages} {review.pages === 1 ? "page" : "pages"} · {review.drafts} shared drafts · {review.archived}{" "}
+              archived · {review.preliminary} unpublished
+            </p>
+            <p>Page IDs, history, discussions and files stay linked. Archived pages stay archived.</p>
+            <div className="organize-preview">
+              <strong>Access</strong>
+              <p>
+                Both demo spaces are readable by everyone. Neither inherits parent restrictions. Space-scoped agents
+                will need access to {group?.key} to edit these pages after the move.
+              </p>
+              {plan.length > 1 && <p>Also updates positions on {plan.length - 1} destination siblings.</p>}
+            </div>
+            <h3>Links and live lists</h3>
+            <p>
+              Stored links keep their targets. Check title matches before the next publish. Lists scoped to this space
+              will use {group?.key}.
+            </p>
+            {!!review.warnings.length && (
+              <ul>
+                {review.warnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : archive ? (
           <div className="organize-body">
             <strong>Archive {branch.size === 1 ? "this page" : branch.size + " pages"}?</strong>
             <p>
@@ -185,36 +261,37 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
               ))}
           </div>
         ) : (
-          <div className="organize-body">
-            {copy ? (
-              <div className="folio-fields">
+          <div className="organize-body" inert={busy}>
+            <div className="folio-fields">
+              {copy ? (
                 <label>
                   Draft title
                   <input className="input" value={name} onChange={(e) => rename(e.target.value)} />
                 </label>
-                <label>
-                  Destination space
-                  <select
-                    className="input"
-                    value={target}
-                    onChange={(e) => {
-                      space(e.target.value);
-                      locate("");
-                    }}
-                  >
-                    {spaces.map((g) => (
-                      <option value={g.id} key={g.id}>
-                        {g.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-            ) : (
-              <p>
-                <strong>{page.title}</strong> {branch.size > 1 ? "and " + (branch.size - 1) + " descendant pages" : ""}
-              </p>
-            )}
+              ) : (
+                <p>
+                  <strong>{page.title}</strong>{" "}
+                  {branch.size > 1 ? "and " + (branch.size - 1) + " descendant pages" : ""}
+                </p>
+              )}
+              <label>
+                Destination space
+                <select
+                  className="input"
+                  value={target}
+                  onChange={(e) => {
+                    space(e.target.value);
+                    locate("");
+                  }}
+                >
+                  {spaces.map((g) => (
+                    <option value={g.id} key={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
             <label>
               Find a parent in {group?.key}
               <input
@@ -273,7 +350,9 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
               <p>
                 {copy
                   ? "Copies published text into a new shared draft. Children, discussion and version history stay with the original. Review links and live queries before publishing."
-                  : "Page links and access stay the same. Children follow their parent. Unpublished text stays in the shared draft."}
+                  : cross
+                    ? "Review access and links before moving the branch."
+                    : "Page links and access stay the same. Children follow their parent. Unpublished text stays in the shared draft."}
               </p>
               {copy && target !== page.space && (
                 <p>The destination space governs edits to this copy. All demo spaces are readable.</p>
@@ -293,11 +372,23 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
           <p role="alert">{stale ? "The published page changed. Reopen this dialog to review it." : error}</p>
         )}
         <footer>
-          <button disabled={busy} className="button" onClick={onClose}>
-            Cancel
+          <button disabled={busy} className="button" onClick={review ? () => preview(undefined) : onClose}>
+            {review ? "Back" : "Cancel"}
           </button>
           <button className="button primary" disabled={!ready || busy} onClick={submit}>
-            {busy ? "Saving…" : archive ? "Archive branch" : copy ? "Create copy as draft" : "Move page"}
+            {busy
+              ? cross && !review
+                ? "Checking…"
+                : "Saving…"
+              : cross
+                ? review
+                  ? "Move branch to " + group?.key
+                  : "Review move"
+                : archive
+                  ? "Archive branch"
+                  : copy
+                    ? "Create copy as draft"
+                    : "Move page"}
           </button>
         </footer>
       </div>

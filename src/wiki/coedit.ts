@@ -75,6 +75,7 @@ const lineageOf = (p?: Page) => p?.raw?.extension?.find((e: any) => e.url === EX
 /** A publication review pins both the published version and the shared draft. */
 export interface Publication { page: Page; draft: Page; markdown: string; title: string }
 export interface CoState {
+  pageVersion?: string;
   ready: boolean; online: boolean; saving: boolean; dirty: boolean; editors: number; leader: boolean;
   /** The Y.Doc was replaced (a different lineage): editors bind again. */
   generation: number;
@@ -432,6 +433,7 @@ export class CoSession {
   private setPage(page: Page) {
     this.page = page;
     this.publishedHash = hashText(page.title.trim(), toText(page));
+    this.set({pageVersion:page.versionId});
   }
   /** The doc's title and text as they would read back once saved (Markdown normalized by the section model). */
   private normHash() {

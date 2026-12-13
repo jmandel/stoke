@@ -474,7 +474,7 @@ async function plan(rs: any[]) {
     for (const {incoming, cur, draft} of batch) {
       let r = incoming;
       const t = (tally[r.resourceType] ??= { created: 0, updated: 0, unchanged: 0, kept: 0 });
-      if (cur && r.resourceType === "Composition" && !OVERWRITE && (archiveRoot(cur) || editedInApp(cur) || draft)) {
+      if (cur && r.resourceType === "Composition" && !OVERWRITE && (cur.subject?.reference !== r.subject?.reference || archiveRoot(cur) || editedInApp(cur) || draft)) {
         t.kept++;
         kept.push(`${r.resourceType}/${r.id}${draft ? " (open draft)" : ""}`);
         continue;
