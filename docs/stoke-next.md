@@ -19,3 +19,20 @@ Measure gaps across the approved public import. Restore live issue lists only wh
 Run a longer WGM rehearsal with real browser probes during editing, search and check-ins. Add transient disconnects and a proxy restart. Measure input latency as well as server timings. Plan disk capacity for another full rehearsal before replacing demo data. Keep older revision bodies private. Pursue an administrator backup for history missing from both the API and Confluence UI. Retest the riskiest conversions and collaborative editing on a physical phone and with a screen reader.
 
 ## Evidence
+
+### Editing
+
+[Recovery checks](editor-recovery.md) passed with two real Chromium users, a missed rejoin and a late acknowledgement across another edit. The delayed acknowledgement case passed four consecutive times on the pinned build. Two tabs using the same identity still share a local recovery slot.
+
+### Imports
+
+- [Review conversion quality](/analytics#review=imports) in the demo. Desktop and phone-width Chromium both found 31,035 published pages retaining grades, including 8,052 lossy conversions. The initial inventory contained 31,062 pages. The report only counts published pages with retained notes.
+- [Live Jira tables](import-query-fidelity.md) gain 134 approximate conversions on reimport. For the next pass, obtain definitions for missing saved filters. They account for 1,921 unsupported tables. The existing export only contains 25 saved filters.
+- [Offline image staging](confluence-port.md) matched 7,073 images from 2,492 approved pages, totaling 1,302,846,131 bytes. The export lacks those bytes. Review originals from backup and check disk headroom before loading. The demo had about 3 GB free during this run.
+- [History coverage](confluence-history.md) now distinguishes unattempted, entirely unavailable and partially recovered history. No earlier revision bodies were released.
+
+### WGM performance
+
+In the 72-second community exercise on stoke-load, 450 protocol clients joined 20 work groups. All 20 saved drafts matched, including 3,600 writes and 77,760 peer deliveries. Peer latency was 89 ms at p95. Issue detail p95 was 84 ms across 900 views. Participants opened 180 pages and completed four resolutions. Filtering was slowest at 3,023 ms p95 across 20 filters. This run used 79d4f07 before queue aging. It measures a short session without browser rendering.
+
+The [mixed arrival tests](search-scheduling.md) include failed runs. After paging and scheduling changes the final trial served 7,410 requests with zero failures and 38 skipped starts. Suggestions took 276 ms p95 and lists took 2,840 ms p95. All 300 check-ins reached their 15 listeners. CPU contention was variable. Prioritize a repeatable multi-quarter test with a separate generator before deciding on a CPU upgrade.

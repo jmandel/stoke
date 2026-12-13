@@ -6,7 +6,7 @@ When several groups arrive together, one global search box can wait behind many 
 
 After cache coalescing, Stoke maintains FIFO order separately for small suggestions and ordinary queued searches. A small suggestion asks for up to 24 entries, a projection (`_elements`) and a substring in an issue summary or page or form title. Offsets, explicit totals, included resources and full-text queries disqualify it. Other sorted Task searches and substring searches still queue in the ordinary lane. Point reads, attendance and writes bypass both lanes.
 
-Each free slot can admit a request from either lane. While both have work, **at most six suggestions pass before the next ordinary search starts**. This covers two typical palette actions. The count is shared across slots. A newly arriving list can use all available capacity when suggestions are idle. The scheduler never interrupts a running query. Abandoned callers and the four-second queue timeout still apply. The bound guarantees turns, not a completion time when the server is overloaded.
+Each free slot can admit a request from either lane. While both have work, **at most six suggestions pass before the next ordinary search starts**. This covers two typical palette actions. The count is shared across slots. A newly arriving list can use all available capacity when suggestions are idle. The scheduler never interrupts a running query. Abandoned callers and the four-second queue timeout still apply. After the oldest waiter in either lane has waited one second, both lanes follow arrival order until the backlog clears. This limits overtaking under heavy load. Searches can still time out.
 
 ## Local comparison
 
@@ -53,3 +53,20 @@ One sequential local HAPI 8.10.0 run with the window implementation from `896c91
 | Published, oldest first | 29,317 | 2–5 | 2,054 | 1,232 | 519 | 466 |
 
 Stopping on page two has a cost. The second Published page, newest first, took 472 ms with the block versus 327 ms with the previous total cache. Each of the next three pages took 5 ms. Page one used the same code in both cases and measured 520 and 486 ms respectively. These individual timings are sensitive to machine load and cache warmth. Read the [load host results](load-host.md) for concurrent traffic.
+
+## Mixed arrival tests on stoke-load, December 13
+
+The loopback driver runs 64 readers alongside 300 attendance marks with 15 listeners each. Each trial targets one minute. Read failures can stop it early. Times are milliseconds. CPU steal comes from the co-located generator. Skipped starts are scheduled arrivals the generator missed.
+
+| Build | Seconds | CPU steal | Suggestion p95 | List p95 | Failed reads | Skipped starts | Marks | Deliveries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| FIFO 2f77128 | 60 | 9.2% | 2497 | 3203 | 0 | 163 | 300 | 4500 |
+| Three d65beee | 19 | 35.3% | 2343 | 4516 | 13 | 70 | 98 | 1470 |
+| Six 8ba17eb | 12 | 47.6% | 1818 | 4335 | 9 | 95 | 58 | 870 |
+| FIFO repeat | 12 | 47.2% | 4091 | 4395 | 41 | 146 | 61 | 915 |
+| Six repeat | 10 | 50% | 1713 | 4323 | 5 | 142 | 53 | 795 |
+| FIFO repeat | 60 | 8.5% | 1501 | 3542 | 0 | 27 | 300 | 4500 |
+| Six and adjacent pages 79d4f07 | 60 | 4.3% | 219 | 2757 | 2 | 13 | 300 | 4500 |
+| Adjacent pages plus aging 7b781d9 | 60 | 5.2% | 276 | 2840 | 0 | 38 | 300 | 4500 |
+
+The final trial completed 7,410 requests. Check-in writes took 68 ms p95 and visible refresh took 730 ms p95. The two preceding list failures motivated the one-second aging rule. Large CPU availability swings, varying skipped arrivals and the absence of repeated trials at equivalent load prevent a causal speedup claim. Next run the generator on a separate host and hold arrivals steady for multiple quarters. Keep the failed trials in the comparison.
