@@ -1,3 +1,4 @@
+import {AnalyticsLoading,engine,initialProgress} from "./AnalyticsLoading";
 import {AgentButton} from "./Agent";
 import {analyticsTarget,type DataSource} from "../src/agent/analytics";
 import { presets } from "../src/analytics/presets";
@@ -5,8 +6,7 @@ import React, { useEffect, useState } from "react";
 import { Link } from "./workspace";
 import { ChartNoAxesColumn, X } from "lucide-react";
 type Engine = typeof import("./chartEngine");
-export type Session = Awaited<ReturnType<Engine["open"]>>;
-const engine = "/analytics/engine-v1/engine.js";
+export type Session = Awaited<ReturnType<Engine["openFiles"]>>;
 type Dataset = DataSource & {parquet:string;rows:number;generation:string;snapshot:string;href:string};
 export function ChartBuilder({ dataset }: { dataset: Dataset }) {
   const [shown, show] = useState(()=>new URLSearchParams(location.search).get("chart")==="1");
@@ -28,6 +28,7 @@ export function ChartBuilder({ dataset }: { dataset: Dataset }) {
 function ChartSession({ dataset }: { dataset: Dataset }) {
   const [db, set] = useState<Session>();
   const [error, fail] = useState("");
+  const [progress,report]=useState(initialProgress);
   useEffect(() => {
     const c = new AbortController();
     const timer = setTimeout(() => {
@@ -35,7 +36,7 @@ function ChartSession({ dataset }: { dataset: Dataset }) {
       c.abort();
     }, 60000);
     (import(engine) as Promise<Engine>)
-      .then((m) => m.open(dataset.parquet, dataset.name, c.signal))
+      .then((m) => m.openFiles([dataset], c.signal,report))
       .then((d) => {
         if (!c.signal.aborted) set(d);
       })
@@ -59,7 +60,7 @@ function ChartSession({ dataset }: { dataset: Dataset }) {
       ) : error ? (
         <p role="alert">{error}</p>
       ) : (
-        <p role="status">Loading DuckDB and the full Parquet snapshot…</p>
+        <AnalyticsLoading files={[dataset]} progress={progress}/>
       )}
     </section>
   );

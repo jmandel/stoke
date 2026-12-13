@@ -157,8 +157,18 @@ export async function analytics(
       const parquet = path === item.parquet;
       const name = item.name + (parquet ? ".parquet" : ".json");
       headers.set("content-type", parquet ? "application/vnd.apache.parquet" : mime);
-      if (parquet) headers.set("content-disposition", 'attachment; filename="' + name + '"');
-      return new Response(Bun.file(base + "/" + name), { headers });
+      const bodyFile = Bun.file(base + "/" + name);
+      if (parquet) {
+        // Only generation-specific, immutable public files may be reused.
+        // Revalidate on every read so retired snapshots still disappear.
+        if (!(await bodyFile.exists())) invalid("Snapshot file expired.", 410);
+        const etag = '"' + id + "/" + name + '"';
+        headers.set("content-disposition", 'attachment; filename="' + name + '"');
+        headers.set("cache-control", "private, no-cache, must-revalidate");
+        headers.set("etag", etag);
+        if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
+      }
+      return new Response(bodyFile, { headers });
     }
     if (exp || job) {
       let picks: { name: string; key: string }[] = [];

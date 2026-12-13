@@ -54,6 +54,15 @@ test("Analytics capabilities and named exports use one snapshot", async () => {
   const get = (url: string) => analytics(new Request(new URL(url, base)), base);
   const catalog = await (await get("/analytics/catalog.json")).json();
   const [a, b] = catalog.views;
+  const parquet = await get(a.parquet);
+  expect(parquet.headers.get("cache-control")).toBe("private, no-cache, must-revalidate");
+  const etag = parquet.headers.get("etag")!;
+  expect(etag).toContain(catalog.generation);
+  const check = (url: string) => analytics(new Request(base + url, {headers: {"if-none-match":etag}}), base);
+  expect((await check(a.parquet)).status).toBe(304);
+  expect((await check(b.parquet)).status).toBe(200);
+  expect((await check(a.parquet.replace(catalog.generation, "0000000000000-00000000"))).status).toBe(410);
+  expect((await check("/analytics/catalog.json")).headers.get("cache-control")).toBe("no-store");
   const start = await analytics(
     new Request(base + "/fhir/$sql-export", {
       method: "POST",

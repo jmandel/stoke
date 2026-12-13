@@ -1,3 +1,4 @@
+import { AnalyticsLoading, engine, initialProgress } from "./AnalyticsLoading";
 import type { Dashboard } from "./workgroupSql";
 import React, { useEffect, useMemo, useState } from "react";
 import { Link, go } from "./workspace";
@@ -11,7 +12,6 @@ import { allGroups, defaultGroup, baseSQL, dashboards, reportSQL, standalone, ta
 
 type Row = Record<string, any>;
 type Workspace = { db: Session; scopes: Row[] };
-const engine = "/analytics/engine-v1/engine.js?multi=1";
 const kinds = {
   agenda: ["Submitted", "Triaged", "Proposed", "Waiting for input"],
   delivery: ["Assigned", "Unassigned"],
@@ -62,6 +62,7 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
     "/analytics?" + new URLSearchParams({ dashboard, group: g, ...(s ? { spec: s } : {}) });
   const [ws, set] = useState<Workspace>();
   const [error, fail] = useState("");
+  const [progress, report] = useState(initialProgress);
   const [result, put] = useState<{ query: string; rows: Row[] }>();
   const query = reportSQL(mode, snapshot, group, spec);
   const sql = standalone(query);
@@ -71,12 +72,16 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
     (async () => {
       if (files.length !== tables.length) throw Error("Incomplete snapshot. Please reload.");
       const m = (await import(engine)) as typeof import("./chartEngine");
-      const db = await m.openFiles(files, c.signal);
+      const db = await m.openFiles(files, c.signal, report);
+      report((p) => ({ ...p, phase: "Matching issues to work groups" }));
       await db.query("CREATE TEMP TABLE feedback AS " + baseSQL);
       const scopes = await db.query("SELECT DISTINCT wg,spec FROM feedback ORDER BY 1,2");
       if (!c.signal.aborted) set({ db, scopes });
     })().catch((e) => {
-      if (!c.signal.aborted) fail(e.message);
+      if (!c.signal.aborted) {
+        fail(e.message);
+        c.abort();
+      }
     });
     return () => c.abort();
   }, [files]);
@@ -161,9 +166,17 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
         ))}
       </nav>
       {error ? (
-        <p role="alert">{error}</p>
+        <p role="alert">
+          {error}{" "}
+          <button className="button small" onClick={() => location.reload()}>
+            Reload dashboard
+          </button>
+        </p>
       ) : !rows || !ws ? (
-        <p role="status">{ws ? "Calculating…" : "Opening six Parquet files in this browser…"}</p>
+        <AnalyticsLoading
+          files={files}
+          progress={ws ? { ...progress, phase: "Calculating " + title.toLowerCase() } : progress}
+        />
       ) : editing ? (
         <section className="an-builder">
           <Builder
