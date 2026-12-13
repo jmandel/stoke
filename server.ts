@@ -35,7 +35,8 @@ import { stampNarrative } from "./src/narrative";
 import { countingFetch, noteCache, opsMetrics, routeKey, serverTiming, track, type ReqClass } from "./src/opsMetrics";
 import { accountHandles, pageStamper, compositionMarkdown } from "./src/blocks/stamp";
 import { renderBlocks } from "./src/blocks/render";
-import { outlineService } from "./src/wiki/outlineServer";
+import { placements, placed, type Placement } from "./src/wiki/placement";
+import { outlineService, outlineRow, type OutlineRow } from "./src/wiki/outlineServer";
 import { orSearch } from "./src/orSearch";
 import { MAX_BRANCHES } from "./src/query";
 import { spacesFromGroups, type IO } from "./src/blocks/resolve";
@@ -265,6 +266,7 @@ interface Write {
    * or a renamed page's title in references). What it does, for the Provenance.
    */
   editing?: string;
+  placing?: boolean;
   /**
    * Set only by the proxy's workflow operations (src/workflow/server.ts): this Task write is a
    * transition (its Provenance names it: activity coding and summary, the record as a second target,
@@ -673,7 +675,7 @@ const RULES: Record<string, Rule> = {
     if (w.method === "DELETE") {
       if (!cur || isDraft(cur)) return; // nothing there (HAPI answers as for any delete), or a draft
       // A page with child pages can't go (unless they go in the same transaction).
-      const siblings = ((await read(`Composition?subject=${encodeURIComponent(cur.subject?.reference ?? "")}&_elements=id,extension&_count=1000`))?.entry || []).map((e: any) => e.resource);
+      const siblings = await scanAll(`Composition?parent-page=Composition/${w.id}&_elements=id,extension&_count=500`,read);
       const kids = siblings.filter((c: any) => !isDraft(c) && c.extension?.some((e: any) => e.url === EXT_PAGE.parent && e.valueReference?.reference === `Composition/${w.id}`)
         && !all.some((x) => x.method === "DELETE" && x.type === "Composition" && x.id === c.id));
       if (kids.length) throw new Denied(409, `${name} has ${kids.length} child page${kids.length === 1 ? "" : "s"} (${kids.map((k: any) => k.id).join(", ")}); move or delete them first`, "conflict");
@@ -713,7 +715,7 @@ const RULES: Record<string, Rule> = {
       const tpl = r.extension?.find((e: any) => e.url === EXT_PAGE.fromTemplate)?.valueUri;
       if (tpl && !/^Composition\/[A-Za-z0-9.-]{1,64}\/_history\/\d+$/.test(tpl)) throw new Denied(422, `from-template is Composition/<id>/_history/<version> (got ${tpl})`, "invalid");
     }
-    if (!w.publishing) {
+    if (!w.publishing && !w.placing) {
       const forged = [...(r.author || []).map((a: any) => a.reference), ...(r.attester || []).map((a: any) => a.party?.reference)].filter((x) => x && !known.has(x));
       if (forged.length) throw new Denied(403, `author and attester are set by the server; ${forged.join(", ")} did not write this ${draft ? "draft" : "page"}`);
     }
@@ -726,6 +728,12 @@ const RULES: Record<string, Rule> = {
         throw new Denied(403, "Event and lead references are managed separately from page content");
       r.extension = [...r.extension.filter((e: any) => !trackField(e)), ...(page.extension ?? []).filter(trackField)];
     }
+    if (draft && w.lineage && !w.placing) {
+      // Editors checkpointing text may still have the pre-move outline.
+      const canonical=compositionToPage(page);
+      const next=placed(r,canonical);
+      if(next.extension)r.extension=next.extension;
+    }
     // The page tree: a parent is another page of the same space, without cycles.
     const parentRef = r.extension?.find((e: any) => e.url === EXT_PAGE.parent)?.valueReference?.reference;
     if (parentRef) {
@@ -737,6 +745,12 @@ const RULES: Record<string, Rule> = {
         if (!p || isDraft(p) || p.subject?.reference !== subject) throw new Denied(422, `parent-page must be another page in the same space (got ${parentRef})`, "invalid");
         at = refId(p.extension?.find((e: any) => e.url === EXT_PAGE.parent)?.valueReference?.reference, "Composition");
       }
+    }
+    // A server-generated placement changes only parent and order. Keep
+    // content authorship and editorial dates intact. Provenance records the move.
+    if(w.placing) {
+      if(!cur)throw new Denied(409,"The page was removed while moving.","conflict");
+      return;
     }
     // Stamps: authors, attester, date, narrative.
     const now = new Date().toISOString();
@@ -1442,6 +1456,68 @@ function editAllSections(sections: any[], edit: (md: string) => string): any[] {
 }
 const paramOf = (body: any, name: string) => (body?.parameter || []).find((x: any) => x.name === name);
 
+// Serialize changes to tree edges across the proxy. Version guards alone
+// cannot prevent two concurrent requests making A and B each other's parent.
+let treeTail = Promise.resolve();
+function inTree<T>(fn:()=>Promise<T>):Promise<T>{
+  const next=treeTail.then(fn);
+  treeTail=next.then(()=>{},()=>{});
+  return next;
+}
+
+async function movePage(id:string,body:any,p:Principal,match:string|null) {
+  if(!p.practitioner)throw new Denied(401,"Sign in to move a page","login");
+  if(body?.resourceType!=="Parameters"||!Array.isArray(body.parameter)||body.parameter.some((arg:any)=>!arg?.name))throw new Denied(400,"Supply move Parameters","invalid");
+  if(!match)throw new Denied(428,"Supply If-Match with the version you reviewed","required");
+  const parent=paramOf(body,"parent")?.valueReference?.reference;
+  const root=paramOf(body,"root")?.valueBoolean===true;
+  const before=paramOf(body,"before")?.valueReference?.reference;
+  const last=paramOf(body,"last")?.valueBoolean===true;
+  const valid=(s:unknown)=>typeof s==="string" && /^Composition\/[\w.-]{1,64}$/.test(s);
+  if((paramOf(body,"before") && !before) || (paramOf(body,"parent") && !parent) ||
+    (paramOf(body,"last") && !last) || (paramOf(body,"root") && !root) ||
+    root===!!parent || (parent&&!valid(parent)) || (before&&(!valid(before)||last)) ||
+    body.parameter.some((v:any)=>!["parent","root","before","last"].includes(v?.name)) ||
+    new Set(body.parameter.map((v:any)=>v.name)).size!==body.parameter.length)
+    throw new Denied(422,"Choose a parent or root and optionally a before sibling or last position","invalid");
+  const current=await read("Composition/"+id);
+  if(!current||!outlineRow(current)||pageTypeOf(current)!=="wiki-page")throw new Denied(404,"Choose a published page","not-found");
+  if(match!==`W/"${current.meta.versionId}"`)throw new Denied(409,"The page changed. Review its current location.","conflict");
+  const group=refId(current.subject.reference,"Group")!;
+  const rows:OutlineRow[]=JSON.parse(await outline.json(group));
+  let plan:Placement[];
+  try{plan=placements(rows,id,refId(parent,"Composition"),last?"":refId(before,"Composition"))}
+  catch(e){throw new Denied(422,(e as Error).message,"invalid")}
+  const writes:Write[]=[];
+  for(let i=0;i<plan.length;i+=20){
+    const batch=plan.slice(i,i+20);
+    const ids=batch.flatMap(r=>[r.id,draftIdOf(r.id)]);
+    const result=await read("Composition?_id="+ids.join(",")+"&_count="+ids.length);
+    if(!result || result.link?.some((l:any)=>l.relation==="next"))throw new Denied(409,"Could not load every affected page. Try again.","conflict");
+    const found=new Map<string,any>((result.entry||[]).map((e:any)=>[e.resource.id,e.resource]));
+    for(const loc of batch){
+      const page=found.get(loc.id);
+      const snapshot=rows.find(r=>r.id===loc.id);
+      const actual=outlineRow(page);
+      if(!page||page.subject?.reference!==current.subject.reference||!actual||!snapshot||
+        actual.parent!==snapshot.parent||actual.order!==snapshot.order||actual.title!==snapshot.title||
+        (loc.id===id && page.meta.versionId!==current.meta.versionId))
+        throw new Denied(409,"The tree changed. Reload the page and try again.","conflict");
+      for(const r of [page,found.get(draftIdOf(loc.id))]){
+        if(!r)continue;
+        if(r!==page && compositionToPage(r).draftOf!==loc.id)throw new Denied(409,"Draft identity conflict","conflict");
+        const {meta,...data}=r;
+        writes.push({method:"PUT",type:"Composition",id:r.id,resource:placed(data,loc),
+          ifMatch:`W/"${meta.versionId}"`,placing:true,editing:loc.id===id?
+          `Move under ${parent||"space root"}${before?" before "+before:last?" at end":""}`:"Keep sibling order while placing Composition/"+id});
+      }
+    }
+  }
+  const res=await send(writes,p,false);
+  if(!res.ok)return res;
+  return fhirResponse(await read("Composition/"+id),200,new Headers({"content-type":"application/fhir+json"}));
+}
+
 /**
  * POST Composition/<id>/$tick { item: <action item id>, done: true|false }: tick (or untick) one
  * action item's box from the reader view. The page's Markdown is the source, so this rewrites that
@@ -1589,7 +1665,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
   const url = new URL(req.url);
   const path = url.pathname.replace(/^\/fhir\/?/, "") + url.search;
   const refuse = (status: number, code: string, text: string, path?: string) => fhirResponse(outcome(code, text, path), status, new Headers({ "content-type": "application/fhir+json" }));
-  const pageOp = /^Composition\/([A-Za-z0-9.-]{1,64})\/\$(render|tick|rename)(?:\?(.*))?$/.exec(url.pathname.replace(/^\/fhir\/?/, "") + url.search);
+  const pageOp = /^Composition\/([A-Za-z0-9.-]{1,64})\/\$(render|tick|rename|move)(?:\?(.*))?$/.exec(url.pathname.replace(/^\/fhir\/?/, "") + url.search);
   // Tokens travel only in the Authorization header, never in a URL (where logs and Referer keep them).
   if (/jft_|access_token=/i.test(decodeURIComponent(url.search))) return refuse(400, "security", "Send agent tokens only in the Authorization header, never in the URL");
   // Who this request acts as. A bad token is refused (401) even for reads; any failure refuses (fail closed).
@@ -1703,7 +1779,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     // Publishing a page's draft (src/wiki/draft.ts): the proxy writes the page from the draft.
     const pub = req.method === "POST" && /^Composition\/([A-Za-z0-9.-]{1,64})\/\$publish$/.exec(path);
     if (pub) {
-      try { return await publish(pub[1], req.headers.get("if-match") ?? undefined, p, req.headers); } catch (e) {
+      try { return await inTree(()=>publish(pub[1], req.headers.get("if-match") ?? undefined, p, req.headers)); } catch (e) {
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         console.error("publish refused after an error:", (e as Error)?.message);
         if (upstreamDown(e)) { const r = refuse(503, "transient", "The FHIR server did not answer while the publish was checked; nothing was saved; try again in a few seconds"); r.headers.set("retry-after", "2"); return r; }
@@ -1740,8 +1816,8 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       }
     }
     // Page operations that write: one action item's box, renames across pages.
-    if (req.method === "POST" && (pageOp?.[2] === "tick" || pageOp?.[2] === "rename")) {
-      try { return await (pageOp[2] === "tick" ? tickItem(pageOp[1], json, p) : renamePages(pageOp[1], json, p)); } catch (e) {
+    if (req.method === "POST" && (pageOp?.[2] === "tick" || pageOp?.[2] === "rename" || pageOp?.[2] === "move")) {
+      try { if(pageOp[2]==="move")return await inTree(()=>movePage(pageOp[1],json,p,req.headers.get("if-match"))); return await (pageOp[2] === "tick" ? tickItem(pageOp[1], json, p) : renamePages(pageOp[1], json, p)); } catch (e) {
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         console.error(`$${pageOp[2]} refused after an error:`, (e as Error)?.message);
         return refuse(500, "exception", `The ${pageOp[2]} could not be checked, so it was refused; nothing was saved`);

@@ -451,7 +451,7 @@ function pageRequests(c: PromptContext, x: PagePromptInput): string[] {
   ];
 }
 const PAGE_RULES = [
-  "A published page changes only by publishing its draft; a PUT or PATCH of the page itself is refused.",
+  "Publish content from the draft. For a move within the space, use Composition/<id>/$move with the published version and the destination parent. See the pages guide for scope and positioning. A direct PUT or PATCH of the published page is refused.",
   "Keep the Markdown structure: \"## \" headings are sections; under Roles and Scenarios each \"### \" is one entry (on a Connectathon track page they are the sign-up choices). \"<!-- … -->\" hints are not shown; leave them unless you fill that part in.",
   "Someone else may be editing the same draft: a 409 on the PUT means re-read the draft, merge, and try again.",
   "To add an image: POST it as a Binary with securityContext Composition/<page id> (the page, not the draft), then write ![<alt>](/fhir/Binary/<id>) in the Markdown.",

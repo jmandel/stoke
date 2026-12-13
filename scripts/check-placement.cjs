@@ -1,0 +1,172 @@
+// Exercise a private pair of browser contexts against a disposable local wiki page.
+const { chromium } = require("playwright-core");
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const origin = "http://127.0.0.1:8798",
+  owner = "u-you";
+const id = "tree-" + crypto.randomUUID();
+async function api(path, method = "GET", body, version) {
+  const u = new URL(path, origin + "/fhir/");
+  assert.equal(u.origin, origin);
+  assert(u.pathname.startsWith("/fhir/"));
+  const res = await fetch(u, {
+    method,
+    redirect: "error",
+    headers: {
+      "x-stoke-acting-as": owner,
+      accept: "application/fhir+json",
+      "content-type": "application/fhir+json",
+      ...(version ? { "if-match": 'W/"' + version + '"' } : {}),
+    },
+    body: body && JSON.stringify(body),
+  });
+  assert(res.ok, method + " " + u.pathname + " " + res.status);
+  return res.status === 204 ? undefined : res.json().catch(() => undefined);
+}
+const title = id.slice(0, 12);
+const [a, b, c, d, e, f] = ["A", "B", "C", "D", "E", "F"].map((x) => id + "-" + x);
+const ref = (x) => "Composition/" + x;
+const parent = (x) => x.extension?.find((e) => e.url.endsWith("/parent-page"))?.valueReference.reference;
+const move = (x, to, v) =>
+  fetch(origin + "/fhir/" + ref(x) + "/$move", {
+    method: "POST",
+    headers: { "x-stoke-acting-as": owner, "content-type": "application/fhir+json", "if-match": 'W/"' + v + '"' },
+    body: JSON.stringify({
+      resourceType: "Parameters",
+      parameter: [{ name: "parent", valueReference: { reference: ref(to) } }],
+    }),
+  });
+const prepared = JSON.parse(
+  execFileSync(
+    "bun",
+    [
+      "-e",
+      `import {pageComposition} from "./src/wiki/model";console.log(JSON.stringify(JSON.parse(await Bun.stdin.text()).map(pageComposition)))`,
+    ],
+    {
+      input: JSON.stringify(
+        [[a], [b], [c, a], [d, b], [e], [f]].map(([x, parent]) => ({
+          id: x,
+          title: title + x.slice(-1),
+          parent,
+          space: "cf-fhiri",
+          author: owner,
+          sections: [{ markdown: "Published content" }],
+        })),
+      ),
+    },
+  ),
+);
+(async () => {
+  const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", args: ["--no-sandbox"] });
+  const ids = [];
+  try {
+    for (const r of prepared) {
+      await api(ref(r.id), "PUT", r);
+      ids.push(r.id);
+    }
+    const editor = await browser.newPage(),
+      p = await browser.newPage({ viewport: { width: 1366, height: 800 } });
+    for (const w of [editor, p]) {
+      await w.addInitScript(() => localStorage.setItem("stoke.person", "u-you"));
+      w.setDefaultTimeout(15000);
+      w.on("pageerror", (error) => console.log(error.message));
+    }
+    await editor.goto(origin + "/pages/" + a + "/edit");
+    await editor.locator(".cm-content").focus();
+    await editor.keyboard.press("Control+End");
+    await editor.keyboard.insertText("Unpublished addition");
+    await editor.getByText("Draft saved", { exact: true }).waitFor();
+    await p.goto(origin + "/pages/" + a);
+    const open = p.getByRole("button", { name: "Move or copy page" });
+    await open.click();
+    const dlg = p.getByRole("dialog", { name: "Organize page" });
+    const field = dlg.getByPlaceholder("Filter page titles");
+    await field.fill(title);
+    const results = dlg.locator(".organize-results");
+    await results
+      .getByText(title + "B", { exact: false })
+      .first()
+      .waitFor();
+    assert(!(await results.getByText(title + "C", { exact: false }).count()));
+    await results.getByRole("button", { name: new RegExp("^" + title + "B") }).click();
+    await dlg.getByLabel("Position").selectOption("before:" + d);
+    const pending = p.waitForResponse((r) => r.url().endsWith("/$move"));
+    await dlg.getByRole("button", { name: "Move page", exact: true }).click();
+    const response = await pending;
+    if (!response.ok()) console.log(response.status(), (await response.json()).issue?.[0].diagnostics?.slice(0, 135));
+    assert(response.ok());
+    await dlg.waitFor({ state: "hidden" });
+    const updated = await api(ref(a));
+    assert.equal(parent(updated), ref(b));
+    assert.equal(parent(await api(ref(a + "-draft"))), ref(b));
+    assert.equal(parent(await api(ref(c))), ref(a));
+    assert(!JSON.stringify(updated).includes("Unpublished addition"));
+    assert.equal((await move(a, c, "1")).status, 409);
+    assert.equal((await move(a, c, updated.meta.versionId)).status, 422);
+    console.log("Branch, unpublished draft, stale version and cycle checks passed");
+    await editor.locator(".cm-content").focus();
+    await editor.keyboard.press("Control+End");
+    await editor.keyboard.insertText(" after move");
+    await editor.getByRole("button", { name: "Review changes" }).click();
+    await editor.getByRole("button", { name: "Publish", exact: true }).click();
+    await editor.waitForURL(origin + "/pages/" + a);
+    const published = await api(ref(a));
+    assert.equal(parent(published), ref(b));
+    assert(JSON.stringify(published).includes("Unpublished addition after move"));
+    const rank = (page) => page.extension?.find((ext) => ext.url.endsWith("/page-order"))?.valueDecimal;
+    assert.equal(rank(published), 0);
+    await p.reload();
+    await open.click();
+    await dlg.getByLabel("Position").selectOption("last");
+    await dlg.getByText(/sets positions on 1 sibling/).waitFor();
+    const reordered = p.waitForResponse((r) => r.url().endsWith("/$move"));
+    await dlg.getByRole("button", { name: "Move page", exact: true }).click();
+    assert((await reordered).ok());
+    await dlg.waitFor({ state: "hidden" });
+    const after = await api(ref(a));
+    assert(rank(after) > rank(await api(ref(d))));
+    assert.equal(rank(after), rank(await api(ref(a + "-draft"))));
+    assert.equal(after.date, published.date);
+    assert.deepEqual(after.author, published.author);
+    const denied = await fetch(origin + "/fhir/" + ref(b), {
+      method: "DELETE",
+      headers: { "x-stoke-acting-as": owner },
+    });
+    assert.equal(denied.status, 409);
+    console.log("Explicit sibling order persisted without changing authorship. Parent deletion refused.");
+    await p.setViewportSize({ width: 390, height: 844 });
+    await p.reload();
+    await open.click();
+    await dlg.getByRole("button", { name: "Copy page" }).click();
+    await dlg.getByLabel("Destination space").selectOption("cf-fmg");
+    await dlg.getByLabel("Draft title").fill(title + " Copy");
+    assert(await dlg.evaluate((d) => d.scrollWidth <= d.clientWidth));
+    await dlg.getByRole("button", { name: "Create copy as draft" }).click();
+    await p.waitForURL(/\/pages\/[^/]+\/edit$/);
+    const copy = p.url().split("/").at(-2);
+    assert(copy !== a);
+    ids.push(copy);
+    const duplicate = await api(ref(copy));
+    assert.equal(duplicate.status, "preliminary");
+    assert.equal(duplicate.subject.reference, "Group/cf-fmg");
+    assert(JSON.stringify(await api(ref(copy + "-draft"))).includes("after move"));
+    console.log("Open editor kept placement through publish. Cross-space copy created as draft at phone width.");
+    const pair = await Promise.all([move(e, f, "1"), move(f, e, "1")]);
+    assert.deepEqual(pair.map((x) => x.status).sort(), [200, 422]);
+    console.log("Conflicting simultaneous moves serialized");
+  } finally {
+    await browser.close();
+    for (let pass = 0; pass < 3 && ids.length; pass++) {
+      for (const x of [...ids].reverse()) {
+        const page = await api(ref(x));
+        if ((await Promise.all(ids.map((q) => api(ref(q))))).some((child) => parent(child) === ref(x))) continue;
+        const draft = await fetch(origin + "/fhir/" + ref(x + "-draft"));
+        if (draft.ok) await api(ref(x + "-draft"), "DELETE", undefined, (await draft.json()).meta.versionId);
+        await api(ref(x), "DELETE", undefined, page.meta.versionId);
+        ids.splice(ids.indexOf(x), 1);
+      }
+    }
+    assert.equal(ids.length, 0);
+  }
+})();

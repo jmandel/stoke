@@ -1,3 +1,4 @@
+import { Organize } from "./Organize";
 import { ProposalActions } from "./Proposal";
 import { igIndex, igTemplate, startProposal } from "../../src/wiki/igProposal";
 import { PageIssues } from "../process/PageIssues";
@@ -14,6 +15,7 @@ import {
   Check,
   ChevronRight,
   FilePlus2,
+  FolderInput,
   History,
   ListChecks,
   Link2,
@@ -71,6 +73,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
   const [comments, setComments] = useState<Comment[]>([]);
   const [error, fail] = useState("");
   const [panel, open] = useState<"comments" | "versions" | "issues" | null>(activity === "history" ? "versions" : activity === "issues" ? "issues" : null);
+  const [organizing, organize] = useState(false);
   const [copied, setCopied] = useState(false);
   const [cycle, setCycle] = useState(0);
   const ref = "Composition/" + id;
@@ -214,6 +217,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
               <FilePlus2 />
             </Link>
           )}
+          {space && !isDraft && !template && !version && <button className="icon-button" title="Move or copy page" aria-label="Move or copy page" onClick={async()=>{if(current||await identify())organize(true)}}><FolderInput/></button>}
           <button className="button primary" onClick={edit}>
             {version ? (
               <>
@@ -229,6 +233,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
           </button>
         </div>
       </header>
+      {organizing && <Organize page={page} onClose={()=>organize(false)}/>}
       <div className="folio-reading">
         <article className="folio-sheet">
           {version && (

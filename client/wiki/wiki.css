@@ -247,3 +247,17 @@
 .folio-article .md-grid-scroll table:has(tr > :nth-child(5)) th:first-child,
 .folio-canvas .wr-grid table:has(tr > :nth-child(5)) th:first-child {background:var(--wash)}
 .folio-canvas .wr-grid-tools {position:sticky;left:0;max-width:100%;overflow-x:auto;scrollbar-width:thin}
+.folio-pop:has(.organize) {height:min(730px,92dvh);display:flex;flex-direction:column;overflow:hidden}
+.organize {flex:1;min-height:0;display:flex;flex-direction:column}
+.organize-body {overflow:auto;scrollbar-gutter:stable;flex:1;padding:10px 6px 0 2px;font-size:14px;overflow-wrap:anywhere}
+.organize-body p {margin:6px 0 14px}
+.organize-results {border:1px solid var(--line);border-radius:8px;height:clamp(136px,26vh,225px);overflow:auto;margin-bottom:12px}
+.organize-results button {display:flex;align-items:center;justify-content:space-between;width:100%;text-align:left;padding:7px 12px;font-size:14px}
+.organize-results small {display:block;color:var(--muted);font-size:12px}
+.organize-results button:hover {background:var(--wash)}
+.organize-results button[aria-pressed=true] {background:var(--tint);color:var(--accent)}
+.organize-preview {background:var(--wash);padding:12px 14px;border-radius:8px;font-size:13px}
+.organize-preview p:last-child {margin-bottom:0}
+.organize [role=alert] {color:var(--danger);max-height:70px;overflow:auto}
+.organize .folio-fields label {min-width:0}
+.organize .folio-choices {display:flex;gap:6px}

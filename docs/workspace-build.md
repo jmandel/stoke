@@ -17,6 +17,14 @@ Development branch `stoke/workspace` from `79f2f79`. The [PRD](stoke-prd.md) def
 - [x] Agent handoff across new routes, scoped writes, negative permission tests and verification through FHIR. Isolate outbound effects.
 - [ ] Independent quality pass on imported content, responsive design, accessibility, data integrity, runtime and documentation. Record actual measured evidence before completion.
 
+## Page organization
+
+Use **Move or copy page** in a published page’s toolbar. Move keeps the branch in its space. A single transaction updates the root page and its draft, plus positions for any affected siblings. Children retain their existing parent references. Editorial dates and bylines stay intact. The move has its own Provenance. A position before a sibling or at the end may require numbering previously alphabetical siblings. The preview shows how many. An agent needs permission for every affected page. The `pages` section of the agent guide documents `Composition/<id>/$move`.
+
+Copy starts a separate shared draft of the published title and Markdown sections in any destination space. The preview flags ambiguous or missing local wiki links, changed title matches and original binary references. It does not clone a process, transfer signups, duplicate files or copy the discussion. The demo has open reads and no parent-specific access inheritance. Cross-space moves, inherited-access comparison, archiving and restoring a branch remain open.
+
+Run `node scripts/check-placement.cjs`. Chromium moves a disposable FHIR-I branch during editing, republishes the draft, reorders siblings, checks that parent deletion fails, and copies the page to FMG at phone width. Two simultaneous requests try to make each page the other's parent. Only one can succeed. Tree-edge checks assume one proxy for this local HAPI instance.
+
 ## Working rules
 
 Preserve working behavior and reusable primitives while redesigning interactions. Keep FHIR R4 authoritative. Use the existing shared document and presence transport. Separate import limitations from missing product features. Keep snapshots, derived data, browser captures and logs in the private scratch directory, outside Git. Never put source credentials or raw user data in the repo.

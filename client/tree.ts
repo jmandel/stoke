@@ -1,3 +1,4 @@
+import {siblingOrder} from "../src/wiki/placement";
 import {useEffect} from "react";
 import {create} from "zustand";
 import {read} from "./api";
@@ -12,8 +13,7 @@ export function buildTree(rows:Row[]){
     if(!children.has(id))children.set(id,[]);
     children.get(id)!.push(p);
   }
-  const collator=new Intl.Collator("en",{numeric:true});
-  for(const list of children.values())list.sort((a,b)=>(a.order??Infinity)-(b.order??Infinity)||collator.compare(a.title,b.title));
+  for(const list of children.values())list.sort(siblingOrder);
   const path=(id:string)=>{
     const trail:Row[]=[];
     const seen=new Set<string>();
