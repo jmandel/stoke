@@ -73,7 +73,7 @@
 @container (max-width:420px) {
   .folio-list-actions:has(a) {flex-basis:100%;justify-content:space-between}
 }
-@media (pointer:coarse) {
+@media (pointer:coarse), (max-width:670px) {
   .folio-list-actions :is(a,button), .folio-list footer button, .folio-list .folio-filter button {min-height:44px;min-width:44px}
 }
 .folio-list table {font-size:13px}
@@ -102,7 +102,10 @@
 .folio-saved, .folio-presence {font-size:12px;color:var(--muted);white-space:nowrap;gap:5px;margin-right:7px}
 .folio-presence {color:var(--accent)}
 .folio-desk {display:flex;flex:1;flex-direction:column;min-height:0}
-.folio-tools {display:flex;align-items:center;justify-content:safe center;overflow-x:auto;scrollbar-width:thin;gap:1px;flex:none;background:var(--wash);padding:6px 10px;border-bottom:1px solid var(--line);font-size:13px}
+.folio-tools {display:flex;align-items:center;justify-content:flex-start;overflow-x:auto;scrollbar-width:thin;gap:1px;flex:none;background:var(--wash);padding:6px 10px;border-bottom:1px solid var(--line);font-size:13px}
+.folio-tools::before,.folio-tools::after {content:"";margin-inline:auto}
+.folio-tools::before {order:-2}
+.folio-tools::after {order:2}
 .folio-tools button, .folio-tools select {flex:none;min-width:32px;height:32px;padding:5px 7px}
 .folio-tools select {max-width:112px;margin-right:6px;color:var(--ink)}
 .folio-tools option {background:var(--paper)}
@@ -408,7 +411,7 @@
 .organize-body .organize-root{margin:0 0 16px;line-height:1.5}
 
 /* Keep room for the same commands when a count arrives or attendees join. */
-@media (pointer:coarse) {
+@media (pointer:coarse), (max-width:670px) {
   .folio .folio-ribbon :is(.icon-button,.button), .folio-notes .icon-button, .folio-pop .icon-button,
   .folio-tools :is(button,select), .folio-bottom button, .folio-canvas .wr-grid-tools button {
     min-height:40px; min-width:40px
@@ -476,3 +479,24 @@
 .notes-viewport .folio-notes {position:absolute;pointer-events:auto;inset:0 0 auto auto;height:100%;width:min(100%,420px)}
 .notes-viewport .folio-notes:is(:has(>.threads),:has(>div:not([hidden])>.threads)) {inset:auto 0 0 auto;height:min(65dvh,100%,600px)}
 .notes-viewport .thread-context span {max-height:4.35em;overflow:auto;display:block}
+
+/* A real line height for wrapped cells on browsers without field-sizing. */
+.folio-canvas .wr-grid-tools > * {flex:none}
+.folio-canvas .wr-grid :is(th,td):focus-within {background:color-mix(in srgb,var(--accent) 5%,var(--paper))}
+@supports not (field-sizing:content) {
+  .folio-canvas .wr-cell-line {display:grid;grid-template-columns:auto minmax(0,1fr)}
+  .folio-canvas .wr-cell-line input {grid-area:1/1}
+  .folio-canvas .wr-cell-line textarea {grid-area:1/2;height:100%}
+  .folio-canvas .wr-cell-line::after {grid-area:1/2;content:attr(data-text) " ";white-space:pre-wrap;overflow-wrap:anywhere;visibility:hidden;pointer-events:none;font:inherit;padding:10px 12px;max-height:180px;overflow:hidden}
+}
+@media (pointer:coarse), (max-width:670px) {
+  .folio-canvas .wr-grid table {font-size:16px}
+  .folio-tools {padding:2px 4px;scrollbar-width:none}
+  .folio-canvas .wr-grid-tools {font-size:13px;scrollbar-width:none}
+}
+
+.folio-tools :disabled {opacity:.45;cursor:default}
+@media (max-height:560px) {
+  .folio-studio {min-height:0}
+  .folio-studio .folio-title {margin-top:4px; font-size:17px;max-height:32px}
+}

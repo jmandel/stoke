@@ -85,13 +85,14 @@ function record(doc: any, subject: string): FileRecord[] {
   ];
 }
 
-export function Attachments({ subject }: { subject: string }) {
+type AttachmentProps = {subject:string; insert?: (title:string,url:string)=>void};
+export function Attachments({ subject, insert }: AttachmentProps) {
   const me = useWorkspace((s) => s.me);
   if (!/^(?:Task|Composition)\/[a-zA-Z0-9.-]{1,64}$/.test(subject)) return null;
-  return <Files key={subject + ":" + me} subject={subject} />;
+  return <Files key={subject + ":" + me} subject={subject} insert={insert} />;
 }
 
-function Files({ subject }: { subject: string }) {
+function Files({ subject, insert }: AttachmentProps) {
   const me = useWorkspace((s) => s.me);
   const chooser = useRef<HTMLInputElement>(null);
   const [files, show] = useState<FileRecord[]>([]);
@@ -224,7 +225,9 @@ function Files({ subject }: { subject: string }) {
             <Avatar id={f.author} size={20} />
             <Download size={15} />
           </a>
-          {me && me === f.author && (
+          {insert && <button type="button" className="button small" disabled={!!pending}
+            onClick={() => insert(f.title, f.url)}>Insert link</button>}
+          {!insert && me && me === f.author && (
             <button
               type="button"
               className="icon-button"

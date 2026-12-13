@@ -33,3 +33,18 @@ test("a table edit round-trips next to opaque imports, live lists and asides thr
   const draft = draftComposition(page, { title: "Minutes", sections: markdownToSections(next) });
   expect(sectionsToMarkdown(compositionToPage(publishedFrom(page, draft, "editor")).sections)).toBe(md.replace("end |", "close |"));
 });
+
+import { spreadsheet, pasteCells } from "./table";
+test("paste a spreadsheet rectangle across the right and bottom edges without replacing adjacent cells", () => {
+  const data = spreadsheet('Q1\t"first\r\nsecond"\r\nQ2\t"a ""vote"" | 1"\r\n')!;
+  expect(data).toEqual([["Q1","first\nsecond"],["Q2",'a "vote" | 1']]);
+  const result = pasteCells(grid,2,1,data)!;
+  expect(result.overwritten).toBe(1);
+  const next = gridOf(applyEdits(rich,result.changes.reverse()))!;
+  expect(next.rows.map(row=>row.map(cell=>cell.value))).toEqual([
+    ["**Time**","Topic",""],["11:00","[[One]]<br>More \\| code",""],["","Q1","first<br>second"],["","Q2",'a "vote" \\| 1']
+  ]);
+  expect(next.rule.map(x=>x.value)).toEqual([":---","---:","---"]);
+  expect(spreadsheet("x\ty\nz")).toBeUndefined();
+  expect(pasteCells(grid,1,1,[Array(400).fill("a")])).toBeUndefined();
+});

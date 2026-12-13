@@ -85,8 +85,43 @@ exports.run = async ({ api, open, source, origin, id, ref, url, owner, canvas, t
   assert(await cell(a, 1, 4).evaluate((el) => el === document.activeElement), "Focus the inserted column");
   await a.keyboard.insertText("Owner");
   await cell(c, 3, 4).fill("Scribe");
+  await cell(c, 3, 4).selectText();
+  await click(c, "Bold");
+  await a.waitForFunction(
+    () => document.querySelector('[aria-label="Row 3, column 4"]')?.value === "**Scribe**"
+  );
+  await cell(c, 3, 4).press("Control+b");
+  assert.equal(await cell(c, 3, 4).inputValue(), "Scribe");
   await a.getByText("Draft saved", { exact: true }).waitFor({ timeout: 35000 });
   await saved("| Scribe |");
+  const pasteRange = () =>
+    cell(a, 3, 1).evaluate((el) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "Quarter 2\tTask A\nQ3\tTask B");
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    });
+  await cell(a, 3, 1).focus();
+  a.once("dialog", (d) => d.dismiss());
+  await pasteRange();
+  assert.equal(await cell(a, 4, 2).count(), 0);
+  a.once("dialog", (d) => d.accept());
+  await pasteRange();
+  await cell(b, 4, 2).waitFor();
+  assert.equal(await cell(b, 4, 2).inputValue(), "Task B");
+  await cell(b, 4, 1).press("Tab");
+  assert(await cell(b, 4, 2).evaluate((el) => el === document.activeElement));
+  await cell(b, 2, 1).fill("Q1 updated");
+  await a.waitForFunction(
+    () => document.querySelector('.wr-grid [aria-label="Row 2, column 1"]').value === "Q1 updated"
+  );
+  await cell(a, 3, 1).press("Control+z");
+  await cell(b, 4, 2).waitFor({ state: "detached" });
+  assert.equal(await cell(b, 3, 2).inputValue(), "");
+  assert.equal(await cell(a, 2, 1).inputValue(), "Q1 updated");
+  await cell(a, 3, 1).press("Control+y");
+  await cell(c, 4, 2).waitFor();
+  assert.equal(await cell(c, 4, 2).inputValue(), "Task B");
+  console.log("Spreadsheet range, Tab, undo preserving a peer edit and redo verified.");
   console.log("Pasted linked evidence and checklist. Edited a new row and column across peers.");
   await c.context().setOffline(true);
   await c.locator('[data-coedit="offline"]').waitFor();
@@ -134,8 +169,31 @@ exports.run = async ({ api, open, source, origin, id, ref, url, owner, canvas, t
   const image = await uploaded.json();
   assert.equal(image.securityContext.reference, ref);
   assert(image.id && !image.data);
+  let attached;
   try {
     await saved("Friday Q4 diagram");
+    await canvas(a).focus();
+    await a.keyboard.press("Control+End");
+    await a.keyboard.insertText("\n\nEvidence: ");
+    await click(a, "Insert");
+    await click(a, "Attachment");
+    const name = "wgm-follow-up.csv",
+      buffer = Buffer.from("Quarter,Owner\nQ2,Backup scribe\n");
+    const [chooser] = await Promise.all([a.waitForEvent("filechooser"), click(a, "Attach file")]);
+    const [created] = await Promise.all([
+      posted("DocumentReference"),
+      chooser.setFiles({ name, mimeType: "text/csv", buffer }),
+    ]);
+    assert.equal(created.status(), 201);
+    const link = await created.json();
+    assert(link.id);
+    attached = link;
+    await a
+      .getByRole("dialog")
+      .getByRole("button", { name: "Insert link", exact: true })
+      .click({ timeout: 6000 });
+    console.log("Attached a CSV from the editor and inserted its link.");
+    await saved("wgm-follow-up.csv");
     await click(a, "Review changes");
     await click(a, "Publish");
     await a.waitForURL(origin + "/p/*/" + id);
@@ -145,7 +203,9 @@ exports.run = async ({ api, open, source, origin, id, ref, url, owner, canvas, t
       "Opening Notes",
       "[Issue record](/browse/FHIR-60100)",
       "☑ Review",
-      "| Q2 |  | Check implementation | Backup scribe |",
+      "| Quarter 2 | Task A | Check implementation | Backup scribe |",
+      "| Q3 | Task B |",
+      "Q1 updated",
       "Closing report",
     ]) {
       assert(published.split(marker).length === 2, "Missing or duplicated edit: " + marker);
@@ -159,37 +219,31 @@ exports.run = async ({ api, open, source, origin, id, ref, url, owner, canvas, t
     await diagram.evaluate((el) => el.decode());
     assert.equal(await diagram.evaluate((el) => el.naturalWidth), 160);
     console.log("Pasted and published an image that decoded on the reader.");
-    const name = "wgm-follow-up.csv",
-      buffer = Buffer.from("Quarter,Owner\nQ2,Backup scribe\n");
-    const [chooser] = await Promise.all([a.waitForEvent("filechooser"), click(a, "Attach file")]);
-    const [created] = await Promise.all([
-      posted("DocumentReference"),
-      chooser.setFiles({ name, mimeType: "text/csv", buffer }),
-    ]);
-    assert.equal(created.status(), 201);
-    const link = await created.json();
-    assert(link.id);
-    try {
-      const fileLink = b.locator(".shared-file a").filter({ hasText: name });
-      await fileLink.waitFor();
-      console.log("Attachment visible to reader");
-      const [file] = await Promise.all([b.waitForEvent("download"), fileLink.click()]);
-      assert.equal(file.suggestedFilename(), name);
-      assert(buffer.equals(await fs.readFile(await file.path())));
-      assert(
-        await b.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-        "Reader must fit phone width"
-      );
-      assert.deepEqual(errors, []);
-      console.log(
-        "Published week intact. Phone-width reader received the CSV live and downloaded the original bytes."
-      );
-    } finally {
-      await api("DocumentReference/" + link.id, "DELETE", undefined, link.meta.versionId);
-    }
+    const href = link.content[0].attachment.url;
+    assert.equal(
+      await b.locator(".folio-article a").filter({ hasText: name }).first().getAttribute("href"),
+      href
+    );
+    const fileLink = b.locator(".shared-file a").filter({ hasText: name });
+    await fileLink.waitFor();
+    console.log("Attachment visible to reader");
+    const [file] = await Promise.all([b.waitForEvent("download"), fileLink.click()]);
+    assert.equal(file.suggestedFilename(), name);
+    assert(buffer.equals(await fs.readFile(await file.path())));
+    assert(
+      await b.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      "Reader must fit phone width"
+    );
+    assert.deepEqual(errors, []);
+    console.log(
+      "Published week intact. Phone-width reader received the CSV and downloaded the original bytes."
+    );
+    await api("DocumentReference/" + link.id, "DELETE", undefined, link.meta.versionId);
+    attached = undefined;
     await b.locator(".shared-file a").filter({ hasText: name }).waitFor({ state: "detached" });
     console.log("Attachment removal reached the second browser.");
   } finally {
+    if (attached) await api("DocumentReference/" + attached.id, "DELETE", undefined, attached.meta.versionId);
     await api("Binary/" + image.id, "DELETE", undefined, image.meta.versionId);
   }
 };

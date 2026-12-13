@@ -23,6 +23,7 @@ export function Markdown({text,className="",recipients,wiki=false}:{text:string;
       if(!/^\/fhir\/Binary\/[\w.-]+$/.test(el.getAttribute("src")||""))el.replaceWith(document.createTextNode(el.alt||"[external image]"));
     }
     for(const a of result.querySelectorAll("a")){
+      if (/^\/fhir\/Binary\/[\w.-]+$/.test(a.getAttribute("href") || "")) a.download = "";
       if (isLegacyWiki(a.href)) {
         const cite=document.createElement("span");
         cite.title=a.href;

@@ -232,6 +232,20 @@ async function type(p, key, text) {
       editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
     });
     for (const peer of [a, b]) await peer.locator(".wr-grid table").nth(2).waitFor({ timeout: 5000 });
+    await canvas(a).focus();
+    await a.keyboard.press("Control+End");
+    await canvas(a).evaluate((editor) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "Agenda Review timing");
+      clipboardData.setData(
+        "text/html",
+        '<h2>Agenda</h2><p>Review <strong>timing</strong> with <a href="/browse/FHIR-60100">the group</a>.</p>' +
+          '<ul><li>Confirm scope</li><li>Record motion</li></ul><script>throw Error()</script>' +
+          '<table><tr><th>Quarter</th><th>Role</th></tr><tr><td rowspan="2">Q1</td><td>Scribe</td></tr><tr><td>Chair</td></tr></table>',
+      );
+      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    });
+    await b.locator(".wr-grid table").nth(3).waitFor({ timeout: 5000 });
     await a.getByRole("button", { name: "Review changes" }).click();
     await a.getByRole("button", { name: "Publish", exact: true }).click();
     await a.waitForURL(origin + "/p/*/" + id);
@@ -252,6 +266,10 @@ async function type(p, key, text) {
         "| Scenario | Results |\n| --- | --- |\n| Review | See table 1 below |",
         "**Table 1 — Review · Results**",
         "| Test | Outcome |\n| --- | --- |\n| A\\|B | ☑ passed |",
+        "## Agenda",
+        "Review **timing** with [the group](/browse/FHIR-60100).",
+        "- Confirm scope\n- Record motion",
+        "| Quarter | Role |\n| --- | --- |\n| Q1 | Scribe |\n|  | Chair |",
       ].join("\n\n"),
     );
     await a.reload();

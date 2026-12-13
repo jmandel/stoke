@@ -11,6 +11,7 @@ import {
   CalendarDays,
   FileText,
   FilePlus2,
+  Paperclip,
   ImagePlus,
   Info,
   Link2,
@@ -39,6 +40,7 @@ import { SYS_ISSUE_KEY, statusLabel, taskToIssue, type Issue } from "../../src/m
 import { SavedQueries } from "./SavedQueries";
 import { LiveTable } from "./Document";
 import { read, write } from "../api";
+import { Attachments } from "../Attachments";
 import { Overlay } from "./Overlay";
 import type { Slot } from "./Canvas";
 
@@ -53,6 +55,7 @@ const catalog: [Slot, string, LucideIcon][] = [
   ["creation", "Template link", FilePlus2],
   ["link", "Web link", Link2],
   ["image", "Image", ImagePlus],
+  ["file", "Attachment", Paperclip],
   ["mention", "Mention", AtSign],
   ["date", "Date", CalendarDays],
   ["include", "Live section", SquareStack],
@@ -303,6 +306,19 @@ export function Insert({
                 </button>
               ))}
           </div>
+        </>
+      ) : slot === "file" ? (
+        <>
+          <p className="muted">Files attach immediately. Insert a link to include one in the draft.</p>
+          <Attachments subject={"Composition/" + page.id} insert={(name, url) => {
+            const caption = point.selected.trim() || name;
+            if (!point.apply("[" + label(caption) + "](" + url + ")")) {
+              fail("The selected text changed. Close this dialog and choose the insertion point again.");
+              return;
+            }
+            close();
+          }}/>
+          {problem && <p role="alert">{problem}</p>}
         </>
       ) : (
         <form onSubmit={send}>
