@@ -237,9 +237,16 @@ export function docService(d: Deps) {
         // The same history (a reconnect): take what the joiner has that the session lacks, and
         // pass it on; answer with what the joiner lacks.
         const before = Y.encodeStateVector(s.ydoc);
-        apply(s, m.update!);
-        const news = Y.diffUpdate(m.update!, before);
-        if (news.length > 2) { fanOut("update", { update: news }); contributed(); } // 2 bytes: an empty update
+        // A reconnect carries the whole local copy. Charge only the missing
+        // changes, otherwise repeated joins exhaust the shared state budget.
+        let news: Uint8Array;
+        try { news = Y.diffUpdate(m.update!, before); }
+        catch { throw new DocError(422, "update is not a Yjs update"); }
+        if (news.length > 2) { // 2 bytes: an empty update
+          apply(s, news);
+          fanOut("update", { update: news });
+          contributed();
+        }
         editor();
         out.push({ name: "fresh", valueBoolean: false });
       } else {

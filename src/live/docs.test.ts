@@ -83,6 +83,19 @@ describe("doc sessions on the proxy", () => {
     aw.destroy();
   });
 
+  test("rejoining with an unchanged draft does not exhaust the shared state budget", async () => {
+    const s = docService({ publish: () => {}, facts: { cached: async () => undefined } as any, mayWrite: async () => undefined });
+    s.stop();
+    const update = seedDoc("T", "x".repeat(300000), "lin-aaaaaaaa");
+    const state = Y.encodeStateVectorFromUpdate(update);
+    for (let i = 0; i < 24; i++) {
+      const join = msg("join", { doc: `Composition/p${i}-draft`, update, state });
+      for (let k = 0; k < 6; k++)
+        await s.process(join, { practitioner: "ann" });
+    }
+    expect(s.count()).toBe(24);
+  });
+
   test("all docs' state together is capped, not just each doc's", async () => {
     // Each doc stays under its own 2 MB cap; together they would pass MAX_TOTAL_STATE.
     const s = docService({ publish: () => {}, facts: { cached: async () => undefined } as any, mayWrite: async () => undefined });
