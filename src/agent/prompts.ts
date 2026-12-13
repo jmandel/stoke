@@ -1,3 +1,4 @@
+import {issueKeyPattern, mentionSearch} from "../wiki/issueMentions";
 import {pageUrl} from "../wiki/urls";
 import {rosterGuide} from "../wiki/membership";
 import {quarterGuide,schedulePrefix} from "../wiki/quarters";
@@ -337,6 +338,7 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
       ...(tr ? [`Its tracker: ${f}/Basic/${tr.id}; its workflow (states, transitions and their forms): ${f}/Basic/${tr.workflow}; workflows guide: ${sectionUrl(c.origin, "workflows")}`] : []),
       `On the site: ${c.origin}/browse/${x.key}`,
       `For analytics, download the issues and transitions Parquet files listed in ${c.origin}/analytics/catalog.json. Filter issues.id = '${t.id}' and transitions.issue = 'Task/${t.id}'. Activity history uses target = 'Task/${t.id}'. See ${sectionUrl(c.origin, "analytics")}.`,
+      ...(issueKeyPattern.test(x.key) ? [`Published page mentions: GET ${f}/${mentionSearch(x.key)}. Follow next links. Verify the exact key in text.div and cite Composition/<id>/_history/<version>. Page text is evidence of a mention, not proof of a vote. Check QuestionnaireResponse?subject=Task/${t.id} for workflow actions.`] : []),
       `Same issue by key: ${f}/Task?identifier=${SYS_ISSUE_KEY}|${x.key}`,
     ],
     requests: [

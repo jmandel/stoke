@@ -1,3 +1,4 @@
+import {issueKeyPattern} from "../../src/wiki/issueMentions";
 import {AnalyticsReport} from "../Analytics";
 import {pageUrl} from "../../src/wiki/urls";
 import {isLegacyWiki} from "../../src/port/legacyWiki";
@@ -318,6 +319,30 @@ export const Document = React.memo(function Document({
   const keys = useMemo(() => new Set(trackers.map((t) => t.key)), [trackers]);
   const links = useLinks(page);
   const article = useRef<HTMLDivElement>(null);
+  // An issue citation opens this exact publication. Ignore live tables and
+  // included pages, whose current content may differ from the cited text.
+  const jumped = useRef(false);
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const key = params.get("mention");
+    const occurrence = Number(params.get("occurrence")) || 1;
+    if (!key || !issueKeyPattern.test(key)) return;
+    const root = article.current!;
+    const highlight = () => {
+      let n = 0;
+      for (const link of root.querySelectorAll<HTMLAnchorElement>('a[href$="/browse/'+key+'"]')) {
+        if (link.closest(".folio-inclusion,.folio-scroll") || link.closest(".folio-article") !== root) continue;
+        link.classList.add("folio-cited-issue");
+        if (++n===occurrence && !jumped.current) {
+          jumped.current = true;
+          link.scrollIntoView({block:"center",inline:"nearest"});
+        }
+      }
+    };
+    highlight();
+    root.addEventListener("folio-sections",highlight);
+    return () => root.removeEventListener("folio-sections",highlight);
+  }, [text, tree, stored, person, keys, links, editable]);
   // Loading people and stored actions can replace a prose block with CellProse.
   // Reconnect table references without repeating initial heading navigation.
   useEffect(() => {

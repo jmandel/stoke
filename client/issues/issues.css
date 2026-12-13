@@ -477,3 +477,17 @@
  .iq-flow :is(.button,.iq-moves button){min-height:40px}
  .iq-head-actions .agent-launch{box-shadow:none;border:0;background:transparent}
 }
+
+.iq-notes{container-type:inline-size}
+.iq-notes .iq-note-tabs{flex-wrap:nowrap}
+.iq-mention{display:block;border-top:1px solid var(--line);padding:11px 0}
+.iq-mention span{font-weight:600}
+.iq-mention small{display:block;color:var(--muted);font-size:12px}
+.iq-mention p{margin:3px 0 0;color:var(--ink);font-size:13px;line-height:1.55}
+.iq-mention:hover{text-decoration:none}
+.iq-mention:hover span{text-decoration:underline}
+.iq-mention mark{background:var(--soft);color:var(--accent);font-weight:600}
+@container (max-width:380px){
+  .iq-note-tabs .button{padding-inline:8px;min-height:40px}
+  .iq-note-tabs .button svg{display:none}
+}

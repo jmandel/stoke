@@ -1,3 +1,5 @@
+import {IssuePages} from "./IssuePages";
+import {issueKeyPattern} from "../../src/wiki/issueMentions";
 import {useViewCount} from "../useViewCount";
 import {pageUrl} from "../../src/wiki/urls";
 import {isLegacyWiki} from "../../src/port/legacyWiki";
@@ -530,7 +532,9 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
             {fields.map((f) => (
               <div key={f.key} className="iq-dl">
                 <dt>{f.name}</dt>
-                <dd>{f.type === "markdown" ? <Markdown text={i.fields[f.key].join("\n")} /> : i.fields[f.key].map(value=>isLegacyWiki(value) ? value+" (defunct wiki)" : value).join(", ")}</dd>
+                <dd>{f.type === "markdown" ? <Markdown text={i.fields[f.key].join("\n")} /> : ["specification","relatedartifacts"].includes(f.key) ?
+                  i.fields[f.key].map((value,n)=><div key={n}><Link title={"Find issues for "+value} to={viewPath("tracker = "+tr.key+" AND "+f.key+" = "+JSON.stringify(value)+" ORDER BY updated DESC",["key","summary","status","resolution","updated"])}>{value}</Link></div>)
+                  : i.fields[f.key].map(value=>isLegacyWiki(value) ? value+" (defunct wiki)" : value).join(", ")}</dd>
               </div>
             ))}
           </dl>
@@ -644,7 +648,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
                   )}
                 </details>
               )}
-              <Discussion issue={i} />
+              <Discussion key={i.id} issue={i} />
             </>
           )}
         </div>
@@ -943,7 +947,8 @@ function PersonInput({ value, set }: { value: string; set: (x: string) => void }
 
 function Discussion({ issue: i }: { issue: Issue }) {
   const d = useDirectory();
-  const [history, set] = useState(false);
+  const [tab, setTab] = useState<"discussion"|"history"|"pages">("discussion");
+  const history = tab === "history";
   const target = "Task/" + i.id;
   const [search, filter] = useState("");
   const { data: records, error: historyError } = useData(history ? target + "-records" : "", async (s) => {
@@ -961,17 +966,21 @@ function Discussion({ issue: i }: { issue: Issue }) {
   );
   return (
     <div className="iq-notes">
-      <div className="iq-line">
-        <button className="button quiet" aria-pressed={!history} onClick={() => set(false)}>
+      <div className="iq-line iq-note-tabs">
+        <button className="button quiet" aria-pressed={tab==="discussion"} onClick={() => setTab("discussion")}>
           <MessageSquare />
           Discussion
         </button>
-        <button className="button quiet" aria-pressed={history} onClick={() => set(true)}>
+        <button className="button quiet" aria-pressed={history} onClick={() => setTab("history")}>
           <History />
           History
         </button>
+        {issueKeyPattern.test(i.key) && <button className="button quiet" aria-pressed={tab==="pages"} onClick={()=>setTab("pages")} title="Published pages mentioning this issue">
+          <FileText/>Pages
+        </button>}
       </div>
-      <div hidden={history}><IssueComments key={target} issue={i} visible={!history} /></div>
+      <div hidden={tab!=="discussion"}><IssueComments key={target} issue={i} visible={tab==="discussion"} /></div>
+      {tab==="pages" && <IssuePages key={i.id} issueKey={i.key}/>}
       {error && <p role="alert">{error}</p>}
       {history && (
         <input
