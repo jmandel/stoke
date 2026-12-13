@@ -1933,7 +1933,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       } catch (e) {
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         console.error("workflow operation refused after an error:", (e as Error)?.message);
-        if (upstreamDown(e)) { const r = refuse(503, "transient", "The FHIR server did not answer; nothing was saved; try again in a few seconds"); r.headers.set("retry-after", "2"); return r; }
+        if (upstreamDown(e)) { const r = refuse(503, "transient", "Could not confirm the save. Check the issue history or retry creation with the same requestId."); r.headers.set("retry-after", "2"); return r; }
         return refuse(500, "exception", "The operation could not be checked, so it was refused; nothing was saved");
       }
     }

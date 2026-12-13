@@ -13,13 +13,14 @@ import {
   appliesToType, createTransitions, supportsState, CS_ISSUE_TYPE, CS_KIND, CS_STATE, CS_TRANSITION, EXT, ROLES, SYS_FIELD_SET_KEY, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY, basicToFieldSet, basicToTracker, basicToWorkflow, groupToSpace,
   fieldSystem, issueToTask, joinTracker, stateOf, taskSpaceId, taskToIssue, taskTrackerId, type FieldSet, type Issue, type Tracker, type Transition, type Workflow,
 } from "../model";
+import { createReceipt } from "./createReceipt";
 import { previousNote } from "./context";
 import { changedReview, hasReviewData, readReviewRequest, reviewIdentifier, reviewInputs, type ReviewRound } from "./review";
 import { EXT_FORM, responseFrom, buildItems, canonicalOf, populateState, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { CAT_EXT_GROUP } from "../connectathon/model";
 import { applyTransition, normalizedItems, transitionSummary, allowedFrom, definitionItems } from "./engine";
 
-export interface WfPrincipal { practitioner?: string; method?: string; agent?: { label: string }; time?: string }
+export interface WfPrincipal { practitioner?: string; method?: string; agent?: { label: string; device?: string }; time?: string }
 export interface WfDeps {
   read(path: string): Promise<any>;
   readCached(path: string): Promise<any>;
@@ -219,8 +220,23 @@ export function workflowServer(d: WfDeps) {
   async function create(body: any, p: WfPrincipal): Promise<Response> {
     if (["reviewRound", "reviewScope", "reviewGroup", "reviewQuestion"].some(k => param(body,k) || body?.[k] !== undefined))
       return createReviews(body,p);
-    const writes = await prepareCreate(body,p);
-    return writes instanceof Response ? writes : d.send(writes,p,true);
+    const receipt = createReceipt(d, p, name => arg(body, name));
+    const prior = await receipt?.replay();
+    if (prior) return prior;
+    const writes = await prepareCreate(body, p, undefined, receipt);
+    if (writes instanceof Response) return writes;
+    if (!receipt) return d.send(writes, p, true);
+    try {
+      const result = await d.send(writes, p, true);
+      if (!result.ok) return (await receipt.replay()) ?? result;
+      return result;
+    } catch (e) {
+      // Another submit may have won during validation or HAPI may have committed
+      // and lost its response. Only the matching receipt confirms success.
+      const committed = await receipt.replay();
+      if (committed) return committed;
+      throw e;
+    }
   }
 
   // One request per selected Group. Use the normal Create Questionnaire,
@@ -258,7 +274,7 @@ export function workflowServer(d: WfDeps) {
     }
     return d.send(writes,p,false);
   }
-  async function prepareCreate(body: any, p: WfPrincipal, review?:{tr:Tracker;space:any;q:Questionnaire}) {
+  async function prepareCreate(body: any, p: WfPrincipal, review?:{tr:Tracker;space:any;q:Questionnaire}, receipt?:ReturnType<typeof createReceipt>) {
     const who = p.practitioner;
     if (!who) throw d.deny(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before creating an issue", "login");
     // The importer may give the key and id a mirrored issue has elsewhere; nobody else.
@@ -274,7 +290,7 @@ export function workflowServer(d: WfDeps) {
     // The importer may give the key and id a mirrored issue has elsewhere.
     const key: string | undefined = arg(body, "key"), id: string | undefined = arg(body, "id");
     if ((key || id) && p.method !== "import") throw d.deny(403, "Only the importer gives a new issue its key or id; everyone else gets the next key of the tracker");
-    const recordId = importerRecordId(body, p);
+    const recordId = importerRecordId(body, p) ?? receipt?.id;
     const draftTask = arg(body, "issue");
     if (draftTask && draftTask.resourceType !== "Task") throw d.deny(400, "issue (the parts of the new issue its form does not fill) is a Task", "invalid");
     if (!review && hasReviewData(draftTask)) throw d.deny(422, "Use a review request to set the roster and submitted scope", "invalid");
@@ -300,10 +316,13 @@ export function workflowServer(d: WfDeps) {
     const taskUrl = `urn:uuid:${crypto.randomUUID()}`, qrUrl = recordId ? `QuestionnaireResponse/${recordId}` : `urn:uuid:${crypto.randomUUID()}`;
     const name = await d.practitionerName(who);
     const rec = record(q, r.state, ctx, t, tr, undefined, id ? `Task/${id}` : taskUrl, who, now, recordId);
+    if (receipt) rec.identifier = receipt.identifier;
     return [
       id ? { method: "PUT", type: "Task", id, resource: { ...task, id }, transition: activity(t, transitionSummary(tr, t, r, name), qrUrl, p.time), creating: true, importKey: key }
         : { method: "POST", type: "Task", resource: task, fullUrl: taskUrl, transition: activity(t, transitionSummary(tr, t, r, name), qrUrl, p.time), creating: true, importKey: key },
-      recordWrite(rec, qrUrl, recordId),
+      // HAPI accepts a version-zero PUT only for a new logical id. A race
+      // rolls back the whole transaction including the tracker counter.
+      { ...recordWrite(rec, qrUrl, recordId), ...(receipt ? { ifMatch: 'W/"0"' } : {}) },
     ];
   }
   /** The importer may give a transition's record its own id (recordId), so a replay and a bulk import write the same resources. */

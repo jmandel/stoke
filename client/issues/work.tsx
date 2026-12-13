@@ -116,6 +116,7 @@ function WorkflowForm({
   stage?: (qr: QuestionnaireResponse) => void;
 }) {
   const me = useWorkspace((s) => s.me);
+  const [requestId] = useState(() => crypto.randomUUID());
   const path =
     issue && move
       ? "Task/" + issue.id + "/$populate?transition=" + encodeURIComponent(move.code)
@@ -247,6 +248,7 @@ function WorkflowForm({
                   "POST",
                   "Task/$create",
                   params([
+                    { name: "requestId", valueString: requestId },
                     { name: "tracker", valueString: tracker.key },
                     { name: "space", valueString: space.key },
                     ...(creation
