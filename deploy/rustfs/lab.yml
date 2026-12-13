@@ -1,0 +1,23 @@
+# Disposable local test only. Use a separate Compose project and fresh database.
+services:
+  rustfs:
+    image: rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    environment:
+      RUSTFS_ACCESS_KEY: ${LAB_KEY:?}
+      RUSTFS_SECRET_KEY: ${LAB_SECRET:?}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_CONSOLE_ENABLE: "false"
+    volumes: ["rust-data:/data"]
+    ports: ["127.0.0.1:18272:9000"]
+  hapi:
+    depends_on: [db, rustfs]
+    ports: !override ["127.0.0.1:18273:8080"]
+    volumes: ["${LAB_CLASSES:?}:/app/extra-classes:ro"]
+    environment:
+      LAB_KEY: ${LAB_KEY:?}
+      LAB_SECRET: ${LAB_SECRET:?}
+      hapi.fhir.custom-bean-packages: stoke.objects
+      hapi.fhir.binary_storage_enabled: "true"
+      hapi.fhir.binary_storage_minimum_binary_size: "1"
+volumes:
+  rust-data:
