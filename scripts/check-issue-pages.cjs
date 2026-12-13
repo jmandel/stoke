@@ -30,6 +30,12 @@ const origin=process.env.STOKE_ORIGIN || "http://127.0.0.1:8798";
    await field.click();
    await p.waitForURL(/issues\?q=.*relatedartifacts/);
    await p.locator('.iq-desk a[href*="FHIR-52350"]').first().waitFor();
+   // Parallel calls on the same day. Every result needs its own evidence.
+   await p.goto(origin+"/browse/FHIR-58496");
+   await tabs.getByRole("button",{name:"Pages",exact:true}).click();
+   await p.locator(".iq-mention").first().waitFor();
+   for (const link of await p.locator(".iq-mentions a").all())
+     assert.equal(await link.locator("mark").innerText(),"FHIR-58496");
    assert.deepEqual(errors,[]);
    console.log(width,"Issue → published passage → issue → artifact query");
    await p.close();

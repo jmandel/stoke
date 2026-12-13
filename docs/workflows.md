@@ -2,6 +2,10 @@
 
 A tracker references a workflow and a field set. The workflow determines which actions are possible. A Questionnaire describes the input for each action. Inspect the active workflow and current issue before offering an action. The [architecture guide](workspace-architecture.md#follow-a-disposition-from-form-to-commit) traces one decision through the server.
 
+## Trace a decision
+
+Open **History** on the issue to check who recorded a decision and which transition ran. Open **Pages** to read the surrounding discussion. Stoke searches current published page narratives in HAPI, checks for the exact issue key in text or a link, and opens the cited page version. A page can list an issue on its agenda without recording a decision. A discussion that omitted the key will be absent from these results.
+
 ## The model
 
 Three shared definitions, all `Basic` resources, and the issue itself:
