@@ -6,6 +6,7 @@ const [manifest, snapshot, archive] = process.argv.slice(2);
 const pages = JSON.parse(readFileSync(manifest, "utf8"));
 const original = new DatabaseSync(snapshot, { readOnly: true });
 const history = new DatabaseSync(archive, { readOnly: true });
+history.exec("PRAGMA busy_timeout=15000");
 const page = original.prepare("SELECT version_number,version_when,space_key FROM pages WHERE id=? AND is_deleted=0");
 const revisions = history.prepare("SELECT version,status,data FROM revisions WHERE page=? ORDER BY version DESC");
 const rows = [];

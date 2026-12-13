@@ -8,6 +8,7 @@ process.umask(0o077);
 const [manifest, output] = process.argv.slice(2);
 const pages = JSON.parse(readFileSync(manifest, "utf8"));
 const db = new DatabaseSync(output);
+db.exec("PRAGMA busy_timeout=15000; PRAGMA journal_mode=WAL");
 db.exec(
   "CREATE TABLE IF NOT EXISTS revisions(page INTEGER,version INTEGER,status INTEGER,data BLOB, PRIMARY KEY(page,version)) WITHOUT ROWID"
 );
