@@ -2,7 +2,8 @@ import { useState } from "react";
 import { spaceOf, type Questionnaire } from "../../src/forms/model";
 import { scheduleCode, type Session, sessionsOf, schedule, quarterBlock } from "../../src/wiki/quarters";
 import { all, write } from "../api";
-import { useData } from "../useData";
+import { useData, useSnapshot } from "../useData";
+import { choicesFrom, patternQuery, unselectedFields, weekdays } from "../../src/wiki/quarterPattern";
 
 export const rolls = (signal: AbortSignal) =>
   all<Questionnaire>(
@@ -33,6 +34,12 @@ export function QuarterInsert({
   created?: Questionnaire;
 }) {
   const { data, error } = useData("rolls", rolls);
+  const patterns = useSnapshot("quarter-layouts/" + space, async (signal) =>
+    choicesFrom(await all<Questionnaire>(patternQuery, signal), space),
+  );
+  const [layout, seed] = useState("");
+  const pattern = patterns.data?.find((p) => p.page === layout);
+  const [zero, includeZero] = useState(false);
   const [pick, setPick] = useState(prior?.form ?? "");
   const [start, setStart] = useState("");
   const [skip, omit] = useState(new Set<string>());
@@ -41,15 +48,32 @@ export function QuarterInsert({
   const options = (data ?? []).filter((q) => spaceOf(q) === space);
   const selected = created ?? options.find((q) => q.id === pick);
   if (error) return <p role="alert">{error}</p>;
-  if (!data) return <p>Loading group schedules…</p>;
+  if (!data || (!patterns.data && !patterns.error)) return <p>Loading group schedules…</p>;
+  function applyLayout(page: string) {
+    const source = patterns.data?.find((p) => p.page === page);
+    seed(page);
+    setDays(source?.days ?? 5);
+    perDay(source ? Math.max(1, source.max) : 4);
+    includeZero(source?.zero ?? false);
+    omit(source ? unselectedFields(source) : new Set());
+  }
+  const dates = daysFrom(start, days);
+  const mismatch = !!(pattern && dates.length && new Date(dates[0]).getUTCDay() !== pattern.first);
+  const cells = Array.from({ length: days }, (_, d) => {
+    const date = dates[d];
+    const heading = date && !mismatch ? dayLabel(date) : pattern ? weekdays[(pattern.first + d) % 7] : "";
+    const fields = Array.from({ length: count + Number(zero) }, (_, index) => {
+      const quarter = index + Number(!zero);
+      const key = d + "-q" + quarter;
+      return { key, quarter, id: date + "-q" + quarter, title: heading + " · Q" + quarter, chosen: !skip.has(key) };
+    });
+    return { heading, fields };
+  });
   const sessions: Session[] = selected
     ? sessionsOf(selected)
-    : daysFrom(start, days).flatMap((day) =>
-        Array.from({ length: count }, (_, i) => ({
-          id: day + "-q" + (i + 1),
-          title: dayLabel(day) + " · Q" + (i + 1),
-        })),
-      );
+    : dates.length && !mismatch
+      ? cells.flatMap((row) => row.fields.filter((f) => f.chosen))
+      : [];
   return (
     <>
       {!created && (
@@ -71,10 +95,47 @@ export function QuarterInsert({
             Meeting name
             <input className="input" name="meeting" required placeholder="Working group meeting" />
           </label>
+          {!!patterns.data?.length && (
+            <label>
+              Quarter layout
+              <select
+                className="input"
+                aria-label="Quarter layout"
+                value={layout}
+                onChange={(e) => applyLayout(e.target.value)}
+              >
+                <option value="">Custom</option>
+                {patterns.data.map((p) => (
+                  <option key={p.page} value={p.page}>
+                    {weekdays[p.first].slice(0, 3)}
+                    {p.days > 1 ? "–" + weekdays[(p.first + p.days - 1) % 7].slice(0, 3) : ""} · {p.slots.length}{" "}
+                    options · {p.sources} {p.sources === 1 ? "form" : "forms"}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {patterns.error && <small>Imported layouts unavailable. You can still choose the quarters manually.</small>}
+          {pattern && (
+            <p className="muted">
+              Based on{" "}
+              <a target="_blank" rel="noopener" href={"/pages/cf-" + pattern.page}>
+                imported attendance options
+              </a>
+              . Check which sessions will actually meet.
+            </p>
+          )}
           <div className="wgm-line">
             <label>
-              First day
-              <input type="date" className="input" required value={start} onChange={(e) => setStart(e.target.value)} />
+              First day{pattern ? " · " + weekdays[pattern.first] : ""}
+              <input
+                type="date"
+                className="input"
+                required
+                value={start}
+                aria-invalid={mismatch}
+                onChange={(e) => setStart(e.target.value)}
+              />
             </label>
             <label>
               Days
@@ -85,46 +146,53 @@ export function QuarterInsert({
               </select>
             </label>
             <label>
-              Quarters per day
+              Last quarter
               <select className="input" value={count} onChange={(e) => perDay(+e.target.value)}>
                 {[1, 2, 3, 4, 5].map((n) => (
-                  <option key={n}>{n}</option>
+                  <option key={n} value={n}>
+                    Q{n}
+                  </option>
                 ))}
               </select>
             </label>
+            <label>
+              <input type="checkbox" checked={zero} onChange={(e) => includeZero(e.target.checked)} /> Include Q0
+            </label>
           </div>
-          {start && (
+          {mismatch && pattern && (
+            <p role="alert">Choose a {weekdays[pattern.first]} to match the imported weekdays, or select Custom.</p>
+          )}
+          {(dates.length > 0 || pattern) && (
             <fieldset className="wgm-days">
               <legend>Sessions this group will hold</legend>
-              {daysFrom(start, days).map((day) => (
-                <div className="wgm-line" key={day}>
-                  <strong>{dayLabel(day)}</strong>
-                  {sessions
-                    .filter((s) => s.id.startsWith(day))
-                    .map((s) => (
+              {cells.map(({ heading, fields }, d) => (
+                <div key={d} className="wgm-options">
+                  <strong>{heading}</strong>
+                  <div className="wgm-line">
+                    {fields.map(({ key, title, quarter, chosen }) => (
                       <button
-                        key={s.id}
+                        key={key}
                         type="button"
-                        aria-label={s.title}
-                        aria-pressed={!skip.has(s.id)}
+                        aria-label={title}
+                        aria-pressed={chosen}
                         onClick={() => {
                           const next = new Set(skip);
-                          if (!next.delete(s.id)) next.add(s.id);
+                          if (!next.delete(key)) next.add(key);
                           omit(next);
                         }}
                       >
-                        Q{s.id.slice(12)}
+                        Q{quarter}
                       </button>
                     ))}
+                  </div>
                 </div>
               ))}
+              {mismatch && <input type="hidden" name="weekdayMismatch" value={weekdays[pattern!.first]} />}
             </fieldset>
           )}
-          {sessions
-            .filter((s) => !skip.has(s.id))
-            .map((s) => (
-              <input key={s.id} type="hidden" name="session" value={s.id} />
-            ))}
+          {sessions.map((s) => (
+            <input key={s.id} type="hidden" name="session" value={s.id} />
+          ))}
           <small>
             Creating a schedule makes it available immediately to other pages in this group. Attendance is live,
             including after publication.
@@ -135,13 +203,11 @@ export function QuarterInsert({
         Show on this page
         <select key={selected?.id ?? "new"} name="focus" className="input" defaultValue={prior?.session ?? ""}>
           <option value="">Whole meeting</option>
-          {sessions
-            .filter((s) => selected || !skip.has(s.id))
-            .map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.title}
-              </option>
-            ))}
+          {sessions.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.title}
+            </option>
+          ))}
         </select>
       </label>
     </>
@@ -155,6 +221,7 @@ export async function insertRoll(
 ) {
   let id = created?.id || String(data.get("schedule") || "");
   if (!id) {
+    if (data.has("weekdayMismatch")) throw Error("Choose a " + data.get("weekdayMismatch") + " for the first day.");
     const sessions = data
       .getAll("session")
       .map(String)

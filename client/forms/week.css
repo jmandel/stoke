@@ -185,3 +185,44 @@
 .wgm-whole td[data-mark="partial"] {
   background: var(--soft);
 }
+
+.wgm-options {
+  display: grid;
+  grid-template-columns: minmax(92px, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+.wgm-options strong {
+  font-size: 13px;
+}
+.wgm-options > .wgm-line {
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+.wgm-options > .wgm-line > button[aria-pressed] {
+  padding: 0;
+  min-height: 39px;
+  width: 42px;
+}
+@media (max-width: 520px) {
+  .wgm-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wgm-options > .wgm-line > button[aria-pressed] {
+    flex: 1 1 36px;
+    min-width: 0;
+    font-size: 13px;
+  }
+  .wgm-days {
+    padding-inline: 7px;
+  }
+}
+@media (max-width: 520px) {
+  .folio-pop:has(.wgm-days),
+  .folio-pop:has([name="schedule"]) {
+    margin-top: 1dvh;
+    padding: 12px;
+    width: 98vw;
+    max-height: 96dvh;
+  }
+}
