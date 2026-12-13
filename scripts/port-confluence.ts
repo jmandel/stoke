@@ -33,6 +33,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, resolve } from "path";
 import { EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY, TRACKERS_QUERY, joinTrackers, shortcutExt } from "../src/model";
 import { jqlColumns, translateJql } from "../src/port/jql";
+import { canonicalContent as canon, sameImportedContent } from "../src/port/confluenceRefresh";
 import { eventPageOf, withWikiPlacement, importSourceExt, importSourceOf, CAT_EXT_GROUP } from "../src/connectathon/model";
 import { embedsOf, splitAsides, MAX_EMBEDS } from "../src/blocks/model";
 import { Database } from "bun:sqlite";
@@ -496,8 +497,6 @@ function clean(v: any): any {
   if (v && typeof v === "object") { const o: any = {}; for (const [k, x] of Object.entries(v)) { const w = clean(x); if (w !== undefined) o[k] = w; } return Object.keys(o).length ? o : undefined; }
   return v === "" || v === null ? undefined : v;
 }
-const canon = (v: any): any => (Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).filter((k) => k !== "meta" && k !== "text").sort().map((k) => [k, canon(v[k])])) : v);
-const same = (a: any, b: any) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 /**
  * Published in Stoke since the port: its attester is someone other than the importer, at a time other
  * than the source's last edit (a ported page's attester is its last editor at that time; earlier ports
@@ -585,9 +584,7 @@ async function plan(rs: any[]) {
         if (!r.extension.some((e: any) => e.url === EXT.spaceShortcut)) r.extension.push(...(cur.extension || []).filter((e: any) => e.url === EXT.spaceShortcut));
         if (cur.member?.length) r.member = cur.member;
       }
-      // Questionnaire.item.text is authored content. The generic comparator skips narrative text.
-      const labels=(q:any)=>JSON.stringify(q.item?.map((i:any)=>i.text));
-      if (cur && same(cur, r) && (r.resourceType !== "Questionnaire" || labels(cur) === labels(r))) { t.unchanged++; continue; }
+      if (cur && sameImportedContent(cur, r)) { t.unchanged++; continue; }
       if (cur) t.updated++; else t.created++;
       out.push({ r, snapshot:converted?.response, activity: cur ? "UPDATE" : "CREATE", ifMatch: cur ? `W/"${cur.meta.versionId}"` : undefined });
     }
