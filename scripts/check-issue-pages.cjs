@@ -40,6 +40,19 @@ const origin=process.env.STOKE_ORIGIN || "http://127.0.0.1:8798";
    await field.click();
    await p.waitForURL(/issues\?q=.*relatedartifacts/);
    await p.locator('.iq-desk a[href*="FHIR-52350"]').first().waitFor();
+   const list=p.url();
+   const row=p.locator('.iq-desk [data-key="FHIR-52350"]');
+   await row.locator('a[href="/browse/FHIR-52350"]').first().click();
+   const preview=p.locator(".iq-preview");
+   await preview.getByRole("heading",{name:"Links",exact:true}).scrollIntoViewIfNeeded();
+   await a.locator("a").click();
+   await p.waitForURL(/version=\d+&mention=FHIR-52350/);
+   await p.goBack();
+   await preview.getByRole("button",{name:"Back to results"}).click();
+   await p.waitForURL(list);
+   await row.waitFor();
+   await p.waitForFunction(()=>document.activeElement?.getAttribute("data-key")==="FHIR-52350");
+   assert(await row.evaluate(e=>e.getBoundingClientRect().bottom>0 && e.getBoundingClientRect().top<innerHeight));
    // Parallel calls on the same day. Every result needs its own evidence.
    await p.goto(origin+"/browse/FHIR-58496");
    assert.equal(await tabs.getByRole("button",{name:"Pages",exact:true}).count(),0);
@@ -47,7 +60,7 @@ const origin=process.env.STOKE_ORIGIN || "http://127.0.0.1:8798";
    for (const link of await p.locator(".iq-mention").all())
      assert.equal(await link.locator("mark").textContent(),"FHIR-58496");
    assert.deepEqual(errors,[]);
-   console.log(width,"Issue → published passage → issue → artifact query");
+   console.log(width,"Issue → published passage → issue → artifact query → minutes → focused result");
    await p.close();
   }
  } finally {await b.close()}
