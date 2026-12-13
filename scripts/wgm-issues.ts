@@ -25,7 +25,7 @@ export async function issueWork(
     !target ||
     base !== target ||
     attendees.some((a) => a.length < 1 || a.length > 23) ||
-    !(seconds > 0 && seconds <= 3600 && groups > 0 && groups <= 20 && Number.isInteger(groups))
+    !(seconds > 0 && seconds <= 5400 && groups > 0 && groups <= 20 && Number.isInteger(groups))
   )
     throw Error("Invalid WGM test setup");
   const reads = Math.max(1, Math.round((groups * seconds) / 36));
@@ -213,11 +213,7 @@ export async function issueWork(
         );
       }
     }
-    const decisionsAt = new Map<number, number>();
-    for (let i = 0; i < decisions; i++) {
-      const at = Math.floor((reads * (i + 0.5)) / decisions);
-      decisionsAt.set(at, i);
-    }
+    const decisionsAt = decisionSlots(reads, decisions, groups);
     await ready();
     const t = now();
     // Independent room clocks. Keep the arrival rate even during slow decisions.
@@ -242,4 +238,21 @@ export async function issueWork(
       }),
     );
   }
+}
+
+// A fixed global stride of 10 in 20 rooms gives every vote to just two
+// groups. Distribute decisions across room clocks and stagger their phases.
+export function decisionSlots(reads: number, decisions: number, groups: number) {
+  const slots = new Map<number, number>();
+  for (let i = 0; i < decisions; i++) {
+    const room = i % groups;
+    const round = Math.floor(i / groups);
+    const count = Math.ceil((decisions - i % groups) / groups);
+    const length = Math.ceil((reads - room) / groups);
+    const phase = ((room % 10) + 0.5) / 10;
+    const at = room + groups * Math.floor((round + phase) * length / count);
+    if (at >= reads || slots.has(at)) throw Error("Invalid decision schedule");
+    slots.set(at, i);
+  }
+  return slots;
 }

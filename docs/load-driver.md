@@ -140,17 +140,20 @@ Close the main relay as above. Smoke checks three viewers in one room. Mixed ope
 
 ### Local rehearsal
 
-Use a disposable, seeded `stoke-rehearsal` with FHIR-I, FMG, FHIR and at least 351 triaged FHIR issues. Keep other writers off that copy for the run. Both commands **write synthetic data**. Run them separately.
+Use a disposable, seeded `stoke-rehearsal` with FHIR-I, FMG, FHIR and at least 351 triaged FHIR issues. Keep other writers off that copy for the run. These commands **write synthetic data**. Run them separately.
 
 ```sh
 scripts/load-wgm-local.sh pair
 scripts/load-wgm-local.sh community
 scripts/load-wgm-local.sh sustained
+scripts/load-wgm-local.sh quarter
 ```
 
-The wrapper checks the Docker binding of rehearsal HAPI on loopback port 8197, starts a fresh production build of the local proxy on 18880 and closes that proxy on exit. It leaves HAPI running. There is no URL argument. A lock excludes concurrent drivers, and the driver has a six-minute limit including setup and cleanup. It leaves clearly marked test accounts, issues, pages, drafts and workflow history on the disposable database. Allow a normal exit so the driver can close subscriptions and undo any temporary group membership. A forced stop may leave those changes in place.
+The wrapper checks the Docker binding of rehearsal HAPI on loopback port 8197, starts a fresh production build of the local proxy on 18880 and closes that proxy on exit. It leaves HAPI running. There is no URL argument. A lock excludes concurrent drivers, and the short runs have a six-minute limit including setup and cleanup. The quarter run has a 105-minute limit. It leaves clearly marked test accounts, issues, pages, drafts and workflow history on the disposable database. Allow a normal exit so the driver can close subscriptions and undo any temporary group membership. A forced stop may leave those changes in place.
 
 `pair` runs 45 tabs in two rooms over 36 seconds, including 45 issue views and one decision. `community` runs the 20-room profile below with browsing. `sustained` extends the same mix to three minutes on the local rehearsal. The driver reopens the just-cached issue through the same search for **each reader in the voting room** after the vote. It rejects stale versions or states. Those reads are reported as `afterVote`, separately from initial views. This checks cache invalidation on reread. The driver does not measure automatic refresh of open issue tabs.
+
+The local `quarter` profile runs for 90 minutes after fixture creation. It uses 450 distinct synthetic participants across 20 rooms. Each room follows 150 issues and decides 15 of them. The driver checks 300 workflow decisions and 3,000 agenda items across the rooms. Minute-by-minute progress includes process memory, edit deliveries and checkpoint counts. The clock starts once the issue fixtures and shared documents are ready. Each group edits its own document. All issue writes target synthetic FHIR Infrastructure issues.
 
 While the stage is running, use `node scripts/load-browser.cjs 3 --rehearsal` with playwright-core and Chromium installed. Each pair opens fresh 1366 and 390 pixel contexts with 60 ms emulated network latency. The probe opens the FHIR-I tree, navigates into a page and back, types a filter, checks the empty state and restores the tree. It excludes live streams and external requests. `dispatch` measures synchronous input processing and `keys` includes two animation frames. Neither measures when the filtered results arrive.
 

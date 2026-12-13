@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-[[ $# == 1 && ( $1 == pair || $1 == community || $1 == sustained ) ]] || { echo 'Expected pair, community or sustained' >&2; exit 2; }
+[[ $# == 1 && ( $1 == pair || $1 == community || $1 == sustained || $1 == quarter ) ]] || { echo 'Expected pair, community, sustained or quarter' >&2; exit 2; }
 export TMPDIR="$HOME/hobby/.agent-scratch/stoke-build/rehearsal"
 mkdir -p "$TMPDIR"
 exec 3>"$TMPDIR/wgm-local.lock"
@@ -27,5 +27,7 @@ for i in {1..80}; do
 done
 grep -qF "Stoke on :18880 -> $upstream " "$log"
 curl --noproxy '*' --max-time 5 -fsS "$proxy/ops/stats" -o /dev/null
+limit=360
+if [[ $1 == quarter ]]; then limit=6300; fi
 env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" STOKE_WGM_REHEARSAL="$pid" \
-  BUN_CONFIG_MAX_HTTP_REQUESTS=640 timeout 360s bun --no-env-file scripts/load-wgm.ts "$1"
+  BUN_CONFIG_MAX_HTTP_REQUESTS=640 timeout "${limit}s" bun --no-env-file scripts/load-wgm.ts "$1"

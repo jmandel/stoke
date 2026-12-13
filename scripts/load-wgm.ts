@@ -23,7 +23,8 @@ import { pageWork } from "./wgm-pages";
 import { issueWork } from "./wgm-issues";
 const [stage, ...extra] = process.argv.slice(2);
 const sustained = !!process.env.STOKE_WGM_REHEARSAL && stage === "sustained";
-const mode = sustained ? "community" : stage;
+const quarter = !!process.env.STOKE_WGM_REHEARSAL && stage === "quarter";
+const mode = sustained || quarter ? "community" : stage;
 if (process.env.STOKE_WGM_REHEARSAL && ["pair", "community"].includes(mode) && !extra.length) useRehearsalProxy();
 else if (
   !["stoke-load", "stoke-loadgen"].includes(hostname()) ||
@@ -33,7 +34,7 @@ else if (
   throw Error("Use smoke, session or community on the isolated load VMs");
 const full = mode !== "smoke",
   groups = mode === "pair" ? 2 : full ? 20 : 1,
-  seconds = sustained ? 180 : mode === "pair" ? 36 : full ? 72 : 12,
+  seconds = quarter ? 5400 : sustained ? 180 : mode === "pair" ? 36 : full ? 72 : 12,
   followers = full ? 20 : 2;
 const now = () => performance.now();
 const sent = new Map<string, number>(),
@@ -115,14 +116,15 @@ function tab(r: Room, who: string, leader: boolean) {
   return { who, open, type, renew, text, checkpoint };
 }
 async function run() {
-  const people = await accounts(groups * 3 + followers);
+  const people = await accounts(quarter ? groups * followers + Math.floor(groups * 2.5) : groups * 3 + followers);
+  let nextPerson = 0;
   const rooms = [];
   for (let i = 0; i < groups; i++) {
     const writers = 2 + (i % 2),
       owner = i * 3;
     const r = await draft(base, people[owner], i);
     const tabs = Array.from({ length: writers + followers }, (_, j) =>
-      tab(r, people[j < writers ? owner + j : groups * 3 + j - writers], j === 0),
+      tab(r, people[quarter ? nextPerson++ : j < writers ? owner + j : groups * 3 + j - writers], j === 0),
     );
     rooms.push({ r, writers, tabs });
   }
@@ -151,7 +153,7 @@ async function run() {
     throw e;
   });
   issues.catch(() => {});
-  await until(() => waiting, 30000);
+  await until(() => waiting, quarter ? 600000 : 30000);
   const start = now();
   release();
   async function pace(offset: number, interval: number, job: () => Promise<void>) {
@@ -175,6 +177,10 @@ async function run() {
         : [pace((i * 271 + j * 179) % 5000, 5000, t.renew)],
     ),
   ]);
+  if (quarter) work.push(pace(60000, 60000, async () => {
+    log({phase: "progress", elapsed: Math.round((now()-start)/1000), delivered: peer.length,
+      expected, checkpoints: save.length, rssMiB: Math.round(process.memoryUsage().rss / 1048576)});
+  }));
   // One in ten participants also uses a separate tab for page discovery.
   if (mode === "community")
     work.push(
