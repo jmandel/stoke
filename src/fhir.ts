@@ -34,14 +34,14 @@ export async function fhir<T = any>(method: string, path: string, body?: any, he
 export interface FhirResponse { ok: boolean; status: number; statusText: string; ms: number; bytes: number; headers: Record<string, string>; json: any }
 
 /** Like fhir(), but resolves with the status, timing and headers instead of throwing on errors. */
-export async function fhirRequest(method: string, path: string, body?: any, headers: Record<string, string> = {}, quiet = false): Promise<FhirResponse> {
+export async function fhirRequest(method: string, path: string, body?: any, headers: Record<string, string> = {}, quiet = false, signal?: AbortSignal): Promise<FhirResponse> {
   const entry: LogEntry = { id: ++seq, method, url: path, at: Date.now(), body };
   if (!quiet) { log.unshift(entry); if (log.length > 200) log.pop(); emit(); }
   const t0 = performance.now();
   // A search posted as a form (POST <Type>/_search): the parameters, not a resource.
   const form = body instanceof URLSearchParams;
   const r = await fetch(`${FHIR_BASE}/${path}`, {
-    method,
+    method, signal,
     headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": form ? "application/x-www-form-urlencoded" : "application/fhir+json" } : {}), ...(actingAs && method !== "GET" && !form ? { "x-stoke-acting-as": actingAs } : {}), ...headers },
     body: form ? body.toString() : body ? JSON.stringify(body) : undefined,
   });

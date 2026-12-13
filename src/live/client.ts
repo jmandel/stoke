@@ -330,6 +330,21 @@ function dropAll(who: string, preserveCursor = false) {
 }
 
 if (typeof window !== "undefined") {
+  // An open TCP stream can appear live long after a laptop switches networks.
+  // Reuse subscriptions and the replay cursor, but require a fresh handshake.
+  window.addEventListener("offline", () => {
+    if (!enabled || suspended || !conn) return;
+    disconnect();
+    setStatus("polling");
+    retry();
+  });
+  window.addEventListener("online", () => {
+    if (!enabled || suspended) return;
+    clearTimeout(retryTimer);
+    failures = 0;
+    disconnect();
+    schedule();
+  });
   window.addEventListener("pagehide", () => {
     suspended = true;
     dropAll(actingAs, true);

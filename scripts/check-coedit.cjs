@@ -2,6 +2,8 @@
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
+const reconnect = process.argv.includes("--reconnect");
+if (reconnect && !process.argv.includes("--rehearsal")) throw Error("Use --rehearsal with --reconnect");
 const origin = process.argv.includes("--rehearsal") ? "http://127.0.0.1:18879" : "http://127.0.0.1:8798",
   owner = "u-you";
 const id = "coedit-" + crypto.randomUUID();
@@ -106,6 +108,78 @@ async function type(p, key, text) {
     for (const p of [a, b]) await p.setViewportSize({ width: 1366, height: 850 });
     console.log("Circular editing avatars, labeled cursors and header actions visible on both peers");
     await a.getByText("Draft saved", { exact: true }).waitFor();
+    if (reconnect) {
+      // One browser context loses its real connection while both users type.
+      // Also fail the first join POST while keeping the new SSE connection up.
+      const errors = [];
+      for (const peer of [a, b]) peer.on("pageerror", (e) => errors.push(e.message));
+      await b.getByText("Draft saved", { exact: true }).waitFor();
+      // Deliver the next update normally, but hold its acknowledgement
+      // until after the rejoin and another keystroke. A late response to the
+      // old batch must never remove the next edit from the outgoing queue.
+      await b.evaluate(() => {
+        const send = window.fetch;
+        window.fetch = async (url, init) => {
+          if (
+            String(url).endsWith("/$process-message") &&
+            JSON.parse(init.body).entry[0].resource.eventCoding.code === "update"
+          ) {
+            window.fetch = send;
+            const response = await send(url, init);
+            await new Promise((release) => {
+              window.acknowledge = release;
+            });
+            return response;
+          }
+          return send(url, init);
+        };
+      });
+      await type(b, "Control+End", " Delivered");
+      await waitText(a, "Delivered");
+      await b.waitForFunction(() => typeof window.acknowledge === "function");
+      await b.context().setOffline(true);
+      await b.locator('[data-coedit="offline"]').waitFor({ timeout: 3000 });
+      await type(b, "Control+Home", "LocalNotes ");
+      await type(a, "Control+End", " PeerNotes");
+      await b.waitForFunction(() =>
+        Object.keys(localStorage).some(
+          (k) => k.startsWith("stoke.unsaved.") && localStorage[k].includes("LocalNotes")
+        )
+      );
+      assert(!(await canvas(a).innerText()).includes("LocalNotes"));
+      assert(!(await canvas(b).innerText()).includes("PeerNotes"));
+      assert(await b.getByRole("button", { name: "Review changes" }).isDisabled());
+      let attempts = 0;
+      await b.route("**/fhir/$process-message", async (route) => {
+        const code = route.request().postDataJSON()?.entry?.[0]?.resource?.eventCoding?.code;
+        if (code === "join" && ++attempts === 1) return route.abort("connectionreset");
+        return route.continue();
+      });
+      await b.context().setOffline(false);
+      await waitText(b, "PeerNotes");
+      await waitText(a, "LocalNotes");
+      assert(attempts >= 2, "Dropped join was not retried");
+      await type(b, "Control+End", " BackOnline");
+      await b.evaluate(() => window.acknowledge());
+      await waitText(a, "BackOnline");
+      await Promise.all(
+        [a, b].map((p) => p.getByText("Draft saved", { exact: true }).waitFor({ timeout: 25000 }))
+      );
+      const draft = await api(ref + "-draft");
+      const markdown = JSON.stringify(draft.section);
+      for (const label of ["Delivered", "LocalNotes", "PeerNotes", "BackOnline"]) {
+        assert(markdown.includes(label), "Missing draft edit: " + label);
+        for (const peer of [a, b]) assert.equal((await canvas(peer).innerText()).split(label).length, 2);
+      }
+      await b.waitForFunction(() => !Object.keys(localStorage).some((k) => k.startsWith("stoke.unsaved.")));
+      assert.deepEqual(errors, []);
+      console.log(
+        "Disconnected edits converged once after",
+        attempts,
+        "join attempts and survived a FHIR checkpoint."
+      );
+      return;
+    }
     await b.context().setOffline(true);
     await type(b, "Control+Home", "Offline addition ");
     await waitText(b, "Offline addition");

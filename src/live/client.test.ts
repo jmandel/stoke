@@ -121,3 +121,16 @@ test("throttled tab stays in polling mode, and a hidden tab cancels retry", asyn
   expect(writes("POST")).toHaveLength(1);
   expect(live.liveStatus()).toBe("off");
 });
+
+test("a browser network change resumes the same document subscriptions immediately", async () => {
+  stops.push(live.watchDoc("Composition/draft"));
+  await until(() => writes("GET").length === 1);
+  const id = live.liveDebug().doc;
+  tab.dispatchEvent(new Event("offline"));
+  expect(live.liveStatus()).toBe("polling");
+  tab.dispatchEvent(new Event("online"));
+  await until(() => writes("GET").length === 2);
+  expect(writes("POST")).toHaveLength(1);
+  expect(live.liveDebug().doc).toBe(id);
+  expect(writes("GET")[1].url).toBe(writes("GET")[0].url);
+});

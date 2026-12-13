@@ -252,7 +252,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
           <AgentButton target={pageTarget({ page: s.page, draft: s.base?.draft, space })} />
           <button
             className="button primary" aria-label="Review changes"
-            disabled={busy || !state.changed || !title.trim()}
+            disabled={busy || !state.online || !state.changed || !title.trim()}
             onClick={() => perform(async () => review(await s.review()))}
           >
             <FileCheck2 />
@@ -261,6 +261,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
         </div>
       </header>
       {state.error && <p role="alert">{state.error}</p>}
+      {state.storageFailed && <p role="alert">This browser could not keep a recovery copy. Keep the editor open until the draft saves or copy your work elsewhere.</p>}
       {state.restore && (
         <div className="folio-banner">
           Unsaved changes on this device · {new Date(state.restore.at).toLocaleString()}

@@ -80,6 +80,7 @@ export interface CoState {
   /** The Y.Doc was replaced (a different lineage): editors bind again. */
   generation: number;
   error?: string;
+  storageFailed?: boolean;
   /** Unsaved text from this editor that differs from the saved draft. */
   restore?: { at: number };
   /** Whether there is anything to publish (the text differs from the published page). */
@@ -118,6 +119,13 @@ export class CoSession {
   private tickTimer?: ReturnType<typeof setInterval>;
   private localAt = 0;
   private sendFailed = false;
+  private transport = 0;
+  private joinAttempts = 0;
+  private retryJoinAt = 0;
+  private retrySaveAt = 0;
+  // Last known *durable* body. The Yjs session may already include changes
+  // which a peer received but which have never reached a Composition.
+  private saved!: {title: string; text: string};
   private closed = false;
   /** The published page's title and text (normalized hash), to tell whether there is anything to publish. */
   private publishedHash = "";
@@ -150,22 +158,44 @@ export class CoSession {
   // ---------- start and stop ----------
   async start() {
     const [page, draft] = await Promise.all([getPage(this.pageId), getDraft(this.pageId)]);
+    if (this.closed) return;
     this.page = page;
     const from = draft ?? page;
     this.base = { ref: refOf(from), draft, page, title: from.title, text: toText(from) };
     this.setPage(page);
     this.baseHash = hashText(from.title, this.base.text!);
     this.makeDoc(seedDoc(from.title, this.base.text!, this.lineage));
-    this.synced = { title: from.title, text: this.base.text! };
+    this.saved = this.synced = { title: from.title, text: this.base.text! };
     this.offs.push(watchDoc(this.doc), watchObject(`Composition/${this.pageId}`));
     this.offs.push(onDocFrame((f) => this.onFrame(f)));
-    this.offs.push(onDocReady(() => { this.joined = false; this.join(); }));
+    this.offs.push(onDocReady(() => {
+      this.transport++;
+      this.joined = false;
+      this.retryJoinAt = 0;
+      this.join();
+    }));
     this.offs.push(onNotice((n) => {
       const page = n.refs.some((r) => r === `Composition/${this.pageId}` || r.startsWith(`Composition/${this.pageId}/`));
       const draft = n.refs.some((r) => r === this.doc || r.startsWith(`${this.doc}/`));
       if (n.slot === "gap" || (!n.own && (page || (draft && this.state.leader)))) this.refreshSoon();
     }));
-    const onHide = () => this.leave(true);
+    const persist = () => {
+      if (!this.discarded && this.isDirty()) {
+        this.localAt = 0;
+        this.writeCopy(true, Date.now());
+      }
+    };
+    const visibility = () => { if (document.hidden) persist(); };
+    const onHide = (event: PageTransitionEvent) => {
+      if (!event.persisted) return void this.leave(true);
+      // Back-forward cache freezes the mounted editor. Keep its Y.Doc for
+      // pageshow, when the live client resubscribes and triggers a rejoin.
+      this.joined = false;
+      this.transport++;
+      persist();
+    };
+    document.addEventListener("visibilitychange", visibility);
+    this.offs.push(() => document.removeEventListener("visibilitychange", visibility));
     window.addEventListener("pagehide", onHide);
     this.offs.push(() => window.removeEventListener("pagehide", onHide));
     this.tickTimer = setInterval(() => this.tick(), TICK_MS);
@@ -204,6 +234,9 @@ export class CoSession {
   async leave(hidden = false) {
     if (this.closed) return;
     this.closed = true;
+    this.transport++;
+    clearTimeout(this.flushTimer);
+    clearTimeout(this.sendAwarenessTimer);
     clearInterval(this.tickTimer);
     clearTimeout(this.refreshTimer);
     if (this.ydoc && this.isDirty() && !this.discarded) {
@@ -211,7 +244,7 @@ export class CoSession {
       // first timer tick, the network fails, or a protected import cannot save.
       this.localAt = 0;
       this.writeCopy(true, Date.now());
-      if (this.joined && this.state.leader) {
+      if (this.joined && this.state.leader && (hidden ? this.state.online : docLive()) && !this.sendFailed) {
         if (hidden) {
           try { this.keepaliveSave(); } catch { /* the local copy survives */ }
         } else await this.checkpoint().catch(() => {});
@@ -222,8 +255,8 @@ export class CoSession {
       this.post("awareness", { update: bytes }, hidden).catch(() => {});
     }
     this.offs.forEach((f) => f());
-    this.awareness.destroy();
-    this.ydoc.destroy();
+    this.awareness?.destroy();
+    this.ydoc?.destroy();
   }
 
   // ---------- messages ----------
@@ -233,17 +266,19 @@ export class CoSession {
       await fetch(`${FHIR_BASE}/$process-message`, { method: "POST", keepalive: true, body: JSON.stringify(body), headers: { accept: "application/fhir+json", "content-type": "application/fhir+json", "x-stoke-acting-as": actingAsId() } });
       return { ok: true, status: 200, json: undefined as any };
     }
-    return fhirRequest("POST", "$process-message", body, {}, true);
+    return fhirRequest("POST", "$process-message", body, {}, true, AbortSignal.timeout(12_000));
   }
 
   private join(): Promise<void> {
     if (this.closed) return Promise.resolve();
     if (this.joining) return this.joining;
     const sent = this.pending.length;
+    const transport = ++this.transport;
+    this.joined = false;
     this.joining = (async () => {
       try {
         const r = await this.post("join", { update: Y.encodeStateAsUpdate(this.ydoc), state: Y.encodeStateVector(this.ydoc) });
-        if (this.closed) return;
+        if (this.closed || transport !== this.transport) return;
         if (!r.ok) { this.sendFailed = true; if (r.status !== 429) this.set({ error: r.json?.issue?.[0]?.diagnostics }); return; }
         const { get, all } = docParams(r.json);
         const lineage = get("lineage")?.valueString as string;
@@ -263,6 +298,7 @@ export class CoSession {
           for (const id of this.awareness.getStates().keys()) if (!before.has(id)) this.heard.set(id, Date.now() - (part("age")?.valueInteger ?? 0));
         }
         this.joined = true; this.sendFailed = false;
+        this.joinAttempts = this.retryJoinAt = this.retrySaveAt = 0;
         this.joinedOnce();
         this.set({ error: undefined });
         this.sendAwareness();
@@ -273,8 +309,15 @@ export class CoSession {
         this.leaderCheck();
         if (this.state.leader) { const r = this.refresh().catch(() => {}); this.settling = r; r.finally(() => { if (this.settling === r) this.settling = undefined; }); }
         else this.readPage().catch(() => {});
-      } catch { this.sendFailed = true; }
-      finally { this.joining = undefined; this.tick(); }
+      } catch { if (transport === this.transport) this.sendFailed = true; }
+      finally {
+        this.joining = undefined;
+        // A failed POST need not interrupt SSE, so a handshake alone cannot
+        // be the retry mechanism. Back off independently of the stream.
+        if (!this.joined && transport === this.transport)
+          this.retryJoinAt = Date.now() + Math.min(15_000, 1000 * 2 ** this.joinAttempts++);
+        this.tick();
+      }
     })();
     return this.joining;
   }
@@ -295,23 +338,32 @@ export class CoSession {
   }
 
   private scheduleFlush() {
-    if (this.flushTimer) return;
+    if (this.closed || this.flushTimer) return;
     this.flushTimer = setTimeout(() => { this.flushTimer = undefined; this.flush(); }, BATCH_MS);
   }
   private async flush() {
     if (!this.joined || this.sending || !this.pending.length || this.closed) return;
     this.sending = true;
     const n = this.pending.length;
+    const transport = this.transport;
     let retry = 0; // ms; 0: go on at once
     try {
       const r = await this.post("update", { update: Y.mergeUpdates(this.pending.slice(0, n)) });
+      // A successful rejoin already acknowledged its own prefix. This old
+      // request must not consume updates typed after the new join.
+      if (transport !== this.transport) return;
       if (r.ok) {
         this.pending.splice(0, n); this.sendFailed = false;
         if (!this.pending.length) this.synced = { title: this.title, text: this.text.toString() };
       } else if (r.status === 409) { this.joined = false; this.join(); return; } // the join sends everything
       else { this.sendFailed = r.status !== 429; retry = r.status === 429 ? 300 : 1000; }
-    } catch { this.sendFailed = true; retry = 1500; } // offline: the stream's reconnect joins again too
-    finally { this.sending = false; }
+    } catch {
+      if (transport !== this.transport) return;
+      this.sendFailed = true; retry = 1500;
+    } finally {
+      this.sending = false;
+      if (transport !== this.transport && this.pending.length) this.scheduleFlush();
+    }
     if (retry) setTimeout(() => this.scheduleFlush(), retry);
     else if (this.pending.length) this.scheduleFlush();
   }
@@ -356,6 +408,7 @@ export class CoSession {
   private tick() {
     if (this.closed || !this.ydoc) return;
     const now = Date.now();
+    if (!this.joined && !this.joining && docLive() && now >= this.retryJoinAt) void this.join();
     // Renew this editor's awareness, and drop editors not heard from (a closed or crashed tab).
     if (this.joined && now - this.renewedAt >= RENEW_MS) { this.renewedAt = now; this.awareness.setLocalState(this.awareness.getLocalState()); }
     const gone = [...this.awareness.getStates().keys()].filter((id) => id !== this.ydoc.clientID && now - (this.heard.get(id) ?? 0) > ALIVE_MS);
@@ -366,7 +419,8 @@ export class CoSession {
     this.leaderCheck();
     const changed = this.normHash() !== this.publishedHash;
     this.set({ dirty, changed, published: this.page.status !== "preliminary" && !dirty && !changed, online: this.joined && docLive() && !this.sendFailed });
-    if (this.state.leader && this.joined && !this.discarded && !this.settling && checkpointDue({ dirty, saving: Boolean(this.savingP), lastChange: this.lastChange, dirtySince: this.dirtySince, lastSave: this.lastSave }, now)) this.checkpoint().catch(() => {});
+    if (!dirty) this.saved = {title:this.title, text:this.text.toString()};
+    if (this.state.leader && this.state.online && now >= this.retrySaveAt && !this.discarded && !this.settling && checkpointDue({ dirty, saving: Boolean(this.savingP), lastChange: this.lastChange, dirtySince: this.dirtySince, lastSave: this.lastSave }, now)) this.checkpoint().catch(() => {});
     this.writeCopy(dirty, now);
   }
 
@@ -397,6 +451,7 @@ export class CoSession {
             this.lastSave = Date.now();
             this.base = { ref: refOf(d), draft: d, title, text };
             this.baseHash = hash;
+            this.saved = {title, text};
             this.dirtySince = 0;
             this.set({ error: undefined });
             if (!this.isDirty()) this.clearCopy();
@@ -404,10 +459,14 @@ export class CoSession {
             return;
           } catch (e) {
             if (e instanceof FhirError && (e.status === 409 || e.status === 412)) { await this.refresh(); continue; }
-            this.set({ error: (e as Error).message });
             throw e;
           }
         }
+        throw new Error("The draft is changing too quickly to save. Stoke will retry.");
+      } catch (e) {
+        this.retrySaveAt = Date.now() + 5_000;
+        this.set({error:(e as Error).message});
+        throw e;
       } finally { this.savingP = undefined; this.set({ saving: false }); }
     })();
     return this.savingP;
@@ -416,6 +475,9 @@ export class CoSession {
   /** On pagehide: one PUT that outlives the page (keepalive bodies are limited to 64 kB). */
   private keepaliveSave() {
     const title = this.title, text = this.text.toString();
+    // Peers generally know only the checkpoint reference. A closing tab
+    // must never submit an unguarded PUT over a newer checkpoint.
+    if (!this.base.draft && this.base.ref.startsWith(this.doc+"/")) return;
     const body = draftComposition(this.page.raw, fromText(this.page, title, text), this.base.draft?.raw);
     fetch(`${FHIR_BASE}/Composition/${draftIdOf(this.pageId)}`, {
       method: "PUT", keepalive: true, body: JSON.stringify(body),
@@ -546,9 +608,15 @@ export class CoSession {
     if (!dirty) { if (this.localAt) this.clearCopy(); return; }
     if (now - this.localAt < 500 || this.lastChange < this.localAt) return;
     this.localAt = now;
-    try { localStorage.setItem(this.copyKey, JSON.stringify({ text: this.text.toString(), title: this.title, baseText: this.base.text ?? this.synced.text, baseTitle: this.base.title ?? this.synced.title, at: now })); } catch {}
+    try {
+      localStorage.setItem(this.copyKey, JSON.stringify({
+        text:this.text.toString(), title:this.title, baseText:this.base.text ?? this.saved.text,
+        baseTitle:this.base.title ?? this.saved.title, at:now,
+      }));
+      if (this.state.storageFailed) this.set({storageFailed:false});
+    } catch { this.set({storageFailed:true}); }
   }
-  private clearCopy() { this.localAt = 0; try { if (!this.state.restore) localStorage.removeItem(this.copyKey); } catch {} }
+  private clearCopy() { if (this.state.storageFailed) this.set({storageFailed:false}); this.localAt = 0; try { if (!this.state.restore) localStorage.removeItem(this.copyKey); } catch {} }
   previewCopy() {
     const c = this.copy;
     if (!c) return;
