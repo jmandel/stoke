@@ -42,8 +42,9 @@
 //  - Restricted issues (a Jira security level: fields.security, or security / security_level in a
 //    flattened export) are dropped as they are read, before anything is planned or written: only their
 //    count is printed (keys go to --restricted-keys <file> if asked, never their content). Ones a server
-//    already holds are counted too, for deletion by hand.
+//    already holds halt the import before writing. Also honor the restricted table across exports.
 import { Database } from "bun:sqlite";
+import {jiraSelection} from "../src/port/jiraExport";
 import {
   CS_KIND, EXT, SYS_SPACE_KEY, basicToTracker, issueToTask, taskToIssue, trackerToBasic, type Issue,
 } from "../src/model";
@@ -53,7 +54,7 @@ import { loadServerLinks, serverResolver } from "../src/port/serverLinks";
 import { FHIR_FEEDBACK, HTA, PSS, UTG } from "../src/workflow/hl7";
 import type { Template } from "../src/workflow/templates";
 import {
-  IMPORTER, JIRA, MIRROR_VERSION, Planner, draftTaskOf, isRestricted, stampDone, withFinalStamp, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
+  IMPORTER, JIRA, MIRROR_VERSION, Planner, draftTaskOf, stampDone, withFinalStamp, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
   type Facts, type People, type Plan, type Simulated,
 } from "../src/workflow/replay";
 
@@ -137,21 +138,16 @@ async function writeBatch(resources: any[], why?: string) {
 // ---------- read the export ----------
 const t0 = Date.now();
 const docs = new Map<string, any[]>();
-const restricted: string[] = [];
-const byKey = new Map<string, any>();
+const {byKey,excluded,include}=jiraSelection();
 for (const path of DBS) {
   const db = new Database(path, { readonly: true });
-  for (const row of db.query("SELECT key, data FROM issues ORDER BY key").iterate() as Iterable<{ key: string; data: string }>) {
-    const d = JSON.parse(row.data);
-    if (isRestricted(d)) { restricted.push(row.key); byKey.delete(row.key); continue; }
-    byKey.set(row.key, d);
-  }
-  db.close();
+  try { include(db); } finally { db.close(); }
 }
+const restricted=[...excluded];
 for (const [key, d] of byKey) { const p = key.split("-")[0]; (docs.get(p) ?? docs.set(p, []).get(p)!).push(d); }
 const withHistory = [...byKey.values()].filter((d) => d.changelog?.histories?.length).length;
 console.log(`${byKey.size} issues from ${DBS.length} export${DBS.length === 1 ? "" : "s"}, ${withHistory} with Jira's change history (the rest are synthesised)`);
-console.log(`excluded ${restricted.length} restricted issues (a Jira security level)`);
+console.log(`excluded ${restricted.length} restricted keys (security fields or restriction table)`);
 if (opt("--restricted-keys")) await Bun.write(opt("--restricted-keys")!, restricted.join("\n") + (restricted.length ? "\n" : ""));
 const wanted = opt("--projects")?.split(",").map((x) => x.trim().toUpperCase()) ?? [...docs.keys()].filter((p) => TEMPLATE[p]);
 for (const p of wanted) if (!docs.has(p)) console.warn(`project ${p} is not in ${DB}; export it first (fhir-community-search: bun run jira:download --project ${p})`);
@@ -231,8 +227,8 @@ for (const p of projects) {
   if (existingTrackers.has(id)) for (const t of await all(`Task?tracker=Basic/${id}&_count=1000`)) serverTasks.set(t.id, t);
 }
 for (const t of serverTasks.values()) { const k = t.identifier?.find((i: any) => i.system?.endsWith("issue-key"))?.value; if (k) allKeys.add(k); }
-const heldRestricted = restricted.filter((k) => serverTasks.has(taskIdOf(k)));
-if (heldRestricted.length) console.log(`${heldRestricted.length} restricted issues are on this server already; delete them by hand (keys: --restricted-keys <file>)`);
+const heldRestricted = restricted.filter((k) => serverTasks.has(taskIdOf(k)) || otherMirrored.has(taskIdOf(k)) || allKeys.has(k));
+if (heldRestricted.length) throw Error(`${heldRestricted.length} restricted issues exist in the prior mirror. Stop serving that copy and cleanly reseed the disposable instance before sharing it.`);
 for (const k of restricted) allKeys.delete(k);
 const stampOf = (t: any) => {
   const e = (t?.extension || []).find((x: any) => x.url === CAT_EXT_GROUP.importSource);

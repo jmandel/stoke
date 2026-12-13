@@ -111,8 +111,9 @@ export function fieldValuesOf(d: any, prop: string, toMarkdown: (s: string) => s
  * export may call it security or security_level. The June 2026 snapshot has no such field.
  */
 export function isRestricted(d: any): boolean {
-  const v = d?.fields?.security ?? d?.security ?? d?.security_level ?? d?.securityLevel;
-  return v != null && v !== "" && !(typeof v === "object" && !Object.keys(v).length);
+  return [d?.fields?.security,d?.security,d?.security_level,d?.securityLevel].some(
+    v=>v!=null&&v!==""&&!(typeof v==="object"&&!Object.keys(v).length)
+  );
 }
 
 const LINK: Record<string, IssueLink["type"]> = { duplicate: "duplicates", related: "relates to" };
