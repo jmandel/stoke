@@ -57,6 +57,8 @@ In a separate one-minute run on build `a1376b1`, 300 tabs watched 20 rolls. The 
 
 **The tail was slow.** Median check-in time was 22 ms, p95 was 3.37 s. First visibility on a viewer's roll took 631 ms at median and 5.17 s at p95. Browsing HTTP p95 was 1.11 s. This is a stress result, insufficient to claim comfortable capacity at 200 reads/s. The proxy saw up to 118 concurrent upstream requests. Cache warmth, the shared generator CPU and VM scheduling may affect the result. The two-VM attempts lost the relay, so these figures use loopback.
 
+[Four follow-up runs with a fresh proxy](load-host.md#keeping-check-ins-responsive-during-a-cold-search-burst) tested schedule caching and limits on simultaneous cold searches. On `48d7abc`, check-in p95 was 64 ms and visibility p95 was 705 ms. All 300 marks and 4,500 deliveries were verified. Issue lists and suggestions slowed during the opening search burst.
+
 ## In-session minutes and issue work
 
 Josh's scenario uses 20 work groups. For each group, 2–3 people take minutes and 20 others follow the same draft in edit mode. That makes 440–460 concurrent tabs. Each group considers 100 candidates per hour and resolves 10. One person screens all 100. Everyone in the room opens each issue discussed, including every issue put to a vote. Count the screener once. The number discussed is unknown.

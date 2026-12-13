@@ -46,3 +46,26 @@ done
 ```
 
 Use the private tunnel for load runs. The public host's existing port 8000 serves the previous application. Do not follow redirects to external systems or log resource bodies.
+
+## Keeping check-ins responsive during a cold search burst
+
+We ran four [mixed attendance tests](load-driver.md#combined-browsing-and-live-attendance) on December 13 UTC. For each build, restart only the test proxy with `STOKE_LOAD_COMMIT=<revision> scripts/load-host.sh deploy`, leave HAPI running, and run `load-rolls.js mixed` on the same 2-vCPU VM using the [loopback setup](load-driver.md#weeklong-minutes-with-issue-work). We allowed six seconds for startup, launched an 85-second observer and started the driver two seconds later.
+
+Each check-in used to retrieve the previous response, search HAPI for a schedule by canonical URL, then write a FHIR transaction. At peak load, the three waits compounded. A WGM schedule has a unique canonical containing its resource ID and a fixed version. Starting with `18e3984`, Stoke reads that exact Questionnaire through its existing write-invalidated cache. HAPI calls attributed to 300 marks fell from 911 in the [original run](wgm-traffic.md#quarter-change-with-browsing-and-attendance) to 633.
+
+A burst of cold sorted issue lists and substring searches also coincided with delays for unrelated reads and writes. We compared how many of these expensive searches to admit at once. Identical concurrent requests can share a single search. Peak HAPI concurrency includes **all** upstream requests. Timings are milliseconds. Visibility starts with the PUT and ends when a viewer receives the updated roll, including the 600 ms refresh delay. Skipped starts count the browsing journeys the driver missed out of 3,000 scheduled.
+
+| Build | Search slots | HAPI peak | PUT p95 | Visible p95 | Browse HTTP p95 / p99 | List p95 | Issue suggestions p95 | Skipped starts | CPU steal |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `18e3984` | unlimited | 95 | 1257 | 2375 | 387 / 1096 | 1122 | 418 | 79 | 5.3% |
+| `8d7e446` | 2 | 11 | 58 | 706 | 38 / 1466 | 2030 | 825 | 26 | 5.4% |
+| `6c8968a` | 4 | 20 | 152 | 794 | 71 / 3121 | 3569 | 1342 | 45 | 7.2% |
+| `48d7abc` | 2 | 10 | 64 | 705 | 34 / 2371 | 2604 | 1118 | 9 | 5.6% |
+
+Every run verified all 300 marks, all 4,500 deliveries, and the complete roll on every tab. No browsing request failed. On `48d7abc`, 7,475 browsing reads and 4,500 roll refreshes in 60.44 seconds amounted to 198 reads/s alongside five check-ins/s. The generator and application shared the VM. These timings exclude network transit and browser rendering.
+
+We chose one concurrent search per available processor on this shared host. It protected attendance, issue detail and page reads. **The tradeoff is slower cold lists and suggestions** while many distinct searches queue. The 85-second CPU averages hide short periods of higher contention. VM scheduling varied and HAPI remained warm across runs. A different server layout could favor another limit.
+
+The queue covers sorted Task searches and `:contains` searches on Task, Composition and Questionnaire on the ordinary GET cache path. It leaves writes and lookups by ID alone. It does not cover custom operations, POST searches or a proxy with its read cache disabled.
+
+In the last two builds, a search that waits four seconds to start gets a retryable FHIR OperationOutcome (HTTP 503, Retry-After 2 seconds). That is a limit on queue time alone. Stoke drops queued work as soon as **all** coalesced callers disconnect. An upstream request already running may still complete and populate the cache. Background refreshes have no caller and use the same queue deadline. The tests in `src/searchConcurrency.test.ts` cover disconnection, an active second caller, release on failure and expiry.
