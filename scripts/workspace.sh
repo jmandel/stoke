@@ -110,6 +110,8 @@ case "${1:-}" in
     verify
     report_seed finish
     trap - EXIT
+    # Finish inside the parsed case even if the script was edited during a long import.
+    exit 0
     ;;
   *) echo 'Usage: scripts/workspace.sh [--rehearsal] up|seed|refresh|reseed|check|serve|stop|reset-demo-only' >&2; exit 2 ;;
 esac

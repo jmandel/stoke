@@ -104,3 +104,7 @@ Use `bun scripts/load-driver.ts broad-rehearsal` locally to probe the rehearsal 
 Against build `353ee56` the probe found 1,735 issue keys and 1,627 pages. At 8 readers 367 requests covered 147 visits with a journey p95 of 236 ms. At 32 readers 2,971 requests covered 1,189 visits, including 297 distinct issues, 297 distinct pages and all 50 terms. No request or journey failed. At 32 readers journey p95 was 191 ms, HTTP p95 125 ms and proxy p95 29.2 ms. Among proxy routes, lists took 163.8 ms at p95, issue suggestions 41.7 ms, page suggestions 29.5 ms and issue detail 8.7 ms.
 
 Across the 125-second observation window, CPU work averaged 11.8% and steal 0.3%. The proxy made 2,347 HAPI calls while answering 3,367 reads including discovery. Of 226 filtered list requests with full fields, 92 hit the read cache and the remaining 134 made one HAPI call apiece. The server reused an accurate total 134 times without retry. Only the current set of filters and sorts was exercised. Historical queries, subscriptions and writes need separate coverage.
+
+## Quarter-change read profile
+
+On the generator use `bun load-driver.ts quarter` with the same relay and observer as `broad`. This runs 64 then 96 closed-loop readers. See [historical WGM activity, traffic assumptions and results](wgm-traffic.md) for what this measures and the remaining mixed-workload tests.

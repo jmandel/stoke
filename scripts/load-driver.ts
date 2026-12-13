@@ -135,15 +135,15 @@ function byName(samples: Sample[]) {
 class Miss extends Error {}
 export function endpoint(mode: string, host: string) {
   if (mode === "rehearsal" || mode === "broad-rehearsal") return "http://127.0.0.1:18879/fhir/";
-  if (host === "stoke-loadgen" && ["probe", "smoke", "ramp", "scale", "broad"].includes(mode))
+  if (host === "stoke-loadgen" && ["probe", "smoke", "ramp", "scale", "broad", "quarter"].includes(mode))
     return "http://127.0.0.1:18799/fhir/";
-  throw Error("Use rehearsal locally. Remote probe, smoke, ramp and scale require stoke-loadgen and its test relay.");
+  throw Error("Use rehearsal locally. Remote profiles require stoke-loadgen and its test relay.");
 }
 async function main() {
   const [mode, ...extra] = process.argv.slice(2);
   if (extra.length) throw Error("Expected exactly one profile");
   const origin = endpoint(mode, hostname());
-  const broad = mode === "broad" || mode === "broad-rehearsal";
+  const broad = mode === "quarter" || mode === "broad" || mode === "broad-rehearsal";
   const req: Sample[] = [],
     visits: Sample[] = [];
   async function get(name: string, path: string, check: Check): Promise<Resource> {
@@ -417,24 +417,29 @@ async function main() {
   }
   await stage(0, 0);
   const stages =
-    mode === "broad"
+    mode === "quarter"
       ? [
-          [8, 30],
-          [32, 60],
+          [64, 25],
+          [96, 30],
         ]
-      : mode === "ramp"
+      : mode === "broad"
         ? [
-            [1, 20],
-            [4, 40],
-            [8, 45],
+            [8, 30],
+            [32, 60],
           ]
-        : mode === "scale"
+        : mode === "ramp"
           ? [
+              [1, 20],
+              [4, 40],
               [8, 45],
-              [16, 60],
-              [32, 60],
             ]
-          : [];
+          : mode === "scale"
+            ? [
+                [8, 45],
+                [16, 60],
+                [32, 60],
+              ]
+            : [];
   for (const [users, duration] of stages) await stage(users, duration);
 }
 if (import.meta.main)

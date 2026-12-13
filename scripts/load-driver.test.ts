@@ -3,7 +3,7 @@ import { endpoint, summary, appDuration, filterPage, validPage } from "./load-dr
 
 test("only the read-only rehearsal profile is available away from stoke-loadgen", () => {
   expect(endpoint("rehearsal", "development")).toBe("http://127.0.0.1:18879/fhir/");
-  for (const mode of ["probe", "smoke", "ramp", "scale", "broad"]) {
+  for (const mode of ["probe", "smoke", "ramp", "scale", "broad", "quarter"]) {
     expect(() => endpoint(mode, "development")).toThrow();
     expect(endpoint(mode, "stoke-loadgen")).toBe("http://127.0.0.1:18799/fhir/");
   }
