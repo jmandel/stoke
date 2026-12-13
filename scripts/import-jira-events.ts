@@ -1,3 +1,4 @@
+import {publicReplacer} from "./public-text";
 import { recordCheck } from "./seed-report";
 import { Database } from "bun:sqlite";
 import { demoBase } from "./demo-target";
@@ -95,7 +96,7 @@ async function fhir(path: string, body?: any) {
     method: body ? "POST" : "GET",
     redirect: "error",
     headers: { accept: "application/fhir+json", "content-type": "application/fhir+json", "cache-control": "no-cache" },
-    body: body && JSON.stringify(body),
+    body: body && JSON.stringify(body, publicReplacer),
   });
   if (!res.ok) throw Error("Local HAPI returned " + res.status);
   return res.json();

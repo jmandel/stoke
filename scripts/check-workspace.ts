@@ -1,3 +1,4 @@
+import {withheldPages} from "./public-spaces";
 import { recordCheck } from "./seed-report";
 import { eventPageOf } from "../src/connectathon/model";
 import { demoBase, demoSpaces } from "./demo-target";
@@ -101,8 +102,23 @@ for (const p of rows(
   cf,
   "select id,space_key,parent_id from pages where is_deleted=0 and status='current'"
 )) {
-  if (!demoSpaces.includes(p.space_key)) continue;
+  if (!demoSpaces.includes(p.space_key) || (process.env.STOKE_SPACES === "public" && withheldPages.has(String(p.id)))) {
+    if (process.env.STOKE_SPACES === "public") unavailable.add("cf-" + p.id);
+    continue;
+  }
   if (!unavailable.has("cf-" + p.id)) pages.set("cf-" + p.id, p);
+}
+if (process.env.STOKE_SPACES === "public") {
+  for (const t of rows(cf, "select id,space_key from templates"))
+    if (!demoSpaces.includes(t.space_key)) unavailable.add("cf-tpl-" + t.id);
+  const remaining = new Set(demoSpaces.map(k => "cf-" + k.toLowerCase()));
+  for await (const groups of scanPages("Group?_count=500&_elements=id",read)) {
+    for (const g of groups)
+      if (g.id.startsWith("cf-") && !remaining.delete(g.id))
+        throw Error("Unexpected Confluence space in public snapshot");
+  }
+  if (remaining.size) throw Error("Missing public Confluence spaces: " + remaining.size);
+  console.log("Verified public Confluence space set", demoSpaces.length);
 }
 cf.close();
 const seen = new Set<string>();

@@ -1,3 +1,4 @@
+import {publicReplacer} from "./public-text";
 // Import Connectathon 44 into a FHIR server
 // (docs/connectathon-design.md, "Data import"), straight to HAPI (not through the app's proxy).
 //
@@ -58,7 +59,7 @@ const IMPORTER = "u-importer";
 
 // ---------- HTTP ----------
 async function req(method: string, path: string, body?: any) {
-  const r = await fetch(`${BASE}/${path}`, { method, headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(`${BASE}/${path}`, { method, headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}) }, body: body ? JSON.stringify(body, publicReplacer) : undefined });
   const text = await r.text();
   const json = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
   return { status: r.status, ok: r.ok, json };

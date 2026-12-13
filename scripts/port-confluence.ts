@@ -1,3 +1,4 @@
+import {publicReplacer} from "./public-text";
 // Port a Confluence export (HL7 confluence.hl7.org, REST JSON with storage-format bodies) into Stoke
 // (docs/confluence-port.md), straight to HAPI with the same stamping as the proxy, like
 // scripts/import-connectathon.ts.
@@ -77,7 +78,7 @@ const CONFLUENCE = "https://confluence.hl7.org";
 
 // ---------- HTTP ----------
 async function req(method: string, path: string, body?: any) {
-  const r = await fetch(`${BASE}/${path}`, { method, headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(`${BASE}/${path}`, { method, headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}) }, body: body ? JSON.stringify(body, publicReplacer) : undefined });
   const text = await r.text();
   const json = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
   return { status: r.status, ok: r.ok, json };
@@ -95,7 +96,9 @@ const exportedPages: any[] = readDir("pages").map((f) => load(`pages/${f}`)).sor
 // restrictions.read.restrictions.user,restrictions.read.restrictions.group and the same under
 // ancestors.). Without that the port refuses to run. Only the excluded page ids and their count are
 // recorded (restricted-pages.json next to the report), never their content.
-import {readRestricted} from "../src/port/restrictions";
+import {readRestricted as sourceRestricted} from "../src/port/restrictions";
+import {withheldPages} from "./public-spaces";
+const readRestricted = (p:any) => (process.env.STOKE_SPACES === "public" && withheldPages.has(String(p?.id))) || sourceRestricted(p);
 const exportedById = new Map(exportedPages.map((p) => [p.id, p]));
 const unknown = exportedPages.filter((p) => readRestricted(p) === undefined || (p.ancestors ?? []).some((a: any) => readRestricted(a) === undefined && readRestricted(exportedById.get(a.id)) === undefined));
 if (unknown.length && !args.includes("--dry-run")) {

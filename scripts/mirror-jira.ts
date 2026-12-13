@@ -1,3 +1,4 @@
+import {publicReplacer} from "./public-text";
 // Mirror HL7 Jira projects into Stoke as live trackers whose issues have a Stoke history
 // (docs/confluence-port.md "Jira", docs/workflows.md "Importing history").
 //
@@ -100,7 +101,7 @@ const byNum = (k: string) => Number(k.split("-")[1] ?? 0);
 async function fhir(method: string, path: string, body?: any) {
   for (let tries = 0; ; tries++) {
     const r = await fetch(path.startsWith("http") ? path : `${HAPI}/${path}`, {
-      method, headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}) }, body: body ? JSON.stringify(body) : undefined,
+      method, headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": "application/fhir+json" } : {}) }, body: body ? JSON.stringify(body, publicReplacer) : undefined,
     });
     const t = await r.text();
     if (r.ok) return t ? JSON.parse(t) : null;
@@ -456,7 +457,7 @@ function stripRefs(r: any, have: (id: string) => boolean, final = false) {
 async function api(method: string, path: string, who: string, time: string, body?: any, ifMatch?: string) {
   for (let tries = 0; ; tries++) {
     const r = await fetch(`${APP}/fhir/${path}`, {
-      method, body: body ? JSON.stringify(body) : undefined,
+      method, body: body ? JSON.stringify(body, publicReplacer) : undefined,
       headers: {
         accept: "application/fhir+json", "content-type": "application/fhir+json", authorization: `Bearer stoke-import.${SECRET}`,
         "x-stoke-acting-as": who, "x-stoke-time": time, ...(ifMatch ? { "if-match": ifMatch } : {}),
