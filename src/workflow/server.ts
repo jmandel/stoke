@@ -13,6 +13,7 @@ import {
   appliesToType, createTransitions, supportsState, CS_ISSUE_TYPE, CS_KIND, CS_STATE, CS_TRANSITION, EXT, ROLES, SYS_FIELD_SET_KEY, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY, basicToFieldSet, basicToTracker, basicToWorkflow, groupToSpace,
   fieldSystem, issueToTask, joinTracker, stateOf, taskSpaceId, taskToIssue, taskTrackerId, type FieldSet, type Issue, type Tracker, type Transition, type Workflow,
 } from "../model";
+import { scanAll } from "../scan";
 import { createReceipt } from "./createReceipt";
 import { previousNote } from "./context";
 import { changedReview, hasReviewData, readReviewRequest, reviewIdentifier, reviewInputs, type ReviewRound } from "./review";
@@ -400,9 +401,21 @@ export function workflowServer(d: WfDeps) {
     }
   }
 
-  /** Every tracker (few), for the checks on workflows and field sets. */
-  const allTrackers = async () => ((await d.read(`Basic?code=${encodeURIComponent(`${CS_KIND}|tracker`)}&_count=500`))?.entry || []).map((e: any) => basicToTracker(e.resource));
-  const countIn = async (trackerId: string, state: string) => (await d.read(`Task?tracker=Basic/${trackerId}&business-status=${encodeURIComponent(`${CS_STATE}|${state}`)}&_summary=count`))?.total ?? 0;
+  // Removing a state must account for every tracker using the workflow. An
+  // unavailable or truncated HAPI result never means "no issues to move".
+  async function checkedScan(path: string) {
+    try { return await scanAll(path, d.read); }
+    catch { throw d.deny(503, "Could not verify the complete set of affected records. Retry the workflow change.", "incomplete"); }
+  }
+  const allTrackers = async () => (await checkedScan(`Basic?code=${encodeURIComponent(`${CS_KIND}|tracker`)}&_count=500`)).map(basicToTracker);
+  const stateQuery = (trackerId: string, state: string) =>
+    `Task?tracker=Basic/${trackerId}&business-status=${encodeURIComponent(`${CS_STATE}|${state}`)}`;
+  async function countIn(trackerId: string, state: string): Promise<number> {
+    const result = await d.read(stateQuery(trackerId, state) + "&_summary=count");
+    if (result?.resourceType !== "Bundle" || !Number.isSafeInteger(result.total) || result.total < 0)
+      throw d.deny(503, "Could not count issues in this state. Retry the workflow change.", "incomplete");
+    return result.total;
+  }
   /** Issues in each of these states, over the trackers on a workflow. */
   async function issuesInStates(workflowId: string, states: string[]) {
     const out: Record<string, number> = {};
@@ -520,26 +533,37 @@ export function workflowServer(d: WfDeps) {
     const codes = new Set(after.states.map((s) => s.code));
     const gone = before.states.map((s) => s.code).filter((c) => !codes.has(c));
     for (const [from, to] of map) if (!gone.includes(from) || !codes.has(to)) throw d.deny(422, `map ${from} -> ${to}: from is a state this change removes (${gone.join(", ") || "none"}), to a state of the new workflow`, "invalid");
-    const trackers = (await allTrackers()).filter((t: any) => t.workflow === id);
+    if (next.meta?.versionId && next.meta.versionId !== cur.meta.versionId)
+      throw d.deny(409, "The workflow changed. Review the current version and try again.", "conflict");
+    const trackers = gone.length ? (await allTrackers()).filter(t => t.workflow === id) : [];
     const writes: any[] = [{ method: "PUT", type: "Basic", id, resource: next, ifMatch: `W/"${cur.meta.versionId}"`, mapping: true }];
     const unmapped: string[] = [];
-    for (const rec of trackers) {
-      const tr = joinTracker(rec, after, basicToFieldSet(await d.readCached(`Basic/${rec.fieldSet}`)));
-      for (const s of gone) {
-        const tasks = ((await d.read(`Task?tracker=Basic/${rec.id}&business-status=${encodeURIComponent(`${CS_STATE}|${s}`)}&_count=1000`))?.entry || []).map((e: any) => e.resource);
-        if (!tasks.length) continue;
-        const to = map.get(s);
-        if (!to) { unmapped.push(`${s} (${tasks.length} in ${rec.key})`); continue; }
-        for (const t of tasks) {
-          const i = taskToIssue(t);
-          const toState = stateOf(after, to)!;
-          const moved = issueToTask({ ...i, status: to, done: toState.category === "done", resolved: toState.category === "done" ? i.resolved ?? new Date().toISOString() : undefined, raw: t }, tr);
-          writes.push({ method: "PUT", type: "Task", id: t.id, resource: moved, ifMatch: `W/"${t.meta.versionId}"`, remap: { workflow: after.name, from: stateOf(before, s)?.name ?? s, to: toState.name } });
-        }
-      }
+    const plan = [];
+    let total = 0;
+    for (const rec of trackers) for (const from of gone) {
+      const count = await countIn(rec.id, from);
+      const to = map.get(from);
+      total += count;
+      if (!to && count) unmapped.push(`${from} (${count} in ${rec.key})`);
+      if (to && count) plan.push({ rec, from, to, count });
     }
     if (unmapped.length) throw d.deny(422, `Issues are in states this change removes; map each to a state of the new workflow: ${unmapped.join(", ")}`, "invalid");
-    if (writes.length > 2001) throw d.deny(409, `${writes.length - 1} issues would move in one transaction; move them in smaller steps first`, "too-costly");
+    if (total > 2000) throw d.deny(409, `${total} issues would move in one transaction; move them in smaller steps first`, "too-costly");
+    const seen = new Set<string>();
+    for (const { rec, from, to, count } of plan) {
+      const tasks = await checkedScan(stateQuery(rec.id, from) + "&_count=500");
+      if (tasks.length !== count) throw d.deny(409, "Issue counts changed. Review the workflow change again.", "conflict");
+      const tr = joinTracker(rec, after, basicToFieldSet(await d.readCached(`Basic/${rec.fieldSet}`)));
+      const toState = stateOf(after, to)!;
+      for (const t of tasks) {
+        const i = taskToIssue(t);
+        if (!i.versionId || i.status !== from || i.tracker !== rec.id || seen.has(t.id))
+          throw d.deny(409, "The affected issues changed. Review the workflow change again.", "conflict");
+        seen.add(t.id);
+        const moved = issueToTask({ ...i, status: to, done: toState.category === "done", resolved: toState.category === "done" ? i.resolved ?? new Date().toISOString() : undefined, raw: t }, tr);
+        writes.push({ method: "PUT", type: "Task", id: t.id, resource: moved, ifMatch: `W/"${t.meta.versionId}"`, remap: { workflow: after.name, from: stateOf(before, from)?.name ?? from, to: toState.name } });
+      }
+    }
     return d.send(writes, p, false);
   }
 

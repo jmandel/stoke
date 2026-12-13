@@ -5,6 +5,7 @@
 //
 //   bun scripts/test-workflows.ts <stoke-fhir-base> [--hapi <hapi-base>]
 //   e.g. bun scripts/test-workflows.ts http://localhost:8433/fhir --hapi http://localhost:8090/fhir
+//   --demo-open-members expects scripts/demo-workflows.ts permission rules on the imported workflows.
 //   env IMPORT_SECRET=<the server's STOKE_IMPORT_SECRET> adds the importer stories.
 //
 // Needs a server with scripts/conformance.ts and scripts/migrate-workflows.ts run (the FHIR workflow,
@@ -19,6 +20,7 @@ import { formUrl, item, noteItem, transitionForm } from "../src/workflow/forms";
 import { pageComposition, markdownToSections } from "../src/wiki/model";
 
 const args = process.argv.slice(2);
+const demoOpenMembers = args.includes("--demo-open-members");
 const FHIR = (args[0] ?? "").replace(/\/$/, "");
 const opt = (n: string) => (args.includes(n) ? args[args.indexOf(n) + 1] : undefined);
 const HAPI = opt("--hapi")?.replace(/\/$/, "");
@@ -230,7 +232,11 @@ async function run() {
     check("…and names the workflow, from and to", JSON.stringify(rec?.extension).includes("workflow-fhir-feedback") && JSON.stringify(rec?.extension).includes("\"triaged\"") && JSON.stringify(rec?.extension).includes("\"resolved-change-required\""));
 
     const d = pieces(await populate(P.member, t.id, "defer"));
-    check("Another form on the same issue (Defer) pre-fills the last vote", answers(d.qr).votemover?.[0] === "Javier Espina" && answers(d.qr).votefor?.[0] === 10 && answers(d.qr).resolutionvote?.[0] === "Javier Espina / Elliot Silver: 10-0-1", JSON.stringify(answers(d.qr)));
+    const deferred = answers(d.qr);
+    check("Defer keeps the explanation and starts a fresh vote",
+      deferred.resolutiondescription?.[0] === f.resolutiondescription?.[0] && !!f.resolutiondescription?.[0] &&
+      ["votemover","voteseconder","votefor","voteagainst","voteabstain","votedate","votetext","resolutionvote"].every(k=>!deferred[k]?.length),
+      JSON.stringify(Object.keys(deferred)));
 
     r = await move(t.id, "apply", { as: P.member2, values: { note: "Committed to the R6 build" } });
     status("Apply", r, 200);
@@ -459,9 +465,17 @@ async function run() {
     r = await move(c.json.id, "signoff", { as: P.lead, values: { ok: true } });
     status("…by the lead", r, 200);
     check("…Done, resolution Done (the transition's)", stateOf(r.json) === "done" && resolutionOf(r.json) === "done");
-    const f = await triaged("Triage is for members");
-    status("FHIR workflow: Reopen by a non-member is refused", await move(inState.get("deferred")!, "reopen", { as: P.outsider, values: { note: "x" } }), 403, /Reopen is for members/);
-    status("FHIR workflow: Resolve by a non-member is refused", await move(f.id, "resolve-change", { as: P.outsider, values: { resolution: "persuasive" } }), 403, /is for members/);
+    const f = await triaged("Check FHIR voting permissions");
+    const reopen = await move(inState.get("deferred")!, "reopen", { as: P.outsider, values: { note: "Reconsider the issue" } });
+    const resolve = await move(f.id, "resolve-change", { as: P.outsider, values: { resolution: "persuasive" } });
+    if (demoOpenMembers) {
+      status("Signed-in demo participant can reopen", reopen, 200);
+      status("Signed-in demo participant can resolve", resolve, 200);
+      check("Both demo transitions reached their destinations",stateOf(reopen.json)==="triaged" && stateOf(resolve.json)==="resolved-change-required");
+    } else {
+      status("FHIR workflow: Reopen by a non-member is refused", reopen, 403, /Reopen is for members/);
+      status("FHIR workflow: Resolve by a non-member is refused", resolve, 403, /is for members/);
+    }
   });
 
   await story("Agent tokens: inside their scope (attributed “via agent”), refused outside", async () => {
