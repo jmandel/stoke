@@ -1,3 +1,4 @@
+import {SiteFooter} from "./SiteFooter";
 import Analytics from "./Analytics";
 import {simulationHost, simulationNotice} from "../src/simulation";
 import {Find} from "./Find";
@@ -117,6 +118,7 @@ function App(){
       </aside>}
       <main>{content}</main>
     </div>
+    {!loading && <SiteFooter/>}
   </>;
 }
 function Overlays(){
