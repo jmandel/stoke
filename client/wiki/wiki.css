@@ -154,8 +154,8 @@
 .folio-palette {display:grid;grid-template-columns:repeat(auto-fit,minmax(153px,1fr));gap:5px}
 .folio-palette button {font:500 13px var(--sans);color:var(--ink);padding:11px 8px;justify-content:start;gap:10px}
 .folio-palette button svg {color:var(--accent)}
-.folio-fields {display:flex;gap:14px}
-.folio-fields label {flex:1}
+.folio-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px}
+.folio-fields > * {min-width:0}
 @container folio (max-width:930px) {
   .folio-notes {position:fixed;right:0;z-index:20;width:min(405px,100%);box-shadow:0 16px 40px #10163018}
   .folio-tools button {min-width:29px}
@@ -256,7 +256,6 @@
 .organize-preview {background:var(--wash);padding:12px 14px;border-radius:8px;font-size:13px}
 .organize-preview p:last-child {margin-bottom:0}
 .organize [role=alert] {color:var(--danger);max-height:70px;overflow:auto}
-.organize .folio-fields label {min-width:0}
 .organize .folio-choices {display:flex;gap:6px}
 .folio-article strong[id^="stoke-table-"] {scroll-margin-top:calc(var(--topbar) + 24px)}
 ::highlight(stoke-comments) {background:#ffdf688c;text-decoration:underline #bb8100}
@@ -386,3 +385,10 @@
 .folio-article .markdown a.create-child:hover {background:var(--soft);border-color:var(--accent)}
 .creation-parent {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:14px;overflow-wrap:anywhere}
 .creation-picker {max-height:160px;overflow-y:auto;margin-bottom:14px}
+@media(max-width:580px){
+ .folio-pop{padding:16px;max-width:96vw}
+ .folio-pop:has(.organize){scrollbar-gutter:auto}
+ .organize .folio-choices button{min-width:0;padding:10px 6px;gap:6px;align-items:center;font-size:12px}
+ .organize-body p{margin:0}
+ .organize-body .folio-fields{gap:8px}
+}

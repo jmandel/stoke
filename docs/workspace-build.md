@@ -251,3 +251,15 @@ Still open for group rolls are a frozen publication option, delegated recorders 
 The normal Confluence port now recognizes a complete pair of FMG roster tables. For a seeded instance, reuse the port arguments with `--refresh-attendance` to process just these tables on unedited, published pages. It leaves ambiguous marks and stacked names in their original tables. A record of quorum requires an explicit decision. An unfilled yes/no prompt remains unrecorded. Names are historical snapshots and do not confer authority.
 
 Run `python3 scripts/check-imported-attendance.py --demo` with BeautifulSoup and lxml (omit the flag for rehearsal). On both seeded instances 280 of the 394 candidate pages converted. Independent comparison to the original HTML matched 4,470 present marks, 113 regrets and 788 unmarked entries. The 114 unmatched layouts remain tables. See pages 506665068 and 200149623.
+
+## Meeting roles and schedules
+
+Open **Pages → Members & terms**. The roster is a separate FHIR Group with one Practitioner reference, capacity and dated Period per term. The end day is inclusive. A member who also chairs appears once on the roll. A space-scoped agent uses the same Group with If-Match. Meeting roles do not change tracker permissions. New minutes start with the applicable people unmarked. Publishing a new term leaves past minutes alone.
+
+On rehearsal, `node scripts/check-membership.cjs` reviews ten possible names from page 506665068, records consecutive appointments manually and via a token, checks the two meeting dates, and clears the test terms. It also checks HAPI validation, attribution, stale writes, conflicting terms, cross-space access and unchanged permissions. No authoritative FMG appointment register has been imported. A historical attendance table supplies candidates for human review.
+
+Use `--quarters-only` with the original Confluence export to load 40 reusable layouts, including 27 outside FMG and TSC. Compare all 1,260 Q0–Q5 options with `python3 scripts/check-imported-quarters.py --demo`. Rehearse dated schedules with `node scripts/check-quarter-layouts.cjs` for BRR, FHIR-I and CDS. The source layouts specify choices. Dates and marks need separate evidence.
+
+## Space navigation and mobile regression checks
+
+The space name opens its published home page. Pages opens the searchable directory, including pages outside the home branch. A space without a published home opens its directory. Templates have their own listing. Run `node scripts/check-space-navigation.cjs --demo` for the FHIR-I root, menu tap target, branch dialog controls, directory and browser history at 320, 390, 841 and 1366 pixels. Recheck on physical Android in the closing UX review. Track outstanding acceptance and coverage gaps in [the quality review](workspace-quality-review.md).
