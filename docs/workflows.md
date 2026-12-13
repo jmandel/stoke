@@ -114,6 +114,10 @@ For an agent using the FHIR feedback workflow, follow the same checks.
 2. Read the current Task and populate its chosen transition. In the response’s `vote` group, map `moved` and `seconded` to `votemover` and `voteseconder`. Map the three `tally` integers in order to `votefor`, `voteagainst` and `voteabstain`. Preserve zeroes. Use the meeting day for `votedate` when recorded. Leave missing counts unknown. Use `votetext` for a vote recorded in words. The form calculates `resolutionvote`. Append the versioned motion link to the existing top-level `note`.
 3. Show the proposed answers and evidence. Send the same Parameters and Task version in `If-Match` to `$validate-transition` and, after confirmation, `$transition`. Validation checks the form and permissions. The caller checks the evidence. A conflict requires reading the new issue and history before deciding whether anything remains to record. Never retry with just a newer version number.
 
+## Resolve several issues together
+
+Stage each issue’s answers and check the batch before submitting. Each issue saves independently. If a colleague edits an issue after the check, choose **Review latest** on that row. Compare the current issue with the staged answers, stage it again and check the remaining changes. Cancel leaves that row blocked. Withdraw it from the batch if the action no longer applies. Saved decisions stay out of subsequent submissions.
+
 ## The model
 
 Three shared definitions, all `Basic` resources, and the issue itself:

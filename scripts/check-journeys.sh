@@ -15,6 +15,7 @@ check() {
   local name=$1
   local label=$name
   if [[ ${2:-} == --batch ]]; then label=$name-batch; fi
+  if [[ ${2:-} == --stale ]]; then label=$name-stale; fi
   if [[ ${2:-} == --access ]]; then label=$name-access; fi
   shift
   local start=$SECONDS
@@ -28,6 +29,7 @@ check() {
 check search
 check triage --motion
 check triage --batch
+check triage --stale
 check triage --access
 check issue-history
 check coedit

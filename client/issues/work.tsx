@@ -54,7 +54,8 @@ import { applyTransition, definitionItems } from "../../src/workflow/engine";
 import { answerText, questions, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../../src/forms/model";
 import { issueTargetFor } from "../../src/agent/targets";
 import { useWorkspace, Link, go, identify, notify, pin } from "../workspace";
-import { all, read, write, instanceHistory } from "../api";
+import { changedFields, FIELD_LABEL } from "../../src/issuePatch";
+import { ApiError, all, read, write, instanceHistory } from "../api";
 import { Avatar } from "../Avatar";
 import { FormRequest } from "../forms/Forms";
 import { AgentButton } from "../Agent";
@@ -1279,26 +1280,57 @@ export function Bulk({ items, close, finish }: BulkProps) {
     </Sheet>
   );
 }
-function BatchTransition({ items, close, finish, move, tracker }: BulkProps & { move: Transition; tracker: Tracker }) {
+function revisionChanges(prior: Issue, current: Issue, tracker: Tracker) {
+  const labels = changedFields(prior, current).map(k => FIELD_LABEL[k]);
+  for (const {key, name} of tracker.fields)
+    if (JSON.stringify(prior.fields[key]) !== JSON.stringify(current.fields[key])) labels.push(name);
+  if (JSON.stringify(prior.labels) !== JSON.stringify(current.labels)) labels.push("Labels");
+  if (JSON.stringify(prior.links) !== JSON.stringify(current.links)) labels.push("Links");
+  return labels.length ? "Changed fields include " + labels.join(", ") + "." : "Check the latest issue and workflow before continuing.";
+}
+function BatchTransition({ items: selection, close, finish, move, tracker }: BulkProps & { move: Transition; tracker: Tracker }) {
   const d = useDirectory();
   const [step, set] = useState(0);
-  type Row = { draft?: QuestionnaireResponse; withdrawn?: boolean; checked?: string; error?: string; saved?: string };
+  // Capture each revision at selection. Only explicit restaging can advance it.
+  const [items, replace] = useState(selection);
+  const [latest, compare] = useState<Issue>();
+  type Row = { conflict?: boolean; draft?: QuestionnaireResponse; withdrawn?: boolean; checked?: string; error?: string; saved?: string };
   const [rows, update] = useState<Record<string, Row>>({});
-  const [busy, wait] = useState<"checking" | "saving" | "">("");
-  const current = items[step];
+  const [busy, wait] = useState<"checking" | "saving" | "reading" | "">("");
+  const current = latest ?? items[step];
   const space = current && d.spaces.find((s) => s.id === current.space);
   const completed = items.filter((i) => rows[i.id]?.saved).length;
   const excluded = items.filter((i) => rows[i.id]?.withdrawn).length;
   const pending = items.filter((i) => !rows[i.id]?.saved && !rows[i.id]?.withdrawn);
   const checked = pending.every((i) => rows[i.id]?.checked);
-  const ready = pending.length > 0 && pending.every((i) => rows[i.id]?.draft);
+  const ready = pending.length > 0 && pending.every((i) => rows[i.id]?.draft && !rows[i.id]?.conflict);
   function patch(id: string, change: Row) {
     update((prev) => ({ ...prev, [id]: { ...prev[id], ...change } }));
   }
   function next(change: Row) {
-    patch(current.id, { ...change, error: undefined, checked: undefined });
-    const remaining = items.findIndex((i) => i !== current && !rows[i.id]?.draft && !rows[i.id]?.withdrawn);
+    if (latest && change.draft) replace(items.map(i => i.id === latest.id ? latest : i));
+    compare(undefined);
+    patch(current.id, { ...change, error: undefined, checked: undefined, conflict: !change.draft && rows[current.id]?.conflict });
+    const remaining = items.findIndex((i) => i.id !== current.id && !rows[i.id]?.draft && !rows[i.id]?.withdrawn);
     set(remaining < 0 ? items.length : remaining);
+  }
+  async function review(index: number) {
+    const prior = items[index];
+    if (!rows[prior.id]?.conflict) return set(index);
+    wait("reading");
+    try {
+      const fresh = taskToIssue(await read("Task/" + prior.id));
+      if (fresh.id !== prior.id || fresh.key !== prior.key || fresh.tracker !== tracker.id)
+        throw Error("Could not confirm the current issue.");
+      const available = transitionsFrom(tracker, fresh.status, fresh.type).some(t => t.code === move.code);
+      if (!available) throw Error(move.name + " is no longer available in " + stateName(tracker, fresh.status) + ". Review its history before continuing.");
+      const denied = restriction(move, d.spaces.find(s => s.id === fresh.space), d.me, tracker.key, fresh);
+      if (denied) throw Error(denied);
+      compare(fresh);
+      set(index);
+    } catch (e: any) {
+      patch(prior.id, {error:e.message});
+    } finally { wait(""); }
   }
   async function run(preview: boolean) {
     if (!ready || busy || !d.me || (!preview && !checked)) return;
@@ -1318,7 +1350,7 @@ function BatchTransition({ items, close, finish, move, tracker }: BulkProps & { 
             patch(i.id, { saved: result.meta.versionId });
           }
         } catch (e: any) {
-          patch(i.id, { error: e.message });
+          patch(i.id, { error: e.message, conflict: e instanceof ApiError && [409, 412].includes(e.status) });
         }
       }
     } finally {
@@ -1340,6 +1372,13 @@ function BatchTransition({ items, close, finish, move, tracker }: BulkProps & { 
             <span className="iq-spacer" />
             <button className="button small" onClick={() => next({ withdrawn: true })}>Withdraw from batch</button>
           </div>
+          {latest && <div className="iq-proposal-note">
+            <strong>Review v{items[step].versionId} → v{latest.versionId}</strong>
+            <p>{revisionChanges(items[step], latest, tracker)}</p>
+            <Link to={"/browse/" + latest.key} target="_blank">Open current issue ↗</Link>
+            <p>Review your answers and stage again to use this revision.</p>
+            <details><summary>Previously staged answers</summary><Answers response={rows[current.id].draft!} /></details>
+          </div>}
           <p>{current.summary}</p>
           {space ? <WorkflowForm
             key={current.id}
@@ -1348,7 +1387,7 @@ function BatchTransition({ items, close, finish, move, tracker }: BulkProps & { 
             space={space}
             move={move}
             done={() => {}}
-            cancel={rows[current.id]?.draft ? () => set(items.length) : leave}
+            cancel={rows[current.id]?.draft ? () => {compare(undefined); set(items.length)} : leave}
             staged={rows[current.id]?.draft}
             stage={(draft) => next({ draft, withdrawn: false })}
           /> : <p role="alert">Unknown space. Withdraw this issue or reload the selection.</p>}
@@ -1357,6 +1396,7 @@ function BatchTransition({ items, close, finish, move, tracker }: BulkProps & { 
         <>
           <p role="status">
             {completed} saved · {excluded} withdrawn · {pending.length} pending
+            {busy === "reading" && " · Loading latest revision…"}
             {busy === "checking" && " · Checking revisions, permissions and answers…"}
           </p>
           <p className="muted">Each issue saves separately. The server checks revisions and permissions again when you submit.</p>
@@ -1372,10 +1412,10 @@ function BatchTransition({ items, close, finish, move, tracker }: BulkProps & { 
                     {row.saved ? (
                       <Link to={"/browse/" + i.key + "?revision=Task/" + i.id + "/_history/" + row.saved} target="_blank">Saved · v{row.saved}</Link>
                     ) : row.withdrawn ? (
-                      <button className="button quiet small" disabled={!!busy} onClick={() => set(n)}>Restore to batch</button>
+                      <button className="button quiet small" disabled={!!busy} onClick={() => review(n)}>Restore to batch</button>
                     ) : (
                       <>
-                        <button className="button quiet small" disabled={!!busy} onClick={() => set(n)}>Revise</button>
+                        <button className="button quiet small" disabled={!!busy} onClick={() => review(n)}>{row.conflict ? "Review latest" : "Revise"}</button>
                         <button className="button quiet small" disabled={!!busy} onClick={() => patch(i.id, { withdrawn: true, checked: undefined })}>Withdraw</button>
                       </>
                     )}
