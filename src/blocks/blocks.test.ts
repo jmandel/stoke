@@ -521,6 +521,9 @@ test("action reports include roots and descendants, exact labels, and only the r
      (parent===null?["a"]:parent==="Composition/a"?["b","d"]:parent==="Composition/b,Composition/d"?["c"]:[]).map(id=>({id})):rows;
    return {resourceType:"Bundle",entry:items.map(resource=>({resource}))};
  }};
+ const one=await resolveEmbed(embed('```actions\npageid = "a"\ndone = false\n```'),ctx,io);
+ expect(one.searches[0]).toContain("_id=a");
+ expect(one.rows.map(r=>r.ref)).toEqual(["Composition/a"]);
  const query=embed('```actions\nbranch = "a"\nlabel in ("weekly", "ALPHA_BETA")\ndone = false\n```');
  const result=await resolveEmbed(query,ctx,io);
  expect(result.error).toBeUndefined();

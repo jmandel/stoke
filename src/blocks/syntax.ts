@@ -64,7 +64,7 @@ export const SYNTAX: SyntaxSection[] = [
       },
       {
         id: "lists-action-reports", title: "Action reports",
-        text: "Use branch with a page ID to include the page and its descendants. A label matches an entire value in the source page’s comma-separated Labels property. Use IN to match any listed label. An action needs an owner or the explicit Unassigned marker.",
+        text: "Use pageid with the exact page ID to follow the original checklist even if the page moves. Use branch with a page ID to include the page and its descendants. A label matches an entire value in the source page’s comma-separated Labels property. Use IN to match any listed label. An action needs an owner or the explicit Unassigned marker.",
         example: "```actions\nbranch = \"cf-66921404\"\nlabel IN (\"meeting-notes\", \"weekly\")\ndone = false\nORDER BY due ASC\nlimit 20\n```",
         fhir: "Composition searches follow parent-page, then use _id for branch membership. Branches over 100 pages or 12 levels need a smaller selection.",
       },

@@ -12,7 +12,8 @@ import { fixedAgenda } from "./agenda";
 import { SavedQueries } from "./SavedQueries";
 import { Overlay } from "./Overlay";
 import { useTree } from "../tree";
-import { seedMinutes, existingMeeting, meetingsIn, seriesTitle } from "./meetings";
+import { useData } from "../useData";
+import { priorQueries, seedMinutes, existingMeeting, meetingsIn, seriesTitle } from "./meetings";
 import { go, identify, Link, useWorkspace } from "../workspace";
 
 const choices = [
@@ -46,7 +47,7 @@ export function NewPage({ query }: { query: URLSearchParams }) {
     find("");
   };
   const [agenda, setAgenda] = useState("");
-  const [carry, setCarry] = useState<boolean>();
+  const [carry, setCarry] = useState<"space"|"none"|"previous">();
   const [live, setLive] = useState(false);
   const [busy, wait] = useState(false);
   const [problem, fail] = useState("");
@@ -65,6 +66,9 @@ export function NewPage({ query }: { query: URLSearchParams }) {
   const series = index?.bySeries.get(seriesKey(title));
   const prior = series?.find((r) => r.day < day && !r.cancelled);
   const same = series?.filter((r) => r.day === day) ?? [];
+  const priorId = prior && !same.length ? prior.id : "";
+  const {data:queries}=useData(priorId && live ? "prior-queries/"+priorId : "",async()=>priorQueries(await getPage(priorId)));
+  const actions=carry==="previous" && !priorId ? "none" : carry ?? (tpl ? "none" : "space");
   const suggested = seriesTitle(title, day, series);
   const chooseSeries = (next: string) => {
     name(next);
@@ -119,7 +123,7 @@ export function NewPage({ query }: { query: URLSearchParams }) {
           useWorkspace.getState().refresh();
           throw Error("Membership changed. Check the meeting roster and try again.");
         }
-        data.sections=seedMinutes(meeting,topics,previous,source,carry??!tpl,withTerms?expectedRoll(fresh.terms,day,userName):undefined);
+        data.sections=seedMinutes(meeting,topics,previous,source,actions==="previous" ? "previous" : actions==="space",withTerms?expectedRoll(fresh.terms,day,userName):undefined);
       }
       const page = await startPage(data).catch(async (e) => {
         // A co-chair may have reserved the same series and day since the read.
@@ -327,11 +331,23 @@ export function NewPage({ query }: { query: URLSearchParams }) {
               <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> Include a live issue list
             </label>
             <label>
-              <input type="checkbox" checked={carry ?? !tpl} onChange={(e) => setCarry(e.target.checked)} /> Include open
-              actions from this space
+              Open actions
+              <select className="input" value={actions} onChange={e=>setCarry(e.target.value as typeof carry)}>
+                <option value="none">{tpl ? "Use template settings" : "None"}</option>
+                {priorId && <option value="previous">Previous minutes only</option>}
+                <option value="space">All pages in this space</option>
+              </select>
             </label>
+            {actions==="previous" && <small>Shows unfinished items from the previous minutes. Checking an item updates the original checklist.</small>}
             {live && (
               <>
+                {!!queries?.length && <label>
+                  Reuse a list from the previous minutes
+                  <select className="input" value={queries.indexOf(body)} onChange={e=>setBody(queries[Number(e.target.value)])}>
+                    <option value="-1" disabled>Choose a query</option>
+                    {queries.map((q,n)=><option key={q} value={n}>{q.replace(/\s+/g," ")}</option>)}
+                  </select>
+                </label>}
                 <SavedQueries pick={setBody} />
                 <label>
                   Query

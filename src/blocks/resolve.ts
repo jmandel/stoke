@@ -164,6 +164,7 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
       { name: "due", hint: "Due date (by …)", ops: [...DATE, "is EMPTY", "is not EMPTY"] },
       { name: "text", hint: "Words in the item", ops: ["~"] },
       { name: "page", hint: "The page's title", ops: ["=", "~"] },
+      { name: "pageid", hint: "Exact page ID, independent of title and location", ops: ["=", "in"], param: eqParam("_id") },
       { name: "branch", hint: "A page ID and its descendants, including the page itself", ops: ["=", "in"], param: eqParam("_id") },
       { name: "label", hint: "Any exact label on the source page", ops: EQ },
       ...PAGE_SCOPES,
@@ -482,7 +483,7 @@ function actionSources(c: any, ctx: ResolveCtx): Source[] {
       if (field === "due") return V([], { dates: a.due ? [a.due] : [] });
       if (field === "text") return V([], { texts: [a.text] });
       if (field === "page") return words(b.title);
-      if (field === "branch") return V([c.id], { exact:[c.id] });
+      if (field === "branch" || field === "pageid") return V([c.id], { exact:[c.id] });
       if (field === "label") return V(labels, { exact:labels.map(x=>x.toLowerCase()) });
       return V([]);
     },

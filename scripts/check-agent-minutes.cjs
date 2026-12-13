@@ -50,6 +50,7 @@ const get = async (url, headers = {}) => {
     });
     await p.goto(origin + "/pages/new?" + params);
     await p.getByLabel("Include a live issue list").check();
+    await p.locator("textarea.mono").fill("in this space\ntracker = FHIR AND done = false\nORDER BY updated DESC\nshow key, status");
     await button("Create draft").click();
     await p.waitForURL(/\/p\/[^/]+\/minutes-.*\/edit$/);
     const id = new URL(p.url()).pathname.split("/")[3];
@@ -127,13 +128,18 @@ const get = async (url, headers = {}) => {
     await p.keyboard.press("Control+End");
     const marker = "Chair note " + run;
     const checkpoint = p.waitForResponse((r) => r.url() === draft && r.request().method() === "PUT" && r.ok());
-    await p.keyboard.insertText("\n\n" + marker);
+    await p.keyboard.insertText("\n\n" + marker + "\n\n- [ ] Unassigned: Check the example "+run+"\n- [x] Unassigned: Finished "+run);
     await checkpoint;
     assert([409, 412].includes((await update(initial)).status), "stale draft must fail");
     const current = await get(draft, headers);
     assert(JSON.stringify(current.section).includes(marker));
-    const result = await update(current);
-    assert(result.ok, "agent PUT " + result.status);
+    // Discard the reply. A scoped agent must be able to recover with a read
+    // even if the server committed just before its connection dropped.
+    await update(structuredClone(current));
+    const recovered=await get(draft, headers);
+    assert.equal(recovered.section.flatMap(s=>s.extension || []).map(e=>e.valueMarkdown || "").join("").split("Discussion reference").length,2);
+    assert([409,412].includes((await update(structuredClone(current))).status));
+    assert.equal((await get(draft,headers)).meta.versionId,recovered.meta.versionId);
     await button("Preview").click();
     const preview = p.locator(".folio-preview");
     await preview
@@ -157,9 +163,30 @@ const get = async (url, headers = {}) => {
         "Device/" + grant.device,
       ),
     );
-    console.log(
-      "Template, parent, series, live agenda, stale write, merge in human preview, attribution and publication refusal passed",
-    );
+    console.log("Scoped agent, stale write, lost reply, human preview, attribution and publication refusal passed");
+    await button("Review changes").click();
+    await button("Publish").click();
+    await p.waitForURL(url=>url.pathname.endsWith("/"+id));
+    const version=(await get(page)).meta.versionId;
+    await p.getByRole("link",{name:"Create next week’s minutes"}).click();
+    await p.getByLabel("Include a live issue list").check();
+    await p.getByLabel("Reuse a list from the previous minutes").selectOption({index:1});
+    assert.match(await p.locator("textarea.mono").inputValue(),/show key, status$/);
+    await p.getByLabel("Open actions").selectOption("previous");
+    await button("Create draft").click();
+    await p.waitForURL(/\/p\/[^/]+\/minutes-.*\/edit$/);
+    const next=f+"Composition/"+new URL(p.url()).pathname.split("/")[3];
+    await button("Source").click();
+    await p.locator(".cm-content").first().waitFor();
+    const nextDraft=JSON.stringify((await get(next+"-draft",actor)).section);
+    assert(nextDraft.includes(id+"?version="+version));
+    assert(!nextDraft.includes(marker) && !nextDraft.includes("Check the example "+run));
+    const output=await get(next+"/$render?draft=true",actor);
+    const action=output.parameter.find(e=>e.name==="embed"&&e.part.some(x=>x.name==="query"&&x.valueString.includes("pageid")));
+    assert(action && JSON.stringify(action).includes("Check the example "+run),"missing open action");
+    assert(!JSON.stringify(action).includes("Finished "+run));
+    assert.equal((await get(page)).meta.versionId,version);
+    console.log("Next week retained the agenda query, versioned approval link and one live unfinished action");
   } finally {
     try {
       if (grant?.token) {

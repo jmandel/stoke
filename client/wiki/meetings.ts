@@ -6,6 +6,12 @@ import { meetingDate, type Meeting, meetingId, seriesKey, minutesText } from "..
 import { compositionToPage, markdownToSections, sectionsToMarkdown, type Page, type Section } from "../../src/wiki/model";
 import { all } from "../api";
 
+/** Reuse only live queries. Prior votes, discussion and attendance stay on their original page. */
+export function priorQueries(page:Pick<Page,"sections">) {
+  return [...new Set(embedsOf(sectionsToMarkdown(page.sections))
+    .filter(e=>e.kind==="issues").map(e=>e.body.trim()).filter(Boolean))];
+}
+
 /** Adding an agenda to a group template must preserve its boilerplate and leave
  * other sections intact. Only append to explicitly named slots. */
 export function seedMinutes(
@@ -13,15 +19,18 @@ export function seedMinutes(
   agenda: string,
   previous?: Page,
   template?: Page,
-  includeOpenActions = !template,
+  includeOpenActions: boolean | "previous" = !template,
   expected?:Attendee[],
 ): Section[] {
   const defaults = markdownToSections(minutesText(meeting, agenda, previous));
   const open = "Open actions in this space";
-  if (
-    !includeOpenActions ||
-    (template && embedsOf(sectionsToMarkdown(template.sections)).some((x) => x.kind === "actions"))
-  ) {
+  const templateLists=template ? embedsOf(sectionsToMarkdown(template.sections)) : [];
+  const fromPrevious=includeOpenActions==="previous" && previous;
+  if (fromPrevious) {
+    const slot=defaults.find(s=>s.title===open)!;
+    slot.title="Open actions from previous minutes";
+    slot.markdown=["```actions","pageid = "+JSON.stringify(previous.id),"done = false","show item, owner, due, page","```"].join("\n");
+  } else if (!includeOpenActions || templateLists.some(x=>x.kind==="actions")) {
     const i = defaults.findIndex((s) => s.title === open);
     if (i !== -1) defaults.splice(i, 1);
   }
@@ -37,7 +46,15 @@ export function seedMinutes(
   }
   if (!template) return sections;
   for (const slot of defaults) {
-    if (!slot.title || !slot.markdown.trim() || !["Agenda", "Previous minutes", open].includes(slot.title)) continue;
+    if (!slot.title || !slot.markdown.trim() || !["Agenda", "Previous minutes", open, "Open actions from previous minutes"].includes(slot.title)) continue;
+    if (slot.title==="Agenda" && templateLists.length) {
+      for (const e of embedsOf(slot.markdown).reverse()) {
+        if (e.kind==="issues" && templateLists.some(t=>t.kind==="issues" && t.body.trim()===e.body.trim()))
+          slot.markdown=slot.markdown.slice(0,e.from)+slot.markdown.slice(e.to);
+      }
+      slot.markdown=slot.markdown.trim();
+      if (!slot.markdown) continue;
+    }
     const existing = sections.find((x) => {
       const name = x.title?.toLowerCase().replace(/:\s*$/, "").trim();
       return name === slot.title!.toLowerCase() || (slot.title === "Previous minutes" && name === "minutes approval");

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { meetingIndex, seriesTitle, seedMinutes } from "./meetings";
+import { meetingIndex, seriesTitle, seedMinutes, priorQueries } from "./meetings";
 import { fixedAgenda, liveBody, issueNavigator } from "./agenda";
 import type { Page } from "../../src/wiki/model";
 
@@ -60,4 +60,21 @@ test("carry forward by reference and leave a template's own live list intact", (
   expect(next[1].markdown).toContain("in this space\ndone = false");
   expect(seedMinutes(date, "", undefined, { ...template, sections: next }, true)).toEqual(next);
   expect(seedMinutes(date, "", undefined, undefined, false).some((x) => x.markdown.includes("```actions"))).toBeFalse();
+});
+
+test("reuse distinct live queries and an action source without cloning meeting records",()=>{
+  const query="tracker = FHIR AND done = false\nshow key, status";
+  const fence="```issues\n"+query+"\n```";
+  const prior={id:"prior",title:"Minutes",versionId:"7",sections:[
+    {title:"Agenda",markdown:fence+"\n\n"+fence},
+    {title:"Minutes",markdown:"Last vote.\n- [ ] @anne Old item"}
+  ]} as Page;
+  expect(priorQueries(prior)).toEqual([query]);
+  const template={sections:[{title:"Agenda",markdown:fence}]} as Page;
+  const text=seedMinutes(date,"- New topic\n\n"+fence,prior,template,"previous").map(s=>s.markdown).join("\n");
+  expect(text.split("tracker = FHIR")).toHaveLength(2);
+  expect(text).toContain("New topic");
+  expect(text).toContain('pageid = "prior"\ndone = false');
+  expect(text).not.toContain("Old item");
+  expect(text).not.toContain("Last vote");
 });
