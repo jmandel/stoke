@@ -36,11 +36,19 @@ function Masthead(){
   </header>;
 }
 function App(){
+  const [narrow,setNarrow]=useState(()=>matchMedia("(max-width:840px)").matches);
+  useEffect(()=>{
+    const q=matchMedia("(max-width:840px)");
+    const update=()=>setNarrow(q.matches);
+    update();
+    q.addEventListener("change",update);
+    return ()=>q.removeEventListener("change",update);
+  },[]);
   const {path,me,loading,failure,spaces,activeSpace,collapsed}=useWorkspace();
   const isWiki=path.startsWith("/pages/"),isSpace=path.startsWith("/s/");
   const space=spaces.find(s=>s.key===(isSpace?path.split("/")[2]:activeSpace));
   const [width,resize]=useState(Number(localStorage.getItem("stoke.rail"))||277);
-  const hasRail=!!space&&(isSpace||isWiki)&&!path.endsWith("/edit")&&!path.endsWith("/new");
+  const hasRail=!narrow&&!!space&&(isSpace||isWiki)&&!path.endsWith("/edit")&&!path.endsWith("/new");
   const toggle=()=>useWorkspace.setState(s=>({collapsed:!s.collapsed}));
   useTrail();
   useEffect(()=>{void useWorkspace.getState().reload()},[]);

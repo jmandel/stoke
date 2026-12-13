@@ -1,3 +1,4 @@
+import {TreeTail,TREE_BATCH} from "./TreeTail";
 import {PageHierarchy} from "./PageHierarchy";
 import {Members} from "./wiki/Membership";
 import {SpaceArchive} from "./wiki/Archive";
@@ -48,8 +49,9 @@ export function SpaceTree({space}:{space:Space}){
   const [query,setQuery]=useState("");
   const [selected,select]=useState(-1);
   const [scroll,offset]=useState(0);
+  const [limit,reveal]=useState(TREE_BATCH);
   const filter=(value:string)=>{
-    setQuery(value);select(-1);offset(0);
+    setQuery(value);select(-1);offset(0);reveal(TREE_BATCH);
     if(ref.current)ref.current.scrollTop=0;
   };
   const [search,setSearch]=useState(false);
@@ -94,7 +96,10 @@ export function SpaceTree({space}:{space:Space}){
     observer.observe(ref.current);return ()=>observer.disconnect();
   },[]);
   const start=filtering?Math.max(0,Math.floor(scroll/height)-3):0;
-  const end=filtering?Math.min(shown.length,Math.ceil((scroll+viewport)/height)+3):shown.length;
+  // A direct link may land far down a remembered branch. Its row and
+  // following siblings must be present when the scroll-to-active effect runs.
+  const end=filtering?Math.min(shown.length,Math.ceil((scroll+viewport)/height)+3):Math.max(limit,shown.findIndex(x=>x.r.id===active)+TREE_BATCH);
+  const extend=()=>reveal(end+TREE_BATCH);
   function move(i:number){
     const el=ref.current;
     if(!el||!shown.length)return;
@@ -127,7 +132,11 @@ export function SpaceTree({space}:{space:Space}){
       if(filtering&&["ArrowDown","ArrowUp"].includes(e.key)){
         e.preventDefault();move(i+(e.key==="ArrowDown"?1:-1));ref.current?.parentElement?.querySelector<HTMLInputElement>(".tree-filter")?.focus({preventScroll:true});return;
       }
-      const focus=(n:number)=>ref.current?.querySelector<HTMLElement>('[data-node="'+n+'"] a')?.focus();
+      const focus=(n:number)=>{
+        const link=()=>ref.current?.querySelector<HTMLElement>('[data-node="'+n+'"] a')?.focus();
+        if(!filtering&&n>=end&&n<shown.length){extend();requestAnimationFrame(link)}
+        else link();
+      };
       switch(e.key){
         case "ArrowDown":focus(i+1);break;
         case "ArrowUp":focus(i-1);break;
@@ -145,6 +154,7 @@ export function SpaceTree({space}:{space:Space}){
       </Link>
     </div>})}
     {filtering&&<div aria-hidden style={{height:(shown.length-end)*height}}/>}
+    {!filtering&&end<shown.length&&<TreeTail sidebar extend={extend}/>}
     {!tree?<span className="spinner"/>:!filtering&&!shown.length&&<p className="muted">No pages yet</p>}
     </div>
     {!!space.shortcuts?.length&&<details className="space-links"><summary>Shortcuts</summary>{space.shortcuts.map((x,i)=>x.url.startsWith("/")?<Link key={i} to={x.url}>{x.title}</Link>:<a key={i} href={x.url} target="_blank" rel="noreferrer">{x.title}<ArrowUpRight size={12}/></a>)}</details>}

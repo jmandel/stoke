@@ -1,3 +1,4 @@
+import { TreeTail, TREE_BATCH } from "./TreeTail";
 import React, { useState } from "react";
 import { ChevronRight, ChevronDown, FileText, Home } from "lucide-react";
 import { Link } from "./workspace";
@@ -6,6 +7,7 @@ import type { Tree } from "./tree";
 // Render only visible branches. Keep sibling order from the FHIR outline.
 export function PageHierarchy({ tree, space }: { tree: Tree; space: string }) {
   const key = "directory." + space;
+  const [limit, reveal] = useState(TREE_BATCH);
   const [expanded, expand] = useState<Set<string>>(() => {
     const saved = sessionStorage.getItem(key) ?? sessionStorage.getItem("branches." + space);
     const opened = new Set<string>(saved ? JSON.parse(saved) : []);
@@ -19,11 +21,18 @@ export function PageHierarchy({ tree, space }: { tree: Tree; space: string }) {
     sessionStorage.setItem(key, JSON.stringify([...next]));
     expand(next);
   }
+  let rendered = 0;
+  let more = false;
   function branch(parent: string, depth: number): React.ReactNode {
     const children = tree.children.get(parent) ?? [];
     return (
       <ul>
         {children.map((row) => {
+          if (rendered >= limit) {
+            more = true;
+            return null;
+          }
+          rendered++;
           const count = tree.children.get(row.id)?.length ?? 0;
           const open = expanded.has(row.id);
           return (
@@ -58,6 +67,7 @@ export function PageHierarchy({ tree, space }: { tree: Tree; space: string }) {
   return (
     <nav aria-label="Page hierarchy" className="directory-tree">
       {branch("", 0)}
+      {more && <TreeTail extend={() => reveal(limit + TREE_BATCH)} />}
     </nav>
   );
 }
