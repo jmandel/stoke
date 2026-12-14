@@ -48,3 +48,11 @@ All 492 requests passed on HAPI 9.0.0 and the development engine. Times in milli
 | Owner family Vale, 667, one owner included | 40.07 | 117.81 | 21.16 | 107.44 | 28.56 | 124.75 |
 
 Stoke served individual reads and the unfiltered sorted page faster here. HAPI had lower medians and p95s for all three filtered searches. The large spread for Stoke's filtered include and the change in median when adding the include warrant a query plan comparison. Stoke builds its complete ordered snapshot of matching IDs and versions on the first request. The driver checks the first page and leaves subsequent retrieval work unmeasured. This run cannot attribute the timing differences to any one step.
+
+### Inspect PostgreSQL execution plans
+
+Run `bash scripts/engine-diff/bench.sh explain` to seed only the disposable engine database and print the exact SQL, bound parameters and PostgreSQL EXPLAIN ANALYZE plans for the three sorted searches. This uses the reader role, the same public scope and a read-only repeatable snapshot. It measures the ordered ID and version query, excluding include lookup, response assembly and HTTP. Each query runs first with normal planner settings, then with a transaction-local preference against nested loops as a diagnostic control.
+
+With the generation-backed term view, the initial planner estimated one filtered match and repeatedly scanned the aggregated sort terms. For 1,000 status matches it discarded 1,013,802 pairs in the sort join. For 667 owner matches it discarded 661,822 pairs. Discouraging nested loops reduced execution times from 155.75 to 10.10 ms and from 116.35 to 8.83 ms. A separate per-key lookup experiment also showed that differing key collations prevented an indexed equality lookup across the two tables.
+
+Aligning the key collations and joining the sort terms before aggregating by resource removed those rejected pairs. With ordinary planner settings the same three queries took 6.41 ms for all Tasks, 11.84 ms for requested Tasks and 15.35 ms for the owner chain. These are individual EXPLAIN observations. No planner setting changes are required by the application.

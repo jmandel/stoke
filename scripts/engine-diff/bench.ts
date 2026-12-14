@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { SQL } from "bun";
+import { plan } from "../../src/engine/query";
 import { Engine, initialize, seed } from "../../src/engine/store";
 
 const hapi = "http://hapi:8080/fhir";
@@ -45,7 +46,7 @@ const tasks = Array.from({ length: 2000 }, (_, i) => ({
   description: "Review example " + i + " and report back to the work group.",
 }));
 const key = (r: any) => r.resourceType + "/" + r.id;
-async function load() {
+async function load(explain = false) {
   const conn = db();
   const resources = [...people, page, ...tasks];
   await initialize(conn);
@@ -53,6 +54,11 @@ async function load() {
     conn,
     resources.map((resource) => ({ scope: "public", resource }))
   );
+  if (explain) {
+    await explainSearch(conn);
+    await conn.close();
+    return;
+  }
   await conn.close();
   async function put(batch: any[]) {
     const entry = batch.map((resource) => ({ resource, request: { method: "PUT", url: key(resource) } }));
@@ -73,6 +79,9 @@ async function load() {
   console.log("Seeded", resources.length, "resources in each database");
 }
 switch (process.argv[2]) {
+  case "explain":
+    await load(true);
+    break;
   case "seed":
     await load();
     break;
@@ -166,4 +175,28 @@ async function compare() {
       });
     }
   }
+}
+async function explainSearch(conn: SQL) {
+  await conn`analyze`;
+  const filters = ["", "status=requested", "owner:Practitioner.family=Vale"];
+  await conn.begin(async (tx) => {
+    await tx`set transaction isolation level repeatable read read only`;
+    await tx`set local role engine_reader`;
+    await tx`set local time zone 'UTC'`;
+    await tx`select set_config('engine.access','{"actor":"reader","scopes":["public"],"epoch":"1"}',true)`;
+    for (const f of filters) {
+      const query = plan("Task", new URLSearchParams(f + "&_sort=-authored-on&_count=50&_total=accurate"));
+      console.log("Search", f || "all", query.sql, query.values);
+      for (const nested of ["on", "off"]) {
+        // Only change the transaction-local planner preference for comparison.
+        await tx.unsafe("set local enable_nestloop=" + nested);
+        console.log("Nested loops", nested);
+        const rows = await tx.unsafe(
+          "explain (analyze,buffers,settings,timing off) " + query.sql,
+          query.values
+        );
+        console.log(rows.map((r: any) => r["QUERY PLAN"]).join("\n"));
+      }
+    }
+  });
 }

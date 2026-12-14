@@ -14,7 +14,12 @@ cleanup() {
 }
 trap cleanup EXIT
 opts=(--network "$name" --cpus=1)
-for db in hapi-db engine-db; do
+case "${1-}" in
+  explain) databases=(engine-db) ;;
+  "") databases=(engine-db hapi-db) ;;
+  *) echo "Usage: bash $0 [explain]" >&2; exit 1 ;;
+esac
+for db in "${databases[@]}"; do
   docker run -d --name "$name-$db" "${opts[@]}" --network-alias "$db" -e POSTGRES_PASSWORD \
     --tmpfs /var/lib/postgresql/data postgres:16-alpine >/dev/null
   for i in {1..60}; do
@@ -24,6 +29,15 @@ for db in hapi-db engine-db; do
   done
 done
 docker exec "$name-engine-db" psql -U postgres -v ON_ERROR_STOP=1 -c 'create role engine_reader nologin'
+driver() {
+  docker run "${opts[@]}" -v "$PWD/src:/work/src:ro" -v "$PWD/node_modules:/work/node_modules:ro" \
+    -v "$PWD/scripts/engine-diff:/work/scripts/engine-diff:ro" -w /work -e POSTGRES_PASSWORD \
+    "${@:2}" --entrypoint bun "$bun" --no-env-file scripts/engine-diff/bench.ts "$1"
+}
+if [[ ${1-} == explain ]]; then
+  driver explain --rm --name "$name-runner"
+  exit
+fi
 echo "Starting $image"
 docker run -d --name "$name-hapi" "${opts[@]}" --network-alias hapi \
   -e JAVA_TOOL_OPTIONS="-Xmx768m -XX:ActiveProcessorCount=2" \
@@ -39,11 +53,6 @@ ready() {
   done
   docker logs --tail 20 "$name-$1"
   exit 1
-}
-driver() {
-  docker run "${opts[@]}" -v "$PWD/src:/work/src:ro" -v "$PWD/node_modules:/work/node_modules:ro" \
-    -v "$PWD/scripts/engine-diff:/work/scripts/engine-diff:ro" -w /work -e POSTGRES_PASSWORD \
-    "${@:2}" --entrypoint bun "$bun" --no-env-file scripts/engine-diff/bench.ts "$1"
 }
 ready hapi
 driver seed --rm --name "$name-runner"
