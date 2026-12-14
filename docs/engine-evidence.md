@@ -4,7 +4,7 @@
 
 ## Evidence against the [plan](stoke-engine.md)
 
-Local evidence from 2026-12-14 uses synthetic resources. At `ed7e013` the [engine suite](../src/engine/README.md) passed 194 tests and the workspace rehearsal passed in Chromium. These are separate from the longer timing runs.
+Local evidence from 2026-12-14 uses synthetic resources. At `b7b914f` the [engine suite](../src/engine/README.md) passed 197 tests and the workspace rehearsal passed in Chromium. These are separate from the longer timing runs.
 
 | Gate | What ran | What it establishes |
 | --- | --- | --- |
@@ -13,6 +13,12 @@ Local evidence from 2026-12-14 uses synthetic resources. At `ed7e013` the [engin
 | Everyday work | [Browser driver](../scripts/engine-browser.cjs), [workbench](../scripts/engine-workbench.cjs), [analytics](../src/engine/analytics/) | Two editors publish 20 quarters of shared minutes. Both remain attributed. The mobile reader shows all quarters. The workbench verifies 29 ordered issues, paging, a bookmark, filters and counts. The suite builds a public Parquet catalog. |
 | Operations | [Scale run](../scripts/engine-scale.md), [operator recovery](../src/engine/recovery/README.md), [file tests](../src/engine/blobs/index.test.ts) | Rebuilt 1,091,716 terms with eight concurrent changes. Dropped the source and recovered 102,187 versions in 130 seconds. Independent term audit passed. Separate small fixtures exercise queues, deleted versions, checksums, interrupted copy and abandoned upload cleanup. |
 | Adoption | [Roles](../src/engine/roles/README.md), [HAPI workload](../scripts/engine-wgm-hapi/README.md) and the [storage comparison](storage-decision.md) | These describe the trust boundary and baseline. A full rehearsal still needs final replica and durable checkpoint verification. |
+
+## Long searches
+
+A PostgreSQL test paged through 100,003 visible Practitioners out of 100,005, in order, across an edit to a later page. The original revision remained visible throughout. A separate cursor test reused one allocation across 3,000 positions with independent link expiry. Each continuation checks the current access fingerprint.
+
+The [packing benchmark](../scripts/engine-hits-bench.ts) measures the in-process portion separately. For 100,000 Task keys, sequential IDs took 18 ms to pack into 589,202 bytes from 3,849,759 bytes of JSON. Hashed IDs took 62 ms and 3,662,517 bytes from 6,460,869. Decoding 50 positions took 1.2 ms and 0.94 ms at p95 over 500 windows respectively. These are payload sizes. PostgreSQL still sorts and streams every matching key before the first response. See the [limits](../src/engine/conformance/README.md) for includes, facets, union sorts and compressed snapshots.
 
 ## Time to read and search
 
@@ -33,7 +39,7 @@ In one Chromium run at 1366 and 390 CSS pixels, eight workbench clicks took 24â€
 
 ## Adoption and rollback
 
-No production code has been retired. At `ed7e013`, tracked TypeScript and SQL under `src/engine` account for 5,773 lines outside tests and 4,104 test lines. This includes fixtures and generators and excludes the scripts and generated JSON. The new maintenance responsibilities include R4 metadata, index migrations, authorization, delivery leases, file integrity and recovery. Count savings only after removing competing implementations of union search, facets and history paging.
+No production code has been retired. At `b7b914f`, tracked TypeScript and SQL under `src/engine` account for 6,171 lines outside tests and 4,249 test lines. This includes fixtures and generators and excludes the scripts and generated JSON. The new maintenance responsibilities include R4 metadata, index migrations, authorization, delivery leases, file integrity and recovery. Count savings only after removing competing implementations of union search, facets and history paging.
 
 Keep the isolated database disposable. To abandon the trial, stop the rehearsal process and discard its generated database and object directory. HAPI keeps serving the workspace. There is no live dual write. A future switch needs a rehearsed write freeze, verified final copy and a tested route back for every new write before reopening. Redirecting traffic alone after accepting new writes would lose work.
 

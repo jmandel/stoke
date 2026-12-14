@@ -1,3 +1,4 @@
+import { extract } from "../src/engine/analytics";
 import { SQL } from "bun";
 import { strict as assert } from "node:assert";
 import { seed, Engine, initialize } from "../src/engine/store";
@@ -14,7 +15,7 @@ const url = new URL(process.env.SCALE_URL!);
 assert.equal(url.hostname, "127.0.0.1");
 assert.match(mode, /^(smoke|full)$/);
 const admin = new SQL(url.href, { max: 1 });
-const summary: Record<string, unknown> = { mode, issues, pages };
+const summary: Record<string, unknown> = { mode, issues, pages, storage: process.env.SCALE_STORAGE };
 const archive = process.env.TMPDIR + "/snapshot";
 const access = { actor: "anonymous", scopes: ["public"], epoch: "1" };
 const template = records.find((r) => r.resource.id === "brief")!.resource;
@@ -190,12 +191,86 @@ async function timed(db: SQL, label: string) {
     console.error(label, JSON.stringify(results));
   });
 }
+// Keep a second database connection busy with ordinary user reads. Time
+// the public projection input scan, excluding Parquet encoding and upload.
+async function overlap(db: SQL) {
+  const other = new SQL(url.href, { max: 1 });
+  const engine = new Engine(other, "http://localhost/fhir");
+  const visible = (total: number) => total - Math.ceil(total / 17);
+  const expected = Array.from({ length: issues }, (_, i) => i)
+    .filter((i) => i % 50 === 1 && scope(i) === "public")
+    .reverse();
+  const counts = { Task: 0, Composition: 0 };
+  const read: number[] = [],
+    search: number[] = [];
+  let running = true;
+  try {
+    await engine.read(access, "Task/issue-1");
+    await Promise.all([
+      extract(
+        db,
+        () => {},
+        (resource, historical) => {
+          assert(!historical);
+          const type = resource.resourceType;
+          if (type !== "Task" && type !== "Composition") return;
+          assert.equal(scope(Number(resource.id.split("-")[1])), "public");
+          counts[type as keyof typeof counts]++;
+        }
+      ).finally(() => {
+        running = false;
+      }),
+      (async () => {
+        do {
+          const start = performance.now();
+          assert.equal(
+            (await engine.read(access, "Task/issue-1")).id,
+            "issue-1"
+          );
+          const mid = performance.now();
+          read.push(mid - start);
+          const result = await engine.search(
+            access,
+            "Task?space=Group/g1&_sort=-authored-on&_count=50"
+          );
+          search.push(performance.now() - mid);
+          assert.equal(result.total, expected.length);
+          assert.deepEqual(
+            result.entry.map((e: any) => e.resource.id),
+            expected.slice(0, 50).map((i) => "issue-" + i)
+          );
+        } while (running);
+      })(),
+    ]);
+    assert.deepEqual(counts, {
+      Task: visible(issues),
+      Composition: visible(pages),
+    });
+    function distribution(values: number[]) {
+      values.sort((a, b) => a - b);
+      return {
+        samples: values.length,
+        median: round(values[Math.ceil(values.length / 2) - 1]),
+        p95: round(values[Math.ceil(values.length * 0.95) - 1]),
+      };
+    }
+    summary.overlap = {
+      counts,
+      read: distribution(read),
+      search: distribution(search),
+    };
+    console.error("overlap", JSON.stringify(summary.overlap));
+  } finally {
+    await other.close();
+  }
+}
 try {
   const { name, db } = await open();
   summary.postgres = (await db`show server_version`)[0].server_version;
   summary.bun = Bun.version;
   await phase(db, "seed", () => load(db));
   await timed(db, "before");
+  await phase(db, "analyticsWithReads", () => overlap(db));
   // Measure the entire publication transaction including the lock request, final scan and commit.
   await db`alter table index_state add column switched timestamptz`;
   await db

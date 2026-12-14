@@ -5,16 +5,17 @@ Run the smoke case before using the full dataset. Capture standard output as JSO
 ```bash
 bash scripts/engine-scale.sh smoke
 bash scripts/engine-scale.sh full
+bash scripts/engine-scale.sh full disk
 ```
 
-The wrapper starts its own PostgreSQL cluster on a random loopback port. PGDATA is a 3.5 GB tmpfs with WAL enabled. A private directory under `~/hobby/.agent-scratch/engine` holds the portable archive. The source database is dropped before creating the restore destination. The wrapper removes the container and archive on exit.
+The wrapper starts its own PostgreSQL cluster on a random loopback port. The default PGDATA uses a 3.5 GB tmpfs. The optional disk run uses an anonymous Docker volume and requires 8.5 million KiB available. Both keep WAL enabled. The volume shares the host page cache. A private directory under `~/hobby/.agent-scratch/engine` holds the portable archive. The source database is dropped before creating the restore destination. The wrapper removes the container and archive on exit.
 
 ## Workload
 
 The smoke case uses 1,100 Tasks and 940 Compositions. The full case uses 55,000 Tasks and 47,000 Compositions. Both include one tracker, 50 Groups and 128 Practitioners. Every seventeenth Task and Composition is private. Each Task carries an identifier, tracker, work group, owner, date, status and description. Composition sections hold synthetic minutes, with a longer page every 20 entries. Repeated text compresses well. These fixtures measure resource cardinality and search behavior. They omit imported histories, attachments and real-world skew.
 
 1. Stream resources through the engine in transactions of up to 256.
-2. Analyze tables and run public reads and sorted lists. Check totals and the complete ordered first page against independently computed expected IDs.
+2. Analyze tables and run public reads and sorted lists. Check totals and the complete ordered first page against independently computed expected IDs. During a separate pass, run the public analytics extractor on one connection while a second loops through a point read and filtered search. Verify the expected visible counts, IDs and order. The overlap timing includes the last read pair and excludes Parquet encoding.
 3. Rebuild beside the active index. Halfway through staging, edit eight already scanned pages in one transaction. A database trigger on publication records the beginning of the final transaction. Its row's PostgreSQL commit timestamp gives the end. This interval includes the guard acquisition, final reconciliation, counts and switch. It estimates a writer pause without competing writers.
 4. Repeat the queries with the previous generation retained. Back up authoritative history, destroy the source database and restore to a fresh schema. Check revision counts, old and new page titles, index totals and a fresh projection of every term. Repeat the queries.
 

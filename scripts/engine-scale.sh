@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Disposable PostgreSQL with a hard PGDATA limit. No application DSN or host mounts.
+# Disposable PostgreSQL with tmpfs or a temporary Docker volume. No application DSN or host mounts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-case "${1:-smoke}" in smoke|full) ;; *) echo "usage: bash scripts/engine-scale.sh [smoke|full]" >&2; exit 2;; esac
+case "${1:-smoke}" in smoke|full) ;; *) echo "usage: bash scripts/engine-scale.sh [smoke|full] [memory|disk]" >&2; exit 2;; esac
 mkdir -p "$HOME/hobby/.agent-scratch/engine"
 export TMPDIR
 TMPDIR=$(mktemp -d "$HOME/hobby/.agent-scratch/engine/scale.XXXXXXXX")
@@ -14,8 +14,19 @@ cleanup() {
 trap cleanup EXIT
 export POSTGRES_PASSWORD
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
+export SCALE_STORAGE=${2:-memory}
+case "$SCALE_STORAGE" in
+  memory) storage=(--tmpfs /var/lib/postgresql/data:size=3500000000) ;;
+  disk)
+    # The image declares an anonymous PGDATA volume. Remove it with the container.
+    storage=()
+    available=$(docker run --rm --pull=never postgres:16-alpine df -Pk /var/lib/postgresql/data | awk 'END {print $4}')
+    (( available > 8500000 )) || { echo 'Insufficient free space for disk run' >&2; exit 2; }
+    ;;
+  *) echo "storage must be memory or disk" >&2; exit 2;;
+esac
 id=$(docker run -d --pull=never -p 127.0.0.1::5432 -e POSTGRES_PASSWORD \
-  --tmpfs /var/lib/postgresql/data:size=3500000000 --log-opt max-size=2m --log-opt max-file=1 \
+  "${storage[@]}" --log-opt max-size=2m --log-opt max-file=1 \
   postgres:16-alpine -c track_commit_timestamp=on -c max_wal_size=256MB -c min_wal_size=64MB)
 for i in {1..60}; do
   if docker exec "$id" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then break; fi
