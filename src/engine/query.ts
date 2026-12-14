@@ -1,6 +1,8 @@
 import type { Parameter } from "./metadata";
 import { parametersFor } from "./metadata";
 import { compareDate, start } from "./search/date";
+import { compareNumber } from "./search/number";
+import { childParam, childParams } from "../childSearch";
 import r4 from "./wire/r4.json";
 
 export class SearchError extends Error {
@@ -88,6 +90,11 @@ function predicate(
     }
     case "uri":
       return mod === "below" ? `starts_with(t.value,${bind(v)})` : exact(v);
+    case "number": {
+      const sql = compareNumber(v, field, bind);
+      if (!sql) throw new SearchError("Invalid numeric comparison");
+      return sql;
+    }
     case "date": {
       const sql = compareDate(v, field, bind);
       if (!sql) throw new SearchError("Invalid date comparison");
@@ -98,6 +105,42 @@ function predicate(
   }
 }
 
+// One EXISTS per _has permits independent witnesses. The private Stoke
+// parameter binds every inner predicate to one visible child instead.
+function reverse(kind: string, code: string, value: string, bind: Bind) {
+  const match = /^_has:([A-Z][A-Za-z]+):([\w-]+):([\w-]+(?::[\w-]+)?)$/.exec(
+    code
+  );
+  if (!match) throw new SearchError("Invalid reverse chain");
+  const [, source, reference, childCode] = match;
+  const edge = parametersFor(source).find((p) => p.code === reference);
+  if (
+    !kinds.has(source) ||
+    edge?.type !== "reference" ||
+    (edge.target && !edge.target.includes(kind))
+  )
+    throw new SearchError("Invalid reverse reference");
+
+  let filters: URLSearchParams;
+  if (code === childParam) {
+    try {
+      filters = childParams(value);
+    } catch (error) {
+      throw new SearchError((error as Error).message);
+    }
+  } else {
+    filters = new URLSearchParams([[childCode, value]]);
+  }
+  const terms = Array.from(filters, ([name, raw]) =>
+    filter(source, name, raw, bind, "child")
+  );
+  return `exists(select from term ref join resource child on child.key=ref.key
+    where ref.code=${bind(reference)} and ref.value=r.key
+    and child.kind=${bind(source)} and not child.deleted and ${terms.join(
+    " and "
+  )})`;
+}
+
 function filter(
   kind: string,
   code: string,
@@ -105,6 +148,25 @@ function filter(
   bind: Bind,
   alias = "r"
 ): string {
+  if (value.includes("\0")) throw new SearchError("Invalid search value");
+  if (code === "_text" || code === "_content") {
+    if (code === "_content" && kind !== "Communication")
+      throw new SearchError(
+        "Content search supports Communication payloads only"
+      );
+    const predicate =
+      value.startsWith('"') && value.endsWith('"')
+        ? "phraseto_tsquery"
+        : "plainto_tsquery";
+    return `exists(select from term t where t.key=${alias}.key and t.code in ('_text','_content') and t.code=${bind(
+      code
+    )}
+        and to_tsvector('simple',t.value) @@ ${predicate}('simple',${bind(
+      value
+    )}))`;
+  }
+  if (alias === "r" && code.startsWith("_has:"))
+    return reverse(kind, code, value, bind);
   const chain = /^([\w-]+):([A-Z]\w*)\.(.+)$/.exec(code);
   const [name, mod, ...tail] = (chain?.[1] ?? code).split(":");
   const p = parametersFor(kind).find((x) => x.code === name);
@@ -114,6 +176,7 @@ function filter(
   if (chain) {
     const [, , target, child] = chain;
     if (
+      alias !== "r" ||
       p.type !== "reference" ||
       !p.target?.includes(target) ||
       child.includes(".")
@@ -151,6 +214,7 @@ function filter(
 }
 
 const controls = new Set([
+  childParam,
   "_total",
   "_sort",
   "_count",
@@ -177,24 +241,6 @@ export function plan(kind: string, params: URLSearchParams) {
     if (controls.has(code) && params.getAll(code).length !== 1)
       throw new SearchError("Duplicate search control");
     switch (code) {
-      case "_content":
-      case "_text": {
-        if (code === "_content" && kind !== "Communication")
-          throw new SearchError(
-            "Content search supports Communication payloads only"
-          );
-        const predicate =
-          value.startsWith('"') && value.endsWith('"')
-            ? "phraseto_tsquery"
-            : "plainto_tsquery";
-        clauses.push(`exists(select from term t where t.key=r.key and t.code in ('_text','_content') and t.code=${bind(
-          code
-        )}
-        and to_tsvector('simple',t.value) @@ ${predicate}('simple',${bind(
-          value
-        )}))`);
-        break;
-      }
       case "_count":
       case "_offset":
         if (
