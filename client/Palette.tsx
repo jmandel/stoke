@@ -12,7 +12,7 @@ import {taskToIssue,type User} from "../src/model";
 import {SpaceMark} from "./SpaceMark";
 import {rankMatches,type Match} from "./rank";
 import {currentOutline} from "./tree";
-import {SpaceHeader} from "./Spaces";
+
 type Entry=Match&{title:string;hint?:string;detail?:string;icon?:React.ReactNode;to?:string;run?:()=>void;external?:string};
 const icon=<ArrowUpRight size={16}/>;
 const item=(title:string,to:string,detail?:string,icon?:React.ReactNode)=>({title,to,detail,icon});
@@ -137,12 +137,11 @@ export function Palette(){
   const mode=useChrome(s=>s.layer);
   const user=users.get(me);
   const ref=useRef<HTMLDialogElement>(null);
-  const isSearch=mode==="account"||mode==="spaces";
+  const isSearch=mode==="account";
   React.useLayoutEffect(()=>{
-    const dlg=ref.current!;dlg.showModal();dlg.querySelector<HTMLElement>(".find-field input, .space-id a, .palette-option")?.focus();return ()=>dlg.close();
+    const dlg=ref.current!;dlg.showModal();dlg.querySelector<HTMLElement>(".find-field input, .palette-option")?.focus();return ()=>dlg.close();
   },[]);
   const matches=(s:string)=>s.toLowerCase().includes(q.toLowerCase());
-  const links=spaces.filter(s=>matches(s.name+" "+s.key)).map(s=>item(s.name,"/s/"+s.key,s.key,<SpaceMark code={s.key}/>));
   const s=spaces.find(x=>x.key===activeSpace);
   const arg=s?"?space="+s.key:"";
   const t=path.match(/^\/t\/([^/]+)/)?.[1];
@@ -159,7 +158,7 @@ export function Palette(){
     return (order(a.id)+1||99)-(order(b.id)+1||99)||a.name.localeCompare(b.name);
   }).slice(0,25).map(u=>({title:u.name,...(u.id==="u-you"&&demoAdmin?{hint:"Issue administrator · Try the full FHIR workflow"}:{}),detail:u.login?"@"+u.login:u.id.replace(/^(cf|jira)-/,""),icon:<Avatar user={u}/>,run:()=>selectUser(u.id)})):
     [],[users,q,mode,demoAdmin]);
-  const entries:Entry[]=mode==="account"?people:mode==="spaces"?links:
+  const entries:Entry[]=mode==="account"?people:
     mode==="create"?[
       item("Issue",t?"/issues/new?tracker="+t:"/issues/new"+arg,t||s?.key,<ListChecks/>),
       item("Page","/pages/new"+arg,s?.name,<FileText/>),
@@ -177,7 +176,6 @@ export function Palette(){
       {title:"Agent guide",external:"/llms.txt",icon:<SquareTerminal/>},item("Agent access","/agents",undefined,<KeyRound/>), ...projectLinks
     ]:[
       item("Home","/",undefined,<House/>),
-      item("Spaces","/spaces",undefined,<Layers/>),
       item("Issues","/issues",undefined,<ListChecks/>),
       item("Calendar","/calendar",undefined,<CalendarDays/>),
       item("Inbox","/inbox",undefined,<Inbox/>),
@@ -209,7 +207,6 @@ export function Palette(){
       <header><h2>{title}</h2><button className="icon-button push" aria-label="Close" onClick={dismiss}><X size={17}/></button></header>
       {mode==="account"&&<p className="muted">{location.hostname === simulationHost ? simulationNotice : "Simulate a participant here. Changes stay in this local demo."}</p>}
       {isSearch&&<div className="find-field"><Search size={16}/><input autoFocus spellCheck={false} type="search" role="combobox" aria-label={title} aria-expanded="true" aria-autocomplete="list" aria-controls="palette-list" aria-activedescendant={entries[at]?"palette-"+at:undefined} placeholder={"Search by name"} value={q} onChange={e=>{type(e.target.value);point(0)}}/></div>}
-      {mode==="navigation" && s && <><SpaceHeader space={s}/><span className="eyebrow nav-site">Workspace</span></>}
       <div className="palette-list">
       <div className="palette-choices" id="palette-list" role={isSearch?"listbox":undefined} aria-label={isSearch?title:undefined}>
         {entries.map((x,i)=><button key={i} className="palette-option" id={"palette-"+i}

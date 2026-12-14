@@ -146,12 +146,14 @@ export function Columns({
 }
 
 export const Filters = memo(function Filters({
+  fixedSpace,
   query,
   rows,
   run,
   advanced,
   toggle,
 }: {
+  fixedSpace?: boolean;
   query: string;
   rows: Issue[];
   run: (q: string) => void;
@@ -194,7 +196,7 @@ export const Filters = memo(function Filters({
       epics: rows,
     };
   }, [terms, d.spaces, d.trackers, rows]);
-  const fieldsFor = useMemo(() => issueFields(d.trackers), [d.trackers]);
+  const fieldsFor = useMemo(() => issueFields(d.trackers).filter(f=>!fixedSpace||f.name!=="space"), [d.trackers,fixedSpace]);
   const source=text?draft:query;
   const context=cursor<0?"":suggest(draft,cursor,vocab,{fields:fieldsFor,values:()=>[]}).context;
   const activeField=edit?.field||(context.startsWith("value for ")?context.slice(10):"");

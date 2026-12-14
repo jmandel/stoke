@@ -7,9 +7,9 @@ import {Avatar,avatarInitials} from "./Avatar";
 import Forms from "./forms/Forms";
 import React,{useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
-import {FlaskConical,Plus,PanelLeft,Search,Menu,Inbox,SquareTerminal,UserRound,X,Check,Ellipsis,CircleAlert} from "lucide-react";
+import {ChevronDown,FlaskConical,Plus,PanelLeft,Search,Menu,Inbox,SquareTerminal,UserRound,X,Check,Ellipsis,CircleAlert} from "lucide-react";
 import {Link,useChrome,useWorkspace,layer,identify,go,notify} from "./workspace";
-import {SpaceTree,SpaceLanding,Spaces} from "./Spaces";
+import {SpaceMenu,SpaceTree,SpaceLanding,Spaces} from "./Spaces";
 import {Home,useTrail} from "./Home";
 import {Palette,QuickFind,focusFind} from "./Palette";
 import {Auxiliary} from "./Auxiliary";
@@ -56,12 +56,14 @@ function PublicHeader(){
 
 function Masthead(){
   const path=useWorkspace(s=>s.path), user=useWorkspace(s=>s.users.get(s.me));
+  const key=useWorkspace(s=>s.activeSpace);
   const selected=path.match(/^\/(\w+)/)?.[1]||"home";
   const initials=user && avatarInitials(user.name);
   return <header className="masthead">
     <button className="nav-trigger" aria-label="Navigation" onClick={()=>layer("navigation")}><Menu/></button>
     <Link to="/" className="wordmark"><img src={logo} width="31" height="31" alt=""/>Stoke</Link>
-    <nav aria-label="Workspace">{([["Home","/","home"],["Spaces","/spaces","spaces s pages"],["Issues","/issues","issues t browse"],["Calendar","/calendar","calendar"],["Inbox","/inbox","inbox"],["Analytics","/analytics","analytics"]] as const).map(([label,path,parts])=>
+    <button className="space-trigger" title="Switch space" aria-haspopup="dialog" onClick={()=>layer("spaces")}><span>{key||"Spaces"}</span><ChevronDown size={15}/></button>
+    <nav aria-label="Workspace">{([["Home","/","home"],["Issues","/issues","issues t browse"],["Calendar","/calendar","calendar"],["Inbox","/inbox","inbox"],["Analytics","/analytics","analytics"]] as const).map(([label,path,parts])=>
       <Link key={path} to={path} aria-current={parts.split(" ").includes(selected)?"page":undefined}>{label}</Link>)}</nav>
     <QuickFind/>
     <button className="create-trigger" aria-label="Create" onClick={()=>layer("create")}><Plus size={17}/><span>Create</span></button>
@@ -107,7 +109,7 @@ function App(){
   },[]);
   const change=(n:number)=>{const w=Math.max(216,Math.min(460,n));resize(w);localStorage.setItem("stoke.rail",String(w))};
   const content=failure?<div className="empty"><p>{failure}</p><button className="button" onClick={()=>useWorkspace.getState().reload()}>Try again</button></div>:loading?<div className="empty"><span className="spinner"/></div>
-    :(path==="/calendar"||path==="/calendar/"||calendarSpace)?<Calendar key={me+":"+calendarSpace} space={calendarSpace}/>:(path==="/analytics"||path==="/analytics/definitions")?<Analytics/>:path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
+    :(path==="/calendar"||path==="/calendar/"||calendarSpace)?<Calendar key={me+":"+calendarSpace} space={calendarSpace}/>:(path==="/analytics"||path==="/analytics/definitions")?<Analytics/>:path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space&&path==="/s/"+space.key+"/issues"?<Issues key={me+":"+space.key} scope={space.key}/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
     :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/inbox"?<WorkInbox key={me} me={me}/>:path==="/reviews"?<Reviews key={me}/>:<Auxiliary key={path+me}/>;
   return <>
     {publicSimulation?<PublicHeader/>:<Masthead/>}
@@ -127,7 +129,7 @@ function Trail(){useTrail();return null}
 function Overlays(){
   const overlay=useChrome(s=>s.layer), notice=useChrome(s=>s.notice);
   return <>
-    {overlay&&<Palette key={overlay}/>}
+    {overlay==="spaces"?<SpaceMenu/>:overlay&&<Palette key={overlay}/>}
     {notice&&<div role="status" className="toast">{notice.kind==="error"?<CircleAlert size={17}/>:<Check size={17}/>}{notice.message}<button aria-label="Dismiss" onClick={()=>useChrome.setState({notice:undefined})}><X size={16}/></button></div>}
   </>;
 }

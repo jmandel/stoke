@@ -77,6 +77,24 @@ const origin = "http://127.0.0.1:" + (process.argv.includes("--demo") ? "8798" :
       await p.waitForURL("**/s/FHIRI/pages");
       await p.goBack();
       await p.waitForURL("**/s/FHIRI");
+      await p.getByTitle("Switch space").click();
+      const menu = p.getByRole("dialog", {name:"Spaces"});
+      await menu.getByLabel("Filter spaces").fill("FHIRI");
+      assert.equal(new URL(p.url()).pathname, "/s/FHIRI");
+      assert.deepEqual(await menu.locator(".space-line a").evaluateAll(links=>links.map(l=>l.pathname)),
+        ["pages", "issues", "calendar"].map(name=>"/s/FHIRI/"+name));
+      await menu.getByLabel("Issues in FHIRI", {exact:true}).click();
+      await p.waitForURL("**/s/FHIRI/issues");
+      await p.locator("tr[data-key]").first().waitFor();
+      const search=p.getByPlaceholder("Search text or paste issue keys");
+      await search.fill("Patient");
+      await search.press("Enter");
+      await p.waitForURL(/\/s\/FHIRI\/issues\?.*Patient/i);
+      const target = new URL(await p.getByTitle("Open in Issues").getAttribute("href"),origin);
+      assert.match(target.searchParams.get("q"), /space = "?FHIRI"? AND .*Patient/i);
+      await p.getByTitle("Switch space").click();
+      await menu.getByLabel("Calendar in FHIRI", {exact:true}).click();
+      await p.waitForURL("**/s/FHIRI/calendar");
       console.log(width, "root, move/copy/archive, navigation, directory, templates, Back passed");
     }
   } finally {

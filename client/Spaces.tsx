@@ -4,7 +4,7 @@ import {PageHierarchy} from "./PageHierarchy";
 import {Members} from "./wiki/Membership";
 import {SpaceArchive} from "./wiki/Archive";
 import React,{useState,useEffect,useMemo,useRef} from "react";
-import {ArrowUpRight,CalendarDays,ChevronDown,ChevronRight,ChevronsUpDown,FileText,Folder,Layers,ListChecks,Plus,Search,SquareArrowOutUpRight,Star,X,PanelLeftClose} from "lucide-react";
+import {ArrowUpRight,CalendarDays,ChevronDown,ChevronRight,FileText,Folder,Layers,ListChecks,Plus,Search,SquareArrowOutUpRight,Star,X,PanelLeftClose} from "lucide-react";
 import {useWorkspace,Link,go,layer,pin} from "./workspace";
 import type {Space} from "../src/model";
 import {useTree,loadTree,type Tree,type Row} from "./tree";
@@ -14,7 +14,7 @@ import {spaceTarget} from "../src/agent/targets";
 import {useHere} from "../src/live/presenceClient";
 
 
-export const issueUrl=(s:Space)=>"/issues?q="+encodeURIComponent('space = "'+s.key+'" ORDER BY updated DESC');
+
 export function Pin({id,label}:{id:string;label:string}){
   const pinned=useWorkspace(s=>s.pins.includes(id));
   return <button className="icon-button" aria-pressed={pinned} title={(pinned?"Unpin ":"Pin ")+label} onClick={()=>pin(id)}><Star size={16} fill={pinned?"currentColor":"none"}/></button>
@@ -24,25 +24,50 @@ export function SpaceNav({space, context=false}:{space:Space;context?:boolean}){
   const base="/s/"+space.key;
   const destinations=[
     {label:"Pages",to:base+"/pages",Icon:FileText},
-    {label:"Issues",to:issueUrl(space),Icon:ListChecks},
+    {label:"Issues",to:base+"/issues",Icon:ListChecks},
     {label:"Calendar",to:base+"/calendar",Icon:CalendarDays},
   ];
   return <nav className="space-nav" aria-label={space.name+" navigation"}>
     {destinations.map(({label,to,Icon})=><Link key={label} to={to}
-      aria-label={label+" in "+space.key}
-      aria-current={context && (path===to || (label==="Pages" && path.startsWith("/pages/")))?"page":undefined}>
-      <Icon size={16} aria-hidden="true"/>{label}
+      title={label+" in "+space.name} aria-label={label+" in "+space.key}
+      aria-current={context && (path===to || (label==="Pages" && (path===base||path.startsWith("/pages/"))))?"page":undefined}>
+      <Icon size={16} aria-hidden="true"/><span>{label}</span>
     </Link>)}
   </nav>
 }
-export function SpaceHeader({space}:{space:Space}){
-  return <div className="space-overview">
-    <div className="space-id">
-      <Link to={"/s/"+space.key} title={space.name+" home"}><SpaceMark code={space.key}/><b>{space.name}</b></Link>
-      <button className="icon-button" onClick={()=>layer("spaces")} title="Switch space"><ChevronsUpDown size={16}/></button>
-    </div>
-    <SpaceNav space={space} context/>
-  </div>
+export function SpaceMenu(){
+  const spaces=useWorkspace(s=>s.spaces),active=useWorkspace(s=>s.activeSpace);
+  const [filter,setFilter]=useState("");
+  const dialog=useRef<HTMLDialogElement>(null);
+  React.useLayoutEffect(()=>{
+    const el=dialog.current!;
+    el.showModal();
+    el.querySelector(".space-line[data-current=true]")?.scrollIntoView({block:"nearest"});
+    if(matchMedia("(pointer:fine)").matches)el.querySelector("input")?.focus();
+    return ()=>el.close();
+  },[]);
+  const list=spaces.filter(x=>(x.name+" "+x.key).toLowerCase().includes(filter.trim().toLowerCase()));
+  const close=()=>layer();
+  return <dialog className="space-menu" ref={dialog} aria-label="Spaces" onCancel={close}
+    onClick={e=>{if(e.target===e.currentTarget)close()}}>
+    <section>
+      <header>
+        <Link to="/spaces">Spaces</Link>
+        <div className="find-field"><Search size={15}/><input type="search" placeholder="Filter spaces" aria-label="Filter spaces"
+          value={filter} onChange={e=>setFilter(e.target.value)}
+          onKeyDown={e=>{if(e.key==="ArrowDown"){e.preventDefault();dialog.current?.querySelector<HTMLElement>(".space-nav a")?.focus()}}}/></div>
+        <button className="icon-button" aria-label="Close" onClick={close}><X size={17}/></button>
+      </header>
+      <div className="space-grid">
+        <div className="space-columns"><span>Space</span><span>Pages</span><span>Issues</span><span>Calendar</span></div>
+        {list.map(space=><div key={space.id} className="space-line" data-current={space.key===active}>
+          <span>{space.name}</span>
+          <SpaceNav space={space} context={space.key===active}/>
+        </div>)}
+        {!list.length&&<p role="status">No matching spaces</p>}
+      </div>
+    </section>
+  </dialog>
 }
 function SpaceRow({space:s}:{space:Space}){
   return <div className="space-row">
@@ -135,7 +160,7 @@ export function SpaceTree({space}:{space:Space}){
 
   const create="/pages/new?space="+space.key+(active?"&parent="+active:"");
   return <div className="space-context">
-    <SpaceHeader space={space}/>
+    <div className="space-id"><Link to={"/s/"+space.key} title={space.name+" home"}><SpaceMark code={space.key}/><b>{space.name}</b></Link></div>
     <div className="tree-head">
       <input type="search" className="input tree-filter" title="Find in these pages" aria-label="Find in these pages" value={query} placeholder="Find a page or label" onChange={e=>filter(e.target.value)} onKeyDown={e=>{if(e.key==="Escape"){filter("");return}
       if(!filtering)return;

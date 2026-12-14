@@ -536,3 +536,4 @@
 .iq-decision dt{color:var(--subtle)}
 .iq-tally{display:flex;gap:0 10px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
 .iq-tally>span{white-space:nowrap}
+.iq-head .iq-global{display:inline-flex;align-items:center;gap:3px;font-size:13px;min-height:36px}

@@ -250,7 +250,7 @@ async function copy(path: string) {
   }
 }
 
-export function Issues() {
+export function Issues({scope}: {scope?:string} = {}) {
   const { path, href, me, loading } = useWorkspace(useShallow(({ path, href, me, loading }) => ({ path, href, me, loading })));
   const params = new URL(href, location.origin).searchParams;
   const id = path === "/issues" ? params.get("view") : null;
@@ -270,16 +270,18 @@ export function Issues() {
   }
   if (path === "/issues/new") return <CreateIssue key={me + href} />;
   const tracker = path.startsWith("/t/") ? path.slice(3) : undefined;
-  const space = view.data ? undefined : params.get("space") || undefined;
-  let q = view.data?.q ?? params.get("q") ?? openQuery;
+  const space = view.data ? undefined : scope || params.get("space") || undefined;
+  let q = view.data?.q ?? params.get("q") ?? (scope ? "ORDER BY updated DESC" : openQuery);
   try {
     q = scoped(q, tracker, space);
-  } catch {}
+  } catch {
+    if (scope) return <p role="alert">Invalid search. <Link to={path}>Reset {scope} issues</Link></p>;
+  }
   const offset = Number(params.get("offset"));
-  return <Navigator key={me} currentView={view.data} tracker={tracker} q={q} offset={Number.isSafeInteger(offset) && offset > 0 ? offset : 0} params={params} />;
+  return <Navigator scope={scope} key={me} currentView={view.data} tracker={tracker} q={q} offset={Number.isSafeInteger(offset) && offset > 0 ? offset : 0} params={params} />;
 }
 export default Issues;
-function Navigator({ currentView, q, offset, tracker, params }: { currentView?: Saved; q: string; offset: number; tracker?: string; params: URLSearchParams }) {
+function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?: string; currentView?: Saved; q: string; offset: number; tracker?: string; params: URLSearchParams }) {
   const d = useWorkspace(
     useShallow(({ me, trackers, users, spaces, pins, href, path, refresh }) => ({ me, trackers, users, spaces, pins, href, path, refresh })),
   );
@@ -344,7 +346,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
   } catch {}
   const exact = (field: string) => clauses.terms.flatMap((n) => (n.kind === "clause" && n.field === field && n.op === "=" ? n.values : []))[0];
   const tr = trackers.find((t) => t.key === (tracker || exact("tracker"))?.toUpperCase());
-  const header = currentView?.title || (source && source.title + " · Modified") || views.find((v) => v.q === q)?.title || tr?.name || "Custom search";
+  const header = scope ? scope+" issues" : currentView?.title || (source && source.title + " · Modified") || views.find((v) => v.q === q)?.title || tr?.name || "Custom search";
   const close = () => show("");
   const focusedTarget = selected.length
     ? searchTarget({
@@ -359,7 +361,18 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
     go(d.path + "?" + search, replace);
   };
   const origin = sourceId && sourceVersion ? "&" + new URLSearchParams({ fromView: sourceId, base: sourceVersion }) : "";
-  const run = useCallback((query: string) => go(viewPath(query.trim(), columns) + origin + "&rows=" + limit), [columns, origin, limit]);
+  // The URL owns the fixed space constraint. Only the remaining terms are editable.
+  const editable = scope ? join(clauses.terms.slice(1), clauses.order) : q;
+  const searchPath = useCallback((query:string) => {
+    const url = viewPath(query.trim(), columns);
+    return scope ? d.path + url.slice(url.indexOf("?")) : url;
+  }, [scope, d.path, columns]);
+  const run = useCallback((query: string) => go(searchPath(query) + origin + "&rows=" + limit), [searchPath, origin, limit]);
+  const refine = (query:string) => {
+    if (!scope) return run(query);
+    const {terms, order} = parts(query);
+    run(join(terms.slice(1), order));
+  };
   const switchMode = useCallback(() => toggle((v) => !v), []);
   const open = (key: string) => {
     const source = active ? history.state?.issueList : d.href;
@@ -587,12 +600,13 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
   const list = (
     <div className="iq-center">
       <header className="iq-head">
-        <button className="icon-button iq-rail-toggle" title="Show issue navigation" onClick={() => collapse(!narrow)}>
+        {!scope && <button className="icon-button iq-rail-toggle" title="Show issue navigation" onClick={() => collapse(!narrow)}>
           <PanelLeft />
-        </button>
+        </button>}
         <div className="iq-heading">
           <h1>{header}</h1>
         </div>
+        {scope && <Link className="iq-global" title="Open in Issues" to={viewPath(q, columns)}>Workbench <ArrowUpRight/></Link>}
         {tr && (
           <button
             className="icon-button"
@@ -603,7 +617,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
             <Pin />
           </button>
         )}
-        <button className="icon-button" title={currentView ? "Copy link to saved view" : "Copy search link"} onClick={() => copy((currentView ? namedPath(currentView.id) : viewPath(q, columns)) + (accurate ? "&total=accurate" : ""))}>
+        <button className="icon-button" title={currentView ? "Copy link to saved view" : "Copy search link"} onClick={() => copy((currentView ? namedPath(currentView.id) : searchPath(editable)) + (accurate ? "&total=accurate" : ""))}>
           <Link2 />
         </button>
         <div className="iq-head-actions">
@@ -630,7 +644,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
         </div>
       </header>
 
-      <Filters query={q} key={q} rows={rows} run={run} advanced={advanced} toggle={switchMode} />
+      <Filters fixedSpace={!!scope} query={editable} key={q} rows={rows} run={run} advanced={advanced} toggle={switchMode} />
       {error && (
         <p role="alert">
           {error} {data ? "Showing your last successful search." : ""}
@@ -730,7 +744,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
                     {sortable ? (
                       <button
                         onClick={() =>
-                          run(
+                          refine(
                             join(clauses.terms, [
                               { field: k, dir: dir === "asc" || (!dir && ["created", "updated"].includes(k)) ? "desc" : "asc" },
                             ]),
@@ -823,7 +837,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
   );
   return (
     <div className={"iq-desk" + (narrow ? " iq-narrow" : "") + (active ? " iq-split" : "")}>
-      {left}
+      {!scope && left}
       {list}
       {active && (
         <aside ref={preview} aria-label={"Issue " + active} className="iq-preview">
@@ -884,7 +898,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
           </a>
         </Sheet>
       )}
-      {panel === "status" && <StatusCounts q={q} tracker={tr?.id} close={close} run={run} />}
+      {panel === "status" && <StatusCounts q={q} tracker={tr?.id} close={close} run={refine} />}
       {panel === "bulk" && (
         <Bulk
           items={selected}
