@@ -39,6 +39,8 @@ Each seed, refresh or reseed replaces the private `last-seed.json` in its worksp
 
 ## Explore the demo
 
+- Open the [calendar](http://127.0.0.1:8798/calendar) or [FHIR-I calls](http://127.0.0.1:8798/s/FHIRI/calendar). See [personal calendars, feeds and FHIR mapping](docs/calendar.md).
+
 - Try [FHIR issues](http://127.0.0.1:8798/issues), [FHIR Infrastructure](http://127.0.0.1:8798/s/FHIRI) or [Connectathon 44](http://127.0.0.1:8798/pages/cf-498537691). Its 26 tracks are child pages in FHIR.
 - Open the [IG proposal index](http://127.0.0.1:8798/pages/cf-66928708), create a proposal from the imported template and submit its published version to the [FMG tracker](http://127.0.0.1:8798/t/FMG). This local tracker starts empty. Earlier approvals remain in the [imported log](http://127.0.0.1:8798/pages/cf-474742968).
 - To simulate publication, open a release page, choose **Linked issues → Create linked issue**, select **FMG** and **Publication request**, then enter the version and evidence. After approval and referral, open a simulated TSC e-vote or record a call decision. The [source cases](docs/fmg-evidence.md) explain which decisions the export documents.

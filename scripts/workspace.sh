@@ -171,6 +171,15 @@ case "${1:-}" in
     bun scripts/import-jira-events.ts --apply
     bun scripts/demo-workflows.ts
     bun scripts/demo-admin.ts
+    calls="${STOKE_PUBLIC_CALL_IDS:-$(dirname "$COMMUNITY_DB")/calls-public.json}"
+    if [[ -f "$calls" ]]; then
+      bun scripts/import-calls.ts "$hapi" --db "$COMMUNITY_DB" --public-ids "$calls"
+    elif [[ -n ${STOKE_PUBLIC_CALL_IDS:-} ]] || curl -fsS "$hapi/Basic/calendar-directory" -o /dev/null 2>/dev/null; then
+      echo "Calendar visibility check missing. Run bun run calls:refresh in fhir-community-search." >&2
+      exit 1
+    else
+      echo "No calendar export found. Skipping calendar seed."
+    fi
     if [[ -n "${STOKE_FEEDBACK_OPTIONS:-}" ]]; then bun scripts/import-feedback-options.ts "$STOKE_FEEDBACK_OPTIONS"; fi
     # Resolve page links after the complete set of tracker keys and accounts is known.
     bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$filters" --report "$out/pages-linked.json"

@@ -212,7 +212,7 @@ function Details({
           </Link>
         </p>
       )}
-      {c.list && <p>List · {c.list}</p>}
+      {c.list && c.list !== callTitle(c) && <p>List · {c.list}</p>}
       {c.notes && <p className="cal-notes">{c.notes}</p>}
       <div className="cal-actions">
         {c.join && !c.cancelled && /^https:\/\//i.test(c.join) && (

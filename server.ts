@@ -21,6 +21,7 @@ import {schedulePrefix, scheduleIdOf, sessionsOf, schedule, visitResponse, visit
 import { EXT_FORM, canonicalOf, spaceOf, isPublic, ownerOf, versionNumber } from "./src/forms/model";
 import { extractIssue, readMapping, typeFromAnswer } from "./src/forms/extract";
 import { requestDate, requestInput, completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
+import { calendarService } from "./src/calendar/service";
 import { agentAuth, type Agent } from "./src/agent/server";
 import { VIA_TYPES, basicToToken, formatScope, isTokenBasic, setVia, tokenState } from "./src/agent/model";
 import { liveEvents } from "./src/live/server";
@@ -576,6 +577,7 @@ const RULES: Record<string, Rule> = {
     if (r) await involveInIssue(r, all, extra);
   },
   async Basic(w, who) {
+    if (w.id?.startsWith("cal-p-") || w.id === "calendar-directory") throw new Denied(403, "Use the calendar service");
     const r = w.resource, cur = w.current;
     // Every version involved must be a filter, a tracker, a workflow or a field set: a Basic of no kind
     // (the stored SubscriptionTopic Basics, say) can't be overwritten.
@@ -2353,6 +2355,11 @@ const counted = (fn: (req: Request) => Promise<Response>) => (req: Request) => {
 const countedStatic = (fn: (req: Request) => Response | Promise<Response>, key: string) => (req: Request) => track("static", key, () => fn(req));
 const shellRoutes = shell ? Object.fromEntries(Object.entries(shell.routes).map(([p, fn]) => [p, countedStatic(fn, `GET ${p.replace(/-[a-z0-9]+\./, "-*.")}`)])) : {};
 
+const calendar = calendarService({
+  upstream: UPSTREAM, secret: SECRET, stable: !!process.env.SESSION_SECRET, demo: process.env.STOKE_DEMO==="1",
+  principal, base: requestBase, provenance:(target,activity,p)=>provenance(target,activity,p as Principal),
+  wrote: types=>cache.wrote(types),
+});
 const server = Bun.serve({
   port: PORT,
   ...(process.env.STOKE_DEMO === "1" && { hostname: process.env.STOKE_DEMO_BIND || "127.0.0.1" }),
@@ -2379,6 +2386,9 @@ const server = Bun.serve({
       return new Response(null, { status: 302, headers: { location: u.toString(), "set-cookie": `stoke_state=${nonce}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600` } });
     },
     "/auth/callback": githubCallback,
+    "/api/calendar": calendar.handle,
+    "/api/calendar/*": calendar.handle,
+    "/calendar/feed/*": calendar.handle,
     "/auth/agent-tokens": tokenRoute,
     "/auth/agent-tokens/*": tokenRoute,
     "/reference": reference,
@@ -2394,6 +2404,7 @@ const server = Bun.serve({
 console.log(`Stoke on :${PORT} -> ${UPSTREAM} (GitHub sign-in ${githubEnabled ? "on" : "off"})`);
 live.start();
 if (!DEV && process.env.STOKE_WARM_GROUPS !== undefined) {
+  void calendar.warm().catch(() => console.warn("Calendar warmup failed. Will retry on demand."));
   void warmWorkspace(process.env.STOKE_WARM_GROUPS, directoryJson, outline.json,
     kind => console.warn("Workspace warm-up failed (" + kind + "). The next visit will retry."));
 }

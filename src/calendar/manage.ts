@@ -111,6 +111,18 @@ function fields(input: Call, host: Owner, owners: Owner[], current?: Call) {
     !host.lists.includes(list)
   )
     fail("Choose a list belonging to the host.");
+  // Common list labels repeat across work groups. Only a known pair places
+  // the event on another calendar. Access still derives from the host.
+  const invited = input.invites ?? [];
+  if (!Array.isArray(invited)) fail("Choose invited lists from the directory.");
+  const invites: NonNullable<Call["invites"]> = [];
+  for (const entry of invited) {
+    const target = owners.find((o) => o.id === entry?.owner);
+    if (!target || target.id === host.id || !target.lists?.includes(entry.list))
+      fail("Choose a mailing list belonging to another group.");
+    if (!invites.some((i) => i.owner === target.id && i.list === entry.list))
+      invites.push({ owner: target.id, list: entry.list });
+  }
   const join = text(input.join, "Meeting URL", 2048);
   if (join) {
     const url = URL.parse(join);
@@ -128,21 +140,14 @@ function fields(input: Call, host: Owner, owners: Owner[], current?: Call) {
     fail("Duration must be 1 to 1,440 minutes.");
   if (!["public", "members", "chairs"].includes(audience))
     fail("Choose an audience.");
-  const invited = input.invited ?? [];
-  if (
-    !Array.isArray(invited) ||
-    invited.length > owners.length ||
-    invited.some((id) => id === host.id || !owners.some((o) => o.id === id))
-  )
-    fail("Choose valid additional groups.");
   return {
     title,
+    invites: invites.length ? invites : undefined,
     notes,
     list,
     join,
     minutes,
     audience,
-    invited: [...new Set(invited)],
   };
 }
 
@@ -201,8 +206,7 @@ function edit(change: Change, current: Call, host: Owner, owners: Owner[]) {
   // the default for all occurrences through an unrelated title edit.
   const patch: Partial<Call> = {};
   for (const [name, value] of Object.entries(proposed)) {
-    const prior =
-      name === "invited" ? current.invited ?? [] : current[name as keyof Call];
+    const prior = current[name as keyof Call];
     if (JSON.stringify(prior) !== JSON.stringify(value))
       Object.assign(patch, { [name]: value });
   }

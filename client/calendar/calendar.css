@@ -47,7 +47,7 @@
 .cal-month .cal-event time{font-size:11px;color:var(--subtle)}
 .cal-schedule .cal-event:hover{background:var(--soft);color:var(--accent)}
 .cal-panel{width:min(550px,calc(100vw - 20px));max-width:none;height:min(610px,92dvh);max-height:none;padding:0;border:1px solid var(--line);border-radius:13px;background:var(--paper);color:var(--ink);box-shadow:var(--elevation)}
-.cal-panel.cal-tall{height:min(725px,92dvh)}
+.cal-panel.cal-tall,.cal-panel.cal-detail{height:min(725px,92dvh)}
 .cal-panel::backdrop{background:#07122266}
 .cal-panel[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr)}
 .cal-panel>header,.cal-panel>footer{display:flex;align-items:center;gap:8px;padding:13px 20px;justify-content:space-between;border-bottom:1px solid var(--line)}

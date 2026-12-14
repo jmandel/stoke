@@ -1,21 +1,22 @@
-# Stoke Calendar · implementation specification
+# Stoke Calendar
 
-## Purpose and boundaries
+Open [all calls](http://127.0.0.1:8798/calendar) or a [space calendar](http://127.0.0.1:8798/s/FHIRI/calendar). Agenda, week and month views show local time. Scheduling uses US Eastern time. Links preserve dates, filters and selected calls.
 
-Replace the discovery, scheduling and subscription parts of the HL7 Conference Call Center. Give a participant one place to see dates across the organization, follow just the calls they want and keep another calendar in sync. Give the host control of the schedule. Scheduling a call creates no minutes page, attendance record, RSVP or meeting workflow. Joining, voting and membership are independent. No AppointmentResponse, Schedule or Slot is needed.
+## Build a personal schedule
 
-The [source audit](calls-proposal.md) records observations. The signed-in directory had 158 entries and 22 linked to a cancelled date. The month grids yielded 25,977 unique occurrences for 55 owners, of which 5,807 were cancelled. Preserve cancellations. A directory entry alone is insufficient evidence of recurrence. Four historical owners are absent from the list picker.
+Open a call to add a single date, a verified series or its group to **My calendar**. The action in a space adds every current calendar host associated with that space. Each choice is independent. Removing the group keeps dates and series you picked separately. Matching an event twice produces one entry. No selection implies an RSVP, attendance or voting eligibility.
 
-## User journeys
+In **Calendar apps**, connect My calendar once and adjust your choices in Stoke. Alternatively connect the current filtered view as a separate feed. The dates on screen do not limit a feed. It contains matching public dates from 90 days ago onward, including cancellations unless filtered out. A downloaded event is a one-time copy.
 
-1. Calendar is a top-level peer of Issues. Open in agenda view centered on today, with week and month alternatives, previous/next, Today, date selection, keyboard navigation and direct links. Carry view, date, selected call and filters in the URL. A browser Back action restores the previous view. Show start and end in the viewer’s zone, with Eastern time available on details. Indicate the zone and show dates across DST correctly. Avoid desktop grids squeezed into phone screens. Give loading, empty, failure and retry explicit states. Keep typing local and cancel obsolete reads.
-2. In a space, Calendar opens the same component scoped by hosting group, including calls to which the group was invited. Distinguish the host from guests and offer hosted-only filtering. Keep a direct path to the global calendar. Groups with no mapped space remain discoverable. Use the source owner ID for identity and a separate reference to a verified Group when available. Never invent a wiki space.
-3. Filter by multiple groups, text, series, My calendar and cancellation visibility. Across fields apply AND, within a field apply OR. Show compact rows with local day, time, host, topic and cancellation. Call details show the host and optional home space, mailing list, invitees, duration, schedule, notes, access, approved web link and deep link. Show the next active occurrence when known. Import links to the source when details must remain there.
-4. Save one date, follow a series or follow all calls hosted by a group. Each toggle is independent and reversible. My calendar is the union deduplicated by Appointment ID. Removing a date may leave it visible via a followed group or series. Explain matches. Saving a named filter is a separate action. A saved view can be reopened, deleted or subscribed to. Anonymous users browse and download public events. Ask for an identity before saving.
-5. Download an individual .ics file. For any filter including My calendar, create a named view and issue a revocable HTTPS feed with a webcal option. Show the subscription URL on issuance only. Reissuing rotates it. Never put it in shared view links. Describe polling delays, public-only feed coverage and revocation.
-6. An authorized host chooses an owning group, title, Eastern start date/time, duration, optional list, additional invitees, access level, notes and HTTPS meeting URL. Choose one date, every 1/2/4 weeks, or the same ordinal weekday each month. Preview the exact dates through an inclusive end date or until the next known WGM. Flag overlaps, including simultaneous calls, without assuming a group has one shared line. A WGM is a warning, not a universal prohibition. No outbound mail, list changes or conferencing provisioning in this demo.
-7. Hosts can edit, cancel with a reason and reinstate a single occurrence, this and future dates or all future dates in a known series. Preserve IDs and history. Preview before commit. Do not rewrite past occurrences or silently overwrite individual exceptions. Where recurrence restructuring cannot safely preserve exceptions, limit edits to supported changes with an explanation. Cancellation leaves an addressable record. No destructive delete in the first release.
-8. Verify locally on desktop and mobile, including overlapping calls, cancelled dates, DST, lost updates, a second account, unsigned reads, denied writes, subscriptions, revocation and calendar parsing. Keep the public demonstration free of source call secrets. Never write to HL7 systems.
+Treat each feed URL as a secret. Copy it when issued. Replacing, revoking or deleting the link stops further reads. Calendar clients decide when to poll and may retain copies. A tailnet-only URL requires a client on the tailnet. Cloud services need a reachable deployment.
+
+## Schedule a call
+
+The host's current chair and co-chairs can schedule and change calls. In the demo the issue administrator group also has this authority. Preview dates before saving. Choose a single date or a weekly, fortnightly, four-weekly or monthly pattern. Overlap and WGM warnings allow a host to make the decision. An individual exception survives later series edits. Past dates are preserved.
+
+**Also show in** cross-lists a call on another group's calendar. The host stays responsible. For example, a Security call with an invitation to FHIR-I appears once in each group's calendar, with the host and invited groups labeled. A group ID disambiguates common mailing list labels. Inviting a group does not grant access to restricted calls. Stoke sends no mail, manages no mailing list memberships and provisions no meeting rooms.
+
+The [source audit](calls-proposal.md) covers the Conference Call Center. The public calendar rows identify one host. Historical invitations cannot be reconstructed from a list label, a title or a guest's name. The importer leaves these unknown.
 
 ## FHIR R4 mapping guide
 
@@ -30,9 +31,10 @@ HAPI is authoritative. Store durable records in the standard resources below. Ma
 | State | status booked or cancelled, cancelationReason.text | Historical dates do not imply attendance. Preserve status on a moved date and explicitly track exceptions. |
 | Series origin | Appointment with R5 recurrenceTemplate extension | Timezone, weeklyTemplate weekday and weekInterval or monthlyTemplate nthWeekOfMonth and dayOfWeek, lastOccurrenceDate. Rule ends at the selected boundary. No Basic series record. |
 | Later date | R5 originatingAppointment, recurrenceId, occurrenceChanged extensions | Series key is origin ID. Keep recurrence IDs stable through rescheduling. Do not infer series membership from similar titles. |
-| Additional audience | Repeated invited-group references, list name extension | Invitations grant discovery subject to access, never management. Store labels without personal email addresses. |
-| Call information | comment and web meeting extension for public, reviewed content | Source credentials and arbitrary signed-in HTML stay private. The demo retains a link to CallDetails. Restricted managed payload must be protected even against direct FHIR reads, histories and exports. |
-| Personal calendar | One Basic per Practitioner, code calendar-preferences, subject Practitioner, versioned updates | Repeated references for added dates and series origins, identifiers for followed owners and named filter definitions. No copied events. Never modify the original Appointment or Group membership on follow. |
+| Host directory | Basic/calendar-directory | Each calendar-host extension stores a source ID, display name, optional verified space key and public list labels. A calendar-wgm extension records each warning date. |
+| Cross-listing | Appointment, repeated calendar-invited-list extensions | Each pair contains owner.valueIdentifier and list.valueString. Verify the pair against the directory. Keep one Appointment. |
+| Call information | comment and web meeting extension for public, reviewed content | Source credentials and arbitrary signed-in HTML stay private. The demo retains a link to CallDetails. Restricted calls use undated proposed Appointments with the payload encrypted in calendar-private. Older public versions remain public. |
+| Personal calendar | One Basic per Practitioner, code calendar-preferences, subject Practitioner, versioned updates | The calendar-selections extension stores encrypted JSON containing Appointment IDs for dates and series origins, owner IDs, named filters and token digests. No copied events. Never modify the original Appointment or Group membership on follow. |
 | Saved filter | Named selection within the preferences Basic | Stable ID, name and normalized criteria. A rolling filter excludes current viewport dates. My calendar resolves against current choices at feed time. |
 | Feed | Random per-view capability, digest only in protected preferences | Store no raw URL tokens. Return plain secret once. Reissue invalidates prior digest. Delete or revoke stops access. Never re-use agent credentials. |
 | Read view | Computed from Appointments, identity, owner directory and preferences | Only accessible records. Personalization cannot grant read access. UI and agents use the same service. |
@@ -40,12 +42,28 @@ HAPI is authoritative. Store durable records in the standard resources below. Ma
 
 The simulation permits choosing any account. Keep all real private data outside the demo. Protect personal selections and restricted demo fields from generic reads using authenticated encryption under the service secret. An identity picker still permits impersonation. Real private feeds require real authentication. Serve public events only via calendar feeds. For iCalendar use a stable UID per occurrence, UTC start/end, DTSTAMP, SEQUENCE, STATUS and the Stoke link. Escape text, honor UTF-8 line folding and CRLF. Omit join secrets and private subscriber details.
 
-## Implementation interface
+## UI and agent operations
 
-Use the shared types in src/calendar/types.ts. The Bun proxy exposes a small JSON projection under /api/calendar. FHIR resource persistence and operation validation stay on the server. GET with from and to ISO instants (half-open, up to 100 days) or id returns Agenda. The owners list includes verified spaces and all imported hosts. space is the space key, owner id is a string, start is ISO instant, version is the FHIR version. Dates in wgm are YYYY-MM-DD. GET /api/calendar/event/{id}.ics downloads a public event. POST /api/calendar/preferences takes Preference and returns {personal,url?}. POST /api/calendar/manage takes Change and returns ChangeResult. Invalid requests use OperationOutcome. Calendar URLs use /calendar and /spaces/{key}/calendar. External feeds use /calendar/feed/{token}.ics. Date navigation is independent of filter persistence.
+See [request and response types](../src/calendar/types.ts) and the running server’s [agent guide](http://127.0.0.1:8798/llms.txt). Requests use JSON. Errors return OperationOutcome. Use an account token for personal choices. Scheduling requires host authority and account or matching space scope.
 
-An account-scoped agent may manage preferences on behalf of the owner. Schedule writes require chair authority and either account scope or matching space scope. Read-only agents cannot write. Only the service writes protected records. Use an explicitly configured stable session secret. Do not send tokens to logs.
+| Operation | Behavior |
+|---|---|
+| GET /api/calendar | Supply ISO instants from and to, up to 100 days with an exclusive end, or one id. Returns visible calls, owners, personal selections and WGM dates. |
+| POST /api/calendar/preferences | Send personal.version as version. Add or remove a date, series, owner or space. Save a named filter with issue set to true for an immediate feed URL. Use the saved ID to issue a replacement, revoke or delete. |
+| POST /api/calendar/manage | Send call, action, scope and preview. Review the returned dates and warnings. To commit set preview to false. For bulk changes to existing calls send versions keyed by each preview ID. Refresh on a conflict. |
+| GET /api/calendar/event/{id}.ics | Download a public occurrence. |
+| GET /calendar/feed/{token}.ics | Resolve the saved filter against current public events. |
 
-## Import and acceptance
+Keep SESSION_SECRET stable across restarts. Losing it makes protected records unreadable. The simulation lets visitors choose an identity. Never put real private data into that environment.
 
-Use the private community.db calls table and reviewed calls/owners.ts crosswalk. Populate the entire safe calendar, including older dates, cancellations and owners outside the wiki seed. Import safe metadata only for demonstrably public calls. Use anonymous calendar responses to establish public visibility before copying any titles. Keep exact private source data in the collector. Preserve missing or ambiguous mappings and report counts. Repeated seed must be safe. The UI must not require a local SQLite database. Validate counts against the source and sample direct HAPI records. Record any incomplete coverage or unimplemented behavior in this guide before delivery.
+## Refresh from the Call Center
+
+Stop the local proxy while refreshing HAPI. In the community repository, use the signed-in browser on the configured CDP endpoint and run the following command. Add --dry-run to check the plan without writing to HAPI.
+
+```sh
+bun run calls:refresh --stoke ../stoke-workspace --hapi http://127.0.0.1:8196/fhir
+```
+
+The collector checks signed-in rows against an isolated anonymous session for every retained month. It compares occurrence ID, group ID and name, list, title, Eastern time, duration and cancellation. A digest binds the approved IDs, metadata and confirmed directory runs to the private SQLite snapshot. The directory gives a recurrence rule, date range and one linked occurrence. Monthly responses give dated wgConcallId values without a common series ID. The importer starts at the linked occurrence and checks every expected date against the same host, list, title, Eastern time and duration. It retains the original Appointment ID when a later directory range overlaps through verified IDs. Ambiguous dates stay separate. Signed-in details and meeting credentials stay outside Stoke.
+
+The local seed reads exports/calls-public.json beside community.db. Override the path with STOKE_PUBLIC_CALL_IDS. A withdrawn occurrence, changed public text or removed list can leave sensitive history in HAPI. The calendar importer exits with code 3 before writing in that case. Keep the demo offline and rebuild on a clean database with the fresh export. After a successful import restart the proxy to refresh its in-memory index. Normal calendar writes update that index directly.

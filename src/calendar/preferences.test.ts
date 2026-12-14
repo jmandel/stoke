@@ -1,0 +1,114 @@
+import { test, expect } from "bun:test";
+import {
+  decodePreferences,
+  encodePreferences,
+  personal,
+  resolveToken,
+  updatePreferences,
+} from "./preferences";
+import { matches } from "./filter";
+import { ical } from "./ical";
+import type { Call, Preference } from "./types";
+
+const call: Call = {
+  id: "example",
+  title: "A meeting",
+  start: "2030-03-04T16:00:00Z",
+  minutes: 45,
+  version: "3",
+  owner: "1",
+  ownerName: "Example host",
+  series: "example",
+  audience: "public",
+  cancelled: false,
+};
+test("My calendar combines independent choices and respects host filters", () => {
+  const p = decodePreferences("me", null, "secret");
+  const edit = (op: Preference) => updatePreferences("me", p, op, [call], []);
+  expect(matches(call, { mine: true }, p)).toBe(false);
+  edit({ action: "add", kind: "date", id: call.id, version: "" });
+  edit({ action: "add", kind: "series", id: call.id, version: "" });
+  edit({ action: "remove", kind: "date", id: call.id, version: "" });
+  expect(
+    matches(call, { mine: true, owners: ["1"], q: "meeting host" }, p)
+  ).toBe(true);
+  expect(matches(call, { mine: true, owners: ["2"] }, p)).toBe(false);
+  expect(() =>
+    edit({ action: "remove", kind: "series", id: call.id, version: "2" })
+  ).toThrow(/changed/);
+});
+test("preferences are bound to their owner, tokens rotate and revoke", () => {
+  const p = decodePreferences("me", null, "secret");
+  const edit = (op: Preference) => updatePreferences("me", p, op, [], []);
+  edit({
+    version: "",
+    action: "save",
+    name: "Personal agenda",
+    filter: { mine: true },
+  });
+  const id = p.views[0].id;
+  const first = edit({ version: "", action: "issue", id })!;
+  const token = edit({ version: "", action: "issue", id })!;
+  expect(resolveToken(p, first)).toBeUndefined();
+  expect(personal(p)).not.toHaveProperty("tokens");
+  expect(JSON.stringify(p)).not.toContain(token);
+  const resource = {
+    ...encodePreferences("me", p, "secret"),
+    meta: { versionId: "1" },
+  };
+  expect(JSON.stringify(resource)).not.toContain("Personal agenda");
+  expect(() => decodePreferences("other", resource, "secret")).toThrow();
+  expect(() => decodePreferences("me", resource, "different")).toThrow();
+  expect(
+    resolveToken(decodePreferences("me", resource, "secret"), token)?.id
+  ).toBe(id);
+  edit({ version: "", action: "revoke", id });
+  expect(resolveToken(p, token)).toBeUndefined();
+});
+test("iCalendar preserves UTF-8, escapes injected properties and omits restricted calls", () => {
+  const title = "🔥".repeat(50) + "\r\nATTENDEE:example";
+  const text = ical(
+    [
+      { ...call, title, cancelled: true },
+      { ...call, id: "hidden", audience: "chairs" },
+    ],
+    "https://example.org",
+    "One"
+  );
+  expect(text).not.toContain("hidden");
+  expect(text).not.toContain("\r\nATTENDEE");
+  expect(text).toContain("STATUS:CANCELLED");
+  expect(text).toContain("DTEND:20300304T164500Z");
+  expect(text.replaceAll("\r\n ", "")).toContain("🔥".repeat(50));
+  expect(text.split("\r\n").every((l) => Buffer.byteLength(l) <= 75)).toBe(
+    true
+  );
+});
+test("a personal feed tracks space changes without reconnecting or losing individual choices", () => {
+  const p = decodePreferences("me", null, "secret");
+  const hosts = [
+    { id: "1", name: "A", space: "TEST" },
+    { id: "2", name: "B", space: "TEST" },
+    { id: "3", name: "C" },
+  ];
+  const edit = (op: Preference) =>
+    updatePreferences("me", p, op, [call], hosts);
+  const token = edit({
+    version: "",
+    action: "save",
+    issue: true,
+    name: "Mine",
+    filter: { mine: true },
+  })!;
+  const included = () => matches(call, resolveToken(p, token)!.filter, p);
+  expect(included()).toBe(false);
+  edit({ version: "", action: "add", kind: "space", id: "TEST" });
+  expect(p.owners).toEqual(["1", "2"]);
+  expect(included()).toBe(true);
+  edit({ version: "", action: "add", kind: "date", id: call.id });
+  edit({ version: "", action: "remove", kind: "space", id: "TEST" });
+  expect(p.owners).toEqual([]);
+  expect(included()).toBe(true);
+  edit({ version: "", action: "remove", kind: "date", id: call.id });
+  expect(included()).toBe(false);
+});

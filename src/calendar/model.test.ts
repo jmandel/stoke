@@ -11,7 +11,6 @@ const call: Call = {
   ownerName: "Group One",
   title: "Call one",
   list: "List A",
-  invited: ["19"],
   notes: "Read the agenda",
   start: "2026-10-27T19:00:00.000Z",
   minutes: 45,

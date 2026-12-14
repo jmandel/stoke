@@ -9,7 +9,7 @@ const host: Owner = {
   canManage: true,
   lists: ["Workflow"],
 };
-const guests: Owner[] = [host, { id: "153", name: "FMG" }];
+const hosts: Owner[] = [host, { id: "153", name: "FMG" }];
 const call: Call = {
   id: "",
   version: "",
@@ -28,7 +28,7 @@ const noWrites = async (): Promise<Call[]> => {
 const save = async (rows: Call[]) =>
   rows.map((row) => ({ ...row, version: String(Number(row.version) + 1) }));
 const preview = (patch: Partial<Call> = {}, calls: Call[] = []) =>
-  manage({ ...change, call: { ...call, ...patch } }, calls, guests, noWrites);
+  manage({ ...change, call: { ...call, ...patch } }, calls, hosts, noWrites);
 async function series() {
   const { calls } = await preview({
     rule: { frequency: "weekly", until: "2050-03-22" },
@@ -109,7 +109,7 @@ test("a skipped or repeated Eastern time fails the whole request before commit",
           },
         },
         [],
-        guests,
+        hosts,
         noWrites
       )
     ).rejects.toThrow(/skipped or repeated/);
@@ -125,14 +125,12 @@ test("host identity and ownership come from the directory and the stored record"
     space: "OTHER",
     source: 5,
     cancelled: true,
-    invited: ["153"],
   });
   const row = spoof.calls[0];
   expect(row).toMatchObject({
     ownerName: host.name,
     space: host.space,
     cancelled: false,
-    invited: ["153"],
   });
   expect(row.id).not.toBe("taken");
   expect(row.series).toBeUndefined();
@@ -149,17 +147,12 @@ test("host identity and ownership come from the directory and the stored record"
         call: { ...other, owner: host.id, reason: "test" },
       },
       [other],
-      guests,
+      hosts,
       noWrites
     )
   ).rejects.toMatchObject({ status: 404 });
   await expect(
-    manage(
-      { ...change, action: "edit", call: other },
-      [other],
-      guests,
-      noWrites
-    )
+    manage({ ...change, action: "edit", call: other }, [other], hosts, noWrites)
   ).rejects.toMatchObject({ status: 403 });
 });
 
@@ -174,8 +167,6 @@ test("invalid links, dates, host lists and spoofed inputs are rejected", async (
     { join: "https://example.org/?pwd=x" },
     { join: "https://a:b@example.org/" },
     { join: "http://example.org" },
-    { invited: ["147"] },
-    { invited: ["unknown"] },
     { list: "Another list" },
     { start: "2050-02-31T15:00Z" },
     { start: "2050-02-07T15:00" },
@@ -187,7 +178,7 @@ test("invalid links, dates, host lists and spoofed inputs are rejected", async (
   ] as Partial<Call>[])
     await expect(preview(patch)).rejects.toMatchObject({ status: 400 });
   await expect(
-    manage({ ...change, preview: undefined as any }, [], guests, noWrites)
+    manage({ ...change, preview: undefined as any }, [], hosts, noWrites)
   ).rejects.toMatchObject({ status: 400 });
 });
 
@@ -200,7 +191,7 @@ test("preview warns on WGM and overlap, ignoring adjacency, unrelated groups and
     { ...row, owner: "153" },
   ];
   expect((await preview({}, safe)).warnings).toEqual([]);
-  const { warnings } = await manage(change, [...safe, row], guests, noWrites, [
+  const { warnings } = await manage(change, [...safe, row], hosts, noWrites, [
     "2050-03-01",
   ]);
   expect(warnings).toHaveLength(2);
@@ -214,7 +205,7 @@ test("edit one date, retain its exception through a bulk change, reject stale or
   const one = await manage(
     { action: "edit", preview: false, scope: "one", call: moved },
     calls,
-    guests,
+    hosts,
     save
   );
   expect(one.calls[0]).toMatchObject({
@@ -232,7 +223,7 @@ test("edit one date, retain its exception through a bulk change, reject stale or
     scope: "future",
     call: { ...calls[1], start: "2050-03-08T17:00:00Z", title: "Revised" },
   };
-  const planned = await manage(future, calls, guests, noWrites);
+  const planned = await manage(future, calls, hosts, noWrites);
   expect(starts(planned.calls)).toEqual([
     "2050-03-08T17:00:00Z",
     "2050-03-22T16:00:00Z",
@@ -242,7 +233,7 @@ test("edit one date, retain its exception through a bulk change, reject stale or
     planned.calls.map((c) => [c.id, c.version])
   );
   const commit = { ...future, preview: false, versions };
-  const done = await manage(commit, calls, guests, save);
+  const done = await manage(commit, calls, hosts, save);
   expect(done.calls.map((c) => c.id)).toEqual([calls[1].id, calls[3].id]);
   expect(done.calls.every((c) => c.title === "Revised")).toBeTrue();
   for (const changed of [
@@ -250,10 +241,10 @@ test("edit one date, retain its exception through a bulk change, reject stale or
     calls.map((row, i) => (i === 3 ? { ...row, version: "3" } : row)),
   ])
     await expect(
-      manage(commit, changed, guests, noWrites)
+      manage(commit, changed, hosts, noWrites)
     ).rejects.toMatchObject({ status: 409 });
   await expect(
-    manage({ ...commit, versions: undefined }, calls, guests, noWrites)
+    manage({ ...commit, versions: undefined }, calls, hosts, noWrites)
   ).rejects.toMatchObject({ status: 409 });
 });
 
@@ -267,7 +258,7 @@ test("bulk cancellation and restore preserve past dates and individually cancell
     preview: true,
     call: { ...calls[3], reason: "WGM" },
   };
-  const plan = await manage(cancel, calls, guests, noWrites);
+  const plan = await manage(cancel, calls, hosts, noWrites);
   expect(plan.calls.map((c) => c.id)).toEqual([calls[2].id, calls[3].id]);
   expect(plan.calls.every((c) => c.cancelled && c.reason === "WGM")).toBeTrue();
   const restore = {
@@ -278,23 +269,51 @@ test("bulk cancellation and restore preserve past dates and individually cancell
   const restored = await manage(
     restore,
     [...calls.slice(0, 2), ...plan.calls],
-    guests,
+    hosts,
     noWrites
   );
   expect(restored.calls).toHaveLength(2);
   expect(restored.calls.every((c) => !c.cancelled && !c.reason)).toBeTrue();
   await expect(
-    manage({ ...cancel, call: calls[0] }, calls, guests, noWrites)
+    manage({ ...cancel, call: calls[0] }, calls, hosts, noWrites)
   ).rejects.toThrow("upcoming");
   await expect(
-    manage({ ...cancel, call: calls[3] }, calls, guests, noWrites)
+    manage({ ...cancel, call: calls[3] }, calls, hosts, noWrites)
   ).rejects.toThrow("cancellation reason");
   await expect(
     manage(
       { ...cancel, call: { ...calls[3], version: "old" } },
       calls,
-      guests,
+      hosts,
       noWrites
     )
   ).rejects.toMatchObject({ status: 409 });
+});
+
+test("an invited list cross-lists one appointment without changing ownership", async () => {
+  const { matches } = await import("./filter");
+  const { toAppointment, fromAppointment } = await import("./model");
+  const { decodePreferences } = await import("./preferences");
+  const directory = [
+    host,
+    { id: "153", name: "FMG", lists: ["Primary List"] },
+    { id: "32", name: "Security", lists: ["Primary List"] },
+  ];
+  const invite = { owner: "32", list: "Primary List" };
+  const result = await manage(
+    { ...change, call: { ...call, invites: [invite, invite] } },
+    [],
+    directory,
+    noWrites
+  );
+  expect(result.calls).toHaveLength(1);
+  const stored = fromAppointment(toAppointment(result.calls[0], ""), "")!;
+  expect(stored.owner).toBe(host.id);
+  expect(stored.invites).toEqual([invite]);
+  const p = decodePreferences("test", null, "secret");
+  p.owners = ["32"];
+  expect(matches(stored, { mine: true, owners: ["32"] }, p)).toBe(true);
+  expect(matches(stored, { owners: ["153"] }, p)).toBe(false);
+  expect(matches(stored, { owners: ["147"] }, p)).toBe(true);
+  await expect(preview({ invites: [invite] })).rejects.toThrow(/mailing list/);
 });

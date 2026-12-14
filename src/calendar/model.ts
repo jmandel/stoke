@@ -145,16 +145,21 @@ export function toAppointment(call: Call, secret: string, index?: number): any {
   const ext: any[] = [{ url: root + "owner", valueReference: host }];
   if (space) ext.push({ url: root + "space", valueString: space });
   if (call.list) ext.push({ url: root + "list", valueString: call.list });
-  for (const guest of call.invited ?? [])
+  for (const invite of call.invites ?? []) {
     ext.push({
-      url: root + "invite",
-      valueReference: {
-        identifier: {
-          system: /^\d+$/.test(guest) ? groupSystem : localGroupSystem,
-          value: guest,
+      url: root + "invited-list",
+      extension: [
+        {
+          url: "owner",
+          valueIdentifier: {
+            system: /^\d+$/.test(invite.owner) ? groupSystem : localGroupSystem,
+            value: invite.owner,
+          },
         },
-      },
+        { url: "list", valueString: invite.list },
+      ],
     });
+  }
   if (call.join) ext.push({ url: root + "web", valueUrl: call.join });
   if (rule && (!series || series === id)) ext.push(template(call.start, rule));
   if (series && series !== id)
@@ -211,6 +216,13 @@ export function fromAppointment(r: any, secret: string): Call | null {
   const source = r.identifier?.find(
     (i: any) => i.system === sourceSystem
   )?.value;
+  const invites = r.extension
+    .filter((e: any) => e.url === root + "invited-list")
+    .map((e: any) => ({
+      owner: field(e, "owner")?.valueIdentifier?.value,
+      list: field(e, "list")?.valueString,
+    }))
+    .filter((i: any) => i.owner && i.list);
   const rule = ruleOf(r);
   const parent = field(r, r5 + "originatingAppointment")?.valueReference
     ?.reference;
@@ -227,9 +239,7 @@ export function fromAppointment(r: any, secret: string): Call | null {
     cancelled: r.status === "cancelled",
     reason: r.cancelationReason?.text,
     list: field(r, root + "list")?.valueString,
-    invited: r.extension
-      .filter((x: any) => x.url === root + "invite")
-      .map((x: any) => x.valueReference.identifier.value),
+    ...(invites.length ? { invites } : {}),
     join: field(r, root + "web")?.valueUrl,
     notes: r.comment,
     series: rule ? r.id : parent?.replace(/^Appointment\//, ""),
