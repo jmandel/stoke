@@ -1,3 +1,5 @@
+import { Dependencies, selectScopes } from "./selection";
+import type { Projection, Selection } from "./selection";
 // Offline maintenance by a trusted database owner. No caller-provided query,
 // file names, scopes, or SQL are accepted from a FHIR endpoint.
 import type { SQL, TransactionSQL } from "bun";
@@ -16,6 +18,7 @@ const queueTables = ["event_consumer", "event_delivery"] as const;
 type Table = typeof tables[number] | typeof queueTables[number];
 type Detail = { sha256: string; bytes: number; rows: number };
 export type Manifest = {
+  selection?: Projection;
   format: typeof format | typeof queueFormat;
   generation: string;
   files: Record<typeof tables[number], Detail> & Partial<Record<typeof queueTables[number], Detail>>;
@@ -46,9 +49,8 @@ async function* batches(tx: TransactionSQL, source: keyof typeof queries) {
 }
 
 // Map only the expected columns into the SQL insert helper.
-function checked(table: Table, row: any) {
-  const { key, kind, scope, current_version, deleted, body, recorded, version, operation, digest, response } =
-    row;
+function checked(table: Table, row: any, deps?: Dependencies) {
+  const { key, kind, scope, current_version, deleted, body, recorded, version, operation, digest, response } = row;
   const positive = (n: any) => Number.isInteger(n) && n > 0;
   switch (table) {
     case "event_consumer":
@@ -94,7 +96,8 @@ function checked(table: Table, row: any) {
         typeof recorded === "string" &&
         /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(recorded)
       ) {
-        checkBody(row);
+        const resource = checkBody(row);
+        deps?.scan(resource);
         return { key, version, body, recorded };
       }
       break;
@@ -131,35 +134,55 @@ async function hasDelivery(tx: TransactionSQL) {
   return r.consumers as boolean;
 }
 
-export async function backup(db: SQL, directory: string): Promise<Manifest> {
+export function backup(db: SQL, directory: string) {
+  return writeArchive(db, directory, null);
+}
+export function exportScopes(db: SQL, directory: string, request: Selection) {
+  if (!request) throw Error("Export scope unavailable");
+  return writeArchive(db, directory, request);
+}
+async function writeArchive(db: SQL, directory: string, request: Selection | null): Promise<Manifest> {
   await mkdir(directory, { mode: 0o700 });
   const files = {} as Record<Table, Detail>;
-  await db.begin(async (tx) => {
-    await snapshot(tx);
+  const selection = await db.begin(async (tx) => {
+    if (request) await tx`set transaction isolation level repeatable read read only`;
+    else await snapshot(tx);
     await requireGeneration(tx);
+    const deps = request ? new Dependencies(await selectScopes(tx, request)) : undefined;
     await checkHeads(tx);
-    const selected = (await hasDelivery(tx)) ? [...tables, ...queueTables] : tables;
+    const selected = !request && (await hasDelivery(tx)) ? [...tables, ...queueTables] : tables;
     for (const table of selected) {
       const output = await open(join(directory, table + ".ndjson"), "wx", 0o600);
       const hash = createHash("sha256");
       let rows = 0,
         bytes = 0;
       try {
-        for await (const page of batches(tx, table)) {
-          const chunk = Buffer.from(page.map((row) => JSON.stringify(checked(table, row)) + "\n").join(""));
-          hash.update(chunk);
-          rows += page.length;
-          bytes += chunk.length;
-          await output.writeFile(chunk);
-        }
+        const omit = deps && table !== "resource" && table !== "revision";
+        if (!omit)
+          for await (const page of batches(tx, table)) {
+            const chunk = Buffer.from(
+              page.map((row) => JSON.stringify(checked(table, row, deps)) + "\n").join("")
+            );
+            await deps?.flush(tx);
+            hash.update(chunk);
+            rows += page.length;
+            bytes += chunk.length;
+            await output.writeFile(chunk);
+          }
         await output.sync();
       } finally {
         await output.close();
       }
       files[table] = { rows, bytes, sha256: hash.digest("hex") };
     }
+    return deps?.projection;
   });
-  const manifest: Manifest = { format: files.event_consumer ? queueFormat : format, generation, files };
+  const manifest: Manifest = {
+    ...(selection ? { selection } : {}),
+    format: files.event_consumer ? queueFormat : format,
+    generation,
+    files,
+  };
   const pending = join(directory, "manifest.partial");
   const output = await open(pending, "wx", 0o600);
   try {
@@ -245,7 +268,12 @@ async function rebuild(tx: TransactionSQL) {
 
 export const reindex = rebuildGeneration;
 
-export async function restore(db: SQL, directory: string, expectedManifest?: string, prepareFiles?: (tx: TransactionSQL) => Promise<void>) {
+export async function restore(
+  db: SQL,
+  directory: string,
+  expectedManifest?: string,
+  prepareFiles?: (tx: TransactionSQL) => Promise<void>
+) {
   const data = await readFile(join(directory, "manifest.json"));
   if (expectedManifest && createHash("sha256").update(data).digest("hex") !== expectedManifest)
     throw Error("Database manifest checksum mismatch");

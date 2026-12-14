@@ -1,9 +1,11 @@
+import { policyResource } from "../access";
+import { verifyIndex } from "../archive";
 import { SQL } from "bun";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { initialize, Engine } from "../store";
+import { initialize, Engine, seed } from "../store";
 import { transaction } from "../commit";
 import { BinaryFiles } from "../blobs";
 import { deliverOne, installEvents, registerConsumer } from "../events";
@@ -68,6 +70,107 @@ describe.skipIf(!endpoint)("operator recovery", () => {
   afterEach(async () => {
     await Promise.all(sessions.splice(0).map((db) => db.close()));
     if (root) await rm(root, { recursive: true, force: true });
+  });
+  test("a portable scope restores its own history, tombstones and files without authority or delivery state", async () => {
+    const principal = { actor: "chair", practitioner: "Practitioner/chair", epoch: "trusted" };
+    const request = { principal, scopes: ["panel"] };
+    const policy = policyResource({
+      id: "private-rule",
+      scope: "panel",
+      root: "Group/panel",
+      readers: [{ kind: "person", reference: principal.practitioner }],
+      managers: ["Practitioner/administrator"],
+    });
+    await seed(source, [
+      { scope: "public", resource: { resourceType: "Practitioner", id: "chair" } },
+      { scope: "panel", resource: { resourceType: "Group", id: "panel", actual: true, type: "practitioner" } },
+      {
+        scope: "panel",
+        resource: {
+          resourceType: "Task",
+          id: "vote",
+          status: "requested",
+          intent: "order",
+          owner: { reference: principal.practitioner },
+          basedOn: [
+            { reference: "Binary/obsolete/_history/1" },
+            { reference: "Binary/obsolete/_history/2" },
+            { reference: "Binary/agenda" },
+            { reference: "Binary/unrelated" },
+          ],
+        },
+      },
+      { scope: "authority", resource: policy },
+    ]);
+    await put("unrelated", "other", "Never exported");
+    await put("shared", "public", "Extra public data");
+    await put("agenda", "panel", "first");
+    await put("agenda", "panel", "revised");
+    await put("obsolete", "panel", "retired");
+    await transaction(
+      source,
+      { actor, scope: "panel", key: "retire" },
+      {
+        resourceType: "Bundle",
+        type: "transaction",
+        entry: [{ request: { method: "DELETE", url: "Binary/obsolete", ifMatch: 'W/"1"' } }],
+      }
+    );
+    for (const [i, invalid] of [
+      { ...request, scopes: [] },
+      { ...request, scopes: ["panel", "authority"] },
+      { ...request, scopes: ["panel", "other"] },
+      { ...request, principal: { ...principal, delegation: { scope: "panel", issue: "Task/vote" } } },
+    ].entries()) {
+      const path = join(root, "refused-" + i);
+      await expect(files.exportScopes(source, path, invalid)).rejects.toThrow("Export scope unavailable");
+      expect(await Bun.file(join(path, "manifest.json")).exists()).toBe(false);
+    }
+    const saved = await files.exportScopes(source, archive, request);
+    expect(saved.objects).toBe(3);
+    expect(saved.manifest.selection?.scopes).toEqual(["panel"]);
+    expect(saved.manifest.selection?.policies[0].root).toBe("Group/panel");
+    expect(saved.manifest.selection?.omitted).toEqual({ "Task.owner": 1, "Task.basedOn": 2 });
+    expect(saved.manifest.files.resource.rows).toBe(4);
+    expect(saved.manifest.files.revision.rows).toBe(6);
+    expect(saved.manifest.files.event_consumer).toBeUndefined();
+    for (const file of ["manifest.json", "resource.ndjson", "revision.ndjson"]) {
+      expect(await readFile(join(archive, "database", file), "utf8")).not.toMatch(
+        /private-rule|administrator|Never exported|Binary\/shared/
+      );
+    }
+    await transaction(
+      source,
+      { actor, scope: "authority" },
+      {
+        resourceType: "Bundle",
+        type: "transaction",
+        entry: [{ request: { url: "Basic/private-rule", method: "DELETE", ifMatch: 'W/"1"' } }],
+      }
+    );
+    await expect(files.exportScopes(source, join(root, "revoked"), request)).rejects.toThrow(
+      "Export scope unavailable"
+    );
+    await put("agenda", "panel", "after export");
+    const restored = await copy.restore(target, archive);
+    expect(restored.objects).toBe(3);
+    expect(await verifyIndex(target)).toEqual(restored.index);
+    for (const table of ["outbox", "receipt", "event_consumer", "event_delivery"])
+      expect(await target.unsafe("select 1 from " + table + " limit 1")).toHaveLength(0);
+    const engine = new Engine(target, "http://localhost/fhir", copy);
+    const grant = { actor, epoch: "restored", scopes: ["panel"] };
+    expect((await engine.search(grant, "Binary")).total).toBe(1);
+    expect((await engine.search(visitor, "Binary")).total).toBe(0);
+    expect((await engine.history(grant, "Binary/obsolete/_history")).total).toBe(2);
+    for (const [key, text] of [
+      ["agenda", "revised"],
+      ["agenda/_history/1", "first"],
+      ["obsolete/_history/1", "retired"],
+    ]) {
+      const file = await engine.read(grant, "Binary/" + key);
+      expect(Buffer.from(file.data, "base64").toString()).toBe(text);
+    }
+    await expect(engine.read(grant, "Binary/obsolete")).rejects.toThrow("Deleted");
   });
   test("one cut retains acknowledgements, exclusions and pending leases across public and restricted history", async () => {
     const guest = { ...consumer, id: "two", actor: visitor.actor };

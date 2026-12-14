@@ -166,9 +166,25 @@ export class BinaryFiles {
 
   async backup(db: SQL, directory: string) {
     const { backup } = await import("../archive");
+    return this.save(directory, (path) => backup(db, path));
+  }
+
+  async exportScopes(
+    db: SQL,
+    directory: string,
+    request: import("../archive/selection").Selection
+  ) {
+    const { exportScopes } = await import("../archive");
+    return this.save(directory, (path) => exportScopes(db, path, request));
+  }
+
+  private async save(
+    directory: string,
+    write: (path: string) => Promise<import("../archive").Manifest>
+  ) {
     await mkdir(directory, { mode: 0o700 });
     const snapshot = join(directory, "database");
-    const manifest = await backup(db, snapshot);
+    const manifest = await write(snapshot);
     const objects = await this.copyArchiveObjects(
       snapshot,
       new BinaryFiles(join(directory, "objects"))

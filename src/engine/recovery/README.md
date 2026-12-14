@@ -37,3 +37,21 @@ An event-enabled snapshot carries registrations and outstanding deliveries. An e
 Fence the old writers and workers before activating a restored workspace. Compare restored registrations with current trusted subscriptions and refresh identity and access evidence before starting delivery. Remove obsolete registrations and reauthorize every pending send through [deliverOne](../events/README.md). Reconcile downstream state against the restored snapshot for changes beyond the recovery point.
 
 `bash scripts/engine-check.sh` exercises these paths on synthetic data, including mixed scopes, missing objects, damaged definitions, interrupted delivery records, and changed access at restart.
+
+## Move a workgroup to a fresh installation
+
+Use the same restore procedure with a narrower export. A trusted operator supplies the verified principal and exact ownership scopes.
+
+```ts
+const saved = await source.exportScopes(liveDb, newBackupDirectory, {
+  principal,
+  scopes: ["panel"],
+});
+console.log(saved.manifest.selection);
+```
+
+Access is evaluated at the snapshot. The principal must have full read access to every requested scope. Delegations and the authority scope are excluded. Explicitly selecting `public` includes the entire public collection. A workgroup field on a shared tracker does not confer ownership.
+
+Each selected resource travels with its revisions, deletion markers and stored Binary objects. The selection records policy roots and policy revision digests. Configure fresh access rules before serving restricted data. Authority records, retry receipts and delivery queues stay behind.
+
+The omission counts group unresolved relative references by source element across all versions. They include deleted targets and missing version pins. References already present in authorized content remain verbatim. Review that content before sharing the archive. Counts do not cover canonical URLs, Markdown or external links.
