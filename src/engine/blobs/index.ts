@@ -1,0 +1,169 @@
+import type { SQL } from "bun";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, createReadStream } from "node:fs";
+import { open, mkdir, link, unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { backup, restore } from "../archive";
+import { SearchError } from "../query";
+import { parseResource, serializeResource, validateResource } from "../wire";
+import { binaryReceipt, digestUrl, pointer } from "./pointer";
+export { binaryReceipt } from "./pointer";
+
+const digest = (bytes: Buffer) =>
+  createHash("sha256").update(bytes).digest("hex");
+
+function checkUpload(r: any) {
+  if (r._data?.extension?.some((e: any) => e?.url === digestUrl))
+    throw new SearchError("Reserved Binary extension");
+}
+
+// Called before any serializable retries. Unreachable files after rollback
+// are safe to retain. Never remove a potentially shared object on failure.
+export async function prepareBinaries(
+  raw: string,
+  files?: BinaryFiles
+): Promise<string> {
+  if (!raw.includes('"Binary"')) return raw;
+  const bundle = parseResource(raw);
+  if (!Array.isArray(bundle.entry)) return raw;
+  for (const entry of bundle.entry) {
+    const r = entry?.resource;
+    if (r?.resourceType !== "Binary") continue;
+    checkUpload(r);
+    if (files) entry.resource = await files.stage(r);
+  }
+  return files ? serializeResource(bundle) : raw;
+}
+
+export class BinaryFiles {
+  constructor(private readonly directory: string) {}
+
+  private async read(hash: string) {
+    const file = await open(
+      join(this.directory, hash),
+      constants.O_RDONLY | constants.O_NOFOLLOW
+    );
+    try {
+      if (!(await file.stat()).isFile()) throw Error("Expected Binary file");
+      const bytes = await file.readFile();
+      if (digest(bytes) !== hash) throw Error("Binary checksum mismatch");
+      return bytes;
+    } finally {
+      await file.close();
+    }
+  }
+
+  private async put(bytes: Buffer) {
+    const hash = digest(bytes);
+    await mkdir(this.directory, { recursive: true, mode: 0o700 });
+    const temporary = join(this.directory, ".stage-" + randomUUID());
+    const file = await open(temporary, "wx", 0o600);
+    try {
+      try {
+        await file.writeFile(bytes);
+        await file.chmod(0o400);
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+      // link is atomic and refuses replacement even under concurrent uploads.
+      try {
+        await link(temporary, join(this.directory, hash));
+      } catch (e: any) {
+        if (e.code !== "EEXIST") throw e;
+        await this.read(hash);
+      }
+    } finally {
+      await unlink(temporary);
+    }
+    const directory = await open(this.directory, "r");
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+    return hash;
+  }
+
+  async stage(binary: any) {
+    if (binary?.resourceType !== "Binary")
+      throw new SearchError("Expected Binary");
+    checkUpload(binary);
+    try {
+      validateResource(binary);
+    } catch {
+      throw new SearchError("Invalid Binary");
+    }
+    if (binary.data === undefined) return binary;
+    const original = binary.data.replace(/\s/g, "");
+    const bytes = Buffer.from(original, "base64");
+    if (bytes.toString("base64") !== original)
+      throw new SearchError("Invalid base64");
+    const hash = await this.put(bytes);
+    const { data, ...r } = binary;
+    return {
+      ...r,
+      _data: {
+        ...r._data,
+        extension: [
+          ...(r._data?.extension ?? []),
+          { url: digestUrl, valueString: hash },
+        ],
+      },
+    };
+  }
+
+  async hydrate(binary: any) {
+    const hash = pointer(binary);
+    if (!hash) return binary;
+    return {
+      ...binaryReceipt(binary),
+      data: (await this.read(hash)).toString("base64"),
+    };
+  }
+
+  // The database archive defines the exact version cut. Walk its immutable
+  // revision file, including superseded and deleted Binary versions.
+  private async copyArchiveObjects(
+    directory: string,
+    destination: BinaryFiles
+  ) {
+    const input = createReadStream(join(directory, "revision.ndjson"));
+    const seen = new Set<string>();
+    try {
+      for await (const line of createInterface({
+        input,
+        crlfDelay: Infinity,
+      })) {
+        const row = JSON.parse(line);
+        if (!row.key.startsWith("Binary/") || !row.body) continue;
+        const hash = pointer(parseResource(row.body));
+        if (!hash || seen.has(hash)) continue;
+        await destination.put(await this.read(hash));
+        seen.add(hash);
+      }
+    } finally {
+      input.destroy();
+    }
+    return seen.size;
+  }
+
+  async backup(db: SQL, directory: string) {
+    await mkdir(directory, { mode: 0o700 });
+    const snapshot = join(directory, "database");
+    const manifest = await backup(db, snapshot);
+    const objects = await this.copyArchiveObjects(
+      snapshot,
+      new BinaryFiles(join(directory, "objects"))
+    );
+    return { manifest, objects };
+  }
+
+  async restore(db: SQL, directory: string) {
+    const snapshot = join(directory, "database");
+    const files = new BinaryFiles(join(directory, "objects"));
+    const objects = await files.copyArchiveObjects(snapshot, this);
+    return { ...(await restore(db, snapshot)), objects };
+  }
+}

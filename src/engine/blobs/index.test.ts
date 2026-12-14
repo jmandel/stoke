@@ -1,0 +1,197 @@
+import { SQL } from "bun";
+import { test, describe, expect, beforeEach, afterEach } from "bun:test";
+import {
+  mkdir,
+  mkdtemp,
+  rm,
+  readdir,
+  readFile,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { Engine, initialize } from "../store";
+import { transaction } from "../commit";
+import { BinaryFiles, prepareBinaries } from "./index";
+import { digestUrl, pointer } from "./pointer";
+
+const url = process.env.ENGINE_TEST_DB;
+const base = "http://localhost/fhir";
+const active: SQL[] = [];
+async function fresh() {
+  const name = "binary_" + crypto.randomUUID().replaceAll("-", "");
+  const admin = new SQL(url!);
+  try {
+    await admin.unsafe("create database " + name);
+  } finally {
+    await admin.close();
+  }
+  const dsn = new URL(url!);
+  dsn.pathname = "/" + name;
+  const db = new SQL(dsn.href);
+  active.push(db);
+  await initialize(db);
+  return db;
+}
+const reader = { actor: "tester", epoch: "1", scopes: ["private"] };
+const outsider = { ...reader, scopes: ["public"] };
+const binary = (text: string) => ({
+  resourceType: "Binary",
+  id: "file",
+  contentType: "text/plain",
+  _data: { id: "original" },
+  data: Buffer.from(text).toString("base64"),
+});
+const bundle = (text?: string) => ({
+  resourceType: "Bundle",
+  type: "transaction",
+  entry: [
+    {
+      request: { method: text ? "PUT" : "DELETE", url: "Binary/file" },
+      resource: text ? binary(text) : undefined,
+    },
+  ],
+});
+
+describe("Immutable Binary files", () => {
+  let dir: string, files: BinaryFiles;
+  beforeEach(async () => {
+    const root = join(homedir(), "hobby/.agent-scratch/engine");
+    await mkdir(root, { recursive: true });
+    dir = await mkdtemp(join(root, "binary-"));
+    files = new BinaryFiles(join(dir, "objects"));
+  });
+  afterEach(async () => {
+    await Promise.all(active.splice(0).map((db) => db.close()));
+    if (dir) await rm(dir, { force: true, recursive: true });
+  });
+  test("publishes one checked object without replacement and refuses forged references", async () => {
+    const b = binary("shared bytes");
+    const [staged] = await Promise.all(
+      Array.from({ length: 5 }, () => files.stage(b))
+    );
+    const key = pointer(staged)!;
+    expect(await readdir(join(dir, "objects"))).toEqual([key]);
+    expect(await files.hydrate(staged)).toEqual(b);
+    const raw = JSON.stringify({
+      resourceType: "Bundle",
+      entry: [{ resource: staged }],
+    });
+    await expect(prepareBinaries(raw)).rejects.toThrow("Reserved");
+    await expect(prepareBinaries(raw, files)).rejects.toThrow("Reserved");
+    await expect(files.stage({ ...b, data: "AA==invalid" })).rejects.toThrow(
+      "Invalid"
+    );
+    const path = join(dir, "objects", key);
+    await unlink(path);
+    await writeFile(path, "damaged");
+    await expect(files.hydrate(staged)).rejects.toThrow("checksum");
+    await expect(files.stage(b)).rejects.toThrow("checksum");
+    expect(await readFile(path, "utf8")).toBe("damaged");
+  });
+  test.skipIf(!url)(
+    "authorizes the exact version before native or FHIR delivery, even for conditionals",
+    async () => {
+      const db = await fresh();
+      const engine = new Engine(db, base, files);
+      const writer = { actor: "test", scope: "private", files };
+      const first = await transaction(
+        db,
+        { ...writer, key: "upload" },
+        bundle("old bytes")
+      );
+      expect(first.entry[0].resource.data).toBeUndefined();
+      expect(JSON.stringify(first)).not.toContain(digestUrl);
+      expect(
+        await transaction(db, { ...writer, key: "upload" }, bundle("old bytes"))
+      ).toEqual(first);
+      await transaction(db, writer, bundle("new bytes"));
+      const [v] = await db`select body from revision where version=1`;
+      expect(v.body).not.toContain(binary("old bytes").data);
+      const path = "Binary/file";
+      const current = new Request(base + "/" + path);
+      const previous = new Request(current.url + "/_history/1");
+      const download = await engine.handle(previous, reader);
+      expect(download.headers.get("content-disposition")).toBe("attachment");
+      expect(download.headers.get("cache-control")).toContain("no-store");
+      expect(await download.text()).toBe("old bytes");
+      const request = new Request(current, {
+        headers: { "if-none-match": 'W/"2"' },
+      });
+      expect((await engine.handle(request, reader)).status).toBe(304);
+      expect((await engine.handle(request, outsider)).status).toBe(404);
+      expect((await engine.handle(previous, outsider)).status).toBe(404);
+      const head = await engine.handle(
+        new Request(current, { method: "HEAD" }),
+        reader
+      );
+      expect(head.headers.get("content-length")).toBe("9");
+      expect(await head.text()).toBe("");
+      const fhir = await engine.handle(
+        new Request(current, { headers: { accept: "application/fhir+json" } }),
+        reader
+      );
+      expect(await fhir.json()).toMatchObject(binary("new bytes"));
+      expect(
+        (await engine.history(reader, path + "/_history")).entry.map(
+          (e: any) => e.resource.data
+        )
+      ).toEqual([binary("new bytes").data, binary("old bytes").data]);
+      expect(
+        (await engine.search(reader, "Binary")).entry[0].resource
+      ).toMatchObject(binary("new bytes"));
+      const offline = new Engine(db, base);
+      expect((await offline.handle(current, reader)).status).toBe(503);
+      await expect(offline.search(reader, "Binary")).rejects.toMatchObject({
+        status: 503,
+      });
+      await expect(
+        offline.history(reader, path + "/_history")
+      ).rejects.toMatchObject({ status: 503 });
+      await unlink(join(dir, "objects", pointer(JSON.parse(v.body))!));
+      expect((await engine.handle(previous, outsider)).status).toBe(404);
+      const failed = await engine.handle(previous, reader);
+      expect(failed.status).toBe(500);
+      expect(await failed.text()).not.toContain(dir);
+    }
+  );
+  test.skipIf(!url)(
+    "backs up only reachable versions, validates before restore and retains tombstones",
+    async () => {
+      const db = await fresh(),
+        copy = await fresh();
+      const writer = { actor: "test", scope: "private", files };
+      await transaction(db, writer, bundle("old"));
+      await transaction(db, writer, bundle("current"));
+      const rejected = bundle("orphan");
+      Object.assign(rejected.entry[0].request, { ifMatch: 'W/"1"' });
+      await expect(transaction(db, writer, rejected)).rejects.toMatchObject({
+        status: 412,
+      });
+      await transaction(db, writer, bundle());
+      const archive = join(dir, "archive");
+      expect((await files.backup(db, archive)).objects).toBe(2);
+      const restored = new BinaryFiles(join(dir, "restored"));
+      const folder = join(archive, "objects");
+      const object = join(folder, (await readdir(folder))[0]);
+      const bytes = await readFile(object);
+      await unlink(object);
+      await writeFile(object, "invalid");
+      await expect(restored.restore(copy, archive)).rejects.toThrow("checksum");
+      expect(await copy`select key from resource`).toHaveLength(0);
+      await writeFile(object, bytes);
+      expect((await restored.restore(copy, archive)).objects).toBe(2);
+      const engine = new Engine(copy, base, restored);
+      await expect(engine.read(reader, "Binary/file")).rejects.toMatchObject({
+        status: 410,
+      });
+      expect(await engine.read(reader, "Binary/file/_history/1")).toMatchObject(
+        binary("old")
+      );
+      expect(await engine.read(reader, "Binary/file/_history/2")).toMatchObject(
+        binary("current")
+      );
+    }
+  );
+});

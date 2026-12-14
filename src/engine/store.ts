@@ -1,3 +1,6 @@
+import type { BinaryFiles } from "./blobs";
+import { pointer } from "./blobs/pointer";
+import { nativeResponse } from "./blobs/delivery";
 import { capability } from "./capability";
 import { insertTerms, projectRevision } from "./commit";
 import { parseResource, serializeResource } from "./wire";
@@ -81,7 +84,23 @@ export async function seed(
 }
 export class Engine {
   private cursors = new Map<string, { snapshot: Snapshot; offset: number }>();
-  constructor(private db: SQL, readonly base: string) {}
+  constructor(
+    private db: SQL,
+    readonly base: string,
+    private files?: BinaryFiles
+  ) {}
+  private async hydrate(r: any) {
+    if (!pointer(r)) return r;
+    if (!this.files) throw new SearchError("Binary storage unavailable", 503);
+    return this.files.hydrate(r);
+  }
+  private async hydrateEntries(entries: { resource?: any }[]) {
+    // Only hydrate keys selected under row security. Never follow an
+    // untrusted nested Bundle or a contained resource to the object store.
+    for (const entry of entries)
+      if (entry.resource?.resourceType === "Binary")
+        entry.resource = await this.hydrate(entry.resource);
+  }
   private next(snapshot: Snapshot, offset: number) {
     for (const [k, v] of this.cursors)
       if (v.snapshot.expires <= Date.now()) this.cursors.delete(k);
@@ -138,7 +157,7 @@ export class Engine {
     if (!parts) throw new SearchError("Unknown history", 404);
     const [, type, id] = parts;
     const params = url.searchParams;
-    return this.scoped(access, async (tx, grant) => {
+    const page = await this.scoped(access, async (tx, grant) => {
       const auth = this.fingerprint(grant);
       const page = this.resume(params, kind, auth);
       let snapshot = page?.snapshot;
@@ -223,6 +242,8 @@ export class Engine {
         })),
       };
     });
+    await this.hydrateEntries(page.entry);
+    return page;
   }
   async read(access: AccessSource, path: string) {
     if (path.endsWith("/_history")) return this.history(access, path);
@@ -232,7 +253,7 @@ export class Engine {
       );
     if (!parts) throw new SearchError("Unknown path", 404);
     const [, key, version] = parts;
-    return this.scoped(access, async (tx) => {
+    const resource = await this.scoped(access, async (tx) => {
       const [row] =
         await tx`select v.body from revision v join resource r using(key)
         where v.key=${key} and v.version=coalesce(${
@@ -242,12 +263,13 @@ export class Engine {
       if (row.body === null) throw new SearchError("Deleted", 410);
       return parseResource(row.body);
     });
+    return this.hydrate(resource);
   }
   async search(access: AccessSource, path: string) {
     const url = new URL(path, this.base + "/"),
       kind = url.pathname.split("/").at(-1)!;
     const params = url.searchParams;
-    return this.scoped(access, async (tx, grant) => {
+    const page = await this.scoped(access, async (tx, grant) => {
       const auth = this.fingerprint(grant);
       const saved = this.resume(params, kind, auth);
       let snapshot: Snapshot;
@@ -369,6 +391,8 @@ export class Engine {
         entry,
       };
     });
+    await this.hydrateEntries(page.entry);
+    return page;
   }
   async handle(request: Request, access: AccessSource) {
     const headers = {
@@ -391,7 +415,15 @@ export class Engine {
           url.searchParams.append(k, v);
         path = path.split("/")[0];
         url.pathname = prefix + path;
-      } else if (request.method !== "GET")
+      } else if (
+        request.method !== "GET" &&
+        !(
+          request.method === "HEAD" &&
+          /^Binary\/[A-Za-z0-9.-]{1,64}(?:\/_history\/[1-9][0-9]{0,8})?$/.test(
+            path
+          )
+        )
+      )
         throw new SearchError("Unsupported method", 405);
       const history = path === "_history" || path.endsWith("/_history");
       if (!history && path.includes("/") && url.search)
@@ -404,7 +436,14 @@ export class Engine {
           : path.includes("/")
           ? await this.read(access, path)
           : await this.search(access, url.href);
-      const response = new Response(serializeResource(body), { headers });
+      if (body.resourceType === "Binary") {
+        const native = nativeResponse(request, body);
+        if (native) return native;
+      }
+      const response = new Response(
+        request.method === "HEAD" ? null : serializeResource(body),
+        { headers }
+      );
       if (body.meta?.versionId)
         response.headers.set("etag", 'W/"' + body.meta.versionId + '"');
       return response;
