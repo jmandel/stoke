@@ -121,7 +121,9 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
           throw new SearchError("Unsupported workflow dependency", 422);
         const [row] =
           await tx`select r.scope,v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
-        where r.key=${path} and r.scope in ('public',${scope}) and not r.deleted for share of r`;
+        where r.key=${path} and (r.scope in ('public',${scope}) or (r.scope='authority' and r.key=${
+            device ?? null
+          })) and not r.deleted for share of r`;
         if (!row || (path === task && row.scope !== scope)) return;
         return parseResource(row.body);
       };

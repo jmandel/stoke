@@ -27,6 +27,13 @@ export interface AgentWrite { method: "POST" | "PUT" | "DELETE"; type: string; i
 
 type Deny = (status: number, message: string, code?: string) => Error;
 interface Deps {
+  /** Optional private registry for hosts that separate credentials from workspace searches. */
+  registry?: {
+    accepts(scope: Scope): boolean;
+    load(id: string): Promise<TokenRecord | undefined>;
+    mine(owner: string): Promise<TokenRecord[]>;
+    commit(entry: any[]): Promise<unknown>;
+  };
   upstream: string;
   /** SESSION_SECRET; without it tokens are refused (503). */
   pepper: string | undefined;
@@ -71,11 +78,13 @@ export function agentAuth(d: Deps) {
     return r.json();
   }
   async function transaction(entry: any[]) {
+    if (d.registry) return d.registry.commit(entry);
     const r = await fetch(d.upstream, { method: "POST", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" }, body: JSON.stringify({ resourceType: "Bundle", type: "transaction", entry }) });
     if (!r.ok) throw Object.assign(new Error(`Agent transaction failed (${r.status})`), { status: r.status });
     return r.json();
   }
   async function load(id: string, fresh = false): Promise<TokenRecord | undefined> {
+    if (d.registry) return d.registry.load(id);
     const c = cache.get(id);
     if (!fresh && c && Date.now() - c.at < CACHE_FOR) return c.t;
     const b = await d.read(`Basic/${id}`);
@@ -233,6 +242,7 @@ export function agentAuth(d: Deps) {
   };
   /** Every token the account owns, across all pages (a partial list would make "Revoke all" miss some). */
   async function mine(owner: string): Promise<TokenRecord[]> {
+    if (d.registry) return d.registry.mine(owner);
     const out: TokenRecord[] = [];
     const base = new URL(d.upstream).pathname.replace(/\/$/, "");
     let path: string | undefined = `Basic?code=${encodeURIComponent(`${CS_KIND}|agent-token`)}&author=Practitioner/${owner}&_count=500`;
@@ -340,6 +350,7 @@ export function agentAuth(d: Deps) {
     const label = String(body.label ?? DEFAULT_LABEL).trim().slice(0, 60) || DEFAULT_LABEL;
     const scope = parseScope(String(body.scope ?? ""));
     if (!scope) return err(400, "scope must be draft:<page id>, form:<Questionnaire url>, issue:<Task id>, issues:<comma-separated Task ids>, space:<Group id> or account");
+    if (d.registry && !d.registry.accepts(scope)) return err(400, "This credential registry does not support the requested scope");
     const bad = await checkTarget(scope);
     if (bad) return err(400, bad);
     const days = body.expiresInDays == null ? DEFAULT_LIFETIME_DAYS : Number(body.expiresInDays);

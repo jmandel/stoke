@@ -1,28 +1,15 @@
 import { strict as assert } from "node:assert";
-import { createHmac, randomBytes } from "node:crypto";
 import type { SQL } from "bun";
-import { tokenToBasic, TOKEN_PREFIX } from "../src/agent/model";
 import { authorityScope, policyResource } from "../src/engine/access";
 import { transaction } from "../src/engine/commit";
 import { workbenchSeed } from "./engine-workbench";
 
-export function mixedFixture(seed: any[], pepper: string) {
+export function mixedFixture(seed: any[]) {
   workbenchSeed(seed);
   seed.push({
     resourceType: "Practitioner",
     id: "steward",
     name: [{ text: "Policy Steward" }],
-  });
-  const secret = randomBytes(32).toString("base64url");
-  const token = tokenToBasic({
-    id: "delegate",
-    owner: "drew",
-    device: "scribe",
-    label: "Issue delegate",
-    scope: "issue:work-cda-1",
-    created: "2026-01-01T00:00:00Z",
-    expires: "2099-01-01T00:00:00Z",
-    secretHash: createHmac("sha256", pepper).update(secret).digest("base64url"),
   });
   const group = (active: boolean) => ({
     resourceType: "Group",
@@ -55,17 +42,38 @@ export function mixedFixture(seed: any[], pepper: string) {
             ? "restricted"
             : "public",
       })),
-      ...[rule, token, group(true)].map((resource) => ({
+      ...[rule, group(true)].map((resource) => ({
         resource,
         scope: authorityScope,
       })),
     ],
     async check(root: string, db: SQL, change: any) {
-      const agent = {
-        authorization: "Bearer " + TOKEN_PREFIX + "delegate." + secret,
-      };
       const drew = { "x-stoke-acting-as": "drew" };
       const sam = { "x-stoke-acting-as": "sam" };
+      const tokens = root + "/auth/agent-tokens";
+      const issueToken = (headers: Record<string, string>, id: string) =>
+        fetch(tokens, {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({
+            label: "Committee scribe",
+            scope: "issue:" + id,
+            expiresInDays: 1,
+          }),
+        });
+      assert.equal((await issueToken(sam, "work-cda-1")).status, 400);
+      const issued = await issueToken(drew, "work-cda-1");
+      assert.equal(issued.status, 201);
+      const grant: any = await issued.json();
+      const agent = { authorization: "Bearer " + grant.token };
+      const mine: any = await (await fetch(tokens, { headers: drew })).json();
+      assert.equal(mine.tokens.length, 1);
+      assert(!JSON.stringify(mine).includes("secretHash"));
+      assert.equal(
+        ((await (await fetch(tokens, { headers: sam })).json()) as any).tokens
+          .length,
+        0
+      );
       const base = root + "/fhir/";
       const get = (path: string, headers: Record<string, string> = {}) =>
         fetch(base + path, { headers });
@@ -89,8 +97,13 @@ export function mixedFixture(seed: any[], pepper: string) {
       assert.equal((await get(task, agent)).status, 200);
       assert.equal((await get("Task/work-cda-2", agent)).status, 404);
       assert.equal((await get(task, sam)).status, 404);
-      assert.equal((await get("Basic/delegate", drew)).status, 404);
+      assert.equal((await get("Basic/" + grant.id, drew)).status, 404);
       assert.equal((await get("Basic/tracker-cda", drew)).status, 200);
+      assert.equal((await get("Device/" + grant.device, drew)).status, 404);
+      assert.equal(
+        (await get("Basic/" + grant.id + "/_history", agent)).status,
+        404
+      );
       const post = await fetch(base + "Task/_search", {
         method: "POST",
         headers: drew,
@@ -102,13 +115,13 @@ export function mixedFixture(seed: any[], pepper: string) {
       const form = await get(populate, drew);
       assert.equal(form.status, 200);
       const qr = change.bundle.entry[1].resource;
-      const submit = (preview = false) =>
+      const submit = (preview = false, asAgent = false) =>
         fetch(
           base + task + (preview ? "/$validate-transition" : "/$transition"),
           {
             method: "POST",
             headers: {
-              ...drew,
+              ...(asAgent ? agent : drew),
               "content-type": "application/fhir+json",
               "if-match": 'W/"1"',
               "idempotency-key": "decision",
@@ -142,10 +155,18 @@ export function mixedFixture(seed: any[], pepper: string) {
         (await db`select 1 from outbox where key=${task}`).length,
         0
       );
-      const decision = await submit();
+      const decision = await submit(false, true);
       assert.equal(decision.status, 200, await decision.clone().text());
       assert.equal(decision.headers.get("etag"), 'W/"2"');
-      assert.equal((await submit()).headers.get("etag"), 'W/"2"');
+      assert.equal((await submit(false, true)).headers.get("etag"), 'W/"2"');
+      const history: any = await (
+        await get("Provenance?agent=Device/" + grant.device, drew)
+      ).json();
+      assert.equal(history.total, 1);
+      assert.equal(
+        history.entry[0].resource.agent[1].onBehalfOf.reference,
+        "Practitioner/drew"
+      );
       assert.equal((await get(task, sam)).status, 404);
       assert.equal((await get(task, agent)).headers.get("etag"), 'W/"2"');
       assert.equal((await get(task + "/_history/1", sam)).status, 404);
@@ -186,8 +207,18 @@ export function mixedFixture(seed: any[], pepper: string) {
       await search(drew, 2);
       await search(agent, 2);
       assert.equal((await get(task, drew)).status, 404);
-      assert.equal((await submit()).status, 404);
-      assert.equal((await get(task, agent)).status, 404);
+      assert.equal((await submit(false, true)).status, 404);
+      assert.equal(
+        (
+          await fetch(tokens + "/" + grant.id + "/revoke", {
+            method: "POST",
+            headers: drew,
+          })
+        ).status,
+        200
+      );
+      assert.equal((await get(task, agent)).status, 401);
+
       assert.equal((await fetch(cursor, { headers: drew })).status, 410);
       console.log(
         "Scoped reads, posted search, issue delegation and membership revocation verified"

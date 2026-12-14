@@ -1,3 +1,5 @@
+import { agentAuth } from "../../agent/server";
+import { transaction } from "../commit";
 import type { RequiredCheck } from "../validation";
 // A mixed-scope service for trusted imports. Keep the public rehearsal proxy
 // separate until all its secondary operations can accept an AccessSource.
@@ -69,7 +71,7 @@ async function session(
   const issue = "Task/" + grant.id;
   const rows =
     await tx`select r.key,r.scope,v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
-    where r.key in (${practitioner},${device},${issue}) and r.scope<>${authorityScope} and not r.deleted`;
+    where r.key in (${practitioner},${device},${issue}) and (r.scope<>${authorityScope} or r.key=${device}) and not r.deleted`;
   const facts = new Map<string, { body: string; scope: string }>(
     rows.map((r: any) => [r.key, r])
   );
@@ -111,6 +113,69 @@ export class ScopedService {
   ) {
     if (!pepper) throw Error("Missing token pepper");
     this.reader = new Engine(db, base, files);
+  }
+
+  // Reuse the same management API and issuance rules as the public demo.
+  // Only this trusted route can read the owner's credential records.
+  async manage(req: Request, user: string) {
+    const actor = "Practitioner/" + user;
+    const read = async (path: string) => {
+      const response = await this.handle(
+        new Request(this.base + "/" + path),
+        actor
+      );
+      if (response.status === 404) return undefined;
+      if (!response.ok)
+        throw new SearchError("Cannot load workspace data", response.status);
+      return parseResource(await response.text());
+    };
+    const registry = agentAuth({
+      upstream: this.base,
+      pepper: this.pepper,
+      read,
+      practitionerName: async (id) =>
+        (await read("Practitioner/" + id))?.name?.[0]?.text ?? id,
+      resolveForm: async () => undefined,
+      deny: (status, message) => new SearchError(message, status),
+      registry: {
+        accepts: (scope) => scope.kind === "issue",
+        load: async (id) => {
+          const [row] = await this
+            .db`select v.body from resource r join revision v
+            on r.key=v.key and r.current_version=v.version
+            where r.key=${
+              "Basic/" + id
+            } and r.scope=${authorityScope} and not r.deleted`;
+          if (!row) return;
+          const basic = parseResource(row.body);
+          if (isTokenBasic(basic) && basic.author?.reference === actor)
+            return basicToToken(basic);
+        },
+        mine: async (owner) => {
+          if (owner !== user) throw denied();
+          const rows = await this
+            .db`select v.body from resource r join revision v
+            on r.key=v.key and r.current_version=v.version
+            where r.kind='Basic' and r.scope=${authorityScope} and not r.deleted
+            and v.body::jsonb#>>'{author,reference}'=${actor} order by v.recorded desc,r.key`;
+          return rows
+            .map((r: any) => parseResource(r.body))
+            .filter(isTokenBasic)
+            .map(basicToToken);
+        },
+        commit: async (entry) =>
+          transaction(
+            this.db,
+            { actor, scope: authorityScope },
+            {
+              resourceType: "Bundle",
+              type: "transaction",
+              entry,
+            }
+          ),
+      },
+    });
+    return registry.route(req, user);
   }
 
   // Trusted, per-consumer worker. The registered actor names a non-reusable

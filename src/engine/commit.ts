@@ -234,14 +234,16 @@ async function checkReferences(
   tx: TransactionSQL,
   refs: Set<string>,
   scope: string,
-  deleted: string[]
+  deleted: string[],
+  device?: string
 ) {
   if (refs.size) {
     const [missing] =
       await tx`select 1 from jsonb_array_elements_text(${JSON.stringify([
         ...refs,
       ])}::text::jsonb) t(ref)
-    left join resource r on r.key=split_part(t.ref,'/_history/',1) and r.scope in ('public',${scope})
+    left join resource r on r.key=split_part(t.ref,'/_history/',1) and
+      (r.scope in ('public',${scope}) or (r.scope='authority' and r.kind='Device' and r.key=${device??null}))
     left join revision v on v.key=r.key and v.version=coalesce(nullif(split_part(t.ref,'/_history/',2),'')::int,r.current_version)
     where v.body is null limit 1`;
     if (missing) throw new SearchError("Missing or unavailable reference", 422);
@@ -412,7 +414,8 @@ export async function executeCommand(
           tx,
           refs,
           scope,
-          items.filter((m) => m.method === "DELETE").map((m) => m.url)
+          items.filter((m) => m.method === "DELETE").map((m) => m.url),
+          device
         );
         if (writer.preview) {
           await tx`set constraints all immediate`;

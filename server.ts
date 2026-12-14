@@ -2288,6 +2288,7 @@ async function tokenRoute(req: Request): Promise<Response> {
   }
   if (p.method === "token") return Response.json({ error: "Agent tokens cannot create or manage tokens; use the site (/agents) as yourself" }, { status: 403 });
   if (githubEnabled && p.method !== "github") return Response.json({ error: "Sign in with GitHub to create or manage agent tokens" }, { status: 401 });
+  if (rehearsal?.service && p.practitioner) return rehearsal.service.manage(req,p.practitioner);
   const res = await agents.route(req, p.practitioner);
   if (req.method !== "GET") cache.wrote(["Basic", "Device"]); // token records are written straight to HAPI
   return res;

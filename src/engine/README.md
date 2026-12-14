@@ -43,12 +43,17 @@ The host supplies the actor, access revision and authorized scopes. For narrow p
 ## Exercise the integrated paths
 
 - `bash scripts/engine-check.sh --workspace` starts the actual Bun proxy on loopback against a new synthetic public workspace. It submits workflow actions and checks scoped agent access and revocation. Add `--browser --wiki --workbench` with Chromium and playwright-core on the Node search path to exercise two editors, publication of 20 quarters of minutes, contributor attribution and mobile reading.
+- `bash scripts/engine-check.sh --workspace --mixed --browser --workbench` exercises the same proxy with two public Tasks and 28 restricted ones. It switches accounts in Chromium, creates an issue credential through the management API, checks delegated decisions, revokes membership and then revokes the token. Omit `--browser --workbench` for a fast HTTP test.
 - `bash scripts/engine-diff/run.sh` compares standard searches with an isolated HAPI fixture. See the [differential report](../../scripts/engine-diff/README.md) for tie ordering and scope limitations.
 - The database suite includes [archive restore](archive/) and [native analytics](analytics/). Install DuckDB CLI for the complete Parquet build and cross-file joins. Tests use a private scratch directory.
 
 ## Where the boundaries are
 
-The [scoped service](service/) resolves credentials and membership on each request. It exercises delegated reads, workflow transitions and durable notifications. The [proxy rehearsal](proxy.ts) exercises a larger slice of the application against public fixtures. A mixed-access deployment still needs every secondary operation to use the same policy as the scoped service.
+The [scoped service](service/) resolves credentials and membership on each request. It exercises delegated reads, workflow transitions and durable notifications. The [proxy rehearsal](proxy.ts) uses public fixtures by default. The mixed rehearsal routes direct workspace reads, searches, issue form population and workflow decisions through scoped access. Browser account changes reload the document to clear in-memory state. The identity picker is a simulation. Never connect it to sensitive data.
+
+The mixed rehearsal accepts single-issue grants. It stores the token Basic and its Device together in the private authority scope. The owner can list and revoke grants through the management endpoint. A credential can identify its Device in Provenance without making the token record or Device note readable. The rehearsal uses a privileged fixture connection for credential management. The limited workflow login has no authority writes.
+
+Older secondary services including outline, render, uploads and live broadcasts still read public data. Private decisions enqueue durable events and bypass public broadcasts and caches. Private collaboration needs a scoped delivery adapter before it can be exposed in the regular application.
 
 The [CapabilityStatement](capability.ts) describes the read surface. The service adds the transition operation. The [wire codec](wire/) checks R4 structure and retains number tokens. Full profile and terminology validation remain open.
 

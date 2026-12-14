@@ -1,6 +1,6 @@
 # Should Stoke replace HAPI?
 
-**Continue development and keep HAPI authoritative.** The strongest case for the engine is consistent access control over one relational query, including the count, sort, facets, next page and included people. The biggest remaining risk is the boundary between that reader and the rest of Stoke. The public browser rehearsal and the restricted HTTP service exercise different paths.
+**Continue development and keep HAPI authoritative.** The strongest case for the engine is consistent access control over one relational query, including the count, sort, facets, next page and included people. The biggest remaining risk is the boundary between that reader and the rest of Stoke. The [mixed browser rehearsal](../scripts/engine-mixed.ts) now covers restricted issue search, account changes and delegated HTTP decisions. Several secondary operations still support public data only.
 
 ## Evidence against the [plan](stoke-engine.md)
 

@@ -32,16 +32,16 @@ await initialize(db);
 const fixture = await decisionFixtures();
 if (wgm) wgmSeed(fixture.seed);
 const pepper = crypto.randomUUID();
+if (process.argv.includes("--wiki")) {
+  const { wikiSeed } = await import("./engine-wiki");
+  fixture.seed.push(...wikiSeed());
+}
 const mixed = mode.includes("--mixed")
-  ? (await import("./engine-mixed")).mixedFixture(fixture.seed,pepper)
+  ? (await import("./engine-mixed")).mixedFixture(fixture.seed)
   : undefined;
 if (!mixed && mode.includes("--workbench")) {
   const { workbenchSeed } = await import("./engine-workbench");
   workbenchSeed(fixture.seed);
-}
-if (process.argv.includes("--wiki")) {
-  const { wikiSeed } = await import("./engine-wiki");
-  fixture.seed.push(...wikiSeed());
 }
 await seed(
   db,
@@ -176,13 +176,13 @@ try {
     );
     assert.equal(await run.exited, 0);
   }
-  if (mixed) {
-    await mixed.check(root,db,fixture.submissions.change);
-  } else if (wgm) {
+  if (wgm) {
     await runWgm(child, mode[1]);
   } else if (process.argv.includes("--serve")) {
     console.log("Disposable workspace ready", root);
     await child.exited;
+  } else if (mixed) {
+    await mixed.check(root,db,fixture.submissions.change);
   } else {
     await attachmentJourney(root,db);
     const acting = {
