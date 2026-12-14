@@ -1,6 +1,7 @@
 import { requireGeneration } from "./generations";
 import type { SQL, TransactionSQL } from "bun";
 import { randomUUID, createHash } from "node:crypto";
+import { parametersFor } from "./metadata";
 import { indexedValues } from "./search/text";
 import { parseResource, serializeResource, validateResource } from "./wire";
 import type { BinaryFiles } from "./blobs";
@@ -129,7 +130,10 @@ function mutation(e: any) {
     if (
       params.size !== 1 ||
       identifier?.length !== 2 ||
-      !identifier.every(Boolean)
+      !identifier.every((part) => part && !/[,\\]/.test(part)) ||
+      !parametersFor(kind).some(
+        (p) => p.code === "identifier" && p.type === "token"
+      )
     )
       throw new SearchError("Expected identifier=system|value");
   }
@@ -145,6 +149,24 @@ function mutation(e: any) {
   };
 }
 type Mutation = ReturnType<typeof mutation>;
+// Count logical resources once even when the identifier appears repeatedly.
+// This lookup runs under serializable isolation before and after all writes.
+async function conditionalTarget(
+  tx: TransactionSQL,
+  scope: string,
+  kind: string,
+  [system, value]: string[]
+) {
+  const rows =
+    await tx`select distinct r.key from term t join resource r using(key)
+    where r.kind=${kind} and r.scope=${scope} and not r.deleted
+      and t.code='identifier' and t.system=${system}
+      and md5(t.value)=md5(${value}) and t.value=${value} limit 2`;
+  if (rows.length > 1)
+    throw new SearchError("Conditional create matched multiple resources", 412);
+  return rows[0]?.key as string | undefined;
+}
+
 function resolveGraph(items: Mutation[]) {
   const fullUrls = new Map<string, string>();
   const targets = new Map<string, string>();
@@ -273,17 +295,15 @@ export async function executeCommand(
         }
         for (const m of [...items].sort((a, b) => a.url.localeCompare(b.url))) {
           if (m.identifier) {
-            const [system, value] = m.identifier;
-            const rows =
-              await tx`select r.key from term t join resource r using(key) where r.kind=${m.kind} and r.scope=${scope} and t.code='identifier' and t.system=${system} and t.value=${value} limit 2`;
-            if (rows.length > 1)
-              throw new SearchError(
-                "Conditional create matched multiple resources",
-                412
-              );
-            if (rows.length) {
+            const existing = await conditionalTarget(
+              tx,
+              scope,
+              m.kind,
+              m.identifier
+            );
+            if (existing) {
               m.skip = true;
-              m.url = rows[0].key;
+              m.url = existing;
             }
           }
           const [row] =
@@ -346,6 +366,19 @@ export async function executeCommand(
               lastModified: resource?.meta?.lastUpdated ?? instant,
             },
           });
+        }
+        // Same-Bundle creates and updates were invisible during resolution.
+        // Reject ambiguous identities regardless of entry order, including
+        // an unconditional write that also supplies a conditional identifier.
+        for (const m of items) {
+          if (
+            m.identifier &&
+            (await conditionalTarget(tx, scope, m.kind, m.identifier)) !== m.url
+          )
+            throw new SearchError(
+              "Conditional identifier does not select its resource",
+              412
+            );
         }
         await checkReferences(
           tx,
