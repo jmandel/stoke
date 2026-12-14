@@ -1,5 +1,7 @@
 -- Bootstrap with a dedicated migration login in an empty test database.
 -- Requires the pre-existing NOLOGIN role engine_reader.
+create table binary_store (singleton boolean primary key check(singleton), id uuid not null);
+insert into binary_store values (true,gen_random_uuid());
 create table resource (
   key text collate "C" primary key,
   kind text not null,

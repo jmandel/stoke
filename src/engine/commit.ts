@@ -260,13 +260,15 @@ async function checkReferences(
 }
 export async function transaction(db: SQL, writer: Writer, source: any) {
   const raw = serializeResource(source);
-  const staged = await prepareBinaries(raw, writer.files);
   return executeCommand(
     db,
     writer,
     "transaction",
     raw,
-    async () => () => parseResource(staged)
+    async (tx) => async () => {
+      if (writer.files && raw.includes('"Binary"')) await writer.files.protect(tx);
+      return parseResource(await prepareBinaries(raw, writer.files));
+    }
   );
 }
 

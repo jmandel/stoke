@@ -7,6 +7,7 @@ import {
   readdir,
   readFile,
   unlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -90,6 +91,61 @@ describe("Immutable Binary files", () => {
     await expect(files.stage(b)).rejects.toThrow("checksum");
     expect(await readFile(path, "utf8")).toBe("damaged");
   });
+  test.skipIf(!url)(
+    "collection respects history, grace, in-flight reuse and database identity",
+    async () => {
+      const db = await fresh(),
+        other = await fresh();
+      const writer = { actor: "tester", scope: "private", files };
+      const root = join(dir, "objects");
+      await transaction(db, writer, bundle("historical"));
+      await transaction(db, writer, bundle());
+      const stale = bundle("abandoned");
+      Object.assign(stale.entry[0].request, { ifMatch: 'W/"1"' });
+      await expect(transaction(db, writer, stale)).rejects.toMatchObject({
+        status: 412,
+      });
+      const reuse = await files.stage(binary("reused"));
+      for (const file of await readdir(root)) {
+        if (!file.startsWith(".")) await utimes(join(root, file), 1, 1);
+      }
+      const recent = await files.stage(binary("recent"));
+      await expect(files.collect(other, 60000)).rejects.toThrow(
+        "another database"
+      );
+      const checks: boolean[] = [];
+      await transaction(
+        db,
+        {
+          ...writer,
+          requiredCheck: {
+            timeoutMs: 2000,
+            async validate() {
+              checks.push((await files.collect(db, 60000)).busy);
+              return {
+                resourceType: "OperationOutcome",
+                issue: [{ severity: "information", code: "informational" }],
+              };
+            },
+          },
+        },
+        bundle("reused")
+      );
+      expect(checks).toEqual([true]);
+      expect(await files.collect(db, 60000)).toEqual({
+        busy: false,
+        removed: 1,
+        bytes: 9,
+      });
+      expect(await files.hydrate(reuse)).toEqual(binary("reused"));
+      expect(await files.hydrate(recent)).toEqual(binary("recent"));
+      const engine = new Engine(db, base, files);
+      expect(await engine.read(reader, "Binary/file/_history/1")).toMatchObject(
+        binary("historical")
+      );
+      expect((await files.collect(db, 60000)).removed).toBe(0);
+    }
+  );
   test.skipIf(!url)(
     "authorizes the exact version before native or FHIR delivery, even for conditionals",
     async () => {

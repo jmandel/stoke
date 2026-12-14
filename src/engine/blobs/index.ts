@@ -1,4 +1,5 @@
-import type { SQL } from "bun";
+import { protect, collect } from "./collection";
+import type { SQL, TransactionSQL } from "bun";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import { open, mkdir, link, unlink } from "node:fs/promises";
@@ -17,7 +18,7 @@ function checkUpload(r: any) {
     throw new SearchError("Reserved Binary extension");
 }
 
-// Called before any serializable retries. Unreachable files after rollback
+// Called under upload protection when using external storage. Unreachable files after rollback
 // are safe to retain. Never remove a potentially shared object on failure.
 export async function prepareBinaries(
   raw: string,
@@ -37,6 +38,14 @@ export async function prepareBinaries(
 
 export class BinaryFiles {
   constructor(private readonly directory: string) {}
+
+  protect(tx: TransactionSQL) {
+    return protect(tx, this.directory);
+  }
+
+  collect(db: SQL, graceMs: number) {
+    return collect(db, this.directory, graceMs);
+  }
 
   private async read(hash: string) {
     const file = await open(
@@ -175,16 +184,21 @@ export class BinaryFiles {
     const completed = await verify(directory);
     const snapshot = join(directory, "database");
     const files = new BinaryFiles(join(directory, "objects"));
-    const objects = await files.copyArchiveObjects(snapshot, this);
-    if (
-      objects.count !== completed.objects.count ||
-      objects.bytes !== completed.objects.bytes ||
-      objects.sha256 !== completed.objects.sha256
-    )
-      throw Error("Binary inventory checksum mismatch");
-    return {
-      ...(await restore(db, snapshot, completed.database)),
-      objects: objects.count,
-    };
+    const restored = await restore(
+      db,
+      snapshot,
+      completed.database,
+      async (tx) => {
+        await this.protect(tx);
+        const objects = await files.copyArchiveObjects(snapshot, this);
+        if (
+          objects.count !== completed.objects.count ||
+          objects.bytes !== completed.objects.bytes ||
+          objects.sha256 !== completed.objects.sha256
+        )
+          throw Error("Binary inventory checksum mismatch");
+      }
+    );
+    return { ...restored, objects: completed.objects.count };
   }
 }

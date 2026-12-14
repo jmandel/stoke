@@ -245,7 +245,7 @@ async function rebuild(tx: TransactionSQL) {
 
 export const reindex = rebuildGeneration;
 
-export async function restore(db: SQL, directory: string, expectedManifest?: string) {
+export async function restore(db: SQL, directory: string, expectedManifest?: string, prepareFiles?: (tx: TransactionSQL) => Promise<void>) {
   const data = await readFile(join(directory, "manifest.json"));
   if (expectedManifest && createHash("sha256").update(data).digest("hex") !== expectedManifest)
     throw Error("Database manifest checksum mismatch");
@@ -260,6 +260,7 @@ export async function restore(db: SQL, directory: string, expectedManifest?: str
     throw Error("Invalid or incompatible archive manifest");
   return db.begin(async (tx) => {
     await tx`set local row_security=off`;
+    await prepareFiles?.(tx);
     await requireGeneration(tx, true);
     await tx`lock table resource,revision,indexed_term,receipt,outbox in access exclusive mode`;
     if (await hasDelivery(tx)) {
