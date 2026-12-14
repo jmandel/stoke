@@ -86,6 +86,27 @@ describe.skipIf(!url)("PostgreSQL isolation", () => {
       expect(matches).toEqual(evaluate(c));
       expect([...included]).toEqual(c.includes ?? []);
     });
+  test("indexed include edges match extraction on each exact page", async () => {
+    const reference = new Engine(db, base, undefined, "extract");
+    for (const c of cases.filter((c) => c.path.includes("_include"))) {
+      const access = {
+        actor: c.name,
+        epoch: "1",
+        scopes: c.scopes,
+        only: c.only,
+      };
+      let path: string | undefined = c.path,
+        slow: string | undefined = path;
+      while (path && slow) {
+        const a = await engine.search(access, path);
+        const b = await reference.search(access, slow);
+        expect(a.entry).toEqual(b.entry);
+        path = a.link.find((l) => l.relation === "next")?.url;
+        slow = b.link.find((l) => l.relation === "next")?.url;
+        expect(!!path).toBe(!!slow);
+      }
+    }
+  });
   test("each search and history continuation resolves policy inside its read snapshot", async () => {
     for (const path of ["Task", "Task/_history", "_history"]) {
       let epoch = "1";

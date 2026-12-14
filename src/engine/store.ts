@@ -29,6 +29,7 @@ type Snapshot = {
   count: number;
   expires: number;
   included: Map<string, number>;
+  edges?: { sources: Map<string, string[]>; count: number };
   elements?: string[];
   facets?: Facet[];
 };
@@ -93,7 +94,8 @@ export class Engine {
   constructor(
     private db: SQL,
     readonly base: string,
-    private files?: BinaryFiles
+    private files?: BinaryFiles,
+    private includeMode: "indexed" | "extract" = "indexed"
   ) {}
   private async hydrate(r: any) {
     if (!pointer(r)) return r;
@@ -114,7 +116,11 @@ export class Engine {
     live.add(snapshot);
     let slots = 0;
     for (const s of live)
-      slots += s.hits.length + s.included.size + (s.facets?.length ?? 0);
+      slots +=
+        s.hits.length +
+        s.included.size +
+        (s.edges?.count ?? 0) +
+        (s.facets?.length ?? 0);
     if (slots > 500000 || this.cursors.size >= 2048)
       throw new SearchError("Cursor capacity reached", 503);
     const id = randomUUID();
@@ -301,23 +307,47 @@ export class Engine {
           ? await facets(tx, hits, work.fields)
           : undefined;
         const included = new Map<string, number>();
+        let edges: Snapshot["edges"];
         if (query.includes.length && query.count && hits.length) {
-          const targets =
-            await tx`select distinct r.key, r.current_version from resource r
-             join term t on t.value=r.key where not r.deleted
-             and t.code in (select jsonb_array_elements_text(${JSON.stringify(
-               query.includes
-             )}::text::jsonb))
-             and t.key in (select jsonb_array_elements_text(${JSON.stringify(
-               hits.map((h) => h.key)
-             )}::text::jsonb))
-             limit 100001`;
-          if (targets.length > 100000)
-            throw new SearchError("Too many included resources", 422);
-          for (const t of targets) included.set(t.key, t.current_version);
+          const codes = JSON.stringify(query.includes);
+          const keys = JSON.stringify(hits.map((h) => h.key));
+          // Pin edges together with the target versions. A continuation can
+          // then answer from the index even if a source has changed owners.
+          if (this.includeMode === "indexed") {
+            const rows =
+              await tx`select t.key as source,r.key,r.current_version from resource r
+              join term t on t.value collate "C"=r.key where not r.deleted
+              and t.code in (select jsonb_array_elements_text(${codes}::text::jsonb))
+              and t.key in (select jsonb_array_elements_text(${keys}::text::jsonb))
+              order by t.key,t.ordinal limit 100001`;
+            if (rows.length <= 100000) {
+              const sources = new Map<string, string[]>();
+              for (const row of rows) {
+                included.set(row.key, row.current_version);
+                const refs = sources.get(row.source);
+                if (refs) refs.push(row.key);
+                else sources.set(row.source, [row.key]);
+              }
+              edges = { sources, count: rows.length };
+            }
+          }
+          // For high fan-out, keep only distinct targets. Recover the
+          // original reference order from each pinned page as it is read.
+          if (!edges) {
+            const targets =
+              await tx`select distinct r.key,r.current_version from resource r
+              join term t on t.value collate "C"=r.key where not r.deleted
+              and t.code in (select jsonb_array_elements_text(${codes}::text::jsonb))
+              and t.key in (select jsonb_array_elements_text(${keys}::text::jsonb))
+              limit 100001`;
+            if (targets.length > 100000)
+              throw new SearchError("Too many included resources", 422);
+            for (const t of targets) included.set(t.key, t.current_version);
+          }
         }
         snapshot = {
           included,
+          edges,
           hits,
           kind,
           auth,
@@ -349,10 +379,16 @@ export class Engine {
       });
       if (includes.length && entry.length) {
         const refs = new Set<string>();
-        for (const { resource } of entry)
-          for (const t of extract(resource))
-            if (includes.includes(t.code) && !byKey.has(t.value))
-              refs.add(t.value);
+        if (snapshot.edges) {
+          for (const { key } of window)
+            for (const target of snapshot.edges.sources.get(key) ?? [])
+              if (!byKey.has(target)) refs.add(target);
+        } else {
+          for (const { resource } of entry)
+            for (const t of extract(resource))
+              if (includes.includes(t.code) && !byKey.has(t.value))
+                refs.add(t.value);
+        }
         if (refs.size) {
           const keys = [...refs]
             .filter((key) => snapshot.included.has(key))
