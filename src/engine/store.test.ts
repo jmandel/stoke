@@ -551,6 +551,104 @@ describe.skipIf(!url)("FHIR write graph", () => {
 });
 
 describe.skipIf(!url)("Narrative search", () => {
+  test("indexed text, facets and includes agree with a physical delegated subset", async () => {
+    const { db } = await fresh(),
+      reference = (await fresh()).db;
+    const person = {
+      resourceType: "Practitioner",
+      id: "scribe",
+      name: [{ family: "Scribe" }],
+    };
+    function task(id: string, body: string) {
+      return {
+        resourceType: "Task",
+        id,
+        status: "requested",
+        intent: "order",
+        owner: { reference: "Practitioner/scribe" },
+        text: {
+          status: "generated",
+          div: '<div xmlns="http://www.w3.org/1999/xhtml">' + body + "</div>",
+        },
+      };
+    }
+    const common = [
+      person,
+      task("a", "change request"),
+      task("c", "request for change"),
+    ];
+    const delegated = task("b", "change request");
+    const pack = (scope: string, resource: any) => stamp({ scope, resource });
+    const publicReader = { actor: "reference", epoch: "1", scopes: ["public"] };
+    const reader = {
+      actor: "reader",
+      epoch: "1",
+      scopes: ["public", "ops"],
+      only: ["Task/b"],
+    };
+    try {
+      await seed(db, [
+        ...common.map((r) => pack("public", r)),
+        pack("ops", delegated),
+        ...Array.from({ length: 100 }, (_, i) =>
+          pack(i % 2 ? "ops" : "admin", task("hidden" + i, "change request"))
+        ),
+      ]);
+      await seed(
+        reference,
+        [...common, delegated].reverse().map((r) => pack("public", r))
+      );
+      await reference
+        .unsafe(await Bun.file(import.meta.dir + "/search/scan.sql").text())
+        .simple();
+      const base = "http://localhost/fhir";
+      async function collect(
+        engine: Engine,
+        access: typeof publicReader,
+        text: string
+      ) {
+        let path: string | undefined =
+          "Task?" +
+          new URLSearchParams({
+            _text: text,
+            _sort: "_id",
+            _count: "1",
+            _facet: "owner,status",
+            _include: "Task:owner",
+          });
+        const pages = [];
+        while (path) {
+          const b: any = await engine.search(access, path);
+          pages.push({ total: b.total, entries: b.entry, meta: b.meta });
+          path = b.link.find((l: any) => l.relation === "next")?.url;
+          expect(pages.length).toBeLessThanOrEqual(3);
+        }
+        return pages;
+      }
+      for (const [q, expected] of [
+        ['"change request"', ["a", "b"]],
+        ["change request", ["a", "b", "c"]],
+        ["absent", []],
+      ] as const) {
+        const actual = await collect(new Engine(db, base), reader, q);
+        const slow = await collect(
+          new Engine(reference, base, undefined, "extract", "array"),
+          publicReader,
+          q
+        );
+        expect(actual).toEqual(slow);
+        expect(
+          actual.flatMap((p) =>
+            p.entries
+              .filter((e: any) => e.search.mode === "match")
+              .map((e: any) => e.resource.id)
+          )
+        ).toEqual([...expected]);
+      }
+    } finally {
+      await Promise.all([db.close(), reference.close()]);
+    }
+  });
   test("word order, entities and non-visible text", async () => {
     const { db } = await fresh();
     try {
@@ -816,8 +914,10 @@ test.skipIf(!url || !process.env.ENGINE_HISTORY_SCALE)(
       expect(result.total).toBe(100003);
       expect(result.entry).toEqual([]);
       expect(result.link).toHaveLength(1);
-      expect(result.meta!.extension.map((b:any) => b.extension.at(-1).valueInteger)).toEqual([100003,100003]);
-      const none = await engine.search(actor, query+"&status=completed");
+      expect(
+        result.meta!.extension.map((b: any) => b.extension.at(-1).valueInteger)
+      ).toEqual([100003, 100003]);
+      const none = await engine.search(actor, query + "&status=completed");
       expect(none.total).toBe(0);
       expect(none.meta).toBeUndefined();
     } finally {

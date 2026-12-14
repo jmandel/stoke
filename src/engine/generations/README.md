@@ -29,3 +29,9 @@ The build fills an isolated slot in key order. A second pass compares every stor
 - A failed job leaves the active slot intact. After a process crash, inspect `select job, building from index_state`. After confirming the worker stopped, call `discardBuild(db, job)` and retry. A stale job ID cannot cancel a replacement job.
 - Call `pruneGenerations(db)` off the request path to delete retired slots. It preserves active, previous and pending builds. PostgreSQL keeps old row versions visible to existing readers. Budget disk for retained builds, the in-progress copy and delayed vacuum.
 - Use [archive verification](../archive/README.md) to audit the active slot or restore from authoritative versions. Run `bash scripts/engine-check.sh` for synthetic PostgreSQL tests.
+
+## Check or disable the narrative index
+
+As the migration owner, apply [scan.sql](../search/scan.sql) in a single transaction to switch to the reference implementation. It reads visible terms with caller privileges and parses the rendered text at query time. Apply [indexed.sql](../search/indexed.sql) in one transaction to restore the default key lookup. Both preserve query syntax, access checks and paging. No data rewrite is needed. Keep the GIN index in place while comparing.
+
+The physical-subset test in [store.test.ts](../store.test.ts) compares both implementations, including phrase searches, grants to one issue, 100 extra invisible matches, facet counts, owner includes, pages and empty results.

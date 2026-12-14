@@ -5,8 +5,10 @@ import { SearchError } from "../query";
 
 export async function installGenerations(db: SQL) {
   const sql = await Bun.file(import.meta.dir + "/install.sql").text();
+  const search = await Bun.file(import.meta.dir + "/../search/indexed.sql").text();
   await db.begin(async (tx) => {
     await tx.unsafe(sql).simple();
+    await tx.unsafe(search).simple();
     await tx`update index_build set definition=${generation} where not exists (select from resource)`;
   });
 }
