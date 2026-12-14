@@ -1,3 +1,5 @@
+import {binaryPath,downloadBinary,useInlineFiles} from "./scopedMedia";
+import {scopedWorkspace} from "./api";
 import {isLegacyWiki} from "../src/port/legacyWiki";
 import {creationFromPath} from "../src/wiki/creation";
 import React,{useMemo} from "react";
@@ -28,7 +30,13 @@ export function Markdown({text,className="",recipients,wiki=false}:{text:string;
       scroll.append(table);
     }
     for(const el of result.querySelectorAll("img")){
-      if(!/^\/fhir\/Binary\/[\w.-]+$/.test(el.getAttribute("src")||""))el.replaceWith(document.createTextNode(el.alt||"[external image]"));
+      const path=el.getAttribute("src")||"";
+      el.removeAttribute("data-stoke-file");
+      if(!binaryPath.test(path)) el.replaceWith(document.createTextNode(el.alt||"[external image]"));
+      else if(scopedWorkspace){
+        el.removeAttribute("src");
+        el.dataset.stokeFile=path;
+      }
     }
     for(const a of result.querySelectorAll("a")){
       if (/^\/fhir\/Binary\/[\w.-]+$/.test(a.getAttribute("href") || "")) a.download = "";
@@ -72,8 +80,10 @@ export function Markdown({text,className="",recipients,wiki=false}:{text:string;
     }
     const wrapper=document.createElement("div");wrapper.append(result);return wrapper.innerHTML;
   },[text,users,recipients]);
-  return <div className={"markdown "+className} dangerouslySetInnerHTML={{__html:html}} onClick={e=>{
+  const files=useInlineFiles(html);
+  return <div ref={files} className={"markdown "+className} dangerouslySetInnerHTML={{__html:html}} onClick={e=>{
     const link=(e.target as Element).closest("a");
+    if(link&&binaryPath.test(link.getAttribute("href")||""))return downloadBinary(e,link);
     if(!link||e.ctrlKey||e.metaKey||e.shiftKey||link.origin!==location.origin||link.pathname.startsWith("/fhir/")||link.getAttribute("href")?.startsWith("#"))return;
     e.preventDefault();go(link.pathname+link.search+link.hash);
   }}/>;

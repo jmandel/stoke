@@ -1,3 +1,4 @@
+import { downloadBinary } from "./scopedMedia";
 import React, { useEffect, useRef, useState } from "react";
 import { Download, File, Paperclip, Plus, RefreshCw, X } from "lucide-react";
 import { MAX_IMAGE_BYTES, binaryUrl } from "../src/binary/model";
@@ -218,7 +219,7 @@ function Files({ subject, insert }: AttachmentProps) {
       )}
       {files.map((f) => (
         <div className="shared-file" key={f.id}>
-          <a title={"Download " + f.title} href={f.url} download={f.title}>
+          <a title={"Download " + f.title} href={f.url} download={f.title} onClick={e=>downloadBinary(e,e.currentTarget)}>
             <File size={16} />
             <span>{f.title}</span>
             <small>{sizeLabel(f.size)}</small>

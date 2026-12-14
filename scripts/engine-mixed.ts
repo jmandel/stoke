@@ -51,6 +51,7 @@ export function mixedFixture(seed: any[]) {
       home: true,
       date: "2026-11-02T14:00:00Z",
       sections: [
+        { markdown: "![Panel diagram](/fhir/Binary/panel-diagram)\n\n[Appendix.txt](/fhir/Binary/agenda-file)" },
         { markdown: "```issues\ndone = false\nshow key, summary\n```" },
       ],
     }),

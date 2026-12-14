@@ -193,7 +193,13 @@ module.exports = async function workbench(browser, root) {
           .getByText("Review example CDA-1", { exact: true })
           .first()
           .waitFor();
-        console.log(width, "restricted agenda rendered a live list");
+        await page.waitForFunction(()=>document.querySelector('img[alt="Panel diagram"]')?.naturalWidth===1);
+        const download=page.waitForEvent("download");
+        await page.getByRole("link",{name:"Appendix.txt"}).click();
+        const file=await download;
+        assert.equal(require("node:fs").readFileSync(await file.path(),"utf8"),"Private appendix");
+        await file.delete();
+        console.log(width, "restricted agenda rendered a live list, image and file download");
         await page.goto(root + "/browse/CDA-1");
         const privateTitle = page
           .getByText("Review example CDA-1", { exact: true })

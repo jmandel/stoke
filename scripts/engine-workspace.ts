@@ -52,8 +52,9 @@ const files = new BinaryFiles(directory);
 if (mixed) {
   const binary={resourceType:"Binary",id:"agenda-file",contentType:"text/plain",
     securityContext:{reference:"Composition/panel-agenda"},data:Buffer.from("Private appendix").toString("base64")};
+  const diagram={...binary,id:"panel-diagram",contentType:"image/png",data:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="};
   await transaction(db,{scope:"panel",actor:"fixture",files},{
-    resourceType:"Bundle",type:"transaction",entry:[{resource:binary,request:{method:"PUT",url:"Binary/agenda-file"}}]
+    resourceType:"Bundle",type:"transaction",entry:[binary,diagram].map(resource=>({resource,request:{method:"PUT",url:"Binary/"+resource.id}}))
   });
 }
 const access = { actor: "public", epoch: "1", scopes: ["public"] };

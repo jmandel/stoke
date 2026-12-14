@@ -53,7 +53,7 @@ The [scoped service](service/) resolves credentials and membership on each reque
 
 The mixed rehearsal accepts single-issue grants. It stores the token Basic and its Device together in the private authority scope. The owner can list and revoke grants through the management endpoint. A credential can identify its Device in Provenance without making the token record or Device note readable. The rehearsal uses a privileged fixture connection for credential management. The limited workflow login has no authority writes.
 
-The [scoped page adapter](service/pages.ts) builds outlines and resolves embedded lists with the same reader. In the mixed fixture, a guest sees the same agenda as a committee member and only two of the 30 issues. Both the native and FHIR representations of a private Binary require access to its space. Browser image tags carry no demo identity header, so private inline images need an authenticated fetch or a session cookie.
+The [scoped page adapter](service/pages.ts) builds outlines and resolves embedded lists with the same reader. In the mixed fixture, a guest sees the same agenda as a committee member and only two of the 30 issues. Both the native and FHIR representations of a private Binary require access to its space. In mixed mode Markdown images and download links request local Binary bytes with the active identity. The reader releases temporary image URLs when content changes or unmounts.
 
 Uploads, presence and co-editing still use public data. Private decisions bypass public caches and broadcasts. The [live adapter](events/README.md#open-browser-tabs) refreshes authorized tabs over the existing SSE connection, and reloads their workspace when the visible scope set changes.
 
