@@ -89,3 +89,16 @@ test("fall back before expanding a billion combinations during editing",()=>{
   const q=Array.from({length:30},(_,i)=>"(status = Triaged OR labels = test"+i+")").join(" AND ");
   expect(compileQuery(q,ctx).usesFilter).toBe(true);
 });
+
+import { filterCodes, suggest } from "./querySuggest";
+test("specification completion before ORDER BY preserves the suffix and uses the indexed code", () => {
+  const q='done = false AND specification="smar ORDER BY updated DESC';
+  const result=suggest(q,q.indexOf(" ORDER"),{trackers:[FHIR],spaces:[],users:[],labels:[],epics:[]},{
+    values:f=>f==="specification"?[{label:"FHIR-smart",hint:"SMART on FHIR",insert:"FHIR-smart",kind:"value"}]:[]
+  });
+  expect(q.slice(0,result.from)+result.items[0].insert+q.slice(result.to)).toBe("done = false AND specification=FHIR-smart ORDER BY updated DESC");
+});
+test("dependent options respect explicit spec selections during incomplete editing",()=>{
+  expect([...filterCodes('specification IN ("FHIR-smart", FHIR-core) AND relatedpages="sm','specification')]).toEqual(["fhir-smart","fhir-core"]);
+  expect([...filterCodes('specification != FHIR-core AND text ~ "specification=FHIR-smart"','specification')]).toEqual([]);
+});

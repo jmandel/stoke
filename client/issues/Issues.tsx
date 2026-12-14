@@ -48,7 +48,12 @@ import { compile, csv, revisionTable, defaultFields, field, join, names, openQue
 import { Columns, Filters, Sheet } from "./tools";
 import { Detail, CreateIssue, Bulk } from "./work";
 
-const limit = 50;
+const pageSizes = [25,50,100,200,500];
+const pageSizeKey = "stoke.issuePageSize";
+function pageSize(params: URLSearchParams) {
+  const requested = Number(params.get("rows") || localStorage.getItem(pageSizeKey));
+  return pageSizes.includes(requested) ? requested : 50;
+}
 const pssColumns = ["key", "summary", "type", "status", "updated"];
 const dates = [
   new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }),
@@ -294,7 +299,8 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
   ), [saved, pins]);
   const stable = useRef("");
   const accurate = params.get("total")==="accurate";
-  const signature = JSON.stringify([q, offset, accurate]);
+  const limit = pageSize(params);
+  const signature = JSON.stringify([q, offset, limit, accurate]);
   const { data, busy, error, adopt } = usePage(q, offset, limit, !!selected.length || (!!active && stable.current === signature), accurate);
   useEffect(() => {
     if (!busy && !error && data) stable.current = signature;
@@ -352,7 +358,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
     go(d.path + "?" + search, replace);
   };
   const origin = sourceId && sourceVersion ? "&" + new URLSearchParams({ fromView: sourceId, base: sourceVersion }) : "";
-  const run = useCallback((query: string) => go(viewPath(query.trim(), columns) + origin), [columns, origin]);
+  const run = useCallback((query: string) => go(viewPath(query.trim(), columns) + origin + "&rows=" + limit), [columns, origin, limit]);
   const switchMode = useCallback(() => toggle((v) => !v), []);
   const open = (key: string) => {
     const source = active ? history.state?.issueList : d.href;
@@ -445,7 +451,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
     close();
     if (matchMedia("(max-width:980px)").matches) collapse(false);
     table.current?.scrollTo(0, 0);
-  }, [q, offset]);
+  }, [q, offset, limit]);
   useEffect(() => {
     function keys(e: KeyboardEvent) {
       if (
@@ -524,7 +530,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
     }
   }
   // Row handlers use the latest selection and navigation context without
-  // forcing all 50 rows through React on every checkbox or menu interaction.
+  // forcing all visible rows through React on every checkbox or menu interaction.
   const actions = useRef({ open, mark });
   useLayoutEffect(() => {
     actions.current = { open, mark };
@@ -664,16 +670,23 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
         <button className="icon-button" title="Inspect FHIR search" onClick={() => show("plan")}>
           <FileCode2 />
         </button>
-        {max > limit && (
+        {data && (
           <div className="iq-page">
-            <span>
-              {offset + 1}–{offset + rows.length}
-            </span>
+            <select aria-label="Issues per page" title="Issues per page" value={limit} disabled={busy || !!selected.length}
+              onChange={e=>{
+                const size=Number(e.target.value);
+                localStorage.setItem(pageSizeKey,String(size));
+                const start=Math.floor(offset/size)*size;
+                change({rows:String(size), offset:start?String(start):"", selectedIssue:""});
+              }}>
+              {pageSizes.map(size=><option key={size} value={size}>{size} rows</option>)}
+            </select>
+            <span>{rows.length ? (offset + 1)+"–"+(offset + rows.length) : "0"}</span>
             <button
               className="icon-button"
               title="Previous page"
               disabled={!offset || busy}
-              onClick={() => change({ offset: String(Math.max(0, offset - limit)) })}
+              onClick={() => change({ offset: String(Math.max(0, offset - limit)), rows: String(limit), selectedIssue:"" })}
             >
               <ChevronLeft />
             </button>
@@ -681,7 +694,7 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
               className="icon-button"
               title="Next page"
               disabled={offset + rows.length >= max || busy}
-              onClick={() => change({ offset: String(offset + limit) })}
+              onClick={() => change({ offset: String(offset + rows.length), rows: String(limit), selectedIssue:"" })}
             >
               <ChevronRight />
             </button>
@@ -689,9 +702,9 @@ function Navigator({ currentView, q, offset, tracker, params }: { currentView?: 
         )}
       </div>
       {capped && <div className="iq-line">
-        <small>Preview · up to 1,000 issues. Load all matches for an exact count and full export.</small>
+        <small>Preview · up to 1,000 issues. Count all matches for complete paging and export.</small>
         <button className="button small" disabled={busy||!!selected.length} onClick={()=>change({total:"accurate",offset:""})}>
-          {busy&&accurate?"Counting matches…":"Load all matches"}
+          {busy&&accurate?"Counting matches…":"Count all matches"}
         </button>
       </div>}
       <div className="iq-scroll" ref={table} aria-busy={busy}>

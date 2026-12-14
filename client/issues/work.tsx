@@ -739,7 +739,7 @@ function IssueLinks({issue,scope,compact}:{issue:Issue;scope:boolean;compact:boo
   return <section ref={section} className="iq-links">
     <h3>Links</h3>
     {issue.links.map((l,n)=><Reference key={n} type={l.type} id={l.target}/>)}
-    {ready && !scope && <IssueRows query={"parent = "+issue.key} limit={6} heading={issue.type==="ballot-submission"?"Ballot votes":"Subtasks"} />}
+    {ready && !scope && issue.type!=="ballot-submission" && <IssueRows query={"parent = "+issue.key} limit={6} heading="Subtasks" />}
     {ready && issueKeyPattern.test(issue.key) && <IssuePages issueKey={issue.key}/>}
     {!ready && <span/>}
   </section>;
@@ -1082,7 +1082,7 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
       {history && links && links.length > 0 && (
         <details className="iq-ballot-log" key={search ? "match" : "all"} open={!!search}>
           <summary><b>Ballot link history · {links.length} {links.length === 1 ? "change" : "changes"}</b></summary>
-          <p>Jira recorded these links on the issue. The export omits voter choices and current ballot records.</p>
+          <p>These are historical link changes. A vote can be linked and later removed.</p>
           {links.map(link => (
             <div key={link.history + link.action + link.key} title={"Jira change " + link.history}>
               <a href={"https://jira.hl7.org/browse/" + link.key} target="_blank" rel="noreferrer">{link.key}</a>

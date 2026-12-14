@@ -1,9 +1,12 @@
+import { useSnapshot } from "../useData";
+import { read } from "../api";
+import { useSearchChoices } from "./feedback";
 import { memo, useId, useLayoutEffect, useMemo, useState, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X, Check, Search, ChevronRight, ChevronLeft, ArrowUp, ArrowDown, Plus, SquareTerminal, ListFilter } from "lucide-react";
 import { type Issue } from "../../src/model";
 import { queryFields, type Clause, type Node } from "../../src/query";
-import { issueFields, suggest, type Suggestion } from "../../src/querySuggest";
+import { filterCodes, issueFields, suggest, type Suggestion } from "../../src/querySuggest";
 import { useDirectory } from "./useDirectory";
 import { atom, parts, render, join, compile, name } from "./query";
 
@@ -192,10 +195,24 @@ export const Filters = memo(function Filters({
     };
   }, [terms, d.spaces, d.trackers, rows]);
   const fieldsFor = useMemo(() => issueFields(d.trackers), [d.trackers]);
+  const source=text?draft:query;
+  const context=cursor<0?"":suggest(draft,cursor,vocab,{fields:fieldsFor,values:()=>[]}).context;
+  const activeField=edit?.field||(context.startsWith("value for ")?context.slice(10):"");
+  const specs=filterCodes(source,"specification");
+  const options=useSearchChoices(activeField,specs);
+  const {data:labels}=useSnapshot(activeField==="labels"?"CodeSystem/label":"",signal=>read("CodeSystem/label",signal));
+  const samples=useMemo(()=>{
+    if(!fields.has(activeField))return [];
+    return [...new Set(rows.flatMap(i=>i.fields[activeField]??[]))];
+  },[rows,activeField,fields]);
   const optionsFor = (q: string, at: number) =>
     suggest(q, at, vocab, {
       fields: fieldsFor,
       values: (field) => {
+        const value=(label:string,hint?:string):Suggestion=>({kind:"value",label,hint,insert:atom(label)});
+        if(field==="labels")return [...new Set([...vocab.labels,...(labels?.concept??[]).map((x:{code:string})=>x.code)])].map(x=>value(x));
+        if(field===activeField&&options.length)return options.map(([code,display])=>value(code,display));
+        if(field===activeField&&samples.length&&!fields.get(field)?.options?.length&&fields.get(field)?.type!=="date"&&!specs.size)return samples.map(x=>value(x));
         if (!["assignee", "reporter", "involves", "commenter", "mentioned"].includes(field)) return;
         const term = (q.slice(0, at).match(/(?:^|[=!,<(])\s*["']?([^"',()]*)$/)?.[1] || "").toLowerCase();
         const matches: Suggestion[] = [{ kind: "function", insert: "currentUser()", label: "currentUser()", hint: "you" }];
@@ -219,11 +236,35 @@ export const Filters = memo(function Filters({
     else if (option.offsetTop + option.offsetHeight > list.scrollTop + list.clientHeight)
       list.scrollTop = option.offsetTop + option.offsetHeight - list.clientHeight;
   }, [optionId]);
+  const visible = !!suggestions?.items.length;
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const menu = document.getElementById(optionsId);
+    const viewport = window.visualViewport;
+    if (!menu || !viewport) return;
+    function place() {
+      const box = input.current?.getBoundingClientRect();
+      if (!box || !viewport || !menu) return;
+      const above = box.top - viewport.offsetTop - 8;
+      const below = viewport.offsetTop + viewport.height - box.bottom - 8;
+      const flip = below < 180 && above > below;
+      menu.style.top = flip ? "auto" : "100%";
+      menu.style.bottom = flip ? "100%" : "auto";
+      menu.style.maxHeight = Math.max(44, Math.min(260, flip ? above : below)) + "px";
+    }
+    place();
+    viewport.addEventListener("resize", place);
+    viewport.addEventListener("scroll", place);
+    return () => {
+      viewport.removeEventListener("resize", place);
+      viewport.removeEventListener("scroll", place);
+    };
+  }, [visible, optionsId]);
   const complete = (i: number) => {
     if (!suggestions?.items[i]) return;
     const insertion = suggestions.items[i].insert;
     let rest = draft.slice(suggestions.to);
-    if (draft[suggestions.from] === '"' && rest.startsWith('"')) rest = rest.slice(1);
+    if (/["']/.test(draft[suggestions.from]) && rest.startsWith(draft[suggestions.from])) rest = rest.slice(1);
     const entry = insertion + (!/^[\s,)]/.test(rest) ? " " : "");
     const end = suggestions.from + entry.length;
     set(draft.slice(0, suggestions.from) + entry + rest);

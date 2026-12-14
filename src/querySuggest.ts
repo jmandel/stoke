@@ -84,7 +84,7 @@ function issueValues(field: string, vocab: Vocab): Suggestion[] {
     case "done": return [v("false", "open"), v("true", "done or otherwise resolved")];
     case "status": return uniq(vocab.trackers.flatMap((t) => t.states.map((s) => ({ s, t }))), (x) => x.s.name).map(({ s, t }) => v(s.name, `${s.category === "done" ? "done" : s.category === "new" ? "to do" : "in progress"} · ${t.key}`));
     case "resolution": return uniq(vocab.trackers.flatMap((t) => t.resolutions.map((r) => ({ r, t }))), (x) => x.r.name).map(({ r, t }) => v(r.name, t.key));
-    case "type": case "issuetype": return uniq(vocab.trackers.flatMap((t) => t.types.filter((x) => x.pickable)), (x) => x.name).map((x) => v(x.name));
+    case "type": case "issuetype": return uniq(vocab.trackers.flatMap((t) => t.types), (x) => x.name).map((x) => v(x.name));
     case "priority": return PRIORITIES.map((p) => v(p.name, `Task.priority = ${p.id}`));
     case "assignee": case "reporter": case "involves": case "commenter": case "mentioned":
       return [{ label: "currentUser()", insert: "currentUser()", hint: "you", kind: "function" as SuggestKind }, ...vocab.users.map((u) => v(u.login, u.name !== u.login ? u.name : undefined))];
@@ -97,9 +97,9 @@ function issueValues(field: string, vocab: Vocab): Suggestion[] {
       return dateValues();
     case "text": case "summary": return [{ label: '"…"', insert: '""', hint: "type words to search", kind: "value" }];
   }
-  const f = queryFields(vocab.trackers).get(field);
-  if (f?.options) return f.options.map((o) => v(o));
-  return [];
+  const defs = vocab.trackers.flatMap(t=>t.fields.filter(f=>f.key===field));
+  if (defs.some(f=>f.type==="date")) return dateValues();
+  return [...new Set(defs.flatMap(f=>f.options??[]))].map(o=>v(o));
 }
 
 /** Time windows and today's date, after a date field and an operator (every list kind's date fields). */
@@ -222,4 +222,21 @@ export function suggest(text: string, cursor: number, vocab: Vocab, opts: Sugges
     if (items.length === 1 && items[0].insert.toLowerCase() === partial.toLowerCase()) items = [];
   }
   return { from, to, items: items.slice(0, 14), context };
+}
+
+// Read positive filters even while the clause at the cursor is incomplete.
+export function filterCodes(text:string, field:string) {
+  const tokens=lex(text);
+  const codes=new Set<string>();
+  for(let i=0;i<tokens.length;i++){
+    if(tokens[i].kind!=="word" || tokens[i].v.toLowerCase()!==field) continue;
+    const op=tokens[i+1];
+    const list=up(op)==="IN" && tokens[i+2]?.kind==="lp";
+    if(!list && op?.v!=="=")continue;
+    for(let j=i+(list?3:2);tokens[j]?.kind==="str"||tokens[j]?.kind==="word";j+=2){
+      codes.add(tokens[j].v.toLowerCase());
+      if(!list || tokens[j+1]?.kind!=="comma")break;
+    }
+  }
+  return codes;
 }
