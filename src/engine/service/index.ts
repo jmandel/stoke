@@ -1,0 +1,256 @@
+// A mixed-scope service for trusted imports. Keep the public rehearsal proxy
+// separate until all its secondary operations can accept an AccessSource.
+import type { SQL, TransactionSQL } from "bun";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import {
+  basicToToken,
+  isTokenBasic,
+  parseScope,
+  tokenState,
+  TOKEN_PREFIX,
+} from "../../agent/model";
+import { operations } from "../../conformance/operations";
+import { authorityScope, resolveAccess } from "../access";
+import type { BinaryFiles } from "../blobs";
+import { capability } from "../capability";
+import { SearchError } from "../query";
+import { Engine } from "../store";
+import { transition } from "../transition";
+import { parseResource, serializeResource, validateResource } from "../wire";
+import { deliverOne } from "../events";
+import type { Notice } from "../events";
+
+const headers = {
+  "content-type": "application/fhir+json",
+  "cache-control": "private, no-store",
+};
+const denied = () => new SearchError("Credential unavailable", 401);
+const unavailable = () => new SearchError("Unavailable", 404);
+const format = new RegExp(
+  "^Bearer\\s+" + TOKEN_PREFIX + "([A-Za-z0-9-]{1,64})\\.([A-Za-z0-9_-]{43,})$",
+  "i"
+);
+
+// Keep the Basic ID as a routing handle. Never retain the request or secret
+// on a queue. A consumer's actor is the credential ID, not just its owner.
+async function session(
+  tx: TransactionSQL,
+  token: string,
+  proof?: Buffer,
+  lock = false
+) {
+  const key = "Basic/" + token;
+  const [row] = await tx.unsafe(
+    `select v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
+    where r.key=$1 and r.scope=$2 and not r.deleted ${
+      lock ? "for share of r" : ""
+    }`,
+    [key, authorityScope]
+  );
+  if (!row) throw denied();
+  const basic = parseResource(row.body);
+  if (!isTokenBasic(basic)) throw denied();
+  const record = basicToToken(basic);
+  const hash = Buffer.from(record.secretHash ?? "");
+  if (
+    !hash.length ||
+    (proof &&
+      (proof.length !== hash.length || !timingSafeEqual(proof, hash))) ||
+    !Number.isFinite(Date.parse(record.expires)) ||
+    tokenState(record) !== "active"
+  )
+    throw denied();
+  const grant = parseScope(record.scope);
+  if (grant?.kind !== "issue")
+    throw new SearchError("Expected an issue credential", 403);
+  const practitioner = "Practitioner/" + record.owner;
+  const device = "Device/" + record.device;
+  const issue = "Task/" + grant.id;
+  const rows =
+    await tx`select r.key,r.scope,v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
+    where r.key in (${practitioner},${device},${issue}) and r.scope<>${authorityScope} and not r.deleted`;
+  const facts = new Map<string, { body: string; scope: string }>(
+    rows.map((r: any) => [r.key, r])
+  );
+  const scope = facts.get(issue)?.scope;
+  if (
+    !scope ||
+    !facts.has(practitioner) ||
+    !facts.has(device) ||
+    parseResource(facts.get(device)!.body).status !== "active" ||
+    parseResource(facts.get(practitioner)!.body).active === false
+  )
+    throw denied();
+  return {
+    principal: {
+      actor: key,
+      practitioner,
+      epoch: record.versionId!,
+      delegation: { scope, issue },
+    },
+    method: "token" as const,
+    agent: {
+      device: record.device,
+      owner: record.owner,
+      label: record.label,
+      scope: grant,
+      token,
+    },
+  };
+}
+
+export class ScopedService {
+  private reader: Engine;
+  constructor(
+    private db: SQL,
+    readonly base: string,
+    private pepper: string,
+    files?: BinaryFiles
+  ) {
+    if (!pepper) throw Error("Missing token pepper");
+    this.reader = new Engine(db, base, files);
+  }
+
+  // Trusted, per-consumer worker. The registered actor names a non-reusable
+  // authority credential, rechecked every time, including crash recovery.
+  deliver(id: string, send: (n: Notice) => Promise<void>) {
+    return deliverOne(this.db, id, {
+      send,
+      resolveAccess: async (tx, actor, key) => {
+        if (!/^Basic\/[A-Za-z0-9-]{1,64}$/.test(actor)) return null;
+        try {
+          const { principal } = await session(tx, actor.slice(6));
+          const access = await resolveAccess(tx, principal);
+          // A single issue subscription never emits unrelated public keys.
+          return key === principal.delegation.issue ? access : null;
+        } catch (e) {
+          if (e instanceof SearchError && [401, 403].includes(e.status))
+            return null;
+          throw e;
+        }
+      },
+    });
+  }
+
+  async handle(request: Request): Promise<Response> {
+    try {
+      const url = new URL(request.url);
+      const prefix = new URL(this.base).pathname + "/";
+      if (!url.pathname.startsWith(prefix)) throw unavailable();
+      const path = url.pathname.slice(prefix.length);
+      if (request.method === "GET" && path === "metadata") {
+        const cs = capability();
+        const def = operations.find((op) => op.code === "transition")!;
+        Object.assign(cs.rest[0].resource.find((r) => r.type === "Task")!, {
+          operation: [{ name: def.code, definition: def.url }],
+        });
+        return Response.json(cs, { headers });
+      }
+      const auth = request.headers.get("authorization");
+      const parts = auth === null ? null : format.exec(auth);
+      if (auth !== null && !parts) throw denied();
+      const proof = parts
+        ? Buffer.from(
+            createHmac("sha256", this.pepper)
+              .update(parts[2])
+              .digest("base64url")
+          )
+        : undefined;
+      const target = /^(Task\/[A-Za-z0-9.-]{1,64})\/\$transition$/.exec(
+        path
+      )?.[1];
+      if (!target || request.method !== "POST")
+        return this.reader.handle(request, async (tx) =>
+          resolveAccess(
+            tx,
+            parts ? (await session(tx, parts[1], proof)).principal : null
+          )
+        );
+      if (!parts) throw denied();
+      const authorize = (tx: TransactionSQL) =>
+        session(tx, parts[1], proof, true);
+      const { agent, principal } = await this.db.begin(async (tx) =>
+        session(tx, parts[1], proof)
+      );
+      if (principal.delegation.issue !== target) throw unavailable();
+      if (
+        url.search ||
+        !/^application\/(fhir\+)?json(?:;|$)/i.test(
+          request.headers.get("content-type") ?? ""
+        )
+      )
+        throw new SearchError("Expected FHIR JSON Parameters", 415);
+      const raw = await request.text();
+      if (Buffer.byteLength(raw) > 1024 * 1024)
+        throw new SearchError("Operation too large", 413);
+      let input: any;
+      try {
+        input = parseResource(raw);
+        validateResource(input);
+      } catch {
+        throw new SearchError("Invalid FHIR Parameters");
+      }
+      if (input.resourceType !== "Parameters" || input.parameter?.length !== 2)
+        throw new SearchError("Expected transition and questionnaireResponse");
+      const code = input.parameter.find(
+        (p: any) => p.name === "transition"
+      )?.valueCode;
+      const qr = input.parameter.find(
+        (p: any) => p.name === "questionnaireResponse"
+      )?.resource;
+      const ifMatch = request.headers.get("if-match");
+      if (!ifMatch) throw new SearchError("Expected If-Match", 428);
+      const result = await transition(
+        this.db,
+        {
+          scope: principal.delegation.scope,
+          practitioner: principal.practitioner,
+          device: "Device/" + agent.device,
+          authenticate: authorize,
+        },
+        {
+          task: target,
+          key: request.headers.get("idempotency-key") ?? crypto.randomUUID(),
+          transition: code,
+          questionnaireResponse: qr,
+          ifMatch,
+        }
+      );
+      const entry = result.entry[0];
+      return new Response(serializeResource(entry.resource), {
+        headers: {
+          ...headers,
+          etag: entry.response.etag,
+          location: this.base + "/" + entry.response.location,
+        },
+      });
+    } catch (e) {
+      const status = e instanceof SearchError ? e.status : 500;
+      const code =
+        (
+          {
+            401: "login",
+            403: "forbidden",
+            404: "not-found",
+            409: "conflict",
+            412: "conflict",
+            500: "exception",
+          } as Record<number, string>
+        )[status] ?? "invalid";
+      return Response.json(
+        {
+          resourceType: "OperationOutcome",
+          issue: [
+            {
+              severity: "error",
+              code,
+              diagnostics:
+                e instanceof SearchError ? e.message : "Cannot process request",
+            },
+          ],
+        },
+        { status, headers }
+      );
+    }
+  }
+}

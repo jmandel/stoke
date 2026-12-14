@@ -9,7 +9,7 @@ export type Notice = { id: string; key: string; version: number; deleted: boolea
 export type Delivery = {
   // Trusted resolution of the current subscription, owner, token, roles and
   // delegation. Null means definitively inactive. Throw on temporary failure.
-  resolveAccess: (tx: TransactionSQL, actor: string) => Promise<Access | null>;
+  resolveAccess: (tx: TransactionSQL, actor: string, key: string) => Promise<Access | null>;
   send: (notice: Notice) => Promise<void>;
 };
 export type Outcome = "idle" | "delivered" | "suppressed" | "lost";
@@ -69,7 +69,7 @@ async function authorize(db: SQL, c: Claim, delivery: Delivery): Promise<Notice 
   return db.begin(async (tx) => {
     await tx`set transaction isolation level repeatable read read only`;
     await requireGeneration(tx);
-    const access = await delivery.resolveAccess(tx, c.actor);
+    const access = await delivery.resolveAccess(tx, c.actor, c.key);
     if (!access || access.actor !== c.actor) return null;
     await tx`set local role engine_reader`;
     await tx`select set_config('engine.access',${JSON.stringify(access)},true)`;
