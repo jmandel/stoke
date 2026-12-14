@@ -1,7 +1,8 @@
 import React, { useState } from "react";
 import type { Call, Change, ChangeResult, Owner, Rule } from "../../src/calendar/types";
 import { request } from "../api";
-import { MultiSelect, Panel } from "./Controls";
+import { inviteOptions } from "./lists";
+import { Panel } from "./Controls";
 import { add, at, clock, eastWall, localDay, nameOf, utcFromWall, zoneName } from "./date";
 
 export const repeats = {
@@ -43,8 +44,9 @@ export function Manage({
   const { action } = edit;
   const day = wall.split("T")[0];
   const nextWgm = wgm.filter((d) => d > day && !wgm.includes(add(d, -1))).sort()[0];
+  const invites = call.invites || [];
+  const available = React.useMemo(() => inviteOptions(owners, call.owner), [owners, call.owner]);
   const host = owners.find((o) => o.id === call.owner);
-  const invites = call.invited ?? [];
   const locked = !!call.series && (scope !== "one" || call.series === call.id);
   const recurring = action === "create" && !!call.rule;
   const cancel = action === "cancel",
@@ -146,6 +148,7 @@ export function Manage({
               <p className="muted">
                 {host?.name} · {zoneName}
               </p>
+              {!!invites.length && <p>Invited · {invites.map((i) => i.list).join(", ")}</p>}
               {preview.warnings.map((w, i) => (
                 <p key={i} className="cal-warning">
                   {w}
@@ -216,7 +219,7 @@ export function Manage({
                             ownerName: o.name,
                             space: o.space,
                             list: "",
-                            invited: invites.filter((i) => i !== o.id),
+                            invites: [],
                           });
                         }}
                       >
@@ -375,22 +378,50 @@ export function Manage({
                       />
                     )}
                   </label>
-                  <MultiSelect
-                    label="Invite groups"
-                    placeholder="Find a group"
-                    options={owners.filter((o) => o.id !== call.owner)}
-                    selected={invites}
-                    onChange={(invited) => set({ invited })}
-                  />
-                  {!!invites.length && (
+                  {!!available.length && (
+                    <label>
+                      Invite another list
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          const item = available.find((row) => row.list === e.target.value);
+                          if (item) set({ invites: [...invites, item] });
+                        }}
+                      >
+                        <option value="">Select a mailing list (optional)</option>
+                        {available
+                          .filter((row) => !invites.some((i) => i.list === row.list))
+                          .map((row) => {
+                            const owner = owners.find((o) => o.id === row.owner);
+                            return (
+                              <option key={row.list} value={row.list}>
+                                {row.list}
+                                {owner && owner.name !== row.list ? " · " + owner.name : ""}
+                              </option>
+                            );
+                          })}
+                      </select>
+                    </label>
+                  )}
+                  {invites.map((i) => (
+                    <div key={i.owner + i.list} className="cal-preview">
+                      <span>{i.list}</span>
+                      <button
+                        type="button"
+                        className="cal-text"
+                        aria-label={"Remove " + i.list}
+                        onClick={() => set({ invites: invites.filter((x) => x !== i) })}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                  {!!available.length && (
                     <small>
-                      {owners
-                        .filter((o) => invites.includes(o.id))
-                        .map((o) => o.name)
-                        .join(", ")}
+                      Invited groups see the call on their calendars if they have access. Stoke sends no
+                      email.
                     </small>
                   )}
-                  <small>Invitations appear in Stoke. No external messages will be sent.</small>
                   <small>Demo accounts are shared. Never enter private links or passcodes.</small>
                   <label>
                     Meeting URL (HTTPS)

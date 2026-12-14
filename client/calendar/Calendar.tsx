@@ -7,15 +7,15 @@ import {
   CalendarCheck,
   CalendarDays,
   CalendarPlus,
-  Check,
   ChevronLeft,
   ChevronRight,
   Clock3,
   Copy,
   Download,
+  Minus,
   Plus,
   Repeat2,
-  Rss,
+  SlidersHorizontal,
   Search,
   X,
 } from "lucide-react";
@@ -51,7 +51,6 @@ const filters = (f: Filter, groups: Owner[], series: Owner[]) =>
   [
     f.mine ? "My calendar" : "",
     ...(f.owners || []).map((k) => groups.find((o) => o.id === k)?.name || k),
-    f.hosted && f.owners?.length ? "Hosted only" : "",
     ...(f.series || []).map((k) => series.find((o) => o.id === k)?.name || "Series " + k),
     ...(f.ids || []).map((k) => "Call " + k),
     f.q && "“" + f.q + "”",
@@ -84,8 +83,8 @@ function When({ call: c }: { call: Call }) {
 }
 function Details({
   call: c,
-  personal,
   owners,
+  personal,
   dates,
   me,
   spaceAvailable,
@@ -95,8 +94,8 @@ function Details({
   filterSeries,
 }: {
   call: Call;
-  personal: Personal;
   owners: Owner[];
+  personal: Personal;
   dates: Call[];
   me: string;
   spaceAvailable: boolean;
@@ -107,39 +106,37 @@ function Details({
 }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const invitees = owners.filter((o) => c.invited?.includes(o.id));
   const next =
     c.series &&
     dates.find((n) => n.series === c.series && !n.cancelled && Date.parse(n.start) > Date.parse(c.start));
   const why = reasons(c, personal);
-  function toggle(kind: "date" | "owner" | "series", id: string, label: string, activeLabel: string) {
-    const on =
-      kind === "date"
-        ? personal.dates.includes(id)
-        : kind === "owner"
-        ? personal.owners.includes(id)
-        : personal.series.includes(id);
+  const guests = [...new Set(c.invites?.map((i) => i.owner))]
+    .map((id) => owners.find((o) => o.id === id))
+    .filter((o): o is Owner => !!o);
+  function selection(kind: "date" | "owner" | "series", id: string, label: string) {
+    const checked = (
+      kind === "date" ? personal.dates : kind === "owner" ? personal.owners : personal.series
+    ).includes(id);
     return (
-      <button
-        className={"button" + (on ? " cal-selected" : "")}
-        disabled={busy}
-        aria-pressed={on}
-        title={on ? "Remove " + kind + " from My calendar" : label}
-        onClick={async () => {
-          setBusy(true);
-          setError("");
-          try {
-            await change({ action: on ? "remove" : "add", version: personal.version, kind, id });
-          } catch (e: any) {
-            setError(e.message);
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        {on ? <Check size={15} /> : <Plus size={15} />}
-        {on ? activeLabel : label}
-      </button>
+      <label className="cal-choice">
+        <input
+          type="checkbox"
+          disabled={busy}
+          checked={checked}
+          onChange={async () => {
+            setBusy(true);
+            setError("");
+            try {
+              await change({ action: checked ? "remove" : "add", version: personal.version, kind, id });
+            } catch (e: any) {
+              setError(e.message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+        {label}
+      </label>
     );
   }
   const url = location.origin + link("/calendar", localDay(c), "agenda", {}, c.id);
@@ -174,7 +171,18 @@ function Details({
           {c.changed && <strong>Changed date</strong>}
         </div>
         <h2>{callTitle(c)}</h2>
-        <div>{spaceAvailable ? <Link to={"/s/" + c.space}>{c.ownerName}</Link> : c.ownerName} · Host</div>
+        <div>Host · {spaceAvailable ? <Link to={"/s/" + c.space}>{c.ownerName}</Link> : c.ownerName}</div>
+        {!!c.invites?.length && (
+          <div>
+            Invited ·{" "}
+            {c.invites
+              .map((i) => {
+                const group = guests.find((o) => o.id === i.owner);
+                return group && group.name !== i.list ? i.list + " (" + group.name + ")" : i.list;
+              })
+              .join(", ")}
+          </div>
+        )}
       </div>
       {c.reason && c.cancelled && <p className="cal-warning">{c.reason}</p>}
       <div className="cal-when">
@@ -211,7 +219,6 @@ function Details({
           </Link>
         </p>
       )}
-      {!!invitees.length && <p>Invited · {invitees.map((o) => o.name).join(", ")}</p>}
       {c.list && <p>List · {c.list}</p>}
       {c.notes && <p className="cal-notes">{c.notes}</p>}
       <div className="cal-actions">
@@ -232,23 +239,29 @@ function Details({
         )}
       </div>
       <section className="cal-section">
-        <h3>My calendar</h3>
         {me ? (
           <>
-            <div className="cal-actions">
-              {toggle("date", c.id, "Add date", "Date added")}
-              {c.series && toggle("series", c.series, "Follow series", "Following series")}
-              {toggle("owner", c.owner, "Follow group", "Following group")}
+            <h3>{why ? "In My calendar" : "Add to My calendar"}</h3>
+            <div className="cal-choices">
+              {selection("date", c.id, "This date")}
+              {c.series && selection("series", c.series, "Every date in this series")}
+              {selection("owner", c.owner, "All calls on the " + c.ownerName + " calendar")}
+              {guests.map((o) => (
+                <React.Fragment key={o.id}>
+                  {selection("owner", o.id, "All calls on the " + o.name + " calendar")}
+                </React.Fragment>
+              ))}
             </div>
             <small>
               {why
-                ? "Included via " + why + ". Select an active button to stop following."
-                : "Following is personal. It does not register your attendance."}
+                ? "Uncheck to remove. Any checked option keeps this date in My calendar."
+                : "This saves calls in Stoke. It doesn't register attendance."}
             </small>
           </>
         ) : (
           <button className="button" onClick={() => void identify()}>
-            Choose account to follow
+            <CalendarPlus size={15} />
+            Add to My calendar
           </button>
         )}
         {error && (
@@ -309,21 +322,21 @@ function Keyword({ value, update }: { value: string; update: (q: string) => void
 
 function Schedule({
   byDay,
+  owners,
   days,
   view,
   date,
   personal,
-  owners,
   select,
   showDay,
   wgm,
 }: {
   byDay: Map<string, Call[]>;
+  owners: Owner[];
   days: string[];
   view: View;
   date: string;
   personal: Personal;
-  owners?: string[];
   select: (id: string) => void;
   showDay: (d: string) => void;
   wgm: string[];
@@ -365,8 +378,15 @@ function Schedule({
             {calls.slice(0, month ? 2 : undefined).map((c) => {
               const label = callTitle(c),
                 why = reasons(c, personal);
-              const host = c.space || c.ownerName;
-              const group = owners?.length && !owners.includes(c.owner) ? "Invited · " + host : host;
+              const group = c.space || c.ownerName;
+              const guestLabels = [
+                ...new Set(
+                  c.invites?.map((i) => {
+                    const o = owners.find((o) => o.id === i.owner);
+                    return o?.space || o?.name || i.list;
+                  })
+                ),
+              ].join(", ");
               return (
                 <button
                   key={c.id}
@@ -383,11 +403,21 @@ function Schedule({
                     label +
                     " · " +
                     c.ownerName +
+                    (guestLabels ? " · Invited " + guestLabels : "") +
                     (c.cancelled ? " · Cancelled" : "")
                   }
                 >
                   <time dateTime={c.start}>{day !== localDay(c) ? "Ongoing" : clock(c)}</time>
-                  <span className="cal-owner">{group}</span>
+                  <span className="cal-owner">
+                    {guestLabels ? (
+                      <>
+                        {"Host · " + group}
+                        <small style={{ display: "block" }}>Invited · {guestLabels}</small>
+                      </>
+                    ) : (
+                      group
+                    )}
+                  </span>
                   <span className="cal-title">{label}</span>
                   <span className="cal-status">
                     {why && <CalendarCheck size={15} aria-label="In my calendar" />}
@@ -437,16 +467,18 @@ export default function Calendar({ space }: { space?: string }) {
   const [error, setError] = useState(""),
     [detailError, setDetailError] = useState("");
   const [edit, setEdit] = useState<Edit>(),
-    [subs, setSubs] = useState(false);
+    [subs, setSubs] = useState(() => params.has("apps") && !!me);
   const [busy, setBusy] = useState(false);
   const key = start + end + ":" + reload;
   const state = result?.data;
   const loading = result?.key !== key;
   const owners = state?.owners || [];
   const hosts = owners.filter((o) => space && o.space === space);
-  const local = hosts.length === 1 ? hosts[0] : undefined;
+
   const filter: Filter = space ? { ...query, owners: hosts.map((o) => o.id) } : query;
   const personal = state?.personal;
+  const inSpace = hosts.length > 0 && hosts.every((o) => personal?.owners.includes(o.id));
+  const [draft, setDraft] = useState<Filter>();
   const idCall = state?.calls.find((c) => c.id === call);
   const selected = idCall || (extra?.id === call ? extra : undefined);
   const series = useMemo(() => {
@@ -574,35 +606,45 @@ export default function Calendar({ space }: { space?: string }) {
     });
   }
   const canManage = space ? hosts.some((o) => o.canManage) : owners.some((o) => o.canManage);
-  const hasFilters = !!(
-    query.q ||
-    query.mine ||
+  const advanced = !!(
     query.hideCancelled ||
-    query.hosted ||
     query.series?.length ||
     query.owners?.length ||
     query.ids?.length
   );
+  const hasFilters = advanced || !!query.q;
+  const allPath = link("/calendar", date, view, {});
+  const minePath = link("/calendar", date, view, { mine: true });
+  const personalNav = async () => {
+    if (await identify()) go(minePath);
+  };
+  const openApps = async () => {
+    if (me) setSubs(true);
+    else if (await identify()) go(link(path, date, view, query) + "&apps=1", true);
+  };
+  useEffect(() => {
+    if (me && params.has("apps")) {
+      setSubs(true);
+      go(link(path, date, view, query), true);
+    }
+  }, [href, me]);
+  const directFilter =
+    space && !series.length && !query.series?.length && !query.ids?.length && !query.owners?.length;
   const knownScope = !space || !!hosts.length;
   const close = () => nav(date, view, query, "", true);
   return (
     <div className="cal-page">
       {space && (
         <div className="cal-context">
-          <Link to={"/s/" + space}>{spaces.find((s) => s.key === space)?.name || space}</Link> /{" "}
-          <Link to={link("/calendar", date, view, query)}>All calendars</Link>
+          <Link to={"/s/" + space}>{spaces.find((s) => s.key === space)?.name || space}</Link>
         </div>
       )}
       <header className="cal-top">
         <h1>Calendar</h1>
         <div className="cal-actions">
-          <button
-            className="button"
-            onClick={() => (me ? setSubs(true) : void identify())}
-            disabled={loading || !knownScope}
-          >
-            <Rss size={15} />
-            <span>Subscriptions</span>
+          <button className="button quiet" onClick={openApps} disabled={loading || !knownScope}>
+            <Download size={15} />
+            Calendar apps
           </button>
           {canManage && (
             <button className="button primary" onClick={schedule}>
@@ -612,6 +654,52 @@ export default function Calendar({ space }: { space?: string }) {
           )}
         </div>
       </header>
+      <nav className="cal-scope" aria-label="Calendar scope">
+        {space && (
+          <Link to={link(path, date, view, {})} aria-current="page">
+            {space}
+          </Link>
+        )}
+        <Link to={allPath} aria-current={!space && !query.mine ? "page" : undefined}>
+          All calls
+        </Link>
+        <button aria-current={!space && query.mine ? "page" : undefined} onClick={personalNav}>
+          <CalendarCheck size={15} />
+          My calendar
+        </button>
+        {space && personal && knownScope && (
+          <button
+            className="cal-space-action"
+            disabled={busy}
+            onClick={async () => {
+              if (!me) {
+                await identify();
+                return;
+              }
+              try {
+                await change({
+                  kind: "space",
+                  id: space,
+                  action: inSpace ? "remove" : "add",
+                  version: personal.version,
+                });
+                notify(
+                  inSpace
+                    ? "Removed " + space + " calls from My calendar"
+                    : "Added " + space + " calls to My calendar"
+                );
+              } catch (e: any) {
+                notify(e.message, "error");
+              }
+            }}
+          >
+            {inSpace ? <Minus size={15} /> : <Plus size={15} />}
+            {inSpace
+              ? "Remove " + space + " calls from My calendar"
+              : "Add " + space + " calls to My calendar"}
+          </button>
+        )}
+      </nav>
       <div className="cal-toolbar">
         <div className="cal-navigation">
           <button className="button" title="Today (T)" onClick={() => nav(today())}>
@@ -652,69 +740,42 @@ export default function Calendar({ space }: { space?: string }) {
         </div>
       </div>
       <div className="cal-filters">
+        <select
+          className="cal-view-select"
+          aria-label="Calendar view"
+          value={view}
+          onChange={(e) => nav(date, e.target.value as View)}
+        >
+          <option value="agenda">Agenda</option>
+          <option value="week">Week</option>
+          <option value="month">Month</option>
+        </select>
         <Keyword value={query.q || ""} update={(q) => update({ q }, true)} />
-        {space ? (
-          <button
-            className="button"
-            aria-pressed={!!query.hosted}
-            onClick={() => update({ hosted: !query.hosted })}
-          >
-            Hosted only
-          </button>
+        {directFilter ? (
+          <label className="cal-direct">
+            <input
+              type="checkbox"
+              checked={!!query.hideCancelled}
+              onChange={(e) => update({ hideCancelled: e.target.checked })}
+            />
+            Hide cancelled
+          </label>
         ) : (
-          <MultiSelect
-            label="Groups"
-            placeholder="Find a group"
-            options={owners}
-            selected={query.owners || []}
-            onChange={(selected) => update({ owners: selected, hosted: !!selected.length && query.hosted })}
-          />
-        )}
-        {!space && !!query.owners?.length && (
-          <button
-            className="button"
-            aria-pressed={!!query.hosted}
-            onClick={() => update({ hosted: !query.hosted })}
-          >
-            Hosted only
+          <button className="button" aria-pressed={advanced} onClick={() => setDraft(query)}>
+            <SlidersHorizontal size={15} /> Filters
           </button>
         )}
-        {(series.length > 0 || !!query.series?.length) && (
-          <MultiSelect
-            label="Series"
-            placeholder="Find a series in these dates"
-            options={series}
-            selected={query.series || []}
-            onChange={(series) => update({ series })}
-          />
-        )}
-        <button
-          className="button"
-          aria-pressed={!!query.mine}
-          onClick={() => (me || query.mine ? update({ mine: !query.mine }) : void identify())}
-        >
-          <CalendarCheck size={15} />
-          My calendar
-        </button>
-        <button
-          className="button"
-          aria-pressed={!!query.hideCancelled}
-          onClick={() => update({ hideCancelled: !query.hideCancelled })}
-        >
-          Hide cancelled
-        </button>
-        {hasFilters && (
-          <button className="button quiet" onClick={() => nav(date, view, {})}>
+        {advanced && !directFilter && (
+          <button className="cal-text" onClick={() => nav(date, view, { mine: query.mine, q: query.q })}>
             <X size={14} />
-            Clear
+            {filters({ ...query, q: undefined, mine: false }, owners, series)}
           </button>
         )}
-      </div>
-      <div className="cal-meta">
-        <span role="status">
+        <span className="cal-meta" role="status">
           {loading && !error ? (
             <>
-              <i className="spinner" /> Loading dates…
+              <i className="spinner" />
+              Loading…
             </>
           ) : (
             !error && (
@@ -724,37 +785,64 @@ export default function Calendar({ space }: { space?: string }) {
             )
           )}
         </span>
-        {local && personal && (
-          <button
-            className="cal-text"
-            disabled={busy}
-            onClick={() => {
-              if (!me) {
-                void identify();
-                return;
-              }
-              void change({
-                kind: "owner",
-                id: local.id,
-                action: personal.owners.includes(local.id) ? "remove" : "add",
-                version: personal.version,
-              }).catch((e) => notify(e.message, "error"));
-            }}
-          >
-            {personal.owners.includes(local.id) ? (
-              <>
-                <Check size={14} />
-                Following {space}
-              </>
-            ) : (
-              <>
-                <Plus size={14} />
-                Follow {space}
-              </>
-            )}
-          </button>
-        )}
       </div>
+      {draft && (
+        <Panel
+          kind="cal-filter-panel"
+          title="Filter calls"
+          close={() => setDraft(undefined)}
+          footer={
+            <>
+              <button className="button quiet" onClick={() => setDraft({ q: query.q, mine: query.mine })}>
+                Clear filters
+              </button>
+              <button
+                className="button primary"
+                onClick={() => {
+                  setDraft(undefined);
+                  nav(date, view, draft);
+                }}
+              >
+                Apply filters
+              </button>
+            </>
+          }
+        >
+          <div className="cal-filter-options">
+            {!space && (
+              <MultiSelect
+                label="Groups"
+                placeholder="Find a group"
+                options={owners}
+                selected={draft.owners || []}
+                onChange={(owners) => setDraft({ ...draft, owners })}
+              />
+            )}
+            {!!draft.owners?.length && (
+              <small>
+                {draft.owners.map((id) => owners.find((o) => o.id === id)?.name || id).join(", ")}
+              </small>
+            )}
+            {(series.length > 0 || !!draft.series?.length) && (
+              <MultiSelect
+                label="Series"
+                placeholder="Find a series in these dates"
+                options={series}
+                selected={draft.series || []}
+                onChange={(series) => setDraft({ ...draft, series })}
+              />
+            )}
+            <label className="cal-choice">
+              <input
+                type="checkbox"
+                checked={!!draft.hideCancelled}
+                onChange={(e) => setDraft({ ...draft, hideCancelled: e.target.checked })}
+              />
+              Hide cancelled calls
+            </label>
+          </div>
+        </Panel>
+      )}
       {error ? (
         <div role="alert" className="empty">
           {error}
@@ -769,11 +857,17 @@ export default function Calendar({ space }: { space?: string }) {
           <h2>No matching calls</h2>
           {query.mine && (
             <p className="muted">
-              {me ? "Open a call to add a date or follow a host." : "Choose an account to see your calendar."}
+              {me
+                ? "Open a call under All calls to add it to My calendar."
+                : "Choose an account to see your calendar."}
             </p>
           )}
-          {hasFilters ? (
-            <button className="button" onClick={() => nav(date, view, {})}>
+          {query.mine && !hasFilters ? (
+            <Link to={allPath} className="button">
+              Browse all calls
+            </Link>
+          ) : hasFilters ? (
+            <button className="button" onClick={() => nav(date, view, { mine: query.mine })}>
               Clear filters
             </button>
           ) : (
@@ -785,11 +879,11 @@ export default function Calendar({ space }: { space?: string }) {
       ) : (
         <Schedule
           byDay={byDay}
+          owners={owners}
           days={days}
           view={view}
           date={date}
           personal={personal!}
-          owners={filter.owners}
           select={(id) => nav(date, view, query, id)}
           showDay={(d) => {
             nav(d, "agenda");
@@ -805,13 +899,13 @@ export default function Calendar({ space }: { space?: string }) {
         (selected ? (
           <Details
             call={selected}
+            owners={owners}
             me={me}
             close={close}
             change={change}
             personal={state.personal}
             dates={state.calls}
             spaceAvailable={spaces.some((s) => s.key === selected.space)}
-            owners={owners}
             edit={setEdit}
             filterSeries={() => update({ series: [selected.series!] })}
           />

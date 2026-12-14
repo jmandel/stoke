@@ -91,9 +91,10 @@ export const rangeName = (day: string, view: View) => {
 export const localDay = (c: Call) => iso(new Date(c.start));
 export function reasons(c: Call, p: Personal) {
   return [
-    p.dates.includes(c.id) && "added date",
-    c.series && p.series.includes(c.series) && "followed series",
-    p.owners.includes(c.owner) && "followed group",
+    p.dates.includes(c.id) && "this date",
+    c.series && p.series.includes(c.series) && "this series",
+    p.owners.includes(c.owner) && "calendar of " + c.ownerName,
+    ...(c.invites || []).filter((i) => p.owners.includes(i.owner)).map((i) => "invited list " + i.list),
   ]
     .filter(Boolean)
     .join(", ");
@@ -105,7 +106,6 @@ export function filterFrom(q: URLSearchParams): Filter {
     series: read("series"),
     ids: read("ids"),
     mine: q.has("mine"),
-    hosted: q.has("hosted"),
     hideCancelled: q.has("hideCancelled"),
     q: q.get("q")?.slice(0, 200) || undefined,
   };

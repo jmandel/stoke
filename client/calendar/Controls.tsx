@@ -222,11 +222,27 @@ export function Subscriptions({
   change: Amend;
   summary: string;
 }) {
-  const [name, setName] = useState(summary.slice(0, 80)),
+  const [mine, setMine] = useState(true);
+  const [name, setName] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [feed, setFeed] = useState(""),
     [confirm, setConfirm] = useState<Preference>();
+  const [manage, setManage] = useState(false);
+  const active = personal.views.filter((view) => view.feed);
+  const hasPersonal = active.some(
+    ({ filter: f }) =>
+      f.mine && !f.q && !f.owners?.length && !f.series?.length && !f.ids?.length && !f.hideCancelled
+  );
+  const defaultName = mine ? "My calendar" : summary.slice(0, 80);
+  const save = (issue: boolean) =>
+    act({
+      version: personal.version,
+      action: "save",
+      name: name.trim() || defaultName,
+      filter: mine ? { mine: true } : filter,
+      issue,
+    });
   async function act(p: Preference) {
     setBusy(true);
     setError("");
@@ -234,8 +250,13 @@ export function Subscriptions({
     setFeed("");
     try {
       const result = await change(p);
-      if (result.url) setFeed(result.url);
-      else if (p.action === "save") setName("");
+      if (result.url) {
+        setFeed(result.url);
+        setManage(false);
+      } else if (p.action === "save") {
+        setName("");
+        notify("Saved calendar view");
+      }
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -257,33 +278,76 @@ export function Subscriptions({
     );
   }
   return (
-    <Panel title="Saved views & subscriptions" close={close} busy={busy} kind="cal-tall">
-      <h3>Save these filters</h3>
-      <p className="muted">{summary} · Rolls forward automatically</p>
-      <form
-        className="cal-save"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (name.trim()) act({ action: "save", version: personal.version, name: name.trim(), filter });
-        }}
-      >
-        <input
-          className="input"
-          required
-          maxLength={80}
-          placeholder="Name this view"
-          aria-label="View name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <button disabled={busy || !name.trim()} className="button primary">
-          Save view
-        </button>
-      </form>
-      <p className="muted">
-        Save a view, then subscribe from your calendar app. Feeds include public events from the past 90 days
-        onward. Revoke a link to stop future updates. Your app controls how often changes appear.
-      </p>
+    <Panel title="Calendar apps" close={close} busy={busy} kind="cal-apps">
+      {!feed && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            save(true);
+          }}
+        >
+          <h3>Connect once with iCal</h3>
+          <p className="muted">
+            Add a feed to Google Calendar, Outlook or Apple Calendar. Your app checks for changes on its own
+            schedule.
+          </p>
+          <div className="cal-choices">
+            <label className="cal-choice">
+              <input
+                type="radio"
+                checked={mine}
+                name="cal-source"
+                onChange={() => {
+                  setMine(true);
+                  setName("");
+                }}
+              />
+              <span>
+                My calendar<small>Add or remove calls in Stoke and the same feed updates.</small>
+              </span>
+            </label>
+            {summary !== "My calendar" && (
+              <label className="cal-choice">
+                <input
+                  type="radio"
+                  checked={!mine}
+                  name="cal-source"
+                  onChange={() => {
+                    setMine(false);
+                    setName("");
+                  }}
+                />
+                <span>
+                  Current view<small>{summary} · All matching dates</small>
+                </span>
+              </label>
+            )}
+          </div>
+          {hasPersonal && mine && (
+            <p>
+              You already have a My calendar feed. Keep using it for changes or create another link for a
+              different app.
+            </p>
+          )}
+          <label className="cal-name">
+            Feed name (optional)
+            <input
+              className="input"
+              maxLength={80}
+              placeholder={defaultName}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <div className="cal-actions">
+            <button className="button primary" disabled={busy}>
+              <Rss size={15} />
+              {hasPersonal && mine ? "Create another link" : "Create feed link"}
+            </button>
+          </div>
+          <small>Public calls only, from 90 days ago onward. Anyone with the link can read this feed.</small>
+        </form>
+      )}
       {error && (
         <p className="cal-error" role="alert">
           {error}
@@ -291,8 +355,11 @@ export function Subscriptions({
       )}
       {feed && (
         <div className="cal-info" role="status" ref={(el) => el?.scrollIntoView({ block: "nearest" })}>
-          <strong>Subscription ready</strong>
-          <p>Anyone with this link can read the feed. Copy it now. It will only be shown once.</p>
+          <strong>Connect your calendar app</strong>
+          <p>
+            Open your app or paste this URL into its calendar subscription settings. Copy it now. This link is
+            shown only once.
+          </p>
           <input
             className="input"
             aria-label="Subscription URL"
@@ -301,7 +368,7 @@ export function Subscriptions({
             value={feed}
           />
           <div className="cal-actions">
-            <button className="button" onClick={() => copyText(feed, "Subscription link copied")}>
+            <button className="button primary" onClick={() => copyText(feed, "Subscription link copied")}>
               <Copy size={14} />
               Copy URL
             </button>
@@ -312,49 +379,62 @@ export function Subscriptions({
           </div>
         </div>
       )}
-      <h3>Your views</h3>
-      {!personal.views.length && <p className="muted">No saved views yet.</p>}
-      {personal.views.map((s) => (
-        <div className="cal-saved" key={s.id}>
-          <button className="cal-text" onClick={() => open(s)}>
-            {s.name}
+      {feed && (
+        <p>
+          Your calendar app will pick up changes automatically. Anyone with this link can read the feed.
+          Revoke it below to stop updates.
+        </p>
+      )}
+      <details className="cal-section" open={manage} onToggle={(e) => setManage(e.currentTarget.open)}>
+        <summary>Manage feeds and saved views ({personal.views.length})</summary>
+        {!feed && (
+          <button className="button" disabled={busy} onClick={() => save(false)}>
+            Save selected view without a feed
           </button>
-          {s.feed && (
-            <small>
-              <Rss size={12} /> Feed active
-            </small>
-          )}
-          {confirm && "id" in confirm && confirm.id === s.id ? (
-            <div className="cal-actions">
-              <p>
-                {confirm.action === "delete"
-                  ? "Delete the view and stop any feed?"
-                  : confirm.action === "revoke"
-                  ? "Stop this feed?"
-                  : "Replace the subscription link?"}{" "}
-                The old URL will stop working.
-              </p>
-              <button className="button" onClick={() => setConfirm(undefined)}>
-                Keep
-              </button>
-              <button className="button primary" onClick={() => act(confirm)}>
-                Confirm
-              </button>
-            </div>
-          ) : (
-            <div className="cal-actions">
-              {control(
-                s,
-                "issue",
-                s.feed ? <RefreshCw size={14} /> : <Rss size={14} />,
-                s.feed ? "Replace link" : "Subscribe"
-              )}
-              {s.feed && control(s, "revoke", <ShieldOff size={14} />, "Revoke")}
-              {control(s, "delete", <Trash2 size={14} />, "Delete")}
-            </div>
-          )}
-        </div>
-      ))}
+        )}
+        {!personal.views.length && <p className="muted">No saved views yet.</p>}
+        {personal.views.map((s) => (
+          <div className="cal-saved" key={s.id}>
+            <button className="cal-text" onClick={() => open(s)}>
+              {s.name}
+            </button>
+            {s.feed && (
+              <small>
+                <Rss size={12} /> Feed active
+              </small>
+            )}
+            {confirm && "id" in confirm && confirm.id === s.id ? (
+              <div className="cal-actions">
+                <p>
+                  {confirm.action === "delete"
+                    ? "Delete the view and stop any feed?"
+                    : confirm.action === "revoke"
+                    ? "Stop this feed?"
+                    : "Replace the subscription link?"}{" "}
+                  The old URL will stop working.
+                </p>
+                <button className="button" onClick={() => setConfirm(undefined)}>
+                  Keep
+                </button>
+                <button className="button primary" onClick={() => act(confirm)}>
+                  Confirm
+                </button>
+              </div>
+            ) : (
+              <div className="cal-actions">
+                {control(
+                  s,
+                  "issue",
+                  s.feed ? <RefreshCw size={14} /> : <Rss size={14} />,
+                  s.feed ? "Replace link" : "Create feed link"
+                )}
+                {s.feed && control(s, "revoke", <ShieldOff size={14} />, "Revoke")}
+                {control(s, "delete", <Trash2 size={14} />, "Delete")}
+              </div>
+            )}
+          </div>
+        ))}
+      </details>
     </Panel>
   );
 }
