@@ -1,0 +1,46 @@
+{
+  "change": {
+    "versions": ["2", "1", "1"],
+    "actor": "Practitioner/drew",
+    "device": null,
+    "transition": "resolve-change",
+    "from": "triaged",
+    "to": "resolved-change-required",
+    "resolution": "persuasive",
+    "tally": [7, 1, 0],
+    "taskStatus": "in-progress"
+  },
+  "competing": {
+    "versions": ["2", "1", "1"],
+    "actor": "Practitioner/sam",
+    "device": null,
+    "transition": "resolve-no-change",
+    "from": "triaged",
+    "to": "resolved-no-change",
+    "resolution": "not-persuasive",
+    "tally": [6, 2, 0],
+    "taskStatus": "cancelled"
+  },
+  "reopen": {
+    "versions": ["3", "1", "1"],
+    "actor": "Practitioner/sam",
+    "device": null,
+    "transition": "reopen",
+    "from": "resolved-change-required",
+    "to": "triaged",
+    "resolution": null,
+    "tally": [8, 0, 1],
+    "taskStatus": "accepted"
+  },
+  "revote": {
+    "versions": ["4", "1", "1"],
+    "actor": "Practitioner/drew",
+    "device": "Device/scribe",
+    "transition": "resolve-no-change",
+    "from": "triaged",
+    "to": "resolved-no-change",
+    "resolution": "not-persuasive",
+    "tally": [8, 1, 0],
+    "taskStatus": "cancelled"
+  }
+}
