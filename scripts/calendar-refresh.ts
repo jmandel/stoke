@@ -18,7 +18,8 @@ type Row = {
 export function verifyProof(
   rows: Row[],
   ids: number[],
-  proof?: { idHash: string; sha256: string }
+  proof?: { idHash: string; sha256: string; seriesHash?: string },
+  runs: unknown[] = []
 ) {
   const selected = new Set(ids);
   const tuples = rows
@@ -38,7 +39,9 @@ export function verifyProof(
     !ids.length ||
     tuples.length !== ids.length ||
     hash(ids) !== proof.idHash ||
-    hash(tuples) !== proof.sha256
+    hash(tuples) !== proof.sha256 ||
+    ((runs.length > 0 || proof.seriesHash !== undefined) &&
+      hash(runs) !== proof.seriesHash)
   )
     throw Error(
       "Missing or stale public calendar proof. Run calls:refresh before importing."

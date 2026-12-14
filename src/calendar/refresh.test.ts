@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { reconcile, verifyProof } from "../../scripts/calendar-refresh";
-import { appointment } from "../../scripts/import-calls";
+import { fromAppointment } from "./model";
+import { appointment, prepare } from "../../scripts/import-calls";
 import { catalog } from "./store";
 const owner = { id: "1", name: "Example", lists: ["Planning"] };
 const row = {
@@ -32,6 +33,9 @@ test("proof rejects changed ids, changed data and stale collection", () => {
     createHash("sha256").update(JSON.stringify(v)).digest("hex");
   const proof = { idHash: sha([7]), sha256: sha([Object.values(row)]) };
   verifyProof([row], [7], proof);
+  expect(() =>
+    verifyProof([row], [7], { ...proof, seriesHash: sha([]) }, [{ ids: [7] }])
+  ).toThrow("stale");
   expect(() => verifyProof([row], [8], proof)).toThrow("stale");
   expect(() => verifyProof([{ ...row, title: "Changed" }], [7], proof)).toThrow(
     "stale"
@@ -101,4 +105,36 @@ test("fresh import leaves other appointments alone", async () => {
   expect(p.catalogChanged).toBe(true);
   expect(p.pending).toEqual([entry]);
   expect(p.stats.added).toBe(1);
+});
+test("verified sequences bind the rule to a stable source ID, never array order", async () => {
+  const second = { ...row, id: 3, start_et: "2026-04-14T10:00" };
+  const load = (ids: number[]) =>
+    prepare([second, row], new Set([3, 7]), new Map(), new Map(), {}, [
+      { ids, frequency: "weekly", until: "2026-04-14" },
+    ]);
+  const result = load([7, 3]);
+  const [later, first] = result.resources.map((r) => fromAppointment(r, ""));
+  expect(first).toMatchObject({
+    series: entry.id,
+    recurrenceId: 1,
+    rule: { frequency: "weekly", until: "2026-04-14" },
+  });
+  expect(later).toMatchObject({
+    series: entry.id,
+    id: "hl7-call-3",
+    recurrenceId: 2,
+  });
+  expect(() => load([7, 7])).toThrow("ambiguous");
+  expect(() => load([3, 5])).toThrow("Unverified");
+  const plan = await reconcile(
+    result.resources,
+    hosts,
+    [oldSeed],
+    oldHosts,
+    never
+  );
+  expect(plan.stats.updated).toBe(1);
+  expect(plan.versions.get(entry.id)).toBe("1");
+  expect(plan.stats.added).toBe(1);
+  expect(plan.resetRequired).toBe(false);
 });

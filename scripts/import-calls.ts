@@ -8,7 +8,7 @@ import { scanPages } from "../src/scan";
 import { toAppointment, zone } from "../src/calendar/model";
 import { reconcile, stamp, verifyProof } from "./calendar-refresh";
 import { catalog } from "../src/calendar/store";
-import type { Owner } from "../src/calendar/types";
+import type { Owner, Call, Rule } from "../src/calendar/types";
 
 const local = new Intl.DateTimeFormat("sv-SE", {
   timeZone: zone,
@@ -61,7 +61,9 @@ function safe(label: string) {
     ? undefined
     : s || undefined;
 }
-export function appointment(row: Row, owner: Owner) {
+type Run = { ids: number[]; frequency: Rule["frequency"]; until: string };
+type Slot = Pick<Call, "series" | "rule" | "recurrenceId">;
+export function appointment(row: Row, owner: Owner, slot?: Slot) {
   if (
     !Number.isInteger(row.minutes) ||
     !Number.isSafeInteger(row.id) ||
@@ -71,6 +73,7 @@ export function appointment(row: Row, owner: Owner) {
   const list = safe(row.listserv);
   const r = toAppointment(
     {
+      ...slot,
       id: "hl7-call-" + row.id,
       version: "",
       owner: owner.id,
@@ -101,8 +104,25 @@ export function prepare(
   ids: Set<number>,
   map: Map<number, { space: string | null }>,
   spaces: Map<string, string>,
-  wgm: Record<string, string>
+  wgm: Record<string, string>,
+  runs: Run[] = []
 ) {
+  const slots = new Map<number, Slot>();
+  for (const run of runs) {
+    if (run.ids.length < 2) throw Error("Invalid public recurrence");
+    run.ids.forEach((id, index) => {
+      if (!ids.has(id) || slots.has(id))
+        throw Error("Unverified or ambiguous series member");
+      slots.set(id, {
+        series: "hl7-call-" + run.ids[0],
+        recurrenceId: index + 1,
+        rule:
+          index === 0
+            ? { frequency: run.frequency, until: run.until }
+            : undefined,
+      });
+    });
+  }
   const hosts = new Map<string, Owner>();
   const resources: any[] = [];
   let invalidDuration = 0;
@@ -125,7 +145,7 @@ export function prepare(
     const list = safe(row.listserv);
     if (list && !owner.lists!.includes(list)) owner.lists!.push(list);
     if (row.minutes <= 0) invalidDuration++;
-    resources.push(appointment(row, owner));
+    resources.push(appointment(row, owner, slots.get(row.id)));
   }
   const info = catalog([...hosts.values()], boundaries(wgm));
   return {
@@ -135,6 +155,8 @@ export function prepare(
       owners: hosts.size,
       spaceHosts: [...hosts.values()].filter((o) => o.space).length,
       appointments: resources.length,
+      series: runs.length,
+      seriesDates: slots.size,
       omitted: rows.length - resources.length,
       invalidDuration,
       cancelled: resources.filter((r) => r.status === "cancelled").length,
@@ -197,12 +219,21 @@ async function main() {
       "SELECT data FROM raw_items WHERE kind='call-public-proof' AND id='current'"
     )
     .get() as { data: Uint8Array } | null;
+  const groups = db
+    .query(
+      "SELECT data FROM raw_items WHERE kind='call-public-series' AND id='current'"
+    )
+    .get() as { data: Uint8Array } | null;
   db.close();
+  const runs: Run[] = groups
+    ? JSON.parse(Buffer.from(Bun.zstdDecompressSync(groups.data)).toString())
+    : [];
   verifyProof(
     rows,
     ids,
     marker &&
-      JSON.parse(Buffer.from(Bun.zstdDecompressSync(marker.data)).toString())
+      JSON.parse(Buffer.from(Bun.zstdDecompressSync(marker.data)).toString()),
+    runs
   );
   const wgm = dateData
     ? JSON.parse(Buffer.from(Bun.zstdDecompressSync(dateData.data)).toString())
@@ -224,7 +255,8 @@ async function main() {
     new Set<number>(ids),
     owners,
     spaces,
-    wgm
+    wgm,
+    runs
   );
   if (!resources.length) throw Error("No matching public records");
   console.log(stats);
@@ -247,7 +279,9 @@ async function main() {
     return;
   }
   if (args.includes("--dry-run")) return;
-  const { pending, versions } = plan;
+  const { versions } = plan;
+  const origins = new Set(runs.map((r) => "hl7-call-" + r.ids[0]));
+  const pending = plan.pending.filter((r) => !origins.has(r.id));
   const send = async (batch: any[]) => {
     const body = {
       resourceType: "Bundle",
@@ -285,6 +319,10 @@ async function main() {
       throw Error("Incomplete import at " + batch[0].id);
   };
   if (plan.catalogChanged) await send([info]);
+  // HAPI validates child references at transaction time, including a fresh seed.
+  const first = plan.pending.filter((r) => origins.has(r.id));
+  for (let i = 0; i < first.length; i += 100)
+    await send(first.slice(i, i + 100));
   let cursor = 0,
     done = 0;
   async function worker() {
