@@ -74,7 +74,10 @@ export async function* fullTextPages(path:string,get:Get) {
     yield {matches,included,more:!!next};
     if(!next)break;
     const query=new URL(next,"http://localhost/fhir/").search;
-    if(!new URLSearchParams(query).get("_getpages")||!matches.length)throw Error("Invalid full-text paging link");
-    path=query;
+    const controls=new URLSearchParams(query);
+    if(!matches.length)throw Error("Invalid full-text paging link");
+    if(controls.get("_getpages"))path=query;
+    else if(controls.size===1&&controls.get("_cursor"))path=type+query;
+    else throw Error("Invalid full-text paging link");
   }
 }

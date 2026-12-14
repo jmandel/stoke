@@ -331,3 +331,66 @@ describe.skipIf(!url)("Narrative search", () => {
     }
   });
 });
+
+import { fullTextPages } from "../scan";
+describe.skipIf(!url)("Cursor repeatability", () => {
+  test("versions of included resources are pinned across a concurrent edit", async () => {
+    const { db } = await fresh();
+    try {
+      const engine = new Engine(db, "http://localhost/fhir");
+      const access = { actor: "reader", epoch: "1", scopes: ["public"] };
+      const owner = {
+        resourceType: "Practitioner",
+        id: "s",
+        name: [{ family: "Jones" }],
+      };
+      await seed(
+        db,
+        [
+          owner,
+          ...["a", "b"].map((id) => ({
+            resourceType: "Task",
+            id,
+            status: "requested",
+            intent: "order",
+            owner: { reference: "Practitioner/s" },
+            text: {
+              status: "generated",
+              div: '<div xmlns="http://www.w3.org/1999/xhtml">review</div>',
+            },
+          })),
+        ].map((resource) => ({ resource, scope: "public" }))
+      );
+      const scan = fullTextPages(
+        "Task?_text=review&_count=1&_include=Task:owner",
+        (path) => engine.search(access, path)
+      );
+      expect((await scan.next()).value?.included[0].name[0].family).toBe(
+        "Jones"
+      );
+      await transaction(
+        db,
+        { scope: "public", actor: "editor" },
+        {
+          resourceType: "Bundle",
+          type: "transaction",
+          entry: [
+            {
+              resource: { ...owner, name: [{ family: "New" }] },
+              request: { method: "PUT", url: "Practitioner/s" },
+            },
+          ],
+        }
+      );
+      expect((await scan.next()).value?.included[0].name[0].family).toBe(
+        "Jones"
+      );
+      expect((await scan.next()).done).toBe(true);
+      expect((await engine.read(access, "Practitioner/s")).name[0].family).toBe(
+        "New"
+      );
+    } finally {
+      await db.close();
+    }
+  });
+});

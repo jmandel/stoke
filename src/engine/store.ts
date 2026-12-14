@@ -18,6 +18,7 @@ type Snapshot = {
   includes: string[];
   count: number;
   expires: number;
+  included: Map<string, number>;
   elements?: string[];
 };
 export async function initialize(db: SQL) {
@@ -42,7 +43,11 @@ export class Engine {
   private next(snapshot: Snapshot, offset: number) {
     for (const [k, v] of this.cursors)
       if (v.snapshot.expires <= Date.now()) this.cursors.delete(k);
-    if (this.cursors.size >= 2048)
+    const live = new Set(Array.from(this.cursors.values(), (c) => c.snapshot));
+    live.add(snapshot);
+    let slots = 0;
+    for (const s of live) slots += s.hits.length + s.included.size;
+    if (slots > 500000 || this.cursors.size >= 2048)
       throw new SearchError("Cursor capacity reached", 503);
     const id = randomUUID();
     this.cursors.set(id, { snapshot, offset });
@@ -135,7 +140,24 @@ export class Engine {
         const hits: Hit[] = await tx.unsafe(query.sql, query.values);
         if (hits.length > 100000)
           throw new SearchError("Search exceeds snapshot budget", 422);
+        const included = new Map<string, number>();
+        if (query.includes.length && query.count && hits.length) {
+          const targets =
+            await tx`select distinct r.key, r.current_version from resource r
+             join term t on t.value=r.key where not r.deleted
+             and t.code in (select jsonb_array_elements_text(${JSON.stringify(
+               query.includes
+             )}::text::jsonb))
+             and t.key in (select jsonb_array_elements_text(${JSON.stringify(
+               hits.map((h) => h.key)
+             )}::text::jsonb))
+             limit 100001`;
+          if (targets.length > 100000)
+            throw new SearchError("Too many included resources", 422);
+          for (const t of targets) included.set(t.key, t.current_version);
+        }
         snapshot = {
+          included,
           hits,
           kind,
           auth,
@@ -171,11 +193,16 @@ export class Engine {
             if (includes.includes(t.code) && !byKey.has(t.value))
               refs.add(t.value);
         if (refs.size) {
+          const keys = [...refs]
+            .filter((key) => snapshot.included.has(key))
+            .map((key, i) => ({ key, version: snapshot.included.get(key), i }));
           const included =
-            await tx`select v.key,v.body from jsonb_array_elements_text(${JSON.stringify(
-              [...refs]
-            )}::text::jsonb) with ordinality p(ref,n)
-       join resource r on r.key=p.ref join revision v on r.key=v.key and r.current_version=v.version where not r.deleted order by p.n`;
+            await tx`select v.key,v.body from jsonb_to_recordset(${JSON.stringify(
+              keys
+            )}::text::jsonb) p(key text,version integer,i integer)
+          join revision v using(key,version) order by p.i`;
+          if (included.length !== keys.length)
+            throw new SearchError("Search expired", 410);
           for (const r of included)
             entry.push({
               fullUrl: this.base + "/" + r.key,
