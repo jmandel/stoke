@@ -1,46 +1,60 @@
-import { parametersFor } from "./metadata";
-import r4 from "./wire/r4.json";
+import {
+  childNote,
+  controls,
+  facetNotes,
+  interactions,
+  limitations,
+  readerNotes,
+  release,
+  resources,
+  systemInteractions,
+  unionOperation,
+} from "./conformance/inventory";
 
-// Advertise only the reader. Writes are an embedded, explicitly trusted
-// service. The public HTTP façade describes its own operations separately.
-export function capability() {
+type Operation = { name: string; definition: string; documentation?: string };
+
+// Only the authenticated host can add its own Task operations. Never copy
+// the proxy's entire operation catalog onto the embedded reader.
+export function capability(extraTaskOperations: Operation[] = []) {
+  const shared = controls
+    .filter((c) => c.name !== "_facet")
+    .map((c) => c.name + " — " + c.documentation);
   return {
     resourceType: "CapabilityStatement",
     status: "draft",
     date: "2026-12-14",
     kind: "instance",
-    fhirVersion: "4.0.1",
+    fhirVersion: release,
     format: ["json"],
     software: { name: "Stoke FHIR engine" },
     implementation: { description: "Isolated Stoke reader" },
     rest: [
       {
         mode: "server",
-        interaction: [{ code: "history-system" }],
-        resource: r4.resources.map((type) => {
-          const params = parametersFor(type);
-          const refs = params
-            .filter((p) => p.type === "reference")
-            .map((p) => type + ":" + p.code);
-          return {
-            type,
-            interaction: [
-              "read",
-              "vread",
-              "history-instance",
-              "history-type",
-              "search-type",
-            ].map((code) => ({ code })),
-            versioning: "versioned",
-            readHistory: true,
-            ...(refs.length ? { searchInclude: refs } : {}),
-            searchParam: params.map((p) => ({
-              name: p.code,
-              definition: p.url,
-              type: p.type,
-            })),
-          };
-        }),
+        documentation: [...readerNotes, ...shared, ...limitations].join("\n\n"),
+        interaction: systemInteractions.map((code) => ({ code })),
+        resource: resources.map(({ type, searches, includes }) => ({
+          type,
+          interaction: interactions.map((code) => ({ code })),
+          versioning: "versioned",
+          readHistory: true,
+          ...(includes.length ? { searchInclude: [...includes] } : {}),
+          searchParam: searches.map((p) => ({ ...p })),
+          ...(type === "Task"
+            ? {
+                documentation: [childNote, ...facetNotes].join("\n\n"),
+                operation: [
+                  ...extraTaskOperations,
+                  {
+                    name: unionOperation.code,
+                    definition: unionOperation.url,
+                    documentation:
+                      unionOperation.description + " " + unionOperation.comment,
+                  },
+                ],
+              }
+            : {}),
+        })),
       },
     ],
   };

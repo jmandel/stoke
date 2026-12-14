@@ -17,5 +17,14 @@ export ENGINE_TEST_DB="postgres://postgres:$POSTGRES_PASSWORD@$(docker port "$id
 unset POSTGRES_PASSWORD
 if [[ "${1:-}" == --workspace ]]; then shift; bun scripts/engine-workspace.ts "$@"; exit; fi
 if [[ "${1:-}" == --bench ]]; then export ENGINE_HISTORY_SCALE=1; fi
+if [[ "${1:-}" == --focus ]]; then
+  shift
+  (( $# )) || { echo "Specify at least one engine test file" >&2; exit 2; }
+  for file in "$@"; do
+    [[ "$file" == src/engine/*.test.ts && -f "$file" && "$file" != *..* ]] || { echo "Invalid engine test path: $file" >&2; exit 2; }
+  done
+  bun test "$@"
+  exit
+fi
 bun test src/engine
 if [[ "${1:-}" == --bench ]]; then bun scripts/engine-bench.ts; fi
