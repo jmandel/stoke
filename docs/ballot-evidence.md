@@ -1,5 +1,7 @@
 # What Stoke can recover about HL7 ballots
 
+See [Ballot Desktop field study and proposal](ballot-desktop.md) for enrollment, voting and reconciliation beyond the Jira import.
+
 Stoke reads the Jira projects for definitions, submissions, votes and feedback. A work group disposition, a member’s ballot vote and the result of a round are three separate facts. The role of the voter and the time at which a ballot action was legal require registration and policy data.
 
 ## Read the records
