@@ -9,7 +9,8 @@ import { capability } from "./capability";
 import { insertTerms, projectRevision } from "./commit";
 import { parseResource, serializeResource } from "./wire";
 import type { SQL, TransactionSQL } from "bun";
-import { createHash, randomUUID } from "node:crypto";
+import { Cursors } from "./search/cursors";
+import { createHash } from "node:crypto";
 import { extract } from "./metadata";
 import { installGenerations, requireGeneration } from "./generations";
 import { plan, SearchError } from "./query";
@@ -26,7 +27,6 @@ type HistoryPosition = {
   total: number;
   visibility: string;
   since: string | null;
-  after?: { at: string; key: string; version: number };
 };
 type Snapshot = {
   history?: HistoryPosition;
@@ -35,7 +35,6 @@ type Snapshot = {
   kind: string;
   includes: string[];
   count: number;
-  expires: number;
   included: Map<string, number>;
   edges?: { sources: Map<string, string[]>; count: number };
   elements?: string[];
@@ -99,7 +98,15 @@ export async function seed(
   });
 }
 export class Engine {
-  private cursors = new Map<string, { snapshot: Snapshot; offset: number }>();
+  private cursors = new Cursors<Snapshot>(
+    (s) =>
+      (s.hits instanceof PackedHits
+        ? Math.ceil(s.hits.bytes / 128)
+        : s.hits.length) +
+      s.included.size +
+      (s.edges?.count ?? 0) +
+      (s.facets?.length ?? 0)
+  );
   constructor(
     private db: SQL,
     readonly base: string,
@@ -119,25 +126,18 @@ export class Engine {
       if (entry.resource?.resourceType === "Binary")
         entry.resource = await this.hydrate(entry.resource);
   }
-  private next(snapshot: Snapshot, offset: number) {
-    for (const [k, v] of this.cursors)
-      if (v.snapshot.expires <= Date.now()) this.cursors.delete(k);
-    const live = new Set(Array.from(this.cursors.values(), (c) => c.snapshot));
-    live.add(snapshot);
-    let slots = 0;
-    for (const s of live)
-      slots +=
-        (s.hits instanceof PackedHits
-          ? Math.ceil(s.hits.bytes / 128)
-          : s.hits.length) +
-        s.included.size +
-        (s.edges?.count ?? 0) +
-        (s.facets?.length ?? 0);
-    if (slots > 500000 || this.cursors.size >= 2048)
-      throw new SearchError("Cursor capacity reached", 503);
-    const id = randomUUID();
-    this.cursors.set(id, { snapshot, offset });
-    return this.base + "/" + snapshot.kind + "?_cursor=" + id;
+  private next(
+    snapshot: Snapshot,
+    offset: number,
+    after?: { at: string; key: string; version: number }
+  ) {
+    return (
+      this.base +
+      "/" +
+      snapshot.kind +
+      "?_cursor=" +
+      this.cursors.issue(snapshot, { offset, after })
+    );
   }
   private scoped<T>(
     source: AccessSource,
@@ -160,19 +160,6 @@ export class Engine {
       .update(JSON.stringify([stamp, access]))
       .digest("hex");
   }
-  private resume(params: URLSearchParams, kind: string, auth: string) {
-    if (!params.has("_cursor")) return;
-    const page = this.cursors.get(params.get("_cursor")!);
-    if (
-      !page ||
-      params.size !== 1 ||
-      page.snapshot.kind !== kind ||
-      page.snapshot.auth !== auth ||
-      page.snapshot.expires <= Date.now()
-    )
-      throw new SearchError("Search expired. Repeat your search.", 410);
-    return page;
-  }
   async history(access: AccessSource, path: string) {
     const url = new URL(path, this.base + "/");
     const kind = url.pathname.slice(new URL(this.base).pathname.length + 1);
@@ -185,7 +172,7 @@ export class Engine {
     const params = url.searchParams;
     const page = await this.scoped(access, async (tx, grant, stamp) => {
       const auth = this.fingerprint(grant, stamp);
-      const page = this.resume(params, kind, auth);
+      const page = this.cursors.resume(params, kind, auth);
       let snapshot = page?.snapshot;
       const offset = page?.offset ?? 0;
       if (!snapshot) {
@@ -231,14 +218,14 @@ export class Engine {
             visibility: boundary.visibility,
             since,
           },
-          expires: Date.now() + 120000,
           includes: [],
           included: new Map(),
         };
       }
       const { count, history } = snapshot;
       if (!history) throw new SearchError("History expired", 410);
-      const { total, visibility, since, after } = history;
+      const { total, visibility, since } = history;
+      const after = page?.after;
       const key = id ? type + "/" + id : null;
       const rows =
         await tx`select key,version,body,recorded,recorded::text as at from revision
@@ -261,14 +248,7 @@ export class Engine {
         // repeatable until their own deadlines.
         link.push({
           relation: "next",
-          url: this.next(
-            {
-              ...snapshot,
-              expires: Date.now() + 120000,
-              history: { ...history, after: { at, key, version } },
-            },
-            offset + count
-          ),
+          url: this.next(snapshot, offset + count, { at, key, version }),
         });
       }
       return {
@@ -326,7 +306,7 @@ export class Engine {
     const params = url.searchParams;
     const page = await this.scoped(access, async (tx, grant, stamp) => {
       const auth = this.fingerprint(grant, stamp);
-      const saved = this.resume(params, kind, auth);
+      const saved = this.cursors.resume(params, kind, auth);
       let snapshot: Snapshot;
       let offset = 0;
       if (saved) ({ snapshot, offset } = saved);
@@ -363,7 +343,6 @@ export class Engine {
             elements: query.elements,
             included: new Map(),
             includes: [],
-            expires: Date.now() + 120000,
           };
         } else {
           const hits: Hit[] = await tx.unsafe(
@@ -427,7 +406,6 @@ export class Engine {
             elements: query.elements,
             facets: counts,
             includes: query.includes,
-            expires: Date.now() + 120000,
           };
         }
       }

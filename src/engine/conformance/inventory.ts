@@ -24,7 +24,7 @@ export const readerNotes = [
   "For Binary reads, request application/fhir+json for the FHIR resource. GET and HEAD also support native downloads.",
   "Repeated filters intersect. Comma-separated alternatives within a filter form a union of up to 1,000 values. Escape commas and pipes in literal values with a backslash before URL encoding.",
   "Use one typed forward hop such as owner:Practitioner.family or one reverse hop such as _has:Communication:part-of:sender. Each reverse clause may match a different visible child.",
-  "Follow the next link unchanged. Search continuations expire after two minutes and bind the ordered versions to the caller and access revision. History continuations renew on each page. A restart or changed access may require a new query.",
+  "Follow the next link unchanged. Each search or history link lasts two minutes from issuance and binds the snapshot to the caller and access revision. Each page issues a fresh next link when more results remain. A restart or changed access may require a new query.",
 ];
 
 export const limitations = [
