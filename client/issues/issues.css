@@ -524,3 +524,15 @@
 .iq-vote-followers {padding-left:10px;border-left:2px solid var(--line);margin-left:4px}
 .iq-vote-followers summary {font-size:12px;padding:6px 4px;font-weight:500}
 .iq-ballot-owner {display:flex;gap:4px 12px;align-items:baseline;flex-wrap:wrap;padding:5px 4px 0;font-size:12px;color:var(--muted)}
+
+.iq-proposal[data-disposition]{padding:12px 14px}
+.iq-proposal[data-disposition]>h3{display:block;margin:0;font-size:12px;line-height:1.35}
+.iq-proposal[data-disposition]>h3 strong{display:block;font-size:16px;letter-spacing:-.015em;margin-top:2px}
+.iq-change{color:var(--subtle);font-size:13px;margin:2px 0 0}
+
+.iq-decision{margin:9px 0 11px;padding:7px 0;border-block:1px solid color-mix(in srgb,var(--accent) 20%,transparent);font-size:13px;line-height:1.5}
+.iq-decision dl,.iq-decision dd{margin:0}
+.iq-decision dl>div{display:grid;grid-template-columns:7.25em minmax(0,1fr);gap:6px}
+.iq-decision dt{color:var(--subtle)}
+.iq-tally{display:flex;gap:0 10px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.iq-tally>span{white-space:nowrap}

@@ -28,6 +28,13 @@ async function guide(path) {
       const url = new URL(match[0].replace(/[.,)]+$/, ""));
       if (url.origin !== origin || url.pathname.endsWith("/") || url.pathname.startsWith("/fhir") ||
           url.pathname.startsWith("/llms") || url.pathname === "/analytics/query") continue;
+      if (url.pathname.startsWith("/api/calendar")) {
+        if (url.pathname === "/api/calendar") {
+          const res=await fetch(url);
+          assert(res.ok && Array.isArray((await res.json()).calls),url.pathname);
+        } else assert(["/api/calendar/manage","/api/calendar/preferences"].includes(url.pathname),url.pathname);
+        continue;
+      }
       paths.add(url.pathname);
     }
     assert(paths.has("/agents"), "guide must link to the agent access screen");
@@ -39,12 +46,14 @@ async function guide(path) {
         else assert.match(await res.text(), /^# Analytics/);
         continue;
       }
+      console.log("Checking",path);
       await page.goto(origin + path);
       if (path === "/reference") {
         await page.getByRole("searchbox", {name:"Find definitions"}).waitFor();
         continue;
       }
-      await page.locator(".site-footer").waitFor();
+      // The issue desk and editor intentionally hide the footer.
+      await page.locator(".site-footer").waitFor({state:"attached"});
       const main = page.locator(".surface > main");
       const title = await main.locator("h1").first().innerText({timeout:10000});
       assert(title.trim() && title !== "Page unavailable", path);

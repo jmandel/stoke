@@ -1,3 +1,4 @@
+import { DispositionEvidence, dispositionKeys } from "./Disposition";
 import { votePerson } from "../../src/model";
 import { PersonLink } from "./PersonLink";
 import {feedbackPrefill} from "../../src/workflow/feedback";
@@ -477,7 +478,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
   const scope = tr.key === "PSS" && i.type === "project-scope-statement";
   const heading = dispositionHeading(tr, i);
   const proposed = heading === "Proposed disposition";
-  const fields = tr.fields.filter((f) => i.fields[f.key]?.length && !(heading && f.key === "resolutiondescription"));
+  const fields = tr.fields.filter((f) => i.fields[f.key]?.length && !(heading && dispositionKeys.has(f.key)));
   const facts = (
     <aside className="iq-facts">
       <div className="iq-line">
@@ -595,11 +596,10 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
           <h3>
             {heading} <strong>{field(i, "resolution", d)}</strong>
           </h3>
+          <DispositionEvidence issue={i} />
           {i.fields.resolutiondescription?.length ? (
             <Markdown text={i.fields.resolutiondescription.join("\n")} />
-          ) : (
-            <small>No resolution description provided.</small>
-          )}
+          ) : null}
           {proposed && !fixed && <ProposalActions issue={i} tracker={tr} space={sp} pick={pick} />}
           {proposed && !fixed && settled && <ProposalNote issue={i} tracker={tr} />}
         </section>
@@ -1571,7 +1571,7 @@ function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
     <>
       <div className={"iq-flow" + (t.key === "PSS" ? " iq-choices" : "")}>
         {t.key === "PSS" && <strong>{typeName(t, i.type)}</strong>}
-        <State i={i} />
+        <State i={i} label={dispositionHeading(t,i) ? stateName(t,i.status) : undefined} />
         {!!moves.length && <ArrowRight />}
         {!!top.length && (
           <span className="iq-primary-moves">

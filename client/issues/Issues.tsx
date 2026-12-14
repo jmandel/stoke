@@ -174,8 +174,9 @@ export function IssueRows({ query, space, columns, limit = 8, heading }: { headi
     </div>
   );
 }
-export function State({ i }: { i: Issue }) {
-  return <Status i={i} text={field(i, "status", useDirectory())} />;
+export function State({ i, label }: { i: Issue; label?: string }) {
+  const directory = useDirectory();
+  return <Status i={i} text={label ?? field(i, "status", directory)} />;
 }
 function Status({ i, text }: { i: Issue; text: string }) {
   const Mark = i.done
