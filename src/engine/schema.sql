@@ -52,3 +52,20 @@ create table outbox (
 create index narrative_terms on term using gin (to_tsvector('simple',value))
 where code in ('_text','_content');
 create index history_time on revision(recorded desc,key,version desc);
+
+-- Decisions share this guard. Changes to authority evidence and definition
+-- sets (including inserts invisible to a previous snapshot) advance it.
+-- A serializable writer waiting on a changed row must retry authorization.
+create table decision_guard (
+  singleton boolean primary key default true check (singleton),
+  generation bigint not null default 0
+);
+insert into decision_guard default values;
+create function advance_decision_guard() returns trigger language plpgsql as $$
+begin
+  update decision_guard set generation=generation+1;
+  return null;
+end $$;
+create trigger guard_evidence after insert or update on resource
+  for each row when (new.scope='authority' or new.kind in ('Group','Questionnaire','Device'))
+  execute function advance_decision_guard();

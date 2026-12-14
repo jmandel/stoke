@@ -2,6 +2,8 @@ import type { SQL, TransactionSQL } from "bun";
 import { randomUUID, createHash } from "node:crypto";
 import { indexedValues } from "./search/text";
 import { parseResource, serializeResource, validateResource } from "./wire";
+import type { BinaryFiles } from "./blobs";
+import { binaryReceipt, prepareBinaries } from "./blobs";
 import { SearchError } from "./query";
 
 export function projectRevision(r: any, version: number) {
@@ -12,17 +14,22 @@ export function projectRevision(r: any, version: number) {
   });
   const resource = parseResource(body);
   validateResource(resource);
-  const rows = indexedValues(resource).map(({ code, value, system }, ordinal) => ({
-    key,
-    ordinal,
-    code,
-    value,
-    system: system ?? null,
-  }));
+  const rows = indexedValues(resource).map(
+    ({ code, value, system }, ordinal) => ({
+      key,
+      ordinal,
+      code,
+      value,
+      system: system ?? null,
+    })
+  );
   return { revision: { key, version, body }, rows };
 }
 
-export async function insertTerms(tx: TransactionSQL, rows: ReturnType<typeof projectRevision>["rows"]) {
+export async function insertTerms(
+  tx: TransactionSQL,
+  rows: ReturnType<typeof projectRevision>["rows"]
+) {
   // Five parameters per term. Bound statement size even for repeating elements.
   for (let i = 0; i < rows.length; i += 4096)
     await tx`insert into term ${tx(rows.slice(i, i + 4096))}`;
@@ -78,6 +85,7 @@ export async function commitDecision(db: SQL, scope: string, input: Decision) {
 // Supplied by a trusted host after checking the operation and actor. A
 // transaction has a single write boundary and may refer to public resources.
 export type Writer = {
+  files?: BinaryFiles;
   scope: string;
   actor: string;
   device?: string;
@@ -205,26 +213,36 @@ async function checkReferences(
 }
 export async function transaction(db: SQL, writer: Writer, source: any) {
   const raw = serializeResource(source);
+  const staged = await prepareBinaries(raw, writer.files);
+  return executeCommand(
+    db,
+    writer,
+    "transaction",
+    raw,
+    async () => () => parseResource(staged)
+  );
+}
+
+// Run the trusted command handler again after a serialization conflict. Always
+// recheck visibility before returning a receipt. Only new work needs to pass
+// the original state's preconditions and construct another mutation Bundle.
+export async function executeCommand(
+  db: SQL,
+  writer: Writer,
+  command: string,
+  raw: string,
+  authorize: (tx: TransactionSQL) => Promise<() => any>
+) {
   const { scope, actor, device, key, dependencies } = writer;
   if (!actor || !scope) throw new SearchError("Missing write authority", 403);
-  const operation = key
-    ? hash(["transaction", scope, actor, device, key])
-    : null;
+  const operation = key ? hash([command, scope, actor, device, key]) : null;
   const digest = hash([raw]);
   // PostgreSQL serializable isolation guards conditional creation and incoming
   // reference predicates. Rebuild all local identities after a serialization retry.
   for (let attempt = 0; ; attempt++) {
     try {
       return await db.begin("isolation level serializable", async (tx) => {
-        const bundle = parseResource(raw);
-        if (
-          bundle.resourceType !== "Bundle" ||
-          bundle.type !== "transaction" ||
-          !Array.isArray(bundle.entry) ||
-          !bundle.entry.length
-        )
-          throw new SearchError("Expected a transaction Bundle");
-        const items: Mutation[] = bundle.entry.map(mutation);
+        const prepare = await authorize(tx);
         if (operation) {
           const [previous] =
             await tx`select digest,response from receipt where operation=${operation}`;
@@ -234,6 +252,15 @@ export async function transaction(db: SQL, writer: Writer, source: any) {
             return parseResource(previous.response);
           }
         }
+        const bundle = await prepare();
+        if (
+          bundle.resourceType !== "Bundle" ||
+          bundle.type !== "transaction" ||
+          !Array.isArray(bundle.entry) ||
+          !bundle.entry.length
+        )
+          throw new SearchError("Expected a transaction Bundle");
+        const items: Mutation[] = bundle.entry.map(mutation);
         if (dependencies) {
           for (const [id, v] of Object.entries(dependencies).sort()) {
             const [checked] =
@@ -305,7 +332,7 @@ export async function transaction(db: SQL, writer: Writer, source: any) {
             resource = parseResource(stored.body);
           }
           entry.push({
-            resource,
+            resource: binaryReceipt(resource),
             response: {
               status: deleted
                 ? "204 No Content"

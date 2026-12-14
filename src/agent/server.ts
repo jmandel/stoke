@@ -41,6 +41,22 @@ interface Deps {
 const LAST_USED_EVERY = 10 * 60_000;
 const CACHE_FOR = 30_000;
 
+/** Provenance agents for a write: the user as author, plus the token's Device as performer on their behalf. */
+export function provenanceAgents(who: string | undefined, method: AuthMethod | undefined, a?: Agent): any[] {
+  const author = {
+    // How the proxy knew who this is: a picked account is a claim, GitHub and tokens are verified.
+    extension: [authMethodExtension(who ? method ?? "picked" : "anonymous")],
+    type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] },
+    who: who ? { reference: `Practitioner/${who}` } : { display: "Anonymous" },
+  };
+  if (!a) return [author];
+  return [author, {
+    type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "performer", display: "Performer" }] },
+    who: { reference: `Device/${a.device}`, display: a.label },
+    onBehalfOf: { reference: `Practitioner/${a.owner}` },
+  }];
+}
+
 export function agentAuth(d: Deps) {
   const noPepper = () => d.deny(503, "Agent tokens are disabled: the server has no SESSION_SECRET", "security");
   const hash = (secret: string) => { if (!d.pepper) throw noPepper(); return createHmac("sha256", d.pepper).update(secret).digest("base64url"); };
@@ -206,22 +222,6 @@ export function agentAuth(d: Deps) {
   /** For every caller: agent-token records are never written through /fhir. */
   function guard(w: AgentWrite) {
     if (w.type === "Basic" && (isTokenBasic(w.resource) || isTokenBasic(w.current))) throw d.deny(403, "Agent tokens are managed with /auth/agent-tokens (or /agents), not written through /fhir");
-  }
-
-  /** Provenance agents for a write: the user as author, plus the token's Device as performer on their behalf. */
-  function provenanceAgents(who: string | undefined, method: AuthMethod | undefined, a?: Agent): any[] {
-    const author = {
-      // How the proxy knew who this is: a picked account is a claim, GitHub and tokens are verified.
-      extension: [authMethodExtension(who ? method ?? "picked" : "anonymous")],
-      type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] },
-      who: who ? { reference: `Practitioner/${who}` } : { display: "Anonymous" },
-    };
-    if (!a) return [author];
-    return [author, {
-      type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "performer", display: "Performer" }] },
-      who: { reference: `Device/${a.device}`, display: a.label },
-      onBehalfOf: { reference: `Practitioner/${a.owner}` },
-    }];
   }
 
   // ---------- /auth/agent-tokens ----------

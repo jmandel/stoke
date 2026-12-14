@@ -17,30 +17,38 @@ async function fresh() {
   await initialize(db);
   return { db, dsn: dsn.href };
 }
-test.skipIf(!url)("streamed imports agree across batch sizes and roll back flushed batches", async () => {
-  const a = await fresh(), b = await fresh();
-  const inputs = records.map(({ scope, resource }) => ({
-    scope,
-    resource: { ...resource, meta: { ...resource.meta, lastUpdated: "2026-01-01T00:00:00Z" } }
-  }));
-  async function* stream() {
-    yield* inputs;
+test.skipIf(!url)(
+  "streamed imports agree across batch sizes and roll back flushed batches",
+  async () => {
+    const a = await fresh(),
+      b = await fresh();
+    const inputs = records.map(({ scope, resource }) => ({
+      scope,
+      resource: {
+        ...resource,
+        meta: { ...resource.meta, lastUpdated: "2026-01-01T00:00:00Z" },
+      },
+    }));
+    async function* stream() {
+      yield* inputs;
+    }
+    try {
+      await expect(seed(a.db, [...inputs, inputs[0]], 2)).rejects.toThrow();
+      expect(await a.db`select key from resource`).toHaveLength(0);
+      await seed(a.db, stream(), 3);
+      await seed(b.db, inputs, 1);
+      const snapshot = async (db: SQL) => ({
+        resource: await db`select * from resource order by key`,
+        revision:
+          await db`select key, version, body from revision order by key`,
+        terms: await db`select * from term order by key, ordinal`,
+      });
+      expect(await snapshot(a.db)).toEqual(await snapshot(b.db));
+    } finally {
+      await Promise.all([a.db.close(), b.db.close()]);
+    }
   }
-  try {
-    await expect(seed(a.db, [...inputs, inputs[0]], 2)).rejects.toThrow();
-    expect(await a.db`select key from resource`).toHaveLength(0);
-    await seed(a.db, stream(), 3);
-    await seed(b.db, inputs, 1);
-    const snapshot = async (db: SQL) => ({
-      resource: await db`select * from resource order by key`,
-      revision: await db`select key, version, body from revision order by key`,
-      terms: await db`select * from term order by key, ordinal`,
-    });
-    expect(await snapshot(a.db)).toEqual(await snapshot(b.db));
-  } finally {
-    await Promise.all([a.db.close(), b.db.close()]);
-  }
-});
+);
 describe.skipIf(!url)("PostgreSQL isolation", () => {
   let db: SQL, engine: Engine;
   const base = "http://localhost/fhir";
@@ -84,15 +92,21 @@ describe.skipIf(!url)("PostgreSQL isolation", () => {
       let calls = 0;
       const resolve = async (tx: import("bun").TransactionSQL) => {
         calls++;
-        const [settings] = await tx`select current_setting('transaction_isolation') as isolation,
+        const [settings] =
+          await tx`select current_setting('transaction_isolation') as isolation,
           current_setting('transaction_read_only') as readonly`;
         expect(settings.isolation).toBe("repeatable read");
         expect(settings.readonly).toBe("on");
         return { actor: "viewer", scopes: ["public"], epoch };
       };
-      const first = await engine.handle(new Request(base + "/" + path + "?_count=1"), resolve);
+      const first = await engine.handle(
+        new Request(base + "/" + path + "?_count=1"),
+        resolve
+      );
       const body: any = await first.json();
-      const next = new Request(body.link.find((l: any) => l.relation === "next").url);
+      const next = new Request(
+        body.link.find((l: any) => l.relation === "next").url
+      );
       epoch = "2";
       expect((await engine.handle(next, resolve)).status).toBe(410);
       expect(calls).toBe(2);
@@ -152,6 +166,95 @@ describe.skipIf(!url)("Committed workflow decisions", () => {
     );
     return f.submissions;
   }
+  test("execute live workflow and recheck the session before receipt replay", async () => {
+    const { transition } = await import("./transition");
+    const steps = await start();
+    for (const step of [steps.change, steps.reopen, steps.revote]) {
+      const { actor, device, key, expected, bundle } = step;
+      let alive = true;
+      const auth = {
+        scope: "public",
+        practitioner: actor,
+        device,
+        authenticate: async () =>
+          alive
+            ? {
+                principal: { actor, practitioner: actor, epoch: "1" },
+                method: device ? ("token" as const) : ("picked" as const),
+                agent: device
+                  ? {
+                      device: device.split("/")[1],
+                      owner: actor.split("/")[1],
+                      token: "fixture",
+                      label: "Fixture",
+                      scope: { kind: "issue" as const, id: "feedback" },
+                    }
+                  : undefined,
+              }
+            : null,
+      };
+      const answer = bundle.entry[1].resource;
+      const request = {
+        task: "Task/feedback",
+        ifMatch: bundle.entry[0].request.ifMatch,
+        transition: expected.transition,
+        key,
+        questionnaireResponse: {
+          resourceType: "QuestionnaireResponse",
+          status: "completed",
+          questionnaire: answer.questionnaire,
+          item: answer.item,
+        },
+      };
+      const result = await transition(db, auth, request);
+      expect(result.entry[0].resource.status).toBe(expected.taskStatus);
+      expect(result.entry[2].resource.agent[0].who.reference).toBe(actor);
+      expect(result.entry[2].resource.agent[1]?.who.reference).toBe(device);
+      expect(await transition(db, auth, request)).toEqual(result);
+      alive = false;
+      await expect(transition(db, auth, request)).rejects.toMatchObject({
+        status: 401,
+      });
+    }
+    expect(await db`select * from outbox`).toHaveLength(9);
+  });
+  test("live competing workflow commands have one winner and one stale precondition", async () => {
+    const { transition } = await import("./transition");
+    const { change, competing } = await start();
+    const outcomes = await Promise.allSettled(
+      [change, competing].map(({ actor, key, bundle, expected }) => {
+        const answer = bundle.entry[1].resource;
+        return transition(
+          db,
+          {
+            scope: "public",
+            practitioner: actor,
+            authenticate: async () => ({
+              principal: { actor, practitioner: actor, epoch: "1" },
+              method: "picked",
+            }),
+          },
+          {
+            task: "Task/feedback",
+            ifMatch: 'W/"1"',
+            key,
+            transition: expected.transition,
+            questionnaireResponse: {
+              resourceType: "QuestionnaireResponse",
+              status: "completed",
+              questionnaire: answer.questionnaire,
+              item: answer.item,
+            },
+          }
+        );
+      })
+    );
+    expect(outcomes.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.find((x) => x.status === "rejected")?.reason.status).toBe(
+      412
+    );
+    expect(await db`select * from outbox`).toHaveLength(3);
+  });
   test("a malformed final write rolls back versions, terms, receipt and pending deliveries", async () => {
     const { change } = await start();
     const broken = structuredClone(change);

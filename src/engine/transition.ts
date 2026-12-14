@@ -1,0 +1,190 @@
+// Trusted host boundary for the existing Stoke workflow. No caller-supplied
+// Task, Provenance, import mode, clock or authorization facts.
+import type { SQL, TransactionSQL } from "bun";
+import { workflowServer } from "../workflow/server";
+import type { Agent } from "../agent/server";
+import { provenanceAgents } from "../agent/server";
+import { setVia } from "../agent/model";
+import { executeCommand } from "./commit";
+import type { Principal } from "./access";
+import { resolveAccess } from "./access";
+import { SearchError } from "./query";
+import { parseResource, serializeResource } from "./wire";
+
+type Session = {
+  principal: Principal;
+  method: "picked" | "github" | "token";
+  agent?: Agent;
+};
+type Decision = {
+  task: string;
+  ifMatch: string;
+  transition: string;
+  questionnaireResponse: any;
+  key: string;
+};
+type Authority = {
+  scope: string;
+  practitioner: string;
+  device?: string;
+  // Re-read a trusted credential on every retry, including receipt replay.
+  authenticate(tx: TransactionSQL): Promise<Session | null>;
+};
+
+export async function transition(db: SQL, auth: Authority, input: Decision) {
+  const { task, ifMatch, transition, key } = input;
+  if (
+    !/^Task\/[a-zA-Z0-9.-]{1,64}$/.test(task) ||
+    !/^W\/"[1-9]\d*"$/.test(ifMatch) ||
+    !key ||
+    !transition ||
+    input.questionnaireResponse?.resourceType !== "QuestionnaireResponse"
+  )
+    throw new SearchError(
+      "Expected a versioned Task, transition, response and operation key"
+    );
+  const raw = serializeResource(input.questionnaireResponse);
+  const { scope, practitioner: actor, device } = auth;
+  if (scope === "authority") throw new SearchError("Unavailable", 404);
+  return executeCommand(
+    db,
+    { scope, actor, device, key },
+    "transition",
+    JSON.stringify([task, ifMatch, transition, raw]),
+    async (tx) => {
+      await tx`select generation from decision_guard for share`;
+      const session = await auth.authenticate(tx);
+      if (
+        !session ||
+        session.principal.practitioner !== actor ||
+        !/^Practitioner\/[a-zA-Z0-9.-]{1,64}$/.test(actor)
+      )
+        throw new SearchError("Session unavailable", 401);
+      const { principal, method, agent } = session;
+      const who = actor.split("/")[1];
+      if (
+        agent
+          ? method !== "token" ||
+            "Device/" + agent.device !== device ||
+            agent.owner !== who ||
+            agent.scope.kind !== "issue" ||
+            "Task/" + agent.scope.id !== task
+          : !!device || !["picked", "github"].includes(method)
+      )
+        throw new SearchError("Unsupported grant", 403);
+      if (
+        principal.delegation &&
+        (principal.delegation.scope !== scope ||
+          (principal.delegation.issue !== undefined &&
+            principal.delegation.issue !== task))
+      )
+        throw new SearchError("Outside delegated scope", 403);
+      const access = await resolveAccess(tx, principal);
+      if (
+        !access.scopes.includes(scope) ||
+        (scope !== "public" && access.only && !access.only.includes(task))
+      )
+        throw new SearchError("Unavailable", 404);
+
+      // Internal reads are confined to the target's scope and shared facts.
+      // The workflow can only look up a form by its canonical URL.
+      const read = async (path: string): Promise<any> => {
+        if (path.startsWith("Questionnaire?url=")) {
+          const url = new URLSearchParams(path.split("?")[1]).get("url");
+          const forms =
+            await tx`select v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
+            where r.kind='Questionnaire' and r.scope in ('public',${scope}) and not r.deleted
+            and v.body::jsonb->>'url'=${url} order by r.key for share of r`;
+          return {
+            entry: forms.map((f: any) => ({ resource: parseResource(f.body) })),
+          };
+        }
+        if (
+          !/^(Task|Basic|Group|Practitioner|Device)\/[a-zA-Z0-9.-]{1,64}$/.test(
+            path
+          )
+        )
+          throw new SearchError("Unsupported workflow dependency", 422);
+        const [row] =
+          await tx`select r.scope,v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
+        where r.key=${path} and r.scope in ('public',${scope}) and not r.deleted for share of r`;
+        if (!row || (path === task && row.scope !== scope)) return;
+        return parseResource(row.body);
+      };
+      // Reserve the write lock directly. Two voters upgrading shared locks
+      // would otherwise wait on PostgreSQL's deadlock detector.
+      await tx`select key from resource where key=${task} and scope=${scope} for update`;
+      const current = await read(task);
+      if (!current) throw new SearchError("Unavailable", 404);
+      if (
+        !(await read(actor)) ||
+        (device && (await read(device))?.status !== "active")
+      )
+        throw new SearchError("Identity unavailable", 403);
+      return async () => {
+        if (ifMatch !== 'W/"' + current.meta.versionId + '"')
+          throw new SearchError("Stale decision", 412);
+        const [{ now }] = await tx`select clock_timestamp() as now`;
+        const time = now.toISOString();
+        const wf = workflowServer({
+          read,
+          readCached: read,
+          practitionerName: async (id) =>
+            (await read("Practitioner/" + id))?.name?.[0]?.text ?? id,
+          deny: (status, msg) => new SearchError(msg, status),
+          send: async () => {
+            throw Error("Unexpected nested write");
+          },
+        });
+        let bundle: any;
+        const response = await wf.transition(
+          task.split("/")[1],
+          { transition, questionnaireResponse: parseResource(raw) },
+          { practitioner: who, method, agent, time },
+          ifMatch,
+          async ([update, record]) => {
+            const fullUrl = record.fullUrl;
+            const proof = {
+              resourceType: "Provenance",
+              recorded: time,
+              activity: {
+                coding: [update.transition.coding],
+                text: update.transition.text,
+              },
+              agent: provenanceAgents(who, method, agent),
+              target: [{ reference: task }, { reference: fullUrl }],
+              entity: [{ role: "source", what: { reference: fullUrl } }],
+            };
+            bundle = {
+              resourceType: "Bundle",
+              type: "transaction",
+              entry: [
+                {
+                  request: { method: "PUT", url: task, ifMatch },
+                  resource: setVia(update.resource, agent),
+                },
+                {
+                  fullUrl,
+                  request: { method: "POST", url: "QuestionnaireResponse" },
+                  resource: setVia(record.resource, agent),
+                },
+                {
+                  fullUrl: "urn:uuid:" + crypto.randomUUID(),
+                  request: { method: "POST", url: "Provenance" },
+                  resource: proof,
+                },
+              ],
+            };
+            return new Response(null, { status: 204 });
+          }
+        );
+        if (!response.ok || !bundle)
+          throw new SearchError(
+            "Workflow rejected the response",
+            response.ok ? 422 : response.status
+          );
+        return bundle;
+      };
+    }
+  );
+}
