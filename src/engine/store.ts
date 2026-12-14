@@ -1,3 +1,5 @@
+import type { Facet } from "./workbench";
+import { workbenchPlan, orderUnion, facets } from "./workbench";
 import type { BinaryFiles } from "./blobs";
 import { pointer } from "./blobs/pointer";
 import { nativeResponse } from "./blobs/delivery";
@@ -27,6 +29,7 @@ type Snapshot = {
   expires: number;
   included: Map<string, number>;
   elements?: string[];
+  facets?: Facet[];
 };
 export async function initialize(db: SQL) {
   await db
@@ -107,7 +110,8 @@ export class Engine {
     const live = new Set(Array.from(this.cursors.values(), (c) => c.snapshot));
     live.add(snapshot);
     let slots = 0;
-    for (const s of live) slots += s.hits.length + s.included.size;
+    for (const s of live)
+      slots += s.hits.length + s.included.size + (s.facets?.length ?? 0);
     if (slots > 500000 || this.cursors.size >= 2048)
       throw new SearchError("Cursor capacity reached", 503);
     const id = randomUUID();
@@ -267,7 +271,10 @@ export class Engine {
   }
   async search(access: AccessSource, path: string) {
     const url = new URL(path, this.base + "/"),
-      kind = url.pathname.split("/").at(-1)!;
+      kind =
+        url.pathname === new URL(this.base).pathname + "/Task/$or"
+          ? "Task/$or"
+          : url.pathname.split("/").at(-1)!;
     const params = url.searchParams;
     const page = await this.scoped(access, async (tx, grant) => {
       const auth = this.fingerprint(grant);
@@ -276,14 +283,19 @@ export class Engine {
       let offset = 0;
       if (saved) ({ snapshot, offset } = saved);
       else {
-        const query: ReturnType<typeof plan> & {
-          offset?: number;
-          elements?: string[];
-        } = plan(kind, params);
-        offset = query.offset ?? 0;
+        const work =
+          kind === "Task/$or" || (kind === "Task" && params.has("_facet"))
+            ? workbenchPlan(params, kind === "Task/$or")
+            : undefined;
+        const query = work?.query ?? plan(kind, params);
+        offset = query.offset;
         const hits: Hit[] = await tx.unsafe(query.sql, query.values);
         if (hits.length > 100000)
           throw new SearchError("Search exceeds snapshot budget", 422);
+        if (work?.sort && query.count) await orderUnion(tx, hits, work.sort);
+        const counts = work?.fields.length
+          ? await facets(tx, hits, work.fields)
+          : undefined;
         const included = new Map<string, number>();
         if (query.includes.length && query.count && hits.length) {
           const targets =
@@ -307,6 +319,7 @@ export class Engine {
           auth,
           count: query.count,
           elements: query.elements,
+          facets: counts,
           includes: query.includes,
           expires: Date.now() + 120000,
         };
@@ -386,6 +399,9 @@ export class Engine {
       return {
         resourceType: "Bundle",
         type: "searchset",
+        ...(snapshot.facets?.length
+          ? { extension: structuredClone(snapshot.facets) }
+          : {}),
         total: hits.length,
         link,
         entry,
@@ -426,14 +442,15 @@ export class Engine {
       )
         throw new SearchError("Unsupported method", 405);
       const history = path === "_history" || path.endsWith("/_history");
-      if (!history && path.includes("/") && url.search)
+      const union = path === "Task/$or";
+      if (!history && !union && path.includes("/") && url.search)
         throw new SearchError("Unsupported read parameters");
       const body =
         path === "metadata"
           ? capability()
           : history
           ? await this.history(access, url.href)
-          : path.includes("/")
+          : !union && path.includes("/")
           ? await this.read(access, path)
           : await this.search(access, url.href);
       if (body.resourceType === "Binary") {

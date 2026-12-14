@@ -223,7 +223,11 @@ const controls = new Set([
   "_summary",
 ]);
 
-export function plan(kind: string, params: URLSearchParams) {
+export function plan(
+  kind: string,
+  params: URLSearchParams,
+  branches?: URLSearchParams[]
+) {
   if (!kinds.has(kind)) throw new SearchError("Unsupported resource type");
   const parameters = parametersFor(kind);
   const values: string[] = [];
@@ -307,6 +311,27 @@ export function plan(kind: string, params: URLSearchParams) {
       default:
         clauses.push(filter(kind, code, value, bind));
     }
+  }
+  if (branches) {
+    // EXISTS filters select from a unique resource key, so overlapping
+    // alternatives contribute once, before the snapshot limit or sorting.
+    if (!branches.length) throw new SearchError("Expected a branch");
+    const predicates = branches.map((branch) => {
+      if (
+        !branch.size ||
+        branch.getAll(childParam).length > 1 ||
+        (branch.has(childParam) && branches.length !== 1)
+      )
+        throw new SearchError(
+          "Expected one nonempty search, or independent branches"
+        );
+      return Array.from(branch, ([name, v]) => {
+        if (!v || (controls.has(name) && name !== childParam))
+          throw new SearchError("Branches require nonempty filters only");
+        return filter(kind, name, v, bind);
+      }).join(" and ");
+    });
+    clauses.push(`(${predicates.join(" or ")})`);
   }
   order.push("r.key");
   return {
