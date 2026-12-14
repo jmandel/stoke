@@ -11,7 +11,8 @@ export function plan(kind: string, params: URLSearchParams) {
   const parameters = parametersFor(kind);
   if (!parameters.length) throw new SearchError("Unsupported resource type");
   const includes: string[] = [];
-  let order = "r.key",
+  let sortJoin = "",
+    order = "r.key",
     count = 50;
   for (const [code, value] of params) {
     if (!value) throw new SearchError("Empty search parameter");
@@ -32,11 +33,14 @@ export function plan(kind: string, params: URLSearchParams) {
       if (!parameters.some((p) => p.code === field && p.type === "date"))
         throw new SearchError("Expected date sort");
       const desc = value.startsWith("-");
-      order = `(select ${
+      // Aggregate once across visible terms. A correlated aggregate can re-run
+      // the term visibility policy for every candidate.
+      sortJoin = `left join (select key,${
         desc ? "max" : "min"
-      }(t.value::timestamptz) from term t where t.key=r.key and t.code=${bind(
+      }(value::timestamptz) as stamp from term where code=${bind(
         field
-      )}) ${desc ? "desc" : "asc"} nulls last,r.key`;
+      )} group by key) sorted on sorted.key=r.key`;
+      order = `sorted.stamp ${desc ? "desc" : "asc"} nulls last,r.key`;
       continue;
     }
     if (code === "_include") {
@@ -84,7 +88,7 @@ export function plan(kind: string, params: URLSearchParams) {
     }
   }
   return {
-    sql: `select r.key,r.current_version as version from resource r where ${clauses.join(
+    sql: `select r.key,r.current_version as version from resource r ${sortJoin} where ${clauses.join(
       " and "
     )} order by ${order} limit 100001`,
     values,
