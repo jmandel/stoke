@@ -44,7 +44,7 @@ export function AreaMenu({space}:{space:Space}){
       el.style.left="min("+e.currentTarget.getBoundingClientRect().left+"px, 100vw - var(--w) - 8px)";
       el.showModal();
       el.querySelector<HTMLElement>("[aria-current]")?.focus({preventScroll:true});
-    }}>{current.label}<ChevronDown size={15}/></button>
+    }}><current.Icon size={16}/> {current.label}<ChevronDown size={15}/></button>
     <dialog className="area-menu" aria-label={"Explore "+space.name} ref={dialog}
       onClick={e=>{if(e.target===e.currentTarget||(e.target as Element).closest("a"))e.currentTarget.close()}}
       onKeyDown={e=>{
@@ -101,7 +101,7 @@ export function SpaceMenu(){
         else if(e.key==="ArrowUp")dialog.current?.querySelector("input")?.focus();
       }}>
         {list.map(space=><Link key={space.id} to={destination(space)} aria-current={active===space.key?"true":undefined}>
-          <span>{space.name}</span><small>{space.key}</small>
+          <SpaceMark code={space.key}/><span>{space.name}</span><small>{space.key}</small>
         </Link>)}
         {!list.length&&<p role="status">No matching spaces</p>}
       </div>

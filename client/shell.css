@@ -283,7 +283,7 @@ nav.tabs a[aria-current=page]{color:var(--accent);border-bottom-color:var(--acce
 .space-trigger{display:flex;gap:6px;align-items:center;min-width:0;min-height:44px;max-width:clamp(145px,18vw,290px);font-size:15px;font-weight:600;letter-spacing:-.02em;padding:0 5px;color:#ecf0fa}
 .space-trigger span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .space-trigger span+span{display:none}
-@media(max-width:1080px){.space-trigger span:first-child{display:none}.space-trigger span+span{display:block}}
+@media(max-width:1080px){.space-trigger span:first-of-type{display:none}.space-trigger span+span{display:block}}
 .space-trigger svg{flex:none;color:#bcc8dc}
 .space-menu{background:var(--paper);color:var(--ink);width:min(370px,94vw);border:1px solid var(--line);border-radius:10px;box-shadow:var(--elevation);padding:0;margin:calc(var(--topbar) + 4px) auto 0 54px}
 .space-menu::backdrop{background:#0e17284a}
@@ -334,4 +334,13 @@ nav.tabs a[aria-current=page]{color:var(--accent);border-bottom-color:var(--acce
  .masthead:has(.area-trigger) .space-trigger,.area-trigger{font-size:13px;gap:1px;padding-inline:2px}
  .area-trigger:before{margin-right:3px}
  .masthead:has(.area-trigger) .find-trigger:not(:focus-within){flex-basis:36px}
+}
+.space-options .space-mark{width:23px;height:23px}
+.space-options span{flex:1}
+.space-trigger .space-mark{width:21px;height:21px}
+.area-trigger svg{flex:none}
+@media(max-width:378px){
+ .space-trigger .space-mark{display:none}
+ .masthead:has(.area-trigger) .area-trigger,.masthead:has(.area-trigger) .space-trigger{font-size:13px;padding-inline:1px;gap:2px}
+ .masthead:has(.area-trigger) .area-trigger:before{margin-right:3px}
 }

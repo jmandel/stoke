@@ -1,3 +1,4 @@
+import {SpaceMark} from "./SpaceMark";
 import Calendar from "./calendar/Calendar";
 import {SiteFooter} from "./SiteFooter";
 import Analytics from "./Analytics";
@@ -62,7 +63,7 @@ function Masthead({compact}:{compact:boolean}){
   return <header className="masthead">
     <button className="nav-trigger" aria-label="Navigation" onClick={()=>layer("navigation")}><Menu/></button>
     <Link to="/" className="wordmark" aria-label="Stoke home"><img src={logo} width="31" height="31" alt=""/></Link>
-    <button className="space-trigger" title="Switch space" aria-haspopup="dialog" onClick={()=>layer("spaces")}><span>{current?.name||"Spaces"}</span><span>{current?.key||"Spaces"}</span><ChevronDown size={15}/></button>
+    <button className="space-trigger" title="Switch space" aria-haspopup="dialog" onClick={()=>layer("spaces")}>{current&&<SpaceMark code={current.key}/>}<span>{current?.name||"Spaces"}</span><span>{current?.key||"Spaces"}</span><ChevronDown size={15}/></button>
     {compact&&current&&<AreaMenu space={current}/>}
     <nav aria-label="Workspace">{([["Home","/","home"],["Issues","/issues","issues t browse"],["Calendar","/calendar","calendar"],["Inbox","/inbox","inbox"],["Analytics","/analytics","analytics"]] as const).map(([label,path,parts])=>
       <Link key={path} to={path} aria-current={parts.split(" ").includes(selected)?"page":undefined}>{label}</Link>)}</nav>
