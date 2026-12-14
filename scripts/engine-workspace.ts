@@ -28,6 +28,10 @@ const db = new SQL(dsn.href);
 await initialize(db);
 const fixture = await decisionFixtures();
 if (wgm) wgmSeed(fixture.seed);
+if (mode.includes("--workbench")) {
+  const { workbenchSeed } = await import("./engine-workbench");
+  workbenchSeed(fixture.seed);
+}
 if (process.argv.includes("--wiki")) {
   const { wikiSeed } = await import("./engine-wiki");
   fixture.seed.push(...wikiSeed());
