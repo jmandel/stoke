@@ -87,3 +87,9 @@ Compare the missing and extra IDs as well as timings. Different hit counts imply
 HAPI found the plural, accented and inflected variants in the fixture, along with a QuestionnaireResponse for Questionnaire. Stoke missed those variants. HAPI missed both references for FHIR-1234, while Stoke found the hyphenated version. These are body mentions. Direct navigation by issue key uses a different path.
 
 For the two broad Task queries both servers counted 405 and 1,983 hits. With descending authored date requested, Stoke returned the eight newest matches for both. HAPI returned different orders in this configuration. Compare the IDs in the raw results before treating these searches as interchangeable. Use `bash scripts/engine-diff/bench.sh text-plan` to inspect the PostgreSQL reader plan.
+
+### Stored search vectors
+
+In the scoped reader plan for `minutes`, PostgreSQL used the term code index to retrieve 2,000 rows and evaluated the narrative predicate for every candidate, rejecting 1,997. The expression GIN index was unused. Storing the simple dictionary vector at write time brought the same three-hit plan from 12.79 to 1.59 ms. The broad `review` plan went from 25.20 to 10.46 ms. Reader policies stayed in force. The predicate still scans candidates, and the stored vectors cost space. Reinitialize the disposable database when switching schema versions.
+
+The [repeated HTTP run](text.vectors.jsonl) preserved every Stoke result ID and count. The median of the twelve warm medians dropped from 21.04 to 7.01 ms. HAPI measured 10.59 ms on this pass. For the 1,983-hit search HAPI had a lower median (14.37 vs 17.46 ms) and a different first page. Both large HAPI first pages changed across restarts. The small searches returned identical sets to the first run on both engines.

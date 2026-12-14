@@ -164,7 +164,7 @@ function filter(
     return `exists(select from term t where t.key=${alias}.key and t.code in ('_text','_content') and t.code=${bind(
       code
     )}
-        and to_tsvector('simple',t.value) @@ ${predicate}('simple',${bind(
+        and t.words @@ ${predicate}('simple',${bind(
       value
     )}))`;
   }

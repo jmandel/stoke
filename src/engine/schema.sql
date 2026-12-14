@@ -31,6 +31,7 @@ create table term (
   code text not null,
   value text not null,
   system text,
+  words tsvector generated always as (case when code in ('_text','_content') then to_tsvector('simple',value) end) stored,
   digest uuid generated always as (md5(value)::uuid) stored,
   primary key(key,ordinal)
 );
@@ -78,8 +79,6 @@ create table outbox (
   primary key(key,version),
   foreign key(key,version) references revision
 );
-create index narrative_terms on term using gin (to_tsvector('simple',value))
-where code in ('_text','_content');
 create index history_time on revision(recorded desc,key desc,version desc);
 
 -- Decisions share this guard. Changes to authority evidence and definition
