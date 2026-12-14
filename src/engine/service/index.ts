@@ -139,11 +139,8 @@ export class ScopedService {
       if (!url.pathname.startsWith(prefix)) throw unavailable();
       const path = url.pathname.slice(prefix.length);
       if (request.method === "GET" && path === "metadata") {
-        const cs = capability();
         const def = operations.find((op) => op.code === "transition")!;
-        Object.assign(cs.rest[0].resource.find((r) => r.type === "Task")!, {
-          operation: [{ name: def.code, definition: def.url }],
-        });
+        const cs = capability([{ name: def.code, definition: def.url }]);
         return Response.json(cs, { headers });
       }
       const auth = request.headers.get("authorization");

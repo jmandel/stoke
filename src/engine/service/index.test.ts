@@ -85,10 +85,10 @@ test.skipIf(!url)(
       const headers = { authorization: "Bearer jft_chair." + secret };
       const get = async (path: string) => fetch(base + "/" + path, { headers });
       const cs: any = await (await get("metadata")).json();
-      expect(
-        cs.rest[0].resource.find((r: any) => r.type === "Task").operation[0]
-          .name
-      ).toBe("transition");
+      const actions = cs.rest[0].resource.find((r: any) => r.type === "Task")
+        .operation.map((op: any) => op.name);
+      expect(actions).toContain("transition");
+      expect(actions).toContain("or");
       expect((await fetch(base + "/Task/feedback")).status).toBe(404);
       expect((await get("Task/sibling")).status).toBe(404);
       expect((await get("Basic/chair")).status).toBe(404);
