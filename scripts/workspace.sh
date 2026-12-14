@@ -133,7 +133,7 @@ case "${1:-}" in
     }
     trap finish_seed EXIT
     # A seed needs a fixed read snapshot while the collectors keep writing.
-    bun -e 'import {Database} from "bun:sqlite";const db=new Database(Bun.argv[1],{readonly:true});db.run("vacuum into ?",[Bun.argv[2]])' "$data/community.db" "$out/community.db"
+    bun scripts/seed-snapshot.ts "$data/community.db" "$out/community.db"
     data="$out"
     export STOKE_EXPORTS="$data"
     filters="$out/filters.json"
@@ -141,12 +141,12 @@ case "${1:-}" in
     export STOKE_JIRA_FILTERS="$filters"
     echo "Seed summary: $TMPDIR/last-seed.json"
     if [[ ${STOKE_SPACES:-} == public ]]; then
-      bun scripts/demo-release.ts prepare "$data" "$archive" "$out/release"
+      STOKE_SEED_BLOBS="$COMMUNITY_DB" bun scripts/demo-release.ts prepare "$data" "$archive" "$out/release"
       filters="$out/release/filters.json"
       export STOKE_JIRA_FILTERS="$filters" STOKE_HISTORY_DB="$out/release/history.db"
       export STOKE_IMAGE_INDEX="$out/release/images.json" STOKE_DOWNLOAD_INDEX="$out/release/downloads.json"
     fi
-    report_seed() { bun scripts/seed-report.ts "$1" "$out" "$data" "$event" "$mode"; }
+    report_seed() { bun scripts/seed-report.ts "$1" "$out" "$data" "$event" "$mode" "$exporter"; }
     mode=$1
     report_seed begin
     marker_args=()

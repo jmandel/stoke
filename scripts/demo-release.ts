@@ -163,7 +163,8 @@ if (import.meta.main) {
     pages,
     out,
     mode === "request" ? undefined : archive,
-    finalDirectory
+    finalDirectory,
+    process.env.STOKE_SEED_BLOBS
   );
   if (mode === "request") process.exit(0);
   const raw = new Database(snapshot, {

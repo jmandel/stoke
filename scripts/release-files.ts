@@ -18,18 +18,21 @@ export function stageFiles(
   pages: { id: number; space_key: string }[],
   out: string,
   archive?: string,
-  finalDirectory = out
+  finalDirectory = out,
+  source = snapshot
 ) {
   const db = new Database(snapshot, { readonly: true });
-  const blobs =
-    archive &&
-    db.query(
-      "select b.* from file_transfers t join attachment_blobs b on b.sha256=t.sha256 where t.key=? and t.status=200 order by t.id desc limit 1"
-    );
+  const store = archive && new Database(source, { readonly: true });
+  const blobs = store && store.query("select * from attachment_blobs where sha256=?");
+  const transfers = archive && db.query(
+    "select sha256 from file_transfers where key=? and status=200 order by id desc limit 1"
+  );
   const stage = (key: string, size: number) => {
-    if (!blobs) return;
-    const row = blobs.get(key) as any;
-    if (!row) return;
+    if (!blobs || !transfers) return;
+    const transfer = transfers.get(key) as {sha256: string} | null;
+    if (!transfer) return;
+    const row = blobs.get(transfer.sha256) as any;
+    if (!row) throw Error("Missing archived attachment");
     const bytes =
       row.codec === "zstd" ? Bun.zstdDecompressSync(row.data) : row.data;
     if (bytes.length !== size || digest(bytes) !== row.sha256)
@@ -189,6 +192,7 @@ export function stageFiles(
     }
     return target;
   });
+  if (store) store.close();
   db.close();
   const approval = archive && resolve(archive, "approved-sha256.json");
   const reviewed = new Set<string>(

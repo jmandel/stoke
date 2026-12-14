@@ -126,7 +126,7 @@ export function conversion(report: any) {
 }
 
 if (import.meta.main) {
-  const [phase, out, data, event, mode] = Bun.argv.slice(2);
+  const [phase, out, data, event, mode, exporter] = Bun.argv.slice(2);
   const path = join(out, "summary.json");
   const save = async (record: unknown) => {
     await Bun.write(path + ".new", JSON.stringify(record, null, 2) + "\n");
@@ -141,7 +141,7 @@ if (import.meta.main) {
     const converter = {
       revision,
       dirty: revision ? !!git("status", "--porcelain", "--", "scripts", "src", "bun.lock") : undefined,
-      exporter: await hash(join(data, "../confluence/export-port.ts")),
+      exporter: await hash(exporter || join(data, "../confluence/export-port.ts")),
       porter: await hash("scripts/port-confluence.ts"),
     };
     await save({
