@@ -1,0 +1,167 @@
+[
+  {
+    "name": "public tracker",
+    "scopes": ["public"],
+    "path": "Task?_sort=-authored-on&_count=2&_include=Task:owner",
+    "expected": ["Task/request", "Task/report", "Task/brief"],
+    "includes": ["Practitioner/drew", "Practitioner/sam"]
+  },
+  {
+    "name": "two trackers, tie spanning pages",
+    "scopes": ["public", "admin"],
+    "path": "Task?_sort=-authored-on&_count=1&_include=Task:owner",
+    "expected": ["Task/request", "Task/review", "Task/check", "Task/report", "Task/brief"],
+    "includes": ["Practitioner/drew", "Practitioner/ari", "Practitioner/sam"]
+  },
+  {
+    "name": "public and operations",
+    "scopes": ["public", "ops"],
+    "path": "Task?_sort=-authored-on&_count=2&_include=Task:owner",
+    "expected": ["Task/request", "Task/tally", "Task/report", "Task/brief", "Task/audit"],
+    "includes": ["Practitioner/drew", "Practitioner/sam"]
+  },
+  {
+    "name": "all trackers, global order",
+    "scopes": ["public", "admin", "ops"],
+    "path": "Task?_sort=-authored-on&_count=2&_include=Task:owner",
+    "expected": [
+      "Task/request",
+      "Task/review",
+      "Task/tally",
+      "Task/check",
+      "Task/report",
+      "Task/brief",
+      "Task/audit"
+    ],
+    "includes": ["Practitioner/drew", "Practitioner/ari", "Practitioner/sam"]
+  },
+  {
+    "name": "ascending order keeps ascending ties",
+    "scopes": ["public", "admin", "ops"],
+    "path": "Task?_sort=authored-on&_count=3",
+    "expected": [
+      "Task/audit",
+      "Task/brief",
+      "Task/check",
+      "Task/report",
+      "Task/tally",
+      "Task/request",
+      "Task/review"
+    ]
+  },
+  {
+    "name": "delegated parent excludes its child",
+    "scopes": ["public", "admin"],
+    "only": ["Task/review"],
+    "path": "Task?_sort=-authored-on&_count=2&_include=Task:owner",
+    "expected": ["Task/request", "Task/review", "Task/report", "Task/brief"],
+    "includes": ["Practitioner/drew", "Practitioner/sam"]
+  },
+  {
+    "name": "delegated child excludes its private owner",
+    "scopes": ["public", "admin"],
+    "only": ["Task/check"],
+    "path": "Task?_sort=-authored-on&_count=2&_include=Task:owner",
+    "expected": ["Task/request", "Task/check", "Task/report", "Task/brief"],
+    "includes": ["Practitioner/drew", "Practitioner/sam"]
+  },
+  {
+    "name": "revoked administrative scope",
+    "scopes": ["public"],
+    "only": ["Task/review"],
+    "path": "Task?_sort=-authored-on&_count=2&_include=Task:owner",
+    "expected": ["Task/request", "Task/report", "Task/brief"],
+    "includes": ["Practitioner/drew", "Practitioner/sam"]
+  },
+  {
+    "name": "shared person across scopes",
+    "scopes": ["public", "admin"],
+    "path": "Task?owner:Practitioner.family=Vale&_sort=-authored-on&_include=Task:owner&_count=2",
+    "expected": ["Task/request", "Task/review", "Task/check", "Task/brief"],
+    "includes": ["Practitioner/drew", "Practitioner/ari"]
+  },
+  {
+    "name": "restricted person outside delegation",
+    "scopes": ["public", "admin"],
+    "only": ["Task/check"],
+    "path": "Task?owner:Practitioner.family=Vale&_sort=-authored-on&_include=Task:owner&_count=2",
+    "expected": ["Task/request", "Task/brief"],
+    "includes": ["Practitioner/drew"]
+  },
+  {
+    "name": "one tracker",
+    "scopes": ["public", "admin", "ops"],
+    "path": "Task?tracker=Basic/internal&_sort=-authored-on",
+    "expected": ["Task/review", "Task/check"]
+  },
+  {
+    "name": "unavailable tracker",
+    "scopes": ["public"],
+    "path": "Task?tracker=Basic/internal&_sort=-authored-on",
+    "expected": []
+  },
+  {
+    "name": "one work group across two trackers",
+    "scopes": ["public", "admin", "ops"],
+    "path": "Task?space=Group/community&status=requested&_sort=-authored-on&_count=2",
+    "expected": ["Task/request", "Task/tally", "Task/brief"]
+  },
+  {
+    "name": "same work group with public access",
+    "scopes": ["public"],
+    "path": "Task?space=Group/community&status=requested&_sort=-authored-on&_count=2",
+    "expected": ["Task/request", "Task/brief"]
+  },
+  {
+    "name": "completed issues",
+    "scopes": ["public", "admin", "ops"],
+    "path": "Task?status=completed&_sort=authored-on",
+    "expected": ["Task/audit", "Task/report"]
+  },
+  {
+    "name": "child of a task",
+    "scopes": ["public", "admin"],
+    "path": "Task?part-of=Task/review&_sort=authored-on",
+    "expected": ["Task/check"]
+  },
+  {
+    "name": "parent alone grants no child access",
+    "scopes": ["public", "admin"],
+    "only": ["Task/review"],
+    "path": "Task?part-of=Task/review&_sort=authored-on",
+    "expected": []
+  },
+  {
+    "name": "public pages",
+    "scopes": ["public"],
+    "path": "Composition?_sort=-date&_count=1&_include=Composition:author",
+    "expected": ["Composition/recap", "Composition/minutes"],
+    "includes": ["Practitioner/drew", "Practitioner/sam"]
+  },
+  {
+    "name": "shared and restricted authors",
+    "scopes": ["public", "admin"],
+    "path": "Composition?_sort=-date&_count=1&_include=Composition:author",
+    "expected": ["Composition/notes", "Composition/recap", "Composition/actions", "Composition/minutes"],
+    "includes": ["Practitioner/drew", "Practitioner/sam", "Practitioner/ari"]
+  },
+  {
+    "name": "one wiki",
+    "scopes": ["public", "admin"],
+    "path": "Composition?subject=Group/admin&_sort=date",
+    "expected": ["Composition/actions", "Composition/notes"]
+  },
+  {
+    "name": "second author also matches",
+    "scopes": ["public", "admin"],
+    "path": "Composition?author=Practitioner/sam&status=final&_sort=date&_include=Composition:author",
+    "expected": ["Composition/minutes", "Composition/notes"],
+    "includes": ["Practitioner/sam", "Practitioner/drew"]
+  },
+  {
+    "name": "unavailable wiki",
+    "scopes": ["public", "ops"],
+    "path": "Composition?subject=Group/admin&_sort=date",
+    "expected": []
+  }
+]

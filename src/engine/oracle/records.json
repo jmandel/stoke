@@ -1,0 +1,425 @@
+[
+  {
+    "scope": "public",
+    "resource": {
+      "resourceType": "Practitioner",
+      "id": "drew",
+      "name": [
+        {
+          "family": "Vale",
+          "given": ["Drew"]
+        }
+      ]
+    }
+  },
+  {
+    "scope": "public",
+    "resource": {
+      "resourceType": "Practitioner",
+      "id": "sam",
+      "name": [
+        {
+          "family": "Park",
+          "given": ["Sam"]
+        }
+      ]
+    }
+  },
+  {
+    "scope": "admin",
+    "resource": {
+      "resourceType": "Practitioner",
+      "id": "ari",
+      "name": [
+        {
+          "family": "Vale",
+          "given": ["Ari"]
+        }
+      ]
+    }
+  },
+  {
+    "scope": "public",
+    "resource": {
+      "resourceType": "Group",
+      "id": "community",
+      "type": "practitioner",
+      "actual": true,
+      "name": "Community"
+    }
+  },
+  {
+    "scope": "admin",
+    "resource": {
+      "resourceType": "Group",
+      "id": "admin",
+      "type": "practitioner",
+      "actual": true,
+      "name": "Admin"
+    }
+  },
+  {
+    "scope": "public",
+    "resource": {
+      "resourceType": "Basic",
+      "id": "shared",
+      "code": {
+        "coding": [
+          {
+            "system": "https://stoke.exe.xyz/fhir/CodeSystem/kind",
+            "code": "tracker"
+          }
+        ]
+      },
+      "identifier": [
+        {
+          "system": "https://stoke.exe.xyz/fhir/sid/tracker-key",
+          "value": "SHARED"
+        }
+      ]
+    }
+  },
+  {
+    "scope": "admin",
+    "resource": {
+      "resourceType": "Basic",
+      "id": "internal",
+      "code": {
+        "coding": [
+          {
+            "system": "https://stoke.exe.xyz/fhir/CodeSystem/kind",
+            "code": "tracker"
+          }
+        ]
+      },
+      "identifier": [
+        {
+          "system": "https://stoke.exe.xyz/fhir/sid/tracker-key",
+          "value": "INTERNAL"
+        }
+      ]
+    }
+  },
+  {
+    "scope": "ops",
+    "resource": {
+      "resourceType": "Basic",
+      "id": "ops",
+      "code": {
+        "coding": [
+          {
+            "system": "https://stoke.exe.xyz/fhir/CodeSystem/kind",
+            "code": "tracker"
+          }
+        ]
+      },
+      "identifier": [
+        {
+          "system": "https://stoke.exe.xyz/fhir/sid/tracker-key",
+          "value": "OPS"
+        }
+      ]
+    }
+  },
+  {
+    "scope": "admin",
+    "resource": {
+      "resourceType": "Task",
+      "id": "review",
+      "status": "requested",
+      "intent": "order",
+      "authoredOn": "2026-11-06T14:00:00Z",
+      "owner": {
+        "reference": "Practitioner/drew"
+      },
+      "extension": [
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-tracker",
+          "valueReference": {
+            "reference": "Basic/internal"
+          }
+        },
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-space",
+          "valueReference": {
+            "reference": "Group/admin"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "scope": "public",
+    "resource": {
+      "resourceType": "Task",
+      "id": "brief",
+      "status": "requested",
+      "intent": "order",
+      "authoredOn": "2026-11-02T14:00:00Z",
+      "owner": {
+        "reference": "Practitioner/drew"
+      },
+      "extension": [
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-tracker",
+          "valueReference": {
+            "reference": "Basic/shared"
+          }
+        },
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-space",
+          "valueReference": {
+            "reference": "Group/community"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "scope": "ops",
+    "resource": {
+      "resourceType": "Task",
+      "id": "audit",
+      "status": "completed",
+      "intent": "order",
+      "authoredOn": "2026-11-01T14:00:00Z",
+      "owner": {
+        "reference": "Practitioner/sam"
+      },
+      "extension": [
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-tracker",
+          "valueReference": {
+            "reference": "Basic/ops"
+          }
+        },
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-space",
+          "valueReference": {
+            "reference": "Group/community"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "scope": "ops",
+    "resource": {
+      "resourceType": "Task",
+      "id": "tally",
+      "status": "requested",
+      "intent": "order",
+      "authoredOn": "2026-11-05T14:00:00Z",
+      "owner": {
+        "reference": "Practitioner/drew"
+      },
+      "extension": [
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-tracker",
+          "valueReference": {
+            "reference": "Basic/ops"
+          }
+        },
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-space",
+          "valueReference": {
+            "reference": "Group/community"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "scope": "public",
+    "resource": {
+      "resourceType": "Task",
+      "id": "report",
+      "status": "completed",
+      "intent": "order",
+      "authoredOn": "2026-11-04T14:00:00Z",
+      "owner": {
+        "reference": "Practitioner/sam"
+      },
+      "extension": [
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-tracker",
+          "valueReference": {
+            "reference": "Basic/shared"
+          }
+        },
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-space",
+          "valueReference": {
+            "reference": "Group/community"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "scope": "public",
+    "resource": {
+      "resourceType": "Task",
+      "id": "request",
+      "status": "requested",
+      "intent": "order",
+      "authoredOn": "2026-11-06T14:00:00Z",
+      "owner": {
+        "reference": "Practitioner/drew"
+      },
+      "extension": [
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-tracker",
+          "valueReference": {
+            "reference": "Basic/shared"
+          }
+        },
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-space",
+          "valueReference": {
+            "reference": "Group/community"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "scope": "admin",
+    "resource": {
+      "resourceType": "Task",
+      "id": "check",
+      "status": "requested",
+      "intent": "order",
+      "authoredOn": "2026-11-04T14:00:00Z",
+      "owner": {
+        "reference": "Practitioner/ari"
+      },
+      "extension": [
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-tracker",
+          "valueReference": {
+            "reference": "Basic/internal"
+          }
+        },
+        {
+          "url": "https://stoke.exe.xyz/fhir/StructureDefinition/issue-space",
+          "valueReference": {
+            "reference": "Group/admin"
+          }
+        }
+      ],
+      "partOf": [
+        {
+          "reference": "Task/review"
+        }
+      ]
+    }
+  },
+  {
+    "scope": "public",
+    "resource": {
+      "resourceType": "Composition",
+      "id": "recap",
+      "status": "final",
+      "title": "Recap",
+      "date": "2026-11-05T14:00:00Z",
+      "type": {
+        "coding": [
+          {
+            "system": "https://stoke.exe.xyz/fhir/CodeSystem/wiki",
+            "code": "wiki-page"
+          }
+        ]
+      },
+      "subject": {
+        "reference": "Group/community"
+      },
+      "author": [
+        {
+          "reference": "Practitioner/drew"
+        }
+      ]
+    }
+  },
+  {
+    "scope": "public",
+    "resource": {
+      "resourceType": "Composition",
+      "id": "minutes",
+      "status": "final",
+      "title": "Minutes",
+      "date": "2026-11-01T14:00:00Z",
+      "type": {
+        "coding": [
+          {
+            "system": "https://stoke.exe.xyz/fhir/CodeSystem/wiki",
+            "code": "wiki-page"
+          }
+        ]
+      },
+      "subject": {
+        "reference": "Group/community"
+      },
+      "author": [
+        {
+          "reference": "Practitioner/sam"
+        }
+      ]
+    }
+  },
+  {
+    "scope": "admin",
+    "resource": {
+      "resourceType": "Composition",
+      "id": "notes",
+      "status": "final",
+      "title": "Notes",
+      "date": "2026-11-05T14:00:00Z",
+      "type": {
+        "coding": [
+          {
+            "system": "https://stoke.exe.xyz/fhir/CodeSystem/wiki",
+            "code": "wiki-page"
+          }
+        ]
+      },
+      "subject": {
+        "reference": "Group/admin"
+      },
+      "author": [
+        {
+          "reference": "Practitioner/drew"
+        },
+        {
+          "reference": "Practitioner/sam"
+        }
+      ]
+    }
+  },
+  {
+    "scope": "admin",
+    "resource": {
+      "resourceType": "Composition",
+      "id": "actions",
+      "status": "final",
+      "title": "Actions",
+      "date": "2026-11-03T14:00:00Z",
+      "type": {
+        "coding": [
+          {
+            "system": "https://stoke.exe.xyz/fhir/CodeSystem/wiki",
+            "code": "wiki-page"
+          }
+        ]
+      },
+      "subject": {
+        "reference": "Group/admin"
+      },
+      "author": [
+        {
+          "reference": "Practitioner/ari"
+        }
+      ]
+    }
+  }
+]
