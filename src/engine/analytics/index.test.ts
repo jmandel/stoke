@@ -30,7 +30,7 @@ async function fresh() {
   target.pathname = "/" + name;
   const db = new SQL(target.href);
   await initialize(db);
-  return { db };
+  return { db, dsn: target.href };
 }
 const date = "2023-02-03T09:10:11.000Z";
 const page = (id: string, title: string) =>
@@ -137,17 +137,33 @@ async function corpus(db: SQL) {
   });
 }
 describe.skipIf(!url)("Native SQL on FHIR input", () => {
-  let db: SQL, scratch: string;
+  let db: SQL, scratch: string, dsn: string;
   beforeEach(async () => {
     const base = join(homedir(), "hobby/.agent-scratch/engine");
     await mkdir(base, { recursive: true });
     scratch = await mkdtemp(join(base, "analytics-"));
-    ({ db } = await fresh());
+    ({ db, dsn } = await fresh());
   });
   afterEach(async () => {
     await db?.close();
     if (scratch) await rm(scratch, { recursive: true, force: true });
   });
+  test.skipIf(!Bun.which("duckdb"))("build the complete catalog through the native CLI", async () => {
+    await corpus(db);
+    const result = Bun.spawnSync([process.execPath, "scripts/analytics.ts", "--engine"], {
+      env: { ...process.env, STOKE_ENGINE_DSN: dsn, STOKE_ANALYTICS_DIR: scratch, ANALYTICS_DB_CONTAINER: "invalid!" },
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const generation = await Bun.file(join(scratch, "current")).text();
+    const catalog = await Bun.file(join(scratch, generation, "catalog.json")).json();
+    const rows = Object.fromEntries(catalog.views.map((v: any) => [v.name, v.rows]));
+    expect(rows.issues).toBe(1);
+    expect(rows.transitions).toBe(1);
+    expect(rows.pages).toBe(1);
+    for (const entry of [...catalog.views, ...catalog.reports]) {
+      expect(Bun.file(join(scratch, generation, entry.name + ".parquet")).size).toBe(entry.bytes);
+    }
+  }, 30000);
   test("project mixed scopes and earlier page versions from one public snapshot", async () => {
     await corpus(db);
     const rows: Record<string, any[]> = {};

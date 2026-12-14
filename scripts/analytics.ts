@@ -5,8 +5,23 @@ import { resolve } from "node:path";
 import { views } from "../src/analytics/catalog";
 import { history, auditRow, auditView } from "../src/analytics/history";
 import { canonical, definition, projector } from "../src/analytics/project";
-import { extract } from "../src/analytics/extract";
+import { extract as hapiExtract } from "../src/analytics/extract";
 import { reports } from "../src/analytics/reports";
+
+const args = process.argv.slice(2);
+if (args.length && (args.length !== 1 || args[0] !== "--engine"))
+  throw Error("Usage: bun scripts/analytics.ts [--engine]");
+const extract: typeof hapiExtract = args.length ? async (start, visit) => {
+  const dsn = process.env.STOKE_ENGINE_DSN;
+  if (!dsn) throw Error("--engine requires STOKE_ENGINE_DSN");
+  const { extract: nativeExtract } = await import("../src/engine/analytics");
+  const db = new Bun.SQL(dsn);
+  try {
+    await nativeExtract(db, start, visit);
+  } finally {
+    await db.close();
+  }
+} : hapiExtract;
 
 if (!process.env.STOKE_ANALYTICS_DIR)
   throw Error("Set STOKE_ANALYTICS_DIR to the private build directory for this public demo");
