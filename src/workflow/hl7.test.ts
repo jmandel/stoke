@@ -52,12 +52,26 @@ describe("FHIR specification feedback", () => {
       resolutiondescription: ["Accept with changes"], changecategory: ["Enhancement"], changeimpact: ["Non-compatible"], appliedforversion: ["R6"],
       votemover: ["Javier Espina"], votefor: ["10"], voteabstain: ["1"], resolutionvote: ["Javier Espina / Elliot Silver: 10-0-1"], votedate: ["2026-06-01"], workgroup: ["FHIR Infrastructure"],
     });
-    const back = applyTransition({ tracker: ftr, transition: ft("reopen"), q: fq("reopen"), qr: responseFrom(fq("reopen"), { note: "Re-vote" }), issue: r.issue, ctx: {}, now: NOW });
+    const back = applyTransition({ tracker: ftr, transition: ft("reopen"), q: fq("reopen"), qr: responseFrom(fq("reopen"), { note: "Re-vote", vote: { ...vote, votefor: 22 } }), issue: r.issue, ctx: {}, now: NOW });
     expect(back.errors).toEqual([]);
     expect(back.issue.status).toBe("triaged");
     expect(back.issue.resolution).toBeUndefined();
     expect(back.issue.fields.votemover).toBeUndefined();
-    expect(back.issue.fields.resolutiondescription).toEqual(["Accept with changes"]);
+    expect(back.issue.fields).toEqual({workgroup: ["FHIR Infrastructure"], specification: ["FHIR-core"]});
+    expect(r.issue.fields.votefor).toEqual(["10"]);
+    const next = fq("resolve-no-change");
+    const revote = applyTransition({tracker:ftr,transition:ft("resolve-no-change"),q:next,
+      qr:responseFrom(next,{resolution:"not-persuasive","resolutiondescription-required":"Reconsidered",vote:{...vote,votefor:27}}),
+      issue:back.issue,ctx:{issue:issueToTask(back.issue,ftr)},now:NOW});
+    expect(revote.errors).toEqual([]);
+    expect(revote.issue.fields.votefor).toEqual(["27"]);
+    expect(revote.issue.status).toBe("resolved-no-change");
+  });
+  test("both resolved states require reopening before a different disposition", () => {
+    for(const status of ["resolved-change-required","resolved-no-change"]) {
+      expect(ftr.transitions.filter(t=>t.from.includes(status)).map(t=>t.code)).toEqual(
+        status==="resolved-change-required" ? ["apply","reopen"] : ["reopen"]);
+    }
   });
   test("Resolve no change: no category or impact asked; Not Persuasive needs its description", () => {
     const q = fq("resolve-no-change");

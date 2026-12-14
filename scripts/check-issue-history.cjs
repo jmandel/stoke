@@ -26,7 +26,7 @@ async function checkAttribution(page, request) {
   const events = history.entry.map((e) => e.resource);
   const edit = events.find((p) => p.activity?.coding?.some((c) => c.system === "https://jira.hl7.org/customfield" && c.code === "11000"));
   assert(edit?.agent[0].who.display);
-  assert((await request.locator("small").innerText()).startsWith(edit.agent[0].who.display + " · Change "));
+  assert((await request.locator("small").innerText()).startsWith(edit.agent[0].who.display + " · Jira "));
   const backfill = events.find((p) => p.reason?.some((r) => r.text?.includes("Imported Scheduling and Request in-person from Jira")));
   const mirror = versions.filter({ hasText: "HL7 Jira mirror" });
   if (!backfill) {
@@ -59,7 +59,7 @@ async function checkAttribution(page, request) {
       await steps.first().waitFor();
       assert.equal(await steps.count(), 5);
       await steps.first().click();
-      await page.locator(".iq-replay details[open] small").last().waitFor();
+      await page.locator("details.iq-replay[open] small").last().waitFor();
       const log = page.locator(".iq-ballot-log");
       await log.locator("summary").click();
       const keys = await log.locator("a").allTextContents();

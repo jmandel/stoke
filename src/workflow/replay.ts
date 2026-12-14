@@ -266,6 +266,18 @@ export class Planner {
   /** `current`: the forms as the server has them now (their latest version), which the responses must answer; else the template's. */
   constructor(readonly template: Template, trackerId: string, trackerKey: string, current?: Map<string, Questionnaire>) {
     this.tracker = joinTracker({ id: trackerId, key: trackerKey, name: trackerKey, counter: 0, workflow: template.workflow.id, fieldSet: template.fieldSet.id }, template.workflow, template.fieldSet);
+    // Preserve recorded Jira moves that predate the current specification workflow.
+    // Never publish these extra edges or invent a motion to reopen for a direct move.
+    if (template.workflow.key === "fhir-feedback") {
+      const extra: Record<string, string[]> = {
+        "resolve-change": ["waiting-for-input", "resolved-no-change", "duplicate", "deferred"],
+        defer: ["submitted", "waiting-for-input", "resolved-change-required", "applied"],
+        duplicate: ["resolved-change-required", "resolved-no-change", "applied", "deferred"],
+        unapply: ["published", "resolved-no-change", "deferred", "duplicate"],
+        reopen: ["applied", "published"],
+      };
+      this.tracker.transitions = this.tracker.transitions.map(t => extra[t.code] ? { ...t, from: [...t.from, ...extra[t.code]] } : t);
+    }
     this.forms = new Map(template.workflow.transitions.map((t) => [t.code, current?.get(t.form) ?? template.forms.find((q) => q.url === t.form)!]));
   }
   form(t: Transition) { return this.forms.get(t.code)!; }
@@ -348,6 +360,8 @@ export function answersFor(q: Questionnaire, s: Snapshot, f: Pick<Facts, "summar
     const out: PrefillValues = {};
     for (const i of items || []) {
       if (i.type === "display") continue;
+      // A disposition recorded on the issue says nothing about the motion to reopen.
+      if (i.linkId === "vote" && !i.item?.some(child => child.definition)) continue;
       if (i.type === "group") { const sub = visit(i.item); if (Object.keys(sub).length) out[i.linkId] = sub; continue; }
       if (i.extension?.some((e: any) => e.url?.endsWith("sdc-questionnaire-calculatedExpression"))) continue;
       const v = valueOf(i);

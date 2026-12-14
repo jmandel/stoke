@@ -298,12 +298,12 @@ async function cleanup() {
       }
       await form.waitFor();
     }
-    async function move(name, expected, fill) {
+    async function move(name, expected, fill, checkCitation=false) {
       await openAction(keys[0],name);
       if (fill) await fill();
       const result = p.waitForResponse((r) => r.url().endsWith("/$transition"));
       const submit=form.locator("button.primary");
-      if(motion && expected==="resolved-change-required") await checkDecision(p,submit,citation);
+      if(motion && checkCitation) await checkDecision(p,submit,citation);
       else await submit.click();
       const res = await result;
       assert(res.ok(), name + " status " + res.status());
@@ -342,7 +342,7 @@ async function cleanup() {
         const saved=await field("Note").inputValue();
         assert(saved.includes(note)&&saved.includes("&motion="));
       }else await field("Vote as minuted").fill("Demo motion 7-0-1");
-    });
+    },true);
     if(motion){
       // A correction to published minutes must not rewrite a recorded decision.
       const original=new URL(citation);
@@ -389,16 +389,29 @@ async function cleanup() {
       assert.equal(await rows.first().getAttribute("data-key"),keys[1]);
       console.log("Return from minutes followed the issue key after a live reorder.");
     }
-    await move("Apply", "applied", async () => field("Applied for Version").fill("Test release"));
-    await move("Publish", "published");
     const reopened = await move("Reopen", "triaged", async () => {
       await field("Why reopen?").fill("Test reconsideration");
-      await field("Motion to reopen").fill("Test motion 8-0-0");
+      await field("For").fill("8");
+      await field("Against").fill("0");
+      await field("Abstain").fill("0");
     });
     assert(!reopened.statusReason);
     assert(!JSON.stringify(reopened).includes("Demo motion"));
+    assert(!JSON.stringify(reopened).includes("Simulation of a work group change request"));
+    const revised = await move("Resolve: change required","resolved-change-required",async()=>{
+      assert.equal(await field("For").inputValue(),"");
+      await field("Resolution").selectOption({label:"Persuasive"});
+      await field("Resolution Description").fill("Revised disposition");
+      await field("Vote as minuted").fill("Replacement vote 9-0-0");
+    });
+    assert(JSON.stringify(revised).includes("Replacement vote 9-0-0"));
+    await move("Apply", "applied", async () => field("Applied for Version").fill("Test release"));
+    await move("Publish", "published");
     const answers = (await fhir("QuestionnaireResponse?subject=" + paths[0])).entry.map((e) => e.resource);
-    assert.equal(answers.length, 5);
+    assert.equal(answers.length, 6);
+    const motionRecord=answers.find(x=>JSON.stringify(x).includes("Test reconsideration"));
+    const counts=motionRecord.item.find(x=>x.linkId==="vote").item;
+    assert.deepEqual(["votefor","voteagainst","voteabstain"].map(k=>counts.find(x=>x.linkId===k).answer[0].valueInteger), [8,0,0]);
     assert(answers.some((x) => JSON.stringify(x).includes(motion?"&motion=":"Demo motion")));
     assert(answers.some((x) => JSON.stringify(x).includes("Test reconsideration")));
     assert.equal((await fhir(paths[1])).meta.versionId, motion?"3":"2");

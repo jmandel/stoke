@@ -999,6 +999,14 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
   const { data: value, error } = useData(history ? target + "-versions" : "", (s) =>
     instanceHistory(target, s),
   );
+  const versions = (value ?? []).map(taskToIssue);
+  const timeline = history ? [
+    ...versions.map((version,n) => ({
+      at: records?.native.get(version.versionId || "")?.recorded || version.updated,
+      version, prev: versions[n+1],
+    })),
+    ...(records?.timeline ?? []),
+  ].sort((a,b) => Date.parse(b.at) - Date.parse(a.at)) : [];
   return (
     <div className="iq-notes">
       <div ref={tabs} className="iq-line iq-note-tabs">
@@ -1025,9 +1033,9 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
       {history && <Link to={"/analytics?target="+target}>Activity history</Link>}
       {history && historyError && <p role="alert">{historyError}</p>}
       {history && (!value || !records) && !error && !historyError && <p role="status">Loading history…</p>}
-      {history && value?.map((r, n) => {
-          const version = taskToIssue(r),
-            prev = value[n + 1] && taskToIssue(value[n + 1]);
+      {timeline.map(entry => {
+        if ("version" in entry) {
+          const {version, prev} = entry;
           const event = records?.native.get(version.versionId || "");
           const person = event?.systemAgent || user(d, version.modifiedBy || version.reporter);
           const keys = [
@@ -1056,7 +1064,7 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
           });
           const label =
             (event?.form || event?.systemAgent ? event?.label : undefined) || (!prev ? (i.id.startsWith("jira-") ? "Imported snapshot" : "Created issue") : changes.map((c) => c.label).join(", ") || "Edited issue");
-          if (search && !(person + " " + label + " " + JSON.stringify(changes)).toLowerCase().includes(search.toLowerCase())) return null;
+          if (search && !(person + " " + label + " " + JSON.stringify([changes,event?.form?.item])).toLowerCase().includes(search.toLowerCase())) return null;
           return (
             <details key={version.versionId}>
               <summary>
@@ -1087,6 +1095,44 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
               )}
             </details>
           );
+        }
+        if ("edit" in entry) {
+          const { id, field, text, author, history, at } = entry.edit;
+          if (search && ![field, text, author, history].join(" ").toLowerCase().includes(search.toLowerCase())) return null;
+          return (
+            <section key={id} className="iq-replay iq-source-change">
+              <b>{field}</b> · {text}
+              <br />
+              <small>{author} · Jira {history} · <time dateTime={at}>{new Date(at).toLocaleString()}</time></small>
+            </section>
+          );
+        }
+        if ("original" in entry) {
+          const { from, to, history, at } = entry.original;
+          if (search && ![from,to,history,"original Jira change"].join(" ").toLowerCase().includes(search.toLowerCase())) return null;
+          return (
+            <section key={history} className="iq-replay iq-source-change">
+              <b>Original Jira change</b> · {from} → {to}
+              <br />
+              <small>Jira {history} · <time dateTime={at}>{new Date(at).toLocaleString()}</time></small>
+            </section>
+          );
+        }
+        const step = entry.step;
+        const {action, path} = describeStep(step, tracker);
+        const person = user(d, step.author);
+        if (search && ![person, action, path, step.code, JSON.stringify(step.form.item)].join(" ").toLowerCase().includes(search.toLowerCase())) return null;
+        return (
+          <details className="iq-replay" key={step.form.id}>
+            <summary>
+              <b>{action}</b> · {path}
+              {step.inferred && <strong> · Reconstructed</strong>}
+              <br />
+              <small><PersonLink id={step.author}/> · Jira · {step.form.authored && new Date(step.form.authored).toLocaleString()}</small>
+            </summary>
+            <Answers response={step.form} />
+          </details>
+        );
       })}
       {history && links && links.length > 0 && (
         <details className="iq-ballot-log" key={search ? "match" : "all"} open={!!search}>
@@ -1101,50 +1147,7 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
           ))}
         </details>
       )}
-      {history && !!records?.timeline.length && (
-        <div className="iq-replay">
-          <h4>Jira history · {records.timeline.length}</h4>
-          {records.timeline.map(entry => {
-            if ("edit" in entry) {
-              const { id, field, text, author, history, at } = entry.edit;
-              if (search && ![field, text, author, history].join(" ").toLowerCase().includes(search.toLowerCase())) return null;
-              return (
-                <section key={id} className="iq-source-change">
-                  <b>{field}</b> · {text}
-                  <br />
-                  <small>{author} · Change {history} · <time dateTime={at}>{new Date(at).toLocaleString()}</time></small>
-                </section>
-              );
-            }
-            if ("original" in entry) {
-              const { from, to, history, at } = entry.original;
-              if (search && ![from,to,history,"original Jira change"].join(" ").toLowerCase().includes(search.toLowerCase())) return null;
-              return (
-                <section key={history} className="iq-source-change">
-                  <b>Original Jira change</b> · {from} → {to}
-                  <br />
-                  <small>Change {history} · <time dateTime={at}>{new Date(at).toLocaleString()}</time></small>
-                </section>
-              );
-            }
-            const step = entry.step;
-            const {action, path} = describeStep(step, tracker);
-            const person = user(d, step.author);
-            if (search && ![person, action, path, step.code, JSON.stringify(step.form.item)].join(" ").toLowerCase().includes(search.toLowerCase())) return null;
-            return (
-              <details key={step.form.id}>
-                <summary>
-                  <b>{action}</b> · {path}
-                  {step.inferred && <strong> · Reconstructed</strong>}
-                  <br />
-                  <small><PersonLink id={step.author}/> · {step.form.authored && new Date(step.form.authored).toLocaleString()}</small>
-                </summary>
-                <Answers response={step.form} />
-              </details>
-            );
-          })}
-        </div>
-      )}
+
     </div>
   );
 }

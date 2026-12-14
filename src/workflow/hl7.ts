@@ -93,8 +93,8 @@ const placeItems = (required: boolean) => [
   fieldItem(F.workgroup, { required }), fieldItem(F.specification, { required }), fieldItem(F.relatedartifacts), fieldItem(F.relatedpages),
 ];
 /** A vote belongs to one decision. Previous votes remain in the history. */
-const voteItems = () => [
-  item("vote", "Vote", "group", { help: "Enter this decision’s vote from the work group minutes. Earlier votes remain in history." }),
+const voteItems = (reopening = false) => [
+  item("vote", reopening ? "Vote to reopen" : "Vote", "group", { help: "Enter this decision’s vote from the work group minutes. Earlier votes remain in history." }),
 ].map((g) => ({
   ...g,
   item: [
@@ -109,7 +109,7 @@ const voteItems = () => [
       fills: "field:resolutionvote",
       calculated: `iif(${answer("votetext")}.exists(), ${answer("votetext")}, iif(${answer("votemover")}.exists(), ${answer("votemover")} & ' / ' & ${answer("voteseconder")} & ': ' & ${answer("votefor")}.toString() & '-' & ${answer("voteagainst")}.toString() & '-' & ${answer("voteabstain")}.toString(), {}))`,
     }),
-  ],
+  ].map(question => reopening ? { ...question, definition: undefined } : question),
 }));
 const changeChosen = `${answer("resolution")}.where(code in ${inList(CHANGE)}).exists()`;
 /** The disposition: Resolution, its description (required for the Not Persuasive kinds), category, impact, version. */
@@ -125,7 +125,7 @@ const dispositionItems = (codes: string[], withChange: boolean) => [
 
 const FHIR_KEY = "fhir-feedback";
 const OPEN = ["submitted", "triaged", "waiting-for-input"];
-const RESOLVED = ["resolved-change-required", "resolved-no-change", "applied", "published", "deferred", "duplicate"];
+const RESOLVED = ["resolved-change-required", "resolved-no-change", "deferred", "duplicate"];
 const wf = { id: "workflow-fhir-feedback", key: FHIR_KEY, name: "FHIR specification feedback" };
 const T = (code: string, name: string, from: string[], to: string, who: "anyone" | "members" | "leads", items: any[], more: { resolution?: string; clears?: string[]; title?: string; description?: string } = {}) =>
   ({ code, name, from, to, who, form: formUrl(FHIR_KEY, code), items, ...more });
@@ -151,17 +151,16 @@ const fhirTransitions = [
     { title: "Propose disposition (stays Submitted)" }),
   T("propose-waiting", "Propose disposition", ["waiting-for-input"], "waiting-for-input", "anyone", [...dispositionItems(FHIR_RESOLUTIONS.map((r) => r.code), true), noteItem()],
     { title: "Propose disposition (stays Waiting for Input)" }),
-  // Also straight from a no-change, duplicate or deferred disposition (59, 22, 20 in the histories).
-  T("resolve-change", "Resolve: change required", [...OPEN, "resolved-no-change", "duplicate", "deferred"], "resolved-change-required", "members", [...dispositionItems(CHANGE, true), ...voteItems(), noteItem()],
+  T("resolve-change", "Resolve: change required", ["submitted", "triaged"], "resolved-change-required", "members", [...dispositionItems(CHANGE, true), ...voteItems(), noteItem()],
     { title: "Resolve (change required)", description: "Persuasive, Persuasive with Modification or Not Persuasive with Modification, as voted. Technical corrections may be approved without a vote." }),
   T("resolve-no-change", "Resolve: no change", OPEN, "resolved-no-change", "members", [...dispositionItems(NO_CHANGE_ALL, false), ...voteItems(), noteItem()],
     { title: "Resolve (no change)" }),
-  T("defer", "Defer", [...OPEN, "resolved-change-required", "applied"], "deferred", "members", [
+  T("defer", "Defer", ["triaged"], "deferred", "members", [
     // Jira's data: Deferred is Considered for Future Use (369), sometimes Not Persuasive (23) or Retracted (2).
     item("resolution", "Resolution", "choice", { required: true, fills: "Task.statusReason", options: options(["considered-for-future-use", "not-persuasive", "retracted"]), initial: "'considered-for-future-use'" }),
     item("resolutiondescription", "Resolution Description", "text", { fills: "field:resolutiondescription", initial: issueField("resolutiondescription") }), ...voteItems(), noteItem(),
   ], { description: "Considered for future use (FMG re-dispositions unapplied changes this way after a publication)." }),
-  T("duplicate", "Duplicate", [...OPEN, "resolved-change-required", "resolved-no-change", "applied", "deferred"], "duplicate", "anyone", [
+  T("duplicate", "Duplicate", OPEN, "duplicate", "anyone", [
     item("duplicateof", "Duplicate of", "reference", { required: true, fills: "Task.extension:issueLink", linkType: "duplicates", help: "The issue key, e.g. FHIR-12345." }),
     // Jira keeps an earlier disposition on a duplicate; a fresh one is resolved Duplicate.
     item("resolution", "Resolution", "choice", { fills: "Task.statusReason", options: options(FHIR_RESOLUTIONS.map((r) => r.code)), initial: "%issue.statusReason.coding.code | 'duplicate'" }),
@@ -180,13 +179,13 @@ const fhirTransitions = [
     fieldItem(F.appliedforversion, { required: true }), item("note", "Where (commit, page)", "text"),
   ], { description: "The approved change is made in the specification source." }),
   T("publish", "Publish", ["applied"], "published", "members", [fieldItem(F.appliedforversion, { readOnly: true }), noteItem()]),
-  // Applied (576) or Published (23) back to Resolved - change required: the change is not (fully) in, the disposition stands.
-  // Also from a no-change, deferred or duplicate disposition left as it was (about 70 issues in the histories; the rest re-disposed with Resolve).
-  T("unapply", "Back to change required", ["applied", "published", "resolved-no-change", "deferred", "duplicate"], "resolved-change-required", "members", [item("note", "What is still to do?", "text")]),
+  T("unapply", "Back to change required", ["applied"], "resolved-change-required", "members", [item("note", "What is still to do?", "text")]),
   T("reopen", "Reopen", RESOLVED, "triaged", "members", [
-    item("note", "Why reopen?", "text", { required: true, help: "Reopening needs a motion of the work group (and enough people on the call)." }),
-    item("motion", "Motion to reopen", "string", { help: "As minuted, e.g. Grahame Grieve / Yunwei Wang: 16-0-1." }),
-  ], { clears: ["resolution", ...VOTE_FIELDS], description: "Back to Triaged for a new disposition: the resolution and the vote are cleared; the resolution description is kept." }),
+    item("note", "Why reopen?", "text", { required: true, help: "Follow the group’s decision-making practices for notice, quorum and approval." }),
+    // Keep the opening motion in this response, separate from either disposition on the Task.
+    ...voteItems(true),
+  ], { clears: ["resolution", "resolutiondescription", "changecategory", "changeimpact", "appliedforversion", ...VOTE_FIELDS],
+    description: "Return to Triaged. The previous decision stays in history. Record any new disposition in a separate vote." }),
 ];
 export const FHIR_FEEDBACK: Template = {
   workflow: {

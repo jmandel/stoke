@@ -196,7 +196,9 @@ Workflows, field sets and transition forms are written through FHIR under the pr
 
 ## FHIR specification feedback
 
-A proposal records the suggested disposition. The issue can stay Triaged while the group discusses it. To record a decision, run the appropriate resolution transition. A change requiring implementation can then proceed to Applied and Published. Reopening starts a new decision cycle.
+A proposal records the suggested disposition. The issue can stay Triaged while the group discusses it. To record a decision, run the appropriate resolution transition. A change requiring implementation can then proceed to Applied and Published. To change either resolved outcome, choose **Reopen**. Record why and, if the group voted to reopen, enter that motion’s vote or copy it from published minutes. The group checks notice, quorum and the approval threshold under its decision-making practices.
+
+Reopening returns the Task to Triaged and clears the previous disposition, impact, category, applied version and vote. Its QuestionnaireResponse holds the reopening vote alone. Record the replacement decision with a separate resolution action, even when both votes happened in the same meeting. Use **History** to inspect each response. On imported issues, also check **Discussion** for motions recorded as comments. A Jira status change alone cannot establish a vote.
 
 The [FHIR workflow template](../src/workflow/hl7.ts) defines the transitions, resolution choices and forms. The [demo configuration](../scripts/demo-workflows.ts) relaxes member requirements for some imported workflows. It cannot grant FHIR status changes. A workflow role cannot establish quorum or ballot eligibility.
 
