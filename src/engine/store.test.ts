@@ -1,8 +1,18 @@
+import visibility from "./oracle/visibility.json";
 import { SQL } from "bun";
 import { test, describe, beforeAll, afterAll, expect } from "bun:test";
 import { Engine, initialize, seed } from "./store";
 import { cases, records, evaluate } from "./oracle";
 const url = process.env.ENGINE_TEST_DB;
+function stamp({ resource, scope }: typeof records[number]) {
+  return {
+    scope,
+    resource: {
+      ...resource,
+      meta: { lastUpdated: "2026-01-01T00:00:00Z", ...resource.meta },
+    },
+  };
+}
 async function fresh() {
   const name = "fixture_" + crypto.randomUUID().replaceAll("-", "");
   const admin = new SQL(url!);
@@ -54,7 +64,7 @@ describe.skipIf(!url)("PostgreSQL isolation", () => {
   const base = "http://localhost/fhir";
   beforeAll(async () => {
     db = (await fresh()).db;
-    await seed(db, records);
+    await seed(db, records.map(stamp));
     engine = new Engine(db, base);
   });
   afterAll(async () => {
@@ -86,27 +96,66 @@ describe.skipIf(!url)("PostgreSQL isolation", () => {
       expect(matches).toEqual(evaluate(c));
       expect([...included]).toEqual(c.includes ?? []);
     });
-  test("indexed include edges match extraction on each exact page", async () => {
-    const reference = new Engine(db, base, undefined, "extract");
-    for (const c of cases.filter((c) => c.path.includes("_include"))) {
-      const access = {
-        actor: c.name,
-        epoch: "1",
-        scopes: c.scopes,
-        only: c.only,
-      };
-      let path: string | undefined = c.path,
-        slow: string | undefined = path;
-      while (path && slow) {
-        const a = await engine.search(access, path);
-        const b = await reference.search(access, slow);
-        expect(a.entry).toEqual(b.entry);
-        path = a.link.find((l) => l.relation === "next")?.url;
-        slow = b.link.find((l) => l.relation === "next")?.url;
-        expect(!!path).toBe(!!slow);
+  // Build each comparison database from an explicit list of visible keys.
+  // No policy resolver, scope label or delegation filter participates in
+  // building the reference projection. Even private rows become public there.
+  for (const [persona, extra] of Object.entries(visibility.additional)) {
+    test("physical projection agrees page by page for " + persona, async () => {
+      const keys = new Set([...visibility.public, ...extra]);
+      const selected = records.filter(({ resource: r }) =>
+        keys.has(r.resourceType + "/" + r.id)
+      );
+      expect(selected.length).toBe(keys.size);
+      const scenarios = cases.filter(
+        (c) =>
+          (visibility.examples as Record<string, string>)[c.name] === persona
+      );
+      expect(scenarios.length).toBeGreaterThan(0);
+      const copy = (await fresh()).db;
+      try {
+        await seed(
+          copy,
+          selected
+            .toReversed()
+            .map(stamp)
+            .map(({ resource }) => ({ resource, scope: "public" }))
+        );
+        const reference = new Engine(copy, base, undefined, "extract");
+        for (const c of scenarios) {
+          const access = {
+            actor: c.name,
+            epoch: "1",
+            scopes: c.scopes,
+            only: c.only,
+          };
+          let path: string | undefined = c.path,
+            slow: string | undefined = path;
+          const seen: string[] = [];
+          while (path && slow) {
+            const a = await engine.search(access, path);
+            const b = await reference.search(
+              { actor: "reader", epoch: "1", scopes: ["public"] },
+              slow
+            );
+            expect(a.total).toBe(b.total);
+            expect(a.entry).toEqual(b.entry);
+            for (const entry of a.entry)
+              if (entry.search.mode === "match")
+                seen.push(
+                  entry.resource.resourceType + "/" + entry.resource.id
+                );
+            expect(seen.length).toBeLessThanOrEqual(c.expected.length);
+            path = a.link.find((l) => l.relation === "next")?.url;
+            slow = b.link.find((l) => l.relation === "next")?.url;
+            expect(!!path).toBe(!!slow);
+          }
+          expect(seen).toEqual(c.expected);
+        }
+      } finally {
+        await copy.close();
       }
-    }
-  });
+    });
+  }
   test("each search and history continuation resolves policy inside its read snapshot", async () => {
     for (const path of ["Task", "Task/_history", "_history"]) {
       let epoch = "1";

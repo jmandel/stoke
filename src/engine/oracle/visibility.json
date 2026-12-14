@@ -1,0 +1,45 @@
+{
+  "public": [
+    "Practitioner/drew", "Practitioner/sam", "Group/community", "Basic/shared",
+    "Task/brief", "Task/report", "Task/request", "Composition/recap", "Composition/minutes"
+  ],
+  "additional": {
+    "reader": [],
+    "admin": [
+      "Practitioner/ari", "Group/admin", "Basic/internal", "Task/review",
+      "Task/check", "Composition/notes", "Composition/actions"
+    ],
+    "ops": ["Basic/ops", "Task/audit", "Task/tally"],
+    "reviewOnly": ["Task/review"],
+    "checkOnly": ["Task/check"],
+    "all": [
+      "Practitioner/ari", "Group/admin", "Basic/internal", "Task/review",
+      "Task/check", "Composition/notes", "Composition/actions",
+      "Basic/ops", "Task/audit", "Task/tally"
+    ]
+  },
+  "examples": {
+    "public tracker": "reader",
+    "two trackers, tie spanning pages": "admin",
+    "public and operations": "ops",
+    "all trackers, global order": "all",
+    "ascending order keeps ascending ties": "all",
+    "delegated parent excludes its child": "reviewOnly",
+    "delegated child excludes its private owner": "checkOnly",
+    "revoked administrative scope": "reader",
+    "shared person across scopes": "admin",
+    "restricted person outside delegation": "checkOnly",
+    "one tracker": "all",
+    "unavailable tracker": "reader",
+    "one work group across two trackers": "all",
+    "same work group with public access": "reader",
+    "completed issues": "all",
+    "child of a task": "admin",
+    "parent alone grants no child access": "reviewOnly",
+    "public pages": "reader",
+    "shared and restricted authors": "admin",
+    "one wiki": "admin",
+    "second author also matches": "admin",
+    "unavailable wiki": "ops"
+  }
+}

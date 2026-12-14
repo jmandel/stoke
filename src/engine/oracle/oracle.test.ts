@@ -22,3 +22,13 @@ for (const c of cases) {
     }
   });
 }
+
+import visibility from "./visibility.json";
+test("every example has an independent visibility projection", () => {
+  expect(Object.keys(visibility.examples).sort()).toEqual(cases.map(c=>c.name).sort());
+  for (const key of Object.values(visibility.examples))
+    expect(Object.hasOwn(visibility.additional, key)).toBe(true);
+  expect([...visibility.public,...visibility.additional.all].sort()).toEqual(
+    records.map(({resource:r})=>r.resourceType+"/"+r.id).sort()
+  );
+});
