@@ -30,3 +30,11 @@ The sender gets only `{id, key, version, deleted}`. Deduplicate durably by id, i
 - Fanout is per matching durable consumer. Browser tabs should use the shared live router. The first migration does not implement topic predicate evaluation, endpoint authentication, queue retention, wake-up signals or automatic reconciliation. Review those integration points and measure write amplification before enabling it for a shared service.
 
 Run `bash scripts/engine-check.sh` for isolated PostgreSQL tests. The crash test exits a Bun worker during delivery, advances the database lease deadline and verifies that recovery emits the same notice ID.
+
+## Open browser tabs
+
+The isolated mixed workspace uses [refreshHub](refresh.ts) for picked demo accounts on authenticated SSE connections. The write transaction calls PostgreSQL `pg_notify` with a scope digest. PostgreSQL dispatches it on commit and discards it on rollback. The local database is a trusted boundary. A digest can be guessed and does not grant access.
+
+The proxy shares one listener across tabs, resolves current membership per person, and sends an empty `gap` only to readers of an affected private scope. The existing client refetches through the scoped FHIR routes. No private resource, ID or change sequence enters the public event log. The proxy also checks for time-based expiry every 30 seconds. An opaque access stamp changes when the visible scope set changes. The browser reloads to discard cached results. This can interrupt an unsaved edit. The mechanism cannot recall data already delivered to a browser.
+
+A database reconnect refreshes restricted viewers. A browser stream reconnect prompts a fresh read. Consumers needing delivery guarantees use the durable queue described above. The [browser rehearsal](../../../scripts/engine-access-browser.cjs) opens a private issue, waits for a delegated decision, then verifies the unavailable state after a separate roster transaction.

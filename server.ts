@@ -2310,6 +2310,7 @@ async function tokenRoute(req: Request): Promise<Response> {
 
 /** Live events: bus, topics, stored Subscriptions, the $stream SSE channel (src/live/server). */
 const live = liveEvents({
+  observe: rehearsal?.observe,
   upstream: UPSTREAM, publicUrl: tailnet || PUBLIC_URL, production: process.env.NODE_ENV === "production", pepper: SECRET,
   // The live layer's lookups (a subject's space for presence and events, forms, tokens) come through the read cache.
   read: (path: string) => readCached(path),

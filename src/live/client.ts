@@ -298,6 +298,10 @@ function handle(event: string, data: string) {
     for (const fn of presenceListeners) { try { fn(d); } catch (e) { console.error(e); } }
   } else if (event === "doc-update") {
     for (const fn of docListeners) { try { fn(d); } catch (e) { console.error(e); } }
+  } else if (event === "access" && typeof d?.stamp === "string") {
+    if (accessStamp && accessStamp !== d.stamp) location.reload();
+    else if (accessStamp) emit({ slot: "gap", refs: [], focus: [], own: false });
+    accessStamp = d.stamp;
   } else if (event === "gap") {
     emit({ slot: "gap", refs: [], focus: [], own: false });
   } else if (event === "subscription-ended") {
@@ -307,6 +311,7 @@ function handle(event: string, data: string) {
     if (status !== "live") setStatus("live");
   }
 }
+let accessStamp: string | undefined;
 function emit(n: Notice) {
   for (const fn of listeners) { try { fn(n); } catch (e) { console.error(e); } }
 }

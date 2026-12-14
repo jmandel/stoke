@@ -33,6 +33,7 @@ import { TOPICS, topicBasic, topicCode } from "../topics";
 import { type BodyLease, readLimited } from "../../binary/server";
 
 export interface LiveDeps {
+  observe?: import("./stream").Observe;
   upstream: string; publicUrl: string; production: boolean;
   /** Keys the anonymous client-address hashes (SESSION_SECRET). */
   pepper: string;
@@ -58,7 +59,7 @@ export function liveEvents(d: LiveDeps) {
   // Co-editing: doc messages in, `event: doc-update` out; sessions in memory (docs.ts).
   const docs = docService({ publish: (m) => bus.publish<MessageEvent>({ kind: "message", ...m }), facts, mayWrite: d.mayWriteDoc });
   bus.listen((e) => { if (e.kind === "change" && e.facts.type === "Composition" && e.facts.action === "delete") docs.forget(`Composition/${e.facts.id}`); });
-  const sse = streams(bus, subs, base, (s) => (s.topic === "presence" ? presence.replay(s.filters).map((r) => ({ event: "presence", topic: "presence", ...r })) : []));
+  const sse = streams(bus, subs, base, (s) => (s.topic === "presence" ? presence.replay(s.filters).map((r) => ({ event: "presence", topic: "presence", ...r })) : []), d.observe);
 
   const upstreamRead = async (path: string) => {
     const r = await fetch(`${d.upstream}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });

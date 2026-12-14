@@ -3,7 +3,8 @@ import { pageReads } from "./service/pages";
 import { arg as workflowArg, workflowServer } from "../workflow/server";
 // Local rehearsal adapter. server.ts authenticates the request first. A
 // credential can still be revoked while waiting for the decision lock.
-import { ScopedService } from "./service";
+import { refreshHub } from "./events/refresh";
+import { ScopedService, viewer } from "./service";
 import { SQL } from "bun";
 import { basicToToken, isTokenBasic, tokenState } from "../agent/model";
 import type { Agent } from "../agent/server";
@@ -11,7 +12,7 @@ import { transition } from "./transition";
 import { parseResource } from "./wire";
 import { SearchError } from "./query";
 
-export function rehearsalEngine(dsn: string, upstream: string) {
+export async function rehearsalEngine(dsn: string, upstream: string) {
   const url = new URL(dsn);
   if (
     url.hostname !== "127.0.0.1" ||
@@ -138,5 +139,21 @@ export function rehearsalEngine(dsn: string, upstream: string) {
     );
     return { res, change };
   }
-  return { decide, populate, service, SearchError, pageReads };
+  const hub = mixed
+    ? await refreshHub(db, process.env.SESSION_SECRET!)
+    : undefined;
+  const observe = hub
+    ? (id: string, send: (event: string, data: object) => void) => {
+        const person = "Practitioner/" + id;
+        return hub(
+          person,
+          () =>
+            db.begin("isolation level repeatable read read only", (tx) =>
+              viewer(tx, person)
+            ),
+          send
+        );
+      }
+    : undefined;
+  return { decide, populate, service, SearchError, pageReads, observe };
 }

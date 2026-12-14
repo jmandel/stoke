@@ -1,8 +1,7 @@
 import { agentAuth } from "../../agent/server";
 import { transaction } from "../commit";
 import type { RequiredCheck } from "../validation";
-// A mixed-scope service for trusted imports. Keep the public rehearsal proxy
-// separate until all its secondary operations can accept an AccessSource.
+// Mixed-scope reads and decisions for the isolated rehearsal proxy.
 import type { SQL, TransactionSQL } from "bun";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
@@ -100,6 +99,20 @@ async function session(
       token,
     },
   };
+}
+
+export async function viewer(tx: TransactionSQL, practitioner?: string) {
+  if (!practitioner) return resolveAccess(tx, null);
+  const [person] =
+    await tx`select v.body,v.version from resource r join revision v
+            on r.key=v.key and r.current_version=v.version
+            where r.key=${practitioner} and r.kind='Practitioner' and r.scope='public' and not r.deleted`;
+  if (!person || parseResource(person.body).active === false) throw denied();
+  return resolveAccess(tx, {
+    actor: practitioner,
+    practitioner,
+    epoch: String(person.version),
+  });
 }
 
 export class ScopedService {
@@ -232,18 +245,7 @@ export class ScopedService {
               tx,
               (await session(tx, parts[1], proof)).principal
             );
-          if (!practitioner) return resolveAccess(tx, null);
-          const [person] =
-            await tx`select v.body,v.version from resource r join revision v
-            on r.key=v.key and r.current_version=v.version
-            where r.key=${practitioner} and r.kind='Practitioner' and r.scope='public' and not r.deleted`;
-          if (!person || parseResource(person.body).active === false)
-            throw denied();
-          return resolveAccess(tx, {
-            actor: practitioner,
-            practitioner,
-            epoch: String(person.version),
-          });
+          return viewer(tx, practitioner);
         });
       if (!parts) throw denied();
       const authorize = (tx: TransactionSQL) =>

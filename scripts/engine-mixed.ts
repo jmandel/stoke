@@ -239,74 +239,97 @@ export function mixedFixture(seed: any[]) {
         (await db`select 1 from outbox where key=${task}`).length,
         0
       );
-      const decision = await submit(false, true);
-      assert.equal(decision.status, 200, await decision.clone().text());
-      assert.equal(decision.headers.get("etag"), 'W/"2"');
-      assert.equal((await submit(false, true)).headers.get("etag"), 'W/"2"');
-      const history: any = await (
-        await get("Provenance?agent=Device/" + grant.device, drew)
-      ).json();
-      assert.equal(history.total, 1);
-      assert.equal(
-        history.entry[0].resource.agent[1].onBehalfOf.reference,
-        "Practitioner/drew"
-      );
-      assert.equal((await get(task, sam)).status, 404);
-      assert.equal((await get(task, agent)).headers.get("etag"), 'W/"2"');
-      assert.equal((await get(task + "/_history/1", sam)).status, 404);
-      assert.equal(
-        (
-          (await (
-            await get("QuestionnaireResponse?subject=" + task, agent)
-          ).json()) as any
-        ).total,
-        1
-      );
-      assert.equal(
-        (
-          (await (
-            await get("QuestionnaireResponse?subject=" + task, sam)
-          ).json()) as any
-        ).total,
-        0
-      );
-      await transaction(
-        db,
-        { scope: authorityScope, actor: "fixture" },
-        {
-          resourceType: "Bundle",
-          type: "transaction",
-          entry: [
-            {
-              request: {
-                method: "PUT",
-                url: "Group/committee",
-                ifMatch: 'W/"1"',
-              },
-              resource: group(false),
-            },
-          ],
-        }
-      );
-      assert.equal((await get(attachment, drew)).status, 404);
-      assert.equal((await get(outline, drew)).status, 404);
-      assert.equal((await get(render, drew)).status, 404);
-      await search(drew, 2);
-      await search(agent, 2);
-      assert.equal((await get(task, drew)).status, 404);
-      assert.equal((await submit(false, true)).status, 404);
-      assert.equal(
-        (
-          await fetch(tokens + "/" + grant.id + "/revoke", {
-            method: "POST",
-            headers: drew,
+      const watcher = process.argv.includes("--browser")
+        ? Bun.spawn(["node", "scripts/engine-access-browser.cjs", root], {
+            stdout: "pipe",
+            stderr: "inherit",
           })
-        ).status,
-        200
-      );
-      assert.equal((await get(task, agent)).status, 401);
+        : undefined;
+      const lines = watcher?.stdout
+        .pipeThrough(new TextDecoderStream())
+        .getReader();
+      async function milestone(expected: string) {
+        if (!lines) return;
+        const { value } = await lines.read();
+        assert.equal(value?.trim(), expected);
+        console.log("Live restricted issue", expected);
+      }
+      try {
+        await milestone("ready");
+        const decision = await submit(false, true);
+        assert.equal(decision.status, 200, await decision.clone().text());
+        assert.equal(decision.headers.get("etag"), 'W/"2"');
+        assert.equal((await submit(false, true)).headers.get("etag"), 'W/"2"');
+        const history: any = await (
+          await get("Provenance?agent=Device/" + grant.device, drew)
+        ).json();
+        assert.equal(history.total, 1);
+        assert.equal(
+          history.entry[0].resource.agent[1].onBehalfOf.reference,
+          "Practitioner/drew"
+        );
+        assert.equal((await get(task, sam)).status, 404);
+        assert.equal((await get(task, agent)).headers.get("etag"), 'W/"2"');
+        assert.equal((await get(task + "/_history/1", sam)).status, 404);
+        assert.equal(
+          (
+            (await (
+              await get("QuestionnaireResponse?subject=" + task, agent)
+            ).json()) as any
+          ).total,
+          1
+        );
+        assert.equal(
+          (
+            (await (
+              await get("QuestionnaireResponse?subject=" + task, sam)
+            ).json()) as any
+          ).total,
+          0
+        );
+        await milestone("updated");
+        await transaction(
+          db,
+          { scope: authorityScope, actor: "fixture" },
+          {
+            resourceType: "Bundle",
+            type: "transaction",
+            entry: [
+              {
+                request: {
+                  method: "PUT",
+                  url: "Group/committee",
+                  ifMatch: 'W/"1"',
+                },
+                resource: group(false),
+              },
+            ],
+          }
+        );
+        assert.equal((await get(attachment, drew)).status, 404);
+        assert.equal((await get(outline, drew)).status, 404);
+        assert.equal((await get(render, drew)).status, 404);
+        await search(drew, 2);
+        await search(agent, 2);
+        assert.equal((await get(task, drew)).status, 404);
+        assert.equal((await submit(false, true)).status, 404);
+        assert.equal(
+          (
+            await fetch(tokens + "/" + grant.id + "/revoke", {
+              method: "POST",
+              headers: drew,
+            })
+          ).status,
+          200
+        );
+        assert.equal((await get(task, agent)).status, 401);
 
-      assert.equal((await fetch(cursor, { headers: drew })).status, 410);
+        assert.equal((await fetch(cursor, { headers: drew })).status, 410);
+        await milestone("revoked");
+        if (watcher) assert.equal(await watcher.exited, 0);
+      } finally {
+        if (watcher?.exitCode === null) watcher.kill();
+      }
       console.log(
         "Scoped reads, posted search, issue delegation and membership revocation verified"
       );

@@ -41,7 +41,8 @@ type Refuse = (status: number, code: string, text: string) => Response;
 /** Current-state replay for message topics (presence): what a Subscription should see on attach. */
 export type Replay = (s: Sub) => { event: string; topic: string; attrs: any; actor?: any; data: any }[];
 
-export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Replay) {
+export type Observe = (person:string,send:(event:string,data:object)=>void)=>()=>void;
+export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Replay, observe?: Observe) {
   const open = new Set<{ ids: string[]; close: () => void; queued: () => number }>();
   const queuedAll = () => { let n = 0; for (const o of open) n += o.queued(); return n; };
 
@@ -75,6 +76,7 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
     const timers: ReturnType<typeof setInterval>[] = [];
     let unlisten = () => {};
     let unclose = () => {};
+    let unobserve = () => {};
     let unupdate = () => {};
     const send = (event: string, data: any, id?: number) => {
       if (closed) return;
@@ -101,6 +103,7 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
       unlisten();
       unclose();
       unupdate();
+      unobserve();
       for (const s of current()) subs.attached(s, false);
       open.delete(handleRef);
       try { ctl.close(); } catch {}
@@ -140,6 +143,10 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
         const hb = Math.min(...mine.map((s) => s.heartbeat ?? 30)) * 1000;
         timers.push(setInterval(() => { for (const s of current()) send("heartbeat", notificationBundle({ base, subscription: s.id, topic: topicUrl(s.topic), status: s.status, type: "heartbeat", eventsSinceStart: s.count })); }, hb));
         timers.push(setInterval(() => { if (!closed) try { ctl.enqueue(enc.encode(": keepalive\n\n")); } catch { close(); } }, KEEPALIVE_MS));
+        if (observe && who.method === "picked" && who.practitioner) {
+          unobserve = observe(who.practitioner, send);
+          if (closed) unobserve();
+        }
         onOpen?.();
       },
       cancel() { close(); },

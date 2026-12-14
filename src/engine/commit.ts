@@ -1,3 +1,4 @@
+import { refreshChannel, scopeTag } from "./events/refresh";
 import { requireValid, type RequiredCheck } from "./validation";
 import { requireGeneration } from "./generations";
 import type { SQL, TransactionSQL } from "bun";
@@ -421,6 +422,9 @@ export async function executeCommand(
           await tx`set constraints all immediate`;
           throw previewDone;
         }
+        // PostgreSQL releases the wake-up only when the write commits.
+        if ((scope !== "public" || items.some(m => m.kind === "Practitioner")) && items.some(m=>!m.skip))
+          await tx`select pg_notify(${refreshChannel},${scopeTag(scope)})`;
         const response = {
           resourceType: "Bundle",
           type: "transaction-response",
