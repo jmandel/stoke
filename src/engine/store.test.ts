@@ -17,6 +17,30 @@ async function fresh() {
   await initialize(db);
   return { db, dsn: dsn.href };
 }
+test.skipIf(!url)("streamed imports agree across batch sizes and roll back flushed batches", async () => {
+  const a = await fresh(), b = await fresh();
+  const inputs = records.map(({ scope, resource }) => ({
+    scope,
+    resource: { ...resource, meta: { ...resource.meta, lastUpdated: "2026-01-01T00:00:00Z" } }
+  }));
+  async function* stream() {
+    yield* inputs;
+  }
+  try {
+    await expect(seed(a.db, [...inputs, inputs[0]], 2)).rejects.toThrow();
+    expect(await a.db`select key from resource`).toHaveLength(0);
+    await seed(a.db, stream(), 3);
+    await seed(b.db, inputs, 1);
+    const snapshot = async (db: SQL) => ({
+      resource: await db`select * from resource order by key`,
+      revision: await db`select key, version, body from revision order by key`,
+      terms: await db`select * from term order by key, ordinal`,
+    });
+    expect(await snapshot(a.db)).toEqual(await snapshot(b.db));
+  } finally {
+    await Promise.all([a.db.close(), b.db.close()]);
+  }
+});
 describe.skipIf(!url)("PostgreSQL isolation", () => {
   let db: SQL, engine: Engine;
   const base = "http://localhost/fhir";

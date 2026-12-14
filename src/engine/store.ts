@@ -1,5 +1,5 @@
 import { capability } from "./capability";
-import { append } from "./commit";
+import { insertTerms, projectRevision } from "./commit";
 import { parseResource, serializeResource } from "./wire";
 import type { SQL, TransactionSQL } from "bun";
 import { createHash, randomUUID } from "node:crypto";
@@ -31,19 +31,52 @@ export async function initialize(db: SQL) {
     .simple();
 }
 // Trusted fixture loader, never exposed on the HTTP interface.
-export async function seed(db: SQL, items: { scope: string; resource: any }[]) {
+export async function seed(
+  db: SQL,
+  items:
+    | Iterable<{ scope: string; resource: any }>
+    | AsyncIterable<{ scope: string; resource: any }>,
+  batchSize = 256
+) {
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1024)
+    throw Error("Invalid seed batch size");
   await db.begin(async (tx) => {
     const now = new Date().toISOString();
-    for (const { scope, resource } of items) {
-      const kind = resource.resourceType,
-        key = kind + "/" + resource.id;
-      await tx`insert into resource(key,kind,scope,current_version) values (${key},${kind},${scope},1)`;
-      await append(
+    const heads: {
+      key: string;
+      kind: string;
+      scope: string;
+      current_version: number;
+    }[] = [];
+    const batch: ReturnType<typeof projectRevision>[] = [];
+    let bytes = 0;
+    async function flush() {
+      if (!batch.length) return;
+      await tx`insert into resource ${tx(heads)}`;
+      await tx`insert into revision ${tx(batch.map((b) => b.revision))}`;
+      await insertTerms(
         tx,
+        batch.flatMap((b) => b.rows)
+      );
+      heads.length = batch.length = bytes = 0;
+    }
+    for await (const { scope, resource } of items) {
+      const projected = projectRevision(
         { ...resource, meta: { lastUpdated: now, ...resource.meta } },
         1
       );
+      const { key, body } = projected.revision;
+      heads.push({
+        key,
+        kind: resource.resourceType,
+        scope,
+        current_version: 1,
+      });
+      batch.push(projected);
+      bytes += Buffer.byteLength(body);
+      if (batch.length >= batchSize || bytes >= 4 * 1024 * 1024) await flush();
     }
+    await flush();
   });
 }
 export class Engine {
@@ -62,7 +95,10 @@ export class Engine {
     this.cursors.set(id, { snapshot, offset });
     return this.base + "/" + snapshot.kind + "?_cursor=" + id;
   }
-  private scoped<T>(source: AccessSource, run: (tx: TransactionSQL, grant: Access) => Promise<T>) {
+  private scoped<T>(
+    source: AccessSource,
+    run: (tx: TransactionSQL, grant: Access) => Promise<T>
+  ) {
     return this.db.begin(async (tx) => {
       await tx`set transaction isolation level repeatable read read only`;
       const access = typeof source === "function" ? await source(tx) : source;

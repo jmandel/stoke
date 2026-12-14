@@ -1,10 +1,10 @@
 import type { SQL, TransactionSQL } from "bun";
 import { randomUUID, createHash } from "node:crypto";
-import {indexedValues} from "./search/text";
+import { indexedValues } from "./search/text";
 import { parseResource, serializeResource, validateResource } from "./wire";
 import { SearchError } from "./query";
 
-export async function append(tx: TransactionSQL, r: any, version: number) {
+export function projectRevision(r: any, version: number) {
   const key = r.resourceType + "/" + r.id;
   const body = serializeResource({
     ...r,
@@ -12,8 +12,6 @@ export async function append(tx: TransactionSQL, r: any, version: number) {
   });
   const resource = parseResource(body);
   validateResource(resource);
-  await tx`insert into revision(key,version,body) values (${key},${version},${body})`;
-  await tx`delete from term where key=${key}`;
   const rows = indexedValues(resource).map(({ code, value, system }, ordinal) => ({
     key,
     ordinal,
@@ -21,7 +19,20 @@ export async function append(tx: TransactionSQL, r: any, version: number) {
     value,
     system: system ?? null,
   }));
-  if (rows.length) await tx`insert into term ${tx(rows)}`;
+  return { revision: { key, version, body }, rows };
+}
+
+export async function insertTerms(tx: TransactionSQL, rows: ReturnType<typeof projectRevision>["rows"]) {
+  // Five parameters per term. Bound statement size even for repeating elements.
+  for (let i = 0; i < rows.length; i += 4096)
+    await tx`insert into term ${tx(rows.slice(i, i + 4096))}`;
+}
+
+export async function append(tx: TransactionSQL, r: any, version: number) {
+  const { revision, rows } = projectRevision(r, version);
+  await tx`insert into revision ${tx([revision])}`;
+  await tx`delete from term where key=${revision.key}`;
+  await insertTerms(tx, rows);
 }
 type Decision = { actor: string; device?: string; key: string; bundle: any };
 function hash(parts: unknown[]) {
