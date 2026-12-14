@@ -61,7 +61,23 @@ Generate a private snapshot with `bash scripts/engine-discovery/prepare.sh "$exp
 
 The first review used 55,294 Tasks, 31,214 Compositions across 46 spaces and 25,822 Appointments. A reviewer scored each of four issue jobs 3/3, although the asynchronous exchange issue took six rows to find. Three minutes jobs scored 3/3. Finding the annual SDC index scored 1/3 because all ten page results were individual meetings. The separate call check scored 3/3. The results describe one reviewer and a small set of jobs. The simulated clock controls ranking and upcoming calls. Source edits can be later than that clock.
 
-Across ten warm rotations of eight searches, the complete page took 738 ms median and 967 ms p95 with JIT disabled for interactive reads. The earlier run took 753 ms and 989 ms. Both returned identical first pages. In a scoped PostgreSQL plan for a two-word Task narrative search, the index scan selected all 112,330 narrative rows before text matching left 27 candidates. Improving that retrieval step while retaining scope enforcement is the main performance opportunity. The synthetic HAPI comparison above uses a different corpus and cannot establish relative speed on this snapshot.
+The first scoped plan read all 112,330 narratives before finding 27 candidates for a two-word Task query. Across ten warm rotations of eight searches, the complete page took 738 ms median and 967 ms p95. A GIN index with scoped key retrieval reduced that to **145 ms median and 275 ms p95**. All eight first pages were byte-identical. Both runs used transaction-local JIT disablement. These numbers are for the discovery harness. There is no equivalent HAPI measurement on this corpus yet.
+
+PostgreSQL cannot push its text-match operator ahead of the row security barrier. The [key lookup](../src/engine/generations/install.sql) is a fixed SQL function running with the migration owner's privileges. It returns only keys, checks scope, individual grants and active generation internally, excludes authority records and accepts only plain text or phrases. The caller still runs the resource search under row security. Review both checks together when changing visibility rules. The [generation tests](../src/engine/generations/index.test.ts) exercise the key function directly across grants, edits, rebuild and rollback.
+
+### What semantic search might add
+
+A local experiment used the AVX2 quantized ONNX version of sentence-transformers/all-MiniLM-L6-v2. Titles and overlapping passages of up to 126 tokens were embedded separately. The sample contained 300 random minutes pages plus pages picked for topic and date probes, 362 pages in total. A blind reviewer evaluated the pooled first ten passages from keyword, embedding and reciprocal rank fusion searches for three information needs. Each list kept one passage per document.
+
+| Substantively useful passages among ten | BM25 | Embeddings | Combined |
+| --- | ---: | ---: | ---: |
+| Asynchronous processing | 3 | 6 | 6 |
+| Removing personal identifiers from health data | 0 | 3 | 2 |
+| Decisions when too few voting members attend | 1 | 0 | 1 |
+
+This enriched small sample tests feasibility. Navigation needs different signals. Across 9,830 minutes titles, a date-specific FHIR-I query ranked the intended title 502nd by cosine similarity. Exact dates, workgroup aliases and issue keys should retain priority. Semantics belongs in discovery with a visible supporting passage. Saved filters, exports and counts must keep their exact membership.
+
+The clipped minutes corpus yields 71,508 vectors or 105 MiB at 384 float32 components. A single local CPU thread encoded short queries in 2.9 ms median. A synthetic matrix scan at that size took 7.2 ms median excluding access checks, snippet retrieval and rendering. At 28 long passages per second an initial build takes roughly 42 minutes. Complete page bodies and concurrent VM workloads need separate measurement. A future index should track resource version and model digest, replace changed chunks asynchronously and exclude unauthorized or superseded passages before ranking.
 
 ## Native boolean search
 

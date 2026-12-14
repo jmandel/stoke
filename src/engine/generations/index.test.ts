@@ -52,6 +52,34 @@ describe.skipIf(!url)("Extraction generation lifecycle", () => {
     await db.close();
   });
 
+  test("word lookup itself sees only active, authorized keys after a rebuild and edit", async () => {
+    const note = (id: string, body: string) => ({
+      ...person(id),
+      text: { status: "generated", div: '<div xmlns="http://www.w3.org/1999/xhtml">' + body + "</div>" },
+    });
+    await seed(db, ["public", "ops", "ops", "authority"].map((scope, i) => ({
+      scope, resource: note("n" + i, "review"),
+    })));
+    const keys = (only?:string[]) => db.begin(async tx => {
+      await tx`set local role engine_reader`;
+      const grant = { ...actor, scopes: ["public", "ops", "authority"], only };
+      await tx`select set_config('engine.access',${JSON.stringify(grant)},true)`;
+      const rows = await tx`select k from narrative_keys('_text','review',false) as hits(k) order by k`;
+      return rows.map((r:any) => r.k);
+    });
+    expect(await keys([])).toEqual(["Practitioner/n0"]);
+    expect(await keys(["Practitioner/n2"])).toEqual(["Practitioner/n0","Practitioner/n2"]);
+    expect(await keys()).toEqual(["Practitioner/n0","Practitioner/n1","Practitioner/n2"]);
+    await rebuildGeneration(db);
+    expect(await keys([])).toEqual(["Practitioner/n0"]);
+    await transaction(db, writer, bundle({ ...put("n0","n0"),resource:note("n0","edited") }));
+    expect(await keys([])).toEqual([]);
+    expect((await engine.search(actor, "Practitioner?_text=edited")).total).toBe(1);
+    await rollbackGeneration(db);
+    expect(await keys([])).toEqual([]);
+    expect((await engine.search(actor, "Practitioner?_text=edited")).total).toBe(1);
+  });
+
   test("installing over existing terms leaves them untrusted until rebuilt", async () => {
     const legacy = await fresh();
     try {

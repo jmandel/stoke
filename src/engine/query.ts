@@ -159,14 +159,9 @@ function filter(
       throw new SearchError(
         "Content search supports Communication payloads only"
       );
-    const predicate =
-      value.startsWith('"') && value.endsWith('"')
-        ? "phraseto_tsquery"
-        : "plainto_tsquery";
-    return `exists(select from term t where t.key=${alias}.key and t.code in ('_text','_content') and t.code=${bind(
-      code
-    )}
-        and t.words @@ ${predicate}('simple',${bind(value)}))`;
+    const phrase = value.startsWith('"') && value.endsWith('"');
+    // The outer resource always remains subject to the caller's row policy.
+    return `${alias}.key in (select k collate "C" from public.narrative_keys(${bind(code)},${bind(value)},${phrase}) as keys(k))`;
   }
   if (alias === "r" && code.startsWith("_has:"))
     return reverse(kind, code, value, bind);
