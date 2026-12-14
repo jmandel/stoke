@@ -20,9 +20,55 @@ module.exports = async function workbench(browser, root) {
     await page.route("**/*", (r) =>
       new URL(r.request().url()).origin === root ? r.continue() : r.abort()
     );
-    await page.addInitScript(() =>
-      localStorage.setItem("stoke.person", "drew")
-    );
+    // Chromium Event Timing measures the next paint, even when it is
+    // just a pending indicator. Separately time verified results on screen.
+    await page.addInitScript(() => {
+      localStorage.setItem("stoke.person", "drew");
+      window.samples = [];
+      window.clickStart = null;
+      const record = (entries) => {
+        for (const e of entries)
+          if (e.name === "click")
+            window.samples.push({ start: e.startTime, duration: e.duration });
+      };
+      window.clickObserver = new PerformanceObserver((list) =>
+        record(list.getEntries())
+      );
+      window.clickObserver.observe({ type: "event", durationThreshold: 16 });
+      window.flushClicks = () => record(window.clickObserver.takeRecords());
+      addEventListener(
+        "click",
+        (e) => {
+          window.clickStart = e.timeStamp;
+        },
+        true
+      );
+    });
+    const measurements = [];
+    async function measure(action) {
+      const sample = await page.evaluate(async () => {
+        // The row assertion just ran in a frame. Allow another paint opportunity.
+        await new Promise((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(r))
+        );
+        window.flushClicks();
+        const start = window.clickStart;
+        const event = window.samples.find(
+          (e) => Math.abs(e.start - start) < 0.1
+        );
+        return {
+          resultFrameMs: Math.round(performance.now() - start),
+          clickPaintMs: event?.duration ?? null,
+          start,
+        };
+      });
+      assert(Number.isFinite(sample.start));
+      measurements.push({
+        action,
+        resultFrameMs: sample.resultFrameMs,
+        clickPaintMs: sample.clickPaintMs,
+      });
+    }
     const button = (name) => page.getByRole("button", { name, exact: true });
     async function rows(count, keys) {
       await page.waitForFunction(
@@ -61,14 +107,17 @@ module.exports = async function workbench(browser, root) {
       const first = await response.json();
       assert.equal(first.total, 29);
       await rows(29, expected.slice(0, 25));
+      await measure("union");
       await page.getByTitle("Next page", { exact: true }).click();
       await rows(29, expected.slice(25));
+      await measure("next");
       const bookmark = page.url();
       await page.reload();
       await rows(29, expected.slice(25));
       assert.equal(page.url(), bookmark);
       await page.getByTitle("Previous page", { exact: true }).click();
       await rows(29, expected.slice(0, 25));
+      await measure("previous");
       await button("Filters").click();
       await button("Add filter").click();
       await page.getByLabel("Filter fields").fill("Tracker");
@@ -79,6 +128,7 @@ module.exports = async function workbench(browser, root) {
       await page.getByPlaceholder("Find or type a value…").fill("FHIR");
       await button("Apply filter").click();
       await rows(1, ["FHIR-2"]);
+      await measure("filter");
       // The stock UI pages by offset. Independently follow the engine's
       // opaque next link and inspect facets on the exact URL the UI built.
       const link = new URL(
@@ -121,6 +171,7 @@ module.exports = async function workbench(browser, root) {
         ]
       );
       assert.deepEqual(errors, []);
+      console.log(JSON.stringify({ width, measurements }));
       console.log(
         width,
         "workbench verified 29 distinct issues, paging, bookmark, filter, cursor and tracker counts"
