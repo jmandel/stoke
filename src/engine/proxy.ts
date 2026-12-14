@@ -1,5 +1,7 @@
+import { arg as workflowArg, workflowServer } from "../workflow/server";
 // Local rehearsal adapter. server.ts authenticates the request first. A
 // credential can still be revoked while waiting for the decision lock.
+import { ScopedService } from "./service";
 import { SQL } from "bun";
 import { basicToToken, isTokenBasic, tokenState } from "../agent/model";
 import type { Agent } from "../agent/server";
@@ -7,7 +9,7 @@ import { transition } from "./transition";
 import { parseResource } from "./wire";
 import { SearchError } from "./query";
 
-export function rehearsalDecisions(dsn: string, upstream: string) {
+export function rehearsalEngine(dsn: string, upstream: string) {
   const url = new URL(dsn);
   if (
     url.hostname !== "127.0.0.1" ||
@@ -18,7 +20,40 @@ export function rehearsalDecisions(dsn: string, upstream: string) {
   )
     throw Error("Expected disposable loopback workspace");
   const db = new SQL(dsn);
-  return async function decide(
+  const mixed = process.env.STOKE_ENGINE_MIXED === "1";
+  const service = mixed
+    ? new ScopedService(
+        db,
+        process.env.PUBLIC_URL! + "/fhir",
+        process.env.SESSION_SECRET!
+      )
+    : undefined;
+  async function populate(id: string, input: any, who?: string) {
+    if (!service) throw new SearchError("Scoped service required", 503);
+    const read = async (path: string) => {
+      const r = await service.handle(
+        new Request(service.base + "/" + path),
+        who && "Practitioner/" + who
+      );
+      if (r.status === 404) return undefined;
+      if (!r.ok) throw new SearchError("Cannot resolve form context", r.status);
+      return parseResource(await r.text());
+    };
+    const wf = workflowServer({
+      read,
+      readCached: read,
+      practitionerName: async (id) =>
+        (await read("Practitioner/" + id))?.name?.[0]?.text ?? id,
+      deny: (status, message) => new SearchError(message, status),
+      send: async () => {
+        throw Error("Unexpected write during population");
+      },
+    });
+    const result = await wf.populate(id, input, { practitioner: who });
+    result.headers.set("cache-control", "private, no-store");
+    return result;
+  }
+  async function decide(
     req: Request,
     id: string,
     body: any,
@@ -32,16 +67,24 @@ export function rehearsalDecisions(dsn: string, upstream: string) {
       throw new SearchError("Unsupported rehearsal identity", 403);
     const practitioner = "Practitioner/" + who;
     const task = "Task/" + id;
+    const preview = new URL(req.url).pathname.endsWith("/$validate-transition");
     const key = req.headers.get("idempotency-key") ?? crypto.randomUUID();
     if (!key || key.length > 160)
       throw new SearchError("Invalid operation key");
     const ifMatch = req.headers.get("if-match");
     if (!ifMatch) throw new SearchError("A decision requires If-Match", 428);
     let change: { sent: any; current: any } | undefined;
+    const scope = mixed
+      ? (
+          await db`select scope from resource where key=${task} and kind='Task' and not deleted`
+        )[0]?.scope
+      : "public";
+    if (!scope || scope === "authority" || (agent && scope !== "public"))
+      throw new SearchError("Unavailable", 404);
     const res = await transition(
       db,
       {
-        scope: "public",
+        scope,
         practitioner,
         device: agent ? "Device/" + agent.device : undefined,
         authenticate: async (tx) => {
@@ -77,18 +120,20 @@ export function rehearsalDecisions(dsn: string, upstream: string) {
           };
         },
         committed: (sent, current) => {
-          change = { sent, current };
+          // Only public changes can enter the legacy cache and broadcast path.
+          if (scope === "public") change = { sent, current };
         },
       },
       {
         task,
         key,
         ifMatch,
-        transition: body?.transition,
-        questionnaireResponse: body?.questionnaireResponse,
+        preview,
+        transition: workflowArg(body, "transition"),
+        questionnaireResponse: workflowArg(body, "questionnaireResponse"),
       }
     );
     return { res, change };
-  };
+  }
+  return { decide, populate, service, SearchError };
 }
-export { SearchError };

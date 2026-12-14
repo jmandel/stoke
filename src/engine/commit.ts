@@ -110,6 +110,7 @@ export async function commitDecision(db: SQL, scope: string, input: Decision) {
 // Supplied by a trusted host after checking the operation and actor. A
 // transaction has a single write boundary and may refer to public resources.
 export type Writer = {
+  preview?: boolean;
   files?: BinaryFiles;
   requiredCheck?: RequiredCheck;
   scope: string;
@@ -284,7 +285,8 @@ export async function executeCommand(
 ) {
   const { scope, actor, device, key, dependencies } = writer;
   if (!actor || !scope) throw new SearchError("Missing write authority", 403);
-  const operation = key ? hash([command, scope, actor, device, key]) : null;
+  const previewDone = new Error("Validated without committing");
+  const operation = key && !writer.preview ? hash([command, scope, actor, device, key]) : null;
   const digest = hash([raw]);
   // PostgreSQL serializable isolation guards conditional creation and incoming
   // reference predicates. Rebuild all local identities after a serialization retry.
@@ -412,6 +414,10 @@ export async function executeCommand(
           scope,
           items.filter((m) => m.method === "DELETE").map((m) => m.url)
         );
+        if (writer.preview) {
+          await tx`set constraints all immediate`;
+          throw previewDone;
+        }
         const response = {
           resourceType: "Bundle",
           type: "transaction-response",
@@ -424,6 +430,10 @@ export async function executeCommand(
         return parseResource(serializeResource(response));
       });
     } catch (e: any) {
+      if (e === previewDone) return {
+        resourceType:"OperationOutcome",
+        issue:[{severity:"information",code:"informational",diagnostics:"Transition validated"}],
+      };
       if (!["40001", "40P01", "23505"].includes(e.errno) || attempt >= 3)
         throw e;
       await Bun.sleep(2 ** attempt);

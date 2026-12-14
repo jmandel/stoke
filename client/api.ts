@@ -1,5 +1,7 @@
 import { actingAsId, workspaceFetch } from "../src/fhir";
 
+export let scopedWorkspace = false;
+
 export class ApiError extends Error {
   constructor(public status:number, public data:any) {
     super(data?.issue?.map((i:any)=>i.diagnostics||i.details?.text).filter(Boolean).join(" · ") || data?.error || "Request failed ("+status+")");
@@ -17,6 +19,7 @@ export async function request<T=any>(method:string,path:string,body?:unknown,hea
     ...(body!=null?{"content-type":form?"application/x-www-form-urlencoded":path.startsWith("/auth/")?"application/json":"application/fhir+json"}:{}),
     ...headers,
   },body:body==null?undefined:form?body.toString():JSON.stringify(body)});
+  if (r.headers.get("x-stoke-scoped")==="1") scopedWorkspace=true;
   const data=await r.json().catch(()=>null);
   if(!r.ok) throw new ApiError(r.status,data);
   return data;

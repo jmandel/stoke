@@ -35,7 +35,7 @@ const kindOf = (b: any) => b?.code?.coding?.find((c: any) => c.system === CS_KIN
 const refId = (ref: string | undefined, type: string) => (ref?.startsWith(`${type}/`) ? ref.slice(type.length + 1).split("/")[0] : undefined);
 const param = (body: any, name: string) => (body?.resourceType === "Parameters" ? (body.parameter || []).find((p: any) => p.name === name) : undefined);
 /** A parameter as a plain value: Parameters (valueX or resource) or a plain JSON object. */
-function arg(body: any, name: string): any {
+export function arg(body: any, name: string): any {
   if (body?.resourceType !== "Parameters") return body?.[name];
   const p = param(body, name);
   if (!p) return undefined;

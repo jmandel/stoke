@@ -66,9 +66,8 @@ import { propsOf, renamePropLabel } from "./src/blocks/properties";
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
 const rehearsal = process.env.STOKE_ENGINE_REHEARSAL
-  ? await import("./src/engine/proxy").then(({ rehearsalDecisions, SearchError }) => ({
-      decide: rehearsalDecisions(process.env.STOKE_ENGINE_REHEARSAL!, UPSTREAM), SearchError,
-    }))
+  ? await import("./src/engine/proxy").then(({ rehearsalEngine }) =>
+      rehearsalEngine(process.env.STOKE_ENGINE_REHEARSAL!, UPSTREAM))
   : undefined;
 const PUBLIC_URL = process.env.PUBLIC_URL ?? "https://stoke.exe.xyz";
 // One demo process owns all drafts and streams. Only serve links for configured origins.
@@ -1867,11 +1866,34 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
   const pageOp = /^Composition\/([A-Za-z0-9.-]{1,64})\/\$(render|tick|rename|move|archive|restore)(?:\?(.*))?$/.exec(url.pathname.replace(/^\/fhir\/?/, "") + url.search);
   // Tokens travel only in the Authorization header, never in a URL (where logs and Referer keep them).
   if (/jft_|access_token=/i.test(decodeURIComponent(url.search))) return refuse(400, "security", "Send agent tokens only in the Authorization header, never in the URL");
+  // The isolated mixed workspace uses authority records for scoped tokens.
+  // Never fall through to a public cache or the demo account on a bad grant.
+  const scoped = rehearsal?.service;
+  const scopedSearch = /^\/fhir\/[A-Z][A-Za-z]+\/_search$/.test(url.pathname);
+  if (scoped && req.headers.has("authorization")) {
+    if (req.method === "POST") {
+      const payload = await readLimited(req, MAX_BODY, lease);
+      if ("refused" in payload) return refuse(413, "too-costly", "Request body too large");
+      return scoped.handle(new Request(req.url,{method:"POST",headers:req.headers,body:payload.text}));
+    }
+    return scoped.handle(req);
+  }
   // Who this request acts as. A bad token is refused (401) even for reads; any failure refuses (fail closed).
   let p: Principal;
   try { p = await principal(req); } catch (e) {
     if (e instanceof Denied) return refuse(e.status, e.code, e.message);
     return refuse(503, "transient", "Could not establish who this request acts as; nothing was done");
+  }
+  if (scoped) {
+    const person = p.practitioner ? "Practitioner/" + p.practitioner : undefined;
+    if (req.method === "POST" && scopedSearch) {
+      const payload = await readLimited(req, MAX_BODY, lease);
+      if ("refused" in payload) return refuse(413, "too-costly", "Request body too large");
+      return scoped.handle(new Request(req.url,{method:"POST",headers:req.headers,body:payload.text}),person);
+    }
+    if (req.method === "GET" && (/^\/fhir\/(?:Task|Basic|Group|Composition|QuestionnaireResponse|Communication|Provenance|DocumentReference|Questionnaire|Practitioner)(?:\/[A-Za-z0-9.-]+)?(?:\/_history(?:\/[0-9]+)?)?$/.test(url.pathname) ||
+      url.pathname === "/fhir/Task/$or" || url.pathname === "/fhir/_history"))
+      return scoped.handle(req,person);
   }
   const op = req.method === "GET" && stokeOperation(url.pathname, process.env.STOKE_DEMO === "1");
   if (op) return fhirResponse(op, 200, new Headers({ "content-type": "application/fhir+json" }));
@@ -1880,8 +1902,11 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
   // $populate also answers a GET (Task/<id>/$populate?transition=resolve, Task/$populate?tracker=SIA&space=SIA).
   const popOp = req.method === "GET" && /^Task\/(?:([A-Za-z0-9.-]{1,64})\/)?\$populate$/.exec(url.pathname.replace(/^\/fhir\/?/, ""));
   if (popOp) {
-    try { return await workflows.populate(popOp[1], Object.fromEntries(url.searchParams), p); } catch (e) {
+    try {
+      if (scoped && popOp[1]) return await rehearsal!.populate(popOp[1],Object.fromEntries(url.searchParams),p.practitioner);
+      return await workflows.populate(popOp[1], Object.fromEntries(url.searchParams), p); } catch (e) {
       if (e instanceof Denied) return refuse(e.status, e.code, e.message);
+      if (rehearsal && e instanceof rehearsal.SearchError) return refuse(e.status, "invalid", e.message);
       console.error("$populate failed:", (e as Error)?.message);
       return refuse(500, "exception", "The form could not be pre-filled");
     }
@@ -1925,7 +1950,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     }
   }
   if (req.method === "GET" && url.pathname.replace(/^\/fhir\/?/, "") === "Practitioner/$directory") {
-    try { return fhirResponse(await directoryJson(), 200, new Headers({ "content-type": "application/json", "cache-control": "no-cache" })); } catch (e) {
+    try { return fhirResponse(await directoryJson(), 200, new Headers({ "content-type": "application/json", "cache-control": "no-cache", ...(scoped ? {"x-stoke-scoped":"1"} : {}) })); } catch (e) {
       console.error("$directory failed:", (e as Error)?.message);
       return refuse(503, "transient", "The account list could not be read");
     }
@@ -2013,6 +2038,11 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     if (req.method === "POST" && wfOp) {
       try {
         if (wfOp[3] === "request-form") return await requestForm(json,p);
+        if (rehearsal && wfOp[2] === "validate-transition") {
+          const {res} = await rehearsal.decide(req,wfOp[1],json,p);
+          return fhirResponse(res,200,new Headers({"content-type":"application/fhir+json","cache-control":"private, no-store"}));
+        }
+        if (scoped && wfOp[2] === "populate") return await rehearsal!.populate(wfOp[1],json,p.practitioner);
         if (wfOp[2] === "validate-transition") {
           // Build exactly the transaction that would be sent, including scope checks.
           // A separate operation keeps older servers from interpreting previews as writes.

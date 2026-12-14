@@ -19,6 +19,7 @@ type Session = {
   agent?: Agent;
 };
 type Decision = {
+  preview?: boolean;
   task: string;
   ifMatch: string;
   transition: string;
@@ -53,7 +54,14 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
   let notify: (() => void) | undefined;
   const result = await executeCommand(
     db,
-    { scope, actor, device, key, requiredCheck: auth.requiredCheck },
+    {
+      scope,
+      actor,
+      device,
+      key,
+      preview: input.preview,
+      requiredCheck: auth.requiredCheck,
+    },
     "transition",
     JSON.stringify([task, ifMatch, transition, raw]),
     async (tx) => {
@@ -122,8 +130,10 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
       await tx`select key from resource where key=${task} and scope=${scope} for update`;
       const current = await read(task);
       if (!current) throw new SearchError("Unavailable", 404);
+      const identity = await read(actor);
       if (
-        !(await read(actor)) ||
+        !identity ||
+        identity.active === false ||
         (device && (await read(device))?.status !== "active")
       )
         throw new SearchError("Identity unavailable", 403);
@@ -189,12 +199,14 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
             "Workflow rejected the response",
             response.ok ? 422 : response.status
           );
-        checkIssue(bundle.entry.find((e: any) => e.request.url === task)?.resource);
+        checkIssue(
+          bundle.entry.find((e: any) => e.request.url === task)?.resource
+        );
         notify = () => auth.committed?.(bundle, current);
         return bundle;
       };
     }
   );
-  notify?.();
+  if (!input.preview) notify?.();
   return result;
 }

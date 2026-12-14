@@ -134,7 +134,9 @@ export class ScopedService {
     });
   }
 
-  async handle(request: Request): Promise<Response> {
+  // The host supplies an authenticated Practitioner reference. A request
+  // header alone never establishes identity here. Bearer grants take precedence.
+  async handle(request: Request, practitioner?: string): Promise<Response> {
     try {
       const url = new URL(request.url);
       const prefix = new URL(this.base).pathname + "/";
@@ -159,12 +161,25 @@ export class ScopedService {
         path
       )?.[1];
       if (!target || request.method !== "POST")
-        return this.reader.handle(request, async (tx) =>
-          resolveAccess(
-            tx,
-            parts ? (await session(tx, parts[1], proof)).principal : null
-          )
-        );
+        return this.reader.handle(request, async (tx) => {
+          if (parts)
+            return resolveAccess(
+              tx,
+              (await session(tx, parts[1], proof)).principal
+            );
+          if (!practitioner) return resolveAccess(tx, null);
+          const [person] =
+            await tx`select v.body,v.version from resource r join revision v
+            on r.key=v.key and r.current_version=v.version
+            where r.key=${practitioner} and r.kind='Practitioner' and r.scope='public' and not r.deleted`;
+          if (!person || parseResource(person.body).active === false)
+            throw denied();
+          return resolveAccess(tx, {
+            actor: practitioner,
+            practitioner,
+            epoch: String(person.version),
+          });
+        });
       if (!parts) throw denied();
       const authorize = (tx: TransactionSQL) =>
         session(tx, parts[1], proof, true);

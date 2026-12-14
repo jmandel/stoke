@@ -3,9 +3,9 @@ import {rosterSystem, rosterId, termsOf} from "../src/wiki/membership";
 import {pageRoute} from "../src/wiki/urls";
 import React from "react";
 import { create } from "zustand";
-import { all,read,write,ApiError } from "./api";
+import { all,read,write,ApiError,scopedWorkspace } from "./api";
 import { SYS_SPACE_KEY, TRACKERS_QUERY, groupToSpace, joinTrackers, type Space, type User, type Tracker, type FieldSet, type Workflow } from "../src/model";
-import { setActingAs } from "../src/fhir";
+import { setActingAs, actingAsId } from "../src/fhir";
 import { setLiveEnabled,setLiveIdentity } from "../src/live/client";
 import { setPresenceIdentity } from "../src/live/presenceClient";
 import { preferenceId, pinsOf, pinResource } from "../src/preferenceModel";
@@ -32,6 +32,10 @@ export const useWorkspace=create<State>((set,get)=>({
         all("Group?identifier="+encodeURIComponent([SYS_SPACE_KEY,rosterSystem,grantSystem].map(system=>system+"|").join(","))+"&_count=200"),all(TRACKERS_QUERY),read<User[]>("Practitioner/$directory"),
       ]);
       const users=new Map(people.map(u=>[u.id,u]));
+      if(scopedWorkspace && users.has(get().me) && actingAsId()!==get().me){
+        setActingAs(get().me);
+        return get().reload();
+      }
       const byId=new Map(groups.map(g=>[g.id,g]));
       const admins=administrators(byId.get(adminGroup));
       const spaces=groups.filter(g=>g.identifier?.some((x:any)=>x.system===SYS_SPACE_KEY)).map(groupToSpace);
@@ -57,6 +61,12 @@ export function dismiss(){
   awaiting.splice(0).forEach(done=>done(""));
 }
 export function selectUser(me:string) {
+  if(scopedWorkspace && me!==useWorkspace.getState().me){
+    // Reset all in-memory result sets, drafts and directory state together.
+    localStorage.setItem("stoke.person",me);
+    location.reload();
+    return;
+  }
   layer(); setActingAs(me);setLiveIdentity(me);setLiveEnabled(true);setPresenceIdentity(me,true);
   localStorage.setItem("stoke.person",me);
   useWorkspace.setState({me,pins:[]});

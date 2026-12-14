@@ -23,7 +23,8 @@ module.exports = async function workbench(browser, root) {
     // Chromium Event Timing measures the next paint, even when it is
     // just a pending indicator. Separately time verified results on screen.
     await page.addInitScript(() => {
-      localStorage.setItem("stoke.person", "drew");
+      if (localStorage.getItem("stoke.person") === null)
+        localStorage.setItem("stoke.person", "drew");
       window.samples = [];
       window.clickStart = null;
       const record = (entries) => {
@@ -139,7 +140,15 @@ module.exports = async function workbench(browser, root) {
       assert.equal(link.pathname, "/fhir/Task/$or");
       assert(link.searchParams.has("_cursor"));
       const next = await page.evaluate(
-        async (url) => (await fetch(url, { redirect: "error" })).json(),
+        async (url) =>
+          (
+            await fetch(url, {
+              redirect: "error",
+              headers: {
+                "x-stoke-acting-as": localStorage.getItem("stoke.person"),
+              },
+            })
+          ).json(),
         link.href
       );
       assert.equal(next.total, 29);
@@ -151,7 +160,15 @@ module.exports = async function workbench(browser, root) {
       counts.searchParams.set("_facet", "tracker");
       counts.searchParams.set("_summary", "count");
       const summary = await page.evaluate(
-        async (url) => (await fetch(url, { redirect: "error" })).json(),
+        async (url) =>
+          (
+            await fetch(url, {
+              redirect: "error",
+              headers: {
+                "x-stoke-acting-as": localStorage.getItem("stoke.person"),
+              },
+            })
+          ).json(),
         counts.href
       );
       assert.equal(summary.total, 29);
@@ -170,6 +187,40 @@ module.exports = async function workbench(browser, root) {
           ["tracker", "Basic/tracker-fhir", 1],
         ]
       );
+      if (process.argv.includes("--mixed")) {
+        await page.goto(root + "/browse/CDA-1");
+        const privateTitle = page
+          .getByText("Review example CDA-1", { exact: true })
+          .first();
+        await privateTitle.waitFor();
+        await page.locator(".person-trigger").click();
+        await page.getByText("Switch account", { exact: true }).click();
+        const nextDocument = page.waitForEvent("domcontentloaded");
+        await page
+          .getByRole("dialog")
+          .getByText("Sam Park", { exact: true })
+          .click();
+        await nextDocument;
+        await page.locator(".person-trigger[aria-label*='Sam Park']").waitFor();
+        await page.waitForFunction(() =>
+          document.body.innerText.match(
+            /not found|unavailable|no issue|couldn.t find|unknown issue/i
+          )
+        );
+        assert.equal(await privateTitle.count(), 0);
+        await page.goto(root + "/issues");
+        await page.waitForFunction(
+          () =>
+            document.querySelector(".iq-tools [role=status] strong")
+              ?.textContent === "2"
+        );
+        assert(
+          !(await page.locator("body").innerText()).includes(
+            "Review example CDA-"
+          )
+        );
+        console.log(width, "account switch dropped private results");
+      }
       assert.deepEqual(errors, []);
       console.log(JSON.stringify({ width, measurements }));
       console.log(

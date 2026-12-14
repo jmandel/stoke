@@ -31,7 +31,11 @@ const db = new SQL(dsn.href);
 await initialize(db);
 const fixture = await decisionFixtures();
 if (wgm) wgmSeed(fixture.seed);
-if (mode.includes("--workbench")) {
+const pepper = crypto.randomUUID();
+const mixed = mode.includes("--mixed")
+  ? (await import("./engine-mixed")).mixedFixture(fixture.seed,pepper)
+  : undefined;
+if (!mixed && mode.includes("--workbench")) {
   const { workbenchSeed } = await import("./engine-workbench");
   workbenchSeed(fixture.seed);
 }
@@ -41,7 +45,7 @@ if (process.argv.includes("--wiki")) {
 }
 await seed(
   db,
-  fixture.seed.map((resource) => ({ resource, scope: "public" }))
+  mixed?.records ?? fixture.seed.map((resource) => ({ resource, scope: "public" }))
 );
 const directory = await mkdtemp(process.env.TMPDIR! + "/objects-");
 const files = new BinaryFiles(directory);
@@ -139,7 +143,8 @@ const child = Bun.spawn([process.execPath, "--no-env-file", "server.ts"], {
     PORT: String(port),
     PUBLIC_URL: root,
     FHIR_UPSTREAM: engine.base,
-    SESSION_SECRET: crypto.randomUUID(),
+    SESSION_SECRET: pepper,
+    ...(mixed ? { STOKE_ENGINE_MIXED: "1" } : {}),
   },
 });
 try {
@@ -171,7 +176,9 @@ try {
     );
     assert.equal(await run.exited, 0);
   }
-  if (wgm) {
+  if (mixed) {
+    await mixed.check(root,db,fixture.submissions.change);
+  } else if (wgm) {
     await runWgm(child, mode[1]);
   } else if (process.argv.includes("--serve")) {
     console.log("Disposable workspace ready", root);
