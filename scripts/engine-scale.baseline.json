@@ -1,0 +1,902 @@
+{
+  "host": "AMD Ryzen 5 3600, Linux x86_64, PGDATA on tmpfs",
+  "date": "2026-12-14",
+  "harness": "669d6b3",
+  "units": {
+    "time": "milliseconds",
+    "rssMaxKiB": "KiB cumulative",
+    "db": "bytes at phase end",
+    "wal": "cluster WAL insert bytes",
+    "hitBlocks": "8 KiB",
+    "readBlocks": "8 KiB"
+  },
+  "initial": {
+    "checkoutHead": "8a24bc2",
+    "smoke": {
+      "mode": "smoke",
+      "issues": 1100,
+      "pages": 940,
+      "postgres": "16.16",
+      "bun": "1.4.4",
+      "seed": {
+        "ms": 2184,
+        "wal": 17390960,
+        "db": 20896791,
+        "readBlocks": 1,
+        "hitBlocks": 480578,
+        "tempBytes": 0,
+        "rssMaxKiB": 128468
+      },
+      "beforeQueries": [
+        {
+          "path": "Task?_sort=-authored-on&_count=50",
+          "count": 1035,
+          "first": 17.2,
+          "median": 12,
+          "max": 12.3
+        },
+        {
+          "path": "Task?space=Group/g1&_sort=-authored-on&_count=50",
+          "count": 20,
+          "first": 13.5,
+          "median": 12.1,
+          "max": 12.2
+        },
+        {
+          "path": "Composition?_sort=-date&_count=50",
+          "count": 884,
+          "first": 10.5,
+          "median": 11.1,
+          "max": 12.7
+        },
+        {
+          "path": "Composition?author=Practitioner/p1&_sort=-date&_count=50",
+          "count": 8,
+          "first": 10.7,
+          "median": 9.9,
+          "max": 10.1
+        },
+        {
+          "path": "Task/issue-1",
+          "count": 1,
+          "first": 4,
+          "median": 2.7,
+          "max": 2.9
+        },
+        {
+          "path": "Composition/page-1",
+          "count": 1,
+          "first": 2.7,
+          "median": 2.7,
+          "max": 2.9
+        }
+      ],
+      "before": {
+        "ms": 209.2,
+        "wal": 144,
+        "db": 20898319,
+        "readBlocks": 0,
+        "hitBlocks": 9236,
+        "tempBytes": 0,
+        "rssMaxKiB": 128468
+      },
+      "rebuild": {
+        "ms": 2308.3,
+        "wal": 11738816,
+        "db": 26116623,
+        "readBlocks": 1,
+        "hitBlocks": 434097,
+        "tempBytes": 0,
+        "rssMaxKiB": 158216
+      },
+      "index": {
+        "generation": "c0b3fddd49a3656802e8d206c98450cb9965e91a2d41bfb99eed12d789e5d406",
+        "heads": 2219,
+        "terms": 22536
+      },
+      "switchMs": 9.1,
+      "publishedQueries": [
+        {
+          "path": "Task?_sort=-authored-on&_count=50",
+          "count": 1035,
+          "first": 12.6,
+          "median": 9.8,
+          "max": 11.8
+        },
+        {
+          "path": "Task?space=Group/g1&_sort=-authored-on&_count=50",
+          "count": 20,
+          "first": 11.1,
+          "median": 8.9,
+          "max": 9
+        },
+        {
+          "path": "Composition?_sort=-date&_count=50",
+          "count": 884,
+          "first": 10.4,
+          "median": 9,
+          "max": 9.1
+        },
+        {
+          "path": "Composition?author=Practitioner/p1&_sort=-date&_count=50",
+          "count": 8,
+          "first": 8,
+          "median": 9,
+          "max": 9.5
+        },
+        {
+          "path": "Task/issue-1",
+          "count": 1,
+          "first": 2.8,
+          "median": 2,
+          "max": 2.4
+        },
+        {
+          "path": "Composition/page-1",
+          "count": 1,
+          "first": 1.8,
+          "median": 1.7,
+          "max": 1.8
+        }
+      ],
+      "published": {
+        "ms": 171.3,
+        "wal": 264,
+        "db": 26239503,
+        "readBlocks": 0,
+        "hitBlocks": 12095,
+        "tempBytes": 0,
+        "rssMaxKiB": 158216
+      },
+      "backup": {
+        "ms": 190.7,
+        "wal": 0,
+        "db": 26239503,
+        "readBlocks": 1,
+        "hitBlocks": 12257,
+        "tempBytes": 0,
+        "rssMaxKiB": 158216
+      },
+      "archive": {
+        "resource": {
+          "rows": 2219,
+          "bytes": 217214,
+          "sha256": "035fa554358f13d7ad777eb9870fb36e3c6c403fbba392c4f685ac3ce62857f6"
+        },
+        "revision": {
+          "rows": 2227,
+          "bytes": 3975798,
+          "sha256": "cd22affb2189ae00e1140447d5f5897d328440b4285fe2a759cd0249c2da46d2"
+        },
+        "receipt": {
+          "rows": 0,
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "outbox": {
+          "rows": 8,
+          "bytes": 328,
+          "sha256": "192b3b4ffac132406df9c7028b148dc89748490fc4c89f90f40d48620411ea7a"
+        }
+      },
+      "restore": {
+        "ms": 5800.3,
+        "wal": 15605288,
+        "db": 19086359,
+        "readBlocks": 3,
+        "hitBlocks": 527980,
+        "tempBytes": 0,
+        "rssMaxKiB": 158216
+      },
+      "verify": {
+        "ms": 2384.2,
+        "wal": 0,
+        "db": 19086359,
+        "readBlocks": 0,
+        "hitBlocks": 37406,
+        "tempBytes": 0,
+        "rssMaxKiB": 158216
+      },
+      "recoveredQueries": [
+        {
+          "path": "Task?_sort=-authored-on&_count=50",
+          "count": 1035,
+          "first": 12.7,
+          "median": 9.1,
+          "max": 9.3
+        },
+        {
+          "path": "Task?space=Group/g1&_sort=-authored-on&_count=50",
+          "count": 20,
+          "first": 10.3,
+          "median": 9.3,
+          "max": 10.3
+        },
+        {
+          "path": "Composition?_sort=-date&_count=50",
+          "count": 884,
+          "first": 10.1,
+          "median": 9,
+          "max": 9.5
+        },
+        {
+          "path": "Composition?author=Practitioner/p1&_sort=-date&_count=50",
+          "count": 8,
+          "first": 8,
+          "median": 8.6,
+          "max": 8.7
+        },
+        {
+          "path": "Task/issue-1",
+          "count": 1,
+          "first": 2.4,
+          "median": 2.4,
+          "max": 2.7
+        },
+        {
+          "path": "Composition/page-1",
+          "count": 1,
+          "first": 1.7,
+          "median": 1.5,
+          "max": 1.7
+        }
+      ],
+      "recovered": {
+        "ms": 166.3,
+        "wal": 72,
+        "db": 19087887,
+        "readBlocks": 0,
+        "hitBlocks": 9218,
+        "tempBytes": 0,
+        "rssMaxKiB": 158216
+      }
+    },
+    "full": {
+      "postgres": "16.16",
+      "bun": "1.4.4",
+      "mode": "full",
+      "issues": 55000,
+      "pages": 47000,
+      "archive": {
+        "resource": {
+          "rows": 102179,
+          "bytes": 10188334,
+          "sha256": "f2cbbdcc1476c6eeac790c345e525568b5e99839a091f82288b4979e7189afee"
+        },
+        "revision": {
+          "rows": 102187,
+          "bytes": 199604621,
+          "sha256": "d89d09addd306617cf9ac0feaef06f4b29e97ed9ff48ecde6c74cc0d0ae14a2b"
+        },
+        "receipt": {
+          "rows": 0,
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "outbox": {
+          "rows": 8,
+          "bytes": 328,
+          "sha256": "192b3b4ffac132406df9c7028b148dc89748490fc4c89f90f40d48620411ea7a"
+        }
+      },
+      "outcome": "Stopped during restore after observing slow repeated reads of indexed_term on the growing table. No recovery or verification result.",
+      "seed": {
+        "ms": 97879.1,
+        "wal": 1007636344,
+        "db": 640023575,
+        "readBlocks": 53285,
+        "hitBlocks": 28168360,
+        "tempBytes": 0,
+        "rssMaxKiB": 166348
+      },
+      "beforeQueries": [
+        {
+          "path": "Task?_sort=-authored-on&_count=50",
+          "count": 51764,
+          "first": 397.7,
+          "median": 320.6,
+          "max": 354.8
+        },
+        {
+          "path": "Task?space=Group/g1&_sort=-authored-on&_count=50",
+          "count": 1035,
+          "first": 295.3,
+          "median": 296.3,
+          "max": 361.9
+        },
+        {
+          "path": "Composition?_sort=-date&_count=50",
+          "count": 44235,
+          "first": 311.5,
+          "median": 290.3,
+          "max": 306.4
+        },
+        {
+          "path": "Composition?author=Practitioner/p1&_sort=-date&_count=50",
+          "count": 347,
+          "first": 282.6,
+          "median": 259.6,
+          "max": 270
+        },
+        {
+          "path": "Task/issue-1",
+          "count": 1,
+          "first": 41.6,
+          "median": 41.3,
+          "max": 45.9
+        },
+        {
+          "path": "Composition/page-1",
+          "count": 1,
+          "first": 43.3,
+          "median": 41.5,
+          "max": 44
+        }
+      ],
+      "before": {
+        "ms": 14063.3,
+        "wal": 133768,
+        "db": 640025103,
+        "readBlocks": 513910,
+        "hitBlocks": 660400,
+        "tempBytes": 48570368,
+        "rssMaxKiB": 166348
+      },
+      "rebuild": {
+        "ms": 124328.8,
+        "wal": 1198288832,
+        "db": 949640215,
+        "readBlocks": 203843,
+        "hitBlocks": 32731607,
+        "tempBytes": 0,
+        "rssMaxKiB": 190268
+      },
+      "switchMs": 197.5,
+      "publishedQueries": [
+        {
+          "path": "Task?_sort=-authored-on&_count=50",
+          "count": 51764,
+          "first": 428.7,
+          "median": 409.6,
+          "max": 436.2
+        },
+        {
+          "path": "Task?space=Group/g1&_sort=-authored-on&_count=50",
+          "count": 1035,
+          "first": 417,
+          "median": 377.9,
+          "max": 387.9
+        },
+        {
+          "path": "Composition?_sort=-date&_count=50",
+          "count": 44235,
+          "first": 310.6,
+          "median": 300,
+          "max": 318.9
+        },
+        {
+          "path": "Composition?author=Practitioner/p1&_sort=-date&_count=50",
+          "count": 347,
+          "first": 328.5,
+          "median": 275.7,
+          "max": 293.7
+        },
+        {
+          "path": "Task/issue-1",
+          "count": 1,
+          "first": 43.3,
+          "median": 41.5,
+          "max": 56.3
+        },
+        {
+          "path": "Composition/page-1",
+          "count": 1,
+          "first": 42,
+          "median": 39.9,
+          "max": 45
+        }
+      ],
+      "published": {
+        "ms": 16126.2,
+        "wal": 200,
+        "db": 949535247,
+        "readBlocks": 1108775,
+        "hitBlocks": 472639,
+        "tempBytes": 48570368,
+        "rssMaxKiB": 190268
+      },
+      "backup": {
+        "ms": 5708.2,
+        "wal": 0,
+        "db": 949535247,
+        "readBlocks": 12926,
+        "hitBlocks": 753036,
+        "tempBytes": 0,
+        "rssMaxKiB": 194856
+      }
+    }
+  },
+  "revised": {
+    "checkoutHead": "bc42edd",
+    "restoreChanges": "413df3c",
+    "smoke": {
+      "mode": "smoke",
+      "issues": 1100,
+      "pages": 940,
+      "postgres": "16.16",
+      "bun": "1.4.4",
+      "seed": {
+        "ms": 2306.3,
+        "wal": 17443728,
+        "db": 20913175,
+        "readBlocks": 1,
+        "hitBlocks": 477445,
+        "tempBytes": 0,
+        "rssMaxKiB": 128620
+      },
+      "beforeQueries": [
+        {
+          "path": "Task?_sort=-authored-on&_count=50",
+          "count": 1035,
+          "first": 16.6,
+          "median": 8.4,
+          "max": 8.8
+        },
+        {
+          "path": "Task?space=Group/g1&_sort=-authored-on&_count=50",
+          "count": 20,
+          "first": 7.4,
+          "median": 5.4,
+          "max": 5.6
+        },
+        {
+          "path": "Composition?_sort=-date&_count=50",
+          "count": 884,
+          "first": 8.3,
+          "median": 7.3,
+          "max": 7.6
+        },
+        {
+          "path": "Composition?author=Practitioner/p1&_sort=-date&_count=50",
+          "count": 8,
+          "first": 5.1,
+          "median": 4.6,
+          "max": 5.7
+        },
+        {
+          "path": "Task/issue-1",
+          "count": 1,
+          "first": 2.1,
+          "median": 1.4,
+          "max": 1.5
+        },
+        {
+          "path": "Composition/page-1",
+          "count": 1,
+          "first": 1.3,
+          "median": 1.1,
+          "max": 1.3
+        }
+      ],
+      "before": {
+        "ms": 128.5,
+        "wal": 152,
+        "db": 20914703,
+        "readBlocks": 0,
+        "hitBlocks": 8762,
+        "tempBytes": 0,
+        "rssMaxKiB": 128620
+      },
+      "rebuild": {
+        "ms": 2553,
+        "wal": 11883824,
+        "db": 26649103,
+        "readBlocks": 1,
+        "hitBlocks": 434105,
+        "tempBytes": 0,
+        "rssMaxKiB": 153644
+      },
+      "index": {
+        "generation": "c0b3fddd49a3656802e8d206c98450cb9965e91a2d41bfb99eed12d789e5d406",
+        "heads": 2219,
+        "terms": 22536
+      },
+      "switchMs": 7.8,
+      "publishedQueries": [
+        {
+          "path": "Task?_sort=-authored-on&_count=50",
+          "count": 1035,
+          "first": 20.5,
+          "median": 10.9,
+          "max": 12.3
+        },
+        {
+          "path": "Task?space=Group/g1&_sort=-authored-on&_count=50",
+          "count": 20,
+          "first": 6.3,
+          "median": 5.1,
+          "max": 5.2
+        },
+        {
+          "path": "Composition?_sort=-date&_count=50",
+          "count": 884,
+          "first": 7.8,
+          "median": 7.5,
+          "max": 8.4
+        },
+        {
+          "path": "Composition?author=Practitioner/p1&_sort=-date&_count=50",
+          "count": 8,
+          "first": 4,
+          "median": 4.3,
+          "max": 4.4
+        },
+        {
+          "path": "Task/issue-1",
+          "count": 1,
+          "first": 1.2,
+          "median": 0.9,
+          "max": 0.9
+        },
+        {
+          "path": "Composition/page-1",
+          "count": 1,
+          "first": 1.2,
+          "median": 1.3,
+          "max": 1.5
+        }
+      ],
+      "published": {
+        "ms": 132.5,
+        "wal": 576,
+        "db": 26755599,
+        "readBlocks": 0,
+        "hitBlocks": 12097,
+        "tempBytes": 0,
+        "rssMaxKiB": 153644
+      },
+      "backup": {
+        "ms": 177.5,
+        "wal": 0,
+        "db": 26755599,
+        "readBlocks": 1,
+        "hitBlocks": 12296,
+        "tempBytes": 0,
+        "rssMaxKiB": 153644
+      },
+      "archive": {
+        "resource": {
+          "rows": 2219,
+          "bytes": 217214,
+          "sha256": "035fa554358f13d7ad777eb9870fb36e3c6c403fbba392c4f685ac3ce62857f6"
+        },
+        "revision": {
+          "rows": 2227,
+          "bytes": 3975798,
+          "sha256": "9041900a1e2f4d118de7862afd87752ae89536a948d7f82a2a4b15a9760924bc"
+        },
+        "receipt": {
+          "rows": 0,
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "outbox": {
+          "rows": 8,
+          "bytes": 328,
+          "sha256": "192b3b4ffac132406df9c7028b148dc89748490fc4c89f90f40d48620411ea7a"
+        }
+      },
+      "restore": {
+        "ms": 2922.6,
+        "wal": 15603584,
+        "db": 18979863,
+        "readBlocks": 3,
+        "hitBlocks": 479743,
+        "tempBytes": 0,
+        "rssMaxKiB": 155508
+      },
+      "verify": {
+        "ms": 441.6,
+        "wal": 0,
+        "db": 18979863,
+        "readBlocks": 0,
+        "hitBlocks": 6260,
+        "tempBytes": 0,
+        "rssMaxKiB": 155508
+      },
+      "recoveredQueries": [
+        {
+          "path": "Task?_sort=-authored-on&_count=50",
+          "count": 1035,
+          "first": 9.2,
+          "median": 9.4,
+          "max": 9.5
+        },
+        {
+          "path": "Task?space=Group/g1&_sort=-authored-on&_count=50",
+          "count": 20,
+          "first": 6.5,
+          "median": 5.1,
+          "max": 5.2
+        },
+        {
+          "path": "Composition?_sort=-date&_count=50",
+          "count": 884,
+          "first": 10.6,
+          "median": 9.3,
+          "max": 10.7
+        },
+        {
+          "path": "Composition?author=Practitioner/p1&_sort=-date&_count=50",
+          "count": 8,
+          "first": 6.5,
+          "median": 4.9,
+          "max": 5.9
+        },
+        {
+          "path": "Task/issue-1",
+          "count": 1,
+          "first": 1.6,
+          "median": 1.5,
+          "max": 1.6
+        },
+        {
+          "path": "Composition/page-1",
+          "count": 1,
+          "first": 1,
+          "median": 1.1,
+          "max": 1.4
+        }
+      ],
+      "recovered": {
+        "ms": 129.6,
+        "wal": 288,
+        "db": 18973199,
+        "readBlocks": 0,
+        "hitBlocks": 8578,
+        "tempBytes": 0,
+        "rssMaxKiB": 155508
+      }
+    },
+    "full": {
+      "mode": "full",
+      "issues": 55000,
+      "pages": 47000,
+      "postgres": "16.16",
+      "bun": "1.4.4",
+      "seed": {
+        "ms": 96754.4,
+        "wal": 990015160,
+        "db": 642858007,
+        "readBlocks": 59040,
+        "hitBlocks": 28026702,
+        "tempBytes": 0,
+        "rssMaxKiB": 173108
+      },
+      "beforeQueries": [
+        {
+          "path": "Task?_sort=-authored-on&_count=50",
+          "count": 51764,
+          "first": 252.9,
+          "median": 176.4,
+          "max": 224.9
+        },
+        {
+          "path": "Task?space=Group/g1&_sort=-authored-on&_count=50",
+          "count": 1035,
+          "first": 52.8,
+          "median": 79.1,
+          "max": 84.4
+        },
+        {
+          "path": "Composition?_sort=-date&_count=50",
+          "count": 44235,
+          "first": 171.8,
+          "median": 150.4,
+          "max": 163.4
+        },
+        {
+          "path": "Composition?author=Practitioner/p1&_sort=-date&_count=50",
+          "count": 347,
+          "first": 30,
+          "median": 25.3,
+          "max": 28.6
+        },
+        {
+          "path": "Task/issue-1",
+          "count": 1,
+          "first": 2,
+          "median": 1,
+          "max": 1.9
+        },
+        {
+          "path": "Composition/page-1",
+          "count": 1,
+          "first": 1.1,
+          "median": 1,
+          "max": 1.7
+        }
+      ],
+      "before": {
+        "ms": 4950.9,
+        "wal": 288,
+        "db": 642843151,
+        "readBlocks": 183621,
+        "hitBlocks": 442251,
+        "tempBytes": 48570368,
+        "rssMaxKiB": 175728
+      },
+      "rebuild": {
+        "ms": 98091,
+        "wal": 1084262720,
+        "db": 978246679,
+        "readBlocks": 171005,
+        "hitBlocks": 30557759,
+        "tempBytes": 0,
+        "rssMaxKiB": 175728
+      },
+      "index": {
+        "generation": "c0b3fddd49a3656802e8d206c98450cb9965e91a2d41bfb99eed12d789e5d406",
+        "heads": 102179,
+        "terms": 1091716
+      },
+      "switchMs": 197.7,
+      "publishedQueries": [
+        {
+          "path": "Task?_sort=-authored-on&_count=50",
+          "count": 51764,
+          "first": 287.1,
+          "median": 268.9,
+          "max": 281.4
+        },
+        {
+          "path": "Task?space=Group/g1&_sort=-authored-on&_count=50",
+          "count": 1035,
+          "first": 139.7,
+          "median": 137.8,
+          "max": 146.3
+        },
+        {
+          "path": "Composition?_sort=-date&_count=50",
+          "count": 44235,
+          "first": 182.4,
+          "median": 160.6,
+          "max": 182.1
+        },
+        {
+          "path": "Composition?author=Practitioner/p1&_sort=-date&_count=50",
+          "count": 347,
+          "first": 41.7,
+          "median": 40.6,
+          "max": 45.9
+        },
+        {
+          "path": "Task/issue-1",
+          "count": 1,
+          "first": 1.5,
+          "median": 0.8,
+          "max": 1
+        },
+        {
+          "path": "Composition/page-1",
+          "count": 1,
+          "first": 0.8,
+          "median": 0.9,
+          "max": 1
+        }
+      ],
+      "published": {
+        "ms": 6840.1,
+        "wal": 144,
+        "db": 978117135,
+        "readBlocks": 712127,
+        "hitBlocks": 390869,
+        "tempBytes": 48570368,
+        "rssMaxKiB": 175728
+      },
+      "backup": {
+        "ms": 5559,
+        "wal": 707680,
+        "db": 978125327,
+        "readBlocks": 26148,
+        "hitBlocks": 405719,
+        "tempBytes": 0,
+        "rssMaxKiB": 186136
+      },
+      "archive": {
+        "resource": {
+          "rows": 102179,
+          "bytes": 10188334,
+          "sha256": "f2cbbdcc1476c6eeac790c345e525568b5e99839a091f82288b4979e7189afee"
+        },
+        "revision": {
+          "rows": 102187,
+          "bytes": 199604621,
+          "sha256": "7d8307c24e5b6004e9c502c78aeef580c808dc793ffb26af89f875003da48acf"
+        },
+        "receipt": {
+          "rows": 0,
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "outbox": {
+          "rows": 8,
+          "bytes": 328,
+          "sha256": "192b3b4ffac132406df9c7028b148dc89748490fc4c89f90f40d48620411ea7a"
+        }
+      },
+      "restore": {
+        "ms": 129584,
+        "wal": 960655576,
+        "db": 548699159,
+        "readBlocks": 90079,
+        "hitBlocks": 25013955,
+        "tempBytes": 0,
+        "rssMaxKiB": 186136
+      },
+      "verify": {
+        "ms": 20308,
+        "wal": 2365568,
+        "db": 548740119,
+        "readBlocks": 89720,
+        "hitBlocks": 797015,
+        "tempBytes": 0,
+        "rssMaxKiB": 186136
+      },
+      "recoveredQueries": [
+        {
+          "path": "Task?_sort=-authored-on&_count=50",
+          "count": 51764,
+          "first": 211.4,
+          "median": 194,
+          "max": 215.9
+        },
+        {
+          "path": "Task?space=Group/g1&_sort=-authored-on&_count=50",
+          "count": 1035,
+          "first": 45.7,
+          "median": 79.2,
+          "max": 87.6
+        },
+        {
+          "path": "Composition?_sort=-date&_count=50",
+          "count": 44235,
+          "first": 162.2,
+          "median": 144.1,
+          "max": 153
+        },
+        {
+          "path": "Composition?author=Practitioner/p1&_sort=-date&_count=50",
+          "count": 347,
+          "first": 31.8,
+          "median": 26.5,
+          "max": 30.2
+        },
+        {
+          "path": "Task/issue-1",
+          "count": 1,
+          "first": 1.8,
+          "median": 1.1,
+          "max": 1.5
+        },
+        {
+          "path": "Composition/page-1",
+          "count": 1,
+          "first": 0.9,
+          "median": 0.8,
+          "max": 1.2
+        }
+      ],
+      "recovered": {
+        "ms": 5015.2,
+        "wal": 152,
+        "db": 548684303,
+        "readBlocks": 270961,
+        "hitBlocks": 378035,
+        "tempBytes": 48570368,
+        "rssMaxKiB": 186136
+      },
+      "containerPeakBytes": 1489764352
+    }
+  }
+}
