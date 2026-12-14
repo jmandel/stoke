@@ -170,12 +170,19 @@ async function run() {
   const start = now();
   release();
   if (quarter) log({phase:"started", at: new Date().toISOString(), seconds, groups, participants: all.length});
+  const missed: number[] = [];
   async function pace(offset: number, interval: number, job: () => Promise<void>) {
     for (let at = offset; at < seconds * 1000; at += interval) {
       if (process.exitCode) return;
       const delay = start + at - now();
       if (delay > 0) await Bun.sleep(Math.ceil(delay));
-      if (now() - start - at > 2000) throw new Fault("pacing lag");
+      const lag = now() - start - at;
+      if (lag > 2000) {
+        if (!quarter || lag > 30000) throw new Fault("pacing lag");
+        // Preserve the deadline and all scheduled jobs. A late tick must
+        // not prevent us from checking the final state of a long session.
+        missed.push(lag);
+      }
       await job();
     }
   }
@@ -193,7 +200,7 @@ async function run() {
   ]);
   if (quarter) work.push(pace(60000, 60000, async () => {
     log({phase: "progress", elapsed: Math.round((now()-start)/1000), delivered: peer.length,
-      expected, checkpoints: save.length, rssMiB: Math.round(process.memoryUsage().rss / 1048576)});
+      expected, missed: missed.length, checkpoints: save.length, rssMiB: Math.round(process.memoryUsage().rss / 1048576)});
   }));
   // One in ten participants also uses a separate tab for page discovery.
   if (mode === "community")
@@ -217,7 +224,7 @@ async function run() {
     phase: "typing",
     elapsed: (now() - start) / 1000,
     expected,
-    awareness, retries, duplicates,
+    awareness, retries, duplicates, missedMs: stats(missed),
     post: stats(post),
     peer: stats(peer),
     checkpoints: stats(save),
@@ -242,6 +249,7 @@ async function run() {
     verified++;
   }
   log({ phase: "verified", verified });
+  if (missed.length) fail(new Fault("pacing lag"));
 }
 try {
   await run();

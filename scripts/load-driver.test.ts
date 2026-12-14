@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { endpoint, summary, appDuration, filterPage, validPage } from "./load-driver";
 
-import { testEndpoint } from "./load-live";
+import { testEndpoint, readOnceMore } from "./load-live";
 test("live operations use fixed loopback targets on the two load VMs", () => {
   expect(() => testEndpoint("development")).toThrow();
   for (const host of ["stoke-load", "stoke-loadgen"]) expect(testEndpoint(host)).toBe(endpoint("mixed-reads", host));
@@ -69,4 +69,16 @@ test("broad profile rejects wrong counts, states, sort order and repeated rows",
   expect(validPage(b, "applied", 50, 52, "modified,_id")).toBe(false);
   expect(validPage(b, "triaged", 50, 52, "-modified,_id")).toBe(false);
   expect(validPage({ ...b, entry: [entry[0], entry[0]] }, "triaged", 50, 52, "modified,_id")).toBe(false);
+});
+
+test("only retry transient reads once and respect an excessive Retry-After", async () => {
+  for (const [status, wait, attempts] of [[200, 0, 1], [409, 0, 1], [503, 90, 1], [503, 0, 2]]) {
+    let n = 0;
+    const r = await readOnceMore("test", async () => {
+      n++;
+      return new Response("test", { status, headers: { "retry-after": String(wait) } });
+    });
+    expect(n).toBe(attempts);
+    expect(r.status).toBe(status);
+  }
 });

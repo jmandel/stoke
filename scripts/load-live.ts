@@ -26,10 +26,22 @@ function fail(e: unknown) {
   errors[key] = (errors[key] ?? 0) + 1;
   process.exitCode = 1;
 }
+// Follow one transient failure on a read. Keep it visible in the JSONL and
+// include the wait in client times. Never retry writes through this helper.
+export async function readOnceMore(route: string, request: () => Promise<Response>) {
+  const response = await request().catch(() => undefined);
+  if (response && response.status !== 503) return response;
+  const wait = Number(response?.headers.get("retry-after") || 2);
+  if (response && (!Number.isFinite(wait) || wait < 0 || wait > 10)) return response;
+  log({ phase: "read-retry", route, status: response?.status ?? "transport", seconds: wait });
+  await response?.body?.cancel();
+  await Bun.sleep(1000 * wait);
+  return request();
+}
 async function api(path: string, method = "GET", data?: any, actor?: string) {
   if (!base) throw new Fault("wrong host");
   const operation = method + " " + path.split(/[/?]/)[0];
-  const r = await fetch(base + path, {
+  const request = () => fetch(base + path, {
     method,
     redirect: "error",
     signal: AbortSignal.timeout(10000),
@@ -44,6 +56,7 @@ async function api(path: string, method = "GET", data?: any, actor?: string) {
     log({phase:"transport", operation, code:String(e?.code || e?.name).slice(0,50)});
     throw new Fault(operation + (e?.name === "TimeoutError" ? " timeout" : " transport"));
   });
+  const r = method === "GET" ? await readOnceMore(operation, request) : await request();
   if (!r.ok) throw new Fault(operation + " " + r.status);
   return method === "DELETE" ? r.text() : (r.json() as Promise<any>);
 }

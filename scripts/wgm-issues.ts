@@ -1,5 +1,5 @@
 // Per-group issue workload for the isolated WGM driver. Only tasks created in this run are changed.
-import { base as target } from "./load-live";
+import { base as target, readOnceMore } from "./load-live";
 import { responseFrom, type PrefillValues } from "../src/forms/model";
 
 type Resource = Record<string, any>;
@@ -41,7 +41,7 @@ export async function issueWork(
     actor = "u-you",
   ): Promise<Resource> {
     const t = now();
-    const r = await fetch(base + path, {
+    const request = () => fetch(base + path, {
       redirect: "error",
       signal: AbortSignal.timeout(15000),
       method: route === "membership" ? "PUT" : body ? "POST" : "GET",
@@ -53,6 +53,7 @@ export async function issueWork(
       },
       body: JSON.stringify(body),
     });
+    const r = body || route === "membership" ? await request() : await readOnceMore(route, request);
     if (!r.ok) throw Error(route + " HTTP " + r.status);
     const obj = (await r.json()) as Resource;
     (timings[route] ??= []).push(now() - t);
