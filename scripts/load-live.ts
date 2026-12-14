@@ -1,6 +1,7 @@
 import { BP, CS_CHANNEL_TYPE, topicUrl } from "../src/live/topics";
 import { readNotification } from "../src/live/notification";
 
+import { writeSync } from "node:fs";
 import { hostname } from "node:os";
 export function testEndpoint(host: string) {
   if (host === "stoke-load") return "http://127.0.0.1:8799/fhir/";
@@ -8,7 +9,7 @@ export function testEndpoint(host: string) {
   throw Error("Live tests require the isolated load VMs");
 }
 let base = ["stoke-load", "stoke-loadgen"].includes(hostname()) ? testEndpoint(hostname()) : "";
-// Only the local wrapper starts its own short-lived proxy. Never accept a
+// The local and isolated VM wrappers start their own short-lived proxies. Never accept a
 // destination URL, or permit the other drivers to select a writable target.
 export function useRehearsalProxy() {
   const pid = Number(process.env.STOKE_WGM_REHEARSAL);
@@ -19,7 +20,7 @@ export function useRehearsalProxy() {
 const ac = new AbortController(),
   subs: string[] = [],
   errors: Record<string, number> = {};
-const log = (x: unknown) => console.log(JSON.stringify(x));
+const log = (x: unknown) => { writeSync(1, JSON.stringify(x) + "\n"); };
 class Fault extends Error {}
 function fail(e: unknown) {
   const key = e instanceof Fault ? e.message : "transport or response";

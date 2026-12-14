@@ -49,6 +49,8 @@ export async function draft(base: string, owner: string, index: number) {
     const r = await fetch(base + path, {
       method: body ? "PUT" : "GET",
       redirect: "error",
+      // Use a fresh connection for writes that cannot safely be replayed.
+      ...(body ? { keepalive: false } : {}),
       signal: AbortSignal.timeout(15000),
       headers: {
         "x-stoke-acting-as": owner,

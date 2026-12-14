@@ -69,15 +69,21 @@ function tab(r: Room, who: string, slot: number) {
       state: code === "join" ? Y.encodeStateVector(y) : undefined,
     });
     const start = now();
-    const result = await api("$process-message", "POST", b, who).catch(async error => {
-      // Only replay the exact same CRDT update or presence clock. Never
-      // replay a draft write or issue transition after an ambiguous result.
-      if (!(error instanceof Fault) || error.message !== "POST $process-message transport" ||
-          (code !== "awareness" && code !== "update")) throw error;
-      log({phase: "retry", code, retries: ++retries});
-      await Bun.sleep(100);
-      return api("$process-message", "POST", b, who);
-    });
+    // Only resend the identical edit, presence clock or announcement of
+    // an already committed base/hash. The leader serializes checkpoints.
+    // Never replay a draft write or a vote after an ambiguous result.
+    let result;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        result = await api("$process-message", "POST", b, who);
+        break;
+      } catch (error) {
+        if (code === "join" || !(error instanceof Fault) ||
+            error.message !== "POST $process-message transport" || attempt >= 2) throw error;
+        log({phase: "retry", code, attempt: attempt + 1, retries: ++retries});
+        await Bun.sleep(attempt === 0 ? 100 : 300);
+      }
+    }
     if (code === "join") joins.push(now() - start);
     if (code === "update") post.push(now() - start);
     return result;

@@ -43,6 +43,8 @@ export async function issueWork(
     const t = now();
     const request = () => fetch(base + path, {
       redirect: "error",
+      // Use a fresh connection for writes that cannot safely be replayed.
+      ...(body ? { keepalive: false } : {}),
       signal: AbortSignal.timeout(15000),
       method: route === "membership" ? "PUT" : body ? "POST" : "GET",
       headers: {
