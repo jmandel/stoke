@@ -28,14 +28,20 @@ const response = await engine.handle(new Request(page.link[0].url), access)
 
 The host supplies the actor, access revision and authorized scopes. For narrow private delegation it also supplies the allowed resource keys in `only`. The test reader uses a PostgreSQL role with row security on resources, terms and history. The harness establishes that role from a privileged connection. Split migration, writer and reader credentials before connecting a real service. The internal seed and commit methods require a trusted host. Never accept these grants or prevalidated transactions from a client.
 
+## Exercise the integrated paths
+
+- `bash scripts/engine-check.sh --workspace` starts the actual Bun proxy on loopback against a new synthetic public workspace. It submits workflow actions and checks scoped agent access and revocation. Add `--browser --wiki` with Chromium and playwright-core on the Node search path to exercise two editors, publication of 20 quarters of minutes, contributor attribution and mobile reading.
+- `bash scripts/engine-diff/run.sh` compares standard searches with an isolated HAPI fixture. See the [differential report](../../scripts/engine-diff/README.md) for tie ordering and scope limitations.
+- The database suite includes [archive restore](archive/) and [native analytics](analytics/). Install DuckDB CLI for the complete Parquet build and cross-file joins. Tests use a private scratch directory.
+
 ## Evidence and remaining work
 
 | Stage | Verified | Open |
 | --- | --- | --- |
-| Search | [Independent cases](oracle/cases.json) cover 22 scoped searches with ties, shared people, joins and delegated access. Integration tests exercise the HTTP adapter, invalidated cursors and 100 extra invisible Tasks | Scope resolution from actual policies, general query semantics, large scans, facets, full text, stable include versions and differential runs on identical HAPI inputs |
-| Decisions | [Real workflow fixtures](decisions/README.md) exercise one contested resolution, rollback on invalid final resource, stale version, retry, reopen, revote, precise targets and reconnection | Trusted live authorization and definition rechecks, general transaction planning, deletion, profile validation, outbox delivery and process crash recovery |
-| Everyday work | Existing client still uses HAPI | Connect an isolated client and scoped agents, exercise forms, live drafts, files, queries and exports |
-| Operational proof | Disposable correctness and timing harness | Reindex, restore, parity, concurrent load and WGM rehearsal |
-| Decision | No change of authority | Review evidence against the acceptance criteria |
+| Search | [Independent cases](oracle/cases.json) cover 22 scoped searches. HAPI agreed on sets and totals in 18 comparable cases. Three permuted equal dates. PostgreSQL tests cover hidden additions, reverse joins, repeat grouping, numeric ranges, pinned includes and revoked continuations | Live policy integration, large scans, facets, and text ranking |
+| Decisions | [Workflow fixtures](decisions/README.md) cover contested resolution, rollback, retries, reopening, revoting, versioned attribution and reconnection. Transaction tests cover conditional create, deletion and stale dependencies | Check actual authorization and workflow dependencies atomically, complete profile validation and test process failure |
+| Everyday work | Isolated browser, agent, history polling and public analytics paths run against PostgreSQL | Mixed-scope proxy, file storage, durable event delivery and cross-tracker rehearsal |
+| Operational proof | Portable history round trip, reindex and embedded query benchmark | Identical load comparison, cold starts, failure recovery and 90-minute WGM rehearsal |
+| Decision | HAPI remains authoritative | Review evidence against the acceptance criteria |
 
-The pinned metadata projection includes 120 R4 and 28 Stoke search definitions. The query compiler accepts a smaller subset. The wire codec validates R4 structure and retains number tokens. Terminology, profile invariants and clinical validation remain separate. Current cursors retain ordered version IDs in memory for two minutes and reject sets over 100,000. Included resources are resolved at retrieval. The current history route caps responses at 1,000 versions. Neither a shared service nor production authentication is enabled by this harness.
+The pinned metadata projection includes 120 R4 and 28 Stoke search definitions. The query compiler accepts a smaller subset. The wire codec checks R4 structure and retains number tokens. Terminology and profile invariants need additional validation. Search and history cursors retain ordered version IDs in process for two minutes, with at most 100,000 matches per snapshot. A restart requires a fresh query. The [CapabilityStatement](capability.ts) describes the read surface. Only the disposable public rehearsal mounts the write adapter.

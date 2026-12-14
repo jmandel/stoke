@@ -54,6 +54,26 @@ describe.skipIf(!url)("PostgreSQL isolation", () => {
       expect(matches).toEqual(evaluate(c));
       expect([...included]).toEqual(c.includes ?? []);
     });
+  test("each search and history continuation resolves policy inside its read snapshot", async () => {
+    for (const path of ["Task", "Task/_history", "_history"]) {
+      let epoch = "1";
+      let calls = 0;
+      const resolve = async (tx: import("bun").TransactionSQL) => {
+        calls++;
+        const [settings] = await tx`select current_setting('transaction_isolation') as isolation,
+          current_setting('transaction_read_only') as readonly`;
+        expect(settings.isolation).toBe("repeatable read");
+        expect(settings.readonly).toBe("on");
+        return { actor: "viewer", scopes: ["public"], epoch };
+      };
+      const first = await engine.handle(new Request(base + "/" + path + "?_count=1"), resolve);
+      const body: any = await first.json();
+      const next = new Request(body.link.find((l: any) => l.relation === "next").url);
+      epoch = "2";
+      expect((await engine.handle(next, resolve)).status).toBe(410);
+      expect(calls).toBe(2);
+    }
+  });
   test("cursor binding and hidden additions over HTTP", async () => {
     const access = { actor: "viewer", epoch: "1", scopes: ["public"] };
     const req = new Request(

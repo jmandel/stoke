@@ -11,6 +11,9 @@ export type Access = {
   scopes: string[];
   only?: string[];
 };
+// The trusted host may supply a fixed grant for isolated fixtures. Resolve
+// live grants within the same snapshot as the resources on every request.
+export type AccessSource = Access | ((tx: TransactionSQL) => Promise<Access>);
 type Hit = { key: string; version: number };
 type Snapshot = {
   hits: Hit[];
@@ -59,15 +62,16 @@ export class Engine {
     this.cursors.set(id, { snapshot, offset });
     return this.base + "/" + snapshot.kind + "?_cursor=" + id;
   }
-  private scoped<T>(access: Access, run: (tx: TransactionSQL) => Promise<T>) {
+  private scoped<T>(source: AccessSource, run: (tx: TransactionSQL, grant: Access) => Promise<T>) {
     return this.db.begin(async (tx) => {
       await tx`set transaction isolation level repeatable read read only`;
+      const access = typeof source === "function" ? await source(tx) : source;
       await tx`set local role engine_reader`;
       await tx`set local time zone 'UTC'`;
       await tx`select set_config('engine.access',${JSON.stringify(
         access
       )},true)`;
-      return run(tx);
+      return run(tx, access);
     });
   }
   private fingerprint(access: Access) {
@@ -88,7 +92,7 @@ export class Engine {
       throw new SearchError("Search expired. Repeat your search.", 410);
     return page;
   }
-  async history(access: Access, path: string) {
+  async history(access: AccessSource, path: string) {
     const url = new URL(path, this.base + "/");
     const kind = url.pathname.slice(new URL(this.base).pathname.length + 1);
     const parts =
@@ -97,10 +101,10 @@ export class Engine {
       );
     if (!parts) throw new SearchError("Unknown history", 404);
     const [, type, id] = parts;
-    const auth = this.fingerprint(access),
-      params = url.searchParams;
-    const page = this.resume(params, kind, auth);
-    return this.scoped(access, async (tx) => {
+    const params = url.searchParams;
+    return this.scoped(access, async (tx, grant) => {
+      const auth = this.fingerprint(grant);
+      const page = this.resume(params, kind, auth);
       let snapshot = page?.snapshot;
       const offset = page?.offset ?? 0;
       if (!snapshot) {
@@ -184,7 +188,7 @@ export class Engine {
       };
     });
   }
-  async read(access: Access, path: string) {
+  async read(access: AccessSource, path: string) {
     if (path.endsWith("/_history")) return this.history(access, path);
     const parts =
       /^([A-Z][A-Za-z]+\/[A-Za-z0-9.-]{1,64})(?:\/_history\/([1-9][0-9]{0,8}))?$/.exec(
@@ -203,13 +207,13 @@ export class Engine {
       return parseResource(row.body);
     });
   }
-  async search(access: Access, path: string) {
+  async search(access: AccessSource, path: string) {
     const url = new URL(path, this.base + "/"),
       kind = url.pathname.split("/").at(-1)!;
-    const auth = this.fingerprint(access);
     const params = url.searchParams;
-    const saved = this.resume(params, kind, auth);
-    return this.scoped(access, async (tx) => {
+    return this.scoped(access, async (tx, grant) => {
+      const auth = this.fingerprint(grant);
+      const saved = this.resume(params, kind, auth);
       let snapshot: Snapshot;
       let offset = 0;
       if (saved) ({ snapshot, offset } = saved);
@@ -330,7 +334,7 @@ export class Engine {
       };
     });
   }
-  async handle(request: Request, access: Access) {
+  async handle(request: Request, access: AccessSource) {
     const headers = {
       "content-type": "application/fhir+json",
       "cache-control": "private, no-store",
