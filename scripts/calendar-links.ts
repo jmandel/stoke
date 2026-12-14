@@ -1,3 +1,4 @@
+import {zoomInvitation} from "../src/calendar/meeting";
 import type { Call, Owner } from "../src/calendar/types";
 
 export type DemoLink = {
@@ -8,7 +9,7 @@ export type DemoLink = {
   invites?: { owner: string; list: string }[];
 };
 type Source = { id: number; group_id: number; start_et: string };
-// Signed-in HTML, credentials and notes never enter the HAPI importer. Only
+// Signed-in HTML, separate passwords and notes never enter the HAPI importer. Only
 // two fields may supplement a date already verified against the public grid.
 export function approvedLinks(
   rows: Source[],
@@ -30,11 +31,7 @@ export function approvedLinks(
       entry.start !== row.start_et
     )
       continue;
-    const join =
-      entry.join &&
-      /^https:\/\/(?:[a-z0-9-]+\.)*zoom\.us\/j\/\d{9,11}$/.test(entry.join)
-        ? entry.join
-        : undefined;
+    const join = entry.join && zoomInvitation(entry.join) ? entry.join : undefined;
     const invites: NonNullable<Call["invites"]> = [];
     for (const i of entry.invites ?? []) {
       if (

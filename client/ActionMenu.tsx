@@ -18,7 +18,9 @@ export function ActionMenu({ children, label }: { children: React.ReactNode; lab
       ref={ref}
       className="an-more"
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        if (e.key === "Escape" && e.currentTarget.open) {
+          e.preventDefault();
+          e.stopPropagation();
           e.currentTarget.open = false;
           e.currentTarget.querySelector("summary")?.focus();
         }

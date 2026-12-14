@@ -1,6 +1,7 @@
+import {publicMeeting} from "../../src/calendar/meeting";
 import type { Call } from "../../src/calendar/types";
 
-// Single event copies only. Keep join URLs, notes and feed capabilities out of third-party URLs.
+// Single event copies only. Keep notes and feed capabilities out of third-party URLs.
 export function eventLinks(call: Call, origin: string) {
   if (call.audience !== "public" || call.minutes <= 0 || call.cancelled)
     return [];
@@ -12,6 +13,7 @@ export function eventLinks(call: Call, origin: string) {
   const page = new URL("/calendar", origin);
   page.searchParams.set("call", call.id);
   const details = call.ownerName + "\n" + page.href;
+  const meeting=publicMeeting(call);
   const google = new URLSearchParams({
     action: "TEMPLATE",
     text: title,
@@ -19,6 +21,7 @@ export function eventLinks(call: Call, origin: string) {
     etz: "America/New_York",
     dates: compact(start) + "/" + compact(end),
     details,
+    ...(meeting ? {location:meeting} : {}),
   });
   const outlook = new URLSearchParams({
     path: "/calendar/action/compose",
@@ -27,6 +30,7 @@ export function eventLinks(call: Call, origin: string) {
     startdt: iso(start),
     enddt: iso(end),
     body: details,
+    ...(meeting ? {location:meeting} : {}),
   })
     .toString()
     .replaceAll("+", "%20");

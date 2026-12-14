@@ -1,3 +1,4 @@
+import { ActionMenu } from "../ActionMenu";
 import { useStore } from "zustand";
 import { preferences } from "./preferences";
 import { eventLinks } from "./eventLinks";
@@ -19,6 +20,7 @@ import {
   Minus,
   Plus,
   Repeat2,
+  Rss,
   SlidersHorizontal,
   Search,
   X,
@@ -63,7 +65,8 @@ const filters = (f: Filter, groups: Owner[], series: Owner[]) =>
   ]
     .filter(Boolean)
     .join(" · ") || "All calls";
-function EventExport({ call, series, connect }: { call: Call; series: boolean; connect: () => void }) {
+type FeedScope = "date" | "series";
+function EventExport({ call, connect }: { call: Call; connect: (scope: FeedScope) => void }) {
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -78,7 +81,6 @@ function EventExport({ call, series, connect }: { call: Call; series: boolean; c
   const links = eventLinks(call, location.origin);
   const download = (
     <a
-      className={links.length ? "" : "button"}
       href={"/api/calendar/event/" + encodeURIComponent(call.id) + ".ics"}
       download
       onClick={() => setOpen(false)}
@@ -87,7 +89,7 @@ function EventExport({ call, series, connect }: { call: Call; series: boolean; c
       Download .ics
     </a>
   );
-  if (!links.length) return download;
+
   return (
     <div
       className="cal-export"
@@ -106,45 +108,38 @@ function EventExport({ call, series, connect }: { call: Call; series: boolean; c
     >
       <button className="button" aria-expanded={open} onClick={() => setOpen(!open)}>
         <CalendarPlus size={15} />
-        Calendar app
+        Calendar apps
         <ChevronDown size={14} />
       </button>
       {open && (
-        <div role="group" aria-label="Copy this date" className="cal-export-options">
-          {series ? (
-            <>
-              <button className="button" onClick={connect}>
-                <CalendarPlus size={15} />
-                Get series feed
-              </button>
-              <small>
-                Google and Outlook links copy one date only. Subscribe with iCal for the whole series.
-              </small>
-            </>
-          ) : (
-            <>
-              <small>Copy this date only</small>
-              {links.map(({ name, href }) =>
-                android && name === "Google Calendar" ? (
-                  <small key={name}>
-                    Google Calendar may drop event details on Android. Use the .ics file instead.
-                  </small>
-                ) : (
-                  <a
-                    key={name}
-                    href={href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => setOpen(false)}
-                  >
-                    <ArrowUpRight size={15} />
-                    {name}
-                  </a>
-                )
-              )}
-              {download}
-            </>
+        <div role="group" aria-label="Calendar apps" className="cal-export-options">
+          <small>Subscribe with iCal</small>
+          <button onClick={() => connect("date")}>
+            <Rss size={15} />
+            This date
+          </button>
+          {call.series && (
+            <button onClick={() => connect("series")}>
+              <Rss size={15} />
+              Entire series
+            </button>
           )}
+          <small>Copy this date once</small>
+          {links
+            .filter(({ name }) => !(android && name === "Google Calendar"))
+            .map(({ name, href }) => (
+              <a
+                key={name}
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setOpen(false)}
+              >
+                <ArrowUpRight size={15} />
+                {name}
+              </a>
+            ))}
+          {download}
         </div>
       )}
     </div>
@@ -189,7 +184,7 @@ function Details({
   call: Call;
   owners: Owner[];
   prefs: ReturnType<typeof preferences>;
-  connect: () => void;
+  connect: (scope: FeedScope) => void;
   me: string;
   spaceAvailable: boolean;
   change: Amend;
@@ -207,7 +202,7 @@ function Details({
       : (c.rule.frequency === "weekly" ? "Every " + weekday : repeats[c.rule.frequency] + " · " + weekday) +
         " at " +
         clock({ ...c, start: anchor });
-  const why = reasons(c, personal);
+
   const guests = [...new Set(c.invites?.map((i) => i.owner))]
     .map((id) => owners.find((o) => o.id === id))
     .filter((o): o is Owner => !!o);
@@ -240,19 +235,23 @@ function Details({
       title="Call details"
       close={close}
       kind="cal-detail"
+      actions={
+        editable && (
+          <ActionMenu label="Manage call">
+            {!c.cancelled && <button onClick={() => edit({ action: "edit", call: c })}>Edit call</button>}
+            <button onClick={() => edit({ action: c.cancelled ? "restore" : "cancel", call: c })}>
+              {c.cancelled ? "Reinstate call" : "Cancel call"}
+            </button>
+          </ActionMenu>
+        )
+      }
       footer={
         <>
           <button className="button" onClick={() => copyText(url, "Call link copied")}>
             <Copy size={14} />
             Copy link
           </button>
-          {c.audience === "public" && c.minutes > 0 && (
-            <EventExport
-              call={c}
-              series={!!c.series && personal.series.includes(c.series)}
-              connect={connect}
-            />
-          )}
+          {c.audience === "public" && c.minutes > 0 && <EventExport call={c} connect={connect} />}
         </>
       }
     >
@@ -320,7 +319,7 @@ function Details({
       <section className="cal-section">
         {me ? (
           <>
-            <h3>{why ? "In My calendar" : "Add to My calendar"}</h3>
+            <h3>My calendar in Stoke</h3>
             <div className="cal-choices">
               {selection("date", c.id, "This date")}
               {c.series && selection("series", c.series, "Every date in this series")}
@@ -331,11 +330,7 @@ function Details({
                 </React.Fragment>
               ))}
             </div>
-            <small>
-              {why
-                ? "Uncheck to remove. Any checked option keeps this date in My calendar."
-                : "This saves calls in Stoke. It doesn't register attendance."}
-            </small>
+            <small>Any checked option includes this date. This doesn’t register attendance. </small>
           </>
         ) : (
           <button className="button" onClick={() => void identify()}>
@@ -349,21 +344,6 @@ function Details({
           </p>
         )}
       </section>
-      {editable && (
-        <div className="cal-section cal-actions">
-          {!c.cancelled && (
-            <button className="button" onClick={() => edit({ action: "edit", call: c })}>
-              Edit call
-            </button>
-          )}
-          <button
-            className="button"
-            onClick={() => edit({ action: c.cancelled ? "restore" : "cancel", call: c })}
-          >
-            {c.cancelled ? "Reinstate call" : "Cancel call"}
-          </button>
-        </div>
-      )}
     </Panel>
   );
 }
@@ -546,7 +526,8 @@ export default function Calendar({ space }: { space?: string }) {
   const [error, setError] = useState(""),
     [detailError, setDetailError] = useState("");
   const [edit, setEdit] = useState<Edit>(),
-    [subs, setSubs] = useState<boolean | Call>(() => params.has("apps") && !!me);
+    [subs, setSubs] = useState<boolean>(() => params.has("apps") && !!me);
+  const feedScope = params.get("feed");
   const [prefs] = useState(() =>
     preferences(async (p) => {
       if (me !== useWorkspace.getState().me) throw Error("Calendar account changed.");
@@ -554,7 +535,7 @@ export default function Calendar({ space }: { space?: string }) {
     })
   );
   // Keep the schedule behind an open dialog independent of each pending write.
-  const current = useStore(prefs.store, (s) => (call ? undefined : s.personal));
+  const current = useStore(prefs.store, (s) => (call && !feedScope ? undefined : s.personal));
   const busy = useStore(prefs.store, (s) => !call && s.pending);
   const key = start + end + ":" + reload;
   const state = result?.data;
@@ -980,6 +961,7 @@ export default function Calendar({ space }: { space?: string }) {
         />
       )}
       {call &&
+        !(selected && me && (feedScope === "date" || (feedScope === "series" && selected.series))) &&
         !edit &&
         state &&
         (selected ? (
@@ -990,9 +972,8 @@ export default function Calendar({ space }: { space?: string }) {
             close={close}
             change={change}
             prefs={prefs}
-            connect={() => {
-              close();
-              setSubs(selected);
+            connect={async (scope) => {
+              if (await identify()) go(link(path, date, view, query, call) + "&feed=" + scope);
             }}
             spaceAvailable={spaces.some((s) => s.key === selected.space)}
             edit={setEdit}
@@ -1003,12 +984,23 @@ export default function Calendar({ space }: { space?: string }) {
             {detailError || "Loading call…"}
           </Panel>
         ))}
+      {selected && me && (feedScope === "date" || (feedScope === "series" && selected.series)) && (
+        <Subscriptions
+          key={selected.id + feedScope}
+          scope={feedScope}
+          summary={callTitle(selected) + (feedScope === "date" ? " · " + localDay(selected) : "")}
+          personal={personal!}
+          filter={feedScope === "date" ? { ids: [selected.id] } : { series: [selected.series!] }}
+          close={() => nav(date, view, query, call, true)}
+          open={(s) => go(link("/calendar", date, view, s.filter))}
+          change={change}
+        />
+      )}
       {subs && state && (
         <Subscriptions
-          initialMine={subs === true}
-          summary={subs === true ? summary : callTitle(subs)}
+          summary={summary}
           personal={personal!}
-          filter={subs === true ? filter : { series: [subs.series!] }}
+          filter={filter}
           close={() => setSubs(false)}
           open={(s) => {
             setSubs(false);

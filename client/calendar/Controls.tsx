@@ -19,6 +19,7 @@ export function Panel({
   close,
   children,
   footer,
+  actions,
   busy = false,
   kind = "",
 }: {
@@ -26,6 +27,7 @@ export function Panel({
   close: () => void;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  actions?: React.ReactNode;
   busy?: boolean;
   kind?: string;
 }) {
@@ -51,6 +53,7 @@ export function Panel({
     >
       <header>
         <h2>{title}</h2>
+        {actions}
         <button aria-label="Close" className="icon-button" onClick={close} disabled={busy}>
           <X size={19} />
         </button>
@@ -208,7 +211,7 @@ export async function copyText(value: string, message: string) {
 }
 export type Amend = (p: Preference) => Promise<{ personal: Personal; url?: string }>;
 export function Subscriptions({
-  initialMine = true,
+  scope,
   personal,
   filter,
   open,
@@ -222,9 +225,9 @@ export function Subscriptions({
   close: () => void;
   change: Amend;
   summary: string;
-  initialMine?: boolean;
+  scope?: "date" | "series";
 }) {
-  const [mine, setMine] = useState(initialMine);
+  const [mine, setMine] = useState(!scope);
   const [name, setName] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
@@ -288,43 +291,53 @@ export function Subscriptions({
             save(true);
           }}
         >
-          <h3>Connect once with iCal</h3>
-          <p className="muted">
-            Add a feed to Google Calendar, Outlook or Apple Calendar. Your app checks for changes on its own
-            schedule.
-          </p>
-          <div className="cal-choices">
-            <label className="cal-choice">
-              <input
-                type="radio"
-                checked={mine}
-                name="cal-source"
-                onChange={() => {
-                  setMine(true);
-                  setName("");
-                }}
-              />
-              <span>
-                My calendar<small>Add or remove calls in Stoke and the same feed updates.</small>
-              </span>
-            </label>
-            {summary !== "My calendar" && (
-              <label className="cal-choice">
-                <input
-                  type="radio"
-                  checked={!mine}
-                  name="cal-source"
-                  onChange={() => {
-                    setMine(false);
-                    setName("");
-                  }}
-                />
-                <span>
-                  Current view<small>{summary} · All matching dates</small>
-                </span>
-              </label>
-            )}
-          </div>
+          {scope ? (
+            <>
+              <h3>{scope === "series" ? "Series feed" : "Single-date feed"}</h3>
+              <p>{summary}</p>
+              <p className="muted">Subscribe in your calendar app to receive changes and cancellations.</p>
+            </>
+          ) : (
+            <>
+              <h3>Connect once with iCal</h3>
+              <p className="muted">
+                Add a feed to Google Calendar, Outlook or Apple Calendar. Your app checks for changes on its
+                own schedule.
+              </p>
+              <div className="cal-choices">
+                <label className="cal-choice">
+                  <input
+                    type="radio"
+                    checked={mine}
+                    name="cal-source"
+                    onChange={() => {
+                      setMine(true);
+                      setName("");
+                    }}
+                  />
+                  <span>
+                    My calendar<small>Add or remove calls in Stoke and the same feed updates.</small>
+                  </span>
+                </label>
+                {summary !== "My calendar" && (
+                  <label className="cal-choice">
+                    <input
+                      type="radio"
+                      checked={!mine}
+                      name="cal-source"
+                      onChange={() => {
+                        setMine(false);
+                        setName("");
+                      }}
+                    />
+                    <span>
+                      Current view<small>{summary} · All matching dates</small>
+                    </span>
+                  </label>
+                )}
+              </div>
+            </>
+          )}
           {hasPersonal && mine && (
             <p>
               You already have a My calendar feed. Keep using it for changes or create another link for a
@@ -384,59 +397,61 @@ export function Subscriptions({
       {feed && (
         <p>
           Your calendar app will pick up changes automatically. Anyone with this link can read the feed.
-          Revoke it below to stop updates.
+          Manage feeds from Calendar apps on the calendar page.
         </p>
       )}
-      <details className="cal-section" open={manage} onToggle={(e) => setManage(e.currentTarget.open)}>
-        <summary>Manage feeds and saved views ({personal.views.length})</summary>
-        {!feed && (
-          <button className="button" disabled={busy} onClick={() => save(false)}>
-            Save selected view without a feed
-          </button>
-        )}
-        {!personal.views.length && <p className="muted">No saved views yet.</p>}
-        {personal.views.map((s) => (
-          <div className="cal-saved" key={s.id}>
-            <button className="cal-text" onClick={() => open(s)}>
-              {s.name}
+      {!scope && (
+        <details className="cal-section" open={manage} onToggle={(e) => setManage(e.currentTarget.open)}>
+          <summary>Manage feeds and saved views ({personal.views.length})</summary>
+          {!feed && (
+            <button className="button" disabled={busy} onClick={() => save(false)}>
+              Save selected view without a feed
             </button>
-            {s.feed && (
-              <small>
-                <Rss size={12} /> Feed active
-              </small>
-            )}
-            {confirm && "id" in confirm && confirm.id === s.id ? (
-              <div className="cal-actions">
-                <p>
-                  {confirm.action === "delete"
-                    ? "Delete the view and stop any feed?"
-                    : confirm.action === "revoke"
-                    ? "Stop this feed?"
-                    : "Replace the subscription link?"}{" "}
-                  The old URL will stop working.
-                </p>
-                <button className="button" onClick={() => setConfirm(undefined)}>
-                  Keep
-                </button>
-                <button className="button primary" onClick={() => act(confirm)}>
-                  Confirm
-                </button>
-              </div>
-            ) : (
-              <div className="cal-actions">
-                {control(
-                  s,
-                  "issue",
-                  s.feed ? <RefreshCw size={14} /> : <Rss size={14} />,
-                  s.feed ? "Replace link" : "Create feed link"
-                )}
-                {s.feed && control(s, "revoke", <ShieldOff size={14} />, "Revoke")}
-                {control(s, "delete", <Trash2 size={14} />, "Delete")}
-              </div>
-            )}
-          </div>
-        ))}
-      </details>
+          )}
+          {!personal.views.length && <p className="muted">No saved views yet.</p>}
+          {personal.views.map((s) => (
+            <div className="cal-saved" key={s.id}>
+              <button className="cal-text" onClick={() => open(s)}>
+                {s.name}
+              </button>
+              {s.feed && (
+                <small>
+                  <Rss size={12} /> Feed active
+                </small>
+              )}
+              {confirm && "id" in confirm && confirm.id === s.id ? (
+                <div className="cal-actions">
+                  <p>
+                    {confirm.action === "delete"
+                      ? "Delete the view and stop any feed?"
+                      : confirm.action === "revoke"
+                      ? "Stop this feed?"
+                      : "Replace the subscription link?"}{" "}
+                    The old URL will stop working.
+                  </p>
+                  <button className="button" onClick={() => setConfirm(undefined)}>
+                    Keep
+                  </button>
+                  <button className="button primary" onClick={() => act(confirm)}>
+                    Confirm
+                  </button>
+                </div>
+              ) : (
+                <div className="cal-actions">
+                  {control(
+                    s,
+                    "issue",
+                    s.feed ? <RefreshCw size={14} /> : <Rss size={14} />,
+                    s.feed ? "Replace link" : "Create feed link"
+                  )}
+                  {s.feed && control(s, "revoke", <ShieldOff size={14} />, "Revoke")}
+                  {control(s, "delete", <Trash2 size={14} />, "Delete")}
+                </div>
+              )}
+            </div>
+          ))}
+        </details>
+      )}
     </Panel>
   );
 }

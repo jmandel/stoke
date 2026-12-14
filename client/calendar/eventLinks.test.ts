@@ -46,3 +46,19 @@ test("no third-party compose links for cancelled, restricted or untimed events",
   ])
     expect(eventLinks({ ...call, ...patch }, base)).toEqual([]);
 });
+
+test("invitation URL survives nesting in calendar links and iCal folding", async () => {
+  const {ical}=await import("../../src/calendar/ical");
+  const {approvedLinks}=await import("../../scripts/calendar-links");
+  const url="https://us02web.zoom.us/j/12345678901?pwd=TaLk%2B9_AbC.DEf0123456789xYZ";
+  const source={id:1,group_id:2,start_et:"2030-03-10T12:00"};
+  const join=approvedLinks([source],new Set([1]),[{id:1,owner:"2",start:source.start_et,join:url}]).get(1)?.join;
+  expect(join).toBe(url);
+  for(const l of eventLinks({...call,join},base)){
+    expect(new URL(l.href).searchParams.get("location")).toBe(url);
+    expect(l.href).not.toContain("omit");
+  }
+  const output=ical([{...call,join}],base,"Events").replaceAll("\r\n ","");
+  expect(output).toContain("LOCATION:"+url+"\r\n");
+  expect(ical([{...call,join,cancelled:true}],base,"Events")).not.toContain("pwd");
+});

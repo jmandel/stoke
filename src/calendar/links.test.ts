@@ -24,7 +24,8 @@ test("an exact approved date admits the meeting URL and invite pair only", () =>
     ).toBe(0);
   }
   for (const join of [
-    link.join + "?pwd=secret",
+    link.join + "?pwd=abc&host_token=bad",
+    link.join + "?pwd=abc#other",
     "https://zoom.us.example.org/j/123456789",
     "https://example.org",
   ]) {

@@ -1,3 +1,4 @@
+import {zoomInvitation} from "./meeting";
 import type { Call, Change, ChangeResult, Owner, Rule } from "./types";
 
 const EASTERN = "America/New_York";
@@ -130,7 +131,7 @@ function fields(input: Call, host: Owner, owners: Owner[], current?: Call) {
     if (!url || url.protocol !== "https:" || url.username || url.password)
       fail("Use an HTTPS meeting link without embedded credentials.");
     if (
-      [...url.searchParams.keys()].some((key) =>
+      !zoomInvitation(join) && [...url.searchParams.keys()].some((key) =>
         /^(pwd|pass(word|code)?|access_token|token|secret)$/i.test(key)
       )
     )

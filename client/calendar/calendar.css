@@ -168,3 +168,9 @@ fieldset.cal-form{padding:0;border:0;min-width:0;margin:0}
 .cal-export-options a:is(:hover,:focus-visible){background:var(--soft);color:var(--accent);text-decoration:none}
 .cal-export-options a:last-child{border-top:1px solid var(--line)}
 @media(pointer:coarse){.cal-export-options a{min-height:44px}}
+.cal-panel>header h2{margin-right:auto}
+.cal-detail>header .an-more>div{max-width:calc(100vw - 95px)}
+.cal-export-options button{display:flex;align-items:center;gap:9px;background:transparent;border:0;border-radius:5px;padding:0 10px;min-height:44px;cursor:pointer;color:var(--ink);font:inherit;font-size:14px;width:100%}
+.cal-export-options button:is(:hover,:focus-visible){background:var(--soft);color:var(--accent)}
+.cal-export-options button+small{border-top:1px solid var(--line);margin-top:4px;padding-top:9px}
+.cal-export-options button,.cal-panel .an-more>div button{justify-content:flex-start;text-align:left}

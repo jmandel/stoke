@@ -1,3 +1,4 @@
+import {publicMeeting} from "./meeting";
 import type { Call } from "./types";
 // RFC 5545 section 3.1. Each continuation space consumes one octet.
 export function fold(line: string) {
@@ -45,6 +46,8 @@ export function ical(rows: Call[], base: string, name: string) {
       "DTSTART:" + utc(start)
     );
     if (c.minutes > 0) lines.push("DTEND:" + utc(start + c.minutes * 60000));
+    const meeting=publicMeeting(c);
+    if (meeting) lines.push("LOCATION:"+text(meeting));
     lines.push(
       "STATUS:" + (c.cancelled ? "CANCELLED" : "CONFIRMED"),
       "SUMMARY:" + text(c.title),
