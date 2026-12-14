@@ -211,6 +211,30 @@ python3 scripts/load-observe.py --report "$run/host.jsonl" --start "$start" --en
 
 An exact sample boundary can have a few deliveries in flight. Check the final `typing` record for 270,000 edits and 5,832,000 peer deliveries. The 10,780 timed checkpoints are followed by one final save and verification for each room. Expect 67,500 issue views and 6,750 post-vote rereads. A transport retry counts even if it succeeds. Check the `replicas`, `verified`, `issues` and `cleanup` records before accepting a run.
 
+#### 90-minute quarter · December 14, 2026 UTC
+
+**All data checks passed. The timing check failed.** On the two-vCPU load VM, 450 participants across 20 rooms completed the 90-minute schedule in 5,400.04 seconds. In minute 10, 108 jobs started more than two seconds late, with a maximum delay of 2.95 seconds. Every job ran. The driver exited nonzero after checking persistence and cleaning up.
+
+The run used server `4153b82`, driver `bac2aa1` and the prototype of the reconnecting relay in `7d96b9c`. It included 50 editors and 400 followers, with 45 also browsing wiki pages. The load VM retained its earlier data and synthetic histories. Browsing focused on FHIR-I, FMG and FHIR. These are protocol measurements with the SSH relay. They exclude browser rendering.
+
+| Operation | Count | Median ms | p95 ms | Maximum ms |
+| --- | ---: | ---: | ---: | ---: |
+| Apply peer edit | 5,832,000 | 53 | 348 | 3,049 |
+| Draft save and announcement | 10,780 | 267 | 2,169 | 4,792 |
+| Filtered issue list | 300 | 122 | 1,438 | 3,940 |
+| Issue with comments and attachments | 67,500 | 107 | 781 | 4,719 |
+| Resolution submission | 300 | 205 | 1,116 | 3,405 |
+| Post-vote reread | 6,750 | 69 | 299 | 1,539 |
+| Wiki page with comments and attachments | 13,500 | 108 | 700 | 3,781 |
+| Outline and local filtering | 6,750 | 56 | 346 | 2,744 |
+| Four parallel palette searches | 6,750 | 72 | 754 | 4,234 |
+
+All 270,000 edits arrived at every intended peer exactly once. All 20 rooms converged, all final drafts matched and all published copies stayed unchanged. Every post-vote reread returned the saved version and resolved state. The driver retried 15 presence messages and three edits after transport resets. All 450 subscriptions closed. The relay recovered twice. The late starts overlapped one recovery and a minute when Linux reported 48% CPU steal. The test cannot isolate how much each contributed.
+
+The 5,396 host probes all succeeded. They measured about 1.28 million requests and 74,633 HAPI calls. Guest CPU work averaged 40.5%, steal 12.6% and I/O wait 0.3%. HAPI calls accounted for about 190 ms of the average 274 ms in the proxy for a draft PUT. Draft saves and issue filters had the slowest p95 times in the client. A follow-up should compare these under steadier CPU allocation.
+
+Counting PostgreSQL versions from the timed start through final verification yielded 540 saves per draft, including one final save. The 10,800 Compositions, 600 Task versions, 600 QuestionnaireResponses and 11,400 Provenances used about 91 MB in the version body columns. Cluster-wide write-ahead logging during the run was about 655 MB. This measures write traffic and cannot be used directly to size retained storage.
+
 ### Load VM
 
 For a reproducible server-side run use the isolated target directly. This shares its CPU with the generator and excludes network travel. Running from the generator VM via the three SSH relays above is also supported, but heavy traffic has disconnected the forwards. Do not extrapolate loopback latency to the user experience.
