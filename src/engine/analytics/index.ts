@@ -1,3 +1,4 @@
+import { requireGeneration } from "../generations";
 // Public analytical input only. No connection to HAPI, external storage,
 // user-selected identity, or public API endpoint.
 import type { SQL, TransactionSQL } from "bun";
@@ -131,6 +132,7 @@ async function activity(tx: TransactionSQL, manifest: any, visible: Set<string>,
 export async function extract(db: SQL, start: (snapshot: string) => void, visit: Visit) {
   await db.begin(async (tx) => {
     await tx`set transaction isolation level repeatable read read only`;
+    await requireGeneration(tx);
     await tx`set local role engine_reader`;
     await tx`set local time zone 'UTC'`;
     const [clock] = await tx`select transaction_timestamp() as instant,

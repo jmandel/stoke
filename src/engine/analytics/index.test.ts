@@ -1,3 +1,4 @@
+import { requireGeneration } from "../generations";
 import { SQL } from "bun";
 import { test, describe, expect, afterEach, beforeEach } from "bun:test";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
@@ -99,6 +100,7 @@ async function corpus(db: SQL) {
   async function change(resource: any, version: number) {
     await db.begin(async (tx) => {
       await tx`update resource set current_version=${version} where key=${"Composition/" + resource.id}`;
+      await requireGeneration(tx, true);
       await append(tx, resource, version);
     });
   }

@@ -8,7 +8,8 @@ import { insertTerms, projectRevision } from "./commit";
 import { parseResource, serializeResource } from "./wire";
 import type { SQL, TransactionSQL } from "bun";
 import { createHash, randomUUID } from "node:crypto";
-import { extract, generation } from "./metadata";
+import { extract } from "./metadata";
+import { installGenerations, requireGeneration } from "./generations";
 import { plan, SearchError } from "./query";
 export type Access = {
   actor: string;
@@ -35,6 +36,7 @@ export async function initialize(db: SQL) {
   await db
     .unsafe(await Bun.file(import.meta.dir + "/schema.sql").text())
     .simple();
+  await installGenerations(db);
 }
 // Trusted fixture loader, never exposed on the HTTP interface.
 export async function seed(
@@ -47,6 +49,7 @@ export async function seed(
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1024)
     throw Error("Invalid seed batch size");
   await db.begin(async (tx) => {
+    await requireGeneration(tx, true);
     const now = new Date().toISOString();
     const heads: {
       key: string;
@@ -120,22 +123,23 @@ export class Engine {
   }
   private scoped<T>(
     source: AccessSource,
-    run: (tx: TransactionSQL, grant: Access) => Promise<T>
+    run: (tx: TransactionSQL, grant: Access, stamp: string) => Promise<T>
   ) {
     return this.db.begin(async (tx) => {
       await tx`set transaction isolation level repeatable read read only`;
+      const stamp = await requireGeneration(tx);
       const access = typeof source === "function" ? await source(tx) : source;
       await tx`set local role engine_reader`;
       await tx`set local time zone 'UTC'`;
       await tx`select set_config('engine.access',${JSON.stringify(
         access
       )},true)`;
-      return run(tx, access);
+      return run(tx, access, stamp);
     });
   }
-  private fingerprint(access: Access) {
+  private fingerprint(access: Access, stamp: string) {
     return createHash("sha256")
-      .update(JSON.stringify([generation, access]))
+      .update(JSON.stringify([stamp, access]))
       .digest("hex");
   }
   private resume(params: URLSearchParams, kind: string, auth: string) {
@@ -161,8 +165,8 @@ export class Engine {
     if (!parts) throw new SearchError("Unknown history", 404);
     const [, type, id] = parts;
     const params = url.searchParams;
-    const page = await this.scoped(access, async (tx, grant) => {
-      const auth = this.fingerprint(grant);
+    const page = await this.scoped(access, async (tx, grant, stamp) => {
+      const auth = this.fingerprint(grant, stamp);
       const page = this.resume(params, kind, auth);
       let snapshot = page?.snapshot;
       const offset = page?.offset ?? 0;
@@ -276,8 +280,8 @@ export class Engine {
           ? "Task/$or"
           : url.pathname.split("/").at(-1)!;
     const params = url.searchParams;
-    const page = await this.scoped(access, async (tx, grant) => {
-      const auth = this.fingerprint(grant);
+    const page = await this.scoped(access, async (tx, grant, stamp) => {
+      const auth = this.fingerprint(grant, stamp);
       const saved = this.resume(params, kind, auth);
       let snapshot: Snapshot;
       let offset = 0;

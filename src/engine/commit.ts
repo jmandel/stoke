@@ -1,3 +1,4 @@
+import { requireGeneration } from "./generations";
 import type { SQL, TransactionSQL } from "bun";
 import { randomUUID, createHash } from "node:crypto";
 import { indexedValues } from "./search/text";
@@ -242,6 +243,7 @@ export async function executeCommand(
   for (let attempt = 0; ; attempt++) {
     try {
       return await db.begin("isolation level serializable", async (tx) => {
+        await requireGeneration(tx, true);
         const prepare = await authorize(tx);
         if (operation) {
           const [previous] =

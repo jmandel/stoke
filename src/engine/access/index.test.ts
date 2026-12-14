@@ -1,3 +1,4 @@
+import { requireGeneration } from "../generations";
 import { SQL } from "bun";
 import type { TransactionSQL } from "bun";
 import { test, expect, describe, beforeAll, afterAll } from "bun:test";
@@ -71,6 +72,7 @@ describe.skipIf(!url)("Trusted synthetic membership", () => {
       const key = resource.resourceType + "/" + resource.id;
       const [r] =
         await tx`update resource set current_version=current_version+1 where key=${key} returning current_version`;
+      await requireGeneration(tx, true);
       await append(tx, resource, r.current_version);
     });
   }

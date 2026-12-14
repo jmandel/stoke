@@ -4,7 +4,6 @@ import { constants, createReadStream } from "node:fs";
 import { open, mkdir, link, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { backup, restore } from "../archive";
 import { SearchError } from "../query";
 import { parseResource, serializeResource, validateResource } from "../wire";
 import { binaryReceipt, digestUrl, pointer } from "./pointer";
@@ -150,6 +149,7 @@ export class BinaryFiles {
   }
 
   async backup(db: SQL, directory: string) {
+    const { backup } = await import("../archive");
     await mkdir(directory, { mode: 0o700 });
     const snapshot = join(directory, "database");
     const manifest = await backup(db, snapshot);
@@ -161,6 +161,7 @@ export class BinaryFiles {
   }
 
   async restore(db: SQL, directory: string) {
+    const { restore } = await import("../archive");
     const snapshot = join(directory, "database");
     const files = new BinaryFiles(join(directory, "objects"));
     const objects = await files.copyArchiveObjects(snapshot, this);

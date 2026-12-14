@@ -31,7 +31,7 @@ try {
   ]);
   console.log("Fixture insertion ms", Math.round(performance.now() - start));
   await db`analyze resource`;
-  await db`analyze term`;
+  await db`analyze indexed_term`;
   await db`analyze revision`;
   const engine = new Engine(db, "http://localhost/fhir");
   const publicReader = { actor: "public", scopes: ["public"], epoch: "1" };

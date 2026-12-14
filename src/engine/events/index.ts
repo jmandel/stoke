@@ -1,3 +1,4 @@
+import { requireGeneration } from "../generations";
 import type { SQL, TransactionSQL } from "bun";
 import { createHash, randomUUID } from "node:crypto";
 import type { Access } from "../store";
@@ -67,6 +68,7 @@ async function claim(db: SQL, id: string, leaseMs: number): Promise<Claim | unde
 async function authorize(db: SQL, c: Claim, delivery: Delivery): Promise<Notice | null> {
   return db.begin(async (tx) => {
     await tx`set transaction isolation level repeatable read read only`;
+    await requireGeneration(tx);
     const access = await delivery.resolveAccess(tx, c.actor);
     if (!access || access.actor !== c.actor) return null;
     await tx`set local role engine_reader`;
