@@ -22,11 +22,27 @@ test("appointment round trips with typed host and R5 in R4 recurrence", () => {
   const origin = {
     ...call,
     rule: { frequency: "fortnightly" as const, until: "2027-01-18" },
-    series: call.id,
-    recurrenceId: 1,
+    isTemplate: true,
   };
   const r = toAppointment(origin, "");
-  expect(r.end).toBe("2026-10-27T19:45:00.000Z");
+  expect(r.status).toBe("proposed");
+  expect(r.start).toBeUndefined();
+  expect(r.end).toBeUndefined();
+  expect(r.requestedPeriod).toEqual([
+    { start: call.start, end: "2026-10-27T19:45:00.000Z" },
+  ]);
+  expect(() => toAppointment({ ...origin, cancelled: true }, "")).toThrow(
+    "template"
+  );
+  expect(() => toAppointment({ ...origin, series: call.id }, "")).toThrow(
+    "template"
+  );
+  expect(() => toAppointment({ ...call, series: "template" }, "")).toThrow(
+    "positive"
+  );
+  const locked = toAppointment({ ...origin, audience: "chairs" }, "secret");
+  expect(locked.requestedPeriod).toBeUndefined();
+  expect(fromAppointment(locked, "secret")?.isTemplate).toBe(true);
   expect(r.extension[0].valueReference.reference).toBe("Group/cf-fhiri");
   const weekly = r.extension
     .find((e: any) => e.url.endsWith("recurrenceTemplate"))
@@ -165,7 +181,19 @@ test("read store exhausts overlapping search clients once, then replaces committ
       const entry = Array.from(
         { length: Math.min(500, 751 - offset) },
         (_, i) => ({
-          resource: toAppointment({ ...call, id: "c" + (offset + i) }, ""),
+          resource: toAppointment(
+            {
+              ...call,
+              id: "c" + (offset + i),
+              ...(offset + i === 0
+                ? {
+                    isTemplate: true,
+                    rule: { frequency: "weekly" as const, until: "2027-04-30" },
+                  }
+                : {}),
+            },
+            ""
+          ),
         })
       );
       return Response.json({ resourceType: "Bundle", entry });
@@ -175,6 +203,7 @@ test("read store exhausts overlapping search clients once, then replaces committ
     const store = createStore(server.url.href, "test");
     const [a, b] = await Promise.all([store.list(), store.list()]);
     expect(a).toHaveLength(751);
+    expect(a[0].isTemplate).toBe(true);
     expect(a).toBe(b);
     expect(reads).toBe(4);
     store.replace([{ ...call, id: "c1", title: "new" }]);

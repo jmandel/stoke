@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { NS, SYS_SPACE_KEY } from "../src/model";
 import { scanPages } from "../src/scan";
 import { toAppointment, zone } from "../src/calendar/model";
-import { reconcile, stamp, verifyProof } from "./calendar-refresh";
+import { importedId, reconcile, stamp, verifyProof } from "./calendar-refresh";
 import { catalog } from "../src/calendar/store";
 import type { Owner, Call, Rule } from "../src/calendar/types";
 
@@ -62,7 +62,7 @@ function safe(label: string) {
     : s || undefined;
 }
 type Run = { ids: number[]; frequency: Rule["frequency"]; until: string };
-type Slot = Pick<Call, "series" | "rule" | "recurrenceId">;
+type Slot = Pick<Call, "series" | "rule" | "recurrenceId" | "isTemplate">;
 export function appointment(row: Row, owner: Owner, slot?: Slot) {
   if (
     !Number.isInteger(row.minutes) ||
@@ -74,7 +74,7 @@ export function appointment(row: Row, owner: Owner, slot?: Slot) {
   const r = toAppointment(
     {
       ...slot,
-      id: "hl7-call-" + row.id,
+      id: (slot?.isTemplate ? "hl7-series-" : "hl7-call-") + row.id,
       version: "",
       owner: owner.id,
       ownerName: owner.name,
@@ -85,8 +85,8 @@ export function appointment(row: Row, owner: Owner, slot?: Slot) {
       start: instant(row.start_et),
       minutes: Math.max(0, row.minutes),
       list,
-      source: row.id,
-      cancelled: row.status === "CANCEL",
+      source: slot?.isTemplate ? undefined : row.id,
+      cancelled: !slot?.isTemplate && row.status === "CANCEL",
       audience: "public",
     },
     ""
@@ -108,18 +108,16 @@ export function prepare(
   runs: Run[] = []
 ) {
   const slots = new Map<number, Slot>();
+  const templates = new Map<number, Rule>();
   for (const run of runs) {
     if (run.ids.length < 2) throw Error("Invalid public recurrence");
+    templates.set(run.ids[0], { frequency: run.frequency, until: run.until });
     run.ids.forEach((id, index) => {
       if (!ids.has(id) || slots.has(id))
         throw Error("Unverified or ambiguous series member");
       slots.set(id, {
-        series: "hl7-call-" + run.ids[0],
+        series: "hl7-series-" + run.ids[0],
         recurrenceId: index + 1,
-        rule:
-          index === 0
-            ? { frequency: run.frequency, until: run.until }
-            : undefined,
       });
     });
   }
@@ -146,7 +144,12 @@ export function prepare(
     if (list && !owner.lists!.includes(list)) owner.lists!.push(list);
     if (row.minutes <= 0) invalidDuration++;
     resources.push(appointment(row, owner, slots.get(row.id)));
+    const rule = templates.get(row.id);
+    if (rule)
+      resources.push(appointment(row, owner, { rule, isTemplate: true }));
   }
+  if (resources.length !== ids.size + templates.size)
+    throw Error("Incomplete public appointment set");
   const info = catalog([...hosts.values()], boundaries(wgm));
   return {
     resources,
@@ -155,9 +158,10 @@ export function prepare(
       owners: hosts.size,
       spaceHosts: [...hosts.values()].filter((o) => o.space).length,
       appointments: resources.length,
+      dates: ids.size,
       series: runs.length,
       seriesDates: slots.size,
-      omitted: rows.length - resources.length,
+      omitted: rows.length - ids.size,
       invalidDuration,
       cancelled: resources.filter((r) => r.status === "cancelled").length,
     },
@@ -262,7 +266,7 @@ async function main() {
   console.log(stats);
   const existing: any[] = [];
   for await (const page of scanPages("Appointment?_count=500", get, 2))
-    existing.push(...page.filter((r) => r.id.startsWith("hl7-call-")));
+    existing.push(...page.filter((r) => importedId(r.id)));
   const plan = await reconcile(
     resources,
     info,
@@ -280,7 +284,7 @@ async function main() {
   }
   if (args.includes("--dry-run")) return;
   const { versions } = plan;
-  const origins = new Set(runs.map((r) => "hl7-call-" + r.ids[0]));
+  const origins = new Set(runs.map((r) => "hl7-series-" + r.ids[0]));
   const pending = plan.pending.filter((r) => !origins.has(r.id));
   const send = async (batch: any[]) => {
     const body = {
@@ -342,7 +346,7 @@ async function main() {
     2
   ))
     for (const r of page)
-      if (!outstanding.delete(r.id) && r.id.startsWith("hl7-call-"))
+      if (!outstanding.delete(r.id) && importedId(r.id))
         throw Error(
           "Unexpected imported record during verification. Stop calendar writes and refresh again."
         );

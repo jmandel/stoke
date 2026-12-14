@@ -49,12 +49,23 @@ export function verifyProof(
 }
 
 const marker = NS + "/StructureDefinition/calendar-source-sha256";
+export const importedId = (id: string) => /^hl7-(?:call|series)-/.test(id);
 function content(resource: any) {
   // Only examine public import metadata. A changed private envelope requires
   // checking the original public version without decrypting any local content.
-  if (resource?.status === "proposed") return null;
+  if (
+    resource?.extension?.some(
+      (e: any) => e.url === NS + "/StructureDefinition/calendar-private"
+    )
+  )
+    return null;
   const call = fromAppointment(resource, "");
-  if (!call || !call.source || resource.id !== "hl7-call-" + call.source)
+  if (
+    !call ||
+    (call.isTemplate
+      ? !/^hl7-series-\d+$/.test(call.id)
+      : !call.source || resource.id !== "hl7-call-" + call.source)
+  )
     return null;
   const { version, updated, ...values } = call;
   const original = resource.extension.find((x: any) =>
@@ -87,7 +98,7 @@ export async function reconcile(
     keptLocal = 0,
     unchanged = 0;
   for (const old of existing) {
-    if (!old.id.startsWith("hl7-call-")) continue;
+    if (!importedId(old.id)) continue;
     const next = desired.get(old.id);
     if (!next) {
       withdrawn++;

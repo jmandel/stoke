@@ -113,14 +113,27 @@ test("verified sequences bind the rule to a stable source ID, never array order"
       { ids, frequency: "weekly", until: "2026-04-14" },
     ]);
   const result = load([7, 3]);
-  const [later, first] = result.resources.map((r) => fromAppointment(r, ""));
-  expect(first).toMatchObject({
-    series: entry.id,
-    recurrenceId: 1,
+  const [later, first, template] = result.resources.map((r) =>
+    fromAppointment(r, "")
+  );
+  expect(template).toMatchObject({
+    id: "hl7-series-7",
+    isTemplate: true,
+    cancelled: false,
     rule: { frequency: "weekly", until: "2026-04-14" },
   });
+  expect(template?.source).toBeUndefined();
+  expect(template?.series).toBeUndefined();
+  expect(template?.recurrenceId).toBeUndefined();
+  expect(first?.rule).toBeUndefined();
+  expect(later?.rule).toBeUndefined();
+  expect(first).toMatchObject({
+    series: "hl7-series-7",
+    recurrenceId: 1,
+    id: entry.id,
+  });
   expect(later).toMatchObject({
-    series: entry.id,
+    series: "hl7-series-7",
     id: "hl7-call-3",
     recurrenceId: 2,
   });
@@ -135,6 +148,50 @@ test("verified sequences bind the rule to a stable source ID, never array order"
   );
   expect(plan.stats.updated).toBe(1);
   expect(plan.versions.get(entry.id)).toBe("1");
-  expect(plan.stats.added).toBe(1);
+  expect(plan.stats.added).toBe(2);
   expect(plan.resetRequired).toBe(false);
+  const persisted = result.resources.map((r) => ({
+    ...r,
+    meta: { versionId: "3" },
+  }));
+  const repeated = await reconcile(
+    result.resources,
+    hosts,
+    persisted,
+    oldHosts,
+    never
+  );
+  expect(repeated.stats.unchanged).toBe(3);
+  expect(repeated.pending).toHaveLength(0);
+  expect(
+    (
+      await reconcile(
+        result.resources.slice(0, 2),
+        hosts,
+        persisted,
+        oldHosts,
+        never
+      )
+    ).resetRequired
+  ).toBe(true);
+});
+test("a cancelled first occurrence retains a proposed, active template", () => {
+  const first = { ...row, status: "CANCEL" };
+  const next = { ...row, id: 8, start_et: "2026-04-14T10:00" };
+  const records = prepare(
+    [first, next],
+    new Set([7, 8]),
+    new Map(),
+    new Map(),
+    {},
+    [{ ids: [7, 8], frequency: "weekly", until: "2026-04-14" }]
+  ).resources;
+  expect(records.map((r) => r.status)).toEqual([
+    "cancelled",
+    "proposed",
+    "booked",
+  ]);
+  expect(records[1].identifier).toBeUndefined();
+  expect(records[1].start).toBeUndefined();
+  expect(records[1].requestedPeriod[0].start).toBe(records[0].start);
 });

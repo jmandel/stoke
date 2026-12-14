@@ -79,6 +79,7 @@ export function createStore(upstream: string, secret: string) {
   }
   async function readCalls() {
     const result: Call[] = [];
+    // Include undated templates for series edits. Calendar views filter dates later.
     for await (const page of scanPages("Appointment?_count=500", get, 2)) {
       for (const r of page) {
         const c = fromAppointment(r, secret);

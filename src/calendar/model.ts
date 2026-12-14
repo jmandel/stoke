@@ -108,7 +108,30 @@ export function toAppointment(call: Call, secret: string, index?: number): any {
     reason,
     cancelled,
     source,
+    isTemplate,
   } = call;
+  const slot = call.recurrenceId ?? index;
+  if (isTemplate) {
+    if (
+      !rule ||
+      series ||
+      slot !== undefined ||
+      cancelled ||
+      source ||
+      call.changed
+    )
+      throw Error(
+        "A recurrence template needs a rule and cannot be a dated occurrence"
+      );
+  } else if (
+    rule ||
+    series === id ||
+    !!series !== (slot !== undefined) ||
+    (slot !== undefined && (!Number.isSafeInteger(slot) || slot < 1))
+  )
+    throw Error(
+      "Recurring dates need a template reference and positive occurrence number"
+    );
   const participant = [
     {
       type: [coding(NS + "/CodeSystem/calendar-participant", "host")],
@@ -161,27 +184,29 @@ export function toAppointment(call: Call, secret: string, index?: number): any {
     });
   }
   if (call.join) ext.push({ url: root + "web", valueUrl: call.join });
-  if (rule && (!series || series === id)) ext.push(template(call.start, rule));
-  if (series && series !== id)
+  if (rule) ext.push(template(call.start, rule));
+  if (series)
     ext.push({
       url: r5 + "originatingAppointment",
       valueReference: { reference: "Appointment/" + series },
     });
-  const slot = call.recurrenceId ?? index;
   if (slot) ext.push({ url: r5 + "recurrenceId", valuePositiveInt: slot });
   if (call.changed)
     ext.push({ url: r5 + "occurrenceChanged", valueBoolean: true });
+  const period = {
+    start: call.start,
+    end: new Date(Date.parse(call.start) + call.minutes * 60000).toISOString(),
+  };
   return {
     ...base,
     extension: ext,
     identifier: source
       ? [{ system: sourceSystem, value: String(source) }]
       : undefined,
-    status: cancelled ? "cancelled" : "booked",
+    status: isTemplate ? "proposed" : cancelled ? "cancelled" : "booked",
     cancelationReason: cancelled && reason ? { text: reason } : undefined,
     description: call.title,
-    start: call.start,
-    end: new Date(Date.parse(call.start) + call.minutes * 60000).toISOString(),
+    ...(isTemplate ? { requestedPeriod: [period] } : period),
     minutesDuration: call.minutes || undefined,
     comment: call.notes || undefined,
   };
@@ -206,11 +231,19 @@ export function fromAppointment(r: any, secret: string): Call | null {
     return { ...payload, ...meta };
   }
   const host = field(r, root + "owner")?.valueReference;
+  const rule = ruleOf(r);
+  const isTemplate =
+    r.status === "proposed" &&
+    !!rule &&
+    !r.start &&
+    !r.end &&
+    r.requestedPeriod?.length === 1;
+  const start = isTemplate ? r.requestedPeriod[0].start : r.start;
   if (
     !host?.identifier?.value ||
-    !r.start ||
+    !start ||
     (!r.minutesDuration && !field(r, root + "source-minutes")) ||
-    !["booked", "cancelled"].includes(r.status)
+    (!isTemplate && !["booked", "cancelled"].includes(r.status))
   )
     return null;
   const source = r.identifier?.find(
@@ -223,17 +256,19 @@ export function fromAppointment(r: any, secret: string): Call | null {
       list: field(e, "list")?.valueString,
     }))
     .filter((i: any) => i.owner && i.list);
-  const rule = ruleOf(r);
   const parent = field(r, r5 + "originatingAppointment")?.valueReference
     ?.reference;
+  if (isTemplate && (parent || source || field(r, r5 + "recurrenceId")))
+    return null;
   return {
     ...meta,
+    ...(isTemplate ? { isTemplate: true } : {}),
     owner: host.identifier.value,
     ownerName: host.display,
     space: field(r, root + "space")?.valueString,
     source: source ? Number(source) : undefined,
     title: r.description,
-    start: new Date(r.start).toISOString(),
+    start: new Date(start).toISOString(),
     minutes: r.minutesDuration ?? 0,
     audience: "public",
     cancelled: r.status === "cancelled",
@@ -242,7 +277,8 @@ export function fromAppointment(r: any, secret: string): Call | null {
     ...(invites.length ? { invites } : {}),
     join: field(r, root + "web")?.valueUrl,
     notes: r.comment,
-    series: rule ? r.id : parent?.replace(/^Appointment\//, ""),
+    // Preserve the legacy origin shape when comparing pre-migration fingerprints.
+    series: rule && !isTemplate ? r.id : parent?.replace(/^Appointment\//, ""),
     rule,
     recurrenceId: field(r, r5 + "recurrenceId")?.valuePositiveInt,
     changed: field(r, r5 + "occurrenceChanged")?.valueBoolean,
