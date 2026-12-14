@@ -1,6 +1,7 @@
 import { SQL } from "bun";
 import { test, describe, expect, afterEach, beforeEach } from "bun:test";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { backup, restore, reindex, verifyIndex } from "./index";
@@ -85,6 +86,17 @@ describe.skipIf(!url)("Portable engine archives", () => {
     expect(await backup(copy, join(scratch, "repeat"))).toEqual(manifest);
     await expect(restore(copy, dir)).rejects.toThrow("empty initialized");
     await expect(backup(copy, dir)).rejects.toThrow();
+  });
+  test("the bulk owner join rejects an orphan revision even when every file checksum passes", async () => {
+    const db = await fresh(),
+      copy = await fresh();
+    await seed(db, [{ scope: "admin", resource: { resourceType: "Practitioner", id: "p" } }]);
+    const manifest = await backup(db, dir);
+    await writeFile(join(dir, "resource.ndjson"), "");
+    manifest.files.resource = { rows: 0, bytes: 0, sha256: createHash("sha256").digest("hex") };
+    await writeFile(join(dir, "manifest.json"), JSON.stringify(manifest));
+    await expect(restore(copy, dir)).rejects.toThrow("Missing revision owner");
+    expect((await copy`select * from revision`).length).toBe(0);
   });
   test("checksum failure rolls back an otherwise valid restore, stale projections can be detected and rebuilt", async () => {
     const db = await fresh(),

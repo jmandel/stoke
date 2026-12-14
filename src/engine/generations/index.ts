@@ -76,7 +76,7 @@ async function page(
 ) {
   // Compare every head including deleted resources. A revision number is
   // monotonic per key and cannot miss transactions committed out of order.
-  const rows = await tx`select r.key,r.current_version as version,r.deleted,v.body,h.version as projected
+  const rows = await tx`select r.key,r.scope,r.current_version as version,r.deleted,v.body,h.version as projected
      from resource r join revision v on v.key=r.key and v.version=r.current_version
      left join index_head h on h.slot=${slot} and h.key=r.key
      where r.key>${after} and (not ${phase === "tail"} or h.version is distinct from r.current_version)

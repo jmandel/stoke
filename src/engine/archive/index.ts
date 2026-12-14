@@ -29,7 +29,7 @@ const queries = {
   // Pending rows include in-flight leases. A lease belongs only to the old process.
   event_delivery:
     'select consumer,key,version,attempts from event_delivery order by consumer collate "C",key,version',
-  heads: `select r.key,r.current_version as version,r.deleted,v.body from resource r join revision v
+  heads: `select r.key,r.scope,r.current_version as version,r.deleted,v.body from resource r join revision v
  on v.key=r.key and v.version=r.current_version order by r.key`,
 };
 
@@ -181,7 +181,16 @@ async function restoreTable(tx: TransactionSQL, directory: string, table: Table,
   const page: any[] = [];
   async function flush() {
     if (!page.length) return;
-    if (table === "event_consumer") {
+    if (table === "revision") {
+      // The body stays opaque text, including decimal spelling. Recover the
+      // authoritative owner in one join instead of a trigger lookup per row.
+      const inserted = await tx`insert into revision(key,scope,version,body,recorded)
+        select r.key,r.scope,v.version,v.body,v.recorded
+        from jsonb_to_recordset(${JSON.stringify(page)}::text::jsonb)
+          v(key text,version integer,body text,recorded timestamptz)
+        join resource r on r.key=v.key collate "C" returning key`;
+      if (inserted.length !== page.length) throw Error("Missing revision owner");
+    } else if (table === "event_consumer") {
       await tx`insert into event_consumer(id,actor,kinds)
         select id,actor,kinds from jsonb_to_recordset(${JSON.stringify(
           page
@@ -230,6 +239,7 @@ async function rebuild(tx: TransactionSQL) {
   await checkHeads(tx);
   await tx`delete from term`;
   await project(tx, true);
+  await tx`analyze index_head, indexed_term`;
   return project(tx, false);
 }
 
@@ -262,7 +272,11 @@ export async function restore(db: SQL, directory: string, expectedManifest?: str
     if (existing.length) throw Error("Restore requires an empty initialized database");
     // Insert outbox first, before restoring registrations. Fanout must never
     // regenerate already acknowledged or suppressed notifications.
-    for (const table of selected) await restoreTable(tx, directory, table, manifest.files[table]!);
+    for (const table of selected) {
+      await restoreTable(tx, directory, table, manifest.files[table]!);
+      if (table === "resource") await tx`analyze resource`;
+      if (table === "revision") await tx`analyze revision`;
+    }
     const index = await rebuild(tx);
     return { manifest, index };
   });

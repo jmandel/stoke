@@ -12,13 +12,14 @@ export function checkBody(row: Revision) {
   return r;
 }
 
-type Head = Revision & { deleted: boolean; projected: number | null };
+type Head = Revision & { scope: string; deleted: boolean; projected: number | null };
 function expected(row: Head) {
   if (row.deleted !== (row.body === null)) throw Error("Inconsistent revision head or tombstone");
   const r = checkBody(row);
   return r
     ? indexedValues(r).map(({ code, value, system }, ordinal) => ({
         key: row.key,
+        scope: row.scope,
         ordinal,
         code,
         value,
@@ -48,11 +49,24 @@ export async function projectPage(
         await tx`insert into indexed_term ${tx(terms.slice(i, i + 1000))}`;
     }
   }
-  if (mode === "stage") return 0;
-  const heads = await tx`select key,version from index_head where slot=${slot}
-     and key in ${tx(keys)} order by key`;
-  const found = await tx`select key,ordinal,code,value,system from indexed_term where slot=${slot}
-     and key in ${tx(keys)} order by key collate "C",ordinal`;
+  // Restore does a separate, complete verification after loading the last page.
+  // Its cursor is contiguous in C collation. Use bounded ranges on both
+  // compound indexes, even when the new tables have no planner statistics.
+  if (mode === "stage" || mode === "restore") return 0;
+  const start = keys[0],
+    end = keys.at(-1)!;
+  const heads =
+    mode === "verify"
+      ? await tx`select key,version from index_head where slot=${slot}
+       and key between ${start} and ${end} order by key`
+      : await tx`select key,version from index_head where slot=${slot}
+       and key in ${tx(keys)} order by key`;
+  const found =
+    mode === "verify"
+      ? await tx`select key,scope,ordinal,code,value,system from indexed_term where slot=${slot}
+       and key between ${start} and ${end} order by key,ordinal`
+      : await tx`select key,scope,ordinal,code,value,system from indexed_term where slot=${slot}
+       and key in ${tx(keys)} order by key,ordinal`;
   const values = rows.flatMap(expected);
   if (
     heads.length !== rows.length ||
@@ -62,6 +76,7 @@ export async function projectPage(
       const t = found[i];
       return (
         r.key !== t.key ||
+        r.scope !== t.scope ||
         r.ordinal !== t.ordinal ||
         r.code !== t.code ||
         r.value !== t.value ||
