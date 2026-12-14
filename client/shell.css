@@ -307,6 +307,9 @@ nav.tabs a[aria-current=page]{color:var(--accent);border-bottom-color:var(--acce
  .space-menu{margin-inline:auto}
  .masthead .demo{display:none}
  .space-trigger{max-width:40vw;flex:0 1 auto;margin-right:auto}
- .masthead .find-trigger:not(:focus-within){flex:0 0 38px;margin-left:auto}
  .space-options button,.space-menu .space-nav a{min-height:44px}
+}
+@media(max-width:580px){
+ .masthead .find-trigger:not(:focus-within){flex:0 0 44px;height:44px;justify-content:center;margin-left:auto}
+ .masthead .find-trigger:not(:focus-within) input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
 }
