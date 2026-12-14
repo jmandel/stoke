@@ -134,7 +134,7 @@ async function run() {
   const rooms = [];
   for (let i = 0; i < groups; i++) {
     const writers = 2 + (i % 2),
-      owner = i * 3;
+      owner = quarter ? nextPerson : i * 3;
     const r = await draft(base, people[owner], i);
     const tabs = Array.from({ length: writers + followers }, (_, j) =>
       tab(r, people[quarter ? nextPerson++ : j < writers ? owner + j : groups * 3 + j - writers], j),
@@ -169,6 +169,7 @@ async function run() {
   await until(() => waiting, quarter ? 600000 : 30000);
   const start = now();
   release();
+  if (quarter) log({phase:"started", at: new Date().toISOString(), seconds, groups, participants: all.length});
   async function pace(offset: number, interval: number, job: () => Promise<void>) {
     for (let at = offset; at < seconds * 1000; at += interval) {
       if (process.exitCode) return;

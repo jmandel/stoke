@@ -20,7 +20,7 @@ if [[ $action != start ]]; then
   export TMPDIR="$HOME/hobby/.agent-scratch"
   stage=$(mktemp -d "$TMPDIR/load-stage.XXXXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
-  git archive "$revision" server.ts index.html tsconfig.json package.json bun.lock client src docs/fhir-design.md docs/security-model.md scripts/search-params.ts LICENSE | tar -x -C "$stage"
+  git archive "$revision" server.ts index.html tsconfig.json package.json bun.lock client src docs/fhir-design.md docs/security-model.md docs/workflows.md scripts/search-params.ts LICENSE | tar -x -C "$stage"
   printf '%s\n' "$revision" > "$stage/BUILD"
   (
     cd "$stage"
