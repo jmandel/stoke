@@ -79,9 +79,13 @@ const origin = "http://127.0.0.1:" + (process.argv.includes("--demo") ? "8798" :
       await p.waitForURL("**/s/FHIRI");
       await p.getByTitle("Switch space").click();
       const menu = p.getByRole("dialog", {name:"Spaces"});
+      await menu.getByLabel("Filter spaces").fill("FMG");
+      await menu.locator(".space-options button").first().click();
+      await menu.getByLabel("Issues in FMG",{exact:true}).waitFor();
       await menu.getByLabel("Filter spaces").fill("FHIRI");
+      await menu.getByLabel("Filter spaces").press("Enter");
       assert.equal(new URL(p.url()).pathname, "/s/FHIRI");
-      assert.deepEqual(await menu.locator(".space-line a").evaluateAll(links=>links.map(l=>l.pathname)),
+      assert.deepEqual(await menu.locator(".space-nav a").evaluateAll(links=>links.map(l=>l.pathname)),
         ["pages", "issues", "calendar"].map(name=>"/s/FHIRI/"+name));
       await menu.getByLabel("Issues in FHIRI", {exact:true}).click();
       await p.waitForURL("**/s/FHIRI/issues");

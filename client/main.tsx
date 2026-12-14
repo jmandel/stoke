@@ -56,13 +56,13 @@ function PublicHeader(){
 
 function Masthead(){
   const path=useWorkspace(s=>s.path), user=useWorkspace(s=>s.users.get(s.me));
-  const key=useWorkspace(s=>s.activeSpace);
+  const current=useWorkspace(s=>s.spaces.find(x=>x.key===s.activeSpace));
   const selected=path.match(/^\/(\w+)/)?.[1]||"home";
   const initials=user && avatarInitials(user.name);
   return <header className="masthead">
     <button className="nav-trigger" aria-label="Navigation" onClick={()=>layer("navigation")}><Menu/></button>
-    <Link to="/" className="wordmark"><img src={logo} width="31" height="31" alt=""/>Stoke</Link>
-    <button className="space-trigger" title="Switch space" aria-haspopup="dialog" onClick={()=>layer("spaces")}><span>{key||"Spaces"}</span><ChevronDown size={15}/></button>
+    <Link to="/" className="wordmark" aria-label="Stoke home"><img src={logo} width="31" height="31" alt=""/></Link>
+    <button className="space-trigger" title="Switch space" aria-haspopup="dialog" onClick={()=>layer("spaces")}><span>{current?.name||"Spaces"}</span><span>{current?.key||"Spaces"}</span><ChevronDown size={15}/></button>
     <nav aria-label="Workspace">{([["Home","/","home"],["Issues","/issues","issues t browse"],["Calendar","/calendar","calendar"],["Inbox","/inbox","inbox"],["Analytics","/analytics","analytics"]] as const).map(([label,path,parts])=>
       <Link key={path} to={path} aria-current={parts.split(" ").includes(selected)?"page":undefined}>{label}</Link>)}</nav>
     <QuickFind/>

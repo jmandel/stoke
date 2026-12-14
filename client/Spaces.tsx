@@ -38,34 +38,50 @@ export function SpaceNav({space, context=false}:{space:Space;context?:boolean}){
 export function SpaceMenu(){
   const spaces=useWorkspace(s=>s.spaces),active=useWorkspace(s=>s.activeSpace);
   const [filter,setFilter]=useState("");
+  const [choice,choose]=useState(active);
+  const selected=spaces.find(x=>x.key===choice);
   const dialog=useRef<HTMLDialogElement>(null);
   React.useLayoutEffect(()=>{
     const el=dialog.current!;
     el.showModal();
-    el.querySelector(".space-line[data-current=true]")?.scrollIntoView({block:"nearest"});
-    if(matchMedia("(pointer:fine)").matches)el.querySelector("input")?.focus();
+    if(matchMedia("(pointer:fine)").matches&&!active)el.querySelector("input")?.focus();
     return ()=>el.close();
   },[]);
   const list=spaces.filter(x=>(x.name+" "+x.key).toLowerCase().includes(filter.trim().toLowerCase()));
   const close=()=>layer();
+  const select=(space:Space)=>{
+    choose(space.key);
+    setFilter("");
+    requestAnimationFrame(()=>dialog.current?.querySelector<HTMLElement>(".space-nav a")?.focus({preventScroll:true}));
+  };
   return <dialog className="space-menu" ref={dialog} aria-label="Spaces" onCancel={close}
     onClick={e=>{if(e.target===e.currentTarget)close()}}>
     <section>
       <header>
-        <Link to="/spaces">Spaces</Link>
-        <div className="find-field"><Search size={15}/><input type="search" placeholder="Filter spaces" aria-label="Filter spaces"
-          value={filter} onChange={e=>setFilter(e.target.value)}
-          onKeyDown={e=>{if(e.key==="ArrowDown"){e.preventDefault();dialog.current?.querySelector<HTMLElement>(".space-nav a")?.focus()}}}/></div>
+        {selected?<Link to={"/s/"+selected.key}><SpaceMark code={selected.key}/><strong aria-live="polite">{selected.name}</strong></Link>:<strong>Spaces</strong>}
         <button className="icon-button" aria-label="Close" onClick={close}><X size={17}/></button>
       </header>
-      <div className="space-grid">
-        <div className="space-columns"><span>Space</span><span>Pages</span><span>Issues</span><span>Calendar</span></div>
-        {list.map(space=><div key={space.id} className="space-line" data-current={space.key===active}>
-          <span>{space.name}</span>
-          <SpaceNav space={space} context={space.key===active}/>
-        </div>)}
+      {selected&&<SpaceNav space={selected} context={choice===active}/>}
+      <div className="find-field"><Search size={15}/><input type="search" placeholder={selected?"Switch space":"Find a space"} aria-label="Filter spaces"
+        value={filter} onChange={e=>setFilter(e.target.value)}
+        onKeyDown={e=>{
+          if(e.key==="ArrowDown"){e.preventDefault();dialog.current?.querySelector<HTMLElement>(".space-options button")?.focus()}
+          if(e.key==="Enter"&&list.length===1)select(list[0]);
+        }}/></div>
+      <div className="space-options" onKeyDown={e=>{
+        if(!["ArrowDown","ArrowUp"].includes(e.key))return;
+        e.preventDefault();
+        const row=e.target as HTMLElement;
+        const next=e.key==="ArrowDown"?row.nextElementSibling:row.previousElementSibling;
+        if(next instanceof HTMLElement)next.focus();
+        else if(e.key==="ArrowUp")dialog.current?.querySelector("input")?.focus();
+      }}>
+        {list.map(space=><button key={space.id} aria-pressed={choice===space.key} onClick={()=>select(space)}>
+          <span>{space.name}</span><small>{space.key}</small>
+        </button>)}
         {!list.length&&<p role="status">No matching spaces</p>}
       </div>
+      <Link className="directory-link" to="/spaces">Space directory <ChevronRight size={15}/></Link>
     </section>
   </dialog>
 }
@@ -73,7 +89,7 @@ function SpaceRow({space:s}:{space:Space}){
   return <div className="space-row">
     <Link to={"/s/"+s.key}><SpaceMark code={s.key}/><b>{s.name}</b></Link>
     <span className="mono">{s.key}</span>
-    <SpaceNav space={s}/>
+
     <Pin id={"space:"+s.id} label={s.name}/>
   </div>
 }
@@ -84,7 +100,7 @@ export function Spaces(){
   return <article className="landing">
     <div className="heading"><h1>Spaces</h1><div className="find-field"><Search size={15}/><input type="search" placeholder="Filter spaces" value={q} onChange={e=>set(e.target.value)}/></div></div>
     <div className="tabs"><button aria-pressed={!starred} onClick={()=>toggle(false)}>All spaces</button><button aria-pressed={starred} onClick={()=>toggle(true)}>Pinned</button></div>
-    <div className="space-row eyebrow"><span>Name</span><span>Key</span><span className="space-links-label">Open</span></div>
+    <div className="space-row eyebrow"><span>Name</span><span>Key</span></div>
     {list.map(s=><SpaceRow key={s.id} space={s}/>)}
     {!list.length&&<p className="muted">{starred?"Star a space to pin it to Home.":"No matching spaces."}</p>}
   </article>
@@ -170,7 +186,7 @@ export function SpaceTree({space}:{space:Space}){
 }}/>
       <Link className="icon-button" title={active?"New child page":"New page"} to={create}><Plus size={17}/></Link>
     </div>
-    {filtering&&<div className="match-count" role="status">{shown.length.toLocaleString()} {shown.length===1?"match":"matches"}</div>}
+    <span className="tree-count" role="status">{filtering&&shown.length.toLocaleString()+" matches"}</span>
     <div ref={ref} id="page-matches" className={"branches"+(filtering?" matching":"")} onScroll={e=>{if(filtering)offset(e.currentTarget.scrollTop)}} role="tree" aria-label={space.name+" pages"} onKeyDown={e=>{
       const el=(e.target as Element).closest<HTMLElement>("[data-node]");
       if(!el)return;

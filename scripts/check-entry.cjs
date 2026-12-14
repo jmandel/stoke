@@ -36,7 +36,9 @@ const origin = "http://127.0.0.1:8798";
       if (path === "/spaces" && !process.argv.includes("--measure")) {
         for (const width of [1366, 390, 320]) {
           await p.setViewportSize({ width, height: 820 });
-          for (const label of ["Pages in FHIRI", "Issues in FHIRI"]) {
+          await p.getByTitle("Switch space").click();
+          await p.locator(".space-options button").filter({hasText:"FHIR Infrastructure"}).first().click();
+          for (const label of ["Pages in FHIRI", "Issues in FHIRI", "Calendar in FHIRI"]) {
             const box = await p
               .getByRole("link", { name: label, exact: true })
               .boundingBox();
@@ -45,8 +47,9 @@ const origin = "http://127.0.0.1:8798";
               label + " at " + width
             );
           }
+          if(width!==320)await p.keyboard.press("Escape");
         }
-        await p.locator('main a[href="/s/FHIRI/pages"]').click();
+        await p.getByLabel("Pages in FHIRI",{exact:true}).click();
         await p.locator(".page-index").waitFor();
         assert.equal(outlines.length, 1);
       }
