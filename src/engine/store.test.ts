@@ -92,6 +92,12 @@ describe.skipIf(!url)("PostgreSQL isolation", () => {
         path = b.link.find((l) => l.relation === "next")?.url;
         if (matches.length > c.expected.length) throw Error("Repeated page");
       }
+      const summary = new URL(c.path, base + "/");
+      summary.searchParams.set("_summary", "count");
+      const counted = await engine.search(access, summary.href);
+      expect(counted.total).toBe(matches.length);
+      expect(counted.entry).toHaveLength(0);
+      expect(counted.link).toHaveLength(1);
       expect(matches).toEqual(c.expected);
       expect(matches).toEqual(evaluate(c));
       expect([...included]).toEqual(c.includes ?? []);
@@ -710,3 +716,41 @@ describe.skipIf(!url)("Reader HTTP contract", () => {
     }
   });
 });
+
+test.skipIf(!url || !process.env.ENGINE_HISTORY_SCALE)(
+  "count-only queries exceed the snapshot budget and respect hidden resources",
+  async () => {
+    const { db } = await fresh();
+    try {
+      await db.begin(async (tx) => {
+        await tx`insert into resource(key,kind,scope,current_version)
+        select 'Practitioner/'||i, 'Practitioner', case when i%50000=0 then 'private' else 'public' end,1
+        from generate_series(1,100005)i`;
+        await tx`insert into revision(key,version,scope,body,recorded)
+        select key,1,scope,json_build_object('resourceType',kind,'id',split_part(key,'/',2))::text,now() from resource`;
+      });
+      const engine = new Engine(db, "http://localhost/fhir");
+      const access = { actor: "reader", epoch: "1", scopes: ["public"] };
+      const count = await engine.search(
+        access,
+        "Practitioner?_sort=family&_count=0&_offset=10"
+      );
+      expect(count.total).toBe(100003);
+      expect(count.entry).toHaveLength(0);
+      expect(
+        (
+          await engine.search(
+            { ...access, scopes: ["public", "private"] },
+            "Practitioner?_summary=count"
+          )
+        ).total
+      ).toBe(100005);
+      await expect(
+        engine.search(access, "Practitioner?_sort=imaginary&_count=0")
+      ).rejects.toThrow();
+    } finally {
+      await db.close();
+    }
+  },
+  30000
+);

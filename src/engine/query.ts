@@ -267,6 +267,11 @@ export function plan(
 ) {
   if (!kinds.has(kind)) throw new SearchError("Unsupported resource type");
   const parameters = parametersFor(kind);
+  // Validate every sort key, but a count needs no sort join or sort-only
+  // bindings. A facet request can still use the full unordered match set.
+  const countOnly =
+    params.get("_summary") === "count" ||
+    (params.has("_count") && Number(params.get("_count")) === 0);
   const values: string[] = [];
   const bind = (v: string) => "$" + values.push(v);
   const clauses = [`r.kind=${bind(kind)}`, "not r.deleted"];
@@ -313,7 +318,7 @@ export function plan(
             throw new SearchError("Invalid sort");
           const desc = item.startsWith("-");
           let key = "r.key";
-          if (field !== "_id") {
+          if (field !== "_id" && !countOnly) {
             // One join regardless of sort depth. Aggregate after filtering the
             // candidate IDs, using each repeated field's own extremum.
             const code = bind(field);
@@ -374,6 +379,11 @@ export function plan(
     ? `left join term s on s.key=r.key and s.code in (${sortCodes.join(",")})`
     : "";
   return {
+    countSql: countOnly
+      ? `select count(*)::text as total from resource r where ${clauses.join(
+          " and "
+        )}`
+      : undefined,
     sql: `select r.key,r.current_version as version from resource r ${sorting}
       where ${clauses.join(" and ")} ${sorting ? "group by r.key" : ""}
       order by ${order.join(",")} limit 100001`,

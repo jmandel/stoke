@@ -333,6 +333,18 @@ export class Engine {
             : undefined;
         const query = work?.query ?? plan(kind, params);
         offset = query.offset;
+        if (query.countSql && !work?.fields.length) {
+          const [{ total }] = await tx.unsafe(query.countSql, query.values);
+          if (Number(total) > 2147483647)
+            throw new SearchError("Total exceeds FHIR integer range", 422);
+          return {
+            resourceType: "Bundle",
+            type: "searchset",
+            total: Number(total),
+            link: [{ relation: "self", url: url.href }],
+            entry: [],
+          };
+        }
         const hits: Hit[] = await tx.unsafe(query.sql, query.values);
         if (hits.length > 100000)
           throw new SearchError("Search exceeds snapshot budget", 422);
