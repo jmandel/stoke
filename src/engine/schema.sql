@@ -98,3 +98,6 @@ end $$;
 create trigger guard_evidence after insert or update on resource
   for each row when (new.scope='authority' or new.kind in ('Group','Questionnaire','Device'))
   execute function advance_decision_guard();
+
+-- Transaction admission only. This table must always be empty.
+create table write_gate (unused boolean check(false));

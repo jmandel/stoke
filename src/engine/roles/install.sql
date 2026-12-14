@@ -91,3 +91,4 @@ alter function follow_head() set search_path=pg_catalog,public,pg_temp;
 alter function follow_head() security definer;
 alter function queue_event() set search_path=pg_catalog,public,pg_temp;
 alter function queue_event() security definer;
+grant update on write_gate to @workflow;

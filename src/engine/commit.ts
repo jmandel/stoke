@@ -294,8 +294,14 @@ export async function executeCommand(
   // PostgreSQL serializable isolation guards conditional creation and incoming
   // reference predicates. Rebuild all local identities after a serialization retry.
   for (let attempt = 0; ; attempt++) {
+    if (attempt > 1) await Bun.sleep(Math.random() * 10 * 2 ** attempt);
     try {
       return await db.begin("isolation level serializable", async (tx) => {
+        // Enter before the first query takes the transaction snapshot.
+        // Concurrent writers share admission. A serialization retry waits
+        // for earlier attempts, then runs alone across all connection pools.
+        if (attempt) await tx`lock table write_gate in share row exclusive mode`;
+        else await tx`lock table write_gate in row exclusive mode`;
         await requireGeneration(tx, true);
         const prepare = await authorize(tx);
         if (operation) {
@@ -443,7 +449,6 @@ export async function executeCommand(
       };
       if (!["40001", "40P01", "23505"].includes(e.errno) || attempt >= 3)
         throw e;
-      await Bun.sleep(2 ** attempt);
     }
   }
 }
