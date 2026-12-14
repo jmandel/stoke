@@ -21,7 +21,14 @@ export type Access = {
 // live grants within the same snapshot as the resources on every request.
 export type AccessSource = Access | ((tx: TransactionSQL) => Promise<Access>);
 type Hit = { key: string; version: number };
+type HistoryPosition = {
+  total: number;
+  visibility: string;
+  since: string | null;
+  after?: { at: string; key: string; version: number };
+};
 type Snapshot = {
+  history?: HistoryPosition;
   hits: Hit[];
   auth: string;
   kind: string;
@@ -73,7 +80,8 @@ export async function seed(
     for await (const { scope, resource } of items) {
       const projected = projectRevision(
         { ...resource, meta: { lastUpdated: now, ...resource.meta } },
-        1
+        1,
+        scope
       );
       const { key, body } = projected.revision;
       heads.push({
@@ -192,51 +200,77 @@ export class Engine {
         )
           throw new SearchError("Unsupported history controls");
         const key = id ? type + "/" + id : null;
-        const hits: Hit[] =
-          await tx`select v.key,v.version from revision v join resource r using(key)
-         where (${type ?? null}::text is null or r.kind=${type ?? null})
-           and (${key}::text is null or r.key=${key})
-           and (${since}::timestamptz is null or v.recorded>=${since}::timestamptz)
-         order by recorded desc,v.key,v.version desc limit 100001`;
-        if (hits.length > 100000)
-          throw new SearchError("History exceeds snapshot budget", 422);
+        // Revisions are append-only. Save the visibility boundary of the
+        // first read, including transactions still open at that instant.
+        // A timestamp or a maximum sequence alone cannot exclude late commits.
+        const [boundary] =
+          await tx`select pg_current_snapshot()::text as visibility,
+          count(*)::int as total from revision
+          where (${type ?? null}::text is null or split_part(key,'/',1)=${
+            type ?? null
+          })
+          and (${key}::text is null or key=${key})
+          and (${since}::timestamptz is null or recorded>=${since}::timestamptz)`;
         if (
           key &&
-          !hits.length &&
+          !boundary.total &&
           !(await tx`select from resource where key=${key}`).length
         )
           throw new SearchError("Unavailable", 404);
         snapshot = {
           auth,
           kind,
-          hits,
+          hits: [],
           count: Number(limit),
+          history: {
+            total: boundary.total,
+            visibility: boundary.visibility,
+            since,
+          },
           expires: Date.now() + 120000,
           includes: [],
           included: new Map(),
         };
       }
-      const { count, hits } = snapshot;
-      const window = hits
-        .slice(offset, offset + count)
-        .map((v, i) => ({ ...v, i }));
+      const { count, history } = snapshot;
+      if (!history) throw new SearchError("History expired", 410);
+      const { total, visibility, since, after } = history;
+      const key = id ? type + "/" + id : null;
       const rows =
-        await tx`select v.key,v.version,v.body,v.recorded from jsonb_to_recordset(${JSON.stringify(
-          window
-        )}::text::jsonb) p(key text,version int,i int)
-       join revision v using(key,version) order by i`;
-      if (rows.length !== window.length)
+        await tx`select key,version,body,recorded,recorded::text as at from revision
+        where (${type ?? null}::text is null or split_part(key,'/',1)=${
+          type ?? null
+        })
+          and (${key}::text is null or key=${key})
+          and (${since}::timestamptz is null or recorded>=${since}::timestamptz)
+          and (recorded,key,version)<(${after?.at ?? "infinity"}::timestamptz,${
+          after?.key ?? ""
+        }::text collate "C",${after?.version ?? 0}::integer)
+          and pg_visible_in_snapshot(written_by,${visibility}::pg_snapshot)
+        order by recorded desc,key desc,version desc limit ${count}`;
+      if (rows.length !== Math.min(count, total - offset))
         throw new SearchError("History expired", 410);
       const link = [{ relation: "self", url: url.href }];
-      if (offset + count < hits.length)
+      if (offset + count < total) {
+        const { at, key, version } = rows.at(-1);
+        // A fresh token lets long scans advance. Earlier tokens remain
+        // repeatable until their own deadlines.
         link.push({
           relation: "next",
-          url: this.next(snapshot, offset + count),
+          url: this.next(
+            {
+              ...snapshot,
+              expires: Date.now() + 120000,
+              history: { ...history, after: { at, key, version } },
+            },
+            offset + count
+          ),
         });
+      }
       return {
         resourceType: "Bundle",
         type: "history",
-        total: hits.length,
+        total,
         link,
         entry: rows.map((v: any) => ({
           fullUrl: this.base + "/" + v.key,

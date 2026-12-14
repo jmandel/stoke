@@ -54,11 +54,11 @@ alter table indexed_term add foreign key(slot,key) references index_head(slot,ke
 -- rows into another generation via this view, even with an incorrect pin.
 alter table indexed_term alter column slot set default current_setting('engine.slot')::uuid;
 create view term with (security_invoker=true) as
-  select key,ordinal,code,value,system from indexed_term
+  select key,ordinal,code,value,system,digest,scope from indexed_term
   where slot=(select active from index_state)
   with local check option;
-alter policy projection on indexed_term using (
-  slot=(select active from index_state) and key in (select key from resource)
+create policy active_index on indexed_term as restrictive for select to engine_reader using (
+  slot=(select active from index_state)
 );
 grant select(active) on index_state to engine_reader;
 grant select on term to engine_reader;

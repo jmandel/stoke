@@ -8,11 +8,15 @@ import type { BinaryFiles } from "./blobs";
 import { binaryReceipt, prepareBinaries } from "./blobs";
 import { SearchError } from "./query";
 
-export function projectRevision(r: any, version: number) {
+export function projectRevision(r: any, version: number, scope?: string) {
   const key = r.resourceType + "/" + r.id;
   const body = serializeResource({
     ...r,
-    meta: { ...r.meta, versionId: String(version) },
+    meta: {
+      lastUpdated: new Date().toISOString(),
+      ...r.meta,
+      versionId: String(version),
+    },
   });
   const resource = parseResource(body);
   validateResource(resource);
@@ -20,12 +24,22 @@ export function projectRevision(r: any, version: number) {
     ({ code, value, system }, ordinal) => ({
       key,
       ordinal,
+      scope: scope ?? null,
       code,
       value,
       system: system ?? null,
     })
   );
-  return { revision: { key, version, body }, rows };
+  return {
+    revision: {
+      key,
+      version,
+      body,
+      recorded: resource.meta.lastUpdated,
+      scope: scope ?? null,
+    },
+    rows,
+  };
 }
 
 export async function insertTerms(
@@ -37,8 +51,13 @@ export async function insertTerms(
     await tx`insert into term ${tx(rows.slice(i, i + 4096))}`;
 }
 
-export async function append(tx: TransactionSQL, r: any, version: number) {
-  const { revision, rows } = projectRevision(r, version);
+export async function append(
+  tx: TransactionSQL,
+  r: any,
+  version: number,
+  scope?: string
+) {
+  const { revision, rows } = projectRevision(r, version, scope);
   await tx`insert into revision ${tx([revision])}`;
   await tx`delete from term where key=${revision.key}`;
   await insertTerms(tx, rows);
@@ -161,7 +180,7 @@ async function conditionalTarget(
     await tx`select distinct r.key from term t join resource r using(key)
     where r.kind=${kind} and r.scope=${scope} and not r.deleted
       and t.code='identifier' and t.system=${system}
-      and md5(t.value)=md5(${value}) and t.value=${value} limit 2`;
+      and t.digest=md5(${value})::uuid and t.value=${value} limit 2`;
   if (rows.length > 1)
     throw new SearchError("Conditional create matched multiple resources", 412);
   return rows[0]?.key as string | undefined;
@@ -335,7 +354,7 @@ export async function executeCommand(
             else
               await tx`insert into resource(key,kind,scope,current_version) values (${url},${kind},${scope},1)`;
             if (deleted) {
-              await tx`insert into revision(key,version) values (${url},${version})`;
+              await tx`insert into revision(key,version,scope,recorded) values (${url},${version},${scope},${instant})`;
               await tx`delete from term where key=${url}`;
             } else {
               resource = e.resource;
@@ -345,7 +364,7 @@ export async function executeCommand(
                 versionId: String(version),
                 lastUpdated: instant,
               };
-              await append(tx, resource, version);
+              await append(tx, resource, version, scope);
             }
             await tx`insert into outbox(key,version) values (${url},${version})`;
           } else {

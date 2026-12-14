@@ -6,37 +6,63 @@ create table resource (
   scope text not null,
   current_version integer not null,
   deleted boolean not null default false,
+  unique(key,scope),
   check (key like kind || '/%')
 );
 create table revision (
-  key text collate "C" references resource,
+  key text collate "C",
+  scope text not null,
+  foreign key (key,scope) references resource(key,scope),
   version integer not null,
   body text,
+  written_by xid8 not null default pg_current_xact_id(),
   recorded timestamptz not null default transaction_timestamp(),
   primary key(key,version)
 );
 alter table resource add foreign key (key,current_version) references revision(key,version) deferrable initially deferred;
 create table term (
-  key text collate "C" references resource,
+  key text collate "C",
+  scope text not null,
+  foreign key (key,scope) references resource(key,scope),
   ordinal integer not null,
   code text not null,
   value text not null,
   system text,
+  digest uuid generated always as (md5(value)::uuid) stored,
   primary key(key,ordinal)
 );
-create index exact_term on term (code,md5(value),key);
+-- A composite FK makes the copied owner a database invariant, including
+-- on rebuild and restore. The usual batch insert supplies scope directly.
+create function inherit_owner() returns trigger language plpgsql as $$
+begin
+  select scope into strict new.scope from resource where key=new.key;
+  return new;
+end $$;
+create trigger inherit_revision before insert on revision
+  for each row when (new.scope is null) execute function inherit_owner();
+create trigger inherit_term before insert on term
+  for each row when (new.scope is null) execute function inherit_owner();
+create index exact_term on term (code,digest,key);
 create index owner_terms on term (key,code);
 create index resource_scope on resource(kind,scope);
 alter table resource enable row level security;
 alter table revision enable row level security;
 alter table term enable row level security;
-create policy visible on resource for select to engine_reader using (
-  scope in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'scopes'))
-  and (scope='public' or (select current_setting('engine.access',true)::jsonb->'only') is null
-    or key in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'only')))
-);
-create policy history on revision for select to engine_reader using (key in (select key from resource));
-create policy projection on term for select to engine_reader using (key in (select key from resource));
+-- All three tables use exactly the same scope predicate. A single
+-- historical read should never hash the entire set of visible keys.
+do $$
+declare rel text;
+begin
+  foreach rel in array array['resource','revision','term'] loop
+    execute format($policy$
+      create policy visible on %I for select to engine_reader using (
+        scope in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'scopes'))
+        and (scope='public' or (select current_setting('engine.access',true)::jsonb->'only') is null
+          or key in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'only')))
+      )
+    $policy$,rel);
+  end loop;
+end $$;
 grant select on resource,revision,term to engine_reader;
 create table receipt (
   operation text primary key,
@@ -51,7 +77,7 @@ create table outbox (
 );
 create index narrative_terms on term using gin (to_tsvector('simple',value))
 where code in ('_text','_content');
-create index history_time on revision(recorded desc,key,version desc);
+create index history_time on revision(recorded desc,key desc,version desc);
 
 -- Decisions share this guard. Changes to authority evidence and definition
 -- sets (including inserts invisible to a previous snapshot) advance it.

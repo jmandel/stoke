@@ -43,7 +43,7 @@ function predicate(
 ) {
   const exact = (v: string) => {
     const key = bind(v);
-    return `md5(t.value)=md5(${key}) and t.value=${key}`;
+    return `t.digest=md5(${key})::uuid and t.value=${key}`;
   };
   const [v, code] = parts;
   if (p.type === "token") {
