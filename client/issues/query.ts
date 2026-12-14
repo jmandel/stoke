@@ -1,3 +1,4 @@
+import {workGroupForSpace} from "../../src/port/jiraSpaces";
 import { tableMarkdown } from "../../src/wiki/table";
 import { compileQuery, type QueryContext } from "../../src/query";
 import { PRIORITIES, type Issue, type Tracker, type Space, type User, statusLabel, typeName, resolutionName } from "../../src/model";
@@ -7,6 +8,17 @@ export const viewPath = (q: string, columns?: string[]) =>
   "/issues?" + new URLSearchParams({ q, ...(columns?.length ? { cols: columns.join(",") } : {}) });
 import { parts, join } from "../../src/views";
 export { parts, join, render, atom, type Parsed, columnExt } from "../../src/views";
+export function spaceFilter(space: Pick<Space,"id"|"key"|"name">) {
+  const group=workGroupForSpace(space);
+  if(group)return {field:"workgroup",value:group};
+  if(space.id==="cf-fhir"&&space.key==="FHIR")return {field:"tracker",value:"FHIR"};
+  if(space.id==="cf-cpf"&&space.key==="CPF")return {field:"tracker",value:"CDA"};
+  return {field:"space",value:space.key};
+}
+export function inSpace(query:string,scope:ReturnType<typeof spaceFilter>){
+  const {terms,order}=parts(query);
+  return join([{kind:"clause",field:scope.field,op:"=",values:[scope.value]},...terms],order);
+}
 export function scoped(query: string, tracker?: string, space?: string) {
   if (!tracker && !space) return query;
   const { terms, order } = parts(query);

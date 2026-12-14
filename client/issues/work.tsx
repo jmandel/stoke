@@ -1,3 +1,4 @@
+import {workGroupForSpace} from "../../src/port/jiraSpaces";
 import { DispositionEvidence, dispositionKeys } from "./Disposition";
 import { votePerson } from "../../src/model";
 import { PersonLink } from "./PersonLink";
@@ -145,6 +146,9 @@ function WorkflowForm({
   if (error) return <p role="alert">{error}</p>;
   if (!value) return <div className="spinner" />;
   const proposal = move && isProposal(tracker, move);
+  const launch = new URLSearchParams(location.search);
+  const workGroup=workGroupForSpace(space);
+  if(workGroup && !launch.has("workgroup"))launch.set("workgroup",workGroup);
   const draft = { resourceType: "Task", status: "draft", intent: "order" };
   return (
     <>
@@ -176,7 +180,7 @@ function WorkflowForm({
         key={path}
         questionnaire={value.q}
         externalType={!!creation}
-        feedback={!issue && !move && tracker.key==="FHIR" ? feedbackPrefill(new URLSearchParams(location.search)) : undefined}
+        feedback={!issue && !move && tracker.key==="FHIR" ? feedbackPrefill(launch) : undefined}
         response={staged && staged.questionnaire === value.qr.questionnaire ? staged : value.qr}
         previousResponse={value.previousResponse}
         context={{ issue: issue?.raw || draft, user: value.person, space: space.raw }}

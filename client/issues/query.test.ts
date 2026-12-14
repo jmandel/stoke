@@ -27,3 +27,14 @@ test("page snapshots retain the Task identity and keep rich field text in a sing
   ]);
   expect(() => revisionTable([{ ...i, versionId: undefined }], [], directory, {})).toThrow("revision");
 });
+
+import { inSpace, spaceFilter } from "./query";
+test("Space issue search uses the reviewed work group across trackers, not a similarly named project", () => {
+  const scope=spaceFilter({id:"cf-cds",key:"CDS",name:"Clinical Decision Support"});
+  expect(scope).toEqual({field:"workgroup",value:"Clinical Decision Support"});
+  expect(inSpace("done = false OR priority = High ORDER BY updated DESC",scope)).toBe(
+    'workgroup = "Clinical Decision Support" AND (done = false OR priority = High) ORDER BY updated DESC');
+  expect(spaceFilter({id:"cf-cpf",key:"CPF",name:"CDA"})).toEqual({field:"tracker",value:"CDA"});
+  expect(spaceFilter({id:"cf-cda",key:"CDA",name:"CDA Management Group"})).toEqual({field:"workgroup",value:"CDA Management Group"});
+  expect(spaceFilter({id:"local",key:"CDS",name:"Clinical Decision Support"})).toEqual({field:"space",value:"CDS"});
+});

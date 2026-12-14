@@ -28,6 +28,18 @@ const spaceNames: Record<string, string> = {
 type Space = { id: string; name?: string; identifier?: { system?: string; value?: string }[] };
 const normalized = (s: string) => s.trim().toLowerCase().replaceAll("&", "and").replace(/\s+/g, " ");
 
+function matches(code:string, group:{id:string;name?:string}) {
+  const key=keys[code];
+  const expected=spaceNames[key] ?? WORK_GROUPS[code];
+  return group.id==="cf-"+key.toLowerCase() && !!expected && normalized(group.name??"")===normalized(expected);
+}
+
+/** Search by the Jira field even when an older import assigned ownership to a catch-all Group. */
+export function workGroupForSpace(group:{key:string;id:string;name:string}) {
+  const code=Object.keys(keys).find(code=>keys[code]===group.key.toUpperCase() && matches(code,group));
+  return code ? WORK_GROUPS[code] : undefined;
+}
+
 /** Only a unique, imported space with both the expected key and name may own an issue. */
 export function jiraSpaceLookup<T extends Space>(groups: T[]) {
   const candidates = new Map<string, T[]>();
@@ -40,8 +52,7 @@ export function jiraSpaceLookup<T extends Space>(groups: T[]) {
     const spaces = candidates.get(key);
     if (spaces?.length !== 1) continue;
     const [g] = spaces;
-    const expected = spaceNames[key] ?? WORK_GROUPS[code];
-    if (g.id === "cf-" + key.toLowerCase() && expected && normalized(g.name ?? "") === normalized(expected)) {
+    if (matches(code,g)) {
       matched.set(code, g);
     }
   }

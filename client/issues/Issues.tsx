@@ -44,7 +44,7 @@ import { Avatar } from "../Avatar";
 import { AgentButton } from "../Agent";
 import { go, Link, useWorkspace, notify, identify, pin } from "../workspace";
 import { all, read, write } from "../api";
-import { compile, csv, revisionTable, defaultFields, field, join, names, openQuery, parts, requestPath, scoped, viewPath } from "./query";
+import { inSpace, spaceFilter, compile, csv, revisionTable, defaultFields, field, join, names, openQuery, parts, requestPath, scoped, viewPath } from "./query";
 import { Columns, Filters, Sheet } from "./tools";
 import { Detail, CreateIssue, Bulk } from "./work";
 
@@ -252,6 +252,7 @@ async function copy(path: string) {
 
 export function Issues({scope}: {scope?:string} = {}) {
   const { path, href, me, loading } = useWorkspace(useShallow(({ path, href, me, loading }) => ({ path, href, me, loading })));
+  const group = useWorkspace(s=>scope?s.spaces.find(g=>g.key===scope):undefined);
   const params = new URL(href, location.origin).searchParams;
   const id = path === "/issues" ? params.get("view") : null;
   const view = useData(id === null ? "" : "filter:" + id, async (signal) => {
@@ -273,7 +274,7 @@ export function Issues({scope}: {scope?:string} = {}) {
   const space = view.data ? undefined : scope || params.get("space") || undefined;
   let q = view.data?.q ?? params.get("q") ?? (scope ? "ORDER BY updated DESC" : openQuery);
   try {
-    q = scoped(q, tracker, space);
+    q = group ? inSpace(q,spaceFilter(group)) : scoped(q, tracker, space);
   } catch {
     if (scope) return <p role="alert">Invalid search. <Link to={path}>Reset {scope} issues</Link></p>;
   }
@@ -362,6 +363,7 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
   };
   const origin = sourceId && sourceVersion ? "&" + new URLSearchParams({ fromView: sourceId, base: sourceVersion }) : "";
   // The URL owns the fixed space constraint. Only the remaining terms are editable.
+  const fixedField = scope && clauses.terms[0]?.kind==="clause" ? clauses.terms[0].field : undefined;
   const editable = scope ? join(clauses.terms.slice(1), clauses.order) : q;
   const searchPath = useCallback((query:string) => {
     const url = viewPath(query.trim(), columns);
@@ -637,14 +639,14 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
             {canUpdate ? "Save changes" : source ? "Save a copy" : "Save view"}
           </button>
           {data && <AgentButton disabled={busy || !!error} target={searchTarget({ query: q, compiled: data.c, total: data.approx ? undefined : total })} />}
-          <Link className="button primary" to={"/issues/new?" + new URLSearchParams({ tracker: tr?.key || "", space: exact("space") || "" })}>
+          <Link className="button primary" to={"/issues/new?" + new URLSearchParams({ tracker: tr?.key || "", space: scope || exact("space") || "" })}>
             <Plus />
             New issue
           </Link>
         </div>
       </header>
 
-      <Filters fixedSpace={!!scope} query={editable} key={q} rows={rows} run={run} advanced={advanced} toggle={switchMode} />
+      <Filters fixedField={fixedField} query={editable} key={q} rows={rows} run={run} advanced={advanced} toggle={switchMode} />
       {error && (
         <p role="alert">
           {error} {data ? "Showing your last successful search." : ""}
