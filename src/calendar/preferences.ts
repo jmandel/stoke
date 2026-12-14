@@ -33,6 +33,13 @@ export function decodePreferences(
     (e: any) => e.url === preferenceUrl
   )?.valueString;
   const obj = open(data, secret, id);
+  // Earlier imports used the first dated call as their series identifier.
+  const templateId = (id: string) =>
+    id.replace(/^hl7-call-(\d+)$/, "hl7-series-$1");
+  obj.series = obj.series.map(templateId);
+  for (const view of obj.views)
+    if (view.filter.series)
+      view.filter.series = view.filter.series.map(templateId);
   return { ...obj, version: resource.meta.versionId };
 }
 export function encodePreferences(
@@ -115,7 +122,9 @@ export function updatePreferences(
         !(op.kind === "owner"
           ? owners.some((o) => o.id === op.id)
           : calls.some(
-              (c) => (op.kind === "series" ? c.series : c.id) === op.id
+              (c) =>
+                !c.isTemplate &&
+                (op.kind === "series" ? c.series : c.id) === op.id
             ))
       )
         throw failure(404, "Calendar item unavailable");

@@ -4,6 +4,7 @@ export type Rule = {
 };
 export type Audience = "public" | "members" | "chairs";
 export type Call = {
+  isTemplate?: boolean;
   id: string;
   version: string;
   title: string;

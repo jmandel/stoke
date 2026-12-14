@@ -1,5 +1,7 @@
-// Import only public calendar metadata. No signed-in detail fragments,
-// participation instructions, subscription URLs or personal data are read.
+// Only verified public dates are eligible. The demo can supplement them with
+// approved Zoom paths and invited groups, never raw signed-in HTML.
+import { approvedLinks, includeListLabels } from "./calendar-links";
+import type { DemoLink } from "./calendar-links";
 import { Database } from "bun:sqlite";
 import { resolve, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -63,7 +65,12 @@ function safe(label: string) {
 }
 type Run = { ids: number[]; frequency: Rule["frequency"]; until: string };
 type Slot = Pick<Call, "series" | "rule" | "recurrenceId" | "isTemplate">;
-export function appointment(row: Row, owner: Owner, slot?: Slot) {
+export function appointment(
+  row: Row,
+  owner: Owner,
+  slot?: Slot,
+  details?: Pick<Call, "join" | "invites">
+) {
   if (
     !Number.isInteger(row.minutes) ||
     !Number.isSafeInteger(row.id) ||
@@ -74,6 +81,8 @@ export function appointment(row: Row, owner: Owner, slot?: Slot) {
   const r = toAppointment(
     {
       ...slot,
+      join: details?.join,
+      invites: details?.invites,
       id: (slot?.isTemplate ? "hl7-series-" : "hl7-call-") + row.id,
       version: "",
       owner: owner.id,
@@ -105,8 +114,10 @@ export function prepare(
   map: Map<number, { space: string | null }>,
   spaces: Map<string, string>,
   wgm: Record<string, string>,
-  runs: Run[] = []
+  runs: Run[] = [],
+  links: DemoLink[] = []
 ) {
+  const details = approvedLinks(rows, ids, links);
   const slots = new Map<number, Slot>();
   const templates = new Map<number, Rule>();
   for (const run of runs) {
@@ -143,13 +154,16 @@ export function prepare(
     const list = safe(row.listserv);
     if (list && !owner.lists!.includes(list)) owner.lists!.push(list);
     if (row.minutes <= 0) invalidDuration++;
-    resources.push(appointment(row, owner, slots.get(row.id)));
+    resources.push(
+      appointment(row, owner, slots.get(row.id), details.get(row.id))
+    );
     const rule = templates.get(row.id);
     if (rule)
       resources.push(appointment(row, owner, { rule, isTemplate: true }));
   }
   if (resources.length !== ids.size + templates.size)
     throw Error("Incomplete public appointment set");
+  includeListLabels(hosts, details);
   const info = catalog([...hosts.values()], boundaries(wgm));
   return {
     resources,
@@ -160,6 +174,9 @@ export function prepare(
       appointments: resources.length,
       dates: ids.size,
       series: runs.length,
+      meetingLinks: [...details.values()].filter((d) => d.join).length,
+      invitedDates: [...details.values()].filter((d) => d.invites?.length)
+        .length,
       seriesDates: slots.size,
       omitted: rows.length - ids.size,
       invalidDuration,
@@ -228,7 +245,15 @@ async function main() {
       "SELECT data FROM raw_items WHERE kind='call-public-series' AND id='current'"
     )
     .get() as { data: Uint8Array } | null;
+  const overlay = db
+    .query(
+      "SELECT data FROM raw_items WHERE kind='call-demo-links' AND id='current' AND fetched_at >= (SELECT fetched_at FROM raw_items WHERE kind='call-public-proof' AND id='current')"
+    )
+    .get() as { data: Uint8Array } | null;
   db.close();
+  const links: DemoLink[] = overlay
+    ? JSON.parse(Buffer.from(Bun.zstdDecompressSync(overlay.data)).toString())
+    : [];
   const runs: Run[] = groups
     ? JSON.parse(Buffer.from(Bun.zstdDecompressSync(groups.data)).toString())
     : [];
@@ -260,7 +285,8 @@ async function main() {
     owners,
     spaces,
     wgm,
-    runs
+    runs,
+    links
   );
   if (!resources.length) throw Error("No matching public records");
   console.log(stats);

@@ -50,7 +50,7 @@ function file(rows: Call[], base: string, name: string) {
 function check(status: number) {
   if (status === 409 || status === 412)
     throw failure(409, "Calendar changed. Refresh and try again.");
-  if (status < 200 || status >= 300)
+  if (!Number.isInteger(status) || status < 200 || status >= 300)
     throw failure(503, "Calendar storage unavailable. Try again.");
 }
 export function calendarService(d: Dependencies) {
@@ -228,7 +228,7 @@ export function calendarService(d: Dependencies) {
       );
       if (event) {
         const call = (await store.list()).find(
-          (c) => c.id === event[1] && c.audience === "public"
+          (c) => !c.isTemplate && c.id === event[1] && c.audience === "public"
         );
         if (!call) throw failure(404, "Public event unavailable");
         return file([call], base, call.title);
@@ -246,8 +246,16 @@ export function calendarService(d: Dependencies) {
         getState(),
         store.wgm(),
       ]);
+      // The rule belongs to the template. Project it onto readable dates for
+      // the calendar without exposing any restricted template fields.
+      const patterns = new Map(
+        calls
+          .filter((c) => c.isTemplate && auth.visible(c))
+          .map((c) => [c.id, c.rule])
+      );
       const rows = calls
         .filter((c) => {
+          if (c.isTemplate) return false;
           if (id) return id === c.id && auth.visible(c);
           const ms = Date.parse(c.start);
           return (
@@ -256,7 +264,11 @@ export function calendarService(d: Dependencies) {
             auth.visible(c)
           );
         })
-        .map((c) => ({ ...c, canManage: auth.managing.has(c.owner) }))
+        .map((c) => ({
+          ...c,
+          rule: c.series ? patterns.get(c.series) : undefined,
+          canManage: auth.managing.has(c.owner),
+        }))
         .sort((a, b) => a.start.localeCompare(b.start));
       if (id && !rows.length) throw failure(404, "Call unavailable");
       return json({

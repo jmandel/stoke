@@ -34,7 +34,7 @@ export function ical(rows: Call[], base: string, name: string) {
     "X-WR-CALNAME:" + text(name),
   ];
   for (const c of rows) {
-    if (c.audience !== "public") continue;
+    if (c.isTemplate || c.audience !== "public") continue;
     const start = Date.parse(c.start),
       url = new URL("/calendar?call=" + encodeURIComponent(c.id), base).href;
     lines.push(

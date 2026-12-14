@@ -112,3 +112,35 @@ test("a personal feed tracks space changes without reconnecting or losing indivi
   edit({ version: "", action: "remove", kind: "date", id: call.id });
   expect(included()).toBe(false);
 });
+
+test("templates cannot become events or selected dates, even in an unfiltered feed", () => {
+  const template = {
+    ...call,
+    isTemplate: true,
+    series: undefined,
+    id: "hl7-series-5",
+  };
+  const state = decodePreferences("me", null, "secret");
+  expect(matches(template, {}, state)).toBe(false);
+  expect(ical([template, call], "https://example.org", "All")).not.toContain(
+    "hl7-series-5"
+  );
+  expect(() =>
+    updatePreferences(
+      "me",
+      state,
+      { version: "", action: "add", kind: "date", id: template.id },
+      [template],
+      []
+    )
+  ).toThrow();
+  state.dates = ["hl7-call-5"];
+  state.series = ["hl7-call-5"];
+  const restored = decodePreferences(
+    "me",
+    { ...encodePreferences("me", state, "secret"), meta: { versionId: "2" } },
+    "secret"
+  );
+  expect(restored.series).toEqual(["hl7-series-5"]);
+  expect(restored.dates).toEqual(["hl7-call-5"]);
+});

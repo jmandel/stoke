@@ -47,7 +47,7 @@ export function Manage({
   const invites = call.invites || [];
   const available = React.useMemo(() => inviteOptions(owners, call.owner), [owners, call.owner]);
   const host = owners.find((o) => o.id === call.owner);
-  const locked = !!call.series && (scope !== "one" || call.series === call.id);
+  const locked = !!call.series && scope !== "one";
   const recurring = action === "create" && !!call.rule;
   const cancel = action === "cancel",
     restore = action === "restore";
@@ -236,7 +236,7 @@ export function Manage({
                   {call.series && (
                     <small>
                       {locked
-                        ? "This date is fixed to preserve the series. You can change the start time."
+                        ? "To move one date, select “This date only”. You can change the time for multiple dates."
                         : "Moving this date creates an exception to the series."}
                     </small>
                   )}

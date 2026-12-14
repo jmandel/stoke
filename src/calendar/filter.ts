@@ -6,6 +6,7 @@ export function includesGroup(call: Call, ids: string[]) {
   );
 }
 export function matches(c: Call, f: Filter, p: Personal): boolean {
+  if (c.isTemplate) return false;
   if (
     f.mine &&
     !p.dates.includes(c.id) &&
