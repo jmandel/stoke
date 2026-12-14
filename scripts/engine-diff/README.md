@@ -56,3 +56,18 @@ Run `bash scripts/engine-diff/bench.sh explain` to seed only the disposable engi
 With the generation-backed term view, the initial planner estimated one filtered match and repeatedly scanned the aggregated sort terms. For 1,000 status matches it discarded 1,013,802 pairs in the sort join. For 667 owner matches it discarded 661,822 pairs. Discouraging nested loops reduced execution times from 155.75 to 10.10 ms and from 116.35 to 8.83 ms. A separate per-key lookup experiment also showed that differing key collations prevented an indexed equality lookup across the two tables.
 
 Aligning the key collations and joining the sort terms before aggregating by resource removed those rejected pairs. With ordinary planner settings the same three queries took 6.41 ms for all Tasks, 11.84 ms for requested Tasks and 15.35 ms for the owner chain. These are individual EXPLAIN observations. No planner setting changes are required by the application.
+
+### HTTP rerun after the sort change
+
+On 2026-12-14, driver `01da6ee` passed all 492 checks using the sort and schema from `1c0f60b` with the generation-backed reader. The serving process started while the generation changes were in the working tree. The closest committed reproduction is `47ebd51` (includes `2f7ddb5`). This was a shared development checkout during the WGM rehearsal, so the exact running build had no single recorded Git ID. The run preceded the separate indexed reference experiment in `a4e7f5f`.
+
+| Request | HAPI first | Stoke first | HAPI p50 | Stoke p50 | HAPI p95 | Stoke p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Composition, 20 kB | 158.46 | 26.12 | 11.62 | 3.97 | 66.94 | 9.01 |
+| Task by ID | 8.41 | 2.51 | 6.02 | 2.83 | 56.28 | 4.21 |
+| All Tasks, 2,000 | 393.47 | 25.54 | 75.40 | 14.41 | 143.03 | 19.64 |
+| Requested, 1,000 | 67.35 | 19.51 | 46.18 | 16.67 | 80.33 | 25.15 |
+| Requested with two owners included | 198.84 | 59.31 | 26.20 | 36.14 | 94.99 | 43.12 |
+| Owner family Vale, 667, one owner included | 38.89 | 40.60 | 23.34 | 42.38 | 52.54 | 49.21 |
+
+Stoke's median filtered request fell from 127.88 ms to 16.67 ms. HAPI retained lower medians for both searches with includes. Both sets of measurements use milliseconds and the same HTTP checks.
