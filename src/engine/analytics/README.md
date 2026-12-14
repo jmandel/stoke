@@ -1,0 +1,9 @@
+# Native analytical input
+
+`extract(db, start, visit)` adds a Bun SQL connection to the [existing extractor](../../analytics/extract.ts) callback contract. It supplies a snapshot instant to `start` and awaits each `visit(resource, historical)`. Use the existing [projectors](../../analytics/project.ts), [view catalog](../../analytics/catalog.ts) and [Parquet builder](../../../scripts/analytics.ts). The public CLI still selects its own input. There is no second set of SQL on FHIR definitions.
+
+The adapter runs one read-only, repeatable-read PostgreSQL transaction as engine_reader with only the public scope. SQL also explicitly requires live public heads. The first pass collects eligible logical keys and published page versions. The second pass streams current resources and earlier Composition versions. Each historical page needs an eligible current head and an eligible revision. Native meta.lastUpdated takes precedence over the storage timestamp. Only the current policy is available in the schema.
+
+The visitor receives temporary projection inputs. Private or unresolved local workspace links can be omitted. Synthetic audit targets, source revision entries and anonymous count buckets are checked individually. A missing referenced activity chunk aborts the snapshot. Activity bytes must be inline. This assumes validated ownership on writes. It cannot detect confidential material copied into public text, arbitrary external URLs or unmodeled identifiers. Keep source release controls and the builder's final target joins.
+
+Run `bash scripts/engine-check.sh` with DuckDB on PATH for the full test. The mixed-scope fixture uses a real Stoke workflow transition. It projects published views, excludes restricted and superseded content, tests snapshot stability during a concurrent insert, then writes and joins five Parquet files locally. It does not publish a snapshot.
