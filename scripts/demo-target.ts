@@ -11,4 +11,4 @@ export const demoSpaces =
           process.env.HOME + "/hobby/fhir-community-search/exports") +
           "/community.db"
       )
-    : ["FHIRI", "FMG", "FHIR", "BRR", "CDS", "HDH", "TSC"];
+    : ["FHIRI", "FMG", "FHIR", "BRR", "CDS", "AP", "HDH", "TSC"];

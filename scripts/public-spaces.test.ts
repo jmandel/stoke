@@ -16,13 +16,14 @@ test("publication requires both space approval and a complete restriction-filter
     create table excluded_pages(id integer primary key);
     create table comments(page_id integer,space_key text);
     create table attachments(page_id integer,space_key text);
-    insert into spaces(space_key) values ('FHIRI'),('Ant'),('MnM'),('CFO'),('HL7BM'),('HL7P'),('CTO'),('ZA'),('FT'),('BF'),('GSC'),('MR2'),('HSC'),('HL7UK'),('TSC'),('COD'),('HEU'),('DVP'),('CAR'),('BPMDEV'),('NEW');
+    insert into spaces(space_key) values ('FHIRI'),('AP'),('Ant'),('MnM'),('CFO'),('HL7BM'),('HL7P'),('CTO'),('ZA'),('FT'),('BF'),('GSC'),('MR2'),('HSC'),('HL7UK'),('TSC'),('COD'),('HEU'),('DVP'),('CAR'),('BPMDEV'),('NEW');
     insert into spaces(space_key,excluded_reason) values ('FMG','private');
     insert into pages(id,space_key) values (1,'FHIRI');
     insert into excluded_pages values(2);
     `);
-    expect(publicSpaces(file)).toEqual(["Ant", "FHIRI", "MnM"]);
+    expect(publicSpaces(file)).toEqual(["AP", "Ant", "FHIRI", "MnM"]);
     for (const sql of [
+      "insert into pages(id,space_key) values(2,'AP')",
       "insert into pages(id,space_key) values(2,'FHIRI')",
       'update pages set ancestors_json=\'[{"id":"2"}]\'',
       "update pages set parent_id=3",

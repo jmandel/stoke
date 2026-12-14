@@ -1,10 +1,11 @@
 import { Database } from "bun:sqlite";
 
-// Reviewed HL7 International work group and product family spaces. Do not
+// Reviewed HL7 International work group, product family and project spaces. Do not
 // infer eligibility from global visibility or from a matching tracker code.
 const workingGroups = "Ant ARD ATT BRR CBCP CDS CGP CGW CIC CIMI CONF CQIWC EC EHR EST FHIRI FM HCD HSS IMIN INM ITS LHS MH MnM OO PA PC PE PHAR PHWG PS PUB SD SEC SOA VOC".split(" ");
 const productFamilies = "CDA CPF FHIR FMG TA TSMG V2MG VPF".split(" ");
-const approved = new Set([...workingGroups,...productFamilies]);
+const projects = ["AP"]; // Argonaut Project
+const approved = new Set([...workingGroups,...productFamilies,...projects]);
 export const approvedSpace = (key:string) => approved.has(key);
 
 // export-port reconstructs empty restriction arrays from this filtered snapshot.
