@@ -33,7 +33,7 @@ await initialize(db);
 const fixture = await decisionFixtures();
 if (wgm) wgmSeed(fixture.seed);
 const pepper = crypto.randomUUID();
-if (process.argv.includes("--wiki")) {
+if (mode.includes("--wiki") || mode.includes("--restart")) {
   const { wikiSeed } = await import("./engine-wiki");
   fixture.seed.push(...wikiSeed());
 }
@@ -137,7 +137,7 @@ const placeholder = Bun.serve({
 const port = placeholder.port!;
 const root = placeholder.url.origin;
 await placeholder.stop(true);
-const child = Bun.spawn([process.execPath, "--no-env-file", "server.ts"], {
+const launch = () => Bun.spawn([process.execPath, "--no-env-file", "server.ts"], {
   stdout: wgm ? "pipe" : "inherit",
   stderr: "inherit",
   env: {
@@ -156,7 +156,8 @@ const child = Bun.spawn([process.execPath, "--no-env-file", "server.ts"], {
     ...(mixed ? { STOKE_ENGINE_MIXED: "1", STOKE_ENGINE_OBJECTS: directory } : {}),
   },
 });
-try {
+let child = launch();
+async function ready() {
   if (wgm) await waitForRehearsalProxy(child, engine.base);
   for (let i = 0; i < 100; i++) {
     if (child.exitCode !== null) throw Error("Proxy exited");
@@ -165,8 +166,31 @@ try {
         .then((r) => r.ok)
         .catch(() => false)
     )
-      break;
+      return;
     await Bun.sleep(100);
+  }
+  throw Error("Proxy did not become ready");
+}
+try {
+  await ready();
+  if (mode.includes("--restart")) {
+    const test = Bun.spawn(["node", "scripts/engine-restart.cjs", root], {
+      stdout: "pipe", stdin: "pipe", stderr: "inherit",
+    });
+    try {
+      const output = test.stdout.getReader();
+      const line = await output.read();
+      assert.equal(new TextDecoder().decode(line.value).trim(), "restart");
+      child.kill("SIGKILL");
+      await child.exited;
+      child = launch();
+      await ready();
+      test.stdin.write("ready\n");
+      await test.stdin.end();
+      assert.equal(await test.exited, 0);
+    } finally {
+      if (test.exitCode === null) test.kill();
+    }
   }
   const get = async (path: string) => {
     const r = await fetch(root + "/fhir/" + path);
