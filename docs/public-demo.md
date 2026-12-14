@@ -6,11 +6,11 @@ See the [archive and import guide](confluence-history.md) for collection, offlin
 
 ## Release scope
 
-The seed includes 37 HL7 International work group spaces, eight product family or management spaces and the Argonaut Project (AP). [The reviewed keys](../scripts/public-spaces.ts) must also match current, included global spaces in the restriction-filtered export. The only additional Group is the Jira fallback for issues without a confirmed work group mapping. The four imported trackers are FHIR, HTA, UP and PSS. The application also provides demonstration workflows such as ballots.
+The seed includes 37 HL7 International work group spaces, eight product family or management spaces and the Argonaut Project (AP). [The reviewed keys](../scripts/public-spaces.ts) must also match current, included global spaces in the restriction-filtered export. The only additional Group is the Jira fallback for issues without a confirmed work group mapping. The release imports FHIR, CDA, HTA, UP, PSS, BALDEF and BALLOT. See [ballot relationships](ballot-evidence.md) for the distinction between item votes, submissions and definitions. The application also provides demonstration workflows such as ballots.
 
 The review covered the homepages and descriptions of the 146 initial candidates, with targeted checks of descendant pages. The source crawl used a signed-in account. The checks cannot guarantee that every piece of free text was intended for public release. The Board, internal finance, affiliates, other accelerators and TSC are outside the selected set. TSC public access was unconfirmed. The source excluded restricted page trees. The public import also masks email-like account identifiers and explicit passcode patterns. It does not anonymize all prose or authenticate users.
 
-The 45-space snapshot passed the source comparison for 31,062 pages and 55,308 Jira issues. It also includes 163 templates, 3,752 page comments, 715 PSS child links and 44,719 historical ballot link events. Conversion grades flagged 8,058 lossy pages and 3,633 untranslated Jira query tables. The input contained no attachment image bytes. Connectathons 21–44 have event pages in FHIR. Event 44 has interactive track tools. Events 1–20 are an index of defunct references. The [legacy wiki resolver](../src/port/legacyWiki.ts) uses unique normalized article titles and rejects ambiguous names, unrelated hosts and old edit URLs. It cannot reconstruct the old wiki's section anchors.
+The importer uses a consistent SQLite snapshot and publishes only reviewed spaces and unrestricted issues. Recovered revisions follow their current page’s eligibility and redaction rules. History coverage varies by space. The calendar uses the anonymous occurrence inventory to select public dates. A public date can include approved meeting links and invited lists. Files have a separate [release budget](../scripts/demo-file-budget.json).
 
 ## Refresh procedure
 
@@ -21,7 +21,7 @@ STOKE_SPACES=public scripts/workspace.sh --rehearsal reseed
 STOKE_SPACES=public scripts/workspace.sh --rehearsal check
 ```
 
-Check the printed private summary for verified status. Compare its keys against the approved set and check the expected four trackers, imported counts and legacy links. Ship only the verified HAPI data and its matching Lucene index. Never copy the export databases, filters, logs or original conversion directories to the VM.
+Check the printed private summary for verified status. Compare its keys against the approved set and check all seven trackers, imported counts and legacy links. Ship only the verified HAPI data and its matching Lucene index. Never copy the export databases, filters, logs or original conversion directories to the VM.
 
 Use the [pinned overrides](../deploy/public.override.yml) with the base Compose file and [disk storage](../deploy/binary-disk.yml) as the last overlay. The VM uses project `stoke-public`, HAPI bound on loopback 8197, and the systemd `stoke` service on port 8000. Its public simulation settings include `NODE_ENV=production`, `STOKE_DEMO=1`, `STOKE_DEMO_BIND=::` and `PUBLIC_URL=https://stoke.exe.xyz`. This permits the public demo identity picker and disables outbound webhooks. Keep the import credential unset.
 

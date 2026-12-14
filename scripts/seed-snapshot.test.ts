@@ -14,6 +14,7 @@ test("seed freezes versioned file references and verifies the selected bytes in 
   const db = new Database(source);
   try {
     db.exec(`
+      pragma user_version=2;
       create table pages(id,space_key,title,is_deleted,body_storage);
       insert into pages values(1,'WG','Minutes',0,'');
       create table attachments(id,page_id,space_key,title,media_type,file_size,version_number);
@@ -47,6 +48,9 @@ test("seed freezes versioned file references and verifies the selected bytes in 
       digest(bytes),
     ]);
     seedSnapshot(source, target);
+    const copy = new Database(target, {readonly:true});
+    expect(copy.query("pragma user_version").get()).toEqual({user_version:2});
+    copy.close();
     db.exec("delete from file_transfers");
     const frozen = new Database(target, { readonly: true });
     expect(frozen.query("select * from raw_items").all()).toEqual([]);

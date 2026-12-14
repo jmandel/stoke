@@ -1,3 +1,4 @@
+import { jiraTemplates } from "../src/workflow/jira-projects";
 import { readSourceMove, sourceMoveTag } from "../src/workflow/source-move";
 // Independent of the replay planner. Compare source event times and destinations
 // with persisted records, including repeated events at the same instant.
@@ -34,7 +35,7 @@ for (const { key, data } of db
   .query<{ key: string; data: string }, []>("SELECT key,data FROM issues WHERE key NOT IN (SELECT key FROM restricted)")
   .iterate()) {
   const d = JSON.parse(data);
-  if (isRestricted(d) || !["FHIR", "HTA", "UP", "PSS"].includes(d.project)) continue;
+  if (isRestricted(d) || !Object.hasOwn(jiraTemplates,d.project)) continue;
   const ref = "Task/" + taskIdOf(key);
   const start = ms(d.created_at);
   created.add(ref + "|" + start);

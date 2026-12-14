@@ -5,7 +5,7 @@ import { Database } from "bun:sqlite";
 import { demoBase } from "./demo-target";
 import { fieldChangeRecords, readFieldChange, sourceFieldTag } from "../src/workflow/source-field";
 import { sourceMoveTag, sourceMoveRecord, readSourceMove } from "../src/workflow/source-move";
-import { FHIR_FEEDBACK, HTA, PSS, UTG } from "../src/workflow/hl7";
+import { jiraTemplates } from "../src/workflow/jira-projects";
 import { isRestricted, factsOf, Planner, planIssue, fhirTime, slug } from "../src/workflow/replay";
 import {
   ballotLinks,
@@ -27,7 +27,7 @@ const events = new Map<string, BallotLink>();
 const fieldChanges = new Map<string, any>();
 const originals = new Map<string, ReturnType<typeof sourceMoveRecord>>();
 const planners = new Map(
-  Object.entries({ FHIR: FHIR_FEEDBACK, HTA, PSS, UP: UTG }).map(([key, t]) => [
+  Object.entries(jiraTemplates).map(([key, t]) => [
     key,
     new Planner(t, "tracker-" + key.toLowerCase(), key),
   ]),

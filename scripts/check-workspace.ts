@@ -35,14 +35,14 @@ const excluded = new Set<string>();
 for (const { key } of rows(jira, "select key from restricted"))
   excluded.add(key);
 const expected = new Map<string, { status: string; resolution?: string }>();
-const projects = { FHIR: 0, UP: 0, PSS: 0, HTA: 0 };
+const projects = { FHIR: 0, UP: 0, PSS: 0, HTA: 0, CDA: 0, BALDEF: 0, BALLOT: 0 };
 for (const { key, data } of rows(jira, "select key,data from issues")) {
   const d = JSON.parse(data);
   if (isRestricted(d)) {
     excluded.add(key);
     continue;
   }
-  if (!["FHIR", "UP", "PSS", "HTA"].includes(d.project) || excluded.has(key))
+  if (!Object.hasOwn(projects, d.project) || excluded.has(key))
     continue;
   projects[d.project as keyof typeof projects]++;
   expected.set(key, {
@@ -51,6 +51,7 @@ for (const { key, data } of rows(jira, "select key,data from issues")) {
   });
 }
 jira.close();
+if (process.env.STOKE_SPACES==="public" && Object.values(projects).some(n=>!n)) throw Error("Empty public Jira tracker");
 const total = expected.size;
 let localEdits = 0,
   parents = 0;

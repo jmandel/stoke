@@ -70,10 +70,16 @@ export function stageFiles(
   const transfers = archive && db.query(
     "select sha256 from file_transfers where key=? and status=200 order by id desc limit 1"
   );
+  const approval = archive && resolve(archive, "approved-sha256.json");
+  const reviewed = new Set<string>(
+    approval && existsSync(approval)
+      ? JSON.parse(readFileSync(approval, "utf8"))
+      : []
+  );
   const stage = (key: string, size: number) => {
     if (!blobs || !transfers) return;
     const transfer = transfers.get(key) as {sha256: string} | null;
-    if (!transfer) return;
+    if (!transfer || (process.env.STOKE_SEED_BLOBS && !reviewed.has(transfer.sha256))) return;
     const row = blobs.get(transfer.sha256) as any;
     if (!row) throw Error("Missing archived attachment");
     const bytes =
@@ -237,12 +243,6 @@ export function stageFiles(
   });
   if (store) store.close();
   db.close();
-  const approval = archive && resolve(archive, "approved-sha256.json");
-  const reviewed = new Set<string>(
-    approval && existsSync(approval)
-      ? JSON.parse(readFileSync(approval, "utf8"))
-      : []
-  );
   const {selected:images,bytes:imageBytes}=selectDemoFiles(pending,reviewed,budget.images);
   const {selected:files,bytes:fileBytes}=selectDemoFiles(documents,reviewed,budget.downloads);
   for (const [file, data] of [

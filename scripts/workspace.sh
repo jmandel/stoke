@@ -123,6 +123,8 @@ case "${1:-}" in
     flock -n 8 || { echo "Another seed is running" >&2; exit 1; }
     out=$(mktemp -d "$TMPDIR/seed.XXXXXX")
     finish_seed() {
+      local code=$?
+      if [[ $code != 0 && ${STOKE_KEEP_FAILED_SEED:-} == 1 ]]; then echo "Private failed run: $out";return;fi
       if [[ -s "$out/summary.json" ]]; then
         report_seed failed || true
         mv "$out/summary.json" "$TMPDIR/last-seed.json"
@@ -133,7 +135,7 @@ case "${1:-}" in
     }
     trap finish_seed EXIT
     # A seed needs a fixed read snapshot while the collectors keep writing.
-    bun scripts/seed-snapshot.ts "$data/community.db" "$out/community.db"
+    bun scripts/seed-snapshot.ts "${STOKE_SEED_SOURCE:-$data/community.db}" "$out/community.db"
     data="$out"
     export STOKE_EXPORTS="$data"
     filters="$out/filters.json"
@@ -166,7 +168,7 @@ case "${1:-}" in
     bun scripts/conformance.ts "$hapi" --workflows-only
     bun scripts/import-connectathon.ts "$hapi" --data "$event" --layout-dir="$out/port/pages"
     STOKE_HISTORY_DB="" bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$filters" --report "$out/pages.json"
-    bun scripts/mirror-jira.ts "$hapi" --db "$data/community.db" --projects FHIR,HTA,UP,PSS --mode bulk
+    bun scripts/mirror-jira.ts "$hapi" --db "$data/community.db" --projects FHIR,HTA,UP,PSS,CDA,BALDEF,BALLOT --mode bulk
     bun scripts/link-pss.ts "$data/community.db"
     bun scripts/import-jira-events.ts --apply
     bun scripts/demo-workflows.ts

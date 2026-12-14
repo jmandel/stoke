@@ -37,7 +37,7 @@ test("seed run distinguishes checked imports, changed input and failures without
         },
       }),
     );
-    const projects = { FHIR: 10, UP: 1, PSS: 2, HTA: 3, ignored: "private-fixture-content" };
+    const projects = { FHIR: 10, UP: 1, PSS: 2, HTA: 3, CDA: 4, BALDEF: 5, BALLOT: 6, ignored: "private-fixture-content" };
     await recordCheck("projects", projects, out);
     await recordCheck(
       "workspace",
@@ -72,7 +72,7 @@ test("seed run distinguishes checked imports, changed input and failures without
     const checked = await report();
     expect(checked.status).toBe("verified");
     expect(checked.converted.pageGrades.lossy).toBe(1);
-    expect(checked.verification.projects).toEqual({ FHIR: 10, UP: 1, PSS: 2, HTA: 3 });
+    expect(checked.verification.projects).toEqual({ FHIR: 10, UP: 1, PSS: 2, HTA: 3, CDA: 4, BALDEF: 5, BALLOT: 6 });
     expect(checked.verification.workspace.foundTasks).toBe(16);
     expect(checked.verification.jiraEvents.ballotLinkEvents).toBe(15);
     expect(checked.verification.pss).toEqual({ subtasks: 1, parents: 1 });

@@ -33,7 +33,7 @@ export async function snapshot(data: string, event: string) {
 // Each passing check writes only its own aggregate counts. An interrupted
 // verification cannot be mistaken for a successful run. Never parse stdout.
 const fields = {
-  projects: ["FHIR", "HTA", "PSS", "UP"],
+  projects: ["FHIR", "HTA", "PSS", "UP", "CDA", "BALDEF", "BALLOT"],
   workspace: [
     "expectedTasks",
     "foundTasks",

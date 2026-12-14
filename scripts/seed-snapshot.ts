@@ -12,6 +12,8 @@ export function seedSnapshot(source: string, target: string) {
       pathToFileURL(source).href + "?mode=ro",
     ]);
     db.transaction(() => {
+      const version = db.query<{user_version:number},[]>("PRAGMA src.user_version").get()!.user_version;
+      db.exec("PRAGMA main.user_version="+version);
       for (const name of [
         "spaces",
         "pages",
