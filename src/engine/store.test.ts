@@ -183,3 +183,109 @@ describe.skipIf(!url)("Committed workflow decisions", () => {
     }
   });
 });
+
+import { transaction } from "./commit";
+describe.skipIf(!url)("FHIR write graph", () => {
+  test("create by identifier concurrently, retry, then delete in graph order", async () => {
+    const { db } = await fresh();
+    try {
+      const engine = new Engine(db, "http://localhost/fhir");
+      const writer = { scope: "public", actor: "fixture" };
+      const access = { actor: "reader", epoch: "1", scopes: ["public"] };
+      const submit = (...entry: any[]) =>
+        transaction(db, writer, {
+          resourceType: "Bundle",
+          type: "transaction",
+          entry,
+        });
+      const person = {
+        fullUrl: "urn:uuid:00000000-0000-4000-8000-000000000001",
+        request: {
+          method: "POST",
+          url: "Practitioner",
+          ifNoneExist: "identifier=urn:fixture|123",
+        },
+        resource: {
+          resourceType: "Practitioner",
+          identifier: [{ system: "urn:fixture", value: "123" }],
+        },
+      };
+      const results = await Promise.all([submit(person), submit(person)]);
+      expect(results.map((r) => r.entry[0].response.status).sort()).toEqual([
+        "200 OK",
+        "201 Created",
+      ]);
+      const key = "Practitioner/" + results[0].entry[0].resource.id;
+      const task = {
+        request: { method: "PUT", url: "Task/one", ifNoneMatch: "*" },
+        resource: {
+          resourceType: "Task",
+          id: "one",
+          intent: "order",
+          status: "requested",
+          owner: { reference: person.fullUrl },
+        },
+      };
+      await submit(task, person);
+      expect((await engine.read(access, "Task/one")).owner.reference).toBe(key);
+      await expect(submit(task, person)).rejects.toMatchObject({ status: 412 });
+      const drop = (url: string) => ({ request: { method: "DELETE", url } });
+      await expect(submit(drop(key))).rejects.toMatchObject({ status: 409 });
+      await submit(drop(key), drop("Task/one"));
+      expect((await engine.search(access, "Task")).total).toBe(0);
+      await expect(engine.read(access, "Task/one")).rejects.toMatchObject({
+        status: 410,
+      });
+      expect(
+        (await engine.read(access, "Task/one/_history/1")).owner.reference
+      ).toBe(key);
+      expect(
+        (await engine.read(access, "Task/one/_history")).entry[0].request.method
+      ).toBe("DELETE");
+    } finally {
+      await db.close();
+    }
+  });
+  test("same transaction cannot publish a restricted target or use stale dependencies", async () => {
+    const { db } = await fresh();
+    try {
+      await seed(db, [
+        { scope: "ops", resource: { resourceType: "Practitioner", id: "p" } },
+      ]);
+      const source = {
+        resourceType: "Bundle",
+        type: "transaction",
+        entry: [
+          {
+            request: { method: "POST", url: "Task" },
+            resource: {
+              resourceType: "Task",
+              intent: "order",
+              status: "requested",
+              owner: { reference: "Practitioner/p" },
+            },
+          },
+        ],
+      };
+      const writer = { actor: "host", scope: "public" };
+      await expect(transaction(db, writer, source)).rejects.toMatchObject({
+        status: 422,
+      });
+      await expect(
+        transaction(
+          db,
+          { ...writer, scope: "ops", dependencies: { "Practitioner/p": "2" } },
+          source
+        )
+      ).rejects.toMatchObject({ status: 412 });
+      expect(await db`select * from outbox`).toHaveLength(0);
+      await transaction(
+        db,
+        { ...writer, scope: "ops", dependencies: { "Practitioner/p": "1" } },
+        source
+      );
+    } finally {
+      await db.close();
+    }
+  });
+});

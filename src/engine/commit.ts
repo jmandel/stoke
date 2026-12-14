@@ -31,9 +31,9 @@ function hash(parts: unknown[]) {
 // constructed by the workflow handler. Never mount as an HTTP transaction route.
 export async function commitDecision(db: SQL, scope: string, input: Decision) {
   const { actor, device, key } = input;
-  const operation = hash(["decision", scope, actor, device, key]);
+
   const raw = serializeResource(input.bundle);
-  const digest = hash([raw]);
+
   const bundle = parseResource(raw);
   const [update, answer, proof] = bundle.entry ?? [];
   if (
@@ -54,86 +54,280 @@ export async function commitDecision(db: SQL, scope: string, input: Decision) {
     answer.fullUrl === proof.fullUrl
   )
     throw new SearchError("Expected one versioned decision");
-  const target = update.request.url;
-  return db.begin(async (tx) => {
-    const [row] =
-      await tx`select current_version from resource where key=${target} and scope=${scope} and not deleted for update`;
-    if (!row) throw new SearchError("Unknown task", 404);
-    const [previous] =
-      await tx`select digest,response from receipt where operation=${operation}`;
-    if (previous) {
-      if (previous.digest !== digest)
-        throw new SearchError("Request key already used", 409);
-      return parseResource(previous.response);
-    }
-    if (update.request.ifMatch !== `W/"${row.current_version}"`)
-      throw new SearchError("Stale Task", 412);
-    const versions = [row.current_version + 1, 1, 1];
-    const ids = [
-      target,
-      ...[answer, proof].map(
-        (e) => e.resource.resourceType + "/" + randomUUID()
-      ),
-    ];
-    const locations = ids.map((id, i) => id + "/_history/" + versions[i]);
-    const replacements = new Map([
-      [answer.fullUrl, locations[1]],
-      [proof.fullUrl, locations[2]],
-    ]);
-    function rewrite(value: any) {
-      if (!value || typeof value !== "object") return;
-      if (
-        typeof value.reference === "string" &&
-        value.reference.startsWith("urn:uuid:")
-      ) {
-        const actual = replacements.get(value.reference);
-        if (!actual) throw new SearchError("Unresolved transaction reference");
-        value.reference = actual;
-      }
-      for (const child of Object.values(value)) rewrite(child);
-    }
-    rewrite(bundle.entry);
-    for (const ref of proof.resource.target ?? [])
-      if (ref.reference === target) ref.reference = locations[0];
-    if (
-      answer.resource.subject?.reference !== target ||
-      !locations
-        .slice(0, 2)
-        .every((loc) =>
-          proof.resource.target?.some((ref: any) => ref.reference === loc)
-        )
+  if (
+    answer.resource.subject?.reference !== update.request.url ||
+    ![update.request.url, answer.fullUrl].every((k) =>
+      proof.resource.target?.some((ref: any) => ref.reference === k)
     )
-      throw new SearchError("Inconsistent decision graph");
-    const [clock] = await tx`select clock_timestamp() as now`;
-    const instant = clock.now.toISOString();
-    const entry = [];
-    for (const [i, item] of bundle.entry.entries()) {
-      const resource = item.resource;
-      resource.id = ids[i].split("/")[1];
-      resource.meta = { ...resource.meta, lastUpdated: instant };
-      if (i === 0)
-        await tx`update resource set current_version=${versions[i]} where key=${target}`;
-      else
-        await tx`insert into resource(key,kind,scope,current_version) values (${ids[i]},${resource.resourceType},${scope},1)`;
-      await append(tx, resource, versions[i]);
-      await tx`insert into outbox(key,version) values (${ids[i]},${versions[i]})`;
-      entry.push({
-        response: {
-          status: i ? "201 Created" : "200 OK",
-          location: locations[i],
-          etag: `W/"${versions[i]}"`,
-          lastModified: instant,
-        },
-      });
+  )
+    throw new SearchError("Inconsistent decision graph");
+  return transaction(db, { actor, device, key, scope }, bundle);
+}
+
+// Supplied by a trusted host after checking the operation and actor. A
+// transaction has a single write boundary and may refer to public resources.
+export type Writer = {
+  scope: string;
+  actor: string;
+  device?: string;
+  key?: string;
+  dependencies?: Record<string, string>;
+};
+
+function mutation(e: any) {
+  const { method, url, ifNoneExist, ifNoneMatch, ifMatch, ifModifiedSince } =
+    e.request ?? {};
+  const parsed =
+    typeof url === "string" &&
+    /^([A-Z][A-Za-z]+)(?:\/([A-Za-z0-9.-]{1,64}))?$/.exec(url);
+  if (
+    !parsed ||
+    !["POST", "PUT", "DELETE"].includes(method) ||
+    Boolean(parsed[2]) === (method === "POST")
+  )
+    throw new SearchError("Expected a create, update or delete");
+  const kind = parsed[1];
+  if (method === "DELETE" ? !!e.resource : e.resource?.resourceType !== kind)
+    throw new SearchError("Resource type does not match request");
+  if (method === "PUT" && e.resource.id !== parsed[2])
+    throw new SearchError("Mismatched id");
+  if (
+    ifModifiedSince !== undefined ||
+    (ifNoneMatch !== undefined && ifNoneMatch !== "*") ||
+    (ifMatch !== undefined &&
+      (!/^W\/"[1-9]\d*"$/.test(ifMatch) || method === "POST")) ||
+    (ifNoneMatch && ifMatch) ||
+    (ifNoneExist !== undefined && method !== "POST")
+  )
+    throw new SearchError("Unsupported precondition");
+  if (e.fullUrl !== undefined && !/^urn:uuid:[a-f0-9-]{36}$/i.test(e.fullUrl))
+    throw new SearchError("Expected urn:uuid fullUrl");
+  let identifier: string[] | undefined;
+  if (ifNoneExist !== undefined) {
+    const params = new URLSearchParams(ifNoneExist);
+    identifier = params.get("identifier")?.split("|");
+    if (
+      params.size !== 1 ||
+      identifier?.length !== 2 ||
+      !identifier.every(Boolean)
+    )
+      throw new SearchError("Expected identifier=system|value");
+  }
+  return {
+    kind,
+    method,
+    url: parsed[2] ? (url as string) : kind + "/" + randomUUID(),
+    e,
+    identifier,
+    version: 1,
+    existing: false,
+    skip: false,
+  };
+}
+type Mutation = ReturnType<typeof mutation>;
+function resolveGraph(items: Mutation[]) {
+  const fullUrls = new Map<string, string>();
+  const targets = new Map<string, string>();
+  for (const item of items) {
+    const { e, url, version } = item;
+    if (targets.has(url)) throw new SearchError("Duplicate transaction target");
+    targets.set(url, url + "/_history/" + version);
+    if (!e.fullUrl) continue;
+    if (fullUrls.has(e.fullUrl)) throw new SearchError("Duplicate fullUrl");
+    fullUrls.set(e.fullUrl, url);
+  }
+  const refs = new Set<string>();
+  function walk(value: any, proof: boolean) {
+    if (!value || typeof value !== "object") return;
+    const ref = value.reference;
+    if (typeof ref === "string") {
+      let target = ref;
+      if (ref.startsWith("urn:uuid:")) {
+        const resolved = fullUrls.get(ref);
+        if (!resolved)
+          throw new SearchError("Unresolved transaction reference");
+        target = resolved;
+      }
+      value.reference = proof ? targets.get(target) ?? target : target;
+      if (
+        /^[A-Z][a-zA-Z]+\/[A-Za-z0-9.-]+(?:\/_history\/[0-9]+)?$/.test(
+          value.reference
+        )
+      )
+        refs.add(value.reference);
     }
-    const response = {
-      resourceType: "Bundle",
-      type: "transaction-response",
-      entry,
-    };
-    await tx`insert into receipt(operation,digest,response) values (${operation},${digest},${serializeResource(
-      response
-    )})`;
-    return response;
-  });
+    for (const child of Object.values(value)) walk(child, proof);
+  }
+  for (const item of items)
+    if (!item.skip) walk(item.e.resource, item.kind === "Provenance");
+  return refs;
+}
+
+async function checkReferences(
+  tx: TransactionSQL,
+  refs: Set<string>,
+  scope: string,
+  deleted: string[]
+) {
+  if (refs.size) {
+    const [missing] =
+      await tx`select 1 from jsonb_array_elements_text(${JSON.stringify([
+        ...refs,
+      ])}::text::jsonb) t(ref)
+    left join resource r on r.key=split_part(t.ref,'/_history/',1) and r.scope in ('public',${scope})
+    left join revision v on v.key=r.key and v.version=coalesce(nullif(split_part(t.ref,'/_history/',2),'')::int,r.current_version)
+    where v.body is null limit 1`;
+    if (missing) throw new SearchError("Missing or unavailable reference", 422);
+  }
+  // Deletions are rare. Until there is a complete edge projection, check the
+  // current graph including references outside the installed search parameters.
+  if (deleted.length) {
+    const [used] =
+      await tx`select 1 from resource r join revision v on v.key=r.key and v.version=r.current_version
+   where not r.deleted and exists (
+     select from jsonb_path_query(v.body::jsonb,'lax $.**.reference', '{}'::jsonb, true) q(val)
+     where q.val in (select value from jsonb_array_elements(${JSON.stringify(
+       deleted
+     )}::text::jsonb))) limit 1`;
+    if (used) throw new SearchError("Resource is still referenced", 409);
+  }
+}
+export async function transaction(db: SQL, writer: Writer, source: any) {
+  const raw = serializeResource(source);
+  const { scope, actor, device, key, dependencies } = writer;
+  if (!actor || !scope) throw new SearchError("Missing write authority", 403);
+  const operation = key
+    ? hash(["transaction", scope, actor, device, key])
+    : null;
+  const digest = hash([raw]);
+  // PostgreSQL serializable isolation guards conditional creation and incoming
+  // reference predicates. Rebuild all local identities after a serialization retry.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await db.begin("isolation level serializable", async (tx) => {
+        const bundle = parseResource(raw);
+        if (
+          bundle.resourceType !== "Bundle" ||
+          bundle.type !== "transaction" ||
+          !Array.isArray(bundle.entry) ||
+          !bundle.entry.length
+        )
+          throw new SearchError("Expected a transaction Bundle");
+        const items: Mutation[] = bundle.entry.map(mutation);
+        if (operation) {
+          const [previous] =
+            await tx`select digest,response from receipt where operation=${operation}`;
+          if (previous) {
+            if (previous.digest !== digest)
+              throw new SearchError("Request key already used", 409);
+            return parseResource(previous.response);
+          }
+        }
+        if (dependencies) {
+          for (const [id, v] of Object.entries(dependencies).sort()) {
+            const [checked] =
+              await tx`select 1 from resource where key=${id} and scope in ('public',${scope}) and current_version::text=${v} and not deleted for share`;
+            if (!checked)
+              throw new SearchError("Authority or definition changed", 412);
+          }
+        }
+        for (const m of [...items].sort((a, b) => a.url.localeCompare(b.url))) {
+          if (m.identifier) {
+            const [system, value] = m.identifier;
+            const rows =
+              await tx`select r.key from term t join resource r using(key) where r.kind=${m.kind} and r.scope=${scope} and t.code='identifier' and t.system=${system} and t.value=${value} limit 2`;
+            if (rows.length > 1)
+              throw new SearchError(
+                "Conditional create matched multiple resources",
+                412
+              );
+            if (rows.length) {
+              m.skip = true;
+              m.url = rows[0].key;
+            }
+          }
+          const [row] =
+            await tx`select scope,current_version,deleted from resource where key=${m.url} for update`;
+          if (row && row.scope !== scope)
+            throw new SearchError("Resource unavailable", 404);
+          const { ifMatch, ifNoneMatch } = m.e.request;
+          m.existing = !!row && !row.deleted;
+          if (
+            (ifMatch &&
+              (!m.existing || ifMatch !== `W/"${row.current_version}"`)) ||
+            (ifNoneMatch && m.existing)
+          )
+            throw new SearchError("Version precondition failed", 412);
+          if (m.method === "DELETE" && !m.existing)
+            throw new SearchError("Resource unavailable", 404);
+          m.version = (row?.current_version ?? 0) + (m.skip ? 0 : 1);
+        }
+        const refs = resolveGraph(items);
+        const [clock] = await tx`select clock_timestamp() as now`;
+        const instant = clock.now.toISOString();
+        const entry = [];
+        for (const { url, kind, method, e, version, existing, skip } of items) {
+          const deleted = method === "DELETE";
+          let resource;
+          if (!skip) {
+            if (version > 1)
+              await tx`update resource set current_version=${version},deleted=${deleted} where key=${url}`;
+            else
+              await tx`insert into resource(key,kind,scope,current_version) values (${url},${kind},${scope},1)`;
+            if (deleted) {
+              await tx`insert into revision(key,version) values (${url},${version})`;
+              await tx`delete from term where key=${url}`;
+            } else {
+              resource = e.resource;
+              resource.id = url.split("/")[1];
+              resource.meta = {
+                ...resource.meta,
+                versionId: String(version),
+                lastUpdated: instant,
+              };
+              await append(tx, resource, version);
+            }
+            await tx`insert into outbox(key,version) values (${url},${version})`;
+          } else {
+            const [stored] =
+              await tx`select body from revision where key=${url} and version=${version}`;
+            resource = parseResource(stored.body);
+          }
+          entry.push({
+            resource,
+            response: {
+              status: deleted
+                ? "204 No Content"
+                : existing
+                ? "200 OK"
+                : "201 Created",
+              location: url + "/_history/" + version,
+              etag: `W/"${version}"`,
+              lastModified: resource?.meta?.lastUpdated ?? instant,
+            },
+          });
+        }
+        await checkReferences(
+          tx,
+          refs,
+          scope,
+          items.filter((m) => m.method === "DELETE").map((m) => m.url)
+        );
+        const response = {
+          resourceType: "Bundle",
+          type: "transaction-response",
+          entry,
+        };
+        if (operation)
+          await tx`insert into receipt(operation,digest,response) values (${operation},${digest},${serializeResource(
+            response
+          )})`;
+        return parseResource(serializeResource(response));
+      });
+    } catch (e: any) {
+      if (!["40001", "40P01", "23505"].includes(e.errno) || attempt >= 3)
+        throw e;
+      await Bun.sleep(2 ** attempt);
+    }
+  }
 }

@@ -18,6 +18,7 @@ type Snapshot = {
   includes: string[];
   count: number;
   expires: number;
+  elements?: string[];
 };
 export async function initialize(db: SQL) {
   await db
@@ -74,7 +75,10 @@ export class Engine {
         }::integer)
         order by v.version desc limit 1001`;
       if (!rows.length) throw new SearchError("Unavailable", 404);
-      if (!history || version) return parseResource(rows[0].body);
+      if (!history || version) {
+        if (rows[0].body === null) throw new SearchError("Deleted", 410);
+        return parseResource(rows[0].body);
+      }
       if (rows.length > 1000)
         throw new SearchError("History exceeds response limit", 422);
       const fullUrl = this.base + "/" + key;
@@ -84,10 +88,15 @@ export class Engine {
         total: rows.length,
         entry: rows.map((v: any) => ({
           fullUrl,
-          resource: parseResource(v.body),
-          request: { method: "PUT", url: key },
+          ...(v.body !== null ? { resource: parseResource(v.body) } : {}),
+          request: { method: v.body === null ? "DELETE" : "PUT", url: key },
           response: {
-            status: v.version === 1 ? "201 Created" : "200 OK",
+            status:
+              v.body === null
+                ? "204 No Content"
+                : v.version === 1
+                ? "201 Created"
+                : "200 OK",
             location: key + "/_history/" + v.version,
             etag: 'W/"' + v.version + '"',
           },
@@ -118,7 +127,11 @@ export class Engine {
       let offset = 0;
       if (saved) ({ snapshot, offset } = saved);
       else {
-        const query = plan(kind, params);
+        const query: ReturnType<typeof plan> & {
+          offset?: number;
+          elements?: string[];
+        } = plan(kind, params);
+        offset = query.offset ?? 0;
         const hits: Hit[] = await tx.unsafe(query.sql, query.values);
         if (hits.length > 100000)
           throw new SearchError("Search exceeds snapshot budget", 422);
@@ -127,6 +140,7 @@ export class Engine {
           kind,
           auth,
           count: query.count,
+          elements: query.elements,
           includes: query.includes,
           expires: Date.now() + 120000,
         };
@@ -167,6 +181,28 @@ export class Engine {
               fullUrl: this.base + "/" + r.key,
               resource: parseResource(r.body),
               search: { mode: "include" },
+            });
+        }
+      }
+      if (snapshot.elements) {
+        const keep = new Set([
+          "resourceType",
+          "id",
+          "meta",
+          "modifierExtension",
+          ...snapshot.elements,
+        ]);
+        for (const { resource: r, search } of entry) {
+          if (search.mode !== "match") continue;
+          for (const key of Object.keys(r))
+            if (!keep.has(key.replace(/^_/, ""))) delete r[key];
+          r.meta ??= {};
+          r.meta.tag ??= [];
+          if (!r.meta.tag.some((t: any) => t.code === "SUBSETTED"))
+            r.meta.tag.push({
+              system:
+                "http://terminology.hl7.org/CodeSystem/v3-ObservationValue",
+              code: "SUBSETTED",
             });
         }
       }
