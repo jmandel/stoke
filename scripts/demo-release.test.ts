@@ -145,7 +145,7 @@ test("a policy override changes the cutoff and rejects invalid limits", async ()
   }
 });
 
-import { stageFiles } from "./release-files";
+import { stageFiles,selectDemoFiles } from "./release-files";
 test("cross-page inline images survive the download cutoff and renderer limits", async () => {
   const dir = mkdtempSync(process.env.HOME + "/hobby/.agent-scratch/inline-");
   const path = dir + "/source.db";
@@ -186,4 +186,29 @@ test("every extension can exceed the soft cutoff up to the inclusive hard cap", 
   });
   expect(ordered.map((x) => x.size)).toEqual([500000, 3, 500001, 20000000]);
   expect(coverage.find((x) => x.ext === "mp3")?.aboveLimit).toBe(0);
+});
+
+test("demo limits apply to reviewed payloads, preserve page groups and respect review order", () => {
+  const rows = ["A", "B", "B", "C", "D"].map((page, i) => ({
+    page,
+    sha256: String(i),
+    size: 2,
+  }));
+  const hashes = new Set(["1", "2", "0", "3"]);
+  expect(selectDemoFiles(rows, hashes, { bytes: 4, count: 5 })).toEqual({
+    selected: rows.slice(1, 3),
+    bytes: 4,
+  });
+  expect(
+    selectDemoFiles(rows, hashes, { bytes: 3, count: 5 }).selected
+  ).toEqual([rows[0]]);
+  expect(
+    selectDemoFiles(rows, hashes, { bytes: 50, count: 1 }).selected
+  ).toEqual([rows[0]]);
+  expect(
+    selectDemoFiles(rows, hashes, { bytes: 50, count: 50 }).selected
+  ).not.toContain(rows[4]);
+  expect(
+    selectDemoFiles(rows, hashes, { bytes: 0, count: 50 }).selected
+  ).toEqual([]);
 });

@@ -13,6 +13,49 @@ import { resolve } from "node:path";
 
 import { convertStorage } from "../src/port/confluence";
 import { digest, imageIdentity, pageImage } from "../src/port/pageImage";
+import budget from "./demo-file-budget.json";
+
+// The private archive, review queue and public Binary manifests are different
+// sets. Only charge this budget for bytes selected for the public seed.
+export function selectDemoFiles<
+  T extends { page: string; sha256: string; size: number }
+>(
+  candidates: T[],
+  reviewed: Set<string>,
+  limits: { bytes: number; count: number }
+) {
+  if (
+    ![limits.bytes, limits.count].every(
+      (n) => Number.isSafeInteger(n) && n >= 0
+    )
+  )
+    throw Error("Invalid demo file budget");
+  const order = new Map([...reviewed].map((hash, i) => [hash, i]));
+  const groups = new Map<string, T[]>();
+  for (const item of candidates) {
+    if (!reviewed.has(item.sha256)) continue;
+    if (!groups.has(item.page)) groups.set(item.page, []);
+    groups.get(item.page)!.push(item);
+  }
+  const priority = (items: T[]) =>
+    items.reduce((rank, x) => Math.min(rank, order.get(x.sha256)!), Infinity);
+  const selected: T[] = [];
+  let bytes = 0;
+  for (const group of [...groups.values()].sort(
+    (a, b) => priority(a) - priority(b) || a[0].page.localeCompare(b[0].page)
+  )) {
+    const size = group.reduce((total, item) => total + item.size, 0);
+    if (
+      selected.length + group.length > limits.count ||
+      bytes + size > limits.bytes
+    )
+      continue;
+    bytes += size;
+    selected.push(...group);
+  }
+  return { selected, bytes };
+}
+
 export function stageFiles(
   snapshot: string,
   pages: { id: number; space_key: string }[],
@@ -200,8 +243,8 @@ export function stageFiles(
       ? JSON.parse(readFileSync(approval, "utf8"))
       : []
   );
-  const images = pending.filter((x) => reviewed.has(x.sha256));
-  const files = documents.filter((x) => reviewed.has(x.sha256));
+  const {selected:images,bytes:imageBytes}=selectDemoFiles(pending,reviewed,budget.images);
+  const {selected:files,bytes:fileBytes}=selectDemoFiles(documents,reviewed,budget.downloads);
   for (const [file, data] of [
     ["attachment-policy", policy],
     ["attachment-types", coverage],
@@ -217,6 +260,7 @@ export function stageFiles(
       flag: "wx",
     });
   return {
+    selectedPayloadBytes:imageBytes+fileBytes,
     approvedImages: images.length,
     approvedDownloads: files.length,
     owners,
