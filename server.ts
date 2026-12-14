@@ -65,6 +65,11 @@ import { propsOf, renamePropLabel } from "./src/blocks/properties";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
+const rehearsal = process.env.STOKE_ENGINE_REHEARSAL
+  ? await import("./src/engine/proxy").then(({ rehearsalDecisions, SearchError }) => ({
+      decide: rehearsalDecisions(process.env.STOKE_ENGINE_REHEARSAL!, UPSTREAM), SearchError,
+    }))
+  : undefined;
 const PUBLIC_URL = process.env.PUBLIC_URL ?? "https://stoke.exe.xyz";
 // One demo process owns all drafts and streams. Only serve links for configured origins.
 const tailnet = process.env.STOKE_DEMO === "1" ? process.env.STOKE_TAILNET_URL : undefined;
@@ -2011,12 +2016,30 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
               issue: [{ severity: "information", code: "informational", diagnostics: summary }] }, 200);
           });
         }
+        if (wfOp[2] === "transition" && rehearsal) {
+          const {res, change} = await rehearsal.decide(req, wfOp[1], json, p);
+          if (change) {
+            const changes = cacheWrites(change.sent, res, [{type:"Task", id:wfOp[1], current:change.current}]);
+            cache.wroteResources(changes);
+            updateViews(changes);
+            live.committed(change.sent, res, p);
+            primeCurrent(res.entry[0].resource);
+          }
+          const {resource, response} = res.entry[0];
+          return fhirResponse(resource, 200, new Headers({
+            "content-type": "application/fhir+json", etag: response.etag,
+            location: UPSTREAM + "/" + response.location,
+            "last-modified": new Date(response.lastModified).toUTCString(),
+          }));
+        }
         if (wfOp[2] === "transition") return await workflowWrites.issue(() => workflows.transition(wfOp[1], json, p, req.headers.get("if-match") ?? undefined));
         if (wfOp[2] === "populate" || wfOp[3] === "populate") return await workflows.populate(wfOp[1], json ?? Object.fromEntries(url.searchParams), p);
         if (wfOp[3] === "create") return await workflowWrites.issue(() => workflows.create(json, p));
         return await workflowWrites.definition(() => workflows.updateWorkflow(wfOp[4], json, p));
       } catch (e) {
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
+        if (rehearsal && e instanceof rehearsal.SearchError)
+          return refuse(e.status, e.status === 412 ? "conflict" : e.status === 403 ? "forbidden" : "invalid", e.message);
         console.error("workflow operation refused after an error:", (e as Error)?.message);
         if (upstreamDown(e)) { const r = refuse(503, "transient", "Could not confirm the save. Check the issue history or retry creation with the same requestId."); r.headers.set("retry-after", "2"); return r; }
         return refuse(500, "exception", "The operation could not be checked, so it was refused; nothing was saved");

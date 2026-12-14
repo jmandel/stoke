@@ -28,6 +28,7 @@ type Authority = {
   practitioner: string;
   device?: string;
   // Re-read a trusted credential on every retry, including receipt replay.
+  committed?(sent: any, current: any): void;
   authenticate(tx: TransactionSQL): Promise<Session | null>;
 };
 
@@ -46,12 +47,14 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
   const raw = serializeResource(input.questionnaireResponse);
   const { scope, practitioner: actor, device } = auth;
   if (scope === "authority") throw new SearchError("Unavailable", 404);
-  return executeCommand(
+  let notify: (() => void) | undefined;
+  const result = await executeCommand(
     db,
     { scope, actor, device, key },
     "transition",
     JSON.stringify([task, ifMatch, transition, raw]),
     async (tx) => {
+      notify = undefined; // discard any aborted attempt
       await tx`select generation from decision_guard for share`;
       const session = await auth.authenticate(tx);
       if (
@@ -183,8 +186,11 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
             "Workflow rejected the response",
             response.ok ? 422 : response.status
           );
+        notify = () => auth.committed?.(bundle, current);
         return bundle;
       };
     }
   );
+  notify?.();
+  return result;
 }

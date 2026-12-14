@@ -124,6 +124,7 @@ const child = Bun.spawn([process.execPath, "--no-env-file", "server.ts"], {
     TMPDIR: process.env.TMPDIR,
     STOKE_DEMO: "1",
     STOKE_KEEP_DRAFT_HISTORY: "1",
+    STOKE_ENGINE_REHEARSAL: dsn.href,
     STOKE_DEMO_BIND: "127.0.0.1",
     STOKE_BINARY_SWEEP: "off",
     PORT: String(port),
@@ -183,6 +184,7 @@ try {
     assert.equal(tokenResponse.status, 201);
     const grant: any = await tokenResponse.json();
     const agent = { authorization: "Bearer " + grant.token };
+    let replay: (() => Promise<Response>) | undefined;
     for (const step of [
       fixture.submissions.change,
       fixture.submissions.reopen,
@@ -190,26 +192,45 @@ try {
     ]) {
       const { expected, bundle, actor } = step;
       const qr = bundle.entry[1].resource;
-      const result = await fetch(root + "/fhir/Task/feedback/$transition", {
-        method: "POST",
-        headers: {
-          ...headers,
-          ...(step.device
-            ? agent
-            : { "x-stoke-acting-as": actor.split("/")[1] }),
-          "if-match": bundle.entry[0].request.ifMatch,
-        },
-        body: JSON.stringify({
-          transition: expected.transition,
-          questionnaireResponse: {
-            resourceType: "QuestionnaireResponse",
-            status: "completed",
-            questionnaire: qr.questionnaire,
-            item: qr.item,
+      const submit = () =>
+        fetch(root + "/fhir/Task/feedback/$transition", {
+          method: "POST",
+          headers: {
+            ...headers,
+            ...(step.device
+              ? agent
+              : { "x-stoke-acting-as": actor.split("/")[1] }),
+            "if-match": bundle.entry[0].request.ifMatch,
+            "idempotency-key": step.key,
           },
-        }),
-      });
+          body: JSON.stringify({
+            transition: expected.transition,
+            questionnaireResponse: {
+              resourceType: "QuestionnaireResponse",
+              status: "completed",
+              questionnaire: qr.questionnaire,
+              item: qr.item,
+            },
+          }),
+        });
+      if (step.device) {
+        replay = submit;
+        const denied = await fetch(root + "/fhir/Task/unrelated/$transition", {
+          method: "POST",
+          headers: { ...headers, ...agent, "if-match": 'W/"1"' },
+          body: JSON.stringify({
+            transition: expected.transition,
+            questionnaireResponse: qr,
+          }),
+        });
+        assert.equal(denied.status, 403);
+      }
+      const result = await submit();
       if (!result.ok) throw Error(result.status + " " + (await result.text()));
+      const retry = await submit();
+      assert.equal(retry.status, 200);
+      assert.equal(retry.headers.get("etag"), result.headers.get("etag"));
+      assert.deepEqual(await retry.json(), await result.json());
       const latest = await get("Task/feedback");
       assert.equal(latest.meta.versionId, expected.versions[0]);
       assert.equal(latest.status, expected.taskStatus);
@@ -228,7 +249,20 @@ try {
       (await fetch(root + "/fhir/Task/feedback", { headers: agent })).status,
       401
     );
+    assert.ok(replay);
+    assert.equal((await replay()).status, 401);
     assert.equal((await get("Task/feedback/_history")).total, 4);
+    const proofs =
+      await db`select v.body from resource r join revision v on r.key=v.key and r.current_version=v.version
+      where r.kind='Provenance' and v.body::jsonb->'target' @> '[{"reference":"Task/feedback/_history/4"}]'::jsonb`;
+    assert.equal(proofs.length, 1);
+    const proof = parseResource(proofs[0].body);
+    assert.equal(proof.agent[0].who.reference, "Practitioner/drew");
+    assert.equal(proof.agent[1].onBehalfOf.reference, "Practitioner/drew");
+    assert.match(proof.agent[1].who.reference, /^Device\//);
+    console.log(
+      "Verified three idempotent HTTP decisions, actor and device, scope denial and revoked replay"
+    );
     assert.equal(
       (await get("QuestionnaireResponse?subject=Task/feedback")).total,
       3
