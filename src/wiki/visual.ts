@@ -103,6 +103,8 @@ class QuarterWidget extends WidgetType{
  override eq(o:QuarterWidget){return this.pick.from===o.pick.from&&this.pick.source===o.pick.source}
  override toDOM(view:EditorView){
  const host=document.createElement("div");
+ // Contain child margins so the measured block height includes every pixel above the next line.
+ host.style.display="flow-root";
  const root=createRoot(host);
  rollRoots.set(host,root);
  root.render(createElement("div",null,this.render(this.week.form,this.week.session),

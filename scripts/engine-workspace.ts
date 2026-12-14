@@ -1,3 +1,4 @@
+import {workspaceTransaction} from "../src/engine/publication";
 // Local rehearsal only. A fresh database for each run. Legacy internal calls
 // have public-only access. The mixed host reauthorizes scoped requests.
 import { SQL } from "bun";
@@ -69,7 +70,7 @@ const backend = Bun.serve({
     try {
       if (req.method === "POST" && !path) {
         const input = parseResource(await req.text());
-        const result = await transaction(
+        const result = await workspaceTransaction(
           db,
           { actor: "synthetic-proxy", scope: "public", files },
           input

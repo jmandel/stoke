@@ -1123,8 +1123,8 @@ function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal,
         type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] }, who: { reference: `Practitioner/${c}` },
       })),
     ],
-    // A publish names the draft version it came from (a display: HAPI drops versions from references).
-    ...(w?.publishing ? { entity: [{ role: "source", what: { display: `draft ${w.publishing.draft}` } }] } : {}),
+    // The engine preserves versioned source references. HAPI uses display text here.
+    ...(w?.publishing ? { entity: [{ role: "source", what: rehearsal ? { reference: w.publishing.draft } : { display: `draft ${w.publishing.draft}` } }] } : {}),
     // A page operation says what it changed ("tick: …", "rename …").
     ...(w?.editing ? { reason: [{ text: w.editing.slice(0, 500) }] } : {}),
     // A restore names the version it brings back.

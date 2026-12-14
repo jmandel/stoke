@@ -1,3 +1,4 @@
+import { quarterBlock, schedule } from "../src/wiki/quarters";
 import { markdownToSections, pageComposition } from "../src/wiki/model";
 
 const agenda = [
@@ -18,9 +19,16 @@ export function wikiSeed(): any[] {
           [
             "### Q" + (i + 1) + " · " + topic,
             ...(!day && !i
-              ? ["Feedback under discussion: FHIR-1.", "Decision summary:", "Follow-up owner:"]
+              ? [
+                  quarterBlock("wgm-fhiri", "2026-11-02-q1"),
+                  "Feedback under discussion: FHIR-1.",
+                  "Decision summary:",
+                  "Follow-up owner:",
+                ]
               : []),
-            "| Participant | Capacity | Present |\n| --- | --- | --- |\n| Drew Vale | Co-chair | [x] |\n| Sam Park | Co-chair | [x] |",
+            !day && !i
+              ? "| Item | Owner | Status |\n| --- | --- | --- |\n| Date example | Drew Vale | Under discussion |"
+              : "| Participant | Capacity | Present |\n| --- | --- | --- |\n| Drew Vale | Co-chair | [x] |\n| Sam Park | Co-chair | [x] |",
             "Agenda item: " + topic + ". Record decisions and remaining questions.",
             "- [ ] Confirm the next steps for " + topic.toLowerCase() + ".",
           ].join("\n\n")
@@ -30,6 +38,14 @@ export function wikiSeed(): any[] {
     .join("\n\n");
   const common = { space: "community", author: "drew", date: "2026-11-02T14:00:00Z" };
   return [
+    schedule(
+      "wgm-fhiri",
+      "community",
+      "November WGM",
+      agenda.flatMap((topics, day) =>
+        topics.map((title, i) => ({ id: "2026-11-0" + (day + 2) + "-q" + (i + 1), title }))
+      )
+    ),
     pageComposition({
       ...common,
       id: "meeting-notes",

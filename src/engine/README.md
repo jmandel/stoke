@@ -61,3 +61,11 @@ Uploads, presence and co-editing still use public data. Private decisions bypass
 The [CapabilityStatement](capability.ts) describes the read surface. The service adds the transition operation. The [wire codec](wire/) checks R4 structure and retains number tokens. Full profile and terminology validation remain open.
 
 Search holds ordered version IDs in process for two minutes after issuing each next link, with up to one million matches or 32 MiB compressed per snapshot. Facets, includes and in-memory union sorting retain up to 100,000 matches. Exact count requests without facets skip snapshot creation. A restart requires a fresh query. History walks the immutable revision log using a visibility snapshot and keyset pagination. The [recovery tests](recovery/) cover retained versions, immutable files, definitions and pending deliveries. See the [decision fixtures](decisions/README.md) for races, retries and versioned attribution.
+
+### Reconstruct attendance at publication
+
+In the public workspace rehearsal, the [publication adapter](publication.ts) records source versions in the same serializable transaction as the published Composition. Read the publication's Provenance, match its versioned target, then read the historical URLs in `entity.what.reference`. The first identifies the shared draft. For each distinct weekly attendance schedule the remaining references identify the Questionnaire and its public QuestionnaireResponses. An attendee's response covers the week. Use the block's session ID to select the relevant quarter. A later correction is visible in the live panel while the publication references still retrieve the original answers.
+
+The proxy checks permission to publish. The adapter checks the draft head again in PostgreSQL and rejects a stale source. It currently handles public weekly schedules only. The legacy inline attendance block still synchronizes Markdown and its roll together. The HAPI path still records the draft version as display text.
+
+Run `bash scripts/engine-check.sh --workspace --browser --wiki` to exercise a form-scoped agent recording partial attendance during a two-person edit. The mixed workspace tests the same UI with a signed-in attendee because its scoped agent grants currently cover individual issues only.
