@@ -1,6 +1,9 @@
 // Local rehearsal only. The stock proxy assumes a public upstream. Never
 // attach it to a mixed-access database. Create an empty database on every run.
 import { SQL } from "bun";
+import { BinaryFiles } from "../src/engine/blobs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { attachmentJourney } from "./engine-attachment";
 import { Engine, initialize, seed } from "../src/engine/store";
 import { transaction } from "../src/engine/commit";
 import { parseResource, serializeResource } from "../src/engine/wire";
@@ -40,6 +43,8 @@ await seed(
   db,
   fixture.seed.map((resource) => ({ resource, scope: "public" }))
 );
+const directory = await mkdtemp(process.env.TMPDIR! + "/objects-");
+const files = new BinaryFiles(directory);
 const access = { actor: "public", epoch: "1", scopes: ["public"] };
 const headers = { "content-type": "application/fhir+json" };
 let engine: Engine;
@@ -54,7 +59,7 @@ const backend = Bun.serve({
         const input = parseResource(await req.text());
         const result = await transaction(
           db,
-          { actor: "synthetic-proxy", scope: "public" },
+          { actor: "synthetic-proxy", scope: "public", files },
           input
         );
         return new Response(serializeResource(result), { headers });
@@ -63,7 +68,7 @@ const backend = Bun.serve({
         const input = parseResource(await req.text());
         const result = await transaction(
           db,
-          { actor: "synthetic-proxy", scope: "public" },
+          { actor: "synthetic-proxy", scope: "public", files },
           {
             resourceType: "Bundle",
             type: "transaction",
@@ -109,7 +114,7 @@ const backend = Bun.serve({
     }
   },
 });
-engine = new Engine(db, backend.url.origin + "/fhir");
+engine = new Engine(db, backend.url.origin + "/fhir", files);
 // The guarded load driver only admits a dedicated local proxy on this port.
 const placeholder = Bun.serve({
   hostname: "127.0.0.1",
@@ -172,6 +177,7 @@ try {
     console.log("Disposable workspace ready", root);
     await child.exited;
   } else {
+    await attachmentJourney(root,db);
     const acting = {
       "content-type": "application/json",
       "x-stoke-acting-as": "drew",
@@ -277,4 +283,5 @@ try {
   await child.exited;
   await backend.stop(true);
   await db.close();
+  await rm(directory,{recursive:true,force:true});
 }
