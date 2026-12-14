@@ -9,7 +9,7 @@ create table resource (
   check (key like kind || '/%')
 );
 create table revision (
-  key text references resource,
+  key text collate "C" references resource,
   version integer not null,
   body text,
   recorded timestamptz not null default transaction_timestamp(),
@@ -17,7 +17,7 @@ create table revision (
 );
 alter table resource add foreign key (key,current_version) references revision(key,version) deferrable initially deferred;
 create table term (
-  key text references resource,
+  key text collate "C" references resource,
   ordinal integer not null,
   code text not null,
   value text not null,
@@ -44,7 +44,7 @@ create table receipt (
   response text not null
 );
 create table outbox (
-  key text not null,
+  key text collate "C" not null,
   version integer not null,
   primary key(key,version),
   foreign key(key,version) references revision

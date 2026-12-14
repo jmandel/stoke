@@ -1888,6 +1888,12 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
   }
   // An OR query's union, paged here (src/orSearch.ts): Task/$or?branch=<search>&branch=…&_sort=&_count=&_offset=.
   if (req.method === "GET" && url.pathname.replace(/^\/fhir\/?/, "") === "Task/$or") {
+    if (rehearsal) {
+      const result = await fetch(UPSTREAM + "/Task/$or" + url.search, {headers: {accept:"application/fhir+json"}});
+      return fhirResponse(await result.text(), result.status, new Headers({
+        "content-type":"application/fhir+json", "cache-control":"no-store",
+      }));
+    }
     const branches = url.searchParams.getAll("branch");
     if (!branches.length || branches.length > MAX_BRANCHES || branches.some((b) => !/^Task\?[^#]*$/.test(b) || /[?&]_(sort|count|elements|include|revinclude)=/.test(b))) return refuse(400, "invalid", "Task/$or takes 1 to 24 branch=Task?… searches (no _sort, _count or _elements of their own)");
     const count = Math.max(1, Math.min(500, Number(url.searchParams.get("_count")) || 50));

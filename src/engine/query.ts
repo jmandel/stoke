@@ -234,7 +234,7 @@ export function plan(
   const bind = (v: string) => "$" + values.push(v);
   const clauses = [`r.kind=${bind(kind)}`, "not r.deleted"];
   const includes: string[] = [],
-    joins: string[] = [],
+    sortCodes: string[] = [],
     order: string[] = [];
   let count = 50,
     offset = 0,
@@ -276,23 +276,19 @@ export function plan(
           const desc = item.startsWith("-");
           let key = "r.key";
           if (field !== "_id") {
-            // Reduce visible repeating terms before joining, keeping one result per ID.
-            const alias = "s" + joins.length;
+            // One join regardless of sort depth. Aggregate after filtering the
+            // candidate IDs, using each repeated field's own extremum.
+            const code = bind(field);
+            sortCodes.push(code);
             const expression =
               p.type === "date"
-                ? start("value")
+                ? start("s.value")
                 : p.type === "number"
-                ? "value::numeric"
+                ? "s.value::numeric"
                 : p.type === "string"
-                ? "lower(value)"
-                : "value";
-            joins.push(`left join (select key,${
-              desc ? "max" : "min"
-            }(${expression}) as val
-              from term where code=${bind(
-                field
-              )} group by key) ${alias} on ${alias}.key=r.key`);
-            key = alias + ".val";
+                ? "lower(s.value)"
+                : "s.value";
+            key = `${desc ? "max" : "min"}(${expression}) filter (where s.code=${code})`;
           }
           order.push(`${key} ${desc ? "desc" : "asc"} nulls last`);
         }
@@ -334,10 +330,13 @@ export function plan(
     clauses.push(`(${predicates.join(" or ")})`);
   }
   order.push("r.key");
+  const sorting = sortCodes.length
+    ? `left join term s on s.key=r.key and s.code in (${sortCodes.join(",")})`
+    : "";
   return {
-    sql: `select r.key,r.current_version as version from resource r ${joins.join(
-      " "
-    )} where ${clauses.join(" and ")} order by ${order.join(",")} limit 100001`,
+    sql: `select r.key,r.current_version as version from resource r ${sorting}
+      where ${clauses.join(" and ")} ${sorting ? "group by r.key" : ""}
+      order by ${order.join(",")} limit 100001`,
     values,
     count: params.get("_summary") === "count" ? 0 : count,
     offset,
