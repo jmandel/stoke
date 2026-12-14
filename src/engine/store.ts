@@ -1,0 +1,191 @@
+import type { SQL } from "bun";
+import { createHash, randomUUID } from "node:crypto";
+import { extract, generation } from "./metadata";
+import { plan, SearchError } from "./query";
+export type Access = {
+  actor: string;
+  epoch: string;
+  scopes: string[];
+  only?: string[];
+};
+type Hit = { key: string; version: number };
+type Snapshot = {
+  hits: Hit[];
+  auth: string;
+  kind: string;
+  includes: string[];
+  count: number;
+  expires: number;
+};
+export async function initialize(db: SQL) {
+  await db
+    .unsafe(await Bun.file(import.meta.dir + "/schema.sql").text())
+    .simple();
+}
+// Trusted fixture loader, never exposed on the HTTP interface.
+export async function seed(db: SQL, items: { scope: string; resource: any }[]) {
+  await db.begin(async (tx) => {
+    for (const { scope, resource } of items) {
+      const kind = resource.resourceType,
+        key = kind + "/" + resource.id;
+      const body = JSON.stringify({
+        ...resource,
+        meta: { ...resource.meta, versionId: "1" },
+      });
+      await tx`insert into resource(key,kind,scope,current_version) values (${key},${kind},${scope},1)`;
+      await tx`insert into revision(key,version,body) values (${key},1,${body})`;
+      const rows = extract(JSON.parse(body)).map(
+        ({ code, value, system }, ordinal) => ({
+          key,
+          ordinal,
+          code,
+          value,
+          system: system ?? null,
+        })
+      );
+      if (rows.length) await tx`insert into term ${tx(rows)}`;
+    }
+  });
+}
+export class Engine {
+  private cursors = new Map<string, { snapshot: Snapshot; offset: number }>();
+  constructor(private db: SQL, readonly base: string) {}
+  private next(snapshot: Snapshot, offset: number) {
+    for (const [k, v] of this.cursors)
+      if (v.snapshot.expires <= Date.now()) this.cursors.delete(k);
+    if (this.cursors.size >= 2048)
+      throw new SearchError("Cursor capacity reached", 503);
+    const id = randomUUID();
+    this.cursors.set(id, { snapshot, offset });
+    return this.base + "/" + snapshot.kind + "?_cursor=" + id;
+  }
+  async search(access: Access, path: string) {
+    const url = new URL(path, this.base + "/"),
+      kind = url.pathname.split("/").at(-1)!;
+    const auth = createHash("sha256")
+      .update(JSON.stringify([generation, access]))
+      .digest("hex");
+    const params = url.searchParams;
+    const cursor = params.get("_cursor");
+    const saved = cursor && this.cursors.get(cursor);
+    if (
+      cursor !== null &&
+      (!saved ||
+        params.size !== 1 ||
+        saved.snapshot.kind !== kind ||
+        saved.snapshot.auth !== auth ||
+        saved.snapshot.expires <= Date.now())
+    )
+      throw new SearchError("Search expired. Repeat your search.", 410);
+    return this.db.begin(async (tx) => {
+      await tx`set transaction isolation level repeatable read read only`;
+      await tx`set local role engine_reader`;
+      await tx`set local time zone 'UTC'`;
+      await tx`select set_config('engine.access',${JSON.stringify(
+        access
+      )},true)`;
+      let snapshot: Snapshot;
+      let offset = 0;
+      if (saved) ({ snapshot, offset } = saved);
+      else {
+        const query = plan(kind, params);
+        const hits: Hit[] = await tx.unsafe(query.sql, query.values);
+        if (hits.length > 100000)
+          throw new SearchError("Search exceeds snapshot budget", 422);
+        snapshot = {
+          hits,
+          kind,
+          auth,
+          count: query.count,
+          includes: query.includes,
+          expires: Date.now() + 120000,
+        };
+      }
+      const { hits, count, includes } = snapshot;
+      const window = hits.slice(offset, offset + count);
+      const wanted = JSON.stringify(window);
+      const rows = window.length
+        ? await tx`select v.key,v.body from jsonb_to_recordset(${wanted}::text::jsonb) p(key text,version integer)
+     join revision v using(key,version)`
+        : [];
+      const byKey = new Map<string, string>(
+        rows.map((r: any) => [r.key, r.body])
+      );
+      const entry = window.map(({ key }) => {
+        const body = byKey.get(key);
+        if (!body) throw new SearchError("Search expired", 410);
+        return {
+          fullUrl: this.base + "/" + key,
+          resource: JSON.parse(body),
+          search: { mode: "match" },
+        };
+      });
+      if (includes.length && entry.length) {
+        const refs = new Set<string>();
+        for (const { resource } of entry)
+          for (const t of extract(resource))
+            if (includes.includes(t.code) && !byKey.has(t.value))
+              refs.add(t.value);
+        if (refs.size) {
+          const included =
+            await tx`select v.key,v.body from jsonb_array_elements_text(${JSON.stringify(
+              [...refs]
+            )}::text::jsonb) with ordinality p(ref,n)
+       join resource r on r.key=p.ref join revision v on r.key=v.key and r.current_version=v.version where not r.deleted order by p.n`;
+          for (const r of included)
+            entry.push({
+              fullUrl: this.base + "/" + r.key,
+              resource: JSON.parse(r.body),
+              search: { mode: "include" },
+            });
+        }
+      }
+      const link = [{ relation: "self", url: url.href }];
+      if (count && offset + count < hits.length)
+        link.push({
+          relation: "next",
+          url: this.next(snapshot, offset + count),
+        });
+      return {
+        resourceType: "Bundle",
+        type: "searchset",
+        total: hits.length,
+        link,
+        entry,
+      };
+    });
+  }
+  async handle(request: Request, access: Access) {
+    const headers = {
+      "content-type": "application/fhir+json",
+      "cache-control": "private, no-store",
+    };
+    try {
+      const url = new URL(request.url);
+      const prefix = new URL(this.base).pathname + "/";
+      if (
+        !url.pathname.startsWith(prefix) ||
+        !/^[A-Z]\w*$/.test(url.pathname.slice(prefix.length))
+      )
+        throw new SearchError("Unknown path", 404);
+      if (request.method !== "GET") throw new SearchError("Expected GET", 405);
+      return Response.json(await this.search(access, url.href), { headers });
+    } catch (e) {
+      const status = e instanceof SearchError ? e.status : 500;
+      return Response.json(
+        {
+          resourceType: "OperationOutcome",
+          issue: [
+            {
+              severity: "error",
+              code: status === 500 ? "exception" : "invalid",
+              diagnostics:
+                e instanceof SearchError ? e.message : "Storage error",
+            },
+          ],
+        },
+        { headers, status }
+      );
+    }
+  }
+}

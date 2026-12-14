@@ -1,0 +1,40 @@
+-- Bootstrap with a dedicated migration login in an empty test database.
+create role engine_reader nologin;
+create table resource (
+  key text collate "C" primary key,
+  kind text not null,
+  scope text not null,
+  current_version integer not null,
+  deleted boolean not null default false,
+  check (key like kind || '/%')
+);
+create table revision (
+  key text references resource,
+  version integer not null,
+  body text,
+  recorded timestamptz not null default transaction_timestamp(),
+  primary key(key,version)
+);
+alter table resource add foreign key (key,current_version) references revision(key,version) deferrable initially deferred;
+create table term (
+  key text references resource,
+  ordinal integer not null,
+  code text not null,
+  value text not null,
+  system text,
+  primary key(key,ordinal)
+);
+create index exact_term on term (code,md5(value),key);
+create index owner_terms on term (key,code);
+create index resource_scope on resource(kind,scope);
+alter table resource enable row level security;
+alter table revision enable row level security;
+alter table term enable row level security;
+create policy visible on resource for select to engine_reader using (
+  scope in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'scopes'))
+  and (scope='public' or (select current_setting('engine.access',true)::jsonb->'only') is null
+    or key in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'only')))
+);
+create policy history on revision for select to engine_reader using (key in (select key from resource));
+create policy projection on term for select to engine_reader using (key in (select key from resource));
+grant select on resource,revision,term to engine_reader;
