@@ -23,3 +23,28 @@ On 2026-12-14 the driver passed all 22 Stoke cases. HAPI 9.0.0 matched the expec
 | shared person across scopes | review before request |
 
 The exact number of equal-date differences may vary with database execution plans. Stoke always requires ascending logical IDs within each tie.
+
+## Compare HTTP latency
+
+Run `bash scripts/engine-diff/bench.sh` in a checkout with dependencies installed. This separate benchmark uses Docker and OpenSSL. All containers share a disposable internal network without published ports. It starts the pinned HAPI R4 server, the Stoke engine under Bun 1.4.4, one PostgreSQL 16 instance per server with its data on tmpfs, and a separate Bun client. Each container has a one-CPU quota.
+
+Both databases receive the same public projection of 2,000 Tasks with distinct authored dates, two Practitioner owners and one Composition with 300 paragraphs. The loader writes HAPI transactions and uses Stoke's internal fixture loader. After PostgreSQL ANALYZE, the script restarts HAPI and starts a fresh Stoke process. It waits for both CapabilityStatements. Ingest and startup are outside the timed interval.
+
+For each row, the driver measures one initial request and 40 repetitions per server, alternating which server goes first in each pair. It measures wall time from fetch through the last response byte, excluding JSON parsing and checks. Both paths use plain HTTP, identity encoding and a no-cache request. HAPI search reuse is also configured to zero milliseconds. Every timed request must pass the expected status and content checks. Every search requests 50 rows sorted by descending authored date with an accurate total. The driver checks ordered IDs, total, next link presence and included owners independently.
+
+The first observation is cold for that query shape. Only the Composition read is the first content request on the fresh process. Later shapes share connections, loaded code and warm database pages. Percentiles are nearest-rank over the repetitions. The benchmark excludes further pages, concurrent users, authorization lookup, Stoke's proxy and browser rendering. Both endpoints receive only the visible data. The engine also applies a fixed public scope. The responses can differ in metadata and link sizes, so the driver reports returned bytes.
+
+### Baseline on 2026-12-14
+
+All 492 requests passed on HAPI 9.0.0 and the development engine. Times in milliseconds. The run overlapped a separate 90-minute WGM rehearsal on the same machine. The active checkout changed during fixture preparation. Each serving process kept the code it loaded at startup. Use this as a diagnostic sample and repeat on a quiet machine at a fixed revision before making sizing decisions.
+
+| Request | HAPI first | Stoke first | HAPI p50 | Stoke p50 | HAPI p95 | Stoke p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Composition, 20 kB | 193.04 | 70.41 | 11.60 | 4.27 | 66.13 | 12.63 |
+| Task by ID | 78.64 | 2.50 | 6.08 | 2.84 | 76.02 | 4.56 |
+| All Tasks, 2,000 | 464.44 | 22.29 | 79.19 | 15.08 | 154.57 | 24.41 |
+| Requested, 1,000 | 33.98 | 127.18 | 25.19 | 127.88 | 72.80 | 151.60 |
+| Requested with two owners included | 74.90 | 155.90 | 23.46 | 34.16 | 51.56 | 155.96 |
+| Owner family Vale, 667, one owner included | 40.07 | 117.81 | 21.16 | 107.44 | 28.56 | 124.75 |
+
+Stoke served individual reads and the unfiltered sorted page faster here. HAPI had lower medians and p95s for all three filtered searches. The large spread for Stoke's filtered include and the change in median when adding the include warrant a query plan comparison. Stoke builds its complete ordered snapshot of matching IDs and versions on the first request. The driver checks the first page and leaves subsequent retrieval work unmeasured. This run cannot attribute the timing differences to any one step.
