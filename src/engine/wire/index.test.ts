@@ -112,3 +112,81 @@ test("reject wrong cardinality, primitive types, choices and nested resource sha
   ])
     expect(() => validateResource(row)).toThrow();
 });
+
+test("finite required code bindings distinguish R4 Task states from local workflow codes", () => {
+  expect(Object.keys(r4.bindings)).toHaveLength(339);
+  expect(Object.keys(r4.codes)).toHaveLength(211);
+  expect(Object.keys(r4.deferred)).toHaveLength(13);
+  const task = { resourceType: "Task", status: "requested", intent: "order" };
+  validateResource({ ...task, businessStatus: { coding: [{ system: "urn:workflow", code: "triaged" }] } });
+  expect(() => validateResource({ ...task, status: "triaged" })).toThrow("outside required");
+  expect(() => validateResource({ ...task, intent: "directive" })).toThrow("outside required");
+  expect(() =>
+    validateResource({
+      resourceType: "Questionnaire",
+      status: "active",
+      item: [{ linkId: "item", type: "textarea" }],
+    })
+  ).toThrow("outside required");
+});
+
+test("contained references can point forward or back to their parent, never across entry boundaries", () => {
+  const p = { resourceType: "Practitioner", id: "p" };
+  const task = { resourceType: "Task", status: "requested", intent: "order", owner: { reference: "#p" } };
+  validateResource({ ...task, contained: [p] });
+  const member = (reference: string) => ({
+    resourceType: "Group",
+    type: "practitioner",
+    actual: true,
+    member: [{ entity: { reference } }],
+  });
+  validateResource({ ...member("#child"), contained: [{ ...member("#"), id: "child" }] });
+  expect(() => validateResource(member("#"))).toThrow("unresolved local");
+  expect(() => validateResource({ ...task, contained: [p, p] })).toThrow("duplicate contained");
+  expect(() => validateResource({ ...task, contained: [{ ...p, contained: [p] }] })).toThrow("nested contained");
+  expect(() => validateResource({ ...task, contained: [{ ...p, meta: { versionId: "1" } }] })).toThrow(
+    "contained metadata"
+  );
+  expect(() =>
+    validateResource({
+      resourceType: "Bundle",
+      type: "collection",
+      entry: [{ resource: { ...task, contained: [p] } }, { resource: task }],
+    })
+  ).toThrow("unresolved local");
+});
+
+test("primitive metadata and attachment data respect element invariants", () => {
+  const p = { resourceType: "Practitioner" };
+  validateResource({ ...p, name: [{ given: ["A\u00a0B"], _given: [{ id: "n" }] }] });
+  expect(() => validateResource({ ...p, _birthDate: { id: "d" } })).toThrow("empty element");
+  expect(() => validateResource({ ...p, name: [{ id: "n" }] })).toThrow("empty element");
+  expect(() => validateResource({ ...p, name: [{ text: "a\u0002b" }] })).toThrow("expected string");
+  expect(() => validateResource({ ...p, name: [{ text: "\ud800" }] })).toThrow("invalid Unicode");
+  expect(() => validateResource({ ...p, photo: [{ data: "AQ==" }] })).toThrow("requires contentType");
+});
+
+test("the entry contract stays R4 where 6.0.0-snapshot1 differs", () => {
+  const task = { resourceType: "Task", status: "requested", intent: "order" };
+  const ref = { reference: "Patient/p" };
+  validateResource({ ...task, focus: ref });
+  expect(() => validateResource({ ...task, focus: [{ valueReference: ref }] })).toThrow("single value");
+  const composition = {
+    resourceType: "Composition",
+    status: "final",
+    type: { text: "Minutes" },
+    date: "2026-01-01",
+  };
+  const authorship = { title: "Agenda", author: [{ display: "Secretary" }] };
+  validateResource({ ...composition, ...authorship, subject: ref });
+  expect(() => validateResource({ ...composition, ...authorship, subject: [ref] })).toThrow("single value");
+  expect(() => validateResource(composition)).toThrow("missing author");
+  expect(() => validateResource({ ...composition, author: authorship.author })).toThrow("missing title");
+  validateResource({ resourceType: "QuestionnaireResponse", status: "completed" });
+  const photo = (size: number | string) => ({
+    resourceType: "Practitioner",
+    photo: [{ contentType: "image/png", data: "AQ==", size }],
+  });
+  validateResource(photo(1));
+  expect(() => validateResource(photo("1"))).toThrow("expected unsignedInt");
+});

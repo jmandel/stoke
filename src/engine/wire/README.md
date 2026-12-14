@@ -10,17 +10,35 @@ Do not use structuredClone, ordinary JSON.parse/stringify, or array reordering o
 
 ## Validation scope
 
-The [generator](generate.ts) uses HL7's CC0-1.0 R4 base StructureDefinition snapshots for 146 concrete resource types, their backbones and datatypes. The projection stores primitive patterns and per-element shape codes. A leading `!` means required, `*` means repeating and `|` separates choice types. A local backbone path identifies its own child structure. The source digest covers the selected definitions in filename order.
+The [generator](generate.ts) uses HL7's CC0-1.0 R4 base StructureDefinition snapshots for 146 concrete resource types, their backbones and datatypes. The projection stores primitive patterns and per-element shape codes. A leading `!` means required, `*` means repeating and `|` separates choice types. A local backbone path identifies its own child structure. The source digest covers the base snapshots in filename order and the terminology definitions visited as their bindings are processed.
 
 The validator checks known fields, required elements, array shape, nested resources, mutually exclusive choices, primitive syntax, calendar dates, integer ranges, extension structure and aligned primitive values. It accepts ordinary R4 primitive extensions. It assumes JSON data and does not enforce payload byte limits. Limit the request size before decoding.
 
-This boundary omits application authorization, transaction semantics, reference integrity, profiles, value set binding, most FHIRPath invariants and modifier interpretation. XHTML needs a separate safety check. Base64 validation checks alphabet and framing only. Keep the qualified validator for conformance.
+The generator resolves 339 of the 352 required primitive `code` bindings from the package. It selects explicit concepts or walks complete local code systems, including nested concepts, to materialize 211 distinct value sets. This catches a workflow label such as `triaged` in `Task.status` while leaving `Task.businessStatus` available for local codes. The 13 paths in `r4.json` under `deferred` use external MIME types or currencies. Their syntax is checked but membership requires another validator. Other unsupported expansion forms stop generation.
+
+Selected invariants cover empty elements, mutually exclusive extension content, attachment data with a content type, and contained resource boundaries. Each Bundle entry or Parameters resource has its own set of contained IDs. Forward references within that set work. Duplicate IDs, unresolved local references, nested containment and contained version, timestamp or security metadata fail. A bare `#` points back to the containing resource only inside a contained resource. This follows the parent reference convention also made explicit in the later snapshot's `ref-1` expression.
+
+The application still owns authorization, transaction semantics, external references, profiles, complex terminology bindings, modifier interpretation and most FHIRPath invariants, including orphan detection for contained resources. XHTML needs a separate safety check. Base64 validation checks alphabet and framing only. Run a qualified validator for conformance.
+
+## Release boundary
+
+The engine reads R4. The [fixtures](index.test.ts) keep these choices visible when evaluating later releases. The comparison uses local base StructureDefinition snapshots from `hl7.fhir.r6.core#6.0.0-snapshot1` solely for design review.
+
+| Element | R4 contract | R6 snapshot 1 |
+| --- | --- | --- |
+| Task.focus | One optional Reference | Repeating backbone with a Reference or canonical value |
+| Composition.subject | One optional Reference | Repeating Reference |
+| Composition.author and title | Both required | Both optional |
+| QuestionnaireResponse.questionnaire | Optional | Required |
+| Attachment.size | Numeric unsignedInt | integer64 with a JSON string representation |
+
+A future release needs an explicit package and codec selection before parsing, plus matching reference and search projections. Keep original version bytes tied to the source release. Do not infer a release from the supplied fields or silently rewrite historical resources.
 
 From the repository root, check the projection against the local package cache and run fixtures.
 
 ```sh
 bun src/engine/wire/generate.ts --check
-bun test src/engine/wire
+bash scripts/engine-check.sh
 ```
 
 The generator accepts a package directory containing package.json. It defaults to `~/.fhir/packages/hl7.fhir.r4.core#4.0.1/package`. Omit `--check` to regenerate and review changes.

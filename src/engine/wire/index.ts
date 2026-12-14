@@ -8,7 +8,13 @@ const primitives = new Map(
 );
 // Avoid the ambiguous nested whitespace repetition in the package's base64 regex.
 primitives.set("base64Binary", /^[a-zA-Z0-9+/]+={0,2}$/);
-type Field = { name: string; type: string; group: string; repeat: boolean; primitive: boolean };
+// The base patterns use an XML whitespace class. JavaScript \s also includes
+// Unicode text such as non-breaking spaces found in imported wiki pages.
+primitives.set("string", /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f]+$/u);
+primitives.set("markdown", primitives.get("string")!);
+const expansions = new Map(Object.entries(r4.codes).map(([url, codes]) => [url, new Set<string>(codes)]));
+const bindings = new Map<string, string>(Object.entries(r4.bindings));
+type Field = { binding?: string; name: string; type: string; group: string; repeat: boolean; primitive: boolean };
 type Shape = { fields: Map<string, Field>; required: string[] };
 const shapes = new Map<string, Shape>();
 for (const [name, spec] of Object.entries(r4.shapes)) {
@@ -20,7 +26,9 @@ for (const [name, spec] of Object.entries(r4.shapes)) {
     for (const type of code.replace(/^!?\*?/, "").split("|")) {
       const key = group.replace("[x]", type[0].toUpperCase() + type.slice(1));
       if (fields.has(key)) throw Error("Duplicate R4 field " + name + "." + key);
-      fields.set(key, { name: key, type, group, repeat, primitive: primitives.has(type) });
+      const binding = bindings.get(name + "." + group);
+      if (binding && !expansions.has(binding)) throw Error("Missing R4 binding " + binding);
+      fields.set(key, { name: key, type, group, repeat, primitive: primitives.has(type), binding });
     }
   }
   shapes.set(name, { fields, required });
@@ -36,6 +44,7 @@ function primitive(type: string, obj: any, key: string, path: string) {
     if (type !== "decimal" && lexical && (Number(lexical) < -2147483648 || Number(lexical) > 2147483647))
       throw Error(path + " exceeds the R4 integer range");
   } else if (typeof v === "string") {
+    if (!v.isWellFormed()) throw Error(path + " invalid Unicode");
     lexical = v;
     if (type === "base64Binary") {
       lexical = v.replace(/\s/g, "");
@@ -51,7 +60,15 @@ function primitive(type: string, obj: any, key: string, path: string) {
   if (!lexical || !primitives.get(type)!.test(lexical)) throw Error(path + " expected " + type);
 }
 
-function check(obj: any, type: string, path: string, depth: number): void {
+type Fragments = { ids: Set<string>; inside: boolean };
+function check(
+  obj: any,
+  type: string,
+  path: string,
+  depth: number,
+  fragments?: Fragments,
+  hasValue = false
+): void {
   if (depth > maxDepth) throw Error("FHIR JSON nesting limit exceeded");
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw Error(path + " expected an object");
   const root = type === "Resource";
@@ -59,6 +76,24 @@ function check(obj: any, type: string, path: string, depth: number): void {
     if (!Object.hasOwn(obj, "resourceType") || !resources.has(obj.resourceType))
       throw Error(path + " unknown R4 resource type");
     type = obj.resourceType;
+    if (fragments?.inside) {
+      if (obj.contained) throw Error(path + " nested contained resources");
+      const m = obj.meta;
+      if (m?.versionId || m?._versionId || m?.lastUpdated || m?._lastUpdated || m?.security)
+        throw Error(path + " forbidden contained metadata");
+    } else {
+      // Bundle entries and Parameters resources each establish a fresh local
+      // reference scope. Gather ids first so forward references are legal.
+      const ids = new Set<string>();
+      if (Array.isArray(obj.contained)) {
+        for (const child of obj.contained) {
+          if (typeof child?.id !== "string") continue;
+          if (ids.has(child.id)) throw Error(path + " duplicate contained id");
+          ids.add(child.id);
+        }
+      }
+      fragments = { ids, inside: false };
+    }
   }
   const { fields, required } = shapes.get(type)!;
   const used = new Map<string, string>();
@@ -94,20 +129,40 @@ function check(obj: any, type: string, path: string, depth: number): void {
       const v = field.repeat ? value?.[i] : value;
       const m = field.repeat ? meta?.[i] : meta;
       if (v == null && m == null) throw Error(sub + " missing value and extension");
-      if (m != null) check(m, "Element", sub + " metadata", depth + 1);
+      if (m != null) check(m, "Element", sub + " metadata", depth + 1, fragments, v != null);
       if (v == null) continue;
-      if (field.primitive) primitive(field.type, field.repeat ? value : obj, field.repeat ? String(i) : name, sub);
-      else check(v, field.type, sub, depth + 1);
+      if (field.primitive) {
+        primitive(field.type, field.repeat ? value : obj, field.repeat ? String(i) : name, sub);
+        if (field.binding && !expansions.get(field.binding)!.has(v))
+          throw Error(sub + " outside required " + field.binding);
+      } else {
+        const scope =
+          field.type !== "Resource"
+            ? fragments
+            : name === "contained"
+            ? { ids: fragments!.ids, inside: true }
+            : undefined;
+        check(v, field.type, sub, depth + 1, scope);
+      }
     }
   }
-  if (!root && !used.size) throw Error(path + " empty element");
+  if (!root && (!used.size || (!hasValue && used.size === 1 && used.has("id"))))
+    throw Error(path + " empty element");
+  if (
+    type === "Reference" &&
+    obj.reference?.startsWith("#") &&
+    !(obj.reference === "#" ? fragments?.inside : fragments?.ids.has(obj.reference.slice(1)))
+  )
+    throw Error(path + " unresolved local reference");
+  if (type === "Attachment" && used.has("data") && !used.has("contentType"))
+    throw Error(path + " attachment data requires contentType");
   for (const k of required) if (!used.has(k)) throw Error(path + " missing " + k);
   if (type === "Extension" && used.has("extension") === used.has("value[x]"))
     throw Error(path + " expected either nested extensions or a value");
 }
 
-// R4 wire structure only. Profiles, bindings, invariants, ownership, modifier
-// semantics and reference integrity must be checked by the caller.
+// Base R4 structure, local required code bindings and selected invariants.
+// The application still owns profiles, modifiers, policy and graph integrity.
 export function validateResource(resource: any): void {
   check(resource, "Resource", typeof resource?.resourceType === "string" ? resource.resourceType : "Resource", 0);
 }

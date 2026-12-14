@@ -10,12 +10,63 @@ export function generate(dir = join(homedir(), ".fhir/packages", pkg, "package")
   const manifest = read("package.json");
   if (manifest.name + "#" + manifest.version !== pkg) throw Error("Expected " + pkg);
   const hash = createHash("sha256");
+  const codes: Record<string, string[]> = {};
+  const bindings: Record<string, string> = {};
+  const deferred: Record<string, string> = {};
+  const valueSets = new Map<string, any>();
+  const systems = new Map<string, any>();
+  const files = readdirSync(dir).sort();
+  for (const filename of files.filter((f) => /^(ValueSet|CodeSystem)-.*\.json$/.test(f))) {
+    const r = read(filename);
+    const map = r.resourceType === "CodeSystem" ? systems : valueSets;
+    if (map.has(r.url)) throw Error("Duplicate terminology URL " + r.url);
+    map.set(r.url, r);
+  }
+  function bind(path: string, url: string) {
+    // A terminology service is needed for these externally maintained systems.
+    if (["mimetypes", "currencies"].some((id) => url === "http://hl7.org/fhir/ValueSet/" + id + "|4.0.1")) {
+      deferred[path] = url;
+      return;
+    }
+    bindings[path] = url;
+    if (codes[url]) return;
+    const [canonical, version] = url.split("|");
+    const vs = valueSets.get(canonical);
+    if (!vs || vs.version !== version || !vs.compose?.include?.length || vs.compose.exclude?.length)
+      throw Error("Unsupported required code binding " + url);
+    hash.update(JSON.stringify(vs)).update("\n");
+    const selected = new Set<string>();
+    function collect(concepts: any[]) {
+      for (const c of concepts) {
+        if (typeof c.code !== "string") throw Error("Missing concept code in " + url);
+        selected.add(c.code);
+        if (c.concept) collect(c.concept);
+      }
+    }
+    for (const include of vs.compose.include) {
+      if (include.filter || include.valueSet) throw Error("Unsupported expansion " + url);
+      if (include.concept?.length) {
+        collect(include.concept);
+        continue;
+      }
+      const cs = systems.get(include.system);
+      if (
+        !cs ||
+        cs.content !== "complete" ||
+        !cs.caseSensitive ||
+        !cs.concept?.length ||
+        (include.version && include.version !== cs.version)
+      )
+        throw Error("Incomplete local code system for " + url);
+      hash.update(JSON.stringify(cs)).update("\n");
+      collect(cs.concept);
+    }
+    codes[url] = [...selected].sort();
+  }
   const primitives: Record<string, string> = {};
   const resources: string[] = [];
   const shapes: Record<string, Record<string, string>> = {};
-  for (const file of readdirSync(dir)
-    .filter((f) => /^StructureDefinition-.*\.json$/.test(f))
-    .sort()) {
+  for (const file of files.filter((f) => /^StructureDefinition-.*\.json$/.test(f))) {
     const sd = read(file);
     if (sd.derivation === "constraint" || !["resource", "complex-type", "primitive-type"].includes(sd.kind))
       continue;
@@ -52,6 +103,8 @@ export function generate(dir = join(homedir(), ".fhir/packages", pkg, "package")
               t.extension?.find((x: any) => x.url.endsWith("/structuredefinition-fhir-type"))?.valueUrl ?? t.code
           );
       if (e.base?.path === "Resource.id") types[0] = "id";
+      if (types.length === 1 && types[0] === "code" && e.binding?.strength === "required")
+        bind(e.path, e.binding.valueSet);
       fields[name] = (e.min ? "!" : "") + (e.max === "*" ? "*" : "") + types.join("|");
     }
   }
@@ -59,10 +112,18 @@ export function generate(dir = join(homedir(), ".fhir/packages", pkg, "package")
     for (const value of Object.values(shape))
       for (const type of value.replace(/^!?\*?/, "").split("|"))
         if (!Object.hasOwn(shapes, type) && !Object.hasOwn(primitives, type)) throw Error("Unknown type " + type);
-  const header = JSON.stringify({ package: pkg, sourceHash: hash.digest("hex"), primitives, resources }, null, 2);
+  const header = JSON.stringify(
+    { package: pkg, sourceHash: hash.digest("hex"), primitives, resources, bindings, deferred },
+    null,
+    2
+  );
   return (
     header.slice(0, -2) +
-    ',\n  "shapes": {\n    ' +
+    ',\n  "codes": {\n    ' +
+    Object.entries(codes)
+      .map(([name, values]) => JSON.stringify(name) + ": " + JSON.stringify(values))
+      .join(",\n    ") +
+    '\n  },\n  "shapes": {\n    ' +
     Object.entries(shapes)
       .map(([name, fields]) => JSON.stringify(name) + ": " + JSON.stringify(fields))
       .join(",\n    ") +
