@@ -15,9 +15,9 @@ cleanup() {
 trap cleanup EXIT
 opts=(--network "$name" --cpus=1)
 case "${1-}" in
-  explain) databases=(engine-db) ;;
-  "") databases=(engine-db hapi-db) ;;
-  *) echo "Usage: bash $0 [explain]" >&2; exit 1 ;;
+  explain|text-plan) databases=(engine-db) ;;
+  ""|text) databases=(engine-db hapi-db) ;;
+  *) echo "Usage: bash $0 [explain|text|text-plan]" >&2; exit 1 ;;
 esac
 for db in "${databases[@]}"; do
   docker run -d --name "$name-$db" "${opts[@]}" --network-alias "$db" -e POSTGRES_PASSWORD \
@@ -29,17 +29,26 @@ for db in "${databases[@]}"; do
   done
 done
 docker exec "$name-engine-db" psql -U postgres -v ON_ERROR_STOP=1 -c 'create role engine_reader nologin'
+export ENGINE_BENCH_MODE="${1:-standard}"
 driver() {
   docker run "${opts[@]}" -v "$PWD/src:/work/src:ro" -v "$PWD/node_modules:/work/node_modules:ro" \
-    -v "$PWD/scripts/engine-diff:/work/scripts/engine-diff:ro" -w /work -e POSTGRES_PASSWORD \
+    -v "$PWD/scripts/engine-diff:/work/scripts/engine-diff:ro" -w /work -e POSTGRES_PASSWORD -e ENGINE_BENCH_MODE \
     "${@:2}" --entrypoint bun "$bun" --no-env-file scripts/engine-diff/bench.ts "$1"
 }
-if [[ ${1-} == explain ]]; then
+if [[ ${1-} == explain || ${1-} == text-plan ]]; then
   driver explain --rm --name "$name-runner"
   exit
 fi
+search=()
+if [[ $ENGINE_BENCH_MODE == text ]]; then
+  # Mirror the actual Lucene flags in the deployment, undo Compose dollar escaping.
+  while read -r k v; do
+    search+=(-e "${k%:}=$v")
+  done < <(grep -E '^ +((spring.jpa.properties.hibernate.search|hapi.fhir.(search_index_full_text_enabled|advanced_lucene_indexing|store_resource_in_lucene_index_enabled)))' deploy/docker-compose.yml | sed 's/[$][$]/$/g; s/"//g')
+  (( ${#search[@]} >= 18 ))
+fi
 echo "Starting $image"
-docker run -d --name "$name-hapi" "${opts[@]}" --network-alias hapi \
+docker run -d --name "$name-hapi" "${opts[@]}" --network-alias hapi "${search[@]}" \
   -e JAVA_TOOL_OPTIONS="-Xmx768m -XX:ActiveProcessorCount=2" \
   -e spring.datasource.url="jdbc:postgresql://hapi-db:5432/postgres" -e spring.datasource.username=postgres \
   -e spring.datasource.password="$POSTGRES_PASSWORD" -e spring.datasource.driverClassName=org.postgresql.Driver \

@@ -48,7 +48,7 @@ const tasks = Array.from({ length: 2000 }, (_, i) => ({
 const key = (r: any) => r.resourceType + "/" + r.id;
 async function load(explain = false) {
   const conn = db();
-  const resources = [...people, page, ...tasks];
+  const resources = process.env.ENGINE_BENCH_MODE?.startsWith("text") ? (await import("./text")).corpus : [...people, page, ...tasks];
   await initialize(conn);
   await seed(
     conn,
@@ -73,6 +73,11 @@ async function load(explain = false) {
     assert.equal(data.entry.length, entry.length);
     assert(data.entry.every((e: any) => e.response.status.startsWith("2")));
   }
+  if(process.env.ENGINE_BENCH_MODE==="text"){
+    for(let i=0;i<resources.length;i+=100)await put(resources.slice(i,i+100));
+    console.log("Seeded", resources.length, "resources in each database");
+    return;
+  }
   await put(people);
   await put([page]);
   for (let i = 0; i < tasks.length; i += 100) await put(tasks.slice(i, i + 100));
@@ -95,7 +100,8 @@ switch (process.argv[2]) {
     break;
   }
   case "compare":
-    await compare();
+    if(process.env.ENGINE_BENCH_MODE==="text")await (await import("./text")).compareText(hapi,stoke);
+    else await compare();
     break;
   default:
     throw Error("Unknown operation");
@@ -178,7 +184,7 @@ async function compare() {
 }
 async function explainSearch(conn: SQL) {
   await conn`analyze`;
-  const filters = ["", "status=requested", "owner:Practitioner.family=Vale"];
+  const filters = process.env.ENGINE_BENCH_MODE === "text-plan" ? ["_text=minutes","_text=review"] : ["", "status=requested", "owner:Practitioner.family=Vale"];
   await conn.begin(async (tx) => {
     await tx`set transaction isolation level repeatable read read only`;
     await tx`set local role engine_reader`;

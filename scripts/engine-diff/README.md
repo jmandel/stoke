@@ -71,3 +71,19 @@ On 2026-12-14, driver `01da6ee` passed all 492 checks using the sort and schema 
 | Owner family Vale, 667, one owner included | 38.89 | 40.60 | 23.34 | 42.38 | 52.54 | 49.21 |
 
 Stoke's median filtered request fell from 127.88 ms to 16.67 ms. HAPI retained lower medians for both searches with includes. Both sets of measurements use milliseconds and the same HTTP checks.
+
+## Free-text retrieval
+
+Run `bash scripts/engine-diff/bench.sh text`. This enables local Lucene with the analysis configuration from the deployment Compose file. Each endpoint gets the same 2,000 Task narratives and four Communication payloads. The [fixture](text.ts) lists expected IDs independently of both analyzers. For example, a user looking for a tracker reference should find both the hyphenated key and the same number separated from the prefix by a space. Word variants and accented names are intentional recall tests. These are product preferences, not FHIR conformance rules.
+
+The driver alternates the two HTTP endpoints. Each JSON line includes first request time, warm median, warm p95 and maximum warm time in milliseconds over 20 repeats. It checks stable results and complete retrieval for the twelve small searches. The final two searches return eight candidates ordered by authored date, with exact totals. A first request for a query can benefit from earlier requests. The servers restart after loading and reuse warmed database caches.
+
+Compare the missing and extra IDs as well as timings. Different hit counts imply different hydration costs. The driver does not evaluate the application's title-first candidate selection, session history or final ranking. It uses synthetic data and has no network hop to a remote user.
+
+### December 14 baseline
+
+[Raw results](text.baseline.jsonl) cover 588 requests. HAPI 9.0.0-1 with Lucene matched 18 of 20 expected query/document pairs with one extra. Stoke matched 16 with no extras. HAPI returned the exact intended set on 10 of 12 queries and Stoke on 8. The median of the twelve warm medians was 11.6 ms for HAPI and 21.0 ms for Stoke. This gives each distinct query equal weight. The host was also running the endurance rehearsal.
+
+HAPI found the plural, accented and inflected variants in the fixture, along with a QuestionnaireResponse for Questionnaire. Stoke missed those variants. HAPI missed both references for FHIR-1234, while Stoke found the hyphenated version. These are body mentions. Direct navigation by issue key uses a different path.
+
+For the two broad Task queries both servers counted 405 and 1,983 hits. With descending authored date requested, Stoke returned the eight newest matches for both. HAPI returned different orders in this configuration. Compare the IDs in the raw results before treating these searches as interchangeable. Use `bash scripts/engine-diff/bench.sh text-plan` to inspect the PostgreSQL reader plan.
