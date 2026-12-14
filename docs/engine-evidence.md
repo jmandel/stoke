@@ -4,7 +4,7 @@
 
 ## Evidence against the [plan](stoke-engine.md)
 
-Local evidence from 2026-12-14 uses synthetic resources. At `b7b914f` the [engine suite](../src/engine/README.md) passed 197 tests and the workspace rehearsal passed in Chromium. These are separate from the longer timing runs.
+Local evidence from 2026-12-14 uses synthetic resources. At `dd2c87e` the [engine suite](../src/engine/README.md) passed 199 tests and the workspace rehearsal passed in Chromium. These are separate from the longer timing runs.
 
 | Gate | What ran | What it establishes |
 | --- | --- | --- |
@@ -13,6 +13,16 @@ Local evidence from 2026-12-14 uses synthetic resources. At `b7b914f` the [engin
 | Everyday work | [Browser driver](../scripts/engine-browser.cjs), [workbench](../scripts/engine-workbench.cjs), [analytics](../src/engine/analytics/) | Two editors publish 20 quarters of shared minutes. Both remain attributed. The mobile reader shows all quarters. The workbench verifies 29 ordered issues, paging, a bookmark, filters and counts. The suite builds a public Parquet catalog. |
 | Operations | [Scale run](../scripts/engine-scale.md), [operator recovery](../src/engine/recovery/README.md), [file tests](../src/engine/blobs/index.test.ts) | Rebuilt 1,091,716 terms with eight concurrent changes. Dropped the source and recovered 102,187 versions in 130 seconds. Independent term audit passed. Separate small fixtures exercise queues, deleted versions, checksums, interrupted copy and abandoned upload cleanup. |
 | Adoption | [Roles](../src/engine/roles/README.md), [HAPI workload](../scripts/engine-wgm-hapi/README.md) and the [storage comparison](storage-decision.md) | These describe the trust boundary and baseline. A full rehearsal still needs final replica and durable checkpoint verification. |
+
+## Concurrent work
+
+The initial 90-minute workload at `d0b52d5` failed near minute 59. One draft save exhausted PostgreSQL serialization retries and returned HTTP 500. All 3,836,614 expected peer updates arrived, with 9 ms p95 latency. The 7,112 successful checkpoints took 96 ms at p95. All 20 rooms stopped early, so the run established neither schedule completion nor final durable state.
+
+The [contention test](../src/engine/contention.test.ts) synchronizes 20 distinct minutes updates with revision-specific Provenance. The first reproduction failed 13 writes in one wave. A queue in one process failed under two pools. At `dd2c87e` the engine takes a compatible table lock on an empty admission table before the first query in each serializable transaction. Retried commands request a self-exclusive lock that conflicts with ordinary writers across pools. It leaves readers alone. Under sustained conflicts this can trade write latency for successful completion. The two-pool test committed 2,000 saves across 100 synchronized waves in 19.6 seconds and verified every Provenance target. A separate [browser check](../scripts/engine-access-browser.cjs) sees a delegated decision on an open phone-width page and verifies that revoking committee membership clears the issue.
+
+The [disk run](../scripts/engine-scale.disk.json) at `8547a3d` loaded 102,179 heads in 97 seconds. Rebuilding took 122 seconds, including eight changes during staging and a 184 ms final publication transaction. After dropping the source, restoring 102,187 versions took 132 seconds. Independent index reconciliation took 20 seconds. The synthetic fixture and host page cache limit extrapolation to a deployed workload.
+
+During the public analytics scan, the extractor emitted 51,764 Tasks and 44,235 Compositions. The concurrent reader checked 72 pairs of requests over 6.95 seconds. Median point reads rose from 1.1 ms to 4 ms and median filtered searches rose from 78.8 ms to 90.6 ms. During extraction p95 was 7.5 ms and 106.5 ms respectively. This covers the source scan only. Parquet encoding and publication are separate costs.
 
 ## Long searches
 
@@ -39,7 +49,7 @@ In one Chromium run at 1366 and 390 CSS pixels, eight workbench clicks took 24â€
 
 ## Adoption and rollback
 
-No production code has been retired. At `b7b914f`, tracked TypeScript and SQL under `src/engine` account for 6,171 lines outside tests and 4,249 test lines. This includes fixtures and generators and excludes the scripts and generated JSON. The new maintenance responsibilities include R4 metadata, index migrations, authorization, delivery leases, file integrity and recovery. Count savings only after removing competing implementations of union search, facets and history paging.
+No production code has been retired. At `dd2c87e`, tracked TypeScript and SQL under `src/engine` account for 6,293 lines outside tests and 4,420 test lines. This includes fixtures and generators and excludes the scripts and generated JSON. The new maintenance responsibilities include R4 metadata, index migrations, authorization, delivery leases, file integrity and recovery. Count savings only after removing competing implementations of union search, facets and history paging.
 
 Keep the isolated database disposable. To abandon the trial, stop the rehearsal process and discard its generated database and object directory. HAPI keeps serving the workspace. There is no live dual write. A future switch needs a rehearsed write freeze, verified final copy and a tested route back for every new write before reopening. Redirecting traffic alone after accepting new writes would lose work.
 

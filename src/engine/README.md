@@ -10,6 +10,7 @@ Choose the smallest check that exercises the change. Run these from the reposito
 | --- | --- |
 | Selected integration tests | `bash scripts/engine-check.sh --focus src/engine/query.test.ts src/engine/service/index.test.ts` |
 | Engine suite | `bash scripts/engine-check.sh` |
+| 100 waves of 20 saves across two pools | `ENGINE_BURSTS=100 bash scripts/engine-check.sh --focus src/engine/contention.test.ts` |
 | Suite with a large history traversal and microbenchmarks | `bash scripts/engine-check.sh --bench` |
 | 72 seconds of concurrent work in 20 rooms | `bash scripts/engine-check.sh --workspace --wgm community` |
 | 90-minute endurance run on a fixed build | `bash scripts/engine-check.sh --workspace --wgm quarter` |
