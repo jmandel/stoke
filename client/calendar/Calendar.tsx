@@ -44,6 +44,7 @@ import {
   zoneName,
 } from "./date";
 import { copyText, MultiSelect, Panel, Subscriptions } from "./Controls";
+import { inviteLabel } from "./lists";
 import { Manage, repeats } from "./Manage";
 
 const today = () => iso(new Date());
@@ -173,15 +174,7 @@ function Details({
         <h2>{callTitle(c)}</h2>
         <div>Host · {spaceAvailable ? <Link to={"/s/" + c.space}>{c.ownerName}</Link> : c.ownerName}</div>
         {!!c.invites?.length && (
-          <div>
-            Invited ·{" "}
-            {c.invites
-              .map((i) => {
-                const group = guests.find((o) => o.id === i.owner);
-                return group && group.name !== i.list ? i.list + " (" + group.name + ")" : i.list;
-              })
-              .join(", ")}
-          </div>
+          <div>Invited · {c.invites.map((i) => inviteLabel(i, owners)).join(", ")}</div>
         )}
       </div>
       {c.reason && c.cancelled && <p className="cal-warning">{c.reason}</p>}

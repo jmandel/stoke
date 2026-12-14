@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import type { Call, Change, ChangeResult, Owner, Rule } from "../../src/calendar/types";
 import { request } from "../api";
-import { inviteOptions } from "./lists";
+import { inviteKey, inviteLabel, inviteOptions } from "./lists";
 import { Panel } from "./Controls";
 import { add, at, clock, eastWall, localDay, nameOf, utcFromWall, zoneName } from "./date";
 
@@ -148,7 +148,7 @@ export function Manage({
               <p className="muted">
                 {host?.name} · {zoneName}
               </p>
-              {!!invites.length && <p>Invited · {invites.map((i) => i.list).join(", ")}</p>}
+              {!!invites.length && <p>Invited · {invites.map((i) => inviteLabel(i, owners)).join(", ")}</p>}
               {preview.warnings.map((w, i) => (
                 <p key={i} className="cal-warning">
                   {w}
@@ -380,43 +380,39 @@ export function Manage({
                   </label>
                   {!!available.length && (
                     <label>
-                      Invite another list
+                      Also show in
                       <select
                         value=""
                         onChange={(e) => {
-                          const item = available.find((row) => row.list === e.target.value);
+                          const item = available.find((row) => inviteKey(row) === e.target.value);
                           if (item) set({ invites: [...invites, item] });
                         }}
                       >
-                        <option value="">Select a mailing list (optional)</option>
+                        <option value="">Choose another group (optional)</option>
                         {available
-                          .filter((row) => !invites.some((i) => i.list === row.list))
-                          .map((row) => {
-                            const owner = owners.find((o) => o.id === row.owner);
-                            return (
-                              <option key={row.list} value={row.list}>
-                                {row.list}
-                                {owner && owner.name !== row.list ? " · " + owner.name : ""}
-                              </option>
-                            );
-                          })}
+                          .filter((row) => !invites.some((i) => inviteKey(i) === inviteKey(row)))
+                          .map((row) => (
+                            <option key={inviteKey(row)} value={inviteKey(row)}>
+                              {inviteLabel(row, owners)}
+                            </option>
+                          ))}
                       </select>
                     </label>
                   )}
                   {invites.map((i) => (
-                    <div key={i.owner + i.list} className="cal-preview">
-                      <span>{i.list}</span>
+                    <div key={inviteKey(i)} className="cal-preview">
+                      <span>{inviteLabel(i, owners)}</span>
                       <button
                         type="button"
                         className="cal-text"
-                        aria-label={"Remove " + i.list}
+                        aria-label={"Remove " + inviteLabel(i, owners)}
                         onClick={() => set({ invites: invites.filter((x) => x !== i) })}
                       >
                         Remove
                       </button>
                     </div>
                   ))}
-                  {!!available.length && (
+                  {!!invites.length && (
                     <small>
                       Invited groups see the call on their calendars if they have access. Stoke sends no
                       email.

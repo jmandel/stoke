@@ -1,16 +1,15 @@
 import { expect, test } from "bun:test";
-import { inviteOptions } from "./lists";
+import { inviteOptions, inviteKey, inviteLabel } from "./lists";
 import { reasons } from "./date";
-test("Only mailing lists that identify one other calendar can be invited", () => {
-  expect(
-    inviteOptions(
-      [
-        { id: "a", name: "A", lists: ["Host", "Shared"] },
-        { id: "b", name: "B", lists: ["shared ", "Beta", "Beta"] },
-      ],
-      "a"
-    )
-  ).toEqual([{ owner: "b", list: "Beta" }]);
+test("Repeated list labels stay distinct by group", () => {
+  const groups = [
+    { id: "a", name: "A", lists: ["Shared"] },
+    { id: "b", name: "B", lists: ["Shared", "Beta", "Beta"] },
+    { id: "c", name: "C", lists: ["Shared"] },
+  ];
+  const choices = inviteOptions(groups, "a");
+  expect(choices.map((i) => inviteLabel(i, groups))).toEqual(["B · Shared", "B · Beta", "C"]);
+  expect(new Set(choices.map(inviteKey)).size).toBe(3);
 });
 test("A call added through an invited calendar explains its origin", () => {
   expect(
