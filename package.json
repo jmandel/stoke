@@ -2,6 +2,12 @@
   "name": "stoke",
   "type": "module",
   "private": true,
+  "imports": {
+    "#sdc-compiler": {
+      "browser": "./src/forms/compiler.browser.ts",
+      "default": "./src/forms/compiler.ts"
+    }
+  },
   "scripts": {
     "start": "bun server.ts",
     "check:docs": "bun test scripts/documentation.test.ts src/agent",

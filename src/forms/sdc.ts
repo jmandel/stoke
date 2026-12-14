@@ -10,8 +10,7 @@
 // Expressions see %resource (the response as filled so far), %questionnaire, the launch context
 // names and the variables. Language text/fhirpath only; anything else is ignored with a note.
 
-import fhirpath from "fhirpath";
-import r4 from "fhirpath/fhir-context/r4";
+import { compileExpression } from "#sdc-compiler";
 
 const SDC_BASE = "http://hl7.org/fhir/uv/sdc/StructureDefinition";
 export const SDC = {
@@ -48,7 +47,7 @@ const compiled = new Map<string, any>();
 function compile(expression: string) {
   let f = compiled.get(expression);
   if (!f) {
-    try { f = fhirpath.compile(expression, r4 as any); } catch (e) { throw new ExprError(`Cannot read FHIRPath "${expression}": ${(e as Error).message}`, expression); }
+    try { f = compileExpression(expression); } catch (e) { throw new ExprError(`Cannot read FHIRPath "${expression}": ${(e as Error).message}`, expression); }
     if (compiled.size > 2000) compiled.clear();
     compiled.set(expression, f);
   }

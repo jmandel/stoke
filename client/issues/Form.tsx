@@ -1,3 +1,5 @@
+import { prepareCompiler } from "#sdc-compiler";
+import { lazy, Suspense } from "react";
 import {useFeedbackOptions} from "./feedback";
 import { MotionEvidence } from "./MotionEvidence";
 import { taskToIssue } from "../../src/model";
@@ -99,7 +101,19 @@ export interface FormProps {
   onCancel?: () => void;
 }
 
-export function Form({
+const ReadyForm = lazy(async () => {
+  try {
+    await prepareCompiler();
+    return {default: LoadedForm};
+  } catch {
+    return {default: () => <p role="alert">Could not load the form. Check your connection and reload this page.</p>};
+  }
+});
+export function Form(props: FormProps) {
+  return <Suspense fallback={<p role="status">Loading form…</p>}><ReadyForm {...props}/></Suspense>;
+}
+
+function LoadedForm({
   questionnaire: q,
   response,
   previousResponse,
