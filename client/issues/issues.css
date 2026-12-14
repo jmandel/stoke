@@ -546,3 +546,9 @@
  .iq-picked{position:sticky;bottom:0;z-index:2;padding-block:5px}
  .iq-center:has(.iq-picked){scroll-padding-bottom:100px}
 }
+
+.iq-revision { border-block: 1px solid currentColor; padding-block: 12px; overflow-wrap:anywhere }
+.iq-revision h3 { font-size: 1rem; margin: 0; scroll-margin-block: 64px }
+.iq-revision table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-block: 12px; font-size: 13px }
+.iq-revision th,.iq-revision td { text-align: left; vertical-align: top; padding: 6px; white-space: pre-wrap; border-bottom: 1px solid color-mix(in srgb,currentColor 20%,transparent) }
+.iq-revision th:first-child { width: 25% }

@@ -95,6 +95,7 @@ export interface FormProps {
   externalType?: boolean;
   feedback?: PrefillValues;
   context?: LaunchContext;
+  review?: (resume: (context: LaunchContext) => void) => React.ReactNode;
   submitLabel?: string;
   onDraft?: (qr: QuestionnaireResponse) => Promise<void>;
   onSubmit: (qr: QuestionnaireResponse) => Promise<void>;
@@ -120,6 +121,7 @@ function LoadedForm({
   externalType,
   feedback,
   context = {},
+  review,
   submitLabel = "Submit",
   onSubmit,
   onDraft,
@@ -409,7 +411,7 @@ function LoadedForm({
   }
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (busy || review) return;
     check(true);
     if (validateState(q, state, env).length) return;
     wait(true);
@@ -432,7 +434,11 @@ function LoadedForm({
   return (
     <form className="iq-form" onSubmit={submit}>
       {q.description && <Markdown text={q.description} />}
-      <fieldset disabled={busy}>{renderQuestions(q.item)}</fieldset>
+      {review?.((next) => {
+        setState(applyCalculated(q, state, next));
+        check(false);
+      })}
+      <fieldset disabled={busy || !!review}>{renderQuestions(q.item)}</fieldset>
       {!!errors.length && <p role="alert">Check {errors.map((e) => e.label).join(", ")}</p>}
       {error && <p role="alert">{error}</p>}
       <footer className="iq-actions">
@@ -468,7 +474,7 @@ function LoadedForm({
             Cancel
           </button>
         )}
-        <button className="button primary" disabled={busy}>
+        <button className="button primary" disabled={busy || !!review}>
           {busy ? "Saving…" : submitLabel}
         </button>
       </footer>

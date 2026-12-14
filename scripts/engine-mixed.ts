@@ -206,6 +206,21 @@ export function mixedFixture(seed: any[]) {
       const discover = async (as?: Record<string, string>) =>
         (await get("metadata", as)).json();
       assert.deepEqual(await discover(), await discover(agent));
+      const priorReceipts = process.argv.includes("--browser") ? 2 : 0;
+      assert.equal((await db`select 1 from receipt`).length, priorReceipts);
+      if (priorReceipts) {
+        const key = "Task/work-fhir-2";
+        const rows = await db`select key,version,body from revision
+          where key=${key} or key like 'QuestionnaireResponse/%' or key like 'Provenance/%'`;
+        const records = (type:string) => rows.filter((r:any) => r.key.startsWith(type+"/")).map((r:any)=>JSON.parse(r.body));
+        const proofs = records("Provenance").filter((p:any)=>p.target.some((t:any)=>t.reference.startsWith(key+"/_history/")));
+        assert.equal(records("Task").length,3);
+        assert.equal(records("QuestionnaireResponse").filter((q:any)=>q.subject?.reference===key).length,2);
+        assert.deepEqual(proofs.map((p:any)=>[p.target[0].reference,p.agent[0].who.reference]).sort(),[
+          [key+"/_history/2","Practitioner/sam"],[key+"/_history/3","Practitioner/drew"]
+        ]);
+        assert.equal((await db`select 1 from outbox where key=${key}`).length,2);
+      }
       const submit = await prepareVote(base, task, agent);
       assert.equal((await submit(true, drew)).status, 200);
       const preview = await submit(true);
@@ -215,7 +230,7 @@ export function mixedFixture(seed: any[]) {
         "OperationOutcome"
       );
       assert.equal((await get(task, drew)).headers.get("etag"), 'W/"1"');
-      assert.equal((await db`select 1 from receipt`).length, 0);
+      assert.equal((await db`select 1 from receipt`).length, priorReceipts);
       assert.equal(
         (await db`select 1 from outbox where key=${task}`).length,
         0

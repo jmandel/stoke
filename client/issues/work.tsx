@@ -67,6 +67,7 @@ import { IssueComments, useIssueComments } from "./IssueComments";
 import { Markdown } from "../Markdown";
 import { Ballot } from "../process/Panels";
 import { Attachments } from "../Attachments";
+import { RevisionReview } from "./RevisionReview";
 import { Form, PriorNote } from "./Form";
 import { viewPath, field, user } from "./query";
 import { State, IssueRows } from "./Issues";
@@ -86,15 +87,15 @@ function params(parts: any[]) {
   return { resourceType: "Parameters", parameter: parts };
 }
 const qrParam = (resource: QuestionnaireResponse) => ({ name: "questionnaireResponse", resource });
-async function transition(i: Issue, move: Transition, qr: QuestionnaireResponse, preview = false) {
-  return write("POST", "Task/" + i.id + (preview ? "/$validate-transition" : "/$transition"), params([{ name: "transition", valueCode: move.code }, qrParam(qr)]), guard(i));
+async function transition(i: Issue, move: Transition, qr: QuestionnaireResponse, preview = false, key = crypto.randomUUID()) {
+  return write("POST", "Task/" + i.id + (preview ? "/$validate-transition" : "/$transition"), params([{ name: "transition", valueCode: move.code }, qrParam(qr)]), { ...guard(i), "Idempotency-Key": key });
 }
 
 function isProposal(t: Tracker, m: Transition) {
   return ["FHIR","CDA"].includes(t.key) && /^propose(?:-|$)/.test(m.code);
 }
 function WorkflowForm({
-  issue,
+  issue: opened,
   move,
   tracker,
   space,
@@ -119,6 +120,12 @@ function WorkflowForm({
   stage?: (qr: QuestionnaireResponse) => void;
 }) {
   const me = useWorkspace((s) => s.me);
+  const [accepted, accept] = useState<Issue>();
+  const [conflict, compare] = useState<Issue>();
+  const issue = accepted ?? opened;
+  // Keep the authored instant and key together across an ambiguous retry.
+  // A changed answer or a reviewed Task version is a different operation.
+  const attempt = useRef<{ signature: string; key: ReturnType<typeof crypto.randomUUID>; response: QuestionnaireResponse } | null>(null);
   const [requestId] = useState(() => crypto.randomUUID());
   const path =
     issue && move
@@ -178,6 +185,18 @@ function WorkflowForm({
       )}
       <Form
         key={path}
+        review={issue && conflict && move ? resume => (
+          <RevisionReview prior={issue} current={conflict} tracker={tracker}
+            blocked={conflict.space !== issue.space || !transitionsFrom(tracker, conflict.status, conflict.type).some(t=>t.code===move.code)
+              ? "This action is no longer available. Check the latest issue before continuing."
+              : restriction(move, space, me, tracker.key, conflict) || undefined}
+            accept={() => {
+              resume({ issue: conflict.raw, user: value.person, space: space.raw });
+              accept(conflict);
+              compare(undefined);
+            }}
+          />
+        ) : undefined}
         questionnaire={value.q}
         externalType={!!creation}
         feedback={!issue && !move && tracker.key==="FHIR" ? feedbackPrefill(launch) : undefined}
@@ -248,10 +267,27 @@ function WorkflowForm({
               throw Error("Choose a PSS project scope statement as the parent.");
           }
           if (me !== useWorkspace.getState().me) throw Error("Account changed. Reopen the form.");
-          const task =
-            issue && move
-              ? await transition(issue, move, qr)
-              : await write(
+          if (issue && move) {
+            try {
+              const signature = JSON.stringify([me, issue.id, issue.versionId, move.code, { ...qr, authored: undefined }]);
+              if (attempt.current?.signature !== signature)
+                attempt.current = { signature, key: crypto.randomUUID(), response: structuredClone(qr) };
+              const task = await transition(issue, move, attempt.current.response, false, attempt.current.key);
+              if (task?.resourceType !== "Task" || task.id !== issue.id)
+                throw Error("Could not confirm the save. Retry with the same answers or check the issue history.");
+              done(taskToIssue(task));
+            } catch (e) {
+              if (e instanceof TypeError && /fetch|network/i.test(e.message))
+                throw Error("Could not confirm the save. Retry with the same answers or check the issue history.");
+              if (!(e instanceof ApiError) || e.status !== 412) throw e;
+              const current = taskToIssue(await read("Task/" + issue.id));
+              if (current.id !== issue.id || current.key !== issue.key || current.tracker !== issue.tracker ||
+                  !current.versionId || current.versionId === issue.versionId || me !== useWorkspace.getState().me) throw e;
+              compare(current);
+            }
+            return;
+          }
+          const task = await write(
                   "POST",
                   "Task/$create",
                   params([
