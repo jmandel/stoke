@@ -196,8 +196,6 @@ For each fast path, require the slow equivalent, a repeatable benchmark, a resou
 | 4. Operational proof | Repeatable offline import, export, restore, reindex and failure recovery. Compare identical workloads against HAPI | Reconcile versions, tombstones, bytes and search results. Run cold and warm benchmarks and the 90-minute rehearsal. Quantify application code retired and remaining maintenance cost |
 | 5. Decision | Recommend keeping HAPI, continuing the engine or adopting it. Document rollback and outstanding risks | Human review before any change of authority. Once behavior is stable, reuse the fixtures and performance profiles to scope the Rust port |
 
-### First checkpoint
+### Current checkpoint
 
-Start with the [partition experiment](hapi-partition-spike.md). Check in portable synthetic FHIR fixtures with a public and two restricted trackers, two spaces, shared people, linked children and expected results by identity. Resolve scopes in trusted test code independently of client query parameters. Keep a PostgreSQL projection and a simple evaluator over prefiltered resources. Compare both with the expected results. Exercise the engine through the embedded API and one HTTP search path. Provide a command that creates and tears down the test database, plus a minimal example showing how to inspect a match.
-
-The first checkpoint is deliberately small enough to review before expanding the write path. Report what actually ran, any differences from HAPI, measured query costs and unsupported behavior. Keep the [implementation inventory](fhir-store-spike.md) and [storage comparison](storage-decision.md) as background.
+The [evidence and decision record](engine-evidence.md) tracks these gates. Start with the [developer guide](../src/engine/README.md) to reproduce tests, inspect a search result or run an isolated workspace. The [reader guide](../src/engine/conformance/README.md) is generated from the installed definitions.
