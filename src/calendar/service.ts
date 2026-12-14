@@ -241,7 +241,7 @@ export function calendarService(d: Dependencies) {
       if (!id && !(from < to && to - from <= 100 * 86400000))
         throw failure(400, "Supply from and to within 100 days, or one id");
       const [calls, auth, state, wgm] = await Promise.all([
-        store.list(),
+        store.agenda(from, to, id),
         store.owners().then((o) => grants(actor, o)),
         getState(),
         store.wgm(),

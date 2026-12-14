@@ -1,4 +1,5 @@
 import {zoomInvitation} from "./meeting";
+import { maxCallMinutes } from "./types";
 import type { Call, Change, ChangeResult, Owner, Rule } from "./types";
 
 const EASTERN = "America/New_York";
@@ -138,7 +139,7 @@ function fields(input: Call, host: Owner, owners: Owner[], current?: Call) {
       fail("Remove passcodes or tokens from the meeting link.");
   }
   const { minutes, audience } = input;
-  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > maxCallMinutes)
     fail("Duration must be 1 to 1,440 minutes.");
   if (!["public", "members", "chairs"].includes(audience))
     fail("Choose an audience.");

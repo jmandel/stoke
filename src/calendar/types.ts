@@ -1,3 +1,4 @@
+export const maxCallMinutes = 24 * 60;
 export type Rule = {
   anchor?: string;
   frequency: "weekly" | "fortnightly" | "fourweekly" | "monthly" | "dates";

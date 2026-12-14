@@ -215,3 +215,38 @@ test("read store exhausts overlapping search clients once, then replaces committ
     server.stop(true);
   }
 });
+
+test("cold agenda coalesces reads and includes overnight, cancelled and sealed calls plus series templates", async () => {
+  const night = { ...call, start: "2026-10-26T23:30:00Z", cancelled: true };
+  const hidden = { ...call, id: "private", audience: "chairs" as const };
+  const template = {
+    ...call, id: "weekly", isTemplate: true,
+    rule: { frequency: "weekly" as const, until: "2027-04-30" },
+  };
+  const paths: URLSearchParams[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req) {
+      const q = new URL(req.url).searchParams;
+      paths.push(q);
+      const rows = q.get("status") === "proposed" ? [hidden, template] : [night];
+      return Response.json({ resourceType: "Bundle", total: rows.length,
+        entry: rows.map(c => ({ resource: toAppointment(c, "secret") })) });
+    },
+  });
+  try {
+    const store = createStore(server.url.href, "secret");
+    const read = () => store.agenda(Date.parse("2026-10-27"), Date.parse("2026-10-28"), null);
+    const [a,b] = await Promise.all([read(),read()]);
+    expect(a).toEqual(b);
+    expect(a.map(c => c.id)).toEqual(["call-1", "private", "weekly"]);
+    expect(a[1].audience).toBe("chairs");
+    expect(a[2].isTemplate).toBe(true);
+    const requests = paths.filter(q => !q.has("_summary"));
+    expect(requests).toHaveLength(2);
+    expect(requests.find(q => q.get("status") === "booked,cancelled")?.getAll("date"))
+      .toEqual(["ge2026-10-26T00:00:00.000Z", "lt2026-10-28T00:00:00.000Z"]);
+    expect(requests.find(q => q.get("status") === "proposed")?.has("date")).toBe(false);
+    expect(await store.agenda(NaN,NaN,"id&foo")).toEqual([]);
+  } finally { server.stop(true); }
+});

@@ -1,5 +1,6 @@
 import { NS } from "../model";
 import { seal, open } from "./crypto";
+import { maxCallMinutes } from "./types";
 import type { Call, Rule } from "./types";
 
 const root = NS + "/StructureDefinition/calendar-";
@@ -101,6 +102,7 @@ function ruleOf(r: any): Rule | undefined {
 }
 
 export function toAppointment(call: Call, secret: string, index?: number): any {
+  if (call.minutes > maxCallMinutes) throw Error("Calendar calls cannot exceed 24 hours");
   const {
     id,
     owner,

@@ -1,5 +1,6 @@
 import { NS, CS_KIND, SYS_SPACE_KEY } from "../model";
 import { scanPages, ScanCountMismatch } from "../scan";
+import { maxCallMinutes } from "./types";
 import type { Owner, Call } from "./types";
 import { fromAppointment } from "./model";
 
@@ -77,10 +78,9 @@ export function createStore(upstream: string, secret: string) {
       groups.push(...page);
     return directory(await get("Basic/" + catalogID), groups);
   }
-  async function readCalls() {
+  async function readCalls(query = "") {
     const result: Call[] = [];
-    // Include undated templates for series edits. Calendar views filter dates later.
-    for await (const page of scanPages("Appointment?_count=500", get, 2)) {
+    for await (const page of scanPages("Appointment?_count=500" + query, get, 2)) {
       for (const r of page) {
         const c = fromAppointment(r, secret);
         if (c) result.push(c);
@@ -97,25 +97,69 @@ export function createStore(upstream: string, secret: string) {
       hosts = undefined;
       throw e;
     }));
-  const list = () =>
-    (index ??= readCalls()
+  let ready = false;
+  function list(): Promise<Call[]> {
+    if (index) return index;
+    const request = readCalls()
       .catch((e) => {
         if (e instanceof ScanCountMismatch) return readCalls();
         throw e;
       })
+      .then((rows) => {
+        if (index === request) ready = true;
+        return rows;
+      })
       .catch((e) => {
-        index = undefined;
+        if (index === request) index = undefined;
         throw e;
-      }));
+      });
+    return (index = request);
+  }
+
+  // During startup the complete index can take longer than the gateway
+  // timeout. Read the requested dates independently. Proposed Appointments
+  // include both undated templates and sealed calls, even for a single date.
+  const pending = new Map<string, Promise<Call[]>>();
+  function subset(query: string) {
+    const current = pending.get(query);
+    if (current) return current;
+    const request = readCalls(query).finally(() => {
+      if (pending.get(query) === request) pending.delete(query);
+    });
+    pending.set(query, request);
+    return request;
+  }
+  async function agenda(from: number, to: number, id: string | null) {
+    if (ready) return list();
+    if (id && !/^[a-zA-Z0-9.-]{1,64}$/.test(id)) return [];
+    // Include overnight starts. The service applies exact overlap and access
+    // checks to both the indexed and cold paths.
+    const query = id ? "&_id=" + id :
+      "&date=ge" + new Date(from - maxCallMinutes * 60000).toISOString() +
+      "&date=lt" + new Date(to).toISOString();
+    const [dates, proposals] = await Promise.all([
+      subset("&status=booked,cancelled" + query),
+      subset("&status=proposed"),
+    ]);
+    return dates.concat(proposals);
+  }
   return {
     list,
+    agenda,
     owners: async () => (await load()).owners,
     wgm: async () => (await load()).wgm,
     invalidate() {
+      pending.clear();
+      ready = false;
       index = undefined;
       hosts = undefined;
     },
     replace(rows: Call[]) {
+      pending.clear();
+      if (!ready) {
+        index = undefined;
+        return;
+      }
       if (!index) return;
       const ids = new Set(rows.map((c) => c.id));
       index = index.then((old) => [
