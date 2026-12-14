@@ -90,6 +90,9 @@ test("each published filter, include and ordinary indexed sort compiles", () => 
 });
 
 test("the advertised _filter operators compile for their documented types", () => {
+  // Ordinary search equality uses implicit ranges. R4 filters require equal precision.
+  for (const _filter of ["modified eq 2026", "rank eq 2.0"])
+    expect(() => plan("Task", new URLSearchParams({ _filter }))).toThrow();
   const samples: Record<keyof typeof filterRules, string[]> = {
     "Any noncomposite parameter": ["_source ?", "owner ?"],
     Token: ["status ? requested"],

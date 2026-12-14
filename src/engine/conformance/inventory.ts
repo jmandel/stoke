@@ -67,7 +67,7 @@ export const filterRules = {
   "Any noncomposite parameter": ["pr true", "pr false"],
   Token: ["eq"],
   String: ["eq", "co", "sw", "ew"],
-  "Date or number": ["eq", "gt", "lt", "ge", "le"],
+  "Date or number": ["gt", "lt", "ge", "le"],
   Reference: ["re"],
 };
 export const expressionFilter = {

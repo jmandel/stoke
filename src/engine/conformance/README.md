@@ -47,7 +47,7 @@ Every resource type accepts the following subset of [R4 expressions](https://hl7
 - Any noncomposite parameter — `pr true`, `pr false`
 - Token — `eq`
 - String — `eq`, `co`, `sw`, `ew`
-- Date or number — `eq`, `gt`, `lt`, `ge`, `le`
+- Date or number — `gt`, `lt`, `ge`, `le`
 - Reference — `re`
 
 For example, find tasks whose summary contains a phrase and that are either requested or assigned to a particular practitioner. Quote phrases as JSON strings, then URL-encode the whole expression as one parameter.

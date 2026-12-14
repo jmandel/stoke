@@ -315,7 +315,7 @@ function booleanFilter(kind: string, input: string, bind: Bind) {
         return predicate(p, "", [value], field, bind);
       if (
         ["date", "number"].includes(p.type) &&
-        ["gt", "ge", "lt", "le", "eq"].includes(op)
+        ["gt", "ge", "lt", "le"].includes(op)
       )
         return predicate(p, "", [op + value], field, bind);
       throw new SearchError("Unsupported _filter comparison");
