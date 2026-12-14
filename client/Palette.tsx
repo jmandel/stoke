@@ -5,7 +5,7 @@ import {findPath} from "./discovery";
 import {archiveRoot} from "../src/wiki/archive";
 import {Avatar} from "./Avatar";
 import React,{useEffect,useState,useRef} from "react";
-import {Search,Plus,ArrowUpRight,ArrowRight,ArrowLeft,LogOut,FilePenLine,ClipboardCheck,ChevronRight,X,SquareTerminal,UserRound,Settings2,BookOpen,KeyRound,Layers,CalendarDays,FileText,ListChecks,HelpCircle,Moon,Sun} from "lucide-react";
+import {House,ChartNoAxesCombined,Inbox,Search,Plus,ArrowUpRight,ArrowRight,ArrowLeft,LogOut,FilePenLine,ClipboardCheck,ChevronRight,X,SquareTerminal,UserRound,Settings2,BookOpen,KeyRound,Layers,CalendarDays,FileText,ListChecks,HelpCircle,Moon,Sun} from "lucide-react";
 import {useChrome,useWorkspace,go,layer,selectUser,dismiss,identify,Link} from "./workspace";
 import {read} from "./api";
 import {taskToIssue,type User} from "../src/model";
@@ -174,8 +174,17 @@ export function Palette(){
     ]:mode==="help"?[
       {title:"Find anything",detail:"Ctrl / ⌘ K",run:()=>{dismiss();requestAnimationFrame(focusFind)}},{title:"Create",detail:"C",run:()=>layer("create")},
       {title:"Toggle page tree",detail:"[",run:()=>{useWorkspace.setState(x=>({collapsed:!x.collapsed}));dismiss()}},
-      {title:"Agent guide",external:"/llms.txt",icon:<SquareTerminal/>},item("Agent access","/agents",undefined,<KeyRound/>), ...projectLinks.map(x=>({...x,icon:<ArrowUpRight/>}))
-    ]:[item("Home","/"),item("Spaces","/spaces"),item("Issues","/issues"),item("Calendar","/calendar",undefined,<CalendarDays/>),item("Inbox","/inbox"),item("Analytics","/analytics"),item("Agent access","/agents"), ...projectLinks.map(x=>({...x,icon:<ArrowUpRight/>}))];
+      {title:"Agent guide",external:"/llms.txt",icon:<SquareTerminal/>},item("Agent access","/agents",undefined,<KeyRound/>), ...projectLinks
+    ]:[
+      item("Home","/",undefined,<House/>),
+      item("Spaces","/spaces",undefined,<Layers/>),
+      item("Issues","/issues",undefined,<ListChecks/>),
+      item("Calendar","/calendar",undefined,<CalendarDays/>),
+      item("Inbox","/inbox",undefined,<Inbox/>),
+      item("Analytics","/analytics",undefined,<ChartNoAxesCombined/>),
+      item("Agent access","/agents",undefined,<KeyRound/>),
+      ...projectLinks
+    ];
   const pick=async(entry?:Entry)=>{
     if(!entry)return;
     if(entry.run)return entry.run();
@@ -206,7 +215,7 @@ export function Palette(){
           role={isSearch?"option":undefined} aria-selected={isSearch?at===i:undefined} tabIndex={isSearch?-1:0}
           data-active={isSearch&&at===i} onFocus={()=>point(i)} onMouseDown={e=>{if(isSearch)e.preventDefault()}}
           onMouseMove={()=>{if(isSearch)point(i)}} onClick={()=>pick(x)}>
-        {x.icon||icon}{x.hint?<span className="account-hint"><strong>{x.title}</strong><span>{x.hint}</span></span>:<><span>{x.title}</span><small>{x.detail}</small></>}</button>)}
+        {x.icon||icon}{x.hint?<span className="account-hint"><strong>{x.title}</strong><span>{x.hint}</span></span>:<><span>{x.title}</span><small>{x.external?.startsWith("https://")?<ArrowUpRight className="outbound-icon" aria-hidden="true"/>:x.detail}</small></>}</button>)}
       </div>
       {!entries.length&&<p role="status" className="muted">No matches</p>}
       </div>

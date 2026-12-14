@@ -1,14 +1,14 @@
 import React from "react";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, Bug, CodeXml } from "lucide-react";
 import { Link } from "./workspace";
 
 const repo = "https://github.com/jmandel/stoke";
 export const projectLinks = [
-  { title: "Source on GitHub", external: repo },
-  { title: "Report a Stoke issue", external: repo + "/issues/new" },
+  { title: "Source on GitHub", external: repo, icon: <CodeXml/> },
+  { title: "Report a Stoke issue", external: repo + "/issues/new", icon: <Bug/> },
 ];
 
-function Outside({title, external}: typeof projectLinks[number]) {
+function Outside({title, external}: {title: string; external: string}) {
   return <a href={external} target="_blank" rel="noopener noreferrer">
     {title}<ArrowUpRight size={13} aria-hidden="true"/>
   </a>;

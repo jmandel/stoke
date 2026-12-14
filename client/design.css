@@ -112,3 +112,4 @@ dialog[open]{overscroll-behavior:contain}
 .account-hint>span{font-size:12px}
 .palette-choices{grid-template-columns:minmax(0,1fr)}
 .palette-choices .palette-option small{max-width:44%;overflow:hidden;text-overflow:ellipsis}
+.palette-option svg.outbound-icon{width:13px;height:13px;vertical-align:middle}
