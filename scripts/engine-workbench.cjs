@@ -188,6 +188,12 @@ module.exports = async function workbench(browser, root) {
         ]
       );
       if (process.argv.includes("--mixed")) {
+        await page.goto(root + "/pages/panel-agenda");
+        await page
+          .getByText("Review example CDA-1", { exact: true })
+          .first()
+          .waitFor();
+        console.log(width, "restricted agenda rendered a live list");
         await page.goto(root + "/browse/CDA-1");
         const privateTitle = page
           .getByText("Review example CDA-1", { exact: true })

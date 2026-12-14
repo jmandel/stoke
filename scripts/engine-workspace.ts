@@ -1,5 +1,5 @@
-// Local rehearsal only. The stock proxy assumes a public upstream. Never
-// attach it to a mixed-access database. Create an empty database on every run.
+// Local rehearsal only. A fresh database for each run. Legacy internal calls
+// have public-only access. The mixed host reauthorizes scoped requests.
 import { SQL } from "bun";
 import { BinaryFiles } from "../src/engine/blobs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -49,6 +49,13 @@ await seed(
 );
 const directory = await mkdtemp(process.env.TMPDIR! + "/objects-");
 const files = new BinaryFiles(directory);
+if (mixed) {
+  const binary={resourceType:"Binary",id:"agenda-file",contentType:"text/plain",
+    securityContext:{reference:"Composition/panel-agenda"},data:Buffer.from("Private appendix").toString("base64")};
+  await transaction(db,{scope:"panel",actor:"fixture",files},{
+    resourceType:"Bundle",type:"transaction",entry:[{resource:binary,request:{method:"PUT",url:"Binary/agenda-file"}}]
+  });
+}
 const access = { actor: "public", epoch: "1", scopes: ["public"] };
 const headers = { "content-type": "application/fhir+json" };
 let engine: Engine;
@@ -144,7 +151,7 @@ const child = Bun.spawn([process.execPath, "--no-env-file", "server.ts"], {
     PUBLIC_URL: root,
     FHIR_UPSTREAM: engine.base,
     SESSION_SECRET: pepper,
-    ...(mixed ? { STOKE_ENGINE_MIXED: "1" } : {}),
+    ...(mixed ? { STOKE_ENGINE_MIXED: "1", STOKE_ENGINE_OBJECTS: directory } : {}),
   },
 });
 try {

@@ -1500,17 +1500,20 @@ const renderIO: IO = {
  * reference, the page it resolved to, the section's Markdown, or why it is missing).
  */
 async function renderPage(pageId: string, draft: boolean, p: Principal): Promise<Response> {
-  const c = await renderIO.get(`Composition/${draft ? draftIdOf(pageId) : pageId}`).catch(() => undefined);
+  const scoped = rehearsal?.service && rehearsal.pageReads(rehearsal.service,p.practitioner);
+  const io = scoped?.io ?? renderIO;
+  const catalog = scoped?.all ?? renderIO.get;
+  const c = await io.get(`Composition/${draft ? draftIdOf(pageId) : pageId}`).catch(() => undefined);
   if (!c || !isPageResource(c)) throw new Denied(404, `Composition/${pageId}${draft ? " has no draft" : " is not a wiki page"}`, "not-found");
   const [groups, practs, trackers] = await Promise.all([
-    renderIO.get(`Group?identifier=${encodeURIComponent(SYS_SPACE_KEY + "|")}&_count=500`),
-    renderIO.get(`Practitioner?_elements=id,name,extension&_count=2000`),
-    renderIO.get(TRACKERS_QUERY),
+    catalog(`Group?identifier=${encodeURIComponent(SYS_SPACE_KEY + "|")}&_count=500`),
+    catalog(`Practitioner?_elements=id,name,extension&_count=${scoped ? 1000 : 2000}`),
+    catalog(TRACKERS_QUERY),
   ]);
   const users = (practs.entry || []).map((e: any) => ({ id: e.resource.id, name: e.resource.name?.[0]?.text ?? e.resource.id, login: (e.resource.extension || []).find((x: any) => x.url === EXT.githubLogin)?.valueString }));
   const page = compositionToPage(c);
   const ctx = { page: { id: page.draftOf ?? page.id, space: page.space, links: pageLinksOf(c) }, spaces: spacesFromGroups((groups.entry || []).map((e: any) => e.resource)), trackers: joinTrackers((trackers.entry || []).map((e: any) => e.resource)).trackers, users, me: p.practitioner };
-  const out = await renderBlocks(compositionMarkdown(c), c, ctx, renderIO);
+  const out = await renderBlocks(compositionMarkdown(c), c, ctx, io);
   const str = (name: string, v?: string) => (v == null ? [] : [{ name, valueString: v }]);
   return fhirResponse({
     resourceType: "Parameters",
@@ -1541,7 +1544,7 @@ async function renderPage(pageId: string, draft: boolean, p: Principal): Promise
       })),
       ...(out.skipped ? [{ name: "note", valueString: `${out.skipped} more lists were not run (at most 12 per page)` }] : []),
     ],
-  }, 200, new Headers({ "content-type": "application/fhir+json" }));
+  }, 200, new Headers({ "content-type": "application/fhir+json", "cache-control":"private, no-store" }));
 }
 const pageLinksOf = (c: any) => (c?.extension || []).filter((e: any) => e.url === EXT.link).map((e: any) => ({
   type: e.extension?.find((x: any) => x.url === "type")?.valueCode ?? "", target: e.extension?.find((x: any) => x.url === "target")?.valueReference?.reference ?? "", text: e.extension?.find((x: any) => x.url === "text")?.valueString,
@@ -1891,6 +1894,8 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       if ("refused" in payload) return refuse(413, "too-costly", "Request body too large");
       return scoped.handle(new Request(req.url,{method:"POST",headers:req.headers,body:payload.text}),person);
     }
+    if ((req.method === "GET" || req.method === "HEAD") && /^\/fhir\/Binary(?:\/|$)/.test(url.pathname))
+      return scoped.handle(req,person);
     if (req.method === "GET" && (/^\/fhir\/(?:Task|Basic|Group|Composition|QuestionnaireResponse|Communication|Provenance|DocumentReference|Questionnaire|Practitioner)(?:\/[A-Za-z0-9.-]+)?(?:\/_history(?:\/[0-9]+)?)?$/.test(url.pathname) ||
       url.pathname === "/fhir/Task/$or" || url.pathname === "/fhir/_history"))
       return scoped.handle(req,person);
@@ -1958,6 +1963,15 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
   // A space's page outline (src/wiki/outlineServer.ts): every page's title and place, from memory.
   const outlineOp = req.method === "GET" && /^Group\/([A-Za-z0-9.-]{1,64})\/\$outline$/.exec(url.pathname.replace(/^\/fhir\/?/, ""));
   if (outlineOp) {
+    if (scoped) {
+      try {
+        const rows = await rehearsal!.pageReads(scoped,p.practitioner).outline(outlineOp[1]);
+        return Response.json(rows,{headers:{"cache-control":"private, no-store"}});
+      } catch (e) {
+        if (e instanceof rehearsal!.SearchError) return refuse(e.status,"processing",e.message);
+        return refuse(500,"exception","Outline unavailable");
+      }
+    }
     try { return fhirResponse(await outline.json(outlineOp[1]), 200, new Headers({ "content-type": "application/json", "cache-control": "no-cache" })); } catch (e) {
       console.error("$outline failed:", (e as Error)?.message);
       return refuse(503, "transient", "The page outline could not be read");

@@ -1,3 +1,5 @@
+import { BinaryFiles } from "./blobs";
+import { pageReads } from "./service/pages";
 import { arg as workflowArg, workflowServer } from "../workflow/server";
 // Local rehearsal adapter. server.ts authenticates the request first. A
 // credential can still be revoked while waiting for the decision lock.
@@ -25,19 +27,20 @@ export function rehearsalEngine(dsn: string, upstream: string) {
     ? new ScopedService(
         db,
         process.env.PUBLIC_URL! + "/fhir",
-        process.env.SESSION_SECRET!
+        process.env.SESSION_SECRET!,
+        new BinaryFiles(process.env.STOKE_ENGINE_OBJECTS!)
       )
     : undefined;
   async function populate(id: string, input: any, who?: string) {
     if (!service) throw new SearchError("Scoped service required", 503);
+    const { get } = pageReads(service, who);
     const read = async (path: string) => {
-      const r = await service.handle(
-        new Request(service.base + "/" + path),
-        who && "Practitioner/" + who
-      );
-      if (r.status === 404) return undefined;
-      if (!r.ok) throw new SearchError("Cannot resolve form context", r.status);
-      return parseResource(await r.text());
+      try {
+        return await get(path);
+      } catch (e) {
+        if (e instanceof SearchError && e.status === 404) return undefined;
+        throw e;
+      }
     };
     const wf = workflowServer({
       read,
@@ -135,5 +138,5 @@ export function rehearsalEngine(dsn: string, upstream: string) {
     );
     return { res, change };
   }
-  return { decide, populate, service, SearchError };
+  return { decide, populate, service, SearchError, pageReads };
 }

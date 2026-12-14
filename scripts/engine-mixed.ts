@@ -1,3 +1,5 @@
+import { spaceToGroup } from "../src/model";
+import { pageComposition } from "../src/wiki/model";
 import { strict as assert } from "node:assert";
 import type { SQL } from "bun";
 import { authorityScope, policyResource } from "../src/engine/access";
@@ -26,6 +28,43 @@ export function mixedFixture(seed: any[]) {
     readers: [{ kind: "group", reference: "Group/committee" }],
     managers: ["Practitioner/steward"],
   });
+  seed.push({
+    resourceType: "Practitioner",
+    id: "guest",
+    name: [{ text: "Agenda Guest" }],
+  });
+  const pages = [
+    spaceToGroup({
+      id: "panel",
+      key: "PANEL",
+      name: "Working panel",
+      members: ["drew"],
+      trackers: [],
+      description: "",
+      color: "#555555",
+    }),
+    pageComposition({
+      id: "panel-agenda",
+      space: "panel",
+      author: "drew",
+      title: "Panel agenda",
+      home: true,
+      date: "2026-11-02T14:00:00Z",
+      sections: [
+        { markdown: "```issues\ndone = false\nshow key, summary\n```" },
+      ],
+    }),
+  ];
+  const panel = policyResource({
+    scope: "panel",
+    id: "panel-policy",
+    root: "Group/panel",
+    readers: [
+      { kind: "group", reference: "Group/committee" },
+      { kind: "person", reference: "Practitioner/guest" },
+    ],
+    managers: ["Practitioner/steward"],
+  });
   // Do not advertise the restricted tracker from the public space.
   const space = seed.find(
     (r) => r.resourceType === "Group" && r.id === "community"
@@ -42,7 +81,8 @@ export function mixedFixture(seed: any[]) {
             ? "restricted"
             : "public",
       })),
-      ...[rule, group(true)].map((resource) => ({
+      ...pages.map((resource) => ({ resource, scope: "panel" })),
+      ...[rule, panel, group(true)].map((resource) => ({
         resource,
         scope: authorityScope,
       })),
@@ -77,6 +117,50 @@ export function mixedFixture(seed: any[]) {
       const base = root + "/fhir/";
       const get = (path: string, headers: Record<string, string> = {}) =>
         fetch(base + path, { headers });
+      const attachment = "Binary/agenda-file";
+      assert.equal(
+        await (await get(attachment, drew)).text(),
+        "Private appendix"
+      );
+      assert.equal((await get(attachment, agent)).status, 404);
+      assert.equal(
+        (await get(attachment, { ...sam, "if-none-match": 'W/"1"' })).status,
+        404
+      );
+      const hydrated: any = await (
+        await get(attachment, { ...drew, accept: "application/fhir+json" })
+      ).json();
+      assert.equal(
+        Buffer.from(hydrated.data, "base64").toString(),
+        "Private appendix"
+      );
+      const outline = "Group/panel/$outline";
+      const render = "Composition/panel-agenda/$render";
+      const rows = await get(outline, drew);
+      assert.equal(rows.status, 200, await rows.clone().text());
+      assert.deepEqual(
+        ((await rows.json()) as any[]).map((r) => r.title),
+        ["Panel agenda"]
+      );
+      const result = await get(render, drew);
+      assert.equal(result.status, 200, await result.clone().text());
+      const content = await result.text();
+      assert.match(content, /Review example CDA-/);
+      const summary = (text: string) =>
+        JSON.parse(text)
+          .parameter.find((p: any) => p.name === "embed")
+          .part.find((p: any) => p.name === "total").valueInteger;
+      assert.equal(summary(content), 30);
+      const guest = await get(render, { "x-stoke-acting-as": "guest" });
+      const limited = await guest.text();
+      assert.equal(guest.status, 200);
+      assert.match(limited, /Review example FHIR-2/);
+      assert.doesNotMatch(limited, /CDA|tracker-cda/);
+      assert.equal(summary(limited), 2);
+      for (const path of [outline, render, "Composition/panel-agenda"]) {
+        assert.equal((await get(path, sam)).status, 404);
+        assert.equal((await get(path)).status, 404);
+      }
       const task = "Task/work-cda-1";
       const search = async (headers: Record<string, string>, total: number) => {
         const response = await get("Task?_count=1", headers);
@@ -204,6 +288,9 @@ export function mixedFixture(seed: any[]) {
           ],
         }
       );
+      assert.equal((await get(attachment, drew)).status, 404);
+      assert.equal((await get(outline, drew)).status, 404);
+      assert.equal((await get(render, drew)).status, 404);
       await search(drew, 2);
       await search(agent, 2);
       assert.equal((await get(task, drew)).status, 404);

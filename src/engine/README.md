@@ -53,7 +53,9 @@ The [scoped service](service/) resolves credentials and membership on each reque
 
 The mixed rehearsal accepts single-issue grants. It stores the token Basic and its Device together in the private authority scope. The owner can list and revoke grants through the management endpoint. A credential can identify its Device in Provenance without making the token record or Device note readable. The rehearsal uses a privileged fixture connection for credential management. The limited workflow login has no authority writes.
 
-Older secondary services including outline, render, uploads and live broadcasts still read public data. Private decisions enqueue durable events and bypass public broadcasts and caches. Private collaboration needs a scoped delivery adapter before it can be exposed in the regular application.
+The [scoped page adapter](service/pages.ts) builds outlines and resolves embedded lists with the same reader. In the mixed fixture, a guest sees the same agenda as a committee member and only two of the 30 issues. Both the native and FHIR representations of a private Binary require access to its space. Browser image tags carry no demo identity header, so private inline images need an authenticated fetch or a session cookie.
+
+Uploads and live broadcasts still use public data. Private decisions enqueue durable events and bypass public broadcasts and caches. Private collaboration needs a scoped delivery adapter before it can be exposed in the regular application.
 
 The [CapabilityStatement](capability.ts) describes the read surface. The service adds the transition operation. The [wire codec](wire/) checks R4 structure and retains number tokens. Full profile and terminology validation remain open.
 
