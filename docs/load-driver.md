@@ -188,6 +188,8 @@ Run [the load deployment](load-host.md) with the server revision to test. Use th
 
 The driver runs on the development machine to keep 450 Yjs replicas out of the server's memory. The [relay](../scripts/load-wgm-remote.py) verifies the VM name and deployed revision. It binds local port 18880 and connects to port 8799 on the isolated VM. It compresses batches of TCP traffic every eight milliseconds in each direction through one SSH session. Latencies include those waits, network transit and client processing. The server CPU figures include the remote end of the relay. Independent SSH forwarding channels for hundreds of streams caused disconnects and missed deadlines in this workload.
 
+The VM needs Python 3, `socat` and a user systemd instance. A temporary relay on the VM keeps the HTTP connections open across brief SSH resets. Both ends acknowledge batches in order. On reconnect, the sender repeats unacknowledged batches and the receiver discards duplicates. The driver logs each `reconnect` attempt. Application timeouts keep running. The VM relay exits after 15 seconds without contact. Exercise the transport locally with `python3 -B scripts/load-wgm-remote.test.py`.
+
 Run the pair first to check permissions. Use an uninterrupted terminal for the full run. An observer on the VM records aggregate statistics every second. The driver writes the UTC start time of the timed stage in its `started` record.
 
 ```sh
