@@ -1,5 +1,7 @@
 # Bring Ballot Desktop into Stoke
 
+[Replacement requirements, glossary and FHIR design](ballot-plan.md)
+
 Field study and proposal · December 14, 2026 · [Current implementation and imported evidence](ballot-evidence.md)
 
 **Make a ballot a time-limited way to participate in a specification review.** Give each ballot one page in Issues. The voter can see the text being balloted, eligibility, deadlines, their position and the reasons for it. The work group can pivot from the same page to issues needing reconciliation. A coordinator can show who was eligible, how a result was calculated and what happened after the vote. Ordinary specification feedback and work group decisions continue year-round.

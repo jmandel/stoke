@@ -71,6 +71,12 @@ The server conditions the Task update on the version it read. Generic PUT and PA
 
 For an investigation, compare `Task/{id}/_history` (what changed), `QuestionnaireResponse?subject=Task/{id}` (answers) and `Provenance?target=Task/{id}` (attribution). Traffic AuditEvents serve a separate purpose. Draft history can be pruned and deletion can remove related Provenance. These records have no tamper-proof retention guarantee.
 
+## How ballots relate to issue decisions
+
+A work group resolves an issue through its own workflow. [Imported ballot evidence](ballot-evidence.md) records a separate decision by a voter. Follow a child vote Task to its submission through `partOf`, to the specification issue through the vote link and from the submission to its ballot definition. The submission holds the overall position. Resolving a linked issue cannot change that position by itself.
+
+The [Ballot Desktop plan and glossary](ballot-plan.md) describe the proposed cycle, registration, voting and reconciliation flows. The design separates a verified organizational appointment from a ballot registration and keeps the organizational coordination view narrower than the underlying voter records. Current imported Tasks and the demo simulation cannot establish official eligibility.
+
 ## A request about a published page
 
 A linked issue uses the chosen tracker's ordinary create form. The page author selects the tracker and responsible space independently. The browser and an agent pass a draft Task in the existing issue parameter of Task/$create. Task.focus points to the source Composition for the reverse lookup with Task?focus=Composition/<id>. A typed Task.input with code submitted-page holds the relative history URI as valueUri. HAPI can strip history suffixes from ordinary references. The proxy reads that revision, verifies it is published wiki text and supplies its title as focus.display. Each later edit and workflow transition retains the same submission.
