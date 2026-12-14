@@ -1,6 +1,6 @@
 import {workGroupForSpace} from "../../src/port/jiraSpaces";
 import { DispositionEvidence, dispositionKeys } from "./Disposition";
-import { votePerson } from "../../src/model";
+import { commToComment, votePerson } from "../../src/model";
 import { PersonLink } from "./PersonLink";
 import {feedbackPrefill} from "../../src/workflow/feedback";
 import {IssuePages} from "./IssuePages";
@@ -63,7 +63,7 @@ import { ApiError, all, read, write, instanceHistory } from "../api";
 
 import { FormRequest } from "../forms/Forms";
 import { AgentButton } from "../Agent";
-import { IssueComments } from "./IssueComments";
+import { IssueComments, useIssueComments } from "./IssueComments";
 import { Markdown } from "../Markdown";
 import { Ballot } from "../process/Panels";
 import { Attachments } from "../Attachments";
@@ -425,7 +425,11 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
   // A search hit already contains the full Task. Display it immediately
   // while validating its current version for editing.
   const fixed = revision !== null;
-  const live = useData(fixed ? "" : code, (s) => issueByKey(code, s));
+  const [settled, settle] = useState(!compact);
+  // A keyed preview can render the complete search hit immediately. Subscribe
+  // and revalidate together when the reader stops stepping through rows.
+  const pendingPreview = !settled && !!snapshot;
+  const live = useData(fixed || pendingPreview ? "" : code, (s) => issueByKey(code, s));
   const past = useSnapshot(fixed ? code + "#" + revision : "", async (signal) => {
     if (!revision || !/^Task\/[A-Za-z0-9.-]{1,64}\/_history\/[0-9]+$/.test(revision))
       throw Error("Invalid issue revision.");
@@ -438,7 +442,6 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
   const [saved, remember] = useState<Issue>();
   const i = saved?.key === code && (!loaded || Number(saved.versionId) > Number(loaded.versionId)) ? saved : loaded || snapshot;
   // Skip secondary requests and expensive Markdown parsing while stepping through results.
-  const [settled, settle] = useState(!compact);
   useViewCount(!error && !fixed && settled && i?.key===code && i.id ? "Task/"+i.id : undefined);
   useEffect(() => {
     if (!compact) return;
@@ -446,7 +449,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
     return () => clearTimeout(timer);
   }, [compact]);
   useEffect(() => {
-    if (!i || fixed) return;
+    if (!i || fixed || pendingPreview) return;
     const target = "Task/" + i.id;
     const off = watchObject(target);
     const stop = onNotice((n) => {
@@ -456,7 +459,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
       stop();
       off();
     };
-  }, [i?.id, fixed]);
+  }, [i?.id, fixed, pendingPreview]);
   const [edit, setEdit] = useState<Issue>(),
     [move, setMove] = useState<{ issue: Issue; move: Transition }>();
   const [info, details] = useState(false);
@@ -483,7 +486,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
   const heading = dispositionHeading(tr, i);
   const proposed = heading === "Proposed disposition";
   const fields = tr.fields.filter((f) => i.fields[f.key]?.length && !(heading && dispositionKeys.has(f.key)));
-  const facts = (
+  const facts = (!compact || info) && (
     <aside className="iq-facts">
       <div className="iq-line">
         <h3>Details</h3>
@@ -999,13 +1002,15 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
   const { data: value, error } = useData(history ? target + "-versions" : "", (s) =>
     instanceHistory(target, s),
   );
-  const versions = (value ?? []).map(taskToIssue);
+  const comments = useIssueComments(target);
+  const versions = history ? (value ?? []).map(taskToIssue) : [];
   const timeline = history ? [
     ...versions.map((version,n) => ({
       at: records?.native.get(version.versionId || "")?.recorded || version.updated,
       version, prev: versions[n+1],
     })),
     ...(records?.timeline ?? []),
+    ...(comments.data ?? []).map(commToComment).map(comment => ({at:comment.created,comment})),
   ].sort((a,b) => Date.parse(b.at) - Date.parse(a.at)) : [];
   return (
     <div className="iq-notes">
@@ -1019,7 +1024,7 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
           History
         </button>
       </div>
-      <div hidden={tab!=="discussion"}><IssueComments key={target} issue={i} visible={tab==="discussion"} /></div>
+      <div hidden={tab!=="discussion"}><IssueComments key={target} issue={i} comments={comments} visible={tab==="discussion"} /></div>
       {error && <p role="alert">{error}</p>}
       {history && (
         <input
@@ -1027,13 +1032,26 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
           type="search"
           value={search}
           onChange={(e) => filter(e.target.value)}
-          placeholder="Filter by person, field, transition or ballot key"
+          placeholder="Filter history and comments"
         />
       )}
       {history && <Link to={"/analytics?target="+target}>Activity history</Link>}
       {history && historyError && <p role="alert">{historyError}</p>}
       {history && (!value || !records) && !error && !historyError && <p role="status">Loading history…</p>}
+      {history && comments.error && <p role="alert">{comments.error}</p>}
       {timeline.map(entry => {
+        if ("comment" in entry) {
+          const c = entry.comment;
+          if (search && !["comment",user(d,c.author),c.body].join(" ").toLowerCase().includes(search.toLowerCase())) return null;
+          return <details key={"comment-"+c.id} className="iq-history-comment">
+            <summary>
+              <b>Comment</b> · {c.body.length > 180 ? c.body.slice(0,180).replace(/\s+\S*$/, "")+"…" : c.body}
+              <br/><small><PersonLink id={c.author}/> · {new Date(c.created).toLocaleString()}</small>
+            </summary>
+            <Link to={"/browse/"+i.key+"?comment="+c.id}>Open in discussion</Link>
+            <Markdown text={c.body} recipients={c.raw?.recipient}/>
+          </details>;
+        }
         if ("version" in entry) {
           const {version, prev} = entry;
           const event = records?.native.get(version.versionId || "");
@@ -1063,7 +1081,7 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
             return [{ label, from, to }];
           });
           const label =
-            (event?.form || event?.systemAgent ? event?.label : undefined) || (!prev ? (i.id.startsWith("jira-") ? "Imported snapshot" : "Created issue") : changes.map((c) => c.label).join(", ") || "Edited issue");
+            (event?.form || event?.systemAgent ? event?.label?.replace(/^scripts\/[\w.-]+:\s*/, "") : undefined) || (!prev ? (i.id.startsWith("jira-") ? "Imported snapshot" : "Created issue") : changes.map((c) => c.label).join(", ") || "Edited issue");
           if (search && !(person + " " + label + " " + JSON.stringify([changes,event?.form?.item])).toLowerCase().includes(search.toLowerCase())) return null;
           return (
             <details key={version.versionId}>
@@ -1473,7 +1491,7 @@ function Answers({ response }: { response: QuestionnaireResponse }) {
   return (
     <div>
       {lines(response.item)}
-      <small>{response.questionnaire}</small>
+      {response.id && <small><a href={"/fhir/QuestionnaireResponse/"+response.id} target="_blank" rel="noreferrer">QuestionnaireResponse ↗</a></small>}
     </div>
   );
 }

@@ -411,6 +411,7 @@
 .iq-scope-read h2{margin-top:16px}
 .iq-source-change {padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .iq-source-change small {color:var(--muted)}
+.iq-history-comment {overflow-wrap:anywhere}
 .iq-replay summary strong {color:var(--muted);font-weight:500}
 .iq-replay>div {padding-left:14px;overflow-wrap:anywhere}
 .iq-ballot-log>div {display:flex;flex-wrap:wrap;gap:4px 12px;padding:5px 0;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}

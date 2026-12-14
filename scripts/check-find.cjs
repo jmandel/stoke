@@ -81,6 +81,7 @@ const stats = (values) => {
     await input.fill("minutes");
     await input.press("Escape");
     assert.equal(await input.getAttribute("aria-expanded"), "false");
+    await p.setViewportSize({width:390,height:820});
     let fail = true;
     await p.route("**/fhir/**", (route) => {
       const url = new URL(route.request().url());
@@ -92,6 +93,7 @@ const stats = (values) => {
     await input.fill("minutes");
     const warning = p.locator(".jump-error");
     await warning.waitFor({ timeout: 5000 });
+    assert(await warning.locator("span").isVisible(), "Retry needs a visible explanation on phones");
     assert.match(await warning.innerText(), /search issues/);
     assert((await p.locator("#matches [role=option]").count()) > 0);
     assert.equal(await p.locator("#matches").getByText("No matches").count(), 0);

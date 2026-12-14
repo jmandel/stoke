@@ -53,10 +53,8 @@ async function check(browser, width) {
     await page.locator(".an-schema td").filter({ hasText: "businessStatus" }).first().waitFor();
     await checkWidth();
     if (!mobile) {
-      const pending = page.waitForEvent("download");
       await click(button("Report actions"));
-      await click(link(/^Parquet/));
-      const download = await pending;
+      const [download] = await Promise.all([page.waitForEvent("download"), click(link(/^Parquet ·/))]);
       const path = await download.path();
       assert.ok(path, "Parquet download failed");
       const file = await fs.readFile(path);

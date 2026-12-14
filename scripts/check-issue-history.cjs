@@ -38,7 +38,7 @@ async function checkAttribution(page, request) {
   assert(revision, "Backfill must name the updated Task revision");
   const version = revision.reference.split("/").at(-1);
   assert(Number(version) > 1);
-  assert.equal(await mirror.filter({ hasText: "v" + version + " · " + backfill.reason[0].text }).count(), 1);
+  assert.equal(await mirror.filter({ hasText: "v" + version + " · " + backfill.reason[0].text.replace(/^scripts\/[\w.-]+:\s*/, "") }).count(), 1);
   return "preserving backfill";
 }
 
@@ -86,6 +86,14 @@ async function checkAttribution(page, request) {
       }
       console.log(width, "5 steps, 40 link events, 28 keys, history filter passed");
     }
+    await page.goto(origin + "/browse/FHIR-16826?tab=history");
+    await page.locator(".iq-replay summary").filter({hasText:"Reopen"}).waitFor();
+    const comment = page.locator(".iq-history-comment summary").filter({hasText:"22-0-1"});
+    await comment.waitFor();
+    await page.locator(".iq-notes input[type=search]").fill("22-0-1");
+    await comment.click();
+    await page.getByRole("link",{name:"Open in discussion"}).first().click();
+    await page.locator(".iq-emphasis").waitFor();
     await page.goto(origin + "/browse/FHIR-26198");
     await page.getByRole("button", { name: "History", exact: true }).click();
     await page.locator(".iq-replay summary").first().waitFor();

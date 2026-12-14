@@ -208,15 +208,19 @@ function CommentRow({ record, issue, active }: { record: any; issue: Issue; acti
   );
 }
 
-export function IssueComments({ issue, visible }: { issue: Issue; visible: boolean }) {
+export function useIssueComments(target:string) {
+  return useData(target + "-comments", (s) =>
+    all("Communication?part-of=" + target + "&_sort=-sent&_count=100", s),
+  );
+}
+
+export function IssueComments({ issue, visible, comments }: { issue: Issue; visible: boolean; comments:ReturnType<typeof useIssueComments> }) {
   const target = "Task/" + issue.id;
   const comment = new URL(
     useWorkspace((s) => s.href),
     location.origin,
   ).searchParams.get("comment");
-  const { data, error } = useData(target + "-comments", (s) =>
-    all("Communication?part-of=" + target + "&_sort=-sent&_count=100", s),
-  );
+  const {data,error}=comments;
   const found = !!comment && data?.some((r) => r.id === comment);
   useEffect(() => {
     if (visible && found) document.getElementById("comment-" + comment)?.scrollIntoView({ block: "center" });
