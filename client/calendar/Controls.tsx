@@ -208,6 +208,7 @@ export async function copyText(value: string, message: string) {
 }
 export type Amend = (p: Preference) => Promise<{ personal: Personal; url?: string }>;
 export function Subscriptions({
+  initialMine = true,
   personal,
   filter,
   open,
@@ -221,8 +222,9 @@ export function Subscriptions({
   close: () => void;
   change: Amend;
   summary: string;
+  initialMine?: boolean;
 }) {
-  const [mine, setMine] = useState(true);
+  const [mine, setMine] = useState(initialMine);
   const [name, setName] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),

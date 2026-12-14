@@ -1,3 +1,4 @@
+import { calendarSeries } from "./calendar-series";
 // Only verified public dates are eligible. The demo can supplement them with
 // approved Zoom paths and invited groups, never raw signed-in HTML.
 import { approvedLinks, includeListLabels } from "./calendar-links";
@@ -64,7 +65,7 @@ function safe(label: string) {
     : s || undefined;
 }
 type Run = { ids: number[]; frequency: Rule["frequency"]; until: string };
-type Slot = Pick<Call, "series" | "rule" | "recurrenceId" | "isTemplate">;
+type Slot = Pick<Call, "changed" | "series" | "rule" | "recurrenceId" | "isTemplate">;
 export function appointment(
   row: Row,
   owner: Owner,
@@ -120,17 +121,12 @@ export function prepare(
   const details = approvedLinks(rows, ids, links);
   const slots = new Map<number, Slot>();
   const templates = new Map<number, Rule>();
-  for (const run of runs) {
-    if (run.ids.length < 2) throw Error("Invalid public recurrence");
-    templates.set(run.ids[0], { frequency: run.frequency, until: run.until });
-    run.ids.forEach((id, index) => {
-      if (!ids.has(id) || slots.has(id))
-        throw Error("Unverified or ambiguous series member");
-      slots.set(id, {
-        series: "hl7-series-" + run.ids[0],
-        recurrenceId: index + 1,
-      });
-    });
+  const grouped=calendarSeries(rows,ids,runs);
+  for(const run of grouped){
+    templates.set(run.anchor,run.rule);
+    run.ids.forEach((id,index)=>slots.set(id,{
+      series:"hl7-series-"+run.anchor,recurrenceId:index+1,changed:run.changed.has(id)||undefined
+    }));
   }
   const hosts = new Map<string, Owner>();
   const resources: any[] = [];
@@ -173,7 +169,7 @@ export function prepare(
       spaceHosts: [...hosts.values()].filter((o) => o.space).length,
       appointments: resources.length,
       dates: ids.size,
-      series: runs.length,
+      series: grouped.length,
       meetingLinks: [...details.values()].filter((d) => d.join).length,
       invitedDates: [...details.values()].filter((d) => d.invites?.length)
         .length,
@@ -310,7 +306,7 @@ async function main() {
   }
   if (args.includes("--dry-run")) return;
   const { versions } = plan;
-  const origins = new Set(runs.map((r) => "hl7-series-" + r.ids[0]));
+  const origins = new Set(resources.filter(r=>r.id.startsWith("hl7-series-")).map(r=>r.id));
   const pending = plan.pending.filter((r) => !origins.has(r.id));
   const send = async (batch: any[]) => {
     const body = {

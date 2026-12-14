@@ -251,7 +251,7 @@ export function calendarService(d: Dependencies) {
       const patterns = new Map(
         calls
           .filter((c) => c.isTemplate && auth.visible(c))
-          .map((c) => [c.id, c.rule])
+          .map((c) => [c.id, c.rule && {...c.rule,anchor:c.start}])
       );
       const rows = calls
         .filter((c) => {

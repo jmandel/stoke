@@ -84,6 +84,7 @@ function nextDate(
   frequency: Rule["frequency"],
   index: number
 ) {
+  if (frequency === "dates") fail("Listed dates cannot generate new occurrences.");
   if (frequency !== "monthly")
     return anchor.add({
       weeks: index * { weekly: 1, fortnightly: 2, fourweekly: 4 }[frequency],

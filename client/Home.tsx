@@ -15,7 +15,7 @@ function visits(me:string):Item[]{
   try{return JSON.parse(sessionStorage.getItem("recent."+me)||"[]")}catch{return []}
 }
 export function useTrail(){
-  const {href,path,me,spaces}=useWorkspace();
+  const href=useWorkspace(s=>s.href), path=useWorkspace(s=>s.path), me=useWorkspace(s=>s.me), spaces=useWorkspace(s=>s.spaces);
   useEffect(()=>{
     if(!/^\/(s|t|pages|browse|forms|issues)\//.test(path)||path.endsWith("/new"))return;
     const record=()=>{
@@ -41,7 +41,7 @@ function SpaceShortcut({name,code}:{name:string;code:string}){
   return <Link to={"/s/"+code} className="home-space"><SpaceMark code={code}/><span>{name}<small>{code}</small></span><ChevronRight size={15}/></Link>
 }
 export function Home(){
-  const {me,pins,spaces,trackers,users}=useWorkspace();
+  const me=useWorkspace(s=>s.me), pins=useWorkspace(s=>s.pins), spaces=useWorkspace(s=>s.spaces), trackers=useWorkspace(s=>s.trackers), users=useWorkspace(s=>s.users);
   const [rows,setRows]=useState<Item[]>([]);
   const [saved,setSaved]=useState<Item[]>([]);
   const [drafts,setDrafts]=useState<Item[]>([]);

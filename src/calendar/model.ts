@@ -20,6 +20,7 @@ const field = (r: any, url: string) =>
   r.extension?.find((x: any) => x.url === url);
 
 function template(start: string, rule: Rule) {
+  if(rule.frequency==="dates") return {url:root+"listed-through",valueDate:rule.until};
   const parts = eastern.formatToParts(new Date(start));
   const weekday = parts.find((p) => p.type === "weekday")!.value.toLowerCase();
   const day = Number(parts.find((p) => p.type === "day")!.value);
@@ -79,6 +80,8 @@ function template(start: string, rule: Rule) {
   };
 }
 function ruleOf(r: any): Rule | undefined {
+  const listed=field(r,root+"listed-through")?.valueDate;
+  if(listed)return {frequency:"dates",until:listed};
   const t = field(r, r5 + "recurrenceTemplate");
   if (!t) return;
   const weekly = field(t, "weeklyTemplate");

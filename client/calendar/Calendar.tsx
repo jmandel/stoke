@@ -1,3 +1,5 @@
+import { useStore } from "zustand";
+import { preferences } from "./preferences";
 import { eventLinks } from "./eventLinks";
 import type { View } from "./date";
 import type { Amend } from "./Controls";
@@ -61,7 +63,7 @@ const filters = (f: Filter, groups: Owner[], series: Owner[]) =>
   ]
     .filter(Boolean)
     .join(" · ") || "All calls";
-function EventExport({ call }: { call: Call }) {
+function EventExport({ call, series, connect }: { call: Call; series: boolean; connect: () => void }) {
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -72,6 +74,7 @@ function EventExport({ call }: { call: Call }) {
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
   }, [open]);
+  const android = /Android/i.test(navigator.userAgent);
   const links = eventLinks(call, location.origin);
   const download = (
     <a
@@ -108,20 +111,40 @@ function EventExport({ call }: { call: Call }) {
       </button>
       {open && (
         <div role="group" aria-label="Copy this date" className="cal-export-options">
-          <small>One-time copy of this date</small>
-          {links.map(({ name, href }) => (
-            <a
-              key={name}
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => setOpen(false)}
-            >
-              <ArrowUpRight size={15} />
-              {name}
-            </a>
-          ))}
-          {download}
+          {series ? (
+            <>
+              <button className="button" onClick={connect}>
+                <CalendarPlus size={15} />
+                Get series feed
+              </button>
+              <small>
+                Google and Outlook links copy one date only. Subscribe with iCal for the whole series.
+              </small>
+            </>
+          ) : (
+            <>
+              <small>Copy this date only</small>
+              {links.map(({ name, href }) =>
+                android && name === "Google Calendar" ? (
+                  <small key={name}>
+                    Google Calendar may drop event details on Android. Use the .ics file instead.
+                  </small>
+                ) : (
+                  <a
+                    key={name}
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setOpen(false)}
+                  >
+                    <ArrowUpRight size={15} />
+                    {name}
+                  </a>
+                )
+              )}
+              {download}
+            </>
+          )}
         </div>
       )}
     </div>
@@ -154,8 +177,8 @@ function When({ call: c }: { call: Call }) {
 function Details({
   call: c,
   owners,
-  personal,
-  dates,
+  prefs,
+  connect,
   me,
   spaceAvailable,
   change,
@@ -165,8 +188,8 @@ function Details({
 }: {
   call: Call;
   owners: Owner[];
-  personal: Personal;
-  dates: Call[];
+  prefs: ReturnType<typeof preferences>;
+  connect: () => void;
   me: string;
   spaceAvailable: boolean;
   change: Amend;
@@ -174,11 +197,16 @@ function Details({
   edit: (e: Edit) => void;
   filterSeries: () => void;
 }) {
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
-  const next =
-    c.series &&
-    dates.find((n) => n.series === c.series && !n.cancelled && Date.parse(n.start) > Date.parse(c.start));
+  const personal = useStore(prefs.store, (s) => s.personal)!;
+  const [error, setError] = useState("");
+  const anchor = c.rule?.anchor || c.start;
+  const weekday = new Intl.DateTimeFormat("en-US", { weekday: "long" }).format(new Date(anchor));
+  const schedule =
+    !c.rule || c.rule.frequency === "dates"
+      ? "View series"
+      : (c.rule.frequency === "weekly" ? "Every " + weekday : repeats[c.rule.frequency] + " · " + weekday) +
+        " at " +
+        clock({ ...c, start: anchor });
   const why = reasons(c, personal);
   const guests = [...new Set(c.invites?.map((i) => i.owner))]
     .map((id) => owners.find((o) => o.id === id))
@@ -191,17 +219,13 @@ function Details({
       <label className="cal-choice">
         <input
           type="checkbox"
-          disabled={busy}
           checked={checked}
           onChange={async () => {
-            setBusy(true);
             setError("");
             try {
               await change({ action: checked ? "remove" : "add", version: personal.version, kind, id });
             } catch (e: any) {
               setError(e.message);
-            } finally {
-              setBusy(false);
             }
           }}
         />
@@ -215,7 +239,6 @@ function Details({
     <Panel
       title="Call details"
       close={close}
-      busy={busy}
       kind="cal-detail"
       footer={
         <>
@@ -224,7 +247,11 @@ function Details({
             Copy link
           </button>
           {c.audience === "public" && c.minutes > 0 && (
-            <EventExport call={c} />
+            <EventExport
+              call={c}
+              series={!!c.series && personal.series.includes(c.series)}
+              connect={connect}
+            />
           )}
         </>
       }
@@ -265,20 +292,13 @@ function Details({
           <>
             <Repeat2 size={16} />
             <button className="cal-text" onClick={filterSeries}>
-              {c.rule ? repeats[c.rule.frequency] + " through " + nameOf(c.rule.until, true) : "View series"}
+              {schedule}
+              {schedule !== "View series" && " · View series"}
             </button>
           </>
         )}
       </div>
-      {next && (
-        <p>
-          Next active date{" "}
-          <Link to={link("/calendar", localDay(next), "agenda", {}, next.id)}>
-            {nameOf(localDay(next))} · {clock(next)}
-          </Link>
-        </p>
-      )}
-      {c.list && c.list !== callTitle(c) && <p>List · {c.list}</p>}
+      {c.list && c.list !== "Primary List" && c.list !== callTitle(c) && <p>List · {c.list}</p>}
       {c.notes && <p className="cal-notes">{c.notes}</p>}
       <div className="cal-actions">
         {c.join && !c.cancelled && /^https:\/\//i.test(c.join) && (
@@ -526,8 +546,16 @@ export default function Calendar({ space }: { space?: string }) {
   const [error, setError] = useState(""),
     [detailError, setDetailError] = useState("");
   const [edit, setEdit] = useState<Edit>(),
-    [subs, setSubs] = useState(() => params.has("apps") && !!me);
-  const [busy, setBusy] = useState(false);
+    [subs, setSubs] = useState<boolean | Call>(() => params.has("apps") && !!me);
+  const [prefs] = useState(() =>
+    preferences(async (p) => {
+      if (me !== useWorkspace.getState().me) throw Error("Calendar account changed.");
+      return request<{ personal: Personal; url?: string }>("POST", "/api/calendar/preferences", p);
+    })
+  );
+  // Keep the schedule behind an open dialog independent of each pending write.
+  const current = useStore(prefs.store, (s) => (call ? undefined : s.personal));
+  const busy = useStore(prefs.store, (s) => !call && s.pending);
   const key = start + end + ":" + reload;
   const state = result?.data;
   const loading = result?.key !== key;
@@ -535,7 +563,7 @@ export default function Calendar({ space }: { space?: string }) {
   const hosts = owners.filter((o) => space && o.space === space);
 
   const filter: Filter = space ? { ...query, owners: hosts.map((o) => o.id) } : query;
-  const personal = state?.personal;
+  const personal = current ?? state?.personal;
   const inSpace = hosts.length > 0 && hosts.every((o) => personal?.owners.includes(o.id));
   const [draft, setDraft] = useState<Filter>();
   const idCall = state?.calls.find((c) => c.id === call);
@@ -550,10 +578,14 @@ export default function Calendar({ space }: { space?: string }) {
     const controller = new AbortController();
     setError("");
     const params = new URLSearchParams({ from: at(start).toISOString(), to: at(end).toISOString() });
+    const hydrate = prefs.beginRead();
     request<Agenda>("GET", "/api/calendar?" + params, undefined, {}, controller.signal)
       .then((data) => {
         if (!data?.calls) throw Error("Calendar unavailable.");
-        if (!controller.signal.aborted) setResult({ data, key });
+        if (!controller.signal.aborted) {
+          hydrate(data.personal);
+          setResult({ data, key });
+        }
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError(e.message);
@@ -582,16 +614,12 @@ export default function Calendar({ space }: { space?: string }) {
     return () => controller.abort();
   }, [call, loading, idCall]);
   const change: Amend = async (p: Preference) => {
-    setBusy(true);
     try {
-      const r = await request<{ personal: Personal; url?: string }>("POST", "/api/calendar/preferences", p);
-      setResult((prev) => prev && { ...prev, data: { ...prev.data, personal: r.personal } });
-      return r;
+      return await prefs.change(p);
     } catch (e: any) {
       if ([409, 412].includes(e.status)) refresh((x) => x + 1);
+      if (useWorkspace.getState().href !== href) notify(e.message, "error");
       throw e;
-    } finally {
-      setBusy(false);
     }
   };
   const calls = useMemo(
@@ -599,11 +627,11 @@ export default function Calendar({ space }: { space?: string }) {
       !state || (space && !hosts.length)
         ? []
         : state.calls
-            .filter((c) => matches(c, filter, state.personal))
+            .filter((c) => matches(c, filter, personal!))
             .sort(
               (a, b) => Date.parse(a.start) - Date.parse(b.start) || a.ownerName.localeCompare(b.ownerName)
             ),
-    [state, href]
+    [state, href, personal]
   );
   const byDay = useMemo(() => {
     const map = new Map<string, Call[]>();
@@ -953,7 +981,6 @@ export default function Calendar({ space }: { space?: string }) {
       )}
       {call &&
         !edit &&
-        !loading &&
         state &&
         (selected ? (
           <Details
@@ -962,8 +989,11 @@ export default function Calendar({ space }: { space?: string }) {
             me={me}
             close={close}
             change={change}
-            personal={state.personal}
-            dates={state.calls}
+            prefs={prefs}
+            connect={() => {
+              close();
+              setSubs(selected);
+            }}
             spaceAvailable={spaces.some((s) => s.key === selected.space)}
             edit={setEdit}
             filterSeries={() => update({ series: [selected.series!] })}
@@ -975,9 +1005,10 @@ export default function Calendar({ space }: { space?: string }) {
         ))}
       {subs && state && (
         <Subscriptions
-          summary={summary}
-          personal={state.personal}
-          filter={filter}
+          initialMine={subs === true}
+          summary={subs === true ? summary : callTitle(subs)}
+          personal={personal!}
+          filter={subs === true ? filter : { series: [subs.series!] }}
           close={() => setSubs(false)}
           open={(s) => {
             setSubs(false);

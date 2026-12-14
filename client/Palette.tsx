@@ -132,7 +132,7 @@ async function find(q:string,signal:AbortSignal,suggest:(entries:Entry[])=>void,
 }
 
 export function Palette(){
-  const {me,users,spaces,trackers,activeSpace,path}=useWorkspace();
+  const me=useWorkspace(s=>s.me), users=useWorkspace(s=>s.users), spaces=useWorkspace(s=>s.spaces), trackers=useWorkspace(s=>s.trackers), activeSpace=useWorkspace(s=>s.activeSpace), path=useWorkspace(s=>s.path);
   const [q,type]=useState(""),[at,point]=useState(0);
   const mode=useChrome(s=>s.layer);
   const user=users.get(me);

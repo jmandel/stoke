@@ -83,14 +83,14 @@ function App(){
     q.addEventListener("change",update);
     return ()=>q.removeEventListener("change",update);
   },[]);
-  const {path,me,loading,failure,spaces,activeSpace,collapsed}=useWorkspace();
+  const path=useWorkspace(s=>s.path), me=useWorkspace(s=>s.me), loading=useWorkspace(s=>s.loading), failure=useWorkspace(s=>s.failure), spaces=useWorkspace(s=>s.spaces), activeSpace=useWorkspace(s=>s.activeSpace), collapsed=useWorkspace(s=>s.collapsed);
   const isWiki=path.startsWith("/pages/"),isSpace=path.startsWith("/s/");
   const calendarSpace=path.match(/^\/(?:s|spaces)\/([^/]+)\/calendar\/?$/)?.[1];
   const space=spaces.find(s=>s.key===(isSpace?path.split("/")[2]:activeSpace));
   const [width,resize]=useState(Number(localStorage.getItem("stoke.rail"))||277);
   const hasRail=!narrow&&!!space&&(isSpace||isWiki)&&!path.endsWith("/edit")&&!path.endsWith("/new");
   const toggle=()=>useWorkspace.setState(s=>({collapsed:!s.collapsed}));
-  useTrail();
+
   useEffect(()=>{void useWorkspace.getState().reload()},[]);
   useEffect(()=>{
     const key=(e:KeyboardEvent)=>{
@@ -123,11 +123,12 @@ function App(){
     {!loading && <SiteFooter/>}
   </>;
 }
+function Trail(){useTrail();return null}
 function Overlays(){
-  const {layer:overlay,notice}=useChrome();
+  const overlay=useChrome(s=>s.layer), notice=useChrome(s=>s.notice);
   return <>
     {overlay&&<Palette key={overlay}/>}
     {notice&&<div role="status" className="toast">{notice.kind==="error"?<CircleAlert size={17}/>:<Check size={17}/>}{notice.message}<button aria-label="Dismiss" onClick={()=>useChrome.setState({notice:undefined})}><X size={16}/></button></div>}
   </>;
 }
-createRoot(document.getElementById("root")!).render(<><App/><Overlays/></>);
+createRoot(document.getElementById("root")!).render(<><App/><Trail/><Overlays/></>);

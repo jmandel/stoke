@@ -1,5 +1,6 @@
 export type Rule = {
-  frequency: "weekly" | "fortnightly" | "fourweekly" | "monthly";
+  anchor?: string;
+  frequency: "weekly" | "fortnightly" | "fourweekly" | "monthly" | "dates";
   until: string;
 };
 export type Audience = "public" | "members" | "chairs";

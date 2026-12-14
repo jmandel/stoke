@@ -15,6 +15,8 @@ export function eventLinks(call: Call, origin: string) {
   const google = new URLSearchParams({
     action: "TEMPLATE",
     text: title,
+    stz: "America/New_York",
+    etz: "America/New_York",
     dates: compact(start) + "/" + compact(end),
     details,
   });
@@ -31,7 +33,7 @@ export function eventLinks(call: Call, origin: string) {
   return [
     {
       name: "Google Calendar",
-      href: "https://calendar.google.com/calendar/r/eventedit?" + google,
+      href: "https://calendar.google.com/calendar/r/eventedit?" + google.toString().replaceAll("+", "%20"),
     },
     {
       name: "Outlook · work or school",
