@@ -402,6 +402,7 @@ export function definitions(workflowsOnServer: Workflow[], {wikiOnly=false,workf
     complexSD(EXT.issueField, "Issue field", "One value of one of the tracker's custom fields (its field set). Repeats: one per value. The proxy checks the key is a field of the issue's field set; Task?field=<base>/field/<key>|<token> searches it.", "Task", "*", [
       { name: "key", short: "The field's key (field-set-field key)", min: 1, max: "1", type: "code" },
       { name: "value", short: "The value, typed by the field (string, markdown, date, decimal or uri)", min: 1, max: "1", type: "string" },
+      { name: "person", short: "Practitioner matched to the recorded mover or seconder name", min: 0, max: "1", type: "Reference" },
       { name: "index", short: "Search token: system = <base>/field/<key>, code = the value lower case, words joined by hyphens (dates as YYYY-MM-DD); none for long text", min: 0, max: "1", type: "Coding" },
     ]),
   ];

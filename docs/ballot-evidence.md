@@ -69,3 +69,11 @@ The HJ space contains historical test runs on pages 97454842, 97471307, 10456920
 The demo keeps link additions and removals as FHIR Provenance on the feedback Task. The source timestamp, history ID and linked Jira key survive independently of the Selected Ballot field. Each event identifies Jira as the source system. It makes no assertion about voter identity. The link history appears under History on the issue.
 
 Run `bun scripts/import-jira-events.ts --check` to compare every tagged event with the authorized snapshot. The seed and refresh commands import missing events and check the result. To preview the difference manually, omit the flag. Use `--apply` on an existing demo after mirroring the Jira Tasks. A stored event that conflicts with the snapshot is reported for inspection.
+
+## Reading an issue
+
+Open an issue with `?tab=ballot` to expand the ballot evidence. The item column reads the individual vote’s `itemvote`. The overall column reads `ballotvote` on the parent submission, counted once per submission. Withdrawn, retracted and cancelled records are reported separately. Neither total is an official ballot tally. The definition carries counts for the whole ballot.
+
+The cycle opens the definition, a name opens the practitioner, and each position opens its own record. “Vote Same As” groups explicit references within the same definition and status group. References across definitions stay under their original cycle. Organization comes from the submission.
+
+In a work group vote, the import preserves the mover and seconder text. A unique full name match adds a Practitioner reference inside the corresponding Task issue field. Ambiguous or partial names remain text.

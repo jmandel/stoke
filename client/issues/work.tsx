@@ -1,3 +1,5 @@
+import { votePerson } from "../../src/model";
+import { PersonLink } from "./PersonLink";
 import {feedbackPrefill} from "../../src/workflow/feedback";
 import {IssuePages} from "./IssuePages";
 import {issueKeyPattern} from "../../src/wiki/issueMentions";
@@ -56,7 +58,7 @@ import { issueTargetFor } from "../../src/agent/targets";
 import { useWorkspace, Link, go, identify, notify, pin } from "../workspace";
 import { changedFields, FIELD_LABEL } from "../../src/issuePatch";
 import { ApiError, all, read, write, instanceHistory } from "../api";
-import { Avatar } from "../Avatar";
+
 import { FormRequest } from "../forms/Forms";
 import { AgentButton } from "../Agent";
 import { IssueComments } from "./IssueComments";
@@ -484,13 +486,11 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
       <dl>
         <dt>Assignee</dt>
         <dd className="iq-person">
-          <Avatar id={i.assignee} size={21} />
-          {user(d, i.assignee)}
+          <PersonLink id={i.assignee} avatar fallback="Unassigned"/>
         </dd>
         <dt>Reporter</dt>
         <dd className="iq-person">
-          <Avatar id={i.reporter} size={21} />
-          {i.reporter ? user(d, i.reporter) : "Unknown"}
+          <PersonLink id={i.reporter} avatar/>
         </dd>
         <dt>Priority</dt>
         <dd>{field(i, "priority", d)}</dd>
@@ -499,7 +499,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
         <dt>Space</dt>
         <dd>{sp ? <Link to={"/s/" + sp.key}>{sp.name}</Link> : i.space}</dd>
         <dt>Labels</dt>
-        <dd>{i.labels.join(", ") || "—"}</dd>
+        <dd>{i.labels.length ? i.labels.map((v,n)=><span key={v}>{n?", ":""}<Link to={viewPath("labels = "+JSON.stringify(v)+" ORDER BY updated DESC")}>{v}</Link></span>) : "—"}</dd>
         {i.resolution && !heading && (
           <>
             <dt>Disposition</dt>
@@ -523,7 +523,12 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
             {fields.map((f) => (
               <div key={f.key} className="iq-dl">
                 <dt>{f.name}</dt>
-                <dd>{f.type === "markdown" ? <Markdown text={i.fields[f.key].join("\n")} /> : ["specification","relatedartifacts"].includes(f.key) ?
+                <dd>{f.type === "markdown" ? <Markdown text={i.fields[f.key].join("\n")} /> : f.type==="link"||f.key==="relatedurl"?i.fields[f.key].map((value,n)=><div key={n}>
+                  {isLegacyWiki(value)?value+" (defunct wiki)":/^https?:\/\/[^\s]+$/i.test(value)&&URL.canParse(value)?<a href={value} target="_blank" rel="noreferrer">{value}</a>:value}
+                </div>):["votemover","voteseconder"].includes(f.key)?i.fields[f.key].map((value,n)=>{
+                  const id=votePerson(i.raw,f.key,value);
+                  return <div key={n}>{id?<Link to={"/people/"+encodeURIComponent(id)}>{value}</Link>:value}</div>
+                }):["selectedballot","votesameas"].includes(f.key)?i.fields[f.key].map((value,n)=><div key={n}>{/^BALLOT-\d+$/.test(value)?<Link to={"/browse/"+value+"?tab=ballot"}>{value}</Link>:value}</div>):["specification","relatedartifacts","organization","orgcategory","workgroup","raisedinversion","relatedpages","ballotcycle","ballotproduct"].includes(f.key) ?
                   i.fields[f.key].map((value,n)=><div key={n}><Link title={"Find issues for "+value} to={viewPath("tracker = "+tr.key+" AND "+f.key+" = "+JSON.stringify(value)+" ORDER BY updated DESC",["key","summary","status","resolution","updated"])}>{value}</Link></div>)
                   : i.fields[f.key].map(value=>isLegacyWiki(value) ? value+" (defunct wiki)" : value).join(", ")}</dd>
               </div>
@@ -764,8 +769,8 @@ function Reference({ type, id }: { type: string; id: string }) {
   return (
     <p>
       {type} ·{" "}
-      <Link to={"/browse/" + i.key}>
-        {i.key} {i.summary}
+      <Link to={"/browse/" + i.key} title={i.summary}>
+        {i.key} {i.type==="ballot-definition"?i.fields.ballotcycle?.[0]:i.summary}
       </Link>
     </p>
   );
@@ -1056,7 +1061,7 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
                 </b>
                 <br />
                 <small>
-                  {person} · {new Date(event?.recorded || version.updated).toLocaleString()}
+                  {event?.systemAgent || <PersonLink id={version.modifiedBy || version.reporter}/>} · {new Date(event?.recorded || version.updated).toLocaleString()}
                 </small>
               </summary>
               {changes.map(({ from, to, label }) => (
@@ -1128,7 +1133,7 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
                   <b>{action}</b> · {path}
                   {step.inferred && <strong> · Reconstructed</strong>}
                   <br />
-                  <small>{person} · {step.form.authored && new Date(step.form.authored).toLocaleString()}</small>
+                  <small><PersonLink id={step.author}/> · {step.form.authored && new Date(step.form.authored).toLocaleString()}</small>
                 </summary>
                 <Answers response={step.form} />
               </details>

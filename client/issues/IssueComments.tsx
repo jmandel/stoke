@@ -1,3 +1,4 @@
+import { PersonLink } from "./PersonLink";
 import { MentionInput } from "../MentionInput";
 import { peopleIndex } from "../mentionHandles";
 import { useEffect, useState } from "react";
@@ -9,7 +10,7 @@ import { Markdown } from "../Markdown";
 import { Redline } from "../Redline";
 import { useData, useSnapshot } from "../useData";
 import { identify, notify, useWorkspace } from "../workspace";
-import { user } from "./query";
+
 import { useDirectory } from "./useDirectory";
 
 function CommentHistory({ record }: { record: any }) {
@@ -27,7 +28,7 @@ function CommentHistory({ record }: { record: any }) {
         return (
           <li key={version.raw.meta.versionId}>
             <b>
-              {older ? "Edited" : "Posted"} by {user(d, version.author)}
+              {older ? "Edited" : "Posted"} by <PersonLink id={version.author}/>
             </b>{" "}
             <time dateTime={time}>{new Date(time).toLocaleString()}</time>
             {older ? <Redline before={older.body} after={version.body} /> : <Markdown text={version.body} />}
@@ -164,7 +165,7 @@ function CommentRow({ record, issue, active }: { record: any; issue: Issue; acti
       <div className="iq-line iq-byline">
         <Avatar id={c.author} size={22} />
         <div className="iq-spacer">
-          <b>{user(d, c.author)}</b>
+          <b><PersonLink id={c.author}/></b>
           <time dateTime={c.created} title={new Date(c.created).toLocaleString()}>
             {new Date(c.created).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
           </time>

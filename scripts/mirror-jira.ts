@@ -1,3 +1,4 @@
+import { votePeople } from "../src/port/votePeople";
 import { account } from "../src/port/importIdentity";
 import {publicReplacer} from "./public-text";
 // Mirror HL7 Jira projects into Stoke as live trackers whose issues have a Stoke history
@@ -397,6 +398,7 @@ function tally(f: Facts, issue: Issue | undefined) {
 
 // ---------- bulk: the engine here, the end state straight to HAPI ----------
 async function bulk() {
+  const tagVotePeople=votePeople(nameOf);
   // Issues HAPI has committed: a reference to any other (in a batch still in flight, or later) waits for the last pass.
   const writtenIds = new Set<string>([...serverTasks.keys(), ...otherMirrored]);
   const later: any[] = [];
@@ -417,6 +419,7 @@ async function bulk() {
     sim.problems.filter((p) => !j.plan.problems.includes(p)).forEach(note);
     tally(j.f, sim.result);
     if (!sim.task) continue;
+    tagVotePeople(sim.task);
     batchIds.push(j.f.taskId);
     // This job can reference itself and already committed issues. Copying
     // the whole committed set for every issue makes a full import quadratic.

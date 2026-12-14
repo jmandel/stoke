@@ -1,3 +1,5 @@
+import { positionTotals } from "../../src/ballot/positions";
+import { PersonLink } from "../issues/PersonLink";
 import { useEffect, useRef } from "react";
 import { BallotActions } from "./Ballots";
 import type { Issue } from "../../src/model";
@@ -64,127 +66,50 @@ async function evidence(issue: Issue, signal: AbortSignal) {
 function Evidence({ issue }: { issue: Issue }) {
   const { users } = useDirectory();
   const { data, error } = useData("ballot-evidence-" + issue.id, (s) => evidence(issue, s));
-  const panel = useRef<HTMLDetailsElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const href = useWorkspace((s) => s.href);
   const linked = new URL(href, location.origin).searchParams.get("tab") === "ballot";
   const ballot = issue.tracker === "tracker-ballot";
-  const direct = linked || ballot;
+
   const ready = !!data?.groups.size;
   useEffect(() => {
     if (linked && ready) panel.current?.scrollIntoView({ block: "start" });
   }, [linked, ready, issue.id]);
   if (error) return <p className="muted">Ballot records could not be loaded.</p>;
   if (!data || !ready) return null;
-  const { votes, records, groups, selected } = data;
-  const counts = new Map<string, number>();
-  for (const v of votes) {
-    const label = v.fields.itemvote?.[0] || "Unspecified";
-    counts.set(label, (counts.get(label) || 0) + 1);
-  }
+  const { records, groups, selected } = data;
   const ref = (id: string, detail = false) => {
     const k = records.get(id)?.key || keyFor(id);
     return k ? <Link to={"/browse/" + k + (detail ? "?tab=ballot" : "")}>{k}</Link> : "Unavailable";
   };
   const submitter = (p?: Issue) => (p?.reporter ? users.get(p.reporter)?.name : undefined);
   const current = issue.type === "ballot-submission";
-  const parents = new Map<string, Issue>();
-  for (const items of groups.values())
-    for (const { parent } of items) if (parent?.type === "ballot-submission") parents.set(parent.id, parent);
-  const people = new Set([...parents.values()].map((p) => p.reporter).filter(Boolean));
-  const affiliation = (p?: Issue) => p?.fields.organization?.[0] || "Unspecified organization";
-  const affiliations = new Map<string, Issue[]>();
-  const follows = new Map<string, Issue[]>();
-  for (const p of parents.values()) {
-    const org = affiliation(p);
-    if (!affiliations.has(org)) affiliations.set(org, []);
-    affiliations.get(org)!.push(p);
-    for (const k of p.fields.votesameas ?? []) {
-      if (!/^BALLOT-\d+$/.test(k)) continue;
-      if (!follows.has(k)) follows.set(k, []);
-      follows.get(k)!.push(p);
-    }
-  }
-  const outcomes = [...new Set(votes.map((v) => v.raw.statusReason?.text))];
+  const cycles = [...groups.keys()].map((k) => records.get(k)?.fields.ballotcycle?.[0]);
+  const affiliation = (p?: Issue) => p?.fields.organization?.[0];
   const position = (v: Issue) => v.fields.itemvote?.[0] || "Unspecified";
+  const overall = (p?: Issue) => p?.fields.ballotvote?.[0] || "Unspecified";
   return (
-    <details className="iq-ballot-votes" ref={panel} open={direct || undefined}>
-      <summary>
-        {current ? submitter(issue) || issue.key : "Ballot evidence"} ·{" "}
-        {votes.length ? (
-          <>
-            {votes.length} {votes.length === 1 ? "vote" : "votes"} ·{" "}
-            {[...counts].map(([k, n]) => n + " " + k.toLowerCase()).join(" · ")}
-          </>
-        ) : (
-          "Selected submission"
-        )}
-      </summary>
-      {!!parents.size && (
-        <div className="iq-affiliations">
-          {parents.size > 1 && (
-            <div>
-              {parents.size} {parents.size === 1 ? "submission" : "submissions"}
-              {people.size > 0 && (
-                <>
-                  {" "}
-                  · {people.size} {people.size === 1 ? "submitter" : "submitters"}
-                </>
-              )}
-            </div>
-          )}
-          {[...affiliations]
-            .sort((a, b) => b[1].length - a[1].length)
-            .map(([org, ps]) => {
-              const categories = [...new Set(ps.map((p) => p.fields.orgcategory?.[0]).filter(Boolean))];
-              return (
-                <div key={org} className="iq-affiliation">
-                  <strong>{org}</strong>
-                  {categories.length > 0 && " (" + categories.join(", ") + ")"}
-                  {affiliations.size > 1 && (
-                    <>
-                      <meter min="0" max={parents.size} value={ps.length} aria-label={org} />
-                      {ps.length}
-                    </>
-                  )}
-                </div>
-              );
-            })}
-          {[...follows].map(([k, ps]) => (
-            <div key={k} className="iq-follows">
-              <div className="iq-vote-stats">
-                <span>
-                  {parents.size > 1 && ps.length + " of " + parents.size + " · "}Vote Same As{" "}
-                  <Link to={"/browse/" + k + "?tab=ballot"}>{k}</Link>
-                </span>
-                {parents.size > 1 && (
-                  <div aria-hidden="true">
-                    <i style={{ flex: ps.length }} />
-                    {ps.length < parents.size && <i style={{ flex: parents.size - ps.length }} />}
-                  </div>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-      {outcomes.length === 1 && outcomes[0] && (
-        <div className="iq-outcome">
-          Recorded resolution · <strong>{outcomes[0]}</strong>
-        </div>
-      )}
+    <div className="iq-ballot-votes" ref={panel}>
       {[...groups].map(([def, items]) => {
         const d = records.get(def);
+        const cycle = d?.fields.ballotcycle?.[0];
+        const parents = [
+          ...new Map(
+            items.flatMap(({ parent: p }) => (p?.type === "ballot-submission" ? [[p.id, p] as const] : []))
+          ).values(),
+        ];
+        const affiliations = new Set(parents.map(affiliation));
+        const org = affiliations.size === 1 ? affiliation(parents[0]) : undefined;
+        const votes = items.flatMap((row) => (row.vote ? [row.vote] : []));
+        const heading = cycle?.replace(/^(\d{4})-(\w+)$/, "$2 $1") || keyFor(def);
         const buckets = new Map<string, typeof items>();
         for (const item of items) {
           const v = item.vote;
           const category = v
             ? [
-                counts.size > 1 ? position(v) : "",
-                state(v) === "Closed"
-                  ? "Closed (locked)"
-                  : state(v) === "Balloted"
-                  ? "Balloted (unlocked)"
-                  : state(v),
+                position(v),
+                state(v),
+                item.parent && overall(item.parent) !== position(v) ? "overall " + overall(item.parent) : "",
               ]
                 .filter(Boolean)
                 .join(" · ")
@@ -196,16 +121,38 @@ function Evidence({ issue }: { issue: Issue }) {
           <section key={def}>
             <header>
               {def && keyFor(def) ? (
-                <Link to={"/browse/" + keyFor(def)}>
-                  {d?.summary || "Definition"} <small>{keyFor(def)}</small>
+                <Link to={"/browse/" + keyFor(def)} title={d?.summary}>
+                  {heading} {cycle && cycles.filter((c) => c === cycle).length > 1 && <small>{keyFor(def)}</small>}
                 </Link>
               ) : (
-                "Ballot definition unavailable"
+                "Definition unavailable"
               )}
+              <strong>
+                {current
+                  ? "Submission · " + overall(issue)
+                  : positionTotals(votes, "itemvote") || "Selected submission"}
+              </strong>
             </header>
+            <div className="iq-ballot-owner">
+              {current && <PersonLink id={issue.reporter} fallback={issue.key} />}
+              {org && (
+                <Link
+                  to={viewPath(
+                    "tracker = BALLOT AND organization = " + JSON.stringify(org) + " ORDER BY updated DESC",
+                    ["key", "summary", "reporter", "status", "field:ballotvote"]
+                  )}
+                >
+                  {org}
+                </Link>
+              )}
+              {!current && parents.length > 0 && <span>Overall · {positionTotals(parents, "ballotvote")}</span>}
+              {buckets.size === 1 && votes.length > 0 && (
+                <span>{current ? [...buckets.keys()][0] : state(votes[0])}</span>
+              )}
+            </div>
             {[...buckets].map(([category, rows]) => (
               <div key={category}>
-                {category && (
+                {buckets.size > 1 && category && (
                   <div className="iq-vote-category">
                     {rows.length} · {category}
                   </div>
@@ -213,48 +160,105 @@ function Evidence({ issue }: { issue: Issue }) {
                 {!current && (
                   <div className="iq-vote-line iq-vote-caption">
                     <span>Submitter</span>
-                    <span>Submission</span>
-                    <span>Vote</span>
+                    <span>Overall</span>
+                    <span>On item</span>
                   </div>
                 )}
-                {rows.map(({ vote: v, parent, id }) => {
-                  const name = submitter(parent) || "Unknown";
-                  return (
-                    <div className="iq-evidence-row" key={v?.id || id}>
-                      {!current && (
-                        <div className="iq-vote-line">
-                          {id && keyFor(id) ? (
-                            <Link to={"/browse/" + keyFor(id) + "?tab=ballot"}>
-                              {name}
+                {(() => {
+                  type Row = typeof rows[number];
+                  const render = ({ vote: v, parent, id }: Row) => {
+                    const name = submitter(parent) || "Unknown";
+                    return (
+                      <div className="iq-evidence-row" key={v?.id || id}>
+                        {!current && (
+                          <div className="iq-vote-line">
+                            <div>
+                              <PersonLink id={parent?.reporter} fallback={name} />
                               {affiliations.size > 1 && <small> · {affiliation(parent)}</small>}
-                            </Link>
-                          ) : (
-                            <span>{name}</span>
-                          )}
-                          <span>{id ? ref(id, true) : "—"}</span>
-                          <span>{v ? ref(v.id, true) : "—"}</span>
-                        </div>
-                      )}
-                      {ballot &&
-                        v &&
-                        feedback(v).map((target) => {
-                          const f = records.get(target);
-                          return (
-                            <div key={target}>
-                              {current && <>{ref(v.id, true)} → </>}
-                              {ref(target, true)}{" "}
-                              {f && (
-                                <>
-                                  <strong>{state(f)}</strong> · {f.summary}
-                                </>
-                              )}
                             </div>
-                          );
-                        })}
-                      {current && v && !feedback(v).length && <div>{ref(v.id, true)} · No linked issue</div>}
-                    </div>
+                            <span>
+                              {id && keyFor(id) ? (
+                                <Link title={keyFor(id)} to={"/browse/" + keyFor(id) + "?tab=ballot"}>
+                                  {overall(parent)}
+                                </Link>
+                              ) : (
+                                "—"
+                              )}
+                            </span>
+                            <span>
+                              {v ? (
+                                <Link title={v.key} to={"/browse/" + v.key + "?tab=ballot"}>
+                                  {position(v)}
+                                </Link>
+                              ) : (
+                                "—"
+                              )}
+                            </span>
+                          </div>
+                        )}
+                        {ballot &&
+                          v &&
+                          feedback(v).map((target) => {
+                            const f = records.get(target);
+                            return (
+                              <div key={target}>
+                                {current && <>{ref(v.id, true)} → </>}
+                                {ref(target, true)}{" "}
+                                {f && (
+                                  <>
+                                    <strong>{state(f)}</strong> · {f.summary}
+                                  </>
+                                )}
+                              </div>
+                            );
+                          })}
+                        {current && v && !feedback(v).length && <div>{ref(v.id, true)} · No linked issue</div>}
+                      </div>
+                    );
+                  };
+                  if (ballot) return rows.map(render);
+                  // Nest only direct references in this definition and status bucket.
+                  // A submission from another round retains its own heading.
+                  const byKey = new Map(
+                    rows
+                      .filter((r) => r.parent && !r.parent.fields.votesameas?.length)
+                      .map((r) => [r.parent!.key, r])
                   );
-                })}
+                  const children = new Map<Row, Row[]>();
+                  const roots = rows.filter((row) => {
+                    const targets = row.parent?.fields.votesameas;
+                    const root = targets?.length === 1 ? byKey.get(targets[0]) : undefined;
+                    if (!root) return true;
+                    if (!children.has(root)) children.set(root, []);
+                    children.get(root)!.push(row);
+                    return false;
+                  });
+                  return roots
+                    .sort((a, b) => (children.get(b)?.length ?? 0) - (children.get(a)?.length ?? 0))
+                    .map((root) => {
+                      const nested = children.get(root);
+                      const same = root.parent?.fields.votesameas?.filter((k) => /^BALLOT-\d+$/.test(k)) ?? [];
+                      return (
+                        <div key={root.vote?.id || root.id}>
+                          {render(root)}
+                          {nested && (
+                            <details className="iq-vote-followers">
+                              <summary>
+                                + {nested.length} {nested.length === 1 ? "submission" : "submissions"} voting the
+                                same way
+                              </summary>
+                              {nested.map(render)}
+                            </details>
+                          )}
+                          {same.map((k) => (
+                            <small key={k}>
+                              Vote Same As <Link to={"/browse/" + k + "?tab=ballot"}>{k}</Link>
+                            </small>
+                          ))}
+                        </div>
+                      );
+                    });
+                })()}
               </div>
             ))}
           </section>
@@ -265,7 +269,7 @@ function Evidence({ issue }: { issue: Issue }) {
           Find feedback selecting {keyFor(id)}
         </Link>
       ))}
-    </details>
+    </div>
   );
 }
 

@@ -504,7 +504,7 @@
 }
 .iq-ballot-votes {margin-block:12px;font-size:13px;scroll-margin-top:72px;line-height:1.5}
 .iq-ballot-votes summary {cursor:pointer;font-weight:600;color:var(--accent);padding-block:8px}
-.iq-ballot-votes header {font-weight:550;background:var(--wash);padding:8px 10px;margin-top:10px;border-radius:5px}
+.iq-ballot-votes header {display:flex;gap:6px;justify-content:space-between;align-items:center;flex-wrap:wrap;font-weight:550;background:var(--wash);padding:8px 10px;margin-top:10px;border-radius:5px}
 .iq-ballot-votes header small {font-weight:400;color:var(--muted);white-space:nowrap}
 .iq-ballot-votes section {margin-bottom:10px}
 .iq-evidence-row {padding:5px 4px;border-bottom:1px solid var(--line)}
@@ -513,10 +513,6 @@
 .iq-vote-line span {text-align:right;font-variant-numeric:tabular-nums}
 .iq-vote-caption {padding:5px 4px 0;color:var(--muted)}
 .iq-vote-category {margin:6px 4px;font-weight:600}
-.iq-vote-stats,.iq-vote-stats span,.iq-vote-stats>div {display:flex;align-items:center;gap:6px}
-.iq-vote-stats {gap:12px;flex-wrap:wrap;font-size:12px}
-.iq-vote-stats>div {gap:2px;flex:1;min-width:70px}
-.iq-vote-stats i {width:8px;height:8px;border-radius:2px}
 .iq-ballot-votes>a {display:block;margin-top:8px}
 @media(max-width:480px){
  .iq-vote-line {grid-template-columns:minmax(0,1fr) 7.8em 7.8em}
@@ -524,10 +520,7 @@
  .iq-evidence-row:has(.iq-vote-line) {padding-block:0}
 }
 .iq-vote-caption>span:first-child {text-align:left;color:var(--muted);font-weight:400}
-.iq-affiliations {display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 12px}
-.iq-affiliation {order:-1}
-.iq-affiliation meter {margin-inline:6px}
-.iq-follows {flex-basis:100%}
-.iq-vote-stats i {background:var(--accent)}
-.iq-vote-stats i+i {background:var(--strong)}
-.iq-outcome {margin-top:5px;font-size:12px;color:var(--muted)}
+
+.iq-vote-followers {padding-left:10px;border-left:2px solid var(--line);margin-left:4px}
+.iq-vote-followers summary {font-size:12px;padding:6px 4px;font-weight:500}
+.iq-ballot-owner {display:flex;gap:4px 12px;align-items:baseline;flex-wrap:wrap;padding:5px 4px 0;font-size:12px;color:var(--muted)}

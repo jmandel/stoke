@@ -313,6 +313,13 @@ const fieldValueText = (e: any): string => {
   return String(v.valueString ?? v.valueMarkdown ?? v.valueDate ?? v.valueDecimal ?? v.valueUri ?? "");
 };
 
+export function votePerson(task:any,key:string,text:string):string|undefined {
+  if (!task || (key!=="votemover" && key!=="voteseconder")) return;
+  const field=exts(task,EXT.issueField).find((e:any)=>part(e,"key")?.valueCode===key && fieldValueText(e)===text);
+  const person=field && part(field,"person")?.valueReference;
+  if(person?.display===text)return person.reference?.match(/^Practitioner\/([A-Za-z0-9.-]+)$/)?.[1];
+}
+
 export function taskToIssue(t: any): Issue {
   const reason = t.statusReason?.coding?.find((c: any) => c.system === CS_RESOLUTION)?.code as string | undefined;
   const fields: Record<string, string[]> = {};
@@ -376,7 +383,12 @@ export function issueToTask(i: Issue, tr: Tracker): any {
     ...i.labels.map((l) => ({ url: EXT.label, valueCoding: { system: CS_LABEL, code: l } })),
     ...Object.entries(i.fields).flatMap(([k, vs]) => {
       const def = tr.fields.find((f) => f.key === k) ?? { key: k, type: "text" as const };
-      return vs.filter((v) => v.trim()).map((v) => fieldExtension(def, v));
+      return vs.filter((v) => v.trim()).map((v) => {
+        const field=fieldExtension(def,v);
+        const id=votePerson(i.raw,k,v);
+        if(id)field.extension.push({url:"person",valueReference:{reference:"Practitioner/"+id,display:v}});
+        return field;
+      });
     }),
     ...(i.modifiedBy ? [{ url: EXT.modifiedBy, valueReference: { reference: `Practitioner/${i.modifiedBy}` } }] : []),
     ...i.links.map((l) => ({ url: EXT.link, extension: [{ url: "type", valueCode: l.type }, { url: "target", valueReference: { reference: linkRef(l.target) } }] })),
