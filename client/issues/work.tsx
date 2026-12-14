@@ -87,7 +87,7 @@ async function transition(i: Issue, move: Transition, qr: QuestionnaireResponse,
 }
 
 function isProposal(t: Tracker, m: Transition) {
-  return t.key === "FHIR" && /^propose(?:-|$)/.test(m.code);
+  return ["FHIR","CDA"].includes(t.key) && /^propose(?:-|$)/.test(m.code);
 }
 function WorkflowForm({
   issue,
@@ -166,7 +166,7 @@ function WorkflowForm({
           <strong>{stateName(tracker, move.to)}</strong> and stays open.
         </p>
       )}
-      {tracker.key === "FHIR" && move?.code.startsWith("resolve-") && (
+      {["FHIR","CDA"].includes(tracker.key) && move?.code.startsWith("resolve-") && (
         <p className="iq-proposal-note">Confirm the disposition and enter the vote from the minutes below. Check the vote date before saving.</p>
       )}
       <Form
@@ -183,7 +183,7 @@ function WorkflowForm({
             ? "Stage " + issue?.key
             : proposal
               ? "Save proposal"
-              : tracker.key === "FHIR" && move?.code.startsWith("resolve-")
+              : ["FHIR","CDA"].includes(tracker.key) && move?.code.startsWith("resolve-")
                 ? "Save resolution"
                 : move?.name || creation?.transition.name || "Create issue"
         }
@@ -289,7 +289,7 @@ export function CreateIssue() {
     if (!isSubmittedVersion(c, page!)) throw Error("Choose a published page version.");
     return c;
   });
-  const eligible = trackers.filter((t) => t.transitions.some((x) => !x.from.length));
+  const eligible = trackers.filter((t) => t.types.some(y=>y.pickable) && t.transitions.some((x) => !x.from.length));
   const [tracker, setT] = useState(url.searchParams.get("tracker") || (fromPage ? "" : "FHIR"));
   const [space, setS] = useState(url.searchParams.get("space") || "");
   const [issueType, setType] = useState(url.searchParams.get("type") || "");
@@ -569,7 +569,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
           </>
         )}
       </header>
-      {!fixed && i.parent && <Reference type="Parent" id={i.parent} />}
+      {!fixed && i.parent && <Reference type={i.type==="ballot-vote"?"Ballot submission":"Parent"} id={i.parent} />}
       <h1>{i.summary}</h1>
       {fixed ? (
         <div className="iq-flow">
@@ -739,7 +739,7 @@ function IssueLinks({issue,scope,compact}:{issue:Issue;scope:boolean;compact:boo
   return <section ref={section} className="iq-links">
     <h3>Links</h3>
     {issue.links.map((l,n)=><Reference key={n} type={l.type} id={l.target}/>)}
-    {ready && !scope && <IssueRows query={"parent = "+issue.key} limit={6} heading="Subtasks" />}
+    {ready && !scope && <IssueRows query={"parent = "+issue.key} limit={6} heading={issue.type==="ballot-submission"?"Ballot votes":"Subtasks"} />}
     {ready && issueKeyPattern.test(issue.key) && <IssuePages issueKey={issue.key}/>}
     {!ready && <span/>}
   </section>;
@@ -774,8 +774,8 @@ function Reference({ type, id }: { type: string; id: string }) {
 function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker; close: () => void }) {
   const d = useDirectory();
   const authority=d.spaces.find(space=>space.id===i.space)?.authority;
-  const text=t.key!=="FHIR"||permitted(authority,d.me,"edit-text");
-  const assign=t.key!=="FHIR"||permitted(authority,d.me,"assign-group");
+  const text=!["FHIR","CDA"].includes(t.key)||permitted(authority,d.me,"edit-text");
+  const assign=!["FHIR","CDA"].includes(t.key)||permitted(authority,d.me,"assign-group");
   const [current, update] = useState(i),
     [assignee, set] = useState(i.assignee || ""),
     [busy, wait] = useState(false),
@@ -1156,7 +1156,7 @@ export function Bulk({ items, close, finish }: BulkProps) {
       )
     : [];
   const move = moves.find((m) => mode === "tx/" + m.code);
-  const mayAssign=items.every(i=>tracker(i).key!=="FHIR"||permitted(d.spaces.find(s=>s.id===i.space)?.authority,d.me,"assign-group"));
+  const mayAssign=items.every(i=>!["FHIR","CDA"].includes(tracker(i).key)||permitted(d.spaces.find(s=>s.id===i.space)?.authority,d.me,"assign-group"));
   const blocked = move
     ? items.filter((i) =>
         restriction(

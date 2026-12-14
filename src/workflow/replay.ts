@@ -21,6 +21,7 @@ import {
   CS_TRANSITION, EXT, createTransitions, fieldExtension, fieldToken, issueToTask, joinTracker, stateOf, taskToIssue, type Issue, type IssueLink, type Priority, type Tracker, type Transition,
 } from "../model";
 import { canonicalOf, findItem, responseFrom, type PrefillValues, type QItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
+import { ballotFields } from "./jira-ballots";
 import { applyTransition, allowedFrom, definitionItems, normalizedItems, transitionSummary, type TransitionResult } from "./engine";
 import { WORK_GROUPS } from "./hl7";
 import type { Template } from "./templates";
@@ -84,6 +85,7 @@ export interface JiraPerson { name?: string; username?: string }
 export interface People { id(u: JiraPerson | null | undefined): string | undefined; handle(username: string): string; fallback: string }
 export interface Snapshot { status: string; resolution?: string; fields: Record<string, string[]> }
 export interface History {
+  sourceId?: string;
   time: string; who: string; status?: [string, string];
   /** The resolution after and before this entry (undefined: unchanged here). */
   resolution?: string | null; resolutionBefore?: string | null;
@@ -91,6 +93,7 @@ export interface History {
   fields: Record<string, string[] | null>; before?: Record<string, string[] | null>;
 }
 export interface Facts {
+  submissionKey?: string;
   key: string; project: string; taskId: string; source: string;
   summary: string; description: string; type: string; priority: Priority;
   created: string; updated: string; resolved?: string;
@@ -132,9 +135,17 @@ export function factsOf(d: any, people: People, toMarkdown: (s: string | null | 
   for (const [prop, key] of FIELD_PROPS) { const vs = fieldValuesOf(d, prop, (s) => toMarkdown(s)); if (vs.length) fields[key] = vs; }
   Object.assign(fields, voteFields(fields.resolutionvote?.[0]));
   const links: Facts["links"] = [];
+  if (d.project==="BALLOT" && /^BALDEF-\d+$/.test(d.definitionKey)) links.push({type:"ballot definition",key:d.definitionKey});
+  if (d.project==="BALLOT" || d.project==="BALDEF") {
+    for (const [id,key] of ballotFields) {
+      const values=asList(d.unmapped_custom_fields?.["customfield_"+id]);
+      if(values.length)fields[key]=values;
+    }
+
+  }
   for (const l of d.links || []) {
     if (l.derived || l.direction !== "out" || !l.key || l.key === d.key) continue;
-    const type: IssueLink["type"] = LINK[l.relation] ?? (/block/i.test(l.label ?? "") ? (/is blocked/i.test(l.label) ? "is blocked by" : "blocks") : /duplicat/i.test(l.label ?? "") ? "duplicates" : "relates to");
+    const type: IssueLink["type"] = l.relation==="Vote" ? "votes on" : LINK[l.relation] ?? (/block/i.test(l.label ?? "") ? (/is blocked/i.test(l.label) ? "is blocked by" : "blocks") : /duplicat/i.test(l.label ?? "") ? "duplicates" : "relates to");
     if (!links.some((x) => x.key === l.key && x.type === type)) links.push({ type, key: l.key });
   }
   const used = new Map<string, number>();
@@ -147,6 +158,7 @@ export function factsOf(d: any, people: People, toMarkdown: (s: string | null | 
   const created = fhirTime(d.created_at)!;
   const dupOf = d.duplicate_of?.key ?? links.find((l) => l.type === "duplicates")?.key;
   return {
+    ...(d.issue_type==="Ballot Vote" && /^BALLOT-\d+$/.test(d.submissionKey) && d.submissionKey!==d.key ? {submissionKey:d.submissionKey}:{}),
     key: d.key, project: d.key.split("-")[0], taskId: taskIdOf(d.key), source: d.url ?? `${JIRA}/browse/${d.key}`,
     summary: d.summary ?? d.key, description: toMarkdown(d.description), type: slug(d.issue_type ?? "issue"),
     priority: PRIORITY[(d.priority ?? "medium").toLowerCase()] ?? "urgent",
@@ -188,13 +200,19 @@ function historyOf(d: any, people: People, toMarkdown: (s: string) => string): H
   const hs = d.changelog?.histories;
   if (!Array.isArray(hs) || !hs.length) return undefined;
   return [...hs].sort((a, b) => String(a.created).localeCompare(String(b.created)) || Number(a.id ?? 0) - Number(b.id ?? 0)).map((h: any) => {
-    const out: History = { time: fhirTime(h.created)!, who: people.id(h.author) ?? people.fallback, fields: {}, before: {} };
+    const out: History = { sourceId: h.id, time: fhirTime(h.created)!, who: people.id(h.author) ?? people.fallback, fields: {}, before: {} };
     for (const it of h.items || []) {
       // The system fields are lower case (status, resolution); "Status" and "Resolution" are old custom fields from before Jira.
-      if (it.field === "status") out.status = [slug(it.fromString ?? ""), slug(it.toString ?? "")];
+      if (it.field === "status") {
+        const move: [string,string]=[slug(it.fromString ?? ""),slug(it.toString ?? "")];
+        // Closing a submission can emit both In Progress → Balloted and
+        // Balloted → Balloted in one Jira event, in either order.
+        if (!out.status || move[0]!==move[1]) out.status=move;
+      }
       else if (it.field === "resolution") { out.resolution = it.toString ? resolutionCode(it.toString) : null; out.resolutionBefore = it.fromString ? resolutionCode(it.fromString) : null; }
       else {
-        const key = FIELD_NAMES[String(it.field ?? "").toLowerCase()];
+        const key = FIELD_NAMES[String(it.field ?? "").toLowerCase()] ??
+          (d.project==="BALLOT"||d.project==="BALDEF" ? ballotFields.find(([, ,name])=>it.field===name)?.[1] : undefined);
         if (!key || it.field === "Resolution" || it.field === "Status") continue;
         out.fields[key] = itemValue(it, "to", key, toMarkdown);
         if (!(key in out.before!)) out.before![key] = itemValue(it, "from", key, toMarkdown);
@@ -420,7 +438,14 @@ export function planIssue(pl: Planner, f: Facts, opts: { from?: Issue; since?: s
         problems.push("reopen cleared resolution as evidenced by the next Jira resolution edit");
       }
       const resChanged = next.resolution !== snap.resolution;
-      const lockedChanged = tr.locked.some((k) => JSON.stringify(fields[k] ?? []) !== JSON.stringify(snap.fields[k] ?? []));
+      // Field edits alone do not prove which same-state ballot action ran.
+      const lockedChanged = f.project!=="BALDEF" && f.project!=="BALLOT" && tr.locked.some((k) => JSON.stringify(fields[k] ?? []) !== JSON.stringify(snap.fields[k] ?? []));
+      if(f.project==="BALLOT" && next.status===state){
+        // A resolution copied from feedback is not the "Not Related" action.
+        // Likewise a vote value by itself cannot distinguish linking from voting.
+        snap=next;
+        continue;
+      }
       if (next.status !== state || resChanged || lockedChanged) {
         const t = pl.move(state, next.status, snap.resolution, next.resolution, resChanged || lockedChanged, f.type);
         if (t) push(t, next, h.time, h.who, {});
@@ -551,6 +576,7 @@ export function responseOf(pl: Planner, step: Step): QuestionnaireResponse {
 export function draftTaskOf(f: Facts, _ctx: unknown, today: string): any {
   return {
     resourceType: "Task", status: "draft", intent: "order", priority: f.priority,
+    ...(f.submissionKey?{partOf:[{reference:"Task/"+taskIdOf(f.submissionKey)}]}:{}),
     identifier: [{ system: "https://stoke.exe.xyz/fhir/sid/source-url", value: f.source }],
     // Stamped as still replaying until its last step (the edit) stamps it done: a run that stops halfway imports it again.
     extension: [stampExt(f, today, `${MIRROR_VERSION} (replaying)`)],
@@ -611,10 +637,11 @@ export function simulate(pl: Planner, plan: Plan, ctx: SimContext, today: string
     if (step.kind === "edit") {
       const i = taskToIssue(task);
       const e = { ...step.edit!, links: step.edit!.links.filter((l) => ctx.issueIdOf(l.target.replace(/^jira-/, "").toUpperCase())) };
-      const changes = needsEdit(i, e);
+      const ballotResolution = f.project==="BALLOT" && i.resolution!==f.end.resolution;
+      const changes = ballotResolution || needsEdit(i, e);
       if (!changes && stampDone(task, f)) continue;
       const who = changes ? step.who : IMPORTER.id;
-      const next = issueToTask({ ...i, ...editedIssue(i, e), raw: withFinalStamp(task, f, today) }, tr);
+      const next = issueToTask({ ...i, ...editedIssue(i, e), ...(ballotResolution?{resolution:f.end.resolution}:{}), raw: withFinalStamp(task, f, today) }, tr);
       task = stampTask(next, who, step.time, false);
       out.push(provenanceOf([`Task/${f.taskId}`], step.time, who, { activity: "UPDATE" }));
       continue;
@@ -666,6 +693,22 @@ export function simulate(pl: Planner, plan: Plan, ctx: SimContext, today: string
       item: normalizedItems(q, r.state, { issue: step.kind === "create" ? undefined : task }),
     };
     out.push(rec, provenanceOf([`Task/${f.taskId}`, qrRef], step.time, step.who, { transition }));
+  }
+  // A same-state changelog entry has no action ID. Preserve its source
+  // and author without inventing a completed transition questionnaire.
+  if (task && (f.project==="BALDEF" || f.project==="BALLOT")) {
+    for(const h of f.history??[]){
+      if(!h.sourceId || !/^\d+$/.test(h.sourceId)) continue;
+      if(h.status && h.status[0]!==h.status[1]) continue;
+      const labels=Object.keys(h.fields).map(k=>tr.fields.find(f=>f.key===k)?.name??k);
+      if(h.resolution!==undefined)labels.push("Resolution");
+      if(!h.status && (!labels.length || f.project!=="BALLOT")) continue;
+      const text=labels.length?"Jira updated "+labels.join(", "):"Jira recorded an update in "+(stateOf(tr,h.status![0])?.name??h.status![0]);
+      if(from && h.time <= (stampOf(from).lastEdited??""))continue;
+      const source=provenanceOf(["Task/"+f.taskId],h.time,h.who,{activity:"UPDATE"});
+      out.push({...source,id:"jira-same-"+h.sourceId,activity:{...source.activity,text},
+        entity:[{role:"source",what:{identifier:{system:JIRA+"/changelog",value:h.sourceId}}}]});
+    }
   }
   return { task, resources: out, problems, result: task ? taskToIssue(task) : undefined };
 }

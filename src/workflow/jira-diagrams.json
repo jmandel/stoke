@@ -1,0 +1,1843 @@
+[
+  {
+    "name": "HL7-SPEC: Specification Feedback Workflow",
+    "projects": [
+      "FHIR",
+      "CDA"
+    ],
+    "types": [
+      "Change Request",
+      "Technical Correction",
+      "Question",
+      "Comment"
+    ],
+    "states": [
+      {
+        "name": "Submitted",
+        "category": "indeterminate"
+      },
+      {
+        "name": "Triaged",
+        "category": "indeterminate"
+      },
+      {
+        "name": "Waiting for Input",
+        "category": "indeterminate"
+      },
+      {
+        "name": "Resolved - No Change",
+        "category": "done"
+      },
+      {
+        "name": "Resolved - change required",
+        "category": "indeterminate"
+      },
+      {
+        "name": "Deferred",
+        "category": "done"
+      },
+      {
+        "name": "Duplicate",
+        "category": "done"
+      },
+      {
+        "name": "Applied",
+        "category": "done"
+      },
+      {
+        "name": "Published",
+        "category": "done"
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "name": "Create",
+        "from": null,
+        "to": "Submitted"
+      },
+      {
+        "id": 2,
+        "name": "Triage",
+        "from": "Submitted",
+        "to": "Triaged",
+        "screen": "HL7-SPEC: Specification Feedback Triage Screen",
+        "observed": {
+          "FHIR": 7,
+          "CDA": 7
+        }
+      },
+      {
+        "id": 3,
+        "name": "Will Update Spec",
+        "from": "Triaged",
+        "to": "Resolved - change required",
+        "screen": "HL7-SPEC: Change Proposal Resolution Screen",
+        "observed": {
+          "FHIR": 12,
+          "CDA": 12
+        }
+      },
+      {
+        "id": 4,
+        "name": "Approve Pre-applied Request",
+        "from": "Triaged",
+        "to": "Applied",
+        "screen": "HL7-Transition: Vote only"
+      },
+      {
+        "id": 5,
+        "name": "Reject Request",
+        "from": "Triaged",
+        "to": "Resolved - No Change",
+        "screen": "HL7-SPEC: Voted No-change",
+        "observed": {
+          "FHIR": 13,
+          "CDA": 13
+        }
+      },
+      {
+        "id": 6,
+        "name": "Defer Request",
+        "from": "Triaged",
+        "to": "Deferred",
+        "screen": "HL7-SPEC: Voted No-change",
+        "observed": {
+          "FHIR": 13,
+          "CDA": 13
+        }
+      },
+      {
+        "id": 7,
+        "name": "Duplicate with Vote",
+        "from": "Triaged",
+        "to": "Duplicate",
+        "screen": "HL7-SPEC: Duplicate with Vote",
+        "observed": {
+          "FHIR": 14,
+          "CDA": 14
+        }
+      },
+      {
+        "id": 21,
+        "name": "Vote Aff.",
+        "from": "Submitted",
+        "to": "Submitted",
+        "screen": "HL7-SPEC: Affirmative Vote"
+      },
+      {
+        "id": 26,
+        "name": "Vote Neg.",
+        "from": "Submitted",
+        "to": "Submitted",
+        "screen": "HL7-SPEC: Negative Vote"
+      },
+      {
+        "id": 31,
+        "name": "Un-Vote",
+        "from": "Submitted",
+        "to": "Submitted",
+        "screen": "HL7-SPEC: Remove Vote"
+      },
+      {
+        "id": 36,
+        "name": "Retract",
+        "from": "Submitted",
+        "to": "Resolved - No Change",
+        "screen": "HL7-SPEC: Retract Vote"
+      },
+      {
+        "id": 41,
+        "name": "In Person",
+        "from": "Submitted",
+        "to": "Submitted",
+        "observed": {
+          "FHIR": 0,
+          "CDA": 0
+        }
+      },
+      {
+        "id": 46,
+        "name": "Not In Person",
+        "from": "Submitted",
+        "to": "Submitted"
+      },
+      {
+        "id": 51,
+        "name": "Edit",
+        "from": "Submitted",
+        "to": "Submitted",
+        "screen": "HL7-SPEC: Specification Feedback Submitter Edit Screen"
+      },
+      {
+        "id": 56,
+        "name": "Auto-approved",
+        "from": "Submitted",
+        "to": "Resolved - change required",
+        "screen": "HL7-SPEC: Technical Correction Resolution Screen"
+      },
+      {
+        "id": 66,
+        "name": "Propose Disposition",
+        "from": "Submitted",
+        "to": "Submitted",
+        "screen": "HL7-SPEC: Specification Feedback Everything Screen",
+        "observed": {
+          "FHIR": 8,
+          "CDA": 8
+        }
+      },
+      {
+        "id": 71,
+        "name": "Adjust Relations",
+        "from": "Submitted",
+        "to": "Submitted",
+        "screen": "HL7-SPEC: Manage Related Issues",
+        "observed": {
+          "FHIR": 2,
+          "CDA": 2
+        }
+      },
+      {
+        "id": 76,
+        "name": "Admin",
+        "from": "Submitted",
+        "to": "Submitted",
+        "screen": "HL7-SPEC: Specification Feedback Admin-No Resolution Screen",
+        "observed": {
+          "FHIR": 9
+        }
+      },
+      {
+        "id": 81,
+        "name": "Vote Aff.",
+        "from": "Triaged",
+        "to": "Triaged",
+        "screen": "HL7-SPEC: Affirmative Vote"
+      },
+      {
+        "id": 86,
+        "name": "Vote Neg.",
+        "from": "Triaged",
+        "to": "Triaged",
+        "screen": "HL7-SPEC: Negative Vote"
+      },
+      {
+        "id": 91,
+        "name": "Un-Vote",
+        "from": "Triaged",
+        "to": "Triaged",
+        "screen": "HL7-SPEC: Remove Vote"
+      },
+      {
+        "id": 96,
+        "name": "Retract",
+        "from": "Triaged",
+        "to": "Resolved - No Change",
+        "screen": "HL7-SPEC: Retract Vote"
+      },
+      {
+        "id": 101,
+        "name": "In Person",
+        "from": "Triaged",
+        "to": "Triaged",
+        "observed": {
+          "FHIR": 0,
+          "CDA": 0
+        }
+      },
+      {
+        "id": 106,
+        "name": "Not In Person",
+        "from": "Triaged",
+        "to": "Triaged"
+      },
+      {
+        "id": 111,
+        "name": "Propose Disposition",
+        "from": "Triaged",
+        "to": "Triaged",
+        "screen": "HL7-SPEC: Specification Feedback Everything Screen",
+        "observed": {
+          "FHIR": 8,
+          "CDA": 8
+        }
+      },
+      {
+        "id": 116,
+        "name": "Adjust Fields",
+        "from": "Triaged",
+        "to": "Triaged",
+        "screen": "HL7-SPEC: Specification Feedback Edit - Managers Screen",
+        "observed": {
+          "FHIR": 11,
+          "CDA": 11
+        }
+      },
+      {
+        "id": 121,
+        "name": "Adjust Relations",
+        "from": "Triaged",
+        "to": "Triaged",
+        "screen": "HL7-SPEC: Manage Related Issues",
+        "observed": {
+          "FHIR": 2,
+          "CDA": 2
+        }
+      },
+      {
+        "id": 126,
+        "name": "Answer Question",
+        "from": "Triaged",
+        "to": "Resolved - No Change",
+        "screen": "HL7-SPEC: Resolution Description only Screen"
+      },
+      {
+        "id": 131,
+        "name": "Acknowledge Comment",
+        "from": "Triaged",
+        "to": "Resolved - No Change",
+        "screen": "HL7-SPEC: Resolution Description only Screen"
+      },
+      {
+        "id": 136,
+        "name": "Will Fix",
+        "from": "Triaged",
+        "to": "Resolved - change required",
+        "screen": "HL7-SPEC: Technical Correction Resolution Screen"
+      },
+      {
+        "id": 146,
+        "name": "Approve Pre-applied Fix",
+        "from": "Triaged",
+        "to": "Applied"
+      },
+      {
+        "id": 156,
+        "name": "Reject Fix",
+        "from": "Triaged",
+        "to": "Resolved - No Change",
+        "screen": "HL7-SPEC: Resolution Description only Screen"
+      },
+      {
+        "id": 166,
+        "name": "Defer Fix",
+        "from": "Triaged",
+        "to": "Deferred",
+        "screen": "HL7-SPEC: Resolution Description only Screen"
+      },
+      {
+        "id": 181,
+        "name": "Change Workgroup",
+        "from": "Triaged",
+        "to": "Triaged",
+        "screen": "HL7-Transition: Work Group only",
+        "observed": {
+          "FHIR": 15,
+          "CDA": 15
+        }
+      },
+      {
+        "id": 186,
+        "name": "Block Vote",
+        "from": "Triaged",
+        "to": "Triaged",
+        "screen": "HL7-SPEC: Block Vote"
+      },
+      {
+        "id": 191,
+        "name": "Admin",
+        "from": "Triaged",
+        "to": "Triaged",
+        "screen": "HL7-SPEC: Specification Feedback Admin-No Resolution Screen",
+        "observed": {
+          "FHIR": 9
+        }
+      },
+      {
+        "id": 196,
+        "name": "Correct Retract",
+        "from": "Triaged",
+        "to": "Resolved - No Change"
+      },
+      {
+        "id": 201,
+        "name": "Vote Aff.",
+        "from": "Waiting for Input",
+        "to": "Waiting for Input",
+        "screen": "HL7-SPEC: Affirmative Vote"
+      },
+      {
+        "id": 206,
+        "name": "Vote Neg.",
+        "from": "Waiting for Input",
+        "to": "Waiting for Input",
+        "screen": "HL7-SPEC: Negative Vote"
+      },
+      {
+        "id": 211,
+        "name": "Un-Vote",
+        "from": "Waiting for Input",
+        "to": "Waiting for Input",
+        "screen": "HL7-SPEC: Remove Vote"
+      },
+      {
+        "id": 216,
+        "name": "Retract",
+        "from": "Waiting for Input",
+        "to": "Resolved - No Change",
+        "screen": "HL7-SPEC: Retract Vote"
+      },
+      {
+        "id": 221,
+        "name": "In Person",
+        "from": "Waiting for Input",
+        "to": "Waiting for Input",
+        "observed": {
+          "FHIR": 0,
+          "CDA": 0
+        }
+      },
+      {
+        "id": 226,
+        "name": "Not In Person",
+        "from": "Waiting for Input",
+        "to": "Waiting for Input"
+      },
+      {
+        "id": 231,
+        "name": "Provide Requested Input",
+        "from": "Waiting for Input",
+        "to": "Submitted",
+        "screen": "HL7-Transition: Comment Required"
+      },
+      {
+        "id": 236,
+        "name": "Provide Requested Information",
+        "from": "Waiting for Input",
+        "to": "Triaged",
+        "screen": "HL7-Transition: Comment Required",
+        "observed": {
+          "FHIR": 0,
+          "CDA": 0
+        }
+      },
+      {
+        "id": 241,
+        "name": "Adjust Fields",
+        "from": "Waiting for Input",
+        "to": "Waiting for Input",
+        "screen": "HL7-SPEC: Specification Feedback Edit - Managers Screen",
+        "observed": {
+          "FHIR": 11,
+          "CDA": 11
+        }
+      },
+      {
+        "id": 246,
+        "name": "Adjust Relations",
+        "from": "Waiting for Input",
+        "to": "Waiting for Input",
+        "screen": "HL7-SPEC: Manage Related Issues",
+        "observed": {
+          "FHIR": 2,
+          "CDA": 2
+        }
+      },
+      {
+        "id": 251,
+        "name": "Admin",
+        "from": "Waiting for Input",
+        "to": "Waiting for Input",
+        "screen": "HL7-SPEC: Specification Feedback Admin-No Resolution Screen",
+        "observed": {
+          "FHIR": 9
+        }
+      },
+      {
+        "id": 256,
+        "name": "Withdraw",
+        "from": "Resolved - No Change",
+        "to": "Resolved - No Change",
+        "screen": "HL7-SPEC: Withdraw Vote"
+      },
+      {
+        "id": 261,
+        "name": "Adjust Metadata",
+        "from": "Resolved - No Change",
+        "to": "Resolved - No Change",
+        "screen": "HL7-SPEC: Change Groupings",
+        "observed": {
+          "FHIR": 1,
+          "CDA": 1
+        }
+      },
+      {
+        "id": 266,
+        "name": "Adjust Relations",
+        "from": "Resolved - No Change",
+        "to": "Resolved - No Change",
+        "screen": "HL7-SPEC: Manage Related Issues",
+        "observed": {
+          "FHIR": 2,
+          "CDA": 2
+        }
+      },
+      {
+        "id": 271,
+        "name": "Admin Resolved",
+        "from": "Resolved - No Change",
+        "to": "Resolved - No Change",
+        "screen": "HL7-SPEC: Specification Feedback Admin Screen",
+        "observed": {
+          "FHIR": 3
+        }
+      },
+      {
+        "id": 276,
+        "name": "Apply Block Vote",
+        "from": "Resolved - No Change",
+        "to": "Resolved - No Change",
+        "screen": "HL7-SPEC: Block Vote Apply"
+      },
+      {
+        "id": 281,
+        "name": "Withdraw",
+        "from": "Resolved - change required",
+        "to": "Resolved - change required",
+        "screen": "HL7-SPEC: Withdraw Vote"
+      },
+      {
+        "id": 286,
+        "name": "Change Applied",
+        "from": "Resolved - change required",
+        "to": "Applied",
+        "screen": "HL7-SPEC: Apply Issue",
+        "observed": {
+          "FHIR": 6,
+          "CDA": 6
+        }
+      },
+      {
+        "id": 291,
+        "name": "Adjust Metadata",
+        "from": "Resolved - change required",
+        "to": "Resolved - change required",
+        "screen": "HL7-SPEC: Change Groupings",
+        "observed": {
+          "FHIR": 1,
+          "CDA": 1
+        }
+      },
+      {
+        "id": 296,
+        "name": "Adjust Relations",
+        "from": "Resolved - change required",
+        "to": "Resolved - change required",
+        "screen": "HL7-SPEC: Manage Related Issues",
+        "observed": {
+          "FHIR": 2,
+          "CDA": 2
+        }
+      },
+      {
+        "id": 301,
+        "name": "Apply Block Vote",
+        "from": "Resolved - change required",
+        "to": "Resolved - change required",
+        "screen": "HL7-SPEC: Block Vote Apply"
+      },
+      {
+        "id": 306,
+        "name": "Admin Resolved",
+        "from": "Resolved - change required",
+        "to": "Resolved - change required",
+        "screen": "HL7-SPEC: Specification Feedback Admin Screen",
+        "observed": {
+          "FHIR": 3
+        }
+      },
+      {
+        "id": 311,
+        "name": "Withdraw",
+        "from": "Deferred",
+        "to": "Deferred",
+        "screen": "HL7-SPEC: Withdraw Vote"
+      },
+      {
+        "id": 316,
+        "name": "Adjust Metadata",
+        "from": "Deferred",
+        "to": "Deferred",
+        "screen": "HL7-SPEC: Change Groupings",
+        "observed": {
+          "FHIR": 1,
+          "CDA": 1
+        }
+      },
+      {
+        "id": 321,
+        "name": "Adjust Relations",
+        "from": "Deferred",
+        "to": "Deferred",
+        "screen": "HL7-SPEC: Manage Related Issues",
+        "observed": {
+          "FHIR": 2,
+          "CDA": 2
+        }
+      },
+      {
+        "id": 326,
+        "name": "Apply Block Vote",
+        "from": "Deferred",
+        "to": "Deferred",
+        "screen": "HL7-SPEC: Block Vote Apply"
+      },
+      {
+        "id": 331,
+        "name": "Admin Resolved",
+        "from": "Deferred",
+        "to": "Deferred",
+        "screen": "HL7-SPEC: Specification Feedback Admin Screen",
+        "observed": {
+          "FHIR": 3
+        }
+      },
+      {
+        "id": 336,
+        "name": "Withdraw",
+        "from": "Duplicate",
+        "to": "Duplicate",
+        "screen": "HL7-SPEC: Withdraw Vote"
+      },
+      {
+        "id": 341,
+        "name": "Non-duplicate",
+        "from": "Duplicate",
+        "to": "Triaged",
+        "screen": "HL7-Transition: Non-duplicate",
+        "observed": {
+          "FHIR": 5,
+          "CDA": 5
+        }
+      },
+      {
+        "id": 346,
+        "name": "Adjust Metadata",
+        "from": "Duplicate",
+        "to": "Duplicate",
+        "screen": "HL7-SPEC: Change Groupings",
+        "observed": {
+          "FHIR": 1,
+          "CDA": 1
+        }
+      },
+      {
+        "id": 351,
+        "name": "Adjust Relations",
+        "from": "Duplicate",
+        "to": "Duplicate",
+        "screen": "HL7-SPEC: Manage Related Issues",
+        "observed": {
+          "FHIR": 2,
+          "CDA": 2
+        }
+      },
+      {
+        "id": 356,
+        "name": "Apply Block Vote",
+        "from": "Duplicate",
+        "to": "Duplicate",
+        "screen": "HL7-SPEC: Block Vote Apply"
+      },
+      {
+        "id": 361,
+        "name": "Admin Resolved",
+        "from": "Duplicate",
+        "to": "Duplicate",
+        "screen": "HL7-SPEC: Specification Feedback Admin Screen",
+        "observed": {
+          "FHIR": 3
+        }
+      },
+      {
+        "id": 366,
+        "name": "Withdraw",
+        "from": "Applied",
+        "to": "Applied",
+        "screen": "HL7-SPEC: Withdraw Vote"
+      },
+      {
+        "id": 371,
+        "name": "Published",
+        "from": "Applied",
+        "to": "Published",
+        "observed": {
+          "FHIR": 0
+        }
+      },
+      {
+        "id": 376,
+        "name": "Not Applied",
+        "from": "Applied",
+        "to": "Resolved - change required",
+        "screen": "HL7-Transition: Comment Required",
+        "observed": {
+          "FHIR": 0,
+          "CDA": 0
+        }
+      },
+      {
+        "id": 381,
+        "name": "Adjust Metadata",
+        "from": "Applied",
+        "to": "Applied",
+        "screen": "HL7-SPEC: Change Groupings",
+        "observed": {
+          "FHIR": 1,
+          "CDA": 1
+        }
+      },
+      {
+        "id": 386,
+        "name": "Adjust Relations",
+        "from": "Applied",
+        "to": "Applied",
+        "screen": "HL7-SPEC: Manage Related Issues",
+        "observed": {
+          "FHIR": 2,
+          "CDA": 2
+        }
+      },
+      {
+        "id": 391,
+        "name": "Apply Block Vote",
+        "from": "Applied",
+        "to": "Applied",
+        "screen": "HL7-SPEC: Block Vote Apply"
+      },
+      {
+        "id": 396,
+        "name": "Admin Resolved",
+        "from": "Applied",
+        "to": "Applied",
+        "screen": "HL7-SPEC: Specification Feedback Admin Screen",
+        "observed": {
+          "FHIR": 3
+        }
+      },
+      {
+        "id": 401,
+        "name": "Not Published",
+        "from": "Published",
+        "to": "Applied",
+        "screen": "HL7-Transition: Comment Required",
+        "observed": {
+          "FHIR": 0,
+          "CDA": 0
+        }
+      },
+      {
+        "id": 406,
+        "name": "Adjust Metadata",
+        "from": "Published",
+        "to": "Published",
+        "screen": "HL7-SPEC: Change Groupings",
+        "observed": {
+          "FHIR": 1,
+          "CDA": 1
+        }
+      },
+      {
+        "id": 411,
+        "name": "Adjust Relations",
+        "from": "Published",
+        "to": "Published",
+        "screen": "HL7-SPEC: Manage Related Issues",
+        "observed": {
+          "FHIR": 2,
+          "CDA": 2
+        }
+      },
+      {
+        "id": 416,
+        "name": "Admin Resolved",
+        "from": "Published",
+        "to": "Published",
+        "screen": "HL7-SPEC: Specification Feedback Admin Screen",
+        "observed": {
+          "FHIR": 3
+        }
+      },
+      {
+        "id": 501,
+        "name": "Re-open",
+        "from": "Deferred",
+        "to": "Triaged",
+        "screen": "HL7-Transition: Re-open",
+        "observed": {
+          "FHIR": 4,
+          "CDA": 4
+        }
+      },
+      {
+        "id": 501,
+        "name": "Re-open",
+        "from": "Resolved - change required",
+        "to": "Triaged",
+        "screen": "HL7-Transition: Re-open",
+        "observed": {
+          "FHIR": 4,
+          "CDA": 4
+        }
+      },
+      {
+        "id": 501,
+        "name": "Re-open",
+        "from": "Resolved - No Change",
+        "to": "Triaged",
+        "screen": "HL7-Transition: Re-open",
+        "observed": {
+          "FHIR": 4,
+          "CDA": 4
+        }
+      },
+      {
+        "id": 511,
+        "name": "Close",
+        "from": "Submitted",
+        "to": "Resolved - No Change"
+      },
+      {
+        "id": 511,
+        "name": "Close",
+        "from": "Triaged",
+        "to": "Resolved - No Change"
+      },
+      {
+        "id": 511,
+        "name": "Close",
+        "from": "Waiting for Input",
+        "to": "Resolved - No Change"
+      },
+      {
+        "id": 521,
+        "name": "Duplicate",
+        "from": "Submitted",
+        "to": "Duplicate",
+        "screen": "HL7-SPEC: Duplicate",
+        "observed": {
+          "FHIR": 10,
+          "CDA": 10
+        }
+      },
+      {
+        "id": 521,
+        "name": "Duplicate",
+        "from": "Triaged",
+        "to": "Duplicate",
+        "screen": "HL7-SPEC: Duplicate",
+        "observed": {
+          "FHIR": 10,
+          "CDA": 10
+        }
+      },
+      {
+        "id": 521,
+        "name": "Duplicate",
+        "from": "Waiting for Input",
+        "to": "Duplicate",
+        "screen": "HL7-SPEC: Duplicate",
+        "observed": {
+          "FHIR": 10,
+          "CDA": 10
+        }
+      },
+      {
+        "id": 531,
+        "name": "Input needed",
+        "from": "Submitted",
+        "to": "Waiting for Input"
+      },
+      {
+        "id": 531,
+        "name": "Input needed",
+        "from": "Triaged",
+        "to": "Waiting for Input"
+      }
+    ],
+    "observedForms": [
+      [],
+      [
+        {
+          "id": "customfield_11402",
+          "name": "Grouping",
+          "required": false
+        }
+      ],
+      [
+        {
+          "id": "customfield_14905",
+          "name": "Related Issues",
+          "required": false
+        },
+        {
+          "id": "customfield_14906",
+          "name": "Message - Manage related issues",
+          "required": false
+        }
+      ],
+      [
+        {
+          "id": "assignee",
+          "name": "Assignee",
+          "required": false
+        },
+        {
+          "id": "customfield_10510",
+          "name": "Resolution Vote",
+          "required": false
+        },
+        {
+          "id": "customfield_10511",
+          "name": "Change Impact",
+          "required": false
+        },
+        {
+          "id": "customfield_10512",
+          "name": "Change Category",
+          "required": false
+        },
+        {
+          "id": "customfield_10518",
+          "name": "Related Section(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_10525",
+          "name": "Vote Date",
+          "required": false
+        },
+        {
+          "id": "customfield_10612",
+          "name": "Related URL",
+          "required": false
+        },
+        {
+          "id": "customfield_10618",
+          "name": "Resolution Description",
+          "required": false
+        },
+        {
+          "id": "customfield_10702",
+          "name": "Outstanding Negatives",
+          "required": false
+        },
+        {
+          "id": "customfield_10704",
+          "name": "Pre Applied",
+          "required": false
+        },
+        {
+          "id": "customfield_11000",
+          "name": "Request in-person",
+          "required": false
+        },
+        {
+          "id": "customfield_11300",
+          "name": "Related Artifact(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_11301",
+          "name": "Related Page(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_11302",
+          "name": "Specification",
+          "required": true
+        },
+        {
+          "id": "customfield_11400",
+          "name": "Work Group",
+          "required": false
+        },
+        {
+          "id": "customfield_11401",
+          "name": "Scheduling",
+          "required": false
+        },
+        {
+          "id": "customfield_11402",
+          "name": "Grouping",
+          "required": false
+        },
+        {
+          "id": "customfield_11807",
+          "name": "Applied for Version",
+          "required": false
+        },
+        {
+          "id": "customfield_11808",
+          "name": "Raised in Version",
+          "required": false
+        },
+        {
+          "id": "description",
+          "name": "Description",
+          "required": false
+        },
+        {
+          "id": "priority",
+          "name": "Priority",
+          "required": false
+        },
+        {
+          "id": "reporter",
+          "name": "Reporter",
+          "required": true
+        },
+        {
+          "id": "resolution",
+          "name": "Resolution",
+          "required": true
+        },
+        {
+          "id": "summary",
+          "name": "Summary",
+          "required": true
+        }
+      ],
+      [
+        {
+          "id": "customfield_11800",
+          "name": "Message - Transition Reopen",
+          "required": false
+        }
+      ],
+      [
+        {
+          "id": "customfield_11801",
+          "name": "Message - Transition Non-duplicate",
+          "required": false
+        }
+      ],
+      [
+        {
+          "id": "customfield_11402",
+          "name": "Grouping",
+          "required": false
+        },
+        {
+          "id": "customfield_11807",
+          "name": "Applied for Version",
+          "required": false
+        }
+      ],
+      [
+        {
+          "id": "attachment",
+          "name": "Attachment",
+          "required": false
+        },
+        {
+          "id": "customfield_10518",
+          "name": "Related Section(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_10612",
+          "name": "Related URL",
+          "required": false
+        },
+        {
+          "id": "customfield_10704",
+          "name": "Pre Applied",
+          "required": false
+        },
+        {
+          "id": "customfield_11300",
+          "name": "Related Artifact(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_11301",
+          "name": "Related Page(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_11302",
+          "name": "Specification",
+          "required": true
+        },
+        {
+          "id": "customfield_11400",
+          "name": "Work Group",
+          "required": false
+        },
+        {
+          "id": "customfield_11401",
+          "name": "Scheduling",
+          "required": false
+        },
+        {
+          "id": "customfield_11402",
+          "name": "Grouping",
+          "required": false
+        },
+        {
+          "id": "customfield_11807",
+          "name": "Applied for Version",
+          "required": false
+        },
+        {
+          "id": "description",
+          "name": "Description",
+          "required": false
+        },
+        {
+          "id": "issuetype",
+          "name": "Issue Type",
+          "required": true
+        },
+        {
+          "id": "priority",
+          "name": "Priority",
+          "required": false
+        },
+        {
+          "id": "summary",
+          "name": "Summary",
+          "required": true
+        }
+      ],
+      [
+        {
+          "id": "attachment",
+          "name": "Attachment",
+          "required": false
+        },
+        {
+          "id": "customfield_10511",
+          "name": "Change Impact",
+          "required": false
+        },
+        {
+          "id": "customfield_10512",
+          "name": "Change Category",
+          "required": false
+        },
+        {
+          "id": "customfield_10518",
+          "name": "Related Section(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_10612",
+          "name": "Related URL",
+          "required": false
+        },
+        {
+          "id": "customfield_10618",
+          "name": "Resolution Description",
+          "required": false
+        },
+        {
+          "id": "customfield_10704",
+          "name": "Pre Applied",
+          "required": false
+        },
+        {
+          "id": "customfield_11000",
+          "name": "Request in-person",
+          "required": false
+        },
+        {
+          "id": "customfield_11300",
+          "name": "Related Artifact(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_11301",
+          "name": "Related Page(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_11302",
+          "name": "Specification",
+          "required": true
+        },
+        {
+          "id": "customfield_11400",
+          "name": "Work Group",
+          "required": false
+        },
+        {
+          "id": "customfield_11401",
+          "name": "Scheduling",
+          "required": false
+        },
+        {
+          "id": "customfield_11402",
+          "name": "Grouping",
+          "required": false
+        },
+        {
+          "id": "customfield_11807",
+          "name": "Applied for Version",
+          "required": false
+        },
+        {
+          "id": "description",
+          "name": "Description",
+          "required": false
+        },
+        {
+          "id": "priority",
+          "name": "Priority",
+          "required": false
+        },
+        {
+          "id": "resolution",
+          "name": "Resolution",
+          "required": true
+        },
+        {
+          "id": "summary",
+          "name": "Summary",
+          "required": true
+        }
+      ],
+      [
+        {
+          "id": "assignee",
+          "name": "Assignee",
+          "required": false
+        },
+        {
+          "id": "attachment",
+          "name": "Attachment",
+          "required": false
+        },
+        {
+          "id": "customfield_10511",
+          "name": "Change Impact",
+          "required": false
+        },
+        {
+          "id": "customfield_10512",
+          "name": "Change Category",
+          "required": false
+        },
+        {
+          "id": "customfield_10518",
+          "name": "Related Section(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_10612",
+          "name": "Related URL",
+          "required": false
+        },
+        {
+          "id": "customfield_10702",
+          "name": "Outstanding Negatives",
+          "required": false
+        },
+        {
+          "id": "customfield_10704",
+          "name": "Pre Applied",
+          "required": false
+        },
+        {
+          "id": "customfield_11000",
+          "name": "Request in-person",
+          "required": false
+        },
+        {
+          "id": "customfield_11300",
+          "name": "Related Artifact(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_11301",
+          "name": "Related Page(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_11302",
+          "name": "Specification",
+          "required": true
+        },
+        {
+          "id": "customfield_11400",
+          "name": "Work Group",
+          "required": false
+        },
+        {
+          "id": "customfield_11401",
+          "name": "Scheduling",
+          "required": false
+        },
+        {
+          "id": "customfield_11402",
+          "name": "Grouping",
+          "required": false
+        },
+        {
+          "id": "customfield_11807",
+          "name": "Applied for Version",
+          "required": false
+        },
+        {
+          "id": "customfield_11808",
+          "name": "Raised in Version",
+          "required": false
+        },
+        {
+          "id": "description",
+          "name": "Description",
+          "required": false
+        },
+        {
+          "id": "priority",
+          "name": "Priority",
+          "required": false
+        },
+        {
+          "id": "reporter",
+          "name": "Reporter",
+          "required": true
+        },
+        {
+          "id": "summary",
+          "name": "Summary",
+          "required": true
+        }
+      ],
+      [
+        {
+          "id": "customfield_11803",
+          "name": "Message - Transition Duplicate",
+          "required": false
+        },
+        {
+          "id": "customfield_14909",
+          "name": "Duplicate Issue",
+          "required": false
+        }
+      ],
+      [
+        {
+          "id": "attachment",
+          "name": "Attachment",
+          "required": false
+        },
+        {
+          "id": "customfield_10518",
+          "name": "Related Section(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_10612",
+          "name": "Related URL",
+          "required": false
+        },
+        {
+          "id": "customfield_11000",
+          "name": "Request in-person",
+          "required": false
+        },
+        {
+          "id": "customfield_11300",
+          "name": "Related Artifact(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_11301",
+          "name": "Related Page(s)",
+          "required": false
+        },
+        {
+          "id": "customfield_11302",
+          "name": "Specification",
+          "required": true
+        },
+        {
+          "id": "customfield_11400",
+          "name": "Work Group",
+          "required": false
+        },
+        {
+          "id": "customfield_11401",
+          "name": "Scheduling",
+          "required": false
+        },
+        {
+          "id": "customfield_11402",
+          "name": "Grouping",
+          "required": false
+        },
+        {
+          "id": "customfield_11808",
+          "name": "Raised in Version",
+          "required": false
+        },
+        {
+          "id": "description",
+          "name": "Description",
+          "required": false
+        },
+        {
+          "id": "priority",
+          "name": "Priority",
+          "required": false
+        },
+        {
+          "id": "summary",
+          "name": "Summary",
+          "required": true
+        }
+      ],
+      [
+        {
+          "id": "assignee",
+          "name": "Assignee",
+          "required": false
+        },
+        {
+          "id": "customfield_10510",
+          "name": "Resolution Vote",
+          "required": false
+        },
+        {
+          "id": "customfield_10511",
+          "name": "Change Impact",
+          "required": false
+        },
+        {
+          "id": "customfield_10512",
+          "name": "Change Category",
+          "required": false
+        },
+        {
+          "id": "customfield_10525",
+          "name": "Vote Date",
+          "required": false
+        },
+        {
+          "id": "customfield_10618",
+          "name": "Resolution Description",
+          "required": false
+        },
+        {
+          "id": "customfield_10704",
+          "name": "Pre Applied",
+          "required": false
+        },
+        {
+          "id": "customfield_11400",
+          "name": "Work Group",
+          "required": false
+        },
+        {
+          "id": "customfield_11402",
+          "name": "Grouping",
+          "required": false
+        },
+        {
+          "id": "customfield_11807",
+          "name": "Applied for Version",
+          "required": false
+        },
+        {
+          "id": "resolution",
+          "name": "Resolution",
+          "required": true
+        }
+      ],
+      [
+        {
+          "id": "customfield_10510",
+          "name": "Resolution Vote",
+          "required": false
+        },
+        {
+          "id": "customfield_10525",
+          "name": "Vote Date",
+          "required": false
+        },
+        {
+          "id": "customfield_10618",
+          "name": "Resolution Description",
+          "required": false
+        },
+        {
+          "id": "customfield_11400",
+          "name": "Work Group",
+          "required": false
+        }
+      ],
+      [
+        {
+          "id": "customfield_10510",
+          "name": "Resolution Vote",
+          "required": false
+        },
+        {
+          "id": "customfield_10525",
+          "name": "Vote Date",
+          "required": false
+        },
+        {
+          "id": "customfield_11400",
+          "name": "Work Group",
+          "required": false
+        },
+        {
+          "id": "customfield_14907",
+          "name": "Duplicate Voted Issue",
+          "required": false
+        },
+        {
+          "id": "customfield_14908",
+          "name": "Message - Transition Voted Duplicate",
+          "required": false
+        }
+      ],
+      [
+        {
+          "id": "customfield_11400",
+          "name": "Work Group",
+          "required": false
+        }
+      ]
+    ]
+  },
+  {
+    "name": "HL7-BALDEF: Ballot Definition",
+    "projects": [
+      "BALDEF"
+    ],
+    "types": [
+      "Ballot Definition"
+    ],
+    "states": [
+      {
+        "name": "Draft",
+        "category": "new"
+      },
+      {
+        "name": "In Progress",
+        "category": "indeterminate"
+      },
+      {
+        "name": "Balloted",
+        "category": "indeterminate"
+      },
+      {
+        "name": "Closed",
+        "category": "done"
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "name": "Create",
+        "from": null,
+        "to": "Draft"
+      },
+      {
+        "id": 21,
+        "name": "Remaining Elements",
+        "from": "Draft",
+        "to": "Draft"
+      },
+      {
+        "id": 501,
+        "name": "Open ballot",
+        "from": "Draft",
+        "to": "In Progress"
+      },
+      {
+        "id": 511,
+        "name": "Close ballot",
+        "from": "In Progress",
+        "to": "Balloted"
+      },
+      {
+        "id": 521,
+        "name": "Un-open",
+        "from": "In Progress",
+        "to": "Draft"
+      },
+      {
+        "id": 531,
+        "name": "Lock",
+        "from": "Balloted",
+        "to": "Closed"
+      },
+      {
+        "id": 541,
+        "name": "Un-close",
+        "from": "Balloted",
+        "to": "In Progress"
+      },
+      {
+        "id": 551,
+        "name": "Reconciliation Sheet",
+        "from": "Balloted",
+        "to": "Balloted",
+        "observed": {
+          "BALDEF": 0
+        }
+      },
+      {
+        "id": 561,
+        "name": "Unlock",
+        "from": "Closed",
+        "to": "Balloted"
+      },
+      {
+        "id": 800,
+        "name": "Re-Tabulate",
+        "from": "In Progress",
+        "to": "In Progress",
+        "observed": {
+          "BALDEF": 0
+        }
+      },
+      {
+        "id": 801,
+        "name": "Re-Tabulate",
+        "from": "Balloted",
+        "to": "Balloted",
+        "observed": {
+          "BALDEF": 0
+        }
+      }
+    ],
+    "observedForms": [
+      []
+    ]
+  },
+  {
+    "name": "HL7-BALLOT: Ballot Submission Workflow",
+    "projects": [
+      "BALLOT"
+    ],
+    "types": [
+      "Ballot Submission"
+    ],
+    "states": [
+      {
+        "name": "Draft",
+        "category": "new"
+      },
+      {
+        "name": "In Progress",
+        "category": "indeterminate"
+      },
+      {
+        "name": "Balloted",
+        "category": "indeterminate"
+      },
+      {
+        "name": "Closed",
+        "category": "done"
+      },
+      {
+        "name": "Cancelled",
+        "category": "done"
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "name": "Create",
+        "from": null,
+        "to": "Draft"
+      },
+      {
+        "id": 26,
+        "name": "Affirmative",
+        "from": "In Progress",
+        "to": "In Progress"
+      },
+      {
+        "id": 31,
+        "name": "Abstain",
+        "from": "In Progress",
+        "to": "In Progress"
+      },
+      {
+        "id": 36,
+        "name": "No Vote",
+        "from": "In Progress",
+        "to": "In Progress"
+      },
+      {
+        "id": 41,
+        "name": "Link Vote",
+        "from": "In Progress",
+        "to": "In Progress"
+      },
+      {
+        "id": 56,
+        "name": "Remove",
+        "from": "In Progress",
+        "to": "Cancelled"
+      },
+      {
+        "id": 66,
+        "name": "Withdraw",
+        "from": "Balloted",
+        "to": "Balloted"
+      },
+      {
+        "id": 81,
+        "name": "Remove",
+        "from": "Balloted",
+        "to": "Cancelled"
+      },
+      {
+        "id": 501,
+        "name": "Open ballot",
+        "from": "Draft",
+        "to": "In Progress"
+      },
+      {
+        "id": 511,
+        "name": "Close ballot",
+        "from": "In Progress",
+        "to": "Balloted"
+      },
+      {
+        "id": 521,
+        "name": "Un-open",
+        "from": "In Progress",
+        "to": "Draft"
+      },
+      {
+        "id": 522,
+        "name": "Adjust Link",
+        "from": "In Progress",
+        "to": "In Progress"
+      },
+      {
+        "id": 531,
+        "name": "Lock",
+        "from": "Balloted",
+        "to": "Closed"
+      },
+      {
+        "id": 541,
+        "name": "Unclose",
+        "from": "Balloted",
+        "to": "In Progress"
+      },
+      {
+        "id": 551,
+        "name": "Unlock",
+        "from": "Closed",
+        "to": "Balloted"
+      },
+      {
+        "id": 552,
+        "name": "Unremove",
+        "from": "Cancelled",
+        "to": "Balloted"
+      }
+    ],
+    "observedForms": []
+  },
+  {
+    "name": "HL7-BALLOT: Ballot Vote Workflow",
+    "projects": [
+      "BALLOT"
+    ],
+    "types": [
+      "Ballot Vote"
+    ],
+    "states": [
+      {
+        "name": "Balloted",
+        "category": "indeterminate"
+      },
+      {
+        "name": "Retracted",
+        "category": "done"
+      },
+      {
+        "name": "Withdrawn",
+        "category": "done"
+      },
+      {
+        "name": "Closed",
+        "category": "done"
+      },
+      {
+        "name": "Cancelled",
+        "category": "done"
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "name": "Create",
+        "from": null,
+        "to": "Balloted"
+      },
+      {
+        "id": 31,
+        "name": "Retract",
+        "from": "Balloted",
+        "to": "Retracted"
+      },
+      {
+        "id": 41,
+        "name": "Withdraw",
+        "from": "Balloted",
+        "to": "Withdrawn"
+      },
+      {
+        "id": 51,
+        "name": "Lock",
+        "from": "Balloted",
+        "to": "Closed"
+      },
+      {
+        "id": 61,
+        "name": "Not Related",
+        "from": "Balloted",
+        "to": "Balloted"
+      },
+      {
+        "id": 71,
+        "name": "Delete",
+        "from": "Balloted",
+        "to": "Cancelled"
+      },
+      {
+        "id": 201,
+        "name": "Re-open",
+        "from": "Closed",
+        "to": "Balloted"
+      },
+      {
+        "id": 201,
+        "name": "Re-open",
+        "from": "Retracted",
+        "to": "Balloted"
+      },
+      {
+        "id": 201,
+        "name": "Re-open",
+        "from": "Withdrawn",
+        "to": "Balloted"
+      }
+    ],
+    "observedForms": []
+  }
+]

@@ -469,7 +469,7 @@ const RULES: Record<string, Rule> = {
     // The tracker (with its workflow and field set); the tracker and the key never change.
     const tr = await trackerFor(cur ?? r);
     // Authorize against the stored issue, never a proposed owner or destination.
-    if (cur && tr.key === "FHIR" && !w.importer) {
+    if (cur && (tr.key === "FHIR" || tr.key === "CDA") && !w.importer) {
       const before=taskToIssue(cur), after=r && taskToIssue(r);
       if (after && before.reporter!==after.reporter) throw new Denied(403,"The original submitter cannot change.");
       const text=!after || before.summary!==after.summary || before.description!==after.description;

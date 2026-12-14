@@ -232,12 +232,13 @@ export const PRIORITIES: { id: Priority; name: string }[] = [
  * `target` is a Task id for a link to another issue, or `Type/id` for a link to any other
  * resource (a form, a response, ...). The extension stores a full Reference either way.
  */
-export interface IssueLink { type: "blocks" | "is blocked by" | "relates to" | "duplicates" | "is duplicated by"; target: string }
+export interface IssueLink { type: "ballot definition" | "ballot record" | "votes on" | "is voted on by" | "blocks" | "is blocked by" | "relates to" | "duplicates" | "is duplicated by"; target: string }
 /** IssueLink.target -> Reference.reference, and back. */
 export const linkRef = (target: string) => (target.includes("/") ? target : `Task/${target}`);
 export const linkTarget = (ref: string) => (ref?.startsWith("Task/") ? ref.slice(5) : ref);
 /** A link is stored once, on the issue it was made from; the other issue shows the inverse. */
 export const LINK_INVERSE: Record<IssueLink["type"], IssueLink["type"]> = {
+  "ballot definition":"ballot record","ballot record":"ballot definition", "votes on":"is voted on by","is voted on by":"votes on",
   blocks: "is blocked by", "is blocked by": "blocks", "relates to": "relates to", duplicates: "is duplicated by", "is duplicated by": "duplicates",
 };
 

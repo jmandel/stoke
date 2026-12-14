@@ -1,12 +1,36 @@
 # What Stoke can recover about HL7 ballots
 
-The local exports support a useful **history of ballot references** on real feedback. To reconstruct an electorate, a member’s choices or a certified outcome, we still need the underlying records. This distinction matters to [PRD §7](stoke-prd.md#7-organizational-balloting) even for a disposable demo.
+Stoke reads the Jira projects for definitions, submissions, votes and feedback. A work group disposition, a member’s ballot vote and the result of a round are three separate facts. The role of the voter and the time at which a ballot action was legal require registration and policy data.
+
+## Read the records
+
+| Jira record | Initial state | Published transitions including creation | Representation |
+| --- | --- | ---: | --- |
+| BALDEF definition | Draft | 11 | A Task with cycle, product, category, opening and closing instants, specification, approval and recorded counts |
+| BALLOT submission | Draft | 16 | One Task for a submission, with its overall position, organization and Vote Same As |
+| BALLOT vote | Balloted | 9 | A child Task with its item position, category and a votes-on reference to the specification issue |
+| FHIR or CDA feedback | Submitted | 92 | An independent Task with disposition and separate work group vote |
+
+The [diagram extract](../src/workflow/jira-diagrams.json) retains Jira action IDs, source and destination states and visible screens. The two BALLOT types share a tracker. The [ballot templates](../src/workflow/jira-ballots.ts) use type-specific actions even where states or action IDs coincide. For example, only a vote can move from Balloted to Retracted. In the source diagram a withdrawn vote can reopen into Balloted.
+
+On a vote, follow `Task.partOf` to the parent submission. The parent comes from the same source revision as the vote. Follow the outbound Vote issue link to the feedback. A definition reference comes from an exact match of the terminal summary code against one unique cycle and product pair from Jira field 11704. This is a derived reference. Missing, ambiguous or restricted targets stay unlinked. A shared cycle, title fragment or nearby event date is insufficient.
+
+A resolution on a vote can change without a status change. Copying that resolution does not imply someone ran the Not Related action. Bulk replay stores the recorded outcome and uses Provenance for source updates where the action is ambiguous. A close and a same-state entry in one change group count as one close.
+
+### Read field requirements
+
+For an edge with an `observed` map, use its project value as a zero-based index into that diagram’s `observedForms`. Each field has its Jira ID, label and required flag. A missing project entry means the account did not observe that transition in the status sample. An empty list means the transition was offered without any reported fields.
+
+For example, the Triaged samples in CDA and FHIR mark Resolution, Specification and Summary as required for Propose Disposition. The Will Update Spec action reports only Resolution as required. Existing values can satisfy requirements. Jira's screen metadata does not say which requirements are enforced by additional validators.
+
+### Limits of the reconstruction
+
+The published graph describes available paths. The Questionnaire fields are Stoke’s reconstruction from field metadata, samples and history. Jira does not expose the full validators, conditions or post-functions through these reads. The mirrored ballot templates use space leads for recording changes. This local policy does not establish voter eligibility. Imported counts remain source observations. Re-Tabulate does not run Ballot Desktop, and opening a definition does not enroll voters or generate submissions. Registration, certification and automatic changes across records require separate evidence.
 
 ## Reproduce the audit
 
 Run `bun scripts/ballot-evidence.ts` from the repository. Add `FHIR-35153` to inspect one issue’s history IDs, dates and link directions. The script opens the Jira and Confluence exports read-only, excludes restricted records and checks for missing FHIR issues, duplicate search results and truncated changelogs. Set `STOKE_EXPORTS` to override the exports directory. Figures below describe the local snapshot checked December 12, 2026.
 
-- Jira contains FHIR (53,269), PSS (1,087), UP (786) and HTA (166). Both BALDEF and BALLOT are absent. The June 8 Jira snapshot also lacks both projects.
 - Public Confluence text mentions 164 distinct BALDEF keys on 222 pages. For example, page 154996102 references BALDEF-2284 and BALDEF-2457 for successive rounds. A citation can support navigation. It cannot establish the current round, its scope or who enrolled. The attachment catalogue contains filenames for spreadsheets but lacks their contents.
 - Jira’s global issue type metadata identifies Ballot Definition (10707) and Ballot Submission (10601) as ordinary issues and Ballot Vote (10602) as a subtask. That supports the [three-record model](stoke-balloting.md). The actual parent and definition links remain unverified for every BALLOT key in this export.
 
@@ -17,7 +41,7 @@ Run `bun scripts/ballot-evidence.ts` from the repository. Add `FHIR-35153` to in
 | 38 targets appear on multiple feedback items over time. On 197 issues at least one target was both added and removed. FHIR-35153 has 40 events for 28 targets. No FHIR search result contains `issuelinks`. | Retain source issue, history ID, item position, direction, time and target. Deduplicating by BALLOT key alone loses evidence. A removed link supplies no reason for removal. |
 | Outstanding Negatives (10702) is a category on 4,769 issues, including 375 marked Withdrawn. Duplicate Voted Issue (14907) appears on 70. | Keep source fields for discovery. Infer neither voter counts nor individual withdrawals. A work group’s Resolution Vote is independent. |
 
-## What to request for a faithful replay
+## Evidence to check before automating a round
 
 The numbers below are Jira custom field suffixes found in global metadata. None of these fields have populated values on the exported FHIR issues. Global status and field lists cannot supply project transition rules or permitted options.
 
@@ -38,7 +62,6 @@ The HJ space contains historical test runs on pages 97454842, 97471307, 10456920
 - **Closing and correction.** TC-52, 57 and 58 distinguish copying linked positions at close, undoing close and unlocking for reconciliation. The [coordination guide, 19136742](https://confluence.hl7.org/pages/viewpage.action?pageId=19136742) describes same-organization or affiliate participation and independent withdrawals after close.
 - **Reconciliation.** TC-43–46 and 50 distinguish retraction before disposition from withdrawal after disposition, with separate open and locked cases. TC-59–60 cover reporting and recalculation. [Administration, 19136740](https://confluence.hl7.org/pages/viewpage.action?pageId=19136740) describes the registration exchange and cutoff before administrative close. [Reconciliation, 76153170](https://confluence.hl7.org/pages/viewpage.action?pageId=76153170) describes the spreadsheet attached to the definition and transferred to Desktop.
 
-Until primary records are available, use clearly labelled local fixtures for the missing round, submissions and votes. Exercise them against real public feedback without attributing simulated choices to actual members. A hard reset can recreate those fixtures without changing the meaning of the imported history.
 
 
 ## Inspect the imported record

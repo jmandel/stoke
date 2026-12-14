@@ -56,3 +56,19 @@ test("raw scheduling comes only from the exact public issue revision in this exp
   expect(selection.excluded.has("A-3")).toBeTrue();
   db.close();
 });
+
+test("a ballot code must match the entire cycle and product and be unique",()=>{
+ const selection=jiraSelection()
+ const record={project:"BALLOT",summary:"Submission : 2026-Jan-A"}
+ selection.byKey.set("BALLOT-1",record)
+ const definition={project:"BALDEF",key:"BALDEF-1",unmapped_custom_fields:{customfield_11704:"2026-Jan","customfield_11704-child":"A"}}
+ selection.byKey.set("BALDEF-1",definition)
+ expect(selection.connectBallots().matched).toBe(1)
+ expect(record).toHaveProperty("definitionKey","BALDEF-1")
+ selection.byKey.set("BALDEF-2",{...definition,key:"BALDEF-2"})
+ expect(selection.connectBallots().matched).toBe(0)
+ expect(record).not.toHaveProperty("definitionKey")
+ selection.byKey.delete("BALDEF-2")
+ record.summary+="B"
+ expect(selection.connectBallots().matched).toBe(0)
+})

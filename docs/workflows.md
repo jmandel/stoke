@@ -202,8 +202,23 @@ The [FHIR workflow template](../src/workflow/hl7.ts) defines the transitions, re
 
 ## Imported issues
 
-The Jira importer creates live issues in the FHIR, HTA, UP and PSS trackers. A PSS approval can have a separate Task linked to the proposal through `partOf`. Check each child's own state and history.
+The default Jira import covers FHIR, HTA, UP and PSS. Request CDA, BALDEF and BALLOT explicitly for a private workspace. CDA and FHIR share the published specification feedback graph. Stoke uses its existing disposition forms and co-chair rules for both. The diagram preserves the distinct Jira actions and screens even where Stoke groups several actions into one form. A PSS approval can have a separate Task linked to the proposal through `partOf`. Check each child's own state and history.
 
 Both import modes use [the replay plan](../src/workflow/replay.ts). Replay submits each step through the proxy with import credentials. Bulk mode writes directly to HAPI and stores a single Task version alongside historical transition responses, comments and Provenance. To reconstruct an imported decision sequence, use those records. Counting Task versions alone can miss decisions.
 
 For questions about voting, distinguish work group decisions on specification issues from [ballot records](ballot-evidence.md). For checks after seeding, see [workspace verification](workspace-build.md).
+
+## Refresh the private tracker definitions
+
+Run the community collector’s `jira:workflows` command for FHIR, CDA, BALDEF and BALLOT. Run `jira:download` for each required issue project. Keep the private database outside the web root. From Stoke, point `DB` at the community database and `HAPI` at a local FHIR base.
+
+```sh
+bun scripts/jira-diagrams.ts "$DB"
+bun test src/workflow/jira-ballots.test.ts src/port/jiraExport.test.ts
+bun scripts/check-jira-diagrams.ts "$DB" CDA BALDEF BALLOT
+bun scripts/migrate-workflows.ts "$HAPI" --template=baldef
+bun scripts/migrate-workflows.ts "$HAPI" --template=ballot
+bun scripts/mirror-jira.ts "$HAPI" --db "$DB" --projects CDA,BALDEF,BALLOT --mode bulk --dry-run
+```
+
+Install the shared specification feedback workflow first on a new server. Review the dry-run differences before repeating the final command without `--dry-run`. Import the feedback trackers and definitions first or in the same run so ballot references can resolve. A matching final state does not guarantee every historical action was identifiable. To compare persisted Tasks with the source, use `STOKE_CHECK_FHIR="$HAPI" bun scripts/check-jira-diagrams.ts "$DB" CDA BALDEF BALLOT`. It checks keys, issue types, statuses, resolutions, mapped fields, submission parents and matched definition references. It skips the converted resolution description when comparing persisted markup. The release scope is separate from the local tracker list.

@@ -1,6 +1,6 @@
 import { NS } from "../model";
 
-// Only the Jira Link changelog is available. No ballot position, voter,
+// This projection uses only Jira Link changes. No ballot position, voter,
 // current association or withdrawal can be inferred from these events.
 const activity = NS + "/CodeSystem/jira-link-change";
 const issueKey = "https://jira.hl7.org/browse";

@@ -3,7 +3,7 @@ import {publicReplacer} from "./public-text";
 // Mirror HL7 Jira projects into Stoke as live trackers whose issues have a Stoke history
 // (docs/confluence-port.md "Jira", docs/workflows.md "Importing history").
 //
-//   bun scripts/mirror-jira.ts <hapi-base> --db <jira-export.db> [--db <another.db>] [--projects FHIR,HTA,UP,PSS] [--mode bulk|replay]
+//   bun scripts/mirror-jira.ts <hapi-base> --db <jira-export.db> [--db <another.db>] [--projects FHIR,HTA,UP,PSS,CDA,BALDEF,BALLOT] [--mode bulk|replay]
 //       [--app <stoke base> --concurrency 8] [--keys FHIR-1,FHIR-2] [--limit N] [--dry-run]
 //   e.g. bun scripts/mirror-jira.ts http://localhost:18081/fhir --db ~/hobby/fhir-community-search/exports/community.db
 //        STOKE_IMPORT_SECRET=… bun scripts/mirror-jira.ts http://localhost:18081/fhir --db … --mode replay --app http://localhost:8000
@@ -54,7 +54,7 @@ import {
 import { CAT_EXT_GROUP, importSourceExt } from "../src/connectathon/model";
 import { jiraToMarkdown } from "../src/port/jira";
 import { loadServerLinks, serverResolver } from "../src/port/serverLinks";
-import { FHIR_FEEDBACK, HTA, PSS, UTG } from "../src/workflow/hl7";
+import { jiraTemplates as TEMPLATE } from "../src/workflow/jira-projects";
 import type { Template } from "../src/workflow/templates";
 import {
   IMPORTER, JIRA, MIRROR_VERSION, backfillMeetingFields, currentMirrorMapping, Planner, draftTaskOf, stampDone, withFinalStamp, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
@@ -86,14 +86,13 @@ if (BACKFILL_ONLY && (FRESH || MODE !== "bulk")) throw Error("--backfill-only re
 const LIMIT = Number(opt("--limit") ?? 0);
 const KEYS = opt("--keys")?.split(",").map((k) => k.trim().toUpperCase());
 const SECRET = process.env.STOKE_IMPORT_SECRET;
-if (!HAPI || HAPI.startsWith("--") || !DB) { console.error("usage: bun scripts/mirror-jira.ts <hapi-base> --db <jira-data.db> [--projects FHIR,HTA,UP] [--mode bulk|replay --app <stoke base>] [--keys K-1,K-2] [--limit N] [--dry-run]"); process.exit(2); }
+if (!HAPI || HAPI.startsWith("--") || !DB) { console.error("usage: bun scripts/mirror-jira.ts <hapi-base> --db <jira-data.db> [--projects FHIR,HTA,UP,PSS,CDA,BALDEF,BALLOT] [--mode bulk|replay --app <stoke base>] [--keys K-1,K-2] [--limit N] [--dry-run]"); process.exit(2); }
 if (/stoke\.exe\.xyz/.test(HAPI)) throw new Error("Give HAPI itself (e.g. http://localhost:18081/fhir), never production");
 if (MODE === "replay" && (!APP || !SECRET)) throw new Error("--mode replay needs --app <stoke base> and STOKE_IMPORT_SECRET (the app's import credential)");
 const TODAY = new Date().toISOString().slice(0, 10);
 
 /** Jira project names (JQL may say project = "FHIR Specification Feedback"), and each project's workflow. */
-const PROJECT_NAME: Record<string, string> = { FHIR: "FHIR Specification Feedback", PSS: "Project Scope Statement", UP: "UTG Proposals", HTA: "HL7 Terminology Authority" };
-const TEMPLATE: Record<string, Template> = { FHIR: FHIR_FEEDBACK, HTA, UP: UTG, PSS };
+const PROJECT_NAME: Record<string, string> = { CDA: "CDA Specification Feedback", BALLOT: "Ballot Submissions", BALDEF: "Ballot Definition", FHIR: "FHIR Specification Feedback", PSS: "Project Scope Statement", UP: "UTG Proposals", HTA: "HL7 Terminology Authority" };
 const FALLBACK = { id: "jira-other", key: "JIRA", name: "HL7 Jira: other work groups" };
 const UNKNOWN = { id: "jira-unknown", name: "HL7 Jira (unknown person)" };
 const byNum = (k: string) => Number(k.split("-")[1] ?? 0);
@@ -141,10 +140,18 @@ async function writeBatch(resources: any[], why?: string, matchVersion = false) 
 // ---------- read the export ----------
 const t0 = Date.now();
 const docs = new Map<string, any[]>();
-const {byKey,excluded,include}=jiraSelection();
+const {byKey,excluded,include,connectBallots}=jiraSelection();
+const selectedProjects=opt("--projects")?.split(",").map(k=>k.trim().toUpperCase());
+if (MODE==="replay" && selectedProjects?.some(k=>k==="BALLOT" || k==="BALDEF")) throw Error("Use --mode bulk to preserve Jira ballot updates without attributing unobserved transitions.");
+const readProjects = selectedProjects && new Set(selectedProjects);
+if(readProjects?.has("BALLOT"))readProjects.add("BALDEF");
 for (const path of DBS) {
   const db = new Database(path, { readonly: true });
-  try { include(db); } finally { db.close(); }
+  try { include(db,readProjects); } finally { db.close(); }
+}
+if(!readProjects||readProjects.has("BALLOT")){
+  const {records,matched}=connectBallots();
+  if(records)console.log(matched,"of",records,"ballot records match a unique ballot code");
 }
 const restricted=[...excluded];
 for (const [key, d] of byKey) { const p = key.split("-")[0]; (docs.get(p) ?? docs.set(p, []).get(p)!).push(d); }
@@ -152,7 +159,7 @@ const withHistory = [...byKey.values()].filter((d) => d.changelog?.histories?.le
 console.log(`${byKey.size} issues from ${DBS.length} export${DBS.length === 1 ? "" : "s"}, ${withHistory} with Jira's change history (the rest are synthesised)`);
 console.log(`excluded ${restricted.length} restricted keys (security fields or restriction table)`);
 if (opt("--restricted-keys")) await Bun.write(opt("--restricted-keys")!, restricted.join("\n") + (restricted.length ? "\n" : ""));
-const wanted = opt("--projects")?.split(",").map((x) => x.trim().toUpperCase()) ?? [...docs.keys()].filter((p) => TEMPLATE[p]);
+const wanted = selectedProjects ?? [...docs.keys()].filter((p) => ["FHIR","HTA","UP","PSS"].includes(p));
 for (const p of wanted) if (!docs.has(p)) console.warn(`project ${p} is not in ${DB}; export it first (fhir-community-search: bun run jira:download --project ${p})`);
 for (const p of wanted) if (!TEMPLATE[p]) throw new Error(`project ${p} has no workflow here (src/workflow/hl7.ts): ${Object.keys(TEMPLATE).join(", ")}`);
 for (const [p, ds] of docs) {
@@ -300,6 +307,7 @@ for (const p of projects) {
     const f = factsOf(d, people, toMarkdown);
     // A duplicate of an issue that is not mirrored keeps its state, without the link (counted below).
     if (f.duplicateOf && !allKeys.has(f.duplicateOf)) { dupDropped.push(`${f.key} -> ${f.duplicateOf}`); f.duplicateOf = undefined; }
+    if(f.submissionKey && !allKeys.has(f.submissionKey)) f.submissionKey=undefined;
     const cur = serverTasks.get(f.taskId);
     const st = stampOf(cur);
     const refresh = !FRESH && cur && currentMirrorMapping(st.note, d);
@@ -340,7 +348,7 @@ for (const p of projects) {
   const id = `tracker-${p.toLowerCase()}`;
   const old = existingTrackers.get(id);
   const tpl = TEMPLATE[p];
-  const counter = Math.max(old ? basicToTracker(old).counter : 0, ...[...allKeys].filter((k) => k.startsWith(`${p}-`)).map(byNum));
+  const counter = docs.get(p)!.reduce((n:number,d:any)=>Math.max(n,byNum(d.key)),old?basicToTracker(old).counter:0);
   const next = trackerToBasic({ id, key: p, name: PROJECT_NAME[p] ?? p, counter, workflow: tpl.workflow.id, fieldSet: tpl.fieldSet.id, source: `${JIRA}/projects/${p}`,
     description: `Mirrored from HL7 Jira (${JIRA}/projects/${p}), with each issue's history replayed as ${tpl.workflow.name} transitions. Issues can be worked on here; a refresh brings in what changed in Jira.` });
   if (!old || !same(next, old)) await writeBatch([next], `tracker ${p}`);
@@ -464,6 +472,7 @@ function stripRefs(r: any, have: (id: string) => boolean, final = false) {
   // Held back for the last pass: the stamp says so, so a run that stops before it re-imports this issue.
   if (!final && x.resourceType === "Task") for (const e of x.extension || []) if (e.url === CAT_EXT_GROUP.importSource) for (const p of e.extension || []) if (p.url === "note") p.valueString = `${MIRROR_VERSION} (links pending)`;
   const ok = (ref?: string) => !ref?.startsWith("Task/") || have(ref.slice(5));
+  if (x.resourceType === "Task" && x.partOf) x.partOf=x.partOf.filter((p:any)=>ok(p.reference));
   if (x.resourceType === "Task") x.extension = x.extension.filter((e: any) => e.url !== EXT.link || ok(e.extension?.find((p: any) => p.url === "target")?.valueReference?.reference));
   if (x.resourceType === "QuestionnaireResponse") {
     const visit = (items: any[]) => { for (const it of items || []) { it.answer = (it.answer || []).map((a: any) => (a.valueReference && !ok(a.valueReference.reference) ? { valueString: a.valueReference.display } : a)); visit(it.item); } };

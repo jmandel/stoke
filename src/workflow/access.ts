@@ -47,7 +47,7 @@ export function permitted(
 }
 
 export function chairAction(tracker: string, from: string | undefined, move: Transition) {
-  return tracker === "FHIR" && !!from && from !== move.to;
+  return (tracker === "FHIR" || tracker === "CDA") && !!from && from !== move.to;
 }
 
 type Subject = Pick<Issue, "status" | "reporter" | "assignee">;
