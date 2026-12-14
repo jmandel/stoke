@@ -1,4 +1,4 @@
-import { actingAsId } from "../src/fhir";
+import { actingAsId, workspaceFetch } from "../src/fhir";
 
 export class ApiError extends Error {
   constructor(public status:number, public data:any) {
@@ -11,7 +11,7 @@ export async function request<T=any>(method:string,path:string,body?:unknown,hea
   if(url.origin!==location.origin) throw new Error("Only local workspace requests are supported");
   const user=actingAsId();
   const form=body instanceof URLSearchParams;
-  const r=await fetch(url,{method,signal,redirect:"error",headers:{
+  const r=await workspaceFetch(url,{method,signal,redirect:"error",headers:{
     accept:path.startsWith("/auth/")?"application/json":"application/fhir+json",
     ...(user?{"x-stoke-acting-as":user}:{}),
     ...(body!=null?{"content-type":form?"application/x-www-form-urlencoded":path.startsWith("/auth/")?"application/json":"application/fhir+json"}:{}),

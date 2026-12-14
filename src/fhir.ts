@@ -8,6 +8,34 @@ let actingAs = "";
 export const setActingAs = (id: string) => { actingAs = id; };
 export const actingAsId = () => actingAs;
 
+/** Honor the proxy's short Retry-After on an active FHIR read, once.
+ * Never replay a write or keep a superseded search alive. */
+export async function workspaceFetch(url: URL | string, init: RequestInit, send: (url: URL | string, init: RequestInit) => Promise<Response> = fetch) {
+  const account = actingAsId();
+  const response = await send(url, init);
+  if (response.status !== 503 || init.method !== "GET" ||
+      !(typeof url === "string" ? url : url.pathname).startsWith(FHIR_BASE + "/")) return response;
+  const delay = response.headers.get("Retry-After");
+  if (!delay || !/^[0-3]$/.test(delay)) return response;
+  const signal = init.signal;
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", cancel);
+      resolve();
+    }, Number(delay) * 1000 + Math.random() * 200);
+    function cancel() {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", cancel, {once:true});
+  });
+  signal?.throwIfAborted();
+  if (account !== actingAsId()) throw new DOMException("Account changed", "AbortError");
+  await response.body?.cancel();
+  return send(url, init);
+}
+
 export interface LogEntry { id: number; method: string; url: string; status?: number; ms?: number; at: number; summary?: string; body?: any; response?: any }
 
 let seq = 0;
@@ -40,7 +68,7 @@ export async function fhirRequest(method: string, path: string, body?: any, head
   const t0 = performance.now();
   // A search posted as a form (POST <Type>/_search): the parameters, not a resource.
   const form = body instanceof URLSearchParams;
-  const r = await fetch(`${FHIR_BASE}/${path}`, {
+  const r = await workspaceFetch(`${FHIR_BASE}/${path}`, {
     method, signal,
     headers: { accept: "application/fhir+json", "cache-control": "no-cache", ...(body ? { "content-type": form ? "application/x-www-form-urlencoded" : "application/fhir+json" } : {}), ...(actingAs && method !== "GET" && !form ? { "x-stoke-acting-as": actingAs } : {}), ...headers },
     body: form ? body.toString() : body ? JSON.stringify(body) : undefined,
