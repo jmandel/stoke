@@ -400,7 +400,7 @@ export class Engine {
         resourceType: "Bundle",
         type: "searchset",
         ...(snapshot.facets?.length
-          ? { extension: structuredClone(snapshot.facets) }
+          ? { meta: { extension: structuredClone(snapshot.facets) } }
           : {}),
         total: hits.length,
         link,
