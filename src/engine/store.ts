@@ -1,4 +1,6 @@
-import type { SQL } from "bun";
+import { append } from "./commit";
+import { parseResource, serializeResource } from "./wire";
+import type { SQL, TransactionSQL } from "bun";
 import { createHash, randomUUID } from "node:crypto";
 import { extract, generation } from "./metadata";
 import { plan, SearchError } from "./query";
@@ -28,22 +30,8 @@ export async function seed(db: SQL, items: { scope: string; resource: any }[]) {
     for (const { scope, resource } of items) {
       const kind = resource.resourceType,
         key = kind + "/" + resource.id;
-      const body = JSON.stringify({
-        ...resource,
-        meta: { ...resource.meta, versionId: "1" },
-      });
       await tx`insert into resource(key,kind,scope,current_version) values (${key},${kind},${scope},1)`;
-      await tx`insert into revision(key,version,body) values (${key},1,${body})`;
-      const rows = extract(JSON.parse(body)).map(
-        ({ code, value, system }, ordinal) => ({
-          key,
-          ordinal,
-          code,
-          value,
-          system: system ?? null,
-        })
-      );
-      if (rows.length) await tx`insert into term ${tx(rows)}`;
+      await append(tx, resource, 1);
     }
   });
 }
@@ -58,6 +46,54 @@ export class Engine {
     const id = randomUUID();
     this.cursors.set(id, { snapshot, offset });
     return this.base + "/" + snapshot.kind + "?_cursor=" + id;
+  }
+  private scoped<T>(access: Access, run: (tx: TransactionSQL) => Promise<T>) {
+    return this.db.begin(async (tx) => {
+      await tx`set transaction isolation level repeatable read read only`;
+      await tx`set local role engine_reader`;
+      await tx`set local time zone 'UTC'`;
+      await tx`select set_config('engine.access',${JSON.stringify(
+        access
+      )},true)`;
+      return run(tx);
+    });
+  }
+  async read(access: Access, path: string) {
+    const parts =
+      /^([A-Z][A-Za-z]+\/[A-Za-z0-9.-]{1,64})(\/_history(?:\/([1-9][0-9]{0,8}))?)?$/.exec(
+        path
+      );
+    if (!parts) throw new SearchError("Unknown path", 404);
+    const [, key, history, version] = parts;
+    return this.scoped(access, async (tx) => {
+      const rows =
+        await tx`select v.body,v.version from revision v join resource r using(key)
+        where r.key=${key} and (${!!history} or v.version=r.current_version)
+        and (${version ?? null}::integer is null or v.version=${
+          version ?? null
+        }::integer)
+        order by v.version desc limit 1001`;
+      if (!rows.length) throw new SearchError("Unavailable", 404);
+      if (!history || version) return parseResource(rows[0].body);
+      if (rows.length > 1000)
+        throw new SearchError("History exceeds response limit", 422);
+      const fullUrl = this.base + "/" + key;
+      return {
+        resourceType: "Bundle",
+        type: "history",
+        total: rows.length,
+        entry: rows.map((v: any) => ({
+          fullUrl,
+          resource: parseResource(v.body),
+          request: { method: "PUT", url: key },
+          response: {
+            status: v.version === 1 ? "201 Created" : "200 OK",
+            location: key + "/_history/" + v.version,
+            etag: 'W/"' + v.version + '"',
+          },
+        })),
+      };
+    });
   }
   async search(access: Access, path: string) {
     const url = new URL(path, this.base + "/"),
@@ -77,13 +113,7 @@ export class Engine {
         saved.snapshot.expires <= Date.now())
     )
       throw new SearchError("Search expired. Repeat your search.", 410);
-    return this.db.begin(async (tx) => {
-      await tx`set transaction isolation level repeatable read read only`;
-      await tx`set local role engine_reader`;
-      await tx`set local time zone 'UTC'`;
-      await tx`select set_config('engine.access',${JSON.stringify(
-        access
-      )},true)`;
+    return this.scoped(access, async (tx) => {
       let snapshot: Snapshot;
       let offset = 0;
       if (saved) ({ snapshot, offset } = saved);
@@ -116,7 +146,7 @@ export class Engine {
         if (!body) throw new SearchError("Search expired", 410);
         return {
           fullUrl: this.base + "/" + key,
-          resource: JSON.parse(body),
+          resource: parseResource(body),
           search: { mode: "match" },
         };
       });
@@ -135,7 +165,7 @@ export class Engine {
           for (const r of included)
             entry.push({
               fullUrl: this.base + "/" + r.key,
-              resource: JSON.parse(r.body),
+              resource: parseResource(r.body),
               search: { mode: "include" },
             });
         }
@@ -163,13 +193,19 @@ export class Engine {
     try {
       const url = new URL(request.url);
       const prefix = new URL(this.base).pathname + "/";
-      if (
-        !url.pathname.startsWith(prefix) ||
-        !/^[A-Z]\w*$/.test(url.pathname.slice(prefix.length))
-      )
+      if (!url.pathname.startsWith(prefix))
         throw new SearchError("Unknown path", 404);
       if (request.method !== "GET") throw new SearchError("Expected GET", 405);
-      return Response.json(await this.search(access, url.href), { headers });
+      const path = url.pathname.slice(prefix.length);
+      if (path.includes("/") && url.search)
+        throw new SearchError("Unsupported read parameters");
+      const body = path.includes("/")
+        ? await this.read(access, path)
+        : await this.search(access, url.href);
+      const response = new Response(serializeResource(body), { headers });
+      if (body.meta?.versionId)
+        response.headers.set("etag", 'W/"' + body.meta.versionId + '"');
+      return response;
     } catch (e) {
       const status = e instanceof SearchError ? e.status : 500;
       return Response.json(

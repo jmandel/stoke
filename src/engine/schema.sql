@@ -1,5 +1,5 @@
 -- Bootstrap with a dedicated migration login in an empty test database.
-create role engine_reader nologin;
+-- Requires the pre-existing NOLOGIN role engine_reader.
 create table resource (
   key text collate "C" primary key,
   kind text not null,
@@ -38,3 +38,14 @@ create policy visible on resource for select to engine_reader using (
 create policy history on revision for select to engine_reader using (key in (select key from resource));
 create policy projection on term for select to engine_reader using (key in (select key from resource));
 grant select on resource,revision,term to engine_reader;
+create table receipt (
+  operation text primary key,
+  digest text not null,
+  response text not null
+);
+create table outbox (
+  key text not null,
+  version integer not null,
+  primary key(key,version),
+  foreign key(key,version) references revision
+);

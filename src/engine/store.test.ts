@@ -3,12 +3,25 @@ import { test, describe, beforeAll, afterAll, expect } from "bun:test";
 import { Engine, initialize, seed } from "./store";
 import { cases, records, evaluate } from "./oracle";
 const url = process.env.ENGINE_TEST_DB;
+async function fresh() {
+  const name = "fixture_" + crypto.randomUUID().replaceAll("-", "");
+  const admin = new SQL(url!);
+  try {
+    await admin.unsafe("create database " + name);
+  } finally {
+    await admin.close();
+  }
+  const dsn = new URL(url!);
+  dsn.pathname = "/" + name;
+  const db = new SQL(dsn.href, { max: 4 });
+  await initialize(db);
+  return { db, dsn: dsn.href };
+}
 describe.skipIf(!url)("PostgreSQL isolation", () => {
   let db: SQL, engine: Engine;
   const base = "http://localhost/fhir";
   beforeAll(async () => {
-    db = new SQL(url!, { max: 2 });
-    await initialize(db);
+    db = (await fresh()).db;
     await seed(db, records);
     engine = new Engine(db, base);
   });
@@ -70,5 +83,103 @@ describe.skipIf(!url)("PostgreSQL isolation", () => {
     expect(again.total).toBe(first.total);
     expect(again.entry).toEqual(first.entry);
     expect((await engine.handle(next, access)).status).toBe(200);
+  });
+});
+
+import { decisionFixtures } from "./decisions";
+import { commitDecision } from "./commit";
+import { taskToIssue } from "../model";
+
+describe.skipIf(!url)("Committed workflow decisions", () => {
+  let db: SQL;
+  const access = { actor: "chair", scopes: ["public"], epoch: "1" };
+  const base = "http://localhost/fhir";
+  let dsn: string;
+  afterAll(async () => {
+    await db?.close();
+  });
+  async function start() {
+    const f = await decisionFixtures();
+    await db?.close();
+    ({ db, dsn } = await fresh());
+    await seed(
+      db,
+      f.seed.map((resource) => ({ resource, scope: "public" }))
+    );
+    return f.submissions;
+  }
+  test("a malformed final write rolls back versions, terms, receipt and pending deliveries", async () => {
+    const { change } = await start();
+    const broken = structuredClone(change);
+    delete broken.bundle.entry[2].resource.recorded;
+    await expect(commitDecision(db, "public", broken)).rejects.toThrow(
+      "recorded"
+    );
+    const engine = new Engine(db, base);
+    expect((await engine.read(access, "Task/feedback")).meta.versionId).toBe(
+      "1"
+    );
+    expect((await engine.search(access, "Task?status=accepted")).total).toBe(1);
+    expect(await db`select * from receipt`).toHaveLength(0);
+    expect(await db`select * from outbox`).toHaveLength(0);
+    await commitDecision(db, "public", change);
+    await expect(commitDecision(db, "public", broken)).rejects.toMatchObject({
+      status: 409,
+    });
+  });
+  test("one winner, retry and no losing side effects", async () => {
+    const { change, competing } = await start();
+    const inputs = [change, competing];
+    const results = await Promise.allSettled(
+      inputs.map((i) => commitDecision(db, "public", i))
+    );
+    const success = results.findIndex((r) => r.status === "fulfilled");
+    if (success < 0) throw (results[0] as PromiseRejectedResult).reason;
+    expect(results[1 - success]).toMatchObject({
+      status: "rejected",
+      reason: { status: 412 },
+    });
+    expect(await commitDecision(db, "public", inputs[success])).toEqual(
+      (results[success] as PromiseFulfilledResult<any>).value
+    );
+    const [counts] =
+      await db`select (select count(*)::int from revision where key='Task/feedback') as task,
+    (select count(*)::int from resource where kind='QuestionnaireResponse') as answers,
+    (select count(*)::int from resource where kind='Provenance') as proofs,
+    (select count(*)::int from outbox) as events`;
+    expect(counts).toEqual({ task: 2, answers: 1, proofs: 1, events: 3 });
+  });
+  test("reopen, revote and resolve exact evidence after reconnect", async () => {
+    const { change, reopen, revote } = await start();
+    const inputs = [change, reopen, revote];
+    const saved = [];
+    for (const request of inputs)
+      saved.push(await commitDecision(db, "public", request));
+    await db.close();
+    db = new SQL(dsn);
+    const engine = new Engine(db, base);
+    expect(await commitDecision(db, "public", change)).toEqual(saved[0]);
+    const history = await engine.read(access, "Task/feedback/_history");
+    expect(history.total).toBe(4);
+    for (const [i, { expected: e }] of inputs.entries()) {
+      const paths = saved[i].entry.map((r: any) => r.response.location);
+      const [task, answer, proof] = await Promise.all(
+        paths.map((k: string) => engine.read(access, k))
+      );
+      expect(taskToIssue(task).status).toBe(e.to);
+      expect(taskToIssue(task).resolution ?? null).toBe(e.resolution);
+      expect(answer.questionnaire.endsWith("|1")).toBe(true);
+      expect(proof.target.map((t: any) => t.reference)).toEqual(
+        paths.slice(0, 2)
+      );
+      expect(proof.entity[0].what.reference).toBe(paths[1]);
+      expect(JSON.stringify(proof.agent)).toContain(e.actor);
+      if (e.device) expect(JSON.stringify(proof.agent)).toContain(e.device);
+      const http = await engine.handle(
+        new Request(base + "/" + paths[0]),
+        access
+      );
+      expect(http.headers.get("etag")).toBe('W/"' + (i + 2) + '"');
+    }
   });
 });
