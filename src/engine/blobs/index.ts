@@ -130,6 +130,10 @@ export class BinaryFiles {
   ) {
     const input = createReadStream(join(directory, "revision.ndjson"));
     const seen = new Set<string>();
+    // Stream a digest of first encounters in revision-file order. The
+    // content-address itself authenticates the exact bytes read below.
+    const inventory = createHash("sha256");
+    let bytes = 0;
     try {
       for await (const line of createInterface({
         input,
@@ -139,13 +143,16 @@ export class BinaryFiles {
         if (!row.key.startsWith("Binary/") || !row.body) continue;
         const hash = pointer(parseResource(row.body));
         if (!hash || seen.has(hash)) continue;
-        await destination.put(await this.read(hash));
+        const data = await this.read(hash);
+        await destination.put(data);
+        bytes += data.length;
+        inventory.update(hash + " " + data.length + "\n");
         seen.add(hash);
       }
     } finally {
       input.destroy();
     }
-    return seen.size;
+    return { count: seen.size, bytes, sha256: inventory.digest("hex") };
   }
 
   async backup(db: SQL, directory: string) {
@@ -157,14 +164,27 @@ export class BinaryFiles {
       snapshot,
       new BinaryFiles(join(directory, "objects"))
     );
-    return { manifest, objects };
+    const { finish } = await import("../recovery/manifest");
+    await finish(directory, objects);
+    return { manifest, objects: objects.count };
   }
 
   async restore(db: SQL, directory: string) {
     const { restore } = await import("../archive");
+    const { verify } = await import("../recovery/manifest");
+    const completed = await verify(directory);
     const snapshot = join(directory, "database");
     const files = new BinaryFiles(join(directory, "objects"));
     const objects = await files.copyArchiveObjects(snapshot, this);
-    return { ...(await restore(db, snapshot)), objects };
+    if (
+      objects.count !== completed.objects.count ||
+      objects.bytes !== completed.objects.bytes ||
+      objects.sha256 !== completed.objects.sha256
+    )
+      throw Error("Binary inventory checksum mismatch");
+    return {
+      ...(await restore(db, snapshot, completed.database)),
+      objects: objects.count,
+    };
   }
 }

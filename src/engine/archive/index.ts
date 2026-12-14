@@ -11,14 +11,24 @@ import { checkBody, projectPage } from "../generations/project";
 
 const format = "stoke-engine-v1";
 const tables = ["resource", "revision", "receipt", "outbox"] as const;
-type Table = typeof tables[number];
+const queueFormat = "stoke-engine-v2";
+const queueTables = ["event_consumer", "event_delivery"] as const;
+type Table = typeof tables[number] | typeof queueTables[number];
 type Detail = { sha256: string; bytes: number; rows: number };
-export type Manifest = { format: typeof format; generation: string; files: Record<Table, Detail> };
+export type Manifest = {
+  format: typeof format | typeof queueFormat;
+  generation: string;
+  files: Record<typeof tables[number], Detail> & Partial<Record<typeof queueTables[number], Detail>>;
+};
 const queries = {
   resource: "select key,kind,scope,current_version,deleted from resource order by key",
   revision: `select key,version,body,to_char(recorded at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as recorded from revision order by key collate "C",version`,
   receipt: 'select operation,digest,response from receipt order by operation collate "C"',
   outbox: 'select key,version from outbox order by key collate "C",version',
+  event_consumer: 'select id,actor,kinds from event_consumer order by id collate "C"',
+  // Pending rows include in-flight leases. A lease belongs only to the old process.
+  event_delivery:
+    'select consumer,key,version,attempts from event_delivery order by consumer collate "C",key,version',
   heads: `select r.key,r.current_version as version,r.deleted,v.body from resource r join revision v
  on v.key=r.key and v.version=r.current_version order by r.key`,
 };
@@ -41,6 +51,29 @@ function checked(table: Table, row: any) {
     row;
   const positive = (n: any) => Number.isInteger(n) && n > 0;
   switch (table) {
+    case "event_consumer":
+      if (
+        typeof row.id === "string" &&
+        row.id &&
+        typeof row.actor === "string" &&
+        row.actor &&
+        Array.isArray(row.kinds) &&
+        row.kinds.length &&
+        row.kinds.every((k: unknown) => typeof k === "string")
+      )
+        return { id: row.id, actor: row.actor, kinds: row.kinds };
+      break;
+    case "event_delivery":
+      if (
+        typeof row.consumer === "string" &&
+        row.consumer &&
+        typeof key === "string" &&
+        positive(version) &&
+        Number.isInteger(row.attempts) &&
+        row.attempts >= 0
+      )
+        return { consumer: row.consumer, key, version, attempts: row.attempts };
+      break;
     case "resource":
       if (
         typeof key === "string" &&
@@ -91,6 +124,13 @@ async function snapshot(tx: TransactionSQL) {
   await tx`set local row_security=off`;
 }
 
+async function hasDelivery(tx: TransactionSQL) {
+  const [r] = await tx`select to_regclass('event_consumer') is not null as consumers,
+      to_regclass('event_delivery') is not null as deliveries`;
+  if (r.consumers !== r.deliveries) throw Error("Incomplete event schema");
+  return r.consumers as boolean;
+}
+
 export async function backup(db: SQL, directory: string): Promise<Manifest> {
   await mkdir(directory, { mode: 0o700 });
   const files = {} as Record<Table, Detail>;
@@ -98,7 +138,8 @@ export async function backup(db: SQL, directory: string): Promise<Manifest> {
     await snapshot(tx);
     await requireGeneration(tx);
     await checkHeads(tx);
-    for (const table of tables) {
+    const selected = (await hasDelivery(tx)) ? [...tables, ...queueTables] : tables;
+    for (const table of selected) {
       const output = await open(join(directory, table + ".ndjson"), "wx", 0o600);
       const hash = createHash("sha256");
       let rows = 0,
@@ -118,7 +159,7 @@ export async function backup(db: SQL, directory: string): Promise<Manifest> {
       files[table] = { rows, bytes, sha256: hash.digest("hex") };
     }
   });
-  const manifest: Manifest = { format, generation, files };
+  const manifest: Manifest = { format: files.event_consumer ? queueFormat : format, generation, files };
   const pending = join(directory, "manifest.partial");
   const output = await open(pending, "wx", 0o600);
   try {
@@ -140,7 +181,12 @@ async function restoreTable(tx: TransactionSQL, directory: string, table: Table,
   const page: any[] = [];
   async function flush() {
     if (!page.length) return;
-    await tx`insert into ${tx(table)} ${tx(page)}`;
+    if (table === "event_consumer") {
+      await tx`insert into event_consumer(id,actor,kinds)
+        select id,actor,kinds from jsonb_to_recordset(${JSON.stringify(
+          page
+        )}::text::jsonb) t(id text,actor text,kinds jsonb)`;
+    } else await tx`insert into ${tx(table)} ${tx(page)}`;
     page.length = 0;
   }
   for await (const chunk of createReadStream(join(directory, table + ".ndjson"))) {
@@ -189,11 +235,16 @@ async function rebuild(tx: TransactionSQL) {
 
 export const reindex = rebuildGeneration;
 
-export async function restore(db: SQL, directory: string) {
-  const manifest: Manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
+export async function restore(db: SQL, directory: string, expectedManifest?: string) {
+  const data = await readFile(join(directory, "manifest.json"));
+  if (expectedManifest && createHash("sha256").update(data).digest("hex") !== expectedManifest)
+    throw Error("Database manifest checksum mismatch");
+  const manifest: Manifest = JSON.parse(data.toString("utf8"));
+  const queue = manifest.format === queueFormat;
+  const selected = queue ? [...tables, ...queueTables] : tables;
   if (
-    manifest.format !== format ||
-    !tables.every((table) => manifest.files?.[table]) ||
+    (!queue && manifest.format !== format) ||
+    !selected.every((table) => manifest.files?.[table]) ||
     !/^[a-f0-9]{64}$/.test(manifest.generation)
   )
     throw Error("Invalid or incompatible archive manifest");
@@ -201,10 +252,17 @@ export async function restore(db: SQL, directory: string) {
     await tx`set local row_security=off`;
     await requireGeneration(tx, true);
     await tx`lock table resource,revision,indexed_term,receipt,outbox in access exclusive mode`;
+    if (await hasDelivery(tx)) {
+      await tx`lock table event_consumer,event_delivery in access exclusive mode`;
+      if ((await tx`select from event_consumer limit 1`).length)
+        throw Error("Restore requires an empty event registry");
+    } else if (queue) throw Error("Run installEvents before restoring registered consumers");
     const existing = await tx`select 1 where exists(select from resource) or exists(select from revision)
         or exists(select from term) or exists(select from receipt) or exists(select from outbox)`;
     if (existing.length) throw Error("Restore requires an empty initialized database");
-    for (const table of tables) await restoreTable(tx, directory, table, manifest.files[table]);
+    // Insert outbox first, before restoring registrations. Fanout must never
+    // regenerate already acknowledged or suppressed notifications.
+    for (const table of selected) await restoreTable(tx, directory, table, manifest.files[table]!);
     const index = await rebuild(tx);
     return { manifest, index };
   });
