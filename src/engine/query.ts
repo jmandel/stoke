@@ -135,7 +135,7 @@ function reverse(kind: string, code: string, value: string, bind: Bind) {
     filter(source, name, raw, bind, "child")
   );
   return `exists(select from term ref join resource child on child.key=ref.key
-    where ref.code=${bind(reference)} and ref.value=r.key
+    where ref.code=${bind(reference)} and split_part(ref.value,'/_history/',1) collate "C"=r.key
     and child.kind=${bind(source)} and not child.deleted and ${terms.join(
     " and "
   )})`;
@@ -182,7 +182,7 @@ function filter(
       child.includes(".")
     )
       throw new SearchError("Unsupported chain");
-    return `exists(select from term ref join resource child on child.key=ref.value
+    return `exists(select from term ref join resource child on child.key=split_part(ref.value,'/_history/',1) collate "C"
       where ref.key=r.key and ref.code=${field} and child.kind=${bind(target)}
       and not child.deleted and ${filter(
         target,

@@ -315,8 +315,9 @@ export class Engine {
           // then answer from the index even if a source has changed owners.
           if (this.includeMode === "indexed") {
             const rows =
-              await tx`select t.key as source,r.key,r.current_version from resource r
-              join term t on t.value collate "C"=r.key where not r.deleted
+              await tx`select t.key as source,t.value as key,r.current_version from resource r
+              join term t on split_part(t.value,'/_history/',1) collate "C"=r.key
+              where (not r.deleted or t.value<>r.key)
               and t.code in (select jsonb_array_elements_text(${codes}::text::jsonb))
               and t.key in (select jsonb_array_elements_text(${keys}::text::jsonb))
               order by t.key,t.ordinal limit 100001`;
@@ -335,8 +336,9 @@ export class Engine {
           // original reference order from each pinned page as it is read.
           if (!edges) {
             const targets =
-              await tx`select distinct r.key,r.current_version from resource r
-              join term t on t.value collate "C"=r.key where not r.deleted
+              await tx`select distinct t.value as key,r.current_version from resource r
+              join term t on split_part(t.value,'/_history/',1) collate "C"=r.key
+              where (not r.deleted or t.value<>r.key)
               and t.code in (select jsonb_array_elements_text(${codes}::text::jsonb))
               and t.key in (select jsonb_array_elements_text(${keys}::text::jsonb))
               limit 100001`;
@@ -390,22 +392,42 @@ export class Engine {
                 refs.add(t.value);
         }
         if (refs.size) {
-          const keys = [...refs]
-            .filter((key) => snapshot.included.has(key))
-            .map((key, i) => ({ key, version: snapshot.included.get(key), i }));
+          // A versioned reference is an instruction to fetch that revision.
+          // Never silently substitute the current state for historical evidence.
+          const keys: { key: string; version: number; i: number }[] = [];
+          const seen = new Set(
+            window.map((h) => h.key + "/_history/" + h.version)
+          );
+          for (const ref of refs) {
+            const head = snapshot.included.get(ref);
+            if (head === undefined) continue;
+            const [key, requested] = ref.split("/_history/");
+            const version = requested === undefined ? head : Number(requested);
+            const identity = key + "/_history/" + version;
+            if (
+              !Number.isSafeInteger(version) ||
+              version < 1 ||
+              version > head ||
+              (requested !== undefined && identity !== ref) ||
+              seen.has(identity)
+            )
+              continue;
+            seen.add(identity);
+            keys.push({ key, version, i: keys.length });
+          }
           const included =
             await tx`select v.key,v.body from jsonb_to_recordset(${JSON.stringify(
               keys
             )}::text::jsonb) p(key text,version integer,i integer)
           join revision v using(key,version) order by p.i`;
-          if (included.length !== keys.length)
-            throw new SearchError("Search expired", 410);
-          for (const r of included)
+          for (const r of included) {
+            if (!r.body) continue;
             entry.push({
               fullUrl: this.base + "/" + r.key,
               resource: parseResource(r.body),
               search: { mode: "include" },
             });
+          }
         }
       }
       if (snapshot.elements) {

@@ -327,6 +327,43 @@ describe.skipIf(!url)("Committed workflow decisions", () => {
     db = new SQL(dsn);
     const engine = new Engine(db, base);
     expect(await commitDecision(db, "public", change)).toEqual(saved[0]);
+    for (const mode of ["indexed", "extract"] as const) {
+      const reader = new Engine(db, base, undefined, mode);
+      const evidence = await reader.search(
+        access,
+        "Provenance?target=Task/feedback&_include=Provenance:target"
+      );
+      expect(evidence.total).toBe(3);
+      const tasks = evidence.entry.filter(
+        (e) => e.resource.resourceType === "Task"
+      );
+      expect(tasks.map((e) => e.resource.meta.versionId).sort()).toEqual([
+        "2",
+        "3",
+        "4",
+      ]);
+      const exact = await reader.search(
+        access,
+        "Provenance?target=Task/feedback/_history/2&_include=Provenance:target"
+      );
+      expect(exact.total).toBe(1);
+      expect(
+        exact.entry.find((e) => e.resource.resourceType === "Task")?.resource
+          .meta.versionId
+      ).toBe("2");
+      expect(
+        (
+          await reader.search(
+            access,
+            "Task?_has:Provenance:target:_id=" + exact.entry[0].resource.id
+          )
+        ).total
+      ).toBe(1);
+      expect(
+        (await reader.search(access, "Provenance?target:Task._id=feedback"))
+          .total
+      ).toBe(3);
+    }
     const history = await engine.read(access, "Task/feedback/_history");
     expect(history.total).toBe(4);
     for (const [i, { expected: e }] of inputs.entries()) {
