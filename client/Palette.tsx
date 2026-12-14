@@ -175,7 +175,7 @@ export function Palette(){
       {title:"Find anything",detail:"Ctrl / ⌘ K",run:()=>{dismiss();requestAnimationFrame(focusFind)}},{title:"Create",detail:"C",run:()=>layer("create")},
       {title:"Toggle page tree",detail:"[",run:()=>{useWorkspace.setState(x=>({collapsed:!x.collapsed}));dismiss()}},
       {title:"Agent guide",external:"/llms.txt",icon:<SquareTerminal/>},item("Agent access","/agents",undefined,<KeyRound/>), ...projectLinks.map(x=>({...x,icon:<ArrowUpRight/>}))
-    ]:[item("Home","/"),item("Spaces","/spaces"),item("Issues","/issues"),item("Inbox","/inbox"),item("Analytics","/analytics"),item("Agent access","/agents"), ...projectLinks.map(x=>({...x,icon:<ArrowUpRight/>}))];
+    ]:[item("Home","/"),item("Spaces","/spaces"),item("Issues","/issues"),item("Calendar","/calendar",undefined,<CalendarDays/>),item("Inbox","/inbox"),item("Analytics","/analytics"),item("Agent access","/agents"), ...projectLinks.map(x=>({...x,icon:<ArrowUpRight/>}))];
   const pick=async(entry?:Entry)=>{
     if(!entry)return;
     if(entry.run)return entry.run();

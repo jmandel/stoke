@@ -114,6 +114,7 @@ export function SpaceTree({space}:{space:Space}){
   return <div className="space-context">
     <div className="space-id"><Link to={"/s/"+space.key} title={space.name+" home"}><SpaceMark code={space.key}/><b>{space.name}</b></Link><button className="icon-button" onClick={()=>layer("spaces")} title="Switch space"><ChevronsUpDown size={16}/></button></div>
     <Link className="tree-issues" to={issueUrl(space)}><ListChecks size={16}/>Issues in {space.key}<ArrowUpRight size={14}/></Link>
+    <Link className="tree-issues" to={"/s/"+space.key+"/calendar"} aria-current={location.pathname==="/s/"+space.key+"/calendar"?"page":undefined}><CalendarDays size={16}/>Calendar</Link>
     <div className="tree-head"><Link className="eyebrow" to={"/s/"+space.key+"/pages"} title="Browse all pages">Pages</Link>
       <button className="icon-button push" title="Find in these pages" aria-pressed={search} onClick={()=>{setSearch(!search);filter("")}}><Search size={15}/></button>
       <Link className="icon-button" title={active?"New child page":"New page"} to={create}><Plus size={17}/></Link>

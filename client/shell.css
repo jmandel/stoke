@@ -1,3 +1,4 @@
+@import "./calendar/calendar.css";
 .public-header{position:sticky;top:0;z-index:60}
 .public-header>.masthead{position:relative}
 .simulation-notice{position:relative;display:flex;justify-content:center;align-items:baseline;gap:6px;padding:7px 42px;background:#ffebce;color:#5b3412;font-size:12px;line-height:1.45}
@@ -41,7 +42,7 @@
 .space-id b{color:var(--ink);font-weight:625;letter-spacing:-.024em}
 .space-id .space-mark{width:28px;height:28px}
 .tree-issues{display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px}
-.tree-issues svg:last-child{margin-left:auto;color:var(--muted)}
+.tree-issues svg:last-child:not(:first-child){margin-left:auto;color:var(--muted)}
 .tree-head{margin:9px 3px 4px;padding:9px 0 0 5px;border-top:1px solid var(--line);display:flex;align-items:center}
 .tree-filter{margin:0 3px 8px}
 .branches{overflow-y:auto;flex:1;scrollbar-width:thin;padding-bottom:16px}
@@ -258,3 +259,17 @@ nav.tabs a[aria-current=page]{color:var(--accent);border-bottom-color:var(--acce
 @media(pointer:coarse),(max-width:700px){.site-footer a{min-height:32px;width:100%}}
 @media(max-width:355px){.site-footer{font-size:12px}}
 @media print{.site-footer{display:none}}
+
+.tree-issues[aria-current=page]{background:var(--soft);color:var(--accent)}
+@media(min-width:841px) and (max-width:1200px){
+ .masthead{gap:7px;padding-inline:12px}
+ .masthead nav a{padding-inline:8px}
+ .masthead .person-trigger>span:not(.avatar),.masthead .demo{display:none}
+ .masthead .utilities{gap:3px;margin-left:0}
+}
+@media(min-width:841px) and (max-width:980px){
+ .masthead .wordmark{margin-right:0}
+ .masthead nav a{padding-inline:6px}
+ .masthead .create-trigger span{display:none}
+ .masthead .create-trigger{padding:7px}
+}
