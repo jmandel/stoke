@@ -24,7 +24,7 @@ const route=()=>{
 };
 export const useWorkspace=create<State>((set,get)=>({
   ...route(), me:localStorage.getItem("stoke.person")||"", spaces:[],users:new Map(),trackers:[],workflows:[],fieldSets:[],
-  activeSpace:"",focusSpace:activeSpace=>{if(get().activeSpace!==activeSpace)set({activeSpace})},pins:[],collapsed:false,
+  activeSpace:location.pathname.match(/^\/(?:s|spaces)\/([^/]+)/)?.[1] ?? "",focusSpace:activeSpace=>{if(get().activeSpace!==activeSpace)set({activeSpace})},pins:[],collapsed:false,
   loading:true,failure:"",revision:0, refresh:()=>set(s=>({revision:s.revision+1})),
   async reload(){
     try {

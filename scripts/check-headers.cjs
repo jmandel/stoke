@@ -25,7 +25,7 @@ const origin = process.env.STOKE_ORIGIN || "http://127.0.0.1:18931";
       assert((await p.locator(".an-builder iframe").boundingBox()).y < 400);
       assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await click(byName("Report actions"));
-      const download = p.getByRole("link", { name: /^Parquet/ });
+      const download = p.getByRole("link", { name: /^Parquet ·/ });
       await download.waitFor();
       const menu = await download.boundingBox();
       assert(menu.x >= 0 && menu.x + menu.width <= width);

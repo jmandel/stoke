@@ -19,12 +19,36 @@ export function Pin({id,label}:{id:string;label:string}){
   const pinned=useWorkspace(s=>s.pins.includes(id));
   return <button className="icon-button" aria-pressed={pinned} title={(pinned?"Unpin ":"Pin ")+label} onClick={()=>pin(id)}><Star size={16} fill={pinned?"currentColor":"none"}/></button>
 }
+export function SpaceNav({space, context=false}:{space:Space;context?:boolean}){
+  const path=useWorkspace(s=>s.path);
+  const base="/s/"+space.key;
+  const destinations=[
+    {label:"Pages",to:base+"/pages",Icon:FileText},
+    {label:"Issues",to:issueUrl(space),Icon:ListChecks},
+    {label:"Calendar",to:base+"/calendar",Icon:CalendarDays},
+  ];
+  return <nav className="space-nav" aria-label={space.name+" navigation"}>
+    {destinations.map(({label,to,Icon})=><Link key={label} to={to}
+      aria-label={label+" in "+space.key}
+      aria-current={context && (path===to || (label==="Pages" && path.startsWith("/pages/")))?"page":undefined}>
+      <Icon size={16} aria-hidden="true"/>{label}
+    </Link>)}
+  </nav>
+}
+export function SpaceHeader({space}:{space:Space}){
+  return <div className="space-overview">
+    <div className="space-id">
+      <Link to={"/s/"+space.key} title={space.name+" home"}><SpaceMark code={space.key}/><b>{space.name}</b></Link>
+      <button className="icon-button" onClick={()=>layer("spaces")} title="Switch space"><ChevronsUpDown size={16}/></button>
+    </div>
+    <SpaceNav space={space} context/>
+  </div>
+}
 function SpaceRow({space:s}:{space:Space}){
   return <div className="space-row">
     <Link to={"/s/"+s.key}><SpaceMark code={s.key}/><b>{s.name}</b></Link>
     <span className="mono">{s.key}</span>
-    <Link to={"/s/"+s.key+"/pages"} className="space-jump" aria-label={"Pages in "+s.key}>Pages <ArrowUpRight size={14}/></Link>
-    <Link to={issueUrl(s)} aria-label={"Issues in "+s.key} className="space-jump">Issues <ArrowUpRight size={14}/></Link>
+    <SpaceNav space={s}/>
     <Pin id={"space:"+s.id} label={s.name}/>
   </div>
 }
@@ -54,7 +78,6 @@ export function SpaceTree({space}:{space:Space}){
     setQuery(value);select(-1);offset(0);reveal(TREE_BATCH);
     if(ref.current)ref.current.scrollTop=0;
   };
-  const [search,setSearch]=useState(false);
   const ref=useRef<HTMLDivElement>(null);
   useEffect(()=>{
     if(!tree)return;
@@ -112,20 +135,17 @@ export function SpaceTree({space}:{space:Space}){
 
   const create="/pages/new?space="+space.key+(active?"&parent="+active:"");
   return <div className="space-context">
-    <div className="space-id"><Link to={"/s/"+space.key} title={space.name+" home"}><SpaceMark code={space.key}/><b>{space.name}</b></Link><button className="icon-button" onClick={()=>layer("spaces")} title="Switch space"><ChevronsUpDown size={16}/></button></div>
-    <Link className="tree-issues" to={issueUrl(space)}><ListChecks size={16}/>Issues in {space.key}<ArrowUpRight size={14}/></Link>
-    <Link className="tree-issues" to={"/s/"+space.key+"/calendar"} aria-current={location.pathname==="/s/"+space.key+"/calendar"?"page":undefined}><CalendarDays size={16}/>Calendar</Link>
-    <div className="tree-head"><Link className="eyebrow" to={"/s/"+space.key+"/pages"} title="Browse all pages">Pages</Link>
-      <button className="icon-button push" title="Find in these pages" aria-pressed={search} onClick={()=>{setSearch(!search);filter("")}}><Search size={15}/></button>
-      <Link className="icon-button" title={active?"New child page":"New page"} to={create}><Plus size={17}/></Link>
-    </div>
-    {search&&<input autoFocus type="search" className="input tree-filter" value={query} placeholder="Title or label" onChange={e=>filter(e.target.value)} onKeyDown={e=>{if(e.key==="Escape"){filter("");setSearch(false);return}
+    <SpaceHeader space={space}/>
+    <div className="tree-head">
+      <input type="search" className="input tree-filter" title="Find in these pages" aria-label="Find in these pages" value={query} placeholder="Find a page or label" onChange={e=>filter(e.target.value)} onKeyDown={e=>{if(e.key==="Escape"){filter("");return}
       if(!filtering)return;
       if(e.key==="Enter"&&shown.length){go(pageUrl(shown[Math.max(0,selected)].r));return}
       const delta=({ArrowDown:1,ArrowUp:-1,PageUp:-Math.max(1,Math.floor(viewport/height)),PageDown:Math.max(1,Math.floor(viewport/height))} as Record<string,number>)[e.key];
       if(delta){e.preventDefault();move(selected+delta)}
-}}/>}
-    {search&&<div className="match-count" role="status">{shown.length.toLocaleString()} {shown.length===1?"match":"matches"}</div>}
+}}/>
+      <Link className="icon-button" title={active?"New child page":"New page"} to={create}><Plus size={17}/></Link>
+    </div>
+    {filtering&&<div className="match-count" role="status">{shown.length.toLocaleString()} {shown.length===1?"match":"matches"}</div>}
     <div ref={ref} id="page-matches" className={"branches"+(filtering?" matching":"")} onScroll={e=>{if(filtering)offset(e.currentTarget.scrollTop)}} role="tree" aria-label={space.name+" pages"} onKeyDown={e=>{
       const el=(e.target as Element).closest<HTMLElement>("[data-node]");
       if(!el)return;

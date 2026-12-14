@@ -12,7 +12,7 @@ import {taskToIssue,type User} from "../src/model";
 import {SpaceMark} from "./SpaceMark";
 import {rankMatches,type Match} from "./rank";
 import {currentOutline} from "./tree";
-import {SpaceTree} from "./Spaces";
+import {SpaceHeader} from "./Spaces";
 type Entry=Match&{title:string;hint?:string;detail?:string;icon?:React.ReactNode;to?:string;run?:()=>void;external?:string};
 const icon=<ArrowUpRight size={16}/>;
 const item=(title:string,to:string,detail?:string,icon?:React.ReactNode)=>({title,to,detail,icon});
@@ -139,7 +139,7 @@ export function Palette(){
   const ref=useRef<HTMLDialogElement>(null);
   const isSearch=mode==="account"||mode==="spaces";
   React.useLayoutEffect(()=>{
-    const dlg=ref.current!;dlg.showModal();dlg.querySelector<HTMLElement>(".find-field input, .palette-option")?.focus();return ()=>dlg.close();
+    const dlg=ref.current!;dlg.showModal();dlg.querySelector<HTMLElement>(".find-field input, .space-id a, .palette-option")?.focus();return ()=>dlg.close();
   },[]);
   const matches=(s:string)=>s.toLowerCase().includes(q.toLowerCase());
   const links=spaces.filter(s=>matches(s.name+" "+s.key)).map(s=>item(s.name,"/s/"+s.key,s.key,<SpaceMark code={s.key}/>));
@@ -193,7 +193,7 @@ export function Palette(){
     if(entry.to)go(entry.to);
   };
   const title=({account:"Choose a demo account",find:"Find in Stoke",create:"Create",profile:"Account",spaces:"Switch space",help:"Shortcuts",navigation:"Navigate"} as const)[mode!];
-  return <dialog aria-label={title} className="palette" ref={ref} onCancel={dismiss} onClick={e=>{if(e.target===e.currentTarget)dismiss()}} onKeyDown={e=>{
+  return <dialog aria-label={title} className="palette" data-mode={mode} ref={ref} onCancel={dismiss} onClick={e=>{if(e.target===e.currentTarget)dismiss()}} onKeyDown={e=>{
     const target=e.target as HTMLElement;
     if(!entries.length||e.nativeEvent.isComposing||!target.matches(".palette-option, .find-field input"))return;
     if(["ArrowDown","ArrowUp"].includes(e.key)){
@@ -209,6 +209,7 @@ export function Palette(){
       <header><h2>{title}</h2><button className="icon-button push" aria-label="Close" onClick={dismiss}><X size={17}/></button></header>
       {mode==="account"&&<p className="muted">{location.hostname === simulationHost ? simulationNotice : "Simulate a participant here. Changes stay in this local demo."}</p>}
       {isSearch&&<div className="find-field"><Search size={16}/><input autoFocus spellCheck={false} type="search" role="combobox" aria-label={title} aria-expanded="true" aria-autocomplete="list" aria-controls="palette-list" aria-activedescendant={entries[at]?"palette-"+at:undefined} placeholder={"Search by name"} value={q} onChange={e=>{type(e.target.value);point(0)}}/></div>}
+      {mode==="navigation" && s && <><SpaceHeader space={s}/><span className="eyebrow nav-site">Workspace</span></>}
       <div className="palette-list">
       <div className="palette-choices" id="palette-list" role={isSearch?"listbox":undefined} aria-label={isSearch?title:undefined}>
         {entries.map((x,i)=><button key={i} className="palette-option" id={"palette-"+i}
@@ -219,7 +220,7 @@ export function Palette(){
       </div>
       {!entries.length&&<p role="status" className="muted">No matches</p>}
       </div>
-      {mode==="navigation"&&s&&<SpaceTree space={s}/>}
+
     </div>
   </dialog>
 }
