@@ -1,3 +1,4 @@
+import { actionState } from "./metadata/composite";
 import type { Parameter } from "./metadata";
 import { parametersFor } from "./metadata";
 import { compareDate, start } from "./search/date";
@@ -135,7 +136,9 @@ function reverse(kind: string, code: string, value: string, bind: Bind) {
     filter(source, name, raw, bind, "child")
   );
   return `exists(select from term ref join resource child on child.key=ref.key
-    where ref.code=${bind(reference)} and split_part(ref.value,'/_history/',1) collate "C"=r.key
+    where ref.code=${bind(
+      reference
+    )} and split_part(ref.value,'/_history/',1) collate "C"=r.key
     and child.kind=${bind(source)} and not child.deleted and ${terms.join(
     " and "
   )})`;
@@ -172,6 +175,40 @@ function filter(
   const p = parametersFor(kind).find((x) => x.code === name);
   if (!p || tail.length || mod === "")
     throw new SearchError("Unsupported search parameter " + code);
+  if (p.type === "composite") {
+    if (chain || mod || p.code !== actionState.code)
+      throw new SearchError("Unsupported composite");
+    const [left, right] = actionState.component!.map(
+      (c) => parametersFor(kind).find((p) => p.url === c.definition)!
+    );
+    const owners = bind(left.code),
+      flags = bind(right.code);
+    const pairs = value.split(",");
+    if (pairs.length > 1000)
+      throw new SearchError("Too many action alternatives");
+    const conditions = pairs.map((pair) => {
+      const [owner, done, ...extra] = pair.split("$");
+      if (
+        !/^(?:Practitioner\/)?[a-zA-Z0-9.-]{1,64}$/.test(owner) ||
+        !["true", "false"].includes(done) ||
+        extra.length
+      )
+        throw new SearchError(
+          "Expected Practitioner/id$true or Practitioner/id$false"
+        );
+      return (
+        "(" +
+        predicate(left, "", [owner], owners, bind) +
+        " and flag.value=" +
+        bind(done) +
+        ")"
+      );
+    });
+    return `exists(select from term t join term flag on flag.key=t.key and flag.occurrence=t.occurrence
+      where t.key=${alias}.key and t.code=${owners} and flag.code=${flags} and (${conditions.join(
+      " or "
+    )}))`;
+  }
   const field = bind(name);
   if (chain) {
     const [, , target, child] = chain;
@@ -272,7 +309,8 @@ export function plan(
         for (const item of value.split(",")) {
           const field = item.replace(/^-/, "");
           const p = parameters.find((x) => x.code === field);
-          if (!p || order.length >= 12) throw new SearchError("Invalid sort");
+          if (!p || p.type === "composite" || order.length >= 12)
+            throw new SearchError("Invalid sort");
           const desc = item.startsWith("-");
           let key = "r.key";
           if (field !== "_id") {
@@ -288,7 +326,9 @@ export function plan(
                 : p.type === "string"
                 ? "lower(s.value)"
                 : "s.value";
-            key = `${desc ? "max" : "min"}(${expression}) filter (where s.code=${code})`;
+            key = `${
+              desc ? "max" : "min"
+            }(${expression}) filter (where s.code=${code})`;
           }
           order.push(`${key} ${desc ? "desc" : "asc"} nulls last`);
         }

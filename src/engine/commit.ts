@@ -21,13 +21,14 @@ export function projectRevision(r: any, version: number, scope?: string) {
   const resource = parseResource(body);
   validateResource(resource);
   const rows = indexedValues(resource).map(
-    ({ code, value, system }, ordinal) => ({
+    ({ code, value, system, occurrence }, ordinal) => ({
       key,
       ordinal,
       scope: scope ?? null,
       code,
       value,
       system: system ?? null,
+      occurrence: occurrence ?? null,
     })
   );
   return {

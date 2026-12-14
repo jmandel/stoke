@@ -17,13 +17,14 @@ function expected(row: Head) {
   if (row.deleted !== (row.body === null)) throw Error("Inconsistent revision head or tombstone");
   const r = checkBody(row);
   return r
-    ? indexedValues(r).map(({ code, value, system }, ordinal) => ({
+    ? indexedValues(r).map(({ code, value, system, occurrence }, ordinal) => ({
         key: row.key,
         scope: row.scope,
         ordinal,
         code,
         value,
         system: system ?? null,
+        occurrence: occurrence ?? null,
       }))
     : [];
 }
@@ -63,9 +64,9 @@ export async function projectPage(
        and key in ${tx(keys)} order by key`;
   const found =
     mode === "verify"
-      ? await tx`select key,scope,ordinal,code,value,system from indexed_term where slot=${slot}
+      ? await tx`select key,scope,ordinal,code,value,system,occurrence from indexed_term where slot=${slot}
        and key between ${start} and ${end} order by key,ordinal`
-      : await tx`select key,scope,ordinal,code,value,system from indexed_term where slot=${slot}
+      : await tx`select key,scope,ordinal,code,value,system,occurrence from indexed_term where slot=${slot}
        and key in ${tx(keys)} order by key,ordinal`;
   const values = rows.flatMap(expected);
   if (
@@ -78,6 +79,7 @@ export async function projectPage(
         r.key !== t.key ||
         r.scope !== t.scope ||
         r.ordinal !== t.ordinal ||
+        r.occurrence !== t.occurrence ||
         r.code !== t.code ||
         r.value !== t.value ||
         r.system !== t.system

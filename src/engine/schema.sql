@@ -25,6 +25,7 @@ create table term (
   scope text not null,
   foreign key (key,scope) references resource(key,scope),
   ordinal integer not null,
+  occurrence integer,
   code text not null,
   value text not null,
   system text,

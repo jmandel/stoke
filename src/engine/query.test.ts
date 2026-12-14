@@ -1,3 +1,4 @@
+import { EXT_ACTION } from "../blocks/checklist";
 import { childParam } from "../childSearch";
 import { EXT } from "../model";
 import { compileQuery } from "../query";
@@ -176,6 +177,52 @@ describe.skipIf(!url)("Scoped query results", () => {
       },
     ]);
     engine = new Engine(db, "http://localhost/fhir");
+  });
+  test("a composite joins the same action on a page even without helper tokens", async () => {
+    const action = (owner: string, done: boolean) => ({
+      url: EXT_ACTION,
+      extension: [
+        {
+          url: "owner",
+          valueReference: { reference: "Practitioner/" + owner },
+        },
+        { url: "done", valueBoolean: done },
+      ],
+    });
+    const resource = {
+      resourceType: "Composition",
+      id: "minutes",
+      date: "2026-01-12T00:00:00Z",
+      title: "Minutes",
+      type: { text: "Meeting" },
+      status: "final",
+      author: [{ reference: "Practitioner/p" }],
+      extension: [action("p", false), action("q", true), action("q", false)],
+    };
+    await seed(db, [
+      { resource, scope: "public" },
+      {
+        scope: "private",
+        resource: { ...resource, id: "closed", extension: [action("p", true)] },
+      },
+    ]);
+    const count = async (query: string) =>
+      (
+        await engine.search(
+          { actor: "viewer", epoch: "1", scopes: ["public"] },
+          "Composition?" + query
+        )
+      ).total;
+    expect(await count("action-owner=Practitioner/p&action-done=true")).toBe(1);
+    expect(await count("action-owner-state=Practitioner/p$true")).toBe(0);
+    expect(await count("action-owner-state=Practitioner/p$false")).toBe(1);
+    expect(await count("action-owner-state=Practitioner/q$false")).toBe(1);
+    expect(
+      await count("action-owner-state=Practitioner/p$true,Practitioner/q$true")
+    ).toBe(1);
+    await expect(count("action-owner-state=Practitioner/p")).rejects.toThrow(
+      "Expected Practitioner"
+    );
   });
   afterAll(async () => {
     await db?.close();

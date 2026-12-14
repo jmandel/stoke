@@ -1,3 +1,4 @@
+import { actionState } from "../metadata/composite";
 import { createHash } from "node:crypto";
 import { open, readFile, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -15,7 +16,7 @@ const definitions = () =>
     fhirpath: fhirpath.version,
     wire,
     core,
-    stoke: SEARCH_PARAMS.map(searchParameter),
+    stoke: [...SEARCH_PARAMS.map(searchParameter),actionState],
   }) + "\n";
 export type Inventory = { count: number; bytes: number; sha256: string };
 type Completion = {

@@ -1,5 +1,5 @@
 import { Parser } from "htmlparser2";
-import { extract } from "../metadata";
+import { indexTerms } from "../metadata";
 
 // Only index the narrative's rendered text. Avoid identifiers in attributes
 // and avoid treating punctuation in link targets as words in the narrative.
@@ -17,7 +17,7 @@ function narrative(div: string) {
   return words.join(" ");
 }
 export function indexedValues(resource: any) {
-  const rows = extract(resource);
+  const rows = indexTerms(resource);
   const text = resource.text?.div && narrative(resource.text.div);
   if (text) rows.push({ code: "_text", type: "string", value: text });
   // Stoke uses content search for Communication payloads. Keep payloads

@@ -1,3 +1,4 @@
+import { actionState } from "./composite";
 import { createHash } from "node:crypto";
 import fhirpath from "fhirpath";
 import type { ResourceNode } from "fhirpath";
@@ -21,7 +22,7 @@ const definitions = [
 ];
 // Bump the first input when conversion or path semantics change.
 export const generation = createHash("sha256")
-  .update(JSON.stringify([2, core.package, core.sourceHash, fhirpath.version, definitions]))
+  .update(JSON.stringify([3, core.package, core.sourceHash, fhirpath.version, definitions, actionState]))
   .digest("hex");
 
 function compile(expression: string) {
@@ -55,7 +56,8 @@ function entriesFor(type: string) {
   return type === "Resource" ? common : common.concat(byType.get(type) ?? []);
 }
 export function parametersFor(resourceType: string): readonly Parameter[] {
-  return entriesFor(resourceType).map((e) => e.param);
+  const params = entriesFor(resourceType).map((e) => e.param);
+  return resourceType === "Composition" ? [...params, actionState] : params;
 }
 
 // Retain repeat indices while the interpreter's ResourceNodes are available.
@@ -129,6 +131,32 @@ export function extract(resource: any): SearchValue[] {
     if (!seen.has(key)) {
       seen.add(key);
       rows.push(row);
+    }
+  });
+  return rows;
+}
+
+// Ordinary searches use set membership. A composite needs each occurrence,
+// including a repeated owner on a later row. The extension index belongs
+// to the source revision and is never used as a permanent action ID.
+export type IndexedValue = SearchValue & {occurrence?:number};
+const components = new Set(actionState.component!.map(c=>{
+  const field=entriesFor("Composition").find(e=>e.param.url===c.definition)?.param;
+  if(!field || field.expression!==actionState.expression+"."+c.expression)throw Error("Unbound composite component "+c.definition);
+  return field.code;
+}));
+export function indexTerms(resource:any):IndexedValue[] {
+  if(resource.resourceType!=="Composition" || !resource.extension?.length)return extract(resource);
+  const rows:IndexedValue[]=[];
+  const seen=new Set<string>();
+  visit(resource,true,(row,path)=>{
+    if(components.has(row.code)){
+      const match=/^Composition\.extension\[(\d+)\]\./.exec(path);
+      if(!match)throw Error("Missing action occurrence for "+row.code);
+      rows.push({...row,occurrence:Number(match[1])});
+    }else{
+      const k=JSON.stringify([row.code,row.system,row.value]);
+      if(!seen.has(k)){seen.add(k);rows.push(row)}
     }
   });
   return rows;
