@@ -46,9 +46,13 @@ test("series preview has unique IDs, stable recurrence positions and inclusive E
     "2050-03-22T14:00:00Z",
   ]);
   expect(new Set(calls.map((c) => c.id)).size).toBe(4);
-  expect(calls.every((c) => c.series === calls[0].id)).toBeTrue();
+  expect(
+    calls.every(
+      (c) => c.series && c.series === calls[0].series && c.series !== c.id
+    )
+  ).toBeTrue();
   expect(calls.map((c) => c.recurrenceId)).toEqual([1, 2, 3, 4]);
-  expect(calls.filter((c) => c.rule)).toHaveLength(1);
+  expect(calls.filter((c) => c.rule)).toHaveLength(0);
   expect(
     starts(
       (
@@ -78,6 +82,131 @@ test("series preview has unique IDs, stable recurrence positions and inclusive E
       ).calls
     )
   ).toEqual(["2050-03-02T04:00:00Z", "2050-03-09T04:00:00Z"]);
+});
+
+async function storedSeries() {
+  const rule = { frequency: "weekly" as const, until: "2050-03-22" };
+  let stored: Call[] = [];
+  const result = await manage(
+    { ...change, preview: false, call: { ...call, rule } },
+    [],
+    hosts,
+    async (rows) => (stored = await save(rows))
+  );
+  const [template, ...dates] = stored;
+  expect(template).toMatchObject({ isTemplate: true, rule, start: call.start });
+  expect(template.series).toBeUndefined();
+  expect(template.recurrenceId).toBeUndefined();
+  expect(result.calls).toEqual(dates);
+  expect(dates).toHaveLength(4);
+  expect(
+    dates.every((d) => d.series === template.id && !d.rule && !d.isTemplate)
+  ).toBeTrue();
+  return { stored, template, dates, rule };
+}
+
+test("the first date can move, cancel or return independently of the template", async () => {
+  const { stored, template, dates, rule } = await storedSeries();
+  const first = dates[0];
+  const edit: Change = {
+    ...change,
+    action: "edit",
+    preview: false,
+    call: { ...first, start: "2050-03-02T15:00:00Z", rule },
+  };
+  const moved = await manage(edit, stored, hosts, save);
+  expect(moved.calls).toHaveLength(1);
+  expect(moved.calls[0]).toMatchObject({
+    id: first.id,
+    changed: true,
+    recurrenceId: 1,
+    series: template.id,
+    start: edit.call.start,
+  });
+  expect(moved.calls[0].rule).toBeUndefined();
+  await expect(
+    manage(
+      {
+        ...edit,
+        call: { ...edit.call, rule: { ...rule, until: "2050-03-29" } },
+      },
+      stored,
+      hosts,
+      noWrites
+    )
+  ).rejects.toThrow(/recurrence/);
+  await expect(
+    manage(
+      { ...edit, call: { ...template, title: "Changed" } },
+      stored,
+      hosts,
+      noWrites
+    )
+  ).rejects.toMatchObject({ status: 404 });
+  const cancelled = await manage(
+    {
+      ...change,
+      action: "cancel",
+      preview: false,
+      call: { ...first, reason: "Conflict" },
+    },
+    stored,
+    hosts,
+    save
+  );
+  expect(cancelled.calls).toHaveLength(1);
+  expect(cancelled.calls[0]).toMatchObject({ cancelled: true, id: first.id });
+  const restored = await manage(
+    { ...change, action: "restore", preview: false, call: cancelled.calls[0] },
+    [template, ...cancelled.calls, ...dates.slice(1)],
+    hosts,
+    save
+  );
+  expect(restored.warnings).toEqual([]);
+  expect(restored.calls[0]).toMatchObject({
+    cancelled: false,
+    id: first.id,
+    version: "3",
+  });
+});
+
+test("all dates also updates template defaults, following dates does not", async () => {
+  const { stored, template, dates, rule } = await storedSeries();
+  template.start = "2020-01-01T15:00:00Z";
+  for (const scope of ["all", "future"] as const) {
+    const edit: Change = {
+      ...change,
+      action: "edit",
+      scope,
+      call: {
+        ...dates[1],
+        title: "New title",
+        start: "2050-03-08T16:00:00Z",
+        rule,
+      },
+    };
+    const plan = await manage(edit, stored, hosts, noWrites);
+    expect(plan.calls).toHaveLength(scope === "all" ? 4 : 3);
+    const versions = Object.fromEntries(
+      plan.calls.map((d) => [d.id, d.version])
+    );
+    const result = await manage(
+      { ...edit, preview: false, versions },
+      stored,
+      hosts,
+      async (rows) => {
+        if (scope === "all")
+          expect(rows[0]).toEqual({
+            ...template,
+            title: "New title",
+            start: "2020-01-01T16:00:00Z",
+          });
+        else expect(rows.some((c) => c.isTemplate)).toBeFalse();
+        return save(rows);
+      }
+    );
+    expect(result.calls).toEqual(await save(plan.calls));
+  }
 });
 
 test("monthly calls retain their ordinal weekday, including the last Monday across short February", async () => {

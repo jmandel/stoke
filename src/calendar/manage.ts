@@ -156,52 +156,57 @@ function create(input: Call, host: Owner, owners: Owner[]): Call[] {
   const start = parseStart(input.start);
   const anchor = start.toPlainDate();
   const rule = input.rule == null ? undefined : parseRule(input.rule, anchor);
-  const result: Call[] = [];
+  const base = {
+    ...data,
+    version: "",
+    owner: host.id,
+    ownerName: host.name,
+    space: host.space,
+    start: at(anchor, start.toPlainTime()),
+    cancelled: false,
+  };
+  const id = "call-" + crypto.randomUUID();
+  if (!rule) return [{ ...base, id }];
+  const result: Call[] = [{ ...base, id, isTemplate: true, rule }];
   for (let index = 0; ; index++) {
-    const date = rule ? nextDate(anchor, rule.frequency, index) : anchor;
-    if (rule && date.toString() > rule.until) break;
+    const date = nextDate(anchor, rule.frequency, index);
+    if (date.toString() > rule.until) break;
     if (index >= MAX_DATES) fail(`Schedule up to ${MAX_DATES} dates at once.`);
-    const id = "call-" + crypto.randomUUID();
     result.push({
-      ...data,
-      id,
-      version: "",
-      owner: host.id,
-      ownerName: host.name,
-      space: host.space,
+      ...base,
+      id: "call-" + crypto.randomUUID(),
       start: at(date, start.toPlainTime()),
-      cancelled: false,
-      ...(rule
-        ? {
-            series: result[0]?.id ?? id,
-            recurrenceId: index + 1,
-            ...(index === 0 ? { rule } : {}),
-          }
-        : {}),
+      series: id,
+      recurrenceId: index + 1,
     });
-    if (!rule) break;
   }
   return result;
 }
 
-function edit(change: Change, current: Call, host: Owner, owners: Owner[]) {
+function edit(
+  change: Change,
+  current: Call,
+  host: Owner,
+  owners: Owner[],
+  rule?: Rule
+) {
   const input = change.call;
   const original = local(current.start);
   const start = parseStart(input.start);
   const proposed = fields(input, host, owners, current);
   if (
     input.rule &&
-    (!current.rule ||
-      input.rule.frequency !== current.rule.frequency ||
-      input.rule.until !== current.rule.until)
+    (!rule ||
+      input.rule.frequency !== rule.frequency ||
+      input.rule.until !== rule.until)
   )
     fail(
       "Changing recurrence requires a new series. Cancel the replaced dates first."
     );
   const one = change.scope === "one";
   const moved = !start.toPlainDate().equals(original.toPlainDate());
-  if (moved && (!one || current.series === current.id))
-    fail("Keep the series dates or move one later occurrence individually.");
+  if (moved && !one)
+    fail("Keep the series dates or move one occurrence individually.");
   // Apply only the explicit differences. A moved exception cannot become
   // the default for all occurrences through an unrelated title edit.
   const patch: Partial<Call> = {};
@@ -235,7 +240,9 @@ function update(
   now: number
 ) {
   const { action, scope, call: input } = change;
-  const current = calls.find((c) => c.id === input.id && c.owner === host.id);
+  const current = calls.find(
+    (c) => !c.isTemplate && c.id === input.id && c.owner === host.id
+  );
   if (!current) fail("Call not found.", 404);
   if (!input.version || input.version !== current.version) fail(stale, 409);
   if (Date.parse(current.start) <= now)
@@ -246,13 +253,19 @@ function update(
     action === "cancel"
       ? text(input.reason, "Cancellation reason", 512, true)
       : undefined;
+  const template = current.series
+    ? calls.find(
+        (c) => c.isTemplate && c.id === current.series && c.owner === host.id
+      )
+    : undefined;
   const apply =
     action === "edit"
-      ? edit(change, current, host, owners)
+      ? edit(change, current, host, owners, template?.rule)
       : (row: Call) => ({ ...row, cancelled: action === "cancel", reason });
   const result: Call[] = [];
   let skipped = 0;
   for (const row of calls) {
+    if (row.isTemplate) continue;
     if (row.id !== current.id) {
       if (
         scope === "one" ||
@@ -303,7 +316,12 @@ function update(
     )
       fail(stale, 409);
   }
-  return result.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  result.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  // Preview versions cover dated calls. The transaction also checks the
+  // stored template version when updating series defaults.
+  if (template && scope === "all" && action === "edit")
+    result.unshift(apply(template));
+  return result;
 }
 
 function conflicts(
@@ -317,7 +335,10 @@ function conflicts(
   const blocks = calls
     .filter(
       (c) =>
-        !c.cancelled && c.owner === changes[0].owner && !replacing.has(c.id)
+        !c.isTemplate &&
+        !c.cancelled &&
+        c.owner === changes[0].owner &&
+        !replacing.has(c.id)
     )
     .map((c) => [Date.parse(c.start), Date.parse(c.start) + 60000 * c.minutes]);
   const conflicts = new Set<string>();
@@ -372,8 +393,14 @@ export async function manage(
     change.action === "create"
       ? create(change.call, host, owners)
       : update(change, calls, host, owners, warnings, now);
-  if (changes.some((c) => !(Date.parse(c.start) > now)))
+  const dates = changes.filter((c) => !c.isTemplate);
+  if (dates.some((c) => !(Date.parse(c.start) > now)))
     fail("Schedule calls in the future.");
-  conflicts(changes, calls, wgm, warnings);
-  return { calls: change.preview ? changes : await commit(changes), warnings };
+  conflicts(dates, calls, wgm, warnings);
+  return {
+    calls: change.preview
+      ? dates
+      : (await commit(changes)).filter((c) => !c.isTemplate),
+    warnings,
+  };
 }
