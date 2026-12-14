@@ -5,7 +5,8 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, mkdir, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
-import { extract, generation } from "../metadata";
+import { generation } from "../metadata";
+import { indexedValues } from "../search/text";
 import { parseResource, validateResource } from "../wire";
 
 const format = "stoke-engine-v1";
@@ -175,7 +176,7 @@ async function project(tx: TransactionSQL, write: boolean) {
       heads++;
       const r = checkBody(row);
       if (!r) continue;
-      const values = extract(r);
+      const values = indexedValues(r);
       for (const [ordinal, { code, value, system }] of values.entries())
         expected.push({ key: row.key, ordinal, code, value, system: system ?? null });
     }

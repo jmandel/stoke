@@ -289,3 +289,45 @@ describe.skipIf(!url)("FHIR write graph", () => {
     }
   });
 });
+
+describe.skipIf(!url)("Narrative search", () => {
+  test("word order, entities and non-visible text", async () => {
+    const { db } = await fresh();
+    try {
+      const items = [
+        "FHIR-1 &amp; review",
+        "review for FHIR-1",
+        "FHIR-1 review",
+      ].map((content, i) => ({
+        scope: i === 2 ? "ops" : "public",
+        resource: {
+          resourceType: "Task",
+          id: "sample" + i,
+          status: "requested",
+          intent: "order",
+          text: {
+            status: "generated",
+            div:
+              '<div xmlns="http://www.w3.org/1999/xhtml"><a href="http://example.org/hidden">' +
+              content +
+              "</a></div>",
+          },
+        },
+      }));
+      await seed(db, items);
+      const engine = new Engine(db, "http://localhost/fhir");
+      const count = async (term: string) =>
+        (
+          await engine.search(
+            { actor: "public", epoch: "1", scopes: ["public"] },
+            "Task?_text=" + encodeURIComponent(term)
+          )
+        ).total;
+      expect(await count('"FHIR-1 review"')).toBe(1);
+      expect(await count("FHIR-1 review")).toBe(2);
+      expect(await count("hidden")).toBe(0);
+    } finally {
+      await db.close();
+    }
+  });
+});

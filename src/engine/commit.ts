@@ -1,6 +1,6 @@
 import type { SQL, TransactionSQL } from "bun";
 import { randomUUID, createHash } from "node:crypto";
-import { extract } from "./metadata";
+import {indexedValues} from "./search/text";
 import { parseResource, serializeResource, validateResource } from "./wire";
 import { SearchError } from "./query";
 
@@ -14,7 +14,7 @@ export async function append(tx: TransactionSQL, r: any, version: number) {
   validateResource(resource);
   await tx`insert into revision(key,version,body) values (${key},${version},${body})`;
   await tx`delete from term where key=${key}`;
-  const rows = extract(resource).map(({ code, value, system }, ordinal) => ({
+  const rows = indexedValues(resource).map(({ code, value, system }, ordinal) => ({
     key,
     ordinal,
     code,

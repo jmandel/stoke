@@ -21,7 +21,7 @@ const definitions = [
 ];
 // Bump the first input when conversion or path semantics change.
 export const generation = createHash("sha256")
-  .update(JSON.stringify([1, core.package, core.sourceHash, fhirpath.version, definitions]))
+  .update(JSON.stringify([2, core.package, core.sourceHash, fhirpath.version, definitions]))
   .digest("hex");
 
 function compile(expression: string) {

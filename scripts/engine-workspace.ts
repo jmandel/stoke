@@ -1,0 +1,219 @@
+// Local rehearsal only. The stock proxy assumes a public upstream. Never
+// attach it to a mixed-access database. Create an empty database on every run.
+import { SQL } from "bun";
+import { Engine, initialize, seed } from "../src/engine/store";
+import { transaction } from "../src/engine/commit";
+import { parseResource, serializeResource } from "../src/engine/wire";
+import { SearchError } from "../src/engine/query";
+import { decisionFixtures } from "../src/engine/decisions";
+import { strict as assert } from "node:assert";
+const dsn = new URL(process.env.ENGINE_TEST_DB!);
+if (dsn.hostname !== "127.0.0.1")
+  throw Error("Expected ephemeral test database");
+dsn.pathname = "/journey_" + crypto.randomUUID().replaceAll("-", "");
+const admin = new SQL(process.env.ENGINE_TEST_DB!);
+await admin.unsafe("create database " + dsn.pathname.slice(1));
+await admin.close();
+const db = new SQL(dsn.href);
+await initialize(db);
+const fixture = await decisionFixtures();
+await seed(
+  db,
+  fixture.seed.map((resource) => ({ resource, scope: "public" }))
+);
+const access = { actor: "public", epoch: "1", scopes: ["public"] };
+const headers = { "content-type": "application/fhir+json" };
+let engine: Engine;
+const backend = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  async fetch(req) {
+    const url = new URL(req.url);
+    const path = url.pathname.replace(/^\/fhir\/?/, "");
+    try {
+      if (req.method === "POST" && !path) {
+        const input = parseResource(await req.text());
+        const result = await transaction(
+          db,
+          { actor: "synthetic-proxy", scope: "public" },
+          input
+        );
+        return new Response(serializeResource(result), { headers });
+      }
+      if (req.method === "PUT") {
+        const input = parseResource(await req.text());
+        const result = await transaction(
+          db,
+          { actor: "synthetic-proxy", scope: "public" },
+          {
+            resourceType: "Bundle",
+            type: "transaction",
+            entry: [
+              {
+                resource: input,
+                request: {
+                  method: "PUT",
+                  url: path,
+                  ifMatch: req.headers.get("if-match") ?? undefined,
+                },
+              },
+            ],
+          }
+        );
+        const e = result.entry[0];
+        return new Response(serializeResource(e.resource), {
+          status: parseInt(e.response.status),
+          headers: { ...headers, etag: e.response.etag },
+        });
+      }
+      if (req.method === "GET" && path.includes("/"))
+        url.searchParams.delete("_elements");
+      const r = await engine.handle(new Request(url, req), access);
+      if (!r.ok && r.status !== 404)
+        console.error(path, url.search, r.status, await r.clone().text());
+      return r;
+    } catch (err) {
+      console.error(path, err);
+      return Response.json(
+        {
+          resourceType: "OperationOutcome",
+          issue: [
+            {
+              severity: "error",
+              code: "processing",
+              diagnostics: "Rehearsal request failed",
+            },
+          ],
+        },
+        { headers, status: err instanceof SearchError ? err.status : 500 }
+      );
+    }
+  },
+});
+engine = new Engine(db, backend.url.origin + "/fhir");
+const placeholder = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch: () => new Response(),
+});
+const port = placeholder.port!;
+const root = placeholder.url.origin;
+await placeholder.stop(true);
+const child = Bun.spawn([process.execPath, "server.ts"], {
+  stdout: "inherit",
+  stderr: "inherit",
+  env: {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    TMPDIR: process.env.TMPDIR,
+    STOKE_DEMO: "1",
+    STOKE_DEMO_BIND: "127.0.0.1",
+    STOKE_BINARY_SWEEP: "off",
+    PORT: String(port),
+    PUBLIC_URL: root,
+    FHIR_UPSTREAM: engine.base,
+    SESSION_SECRET: crypto.randomUUID(),
+  },
+});
+try {
+  for (let i = 0; i < 100; i++) {
+    if (child.exitCode !== null) throw Error("Proxy exited");
+    if (
+      await fetch(root + "/auth/me")
+        .then((r) => r.ok)
+        .catch(() => false)
+    )
+      break;
+    await Bun.sleep(100);
+  }
+  const get = async (path: string) => {
+    const r = await fetch(root + "/fhir/" + path);
+    if (!r.ok) throw Error(path + " " + r.status + " " + (await r.text()));
+    return (await r.json()) as any;
+  };
+  const current = await get("Task/feedback");
+  assert.equal(current.meta.versionId, "1");
+  if (process.argv.includes("--browser")) {
+    const run = Bun.spawn(["node", "scripts/engine-browser.cjs", root], {
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    assert.equal(await run.exited, 0);
+  }
+  if (process.argv.includes("--serve")) {
+    console.log("Disposable workspace ready", root);
+    await child.exited;
+  } else {
+    const acting = {
+      "content-type": "application/json",
+      "x-stoke-acting-as": "drew",
+    };
+    const tokenResponse = await fetch(root + "/auth/agent-tokens", {
+      method: "POST",
+      headers: acting,
+      body: JSON.stringify({
+        label: "Engine rehearsal",
+        scope: "issue:feedback",
+        expiresInDays: 1,
+      }),
+    });
+    assert.equal(tokenResponse.status, 201);
+    const grant: any = await tokenResponse.json();
+    const agent = { authorization: "Bearer " + grant.token };
+    for (const step of [
+      fixture.submissions.change,
+      fixture.submissions.reopen,
+      fixture.submissions.revote,
+    ]) {
+      const { expected, bundle, actor } = step;
+      const qr = bundle.entry[1].resource;
+      const result = await fetch(root + "/fhir/Task/feedback/$transition", {
+        method: "POST",
+        headers: {
+          ...headers,
+          ...(step.device
+            ? agent
+            : { "x-stoke-acting-as": actor.split("/")[1] }),
+          "if-match": bundle.entry[0].request.ifMatch,
+        },
+        body: JSON.stringify({
+          transition: expected.transition,
+          questionnaireResponse: {
+            resourceType: "QuestionnaireResponse",
+            status: "completed",
+            questionnaire: qr.questionnaire,
+            item: qr.item,
+          },
+        }),
+      });
+      if (!result.ok) throw Error(result.status + " " + (await result.text()));
+      const latest = await get("Task/feedback");
+      assert.equal(latest.meta.versionId, expected.versions[0]);
+      assert.equal(latest.status, expected.taskStatus);
+      console.log(expected.transition, latest.meta.versionId, latest.status);
+    }
+    assert.equal(
+      (
+        await fetch(root + "/auth/agent-tokens/" + grant.id + "/revoke", {
+          method: "POST",
+          headers: acting,
+        })
+      ).status,
+      200
+    );
+    assert.equal(
+      (await fetch(root + "/fhir/Task/feedback", { headers: agent })).status,
+      401
+    );
+    assert.equal((await get("Task/feedback/_history")).total, 4);
+    assert.equal(
+      (await get("QuestionnaireResponse?subject=Task/feedback")).total,
+      3
+    );
+  }
+} finally {
+  child.kill();
+  await child.exited;
+  await backend.stop(true);
+  await db.close();
+}

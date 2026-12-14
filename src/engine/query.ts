@@ -177,6 +177,24 @@ export function plan(kind: string, params: URLSearchParams) {
     if (controls.has(code) && params.getAll(code).length !== 1)
       throw new SearchError("Duplicate search control");
     switch (code) {
+      case "_content":
+      case "_text": {
+        if (code === "_content" && kind !== "Communication")
+          throw new SearchError(
+            "Content search supports Communication payloads only"
+          );
+        const predicate =
+          value.startsWith('"') && value.endsWith('"')
+            ? "phraseto_tsquery"
+            : "plainto_tsquery";
+        clauses.push(`exists(select from term t where t.key=r.key and t.code in ('_text','_content') and t.code=${bind(
+          code
+        )}
+        and to_tsvector('simple',t.value) @@ ${predicate}('simple',${bind(
+          value
+        )}))`);
+        break;
+      }
       case "_count":
       case "_offset":
         if (

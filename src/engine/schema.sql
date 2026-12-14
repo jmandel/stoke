@@ -49,3 +49,5 @@ create table outbox (
   primary key(key,version),
   foreign key(key,version) references revision
 );
+create index narrative_terms on term using gin (to_tsvector('simple',value))
+where code in ('_text','_content');

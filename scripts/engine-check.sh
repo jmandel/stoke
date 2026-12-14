@@ -15,5 +15,6 @@ docker exec "$id" pg_isready -h 127.0.0.1 -U postgres
 docker exec "$id" psql -U postgres -c 'create role engine_reader nologin'
 export ENGINE_TEST_DB="postgres://postgres:$POSTGRES_PASSWORD@$(docker port "$id" 5432/tcp)/postgres"
 unset POSTGRES_PASSWORD
+if [[ "${1:-}" == --workspace ]]; then shift; bun scripts/engine-workspace.ts "$@"; exit; fi
 bun test src/engine
 if [[ "${1:-}" == --bench ]]; then bun scripts/engine-bench.ts; fi
