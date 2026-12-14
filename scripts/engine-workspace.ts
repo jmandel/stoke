@@ -7,6 +7,16 @@ import { parseResource, serializeResource } from "../src/engine/wire";
 import { SearchError } from "../src/engine/query";
 import { decisionFixtures } from "../src/engine/decisions";
 import { strict as assert } from "node:assert";
+import { wgmSeed, runWgm, waitForRehearsalProxy } from "./engine-wgm";
+const mode = process.argv.slice(2);
+const wgm = mode.includes("--wgm");
+if (
+  wgm &&
+  (mode.length !== 2 ||
+    mode[0] !== "--wgm" ||
+    !["pair", "community", "sustained", "quarter"].includes(mode[1]))
+)
+  throw Error("Use --wgm pair, community, sustained or quarter");
 const dsn = new URL(process.env.ENGINE_TEST_DB!);
 if (dsn.hostname !== "127.0.0.1")
   throw Error("Expected ephemeral test database");
@@ -17,6 +27,7 @@ await admin.close();
 const db = new SQL(dsn.href);
 await initialize(db);
 const fixture = await decisionFixtures();
+if (wgm) wgmSeed(fixture.seed);
 if (process.argv.includes("--wiki")) {
   const { wikiSeed } = await import("./engine-wiki");
   fixture.seed.push(...wikiSeed());
@@ -95,16 +106,17 @@ const backend = Bun.serve({
   },
 });
 engine = new Engine(db, backend.url.origin + "/fhir");
+// The guarded load driver only admits a dedicated local proxy on this port.
 const placeholder = Bun.serve({
   hostname: "127.0.0.1",
-  port: 0,
+  port: wgm ? 18880 : 0,
   fetch: () => new Response(),
 });
 const port = placeholder.port!;
 const root = placeholder.url.origin;
 await placeholder.stop(true);
-const child = Bun.spawn([process.execPath, "server.ts"], {
-  stdout: "inherit",
+const child = Bun.spawn([process.execPath, "--no-env-file", "server.ts"], {
+  stdout: wgm ? "pipe" : "inherit",
   stderr: "inherit",
   env: {
     PATH: process.env.PATH,
@@ -121,6 +133,7 @@ const child = Bun.spawn([process.execPath, "server.ts"], {
   },
 });
 try {
+  if (wgm) await waitForRehearsalProxy(child, engine.base);
   for (let i = 0; i < 100; i++) {
     if (child.exitCode !== null) throw Error("Proxy exited");
     if (
@@ -148,7 +161,9 @@ try {
     );
     assert.equal(await run.exited, 0);
   }
-  if (process.argv.includes("--serve")) {
+  if (wgm) {
+    await runWgm(child, mode[1]);
+  } else if (process.argv.includes("--serve")) {
     console.log("Disposable workspace ready", root);
     await child.exited;
   } else {
