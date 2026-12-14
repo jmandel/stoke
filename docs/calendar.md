@@ -6,7 +6,7 @@ Open [all calls](http://127.0.0.1:8798/calendar) or a [space calendar](http://12
 
 Open a call to add a single date, a verified series or its group to **My calendar**. The action in a space adds every current calendar host associated with that space. Each choice is independent. Removing the group keeps dates and series you picked separately. Matching an event twice produces one entry. No selection implies an RSVP, attendance or voting eligibility.
 
-In **Calendar apps**, connect My calendar once and adjust your choices in Stoke. Alternatively connect the current filtered view as a separate feed. The dates on screen do not limit a feed. It contains matching public dates from 90 days ago onward, including cancellations unless filtered out. A downloaded event is a one-time copy.
+In **Calendar apps**, connect My calendar once and adjust your choices in Stoke. Alternatively connect the current filtered view as a separate feed. The dates on screen do not limit a feed. It contains matching public dates from 90 days ago onward, including cancellations unless filtered out. For a one-time copy, open a public call and choose **Calendar app**. Google Calendar and Outlook open a prefilled event. The .ics download works with other clients. Compose links include the title, time, host and Stoke link. Join credentials and notes stay out of the URL.
 
 Treat each feed URL as a secret. Copy it when issued. Replacing, revoking or deleting the link stops further reads. Calendar clients decide when to poll and may retain copies. A tailnet-only URL requires a client on the tailnet. Cloud services need a reachable deployment.
 

@@ -1,3 +1,4 @@
+import { eventLinks } from "./eventLinks";
 import type { View } from "./date";
 import type { Amend } from "./Controls";
 import type { Edit } from "./Manage";
@@ -7,6 +8,7 @@ import {
   CalendarCheck,
   CalendarDays,
   CalendarPlus,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock3,
@@ -59,6 +61,73 @@ const filters = (f: Filter, groups: Owner[], series: Owner[]) =>
   ]
     .filter(Boolean)
     .join(" · ") || "All calls";
+function EventExport({ call }: { call: Call }) {
+  const root = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: PointerEvent) => {
+      if (!root.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open]);
+  const links = eventLinks(call, location.origin);
+  const download = (
+    <a
+      className={links.length ? "" : "button"}
+      href={"/api/calendar/event/" + encodeURIComponent(call.id) + ".ics"}
+      download
+      onClick={() => setOpen(false)}
+    >
+      <Download size={15} />
+      Download .ics
+    </a>
+  );
+  if (!links.length) return download;
+  return (
+    <div
+      className="cal-export"
+      ref={root}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(e) => {
+        if (open && e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setOpen(false);
+          root.current?.querySelector("button")?.focus();
+        }
+      }}
+    >
+      <button className="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <CalendarPlus size={15} />
+        Calendar app
+        <ChevronDown size={14} />
+      </button>
+      {open && (
+        <div role="group" aria-label="Copy this date" className="cal-export-options">
+          <small>One-time copy of this date</small>
+          {links.map(({ name, href }) => (
+            <a
+              key={name}
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setOpen(false)}
+            >
+              <ArrowUpRight size={15} />
+              {name}
+            </a>
+          ))}
+          {download}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const callTitle = (c: Call) => c.title || c.ownerName;
 const hues = [202, 249, 173, 282, 344, 42, 130, 218];
 const accent = (c: Call) =>
@@ -155,10 +224,7 @@ function Details({
             Copy link
           </button>
           {c.audience === "public" && c.minutes > 0 && (
-            <a className="button" href={"/api/calendar/event/" + encodeURIComponent(c.id) + ".ics"} download>
-              <Download size={15} />
-              Download .ics
-            </a>
+            <EventExport call={c} />
           )}
         </>
       }
