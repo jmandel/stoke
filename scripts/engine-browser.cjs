@@ -8,6 +8,8 @@ assert.match(root, /^http:\/\/127\.0\.0\.1:\d+$/);
     args: ["--no-sandbox"],
   });
   try {
+    if (process.argv.includes("--workbench"))
+      await require("./engine-workbench.cjs")(browser, root);
     if (process.argv.includes("--wiki"))
       await require("./engine-wiki.cjs")(browser, root);
     for (const width of [1366, 390]) {

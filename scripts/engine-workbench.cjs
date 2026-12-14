@@ -1,0 +1,140 @@
+const assert = require("node:assert/strict");
+
+module.exports = async function workbench(browser, root) {
+  assert.match(root, /^http:\/\/127\.0\.0\.1:\d+$/);
+  const query = "tracker = CDA OR assignee = currentUser() ORDER BY key";
+  const expected = [
+    ...Array.from({ length: 28 }, (_, i) => "CDA-" + (i + 1)),
+    "FHIR-2",
+  ];
+  for (const width of [1366, 390]) {
+    const page = await browser.newPage({
+      viewport: { width, height: 850 },
+      isMobile: width < 500,
+      hasTouch: width < 500,
+      serviceWorkers: "block",
+    });
+    const errors = [];
+    page.setDefaultTimeout(10000);
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.route("**/*", (r) =>
+      new URL(r.request().url()).origin === root ? r.continue() : r.abort()
+    );
+    await page.addInitScript(() =>
+      localStorage.setItem("stoke.person", "drew")
+    );
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    async function rows(count, keys) {
+      await page.waitForFunction(
+        ({ count, keys }) => {
+          const total = document.querySelector(
+            ".iq-tools [role=status] strong"
+          )?.textContent;
+          const visible = Array.from(
+            document.querySelectorAll(".iq-table tr[data-key]"),
+            (r) => r.dataset.key
+          );
+          return (
+            total === String(count) &&
+            JSON.stringify(visible) === JSON.stringify(keys) &&
+            !!document.querySelector(".iq-scroll[aria-busy=false]")
+          );
+        },
+        { count, keys }
+      );
+      assert(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth
+        )
+      );
+    }
+    try {
+      await page.goto(root + "/issues?rows=25");
+      await button("Query").click();
+      await page.getByLabel("Issue query", { exact: true }).fill(query);
+      const pending = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/fhir/Task/$or"
+      );
+      await button("Run query").click();
+      const response = await pending;
+      assert.equal(response.status(), 200);
+      const first = await response.json();
+      assert.equal(first.total, 29);
+      await rows(29, expected.slice(0, 25));
+      await page.getByTitle("Next page", { exact: true }).click();
+      await rows(29, expected.slice(25));
+      const bookmark = page.url();
+      await page.reload();
+      await rows(29, expected.slice(25));
+      assert.equal(page.url(), bookmark);
+      await page.getByTitle("Previous page", { exact: true }).click();
+      await rows(29, expected.slice(0, 25));
+      await button("Filters").click();
+      await button("Add filter").click();
+      await page.getByLabel("Filter fields").fill("Tracker");
+      await page
+        .locator(".iq-filter-sheet")
+        .getByRole("button", { name: "Tracker", exact: true })
+        .click();
+      await page.getByPlaceholder("Find or type a value…").fill("FHIR");
+      await button("Apply filter").click();
+      await rows(1, ["FHIR-2"]);
+      // The stock UI pages by offset. Independently follow the engine's
+      // opaque next link and inspect facets on the exact URL the UI built.
+      const link = new URL(
+        first.link.find((l) => l.relation === "next").url,
+        root + "/fhir/"
+      );
+      assert.equal(link.origin, root);
+      assert.equal(link.pathname, "/fhir/Task/$or");
+      assert(link.searchParams.has("_cursor"));
+      const next = await page.evaluate(
+        async (url) => (await fetch(url, { redirect: "error" })).json(),
+        link.href
+      );
+      assert.equal(next.total, 29);
+      assert.deepEqual(
+        next.entry.map((e) => e.resource.identifier[0].value),
+        expected.slice(25)
+      );
+      const counts = new URL(response.url());
+      counts.searchParams.set("_facet", "tracker");
+      counts.searchParams.set("_summary", "count");
+      const summary = await page.evaluate(
+        async (url) => (await fetch(url, { redirect: "error" })).json(),
+        counts.href
+      );
+      assert.equal(summary.total, 29);
+      assert.equal(summary.entry?.length ?? 0, 0);
+      assert.deepEqual(
+        summary.meta.extension.map((e) => {
+          const [field, value, count] = e.extension;
+          return [
+            field.valueCode,
+            value.valueReference.reference,
+            count.valueInteger,
+          ];
+        }),
+        [
+          ["tracker", "Basic/tracker-cda", 28],
+          ["tracker", "Basic/tracker-fhir", 1],
+        ]
+      );
+      assert.deepEqual(errors, []);
+      console.log(
+        width,
+        "workbench verified 29 distinct issues, paging, bookmark, filter, cursor and tracker counts"
+      );
+    } catch (e) {
+      console.error(
+        width,
+        page.url(),
+        (await page.locator("body").innerText()).slice(0, 950),
+        errors
+      );
+      throw e;
+    } finally {
+      await page.close();
+    }
+  }
+};
