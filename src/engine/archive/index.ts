@@ -6,8 +6,8 @@ import { createReadStream } from "node:fs";
 import { open, mkdir, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { generation } from "../metadata";
-import { indexedValues } from "../search/text";
-import { parseResource, validateResource } from "../wire";
+import { requireGeneration, rebuildGeneration } from "../generations";
+import { checkBody, projectPage } from "../generations/project";
 
 const format = "stoke-engine-v1";
 const tables = ["resource", "revision", "receipt", "outbox"] as const;
@@ -19,7 +19,7 @@ const queries = {
   revision: `select key,version,body,to_char(recorded at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as recorded from revision order by key collate "C",version`,
   receipt: 'select operation,digest,response from receipt order by operation collate "C"',
   outbox: 'select key,version from outbox order by key collate "C",version',
-  heads: `select r.key,r.current_version as version,v.body from resource r join revision v
+  heads: `select r.key,r.current_version as version,r.deleted,v.body from resource r join revision v
  on v.key=r.key and v.version=r.current_version order by r.key`,
 };
 
@@ -35,18 +35,10 @@ async function* batches(tx: TransactionSQL, source: keyof typeof queries) {
   await tx.unsafe("close " + cursor);
 }
 
-function checkBody(row: any) {
-  if (row.body === null) return null;
-  const r = parseResource(row.body);
-  if (r.resourceType + "/" + r.id !== row.key || r.meta?.versionId !== String(row.version))
-    throw Error("Revision identity mismatch");
-  validateResource(r);
-  return r;
-}
-
 // Map only the expected columns into the SQL insert helper.
 function checked(table: Table, row: any) {
-  const { key, kind, scope, current_version, deleted, body, recorded, version, operation, digest, response } = row;
+  const { key, kind, scope, current_version, deleted, body, recorded, version, operation, digest, response } =
+    row;
   const positive = (n: any) => Number.isInteger(n) && n > 0;
   switch (table) {
     case "resource":
@@ -104,6 +96,7 @@ export async function backup(db: SQL, directory: string): Promise<Manifest> {
   const files = {} as Record<Table, Detail>;
   await db.begin(async (tx) => {
     await snapshot(tx);
+    await requireGeneration(tx);
     await checkHeads(tx);
     for (const table of tables) {
       const output = await open(join(directory, table + ".ndjson"), "wx", 0o600);
@@ -170,39 +163,10 @@ async function restoreTable(tx: TransactionSQL, directory: string, table: Table,
 async function project(tx: TransactionSQL, write: boolean) {
   let heads = 0,
     terms = 0;
+  const [{ active }] = await tx`select active from index_state`;
   for await (const page of batches(tx, "heads")) {
-    const expected = [];
-    for (const row of page) {
-      heads++;
-      const r = checkBody(row);
-      if (!r) continue;
-      const values = indexedValues(r);
-      for (const [ordinal, { code, value, system }] of values.entries())
-        expected.push({ key: row.key, ordinal, code, value, system: system ?? null });
-    }
-    terms += expected.length;
-    if (write) {
-      for (let i = 0; i < expected.length; i += 1000)
-        await tx`insert into term ${tx(expected.slice(i, i + 1000))}`;
-    } else {
-      const keys = page.map((row) => row.key);
-      const found = await tx`select key,ordinal,code,value,system from term
-         where key in ${tx(keys)} order by key collate "C",ordinal`;
-      if (
-        found.length !== expected.length ||
-        expected.some((value, i) => {
-          const row = found[i];
-          return (
-            value.key !== row.key ||
-            value.ordinal !== row.ordinal ||
-            value.code !== row.code ||
-            value.value !== row.value ||
-            value.system !== row.system
-          );
-        })
-      )
-        throw Error("Search index differs from current revisions");
-    }
+    heads += page.length;
+    terms += await projectPage(tx, active, page, write ? "restore" : "verify");
   }
   return { generation, heads, terms };
 }
@@ -210,6 +174,7 @@ async function project(tx: TransactionSQL, write: boolean) {
 export async function verifyIndex(db: SQL) {
   return db.begin(async (tx) => {
     await snapshot(tx);
+    await requireGeneration(tx);
     await checkHeads(tx);
     return project(tx, false);
   });
@@ -222,13 +187,7 @@ async function rebuild(tx: TransactionSQL) {
   return project(tx, false);
 }
 
-export async function reindex(db: SQL) {
-  return db.begin(async (tx) => {
-    await tx`set local row_security=off`;
-    await tx`lock table resource,revision,term in share row exclusive mode`;
-    return rebuild(tx);
-  });
-}
+export const reindex = rebuildGeneration;
 
 export async function restore(db: SQL, directory: string) {
   const manifest: Manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
@@ -240,7 +199,8 @@ export async function restore(db: SQL, directory: string) {
     throw Error("Invalid or incompatible archive manifest");
   return db.begin(async (tx) => {
     await tx`set local row_security=off`;
-    await tx`lock table resource,revision,term,receipt,outbox in access exclusive mode`;
+    await requireGeneration(tx, true);
+    await tx`lock table resource,revision,indexed_term,receipt,outbox in access exclusive mode`;
     const existing = await tx`select 1 where exists(select from resource) or exists(select from revision)
         or exists(select from term) or exists(select from receipt) or exists(select from outbox)`;
     if (existing.length) throw Error("Restore requires an empty initialized database");

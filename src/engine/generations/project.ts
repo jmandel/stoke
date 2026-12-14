@@ -1,0 +1,74 @@
+import type { TransactionSQL } from "bun";
+import { indexedValues } from "../search/text";
+import { parseResource, validateResource } from "../wire";
+
+type Revision = { key: string; version: number; body: string | null };
+export function checkBody(row: Revision) {
+  if (row.body === null) return null;
+  const r = parseResource(row.body);
+  if (r.resourceType + "/" + r.id !== row.key || r.meta?.versionId !== String(row.version))
+    throw Error("Revision identity mismatch");
+  validateResource(r);
+  return r;
+}
+
+type Head = Revision & { deleted: boolean; projected: number | null };
+function expected(row: Head) {
+  if (row.deleted !== (row.body === null)) throw Error("Inconsistent revision head or tombstone");
+  const r = checkBody(row);
+  return r
+    ? indexedValues(r).map(({ code, value, system }, ordinal) => ({
+        key: row.key,
+        ordinal,
+        code,
+        value,
+        system: system ?? null,
+      }))
+    : [];
+}
+
+// Rows are sorted by key in the database's C collation. Re-extract from
+// the revision during verification, independently of the buffered writes.
+export async function projectPage(
+  tx: TransactionSQL,
+  slot: string,
+  rows: Head[],
+  mode: "stage" | "fill" | "restore" | "verify"
+) {
+  const keys = rows.map((r) => r.key);
+  if (mode !== "verify") {
+    const pending = mode === "restore" ? rows : rows.filter((r) => r.projected !== r.version);
+    if (pending.length) {
+      if (mode === "fill" || mode === "stage") {
+        await tx`delete from index_head where slot=${slot} and key in ${tx(pending.map((r) => r.key))}`;
+        await tx`insert into index_head ${tx(pending.map(({ key, version }) => ({ slot, key, version })))}`;
+      }
+      const terms = pending.flatMap(expected).map((t) => ({ ...t, slot }));
+      for (let i = 0; i < terms.length; i += 1000)
+        await tx`insert into indexed_term ${tx(terms.slice(i, i + 1000))}`;
+    }
+  }
+  if (mode === "stage") return 0;
+  const heads = await tx`select key,version from index_head where slot=${slot}
+     and key in ${tx(keys)} order by key`;
+  const found = await tx`select key,ordinal,code,value,system from indexed_term where slot=${slot}
+     and key in ${tx(keys)} order by key collate "C",ordinal`;
+  const values = rows.flatMap(expected);
+  if (
+    heads.length !== rows.length ||
+    rows.some((r, i) => heads[i].key !== r.key || heads[i].version !== r.version) ||
+    found.length !== values.length ||
+    values.some((r, i) => {
+      const t = found[i];
+      return (
+        r.key !== t.key ||
+        r.ordinal !== t.ordinal ||
+        r.code !== t.code ||
+        r.value !== t.value ||
+        r.system !== t.system
+      );
+    })
+  )
+    throw Error("Search index differs from current revisions");
+  return values.length;
+}
