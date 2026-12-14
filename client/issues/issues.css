@@ -537,3 +537,12 @@
 .iq-tally{display:flex;gap:0 10px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
 .iq-tally>span{white-space:nowrap}
 .iq-head .iq-global{display:inline-flex;align-items:center;gap:3px;font-size:13px;min-height:36px}
+
+/* On narrow and short screens the search and results share one vertical
+   scroller. Keep the bulk actions within reach when rows are selected. */
+@media(max-width:980px),(max-height:540px){
+ .iq-center{overflow-y:auto;scrollbar-width:thin}
+ .iq-scroll{flex:none;overflow:visible}
+ .iq-picked{position:sticky;bottom:0;z-index:2;padding-block:5px}
+ .iq-center:has(.iq-picked){scroll-padding-bottom:100px}
+}

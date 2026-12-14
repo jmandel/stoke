@@ -131,6 +131,17 @@ async function check(browser, width, colorScheme) {
   if (mobile) await firstOption.tap();
   else await firstOption.click();
   assert((await query.inputValue()).trim().endsWith("ASC"));
+  if (mobile) {
+    const row = page.locator("tr[data-key]").nth(17);
+    await row.evaluate(r => r.scrollIntoView({block:"center"}));
+    const bottom = el => el.getBoundingClientRect().bottom;
+    const before = await row.evaluate(bottom);
+    assert(await page.locator(".iq-tools").evaluate(bottom) < 0, "Filters scrolled away");
+    await row.click();
+    await page.locator(".iq-preview-bar button").first().click();
+    await row.waitFor();
+    assert(Math.abs(await row.evaluate(bottom)-before)<4, "Returning from preview preserves the row position");
+  }
   await page.goto(origin + "/browse/FHIR-60118");
   await page.locator(".iq-map-button").click();
   const dialog = page.locator(".iq-workflow");

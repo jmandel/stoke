@@ -467,6 +467,7 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
     close();
     if (matchMedia("(max-width:980px)").matches) collapse(false);
     table.current?.scrollTo(0, 0);
+    table.current?.closest(".iq-center")?.scrollTo(0, 0);
   }, [q, offset, limit]);
   useEffect(() => {
     function keys(e: KeyboardEvent) {

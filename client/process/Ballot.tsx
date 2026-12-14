@@ -90,6 +90,7 @@ function Evidence({ issue }: { issue: Issue }) {
   const overall = (p?: Issue) => p?.fields.ballotvote?.[0] || "Unspecified";
   return (
     <div className="iq-ballot-votes" ref={panel}>
+      {!ballot && <h3>Ballot feedback</h3>}
       {[...groups].map(([def, items]) => {
         const d = records.get(def);
         const cycle = d?.fields.ballotcycle?.[0];
