@@ -1,3 +1,4 @@
+import type { RequiredCheck } from "../validation";
 // A mixed-scope service for trusted imports. Keep the public rehearsal proxy
 // separate until all its secondary operations can accept an AccessSource.
 import type { SQL, TransactionSQL } from "bun";
@@ -105,7 +106,8 @@ export class ScopedService {
     private db: SQL,
     readonly base: string,
     private pepper: string,
-    files?: BinaryFiles
+    files?: BinaryFiles,
+    private requiredCheck?: RequiredCheck
   ) {
     if (!pepper) throw Error("Missing token pepper");
     this.reader = new Engine(db, base, files);
@@ -204,6 +206,7 @@ export class ScopedService {
           practitioner: principal.practitioner,
           device: "Device/" + agent.device,
           authenticate: authorize,
+          requiredCheck: this.requiredCheck,
         },
         {
           task: target,
@@ -231,6 +234,8 @@ export class ScopedService {
             404: "not-found",
             409: "conflict",
             412: "conflict",
+            422: "business-rule",
+            503: "transient",
             500: "exception",
           } as Record<number, string>
         )[status] ?? "invalid";

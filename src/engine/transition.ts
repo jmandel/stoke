@@ -1,3 +1,5 @@
+import { checkIssue } from "./validation/issue";
+import type { RequiredCheck } from "./validation";
 // Trusted host boundary for the existing Stoke workflow. No caller-supplied
 // Task, Provenance, import mode, clock or authorization facts.
 import type { SQL, TransactionSQL } from "bun";
@@ -24,6 +26,7 @@ type Decision = {
   key: string;
 };
 type Authority = {
+  requiredCheck?: RequiredCheck;
   scope: string;
   practitioner: string;
   device?: string;
@@ -50,7 +53,7 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
   let notify: (() => void) | undefined;
   const result = await executeCommand(
     db,
-    { scope, actor, device, key },
+    { scope, actor, device, key, requiredCheck: auth.requiredCheck },
     "transition",
     JSON.stringify([task, ifMatch, transition, raw]),
     async (tx) => {
@@ -186,6 +189,7 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
             "Workflow rejected the response",
             response.ok ? 422 : response.status
           );
+        checkIssue(bundle.entry.find((e: any) => e.request.url === task)?.resource);
         notify = () => auth.committed?.(bundle, current);
         return bundle;
       };

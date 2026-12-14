@@ -81,11 +81,35 @@ test.skipIf(!url)(
         })),
       ]);
       const base = server.url.origin + "/fhir";
-      service = new ScopedService(db, base, pepper);
+      let mode = "offline";
+      const checked: string[] = [];
+      service = new ScopedService(db, base, pepper, undefined, {
+        timeoutMs: 1000,
+        async validate(body) {
+          const resource = JSON.parse(body);
+          checked.push(resource.resourceType);
+          if (resource.resourceType === "Provenance" && mode === "offline")
+            throw Error("private-validator-data");
+          return {
+            resourceType: "OperationOutcome",
+            issue: [
+              {
+                severity:
+                  resource.resourceType === "Provenance" && mode === "reject"
+                    ? "error"
+                    : "information",
+                code: "processing",
+                diagnostics: "private-validator-data",
+              },
+            ],
+          };
+        },
+      });
       const headers = { authorization: "Bearer jft_chair." + secret };
       const get = async (path: string) => fetch(base + "/" + path, { headers });
       const cs: any = await (await get("metadata")).json();
-      const actions = cs.rest[0].resource.find((r: any) => r.type === "Task")
+      const actions = cs.rest[0].resource
+        .find((r: any) => r.type === "Task")
         .operation.map((op: any) => op.name);
       expect(actions).toContain("transition");
       expect(actions).toContain("or");
@@ -130,10 +154,37 @@ test.skipIf(!url)(
           actor: "Basic/chair",
           kinds: ["Task"],
         });
+      // Reject the last entry after the Task and response have been staged.
+      // Neither a durable event nor a receipt may survive either failure.
+      for (const [reason, status] of [
+        ["offline", 503],
+        ["reject", 422],
+      ] as const) {
+        mode = reason;
+        checked.length = 0;
+        const denied = await send();
+        expect(denied.status).toBe(status);
+        expect(await denied.text()).not.toContain("private-validator-data");
+        expect(checked).toEqual([
+          "Task",
+          "QuestionnaireResponse",
+          "Provenance",
+        ]);
+        expect((await get("Task/feedback")).headers.get("etag")).toBe(
+          current.headers.get("etag")
+        );
+        for (const table of ["receipt", "outbox"])
+          expect(
+            await db.unsafe("select 1 from " + table + " limit 1")
+          ).toHaveLength(0);
+      }
+      checked.length = 0;
+      mode = "ok";
       const result = await send();
       expect(result.status, await result.clone().text()).toBe(200);
       expect(result.headers.get("etag")).toBe('W/"2"');
       expect((await send()).headers.get("etag")).toBe('W/"2"');
+      expect(checked).toEqual(["Task", "QuestionnaireResponse", "Provenance"]);
       const notices: string[] = [];
       const notify = async (n: { key: string }) => {
         notices.push(n.key);

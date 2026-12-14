@@ -1,3 +1,4 @@
+import { requireValid, type RequiredCheck } from "./validation";
 import { requireGeneration } from "./generations";
 import type { SQL, TransactionSQL } from "bun";
 import { randomUUID, createHash } from "node:crypto";
@@ -56,9 +57,11 @@ export async function append(
   tx: TransactionSQL,
   r: any,
   version: number,
-  scope?: string
+  scope?: string,
+  check?: RequiredCheck
 ) {
   const { revision, rows } = projectRevision(r, version, scope);
+  if (check !== undefined) await requireValid(check, revision.body);
   await tx`insert into revision ${tx([revision])}`;
   await tx`delete from term where key=${revision.key}`;
   await insertTerms(tx, rows);
@@ -108,6 +111,7 @@ export async function commitDecision(db: SQL, scope: string, input: Decision) {
 // transaction has a single write boundary and may refer to public resources.
 export type Writer = {
   files?: BinaryFiles;
+  requiredCheck?: RequiredCheck;
   scope: string;
   actor: string;
   device?: string;
@@ -365,7 +369,7 @@ export async function executeCommand(
                 versionId: String(version),
                 lastUpdated: instant,
               };
-              await append(tx, resource, version, scope);
+              await append(tx, resource, version, scope, writer.requiredCheck);
             }
             await tx`insert into outbox(key,version) values (${url},${version})`;
           } else {

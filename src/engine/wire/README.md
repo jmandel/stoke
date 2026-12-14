@@ -42,3 +42,11 @@ bash scripts/engine-check.sh
 ```
 
 The generator accepts a package directory containing package.json. It defaults to `~/.fhir/packages/hl7.fhir.r4.core#4.0.1/package`. Omit `--check` to regenerate and review changes.
+
+## Application validation
+
+Stoke's transition handler [checks the issue Task](../validation/issue.ts) before committing a decision. It reads direct cardinalities and open identifier and extension slices from the published Issue differential. This enforces one issue key, space and tracker. The workflow checks the supplied answers and permissions. Other Task uses may have different profiles.
+
+For an additional required profile or terminology check, supply a [RequiredCheck](../validation/index.ts) on the trusted writer or scoped service. The validator receives each final serialized resource with its assigned ID, version, timestamp and rewritten references. It must return an R4 OperationOutcome. Use a pinned local validator with stable definitions and terminology, honor the abort signal, and make it safe to repeat on serialization retries. Validation runs inside the transaction and holds its locks. Keep the deadline short. A timeout, malformed response or exception yields 503. A negative result yields 422. Neither writes a receipt or queues a change. An authorized replay of a committed operation returns its original receipt.
+
+The default rehearsal has no external validator configured. This hook covers new transaction revisions. Import, recovery and byte storage have separate verification paths. Binary payloads staged in external storage require independent content checks.
