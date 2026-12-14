@@ -1,3 +1,5 @@
+import { validateResource } from "../wire";
+import { responseFrom } from "../../forms/model";
 import { SQL } from "bun";
 import { test, expect } from "bun:test";
 import { createHmac, randomBytes } from "node:crypto";
@@ -108,6 +110,17 @@ test.skipIf(!url)(
       const headers = { authorization: "Bearer jft_chair." + secret };
       const get = async (path: string) => fetch(base + "/" + path, { headers });
       const cs: any = await (await get("metadata")).json();
+      validateResource(cs);
+      for (const action of cs.rest[0].resource.find(
+        (r: any) => r.type === "Task"
+      ).operation) {
+        const def = cs.contained.find(
+          (op: any) => "#" + op.id === action.definition
+        );
+        expect(def.code).toBe(action.name);
+        expect(def.parameter.length).toBeGreaterThan(0);
+        validateResource(def);
+      }
       const actions = cs.rest[0].resource
         .find((r: any) => r.type === "Task")
         .operation.map((op: any) => op.name);
@@ -121,10 +134,53 @@ test.skipIf(!url)(
       const next = b.link.find((l: any) => l.relation === "next").url;
       const current = await get("Task/feedback");
       expect(current.status).toBe(200);
-      const step = fixture.submissions.change;
-      const answer = step.bundle.entry[1].resource;
-      const send = () =>
-        fetch(base + "/Task/feedback/$transition", {
+      expect(actions).toContain("populate");
+      expect(actions).toContain("validate-transition");
+      const path = "Task/feedback/$populate?transition=resolve-change";
+      expect(
+        (await get("Task/sibling/$populate?transition=resolve-change")).status
+      ).toBe(404);
+      expect((await get("Basic/tracker-fhir")).status).toBe(404);
+      const form = await get(path);
+      expect(form.status, await form.clone().text()).toBe(200);
+      const params: any = await form.json();
+      const viaPost = await fetch(base + "/Task/feedback/$populate", {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/fhir+json" },
+        body: JSON.stringify({
+          resourceType: "Parameters",
+          parameter: [{ name: "transition", valueCode: "resolve-change" }],
+        }),
+      });
+      expect(viaPost.status).toBe(200);
+      expect(await viaPost.json()).toEqual(params);
+      expect((await get(path + "&transition=withdraw")).status).toBe(400);
+      expect((await get(path + "&previousOnly=true")).status).toBe(200);
+      const q = params.parameter.find(
+        (p: any) => p.name === "questionnaire"
+      ).resource;
+      const draft = params.parameter.find(
+        (p: any) => p.name === "response"
+      ).resource;
+      expect(draft.status).toBe("in-progress");
+      expect(draft.subject.reference).toBe("Task/feedback");
+      const answer = responseFrom(q, {
+        resolution: "persuasive",
+        resolutiondescription: "Include a time zone.",
+        changecategory: "Correction",
+        changeimpact: "Non-substantive",
+        vote: {
+          votedate: "2026-11-02",
+          votemover: "Sam Park",
+          voteseconder: "Drew Vale",
+          votefor: 7,
+          voteagainst: 1,
+          voteabstain: 0,
+        },
+      });
+      expect(answer.questionnaire).toBe(draft.questionnaire);
+      const send = (action = "transition", items = answer.item) =>
+        fetch(base + "/Task/feedback/$" + action, {
           method: "POST",
           headers: {
             ...headers,
@@ -135,19 +191,25 @@ test.skipIf(!url)(
           body: JSON.stringify({
             resourceType: "Parameters",
             parameter: [
-              { name: "transition", valueCode: step.expected.transition },
+              { name: "transition", valueCode: "resolve-change" },
               {
                 name: "questionnaireResponse",
                 resource: {
                   resourceType: "QuestionnaireResponse",
                   questionnaire: answer.questionnaire,
                   status: "completed",
-                  item: answer.item,
+                  item: items?.length ? items : undefined,
                 },
               },
             ],
           }),
         });
+      const incomplete = await send("validate-transition", []);
+      expect(incomplete.status, await incomplete.clone().text()).toBe(422);
+      const problem: any = await incomplete.json();
+      expect(
+        problem.issue.some((i: any) => i.expression?.[0]?.includes("linkId"))
+      ).toBe(true);
       for (const id of ["now", "later"])
         await registerConsumer(db, {
           id,
@@ -180,6 +242,17 @@ test.skipIf(!url)(
       }
       checked.length = 0;
       mode = "ok";
+      const preview = await send("validate-transition");
+      expect(preview.status, await preview.clone().text()).toBe(200);
+      expect(((await preview.json()) as any).resourceType).toBe(
+        "OperationOutcome"
+      );
+      for (const table of ["receipt", "outbox", "event_delivery"])
+        expect(
+          await db.unsafe("select 1 from " + table + " limit 1")
+        ).toHaveLength(0);
+      expect((await get("Task/feedback")).headers.get("etag")).toBe('W/"1"');
+      checked.length = 0;
       const result = await send();
       expect(result.status, await result.clone().text()).toBe(200);
       expect(result.headers.get("etag")).toBe('W/"2"');
@@ -209,7 +282,11 @@ test.skipIf(!url)(
             ],
           }
         );
+      expect((await send("validate-transition")).status).toBe(412);
+      expect((await get(path)).status).toBe(409);
       await replace(group(false), 1);
+      expect((await get(path)).status).toBe(404);
+      expect((await send("validate-transition")).status).toBe(404);
       expect((await fetch(next, { headers })).status).toBe(410);
       expect((await get("Task/feedback")).status).toBe(404);
       expect((await send()).status).toBe(404);

@@ -13,6 +13,14 @@ import { resolveAccess } from "./access";
 import { SearchError } from "./query";
 import { parseResource, serializeResource } from "./wire";
 
+// Only the trusted workflow may supply item-level feedback. Internal
+// validator errors and database diagnostics never pass through this type.
+export class FormFailure extends SearchError {
+  constructor(readonly outcome: unknown, status: number) {
+    super("Workflow rejected the response", status);
+  }
+}
+
 type Session = {
   principal: Principal;
   method: "picked" | "github" | "token";
@@ -196,6 +204,11 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
             return new Response(null, { status: 204 });
           }
         );
+        if (!response.ok && [400, 409, 422].includes(response.status)) {
+          const outcome: any = await response.json();
+          if (outcome.resourceType === "OperationOutcome")
+            throw new FormFailure(outcome, response.status);
+        }
         if (!response.ok || !bundle)
           throw new SearchError(
             "Workflow rejected the response",

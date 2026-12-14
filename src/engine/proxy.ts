@@ -1,6 +1,7 @@
+import { prepareForm } from "./service/form";
 import { BinaryFiles } from "./blobs";
 import { pageReads } from "./service/pages";
-import { arg as workflowArg, workflowServer } from "../workflow/server";
+import { arg as workflowArg } from "../workflow/server";
 // Local rehearsal adapter. server.ts authenticates the request first. A
 // credential can still be revoked while waiting for the decision lock.
 import { refreshHub } from "./events/refresh";
@@ -34,28 +35,11 @@ export async function rehearsalEngine(dsn: string, upstream: string) {
     : undefined;
   async function populate(id: string, input: any, who?: string) {
     if (!service) throw new SearchError("Scoped service required", 503);
-    const { get } = pageReads(service, who);
-    const read = async (path: string) => {
-      try {
-        return await get(path);
-      } catch (e) {
-        if (e instanceof SearchError && e.status === 404) return undefined;
-        throw e;
-      }
-    };
-    const wf = workflowServer({
-      read,
-      readCached: read,
-      practitionerName: async (id) =>
-        (await read("Practitioner/" + id))?.name?.[0]?.text ?? id,
-      deny: (status, message) => new SearchError(message, status),
-      send: async () => {
-        throw Error("Unexpected write during population");
-      },
-    });
-    const result = await wf.populate(id, input, { practitioner: who });
-    result.headers.set("cache-control", "private, no-store");
-    return result;
+    const person = who ? "Practitioner/" + who : undefined;
+    return prepareForm(db, "Task/" + id, input, async (tx) => ({
+      access: await viewer(tx, person),
+      person,
+    }));
   }
   async function decide(
     req: Request,

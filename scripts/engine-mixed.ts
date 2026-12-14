@@ -1,3 +1,4 @@
+import { prepareVote } from "./engine-agent";
 import { spaceToGroup } from "../src/model";
 import { pageComposition } from "../src/wiki/model";
 import { strict as assert } from "node:assert";
@@ -51,7 +52,10 @@ export function mixedFixture(seed: any[]) {
       home: true,
       date: "2026-11-02T14:00:00Z",
       sections: [
-        { markdown: "![Panel diagram](/fhir/Binary/panel-diagram)\n\n[Appendix.txt](/fhir/Binary/agenda-file)" },
+        {
+          markdown:
+            "![Panel diagram](/fhir/Binary/panel-diagram)\n\n[Appendix.txt](/fhir/Binary/agenda-file)",
+        },
         { markdown: "```issues\ndone = false\nshow key, summary\n```" },
       ],
     }),
@@ -88,7 +92,7 @@ export function mixedFixture(seed: any[]) {
         scope: authorityScope,
       })),
     ],
-    async check(root: string, db: SQL, change: any) {
+    async check(root: string, db: SQL) {
       const drew = { "x-stoke-acting-as": "drew" };
       const sam = { "x-stoke-acting-as": "sam" };
       const tokens = root + "/auth/agent-tokens";
@@ -199,35 +203,11 @@ export function mixedFixture(seed: any[]) {
       assert.equal((await get(populate, sam)).status, 404);
       const form = await get(populate, drew);
       assert.equal(form.status, 200);
-      const qr = change.bundle.entry[1].resource;
-      const submit = (preview = false, asAgent = false) =>
-        fetch(
-          base + task + (preview ? "/$validate-transition" : "/$transition"),
-          {
-            method: "POST",
-            headers: {
-              ...(asAgent ? agent : drew),
-              "content-type": "application/fhir+json",
-              "if-match": 'W/"1"',
-              "idempotency-key": "decision",
-            },
-            body: JSON.stringify({
-              resourceType: "Parameters",
-              parameter: [
-                { name: "transition", valueCode: "resolve-change" },
-                {
-                  name: "questionnaireResponse",
-                  resource: {
-                    resourceType: "QuestionnaireResponse",
-                    status: "completed",
-                    questionnaire: qr.questionnaire,
-                    item: qr.item,
-                  },
-                },
-              ],
-            }),
-          }
-        );
+      const discover = async (as?: Record<string, string>) =>
+        (await get("metadata", as)).json();
+      assert.deepEqual(await discover(), await discover(agent));
+      const submit = await prepareVote(base, task, agent);
+      assert.equal((await submit(true, drew)).status, 200);
       const preview = await submit(true);
       assert.equal(preview.status, 200, await preview.clone().text());
       assert.equal(
@@ -257,10 +237,10 @@ export function mixedFixture(seed: any[]) {
       }
       try {
         await milestone("ready");
-        const decision = await submit(false, true);
+        const decision = await submit(false);
         assert.equal(decision.status, 200, await decision.clone().text());
         assert.equal(decision.headers.get("etag"), 'W/"2"');
-        assert.equal((await submit(false, true)).headers.get("etag"), 'W/"2"');
+        assert.equal((await submit(false)).headers.get("etag"), 'W/"2"');
         const history: any = await (
           await get("Provenance?agent=Device/" + grant.device, drew)
         ).json();
@@ -313,7 +293,7 @@ export function mixedFixture(seed: any[]) {
         await search(drew, 2);
         await search(agent, 2);
         assert.equal((await get(task, drew)).status, 404);
-        assert.equal((await submit(false, true)).status, 404);
+        assert.equal((await submit(false)).status, 404);
         assert.equal(
           (
             await fetch(tokens + "/" + grant.id + "/revoke", {

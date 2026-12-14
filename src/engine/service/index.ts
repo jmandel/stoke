@@ -1,3 +1,4 @@
+import { prepareForm } from "./form";
 import { agentAuth } from "../../agent/server";
 import { transaction } from "../commit";
 import type { RequiredCheck } from "../validation";
@@ -11,13 +12,13 @@ import {
   tokenState,
   TOKEN_PREFIX,
 } from "../../agent/model";
-import { operations } from "../../conformance/operations";
+import { scopedCapability } from "./definitions";
 import { authorityScope, resolveAccess } from "../access";
 import type { BinaryFiles } from "../blobs";
-import { capability } from "../capability";
+
 import { SearchError } from "../query";
 import { Engine } from "../store";
-import { transition } from "../transition";
+import { transition, FormFailure } from "../transition";
 import { parseResource, serializeResource, validateResource } from "../wire";
 import { deliverOne } from "../events";
 import type { Notice } from "../events";
@@ -221,9 +222,7 @@ export class ScopedService {
       if (!url.pathname.startsWith(prefix)) throw unavailable();
       const path = url.pathname.slice(prefix.length);
       if (request.method === "GET" && path === "metadata") {
-        const def = operations.find((op) => op.code === "transition")!;
-        const cs = capability([{ name: def.code, definition: def.url }]);
-        return Response.json(cs, { headers });
+        return Response.json(scopedCapability(), { headers });
       }
       const auth = request.headers.get("authorization");
       const parts = auth === null ? null : format.exec(auth);
@@ -235,9 +234,41 @@ export class ScopedService {
               .digest("base64url")
           )
         : undefined;
-      const target = /^(Task\/[A-Za-z0-9.-]{1,64})\/\$transition$/.exec(
-        path
-      )?.[1];
+      const taskOp =
+        /^(Task\/[A-Za-z0-9.-]{1,64})\/\$(populate|transition|validate-transition)$/.exec(
+          path
+        );
+      const target = taskOp?.[1];
+      const action = taskOp?.[2];
+      const identify = async (tx: TransactionSQL) => {
+        if (!parts)
+          return {
+            access: await viewer(tx, practitioner),
+            person: practitioner,
+          };
+        const { principal } = await session(tx, parts[1], proof);
+        if (principal.delegation.issue !== target) throw unavailable();
+        return {
+          access: await resolveAccess(tx, principal),
+          person: principal.practitioner,
+        };
+      };
+      if (target && action === "populate" && request.method === "GET") {
+        if (
+          [...url.searchParams.keys()].some(
+            (key) =>
+              !["transition", "previousOnly"].includes(key) ||
+              url.searchParams.getAll(key).length !== 1
+          )
+        )
+          throw new SearchError("Unexpected form parameters");
+        return await prepareForm(
+          this.db,
+          target,
+          Object.fromEntries(url.searchParams),
+          identify
+        );
+      }
       if (!target || request.method !== "POST")
         return this.reader.handle(request, async (tx) => {
           if (parts)
@@ -248,12 +279,6 @@ export class ScopedService {
           return viewer(tx, practitioner);
         });
       if (!parts) throw denied();
-      const authorize = (tx: TransactionSQL) =>
-        session(tx, parts[1], proof, true);
-      const { agent, principal } = await this.db.begin(async (tx) =>
-        session(tx, parts[1], proof)
-      );
-      if (principal.delegation.issue !== target) throw unavailable();
       if (
         url.search ||
         !/^application\/(fhir\+)?json(?:;|$)/i.test(
@@ -271,6 +296,22 @@ export class ScopedService {
       } catch {
         throw new SearchError("Invalid FHIR Parameters");
       }
+      if (action === "populate") {
+        if (
+          input.resourceType !== "Parameters" ||
+          input.parameter?.length !== 1 ||
+          input.parameter[0].name !== "transition" ||
+          !input.parameter[0].valueCode
+        )
+          throw new SearchError("Expected a transition");
+        return await prepareForm(this.db, target, input, identify);
+      }
+      const authorize = (tx: TransactionSQL) =>
+        session(tx, parts[1], proof, true);
+      const { agent, principal } = await this.db.begin(async (tx) =>
+        session(tx, parts[1], proof)
+      );
+      if (principal.delegation.issue !== target) throw unavailable();
       if (input.resourceType !== "Parameters" || input.parameter?.length !== 2)
         throw new SearchError("Expected transition and questionnaireResponse");
       const code = input.parameter.find(
@@ -281,6 +322,9 @@ export class ScopedService {
       )?.resource;
       const ifMatch = request.headers.get("if-match");
       if (!ifMatch) throw new SearchError("Expected If-Match", 428);
+      const key = request.headers.get("idempotency-key") ?? crypto.randomUUID();
+      if (!key || key.length > 160)
+        throw new SearchError("Invalid operation key");
       const result = await transition(
         this.db,
         {
@@ -292,12 +336,15 @@ export class ScopedService {
         },
         {
           task: target,
-          key: request.headers.get("idempotency-key") ?? crypto.randomUUID(),
+          preview: action === "validate-transition",
+          key,
           transition: code,
           questionnaireResponse: qr,
           ifMatch,
         }
       );
+      if (action === "validate-transition")
+        return Response.json(result, { headers });
       const entry = result.entry[0];
       return new Response(serializeResource(entry.resource), {
         headers: {
@@ -307,6 +354,8 @@ export class ScopedService {
         },
       });
     } catch (e) {
+      if (e instanceof FormFailure)
+        return Response.json(e.outcome, { status: e.status, headers });
       const status = e instanceof SearchError ? e.status : 500;
       const code =
         (

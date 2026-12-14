@@ -1873,6 +1873,9 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
   // Never fall through to a public cache or the demo account on a bad grant.
   const scoped = rehearsal?.service;
   const scopedSearch = /^\/fhir\/[A-Z][A-Za-z]+\/_search$/.test(url.pathname);
+  // Advertise the mixed engine contract consistently during discovery,
+  // including before a client has chosen a credential.
+  if (scoped && req.method === "GET" && url.pathname === "/fhir/metadata") return scoped.handle(req);
   if (scoped && req.headers.has("authorization")) {
     if (req.method === "POST") {
       const payload = await readLimited(req, MAX_BODY, lease);

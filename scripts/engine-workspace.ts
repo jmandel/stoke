@@ -190,7 +190,7 @@ try {
     console.log("Disposable workspace ready", root);
     await child.exited;
   } else if (mixed) {
-    await mixed.check(root,db,fixture.submissions.change);
+    await mixed.check(root,db);
   } else {
     await attachmentJourney(root,db);
     const acting = {
