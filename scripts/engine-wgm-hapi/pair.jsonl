@@ -1,0 +1,6 @@
+{"phase":"joined","tabs":45,"chars":48344,"joinMs":{"n":45,"p50":31,"p95":45,"p99":60,"max":60}}
+{"phase":"issues","agendaItems":2,"views":45,"elapsed":19.304215928999998,"resolved":1,"ms":{"space":{"n":1,"p50":14,"p95":14,"max":14},"createForm":{"n":1,"p50":137,"p95":137,"max":137},"create":{"n":1,"p50":167,"p95":167,"max":167},"filter":{"n":2,"p50":59,"p95":102,"max":102},"detail":{"n":45,"p50":1,"p95":11,"max":20},"attachments":{"n":45,"p50":0,"p95":8,"max":11},"comments":{"n":45,"p50":0,"p95":9,"max":15},"view":{"n":45,"p50":1,"p95":20,"max":34},"proposeForm":{"n":1,"p50":50,"p95":50,"max":50},"propose":{"n":1,"p50":77,"p95":77,"max":77},"resolve-changeForm":{"n":1,"p50":26,"p95":26,"max":26},"resolve-change":{"n":1,"p50":110,"p95":110,"max":110},"verify":{"n":1,"p50":6,"p95":6,"max":6},"afterVote":{"n":22,"p50":7,"p95":7,"max":7}}}
+{"phase":"typing","elapsed":35.988629391,"expected":3888,"awareness":10018,"retries":0,"duplicates":0,"missedMs":{"n":0,"p50":0,"p95":0,"p99":0,"max":0},"post":{"n":180,"p50":1,"p95":7,"p99":15,"max":17},"peer":{"n":3888,"p50":2,"p95":7,"p99":15,"max":18},"checkpoints":{"n":6,"p50":75,"p95":300,"p99":300,"max":300}}
+{"phase":"replicas","split":0,"incomplete":0}
+{"phase":"verified","verified":2}
+{"phase":"cleanup","subscriptions":45,"errors":{}}

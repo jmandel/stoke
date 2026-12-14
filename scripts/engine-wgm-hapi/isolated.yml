@@ -1,0 +1,43 @@
+# Overlay deploy/docker-compose.yml so the HAPI version, full-text settings,
+# page limits and PostgreSQL tuning follow the deployed service.
+services:
+  db:
+    restart: "no"
+    environment:
+      POSTGRES_PASSWORD: ${WGM_PASSWORD:?}
+    volumes: !reset []
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "hapi"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+  hapi:
+    restart: "no"
+    ports: !reset []
+    environment:
+      spring.datasource.password: ${WGM_PASSWORD:?}
+      JAVA_TOOL_OPTIONS: "-Xms512m -Xmx1024m -XX:ActiveProcessorCount=2 -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -Xss512k"
+    depends_on:
+      db:
+        condition: service_healthy
+  runner:
+    image: oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a
+    working_dir: /work
+    entrypoint: ["bun", "--no-env-file", "scripts/engine-wgm-hapi/runner.ts"]
+    hostname: wgm-private-runner
+    environment:
+      TMPDIR: /tmp
+    volumes:
+      - ../src:/work/src:ro
+      - ../node_modules:/work/node_modules:ro
+      - ../scripts:/work/scripts:ro
+      - ../client:/work/client:ro
+      - ../docs:/work/docs:ro
+      - ../server.ts:/work/server.ts:ro
+      - ../index.html:/work/index.html:ro
+      - ../package.json:/work/package.json:ro
+networks:
+  default:
+    internal: true
