@@ -1411,7 +1411,7 @@ async function publish(pageId: string, ifMatch: string | undefined, p: Principal
   ], p, true);
   if (res.ok) {
     live.docs.published(`Composition/${draft.id}`); // co-editors count again from here
-    void pruneDraftHistory(draft); // after the answer: thousands of versions take seconds
+    if (process.env.STOKE_KEEP_DRAFT_HISTORY !== "1") void pruneDraftHistory(draft); // after the answer: thousands of versions take seconds
   }
   return res;
 }

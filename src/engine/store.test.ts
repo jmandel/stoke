@@ -394,3 +394,65 @@ describe.skipIf(!url)("Cursor repeatability", () => {
     }
   });
 });
+
+import { validateResource } from "./wire";
+describe.skipIf(!url)("Reader HTTP contract", () => {
+  test("R4 metadata, POST search and scoped history continuation", async () => {
+    const { db } = await fresh();
+    try {
+      await seed(db, records);
+      const base = "http://localhost/fhir";
+      const engine = new Engine(db, base);
+      const access = { actor: "test", epoch: "1", scopes: ["public"] };
+      const get = async (path: string, options?: RequestInit) => {
+        const response = await engine.handle(
+          new Request(new URL(path, base + "/"), options),
+          access
+        );
+        expect(response.status).toBe(200);
+        return (await response.json()) as any;
+      };
+      const cs = await get("metadata");
+      validateResource(cs);
+      expect(cs.fhirVersion).toBe("4.0.1");
+      const result = await get("Task/_search", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "_summary=count",
+      });
+      expect(result.total).toBe(
+        records.filter(
+          (r) => r.scope === "public" && r.resource.resourceType === "Task"
+        ).length
+      );
+      const keys = records
+        .filter((r) => r.scope === "public")
+        .map((r) => r.resource.resourceType + "/" + r.resource.id)
+        .sort();
+      const seen: string[] = [];
+      let next = "_history?_count=2&_since=2000-01-01T00:00:00Z";
+      while (next) {
+        const page = await get(next);
+        expect(page.total).toBe(keys.length);
+        for (const e of page.entry) {
+          expect(e.response.location).toBe(e.request.url + "/_history/1");
+          seen.push(e.request.url);
+        }
+        next = page.link.find((l: any) => l.relation === "next")?.url;
+        expect(seen.length).toBeLessThanOrEqual(keys.length);
+      }
+      expect(seen.sort()).toEqual(keys);
+      expect((await get("Task/_history")).total).toBe(result.total);
+      expect(
+        (
+          await engine.handle(
+            new Request(base + "/Task/review/_history"),
+            access
+          )
+        ).status
+      ).toBe(404);
+    } finally {
+      await db.close();
+    }
+  });
+});

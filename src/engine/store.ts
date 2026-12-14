@@ -1,3 +1,4 @@
+import { capability } from "./capability";
 import { append } from "./commit";
 import { parseResource, serializeResource } from "./wire";
 import type { SQL, TransactionSQL } from "bun";
@@ -29,11 +30,16 @@ export async function initialize(db: SQL) {
 // Trusted fixture loader, never exposed on the HTTP interface.
 export async function seed(db: SQL, items: { scope: string; resource: any }[]) {
   await db.begin(async (tx) => {
+    const now = new Date().toISOString();
     for (const { scope, resource } of items) {
       const kind = resource.resourceType,
         key = kind + "/" + resource.id;
       await tx`insert into resource(key,kind,scope,current_version) values (${key},${kind},${scope},1)`;
-      await append(tx, resource, 1);
+      await append(
+        tx,
+        { ...resource, meta: { lastUpdated: now, ...resource.meta } },
+        1
+      );
     }
   });
 }
@@ -64,37 +70,105 @@ export class Engine {
       return run(tx);
     });
   }
-  async read(access: Access, path: string) {
+  private fingerprint(access: Access) {
+    return createHash("sha256")
+      .update(JSON.stringify([generation, access]))
+      .digest("hex");
+  }
+  private resume(params: URLSearchParams, kind: string, auth: string) {
+    if (!params.has("_cursor")) return;
+    const page = this.cursors.get(params.get("_cursor")!);
+    if (
+      !page ||
+      params.size !== 1 ||
+      page.snapshot.kind !== kind ||
+      page.snapshot.auth !== auth ||
+      page.snapshot.expires <= Date.now()
+    )
+      throw new SearchError("Search expired. Repeat your search.", 410);
+    return page;
+  }
+  async history(access: Access, path: string) {
+    const url = new URL(path, this.base + "/");
+    const kind = url.pathname.slice(new URL(this.base).pathname.length + 1);
     const parts =
-      /^([A-Z][A-Za-z]+\/[A-Za-z0-9.-]{1,64})(\/_history(?:\/([1-9][0-9]{0,8}))?)?$/.exec(
-        path
+      /^(?:([A-Z][A-Za-z]+)(?:\/([A-Za-z0-9.-]{1,64}))?\/)?_history$/.exec(
+        kind
       );
-    if (!parts) throw new SearchError("Unknown path", 404);
-    const [, key, history, version] = parts;
+    if (!parts) throw new SearchError("Unknown history", 404);
+    const [, type, id] = parts;
+    const auth = this.fingerprint(access),
+      params = url.searchParams;
+    const page = this.resume(params, kind, auth);
     return this.scoped(access, async (tx) => {
-      const rows =
-        await tx`select v.body,v.version from revision v join resource r using(key)
-        where r.key=${key} and (${!!history} or v.version=r.current_version)
-        and (${version ?? null}::integer is null or v.version=${
-          version ?? null
-        }::integer)
-        order by v.version desc limit 1001`;
-      if (!rows.length) throw new SearchError("Unavailable", 404);
-      if (!history || version) {
-        if (rows[0].body === null) throw new SearchError("Deleted", 410);
-        return parseResource(rows[0].body);
+      let snapshot = page?.snapshot;
+      const offset = page?.offset ?? 0;
+      if (!snapshot) {
+        const since = params.get("_since"),
+          limit = params.get("_count") ?? "100";
+        if (
+          [...params.keys()].some(
+            (k) =>
+              !["_since", "_count"].includes(k) || params.getAll(k).length > 1
+          ) ||
+          !/^[1-9]\d{0,3}$/.test(limit) ||
+          Number(limit) > 1000 ||
+          (since !== null &&
+            (!/^\d{4}-\d{2}-\d{2}T/.test(since) ||
+              !Number.isFinite(Date.parse(since))))
+        )
+          throw new SearchError("Unsupported history controls");
+        const key = id ? type + "/" + id : null;
+        const hits: Hit[] =
+          await tx`select v.key,v.version from revision v join resource r using(key)
+         where (${type ?? null}::text is null or r.kind=${type ?? null})
+           and (${key}::text is null or r.key=${key})
+           and (${since}::timestamptz is null or v.recorded>=${since}::timestamptz)
+         order by recorded desc,v.key,v.version desc limit 100001`;
+        if (hits.length > 100000)
+          throw new SearchError("History exceeds snapshot budget", 422);
+        if (
+          key &&
+          !hits.length &&
+          !(await tx`select from resource where key=${key}`).length
+        )
+          throw new SearchError("Unavailable", 404);
+        snapshot = {
+          auth,
+          kind,
+          hits,
+          count: Number(limit),
+          expires: Date.now() + 120000,
+          includes: [],
+          included: new Map(),
+        };
       }
-      if (rows.length > 1000)
-        throw new SearchError("History exceeds response limit", 422);
-      const fullUrl = this.base + "/" + key;
+      const { count, hits } = snapshot;
+      const window = hits
+        .slice(offset, offset + count)
+        .map((v, i) => ({ ...v, i }));
+      const rows =
+        await tx`select v.key,v.version,v.body,v.recorded from jsonb_to_recordset(${JSON.stringify(
+          window
+        )}::text::jsonb) p(key text,version int,i int)
+       join revision v using(key,version) order by i`;
+      if (rows.length !== window.length)
+        throw new SearchError("History expired", 410);
+      const link = [{ relation: "self", url: url.href }];
+      if (offset + count < hits.length)
+        link.push({
+          relation: "next",
+          url: this.next(snapshot, offset + count),
+        });
       return {
         resourceType: "Bundle",
         type: "history",
-        total: rows.length,
+        total: hits.length,
+        link,
         entry: rows.map((v: any) => ({
-          fullUrl,
+          fullUrl: this.base + "/" + v.key,
           ...(v.body !== null ? { resource: parseResource(v.body) } : {}),
-          request: { method: v.body === null ? "DELETE" : "PUT", url: key },
+          request: { method: v.body === null ? "DELETE" : "PUT", url: v.key },
           response: {
             status:
               v.body === null
@@ -102,31 +176,39 @@ export class Engine {
                 : v.version === 1
                 ? "201 Created"
                 : "200 OK",
-            location: key + "/_history/" + v.version,
+            location: v.key + "/_history/" + v.version,
             etag: 'W/"' + v.version + '"',
+            lastModified: v.recorded.toISOString(),
           },
         })),
       };
     });
   }
+  async read(access: Access, path: string) {
+    if (path.endsWith("/_history")) return this.history(access, path);
+    const parts =
+      /^([A-Z][A-Za-z]+\/[A-Za-z0-9.-]{1,64})(?:\/_history\/([1-9][0-9]{0,8}))?$/.exec(
+        path
+      );
+    if (!parts) throw new SearchError("Unknown path", 404);
+    const [, key, version] = parts;
+    return this.scoped(access, async (tx) => {
+      const [row] =
+        await tx`select v.body from revision v join resource r using(key)
+        where v.key=${key} and v.version=coalesce(${
+          version ?? null
+        }::int,r.current_version)`;
+      if (!row) throw new SearchError("Unavailable", 404);
+      if (row.body === null) throw new SearchError("Deleted", 410);
+      return parseResource(row.body);
+    });
+  }
   async search(access: Access, path: string) {
     const url = new URL(path, this.base + "/"),
       kind = url.pathname.split("/").at(-1)!;
-    const auth = createHash("sha256")
-      .update(JSON.stringify([generation, access]))
-      .digest("hex");
+    const auth = this.fingerprint(access);
     const params = url.searchParams;
-    const cursor = params.get("_cursor");
-    const saved = cursor && this.cursors.get(cursor);
-    if (
-      cursor !== null &&
-      (!saved ||
-        params.size !== 1 ||
-        saved.snapshot.kind !== kind ||
-        saved.snapshot.auth !== auth ||
-        saved.snapshot.expires <= Date.now())
-    )
-      throw new SearchError("Search expired. Repeat your search.", 410);
+    const saved = this.resume(params, kind, auth);
     return this.scoped(access, async (tx) => {
       let snapshot: Snapshot;
       let offset = 0;
@@ -258,13 +340,30 @@ export class Engine {
       const prefix = new URL(this.base).pathname + "/";
       if (!url.pathname.startsWith(prefix))
         throw new SearchError("Unknown path", 404);
-      if (request.method !== "GET") throw new SearchError("Expected GET", 405);
-      const path = url.pathname.slice(prefix.length);
-      if (path.includes("/") && url.search)
+      let path = url.pathname.slice(prefix.length);
+      if (request.method === "POST" && /^[A-Z][A-Za-z]+\/_search$/.test(path)) {
+        if (
+          request.headers.get("content-type")?.split(";")[0] !==
+          "application/x-www-form-urlencoded"
+        )
+          throw new SearchError("Expected form data", 415);
+        for (const [k, v] of new URLSearchParams(await request.text()))
+          url.searchParams.append(k, v);
+        path = path.split("/")[0];
+        url.pathname = prefix + path;
+      } else if (request.method !== "GET")
+        throw new SearchError("Unsupported method", 405);
+      const history = path === "_history" || path.endsWith("/_history");
+      if (!history && path.includes("/") && url.search)
         throw new SearchError("Unsupported read parameters");
-      const body = path.includes("/")
-        ? await this.read(access, path)
-        : await this.search(access, url.href);
+      const body =
+        path === "metadata"
+          ? capability()
+          : history
+          ? await this.history(access, url.href)
+          : path.includes("/")
+          ? await this.read(access, path)
+          : await this.search(access, url.href);
       const response = new Response(serializeResource(body), { headers });
       if (body.meta?.versionId)
         response.headers.set("etag", 'W/"' + body.meta.versionId + '"');

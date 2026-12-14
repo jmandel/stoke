@@ -17,6 +17,10 @@ await admin.close();
 const db = new SQL(dsn.href);
 await initialize(db);
 const fixture = await decisionFixtures();
+if (process.argv.includes("--wiki")) {
+  const { wikiSeed } = await import("./engine-wiki");
+  fixture.seed.push(...wikiSeed());
+}
 await seed(
   db,
   fixture.seed.map((resource) => ({ resource, scope: "public" }))
@@ -107,6 +111,7 @@ const child = Bun.spawn([process.execPath, "server.ts"], {
     HOME: process.env.HOME,
     TMPDIR: process.env.TMPDIR,
     STOKE_DEMO: "1",
+    STOKE_KEEP_DRAFT_HISTORY: "1",
     STOKE_DEMO_BIND: "127.0.0.1",
     STOKE_BINARY_SWEEP: "off",
     PORT: String(port),
@@ -134,10 +139,13 @@ try {
   const current = await get("Task/feedback");
   assert.equal(current.meta.versionId, "1");
   if (process.argv.includes("--browser")) {
-    const run = Bun.spawn(["node", "scripts/engine-browser.cjs", root], {
-      stdout: "inherit",
-      stderr: "inherit",
-    });
+    const run = Bun.spawn(
+      ["node", "scripts/engine-browser.cjs", root, ...process.argv.slice(2)],
+      {
+        stdout: "inherit",
+        stderr: "inherit",
+      }
+    );
     assert.equal(await run.exited, 0);
   }
   if (process.argv.includes("--serve")) {

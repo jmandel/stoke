@@ -82,7 +82,7 @@ export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Pro
       let b = await read(`_history?_since=${encodeURIComponent(new Date(cursor - OVERLAP_MS).toISOString())}&_count=500`);
       for (let pages = 0; b && pages < 20; pages++) {
         for (const e of b.entry || []) {
-          const m = /^([A-Za-z]+)\/([^/]+)\/_history\/([^/]+)$/.exec(e.request?.url ?? "");
+          const m = /^([A-Za-z]+)\/([^/]+)\/_history\/([^/]+)$/.exec(e.response?.location?.replace(/^.*?\/fhir\//, "") ?? e.request?.url ?? "");
           // A version the proxy did not write: the read cache hears of it at once (any type).
           if (m && external && !seen.has(`${m[1]}/${m[2]}/${m[3]}`) && !told.has(`${m[1]}/${m[2]}/${m[3]}`)) { told.set(`${m[1]}/${m[2]}/${m[3]}`, Date.now()); fresh.push({ type: m[1], id: m[2], version: m[3], method: e.request.method, resource: e.resource }); }
           if (m?.[1] === "Provenance" && e.resource) noteTargets(e.resource);

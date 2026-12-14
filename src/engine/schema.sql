@@ -51,3 +51,4 @@ create table outbox (
 );
 create index narrative_terms on term using gin (to_tsvector('simple',value))
 where code in ('_text','_content');
+create index history_time on revision(recorded desc,key,version desc);
