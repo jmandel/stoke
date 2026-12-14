@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { NS, SYS_SPACE_KEY } from "../src/model";
 import { scanPages } from "../src/scan";
 import { toAppointment, zone } from "../src/calendar/model";
+import { reconcile, stamp, verifyProof } from "./calendar-refresh";
 import { catalog } from "../src/calendar/store";
 import type { Owner } from "../src/calendar/types";
 
@@ -92,7 +93,7 @@ export function appointment(row: Row, owner: Owner) {
       url: NS + "/StructureDefinition/calendar-source-minutes",
       valueInteger: row.minutes,
     });
-  return r;
+  return stamp(r);
 }
 
 export function prepare(
@@ -166,6 +167,7 @@ async function main() {
       redirect: "error",
       headers: { accept: "application/fhir+json", "cache-control": "no-cache" },
     });
+    if (r.status === 404 && path === "Basic/calendar-directory") return null;
     if (!r.ok) throw Error("HAPI read failed " + r.status);
     return r.json();
   };
@@ -181,6 +183,7 @@ async function main() {
   );
   const { owners } = await import(pathToFileURL(ownersFile).href);
   const db = new Database(input, { readonly: true });
+  db.exec("BEGIN");
   const rows = db
     .query(
       "SELECT id,group_id,group_name,listserv,title,start_et,minutes,status FROM calls ORDER BY id"
@@ -189,7 +192,18 @@ async function main() {
   const dateData = db
     .query("SELECT data FROM raw_items WHERE kind='call-wgm' AND id='current'")
     .get() as { data: Uint8Array } | null;
+  const marker = db
+    .query(
+      "SELECT data FROM raw_items WHERE kind='call-public-proof' AND id='current'"
+    )
+    .get() as { data: Uint8Array } | null;
   db.close();
+  verifyProof(
+    rows,
+    ids,
+    marker &&
+      JSON.parse(Buffer.from(Bun.zstdDecompressSync(marker.data)).toString())
+  );
   const wgm = dateData
     ? JSON.parse(Buffer.from(Bun.zstdDecompressSync(dateData.data)).toString())
     : {};
@@ -214,21 +228,26 @@ async function main() {
   );
   if (!resources.length) throw Error("No matching public records");
   console.log(stats);
-  if (args.includes("--dry-run")) return;
-  const existing = new Set<string>();
-  for await (const page of scanPages(
-    "Appointment?_count=500&_elements=id",
-    get,
-    2
-  ))
-    for (const r of page) existing.add(r.id);
-  const pending = resources.filter((r) => !existing.has(r.id));
-  console.log(
-    "Keeping",
-    resources.length - pending.length,
-    "existing records, loading",
-    pending.length
+  const existing: any[] = [];
+  for await (const page of scanPages("Appointment?_count=500", get, 2))
+    existing.push(...page.filter((r) => r.id.startsWith("hl7-call-")));
+  const plan = await reconcile(
+    resources,
+    info,
+    existing,
+    await get("Basic/calendar-directory"),
+    get
   );
+  console.log(plan.stats);
+  if (plan.resetRequired) {
+    console.error(
+      "Clean HAPI reset required. Withdrawn public metadata would remain accessible in history. No writes made."
+    );
+    process.exitCode = 3;
+    return;
+  }
+  if (args.includes("--dry-run")) return;
+  const { pending, versions } = plan;
   const send = async (batch: any[]) => {
     const body = {
       resourceType: "Bundle",
@@ -237,6 +256,9 @@ async function main() {
         resource,
         request: {
           method: "PUT",
+          ifMatch: versions.has(resource.id)
+            ? 'W/"' + versions.get(resource.id) + '"'
+            : undefined,
           url: resource.resourceType + "/" + resource.id,
         },
       })),
@@ -262,7 +284,7 @@ async function main() {
     )
       throw Error("Incomplete import at " + batch[0].id);
   };
-  await send([info]);
+  if (plan.catalogChanged) await send([info]);
   let cursor = 0,
     done = 0;
   async function worker() {
@@ -281,7 +303,11 @@ async function main() {
     get,
     2
   ))
-    for (const r of page) outstanding.delete(r.id);
+    for (const r of page)
+      if (!outstanding.delete(r.id) && r.id.startsWith("hl7-call-"))
+        throw Error(
+          "Unexpected imported record during verification. Stop calendar writes and refresh again."
+        );
   if (outstanding.size)
     throw Error("Missing " + outstanding.size + " appointments");
   console.log("Verified", resources.length, "calendar IDs");
