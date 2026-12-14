@@ -24,3 +24,18 @@ Compare the driver's JSON records for issue counts, decisions, peer deliveries, 
 The [driver output](pair.jsonl) records one successful HAPI v9.0.0-1 run with Bun 1.4.4. After loading 28 SearchParameters and 1,047 fixture resources, 45 tabs joined two rooms. The driver checked one vote, both final drafts and 3,888 of 3,888 peer deliveries. It reported no retries, duplicates, missed ticks, divergent replicas, incomplete schedules or cleanup errors. Peer p95 was 7 ms across 3,888 observations. Checkpoint p95 was 300 ms across six saves. The two list reads took 59 and 102 ms. The single resolve-change request took 110 ms.
 
 These are smoke measurements from a shared development host. The longer HAPI profiles were not exercised in this run.
+
+## Community rehearsal, December 14, 2026 UTC
+
+One [community run](community.jsonl) completed the 72-second schedule with 450 tabs across 20 rooms. It verified all 20 drafts and delivered all 77,760 expected peer edits. The driver reported 40 agenda items, 900 issue views, four decisions and 180 page opens by 45 participants. No retries, duplicates, pacing misses, divergent replicas, incomplete schedules or cleanup errors were reported.
+
+| Measurement | Samples | p95 |
+| --- | ---: | ---: |
+| Peer delivery | 77,760 | 7 ms |
+| Draft checkpoint | 140 | 72 ms |
+| Issue filter | 20 | 97 ms |
+| Issue view | 900 | 13 ms |
+| Resolve change | 4 | 100 ms |
+| Page open | 180 | 20 ms |
+
+The driver exited successfully and Compose removed the disposable containers, volume and network. This is one sample from a shared development host. The four resolve-change observations are too few to characterize tail latency.

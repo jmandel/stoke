@@ -1,0 +1,7 @@
+{"phase":"joined","tabs":450,"chars":48344,"joinMs":{"n":450,"p50":21,"p95":44,"p99":83,"max":163}}
+{"phase":"issues","agendaItems":40,"views":900,"elapsed":71.40308819799999,"resolved":4,"ms":{"space":{"n":1,"p50":11,"p95":11,"max":11},"createForm":{"n":4,"p50":27,"p95":97,"max":97},"create":{"n":4,"p50":87,"p95":204,"max":204},"filter":{"n":20,"p50":3,"p95":97,"max":106},"detail":{"n":900,"p50":1,"p95":8,"max":30},"attachments":{"n":900,"p50":0,"p95":5,"max":33},"comments":{"n":900,"p50":0,"p95":5,"max":33},"view":{"n":900,"p50":1,"p95":13,"max":44},"proposeForm":{"n":4,"p50":15,"p95":31,"max":31},"propose":{"n":4,"p50":73,"p95":166,"max":166},"resolve-changeForm":{"n":4,"p50":22,"p95":36,"max":36},"resolve-change":{"n":4,"p50":82,"p95":100,"max":100},"verify":{"n":4,"p50":7,"p95":13,"max":13},"afterVote":{"n":90,"p50":5,"p95":8,"max":8}}}
+{"phase":"pages","participants":45,"opened":180,"distinct":61,"ms":{"outline":{"n":90,"p50":1,"p95":14,"p99":299,"max":299},"page":{"n":180,"p50":3,"p95":20,"p99":29,"max":59},"palette":{"n":90,"p50":12,"p95":25,"p99":225,"max":225}}}
+{"phase":"typing","elapsed":71.987527637,"expected":77760,"awareness":201621,"retries":0,"duplicates":0,"missedMs":{"n":0,"p50":0,"p95":0,"p99":0,"max":0},"post":{"n":3600,"p50":2,"p95":6,"p99":11,"max":26},"peer":{"n":77760,"p50":3,"p95":7,"p99":12,"max":39},"checkpoints":{"n":140,"p50":48,"p95":72,"p99":139,"max":143}}
+{"phase":"replicas","split":0,"incomplete":0}
+{"phase":"verified","verified":20}
+{"phase":"cleanup","subscriptions":450,"errors":{}}
