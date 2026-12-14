@@ -1,4 +1,4 @@
-import { events, seedId } from "./archive";
+import { activityDocument, events, seedId } from "./archive";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { eligible } from "./project";
@@ -37,6 +37,8 @@ export async function extract(
 ) {
   const db = process.env.ANALYTICS_DB_CONTAINER || "stoke-workspace-db-1";
   if (!/^[-\w]+$/.test(db)) throw Error("Invalid database container");
+  const port = Number(process.env.ANALYTICS_HAPI_PORT || (db === "stoke-workspace-db-1" ? 8196 : 8197));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error("Invalid local HAPI port");
   const proc = Bun.spawn(
     [
       "docker",
@@ -84,7 +86,17 @@ export async function extract(
         if (type === "List") for (const e of r.entry || []) pendingDocs.add(e.item.reference);
         if (type === "DocumentReference" && pendingDocs.delete("DocumentReference/" + id)) {
           if (r.status !== "current" || r.meta.security?.length) throw Error("Unavailable activity document");
-          for (const event of events(r)) visit(event, false);
+          const document = await activityDocument(r, async path => {
+            const res = await fetch("http://127.0.0.1:"+port+"/fhir/"+path, {
+              redirect:"error", headers:{accept:"application/fhir+json"}, signal:AbortSignal.timeout(30000),
+            });
+            if (!res.ok) throw Error("Activity archive read failed ("+res.status+")");
+            return res.json();
+          });
+          for (const event of events(document)) {
+            const pending = visit(event, false);
+            if (pending) await pending;
+          }
         }
         continue;
       }

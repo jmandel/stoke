@@ -44,3 +44,18 @@ export function* events(doc: any) {
     yield event;
   }
 }
+
+// HAPI may keep attachment bytes outside PostgreSQL. A versioned read
+// retrieves the exact document seen by the snapshot, even during a refresh.
+export async function activityDocument(doc: any, readVersion: (path:string) => Promise<any>) {
+  if (doc.content?.[0]?.attachment?.data) return doc;
+  const version = doc.meta?.versionId;
+  if (!doc.id?.startsWith(seedId+"-") || !/^[a-f0-9]{32}$/.test(doc.id.slice(seedId.length+1)) ||
+      !/^[0-9]+$/.test(version)) throw Error("Invalid activity archive reference");
+  const record = await readVersion("DocumentReference/"+doc.id+"/_history/"+version);
+  if (record.resourceType !== "DocumentReference" || record.id !== doc.id ||
+      record.meta?.versionId !== version || record.meta.security?.length ||
+      record.status !== "current" || !record.content?.[0]?.attachment?.data)
+    throw Error("Unavailable activity archive version");
+  return record;
+}

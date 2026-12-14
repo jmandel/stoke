@@ -111,7 +111,7 @@ test("ballot link changes remain distinct from votes and issue resolutions", () 
   }
 });
 
-import { chunk, events } from "./archive";
+import { activityDocument, chunk, events } from "./archive";
 test("A stored archive supplies synthetic history once, separately from replay", () => {
   const sources = [issue, page, transition("resolve-change"), comment, edit];
   const seed = sources.flatMap((r) => Array.from(history(r, clock))).filter((e) => e.meta.tag[1].code === "synthetic");
@@ -121,4 +121,20 @@ test("A stored archive supplies synthetic history once, separately from replay",
   expect(replay.every((e) => e.meta.tag[1].code === "replay")).toBe(true);
   expect(new Set([...seed, ...replay].map((e) => e.id)).size).toBe(seed.length + replay.length);
   expect(() => [...events({ ...archive, id: "wrong" })]).toThrow();
+});
+
+test("offloaded activity bytes use a verified HAPI version with the same content hash", async () => {
+  const event = {resourceType:"AuditEvent",meta:{tag:[{code:"simulated"},{code:"synthetic"}]}};
+  const doc = {...chunk([JSON.stringify(event)]), meta:{versionId:"2"}};
+  const stub = {...doc,content:[{attachment:{contentType:"application/gzip"}}]};
+  expect(await activityDocument(doc,async()=>{throw Error("unexpected read")})).toBe(doc);
+  const result = await activityDocument(stub,async path=>{
+    expect(path).toBe("DocumentReference/"+doc.id+"/_history/2");
+    return doc;
+  });
+  expect([...events(result)]).toEqual([event]);
+  for (const patch of [{status:"superseded"},{meta:{versionId:"3"}},{meta:{versionId:"2",security:[{}]}},{id:"wrong"}]) {
+    await expect(activityDocument(stub,async()=>({...doc,...patch}))).rejects.toThrow("Unavailable");
+  }
+  expect(()=>[...events({...doc,content:chunk(["changed"]).content})]).toThrow("checksum");
 });
