@@ -77,8 +77,8 @@ if __name__ == "__main__":
         rows = [json.loads(line) for line in args.report.read_text().splitlines()]
         print(json.dumps(report([r for r in rows if args.start <= r["at"] <= args.end]), indent=2))
     else:
-        if platform.node().split(".")[0] != "stoke-load" or not 1 <= args.seconds <= 3600:
-            p.error("Run on stoke-load for 1 to 3600 seconds")
+        if platform.node().split(".")[0] != "stoke-load" or not 1 <= args.seconds <= 6300:
+            p.error("Run on stoke-load for 1 to 6300 seconds")
         end = time.monotonic() + args.seconds
         while True:
             start = time.monotonic()

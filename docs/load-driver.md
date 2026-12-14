@@ -180,6 +180,33 @@ Twelve fresh Chromium sessions on the same host visited the already built FHIR-I
 
 A preceding development run stopped after 136 seconds with two transport or response errors. Its slowest completed checkpoint took 10.6 seconds. All expected edit deliveries up to interruption arrived, but final persistence was unverified. The builds and host conditions differed. The repeat establishes one successful run, with no evidence that the timeout is fixed. Measure cold outline reads and storage contention over a full session before estimating capacity.
 
+### Full quarter against the isolated VM
+
+Run [the load deployment](load-host.md) with the server revision to test. Use the same seeded space and tracker data as the local rehearsal. Verify that the test copy has Demo User in its [administrator Group](../scripts/demo-admin.ts). A space membership alone cannot record FHIR resolutions. Check free disk before starting. The quarter writes 10,800 draft checkpoints plus fixture versions and 300 issues with their histories. Allow more than 90 minutes for setup and verification.
+
+The driver runs on the development machine to keep 450 Yjs replicas out of the server's memory. The [relay](../scripts/load-wgm-remote.py) verifies the VM name and deployed revision. It binds local port 18880 and connects to port 8799 on the isolated VM. It compresses batches of TCP traffic every eight milliseconds in each direction through one SSH session. Latencies include those waits, network transit and client processing. The server CPU figures include the remote end of the relay. Independent SSH forwarding channels for hundreds of streams caused disconnects and missed deadlines in this workload.
+
+Run the pair first to check permissions. Use an uninterrupted terminal for the full run. An observer on the VM records aggregate statistics every second. The driver writes the UTC start time of the timed stage in its `started` record.
+
+```sh
+set -eu
+umask 077
+export STOKE_LOAD_COMMIT=$(git rev-parse HEAD)
+work="$HOME/hobby/.agent-scratch/stoke-build"
+mkdir -p "$work"
+run=$(mktemp -d "$work/wgm.XXXXXXXX")
+ssh stoke-load.exe.xyz 'df -h /'
+python3 -B scripts/load-wgm-remote.py pair
+ssh stoke-load.exe.xyz 'python3 - --seconds 5700' < scripts/load-observe.py > "$run/host.jsonl" &
+observer=$!
+python3 -B scripts/load-wgm-remote.py quarter > "$run/driver.jsonl"
+wait "$observer"
+start=$(date -u -d "$(jq -r 'select(.phase=="started") | .at' "$run/driver.jsonl")" +%s)
+python3 scripts/load-observe.py --report "$run/host.jsonl" --start "$start" --end "$((start+5400))"
+```
+
+An exact sample boundary can have a few deliveries in flight. Check the final `typing` record for 270,000 edits and 5,832,000 peer deliveries. The 10,780 timed checkpoints are followed by one final save and verification for each room. Expect 67,500 issue views and 6,750 post-vote rereads. A transport retry counts even if it succeeds. Check the `replicas`, `verified`, `issues` and `cleanup` records before accepting a run.
+
 ### Load VM
 
 For a reproducible server-side run use the isolated target directly. This shares its CPU with the generator and excludes network travel. Running from the generator VM via the three SSH relays above is also supported, but heavy traffic has disconnected the forwards. Do not extrapolate loopback latency to the user experience.
