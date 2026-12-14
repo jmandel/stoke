@@ -1,0 +1,189 @@
+import { test, expect } from "bun:test";
+import { fromAppointment, toAppointment } from "./model";
+import { directory, catalog, createStore } from "./store";
+import { SYS_SPACE_KEY } from "../model";
+import { instant, boundaries, prepare } from "../../scripts/import-calls";
+import type { Call } from "./types";
+const call: Call = {
+  id: "call-1",
+  owner: "147",
+  space: "FHIRI",
+  ownerName: "Group One",
+  title: "Call one",
+  list: "List A",
+  invited: ["19"],
+  notes: "Read the agenda",
+  start: "2026-10-27T19:00:00.000Z",
+  minutes: 45,
+  version: "3",
+  cancelled: false,
+  audience: "public",
+};
+test("appointment round trips with typed host and R5 in R4 recurrence", () => {
+  const origin = {
+    ...call,
+    rule: { frequency: "fortnightly" as const, until: "2027-01-18" },
+    series: call.id,
+    recurrenceId: 1,
+  };
+  const r = toAppointment(origin, "");
+  expect(r.end).toBe("2026-10-27T19:45:00.000Z");
+  expect(r.extension[0].valueReference.reference).toBe("Group/cf-fhiri");
+  const weekly = r.extension
+    .find((e: any) => e.url.endsWith("recurrenceTemplate"))
+    .extension.find((e: any) => e.url === "weeklyTemplate");
+  expect(weekly.extension).toEqual([
+    { url: "tuesday", valueBoolean: true },
+    { url: "weekInterval", valuePositiveInt: 2 },
+  ]);
+  expect(fromAppointment({ ...r, meta: { versionId: "3" } }, "")).toMatchObject(
+    origin
+  );
+  const next = {
+    ...call,
+    id: "call-2",
+    series: call.id,
+    recurrenceId: 2,
+    cancelled: true,
+    reason: "Holiday",
+    changed: true,
+  };
+  const child = toAppointment(next, "");
+  expect(child.status).toBe("cancelled");
+  expect(
+    fromAppointment({ ...child, meta: { versionId: "3" } }, "")
+  ).toMatchObject(next);
+  const monthly = toAppointment(
+    { ...origin, rule: { frequency: "monthly", until: "2027-01-01" } },
+    ""
+  );
+  expect(fromAppointment(monthly, "")?.rule?.frequency).toBe("monthly");
+});
+test("restricted envelope exposes no timing or host metadata and binds the payload to the resource ID", () => {
+  const locked = toAppointment({ ...call, audience: "chairs" }, "secret");
+  for (const key of [
+    "start",
+    "end",
+    "description",
+    "identifier",
+    "minutesDuration",
+    "comment",
+  ])
+    expect(locked[key]).toBeUndefined();
+  expect(JSON.stringify(locked)).not.toContain(call.ownerName);
+  expect(fromAppointment(locked, "secret")?.title).toBe(call.title);
+  expect(() => fromAppointment({ ...locked, id: "other" }, "secret")).toThrow();
+});
+test("import uses Eastern time across changes, preserves unusual source durations, and omits unapproved rows and credentials", () => {
+  expect(instant("2026-03-06T10:00")).toBe("2026-03-06T15:00:00.000Z");
+  expect(instant("2026-03-09T10:00")).toBe("2026-03-09T14:00:00.000Z");
+  expect(() => instant("2026-03-08T02:30")).toThrow();
+  const a = {
+    id: 42,
+    group_id: 147,
+    group_name: "Group One",
+    listserv: "Project",
+    title: "pin: 12345678",
+    start_et: "2026-05-01T09:00",
+    minutes: -180,
+    status: "CANCEL",
+  };
+  const b = {
+    ...a,
+    id: 43,
+    title: "Private",
+    group_id: 19,
+    listserv: "Canary",
+  };
+  const out = prepare(
+    [a, b],
+    new Set([42]),
+    new Map([[147, { space: "FHIRI" }]]),
+    new Map(),
+    {}
+  );
+  expect(out.stats).toMatchObject({
+    invalidDuration: 1,
+    appointments: 1,
+    omitted: 1,
+    owners: 1,
+    spaceHosts: 0,
+  });
+  expect(JSON.stringify(out)).not.toMatch(
+    /12345678|Private|Canary|Group\/cf-fhiri/
+  );
+  expect(fromAppointment(out.resources[0], "")).toMatchObject({
+    minutes: 0,
+    cancelled: true,
+    source: 42,
+  });
+});
+test("catalog captures consecutive WGM dates and augments missing hosts with local space identifiers", () => {
+  const dates = boundaries({
+    WGM1STARTDATE: "2027/01/25",
+    WGM1ENDDATE: "2027/01/27",
+  });
+  expect(dates).toEqual(["2027-01-25", "2027-01-26", "2027-01-27"]);
+  const resource = catalog(
+    [
+      {
+        id: "147",
+        space: "FHIRI",
+        name: "FHIR Infrastructure",
+        lists: ["Calls"],
+      },
+    ],
+    dates
+  );
+  const group = (key: string) => ({
+    id: "cf-" + key.toLowerCase(),
+    name: key,
+    identifier: [{ system: SYS_SPACE_KEY, value: key }],
+  });
+  const result = directory(resource, [group("FHIRI"), group("AP")]);
+  expect(result.owners).toEqual([
+    { id: "cf-ap", name: "AP", space: "AP" },
+    {
+      id: "147",
+      space: "FHIRI",
+      name: "FHIR Infrastructure",
+      lists: ["Calls"],
+    },
+  ]);
+  expect(result.wgm).toEqual(dates);
+});
+test("read store exhausts overlapping search clients once, then replaces committed versions in memory", async () => {
+  let reads = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      reads++;
+      const q = new URL(req.url).searchParams;
+      if (q.has("_summary"))
+        return Response.json({ resourceType: "Bundle", total: 751 });
+      const offset = Number(q.get("_offset"));
+      const entry = Array.from(
+        { length: Math.min(500, 751 - offset) },
+        (_, i) => ({
+          resource: toAppointment({ ...call, id: "c" + (offset + i) }, ""),
+        })
+      );
+      return Response.json({ resourceType: "Bundle", entry });
+    },
+  });
+  try {
+    const store = createStore(server.url.href, "test");
+    const [a, b] = await Promise.all([store.list(), store.list()]);
+    expect(a).toHaveLength(751);
+    expect(a).toBe(b);
+    expect(reads).toBe(4);
+    store.replace([{ ...call, id: "c1", title: "new" }]);
+    const changed = await store.list();
+    expect(changed).toHaveLength(751);
+    expect(changed.find((c) => c.id === "c1")?.title).toBe("new");
+    expect(reads).toBe(4);
+  } finally {
+    server.stop(true);
+  }
+});

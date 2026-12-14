@@ -1,0 +1,289 @@
+// Import only public calendar metadata. No signed-in detail fragments,
+// participation instructions, subscription URLs or personal data are read.
+import { Database } from "bun:sqlite";
+import { resolve, dirname } from "node:path";
+import { pathToFileURL } from "node:url";
+import { NS, SYS_SPACE_KEY } from "../src/model";
+import { scanPages } from "../src/scan";
+import { toAppointment, zone } from "../src/calendar/model";
+import { catalog } from "../src/calendar/store";
+import type { Owner } from "../src/calendar/types";
+
+const local = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: zone,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+export function instant(et: string) {
+  const target = Date.parse(et + "Z");
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(et) || !Number.isFinite(target))
+    throw Error("Invalid calendar wall time");
+  for (const offset of [4, 5]) {
+    const time = new Date(target + offset * 3600000);
+    if (local.format(time).replace(" ", "T") === et) return time.toISOString();
+  }
+  throw Error("Impossible calendar wall time");
+}
+export function boundaries(data: Record<string, string>) {
+  const days = new Set<string>();
+  for (const n of [1, 2]) {
+    const start = Date.parse(
+      data["WGM" + n + "STARTDATE"]?.replaceAll("/", "-") + "T00:00Z"
+    );
+    const end = Date.parse(
+      data["WGM" + n + "ENDDATE"]?.replaceAll("/", "-") + "T00:00Z"
+    );
+    if (!(start <= end && end - start <= 14 * 86400000)) continue;
+    for (let d = start; d <= end; d += 86400000)
+      days.add(new Date(d).toISOString().slice(0, 10));
+  }
+  return [...days].sort();
+}
+
+type Row = {
+  id: number;
+  group_id: number;
+  group_name: string;
+  listserv: string;
+  title: string;
+  start_et: string;
+  minutes: number;
+  status: string;
+};
+function safe(label: string) {
+  const s = label?.trim() ?? "";
+  return /(?:https?:|www\.|@|\b(?:password|passcode|pwd|pin)\b|\d{7,})/i.test(s)
+    ? undefined
+    : s || undefined;
+}
+export function appointment(row: Row, owner: Owner) {
+  if (
+    !Number.isInteger(row.minutes) ||
+    !Number.isSafeInteger(row.id) ||
+    !["", "CANCEL"].includes(row.status)
+  )
+    throw Error("Unexpected calendar record");
+  const list = safe(row.listserv);
+  const r = toAppointment(
+    {
+      id: "hl7-call-" + row.id,
+      version: "",
+      owner: owner.id,
+      ownerName: owner.name,
+      space: owner.space,
+      title:
+        safe(row.title) ||
+        (list && list !== "Primary List" ? list : owner.name),
+      start: instant(row.start_et),
+      minutes: Math.max(0, row.minutes),
+      list,
+      source: row.id,
+      cancelled: row.status === "CANCEL",
+      audience: "public",
+    },
+    ""
+  );
+  if (row.minutes <= 0)
+    r.extension.push({
+      url: NS + "/StructureDefinition/calendar-source-minutes",
+      valueInteger: row.minutes,
+    });
+  return r;
+}
+
+export function prepare(
+  rows: Row[],
+  ids: Set<number>,
+  map: Map<number, { space: string | null }>,
+  spaces: Map<string, string>,
+  wgm: Record<string, string>
+) {
+  const hosts = new Map<string, Owner>();
+  const resources: any[] = [];
+  let invalidDuration = 0;
+  for (const row of rows) {
+    if (!ids.has(row.id)) continue;
+    const id = String(row.group_id);
+    let owner = hosts.get(id);
+    if (!owner) {
+      const key = map.get(row.group_id)?.space;
+      const space =
+        key && spaces.get(key) === "cf-" + key.toLowerCase() ? key : undefined;
+      owner = {
+        id,
+        name: safe(row.group_name) || "Host " + id,
+        space,
+        lists: [],
+      };
+      hosts.set(id, owner);
+    }
+    const list = safe(row.listserv);
+    if (list && !owner.lists!.includes(list)) owner.lists!.push(list);
+    if (row.minutes <= 0) invalidDuration++;
+    resources.push(appointment(row, owner));
+  }
+  const info = catalog([...hosts.values()], boundaries(wgm));
+  return {
+    resources,
+    info,
+    stats: {
+      owners: hosts.size,
+      spaceHosts: [...hosts.values()].filter((o) => o.space).length,
+      appointments: resources.length,
+      omitted: rows.length - resources.length,
+      invalidDuration,
+      cancelled: resources.filter((r) => r.status === "cancelled").length,
+    },
+  };
+}
+
+async function main() {
+  const [base, ...args] = Bun.argv.slice(2);
+  const arg = (flag: string) =>
+    args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
+  const input = arg("--db"),
+    proof = arg("--public-ids");
+  if (!base || !input || !proof)
+    throw Error(
+      "Usage: bun scripts/import-calls.ts http://127.0.0.1:8196/fhir --db PATH --public-ids PATH [--owners PATH] [--dry-run]"
+    );
+  const url = new URL(base);
+  if (
+    !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+    url.pathname.replace(/\/$/, "") !== "/fhir" ||
+    url.search ||
+    url.hash ||
+    url.username ||
+    url.password
+  )
+    throw Error("Use local HAPI");
+  const get = async (path: string) => {
+    const r = await fetch(base.replace(/\/$/, "") + "/" + path, {
+      redirect: "error",
+      headers: { accept: "application/fhir+json", "cache-control": "no-cache" },
+    });
+    if (!r.ok) throw Error("HAPI read failed " + r.status);
+    return r.json();
+  };
+  const ids = await Bun.file(proof).json();
+  if (
+    !Array.isArray(ids) ||
+    !ids.length ||
+    !ids.every((v) => Number.isSafeInteger(v) && v > 0)
+  )
+    throw Error("Expected public calendar ID array");
+  const ownersFile = resolve(
+    arg("--owners") ?? resolve(dirname(input), "../calls/owners.ts")
+  );
+  const { owners } = await import(pathToFileURL(ownersFile).href);
+  const db = new Database(input, { readonly: true });
+  const rows = db
+    .query(
+      "SELECT id,group_id,group_name,listserv,title,start_et,minutes,status FROM calls ORDER BY id"
+    )
+    .all() as Row[];
+  const dateData = db
+    .query("SELECT data FROM raw_items WHERE kind='call-wgm' AND id='current'")
+    .get() as { data: Uint8Array } | null;
+  db.close();
+  const wgm = dateData
+    ? JSON.parse(Buffer.from(Bun.zstdDecompressSync(dateData.data)).toString())
+    : {};
+  const spaces = new Map<string, string>();
+  for await (const groups of scanPages(
+    "Group?_count=500&_elements=id,identifier",
+    get
+  )) {
+    for (const g of groups) {
+      const k = g.identifier?.find(
+        (i: any) => i.system === SYS_SPACE_KEY
+      )?.value;
+      if (k) spaces.set(k, g.id);
+    }
+  }
+  const { resources, info, stats } = prepare(
+    rows,
+    new Set<number>(ids),
+    owners,
+    spaces,
+    wgm
+  );
+  if (!resources.length) throw Error("No matching public records");
+  console.log(stats);
+  if (args.includes("--dry-run")) return;
+  const existing = new Set<string>();
+  for await (const page of scanPages(
+    "Appointment?_count=500&_elements=id",
+    get,
+    2
+  ))
+    for (const r of page) existing.add(r.id);
+  const pending = resources.filter((r) => !existing.has(r.id));
+  console.log(
+    "Keeping",
+    resources.length - pending.length,
+    "existing records, loading",
+    pending.length
+  );
+  const send = async (batch: any[]) => {
+    const body = {
+      resourceType: "Bundle",
+      type: "transaction",
+      entry: batch.map((resource) => ({
+        resource,
+        request: {
+          method: "PUT",
+          url: resource.resourceType + "/" + resource.id,
+        },
+      })),
+    };
+    const r = await fetch(base, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        accept: "application/fhir+json",
+        "content-type": "application/fhir+json",
+        prefer: "return=minimal",
+      },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok)
+      throw Error(
+        "Transaction HTTP " + r.status + " starting at " + batch[0].id
+      );
+    const result = (await r.json()) as any;
+    if (
+      result.entry?.length !== batch.length ||
+      result.entry.some((e: any) => !/^2/.test(e.response?.status))
+    )
+      throw Error("Incomplete import at " + batch[0].id);
+  };
+  await send([info]);
+  let cursor = 0,
+    done = 0;
+  async function worker() {
+    while (cursor < pending.length) {
+      const chunk = pending.slice(cursor, (cursor += 100));
+      await send(chunk);
+      done += chunk.length;
+      if (done % 1000 === 0 || done === pending.length)
+        console.log("Committed", done);
+    }
+  }
+  await Promise.all([worker(), worker()]);
+  const outstanding = new Set(resources.map((r) => r.id));
+  for await (const page of scanPages(
+    "Appointment?_count=500&_elements=id",
+    get,
+    2
+  ))
+    for (const r of page) outstanding.delete(r.id);
+  if (outstanding.size)
+    throw Error("Missing " + outstanding.size + " appointments");
+  console.log("Verified", resources.length, "calendar IDs");
+}
+if (import.meta.main) await main();

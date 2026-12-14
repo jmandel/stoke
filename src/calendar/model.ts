@@ -1,0 +1,240 @@
+import { NS } from "../model";
+import { seal, open } from "./crypto";
+import type { Call, Rule } from "./types";
+
+const root = NS + "/StructureDefinition/calendar-";
+const r5 = "http://hl7.org/fhir/5.0/StructureDefinition/extension-Appointment.";
+const sourceSystem = "https://www.hl7.org/concalls/CallDetails.cfm";
+const groupSystem = "https://www.hl7.org/concalls/wgId";
+const localGroupSystem = NS + "/sid/calendar-host";
+export const zone = "America/New_York";
+const eastern = new Intl.DateTimeFormat("en-US", {
+  timeZone: zone,
+  weekday: "long",
+  day: "numeric",
+});
+const coding = (system: string, code: string) => ({
+  coding: [{ system, code }],
+});
+const field = (r: any, url: string) =>
+  r.extension?.find((x: any) => x.url === url);
+
+function template(start: string, rule: Rule) {
+  const parts = eastern.formatToParts(new Date(start));
+  const weekday = parts.find((p) => p.type === "weekday")!.value.toLowerCase();
+  const day = Number(parts.find((p) => p.type === "day")!.value);
+  const monthly = rule.frequency === "monthly";
+  const interval =
+    rule.frequency === "fortnightly"
+      ? 2
+      : rule.frequency === "fourweekly"
+      ? 4
+      : 1;
+  return {
+    url: r5 + "recurrenceTemplate",
+    extension: [
+      {
+        url: "timezone",
+        valueCodeableConcept: coding("https://www.iana.org/time-zones", zone),
+      },
+      {
+        url: "recurrenceType",
+        valueCodeableConcept: coding(
+          "http://unitsofmeasure.org",
+          monthly ? "mo" : "wk"
+        ),
+      },
+      { url: "lastOccurrenceDate", valueDate: rule.until },
+      monthly
+        ? {
+            url: "monthlyTemplate",
+            extension: [
+              { url: "monthInterval", valuePositiveInt: 1 },
+              {
+                url: "dayOfWeek",
+                valueCoding: {
+                  system: "http://hl7.org/fhir/days-of-week",
+                  code: weekday.slice(0, 3),
+                },
+              },
+              {
+                url: "nthWeekOfMonth",
+                valueCoding: {
+                  system: "http://hl7.org/fhir/week-of-month",
+                  code: ["first", "second", "third", "fourth", "last"][
+                    Math.floor((day - 1) / 7)
+                  ],
+                },
+              },
+            ],
+          }
+        : {
+            url: "weeklyTemplate",
+            extension: [
+              { url: weekday, valueBoolean: true },
+              { url: "weekInterval", valuePositiveInt: interval },
+            ],
+          },
+    ],
+  };
+}
+function ruleOf(r: any): Rule | undefined {
+  const t = field(r, r5 + "recurrenceTemplate");
+  if (!t) return;
+  const weekly = field(t, "weeklyTemplate");
+  const until = field(t, "lastOccurrenceDate")?.valueDate;
+  const interval = weekly && field(weekly, "weekInterval")?.valuePositiveInt;
+  if (!until || (!weekly && !field(t, "monthlyTemplate"))) return;
+  return {
+    until,
+    frequency: !weekly
+      ? "monthly"
+      : interval === 2
+      ? "fortnightly"
+      : interval === 4
+      ? "fourweekly"
+      : "weekly",
+  };
+}
+
+export function toAppointment(call: Call, secret: string, index?: number): any {
+  const {
+    id,
+    owner,
+    ownerName,
+    space,
+    series,
+    rule,
+    reason,
+    cancelled,
+    source,
+  } = call;
+  const participant = [
+    {
+      type: [coding(NS + "/CodeSystem/calendar-participant", "host")],
+      status: "accepted",
+    },
+  ];
+  const base = { resourceType: "Appointment", id, participant };
+  if (call.audience !== "public") {
+    // Generic FHIR endpoints expose resource history. Leave no sensitive
+    // searchable fields in the envelope. R4 permits undated proposals.
+    const { version, updated, canManage, ...payload } = call;
+    return {
+      ...base,
+      status: "proposed",
+      extension: [
+        {
+          url: root + "private",
+          valueString: seal(payload, secret, "Appointment/" + id),
+        },
+      ],
+    };
+  }
+  const external = /^\d+$/.test(owner);
+  const host = {
+    reference: space
+      ? "Group/" + (external ? "cf-" + space.toLowerCase() : owner)
+      : undefined,
+    identifier: {
+      system: external ? groupSystem : localGroupSystem,
+      value: owner,
+    },
+    display: ownerName,
+  };
+  const ext: any[] = [{ url: root + "owner", valueReference: host }];
+  if (space) ext.push({ url: root + "space", valueString: space });
+  if (call.list) ext.push({ url: root + "list", valueString: call.list });
+  for (const guest of call.invited ?? [])
+    ext.push({
+      url: root + "invite",
+      valueReference: {
+        identifier: {
+          system: /^\d+$/.test(guest) ? groupSystem : localGroupSystem,
+          value: guest,
+        },
+      },
+    });
+  if (call.join) ext.push({ url: root + "web", valueUrl: call.join });
+  if (rule && (!series || series === id)) ext.push(template(call.start, rule));
+  if (series && series !== id)
+    ext.push({
+      url: r5 + "originatingAppointment",
+      valueReference: { reference: "Appointment/" + series },
+    });
+  const slot = call.recurrenceId ?? index;
+  if (slot) ext.push({ url: r5 + "recurrenceId", valuePositiveInt: slot });
+  if (call.changed)
+    ext.push({ url: r5 + "occurrenceChanged", valueBoolean: true });
+  return {
+    ...base,
+    extension: ext,
+    identifier: source
+      ? [{ system: sourceSystem, value: String(source) }]
+      : undefined,
+    status: cancelled ? "cancelled" : "booked",
+    cancelationReason: cancelled && reason ? { text: reason } : undefined,
+    description: call.title,
+    start: call.start,
+    end: new Date(Date.parse(call.start) + call.minutes * 60000).toISOString(),
+    minutesDuration: call.minutes || undefined,
+    comment: call.notes || undefined,
+  };
+}
+
+export function fromAppointment(r: any, secret: string): Call | null {
+  if (r?.resourceType !== "Appointment" || !r.id) return null;
+  const meta = {
+    id: r.id,
+    version: r.meta?.versionId ?? "",
+    updated: r.meta?.lastUpdated,
+  };
+  const locked = field(r, root + "private");
+  if (locked) {
+    const payload = open(locked.valueString, secret, "Appointment/" + r.id);
+    if (
+      !payload ||
+      payload.id !== r.id ||
+      !["members", "chairs"].includes(payload.audience)
+    )
+      return null;
+    return { ...payload, ...meta };
+  }
+  const host = field(r, root + "owner")?.valueReference;
+  if (
+    !host?.identifier?.value ||
+    !r.start ||
+    (!r.minutesDuration && !field(r, root + "source-minutes")) ||
+    !["booked", "cancelled"].includes(r.status)
+  )
+    return null;
+  const source = r.identifier?.find(
+    (i: any) => i.system === sourceSystem
+  )?.value;
+  const rule = ruleOf(r);
+  const parent = field(r, r5 + "originatingAppointment")?.valueReference
+    ?.reference;
+  return {
+    ...meta,
+    owner: host.identifier.value,
+    ownerName: host.display,
+    space: field(r, root + "space")?.valueString,
+    source: source ? Number(source) : undefined,
+    title: r.description,
+    start: new Date(r.start).toISOString(),
+    minutes: r.minutesDuration ?? 0,
+    audience: "public",
+    cancelled: r.status === "cancelled",
+    reason: r.cancelationReason?.text,
+    list: field(r, root + "list")?.valueString,
+    invited: r.extension
+      .filter((x: any) => x.url === root + "invite")
+      .map((x: any) => x.valueReference.identifier.value),
+    join: field(r, root + "web")?.valueUrl,
+    notes: r.comment,
+    series: rule ? r.id : parent?.replace(/^Appointment\//, ""),
+    rule,
+    recurrenceId: field(r, r5 + "recurrenceId")?.valuePositiveInt,
+    changed: field(r, r5 + "occurrenceChanged")?.valueBoolean,
+  };
+}
