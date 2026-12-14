@@ -225,4 +225,3 @@ Search snapshots allow 100,000 matches and up to 100,000 distinct includes. Over
 The reader omits system search, batch, transaction, resource writes, terminology expansion, remote reference resolution, _filter and _revinclude.
 
 Only the listed parameters and modifiers are supported. Text search uses PostgreSQL simple word matching and quoted phrases without relevance ranking.
-
