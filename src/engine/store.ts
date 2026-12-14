@@ -148,6 +148,8 @@ export class Engine {
       const stamp = await requireGeneration(tx);
       const access = typeof source === "function" ? await source(tx) : source;
       await tx`set local role engine_reader`;
+      // Interactive searches pay LLVM compilation on every execution. Keep the setting transaction-local.
+      await tx`set local jit = off`;
       await tx`set local time zone 'UTC'`;
       await tx`select set_config('engine.access',${JSON.stringify(
         access

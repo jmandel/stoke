@@ -8,7 +8,7 @@ GET _history, Type/_history and Type/id/_history accept _since (inclusive record
 
 For Binary reads, request application/fhir+json for the FHIR resource. GET and HEAD also support native downloads.
 
-Repeated filters intersect. Comma-separated alternatives within a filter form a union of up to 1,000 values. Escape commas and pipes in literal values with a backslash before URL encoding.
+Repeated ordinary filters intersect. Comma-separated alternatives within a filter form a union of up to 1,000 values. Escape commas and pipes in literal values with a backslash before URL encoding.
 
 Use one typed forward hop such as owner:Practitioner.family or one reverse hop such as _has:Communication:part-of:sender. Each reverse clause may match a different visible child.
 
@@ -39,6 +39,20 @@ All 146 resource types support `_id`, `_lastUpdated`, `_profile`, `_security`, `
 - `from-template` — Exact URI or :below for a template prefix. Supports :missing.
 
 - `questionnaire` — Canonical URL with optional |version. Supports :not and :missing.
+
+### Boolean expressions with `_filter`
+
+Every resource type accepts the following subset of [R4 expressions](https://hl7.org/fhir/R4/search_filter.html). Combine indexed parameters with `and`, `or` and `not (...)`. Both binary operators have equal precedence and run left to right. Use parentheses to group conditions. String and token equality ignore case. Tokens take code or system|code. The reference operator excludes canonical questionnaire URLs. Other operators, modifiers, chains and nested paths are unsupported. Each expression allows 8,192 UTF-16 code units, 127 comparisons and logical operators combined, and 16 levels of parentheses.
+
+- Any noncomposite parameter — `pr true`, `pr false`
+- Token — `eq`
+- String — `eq`, `co`, `sw`, `ew`
+- Date or number — `eq`, `gt`, `lt`, `ge`, `le`
+- Reference — `re`
+
+For example, find tasks whose summary contains a phrase and that are either requested or assigned to a particular practitioner. Quote phrases as JSON strings, then URL-encode the whole expression as one parameter.
+
+`(status eq requested or owner re Practitioner/person) and summary co "search prefixes"`
 
 ### Additional filters by resource type
 
@@ -164,7 +178,7 @@ All 146 resource types support `_id`, `_lastUpdated`, `_profile`, `_security`, `
 
 - `_cursor` — Opaque continuation, used alone on the original endpoint.
 
-For ordinary searches, sort on indexed fields other than composites, `_text` and `_content`. Use `_facet` only on Task.
+For ordinary searches, sort on indexed fields other than composites, `_filter`, `_text` and `_content`. Use `_facet` only on Task.
 
 Use _has:Task:part-of:stoke-query with a URL-encoded query of up to 16 simple filters and 2,048 characters to constrain one Task.partOf child. Use this filter only once and in a single branch.
 
@@ -215,6 +229,7 @@ Each bucket contains a field, a count and exactly one of value or missing.
 ```http
 GET Composition?action-owner-state=Practitioner%2Fperson%24true
 GET Task?owner:Practitioner.family=smith&_include=Task:owner
+GET Task?_filter=%28status+eq+requested+or+owner+re+Practitioner%2Fperson%29+and+summary+co+%22search+prefixes%22
 GET Task/$or?branch=Task%3Fstatus%3Drequested&branch=Task%3Fowner%3DPractitioner%2Fperson&_facet=status&_count=20
 ```
 
@@ -222,6 +237,6 @@ GET Task/$or?branch=Task%3Fstatus%3Drequested&branch=Task%3Fowner%3DPractitioner
 
 Ordered searches allow up to 1 million matches or 32 MiB compressed, whichever comes first. Facets, includes and in-memory union sorting allow 100,000 matches and up to 100,000 distinct includes. Oversized snapshots fail with 422. Counts without facets do not allocate a snapshot.
 
-The reader omits system search, batch, transaction, resource writes, terminology expansion, remote reference resolution, _filter and _revinclude.
+The reader omits system search, batch, transaction, resource writes, terminology expansion, remote reference resolution and _revinclude.
 
 Only the listed parameters and modifiers are supported. Text search uses PostgreSQL simple word matching and quoted phrases without relevance ranking.

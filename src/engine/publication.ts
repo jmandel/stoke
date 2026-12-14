@@ -75,7 +75,7 @@ export async function workspaceTransaction(db: SQL, writer: Writer, bundle: any)
       cite(key, schedule.version);
       const canonical = canonicalOf(q);
       const visits = await tx`select distinct r.key,r.current_version from term t join resource r on r.key=t.key
-        where t.code='questionnaire' and t.digest=md5(${canonical})::uuid and t.value=${canonical}
+        where t.code='questionnaire' and t.folded_digest=md5(lower(${canonical}))::uuid and t.value=${canonical}
         and r.kind='QuestionnaireResponse' and r.scope='public' and not r.deleted order by r.key`;
       for (const v of visits) cite(v.key, v.current_version);
     }

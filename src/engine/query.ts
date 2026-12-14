@@ -1,3 +1,5 @@
+import { parseFilter } from "./filter-parser";
+import type { Expr } from "./filter-parser";
 import { actionState } from "./metadata/composite";
 import type { Parameter } from "./metadata";
 import { parametersFor } from "./metadata";
@@ -44,7 +46,7 @@ function predicate(
 ) {
   const exact = (v: string) => {
     const key = bind(v);
-    return `t.digest=md5(${key})::uuid and t.value=${key}`;
+    return `t.folded_digest=md5(lower(${key}))::uuid and t.value=${key}`;
   };
   const [v, code] = parts;
   if (p.type === "token") {
@@ -164,9 +166,7 @@ function filter(
     return `exists(select from term t where t.key=${alias}.key and t.code in ('_text','_content') and t.code=${bind(
       code
     )}
-        and t.words @@ ${predicate}('simple',${bind(
-      value
-    )}))`;
+        and t.words @@ ${predicate}('simple',${bind(value)}))`;
   }
   if (alias === "r" && code.startsWith("_has:"))
     return reverse(kind, code, value, bind);
@@ -250,6 +250,82 @@ function filter(
   return `${mod === "not" ? "not " : ""}${exists} and (${terms.join(" or ")}))`;
 }
 
+// Keep boolean structure intact. Expanding ANDs of ORs into branches
+// multiplies work and can make a small user expression enormous.
+function booleanFilter(kind: string, input: string, bind: Bind) {
+  let tree: Expr;
+  try {
+    tree = parseFilter(input);
+  } catch (e) {
+    throw new SearchError(e instanceof Error ? e.message : "Invalid _filter");
+  }
+  function visit(node: Expr): string {
+    if (node.op === "not") return `not (${visit(node.child)})`;
+    if (node.op !== "test")
+      return `(${visit(node.left)} ${node.op === "and" ? "and" : "or"} ${visit(
+        node.right
+      )})`;
+    const { path, operator: op, value } = node;
+    const p = parametersFor(kind).find((x) => x.code === path);
+    if (!p || p.type === "composite" || !value || value.includes("\0"))
+      throw new SearchError("Unsupported _filter path or value");
+    if (op === "pr" && /^(true|false)$/i.test(value))
+      return filter(
+        kind,
+        path + ":missing",
+        value.toLowerCase() === "true" ? "false" : "true",
+        bind
+      );
+    const field = bind(path);
+    function folded(v: string) {
+      const key = bind(v);
+      return `t.folded_digest=md5(lower(${key}))::uuid and lower(t.value)=lower(${key})`;
+    }
+    function match(p: Parameter) {
+      if (p.type === "token" && op === "eq") {
+        const [first, code, ...rest] = value.split("|");
+        if (rest.length || code === "")
+          throw new SearchError("Invalid _filter token");
+        if (code === undefined) return folded(first);
+        return `lower(coalesce(t.system,''))=lower(${bind(first)}) and ${folded(
+          code
+        )}`;
+      }
+      if (p.type === "string") {
+        if (op === "eq") return folded(value);
+        if (op === "ew")
+          return `starts_with(reverse(lower(t.value)),reverse(lower(${bind(
+            value
+          )})))`;
+        if (op === "sw" || op === "co")
+          return predicate(
+            p,
+            op === "sw" ? "" : "contains",
+            [value],
+            field,
+            bind
+          );
+      }
+      if (
+        p.type === "reference" &&
+        op === "re" &&
+        path !== "questionnaire" &&
+        path !== "_profile"
+      )
+        return predicate(p, "", [value], field, bind);
+      if (
+        ["date", "number"].includes(p.type) &&
+        ["gt", "ge", "lt", "le", "eq"].includes(op)
+      )
+        return predicate(p, "", [op + value], field, bind);
+      throw new SearchError("Unsupported _filter comparison");
+    }
+    return `exists(select from term t where t.key=r.key and t.code=${field} and (${match(
+      p
+    )}))`;
+  }
+  return visit(tree);
+}
 const controls = new Set([
   childParam,
   "_total",
@@ -287,6 +363,9 @@ export function plan(
     if (controls.has(code) && params.getAll(code).length !== 1)
       throw new SearchError("Duplicate search control");
     switch (code) {
+      case "_filter":
+        clauses.push(booleanFilter(kind, value, bind));
+        break;
       case "_count":
       case "_offset":
         if (

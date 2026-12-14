@@ -1,5 +1,22 @@
 # Native Task workbench
 
+For boolean conditions use the [R4 filter subset](../conformance/README.md) on a regular Task search. For example, to count open work or issues assigned to a particular practitioner, grouped by tracker, use
+
+```ts
+const query = new URLSearchParams({
+  _filter: "not (status eq completed or status eq cancelled) or owner re Practitioner/p",
+  _summary: "count",
+  _facet: "tracker"
+})
+const counts = await engine.search(access, "Task?" + query)
+```
+
+A filter compiles into parameterized SQL over visible indexed terms. Parentheses preserve grouping without expanding combinations into branches. Use `not (field eq value)` to exclude the value across the entire set of repeated entries. A token equality comparison folds case and preserves an explicit system. Ordinary token search still compares exact values. Both share one folded digest index and verify candidates against the stored value. Recreate disposable databases built with the old case-sensitive digest column before running this reader.
+
+Use `bash scripts/engine-check.sh --filter` for a paired benchmark with 12,000 Tasks. Set `EXPLAIN=1` to inspect the scoped native plans. It compares identical logical-ID ordering, accurate totals and first pages. The workbench's natural key order, multiple sort fields, mixed full-text branches and same-child constraints need separate parity checks.
+
+## Existing branch queries
+
 Pass the output of [issueSearchPath](../../query.ts) to the embedded search or the FHIR reader. For example, a bookmarked query can select every open issue and every issue assigned to a specific person.
 
 ```ts

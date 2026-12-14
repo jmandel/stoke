@@ -148,6 +148,53 @@ describe.skipIf(!url)("Native Task workbench", () => {
   afterAll(async () => {
     await db?.close();
   });
+  test("boolean filters preserve scope, facets, overlap and set negation", async () => {
+    const search = (expr: string, who = access, extra = "") =>
+      engine.search(
+        who,
+        "Task?" + new URLSearchParams({ _filter: expr, _sort: "_id" }) + extra
+      );
+    const expr = "owner re Practitioner/p or status eq REQUESTED";
+    const all = await search(expr, access, "&_facet=status");
+    const legacy = await engine.search(
+      access,
+      "Task/$or?branch=Task?owner=Practitioner/p&branch=Task?status=requested&_sort=_id&_facet=status"
+    );
+    expect(ids(all)).toEqual(["a", "b", "c", "d"]);
+    expect(ids(all)).toEqual(ids(legacy));
+    expect(buckets(all)).toEqual(buckets(legacy));
+    expect(ids(await search(expr, publicOnly))).toEqual(["a", "b"]);
+    expect(ids(await search(expr + " and owner pr false"))).toEqual(["c"]);
+    expect(
+      ids(
+        await search(
+          "owner re Practitioner/p or (status eq requested and owner pr false)"
+        )
+      )
+    ).toEqual(["a", "b", "c"]);
+    expect(
+      ids(await search("not (owner re Practitioner/p)", publicOnly))
+    ).toEqual(["e"]);
+    expect(ids(await search("identifier eq a-10"))).toEqual(["a"]);
+    expect(
+      (
+        await search(
+          "not (business-status eq urn:other|OPEN)",
+          access,
+          "&_summary=count"
+        )
+      ).total
+    ).toBe(0);
+    for (const bad of [
+      "bogus eq x",
+      "status co x",
+      "status eq x or",
+      'status eq "\\u0000"',
+      "status eq a|b|c",
+      "owner.name eq test",
+    ])
+      await expect(search(bad)).rejects.toThrow();
+  });
   test("a saved query replays under the current caller and a graphical facet narrows every branch", async () => {
     const saved = await engine.read(publicOnly, "Basic/bookmark");
     const text = saved.extension[0].valueString;

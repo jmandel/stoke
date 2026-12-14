@@ -9,7 +9,12 @@ import { validateResource } from "../wire";
 import wire from "../wire/r4.json";
 import { facetUrl, workbenchPlan } from "../workbench";
 import { bundle, guide, inventory } from "./guide";
-import { facetFields, unionOperation } from "./inventory";
+import {
+  facetFields,
+  filterRules,
+  taskExpression,
+  unionOperation,
+} from "./inventory";
 
 test("the reader publishes its wire-valid capability and preserves host operations", async () => {
   const engine = new Engine(null as unknown as SQL, "http://localhost/fhir");
@@ -59,11 +64,13 @@ test("each published filter, include and ordinary indexed sort compiles", () => 
     expect(searchParam.filter((p) => p.definition).map((p) => p.name)).toEqual(
       installed.map((p) => p.code)
     );
+    expect(searchParam.filter((p) => p.name === "_filter")).toHaveLength(1);
     for (const p of searchParam) {
       expect(p.documentation).toBeTruthy();
-      plan(type, new URLSearchParams([[p.name, sample[p.type]]]));
+      const value = p.name === "_filter" ? "_id pr true" : sample[p.type];
+      plan(type, new URLSearchParams([[p.name, value]]));
       if (!p.definition) {
-        expect(["_text", "_content"]).toContain(p.name);
+        expect(["_filter", "_text", "_content"]).toContain(p.name);
         continue;
       }
       expect(urls.has(p.definition)).toBe(true);
@@ -77,8 +84,27 @@ test("each published filter, include and ordinary indexed sort compiles", () => 
     "Task",
     new URLSearchParams("owner:Practitioner.family=smith&_include=Task:owner")
   );
-  for (const name of ["_filter", "_revinclude", "input", "status:contains"])
+  plan("Task", new URLSearchParams({ _filter: taskExpression }));
+  for (const name of ["_revinclude", "input", "status:contains"])
     expect(() => plan("Task", new URLSearchParams([[name, "x"]]))).toThrow();
+});
+
+test("the advertised _filter operators compile for their documented types", () => {
+  const samples: Record<keyof typeof filterRules, string[]> = {
+    "Any noncomposite parameter": ["_source ?", "owner ?"],
+    Token: ["status ? requested"],
+    String: ['summary ? "search prefixes"'],
+    "Date or number": ["modified ? 2026", "rank ? 12"],
+    Reference: ["owner ? Practitioner/person"],
+  };
+  for (const type of Object.keys(filterRules) as (keyof typeof filterRules)[]) {
+    for (const op of filterRules[type]) {
+      for (const sample of samples[type]) {
+        const expression = sample.replace("?", op);
+        plan("Task", new URLSearchParams({ _filter: expression }));
+      }
+    }
+  }
 });
 
 test("workbench operation, branch cardinality and facet extension match the parser", () => {

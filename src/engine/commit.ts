@@ -187,7 +187,7 @@ async function conditionalTarget(
     await tx`select distinct r.key from term t join resource r using(key)
     where r.kind=${kind} and r.scope=${scope} and not r.deleted
       and t.code='identifier' and t.system=${system}
-      and t.digest=md5(${value})::uuid and t.value=${value} limit 2`;
+      and t.folded_digest=md5(lower(${value}))::uuid and t.value=${value} limit 2`;
   if (rows.length > 1)
     throw new SearchError("Conditional create matched multiple resources", 412);
   return rows[0]?.key as string | undefined;

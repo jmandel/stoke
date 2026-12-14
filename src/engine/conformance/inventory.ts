@@ -22,14 +22,14 @@ export const readerNotes = [
   "GET metadata describes this R4 reader. Use GET Type or POST Type/_search with application/x-www-form-urlencoded parameters. Read one resource with GET Type/id or one version with GET Type/id/_history/version.",
   "GET _history, Type/_history and Type/id/_history accept _since (inclusive recording instant) and _count (1–1000, default 100).",
   "For Binary reads, request application/fhir+json for the FHIR resource. GET and HEAD also support native downloads.",
-  "Repeated filters intersect. Comma-separated alternatives within a filter form a union of up to 1,000 values. Escape commas and pipes in literal values with a backslash before URL encoding.",
+  "Repeated ordinary filters intersect. Comma-separated alternatives within a filter form a union of up to 1,000 values. Escape commas and pipes in literal values with a backslash before URL encoding.",
   "Use one typed forward hop such as owner:Practitioner.family or one reverse hop such as _has:Communication:part-of:sender. Each reverse clause may match a different visible child.",
   "Follow the next link unchanged. Each search or history link lasts two minutes from issuance and binds the snapshot to the caller and access revision. Each page issues a fresh next link when more results remain. A restart or changed access may require a new query.",
 ];
 
 export const limitations = [
   "Ordered searches allow up to 1 million matches or 32 MiB compressed, whichever comes first. Facets, includes and in-memory union sorting allow 100,000 matches and up to 100,000 distinct includes. Oversized snapshots fail with 422. Counts without facets do not allocate a snapshot.",
-  "The reader omits system search, batch, transaction, resource writes, terminology expansion, remote reference resolution, _filter and _revinclude.",
+  "The reader omits system search, batch, transaction, resource writes, terminology expansion, remote reference resolution and _revinclude.",
   "Only the listed parameters and modifiers are supported. Text search uses PostgreSQL simple word matching and quoted phrases without relevance ranking.",
 ];
 
@@ -63,6 +63,28 @@ function describe(p: Parameter) {
   }
 }
 
+export const filterRules = {
+  "Any noncomposite parameter": ["pr true", "pr false"],
+  Token: ["eq"],
+  String: ["eq", "co", "sw", "ew"],
+  "Date or number": ["eq", "gt", "lt", "ge", "le"],
+  Reference: ["re"],
+};
+export const expressionFilter = {
+  name: "_filter",
+  type: "string",
+  documentation:
+    "Combine indexed parameters with `and`, `or` and `not (...)`. Both binary operators have equal precedence and run left to right. Use parentheses to group conditions. String and token equality ignore case. Tokens take code or system|code. The reference operator excludes canonical questionnaire URLs. Other operators, modifiers, chains and nested paths are unsupported. Each expression allows 8,192 UTF-16 code units, 127 comparisons and logical operators combined, and 16 levels of parentheses.\n\n" +
+    Object.entries(filterRules)
+      .map(
+        ([type, ops]) =>
+          "- " + type + " — " + ops.map((op) => "`" + op + "`").join(", ")
+      )
+      .join("\n"),
+};
+export const taskExpression =
+  '(status eq requested or owner re Practitioner/person) and summary co "search prefixes"';
+
 export type Search = {
   name: string;
   type: string;
@@ -77,6 +99,7 @@ export const resources = wire.resources.map((type) => {
     definition: p.url,
     documentation: describe(p),
   }));
+  searches.push(expressionFilter);
   if (Object.hasOwn(wire.shapes[type as keyof typeof wire.shapes], "text"))
     searches.push({
       name: "_text",

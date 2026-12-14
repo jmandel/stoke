@@ -32,7 +32,7 @@ create table term (
   value text not null,
   system text,
   words tsvector generated always as (case when code in ('_text','_content') then to_tsvector('simple',value) end) stored,
-  digest uuid generated always as (md5(value)::uuid) stored,
+  folded_digest uuid generated always as (md5(lower(value))::uuid) stored,
   primary key(key,ordinal)
 );
 -- A composite FK makes the copied owner a database invariant, including
@@ -46,7 +46,7 @@ create trigger inherit_revision before insert on revision
   for each row when (new.scope is null) execute function inherit_owner();
 create trigger inherit_term before insert on term
   for each row when (new.scope is null) execute function inherit_owner();
-create index exact_term on term (code,digest,key);
+create index exact_term on term (code,folded_digest,key);
 create index owner_terms on term (key,code);
 create index resource_scope on resource(kind,scope);
 alter table resource enable row level security;

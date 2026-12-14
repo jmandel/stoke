@@ -1,0 +1,14 @@
+{
+ "now":"2026-12-07T19:45:00Z",
+ "timezone":"America/Chicago",
+ "queries":[
+ {"id":"a","query":"minutes","space":"FHIRI"},
+ {"id":"b","query":"FHIR-54978"},
+ {"id":"c","query":"exchange asynchronous"},
+ {"id":"d","query":"SDC minutes 2026"},
+ {"id":"e","query":"search prefixes","space":"FHIRI"},
+ {"id":"f","query":"FMG agenda/minutes"},
+ {"id":"g","query":"questionnaire enableWhen"},
+ {"id":"h","query":"FHIR Infrastructure","space":"FHIRI"}
+ ]
+}

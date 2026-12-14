@@ -10,11 +10,13 @@ import { facetDefinition, parts } from "./facet";
 import {
   childNote,
   controls,
+  expressionFilter,
   facetNotes,
   limitations,
   matchRules,
   readerNotes,
   resources,
+  taskExpression,
   unionOperation,
 } from "./inventory";
 
@@ -111,6 +113,11 @@ export function guide() {
             .map((p) => [p.name, p.documentation])
         ).entries(),
       ].map(([name, rule]) => "- " + code(name) + " — " + rule),
+      "### Boolean expressions with `_filter`",
+      "Every resource type accepts the following subset of [R4 expressions](https://hl7.org/fhir/R4/search_filter.html). " +
+        expressionFilter.documentation,
+      "For example, find tasks whose summary contains a phrase and that are either requested or assigned to a particular practitioner. Quote phrases as JSON strings, then URL-encode the whole expression as one parameter.",
+      code(taskExpression),
       "### Additional filters by resource type",
       ...resources.flatMap(({ type, searches }) => {
         const local = searches.filter((p) => !p.name.startsWith("_"));
@@ -123,7 +130,7 @@ export function guide() {
       }),
       "## Ordinary search controls",
       ...controls.map((c) => "- " + code(c.name) + " — " + c.documentation),
-      "For ordinary searches, sort on indexed fields other than composites, `_text` and `_content`. Use `_facet` only on Task.",
+      "For ordinary searches, sort on indexed fields other than composites, `_filter`, `_text` and `_content`. Use `_facet` only on Task.",
       childNote,
       "## Task/$or",
       unionOperation.description + " " + unionOperation.comment,
@@ -159,6 +166,7 @@ export function guide() {
         "```http",
         "GET Composition?action-owner-state=Practitioner%2Fperson%24true",
         "GET Task?owner:Practitioner.family=smith&_include=Task:owner",
+        "GET Task?" + new URLSearchParams({ _filter: taskExpression }),
         "GET Task/$or?" + examples,
         "```",
       ].join("\n"),
