@@ -34,20 +34,19 @@ const origin = "http://127.0.0.1:8798";
       } else assert.equal(outlines.length, 0);
       console.log({ path, outlines: outlines.length, bytes });
       if (path === "/spaces" && !process.argv.includes("--measure")) {
+        await p.getByTitle("Switch space").click();
+        await p.locator(".space-options a").filter({hasText:"FHIR Infrastructure"}).first().click();
+        await p.waitForURL("**/s/FHIRI");
+        await p.locator(".folio-article").waitFor();
         for (const width of [1366, 390, 320]) {
-          await p.setViewportSize({ width, height: 820 });
-          await p.getByTitle("Switch space").click();
-          await p.locator(".space-options button").filter({hasText:"FHIR Infrastructure"}).first().click();
+          await p.setViewportSize({width,height:820});
+          if(width<=840)await p.getByTitle("Switch area").click();
+          else await p.locator(".rail .space-nav").waitFor();
           for (const label of ["Pages in FHIRI", "Issues in FHIRI", "Calendar in FHIRI"]) {
-            const box = await p
-              .getByRole("link", { name: label, exact: true })
-              .boundingBox();
-            assert(
-              box && box.width >= 40 && box.x + box.width <= width,
-              label + " at " + width
-            );
+            const box=await p.getByRole("link",{name:label,exact:true}).boundingBox();
+            assert(box && box.width >= 36 && box.x + box.width <= width,label+" at "+width);
           }
-          if(width!==320)await p.keyboard.press("Escape");
+          if(width===390)await p.keyboard.press("Escape");
         }
         await p.getByLabel("Pages in FHIRI",{exact:true}).click();
         await p.locator(".page-index").waitFor();

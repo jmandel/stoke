@@ -19,54 +19,78 @@ export function Pin({id,label}:{id:string;label:string}){
   const pinned=useWorkspace(s=>s.pins.includes(id));
   return <button className="icon-button" aria-pressed={pinned} title={(pinned?"Unpin ":"Pin ")+label} onClick={()=>pin(id)}><Star size={16} fill={pinned?"currentColor":"none"}/></button>
 }
-export function SpaceNav({space, context=false}:{space:Space;context?:boolean}){
-  const path=useWorkspace(s=>s.path);
-  const base="/s/"+space.key;
-  const destinations=[
-    {label:"Pages",to:base+"/pages",Icon:FileText},
-    {label:"Issues",to:base+"/issues",Icon:ListChecks},
-    {label:"Calendar",to:base+"/calendar",Icon:CalendarDays},
-  ];
+const areas=[
+  {label:"Pages",slug:"pages",Icon:FileText},
+  {label:"Issues",slug:"issues",Icon:ListChecks},
+  {label:"Calendar",slug:"calendar",Icon:CalendarDays},
+];
+const areaFor=(path:string)=>areas.find(a=>path.endsWith("/"+a.slug))??areas[0];
+export function SpaceNav({space}:{space:Space}){
+  const current=useWorkspace(s=>areaFor(s.path));
   return <nav className="space-nav" aria-label={space.name+" navigation"}>
-    {destinations.map(({label,to,Icon})=><Link key={label} to={to}
+    {areas.map(({label,slug,Icon})=><Link key={slug} to={"/s/"+space.key+"/"+slug}
       title={label+" in "+space.name} aria-label={label+" in "+space.key}
-      aria-current={context && (path===to || (label==="Pages" && (path===base||path.startsWith("/pages/"))))?"page":undefined}>
+      aria-current={current.slug===slug?"page":undefined}>
       <Icon size={16} aria-hidden="true"/><span>{label}</span>
     </Link>)}
   </nav>
 }
+export function AreaMenu({space}:{space:Space}){
+  const current=useWorkspace(s=>areaFor(s.path));
+  const dialog=useRef<HTMLDialogElement>(null);
+  return <>
+    <button className="area-trigger" aria-haspopup="dialog" title="Switch area" onClick={e=>{
+      const el=dialog.current!;
+      el.style.left="min("+e.currentTarget.getBoundingClientRect().left+"px, 100vw - var(--w) - 8px)";
+      el.showModal();
+      el.querySelector<HTMLElement>("[aria-current]")?.focus({preventScroll:true});
+    }}>{current.label}<ChevronDown size={15}/></button>
+    <dialog className="area-menu" aria-label={"Explore "+space.name} ref={dialog}
+      onClick={e=>{if(e.target===e.currentTarget||(e.target as Element).closest("a"))e.currentTarget.close()}}
+      onKeyDown={e=>{
+        if(!["ArrowUp","ArrowDown"].includes(e.key))return;
+        e.preventDefault();
+        const links=Array.from(e.currentTarget.querySelectorAll("a"));
+        links[(links.indexOf(document.activeElement as HTMLAnchorElement)+(e.key==="ArrowDown"?1:-1)+links.length)%links.length].focus();
+      }}>
+      <SpaceNav space={space}/>
+    </dialog>
+  </>
+}
 export function SpaceMenu(){
   const spaces=useWorkspace(s=>s.spaces),active=useWorkspace(s=>s.activeSpace);
   const [filter,setFilter]=useState("");
-  const [choice,choose]=useState(active);
-  const selected=spaces.find(x=>x.key===choice);
+  const path=useWorkspace(s=>s.path);
+  const params=new URLSearchParams(useWorkspace(s=>s.href).split("?")[1]);
+  const date=new URLSearchParams();
+  for(const name of ["date","view"])if(params.has(name))date.set(name,params.get(name)!);
+  const destination=(space:Space)=>{
+    const base="/s/"+space.key;
+    if(path.endsWith("/calendar"))return base+"/calendar"+(date.size?"?"+date:"");
+    if(path.endsWith("/issues"))return base+"/issues";
+    return base+(path.endsWith("/pages")?"/pages":"");
+  };
   const dialog=useRef<HTMLDialogElement>(null);
   React.useLayoutEffect(()=>{
     const el=dialog.current!;
     el.showModal();
-    if(matchMedia("(pointer:fine)").matches&&!active)el.querySelector("input")?.focus();
+    if(matchMedia("(pointer:fine)").matches)el.querySelector("input")?.focus();
     return ()=>el.close();
   },[]);
   const list=spaces.filter(x=>(x.name+" "+x.key).toLowerCase().includes(filter.trim().toLowerCase()));
   const close=()=>layer();
-  const select=(space:Space)=>{
-    choose(space.key);
-    setFilter("");
-    requestAnimationFrame(()=>dialog.current?.querySelector<HTMLElement>(".space-nav a")?.focus({preventScroll:true}));
-  };
   return <dialog className="space-menu" ref={dialog} aria-label="Spaces" onCancel={close}
     onClick={e=>{if(e.target===e.currentTarget)close()}}>
     <section>
       <header>
-        {selected?<Link to={"/s/"+selected.key}><SpaceMark code={selected.key}/><strong aria-live="polite">{selected.name}</strong></Link>:<strong>Spaces</strong>}
+        <strong>Switch space</strong>
         <button className="icon-button" aria-label="Close" onClick={close}><X size={17}/></button>
       </header>
-      {selected&&<SpaceNav space={selected} context={choice===active}/>}
-      <div className="find-field"><Search size={15}/><input type="search" placeholder={selected?"Switch space":"Find a space"} aria-label="Filter spaces"
+      <div className="find-field"><Search size={15}/><input type="search" placeholder="Find a space" aria-label="Filter spaces"
         value={filter} onChange={e=>setFilter(e.target.value)}
         onKeyDown={e=>{
-          if(e.key==="ArrowDown"){e.preventDefault();dialog.current?.querySelector<HTMLElement>(".space-options button")?.focus()}
-          if(e.key==="Enter"&&list.length===1)select(list[0]);
+          if(e.key==="ArrowDown"){e.preventDefault();dialog.current?.querySelector<HTMLElement>(".space-options a")?.focus()}
+          if(e.key==="Enter"&&!e.nativeEvent.isComposing&&list.length===1){e.preventDefault();go(destination(list[0]));}
         }}/></div>
       <div className="space-options" onKeyDown={e=>{
         if(!["ArrowDown","ArrowUp"].includes(e.key))return;
@@ -76,9 +100,9 @@ export function SpaceMenu(){
         if(next instanceof HTMLElement)next.focus();
         else if(e.key==="ArrowUp")dialog.current?.querySelector("input")?.focus();
       }}>
-        {list.map(space=><button key={space.id} aria-pressed={choice===space.key} onClick={()=>select(space)}>
+        {list.map(space=><Link key={space.id} to={destination(space)} aria-current={active===space.key?"true":undefined}>
           <span>{space.name}</span><small>{space.key}</small>
-        </button>)}
+        </Link>)}
         {!list.length&&<p role="status">No matching spaces</p>}
       </div>
       <Link className="directory-link" to="/spaces">Space directory <ChevronRight size={15}/></Link>
@@ -177,6 +201,7 @@ export function SpaceTree({space}:{space:Space}){
   const create="/pages/new?space="+space.key+(active?"&parent="+active:"");
   return <div className="space-context">
     <div className="space-id"><Link to={"/s/"+space.key} title={space.name+" home"}><SpaceMark code={space.key}/><b>{space.name}</b></Link></div>
+    <SpaceNav space={space}/>
     <div className="tree-head">
       <input type="search" className="input tree-filter" title="Find in these pages" aria-label="Find in these pages" value={query} placeholder="Find a page or label" onChange={e=>filter(e.target.value)} onKeyDown={e=>{if(e.key==="Escape"){filter("");return}
       if(!filtering)return;

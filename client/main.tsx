@@ -9,7 +9,7 @@ import React,{useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {ChevronDown,FlaskConical,Plus,PanelLeft,Search,Menu,Inbox,SquareTerminal,UserRound,X,Check,Ellipsis,CircleAlert} from "lucide-react";
 import {Link,useChrome,useWorkspace,layer,identify,go,notify} from "./workspace";
-import {SpaceMenu,SpaceTree,SpaceLanding,Spaces} from "./Spaces";
+import {AreaMenu,SpaceNav,SpaceMenu,SpaceTree,SpaceLanding,Spaces} from "./Spaces";
 import {Home,useTrail} from "./Home";
 import {Palette,QuickFind,focusFind} from "./Palette";
 import {Auxiliary} from "./Auxiliary";
@@ -22,7 +22,7 @@ import logo from "../src/logo.svg";
 const publicSimulation = location.hostname === simulationHost;
 
 const noticeKey = "stoke.simulationDismissed";
-function PublicHeader(){
+function PublicHeader({compact}:{compact:boolean}){
   const [dismissed, setDismissed] = useState(() => {
     try { return localStorage.getItem(noticeKey) === "1"; }
     catch { return false; }
@@ -50,11 +50,11 @@ function PublicHeader(){
       <span><strong>Simulation</strong> {simulationNotice}</span>
       <button type="button" aria-label="Dismiss simulation notice" onClick={dismiss}><X size={17}/></button>
     </div>}
-    <Masthead/>
+    <Masthead compact={compact}/>
   </div>;
 }
 
-function Masthead(){
+function Masthead({compact}:{compact:boolean}){
   const path=useWorkspace(s=>s.path), user=useWorkspace(s=>s.users.get(s.me));
   const current=useWorkspace(s=>s.spaces.find(x=>x.key===s.activeSpace));
   const selected=path.match(/^\/(\w+)/)?.[1]||"home";
@@ -63,6 +63,7 @@ function Masthead(){
     <button className="nav-trigger" aria-label="Navigation" onClick={()=>layer("navigation")}><Menu/></button>
     <Link to="/" className="wordmark" aria-label="Stoke home"><img src={logo} width="31" height="31" alt=""/></Link>
     <button className="space-trigger" title="Switch space" aria-haspopup="dialog" onClick={()=>layer("spaces")}><span>{current?.name||"Spaces"}</span><span>{current?.key||"Spaces"}</span><ChevronDown size={15}/></button>
+    {compact&&current&&<AreaMenu space={current}/>}
     <nav aria-label="Workspace">{([["Home","/","home"],["Issues","/issues","issues t browse"],["Calendar","/calendar","calendar"],["Inbox","/inbox","inbox"],["Analytics","/analytics","analytics"]] as const).map(([label,path,parts])=>
       <Link key={path} to={path} aria-current={parts.split(" ").includes(selected)?"page":undefined}>{label}</Link>)}</nav>
     <QuickFind/>
@@ -90,7 +91,8 @@ function App(){
   const calendarSpace=path.match(/^\/(?:s|spaces)\/([^/]+)\/calendar\/?$/)?.[1];
   const space=spaces.find(s=>s.key===(isSpace?path.split("/")[2]:activeSpace));
   const [width,resize]=useState(Number(localStorage.getItem("stoke.rail"))||277);
-  const hasRail=!narrow&&!!space&&(isSpace||isWiki)&&!path.endsWith("/edit")&&!path.endsWith("/new");
+  const inSpace=!!space&&(isSpace||isWiki)&&!path.endsWith("/edit")&&!path.endsWith("/new");
+  const hasRail=!narrow&&inSpace;
   const toggle=()=>useWorkspace.setState(s=>({collapsed:!s.collapsed}));
 
   useEffect(()=>{void useWorkspace.getState().reload()},[]);
@@ -112,10 +114,11 @@ function App(){
     :(path==="/calendar"||path==="/calendar/"||calendarSpace)?<Calendar key={me+":"+calendarSpace} space={calendarSpace}/>:(path==="/analytics"||path==="/analytics/definitions")?<Analytics/>:path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space&&path==="/s/"+space.key+"/issues"?<Issues key={me+":"+space.key} scope={space.key}/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
     :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/inbox"?<WorkInbox key={me} me={me}/>:path==="/reviews"?<Reviews key={me}/>:<Auxiliary key={path+me}/>;
   return <>
-    {publicSimulation?<PublicHeader/>:<Masthead/>}
+    {publicSimulation?<PublicHeader compact={narrow&&inSpace}/>:<Masthead compact={narrow&&inSpace}/>}
     <div className="surface">
       {hasRail&&<aside className={"rail"+(collapsed?" mini":"")} style={{width:collapsed?40:width}}>
         <button className="icon-button collapse" aria-label={collapsed?"Show page tree":"Hide page tree"} title="Toggle page tree  [" onClick={toggle}><PanelLeft size={16}/></button>
+        {collapsed&&<SpaceNav space={space}/>}
         {!collapsed&&<><SpaceTree key={space.id} space={space}/><div className="grip" role="separator" tabIndex={0} aria-label="Resize navigation" aria-orientation="vertical" aria-valuenow={width} aria-valuemin={216} aria-valuemax={460}
           onPointerDown={e=>{e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId)}} onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))change(e.clientX)}}
           onKeyDown={e=>{if(e.key==="ArrowLeft"||e.key==="ArrowRight")change(width+(e.key==="ArrowLeft"?-15:15))}}/></>}
