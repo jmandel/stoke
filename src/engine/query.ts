@@ -386,7 +386,7 @@ export function plan(
       : undefined,
     sql: `select r.key,r.current_version as version from resource r ${sorting}
       where ${clauses.join(" and ")} ${sorting ? "group by r.key" : ""}
-      order by ${order.join(",")} limit 100001`,
+      order by ${order.join(",")}`,
     values,
     count: params.get("_summary") === "count" ? 0 : count,
     offset,

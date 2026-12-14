@@ -1,3 +1,5 @@
+import type { Hit } from "./search/hits";
+import { PackedHits, scanHits } from "./search/hits";
 import type { Facet } from "./workbench";
 import { workbenchPlan, orderUnion, facets } from "./workbench";
 import type { BinaryFiles } from "./blobs";
@@ -20,7 +22,6 @@ export type Access = {
 // The trusted host may supply a fixed grant for isolated fixtures. Resolve
 // live grants within the same snapshot as the resources on every request.
 export type AccessSource = Access | ((tx: TransactionSQL) => Promise<Access>);
-type Hit = { key: string; version: number };
 type HistoryPosition = {
   total: number;
   visibility: string;
@@ -29,7 +30,7 @@ type HistoryPosition = {
 };
 type Snapshot = {
   history?: HistoryPosition;
-  hits: Hit[];
+  hits: Hit[] | PackedHits;
   auth: string;
   kind: string;
   includes: string[];
@@ -103,7 +104,8 @@ export class Engine {
     private db: SQL,
     readonly base: string,
     private files?: BinaryFiles,
-    private includeMode: "indexed" | "extract" = "indexed"
+    private includeMode: "indexed" | "extract" = "indexed",
+    private hitMode: "packed" | "array" = "packed"
   ) {}
   private async hydrate(r: any) {
     if (!pointer(r)) return r;
@@ -125,7 +127,9 @@ export class Engine {
     let slots = 0;
     for (const s of live)
       slots +=
-        s.hits.length +
+        (s.hits instanceof PackedHits
+          ? Math.ceil(s.hits.bytes / 128)
+          : s.hits.length) +
         s.included.size +
         (s.edges?.count ?? 0) +
         (s.facets?.length ?? 0);
@@ -345,66 +349,87 @@ export class Engine {
             entry: [],
           };
         }
-        const hits: Hit[] = await tx.unsafe(query.sql, query.values);
-        if (hits.length > 100000)
-          throw new SearchError("Search exceeds snapshot budget", 422);
-        if (work?.sort && query.count) await orderUnion(tx, hits, work.sort);
-        const counts = work?.fields.length
-          ? await facets(tx, hits, work.fields)
-          : undefined;
-        const included = new Map<string, number>();
-        let edges: Snapshot["edges"];
-        if (query.includes.length && query.count && hits.length) {
-          const codes = JSON.stringify(query.includes);
-          const keys = JSON.stringify(hits.map((h) => h.key));
-          // Pin edges together with the target versions. A continuation can
-          // then answer from the index even if a source has changed owners.
-          if (this.includeMode === "indexed") {
-            const rows =
-              await tx`select t.key as source,t.value as key,r.current_version from resource r
+        if (
+          this.hitMode === "packed" &&
+          !work?.sort &&
+          !work?.fields.length &&
+          !query.includes.length
+        ) {
+          snapshot = {
+            hits: await scanHits(tx, query.sql, query.values),
+            auth,
+            kind,
+            count: query.count,
+            elements: query.elements,
+            included: new Map(),
+            includes: [],
+            expires: Date.now() + 120000,
+          };
+        } else {
+          const hits: Hit[] = await tx.unsafe(
+            query.sql + " limit 100001",
+            query.values
+          );
+          if (hits.length > 100000)
+            throw new SearchError("Search exceeds snapshot budget", 422);
+          if (work?.sort && query.count) await orderUnion(tx, hits, work.sort);
+          const counts = work?.fields.length
+            ? await facets(tx, hits, work.fields)
+            : undefined;
+          const included = new Map<string, number>();
+          let edges: Snapshot["edges"];
+          if (query.includes.length && query.count && hits.length) {
+            const codes = JSON.stringify(query.includes);
+            const keys = JSON.stringify(hits.map((h) => h.key));
+            // Pin edges together with the target versions. A continuation can
+            // then answer from the index even if a source has changed owners.
+            if (this.includeMode === "indexed") {
+              const rows =
+                await tx`select t.key as source,t.value as key,r.current_version from resource r
               join term t on split_part(t.value,'/_history/',1) collate "C"=r.key
               where (not r.deleted or t.value<>r.key)
               and t.code in (select jsonb_array_elements_text(${codes}::text::jsonb))
               and t.key in (select jsonb_array_elements_text(${keys}::text::jsonb))
               order by t.key,t.ordinal limit 100001`;
-            if (rows.length <= 100000) {
-              const sources = new Map<string, string[]>();
-              for (const row of rows) {
-                included.set(row.key, row.current_version);
-                const refs = sources.get(row.source);
-                if (refs) refs.push(row.key);
-                else sources.set(row.source, [row.key]);
+              if (rows.length <= 100000) {
+                const sources = new Map<string, string[]>();
+                for (const row of rows) {
+                  included.set(row.key, row.current_version);
+                  const refs = sources.get(row.source);
+                  if (refs) refs.push(row.key);
+                  else sources.set(row.source, [row.key]);
+                }
+                edges = { sources, count: rows.length };
               }
-              edges = { sources, count: rows.length };
             }
-          }
-          // For high fan-out, keep only distinct targets. Recover the
-          // original reference order from each pinned page as it is read.
-          if (!edges) {
-            const targets =
-              await tx`select distinct t.value as key,r.current_version from resource r
+            // For high fan-out, keep only distinct targets. Recover the
+            // original reference order from each pinned page as it is read.
+            if (!edges) {
+              const targets =
+                await tx`select distinct t.value as key,r.current_version from resource r
               join term t on split_part(t.value,'/_history/',1) collate "C"=r.key
               where (not r.deleted or t.value<>r.key)
               and t.code in (select jsonb_array_elements_text(${codes}::text::jsonb))
               and t.key in (select jsonb_array_elements_text(${keys}::text::jsonb))
               limit 100001`;
-            if (targets.length > 100000)
-              throw new SearchError("Too many included resources", 422);
-            for (const t of targets) included.set(t.key, t.current_version);
+              if (targets.length > 100000)
+                throw new SearchError("Too many included resources", 422);
+              for (const t of targets) included.set(t.key, t.current_version);
+            }
           }
+          snapshot = {
+            included,
+            edges,
+            hits,
+            kind,
+            auth,
+            count: query.count,
+            elements: query.elements,
+            facets: counts,
+            includes: query.includes,
+            expires: Date.now() + 120000,
+          };
         }
-        snapshot = {
-          included,
-          edges,
-          hits,
-          kind,
-          auth,
-          count: query.count,
-          elements: query.elements,
-          facets: counts,
-          includes: query.includes,
-          expires: Date.now() + 120000,
-        };
       }
       const { hits, count, includes } = snapshot;
       const window = hits.slice(offset, offset + count);

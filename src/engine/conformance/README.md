@@ -220,7 +220,7 @@ GET Task/$or?branch=Task%3Fstatus%3Drequested&branch=Task%3Fowner%3DPractitioner
 
 ## Limits
 
-Search snapshots allow 100,000 matches and up to 100,000 distinct includes. Oversized snapshots fail with 422. Counts without facets do not allocate a snapshot.
+Ordered searches allow up to 1 million matches or 32 MiB compressed, whichever comes first. Facets, includes and in-memory union sorting allow 100,000 matches and up to 100,000 distinct includes. Oversized snapshots fail with 422. Counts without facets do not allocate a snapshot.
 
 The reader omits system search, batch, transaction, resource writes, terminology expansion, remote reference resolution, _filter and _revinclude.
 

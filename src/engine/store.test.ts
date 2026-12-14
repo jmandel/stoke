@@ -126,7 +126,7 @@ describe.skipIf(!url)("PostgreSQL isolation", () => {
             .map(stamp)
             .map(({ resource }) => ({ resource, scope: "public" }))
         );
-        const reference = new Engine(copy, base, undefined, "extract");
+        const reference = new Engine(copy, base, undefined, "extract", "array");
         for (const c of scenarios) {
           const access = {
             actor: c.name,
@@ -718,7 +718,7 @@ describe.skipIf(!url)("Reader HTTP contract", () => {
 });
 
 test.skipIf(!url || !process.env.ENGINE_HISTORY_SCALE)(
-  "count-only queries exceed the snapshot budget and respect hidden resources",
+  "count and page over 100k visible matches across edits and hidden records",
   async () => {
     const { db } = await fresh();
     try {
@@ -736,6 +736,43 @@ test.skipIf(!url || !process.env.ENGINE_HISTORY_SCALE)(
         "Practitioner?_sort=family&_count=0&_offset=10"
       );
       expect(count.total).toBe(100003);
+      let page = await engine.search(access, "Practitioner?_count=1000");
+      const expected = Array.from({ length: 100005 }, (_, i) => String(i + 1))
+        .filter((v) => Number(v) % 50000 !== 0)
+        .sort();
+      await transaction(
+        db,
+        { actor: "fixture", scope: "public" },
+        {
+          resourceType: "Bundle",
+          type: "transaction",
+          entry: [
+            {
+              request: { method: "PUT", url: "Practitioner/" + expected[2048] },
+              resource: {
+                resourceType: "Practitioner",
+                id: expected[2048],
+                active: false,
+              },
+            },
+          ],
+        }
+      );
+      let position = 0;
+      for (;;) {
+        expect(page.total).toBe(expected.length);
+        expect(page.entry.map((e: any) => e.resource.id)).toEqual(
+          expected.slice(position, position + 1000)
+        );
+        expect(page.entry.some((e: any) => e.resource.active === false)).toBe(
+          false
+        );
+        position += page.entry.length;
+        const next = page.link.find((l) => l.relation === "next");
+        if (!next) break;
+        page = await engine.search(access, next.url);
+      }
+      expect(position).toBe(expected.length);
       expect(count.entry).toHaveLength(0);
       expect(
         (
@@ -752,5 +789,5 @@ test.skipIf(!url || !process.env.ENGINE_HISTORY_SCALE)(
       await db.close();
     }
   },
-  30000
+  60000
 );
