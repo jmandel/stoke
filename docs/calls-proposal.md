@@ -18,6 +18,14 @@ I inspected the signed-in UI and its browser requests on 13 December 2026. These
 
 The scheduling form asks for an owning committee, primary list, optional invited lists, alternate description, date, times, recurrence, horizon, access, web meeting information and notes. The picker offers a week count, the next WGM or the maximum window. The client reads WGM dates and checks permissions, committee/list compatibility, closed-group restrictions, conflicts and passcode configuration. It advertises public, member and committee co-chair access. The UI distinguishes editing, cancelling, reinstating and deleting. Its instructions tell chairs to cancel or delete and recreate a series to change recurrence. These are observations of the interface and client logic. No scheduling changes or invitations were submitted.
 
+### What identifies a series?
+
+The directory supplies the rule, date range and a link to one dated call. Both signed-in and anonymous monthly grids supply a separate `wgConcallId` for each occurrence. Neither grid includes a shared series key. The Call Center JavaScript reads `results.callseriesid` after creating or updating a call and passes it to the invitation handler. Those operations change live data and are unsuitable for collection.
+
+The signed-in subscription sample contained 169 events with 169 distinct UIDs and no RRULE or RECURRENCE-ID. Separate iCalendar downloads for two dates of one weekly call likewise had different UIDs. Signed-in edit forms for those dates and a cancelled occurrence carried the dated ID and no series identifier. The invitation picker loads the group and list directory. Its hidden `editcalladditionallistservs` field can contain real invited list IDs. This is signed-in metadata and does not establish public visibility.
+
+The [calendar importer](calendar.md#refresh-from-the-call-center) checks dated rows against explicit directory schedules. A read-only export pairing occurrence IDs with native series IDs would help recover moved dates, exceptions and historical schedules no longer listed.
+
 ## A week in Stoke
 
 **Find the right call.** On Home, show today's followed calls in the reader's time zone. A compact calendar page offers agenda and week views, owner and series filters, and a link that preserves the filters. Every space can embed the same list. On a phone, show the date, local time, owner, topic and cancellation first. Put authorized join details, minutes and agenda immediately below. Preserve normal navigation to Issues and the page tree.
