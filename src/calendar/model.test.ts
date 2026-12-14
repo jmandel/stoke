@@ -250,3 +250,31 @@ test("cold agenda coalesces reads and includes overnight, cancelled and sealed c
     expect(await store.agenda(NaN,NaN,"id&foo")).toEqual([]);
   } finally { server.stop(true); }
 });
+
+test("single-event iCal reads only the named public date, never an entire agenda", async () => {
+  const { calendarService } = await import("./service");
+  const paths: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      paths.push(path);
+      const id = path.split("/").pop()!;
+      return Response.json(toAppointment({
+        ...call, id, audience: id === "hidden" ? "members" : "public",
+      }, "test"));
+    },
+  });
+  try {
+    const service = calendarService({
+      upstream: server.url.origin, secret: "test", stable: true, demo: true,
+      principal: async () => ({}), base: () => server.url.origin,
+      provenance: () => ({}), wrote: () => {},
+    });
+    const get = (id: string) => service.handle(new Request(server.url.origin +
+      "/api/calendar/event/" + id + ".ics"));
+    expect(await (await get("call-1")).text()).toContain("BEGIN:VEVENT");
+    expect((await get("hidden")).status).toBe(404);
+    expect(paths).toEqual(["/Appointment/call-1", "/Appointment/hidden"]);
+  } finally { server.stop(true); }
+});

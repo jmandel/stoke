@@ -3,7 +3,7 @@ import { onDay, rosterSpace, termsOf } from "../wiki/membership";
 import { administrators } from "../workflow/access";
 import { createStore } from "./store";
 import { manage } from "./manage";
-import { toAppointment } from "./model";
+import { fromAppointment, toAppointment } from "./model";
 import { matches } from "./filter";
 import { ical } from "./ical";
 import {
@@ -227,10 +227,11 @@ export function calendarService(d: Dependencies) {
         path
       );
       if (event) {
-        const call = (await store.list()).find(
-          (c) => !c.isTemplate && c.id === event[1] && c.audience === "public"
-        );
-        if (!call) throw failure(404, "Public event unavailable");
+        const id = event[1];
+        if (id === "." || id === "..") throw failure(404, "Public event unavailable");
+        const call = fromAppointment(await read("Appointment/" + id), d.secret);
+        if (!call || call.id !== id || call.isTemplate || call.audience !== "public")
+          throw failure(404, "Public event unavailable");
         return file([call], base, call.title);
       }
       if (path !== "/api/calendar")
