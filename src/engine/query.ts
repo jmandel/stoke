@@ -161,7 +161,9 @@ function filter(
       );
     const phrase = value.startsWith('"') && value.endsWith('"');
     // The outer resource always remains subject to the caller's row policy.
-    return `${alias}.key in (select k collate "C" from public.narrative_keys(${bind(code)},${bind(value)},${phrase}) as keys(k))`;
+    return `${alias}.key in (select k collate "C" from public.narrative_keys(${bind(
+      code
+    )},${bind(value)},${phrase}) as keys(k))`;
   }
   if (alias === "r" && code.startsWith("_has:"))
     return reverse(kind, code, value, bind);
@@ -453,10 +455,8 @@ export function plan(
     ? `left join term s on s.key=r.key and s.code in (${sortCodes.join(",")})`
     : "";
   return {
-    countSql: countOnly
-      ? `select count(*)::text as total from resource r where ${clauses.join(
-          " and "
-        )}`
+    countKeys: countOnly
+      ? `select r.key from resource r where ${clauses.join(" and ")}`
       : undefined,
     sql: `select r.key,r.current_version as version from resource r ${sorting}
       where ${clauses.join(" and ")} ${sorting ? "group by r.key" : ""}

@@ -791,3 +791,38 @@ test.skipIf(!url || !process.env.ENGINE_HISTORY_SCALE)(
   },
   60000
 );
+
+test.skipIf(!url || !process.env.ENGINE_HISTORY_SCALE)(
+  "facet counts above the snapshot limit stay in PostgreSQL",
+  async () => {
+    const { db } = await fresh();
+    try {
+      await db.begin(async (tx) => {
+        await tx`select set_config('engine.slot', active::text,true) from index_state`;
+        await tx`insert into resource(key,kind,scope,current_version)
+          select 'Task/'||i,'Task',case when i%50000=0 then 'private' else 'public' end,1
+          from generate_series(1,100005)i`;
+        await tx`insert into revision(key,version,scope,body,recorded)
+          select key,1,scope,json_build_object('resourceType',kind,'id',split_part(key,'/',2),
+            'status','requested','intent','order')::text,now() from resource`;
+        await tx`insert into term(key,scope,ordinal,code,value)
+          select key,scope,0,'status','requested' from resource`;
+      });
+      await db`analyze`;
+      const engine = new Engine(db, "http://localhost/fhir");
+      const actor = { actor: "reader", scopes: ["public"], epoch: "1" };
+      const query = "Task?_facet=status,owner&_summary=count";
+      const result = await engine.search(actor, query);
+      expect(result.total).toBe(100003);
+      expect(result.entry).toEqual([]);
+      expect(result.link).toHaveLength(1);
+      expect(result.meta!.extension.map((b:any) => b.extension.at(-1).valueInteger)).toEqual([100003,100003]);
+      const none = await engine.search(actor, query+"&status=completed");
+      expect(none.total).toBe(0);
+      expect(none.meta).toBeUndefined();
+    } finally {
+      await db.close();
+    }
+  },
+  60000
+);

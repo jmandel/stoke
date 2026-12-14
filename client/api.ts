@@ -1,6 +1,7 @@
 import { actingAsId, workspaceFetch } from "../src/fhir";
 
 export let scopedWorkspace = false;
+export let taskFacets = false;
 
 export class ApiError extends Error {
   constructor(public status:number, public data:any) {
@@ -20,6 +21,8 @@ export async function request<T=any>(method:string,path:string,body?:unknown,hea
     ...headers,
   },body:body==null?undefined:form?body.toString():JSON.stringify(body)});
   if (r.headers.get("x-stoke-scoped")==="1") scopedWorkspace=true;
+  if (r.ok && url.pathname === "/fhir/Practitioner/$directory")
+    taskFacets = r.headers.get("x-stoke-task-facets") === "1";
   const data=await r.json().catch(()=>null);
   if(!r.ok) throw new ApiError(r.status,data);
   return data;

@@ -150,35 +150,53 @@ function extension({ code, value, system, n }: Bucket) {
 }
 export type Facet = ReturnType<typeof extension>;
 
+// The keys come from the compiler for count-only requests, or from the
+// existing pinned snapshot when the caller also requested a page.
 export async function facets(
   tx: TransactionSQL,
-  hits: Hit[],
+  source: Hit[] | { keys: string; values: string[] },
   fields: string[]
-): Promise<Facet[]> {
-  if (!fields.length || !hits.length) return [];
+): Promise<{ total: number; extensions: Facet[] }> {
+  const { keys, values } = Array.isArray(source)
+    ? {
+        keys: 'select jsonb_array_elements_text($1::text::jsonb) collate "C" as key',
+        values: [JSON.stringify(source.map((h) => h.key))],
+      }
+    : source;
   const defs = fields.map((code) => ({
     code,
     ref: dimensions.get(code) === "reference",
   }));
-  // A hidden endpoint contributes neither an identifier nor a distinct
-  // presence signal. A field with no visible value counts as missing.
-  const buckets = await tx`with fields as (
-    select * from jsonb_to_recordset(${JSON.stringify(
-      defs
-    )}::text::jsonb) as f(code text,ref boolean)
+  // Restrict the field list to metadata in workbenchPlan. Only the compiled
+  // SQL fragment and placeholder number enter this statement as syntax.
+  const sql = `with hits as materialized (${keys}), fields as (
+    select * from jsonb_to_recordset($${
+      values.length + 1
+    }::text::jsonb) as f(code text,ref boolean)
   ), matched as (
-    select t.key,t.code,t.system,t.value from term t join fields f using(code)
-    where t.key in (select jsonb_array_elements_text(${JSON.stringify(
-      hits.map((h) => h.key)
-    )}::text::jsonb))
-      and (not f.ref or exists(select 1 from resource target where target.key=t.value and not target.deleted))
-  ), buckets as (
-    select code,system,value,count(distinct key)::int as n from matched group by code,system,value
+    select t.key,t.code,t.system,t.value from hits join term t using(key) join fields f using(code)
+    where not f.ref or exists(select from resource target where target.key=t.value and not target.deleted)
+  ), totals as (select count(*) as n from hits), buckets as (
+    select code,system,value,count(distinct key) as n from matched group by code,system,value
     union all
-    select code,null,null,${hits.length}::int-count(distinct key)::int as n
+    select code,null,null,(select n from totals)-count(distinct key) as n
     from fields left join matched using(code) group by code
-  ) select * from buckets where n>0 order by code,system,value limit 10001`;
-  if (buckets.length > 10000)
-    throw new SearchError("Too many facet values", 422);
-  return buckets.map(extension);
+  )
+  select null as code,null as system,null as value,n::text as size from totals
+  union all
+  select code,system,value,n::text from buckets where n>0
+  order by code nulls first,system,value limit 10002`;
+  const [summary, ...rows] = await tx.unsafe<
+    Array<Omit<Bucket, "n"> & { size: string }>
+  >(sql, [...values, JSON.stringify(defs)]);
+  const total = Number(summary.size);
+  if (total > 2147483647)
+    throw new SearchError("Total exceeds FHIR integer range", 422);
+  if (rows.length > 10000) throw new SearchError("Too many facet values", 422);
+  return {
+    total,
+    extensions: rows.map(({ code, system, value, size }) =>
+      extension({ code, system, value, n: Number(size) })
+    ),
+  };
 }

@@ -71,6 +71,29 @@ module.exports = async function workbench(browser, root) {
       });
     }
     const button = (name) => page.getByRole("button", { name, exact: true });
+    async function statusCounts(endpoint, field, expected) {
+      const paths = [];
+      const observe = (request) => {
+        const url = new URL(request.url());
+        if (["/fhir/Task", "/fhir/Task/$or"].includes(url.pathname)) paths.push(url);
+      };
+      page.on("request", observe);
+      await button("By status").click();
+      const sheet = page.getByRole("dialog", { name: "By status" });
+      const options = sheet.locator(".iq-option");
+      await options.first().waitFor();
+      page.off("request", observe);
+      assert.equal(paths.length, 1);
+      assert.equal(paths[0].pathname, endpoint);
+      assert.equal(paths[0].searchParams.get("_facet"), field);
+      assert.equal(paths[0].searchParams.get("_summary"), "count");
+      const rows = await options.evaluateAll((buttons) =>
+        buttons.map((b) => [b.firstChild.textContent.trim(), b.querySelector("small").textContent])
+      );
+      for (const [name, n] of Object.entries(expected)) assert.equal(Object.fromEntries(rows)[name], n);
+      for (const [name, n] of rows) assert.equal(n, expected[name] ?? "0");
+      await sheet.getByRole("button", { name: "Close" }).click();
+    }
     async function rows(count, keys) {
       await page.waitForFunction(
         ({ count, keys }) => {
@@ -109,6 +132,7 @@ module.exports = async function workbench(browser, root) {
       assert.equal(first.total, 29);
       await rows(29, expected.slice(0, 25));
       await measure("union");
+      await statusCounts("/fhir/Task/$or", "status", { Open: "29", Done: "0" });
       await page.getByTitle("Next page", { exact: true }).click();
       await rows(29, expected.slice(25));
       await measure("next");
@@ -130,6 +154,9 @@ module.exports = async function workbench(browser, root) {
       await button("Apply filter").click();
       await rows(1, ["FHIR-2"]);
       await measure("filter");
+      await statusCounts("/fhir/Task/$or", "business-status", {
+        Triaged: "1", Submitted: "0"
+      });
       // The stock UI pages by offset. Independently follow the engine's
       // opaque next link and inspect facets on the exact URL the UI built.
       const link = new URL(
@@ -231,7 +258,8 @@ module.exports = async function workbench(browser, root) {
             "Review example CDA-"
           )
         );
-        console.log(width, "account switch dropped private results");
+        await statusCounts("/fhir/Task", "status", { Open: "2", Done: "0" });
+        console.log(width, "account switch dropped private results and facet counts");
       }
       assert.deepEqual(errors, []);
       console.log(JSON.stringify({ width, measurements }));

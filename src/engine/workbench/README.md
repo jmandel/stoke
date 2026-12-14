@@ -48,3 +48,5 @@ Each nonzero bucket is one `Bundle.meta.extension` with URL `https://stoke.exe.x
 | count | valueInteger counting distinct matching Tasks |
 
 A Task can contribute to several values in one field. Repeated identical values count once. Hidden or unavailable reference targets contribute no keys or display text. A Task with only unavailable targets falls in the missing bucket. Results exceeding 10,000 buckets fail with 422. These counts cover the full visible match set before paging. No browser-side cache or external terminology expansion is involved.
+
+A count-only request aggregates directly over a scoped SQL subquery. It can count more than 100,000 matches without building a page snapshot or sending matching keys through Bun. The bucket limit still applies. On engine workspaces the directory response advertises this with `x-stoke-task-facets: 1`. The issue workbench requests one status breakdown, including for cross-tracker searches. The HAPI workspace continues using individual count queries.

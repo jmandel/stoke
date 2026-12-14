@@ -43,7 +43,8 @@ import { onNotice, watchKind } from "../../src/live/client";
 import { Avatar } from "../Avatar";
 import { AgentButton } from "../Agent";
 import { go, Link, useWorkspace, notify, identify, pin } from "../workspace";
-import { all, read, write } from "../api";
+import { all, read, write, taskFacets } from "../api";
+import { statusCounts, type StatusRow } from "./statusCounts";
 import { inSpace, spaceFilter, compile, csv, revisionTable, defaultFields, field, join, names, openQuery, parts, requestPath, scoped, viewPath } from "./query";
 import { Columns, Filters, Sheet } from "./tools";
 import { Detail, CreateIssue, Bulk } from "./work";
@@ -1098,29 +1099,11 @@ const IssueRow = memo(function IssueRow({
 });
 function StatusCounts({ q, tracker, run, close }: { q: string; tracker?: string; run: (q: string) => void; close: () => void }) {
   const d = useDirectory();
-  const t = d.trackers.find((t) => t.id === tracker);
-  const [results, set] = useState<{ name: string; n: number; query: string }[]>();
+  const [results, set] = useState<StatusRow[]>();
   useEffect(() => {
     const ctrl = new AbortController();
-    const choices = t
-      ? t.states.map((s) => ({ name: s.name, field: "status", v: s.name }))
-      : [
-          { name: "Open", field: "done", v: "false" },
-          { name: "Done", field: "done", v: "true" },
-        ];
-    const { terms, order } = parts(q);
-    const base = terms.filter((n) => n.kind !== "clause" || !["status", "done"].includes(n.field));
-    Promise.all(
-      choices.map(async (c) => {
-        const query = join([...base, { kind: "clause", field: c.field, op: "=", values: [c.v] }], order);
-        const compiled = compile(query, d);
-        const b = await read(
-          compiled.branches ? requestPath(compiled, 0, 1) : compiled.query.replace(/_sort=.*/, "_summary=count"),
-          ctrl.signal,
-        );
-        return { name: c.name, n: b.total ?? -1, query };
-      }),
-    )
+    set(undefined);
+    statusCounts(q, d, tracker, taskFacets, (path) => read(path, ctrl.signal))
       .then((rows) => {
         if (!ctrl.signal.aborted) set(rows);
       })
@@ -1131,7 +1114,7 @@ function StatusCounts({ q, tracker, run, close }: { q: string; tracker?: string;
         }
       });
     return () => ctrl.abort();
-  }, [q, tracker]);
+  }, [q, tracker, d]);
   return (
     <Sheet className="iq-filter-sheet" title="By status" close={close}>
       <p>Counts keep your other filters. Choose a status to replace the current status filter.</p>

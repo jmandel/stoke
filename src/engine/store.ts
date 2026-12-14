@@ -319,14 +319,29 @@ export class Engine {
             : undefined;
         const query = work?.query ?? plan(kind, params);
         offset = query.offset;
-        if (query.countSql && !work?.fields.length) {
-          const [{ total }] = await tx.unsafe(query.countSql, query.values);
+        if (query.countKeys) {
+          const { total, extensions } = work?.fields.length
+            ? await facets(
+                tx,
+                { keys: query.countKeys, values: query.values },
+                work.fields
+              )
+            : {
+                total: (
+                  await tx.unsafe(
+                    `select count(*)::text as total from (${query.countKeys}) matches`,
+                    query.values
+                  )
+                )[0].total,
+                extensions: [],
+              };
           if (Number(total) > 2147483647)
             throw new SearchError("Total exceeds FHIR integer range", 422);
           return {
             resourceType: "Bundle",
             type: "searchset",
             total: Number(total),
+            ...(extensions.length ? { meta: { extension: extensions } } : {}),
             link: [{ relation: "self", url: url.href }],
             entry: [],
           };
@@ -355,7 +370,7 @@ export class Engine {
             throw new SearchError("Search exceeds snapshot budget", 422);
           if (work?.sort && query.count) await orderUnion(tx, hits, work.sort);
           const counts = work?.fields.length
-            ? await facets(tx, hits, work.fields)
+            ? (await facets(tx, hits, work.fields)).extensions
             : undefined;
           const included = new Map<string, number>();
           let edges: Snapshot["edges"];

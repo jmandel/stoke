@@ -1958,7 +1958,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     }
   }
   if (req.method === "GET" && url.pathname.replace(/^\/fhir\/?/, "") === "Practitioner/$directory") {
-    try { return fhirResponse(await directoryJson(), 200, new Headers({ "content-type": "application/json", "cache-control": "no-cache", ...(scoped ? {"x-stoke-scoped":"1"} : {}) })); } catch (e) {
+    try { return fhirResponse(await directoryJson(), 200, new Headers({ "content-type": "application/json", "cache-control": "no-cache", ...(scoped ? {"x-stoke-scoped":"1"} : {}), ...(rehearsal ? {"x-stoke-task-facets":"1"} : {}) })); } catch (e) {
       console.error("$directory failed:", (e as Error)?.message);
       return refuse(503, "transient", "The account list could not be read");
     }
