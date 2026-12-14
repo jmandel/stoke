@@ -14,7 +14,7 @@
 
 ## Goals
 
-This is a proposal for a new implementation of Stoke's FHIR R4 service. HAPI stays authoritative during review. The first design question is whether we can make the engine small enough to understand and powerful enough to retire significant application code.
+Build the engine inside Stoke. HAPI stays authoritative while we compare implementations. Judge the engine by the work it makes possible for HL7 and the application code it lets us retire.
 
 1. **Make the standard executable.** Give profiles, SearchParameters, Questionnaires, OperationDefinitions and SQL on FHIR ViewDefinitions distinct, testable jobs. Publish the supported interactions in a CapabilityStatement. A normal FHIR client can perform ordinary work.
 2. **Make the common question fast.** Cross-space and cross-tracker searches are ordinary queries. Support exact totals, correlated predicates, facets, bulk selection and attributable writes through the same access boundary.
@@ -176,14 +176,28 @@ Keep a checked-in corpus of small FHIR examples with expected visible IDs, preci
 
 For each fast path, require the slow equivalent, a repeatable benchmark, a resource budget and a way to turn it off. For each data migration, prove restore first. For each advertised operation, run a browser-independent agent journey through the published endpoint. Verify that the same task with narrower authority reveals no extra facts.
 
-## Review before implementation
+## Implementation plan
 
-**Proposed first proof.** One public and two restricted trackers, two spaces, a shared Practitioner and Questionnaire, a visible and a hidden child, a delegated agent and a chair. Execute one cross-tracker search and one contested resolution. Inspect the resulting history, reopen, revote, revoke access during paging, restart, export, rebuild and compare. Use the same expected results for HAPI and a native prototype. No production dual writes.
+### Decisions from review
 
-**Decisions for this review**
+- Keep the engine internal to this repository. Give it a clean embedded interface and a FHIR HTTP adapter. Extract a separate project once stable if useful. External adoption does not determine scope.
+- Ship R4 first. Pin the core package and make release-dependent types, search definitions, validation behavior and wire semantics explicit. Review R6 evolution at these boundaries. Record intentional differences, with fixtures where they affect design. Make no R6 compatibility claim.
+- Support generic resource storage across R4 types. Prioritize deep behavior for the interactions Stoke uses. Validate on entry. A pinned external Java validator is acceptable initially. Isolate its lifecycle and failure modes behind an interface returning OperationOutcome. Record which checks require external terminology. Reject a write when a required check cannot run.
+- Build in TypeScript on Bun with PostgreSQL and filesystem or S3 storage. Plan for a Rust port after the TypeScript implementation works. Keep the contracts, examples, expected results and benchmark inputs language-independent. Avoid a second implementation until the first is sound.
+- Run beside HAPI in disposable environments. Compare behavior against the standard and independent expected answers. HAPI differences need explanation. Replace HAPI only after review. Avoid permanent dual writes and fallback reads that mask missing capability.
 
-1. Is a documented, rigorously tested R4 subset sufficient if the workspace remains fully portable? Requiring arbitrary HAPI-compatible behavior materially changes the project.
-2. Should portable restoration of exact history be a release criterion? I recommend yes, including the separate backup manifest and every referenced file.
-3. What improvement warrants owning a database engine? I would require a demonstrated capability HAPI cannot reasonably deliver, or a substantial measured reduction in operational cost and application complexity alongside full parity for the supported journeys.
+### Milestones and exit criteria
 
-See the [storage comparison](storage-decision.md) and [implementation inventory](fhir-store-spike.md). This proposal changes no live service and makes no commitment to replace HAPI.
+| Stage | Deliverable | Evidence to proceed |
+| --- | --- | --- |
+| 1. Search and isolation | A runnable embedded engine backed by disposable PostgreSQL. Load pinned R4 and Stoke SearchParameters, project Tasks and Compositions, search across scopes and include shared people | Exact match and include sets, totals, global order, ties and continuation pages agree with independent fixtures. Invisible additions cannot change results. Repeat with one delegated issue and access revoked between pages |
+| 2. Decisions | Versioned storage, entry validation, transaction processing and a narrow R4 HTTP surface. Resolve, reopen and revote using existing workflow definitions | Race two submissions. Prove one winner, one 412, no partial writes, exact historical attribution, idempotent retry and correct post-commit reads after restart |
+| 3. Everyday work | Wire the existing client and agents to the isolated engine. Expand search, forms, attachments, draft checkpoints, live events and analytics by observed use | Replay a week of minutes and a cross-tracker workbench journey. Verify public exports, scoped subscriptions and revocation. Publish the tested CapabilityStatement and a list of gaps |
+| 4. Operational proof | Repeatable offline import, export, restore, reindex and failure recovery. Compare identical workloads against HAPI | Reconcile versions, tombstones, bytes and search results. Run cold and warm benchmarks and the 90-minute rehearsal. Quantify application code retired and remaining maintenance cost |
+| 5. Decision | Recommend keeping HAPI, continuing the engine or adopting it. Document rollback and outstanding risks | Human review before any change of authority. Once behavior is stable, reuse the fixtures and performance profiles to scope the Rust port |
+
+### First checkpoint
+
+Start with the [partition experiment](hapi-partition-spike.md). Check in portable synthetic FHIR fixtures with a public and two restricted trackers, two spaces, shared people, linked children and expected results by identity. Resolve scopes in trusted test code independently of client query parameters. Keep a PostgreSQL projection and a simple evaluator over prefiltered resources. Compare both with the expected results. Exercise the engine through the embedded API and one HTTP search path. Provide a command that creates and tears down the test database, plus a minimal example showing how to inspect a match.
+
+The first checkpoint is deliberately small enough to review before expanding the write path. Report what actually ran, any differences from HAPI, measured query costs and unsupported behavior. Keep the [implementation inventory](fhir-store-spike.md) and [storage comparison](storage-decision.md) as background.
