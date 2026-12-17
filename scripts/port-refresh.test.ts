@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compositionToPage, draftComposition, publishedFrom } from "../src/wiki/model";
 import { toText } from "../src/wiki/draft";
 
 test("rerunning refresh after a publication race preserves local edits and open drafts", async () => {
-  const dir = mkdtempSync(join(homedir(), "hobby/.agent-scratch/wiki-refresh-"));
+  const dir = mkdtempSync(join(tmpdir(), "wiki-refresh-"));
   const local = "Composition/cf-1",
     open = "Composition/cf-2",
     clean = "Composition/cf-3",

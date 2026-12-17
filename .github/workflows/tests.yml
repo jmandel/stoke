@@ -27,6 +27,6 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/checks/node_modules"
           export CHROMIUM="$(command -v google-chrome)"
           test -x "$CHROMIUM"
-          bash scripts/engine-check.sh --workspace --browser --wiki
+          bash scripts/engine-check.sh --workspace --browser --wiki --mixed
           bash scripts/engine-check.sh --workspace --admin --mixed --ballots
           bash scripts/engine-check.sh --workspace --journeys

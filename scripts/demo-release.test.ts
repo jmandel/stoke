@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -16,7 +18,7 @@ test("release resolves only public dependencies of eligible queries", () => {
   ).toEqual({ base: "existing", 10: records[10].jql, 20: "filter=10" });
 });
 test("source bodies, analytics and coverage use the same fixed inventory", () => {
-  const dir = mkdtempSync(process.env.HOME + "/hobby/.agent-scratch/release-");
+  const dir = mkdtempSync(join(tmpdir(), "release-"));
   const db = new Database(dir + "/archive.db");
   try {
     db.exec(
@@ -120,7 +122,7 @@ test("rank before size filtering, rotate spaces, exclude inline duplicates", () 
 });
 
 test("a policy override changes the cutoff and rejects invalid limits", async () => {
-  const dir = mkdtempSync(process.env.HOME + "/hobby/.agent-scratch/policy-");
+  const dir = mkdtempSync(join(tmpdir(), "policy-"));
   try {
     const path = dir + "/rules.json";
     for (const bytesBelow of [900000, -1, 999999999]) {
@@ -147,7 +149,7 @@ test("a policy override changes the cutoff and rejects invalid limits", async ()
 
 import { stageFiles,selectDemoFiles } from "./release-files";
 test("cross-page inline images survive the download cutoff and renderer limits", async () => {
-  const dir = mkdtempSync(process.env.HOME + "/hobby/.agent-scratch/inline-");
+  const dir = mkdtempSync(join(tmpdir(), "inline-"));
   const path = dir + "/source.db";
   const db = new Database(path);
   try {

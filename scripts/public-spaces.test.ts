@@ -1,12 +1,12 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { publicSpaces } from "./public-spaces";
 
 test("publication requires both space approval and a complete restriction-filtered tree", () => {
-  const root = process.env.HOME + "/hobby/.agent-scratch";
-  mkdirSync(root, { recursive: true });
-  const dir = mkdtempSync(root + "/public-");
+  const dir = mkdtempSync(join(tmpdir(), "public-"));
   const file = dir + "/sample.db";
   const db = new Database(file);
   try {

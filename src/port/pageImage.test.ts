@@ -1,13 +1,12 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test, expect } from "bun:test";
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { imageResolver, digest } from "./pageImage";
 import { convertStorage } from "./confluence";
 import { pageComposition, markdownToSections } from "../wiki/model";
 test("bind the exact reviewed Confluence image to its FHIR page and recheck bytes at emission", () => {
-  const scratch = homedir() + "/hobby/.agent-scratch";
-  mkdirSync(scratch, { recursive: true });
-  const dir = mkdtempSync(scratch + "/port-img-");
+  const dir = mkdtempSync(join(tmpdir(), "port-img-"));
   try {
     const file = dir + "/png";
     const bytes = Buffer.from(
@@ -87,7 +86,7 @@ test("bind the exact reviewed Confluence image to its FHIR page and recheck byte
 
 import { pageDownload } from "./pageDownload";
 test("a reviewed file is a versioned inert Binary and page-scoped DocumentReference", () => {
-  const dir = mkdtempSync(homedir() + "/hobby/.agent-scratch/port-file-");
+  const dir = mkdtempSync(join(tmpdir(), "port-file-"));
   try {
     const file = dir + "/csv";
     const bytes = Buffer.from("Quarter,Present\nQ1,8\n");

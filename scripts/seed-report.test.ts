@@ -1,11 +1,11 @@
 import { test, expect } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { tmpdir } from "node:os";
 import { conversion, recordCheck } from "./seed-report";
 
 test("seed run distinguishes checked imports, changed input and failures without publishing page details", async () => {
-  const out = mkdtempSync(join(homedir(), "hobby/.agent-scratch/seed-test-"));
+  const out = mkdtempSync(join(tmpdir(), "seed-test-"));
   try {
     const data = join(out, "exports");
     for (const f of [

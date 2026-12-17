@@ -76,7 +76,7 @@ module.exports = async function journeys(browser, root) {
     }
     console.log("Both readers see the reviewed credit and only the original sender sees Edit");
     await author.getByRole("button", { name: "Propose disposition", exact: true }).click();
-    const field = author.getByLabel("Resolution Description", { exact: true });
+    const field = author.getByLabel("Rationale", { exact: true });
     const text = "Preserve the time zone.";
     await field.fill(text);
     const detail = url => url.pathname === "/fhir/Task" && url.searchParams.get("identifier") === "FHIR-1";

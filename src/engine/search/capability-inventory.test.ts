@@ -7,7 +7,9 @@ import type { capability } from "../capability";
 import { validateResource } from "../wire";
 import wire from "../wire/r4.json";
 import { hasNarrative } from "./traversal";
-import { COMMUNITY, EXT } from "../../model";
+import { TRACK_EVENT } from "../../connectathon/model";
+import { collectionReferenceUrl } from "../../forms/collection";
+import { COMMUNITY, EXT, NS } from "../../model";
 import { EXT_PAGE } from "../../wiki/model";
 import { EXT_PROP } from "../../blocks/properties";
 import { EXT_ACTION } from "../../blocks/checklist";
@@ -190,6 +192,8 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         created: "2025-06-18",
         author: makeRef("Practitioner/prac-pos", "ref-basic-auth"),
         extension: [
+          { url: NS + "/StructureDefinition/collection-home", valueReference: { reference: "Composition/comp-pos" } },
+          { url: NS + "/StructureDefinition/collection-questionnaire", valueCanonical: "https://example.org/Questionnaire/cap/intake|2.1.0" },
           { url: EXT.trackerWorkflow, valueReference: { reference: "Basic/basic-neg" } },
           { url: COMMUNITY.relatedSpace, valueReference: { reference: "Group/grp-pos" } },
           { url: EXT.trackerFieldSet, valueReference: { reference: "Basic/basic-neg" } },
@@ -207,6 +211,8 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         identifier: { value: "urn:cap:id|basic-pos", ofType: `${idTypeSys}|MRN|basic-pos`, textPrefix: "medical" },
         patient: { value: "Patient/pat-pos", typedMod: { type: "Patient", id: "pat-pos" }, refIdentifier: "urn:cap:refid|ref-basic-subj" },
         subject: { value: "Patient/pat-pos", typedMod: { type: "Patient", id: "pat-pos" }, refIdentifier: "urn:cap:refid|ref-basic-subj" },
+        "collection-home": { value: "Composition/comp-pos", typedMod: { type: "Composition", id: "comp-pos" } },
+        "collection-questionnaire": { value: "https://example.org/Questionnaire/cap/intake|2.1.0" },
         "tracker-workflow": { value: "Basic/basic-neg", typedMod: { type: "Basic", id: "basic-neg" } },
         "related-space": { value: "Group/grp-pos", typedMod: { type: "Group", id: "grp-pos" } },
         "tracker-field-set": { value: "Basic/basic-neg", typedMod: { type: "Basic", id: "basic-neg" } },
@@ -278,6 +284,8 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         event: [{ code: [makeCode("POS-CODE", "Positive Event")], period: { start: "2025-06-20T09:00:00Z", end: "2025-06-21T17:00:00Z" } }],
         section: [{ code: makeCode("POS-CODE", "Positive Section"), entry: [makeRef("Task/task-pos", "ref-comp-entry")] }],
         extension: [
+          { url: TRACK_EVENT, valueReference: { reference: "Composition/comp-neg" } },
+          { url: NS + "/StructureDefinition/structured-questionnaire", valueReference: { reference: "Questionnaire/q-pos" } },
           { url: EXT_PAGE.parent, valueReference: { reference: "Composition/comp-neg" } },
           { url: EXT_PAGE.fromTemplate, valueUri: "Composition/comp-neg/_history/1" },
           { url: EXT_PROP, extension: [{ url: "index", valueCoding: { system: propSys, code: "scheduled" } }] },
@@ -303,6 +311,8 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         title: "Unrelated Memo",
       },
       {
+        "track-event": { value: "Composition/comp-neg", typedMod: { type: "Composition", id: "comp-neg" } },
+        "structured-questionnaire": { value: "Questionnaire/q-pos", typedMod: { type: "Questionnaire", id: "q-pos" } },
         attester: { value: "Practitioner/prac-pos", typedMod: { type: "Practitioner", id: "prac-pos" }, refIdentifier: "urn:cap:refid|ref-comp-att" },
         author: { value: "Practitioner/prac-pos", typedMod: { type: "Practitioner", id: "prac-pos" }, refIdentifier: "urn:cap:refid|ref-comp-auth", skipMissingTrue: true },
         category: { value: `${capCs}|POS-CODE`, textPrefix: "positive" },
@@ -720,7 +730,10 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
             answer: [{ valueReference: makeRef("Patient/pat-pos", "ref-qr-itemsubj") }],
           },
         ],
-        extension: [{ url: EXT.transitionRecord, extension: [{ url: "code", valueCode: "approve-change" }] }],
+        extension: [
+          { url: EXT.transitionRecord, extension: [{ url: "code", valueCode: "approve-change" }] },
+          { url: collectionReferenceUrl, valueReference: { reference: "Basic/basic-pos" } },
+        ],
       },
       {
         resourceType: "QuestionnaireResponse",
@@ -738,6 +751,7 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         source: { value: "Practitioner/prac-pos", typedMod: { type: "Practitioner", id: "prac-pos" }, refIdentifier: "urn:cap:refid|ref-qr-src" },
         status: { value: "completed", skipMissingTrue: true },
         subject: { value: "Task/task-pos", typedMod: { type: "Task", id: "task-pos" }, refIdentifier: "urn:cap:refid|ref-qr-subj" },
+        collection: { value: "Basic/basic-pos", typedMod: { type: "Basic", id: "basic-pos" } },
         transition: { value: "approve-change" },
       }
     ),
