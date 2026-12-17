@@ -1,10 +1,9 @@
-import {adminGroup, administrators, grantSystem} from "../src/workflow/access";
-import {rosterSystem, rosterId, termsOf} from "../src/wiki/membership";
+import { workspaceCatalog } from "./workspaceCatalog";
 import {pageRoute} from "../src/wiki/urls";
 import React from "react";
 import { create } from "zustand";
-import { all,read,write,ApiError,scopedWorkspace } from "./api";
-import { SYS_SPACE_KEY, TRACKERS_QUERY, groupToSpace, joinTrackers, type Space, type User, type Tracker, type FieldSet, type Workflow } from "../src/model";
+import { read,write,ApiError,scopedWorkspace,githubEnabled,signedPractitioner } from "./api";
+import { type Space, type User, type Tracker, type FieldSet, type Workflow } from "../src/model";
 import { setActingAs, actingAsId } from "../src/fhir";
 import { setLiveEnabled,setLiveIdentity } from "../src/live/client";
 import { setPresenceIdentity } from "../src/live/presenceClient";
@@ -12,65 +11,99 @@ import { preferenceId, pinsOf, pinResource } from "../src/preferenceModel";
 
 type Layer="account"|"create"|"profile"|"navigation"|"spaces"|"help";
 interface State{
+  signedIn:boolean; githubEnabled:boolean; demoPicker:boolean;
   me:string; path:string; href:string; spaces:Space[]; trackers:Tracker[]; workflows:Workflow[]; fieldSets:FieldSet[]; users:Map<string,User>;
   loading:boolean; failure:string; revision:number; refresh:()=>void; reload:()=>Promise<void>;
   activeSpace:string; focusSpace:(key:string)=>void;
 
-  pins:string[]; collapsed:boolean;
+  pins:string[];
 }
 const route=()=>{
   const path=pageRoute(location.pathname);
   return {path,href:path+location.search};
 };
 export const useWorkspace=create<State>((set,get)=>({
+  signedIn:false, githubEnabled:false, demoPicker:true,
   ...route(), me:localStorage.getItem("stoke.person")||"", spaces:[],users:new Map(),trackers:[],workflows:[],fieldSets:[],
-  activeSpace:location.pathname.match(/^\/(?:s|spaces)\/([^/]+)/)?.[1] ?? "",focusSpace:activeSpace=>{if(get().activeSpace!==activeSpace)set({activeSpace})},pins:[],collapsed:false,
+  activeSpace:location.pathname.match(/^\/(?:s|spaces)\/([^/]+)/)?.[1] ?? "",focusSpace:activeSpace=>{if(get().activeSpace!==activeSpace)set({activeSpace})},pins:[],
   loading:true,failure:"",revision:0, refresh:()=>set(s=>({revision:s.revision+1})),
   async reload(){
+    // Scope all three boot reads to the saved identity from the first request.
+    // The server validates this claim, including on a conditional GET.
+    const restoring = get().loading && !actingAsId() && get().me;
+    if(restoring && /^[a-zA-Z0-9.-]{1,64}$/.test(restoring))setActingAs(restoring);
     try {
-      const [groups,definitions,people]=await Promise.all([
-        all("Group?identifier="+encodeURIComponent([SYS_SPACE_KEY,rosterSystem,grantSystem].map(system=>system+"|").join(","))+"&_count=200"),all(TRACKERS_QUERY),read<User[]>("Practitioner/$directory"),
-      ]);
-      const users=new Map(people.map(u=>[u.id,u]));
-      if(scopedWorkspace && users.has(get().me) && actingAsId()!==get().me){
-        setActingAs(get().me);
+      const catalog = await workspaceCatalog(read, location.origin);
+      const {users} = catalog;
+      // The server resolves the signed account ahead of any saved picker
+      // selection. All catalog reads use that same browser session.
+      const signedIn = !!signedPractitioner;
+      const me = signedPractitioner || (users.has(get().me) ? get().me : "");
+      if (signedIn || !me) localStorage.removeItem("stoke.person");
+      if (scopedWorkspace && !signedIn && me && actingAsId() !== me) {
+        setActingAs(me);
         return get().reload();
       }
-      const byId=new Map(groups.map(g=>[g.id,g]));
-      const admins=administrators(byId.get(adminGroup));
-      const spaces=groups.filter(g=>g.identifier?.some((x:any)=>x.system===SYS_SPACE_KEY)).map(groupToSpace);
-      for(const space of spaces){
-        const roster=byId.get(rosterId(space.id));
-        space.authority={terms:roster?termsOf(roster):[],administrators:admins};
+      if (!get().loading && (signedIn !== get().signedIn || me !== get().me)) {
+        location.reload();
+        return;
       }
-      set({...joinTrackers(definitions),users,spaces:spaces.sort((a,b)=>a.name.localeCompare(b.name)),loading:false,failure:""});
-      selectUser(users.has(get().me)?get().me:"");
-    } catch(e:any){set({loading:false,failure:e.message})}
+      setActingAs(signedIn ? "" : me);
+      set({...catalog,me,signedIn,githubEnabled,demoPicker:!signedIn,loading:false,failure:""});
+      activate(me);
+    } catch(e:any){
+      if(restoring && get().me===restoring && e instanceof ApiError && e.status===401){
+        // The chosen account no longer exists. Retry anonymously once.
+        setActingAs("");
+        set({me:""});
+        localStorage.removeItem("stoke.person");
+        return get().reload();
+      }
+      set({loading:false,failure:e.message});
+    }
   }
 }));
 export const useChrome=create<{layer?:Layer;notice?:{message:string;kind:string}}>(()=>({}));
 export const layer=(layer?:Layer)=>useChrome.setState({layer});
-let awaiting:((id:string)=>void)[]=[];
-export async function identify():Promise<string>{
+type AccountRequest = {done:(id:string)=>void; beforeChoose?:(demoId:string|null)=>boolean};
+const awaiting:AccountRequest[]=[];
+export function identify(){return chooseAccount()}
+export async function chooseAccount(beforeChoose?:AccountRequest["beforeChoose"]):Promise<string>{
   if(useWorkspace.getState().me)return useWorkspace.getState().me;
   layer("account");
-  return new Promise(done=>awaiting.push(done));
+  return new Promise(done=>awaiting.push({done,beforeChoose}));
+}
+// Scoped selection reloads the app before identify() can resolve. Let the
+// requesting editor preserve anonymous work or veto the change. null = GitHub.
+export function prepareAccount(demoId:string|null){
+  if(awaiting.every(r=>r.beforeChoose?.(demoId)!==false))return true;
+  dismiss();
+  return false;
 }
 export function dismiss(){
   layer();
-  awaiting.splice(0).forEach(done=>done(""));
+  awaiting.splice(0).forEach(r=>r.done(""));
+}
+export function signOut() {
+  localStorage.removeItem("stoke.person");
+  location.assign("/auth/logout");
 }
 export function selectUser(me:string) {
+  if (!useWorkspace.getState().demoPicker || !prepareAccount(me)) return;
   if(scopedWorkspace && me!==useWorkspace.getState().me){
     // Reset all in-memory result sets, drafts and directory state together.
     localStorage.setItem("stoke.person",me);
     location.reload();
     return;
   }
-  layer(); setActingAs(me);setLiveIdentity(me);setLiveEnabled(true);setPresenceIdentity(me,true);
+  setActingAs(me);
   localStorage.setItem("stoke.person",me);
   useWorkspace.setState({me,pins:[]});
-  awaiting.splice(0).forEach(done=>done(me));
+  activate(me);
+}
+function activate(me:string) {
+  layer(); setLiveIdentity(me);setLiveEnabled(true);setPresenceIdentity(me,true);
+  awaiting.splice(0).forEach(r=>r.done(me));
   if(me) void loadPins(me);
 }
 async function loadPins(me:string){
@@ -80,7 +113,7 @@ async function loadPins(me:string){
     return r;
   }catch(e){if(!(e instanceof ApiError && [404,410].includes(e.status)))throw e}
 }
-export async function pin(key:string,desired?:boolean) {
+export async function pin(key:string,desired?:boolean,onError?:(message:string)=>void) {
   const me=await identify();if(!me)return;
   try{
     const r=await loadPins(me), current=pinsOf(r);
@@ -91,7 +124,7 @@ export async function pin(key:string,desired?:boolean) {
     if(useWorkspace.getState().me!==me)return;
     await write("PUT","Basic/"+id,pinResource(id,me,pins),r?{"If-Match":'W/"'+r.meta.versionId+'"'}:{"If-Match":'W/"0"'});
     if(me===useWorkspace.getState().me){useWorkspace.setState({pins});return true}
-  }catch(e:any){notify(e.message,"error")}
+  }catch(e:any){if(onError)onError(e.message);else notify(e.message,"error")}
 }
 let timer:ReturnType<typeof setTimeout>;
 export function notify(message:string,kind:"success"|"error"="success"){
@@ -114,10 +147,12 @@ export function go(to:string,replace=false){
   sync();
   if(url.hash)requestAnimationFrame(()=>document.getElementById(decodeURIComponent(url.hash.slice(1)))?.scrollIntoView());
 }
-export function Link({to,onClick,...props}:Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>,"href">&{to:string}) {
+// Results and detail links push by default. Refinements of the current
+// results replace the URL, preserving native open-in-new-tab behavior.
+export function Link({to,onClick,replace=false,...props}:Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>,"href">&{to:string;replace?:boolean}) {
   return <a {...props} href={to} onClick={e=>{
     onClick?.(e);
     if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button||props.target||!to.startsWith("/"))return;
-    e.preventDefault();go(to);
+    e.preventDefault();go(to,replace);
   }}/>;
 }

@@ -10,6 +10,7 @@
 //    bytes, under headers that keep a browser from treating them as an active document.
 import { IMAGE_CONTEXT_TYPES, MAX_IMAGE_BODY, MAX_IMAGE_BYTES, base64Size, isBase64, isImageType, sniffImage } from "./model";
 import { isDraft, isPageResource } from "../wiki/model";
+import { operationSystem, participantSystem } from "../provenance";
 import { isTokenBasic } from "../agent/model";
 
 type Deny = (status: number, message: string, code?: string) => Error;
@@ -25,15 +26,44 @@ interface BinaryWrite { method: "POST" | "PUT" | "DELETE"; type: string; id?: st
 /** The uploader may delete an image this long after uploading it. */
 export const UNDO_MS = 24 * 3600_000;
 export function binaryProxy(d: Deps) {
-  /** Who uploaded a Binary: the author of its create Provenance. */
-  async function uploader(id: string): Promise<string | undefined> {
-    const b = await d.read(`Provenance?target=Binary/${id}&_count=20`);
-    const p = (b?.entry || []).map((e: any) => e.resource).find((p: any) => p.activity?.coding?.some((c: any) => c.code === "CREATE")) ?? b?.entry?.[0]?.resource;
-    const author = p?.agent?.find((a: any) => a.type?.coding?.some((c: any) => c.code === "author"));
-    return author?.who?.reference?.replace(/^Practitioner\//, "");
+  // Only proxy-authored creation evidence for this exact revision can
+  // authorize linking or undo. A partial search cannot establish uniqueness.
+  async function isUploader(id: string, who: string, version: string | undefined) {
+    if (!who || !version || !/^[A-Za-z0-9.-]{1,64}$/.test(version)) return false;
+    const target = `Binary/${id}/_history/${version}`;
+    let found = false;
+    let path = `Provenance?target=Binary/${id}&_count=100`;
+    const seen = new Set<string>();
+    while (!seen.has(path)) {
+      seen.add(path);
+      const page = await d.read(path);
+      if (page?.resourceType !== "Bundle" || page.type !== "searchset") return false;
+      for (const entry of page.entry ?? []) {
+        if (entry.search?.mode === "include") continue;
+        const proof = entry.resource;
+        if (proof?.resourceType !== "Provenance") return false;
+        if (!proof.target?.some((t: any) => t.reference === target)) continue;
+        const actions = proof.activity?.coding?.filter((c: any) =>
+          c.system === operationSystem
+        ) ?? [];
+        if (!actions.some((c: any) => c.code === "CREATE")) continue;
+        const authors = proof.agent?.filter((a: any) => a.type?.coding?.some((c: any) =>
+          c.system === participantSystem && c.code === "author"
+        ));
+        if (found || actions.length !== 1 || authors?.length !== 1 ||
+          authors[0].who?.reference !== "Practitioner/" + who) return false;
+        found = true;
+      }
+      const next = page.link?.filter((l: any) => l.relation === "next") ?? [];
+      if (!next.length) return found;
+      if (next.length !== 1 || !next[0].url || !d.upstream) return false;
+      const base = new URL(d.upstream + "/");
+      const url = new URL(next[0].url, new URL(path, base));
+      if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) return false;
+      path = url.pathname.slice(base.pathname.length) + url.search;
+    }
+    return false;
   }
-
-  const isUploader = async (id: string, who: string) => Boolean(who) && (await uploader(id)) === who;
 
   /** The write rule for Binary (see the top of this file). Rewrites w.resource to what is stored. */
   async function rule(w: BinaryWrite, who: string | undefined) {
@@ -42,10 +72,10 @@ export function binaryProxy(d: Deps) {
     if (w.method === "DELETE") {
       const cur = w.current;
       if (!cur) return; // nothing there: HAPI answers as for any delete
-      const by = await uploader(w.id!);
-      if (!by || by !== who) throw d.deny(403, `Only the person who uploaded ${name} (${by ?? "nobody"}) can delete it; unused files are removed automatically`);
+      if (!who || !(await isUploader(w.id!, who, cur.meta?.versionId)))
+        throw d.deny(403, `Only the verified uploader can delete ${name}.`);
       const age = Date.now() - Date.parse(cur.meta?.lastUpdated ?? 0);
-      if (!(age < UNDO_MS)) throw d.deny(403, `${name} was uploaded more than a day ago; it can't be deleted now (unused files are removed automatically)`);
+      if (!(age >= 0 && age < UNDO_MS)) throw d.deny(403, `${name} was uploaded more than a day ago; it can't be deleted now (unused files are removed automatically)`);
       return;
     }
     if (w.ifNoneExist) throw d.deny(403, "Conditional create (If-None-Exist) is not allowed for Binary");

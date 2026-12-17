@@ -78,6 +78,18 @@ describe("Markdown <-> sections", () => {
 
 describe("Composition", () => {
   const c = pageComposition({ id: "p1", title: "Page <1>", space: "g1", sections: markdownToSections(MD), author: "u-a", parent: "p0", order: 2, fromTemplate: "Composition/t/_history/3" });
+  test("blank pages and drafts omit empty FHIR sections, including after clearing the last paragraph", () => {
+    const blank = { title: "Blank", sections: [] };
+    const page = pageComposition({ ...blank, id: "blank", space: "g1" });
+    const draft = draftComposition(page, blank);
+    const emptied = draftComposition(c, { ...blank, sections: [{ markdown: "  " }] });
+    for (const resource of [page, draft, emptied, publishedFrom(c, emptied, "u-a")]) {
+      expect(resource).not.toHaveProperty("section");
+      expect(resource.text.div).toContain("Blank");
+      expect(compositionToPage(resource).sections).toEqual([]);
+    }
+    expect(c.section.length).toBeGreaterThan(0);
+  });
   test("a page: type, subject, author, attester, extensions; sections carry Markdown and a narrative", () => {
     expect(c.status).toBe("final");
     expect(c.subject.reference).toBe("Group/g1");

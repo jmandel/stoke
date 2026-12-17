@@ -65,10 +65,28 @@ function checkKeys(text: string) {
     }
   }
 }
+// In a JSON object, a number follows a colon, comma or opening bracket.
+// Only small canonical integers can skip the reviver. A match inside a
+// string just takes the lossless path. Check decimals through the delimiter
+// so timestamps with fractional seconds don't trigger a full traversal.
+const needsTokens = /[:,\[]\s*(?:-0|-?\d{16}|-?\d+[eE]|-?\d+\.\d+\s*[,}\]eE])/;
+
 export function parseResource(text: string): any {
+  return decode(text, false);
+}
+
+// Only for committed revision.body values. Ingress, import, verification
+// and restore still check duplicate keys and depth before storage.
+export function parseRevision(text: string, page?: { exactNumbers: boolean }): any {
+  return decode(text, true, page);
+}
+
+function decode(text: string, stored: boolean, page?: { exactNumbers: boolean }): any {
   try {
-    checkKeys(text);
-    const resource = JSON.parse(text, revive);
+    if (!stored) checkKeys(text);
+    const exact = needsTokens.test(text);
+    if (page && exact) page.exactNumbers = true;
+    const resource = exact ? JSON.parse(text, revive) : JSON.parse(text);
     if (!resource || typeof resource.resourceType !== "string" || !resource.resourceType)
       throw Error("Expected a FHIR JSON resource");
     return resource;
@@ -88,4 +106,18 @@ export function serializeResource(resource: any): string {
     }
     return v;
   });
+}
+
+// Deep-copy a parsed FHIR object while preserving exact numeric lexemes.
+export function cloneResource<T>(value: T): T {
+  if (value === null || typeof value !== "object" || value instanceof ExactNumber) return value;
+  if (Array.isArray(value)) {
+    const out = value.map(cloneResource) as any;
+    if ((value as any)[lexemes]) out[lexemes] = { ...(value as any)[lexemes] };
+    return out;
+  }
+  const out: any = {};
+  for (const [k, v] of Object.entries(value)) out[k] = cloneResource(v);
+  if ((value as any)[lexemes]) out[lexemes] = { ...(value as any)[lexemes] };
+  return out;
 }

@@ -14,10 +14,12 @@ cleanup() {
 }
 trap cleanup EXIT
 opts=(--network "$name" --cpus=1)
+benchmark=bench.ts
 case "${1-}" in
+  parity) databases=(engine-db hapi-db); benchmark=parity.ts; opts+=(--pull=never) ;;
   explain|text-plan) databases=(engine-db) ;;
   ""|text) databases=(engine-db hapi-db) ;;
-  *) echo "Usage: bash $0 [explain|text|text-plan]" >&2; exit 1 ;;
+  *) echo "Usage: bash $0 [explain|text|text-plan|parity]" >&2; exit 1 ;;
 esac
 for db in "${databases[@]}"; do
   docker run -d --name "$name-$db" "${opts[@]}" --network-alias "$db" -e POSTGRES_PASSWORD \
@@ -30,10 +32,18 @@ for db in "${databases[@]}"; do
 done
 docker exec "$name-engine-db" psql -U postgres -v ON_ERROR_STOP=1 -c 'create role engine_reader nologin'
 export ENGINE_BENCH_MODE="${1:-standard}"
+export ENGINE_BENCH_THREADS=0
+if [[ $ENGINE_BENCH_MODE == parity ]]; then
+  case "${2:-}" in
+    --threads) ENGINE_BENCH_THREADS=1 ;;
+    ""|--varied) ;;
+    *) echo "Expected parity [--threads|--varied]" >&2; exit 1 ;;
+  esac
+fi
 driver() {
-  docker run "${opts[@]}" -v "$PWD/src:/work/src:ro" -v "$PWD/node_modules:/work/node_modules:ro" \
-    -v "$PWD/scripts/engine-diff:/work/scripts/engine-diff:ro" -w /work -e POSTGRES_PASSWORD -e ENGINE_BENCH_MODE \
-    "${@:2}" --entrypoint bun "$bun" --no-env-file scripts/engine-diff/bench.ts "$1"
+  docker run "${opts[@]}" -v "$PWD/package.json:/work/package.json:ro" -v "$PWD/src:/work/src:ro" -v "$PWD/node_modules:/work/node_modules:ro" \
+    -v "$PWD/scripts/engine-diff:/work/scripts/engine-diff:ro" -w /work -e POSTGRES_PASSWORD -e ENGINE_BENCH_MODE -e ENGINE_BENCH_THREADS \
+    "${@:2}" --entrypoint bun "$bun" --no-env-file "scripts/engine-diff/$benchmark" "$1"
 }
 if [[ ${1-} == explain || ${1-} == text-plan ]]; then
   driver explain --rm --name "$name-runner"
@@ -71,4 +81,8 @@ docker restart "$name-hapi" >/dev/null
 driver serve -d --name "$name-engine" --network-alias engine >/dev/null
 ready engine
 ready hapi
-driver compare --rm --name "$name-runner"
+if [[ $ENGINE_BENCH_MODE == parity && ( ${2:-} == --varied || $ENGINE_BENCH_THREADS == 1 ) ]]; then
+  driver varied --rm --name "$name-runner"
+else
+  driver compare --rm --name "$name-runner"
+fi

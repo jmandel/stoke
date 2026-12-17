@@ -1,3 +1,4 @@
+import { content, contentDecisions, excludedSpace } from "../src/port/contentPolicy";
 import {withheldPages} from "./public-spaces";
 import { recordCheck } from "./seed-report";
 import { eventPageOf } from "../src/connectathon/model";
@@ -31,11 +32,11 @@ function report(why: string, id: string) {
 }
 const rows = (db: Database, sql: string) =>
   db.query(sql).iterate() as Iterable<any>;
-const excluded = new Set<string>();
+const excluded = new Set(contentDecisions().withheldIssues);
 for (const { key } of rows(jira, "select key from restricted"))
   excluded.add(key);
 const expected = new Map<string, { status: string; resolution?: string }>();
-const projects = { FHIR: 0, UP: 0, PSS: 0, HTA: 0, CDA: 0, BALDEF: 0, BALLOT: 0 };
+const projects = Object.fromEntries(content.jira.projects.map(key => [key, 0]));
 for (const { key, data } of rows(jira, "select key,data from issues")) {
   const d = JSON.parse(data);
   if (isRestricted(d)) {
@@ -96,9 +97,11 @@ const pages = new Map<
 const unavailable = new Set<string>();
 for (const { id } of rows(
   cf,
-  "select id from excluded_pages union select id from pages where space_key='HL7BM'"
+  "select id from excluded_pages"
 ))
   unavailable.add("cf-" + id);
+for (const p of rows(cf, "select id,space_key from pages"))
+  if (excludedSpace(p.space_key)) unavailable.add("cf-" + p.id);
 for (const p of rows(
   cf,
   "select id,space_key,parent_id from pages where is_deleted=0 and status='current'"

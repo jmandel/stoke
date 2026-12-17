@@ -21,8 +21,8 @@ module.exports = async function (browser, root) {
     if (!(await action.isVisible())) await page.getByText("More actions", { exact: true }).click();
     await action.click();
     const form = page.locator(".iq-form");
-    await form.getByLabel("Resolution", { exact: true }).selectOption({ label: "Persuasive" });
-    await form.getByLabel("Resolution Description", { exact: true }).fill(text);
+    await form.getByLabel(vote ? "Resolution" : "Proposed disposition", { exact: true }).selectOption({ label: "Persuasive" });
+    await form.getByLabel(vote ? "Resolution Description" : "Rationale", { exact: true }).fill(text);
     if (vote) {
       for (const [label, value] of Object.entries({
         "Vote mover": "Sam Park",

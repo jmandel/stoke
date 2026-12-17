@@ -62,9 +62,3 @@ create policy active_index on indexed_term as restrictive for select to engine_r
 );
 grant select(active) on index_state to engine_reader;
 grant select on term to engine_reader;
-
--- PostgreSQL cannot push @@ through the reader's RLS barrier. Keep the
--- privileged operation fixed, limited to matching keys in the active slot.
--- No dynamic SQL, caller-controlled tsquery language or resource contents.
-create index narrative_words on indexed_term using gin(words)
-  where code in ('_text','_content');

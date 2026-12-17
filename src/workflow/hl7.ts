@@ -2,24 +2,11 @@
 import { type FieldDef, type FieldSet, type TrackerResolution, type TrackerType, type Transition, type WorkflowState } from "../model";
 import { answer, fieldItem, item, noteItem, issueField, formUrl, transitionForm } from "./forms";
 import type { Template } from "./templates";
+import { WORK_GROUPS } from "../workgroups";
+export { WORK_GROUPS };
 
 const JIRA = "https://jira.hl7.org";
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "none";
-
-/** HL7 work group codes (as Jira stores them) -> their names. */
-export const WORK_GROUPS: Record<string, string> = {
-  "fhir-i": "FHIR Infrastructure", fm: "Financial Management", oo: "Orders & Observations", pc: "Patient Care", cds: "Clinical Decision Support",
-  cqi: "Clinical Quality Information", pher: "Public Health", pa: "Patient Administration", cgp: "Cross-Group Projects", pharm: "Pharmacy",
-  vocab: "Terminology Infrastructure", brr: "Biomedical Research & Regulation", sd: "Structured Documents", security: "Security",
-  "au-fhir": "HL7 Australia FHIR", cic: "Clinical Interoperability Council", inm: "Infrastructure & Messaging", eu: "HL7 Europe", dev: "Devices",
-  cg: "Clinical Genomics", its: "Implementable Technology Specifications", ii: "Imaging Integration", mnm: "Modeling & Methodology", pe: "Patient Empowerment",
-  cbcc: "Community-Based Care and Privacy", "us-realm": "US Realm Steering Committee", cimi: "Clinical Information Modeling Initiative",
-  pie: "Payer/Provider Information Exchange", ehr: "Electronic Health Records", fmg: "FHIR Management Group", hss: "Human & Social Services",
-  "au-core": "HL7 Australia AU Core", "au-tsc": "HL7 Australia Technical Steering Committee",
-  "au-ereq": "HL7 Australia AU eRequesting Work Group", soa: "Services Oriented Architecture", hsi: "Health Standards Integration", tsmg: "Terminology Services Management Group",
-  director: "HL7 Director", cgit: "Conformance", templates: "Templates", pubs: "Publishing", hta: "HL7 Terminology Authority",
-  cdamg: "CDA Management Group", fgb: "FHIR Governance Board",
-};
 
 // ---------- the shared field set: HL7 Jira's custom fields ----------
 const f = (key: string, name: string, type: FieldDef["type"], multiple = false, options?: string[]): FieldDef => ({ key, name, type, multiple, ...(options ? { options } : {}) });
@@ -54,7 +41,7 @@ export const HL7_FIELDS: FieldSet = {
   ],
 };
 const F = Object.fromEntries(HL7_FIELDS.fields.map((x) => [x.key, x])) as Record<string, FieldDef>;
-const VOTE_FIELDS = ["resolutionvote", "votemover", "voteseconder", "votefor", "voteagainst", "voteabstain", "votedate"];
+export const VOTE_FIELDS = ["resolutionvote", "votemover", "voteseconder", "votefor", "voteagainst", "voteabstain", "votedate"];
 
 // ---------- FHIR: Specification Feedback ----------
 const st = (name: string, category: WorkflowState["category"], taskStatus: string): WorkflowState => ({ code: slug(name), name, category, taskStatus, column: name });
@@ -83,6 +70,14 @@ const CHANGE = ["persuasive", "persuasive-with-modification", "not-persuasive-wi
 const NO_CHANGE = ["not-persuasive", "considered-question-answered", "considered-no-action-required"];
 /** Resolved - No Change also holds Considered for Future Use (76 issues in the snapshot). Retracted is the Withdraw transition's. */
 const NO_CHANGE_ALL = [...NO_CHANGE, "considered-for-future-use"];
+// A completed Task can still be waiting for publication. Only accept a
+// matching final disposition for historical routing review.
+export function finalFeedbackDisposition(state: string, resolution: string, status: string) {
+  if (!FHIR_RESOLUTIONS.some(r => r.code === resolution && r.taskStatus === status)) return false;
+  if (state === "published") return CHANGE.includes(resolution);
+  if (state === "resolved-no-change") return NO_CHANGE_ALL.includes(resolution) || resolution === "retracted";
+  return state === "duplicate" && resolution === "duplicate";
+}
 const NOT_PERSUASIVE = ["not-persuasive", "not-persuasive-with-modification"];
 const FHIR_TYPES: TrackerType[] = ["Change Request", "Technical Correction", "Question", "Comment"].map((name) => ({ code: slug(name), name, pickable: true }));
 const options = (codes: string[]) => codes.map((c) => ({ code: c, display: FHIR_RESOLUTIONS.find((r) => r.code === c)!.name }));
@@ -104,8 +99,8 @@ const voteItems = (reopening = false) => [
     item("voteagainst", "Against", "integer", { fills: "field:voteagainst" }),
     item("voteabstain", "Abstain", "integer", { fills: "field:voteabstain" }),
     fieldItem(F.votedate, {initial:undefined}),
-    item("votetext", "Vote as minuted", "string", { help: "Optional: the vote as the minutes word it, when that is not mover / seconder: for-against-abstain." }),
-    item("resolutionvote", "Resolution Vote (as Jira writes it)", "string", {
+    item("votetext", "Vote as minuted", "string", { help: "Optional. Use the wording from the minutes if it differs from the summary below." }),
+    item("resolutionvote", "Vote summary", "string", {
       fills: "field:resolutionvote",
       calculated: `iif(${answer("votetext")}.exists(), ${answer("votetext")}, iif(${answer("votemover")}.exists(), ${answer("votemover")} & ' / ' & ${answer("voteseconder")} & ': ' & ${answer("votefor")}.toString() & '-' & ${answer("voteagainst")}.toString() & '-' & ${answer("voteabstain")}.toString(), {}))`,
     }),
@@ -137,9 +132,9 @@ const fhirTransitions = [
     item("description", "Description", "text", { required: true, fills: "Task.note", initial: "%issue.note.text", help: "What is wrong or missing, and what you propose." }),
   ], { title: "Submit specification feedback" }),
   T("triage", "Triage", ["submitted"], "triaged", "members", [...placeItems(true), fieldItem(F.grouping), noteItem()],
-    { description: "The work group accepts the issue for discussion and checks where it belongs." }),
+    { description: "The responsible group accepts the issue for discussion." }),
   T("request-input", "Request input", ["submitted", "triaged"], "waiting-for-input", "members", [item("note", "What input is needed, from whom?", "text", { required: true })],
-    { description: "Waiting for Input: Jira sends the submitter reminders." }),
+    { description: "Explain what is missing and who should respond." }),
   T("provide-input", "Provide requested information", ["waiting-for-input"], "triaged", "anyone", [item("note", "The information", "text", { required: true })]),
   // 210 issues went from Waiting for Input back to Submitted.
   T("back-to-submitted", "Back to Submitted", ["waiting-for-input"], "submitted", "anyone", [noteItem()]),

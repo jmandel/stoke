@@ -5,3 +5,6 @@ node_modules
 .claude/
 data/connectathon/
 .scratch-*/
+
+# Local import decisions and reconciliation reports (never ship with the app)
+/reconciliation/

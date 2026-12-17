@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from "react";
 import { Link, identify, notify, useWorkspace } from "./workspace";
-import { request } from "./api";
+import { request, scopedWorkspace } from "./api";
 import { AgentButton } from "./Agent";
 import { aboutTarget } from "../src/agent/targets";
-import { scopeSummary, type TokenRecord, type TokenState } from "../src/agent/model";
+import { nativeScopeSummary, scopeSummary, type TokenRecord, type TokenState } from "../src/agent/model";
 import { KeyRound, BookOpen, SquareTerminal } from "lucide-react";
-import { IssueRows } from "./issues/Issues";
+import { Person } from "./Person";
 
 type Grant = Omit<TokenRecord, "secretHash"> & { state: TokenState };
 function Tokens() {
@@ -48,7 +48,7 @@ function Tokens() {
       <KeyRound size={16} />
       <span>
         <strong>{t.label}</strong>
-        <small>{scopeSummary(t.scope)}</small>
+        <small>{scopedWorkspace ? nativeScopeSummary(t.scope) : scopeSummary(t.scope)}</small>
         <small>
           {t.revoked
             ? "Revoked " + date(t.revoked)
@@ -123,15 +123,7 @@ export function Auxiliary() {
   const [, kind, id] = path.split("/");
   const user = useWorkspace((s) => s.users.get(id));
   if (kind === "agents") return <Tokens key={me} />;
-  if (kind === "people" && user)
-    return (
-      <article className="landing">
-        <div className="eyebrow">Participant</div>
-        <h1>{user.name}</h1>
-        <h2>Assigned issues</h2>
-        <IssueRows query={'assignee = "' + (user.login || user.id) + '" ORDER BY updated DESC'} limit={20} />
-      </article>
-    );
+  if (kind === "people" && id) return <Person key={id + "/" + me} id={id} user={user} />;
 
   return (
     <article className="landing">

@@ -1,5 +1,7 @@
+import {localIssue, watchIssueLinks} from "./wiki/issuePreview";
 import {binaryPath,downloadBinary,useInlineFiles} from "./scopedMedia";
-import {scopedWorkspace} from "./api";
+import {gforgeIssue} from "../src/port/gforge";
+import {request,scopedWorkspace} from "./api";
 import {isLegacyWiki} from "../src/port/legacyWiki";
 import {creationFromPath} from "../src/wiki/creation";
 import React,{useMemo} from "react";
@@ -50,7 +52,15 @@ export function Markdown({text,className="",recipients,wiki=false}:{text:string;
         a.replaceWith(cite);
         continue;
       }
-      if(/^https?:\/\/jira.hl7.org\/browse\/[A-Z]+-\d+$/.test(a.href))a.href=a.pathname;
+      if(/^https?:\/\/jira\.hl7\.org\/browse\/[A-Z]+-\d+$/.test(a.href))a.href=a.pathname;
+      a.classList.remove("issue-ref","issue-key");
+      if(wiki && a.hasAttribute("href") && !a.closest("pre,code")){
+        const key=localIssue(a,location.origin);
+        if(key){
+          a.classList.add("issue-ref");
+          if(a.textContent?.trim()===key)a.classList.add("issue-key");
+        }
+      }
       if(a.origin===location.origin && creationFromPath(a.pathname+a.search))a.classList.add("create-child");
       if(a.origin!==location.origin){a.target="_blank";a.rel="noopener noreferrer"}
     }
@@ -79,8 +89,43 @@ export function Markdown({text,className="",recipients,wiki=false}:{text:string;
       }
     }
     const wrapper=document.createElement("div");wrapper.append(result);return wrapper.innerHTML;
-  },[text,users,recipients]);
+  },[text,users,recipients,wiki]);
   const files=useInlineFiles(html);
+  React.useEffect(()=>{
+    if(wiki && files.current && /issue-ref|gforge\.hl7\.org/i.test(html))return watchIssueLinks(files.current);
+  },[wiki,html,files]);
+  // Already imported pages can keep their original Markdown. Resolve only
+  // the targets the current reader can see, in batches rather than per link.
+  React.useEffect(()=>{
+    if(!files.current || !/gforge\.hl7\.org/i.test(html))return;
+    const links=new Map<string,HTMLAnchorElement[]>();
+    for(const a of files.current.querySelectorAll<HTMLAnchorElement>("a[href]")){
+      const key=gforgeIssue(a.href);
+      if(key)links.set(key,[...(links.get(key)||[]),a]);
+    }
+    const controller=new AbortController();
+    const keys=[...links.keys()];
+    async function resolve(){
+      for(let i=0;i<keys.length;i+=50){
+        const ids=keys.slice(i,i+50).map(k=>"jira-"+k.toLowerCase());
+        const bundle=await request("GET","/fhir/Task?_id="+ids.join(",")+"&_elements=identifier&_count=50",undefined,{},controller.signal);
+        if(controller.signal.aborted)return;
+        for(const e of bundle.entry||[]){
+          for(const id of e.resource?.identifier||[]){
+            if(!id.system?.endsWith("/sid/issue-key"))continue;
+            for(const a of links.get(id.value)||[]){
+              a.href="/browse/"+id.value;
+              if(wiki)a.classList.add("issue-ref");
+              else a.title=id.value;
+              a.removeAttribute("target");
+            }
+          }
+        }
+      }
+    }
+    resolve().catch(()=>{}); // Preserve original href when lookup is unavailable.
+    return ()=>controller.abort();
+  },[html,files,wiki]);
   return <div ref={files} className={"markdown "+className} dangerouslySetInnerHTML={{__html:html}} onClick={e=>{
     const link=(e.target as Element).closest("a");
     if(link&&binaryPath.test(link.getAttribute("href")||""))return downloadBinary(e,link);

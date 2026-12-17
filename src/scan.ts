@@ -1,3 +1,10 @@
+// In a FHIR searchset, outcomes and included resources are outside the
+// result window. Servers may omit search.mode for ordinary matches.
+export function isSearchMatch(entry: { search?: { mode?: string } }) {
+  const mode = entry.search?.mode;
+  return mode === undefined || mode === "match";
+}
+
 // Exhaustive, single-type scans for imports and derived views. HAPI can
 // truncate next links even when further offset pages exist. Interactive
 // pages with arbitrary ordering and includes use normal FHIR paging.
@@ -32,7 +39,7 @@ export async function* scanPages(path:string,get:Get,parallelism=1){
     let short=false;
     for(const b of bundles){
       if(b?.resourceType!=="Bundle")throw Error(type+" scan did not return a Bundle");
-      const rows:any[]=(b.entry||[]).map((e:any)=>e.resource);
+      const rows:any[]=(b.entry||[]).filter(isSearchMatch).map((e:any)=>e.resource);
       for(const r of rows){
         if(r?.resourceType!==type||!r.id||seen.has(r.id))throw Error(type+" scan received a duplicate or unexpected resource");
         seen.add(r.id);
@@ -54,10 +61,15 @@ export async function scanAll(path:string,get:Get,parallelism=1){
 // HAPI applies _offset to each database chunk of a Lucene search and can
 // count candidates before applying the remaining filters. Use its search
 // session instead. Never send a request to a host supplied in a paging link.
-export async function* fullTextPages(path:string,get:Get) {
-  const type=path.split("?")[0];
-  const visited = new Set<string>();
-  const seen = new Set<string>();
+export type TextCursor = { search: string; link: string; visited: Set<string>; seen: Set<string> };
+export async function* fullTextPages(search:string,get:Get, resume?:TextCursor) {
+  const route=search.split("?")[0];
+  const type=route==="Task/$or" ? "Task" : route;
+  if (resume && resume.search !== search) throw Error("Search changed. Run the search again.");
+  const visited = new Set(resume?.visited);
+  const seen = new Set(resume?.seen);
+  let path=search;
+  if (resume) path=nextRequest(route,resume.link);
   while(path){
     if(visited.has(path))throw Error("Repeated full-text paging link");
     visited.add(path);
@@ -67,17 +79,23 @@ export async function* fullTextPages(path:string,get:Get) {
     for(const e of b.entry??[]){
       const r=e.resource;
       if(e.search?.mode==="include"){included.push(r);continue}
+      if(!isSearchMatch(e))continue;
       if(r?.resourceType!==type||!r.id||seen.has(r.id))throw Error("Full-text results changed. Run the search again.");
       seen.add(r.id);matches.push(r);
     }
     const next=b.link?.find((l:any)=>l.relation==="next")?.url;
-    yield {matches,included,more:!!next};
+    if(next && !matches.length)throw Error("Invalid full-text paging link");
+    const cursor: TextCursor | undefined = next ? {search,link:next,visited,seen} : undefined;
+    yield {matches,included,more:!!next,cursor};
     if(!next)break;
-    const query=new URL(next,"http://localhost/fhir/").search;
-    const controls=new URLSearchParams(query);
-    if(!matches.length)throw Error("Invalid full-text paging link");
-    if(controls.get("_getpages"))path=query;
-    else if(controls.size===1&&controls.get("_cursor"))path=type+query;
-    else throw Error("Invalid full-text paging link");
+    path=nextRequest(route,next);
   }
+}
+
+function nextRequest(type:string,link:string) {
+  const query=new URL(link,"http://localhost/fhir/").search;
+  const controls=new URLSearchParams(query);
+  if(controls.get("_getpages"))return query;
+  if(controls.size===1&&controls.get("_cursor"))return type+query;
+  throw Error("Invalid full-text paging link");
 }

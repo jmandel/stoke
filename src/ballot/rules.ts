@@ -1,5 +1,6 @@
-// Local simulation of HJ 19136734, 19136736, 19136742 and test matrix
-// 104574648. The supplied exports do not contain BALDEF or BALLOT records.
+// Demo rules based on HJ 19136734, 19136736, 19136742 and 104574648.
+// Imported ballot evidence is never an entitlement.
+import type { Schedule } from "./cycles";
 import type { Issue } from "../model";
 
 export type Choice = "affirmative" | "negative";
@@ -13,6 +14,7 @@ export interface Round {
   specification: string;
   artifacts: string[];
   pages: string[];
+  schedule?: Schedule;
 }
 export interface Vote {
   issue: string;
@@ -25,7 +27,14 @@ export interface Submission {
   round: string;
   member: string;
   organization?: string;
+  authority?: string;
+  authorityVersion?: string;
+  capacity?: string;
+  interest?: string;
   follows?: string;
+  sourceVersion?: string;
+  returnVersion?: string;
+  policy?: string;
   explicit: Exclude<Position, "negative">;
   votes: Vote[];
 }
@@ -39,13 +48,44 @@ export function inScope(r: Round, i: Feedback) {
   );
 }
 export function voting(r: Round, now: number) {
-  return r.phase === "open" && Date.parse(r.opens) <= now && now < Date.parse(r.ends);
+  return (
+    (!r.schedule || r.schedule.state === "scheduled") &&
+    r.phase === "open" &&
+    Date.parse(r.opens) <= now &&
+    now < Date.parse(r.ends)
+  );
 }
 export function position(s: Submission): Position {
   const active = s.votes.filter((v) => !v.removed);
   if (active.some((v) => v.choice === "negative")) return "negative";
   return active.length ? "affirmative" : s.explicit;
 }
+// An unresolved live link has no effective position. A copied vote remains
+// independent of its source throughout reconciliation, including after edits.
+export function effectiveSubmission(s: Submission, rows: Submission[]): Submission | undefined {
+  if (!s.follows || s.returnVersion) return s;
+  const source = rows.find((t) => t.id === s.follows && t.round === s.round);
+  if (
+    !source ||
+    source.member === s.member ||
+    source.follows ||
+    !s.organization ||
+    s.organization !== source.organization ||
+    position(source) === "no-vote"
+  )
+    return;
+  return { ...s, explicit: source.explicit, votes: source.votes.filter((v) => !v.removed) };
+}
+
+function duplicate(submissions: Submission[], row: Submission, issue: string) {
+  return submissions.some(
+    (other) =>
+      other.member === row.member &&
+      other.round !== row.round &&
+      effectiveSubmission(other, submissions)?.votes.some((v) => v.issue === issue && !v.removed),
+  );
+}
+
 export function eligibleChoices(
   r: Round,
   submissions: Submission[],
@@ -55,9 +95,10 @@ export function eligibleChoices(
 ): Choice[] {
   if (!voting(r, now) || !inScope(r, issue) || !["submitted", "triaged", "waiting-for-input"].includes(issue.status))
     return [];
-  const mine = submissions.filter((s) => s.member === member);
-  if (!mine.some((s) => s.round === r.id)) return [];
-  if (mine.some((s) => s.round !== r.id && s.votes.some((v) => v.issue === issue.id && !v.removed))) return [];
+  const mine = submissions.filter((s) => s.member === member && s.round === r.id);
+  if (mine.length !== 1 || mine[0].follows || duplicate(submissions, mine[0], issue.id)) return [];
+  if (submissions.some((s) => s.round === r.id && s.follows === mine[0].id && duplicate(submissions, s, issue.id)))
+    return [];
   return issue.type === "change-request" ? ["affirmative", "negative"] : ["affirmative"];
 }
 export function removeAction(r: Round, s: Submission, i: Feedback, now: number): Removal | undefined {
@@ -74,7 +115,7 @@ export function removeAction(r: Round, s: Submission, i: Feedback, now: number):
     return "withdraw";
 }
 
-export type Action = Choice | Removal | "abstain" | "no-vote" | "follow";
+export type Action = Choice | Removal | "abstain" | "no-vote" | "follow" | "stop-follow";
 // Re-evaluate at commit with current resources, authenticated member and server time.
 // A preview is only a projection. Never accept a client-computed overall vote.
 export function revise(
@@ -89,6 +130,11 @@ export function revise(
   const mine = submissions.filter((s) => s.member === member && s.round === r.id);
   if (mine.length !== 1) throw Error("A unique registration is required for this ballot.");
   const s = mine[0];
+  if (action === "stop-follow") {
+    if (issue || !s.follows || !voting(r, now)) throw Error("There is no active link to stop.");
+    return { ...s, follows: undefined, explicit: "no-vote" };
+  }
+  if (s.follows && r.phase === "open") throw Error("Stop following before voting independently.");
   if (issue) {
     if (!issue.versionId) throw Error("The feedback version is missing.");
     if (action === "affirmative" || action === "negative") {
@@ -103,14 +149,17 @@ export function revise(
     )
       throw Error("This action is unavailable for the current ballot and disposition.");
     const votes = s.votes.map((v) => (v.issue === issue.id && !v.removed ? { ...v, removed: action } : v));
-    return { ...s, votes, explicit: votes.every((v) => v.removed) ? "abstain" : s.explicit };
+    // GOM review ballot withdrawal converts the last negative to affirmative.
+    // A retraction removes the objection. An earlier withdrawal still counts.
+    const last = votes.some((v) => v.removed === "withdraw") ? "affirmative" : "abstain";
+    return { ...s, votes, explicit: votes.every((v) => v.removed) ? last : s.explicit };
   }
   if (!voting(r, now)) throw Error("Voting is closed.");
   if (s.votes.some((v) => !v.removed)) throw Error("The overall position comes from the active comments.");
   if (action === "follow") {
     const leader = submissions.find((t) => t.round === r.id && t.id === follows);
     if (
-      position(s) !== "no-vote" ||
+      s.member === leader?.member ||
       submissions.some((other) => other.round === s.round && other.follows === s.id) ||
       !leader ||
       leader.follows ||
@@ -119,7 +168,9 @@ export function revise(
       position(leader) === "no-vote"
     )
       throw Error("Select a participating member of the same voting organization.");
-    return { ...s, follows: leader.id };
+    if (leader.votes.some((v) => !v.removed && duplicate(submissions, s, v.issue)))
+      throw Error("An item from this source already has your vote on another ballot.");
+    return { ...s, follows: leader.id, explicit: "no-vote" };
   }
   if (action === "negative") throw Error("A negative position requires a change request.");
   if (action !== "affirmative" && action !== "abstain" && action !== "no-vote")
@@ -130,11 +181,11 @@ export function revise(
 // The close snapshot and each subsequent submission are independent copies.
 // Keep the link as evidence of the choice at close, never as a live dependency.
 export function closePositions(r: Round, submissions: Submission[], feedback: Map<string, Feedback>, now: number) {
-  if (r.phase !== "open" || !(now >= Date.parse(r.ends))) throw Error("The voting period has not ended.");
+  if (!voting(r, Date.parse(r.opens)) || !(now >= Date.parse(r.ends))) throw Error("The voting period has not ended.");
   const pool = submissions.filter((s) => s.round === r.id);
   return pool.map((s) => {
-    const source = s.follows ? pool.find((t) => t.id === s.follows) : s;
-    if (!source || source.follows || (s.follows && (!s.organization || s.organization !== source.organization)))
+    const source = effectiveSubmission(s, pool);
+    if (!source || source.votes.some((v) => !v.removed && duplicate(submissions, s, v.issue)))
       throw Error("Check the linked submission before closing.");
     const votes = source.votes
       .filter((v) => !v.removed)
@@ -145,4 +196,30 @@ export function closePositions(r: Round, submissions: Submission[], feedback: Ma
       });
     return { ...s, explicit: source.explicit, votes };
   });
+}
+
+// Report counts independently of the decision. Member composition, variances
+// and unsupported negatives require staff review before any official result.
+export function tally(pool: Submission[], level?: string) {
+  const counts: Record<Position, number> = { affirmative: 0, negative: 0, abstain: 0, "no-vote": 0 };
+  const interests = new Map<string, number>();
+  for (const s of pool) {
+    counts[position(s)]++;
+    const interest = s.interest || "Unspecified";
+    interests.set(interest, (interests.get(interest) || 0) + 1);
+  }
+  const returned = pool.length - counts["no-vote"];
+  const deciding = counts.affirmative + counts.negative;
+  const normative = level === "Normative" || level === "Reaffirmation";
+  const threshold = normative ? 75 : level === "STU" || level === "Informative" ? 60 : undefined;
+  return {
+    counts,
+    returned,
+    deciding,
+    interests,
+    total: pool.length,
+    threshold,
+    approval: threshold && deciding ? (100 * counts.affirmative) / deciding : undefined,
+    majority: normative ? returned * 2 > pool.length : undefined,
+  };
 }

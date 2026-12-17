@@ -10,19 +10,32 @@
 // on all of it (token scope, stamping); a direct change of state, resolution or a locked field is refused there.
 
 import {
-  appliesToType, createTransitions, supportsState, CS_ISSUE_TYPE, CS_KIND, CS_STATE, CS_TRANSITION, EXT, ROLES, SYS_FIELD_SET_KEY, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY, basicToFieldSet, basicToTracker, basicToWorkflow, groupToSpace,
-  fieldSystem, issueToTask, joinTracker, stateOf, taskSpaceId, taskToIssue, taskTrackerId, type FieldSet, type Issue, type Tracker, type Transition, type Workflow,
+  appliesToType, createTransitions, supportsState, COMMUNITY, CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, CS_TRANSITION, EXT, ROLES, SYS_FIELD_SET_KEY, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY, basicToFieldSet, basicToTracker, basicToWorkflow, groupToSpace,
+  fieldKey, fieldSystem, issueToTask, joinTracker, stateOf, taskSpaceId, taskToIssue, taskTrackerId, type FieldSet, type Issue, type Tracker, type Transition, type Workflow,
 } from "../model";
+import { isDecision, isProposal, isCorrection, isException, scopedAction } from "../community/decisions";
+import { checkCommunityIssue } from "../engine/validation/community";
+import { validateResource } from "../engine/wire";
 import { scanAll } from "../scan";
+import { SDC } from "../forms/sdc";
+import { communityFormUrl, formUrl } from "./forms";
+import { FHIR_FEEDBACK, VOTE_FIELDS } from "./hl7";
+import { changeDisposition, compatibleOutcome, exceptionAvailable, exceptionForm, publicDuplicate } from "./communityExceptions";
 import { createReceipt } from "./createReceipt";
 import { previousNote } from "./context";
 import { changedReview, hasReviewData, readReviewRequest, reviewIdentifier, reviewInputs, type ReviewRound } from "./review";
-import { EXT_FORM, responseFrom, buildItems, canonicalOf, populateState, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
+import { EXT_FORM, responseFrom, buildItems, canonicalOf, populateState, versionNumber, type QItem, type QRItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { authorityFor, chairAction, restriction } from "./access";
-import { applyTransition, normalizedItems, transitionSummary, allowedFrom, definitionItems } from "./engine";
+import { applyTransition, normalizedItems, transitionSummary, allowedFrom, definitionItems, targetOf } from "./engine";
 
 export interface WfPrincipal { practitioner?: string; method?: string; agent?: { label: string; device?: string }; time?: string }
+type UnitChoice = { reference: string; display: string };
+
 export interface WfDeps {
+  /** The host checks the current actor and protected policy in the Task read's transaction. */
+  communityCreate?: { tracker: Tracker };
+  readPublicDuplicate?: (key: string) => Promise<any>;
+  authorizeCommunityDecision?: (task: any, transition: string) => Promise<void | UnitChoice[]>;
   read(path: string): Promise<any>;
   readCached(path: string): Promise<any>;
   deny(status: number, message: string, code?: string, path?: string): Error;
@@ -48,6 +61,20 @@ const outcomeOf = (errors: { linkId: string; message: string }[]) => ({
   issue: errors.map((e) => ({ severity: "error", code: "invalid", diagnostics: e.message, ...(e.linkId ? { expression: [`QuestionnaireResponse.item.where(linkId = '${e.linkId}')`] } : {}) })),
 });
 const json = (body: any, status: number, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/fhir+json", ...headers } });
+
+export function standaloneCreate(tr: Tracker, t: Transition) {
+  const state = stateOf(tr, t.to);
+  return t.code === "create" && !t.from.length && t.who === "anyone" &&
+    !tr.requiresPage && !!state && state.category !== "done" && !t.resolution;
+}
+
+export function supportedDecision(tr: Tracker, t: Transition, code: string) {
+  const approved = FHIR_FEEDBACK.workflow.transitions.find(move => move.code === code);
+  return tr.workflowKey === "fhir-feedback" && t.code === code && !!approved && t.to === approved.to &&
+    t.from.every(state => approved.from.includes(state)) && tr.transitions.filter(move => move.code === code).length === 1 &&
+    t.form === formUrl(tr.workflowKey, code) && t.resolution === approved.resolution &&
+    JSON.stringify(t.clears ?? []) === JSON.stringify(approved.clears ?? []);
+}
 
 export function workflowServer(d: WfDeps) {
   // ---------- loading ----------
@@ -79,6 +106,68 @@ export function workflowServer(d: WfDeps) {
     if (!q) throw d.deny(422, `The form of transition ${t.name} (${t.form}) does not exist or is not active`, "invalid");
     return q;
   }
+
+  // The active form can revise its wording. Its authority to change the Task
+  // is bounded by the shipped form for this exact action.
+  function decisionTargets(t: Transition) {
+    const approved = FHIR_FEEDBACK.forms.find(form => form.url === t.form);
+    if (!approved) throw d.deny(422, "Unsupported Community form", "invalid");
+    const fields = new Set<string>();
+    let resolution = false;
+    for (const { target } of definitionItems(approved)) {
+      if (target.kind === "field" && target.key !== "workgroup") fields.add(target.key);
+      if (target.kind === "core" && target.path === "Task.statusReason") resolution = true;
+    }
+    return { approved, fields, resolution };
+  }
+  async function actionForm(t: Transition, tr: Tracker, community: boolean, choices?: UnitChoice[]) {
+    const source = await formOf(t);
+    if (!community) return source;
+    const q = t.code === "triage" ? withoutRouting(source, t, tr, "triage") : source;
+    const { approved, fields, resolution } = decisionTargets(t);
+    const note = (form: Questionnaire) => form.item?.find(item => item.linkId === "note");
+    if (isProposal(t.code)) {
+      // Help text can change. Revised forms must still collect a candidate
+      // only, with no hidden or newly added vote questions.
+      const expected = new Map(approved.item?.map(i => [i.linkId, i]));
+      for (const item of q.item ?? []) {
+        const original = expected.get(item.linkId);
+        if (!original || item.type !== original.type || item.definition !== original.definition ||
+            !!item.required !== !!original.required || item.item?.some(child => child.type !== "display" || child.item))
+          throw d.deny(422, "Unsupported Community proposal form", "invalid");
+        expected.delete(item.linkId);
+      }
+      if (expected.size) throw d.deny(422, "Incomplete Community proposal form", "invalid");
+    }
+    if (t.code === "apply" || t.code === "publish") {
+      const versions = definitionItems(q).filter(({ target }) =>
+        target.kind === "field" && target.key === "appliedforversion");
+      const version = versions[0]?.item;
+      if (versions.length !== 1 || version.linkId !== "appliedforversion" ||
+          (t.code === "publish" ? !version.readOnly : !version.required || version.readOnly))
+        throw d.deny(422, "This form must preserve the version requirement", "invalid");
+    }
+    if (!q.version || q.implicitRules || q._implicitRules || q.modifierExtension || source.url !== t.form ||
+        (note(approved)?.required && (!note(q)?.required || note(q)?.type !== "text")) ||
+        definitionItems(q).some(({ target }) =>
+          target.kind === "field" ? !fields.has(target.key) :
+          target.path === "Task.extension:issueLink" ? t.code !== "duplicate" :
+          !resolution || target.path !== "Task.statusReason"))
+      throw d.deny(422, "This form is unavailable for a Community action", "invalid");
+    if (isDecision(t.code) && (isException(t.code) || isCorrection(t.code))) {
+      const projected = exceptionForm(source, approved, tr.id, t.code);
+      if (!projected) throw d.deny(422, "Unsupported exception form", "invalid");
+      return projected;
+    }
+    if (choices) {
+      const group: QItem = {
+        linkId: "responsible-unit", type: "reference", text: "Responsible group", required: true,
+        answerOption: choices.map(valueReference => ({ valueReference })),
+      };
+      return { ...q, url: q.url + "-assignment", item: [group, ...(q.item ?? [])] };
+    }
+    return q;
+  }
   async function trackerByArg(v: any): Promise<Tracker> {
     const s = typeof v === "object" ? v.reference ?? v.value : String(v ?? "");
     const id = refId(s, "Basic") ?? (s && (await d.read(`Basic?identifier=${encodeURIComponent(`${SYS_TRACKER_KEY}|${s.toUpperCase()}`)}&_elements=id`))?.entry?.[0]?.resource?.id);
@@ -96,6 +185,8 @@ export function workflowServer(d: WfDeps) {
   // ---------- context ----------
   async function launchContext(task: any, who: string | undefined, space: any) {
     const user = who ? await d.readCached(`Practitioner/${who}`) : undefined;
+    if (d.communityCreate && (user?.resourceType !== "Practitioner" || user.id !== who || user.active === false))
+      throw d.deny(403, "Creating account unavailable");
     return { issue: task, user: user ?? { resourceType: "Practitioner" }, space };
   }
 
@@ -107,25 +198,164 @@ export function workflowServer(d: WfDeps) {
     return t;
   }
 
+  // A space-free Task must never fall through to the legacy role or import paths.
+  // The display model alone cannot distinguish malformed or partial placement.
+  function communityPlacement(task: any, id: string) {
+    try {
+      const placement = checkCommunityIssue(task);
+      if (task.id === id && !task.implicitRules && !task._implicitRules && taskToIssue(task).placement)
+        return placement;
+    } catch {
+      // Avoid disclosing the malformed resource or internal validator diagnostics.
+    }
+    throw d.deny(422, "Invalid Community issue placement", "invalid");
+  }
+
+  async function decisionContext(task: any, id: string, code: string, p: WfPrincipal) {
+    const extensions = task.extension ?? [];
+    if (!Array.isArray(extensions)) throw d.deny(422, "Invalid issue placement", "invalid");
+    const spaces = extensions.filter(e => e?.url === EXT.issueSpace);
+    const community = !spaces.length || extensions.some(e => e?.url === COMMUNITY.responsibleUnit) ||
+      task.meta?.profile?.some((url: string) => url?.split("|")[0] === COMMUNITY.issue);
+    const placement = community ? communityPlacement(task, id) : undefined;
+    let choices: UnitChoice[] | undefined;
+    if (placement) {
+      if (!d.authorizeCommunityDecision || !p.practitioner || p.method === "import" || !isDecision(code))
+        throw d.deny(403, "Community decision unavailable");
+      const allowed = await d.authorizeCommunityDecision(task, code);
+      if (!placement.responsibleUnit) {
+        if (code !== "triage" || !allowed?.length) throw d.deny(403, "Community decision unavailable");
+        choices = allowed;
+      }
+    } else if (spaces.length !== 1 || !taskSpaceId(task)) {
+      throw d.deny(422, "Invalid issue space", "invalid");
+    }
+    const tr = await trackerOfTask(task);
+    const t = pickTransition(tr, code, false);
+    if (placement) {
+      if (!supportedDecision(tr, t, code))
+        throw d.deny(422, "Unsupported Community workflow", "invalid");
+      if ((isException(code) || isCorrection(code)) && !exceptionAvailable(task, code))
+        throw d.deny(409, "Unavailable for this disposition or existing vote", "business-rule");
+      if (isProposal(code)) {
+        const issue = taskToIssue(task);
+        const state = FHIR_FEEDBACK.workflow.states.find(s => s.code === t.to);
+        const reasons = task.statusReason?.coding?.filter((c: any) => c.system === CS_RESOLUTION);
+        if (!scopedAction(code, issue.status) || task.status !== state?.taskStatus || issue.resolved ||
+            task.businessStatus.coding?.filter((c: any) => c.system === CS_STATE).length !== 1 ||
+            (task.statusReason && (reasons?.length !== 1 || !issue.resolution)) ||
+            VOTE_FIELDS.some(key => issue.fields[key]?.length))
+          throw d.deny(409, "Propose a disposition only on an open issue without a vote", "business-rule");
+      }
+      if (code === "apply" || code === "publish" || code === "unapply") {
+        const issue = taskToIssue(task);
+        const reasons = task.statusReason?.coding?.filter((c: any) => c.system === CS_RESOLUTION);
+        const states = task.businessStatus?.coding?.filter((c: any) => c.system === CS_STATE);
+        if (!scopedAction(code, issue.status) || states?.length !== 1 || reasons?.length !== 1 ||
+            !changeDisposition(issue.resolution) ||
+            (code === "apply" ? task.status !== "in-progress" || issue.resolved :
+              issue.status !== "applied" || task.status !== "completed" || !issue.resolved) ||
+            (code === "publish" && !issue.fields.appliedforversion?.some(v => v.trim())))
+          throw d.deny(409, "This action requires a recorded change decision in the appropriate state", "business-rule");
+      }
+    }
+    return { tr, t, placement, choices };
+  }
+
+  // Patch only the state and fields authorized for this transition onto the
+  // full Task. Keep unrelated extensions, notes and reference metadata intact.
+  function decisionTask(task: any, before: Issue, after: Issue, tr: Tracker, t: Transition) {
+    const { approved, fields, resolution } = decisionTargets(t);
+    const reopening = t.code === "reopen";
+    const correction = isCorrection(t.code);
+    const setReason = resolution || t.code === "withdraw";
+    if ((correction || isException(t.code)) && !compatibleOutcome(t.code, after.resolution))
+      throw d.deny(422, "This disposition requires a different workflow action", "invalid");
+    if (correction && before.resolution === after.resolution)
+      throw d.deny(422, "Choose a different disposition for this correction", "invalid");
+    const state = FHIR_FEEDBACK.workflow.states.find(s => s.code === after.status);
+    const closed = state?.category === "done";
+    if (resolution) {
+      const choices = approved.item?.find(item => item.linkId === "resolution")?.answerOption;
+      if (!after.resolution || !choices?.some(option => option.valueCoding?.code === after.resolution))
+        throw d.deny(422, "Invalid Community disposition", "invalid");
+    }
+    const changed = new Set([...fields].filter(key =>
+      JSON.stringify(before.fields[key]) !== JSON.stringify(after.fields[key])));
+    if (t.code === "apply" && (!after.fields.appliedforversion?.length || after.fields.appliedforversion.some(v => !v.trim())))
+      throw d.deny(422, "Specify the version that contains the change", "invalid");
+    if (t.code === "publish" && changed.has("appliedforversion"))
+      throw d.deny(422, "Publishing must retain every applied version unchanged", "invalid");
+    for (const key of t.clears ?? []) if (key !== "resolution") changed.add(key);
+    const values = Object.fromEntries(Object.entries(after.fields).filter(([key]) => changed.has(key)));
+    // Prior suggestions and votes stay attached to their historical version.
+    // A correction cannot present that vote as support for a new disposition.
+    if ((t.code === "resolve-no-change" && before.resolution) || isException(t.code) || correction) {
+      for (const key of ["changecategory", "changeimpact"]) changed.add(key);
+      if (t.code !== "published-resolution") changed.add("appliedforversion");
+      if (t.code !== "defer" && t.code !== "resolve-no-change") changed.add("resolutiondescription");
+      if (correction) for (const key of VOTE_FIELDS) changed.add(key);
+    }
+    const links = t.code === "duplicate" ? after.links.filter(l => l.type === "duplicates") : [];
+    const decision = issueToTask({ ...after, fields: values, raw: undefined, links, labels: [] }, tr);
+    const expected = closed && after.resolution
+      ? FHIR_FEEDBACK.workflow.resolutions.find(r => r.code === after.resolution)
+      : state;
+    if (after.done !== closed || !expected || decision.status !== expected.taskStatus ||
+        (setReason && !decision.statusReason) || (closed && !after.resolved) ||
+        (correction && (task.status !== decision.status || after.status !== before.status)) ||
+        (reopening && (after.resolution || after.resolved || Object.keys(values).length)))
+      throw d.deny(422, "Invalid Community outcome", "invalid");
+    const replaced = (e: any) => e.url === EXT.modifiedBy ||
+      (e.url === EXT.link && (t.code === "duplicate" || (reopening && before.status === "duplicate")) &&
+        e.extension?.some((part: any) => part.url === "type" && part.valueCode === "duplicates")) ||
+      (e.url === EXT.issueField && changed.has(e.extension.find((part: any) => part.url === "key").valueCode));
+    const next = {
+      ...task,
+      status: decision.status,
+      ...(closed && !before.done && { executionPeriod: { ...task.executionPeriod, end: after.resolved } }),
+      businessStatus: isProposal(t.code) || correction ? task.businessStatus : decision.businessStatus,
+      ...(setReason && { statusReason: decision.statusReason }),
+      lastModified: decision.lastModified,
+      extension: [...task.extension.filter((e: any) => !replaced(e)), ...decision.extension.filter(replaced)],
+    };
+    if (reopening) delete next.statusReason;
+    if ((reopening || t.code === "unapply") && task.executionPeriod) {
+      const { end, _end, ...remaining } = task.executionPeriod;
+      if (Object.keys(remaining).length) next.executionPeriod = remaining;
+      else delete next.executionPeriod;
+    }
+    return next;
+  }
+
   /** The response as sent, checked against the transition's current form (409 if it was filled on another version). */
   function responseFor(body: any, q: Questionnaire): QuestionnaireResponse {
     const qr = arg(body, "questionnaireResponse");
     if (qr?.resourceType !== "QuestionnaireResponse") throw d.deny(400, "Send the transition's answers as questionnaireResponse (a QuestionnaireResponse)", "invalid");
     const [url, version] = String(qr.questionnaire ?? "").split("|");
+    if (d.communityCreate && url !== q.url && url.endsWith("/community-create"))
+      throw d.deny(409, "The filing destination changed. Check for a saved issue before reopening the tracker form.", "conflict");
     if (url !== q.url) throw d.deny(422, `The response answers ${qr.questionnaire ?? "no form"}, not this transition's form ${canonicalOf(q)}`, "invalid");
     if (version && version !== q.version) throw d.deny(409, `The form “${q.title ?? q.url}” changed since it was loaded: version ${q.version} is current, the response is to version ${version}; reload it and fill it again`, "conflict");
     return qr;
   }
 
+  const issueLinkItems = (q: Questionnaire) => new Set(definitionItems(q).filter(({ target }) =>
+    target.kind === "core" && target.path === "Task.extension:issueLink").map(({ item }) => item.linkId));
+
   /** Links typed as keys (FHIR-123) become references before extraction. */
   async function resolveRefs(q: Questionnaire, qr: QuestionnaireResponse) {
-    const linkItems = new Set(definitionItems(q).filter(({ target }) => target.kind === "core" && target.path === "Task.extension:issueLink").map(({ item }) => item.linkId));
+    const linkItems = issueLinkItems(q);
     const visit = async (items: any[] | undefined) => {
       for (const it of items || []) {
         if (linkItems.has(it.linkId)) for (const a of it.answer || []) {
           const key = a.valueReference?.reference ? undefined : (a.valueReference?.display ?? a.valueString ?? "").trim().toUpperCase();
           if (!key) continue;
-          const t = (await d.read(`Task?identifier=${encodeURIComponent(`${SYS_ISSUE_KEY}|${key}`)}&_elements=id`))?.entry?.[0]?.resource;
+          if (d.communityCreate && !/^[A-Z][A-Z0-9]*-\d+$/.test(key))
+            throw d.deny(422, "Expected a local issue key", "invalid");
+          const matches = (await d.read(`Task?identifier=${encodeURIComponent(`${SYS_ISSUE_KEY}|${key}`)}&_elements=id`))?.entry;
+          if (d.communityCreate && matches?.length !== 1) throw d.deny(422, "Unknown or ambiguous issue key", "invalid");
+          const t = matches?.[0]?.resource;
           if (!t) throw d.deny(422, `No issue ${key}`, "invalid", `QuestionnaireResponse.item.where(linkId = '${it.linkId}')`);
           delete a.valueString;
           a.valueReference = { reference: `Task/${t.id}`, display: key };
@@ -156,6 +386,7 @@ export function workflowServer(d: WfDeps) {
   // ---------- $transition ----------
   async function transition(taskId: string, body: any, p: WfPrincipal, ifMatch?: string,
     preview?: (writes: any[], summary: string) => Promise<Response>): Promise<Response> {
+    if (d.communityCreate) throw d.deny(403, "Creation cannot update an existing issue");
     const who = p.practitioner;
     if (!who) throw d.deny(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before making a transition", "login");
     const task = await d.read(`Task/${taskId}`);
@@ -165,30 +396,80 @@ export function workflowServer(d: WfDeps) {
       const i = taskToIssue(task);
       throw d.deny(409, `${i.key} has changed: version ${task.meta.versionId} is current (status ${i.status}), not ${v}; reload it`, "conflict");
     }
-    const tr = await trackerOfTask(task);
-    const t = pickTransition(tr, arg(body, "transition"), false);
+    const { tr, t, placement, choices } = await decisionContext(task, taskId, arg(body, "transition"), p);
     const issue = taskToIssue(task);
     if (!appliesToType(t, issue.type)) throw d.deny(409, `${t.name} is not available for ${issue.type}`, "business-rule");
     if (!allowedFrom(t, issue.status)) {
       const here = tr.transitions.filter((o) => o.from.length && allowedFrom(o, issue.status,issue.type)).map((o) => o.name);
       throw d.deny(409, `${t.name} is not available from ${stateOf(tr, issue.status)?.name ?? issue.status} (it starts from ${t.from.map((s) => stateOf(tr, s)?.name ?? s).join(", ")}); from here: ${here.join(", ") || "no transitions"}`, "business-rule");
     }
-    const space = await d.readCached(`Group/${taskSpaceId(task)}`);
-    // The importer replays what already happened elsewhere, under that system's permissions.
-    const responsible = space && groupToSpace(space);
-    if (p.method !== "import" && responsible && chairAction(tr.key, issue.status, t))
-      responsible.authority = await authorityFor(responsible.id, d.read);
-    const no = p.method === "import" ? undefined : restriction(t, responsible, who, tr.key, issue);
-    if (no) throw d.deny(403, no);
+    const space = placement ? undefined : await d.readCached(`Group/${issue.space}`);
+    if (!placement && p.method !== "import") {
+      const responsible = space && groupToSpace(space);
+      if (responsible && chairAction(tr.key, issue.status, t))
+        responsible.authority = await authorityFor(responsible.id, d.read);
+      const no = restriction(t, responsible, who, tr.key, issue);
+      if (no) throw d.deny(403, no);
+    }
     const recordId = importerRecordId(body, p);
-    const q = await formOf(t);
+    const q = await actionForm(t, tr, !!placement, choices);
     const qr = responseFor(body, q);
-    await resolveRefs(q, qr);
+    if (placement) {
+      try {
+        validateResource(qr);
+      } catch {
+        throw d.deny(422, "Invalid action response", "invalid");
+      }
+      if (qr.questionnaire !== canonicalOf(q) || qr.status !== "completed" ||
+          qr.subject?.reference !== `Task/${taskId}` || (qr.subject.type && qr.subject.type !== "Task") ||
+          qr.implicitRules || qr._implicitRules || qr.modifierExtension)
+        throw d.deny(422, "Complete the current action form for this Task", "invalid");
+    }
+    let assignment: UnitChoice | undefined;
+    if (choices) {
+      const groups = qr.item?.filter(i => i.linkId === "responsible-unit");
+      const answers = groups?.[0]?.answer;
+      const ref = answers?.[0]?.valueReference;
+      assignment = choices.find(c => c.reference === ref?.reference);
+      if (groups?.length !== 1 || answers?.length !== 1 || !assignment || !ref || Object.keys(ref).length !== 1)
+        throw d.deny(422, "Choose one eligible responsible group", "invalid");
+    }
+    if (placement && t.code === "duplicate") {
+      const targets = qr.item?.filter(i => i.linkId === "duplicateof");
+      const answers = targets?.[0]?.answer;
+      const ref = answers?.[0]?.valueReference;
+      if (targets?.length !== 1 || answers?.length !== 1 || !ref?.reference || Object.keys(ref).length !== 1)
+        throw d.deny(422, "Supply one local public Task reference", "invalid");
+    } else await resolveRefs(q, qr);
     const ctx = await launchContext(task, who, space);
     const now = p.time ?? new Date().toISOString();
     const r = applyTransition({ tracker: tr, transition: t, q, qr, issue, ctx, who, now, waiveRequired: p.method === "import" });
     if (r.errors.length) return json(outcomeOf(r.errors), r.status);
-    const next = issueToTask({ ...r.issue, raw: task }, tr);
+    if (placement && (isCorrection(t.code) || (isException(t.code) && t.code !== "withdraw"))) {
+      const choice = r.state.answers.resolution?.[0]?.valueCoding;
+      const expected = FHIR_FEEDBACK.workflow.resolutions.find(o => o.code === r.issue.resolution);
+      if (!expected || choice?.code !== expected.code || (choice.display && choice.display !== expected.name))
+        throw d.deny(422, "Use the exact disposition from this action form", "invalid");
+    }
+    if (placement && (t.code === "withdraw" || isCorrection(t.code)) &&
+        !r.state.answers.note?.[0]?.valueString?.trim())
+      throw d.deny(422, "Provide the reason for this action", "invalid");
+    if (placement && (t.code === "duplicate" || t.code === "duplicate-resolution")) {
+      const links = r.issue.links.filter(l => l.type === "duplicates");
+      if (links.length !== 1 || !await publicDuplicate(issue, "Task/" + links[0].target, d.readPublicDuplicate))
+        throw d.deny(422, "Choose a different public issue that is not itself a duplicate", "invalid");
+    }
+    const next = placement ? decisionTask(task, issue, r.issue, tr, t) : issueToTask({ ...r.issue, raw: task }, tr);
+    if (placement) {
+      if (assignment) {
+        next.extension.push({ url: COMMUNITY.responsibleUnit, valueReference: { reference: assignment.reference } });
+        r.changes.push({ label: "Responsible group", from: "", to: assignment.display });
+      }
+      const after = communityPlacement(next, taskId);
+      if (after.tracker !== placement.tracker || after.responsibleUnit !== (assignment?.reference ?? placement.responsibleUnit) ||
+          after.assignee !== placement.assignee || taskToIssue(next).key !== issue.key)
+        throw d.deny(422, "A decision cannot change issue identity or assignment", "invalid");
+    }
     const qrUrl = recordId ? `QuestionnaireResponse/${recordId}` : `urn:uuid:${crypto.randomUUID()}`;
     const name = await d.practitionerName(who);
     const summary = transitionSummary(tr, t, r, name);
@@ -209,7 +490,103 @@ export function workflowServer(d: WfDeps) {
   }
 
   // ---------- $create ----------
+  // Only a caller that has already authorized the joined tracker can opt in.
+  // In particular, no request parameter turns legacy creation into this mode.
+  function creationTarget(body: any, p: WfPrincipal, submit: boolean) {
+    const tr = d.communityCreate!.tracker;
+    if (!p.practitioner) throw d.deny(401, "Choose an account before creating an issue", "login");
+    if (p.method === "import") throw d.deny(403, "Community creation does not support import");
+    // The engine has already parsed the Parameters resource into these fields.
+    const allowed = ["tracker", "transition", "issueType", ...(submit ? ["questionnaireResponse"] : [])];
+    const invalid = () => d.deny(422, "Expected only tracker, create transition, issue type and form answers", "invalid");
+    if (!body || Object.keys(body).some(k => !allowed.includes(k))) throw invalid();
+    const tracker = arg(body, "tracker");
+    const id = "Basic/" + tr.id;
+    const matches = typeof tracker === "string"
+      ? tracker === id || tracker.toUpperCase() === tr.key
+      : tracker?.reference === id && (!tracker.type || tracker.type === "Basic");
+    if (!matches) throw invalid();
+    const code = arg(body, "transition") ?? "create";
+    const t = pickTransition(tr, code, true);
+    if (code !== "create" || t.code !== "create" || t.who !== "anyone")
+      throw d.deny(403, "Only unrestricted issue creation is available");
+    if (!standaloneCreate(tr, t))
+      throw d.deny(422, "This transition does not create an open, standalone issue", "invalid");
+    const type = arg(body, "issueType");
+    if (type !== undefined && !tr.types.some(x => x.pickable && x.code === type)) throw invalid();
+    return { tr, t };
+  }
+
+  // A versioned projection of the active create form. Never reuse its canonical
+  // for a different set of required answers, or mutate the source Questionnaire.
+  async function creationForm(t: Transition, tr: Tracker) {
+    const q = await formOf(t);
+    return d.communityCreate ? withoutRouting(q, t, tr, "create") : q;
+  }
+  // Never accept legacy routing fields. For first assignment actionForm
+  // adds a reference constrained by both protected policies.
+  function withoutRouting(q: Questionnaire, t: Transition, tr: Tracker, action: "create" | "triage"): Questionnaire {
+    const [url, version] = t.form.split("|");
+    if (!q.version?.trim() || q.version.includes("|") || (version && version !== q.version) ||
+        q.url !== url || q.implicitRules || q._implicitRules || q.modifierExtension ||
+        q.useContext?.some(c => c.valueReference?.reference?.startsWith("Group/")) ||
+        !q.extension?.some(e => e.url === EXT_FORM.workflow && e.valueReference?.reference === "Basic/" + tr.workflow))
+      throw d.deny(422, "This workflow needs a versioned form", "invalid");
+    const routing = (key: string) => ["workgroup", "responsibleunit"].includes(fieldKey(key));
+    const questions = (items: QItem[]): QItem[] => items.flatMap(item => {
+      const target = targetOf(item.definition);
+      if (routing(item.linkId) || (target?.kind === "field" && routing(target.key)) ||
+          (target?.kind === "core" && target.path === "Task.owner")) return [];
+      return [{ ...item, ...(item.item && { item: questions(item.item) }) }];
+    });
+    const { id, meta, text, ...source } = q;
+    return {
+      ...source, url: communityFormUrl(t.form, tr.id, action), item: questions(q.item ?? []),
+      extension: q.extension.filter(e => !(e.url === SDC.launchContext &&
+        e.extension?.some((p: any) => p.url === "name" && p.valueCoding?.code === "space"))),
+    };
+  }
+
+  function checkCreateResponse(q: Questionnaire, qr: QuestionnaireResponse, who: string) {
+    const invalid = () => d.deny(422, "Complete the current create form without a source or subject", "invalid");
+    try { validateResource(qr); } catch { throw invalid(); }
+    const hasExtensions = (obj: any): boolean => obj != null && typeof obj === "object" &&
+      ("extension" in obj || "modifierExtension" in obj || Object.values(obj).some(hasExtensions));
+    const author: { reference?: string; type?: string } | undefined = qr.author;
+    if (qr.status !== "completed" || qr.questionnaire !== canonicalOf(q) || hasExtensions(qr) ||
+        Object.keys(qr).some(k => !["resourceType", "questionnaire", "status", "author", "authored", "item"].includes(k)) ||
+        (author && (author.reference !== "Practitioner/" + who || (author.type && author.type !== "Practitioner"))))
+      throw invalid();
+  }
+
+  // Check the answers that will actually be recorded, including calculated
+  // items. An issue link cannot reference a person, a Group or a hidden Task.
+  async function checkCreateReferences(q: Questionnaire, qr: QuestionnaireResponse) {
+    const links = issueLinkItems(q);
+    const invalid = () => d.deny(422, "Invalid or unavailable issue reference", "invalid");
+    const visit = async (items: QRItem[] = []) => {
+      for (const item of items) {
+        for (const answer of item.answer ?? []) {
+          const ref = answer.valueReference;
+          if (ref) {
+            if (!links.has(item.linkId) || !/^Task\/[A-Za-z0-9.-]{1,64}$/.test(ref.reference) ||
+                (ref.type && ref.type !== "Task") || ref.identifier) throw invalid();
+            const task = await d.read(ref.reference);
+            if (task?.resourceType !== "Task" || "Task/" + task.id !== ref.reference || !taskTrackerId(task)) throw invalid();
+          }
+          if (answer.item) await visit(answer.item);
+        }
+        if (item.item) await visit(item.item);
+      }
+    };
+    await visit(qr.item);
+  }
+
   async function create(body: any, p: WfPrincipal): Promise<Response> {
+    if (d.communityCreate) {
+      const writes = await prepareCreate(body, p);
+      return writes instanceof Response ? writes : d.send(writes, p, true);
+    }
     if (["reviewRound", "reviewScope", "reviewGroup", "reviewQuestion"].some(k => param(body,k) || body?.[k] !== undefined))
       return createReviews(body,p);
     const receipt = createReceipt(d, p, name => arg(body, name));
@@ -269,15 +646,16 @@ export function workflowServer(d: WfDeps) {
   async function prepareCreate(body: any, p: WfPrincipal, review?:{tr:Tracker;space:any;q:Questionnaire}, receipt?:ReturnType<typeof createReceipt>) {
     const who = p.practitioner;
     if (!who) throw d.deny(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before creating an issue", "login");
+    const community = d.communityCreate && creationTarget(body, p, true);
     // The importer may give the key and id a mirrored issue has elsewhere; nobody else.
     if ((arg(body, "key") || arg(body, "id")) && p.method !== "import") throw d.deny(403, "Only the importer gives a new issue its key or id; everyone else gets the next key of the tracker");
-    const tr = review?.tr ?? await trackerByArg(arg(body, "tracker"));
-    const space = review?.space ?? await spaceByArg(arg(body, "space") ?? (await d.readCached(`Group?tracker=Basic/${tr.id}&_count=1`))?.entry?.[0]?.resource?.id);
-    const canonical = arg(body,"questionnaireResponse")?.questionnaire?.split("|")[0];
+    const tr = community?.tr ?? review?.tr ?? await trackerByArg(arg(body, "tracker"));
+    const space = community ? undefined : review?.space ?? await spaceByArg(arg(body, "space") ?? (await d.readCached(`Group?tracker=Basic/${tr.id}&_count=1`))?.entry?.[0]?.resource?.id);
+    const canonical = String(arg(body,"questionnaireResponse")?.questionnaire ?? "").split("|")[0];
     const candidates = createTransitions(tr,arg(body,"issueType")).filter(x=>x.form.split("|")[0]===canonical);
-    const t = pickTransition(tr, arg(body, "transition") ?? (candidates.length===1 ? candidates[0].code : undefined), true);
+    const t = community?.t ?? pickTransition(tr, arg(body, "transition") ?? (candidates.length===1 ? candidates[0].code : undefined), true);
     if (!appliesToType(t,arg(body,"issueType"))) throw d.deny(422, "Issue type does not match this Create transition", "invalid");
-    const no = p.method === "import" ? undefined : restriction(t, groupToSpace(space), who, tr.key);
+    const no = community || p.method === "import" ? undefined : restriction(t, groupToSpace(space), who, tr.key);
     if (no) throw d.deny(403, no);
     // The importer may give the key and id a mirrored issue has elsewhere.
     const key: string | undefined = arg(body, "key"), id: string | undefined = arg(body, "id");
@@ -287,15 +665,17 @@ export function workflowServer(d: WfDeps) {
     if (draftTask && draftTask.resourceType !== "Task") throw d.deny(400, "issue (the parts of the new issue its form does not fill) is a Task", "invalid");
     if (!review && hasReviewData(draftTask)) throw d.deny(422, "Use a review request to set the roster and submitted scope", "invalid");
     const draft = draftTask ? taskToIssue({ ...draftTask, identifier: [] }) : undefined;
-    const q = review?.q ?? await formOf(t);
+    const q = review?.q ?? await creationForm(t, tr);
     const qr = responseFor(body, q);
+    if (community) checkCreateResponse(q, qr, who);
     await resolveRefs(q, qr);
     const now = p.time ?? new Date().toISOString();
     const base: Partial<Issue> = {
       ...(draft ? { parent: draft.parent, links: draft.links, labels: draft.labels, assignee: draft.assignee, due: draft.due, points: draft.points, raw: draftTask, source: taskToIssue(draftTask).source, ...(draftTask.code ? { type: draft.type } : {}), ...(draftTask.priority ? { priority: draft.priority } : {}) } : {}),
-      space: space.id, created: now, updated: now, reporter: who,
+      ...(community ? { space: "", placement: {} } : { space: space.id }), created: now, updated: now, reporter: who,
     };
     const draftAsTask = issueToTask({ id: "", key: "", tracker: tr.id, summary: "", description: "", type: t.issueTypes?.[0] ?? tr.types[0]?.code ?? "", status: t.to, done: false, priority: "urgent", labels: [], fields: {}, links: [], ...base } as Issue, tr);
+    if (community) draftAsTask.meta = { profile: [COMMUNITY.issue] };
     const ctx = await launchContext(draftAsTask, who, space);
     const r = applyTransition({ tracker: tr, transition: t, q, qr, draft: base, ctx, who, now, waiveRequired: p.method === "import" });
     // A type no form offers (a form request, made by the app) comes from the draft.
@@ -303,11 +683,18 @@ export function workflowServer(d: WfDeps) {
     if (r.errors.length) return json(outcomeOf(r.errors), r.status);
     if (!appliesToType(t,r.issue.type) || (arg(body,"issueType") && arg(body,"issueType")!==r.issue.type))
       throw d.deny(422,"Issue type does not match the selected form","invalid");
+    if (community && (!r.issue.summary.trim() || !tr.types.some(x => x.code === r.issue.type && x.pickable)))
+      throw d.deny(422, "A new issue needs a summary and a selectable type", "invalid");
     const task = issueToTask({ ...r.issue, id: "", key: key ?? "", raw: draftTask }, tr);
+    if (community) {
+      task.meta = { profile: [COMMUNITY.issue] };
+      delete task.identifier; // The engine allocates the key in the commit.
+    }
     delete task.id;
     const taskUrl = `urn:uuid:${crypto.randomUUID()}`, qrUrl = recordId ? `QuestionnaireResponse/${recordId}` : `urn:uuid:${crypto.randomUUID()}`;
     const name = await d.practitionerName(who);
     const rec = record(q, r.state, ctx, t, tr, undefined, id ? `Task/${id}` : taskUrl, who, now, recordId);
+    if (community) await checkCreateReferences(q, rec);
     if (receipt) rec.identifier = receipt.identifier;
     return [
       id ? { method: "PUT", type: "Task", id, resource: { ...task, id }, transition: activity(t, transitionSummary(tr, t, r, name), qrUrl, p.time), creating: true, importKey: key }
@@ -331,20 +718,34 @@ export function workflowServer(d: WfDeps) {
   // ---------- $populate ----------
   /** The transition's form and its pre-filled response (SDC $populate), for an issue or a new one. */
   async function populate(taskId: string | undefined, body: any, p: WfPrincipal): Promise<Response> {
-    let task: any, tr: Tracker, space: any;
-    if (taskId) {
+    let task: any, tr: Tracker, space: any, t: Transition;
+    let community = false;
+    let choices: UnitChoice[] | undefined;
+    const selected = d.communityCreate ? undefined : arg(body, "transition");
+    if (d.communityCreate) {
+      if (taskId) throw d.deny(403, "Creation cannot populate an existing issue");
+      ({ tr, t } = creationTarget(body, p, false));
+      task = {
+        resourceType: "Task", status: "draft", intent: "order", meta: { profile: [COMMUNITY.issue] },
+        extension: [{ url: EXT.issueTracker, valueReference: { reference: "Basic/" + tr.id } }],
+      };
+    } else if (taskId) {
       task = await d.read(`Task/${taskId}`);
       if (!task) throw d.deny(404, `Task/${taskId} does not exist`, "not-found");
-      tr = await trackerOfTask(task);
-      space = await d.readCached(`Group/${taskSpaceId(task)}`);
+      const context = await decisionContext(task, taskId, selected, p);
+      tr = context.tr;
+      t = context.t;
+      community = !!context.placement;
+      choices = context.choices;
+      if (!community) space = await d.readCached(`Group/${taskSpaceId(task)}`);
     } else {
       tr = await trackerByArg(arg(body, "tracker"));
       space = await spaceByArg(arg(body, "space"));
       task = { resourceType: "Task", status: "draft", intent: "order" };
+      const type = arg(body, "issueType");
+      t = pickTransition(tr, selected ?? (type ? createTransitions(tr,type)[0]?.code : undefined), true);
     }
     const issueType = taskId ? taskToIssue(task).type : arg(body,"issueType");
-    const selected = arg(body, "transition") ?? (!taskId && issueType ? createTransitions(tr,issueType)[0]?.code : undefined);
-    const t = pickTransition(tr, selected, !taskId);
     if (!appliesToType(t,issueType) || (taskId && !allowedFrom(t,taskToIssue(task).status)))
       throw d.deny(409, `${t.name} is not available for ${issueType} in this state`, "business-rule");
     if (!taskId && issueType) {
@@ -352,14 +753,23 @@ export function workflowServer(d: WfDeps) {
       task.code={coding:[{system:CS_ISSUE_TYPE,code:issueType}]};
     }
     const prior = async () => {
-      if(!taskId||t.code==="tsc-vote")return [];
+      if(!taskId||t.code==="tsc-vote"||(community && (t.code === "withdraw" || isCorrection(t.code))))return [];
       const history=await d.read("QuestionnaireResponse?subject=Task/"+taskId+"&_sort=-authored&_count=20");
       const previous=previousNote((history?.entry||[]).map((e:any)=>e.resource),tr.workflow,t.code);
       return previous?[{name:"previousResponse",resource:previous}]:[];
     };
     if(String(arg(body,"previousOnly"))==="true")return json({resourceType:"Parameters",parameter:await prior()},200);
-    const [q,ctx,context]=await Promise.all([formOf(t),launchContext(task,p.practitioner,space),prior()]);
+    const [q,ctx,context]=await Promise.all([d.communityCreate ? creationForm(t, tr) : actionForm(t, tr, community, choices),launchContext(task,p.practitioner,space),prior()]);
     const state = populateState(q, ctx);
+    if (community && t.code === "defer" && taskToIssue(task).resolution !== "considered-for-future-use")
+      delete state.answers.resolutiondescription;
+    // A proposal's rationale belongs to its disposition. The opposite
+    // resolution form must not suggest it as the group's explanation.
+    if (community && task.statusReason && (t.code === "resolve-change" || t.code === "resolve-no-change") &&
+        !state.answers.resolution?.length) {
+      delete state.answers.resolutiondescription;
+      delete state.answers["resolutiondescription-required"];
+    }
     const qr: QuestionnaireResponse = { resourceType: "QuestionnaireResponse", questionnaire: canonicalOf(q), status: "in-progress", ...(taskId ? { subject: { reference: `Task/${taskId}` } } : {}), item: buildItems(q, state) };
     // On a named poll only this participant's previous answers belong in the editor.
     if (taskId && p.practitioner && tr.workflowKey==="fmg" && t.code==="tsc-vote") {

@@ -1,6 +1,10 @@
 import { CAT_EXT_GROUP, importSourceOf } from "../connectathon/model";
 import { EXT } from "../model";
 
+// The Confluence key keeps its original spelling in source URLs. Stoke
+// stores a separate normalized space identifier.
+export const importedSpaceKey = (key: string) => key.toUpperCase().replace(/[^A-Z0-9-]/g, "");
+
 // Compare structured content, including names and Questionnaire item text.
 // HAPI can regenerate narrative and assigns resource metadata on every write.
 export function canonicalContent(value: any): any {

@@ -1,3 +1,5 @@
+import { owners, ownerTables } from "./responsibility";
+import { ballotCalendar, queueAge } from "./stories";
 import { activityCalendar } from "./calendar";
 export const schema = "https://vega.github.io/schema/vega-lite/v6.json";
 const root = { $schema: schema, data: { name: "stoke" } };
@@ -9,13 +11,13 @@ const xMonth = {
   title: null,
   axis: { format: "%b %y", tickCount: 6 },
 };
-export function presets(name: string, snapshot?: string) {
+export function presets(name: string, snapshot?: string, community = true) {
   const items: { title: string; help: string; sql: string; spec: any }[] = [];
-  if (name === "activity" && snapshot) items.push(activityCalendar(snapshot));
+  if (name === "activity" && snapshot) items.push(activityCalendar(snapshot, community));
   if (name === "page_editing") {
     items.push({
       title: "Editing calendar",
-      help: "Compare up to 14 leading spaces over 30 months. Select a space to see its publications below. Gaps in recovered history can lower counts.",
+      help: "Select a space to see its publications over 30 months. Missing history can lower counts.",
       sql: `WITH counts AS (
  SELECT space,month,CAST(sum(publications) AS DOUBLE) AS edits
  FROM page_editing WHERE space IS NOT NULL AND month IS NOT NULL
@@ -86,8 +88,7 @@ ORDER BY dates.month,groups.space`,
       title: "Proposals in the FHIR queue",
       help: "Each point is a responsible work group with at least ten open issues. Brush a range to see the largest proposal queues below. Waiting for input is open but excluded from proposals.",
       sql: `WITH groups AS (
- SELECT issue_id, min(field_value) AS team FROM issue_fields
- WHERE field_key='workgroup' GROUP BY issue_id
+${owners(community)}
 ), queues AS (
  SELECT team, count(*) AS pending,
  count(*) FILTER (WHERE state <> 'waiting-for-input' AND resolution IS NOT NULL) AS proposals
@@ -215,14 +216,16 @@ GROUP BY year ORDER BY year`,
       },
     });
   }
+  if (name === "ballot_links") items.push(ballotCalendar());
+  if (name === "issues" && snapshot) items.push(queueAge(snapshot, community));
   return items;
 }
 import { reports } from "./reports";
-const builtins = ["page_editing", "issues", "vote_activity"].map((name) => ({
-  ...presets(name)[0],
+const builtins = (community: boolean) => ["page_editing", "issues", "vote_activity"].map((name) => ({
+  ...presets(name, undefined, community)[0],
   name,
   path: "/analytics?" + (name === "issues" ? "view" : "report") + "=" + name + "#chart=1",
-  inputs: name === "issues" ? ["issues", "issue_fields", "trackers"] : [name],
+  inputs: name === "issues" ? [...ownerTables(community), "trackers"] : [name],
 }));
 export function reportSpec(name: string) {
   if (name !== "time_to_resolution") return {};
@@ -249,14 +252,16 @@ export function reportSpec(name: string) {
   };
 }
 const resolution = reports.find((r) => r.name === "time_to_resolution")!;
-export const chartExamples = (snapshot: string) => [
+export const chartExamples = (snapshot: string, community = true) => [
   {
-    ...activityCalendar(snapshot),
-    path: "/analytics?view=activity#chart=1",
+    ...activityCalendar(snapshot, community),
+    path: "/analytics?report=activity#chart=1",
     name: "activity",
-    inputs: ["activity", "issues", "issue_fields", "pages", "spaces"],
+    inputs: ["activity", ...ownerTables(community), "pages"],
   },
-  ...builtins,
+  { ...ballotCalendar(), path: "/analytics?view=ballot_links#chart=1", name:"ballot_links",inputs:["ballot_links"] },
+  { ...queueAge(snapshot, community), path: "/analytics?view=issues#chart=2", name:"issues",inputs:[...ownerTables(community), "trackers"] },
+  ...builtins(community),
   {
     ...resolution,
     help: "Compare median days to a first decision by year opened. Unresolved issues are excluded, so recent years favor faster decisions.",

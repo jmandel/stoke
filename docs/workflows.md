@@ -77,7 +77,7 @@ const body = {
 
 [HL7/JIRA-Spec-Artifacts](https://github.com/HL7/JIRA-Spec-Artifacts) maintains XML by product family and specification. Its build publishes [the combined option list](https://hl7.github.io/JIRA-Spec-Artifacts/SPECS.json) used by Jira Elements Connect. The FHIR tracker uses the same keys. A specification supplies separate lists of versions, pages and artifacts. These lists do not establish which artifacts were present in any particular release.
 
-Run `bash scripts/workspace.sh feedback-options` to refresh local HAPI from the public feed, or append a path to a saved SPECS.json. For offline seeding set `STOKE_FEEDBACK_OPTIONS` to that path. The form reads `ValueSet/jira-FHIR` and the selected `ValueSet/jira-<specification-key>` expansions. Inactive entries remain available for historical interpretation. Without this optional import the fields accept typed values. Existing issues are never rewritten.
+Run `bun run jira:specifications` in the sibling `fhir-community-search` checkout to save the public feed. From Stoke, run `bash scripts/workspace.sh feedback-options` to import the snapshot into the local demo. This reads `exports.specifications` from `deploy/ingestion.json` under `STOKE_EXPORTS` or the configured exports root. To select an archived SPECS.json, append its path to the command or set `STOKE_FEEDBACK_OPTIONS` to that path. Stoke never downloads the feed. The form reads `ValueSet/jira-FHIR` and the selected `ValueSet/jira-<specification-key>` expansions. Inactive entries remain available for historical interpretation. Without this optional import the fields accept typed values. Existing issues are never rewritten.
 
 Run `node scripts/check-feedback.cjs` and `node scripts/check-create-guide.cjs` on the disposable rehearsal after importing the options there. The latter reads the live guide’s JSON answers and checks a scoped submission, replay and attribution.
 
@@ -88,6 +88,59 @@ Open **History** on the issue to check who recorded a decision and which transit
 Publishing an issue key such as `FHIR-52350` in the prose of a page is enough. **Linked issues** on the page shows current issue states and dispositions alongside the preserved text. FMG submissions appear separately because they preserve the revision submitted for review. Use **Request FMG review** on an IG proposal or choose the published revision when creating an FMG publication request.
 
 ## Who can change FHIR feedback?
+
+### Community issues in the scoped service
+
+Identify a converted issue by its tracker reference, absent `issue-space` and optional `responsible-unit` Organization on a complete Task. A related space or a directory title gives no authority. The tracker controls visibility. The responsible group can change without moving the issue between trackers. The individual assignee remains in `Task.owner`.
+
+Filing creates a Submitted issue. A responsible group is optional. For FHIR feedback, **Triage** can assign the first group and accept the issue for discussion in one save. The form offers only groups allowed by both the routing and triage policies. If a group is already assigned, triage preserves it. Use `reassign-unit` to route an issue without changing workflow state or to transfer responsibility. Each transition below requires a separate protected tracker policy.
+
+In the December 2026 Jira export, 18,949 of 31,742 FHIR changes from Submitted to Triaged also filled a blank Work Group. The corresponding CDA count was 967 of 2,005. These counts use status and Work Group items in the same changelog entry. They describe events, not a requirement on historical issues or other trackers.
+
+By default, a verified current chair or co-chair of that group can perform the action. For a particular action the tracker can instead allow a current chair or co-chair of any eligible group. For example, a tracker could let any eligible chair triage feedback and reserve resolution for the responsible group. Another option lets the current individual assignee answer a request for input. A transfer changes which group is responsible and invalidates earlier previews. The service checks appointments, policy and issue version again at save. See [policy setup](../src/engine/service/README.md#rehearse-decision-policies).
+
+| Transition | Starting state | Effect |
+| --- | --- | --- |
+| `triage` | Submitted | Accept for discussion. For first assignment choose one offered Organization. The individual assignee stays unchanged. |
+| `request-input` | Submitted or Triaged | Record a question and move to Waiting for Input. |
+| `provide-input` | Waiting for Input | Record the answer and return to Triaged. The policy can opt in the current individual assignee. |
+| `back-to-submitted` | Waiting for Input | Return to Submitted without recording an answer. |
+| `propose-submitted` | Submitted | Suggest a disposition without accepting the issue for discussion. |
+| `propose` | Triaged | Suggest or edit a disposition while discussion continues. |
+| `propose-waiting` | Waiting for Input | Suggest a disposition while leaving the question open. |
+| `resolve-change` | Submitted or Triaged | Record a disposition requiring changes. The Task remains in progress. |
+| `resolve-no-change` | Submitted, Triaged or Waiting for Input | Record a disposition and end the execution period. |
+| `defer` | Triaged | Close as Considered for Future Use. Capture the group’s rationale and any vote. |
+| `withdraw` | Submitted, Triaged or Waiting for Input | Record a confirmed withdrawal as Retracted. A reason is required. |
+| `duplicate` | Submitted, Triaged or Waiting for Input | Close as Duplicate and link to the public original. |
+| `duplicate-resolution` | Duplicate | Correct a different cancellation reason to Duplicate while retaining the public original. |
+| `published-resolution` | Published | Correct the disposition within the three change-required outcomes, preserving the applied versions and completion time. |
+| `reopen` | Either resolved state, Deferred or Duplicate | Explain the reason, preserve the previous decision in history, clear current resolution and vote, then return to Triaged. |
+| `apply` | Resolved – Change Required | Record the specification versions containing the change, mark the issue Applied and end the execution period. |
+| `unapply` | Applied | **Back to change required** resumes work and clears the end date. The decision, vote and target versions remain. Confirm the versions again on Apply. |
+| `publish` | Applied | Record release of the applied versions, preserving the vote and original completion date. |
+
+**Propose disposition** and **Edit proposal** save suggestions for review. Stoke keeps the Task open in the same state. A later resolution can start with compatible proposed answers and must record its vote separately. A final no-change decision removes the proposed implementation details from the current version. History retains the original answers.
+
+For feedback Tasks, interpret `Task.statusReason` with `Task.businessStatus`. A reason on a Submitted, Triaged or Waiting for Input issue is a candidate. Find persuasive proposals with `Task?business-status=submitted,triaged,waiting-for-input&resolution=persuasive`. Use `business-status=resolved-change-required,applied,published` with the same disposition to find decided changes. Both a proposal and a change awaiting implementation can have an open Task status.
+
+Apply, Publish and Back to change required record work done elsewhere. They do not change a specification or publish files. The scoped path requires a recorded disposition requiring changes. Direct moves from Triaged or Published to Applied remain available only in the legacy workflow. To check completed releases for the group use `Task?responsible-unit=Organization/<id>&business-status=published&status=completed`.
+
+A replacement disposition needs a new resolution request and separate vote. In **History**, expand the version and **Submitted answers** for each action. To query the reopened queue, use `Task?responsible-unit=Organization/<id>&business-status=triaged&resolution:missing=true`. For API calls and verification see the [scoped service guide](../src/engine/service/README.md).
+
+**Duplicate** requires an independently readable public Community issue. Enter its exact key. Even a second issue in the same restricted tracker can have a narrower audience, for example when an agent has credentials for one issue only. At submission Stoke rejects private targets, self-links and targets already marked as duplicates. Reopening a duplicate removes its current duplicate link and keeps the original link in history.
+
+**Correct disposition** records a documented correction. Give the reason and evidence. The original rationale and vote stay on their original revision in **History**. The correction carries no vote. Stoke disallows changing the terminal state through a correction. Duplicate correction is available only for imported cancellation mismatches with one existing link to a public original. Record a withdrawal only after confirming the submitter’s request. The scoped service requires explicit chair policy for that action too.
+
+All 19 named feedback transitions have scoped implementations, including creation. The state and outcome limits above deliberately narrow several paths that are available for replaying exports. Each action still requires provisioning. The separate [Edit action](#edit-community-issue-details) covers text, labels, priority and individual assignment. Existing space-based rules below apply only to issues that still carry `issue-space`.
+
+#### Edit Community issue details
+
+Open **Edit** on a current issue to change the summary, description, priority, labels or individual assignee. The server offers the form to a named editor or an eligible current chair under a protected `edit-issue` policy. A policy can explicitly allow any eligible chair to edit an issue before a responsible group is assigned. A chair of the assigned group needs a current appointment. Changing the assignee has no effect on group responsibility.
+
+Agents use `GET Task/{id}/$populate?transition=edit-issue`, then the usual `$validate-transition` and `$transition` operations. Send only changed answers, the Task ETag and a fresh idempotency key for each save. To clear a field, use the corresponding boolean question. Clearing a description is unavailable when the first note has additional metadata or another note would take its place. A save records the changes and actor in QuestionnaireResponse and Provenance while keeping the workflow state, visibility and issue key. Reuse the exact request and key if the acknowledgement is lost.
+
+### Space-based issues
 
 The FHIR tracker checks the responsible space on the stored Task. The space comes from the `issue-space` reference, even if the Work Group field or a page mentioning the issue says something else.
 

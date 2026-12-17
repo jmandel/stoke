@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "withheldPageRoots": ["990099"],
+  "withheldIssues": ["FHIR-9999998"],
+  "approvedRoleComments": [
+    { "issue": "FHIR-9999999", "comment": "999998", "role": "Submitters" }
+  ]
+}

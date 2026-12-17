@@ -9,6 +9,8 @@ import { targetOf } from "../../src/workflow/engine";
 import { Plus, X } from "lucide-react";
 import {
   answerText,
+  answersByLinkId,
+  questions,
   applyCalculated,
   buildItems,
   canonicalOf,
@@ -36,7 +38,7 @@ import {
   type FillState,
   type QItem,
 } from "../../src/forms/model";
-import { itemExpression, type LaunchContext } from "../../src/forms/sdc";
+import { hasExpressions, itemExpression, type LaunchContext } from "../../src/forms/sdc";
 import { useWorkspace } from "../workspace";
 import { Markdown } from "../Markdown";
 
@@ -95,10 +97,13 @@ export interface FormProps {
   externalType?: boolean;
   feedback?: PrefillValues;
   context?: LaunchContext;
+  recoverable?: boolean;
   review?: (resume: (context: LaunchContext) => void) => React.ReactNode;
+  /** Shared working documents can be saved before required answers are complete. */
+  allowIncomplete?: boolean;
   submitLabel?: string;
   onDraft?: (qr: QuestionnaireResponse) => Promise<void>;
-  onSubmit: (qr: QuestionnaireResponse) => Promise<void>;
+  onSubmit: ((qr: QuestionnaireResponse) => Promise<void>) | undefined;
   onCancel?: () => void;
 }
 
@@ -111,7 +116,38 @@ const ReadyForm = lazy(async () => {
   }
 });
 export function Form(props: FormProps) {
+  if (!hasExpressions(props.questionnaire)) return <LoadedForm {...props}/>;
   return <Suspense fallback={<p role="status">Loading form…</p>}><ReadyForm {...props}/></Suspense>;
+}
+
+// Older versioned Questionnaires and responses retain the original label.
+export function questionLabel(item: { linkId: string; text?: string }) {
+  return item.linkId === "resolutionvote" && item.text === "Resolution Vote (as Jira writes it)"
+    ? "Vote summary" : item.text || item.linkId;
+}
+
+function AnswerCopy({ q, response }: { q: Questionnaire; response: QuestionnaireResponse }) {
+  const [fallback, show] = useState(false);
+  const [copied, confirm] = useState("");
+  const items = answersByLinkId(response);
+  const text = questions(q).flatMap(({ item }) => {
+    const values = items.get(item.linkId)?.map(answerText).filter(Boolean);
+    return values?.length ? [questionLabel(item) + "\n" + values.join(", ")] : [];
+  }).join("\n\n");
+  if (!text) return null;
+  return <div className="iq-answer-copy">
+    <button className="button small" type="button" onClick={async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        confirm(text);
+      } catch {
+        show(true);
+      }
+    }}>Copy answers</button>
+    <small role="status">{copied === text ? "Answers copied" : ""}</small>
+    {fallback && <textarea className="input" readOnly rows={6} aria-label="Answers to copy" value={text}
+      autoFocus onFocus={e => e.currentTarget.select()} />}
+  </div>;
 }
 
 function LoadedForm({
@@ -122,6 +158,8 @@ function LoadedForm({
   feedback,
   context = {},
   review,
+  recoverable,
+  allowIncomplete = false,
   submitLabel = "Submit",
   onSubmit,
   onDraft,
@@ -153,7 +191,7 @@ function LoadedForm({
   const users = useWorkspace((s) => s.users);
   const prefix = useId();
   const env = fillEnv(q, state, context);
-  const errors = checking ? validateState(q, state, env) : [];
+  const errors = checking ? validateState(q, state, env, { partial: allowIncomplete }) : [];
   // A conditional section can disappear above the focused choice or shrink
   // the available scroll range. Preserve the control's screen coordinates.
   const anchor = useRef<{ box: HTMLElement; input: HTMLSelectElement; top: number } | undefined>(undefined);
@@ -212,7 +250,7 @@ function LoadedForm({
                 update({...state,answers});
               }}/>}
             {Array.from({ length: n }, (_, i) => (
-              <div key={i}>{renderQuestions(childItems(item), instancePrefix(key, i))}</div>
+              <div className="iq-group-fields" data-group={linkId} key={i}>{renderQuestions(childItems(item), instancePrefix(key, i))}</div>
             ))}
             {repeats && (
               <div className="iq-actions">
@@ -246,7 +284,7 @@ function LoadedForm({
           else values[index] = b;
           save(values);
         }
-        const attrs = { id: index ? id + "-" + index : id, "aria-label": item.text || linkId, "aria-invalid": !!issue, className: "input" };
+        const attrs = { id: index ? id + "-" + index : id, "aria-label": questionLabel(item), "aria-invalid": !!issue, className: "input" };
         const opt = options.findIndex((o) => a && sameAnswer(a, optionAnswer(o)));
         if (type === "choice" || type === "boolean")
           return (
@@ -287,6 +325,16 @@ function LoadedForm({
               value={v?.display ?? v?.reference ?? ""}
               onChange={(e) => input(e.target.value ? { valueReference: { display: e.target.value.toUpperCase() } } : undefined)}
             />
+          );
+        if (type === "reference" && options.length)
+          return (
+            <select {...attrs} value={v?.reference ?? ""}
+              onChange={e => input(e.target.value ? { valueReference: { reference: e.target.value } } : undefined)}>
+              <option value="">Select…</option>
+              {options.map(o => o.valueReference && (
+                <option key={o.valueReference.reference} value={o.valueReference.reference}>{optionLabel(o)}</option>
+              ))}
+            </select>
           );
         if (type === "reference")
           return (
@@ -329,6 +377,11 @@ function LoadedForm({
               </datalist>
             </>
           );
+        if (type === "time")
+          return <input {...attrs} type="time" value={v} onChange={e=>{
+            const time = e.target.value;
+            input(time ? {valueTime:time.length===5 ? time+":00" : time} : undefined);
+          }}/>;
         if (type === "dateTime" && (!v || (typeof v==="string" && v.includes("T") && Number.isFinite(Date.parse(v))))) {
           const when=new Date(v||0);
           const local=v?new Date(when.getTime()-when.getTimezoneOffset()*60000).toISOString().slice(0,19):"";
@@ -351,10 +404,10 @@ function LoadedForm({
         );
       };
       return (
-        <div className="iq-question" key={key}>
+        <div className="iq-question" data-field={linkId} key={key}>
           <label htmlFor={id}>
-            {item.text || linkId}
-            {item.required && <span> *</span>}
+            {questionLabel(item)}
+            {!allowIncomplete && item.required && <span> *</span>}
           </label>
           {helpOf(item) && <small className="muted">{helpOf(item)}</small>}
           {previousResponse && linkId === "note" && type === "text" && !repeats && !readonly && (
@@ -376,7 +429,7 @@ function LoadedForm({
           )}
           {readonly ? (
             <output>{answers.map(answerText).join(", ") || "—"}</output>
-          ) : repeats && type === "choice" ? (
+          ) : repeats && (type === "choice" || (type === "reference" && options.length > 0)) ? (
             options.map((o, i) => {
               const answer = optionAnswer(o),
                 has = answers.some((a) => sameAnswer(a, answer));
@@ -409,22 +462,27 @@ function LoadedForm({
       );
     });
   }
+  function answers(status: "completed" | "in-progress"): QuestionnaireResponse {
+    const item = buildItems(q, state, env);
+    return {
+      ...response,
+      resourceType: "QuestionnaireResponse",
+      questionnaire: canonicalOf(q) || response?.questionnaire,
+      status,
+      authored: new Date().toISOString(),
+      // Clear any prior answers without serializing an empty FHIR array.
+      item: item.length ? item : undefined,
+    };
+  }
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (busy || review) return;
+    if (busy || review || !onSubmit) return;
     check(true);
-    if (validateState(q, state, env).length) return;
+    if (validateState(q, state, env, { partial: allowIncomplete }).length) return;
     wait(true);
     fail("");
     try {
-      await onSubmit({
-        ...response,
-        resourceType: "QuestionnaireResponse",
-        questionnaire: canonicalOf(q) || response?.questionnaire,
-        status: "completed",
-        authored: new Date().toISOString(),
-        item: buildItems(q, state, env),
-      });
+      await onSubmit(answers(allowIncomplete ? "in-progress" : "completed"));
     } catch (e: any) {
       fail(e.message);
     } finally {
@@ -433,14 +491,16 @@ function LoadedForm({
   }
   return (
     <form className="iq-form" onSubmit={submit}>
-      {q.description && <Markdown text={q.description} />}
+      {q.description && !review && <Markdown text={q.description} />}
       {review?.((next) => {
         setState(applyCalculated(q, state, next));
         check(false);
       })}
+      {review && recoverable && <AnswerCopy q={q} response={answers("in-progress")} />}
       <fieldset disabled={busy || !!review}>{renderQuestions(q.item)}</fieldset>
       {!!errors.length && <p role="alert">Check {errors.map((e) => e.label).join(", ")}</p>}
       {error && <p role="alert">{error}</p>}
+      {error && recoverable && !review && <AnswerCopy q={q} response={answers("in-progress")} />}
       <footer className="iq-actions">
         {onDraft && (
           <button
@@ -451,14 +511,7 @@ function LoadedForm({
               wait(true);
               fail("");
               try {
-                await onDraft({
-                  ...response,
-                  resourceType: "QuestionnaireResponse",
-                  questionnaire: canonicalOf(q) || response?.questionnaire,
-                  status: "in-progress",
-                  authored: new Date().toISOString(),
-                  item: buildItems(q, state, env),
-                });
+                await onDraft(answers("in-progress"));
               } catch (e: any) {
                 fail(e.message);
               } finally {
@@ -474,7 +527,7 @@ function LoadedForm({
             Cancel
           </button>
         )}
-        <button className="button primary" disabled={busy || !!review}>
+        <button className="button primary" disabled={busy || !!review || !onSubmit}>
           {busy ? "Saving…" : submitLabel}
         </button>
       </footer>

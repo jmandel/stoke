@@ -2,6 +2,16 @@
 
 Choose **Agent** on a page, issue or analysis to copy instructions for an external agent. The prompt supplies the current object, the relevant operations and links to the corresponding guide sections. A read-only handoff needs no token. For changes, grant the narrowest useful scope and keep credentials out of shared conversations. See [permissions](security-model.md#what-an-agent-can-change).
 
+## Edit together
+
+On a public page open **Agent → Access → this draft only → Create token & copy**. Share the handoff privately with a trusted agent. It can see unsaved typing that has reached the editor session. Its cursor marks actual changes. Both participants can save. Only the person can publish or discard with this arrangement. Revoke from **Agent access**.
+
+On the scoped native service, GET `Composition/{page-id}/$edit-draft` returns FHIR Parameters including revision, title, Markdown when present, live status and saved base. POST to the same URL with three valueString parameters named `revision`, `find` and `replace`. Use two distinct nonempty strings. Quote enough context to identify one passage. A successful response contains the saved draft Composition. The [example and recovery instructions](../src/agent/draftGuide.ts) feed the editor and pages guide.
+
+Only Markdown passage edits are supported here. Any intervening change requires another read, even in another paragraph. Check for overlap and for an edit that already arrived after a lost response. A live edit can reach other people before the conditional save finishes. Read back the saved draft before claiming success. An offline editor's local changes become visible only when transmitted. Live sessions are held by a single server process.
+
+Check the deployed prompt with `node scripts/check-agent-draft.cjs stoke /p/ehr-wg-agenda-minutes-2026-12-08/513540786` or substitute `woodear`. This issues no token. Exercise actual writes on disposable data with `bash scripts/engine-check.sh --workspace --browser --wiki --mixed`.
+
 ## Where instructions come from
 
 | Information | Source |

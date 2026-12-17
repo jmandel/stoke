@@ -2,9 +2,11 @@
 
 ## Architecture
 
-Use Stoke's `/fhir` endpoint for reads and writes. HAPI R4 stores resources, executes searches and commits transaction Bundles. Bun checks the actor, scope, current version and business rules. It implements workflow operations, publication, live delivery and agent access. Read `/fhir/metadata` for the endpoint's capabilities.
+Use Stoke's `/fhir` endpoint for reads and writes. The native PostgreSQL engine or a configured upstream FHIR server stores R4 resources, executes searches and commits transaction Bundles. Bun checks the actor, scope, current version and business rules. It implements workflow operations, publication, live delivery and agent access. Read `/fhir/metadata` for the endpoint's capabilities.
 
 For a change, read the current version and send its weak ETag in `If-Match` where applicable. On a conflict, read the new version and reconcile the intended change. For a workflow action, load its form and submit the answers through the operation. A generic Task update cannot perform a transition.
+
+See the [agreed community model and proposed FHIR mapping](community-model.md) for the planned identity, unit, assignment and permission changes. The [FHIR and PostgreSQL migration](community-engine-plan.md) identifies the contract changes. The mappings below describe the existing records.
 
 ## Resource mappings
 
@@ -16,7 +18,7 @@ For a change, read the current version and send its weak ETag in `If-Match` wher
 | Workflow and field set | Basic with code `workflow` or `field-set` | Resolve the tracker's definitions to interpret states, permitted actions and custom fields. |
 | Issue | Task | An issue keeps its tracker and key when responsibility moves between spaces. |
 | Transition | Questionnaire and QuestionnaireResponse | The response points to the versioned form and names the Task as subject. The transition record identifies the action and states. |
-| Discussion | Communication | Follow `partOf` to the subject and `sender` to the author. |
+| Discussion | Communication | Follow `partOf` to the subject. `sender` controls editing, sender search and issue involvement. An imported comment can carry a reviewed byline in `https://stoke.exe.xyz/fhir/StructureDefinition/credited-author` as a Practitioner reference. Only the importer sets it. |
 | Saved issue search | Basic with code `filter` | The owner maintains the query. Running it retrieves current results. |
 | Published page or template | Composition | The subject is the space. The parent reference and page order locate it in the tree. Sections carry Markdown. |
 | Shared draft | Preliminary Composition | `Composition/{page-id}-draft` points to the published page. Publish with `POST Composition/{page-id}/$publish`. |

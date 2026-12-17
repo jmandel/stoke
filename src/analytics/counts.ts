@@ -17,7 +17,7 @@ export const countsView: View = {
 export function counter(save: (batch: any) => Promise<void>) {
   let pending = new Map<string, Map<string, number>>();
   let retry: any;
-  let busy = false;
+  let busy: Promise<void> | undefined;
   return {
     record(target: string, time = Date.now()) {
       const hour = new Date(Math.floor(time / 3600000) * 3600000).toISOString();
@@ -28,9 +28,8 @@ export function counter(save: (batch: any) => Promise<void>) {
       pending.set(hour, bucket);
     },
     async flush() {
-      if (busy) return;
-      busy = true;
-      try {
+      if (busy) return busy;
+      busy = (async () => {
         while (retry || pending.size) {
           if (!retry) {
             const [start, bucket] = pending.entries().next().value!;
@@ -57,9 +56,8 @@ export function counter(save: (batch: any) => Promise<void>) {
           await save(retry);
           retry = undefined;
         }
-      } finally {
-        busy = false;
-      }
+      })().finally(() => { busy = undefined; });
+      return busy;
     },
   };
 }
@@ -84,11 +82,10 @@ export function viewEndpoint(root: string, upstream: string) {
   });
   const update = () => refresh().catch(() => console.warn("View targets unavailable"));
   void update();
-  setInterval(update, 60000).unref();
+  const refreshTimer = setInterval(update, 60000).unref();
   const drain = () => counts.flush().catch(() => console.warn("Retrying anonymous counts on next flush"));
-  setInterval(drain, 300000).unref();
-  process.once("SIGTERM", () => void drain().finally(() => process.exit(0)));
-  return async (req: Request) => {
+  const flushTimer = setInterval(drain, 300000).unref();
+  const handle = async (req: Request) => {
     if (
       req.method !== "POST" ||
       req.headers.get("content-type") !== "application/json" ||
@@ -101,4 +98,9 @@ export function viewEndpoint(root: string, upstream: string) {
     if (typeof data?.target === "string" && allowed.has(data.target)) counts.record(data.target);
     return new Response(null, { status: 204 });
   };
+  return { handle, async stop() {
+    clearInterval(refreshTimer);
+    clearInterval(flushTimer);
+    await counts.flush();
+  } };
 }

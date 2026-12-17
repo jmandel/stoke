@@ -91,7 +91,9 @@ export function checkResponse(q: Questionnaire, qr: QuestionnaireResponse, ctx: 
 
 /** The response the proxy stores: the form's own items (text from the form), calculations as computed, hidden items left out. */
 export function normalizedItems(q: Questionnaire, state: FillState, ctx: LaunchContext) {
-  return buildItems(q, state, fillEnv(q, state, ctx));
+  const items = buildItems(q, state, fillEnv(q, state, ctx));
+  // R4 requires empty repeating elements to be absent, including forms with no answers.
+  return items.length ? items : undefined;
 }
 
 const show = (vs: string[] | undefined) => (vs && vs.length ? vs.join(", ") : "(none)");

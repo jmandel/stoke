@@ -1,10 +1,16 @@
+import {AssignedIssues} from "./issues/AssignedIssues";
+import {replaceFilters,useListFilters} from "./useListFilters";
+import {matchingSpaces,spaceDestination} from "./search/scope";
+import {useSpaceAdminAccess} from "./useSpaceAdminAccess";
+import {ReadFailure} from "./ReadFailure";
+import {PageLoading} from "./PageLoading";
 import {pageUrl} from "../src/wiki/urls";
 import {TreeTail,TREE_BATCH} from "./TreeTail";
 import {PageHierarchy} from "./PageHierarchy";
 import {Members} from "./wiki/Membership";
 import {SpaceArchive} from "./wiki/Archive";
 import React,{useState,useEffect,useMemo,useRef} from "react";
-import {ArrowUpRight,CalendarDays,ChevronDown,ChevronRight,FileText,Folder,Layers,ListChecks,Plus,Search,SquareArrowOutUpRight,Star,X,PanelLeftClose} from "lucide-react";
+import {ArrowUpRight,ClipboardList,CalendarDays,LockKeyhole,ChevronDown,ChevronRight,FileText,Folder,Layers,ListChecks,Plus,Search,SquareArrowOutUpRight,Star,X,PanelLeftClose} from "lucide-react";
 import {useWorkspace,Link,go,layer,pin} from "./workspace";
 import type {Space} from "../src/model";
 import {useTree,loadTree,type Tree,type Row} from "./tree";
@@ -15,20 +21,31 @@ import {useHere} from "../src/live/presenceClient";
 
 
 
-export function Pin({id,label}:{id:string;label:string}){
+export function Pin({id,label,onError}:{id:string;label:string;onError?:(message:string)=>void}){
   const pinned=useWorkspace(s=>s.pins.includes(id));
-  return <button className="icon-button" aria-pressed={pinned} title={(pinned?"Unpin ":"Pin ")+label} onClick={()=>pin(id)}><Star size={16} fill={pinned?"currentColor":"none"}/></button>
+  const [saving,wait]=useState(false);
+  const toggle=async()=>{
+    if(saving)return;
+    wait(true);
+    onError?.("");
+    try{await pin(id,!pinned,onError)}finally{wait(false)}
+  };
+  return <button className="icon-button" aria-pressed={pinned} aria-disabled={saving} aria-busy={saving}
+    title={(pinned?"Unpin ":"Pin ")+label} onClick={toggle}>
+    <Star aria-hidden="true" size={16} fill={pinned?"currentColor":"none"}/>
+  </button>
 }
 const areas=[
   {label:"Pages",slug:"pages",Icon:FileText},
   {label:"Issues",slug:"issues",Icon:ListChecks},
   {label:"Calendar",slug:"calendar",Icon:CalendarDays},
+  {label:"Forms",slug:"forms",Icon:ClipboardList},
 ];
 const areaFor=(path:string)=>areas.find(a=>path.endsWith("/"+a.slug))??areas[0];
 export function SpaceNav({space}:{space:Space}){
   const current=useWorkspace(s=>areaFor(s.path));
   return <nav className="space-nav" aria-label={space.name+" navigation"}>
-    {areas.map(({label,slug,Icon})=><Link key={slug} to={"/s/"+space.key+"/"+slug}
+    {areas.map(({label,slug,Icon})=><Link key={slug} to={slug==="forms"?"/forms?space="+encodeURIComponent(space.key):"/s/"+space.key+"/"+slug}
       title={label+" in "+space.name} aria-label={label+" in "+space.key}
       aria-current={current.slug===slug?"page":undefined}>
       <Icon size={16} aria-hidden="true"/><span>{label}</span>
@@ -60,16 +77,8 @@ export function AreaMenu({space}:{space:Space}){
 export function SpaceMenu(){
   const spaces=useWorkspace(s=>s.spaces),active=useWorkspace(s=>s.activeSpace);
   const [filter,setFilter]=useState("");
-  const path=useWorkspace(s=>s.path);
-  const params=new URLSearchParams(useWorkspace(s=>s.href).split("?")[1]);
-  const date=new URLSearchParams();
-  for(const name of ["date","view"])if(params.has(name))date.set(name,params.get(name)!);
-  const destination=(space:Space)=>{
-    const base="/s/"+space.key;
-    if(path.endsWith("/calendar"))return base+"/calendar"+(date.size?"?"+date:"");
-    if(path.endsWith("/issues"))return base+"/issues";
-    return base+(path.endsWith("/pages")?"/pages":"");
-  };
+  const href=useWorkspace(s=>s.href);
+  const destination=(space:Space)=>spaceDestination(href,space.key);
   const dialog=useRef<HTMLDialogElement>(null);
   React.useLayoutEffect(()=>{
     const el=dialog.current!;
@@ -77,7 +86,14 @@ export function SpaceMenu(){
     if(matchMedia("(pointer:fine)").matches)el.querySelector("input")?.focus();
     return ()=>el.close();
   },[]);
-  const list=spaces.filter(x=>(x.name+" "+x.key).toLowerCase().includes(filter.trim().toLowerCase()));
+  const pins=useWorkspace(s=>s.pins);
+  const [error,report]=useState("");
+  const favorites=spaces.filter(s=>pins.includes("space:"+s.id)).map(s=>s.key);
+  const list=matchingSpaces(filter,spaces,undefined,favorites);
+  React.useLayoutEffect(()=>{
+    // Keep the focused star in view when its row moves between groups.
+    dialog.current?.querySelector(".space-options button:focus-visible")?.scrollIntoView({block:"nearest"});
+  },[pins]);
   const close=()=>layer();
   return <dialog className="space-menu" ref={dialog} aria-label="Spaces" onCancel={close}
     onClick={e=>{if(e.target===e.currentTarget)close()}}>
@@ -95,16 +111,22 @@ export function SpaceMenu(){
       <div className="space-options" onKeyDown={e=>{
         if(!["ArrowDown","ArrowUp"].includes(e.key))return;
         e.preventDefault();
-        const row=e.target as HTMLElement;
-        const next=e.key==="ArrowDown"?row.nextElementSibling:row.previousElementSibling;
-        if(next instanceof HTMLElement)next.focus();
+        const item=(e.target as HTMLElement).closest("a,button");
+        if(!item)return;
+        const row=item.parentElement;
+        const next=e.key==="ArrowDown"?row?.nextElementSibling:row?.previousElementSibling;
+        if(next)next.querySelector<HTMLElement>(item.tagName)?.focus();
         else if(e.key==="ArrowUp")dialog.current?.querySelector("input")?.focus();
       }}>
-        {list.map(space=><Link key={space.id} to={destination(space)} aria-current={active===space.key?"true":undefined}>
-          <SpaceMark code={space.key}/><span>{space.name}</span><small>{space.key}</small>
-        </Link>)}
+        {list.map(space=><div className="space-option" key={space.id}>
+          <Link to={destination(space)} aria-current={active===space.key?"true":undefined}>
+            <SpaceMark code={space.key}/><span>{space.name}</span><small>{space.key}</small>
+          </Link>
+          <Pin id={"space:"+space.id} label={space.name} onError={report}/>
+        </div>)}
         {!list.length&&<p role="status">No matching spaces</p>}
       </div>
+      {error&&<p role="alert">{error}</p>}
       <Link className="directory-link" to="/spaces">Space directory <ChevronRight size={15}/></Link>
     </section>
   </dialog>
@@ -118,12 +140,15 @@ function SpaceRow({space:s}:{space:Space}){
   </div>
 }
 export function Spaces(){
+  const admin=useSpaceAdminAccess();
   const spaces=useWorkspace(s=>s.spaces),pins=useWorkspace(s=>s.pins);
-  const [q,set]=useState(""),[starred,toggle]=useState(false);
+  const {params,text:q,search}=useListFilters();
+  const starred=params.get("pinned")==="1";
   const list=spaces.filter(x=>(!starred||pins.includes("space:"+x.id))&&(x.name+" "+x.key).toLowerCase().includes(q.toLowerCase()));
   return <article className="landing">
-    <div className="heading"><h1>Spaces</h1><div className="find-field"><Search size={15}/><input type="search" placeholder="Filter spaces" value={q} onChange={e=>set(e.target.value)}/></div></div>
-    <div className="tabs"><button aria-pressed={!starred} onClick={()=>toggle(false)}>All spaces</button><button aria-pressed={starred} onClick={()=>toggle(true)}>Pinned</button></div>
+    <div className="heading"><h1>Spaces</h1>{admin.spaces&&<Link className="button small" to="/admin/spaces">Manage spaces</Link>}<div className="find-field"><Search size={15}/><input type="search" placeholder="Filter spaces" value={q} onChange={e=>search(e.target.value)}/></div></div>
+    {admin.error&&<ReadFailure retry={admin.retry}>Couldn’t check space management access.</ReadFailure>}
+    <div className="tabs"><button aria-pressed={!starred} onClick={()=>replaceFilters({pinned:""})}>All spaces</button><button aria-pressed={starred} onClick={()=>replaceFilters({pinned:"1"})}>Pinned</button></div>
     <div className="space-row eyebrow"><span>Name</span><span>Key</span></div>
     {list.map(s=><SpaceRow key={s.id} space={s}/>)}
     {!list.length&&<p className="muted">{starred?"Star a space to pin it to Home.":"No matching spaces."}</p>}
@@ -200,7 +225,6 @@ export function SpaceTree({space}:{space:Space}){
 
   const create="/pages/new?space="+space.key+(active?"&parent="+active:"");
   return <div className="space-context">
-    <div className="space-id"><Link to={"/s/"+space.key} title={space.name+" home"}><SpaceMark code={space.key}/><b>{space.name}</b></Link></div>
     <SpaceNav space={space}/>
     <div className="tree-head">
       <input type="search" className="input tree-filter" title="Find in these pages" aria-label="Find in these pages" value={query} placeholder="Find a page or label" onChange={e=>filter(e.target.value)} onKeyDown={e=>{if(e.key==="Escape"){filter("");return}
@@ -209,7 +233,7 @@ export function SpaceTree({space}:{space:Space}){
       const delta=({ArrowDown:1,ArrowUp:-1,PageUp:-Math.max(1,Math.floor(viewport/height)),PageDown:Math.max(1,Math.floor(viewport/height))} as Record<string,number>)[e.key];
       if(delta){e.preventDefault();move(selected+delta)}
 }}/>
-      <Link className="icon-button" title={active?"New child page":"New page"} to={create}><Plus size={17}/></Link>
+      {!space.restricted&&<Link className="icon-button" title={active?"New child page":"New page"} to={create}><Plus size={17}/></Link>}
     </div>
     <span className="tree-count" role="status">{filtering&&shown.length.toLocaleString()+" matches"}</span>
     <div ref={ref} id="page-matches" className={"branches"+(filtering?" matching":"")} onScroll={e=>{if(filtering)offset(e.currentTarget.scrollTop)}} role="tree" aria-label={space.name+" pages"} onKeyDown={e=>{
@@ -242,7 +266,7 @@ export function SpaceTree({space}:{space:Space}){
     </div>})}
     {filtering&&<div aria-hidden style={{height:(shown.length-end)*height}}/>}
     {!filtering&&end<shown.length&&<TreeTail sidebar extend={extend}/>}
-    {!tree?<span className="spinner"/>:!filtering&&!shown.length&&<p className="muted">No pages yet</p>}
+    {tree&&!filtering&&!shown.length&&<p className="muted">{tree.home?"No other pages yet":"No pages yet"}</p>}
     </div>
     {!!space.shortcuts?.length&&<details className="space-links"><summary>Shortcuts</summary>{space.shortcuts.map((x,i)=>x.url.startsWith("/")?<Link key={i} to={x.url}>{x.title}</Link>:<a key={i} href={x.url} target="_blank" rel="noreferrer">{x.title}<ArrowUpRight size={12}/></a>)}</details>}
   </div>
@@ -270,16 +294,19 @@ export function SpaceLanding({space}:{space:Space}){
    if(useWorkspace.getState().path===path)useWorkspace.setState({path:pagePath,href:pagePath+location.search});
  },[path,tree,index,root]);
  if(!tree&&failed)return <p className="empty" role="alert">Couldn’t load the pages in {space.key}. <button className="button" onClick={()=>{fail(false);retry(n=>n+1)}}>Retry</button></p>;
- if(!tree)return <div className="spinner"/>;
- if(!index)return path===root||path===root+"/"?<div className="spinner"/>:<p className="empty">Unknown space link. <Link to={root}>Open {space.key}</Link></p>;
- return <PageDirectory key={path+location.search} space={space} tree={tree} templates={path.endsWith("/templates")}/>;
+ if(!tree)return <PageLoading/>;
+ if(!index)return path===root||path===root+"/"?<PageLoading/>:<p className="empty">Unknown space link. <Link to={root}>Open {space.key}</Link></p>;
+ return <PageDirectory key={path} space={space} tree={tree} templates={path.endsWith("/templates")}/>;
 }
 
 // Keep the large label selector, hierarchy and result list out of the input event.
 function DirectorySearch({templates, initial, apply}: {templates:boolean; initial:string; apply:(value:string)=>void}) {
  const [text, setText] = useState(initial);
  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
- useEffect(() => () => clearTimeout(timer.current), []);
+ useEffect(() => {
+   setText(initial);
+   return () => clearTimeout(timer.current);
+ }, [initial]);
  function update(value:string, immediate=false) {
    clearTimeout(timer.current);
    if(immediate || !value) apply(value);
@@ -295,12 +322,15 @@ function DirectorySearch({templates, initial, apply}: {templates:boolean; initia
 }
 
 function PageDirectory({space,tree,templates}:{space:Space;tree:Tree;templates:boolean}){
- useHere("Group/"+space.id,space.key);
- const [query,search]=useState(()=>new URLSearchParams(location.search).get("q")||"");
- const [label,filter]=useState("");
- const [order,sort]=useState(templates?"title":"tree");
+ useHere(space.restricted?undefined:"Group/"+space.id,space.key);
+ const {params,text:query,search}=useListFilters(space.id);
+ const label=templates?"":params.get("label")??"";
+ const defaultOrder=templates?"title":"tree", requested=params.get("order");
+ const order=requested==="title"||requested==="date"?requested:defaultOrder;
  const browsing=order==="tree"&&!query.trim()&&!label;
- const [start,offset]=useState(0);
+ const limit=50;
+ const page=Number(params.get("page"));
+ const start=Number.isSafeInteger(page)&&page>0?(page-1)*limit:0;
  const labels=useMemo(()=>Array.from(new Set(tree.latest.flatMap(p=>p.labels??[]))).sort(),[tree]);
  const items=useMemo(()=>{
    if(browsing)return tree.latest;
@@ -309,20 +339,21 @@ function PageDirectory({space,tree,templates}:{space:Space;tree:Tree;templates:b
    return order==="title"?rows.sort((a,b)=>a.title.localeCompare(b.title)):rows.sort((a,b)=>(b.date||"").localeCompare(a.date||""));
  },[query,label,order,tree,templates,browsing]);
  const base="/s/"+space.key;
- const limit=50;
  const first=Math.min(start,Math.max(0,Math.floor((items.length-1)/limit)*limit));
  const home=tree.home?base:base+"/pages";
  const add="/pages/new?space="+space.key+(templates?"&type=wiki-template":tree.home?"&parent="+tree.home.id:"");
  return <article className="space-hub page-index">
   <div className="flex"><Link to="/spaces">Spaces</Link><ChevronRight size={14}/><Link to={home}>{space.name}</Link><Pin id={"space:"+space.id} label={space.name}/></div>
   <div className="heading"><h1>{templates?"Templates":"Pages"}</h1>
+   {space.restricted?<span className="push flex muted"><LockKeyhole size={14}/>Read-only</span>:
    <div className="push flex"><Members space={space.id}/><AgentButton target={spaceTarget({group:space.raw,name:space.name,key:space.key,state:[tree.byId.size+" published pages"]})}/>
-    <Link className="button primary" to={add}><Plus size={15}/>{templates?"New template":"New page"}</Link></div>
+    <Link className="button primary" to={add}><Plus size={15}/>{templates?"New template":"New page"}</Link></div>}
   </div>
+  {!templates&&!tree.home&&space.homeUnit&&<AssignedIssues space={space}/>}
   <div className="flex page-browse">
-   <DirectorySearch templates={templates} initial={query} apply={value=>{search(value);offset(0)}}/>
-   {!templates&&labels.length>0&&<select className="input" aria-label="Filter by label" value={label} onChange={e=>{filter(e.target.value);offset(0)}}><option value="">All labels</option>{labels.map(l=><option key={l}>{l}</option>)}</select>}
-   <select className="input" aria-label="Page view" value={order} onChange={e=>{sort(e.target.value);offset(0)}}>{!templates&&<option value="tree">{query.trim()||label?"Matches":"Page tree"}</option>}<option value="date">Recently edited</option><option value="title">Title A–Z</option></select>
+   <DirectorySearch templates={templates} initial={query} apply={value=>search(value,{page:""})}/>
+   {!templates&&labels.length>0&&<select className="input" aria-label="Filter by label" value={label} onChange={e=>replaceFilters({label:e.target.value,page:""})}><option value="">All labels</option>{labels.map(l=><option key={l}>{l}</option>)}</select>}
+   <select className="input" aria-label="Page view" value={order} onChange={e=>replaceFilters({order:e.target.value===defaultOrder?"":e.target.value,page:""})}>{!templates&&<option value="tree">{query.trim()||label?"Matches":"Page tree"}</option>}<option value="date">Recently edited</option><option value="title">Title A–Z</option></select>
   </div>
   <div className="flex page-jump">
     <span className="muted" role="status">{!browsing&&items.length>limit?(first+1)+"–"+Math.min(first+limit,items.length)+" of ":""}{items.length.toLocaleString()} {templates?"templates":"pages"}</span>
@@ -333,9 +364,9 @@ function PageDirectory({space,tree,templates}:{space:Space;tree:Tree;templates:b
    <Link className="paper-row" to={r.home?"/s/"+space.key:pageUrl(r)}>{pageIcon(r)}<span>{r.title}
     {r.home?<small>Space home</small>:r.parent&&tree.byId.has(r.parent)?<small>{tree.path(r.parent).map(p=>p.title).join(" / ")}</small>:null}
    </span><time>{r.date?.slice(0,10)}</time></Link>
-   {templates&&<Link className="button small" to={"/pages/new?space="+space.key+"&template="+r.id}>Use template</Link>}
+   {templates&&!space.restricted&&<Link className="button small" to={"/pages/new?space="+space.key+"&template="+r.id}>Use template</Link>}
   </div>)}
   {!items.length&&<p className="muted">{query||label?"No matches in this space.":templates?"No templates yet.":"No published pages yet."}</p>}
-  {!browsing&&items.length>limit&&<nav className="flex page-jump" aria-label="Page directory results">{[-1,1].map(n=><button className="button" key={n} disabled={first+n*limit<0||first+n*limit>=items.length} onClick={()=>{offset(first+n*limit);window.scrollTo(0,0)}}>{n<0?"Previous":"Next"}</button>)}</nav>}
+  {!browsing&&items.length>limit&&<nav className="flex page-jump" aria-label="Page directory results">{[-1,1].map(n=><button className="button" key={n} disabled={first+n*limit<0||first+n*limit>=items.length} onClick={()=>{const page=first/limit+n+1;replaceFilters({page:page>1?String(page):""});window.scrollTo(0,0)}}>{n<0?"Previous":"Next"}</button>)}</nav>}
  </article>
 }

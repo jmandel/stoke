@@ -33,12 +33,12 @@ const exprOf = (holder: any, url: string): string | undefined => {
   return e && (!e.language || e.language === "text/fhirpath") ? e.expression : undefined;
 };
 export const itemExpression = (item: any, kind: ExprKind) => exprOf(item, SDC[kind]);
-export const hasExpressions = (q: any): boolean => {
-  let any = false;
-  const visit = (items: any[] | undefined) => { for (const i of items || []) { if ((i.extension || []).some((e: any) => Object.values(SDC).includes(e.url))) any = true; visit(i.item); } };
-  visit(q.item);
-  return any || (q.extension || []).some((e: any) => e.url === SDC.variable || e.url === SDC.launchContext);
-};
+const expressionExtensions = new Set<string>(Object.values(SDC));
+/** Detect SDC before loading the browser evaluator, including nested groups. */
+export function hasExpressions(node: any): boolean {
+  return !!(node.extension?.some((e: any) => expressionExtensions.has(e.url)) ||
+    node.item?.some(hasExpressions));
+}
 
 /** An expression that does not parse or fails: the message, for the builder and the proxy's refusal. */
 export class ExprError extends Error { constructor(message: string, public expression: string) { super(message); } }
@@ -93,6 +93,7 @@ export function toAnswerValues(type: string, values: any[]): Record<string, any>
       case "integer": { const n = Number(v); if (Number.isInteger(n)) out.push({ valueInteger: n }); break; }
       case "decimal": { const n = Number(v); if (Number.isFinite(n)) out.push({ valueDecimal: n }); break; }
       case "date": out.push({ valueDate: String(v).slice(0, 10) }); break;
+      case "time": out.push({ valueTime: String(v) }); break;
       case "dateTime": out.push({ valueDateTime: String(v) }); break;
       case "url": out.push({ valueUri: String(v) }); break;
       case "reference": out.push({ valueReference: typeof v === "object" ? { reference: v.reference, ...(v.display ? { display: v.display } : {}) } : { reference: String(v) } }); break;

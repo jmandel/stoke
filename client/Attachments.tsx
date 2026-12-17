@@ -86,14 +86,14 @@ function record(doc: any, subject: string): FileRecord[] {
   ];
 }
 
-type AttachmentProps = {subject:string; insert?: (title:string,url:string)=>void};
-export function Attachments({ subject, insert }: AttachmentProps) {
+type AttachmentProps = {subject:string; readOnly?:boolean; insert?: (title:string,url:string)=>void};
+export function Attachments({ subject, insert, readOnly }: AttachmentProps) {
   const me = useWorkspace((s) => s.me);
   if (!/^(?:Task|Composition)\/[a-zA-Z0-9.-]{1,64}$/.test(subject)) return null;
-  return <Files key={subject + ":" + me} subject={subject} insert={insert} />;
+  return <Files key={subject + ":" + me} subject={subject} insert={insert} readOnly={readOnly} />;
 }
 
-function Files({ subject, insert }: AttachmentProps) {
+function Files({ subject, insert, readOnly }: AttachmentProps) {
   const me = useWorkspace((s) => s.me);
   const chooser = useRef<HTMLInputElement>(null);
   const [files, show] = useState<FileRecord[]>([]);
@@ -101,7 +101,7 @@ function Files({ subject, insert }: AttachmentProps) {
   const [problem, fail] = useState("");
   const [revision, refresh] = useState(0);
   useEffect(() => {
-    const detach = watchObject(subject);
+    const detach = readOnly ? undefined : watchObject(subject);
     const off = onNotice((n) => {
       if (
         n.slot === "gap" ||
@@ -112,9 +112,9 @@ function Files({ subject, insert }: AttachmentProps) {
     });
     return () => {
       off();
-      detach();
+      detach?.();
     };
-  }, [subject]);
+  }, [subject,readOnly]);
   useEffect(() => {
     const ctrl = new AbortController();
     all("DocumentReference?related=" + encodeURIComponent(subject) + "&status=current&_count=100", ctrl.signal).then(
@@ -131,7 +131,7 @@ function Files({ subject, insert }: AttachmentProps) {
   }, [revision, subject]);
 
   const remove = async (f: FileRecord) => {
-    if (!me || f.author !== me || !confirm("Remove “" + f.title + "” from this item?")) return;
+    if (readOnly || !me || f.author !== me || !confirm("Remove “" + f.title + "” from this item?")) return;
     try {
       await write(
         "DELETE",
@@ -146,7 +146,7 @@ function Files({ subject, insert }: AttachmentProps) {
     }
   };
   const add = async (file?: File) => {
-    if (!file || pending) return;
+    if (readOnly || !file || pending) return;
     const user = await identify();
     if (!user) return;
     uploading(file.name);
@@ -161,6 +161,7 @@ function Files({ subject, insert }: AttachmentProps) {
     }
   };
 
+  if (readOnly && !files.length && !problem) return null;
   return (
     <section
       className="shared-files"
@@ -179,6 +180,7 @@ function Files({ subject, insert }: AttachmentProps) {
         <Paperclip size={15} />
         <strong>Attachments</strong>
         {files.length > 0 && <small>{files.length}</small>}
+        {!readOnly && <>
         <input
           hidden
           type="file"
@@ -210,6 +212,7 @@ function Files({ subject, insert }: AttachmentProps) {
             </>
           )}
         </button>
+        </>}
       </div>
       {problem && (
         <button type="button" className="button quiet small" title={problem} onClick={() => refresh((n) => n + 1)}>
@@ -228,7 +231,7 @@ function Files({ subject, insert }: AttachmentProps) {
           </a>
           {insert && <button type="button" className="button small" disabled={!!pending}
             onClick={() => insert(f.title, f.url)}>Insert link</button>}
-          {!insert && me && me === f.author && (
+          {!readOnly && !insert && me && me === f.author && (
             <button
               type="button"
               className="icon-button"

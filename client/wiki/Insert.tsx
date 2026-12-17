@@ -1,4 +1,5 @@
 import { codeBlock, indentJson, jsonDocument } from "../../src/wiki/format";
+import { FormInsert } from "./FormInsert";
 import { CreationFields } from "./CreationFields";
 import { creationMarkdown } from "../../src/wiki/creation";
 import {QuarterInsert,insertRoll} from "./QuarterInsert";
@@ -10,6 +11,7 @@ import React, { useEffect, useState } from "react";
 import {
   AtSign,
   CalendarDays,
+  ClipboardList,
   FileText,
   FilePlus2,
   Paperclip,
@@ -43,12 +45,13 @@ import { LiveTable } from "./Document";
 import { read, write } from "../api";
 import { Attachments } from "../Attachments";
 import { Overlay } from "./Overlay";
-import type { Slot } from "./Canvas";
+import type { Slot } from "./PageTools";
 
-const catalog: [Slot, string, LucideIcon][] = [
+const blocks: [Slot, string, LucideIcon][] = [
   ["list", "Live list", Radio],
   ["table", "Table", Table2],
   ["action", "Action item", ListTodo],
+  ["form", "Add a form", ClipboardList],
   ["attendance","Attendance",Users],
   ["motion", "Motion", Vote],
   ["issue", "Issue reference", Ticket],
@@ -93,17 +96,21 @@ async function upload(file: File, page: Page) {
 
 export function Insert({
   kind,
+  passage,
   point,
   page,
   image,
   close,
 }: {
   kind: Slot;
+  passage?: boolean;
   point: InsertionPoint;
   page: Page;
   image?: File;
   close: () => void;
 }) {
+  // These blocks act on a whole page, not on an individual answer.
+  const catalog = passage ? blocks.filter(([k])=>!["form","attendance","properties"].includes(k)) : blocks;
   const priorWeek=parseQuarterBlock(point.source||"");
   const [weekly,setWeekly]=useState(!!priorWeek);
   const [created,remember]=useState<Questionnaire>();
@@ -278,6 +285,7 @@ export function Insert({
       />
     </label>
   );
+  if (slot === "form") return <FormInsert page={page} point={point} close={close} />;
   const heading = point.source ? "Edit " + title.toLowerCase() : title;
   return (
     <Overlay

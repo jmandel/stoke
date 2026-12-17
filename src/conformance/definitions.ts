@@ -1,6 +1,7 @@
-import { operations } from "./operations";
+import { collectionCode, collectionProfile, collectionResponseProfile, collectionReferenceUrl } from "../forms/collection";
+import { collectionOperations, operations } from "./operations";
 import {
-  CS_ISSUE_TYPE, CS_KIND, CS_LABEL, CS_LINK_TYPE, CS_RESOLUTION, CS_STATE, EXT, FIELD_TYPES, NS,
+  CREDITED_AUTHOR, CS_ISSUE_TYPE, CS_KIND, CS_LABEL, CS_LINK_TYPE, CS_RESOLUTION, CS_STATE, EXT, FIELD_TYPES, NS,
   CS_TRANSITION, PROFILE_FIELD_SET, PROFILE_ISSUE, PROFILE_TRACKER, PROFILE_WORKFLOW, ROLES, SYS_FIELD_SET_KEY, SYS_ISSUE_KEY, SYS_SOURCE, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY,
   type Workflow,
 } from "../model";
@@ -17,6 +18,7 @@ import { AGENT_TOKEN_KIND, AUTH_METHODS, CS_AUTH_METHOD, CS_DEVICE_TYPE, EXT_AGE
 import { CS_CHANNEL_TYPE, EXT_SUB, TOPICS, topicBasic } from "../live/topics";
 import { CS_PRESENCE, PRESENCE_CONCEPTS } from "../live/presence";
 import { CS_DOC, DOC_CONCEPTS } from "../live/doc";
+import { communityExtensions } from "../community/contract";
 import { SEARCH_PARAMS, searchParameter } from "./search-params";
 import { EXT_PROP, PROP_TYPES } from "../blocks/properties";
 import { EXT_ACTION } from "../blocks/checklist";
@@ -87,10 +89,32 @@ export function definitions(workflowsOnServer: Workflow[], {wikiOnly=false,workf
       return [codeSystem(options[0].system, i.text, "Choices for " + i.text + " on the meeting attendance form.",
         options.map(({code, display}) => ({code, display})))];
     });
+  const collectionSystems = [
+    codeSystem(NS + "/CodeSystem/collection-status", "Form collection status", "Configured status before evaluating the opening period.", [
+      { code: "open", display: "Open during the collection period" },
+      { code: "closed", display: "Closed" },
+      { code: "archived", display: "Archived" },
+    ]),
+    codeSystem(NS + "/CodeSystem/collection-submit", "New responses", "Who can submit while the collection is open.", [
+      { code: "signed-in-readers", display: "Signed-in readers of the home page" },
+      { code: "disabled", display: "No new responses" },
+    ]),
+    codeSystem(NS + "/CodeSystem/collection-amend", "Response amendments", "Who can amend responses while the collection is open.", [
+      { code: "editors", display: "Editors of the original page can save shared documents" },
+      { code: "author", display: "Response author" },
+      { code: "disabled", display: "No amendments" },
+    ]),
+    codeSystem(NS + "/CodeSystem/collection-visibility", "Response visibility", "Who can read responses to this collection.", [
+      { code: "readers", display: "Readers of the home page" },
+      { code: "private", display: "Response author and collection managers" },
+    ]),
+  ];
   const codeSystems = [
+    ...collectionSystems,
     ...attendanceSystems,
     // Spaces were Basic resources with code "project" until Dec 2026; they are Groups now.
     codeSystem(CS_KIND, "Kind of Basic resource", "What a Basic resource represents in Stoke, in Basic.code.", [
+      { code: collectionCode.code, display: "Form collection", definition: "A versioned form on a published wiki page, with submission, amendment and response access policies." },
       { code: "workspace-preferences", display: "Workspace preferences", definition: "Personal settings for the practitioner in Basic.author." },
       { code: "sprint", display: "Sprint", definition: "A sprint: subject is the space's Group; extensions hold its state, period and goal." },
       { code: "filter", display: "Saved filter", definition: "A saved search: code.text is its name, author its owner, and the query extension its query text." },
@@ -144,9 +168,22 @@ export function definitions(workflowsOnServer: Workflow[], {wikiOnly=false,workf
   };
 
   // ---- extensions ----
-  type Ctx = "Communication" | "Task" | "Basic" | "Group" | "Group.member" | "Practitioner" | "Questionnaire" | "Questionnaire.item" | "QuestionnaireResponse" | "Composition" | "Composition.section" | "Composition.category";
+  type Ctx = "Communication" | "Task" | "Basic" | "Group" | "Group.member" | "Practitioner" | "Questionnaire" | "Questionnaire.item" | "QuestionnaireResponse" | "QuestionnaireResponse.item" | "Composition" | "Composition.section" | "Composition.category";
   interface ExtDef { url: string; title: string; description: string; context: Ctx | Ctx[]; max: "1" | "*"; type: string; targets?: string[]; binding?: string }
+  const collectionFields: ExtDef[] = [
+    { url: NS + "/StructureDefinition/collection-title", title: "Collection title", description: "Display name for this collection.", context: "Basic", max: "1", type: "string" },
+    { url: NS + "/StructureDefinition/collection-home", title: "Collection home", description: "The published page governing access to this collection.", context: "Basic", max: "1", type: "Reference", targets: ["Composition"] },
+    { url: NS + "/StructureDefinition/collection-questionnaire", title: "Collection questionnaire", description: "The exact Questionnaire canonical including its version for new responses.", context: "Basic", max: "1", type: "canonical", targets: ["Questionnaire"] },
+    { url: NS + "/StructureDefinition/collection-period", title: "Collection period", description: "Opening and closing instants. Either bound may be omitted.", context: "Basic", max: "1", type: "Period" },
+    ...collectionSystems.map((cs): ExtDef => ({ url: cs.url.replace("/CodeSystem/", "/StructureDefinition/"), title: cs.title, description: cs.description, context: "Basic", max: "1", type: "code", binding: cs.url })),
+  ];
+  const responseField: ExtDef = { url: collectionReferenceUrl, title: "Form collection", description: "The Basic collection owning this response.", context: "QuestionnaireResponse", max: "1", type: "Reference", targets: [collectionProfile] };
   const defs: ExtDef[] = [
+    ...collectionFields, responseField,
+    { url: NS + "/StructureDefinition/structured-questionnaire", title: "Structured page questionnaire", description: "Questionnaire defining the fields of the page.", context: "Composition", max: "1", type: "Reference", targets: ["Questionnaire"] },
+    { url: NS + "/StructureDefinition/structured-response", title: "Structured page answers", description: "Contained answers saved with this version of the page.", context: "Composition", max: "1", type: "Reference", targets: ["QuestionnaireResponse"] },
+    { url: NS + "/StructureDefinition/structured-source", title: "Structured page source", description: "Original response used to create this structured page.", context: "Composition", max: "1", type: "Reference", targets: ["QuestionnaireResponse"] },
+    { url: NS + "/StructureDefinition/structured-prose", title: "Page prose", description: "The answer is editable as rich text in the page.", context: "QuestionnaireResponse.item", max: "1", type: "boolean" },
     { url: EXT.sprint, title: "Sprint", description: "The sprint (a Basic with code sprint) the issue is planned into.", context: "Task", max: "1", type: "Reference", targets: ["Basic"] },
     { url: EXT.points, title: "Story points", description: "Estimate in story points.", context: "Task", max: "1", type: "decimal" },
     { url: EXT.rank, title: "Rank", description: "Order of the issue in the backlog and on the board; lower comes first. A decimal so an issue can be placed between two others without renumbering.", context: "Task", max: "1", type: "decimal" },
@@ -160,6 +197,7 @@ export function definitions(workflowsOnServer: Workflow[], {wikiOnly=false,workf
     { url: EXT.projectSource, title: "Space source", description: "Where the space's issues came from, e.g. a GitHub repository.", context: "Group", max: "1", type: "url" },
     // Trackers and spaces are separate: a tracker owns the key prefix and numbering, a space owns the issue.
     { url: EXT.issueTracker, title: "Issue tracker", description: "The tracker (a Basic with code tracker) the issue belongs to: its key prefix, workflow, resolutions, types and fields apply. Never changes. Searchable as Task?tracker=Basic/<id>.", context: "Task", max: "1", type: "Reference", targets: ["Basic"] },
+    { url: EXT.sourceAttachmentUnavailable, title: "Unavailable source attachment", description: "True if the source issue had an attachment that was not included in this import. Absence gives no assurance about attachment coverage.", context: "Task", max: "1", type: "boolean" },
     { url: EXT.issueSpace, title: "Issue space", description: "The space (Group) that owns the issue. Changes when the issue moves to another space. Searchable as Task?space=Group/<id>.", context: "Task", max: "1", type: "Reference", targets: ["Group"] },
     { url: EXT.spaceTracker, title: "Space tracker", description: "A tracker the space uses, in order: the first is where new issues in the space go by default. A space's key is not an issue key prefix. Searchable as Group?tracker=Basic/<id>.", context: "Group", max: "*", type: "Reference", targets: ["Basic"] },
     { url: EXT.trackerCounter, title: "Tracker counter", description: "Number of the last issue key handed out; the next issue is <prefix>-(counter+1). Written only by the Stoke proxy, under If-Match, in the same transaction that creates the Task (or by a mirror's import).", context: "Basic", max: "1", type: "integer" },
@@ -193,6 +231,7 @@ export function definitions(workflowsOnServer: Workflow[], {wikiOnly=false,workf
     // wiki pages (src/wiki/model.ts)
     { url: EXT_PAGE.markdown, title: "Section Markdown", description: "The section's text as Markdown, the source the page is edited and rendered from. Composition.section.text is generated from it.", context: "Composition.section", max: "1", type: "markdown" },
     { url: EXT_PAGE.sectionDisplay, title: "Section display", description: "How a page shows the section: `aside` puts it in the page's side column (beside the main column on wide screens, after it on phones), written in Markdown as `## Title {aside}`; the section's title is the heading without the marker. Clients may ignore it and show the section in order.", context: "Composition.section", max: "1", type: "code" },
+    { url: CREDITED_AUTHOR, title: "Credited author", description: "The person credited for an imported comment after review. Communication.sender remains the recorded sender and controls editing.", context: "Communication", max: "1", type: "Reference", targets: ["Practitioner"] },
     { url: selectors.version, title: "Comment edition", description: "The Composition history URI of the quoted text or a source URI for an imported selection.", context: "Communication", max: "1", type: "uri" },
     { url: selectors.marker, title: "Marked text", description: "Text inside the source marker at export when the page has changed since the original quote.", context: "Communication", max: "1", type: "string" },
     { url: selectors.exact, title: "Comment quote", description: "Exact rendered text selected by the commenter.", context: "Communication", max: "1", type: "string" },
@@ -230,7 +269,7 @@ export function definitions(workflowsOnServer: Workflow[], {wikiOnly=false,workf
   }
 
   function extensionSD(d: ExtDef) {
-    const valueType: any = { code: d.type, ...(d.targets ? { targetProfile: d.targets.map((t) => `http://hl7.org/fhir/StructureDefinition/${t}`) } : {}) };
+    const valueType: any = { code: d.type, ...(d.targets ? { targetProfile: d.targets.map((t) => t.startsWith(NS + "/") ? t : `http://hl7.org/fhir/StructureDefinition/${t}`) } : {}) };
     const element: any[] = [
       { id: "Extension", path: "Extension", short: d.title, definition: d.description, min: 0, max: d.max },
       { id: "Extension.extension", path: "Extension.extension", max: "0" },
@@ -278,11 +317,11 @@ export function definitions(workflowsOnServer: Workflow[], {wikiOnly=false,workf
     ]);
 
   // form-creates-issue: how a submitted response becomes an issue (src/forms/extract.ts reads it).
-  const createsIssueSD = sd(EXT_FORM.createsIssue, "Form creates an issue", "On a form: each submitted response creates an issue (Task) in the given space, with fields filled from answers, templates or fixed values. The Stoke proxy applies it in the same transaction as the response (the issue goes in the space's first tracker: counter bump on the tracker, Task create, response-issue link back).",
+  const createsIssueSD = sd(EXT_FORM.createsIssue, "Form creates an issue", "Legacy unscoped workspaces only. The destination space must have exactly one tracker that accepts issues without a page. Each submitted response creates an issue (Task) in that tracker in the same transaction, with fields filled from answers, templates or fixed values.",
     [{ type: "element", expression: "Questionnaire" }], [
       { id: "Extension", path: "Extension", short: "Form creates an issue", definition: "How a submitted response becomes an issue.", min: 0, max: "1" },
       ...partsElements("Extension", "Extension", [
-        { name: "space", short: "Key of the space the issue is created in (in its first tracker); default: the form's own space", min: 0, max: "1", type: "Identifier" },
+        { name: "space", short: "Key of the destination space with a single tracker. Defaults to the form's space.", min: 0, max: "1", type: "Identifier" },
         { name: "field", short: "One issue field and where its value comes from", min: 0, max: "*", parts: [
           { name: "target", short: "The issue field", min: 1, max: "1", type: "code", binding: CS_ISSUE_FIELD },
           { name: "linkId", short: "The question whose answer fills it", min: 0, max: "1", type: "string" },
@@ -412,6 +451,42 @@ export function definitions(workflowsOnServer: Workflow[], {wikiOnly=false,workf
     { name: "url", short: "Where it goes: an absolute URL, or a Stoke path such as /pages/<id>", min: 1, max: "1", type: "url" },
   ]);
   for (const el of trackerSDs.at(-1)!.differential.element) if (el.id === "Extension.extension:value.value[x]") el.type = ["string", "markdown", "date", "decimal", "uri"].map((code) => ({ code }));
+
+  function collectionSlices(type: string, fields: ExtDef[], rules: "open" | "closed") {
+    const path = type + ".extension";
+    return [
+      { id: path, path, slicing: { discriminator: [{ type: "value", path: "url" }], rules } },
+      ...fields.map(({ url }) => {
+        const sliceName = idOf(url).replace(/^collection-/, "");
+        return { id: path + ":" + sliceName, path, sliceName, min: sliceName === "period" ? 0 : 1, max: "1", type: [{ code: "Extension", profile: [url] }] };
+      }),
+    ];
+  }
+  const collectionProfiles = [
+    {
+      resourceType: "StructureDefinition",
+      ...common(collectionProfile, "Page form collection", "A collection anchored to a wiki page. Pages can display the same collection in multiple places."),
+      fhirVersion: "4.0.1", kind: "resource", abstract: false, type: "Basic",
+      baseDefinition: "http://hl7.org/fhir/StructureDefinition/Basic", derivation: "constraint",
+      differential: { element: [
+        { id: "Basic", path: "Basic" },
+        ...collectionSlices("Basic", collectionFields, "closed"),
+        { id: "Basic.code", path: "Basic.code", patternCodeableConcept: { coding: [collectionCode] } },
+      ] },
+    },
+    {
+      resourceType: "StructureDefinition",
+      ...common(collectionResponseProfile, "Page form response", "A shared document or submitted response references its collection and retains the exact Questionnaire version answered."),
+      fhirVersion: "4.0.1", kind: "resource", abstract: false, type: "QuestionnaireResponse",
+      baseDefinition: "http://hl7.org/fhir/StructureDefinition/QuestionnaireResponse", derivation: "constraint",
+      differential: { element: [
+        { id: "QuestionnaireResponse", path: "QuestionnaireResponse" },
+        ...collectionSlices("QuestionnaireResponse", [responseField], "open"),
+        { id: "QuestionnaireResponse.identifier", path: "QuestionnaireResponse.identifier", min: 1 },
+        { id: "QuestionnaireResponse.questionnaire", path: "QuestionnaireResponse.questionnaire", min: 1 },
+      ] },
+    },
+  ];
 
   /** The tracker profile on Basic. */
   const trackerProfile = {
@@ -601,14 +676,17 @@ export function definitions(workflowsOnServer: Workflow[], {wikiOnly=false,workf
   }
 
   // The custom SearchParameters (search-params.ts). Run this before loading data: HAPI indexes a resource when it is written.
-  resources.push(...SEARCH_PARAMS.map(searchParameter), ...operations);
+  resources.push(...collectionProfiles, ...collectionOperations, ...communityExtensions(), ...SEARCH_PARAMS.map(searchParameter), ...operations);
 
   // Every canonical must resolve on this server, so the id is the last part of the URL.
   for (const r of resources) if (r.url !== `${NS}/${r.resourceType}/${r.id}`) throw new Error(`id/url mismatch: ${r.url}`);
   resources.push(...topicResources);
 
   const workflowDefinitions = new Set([CS_ISSUE_TYPE, CS_STATE, CS_RESOLUTION, CS_TRANSITION, EXT.workflowPage, PROFILE_WORKFLOW]);
-  const wikiDefinitions = new Set([...attendanceSystems.flatMap(c=>[c.url,c.valueSet]),capacityUrl,CS_ROSTER,vsOf(CS_ROSTER),attendanceQuestionnaire.url,CS_WIKI,vsOf(CS_WIKI),...Object.values(selectors),...Object.values(EXT_PAGE)]);
+  const wikiDefinitions = new Set([
+    ...collectionSystems.flatMap(c => [c.url, c.valueSet]), ...collectionProfiles.map(c => c.url),
+    ...collectionFields.map(c => c.url), responseField.url, ...collectionOperations.map(c => c.url),
+    ...attendanceSystems.flatMap(c=>[c.url,c.valueSet]),capacityUrl,CS_ROSTER,vsOf(CS_ROSTER),attendanceQuestionnaire.url,CS_WIKI,vsOf(CS_WIKI),...Object.values(selectors),...Object.values(EXT_PAGE)]);
   const selected = wikiOnly ? resources.filter(r=>wikiDefinitions.has(r.url)) : workflowsOnly
     ? resources.filter(r => workflowDefinitions.has(r.url))
     : resources;

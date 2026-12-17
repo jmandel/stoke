@@ -1,30 +1,26 @@
+import { content, contentDecisions, excludedSpace } from "../src/port/contentPolicy";
 import { Database } from "bun:sqlite";
 
 // Reviewed HL7 International work group, product family and project spaces. Do not
 // infer eligibility from global visibility or from a matching tracker code.
-const workingGroups = "Ant ARD ATT BRR CBCP CDS CGP CGW CIC CIMI CONF CQIWC EC EHR EST FHIRI FM HCD HSS IMIN INM ITS LHS MH MnM OO PA PC PE PHAR PHWG PS PUB SD SEC SOA VOC".split(" ");
-const productFamilies = "CDA CPF FHIR FMG TA TSMG V2MG VPF".split(" ");
-const projects = ["AP"]; // Argonaut Project
-const approved = new Set([...workingGroups,...productFamilies,...projects]);
-export const approvedSpace = (key:string) => approved.has(key);
+const approved = new Set(Object.values(content.confluence.spaces).flat());
+export const approvedSpace = (key:string) => !excludedSpace(key) && approved.has(key);
+
+export function candidateSpaces(db: Database) {
+  return db.query<{ space_key: string }, []>(
+    `SELECT space_key FROM spaces
+     WHERE space_type='global' AND space_status='current' AND default_included=1
+       AND excluded_reason IS NULL AND page_count>0
+     ORDER BY space_key`
+  ).all().map(row => row.space_key).filter(key => !excludedSpace(key));
+}
 
 // export-port reconstructs empty restriction arrays from this filtered snapshot.
 // Refuse unexpected content before writing a single page to the staging store.
 export function publicSpaces(path: string) {
   const db = new Database(path, { readonly: true });
   try {
-    const keys = (
-      db
-        .query(
-          `SELECT space_key FROM spaces
-      WHERE space_type='global' AND space_status='current' AND default_included=1
-        AND excluded_reason IS NULL AND upper(space_key) <> 'HL7BM' AND page_count>0
-      ORDER BY space_key`
-        )
-        .all() as { space_key: string }[]
-    )
-      .map((row) => row.space_key)
-      .filter((key) => approved.has(key));
+    const keys = candidateSpaces(db).filter(approvedSpace);
     if (
       !keys.length ||
       keys.some((k) => !/^[a-z0-9-]+$/i.test(k)) ||
@@ -70,4 +66,4 @@ export function publicSpaces(path: string) {
 
 // Manually reviewed exceptions within otherwise eligible trees. The porter
 // applies the same decision to descendants and comments.
-export const withheldPages = new Set(["193662902","144976321"]);
+export const withheldPages = { has: (id: string) => contentDecisions().withheldPageRoots.has(id) };

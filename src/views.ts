@@ -1,8 +1,8 @@
-import { parseQuery, type Node } from "./query";
+import { parseIssueQuery, type Node } from "./query";
 import { CS_KIND, EXT, NS } from "./model";
 
 export const atom = (v: string) => (/^(?:[\w.-]+|currentUser\(\))$/i.test(v) && !/^(and|not|or)$/i.test(v) ? v : JSON.stringify(v));
-export type Parsed = ReturnType<typeof parseQuery>;
+export type Parsed = ReturnType<typeof parseIssueQuery>;
 export function render(n: Node): string {
   if (n.kind === "not") return "NOT (" + render(n.item) + ")";
   if (n.kind === "and" || n.kind === "or") return "(" + n.items.map(render).join(" " + n.kind.toUpperCase() + " ") + ")";
@@ -11,7 +11,7 @@ export function render(n: Node): string {
   return atom(n.field) + " " + n.op.toUpperCase() + (n.op.endsWith("in") ? " (" + raw + ")" : raw ? " " + raw : "");
 }
 export function parts(query: string) {
-  const { root, order } = parseQuery(query);
+  const { root, order } = parseIssueQuery(query);
   const terms = root?.kind === "and" ? root.items : root ? [root] : [];
   return { terms, order };
 }

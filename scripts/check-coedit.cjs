@@ -81,8 +81,26 @@ async function type(p, key, text) {
       return p;
     }
     if (weekly) return await weekly.run({ api, open, source, origin, id, ref, url, owner, canvas, type, waitText });
-    const a = await open(owner),
-      b = await open("u-importer");
+    const a = await open(owner);
+    await a.locator(".folio-title").focus();
+    await a.keyboard.press("Control+End");
+    await a.keyboard.insertText(" shared");
+    await a.getByText("Draft saved", { exact: true }).waitFor();
+    const b = await open("u-importer");
+    await b.setViewportSize({ width: 390, height: 850 });
+    const titlePeer = b.locator(".folio-title-peer").filter({ hasText: "Demo User" });
+    await titlePeer.waitFor({ timeout: 8000 });
+    assert.equal(await b.locator(".folio-title").inputValue(), id + " shared");
+    await canvas(b).focus();
+    await b.keyboard.press("Control+Home");
+    await a.locator(".cm-ySelectionInfo").filter({ hasText: "Import Bot" }).waitFor({ timeout: 8000 });
+    assert(await titlePeer.isVisible());
+    const field = await b.locator(".folio-title").boundingBox();
+    const nameTag = await titlePeer.locator("span").boundingBox();
+    assert(nameTag && field && (nameTag.y + nameTag.height <= field.y + 1 ||
+      nameTag.y >= field.y + field.height - 1), "Name should never cover a wrapped title");
+    assert.equal(await b.locator(".cm-ySelectionInfo").count(), 0);
+    await a.locator(".folio-title").fill(id);
     await a.getByText("2 editing", { exact: true }).waitFor();
     const start = performance.now();
     await type(a, "Control+End", "Shared");
@@ -108,6 +126,7 @@ async function type(p, key, text) {
       }
     };
     await verifyPeer(b, "Demo User", 390);
+    await titlePeer.waitFor({ state: "detached" });
     await canvas(b).focus();
     await b.keyboard.press("Control+Home");
     await verifyPeer(a, "Import Bot", 1366);

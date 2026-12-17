@@ -31,7 +31,7 @@ const origin = process.env.STOKE_ORIGIN || "http://127.0.0.1:18931";
       };
       await p.goto(origin + "/analytics?view=issues");
       await p.locator(".an-results").waitFor();
-      const prompt = await copy("Chart agent", "Download data");
+      const prompt = await copy("Query agent", "Download data");
       const url = prompt.match(/curl -fsS '([^']+)'/)[1];
       const c = await (await p.request.get(prompt.match(/Catalog (\S+)/)[1])).json();
       const v = c.views.find((e) => e.name === "issues");

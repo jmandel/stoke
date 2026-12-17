@@ -624,10 +624,10 @@ export default function Calendar({ space }: { space?: string }) {
     return map;
   }, [calls]);
   const summary = filters(filter, owners, series);
-  const nav = (d = date, v = view, f = query, id = "", replace = false) => {
+  const nav = (d = date, v = view, f = query, id = "", replace = !id && !call) => {
     if (valid(d)) go(link(path, d, v, f, id), replace);
   };
-  const update = (patch: Filter, replace = false) => nav(date, view, { ...query, ...patch }, "", replace);
+  const update = (patch: Filter) => nav(date, view, { ...query, ...patch });
   const jump = (n: number) => nav(move(date, view, n));
   useEffect(() => {
     function keys(e: KeyboardEvent) {
@@ -818,7 +818,7 @@ export default function Calendar({ space }: { space?: string }) {
           <option value="week">Week</option>
           <option value="month">Month</option>
         </select>
-        <Keyword value={query.q || ""} update={(q) => update({ q }, true)} />
+        <Keyword value={query.q || ""} update={(q) => update({ q })} />
         {directFilter ? (
           <label className="cal-direct">
             <input

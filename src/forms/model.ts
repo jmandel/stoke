@@ -14,7 +14,13 @@
 // canonical url|version in a response always resolves to the exact form that was filled.
 
 import { NS } from "../model";
+import {sessionQuestionnaire, slotErrors} from "../connectathon/schedule";
 import { evaluate, itemExpression, optionsFrom, toAnswerValues, truthy, varsFor, type LaunchContext } from "./sdc";
+
+// Conditional creates for page responses use their own identifier namespace.
+// The Composition subject identifies the owner. Only the server resolves its audience.
+export const pageSubmissionSystem = NS + "/identifier/page-form-submission";
+export const isPageSubmission = (qr: any) => qr?.resourceType === "QuestionnaireResponse" && qr.identifier?.system === pageSubmissionSystem;
 
 export const EXT_FORM = {
   owner: `${NS}/StructureDefinition/form-owner`,
@@ -31,7 +37,7 @@ export const EXT_FORM = {
 export const USAGE_CONTEXT_TYPE = "http://terminology.hl7.org/CodeSystem/usage-context-type";
 export const SPACE_CONTEXT_CODE = "workflow";
 
-export type ItemType = "group" | "display" | "boolean" | "decimal" | "integer" | "date" | "dateTime" | "string" | "text" | "url" | "choice" | "open-choice" | "reference";
+export type ItemType = "group" | "display" | "boolean" | "decimal" | "integer" | "date" | "dateTime" | "time" | "string" | "text" | "url" | "choice" | "open-choice" | "reference";
 export const ITEM_TYPES: { id: ItemType; name: string; hint: string }[] = [
   { id: "string", name: "Short text", hint: "One line" },
   { id: "text", name: "Long text", hint: "Several lines" },
@@ -41,6 +47,7 @@ export const ITEM_TYPES: { id: ItemType; name: string; hint: string }[] = [
   { id: "integer", name: "Whole number", hint: "" },
   { id: "decimal", name: "Decimal number", hint: "" },
   { id: "date", name: "Date", hint: "" },
+  { id: "time", name: "Time", hint: "Local time of day" },
   { id: "dateTime", name: "Date and time", hint: "" },
   { id: "url", name: "Web address", hint: "" },
   { id: "display", name: "Text block", hint: "Instructions, not a question" },
@@ -50,7 +57,7 @@ export const typeName = (t: string) => ITEM_TYPES.find((x) => x.id === t)?.name 
 
 export type Operator = "exists" | "=" | "!=" | ">" | "<" | ">=" | "<=";
 export interface Coding { system?: string; code?: string; display?: string }
-export interface AnswerOption { valueCoding?: Coding; valueString?: string; valueInteger?: number; valueDate?: string; valueTime?: string; initialSelected?: boolean }
+export interface AnswerOption { valueReference?: { reference: string; display?: string }; valueCoding?: Coding; valueString?: string; valueInteger?: number; valueDate?: string; valueTime?: string; initialSelected?: boolean }
 export interface EnableWhen {
   question: string; operator: Operator;
   answerBoolean?: boolean; answerDecimal?: number; answerInteger?: number; answerDate?: string; answerDateTime?: string;
@@ -138,7 +145,7 @@ export function allLinkIds(q: Questionnaire) { const s = new Set<string>(); walk
 
 // ---------- answers ----------
 export const VALUE_KEY: Record<string, string> = {
-  boolean: "valueBoolean", decimal: "valueDecimal", integer: "valueInteger", date: "valueDate", dateTime: "valueDateTime",
+  boolean: "valueBoolean", decimal: "valueDecimal", integer: "valueInteger", date: "valueDate", dateTime: "valueDateTime", time: "valueTime",
   string: "valueString", text: "valueString", url: "valueUri", choice: "valueCoding", "open-choice": "valueCoding", reference: "valueReference",
 };
 export const valueKeyOf = (a: Answer | AnswerOption) => Object.keys(a).find((k) => k.startsWith("value"));
@@ -146,6 +153,7 @@ export const valueOf = (a: Answer | AnswerOption) => { const k = valueKeyOf(a); 
 /** The answer value an option produces, e.g. { valueCoding: {...} }. */
 export const optionAnswer = (o: AnswerOption): Answer => { const k = valueKeyOf(o)!; return { [k]: (o as any)[k] }; };
 export function optionLabel(o: AnswerOption) {
+  if (o.valueReference) return o.valueReference.display ?? o.valueReference.reference;
   const v = valueOf(o);
   return o.valueCoding ? v.display ?? v.code ?? "" : String(v ?? "");
 }
@@ -166,6 +174,8 @@ export function sameAnswer(a: Answer, b: Answer) {
     const x = a.valueCoding, y = b.valueCoding;
     return x.code === y.code && (!x.system || !y.system || x.system === y.system);
   }
+  if (ka === "valueReference" && kb === ka && a.valueReference.reference)
+    return a.valueReference.reference === b.valueReference.reference;
   return ka === kb && valueOf(a) === valueOf(b);
 }
 
@@ -379,7 +389,7 @@ export function populateState(q: Questionnaire, ctx: LaunchContext, base: FillSt
 
 export interface FillError { key: string; linkId: string; label: string; message: string }
 /** Required questions and sections that are shown but unanswered, and malformed values. */
-export function validateState(q: Questionnaire, s: FillState, env?: FillEnv): FillError[] {
+export function validateState(q: Questionnaire, s: FillState, env?: FillEnv, options: {partial?: boolean} = {}): FillError[] {
   const errs: FillError[] = [];
   const e = env ?? (needsEnv(q) || hasAnswerExpr(q) ? fillEnv(q, s) : undefined);
   const visit = (defs: QItem[] | undefined, prefix: string): boolean => {
@@ -393,16 +403,17 @@ export function validateState(q: Questionnaire, s: FillState, env?: FillEnv): Fi
         const n = d.repeats ? instanceCount(s, key) : 1;
         let answered = false;
         for (let k = 0; k < n; k++) answered = visit(d.item, instancePrefix(key, k)) || answered;
-        if (d.required && !answered) errs.push({ key, linkId: d.linkId, label, message: `Answer at least one question in “${label}”` });
+        if (!options.partial && d.required && !answered) errs.push({ key, linkId: d.linkId, label, message: `Answer at least one question in “${label}”` });
         any ||= answered;
         continue;
       }
       const answers = (s.answers[key] || []).filter(filled);
       if (answers.length) any = true;
       if ((s.answers[key] || []).some((a) => Number.isNaN(valueOf(a)))) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be a number` });
-      if (d.required && !answers.length) errs.push({ key, linkId: d.linkId, label, message: `“${label}” is required` });
+      if (!options.partial && d.required && !answers.length) errs.push({ key, linkId: d.linkId, label, message: `“${label}” is required` });
       for (const a of answers) {
         const v = valueOf(a);
+        if (d.type === "time" && !/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?$/.test(a.valueTime || "")) errs.push({ key, linkId:d.linkId,label,message:"Enter a valid time." });
         if (d.type === "integer" && !Number.isInteger(v)) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be a whole number` });
         if (d.type === "url" && !/^[a-z][a-z0-9+.-]*:\S+$/i.test(String(v))) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be a web address, like https://example.org` });
         if (d.maxLength && typeof v === "string" && v.length > d.maxLength) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be at most ${d.maxLength} characters` });
@@ -421,6 +432,7 @@ export function validateState(q: Questionnaire, s: FillState, env?: FillEnv): Fi
     return any;
   };
   visit(q.item, "");
+  if (!options.partial && sessionQuestionnaire(q)) errs.push(...slotErrors(s.answers));
   return errs;
 }
 

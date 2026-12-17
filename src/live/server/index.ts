@@ -41,7 +41,7 @@ export interface LiveDeps {
   deny: (status: number, message: string, code?: string) => Error;
   tokenActive: (tokenId: string) => Promise<boolean>;
   /** Co-editing: why this principal may not write the doc (a wiki page's draft), or undefined. */
-  mayWriteDoc: (p: DocPrincipal, doc: string) => Promise<string | undefined>;
+  mayWriteDoc: (p: DocPrincipal, doc: string, structuredPages: boolean) => Promise<string | undefined>;
   /** The backstop saw a version of this type that the proxy did not write (an admin script, the token routes). */
   externalWrite?: ExternalWrites;
 }

@@ -1,6 +1,11 @@
+import { checkBlocks, readApproved } from "./confiforms/package";
+import { confluenceAccounts } from "../src/port/confluenceAuthors";
 import { revisionDocuments } from "./source-revisions";
 import { pageDownload } from "../src/port/pageDownload";
 import { imageResolver } from "../src/port/pageImage";
+import { CommentCredits } from "../src/port/sourceCredits";
+import {reviewedPeople} from "../src/port/reviewedPeople";
+import { reviewedJql, reviewedMentions } from "../src/port/reviewedConfluence";
 import { account } from "../src/port/importIdentity";
 import {publicReplacer} from "./public-text";
 // Port a Confluence export (HL7 confluence.hl7.org, REST JSON with storage-format bodies) into Stoke
@@ -20,7 +25,7 @@ import {publicReplacer} from "./public-text";
 //   Group/cf-<space>            one space per Confluence space (key = the Confluence key; --yield-key moves a Stoke space that has it),
 //                               with its sidebar shortcuts (space-shortcut) when the export has them
 //   Practitioner/cf-<username>  page authors, editors, commenters and mentioned people (an existing
-//                               account with the same name is reused instead), marked as imported;
+//                               account with the same Confluence key is reused instead), marked as imported;
 //                               photo = their Confluence profile picture (Binary/cf-avatar-<id>) when exported
 //   Composition/cf-<pageId>     each page: the converted Markdown, its place in the tree, the
 //                               space home page as home; authors = creator and last editor, date = last edit,
@@ -38,7 +43,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, resolve } from "path";
 import { EXT, SYS_ISSUE_KEY, SYS_SPACE_KEY, TRACKERS_QUERY, joinTrackers, shortcutExt } from "../src/model";
 import { jqlColumns, translateJql } from "../src/port/jql";
-import { canonicalContent as canon, sameImportedContent } from "../src/port/confluenceRefresh";
+import { canonicalContent as canon, importedSpaceKey, sameImportedContent } from "../src/port/confluenceRefresh";
 import { eventPageOf, withWikiPlacement, importSourceExt, importSourceOf, CAT_EXT_GROUP } from "../src/connectathon/model";
 import { embedsOf, splitAsides, MAX_EMBEDS } from "../src/blocks/model";
 import { Database } from "bun:sqlite";
@@ -104,6 +109,7 @@ const exportedPages: any[] = readDir("pages").map((f) => load(`pages/${f}`)).sor
 // ancestors.). Without that the port refuses to run. Only the excluded page ids and their count are
 // recorded (restricted-pages.json next to the report), never their content.
 import {readRestricted as sourceRestricted} from "../src/port/restrictions";
+import { excludedSpace } from "../src/port/contentPolicy";
 import {withheldPages} from "./public-spaces";
 const readRestricted = (p:any) => (process.env.STOKE_SPACES === "public" && withheldPages.has(String(p?.id))) || sourceRestricted(p);
 const exportedById = new Map(exportedPages.map((p) => [p.id, p]));
@@ -112,10 +118,19 @@ if (unknown.length && (process.env.STOKE_HISTORY_DB || !args.includes("--dry-run
   console.error(`${unknown.length} of ${exportedPages.length} pages (or their ancestors) carry no read-restriction information; re-export with restrictions.read expanded (pages and ancestors). Nothing written.`);
   process.exit(2);
 }
-if (exportedPages.some(p => p.space?.key === "HL7BM")) throw Error("Board exports cannot be ported");
+if (exportedPages.some(p => excludedSpace(p.space?.key))) throw Error("Board exports cannot be ported");
 const restricted = exportedPages.filter((p) => readRestricted(p) || (p.ancestors ?? []).some((a: any) => readRestricted(a) || readRestricted(exportedById.get(a.id))));
 const restrictedIds = new Set(restricted.map((p) => p.id));
 const cPages: any[] = exportedPages.filter((p) => !restrictedIds.has(p.id));
+// Do not pass current form placements through contextFor: historical versions,
+// templates and comments can share the page ID without sharing its source.
+const formsPath = process.env.STOKE_CONFIFORMS;
+if (!!formsPath !== !!process.env.STOKE_CONFIFORMS_SHA) throw Error("Set both STOKE_CONFIFORMS and STOKE_CONFIFORMS_SHA");
+if (formsPath && process.env.STOKE_DEMO === "1") throw Error("Keep historical ConfiForms out of public demos");
+const formPages = new Map(formsPath && !scoped && !FORMS_ONLY && !COMMENTS_ONLY
+  ? readApproved(formsPath, process.env.STOKE_CONFIFORMS_SHA).pages.map(page => [String(page.page), page] as const) : []);
+for (const page of formPages.keys()) if (!exportedById.has(page) || restrictedIds.has(page)) throw Error("Approved form page is absent from this port: " + page);
+
 console.log(`excluded ${restricted.length} read-restricted page${restricted.length === 1 ? "" : "s"} (own or inherited restrictions)${unknown.length ? `; ${unknown.length} pages have no restriction information (dry run only)` : ""}`);
 if (restricted.length) writeFileSync(resolve(REPORT ? join(REPORT, "..", "restricted-pages.json") : "restricted-pages.json"), JSON.stringify({ count: restricted.length, ids: [...restrictedIds] }, null, 1));
 const cSpaces: Record<string, any> = existsSync(join(EXPORT, "spaces.json")) ? load("spaces.json") : {};
@@ -195,7 +210,7 @@ const groupId = (k: string) => `cf-${k.toLowerCase()}`;
 const yields = new Map(args.flatMap((a, i) => (args[i - 1] === "--yield-key" ? [a.split("=") as [string, string]] : [])));
 const keyChanges: any[] = [];
 for (const k of spaceKeys) {
-  const key = k.toUpperCase().replace(/[^A-Z0-9-]/g, "");
+  const key = importedSpaceKey(k);
   const holder = takenKeys.get(key);
   if (holder && holder !== groupId(k)) {
     const to = yields.get(key);
@@ -248,31 +263,51 @@ const avatarIndex: any[] = existsSync(join(EXPORT, "avatars", "index.json")) ? l
 const avatarOf = new Map<string, any>(avatarIndex.filter((a) => a.file && existsSync(a.file)).map((a) => [a.userKey, a]));
 const avatarBins: any[] = [];
 const slug = (s: string, max = 50) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
-const existingPeople = await searchAll("Practitioner?_count=1000&_elements=id,name,extension");
-const byName = new Map<string, any>();
-for (const p of existingPeople) { const n = p.name?.[0]?.text?.trim(); if (n && !p.id.startsWith("cf-")) byName.set(n.toLowerCase(), p); }
+const existingPeople = await searchAll("Practitioner?_count=1000&_elements=id,name,identifier,extension");
+const reviewed = reviewedPeople(existingPeople);
+const mentions = reviewed && reviewedMentions();
+const byKey = confluenceAccounts(existingPeople);
+const existingIds = new Set(existingPeople.map(p => p.id));
 const people = new Map<string, any>();
+// Keep every exact match to detect ambiguous handles, preserving source order.
+const usersByName = new Map<string, any[]>();
+for (const u of cUsers.values()) {
+  if (!u.username) continue;
+  if (!usersByName.has(u.username)) usersByName.set(u.username, []);
+  usersByName.get(u.username)!.push(u);
+}
 const personIdByKey = new Map<string, { id: string; handle: string; name: string }>();
-function person(u: any): { id: string; handle: string; name: string } | undefined {
-  if (!u?.userKey && !u?.username) return undefined;
-  const known = u.userKey ? cUsers.get(u.userKey) : [...cUsers.values()].find((x) => x.username === u.username);
-  const key = known?.userKey ?? u.userKey ?? u.username;
-  const hit = personIdByKey.get(key);
+function person(u: any, authorship = false): { id: string; handle: string; name: string } | undefined {
+  if (!u?.userKey && (!u?.username || authorship)) return undefined;
+  const sameHandle = u.userKey ? [] : usersByName.get(u.username) ?? [];
+  if (reviewed && sameHandle.length > 1) throw Error("Ambiguous Confluence username. Review source user keys.");
+  const known = u.userKey ? cUsers.get(u.userKey) : sameHandle[0];
+  const key = known?.userKey ?? u.userKey ?? (reviewed ? undefined : u.username);
+  if (!key && reviewed) throw Error("Missing stable Confluence identity for attribution");
+  // Only an explicit source key on this contribution can redirect credit.
+  // Never cache the repaired ID as the target of ordinary mentions.
+  const cacheKey = reviewed?.hasRepairs ? JSON.stringify([!!(authorship && u.userKey), key]) : key;
+  const hit = personIdByKey.get(cacheKey);
   if (hit) return hit;
   const full = known ?? u;
   const name = account.label((full.displayName ?? full.username ?? "Unknown").trim());
   if (full.missing) return undefined;
-  const reuse = byName.get(name.toLowerCase());
+  const reuse = reviewed
+    ? (authorship && u.userKey ? reviewed.author : reviewed)("confluence.hl7.org",key,full.displayName,full.username)
+    : byKey.get(account.label(key));
+  if (reuse === null) throw Error("Ambiguous Confluence user key. Review source identities.");
   if (reuse) {
     const login = (reuse.extension || []).find((e: any) => e.url === EXT.githubLogin)?.valueString;
-    const r = { id: reuse.id, handle: login ?? reuse.id, name };
-    personIdByKey.set(key, r);
+    const r = { id: reuse.id, handle: reviewed ? reuse.id : login ?? reuse.id, name };
+    personIdByKey.set(cacheKey, r);
     return r;
   }
   const safeKey = account.label(key);
   const username = account.masked(full.username) ? undefined : full.username;
   let id = `cf-${slug(account.label(full.username ?? name)) || slug(safeKey)}`;
-  if ([...people.values()].some((p) => p.id === id && p.identifier[0].value !== safeKey)) id = `${id}-${safeKey.slice(-6)}`;
+  const occupied = (id: string) => existingIds.has(id) || (people.has(id) && people.get(id).identifier[0].value !== safeKey);
+  if (occupied(id)) id = `${id}-${slug(safeKey).slice(-6)}`;
+  if (occupied(id)) throw Error("Conflicting imported Confluence account ID");
   const av = avatarOf.get(key);
   const avType = av ? (() => { try { return sniffImage(new Uint8Array(readFileSync(av.file).subarray(0, 32))); } catch { return undefined; } })() : undefined;
   const photoId = `cf-avatar-${id}`.slice(0, 64);
@@ -285,7 +320,7 @@ function person(u: any): { id: string; handle: string; name: string } | undefine
     if (avType) avatarBins.push({ resourceType: "Binary", id: photoId, contentType: avType, securityContext: { reference: `Practitioner/${id}` }, data: readFileSync(av.file).toString("base64") });
   }
   const r = { id, handle: id, name };
-  personIdByKey.set(key, r);
+  personIdByKey.set(cacheKey, r);
   return r;
 }
 
@@ -329,8 +364,10 @@ const templateIds = new Map(spaceKeys.map(space => [space, new Set(cTemplates.fi
 function contextFor(p: any, template = false): ConvertContext {
   return {
     issueKey: (k) => mirroredKeys.has(k),
+    tracker: key => trackers.some(t => t.key === key),
     jql: (q, columns) => {
-      const t = translateJql(q.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&gt;/g, ">").replace(/&lt;/g, "<"), jqlCtx);
+      const query = q.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&gt;/g, ">").replace(/&lt;/g, "<");
+      const t = reviewed ? reviewedJql(query, jqlCtx, reviewed.jiraMention) : translateJql(query, jqlCtx);
       if ("error" in t) return t;
       const cols = jqlColumns(columns, trackers);
       return { query: t.query, order: t.order, show: cols.show, dropped: [...t.dropped, ...cols.dropped.map((c) => `column ${c}`)] };
@@ -343,7 +380,12 @@ function contextFor(p: any, template = false): ConvertContext {
     pageById: (id) => { const hit = pagesById.get(id); return hit && reaches(hit, p) ? hit.title : undefined; },
     pagePath: (r) => { const hit = "id" in r ? (pagesById.has(r.id) ? { id: r.id } : undefined) : byTitle.get(`${r.spaceKey ?? p.space.key}|${r.title}`); return hit ? `/pages/cf-${hit.id}` : undefined; },
     // A bare username nobody exported (a voter) is shown as written, without making an account.
-    user: (u) => (!u.userKey && u.username && ![...cUsers.values()].some((x) => x.username === u.username) ? { name: account.label(u.username) } : person(u)),
+    user: (u) => {
+      if (!u.userKey && u.username && !usersByName.has(u.username))
+        return { name: account.label(u.username) };
+      const actor = person(u);
+      return mentions && actor ? { name: actor.name, handle: mentions.handle(actor.id) } : actor;
+    },
     vote: (title) => votes.get(p.id)?.get(title),
     attachment: (a) => {
       const owner = a.page ? byTitle.get(`${a.page.spaceKey ?? p.space.key}|${a.page.title}`) : p;
@@ -360,6 +402,11 @@ function contextFor(p: any, template = false): ConvertContext {
 }
 
 // ---------- convert ----------
+function convert(source: string, context: ConvertContext) {
+  const out = convertStorage(source, context);
+  if (mentions) for (const n of out.notes) if (n.detail) n.detail = mentions.text(n.detail);
+  return out;
+}
 interface PageReport { id: string; title: string; space: string; url: string; grade: Grade; notes: PortNote[]; bytes: number; mdBytes: number; labels: string[]; attachments: number; comments: number }
 const reports: PageReport[] = [];
 // Translation alone does not guarantee the reading view sees a live block.
@@ -377,16 +424,21 @@ const priorSections = new Map<string, any[]>();
 for (const p of FORMS_ONLY || refreshRolls || historyOnly ? [] : cPages) {
   if (refreshLinks && !p.body?.storage?.value?.includes("create-from-template")) continue;
   if (refreshActions && !p.body?.storage?.value?.includes("tasks-report-macro")) continue;
-  const out = convertStorage(p.body?.storage?.value ?? "", contextFor(p));
+  const archivedForms = formPages.get(String(p.id));
+  const out = convert(p.body?.storage?.value ?? "", {
+    ...contextFor(p), sourceVersion: p.version?.number, archivedForms,
+  });
   // The conversion hint in the page Markdown includes the last editor.
   if (account.masked(p.version?.by?.displayName)) p.version.by.displayName = account.label(p.version.by.displayName);
-  const { markdown: md, grade, notes, labels, url } = portedPageMarkdown(p, out);
+  const { markdown, grade, notes, labels, url } = portedPageMarkdown(p, out);
+  const md = mentions ? mentions.markdown("cf-" + p.id, markdown) : markdown;
   if (refreshLinks) {
     if (!notes.some(n=>n.what==="macro:create-from-template" && n.grade==="exact" && !n.detail)) continue;
-    const old = convertStorage(p.body.storage.value, {...contextFor(p),templateIds:undefined});
-    priorSections.set("cf-"+p.id, fhirSections(markdownToSections(portedPageMarkdown(p,old).markdown)));
+    const old = convert(p.body.storage.value, {...contextFor(p),templateIds:undefined});
+    const before = portedPageMarkdown(p,old).markdown;
+    priorSections.set("cf-"+p.id, fhirSections(markdownToSections(mentions ? mentions.text(before) : before)));
   }
-  const editor = person(p.version?.by), creator = person(p.history?.createdBy);
+  const editor = person(p.version?.by, true), creator = person(p.history?.createdBy, true);
   const lastEdited = p.version?.when;
   // Tree: the nearest ancestor that is imported (Confluence lists ancestors root first).
   const parent = [...(p.ancestors ?? [])].reverse().find((a: any) => pagesById.has(a.id))?.id;
@@ -395,6 +447,7 @@ for (const p of FORMS_ONLY || refreshRolls || historyOnly ? [] : cPages) {
     id: `cf-${p.id}`, title: p.title, space: groupId(p.space.key), home: homeIds.has(p.id), sections: markdownToSections(md),
     parent: parent ? `cf-${parent}` : undefined, order: pageOrder(p), author: IMPORTER, date: lastEdited ?? `${IMPORTED}T00:00:00Z`,
   });
+  if (archivedForms) checkBlocks(sectionsToMarkdown(compositionToPage(c).sections), archivedForms);
   const translated = notes.filter(n => n.what === "macro:jira-query" && (n.grade === "exact" || n.grade === "approximate")).length;
   if (translated) {
     const parts = splitAsides(sectionsToMarkdown(compositionToPage(c).sections));
@@ -422,12 +475,14 @@ for (const { space, t } of cTemplates) {
   if (!spaceKeys.includes(space)) continue;
   const body = t.body?.storage?.value ?? "";
   const ctx = contextFor({ id: `tpl-${t.templateId}`, title: t.name, space: { key: space } }, true);
-  const out = convertStorage(body, ctx);
+  const out = convert(body, ctx);
   const props = templateProperties(out.properties, t.labels ?? []);
   const render = (props: typeof out.properties) => [`<!-- Ported from the Confluence template "${t.name.replace(/--/g, "–")}" (${t.templateId}) in ${space}${t.originalTemplate?.moduleKey ? `, from the blueprint ${t.originalTemplate.moduleKey}` : ""}. -->`, out.markdown.trim(), props.length ? "## Properties" : "", props.map((x) => `- ${x.key}: ${x.value}`).join("\n")].filter(Boolean).join("\n\n") + "\n";
-  const md = render(props);
+  const markdown = render(props);
+  const md = mentions ? mentions.markdown("cf-tpl-" + t.templateId, markdown) : markdown;
   if (refreshLinks) {
-    const old = render(out.properties);
+    const previous = render(out.properties);
+    const old = mentions ? mentions.text(previous) : previous;
     if (old===md) continue;
     priorSections.set("cf-tpl-"+t.templateId,fhirSections(markdownToSections(old)));
   }
@@ -438,6 +493,7 @@ for (const { space, t } of cTemplates) {
 
 // ---------- comments ----------
 const comms: any[] = [];
+const bylines = new CommentCredits();
 // Read only marker IDs for already-included comments on the same allowed page.
 const rawPath=opt("--raw-db");
 const markerDB=rawPath?new Database(rawPath,{readonly:true}):undefined;
@@ -457,10 +513,12 @@ for (const [pageId, list] of cComments) {
   const context=list.some(c=>c.extensions?.inlineProperties)?markerContexts(p.body?.storage?.value??""):undefined;
   for (const cm of list) {
     const who = person(cm.version?.by);
-    const out = convertStorage(cm.body?.storage?.value ?? "", contextFor(p));
+    if (reviewed?.hasRepairs && cm.version?.by?.userKey)
+      bylines.record("cf-c-" + cm.id, who?.id, person(cm.version.by, true)?.id);
+    const out = convert(cm.body?.storage?.value ?? "", contextFor(p));
     const parentC = (cm.ancestors ?? []).filter((a: any) => a.type === "comment").pop();
     const parent = parentC && list.some(x=>x.id===parentC.id) ? parentC.id : undefined;
-    const body = out.markdown.trim() || "(empty)";
+    const body = (mentions ? mentions.text(out.markdown) : out.markdown).trim() || "(empty)";
     const exact = cm.extensions?.inlineProperties?.originalSelection;
     const state = cm.extensions?.resolution;
     const anchor=exact && state!=="dangling" ? context?.(markerFor(cm,pageId)) : undefined;
@@ -487,9 +545,10 @@ const usedBinary = new Set(compositions.flatMap((c) => [...JSON.stringify(c).mat
 let imageCount = 0;
 
 // ---------- stamping (as the proxy would) ----------
+bylines.apply(comms);
 const accounts = [...existingPeople, ...people.values()];
 const handleMap = new Map<string, string>();
-for (const a of accounts) {
+for (const a of reviewed ? [] : accounts) {
   handleMap.set(a.id.toLowerCase(), a.id);
   const login = (a.extension || []).find((e: any) => e.url === EXT.githubLogin)?.valueString;
   if (login) handleMap.set(login.toLowerCase(), a.id);
@@ -519,7 +578,10 @@ function linksFor(c: any, known?: Set<string>) {
   });
 }
 const newId = (it: { text: string }) => new Bun.CryptoHasher("sha256").update(it.text).digest("hex").slice(0, 8);
-const stamp = (c: any, known?: Set<string>) => stampPage(c, { person: handle, links: linksFor(c, known), newId });
+const stamp = (c: any, known?: Set<string>) => {
+  const options = { links: linksFor(c, known), newId };
+  return mentions ? mentions.stamp(c, options) : stampPage(c, { person: handle, ...options });
+};
 
 // ---------- writing ----------
 function clean(v: any): any {
@@ -570,6 +632,12 @@ async function plan(rs: any[]) {
     for (const {incoming, cur, draft} of batch) {
       let r = incoming;
       const t = (tally[r.resourceType] ??= { created: 0, updated: 0, unchanged: 0, kept: 0 });
+      // A refresh may run without the private author evidence used for an
+      // earlier backfill. Never erase or redirect an established byline.
+      if (cur && r.resourceType === "DocumentReference" && /^cf-rev-/.test(r.id) &&
+          cur.author?.some((a: any) => a.reference)) {
+        r = { ...r, author: cur.author };
+      }
       if (cur && r.resourceType === "Composition" && !OVERWRITE && (cur.subject?.reference !== r.subject?.reference || archiveRoot(cur) || editedInApp(cur) || draft)) {
         t.kept++;
         kept.push(`${r.resourceType}/${r.id}${draft ? " (open draft)" : ""}`);
@@ -645,7 +713,10 @@ async function write(pending: Pending[], size = 50) {
 async function writeRevisions(pages: any[]) {
   if (!process.env.STOKE_HISTORY_DB) return;
   const revisions = [];
-  for (const version of revisionDocuments(process.env.STOKE_HISTORY_DB,pages,contextFor)) {
+  // History-only refreshes can use only already-installed accounts.
+  const accounts = confluenceAccounts(historyOnly ? existingPeople : [...existingPeople, ...people.values()]);
+  for (const version of revisionDocuments(process.env.STOKE_HISTORY_DB, pages, contextFor,
+      key => accounts.get(account.label(key))?.id)) {
     sourceVersions++;
     revisions.push(version);
     if (revisions.length === 20) await write(await plan(revisions.splice(0)));

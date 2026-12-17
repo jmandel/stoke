@@ -21,6 +21,7 @@ const domains: Record<string, string[]> = {
     "page_links",
   ],
   "Spaces and workflow configuration": [
+    "units",
     "spaces",
     "membership",
     "space_trackers",
@@ -39,7 +40,7 @@ const domains: Record<string, string[]> = {
     "jira_moves",
     "jira_field_changes",
   ],
-  "Activity and readership": ["view_counts", "activity"],
+  "Activity and readership": ["view_counts", "issue_edits"],
 };
 export function sections<T extends { name: string }>(views: T[]) {
   const all = Object.entries(domains).map(([title, names]) => ({
@@ -58,6 +59,7 @@ function related(left: string, right: string, key: string, id = "id", prefix = "
 for (const t of ["issue_labels", "issue_links", "issue_fields", "submitted_pages"]) related(t, "issues", "issue_id");
 for (const t of [
   "transitions",
+  "issue_edits",
   "issue_votes",
   "form_responses",
   "jira_moves",
@@ -76,11 +78,12 @@ for (const t of [
   "attendance_snapshots",
 ])
   related(t, "pages", "page_id");
-for (const t of ["comments", "activity", "view_counts", "source_revisions"]) {
+for (const t of ["comments", "view_counts", "source_revisions"]) {
   const field = t === "comments" ? "about" : "target";
   related(t, "pages", field, "id", "Composition");
   if (t !== "source_revisions") related(t, "issues", field, "id", "Task");
 }
+related("issues", "units", "responsible_unit", "id", "Organization");
 related("issues", "spaces", "workgroup", "id", "Group");
 related("issues", "trackers", "tracker", "id", "Basic");
 related("issue_votes", "transitions", "transition_id");
@@ -119,6 +122,7 @@ const dimensions: Record<string, string> = {
   page_actions: "done",
   page_properties: "property_key, property_type",
   comments: "left(sent,7) AS month",
+  units: "kind",
   spaces: "space_key",
   space_trackers: "tracker",
   membership: "role",
@@ -146,7 +150,7 @@ const dimensions: Record<string, string> = {
   ballot_rounds: "phase",
   ballot_feedback: "round_ref, at_close",
   source_revisions: "availability",
-  activity: "scenario, event_kind",
+  issue_edits: "actor",
 };
 export function sampleSql(name: string) {
   if (!/^[a-z][a-z0-9_]*$/.test(name)) throw Error("Invalid view name");

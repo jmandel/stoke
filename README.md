@@ -1,8 +1,8 @@
 # <img src="src/logo.svg" width="32" height="32" alt=""> Stoke
 
-Stoke is a local demonstration of an HL7 workspace built with React, Zustand, Bun and FHIR R4. HAPI stores the application data. Spaces contain trees of wiki pages. Trackers manage issues across spaces. Forms appear where a workflow, template or sign-up calls for one.
+Stoke is a local demonstration of an HL7 workspace built with React, Zustand, Bun and FHIR R4. The native engine stores FHIR resources in PostgreSQL. HAPI remains available as a reference backend. Spaces contain trees of wiki pages. Trackers manage issues across spaces. Forms appear where a workflow, template or sign-up calls for one.
 
-[Product plan](docs/product-plan.md) · [Architecture and trust boundaries](docs/workspace-architecture.md) · [Analytics and Parquet exports](docs/analytics.md) · [Activity data sources](docs/analytics-history.md)
+[Delivery and open work](docs/stoke-delivery.md) · [Product plan](docs/product-plan.md) · [Architecture and trust boundaries](docs/workspace-architecture.md) · [Analytics and Parquet exports](docs/analytics.md) · [Activity data sources](docs/analytics-history.md)
 
 ## Run the workspace
 
@@ -17,6 +17,8 @@ scripts/workspace.sh serve
 Open [Stoke on localhost](http://127.0.0.1:8798). The server binds to loopback. Demo users can exercise imported workflows without an official group roster. Use only with disposable local data.
 
 ## Reload data
+
+For the two native previews, use the [shared ingestion and review guide](docs/ingestion.md). The commands below manage the local workspace.
 
 Stop the foreground proxy with Ctrl+C before rebuilding. Start it again with `scripts/workspace.sh serve`.
 
@@ -46,11 +48,20 @@ Each seed, refresh or reseed replaces the private `last-seed.json` in its worksp
 - To simulate publication, open a release page, choose **Linked issues → Create linked issue**, select **FMG** and **Publication request**, then enter the version and evidence. After approval and referral, open a simulated TSC e-vote or record a call decision. The [source cases](docs/fmg-evidence.md) explain which decisions the export documents.
 - [Create an issue](docs/workflows.md#create-an-issue) covers editable reporting links, available options and scoped API submissions. [Live agent guide](http://127.0.0.1:8798/llms-full.txt?section=create-issue)
 - [Agent instructions](http://127.0.0.1:8798/llms.txt) describe access through the proxy. Keep credentials local.
-- Open [Issues → BALLOT](http://127.0.0.1:8798/t/BALLOT) to explore imported Selected Ballot links or a separate US Core simulation. Before opening, join with a demo account or use the seeded Member A and B accounts. As Ballot demo · Coordinator open the round. Switch to a member, open FHIR-60100 or FHIR-60093 and choose a position. Close as coordinator. A member can retract an unresolved negative or withdraw one after a work group disposition. Finalizing locks this exercise. A fresh seed after reset restores registration. No action reaches HL7.
-- The default local seed covers Jira FHIR, HTA, UP and PSS plus Confluence FHIR-I, FMG, FHIR, BRR, CDS, HDH and TSC. The export has incomplete attachment data and lacks individual ballot records. See the [verification guide](docs/workspace-build.md) for known limitations.
+- Open [Ballots](http://127.0.0.1:8798/ballots) to explore imported feedback and synthetic ballot cycles. On a fresh seed, try Ballot demo · Member A on FHIR-60100 during US Core voting. Member B can follow a submission. Try signup for IPA and IPS, or choose Key contact to designate a representative. Coordinator manages the schedule. The demo uses real time with windows relative to seeding. No action reaches HL7.
+- The default local seed covers Jira FHIR, HTA, UP and PSS plus Confluence FHIR-I, FMG, FHIR, BRR, CDS, Argonaut, HDH, TSC and OO. The export has incomplete attachment data and lacks individual ballot records. See the [verification guide](docs/workspace-build.md) for known limitations.
 - See [workflows](docs/workflows.md), [permissions](docs/security-model.md), [live synchronization](docs/realtime-design.md) and [agent guides](docs/agent-pivots.md). The client is in `client/`, the proxy in `server.ts` and shared FHIR logic in `src/`.
 
 ## Test
+
+The [test workflow](.github/workflows/tests.yml) runs the application tests, native PostgreSQL suite and a Chromium journey in separate jobs. The [documentation workflow](.github/workflows/documentation.yml) checks types, guides and packaging. A plain Bun run skips database tests when there is no test endpoint. Use the disposable database runner for those checks.
+
+```sh
+bash scripts/engine-check.sh
+bash scripts/engine-check.sh --workspace --browser --wiki
+```
+
+For writes, test the resulting resource, retained history, other participants and what the user can do after a failed request. Exercise both refusal before commit and a lost reply after commit. The [editor journey](scripts/engine-wiki.cjs) covers both. Use [the imported capacity rehearsal](docs/engine-capacity.md#publication-and-discard-on-an-imported-database) separately to catch queries that degrade with data size. The standard CI jobs use synthetic fixtures and do not require a copy of the membership directory or a live workspace.
 
 ```sh
 bun run check:docs

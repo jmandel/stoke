@@ -1,0 +1,32 @@
+name: Stoke tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [application, postgres, browser]
+    name: ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - if: matrix.suite == 'application'
+        run: bun test src client scripts/*.test.ts
+      - if: matrix.suite == 'postgres'
+        run: bash scripts/engine-check.sh
+      - if: matrix.suite == 'browser'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/checks" --no-audit --no-fund playwright-core@1.66.0
+          export NODE_PATH="$RUNNER_TEMP/checks/node_modules"
+          export CHROMIUM="$(command -v google-chrome)"
+          test -x "$CHROMIUM"
+          bash scripts/engine-check.sh --workspace --browser --wiki
+          bash scripts/engine-check.sh --workspace --admin --mixed --ballots
+          bash scripts/engine-check.sh --workspace --journeys

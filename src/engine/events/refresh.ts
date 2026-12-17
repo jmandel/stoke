@@ -35,18 +35,29 @@ export async function refreshHub(db: SQL, secret: string) {
           await Promise.all(
             entries.slice(i, i + 8).map(async ([person, group]) => {
               let scopes: string[];
+              let membership = "unavailable";
               try {
                 const access = await group.check();
                 if (access.only || access.actor !== person)
                   throw Error("Expected a browser principal");
                 scopes = access.scopes.filter((s) => s !== "public").sort();
+                // A new private answer can add a delivery scope for its author
+                // and managers while they are typing. Refresh data for those
+                // events. Only a change in the underlying authority should
+                // replace the session, including loss of management rights.
+                const responses = new Set(access.responseScopes);
+                membership = JSON.stringify([
+                  scopes.filter(scope => !responses.has(scope)),
+                  [...(access.managed??[])].sort(),
+                  !!access.workspaceAdmin,
+                ]);
               } catch {
                 // Drop stale access on failure. Never guess which change is visible.
                 scopes = [];
               }
               if (people.get(person) !== group) return;
               const stamp = createHmac("sha256", secret)
-                .update(JSON.stringify([person, scopes]))
+                .update(JSON.stringify([person, membership]))
                 .digest("hex");
               const changed = group.last !== stamp;
               group.last = stamp;

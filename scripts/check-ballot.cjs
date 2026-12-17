@@ -128,6 +128,7 @@ async function agentVote() {
           resourceType: "Parameters",
           parameter: [
             { name: "roundVersion", valueString: round.meta.versionId },
+            { name: "registration", valueString: submission.id },
             { name: "submissionVersion", valueString: submission.meta.versionId },
             { name: "action", valueCode: "abstain" },
           ],
@@ -152,7 +153,7 @@ async function agentVote() {
     return p;
   };
   const home = async (p) => {
-    await p.goto(origin + "/t/BALLOT");
+    await p.goto(origin + "/ballots");
     const section = p.locator("main>section").filter({ hasText: title });
     await section.waitFor();
     return section;

@@ -66,6 +66,7 @@ code,pre,kbd,.mono{font-family:var(--mono);letter-spacing:-.018em}
 .palette-option small{margin-left:auto;font:11px var(--mono);white-space:nowrap}
 .palette-option[data-active=true],.palette-option:hover{background:var(--soft);color:var(--accent)}
 .handoff[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:16px;height:min(730px,90dvh);overflow:hidden}
+.handoff.guidance[open]{height:auto;max-height:90dvh}
 .handoff-body{overflow-anchor:none;display:flex;flex-direction:column;gap:14px;overflow:auto;scrollbar-gutter:stable;padding:4px}
 .handoff-body label{min-width:0}
 .handoff>.flex:last-child{border-top:1px solid var(--line);padding-top:14px;flex-wrap:wrap}
@@ -113,3 +114,15 @@ dialog[open]{overscroll-behavior:contain}
 .palette-choices{grid-template-columns:minmax(0,1fr)}
 .palette-choices .palette-option small{max-width:44%;overflow:hidden;text-overflow:ellipsis}
 .palette-option svg.outbound-icon{width:13px;height:13px;vertical-align:middle}
+
+/* Keep the indicator out of copied text and avoid duplicating existing icons. */
+a[data-external-link]:not(:has(svg.lucide-arrow-up-right, svg.lucide-external-link))::after {
+  content: "" / "";
+  display: inline-block;
+  width: .86em;
+  height: .86em;
+  margin-inline-start: .2em;
+  vertical-align: -.025em;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3h7v7m0-7L10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5'/%3E%3C/svg%3E") center / contain no-repeat;
+}

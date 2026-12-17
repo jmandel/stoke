@@ -1,7 +1,9 @@
+import { parseResource, serializeResource, validateResource } from "./wire";
+import { ScopedService } from "./service";
 import visibility from "./oracle/visibility.json";
 import { SQL } from "bun";
 import { test, describe, beforeAll, afterAll, expect } from "bun:test";
-import { Engine, initialize, seed } from "./store";
+import { Engine, initialize, seed, type Access } from "./store";
 import { cases, records, evaluate } from "./oracle";
 const url = process.env.ENGINE_TEST_DB;
 function stamp({ resource, scope }: typeof records[number]) {
@@ -27,6 +29,89 @@ async function fresh() {
   await initialize(db);
   return { db, dsn: dsn.href };
 }
+test.skipIf(!url)("HTTP search waits outside the pool, skips abandoned work and resolves access on admission", async () => {
+  const {db} = await fresh();
+  const release = Promise.withResolvers<void>();
+  try {
+    const base = "http://localhost/fhir";
+    const reader = new Engine(db, base);
+    const other = new Engine(db, base);
+    const grant = {actor:"viewer",epoch:"1",scopes:["public"]};
+    await seed(db, [{scope:"ops",resource:{resourceType:"Task",id:"secret",status:"requested",intent:"order"}}]);
+    const started = Promise.withResolvers<void>();
+    let active = 0;
+    const blockers = [1,2].map(() => reader.handle(new Request(base+"/Task?_summary=count"), async () => {
+      if (++active === 2) started.resolve();
+      await release.promise;
+      return grant;
+    }));
+    await started.promise;
+    let checks = 0;
+    let allowed = true;
+    const resolve = async () => {
+      checks++;
+      return allowed ? {...grant,scopes:["public","ops"]} : grant;
+    };
+    const ctrl = new AbortController();
+    const abandoned = other.handle(new Request(base+"/Task?_sort=_id",{signal:ctrl.signal}),resolve);
+    const queued = other.handle(new Request(base+"/Task/_search",{
+      method:"POST",body:new URLSearchParams({_summary:"count",_facet:"status"}),
+    }),resolve);
+    const lookup = await other.handle(new Request(base+"/Task?_id=secret"),grant);
+    expect(lookup.status).toBe(200);
+    expect((await lookup.json()).total).toBe(0);
+    expect(checks).toBe(0);
+    ctrl.abort();
+    expect((await abandoned).status).toBe(503);
+    allowed = false;
+    release.resolve();
+    const result = await queued;
+    expect(result.status).toBe(200);
+    expect((await result.json()).total).toBe(0);
+    expect(checks).toBe(1);
+    for (const response of await Promise.all(blockers)) expect(response.status).toBe(200);
+  } finally {
+    release.resolve();
+    await db.close();
+  }
+});
+
+test.skipIf(!url)("HTTP search preserves opaque FHIR values and matches projected and paged reads", async () => {
+  const {db} = await fresh();
+  try {
+    const base = "http://localhost/fhir";
+    const engine = new Engine(db,base);
+    const access = {actor:"one",epoch:"1",scopes:["public"]};
+    await seed(db,["first","hidden","last"].map(id => ({
+      scope:id==="hidden" ? "private" : "public",
+      resource:parseResource(JSON.stringify({
+        resourceType:"Basic",id, code:{text:'braces }, "entry": [{"resource": {} and 🩺'},
+        extension:[{url:"urn:decimal",valueDecimal:3.14}],
+      }).replace("3.14","3.1400")),
+    })));
+    await seed(db,[{
+      scope:"public", resource:{resourceType:"Basic", id:"alpha", code:{text:"plain 🩺"},
+        extension:[{url:"urn:integer",valueInteger:42}]},
+    }]);
+    for (const path of ["Basic?_sort=_id","Basic?_sort=_id&_elements=code",
+      "Basic?_sort=_id&_elements=extension", "Basic?_id=alpha&_elements=extension,code","Basic?_count=1&_sort=_id&_maxresults=1&_total=accurate","Basic?_id=hidden"]) {
+      const response = await engine.handle(new Request(base+"/"+path),access);
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      const expected = await engine.search(access,path);
+      const wire = expected.entry.length ? expected : (({entry:_,...header}) => header)(expected);
+      expect(text).toBe(serializeResource(wire));
+      validateResource(JSON.parse(text));
+      expect(text).not.toContain("Basic/hidden");
+      if (path==="Basic?_sort=_id" || path==="Basic?_sort=_id&_elements=extension") expect(text).toContain("3.1400");
+    }
+    const first = await engine.handle(new Request(base+"/Basic?_id=first,last&_count=1&_sort=_id"),access);
+    const next = new Request((await first.json() as any).link[1].url);
+    expect((await engine.handle(next,{...access,actor:"two"})).status).toBe(410);
+    expect(await (await engine.handle(next,access)).text()).toContain("Basic/last");
+  } finally { await db.close(); }
+});
+
 test.skipIf(!url)(
   "streamed imports agree across batch sizes and roll back flushed batches",
   async () => {
@@ -221,7 +306,7 @@ describe.skipIf(!url)("PostgreSQL isolation", () => {
 });
 
 import { decisionFixtures } from "./decisions";
-import { commitDecision } from "./commit";
+import { commitDecision } from "./decisions/submit";
 import { taskToIssue } from "../model";
 
 describe.skipIf(!url)("Committed workflow decisions", () => {
@@ -506,6 +591,32 @@ describe.skipIf(!url)("FHIR write graph", () => {
       await db.close();
     }
   });
+  test("incoming edges include nested extensions, but not old revisions or pinned targets", async () => {
+    const { db } = await fresh();
+    try {
+      const writer = { scope: "public", actor: "fixture" };
+      const submit = (...entry: any[]) =>
+        transaction(db, writer, { resourceType: "Bundle", type: "transaction", entry });
+      const put = (id: string, ref?: string) => ({
+        request: { method: "PUT", url: "Practitioner/" + id },
+        resource: {
+          resourceType: "Practitioner", id,
+          ...(ref ? { extension: [{ url: "urn:outer", extension: [
+            { url: "urn:inner", valueReference: { reference: ref } },
+          ] }] } : {}),
+        },
+      });
+      const drop = (id: string) => ({ request: { method: "DELETE", url: "Practitioner/" + id } });
+      await submit(put("a"), put("b"), put("c", "Practitioner/b"));
+      await expect(submit(drop("a"), drop("b"))).rejects.toMatchObject({ status: 409 });
+      await submit(put("c", "Practitioner/b/_history/1"));
+      await submit(drop("a"), drop("b"));
+      const [result] = await db`select count(*)::int as total from resource where deleted`;
+      expect(result.total).toBe(2);
+    } finally {
+      await db.close();
+    }
+  });
   test("same transaction cannot publish a restricted target or use stale dependencies", async () => {
     const { db } = await fresh();
     try {
@@ -753,7 +864,6 @@ describe.skipIf(!url)("Cursor repeatability", () => {
   });
 });
 
-import { validateResource } from "./wire";
 describe.skipIf(!url)("Reader HTTP contract", () => {
   test("R4 metadata, POST search and scoped history continuation", async () => {
     const { db } = await fresh();
@@ -890,11 +1000,767 @@ test.skipIf(!url || !process.env.ENGINE_HISTORY_SCALE)(
   60000
 );
 
+test.skipIf(!url)("string search folds case and combining accents across terms, listings and _filter while keeping :exact strict and respecting RLS", async () => {
+  const { db } = await fresh();
+  try {
+    const engine = new Engine(db, "http://localhost/fhir");
+    const grant = { actor: "viewer", epoch: "1", scopes: ["public"] };
+    await seed(db, [
+      { scope: "public", resource: { resourceType: "Practitioner", id: "acc-p0", active: true, name: [{ family: "García" }] } },
+      { scope: "public", resource: { resourceType: "Practitioner", id: "acc-p1", active: true, name: [{ family: "Garcia" }] } },
+      { scope: "public", resource: { resourceType: "Practitioner", id: "acc-p2", active: true, name: [{ family: "GARCIA" }] } },
+      { scope: "private", resource: { resourceType: "Practitioner", id: "acc-p3", active: true, name: [{ family: "García" }] } },
+      { scope: "public", resource: { resourceType: "Practitioner", id: "acc-p4", active: true, name: [{ family: "Wong" }] } },
+      {
+        scope: "public",
+        resource: {
+          resourceType: "Composition",
+          id: "acc-comp1",
+          status: "final",
+          type: { coding: [{ code: "note" }] },
+          date: "2026-06-01T00:00:00Z",
+          author: [{ display: "A" }],
+          title: "Éclair Design Notes",
+        },
+      },
+      {
+        scope: "public",
+        resource: {
+          resourceType: "Task",
+          id: "acc-task1",
+          status: "requested",
+          intent: "order",
+          lastModified: "2026-06-01T00:00:00Z",
+          description: "Café résumé review",
+        },
+      },
+    ]);
+    const idsOf = async (path: string) =>
+      (await engine.search(grant, path)).entry.map((e: any) => e.resource.id).sort();
+
+    expect(await idsOf("Practitioner?family=Garcia")).toEqual(["acc-p0", "acc-p1", "acc-p2"]);
+    expect(await idsOf("Practitioner?family=%CC%81")).toEqual([]);
+    expect(await idsOf("Practitioner?family:contains=%CC%81")).toEqual([]);
+    expect(await idsOf("Practitioner?family=" + encodeURIComponent("García"))).toEqual(["acc-p0", "acc-p1", "acc-p2"]);
+    expect(await idsOf("Practitioner?family:contains=cia")).toEqual(["acc-p0", "acc-p1", "acc-p2"]);
+    expect(await idsOf("Practitioner?family:contains=" + encodeURIComponent("cía"))).toEqual(["acc-p0", "acc-p1", "acc-p2"]);
+    expect(await idsOf("Practitioner?family:exact=Garcia")).toEqual(["acc-p1"]);
+    expect(await idsOf("Practitioner?family:exact=" + encodeURIComponent("García"))).toEqual(["acc-p0"]);
+    expect(await idsOf("Practitioner?_filter=" + encodeURIComponent('family eq "Garcia"'))).toEqual(["acc-p0", "acc-p1", "acc-p2"]);
+    expect(await idsOf("Practitioner?_filter=" + encodeURIComponent('family ew "cia"'))).toEqual(["acc-p0", "acc-p1", "acc-p2"]);
+
+    expect(await idsOf("Composition?title=Eclair")).toEqual(["acc-comp1"]);
+    expect(await idsOf("Composition?title:contains=eclair")).toEqual(["acc-comp1"]);
+    expect(await idsOf("Composition?title:contains=eclair&_sort=-date,_id&_count=5&_maxresults=5&_total=none")).toEqual(["acc-comp1"]);
+    expect(await idsOf("Composition?title:exact=Eclair Design Notes")).toEqual([]);
+    expect(await idsOf("Composition?title:exact=" + encodeURIComponent("Éclair Design Notes"))).toEqual(["acc-comp1"]);
+
+    const union = "Task/$or?" + new URLSearchParams([
+      ["branch", "Task?summary:contains=café"],
+      ["branch", "Task?summary:contains=unrelated"],
+    ]);
+    expect(await idsOf(union)).toEqual(["acc-task1"]);
+    expect(await idsOf(union + "&_summary=false")).toEqual(["acc-task1"]);
+    expect(await idsOf("Task?summary=cafe")).toEqual(["acc-task1"]);
+    expect(await idsOf("Task?summary:contains=resume")).toEqual(["acc-task1"]);
+    expect(await idsOf("Task?summary:contains=resume&_summary=false")).toEqual(["acc-task1"]);
+    expect(await idsOf("Task?summary:contains=cafe&_sort=-modified,_id&_count=5&_maxresults=5&_total=none")).toEqual(["acc-task1"]);
+    expect(await idsOf("Task?_filter=" + encodeURIComponent('summary co "resume"'))).toEqual(["acc-task1"]);
+    expect(await idsOf("Task?_filter=" + encodeURIComponent('summary sw "cafe"'))).toEqual(["acc-task1"]);
+    expect(await idsOf("Task?summary:exact=" + encodeURIComponent("Cafe resume review"))).toEqual([]);
+    expect(await idsOf("Task?summary:exact=" + encodeURIComponent("Café résumé review"))).toEqual(["acc-task1"]);
+    await seed(db, ["Cafe zebra", "Cafe\u0301 alpha"].map((description, i) => ({
+      scope: "public",
+      resource: { resourceType: "Task", id: "sort-" + i, status: "requested", intent: "order", description },
+    })));
+    for (const suffix of ["", "&_summary=false"]) {
+      const result = await engine.search(grant, "Task?summary=cafe&_sort=summary,_id" + suffix);
+      expect(result.entry.map(e => e.resource.id)).toEqual(["sort-1", "acc-task1", "sort-0"]);
+    }
+  } finally {
+    await db.close();
+  }
+});
+
+test.skipIf(!url)("HTTP form media types, Accept/_format negotiation and OperationOutcome issue codes", async () => {
+  const { db } = await fresh();
+  try {
+    await seed(db, [
+      {
+        scope: "public",
+        resource: {
+          resourceType: "Task",
+          id: "t1",
+          status: "requested",
+          intent: "order",
+        },
+      },
+      {
+        scope: "public",
+        resource: {
+          resourceType: "Task",
+          id: "t2",
+          status: "requested",
+          intent: "order",
+        },
+      },
+      {
+        scope: "public",
+        resource: {
+          resourceType: "Binary",
+          id: "bin1",
+          contentType: "text/plain",
+          data: Buffer.from("hello").toString("base64"),
+        },
+      },
+    ]);
+    const base = "http://localhost/fhir";
+    const engine = new Engine(db, base);
+    const service = new ScopedService(db, base, "slice3-pepper");
+    const access = { actor: "reader", epoch: "1", scopes: ["public"] };
+
+    // Case-insensitive & OWS-tolerant form Content-Type on POST _search
+    for (const ct of [
+      "application/x-www-form-urlencoded",
+      "Application/X-WWW-Form-Urlencoded; charset=utf-8",
+      "application/x-www-form-urlencoded ; charset=utf-8",
+      "  application/x-www-form-urlencoded ",
+    ]) {
+      const res = await engine.handle(
+        new Request(base + "/Task/_search", {
+          method: "POST",
+          headers: { "content-type": ct },
+          body: "status=requested",
+        }),
+        access
+      );
+      expect(res.status, ct).toBe(200);
+      expect((await res.json()).total).toBe(2);
+    }
+
+    // RFC 9110 §12.5.1 specificity: explicit q=0 overrides wildcards
+    for (const badAccept of [
+      "application/fhir+json;q=0",
+      "application/fhir+json;q=0, */*",
+      "application/fhir+json;q=0, application/*",
+      "application/fhir+json;fhirVersion=4.0;q=0, */*",
+      "application/fhir+json;q=0, application/json",
+      "application/*;q=0, */*",
+      "*/*;q=0",
+    ]) {
+      const r = await engine.handle(
+        new Request(base + "/Task?status=requested", {
+          headers: { accept: badAccept },
+        }),
+        access
+      );
+      expect(r.status, badAccept).toBe(406);
+    }
+    for (const goodAccept of [
+      "application/json;q=0, */*",
+      "application/fhir+xml, */*;q=0.5",
+      "application/json",
+      "application/fhir+json;fhirVersion=4.0",
+    ]) {
+      const r = await engine.handle(
+        new Request(base + "/Task?status=requested", {
+          headers: { accept: goodAccept },
+        }),
+        access
+      );
+      expect(r.status, goodAccept).toBe(200);
+    }
+
+    // Accept negotiation: XML-only -> 406, q=0 -> 406, mixed/JSON/*/* -> 200
+    for (const [label, call] of [
+      ["Engine", (req: Request) => engine.handle(req, access)],
+      ["ScopedService", (req: Request) => service.handle(req)],
+    ] as const) {
+      const xml = await call(
+        new Request(base + "/Task?status=requested", {
+          headers: { accept: "application/fhir+xml" },
+        })
+      );
+      expect(xml.status, label).toBe(406);
+      const xmlBody = await xml.json();
+      expect(xmlBody.issue[0].code).toBe("not-supported");
+      validateResource(xmlBody);
+
+      const metaXml = await call(
+        new Request(base + "/metadata", {
+          headers: { accept: "application/fhir+xml" },
+        })
+      );
+      expect(metaXml.status, label).toBe(406);
+
+      const q0 = await call(
+        new Request(base + "/Task", {
+          headers: { accept: "application/fhir+json;q=0" },
+        })
+      );
+      expect(q0.status, label).toBe(406);
+
+      const mixed = await call(
+        new Request(base + "/Task?status=requested", {
+          headers: { accept: "application/fhir+xml, application/fhir+json;q=0.5" },
+        })
+      );
+      expect(mixed.status, label).toBe(200);
+
+      // _format=json overrides Accept: application/fhir+xml and survives self/next links
+      // across GET search, POST _search, and _history (keeping _format outside cursors)
+      const xmlHeaders = { accept: "application/fhir+xml" };
+      const fmtOverride = await call(
+        new Request(base + "/Task?status=requested&_sort=_id&_count=1&_format=json", {
+          headers: xmlHeaders,
+        })
+      );
+      expect(fmtOverride.status, label).toBe(200);
+      const page1 = await fmtOverride.json();
+      expect(page1.total).toBe(2);
+      expect(page1.entry[0].resource.id).toBe("t1");
+      const self1 = page1.link.find((l: any) => l.relation === "self")!.url;
+      const next1 = page1.link.find((l: any) => l.relation === "next")!.url;
+      expect(new URL(self1).searchParams.get("_format")).toBe("json");
+      expect(new URL(next1).searchParams.get("_format")).toBe("json");
+      const selfRes = await call(new Request(self1, { headers: xmlHeaders }));
+      expect(selfRes.status, label + " self").toBe(200);
+      const nextRes = await call(new Request(next1, { headers: xmlHeaders }));
+      expect(nextRes.status, label + " next").toBe(200);
+      const page2 = await nextRes.json();
+      expect(page2.entry[0].resource.id).toBe("t2");
+      expect(new URL(page2.link[0].url).searchParams.get("_format")).toBe("json");
+
+      // Form POST _search with _format=json + XML Accept follows self & next
+      const postFmt = await call(
+        new Request(base + "/Task/_search", {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            accept: "application/fhir+xml",
+          },
+          body: "status=requested&_sort=_id&_count=1&_format=json",
+        })
+      );
+      expect(postFmt.status, label + " post _format").toBe(200);
+      const postP1 = await postFmt.json();
+      const postNext = postP1.link.find((l: any) => l.relation === "next")!.url;
+      expect(new URL(postNext).searchParams.get("_format")).toBe("json");
+      const postP2Res = await call(new Request(postNext, { headers: xmlHeaders }));
+      expect(postP2Res.status, label + " post next").toBe(200);
+      expect((await postP2Res.json()).entry[0].resource.id).toBe("t2");
+
+      // History pagination with _format=json + XML Accept follows self & next
+      const hist1Res = await call(
+        new Request(base + "/Task/_history?_count=1&_format=json", {
+          headers: xmlHeaders,
+        })
+      );
+      expect(hist1Res.status, label + " hist1").toBe(200);
+      const hist1 = await hist1Res.json();
+      const histNext = hist1.link.find((l: any) => l.relation === "next")!.url;
+      expect(new URL(histNext).searchParams.get("_format")).toBe("json");
+      const hist2Res = await call(new Request(histNext, { headers: xmlHeaders }));
+      expect(hist2Res.status, label + " hist2").toBe(200);
+      expect((await hist2Res.json()).entry).toHaveLength(1);
+
+      const fmtXml = await call(new Request(base + "/Task?_format=xml"));
+      expect(fmtXml.status, label).toBe(406);
+
+      // OperationOutcome issue.code reflects HTTP error semantics
+      const nf = await call(new Request(base + "/Task/missing-id"));
+      expect(nf.status, label).toBe(404);
+      expect((await nf.json()).issue[0].code).toBe("not-found");
+
+      const badMethod = await call(
+        new Request(base + "/Task/t1", { method: "DELETE" })
+      );
+      expect(badMethod.status, label).toBe(405);
+      expect((await badMethod.json()).issue[0].code).toBe("not-supported");
+
+      const badCt = await call(
+        new Request(base + "/Task/_search", {
+          method: "POST",
+          headers: { "content-type": "text/plain" },
+          body: "status=requested",
+        })
+      );
+      expect(badCt.status, label).toBe(415);
+      expect((await badCt.json()).issue[0].code).toBe("not-supported");
+
+      const gone = await call(new Request(base + "/Task?_cursor=invalid"));
+      expect(gone.status, label).toBe(410);
+      expect((await gone.json()).issue[0].code).toBe("deleted");
+    }
+
+    // Binary native download still works with non-JSON Accept and q=0 JSON;
+    // _format=json and positive JSON Accept return FHIR JSON Binary
+    const binRaw = await engine.handle(
+      new Request(base + "/Binary/bin1", { headers: { accept: "text/plain" } }),
+      access
+    );
+    expect(binRaw.status).toBe(200);
+    expect(await binRaw.text()).toBe("hello");
+
+    const binQ0 = await engine.handle(
+      new Request(base + "/Binary/bin1", {
+        headers: { accept: "application/fhir+json;q=0, text/plain" },
+      }),
+      access
+    );
+    expect(binQ0.status).toBe(200);
+    expect(await binQ0.text()).toBe("hello");
+
+    for (const hdr of ["text/plain", "application/fhir+xml", "application/fhir+json"]) {
+      const binJson = await engine.handle(
+        new Request(base + "/Binary/bin1?_format=json", {
+          headers: { accept: hdr },
+        }),
+        access
+      );
+      expect(binJson.status, "Binary _format=json " + hdr).toBe(200);
+      expect((await binJson.json()).resourceType).toBe("Binary");
+    }
+
+    const binAcceptJson = await engine.handle(
+      new Request(base + "/Binary/bin1", {
+        headers: { accept: "application/fhir+json" },
+      }),
+      access
+    );
+    expect(binAcceptJson.status).toBe(200);
+    expect((await binAcceptJson.json()).resourceType).toBe("Binary");
+  } finally {
+    await db.close();
+  }
+});
+
+test.skipIf(!url)("unqualified and qualified _elements retain mandatory/choice fields, referenced contained targets and standard SUBSETTED tag", async () => {
+  const { db } = await fresh();
+  try {
+    const subsettedSystem = "http://terminology.hl7.org/CodeSystem/v3-ObservationValue";
+    await seed(db, [
+      {
+        scope: "public",
+        resource: {
+          resourceType: "Observation",
+          id: "obs-1",
+          status: "final",
+          code: { coding: [{ system: "http://loinc.org", code: "29463-7" }] },
+          valueQuantity: { value: 72.5, unit: "kg" },
+          note: [{ text: "unrequested" }],
+        },
+      },
+      {
+        scope: "public",
+        resource: {
+          resourceType: "Composition",
+          id: "comp-contained",
+          meta: {
+            tag: [{ system: "http://example.org/custom", code: "SUBSETTED" }],
+          },
+          status: "final",
+          type: { coding: [{ system: "http://loinc.org", code: "11503-0" }] },
+          date: "2026-03-15T09:00:00Z",
+          author: [{ reference: "#p" }],
+          title: "Contained Author Page",
+          contained: [
+            {
+              resourceType: "Practitioner",
+              id: "p",
+              name: [{ family: "ContainedDoc" }],
+            },
+            {
+              resourceType: "Organization",
+              id: "unrelated",
+              name: "Should Not Leak",
+            },
+          ],
+          extension: [{ url: "http://example.org/ext", valueString: "restricted-ext" }],
+          section: [
+            {
+              title: "Hidden section",
+              entry: [{ reference: "#unrelated" }],
+            },
+          ],
+        },
+      },
+      {
+        scope: "public",
+        resource: {
+          resourceType: "Patient",
+          id: "pat-mod",
+          active: false,
+          name: [{ family: "ModTest" }],
+          gender: "unknown",
+        },
+      },
+      {
+        scope: "public",
+        resource: {
+          resourceType: "Practitioner",
+          id: "p-ext",
+          active: true,
+          name: [{ family: "External" }],
+        },
+      },
+      {
+        scope: "public",
+        resource: {
+          resourceType: "Task",
+          id: "task-inc",
+          status: "requested",
+          intent: "order",
+          description: "Check include preservation",
+          owner: { reference: "Practitioner/p-ext" },
+        },
+      },
+    ]);
+    const base = "http://localhost/fhir";
+    const engine = new Engine(db, base);
+    const access = { actor: "reader", epoch: "1", scopes: ["public"] };
+
+    // 1. Unqualified choice [x] and mandatory fields on Observation
+    const obsRes = await engine.handle(new Request(base + "/Observation?_elements=value"), access);
+    expect(obsRes.status).toBe(200);
+    const obsBundle = await obsRes.json();
+    validateResource(obsBundle);
+    const obs = obsBundle.entry[0].resource;
+    expect(obs.valueQuantity).toEqual({ value: 72.5, unit: "kg" });
+    expect(obs.status).toBe("final");
+    expect(obs.code).toBeDefined();
+    expect(obs.note).toBeUndefined();
+    expect(obs.meta.tag).toContainEqual({ system: subsettedSystem, code: "SUBSETTED" });
+
+    // 2. Composition with mandatory author -> #p through composition_header path:
+    // keeps #p, excludes #unrelated, excludes section/extension, adds standard SUBSETTED despite custom tag
+    for (const q of ["_elements=title", "_elements=Composition.title"]) {
+      const compRes = await engine.handle(
+        new Request(base + "/Composition?_id=comp-contained&" + q),
+        access
+      );
+      expect(compRes.status).toBe(200);
+      const compBundle = await compRes.json();
+      validateResource(compBundle);
+      const comp = compBundle.entry[0].resource;
+      expect(comp.title).toBe("Contained Author Page");
+      expect(comp.status).toBe("final");
+      expect(comp.author).toEqual([{ reference: "#p" }]);
+      expect(comp.contained.map((c: any) => c.id)).toEqual(["p"]);
+      expect(comp.extension).toBeUndefined();
+      expect(comp.section).toBeUndefined();
+      expect(
+        comp.meta.tag.some((t: any) => t.system === subsettedSystem && t.code === "SUBSETTED")
+      ).toBe(true);
+      expect(
+        comp.meta.tag.some((t: any) => t.system === "http://example.org/custom" && t.code === "SUBSETTED")
+      ).toBe(true);
+    }
+
+    // 3. Unqualified _elements preserves whole includes; qualified projects includes too
+    const unqInc = await (
+      await engine.handle(
+        new Request(base + "/Task?_id=task-inc&_elements=description&_include=Task:owner"),
+        access
+      )
+    ).json();
+    validateResource(unqInc);
+    expect(unqInc.entry[0].resource.status).toBe("requested");
+    expect(unqInc.entry[0].resource.intent).toBe("order");
+    expect(unqInc.entry[1].resource.name).toEqual([{ family: "External" }]);
+    expect(unqInc.entry[1].resource.meta?.tag).toBeUndefined();
+
+    const qualInc = await (
+      await engine.handle(
+        new Request(base + "/Task?_id=task-inc&_elements=Task.description&_include=Task:owner"),
+        access
+      )
+    ).json();
+    validateResource(qualInc);
+    expect(qualInc.entry[1].resource.name).toBeUndefined();
+    expect(qualInc.entry[1].resource.id).toBe("p-ext");
+    expect(
+      qualInc.entry[1].resource.meta.tag.some(
+        (t: any) => t.system === subsettedSystem && t.code === "SUBSETTED"
+      )
+    ).toBe(true);
+
+    // 4. Unqualified _elements retains R4 modifier elements (Patient.active)
+    const patRes = await engine.handle(
+      new Request(base + "/Patient?_id=pat-mod&_elements=name"),
+      access
+    );
+    expect(patRes.status).toBe(200);
+    const patBundle = await patRes.json();
+    validateResource(patBundle);
+    expect(patBundle.entry[0].resource.active).toBe(false);
+    expect(patBundle.entry[0].resource.name).toEqual([{ family: "ModTest" }]);
+    expect(patBundle.entry[0].resource.gender).toBeUndefined();
+  } finally {
+    await db.close();
+  }
+});
+
+test.skipIf(!url)("HTTP search, count, history and batch omit empty Bundle.entry while preserving internal arrays", async () => {
+  const { db } = await fresh();
+  try {
+    await seed(db, [
+      {
+        scope: "public",
+        resource: {
+          resourceType: "Task",
+          id: "t1",
+          status: "requested",
+          intent: "order",
+        },
+      },
+    ]);
+    const base = "http://localhost/fhir";
+    const engine = new Engine(db, base);
+    const service = new ScopedService(db, base, "slice1-pepper");
+    const access = { actor: "reader", epoch: "1", scopes: ["public"] };
+
+    // Internal methods retain empty arrays for existing JS callers.
+    expect((await engine.search(access, "Task?status=completed")).entry).toEqual([]);
+    expect((await engine.search(access, "Task?_count=0")).entry).toEqual([]);
+    expect((await engine.history(access, "Patient/_history")).entry).toEqual([]);
+
+    // HTTP wire responses omit Bundle.entry when empty and pass R4 validation.
+    const paths = [
+      "Task?status=completed",
+      "Task?_count=0",
+      "Task?_summary=count",
+      "Task/$or?branch=" + encodeURIComponent("Task?status=completed"),
+      "Patient/_history",
+    ];
+    for (const [label, call] of [
+      ["Engine", (req: Request) => engine.handle(req, access)],
+      ["ScopedService", (req: Request) => service.handle(req)],
+    ] as const) {
+      for (const path of paths) {
+        const res = await call(new Request(base + "/" + path));
+        expect(res.status, `${label} ${path}`).toBe(200);
+        const body = await res.json();
+        expect(Object.hasOwn(body, "entry"), `${label} ${path} omits entry`).toBe(false);
+        expect(body.link?.[0]?.relation).toBe("self");
+        validateResource(body);
+        if (path.includes("_count=0") || path.includes("_summary=count"))
+          expect(body.total).toBe(1);
+        else expect(body.total).toBe(0);
+      }
+
+      // POST _search empty result
+      const postRes = await call(
+        new Request(base + "/Task/_search", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: "status=completed",
+        })
+      );
+      expect(postRes.status).toBe(200);
+      const postBody = await postRes.json();
+      expect(Object.hasOwn(postBody, "entry")).toBe(false);
+      validateResource(postBody);
+
+      // Batch containing empty search, _count=0 and _summary=count
+      const batchRes = await call(
+        new Request(base, {
+          method: "POST",
+          headers: { "content-type": "application/fhir+json" },
+          body: JSON.stringify({
+            resourceType: "Bundle",
+            type: "batch",
+            entry: [
+              { request: { method: "GET", url: "Task?status=completed" } },
+              { request: { method: "GET", url: "Task?_count=0" } },
+              { request: { method: "GET", url: "Task?_summary=count" } },
+            ],
+          }),
+        })
+      );
+      expect(batchRes.status).toBe(200);
+      const batchBody = await batchRes.json();
+      validateResource(batchBody);
+      for (const item of batchBody.entry) {
+        expect(item.response.status).toBe("200 OK");
+        expect(Object.hasOwn(item.resource, "entry")).toBe(false);
+        validateResource(item.resource);
+      }
+      expect(batchBody.entry[0].resource.total).toBe(0);
+      expect(batchBody.entry[1].resource.total).toBe(1);
+      expect(batchBody.entry[2].resource.total).toBe(1);
+    }
+  } finally {
+    await db.close();
+  }
+});
+
+test.skipIf(!url)("R4-004 ignores empty ordinary parameters on GET and form POST and omits them from self links", async () => {
+  const { db } = await fresh();
+  const base = "http://localhost/fhir";
+  const engine = new Engine(db, base);
+  const access: Access = { actor: "reader", scopes: ["public"], epoch: "1" };
+  try {
+    await seed(db, [
+      { scope: "public", resource: { resourceType: "Practitioner", id: "p1", active: true, name: [{ family: "Garcia" }] } },
+      { scope: "public", resource: { resourceType: "Practitioner", id: "p2", active: false, name: [{ family: "Wong" }] } },
+      { scope: "private", resource: { resourceType: "Practitioner", id: "p3", active: true, name: [{ family: "Garcia" }] } },
+    ]);
+
+    const get = async (query: string) => {
+      const res = await engine.handle(new Request(base + "/Practitioner" + query), access);
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    const post = async (body: string, urlQuery = "") => {
+      const res = await engine.handle(
+        new Request(base + "/Practitioner/_search" + urlQuery, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body,
+        }),
+        access
+      );
+      return { status: res.status, body: (await res.json()) as any };
+    };
+
+    const cases: { getQ: string; postBody: string; postQ?: string; ids: string[]; self: string }[] = [
+      {
+        getQ: "?family=&_sort=_id",
+        postBody: "family=&_sort=_id",
+        ids: ["p1", "p2"],
+        self: base + "/Practitioner?_sort=_id",
+      },
+      {
+        getQ: "?family=",
+        postBody: "family=",
+        ids: ["p1", "p2"],
+        self: base + "/Practitioner",
+      },
+      {
+        getQ: "?family=&family=&_sort=_id",
+        postBody: "family=&family=&_sort=_id",
+        ids: ["p1", "p2"],
+        self: base + "/Practitioner?_sort=_id",
+      },
+      {
+        getQ: "?family=&family=Garcia&_sort=_id",
+        postBody: "family=&family=Garcia&_sort=_id",
+        ids: ["p1"],
+        self: base + "/Practitioner?family=Garcia&_sort=_id",
+      },
+      {
+        getQ: "?family=Garcia&family=&_sort=_id",
+        postBody: "family=Garcia&_sort=_id",
+        postQ: "?family=",
+        ids: ["p1"],
+        self: base + "/Practitioner?family=Garcia&_sort=_id",
+      },
+      {
+        getQ: "?family=Garcia&family=&_sort=_id",
+        postBody: "family=&_sort=_id",
+        postQ: "?family=Garcia",
+        ids: ["p1"],
+        self: base + "/Practitioner?family=Garcia&_sort=_id",
+      },
+      {
+        getQ: "?family=&_summary=count&_format=json",
+        postBody: "family=&_summary=count&_format=json",
+        ids: [],
+        self: base + "/Practitioner?_summary=count&_format=json",
+      },
+    ];
+
+    for (const c of cases) {
+      for (const res of [await get(c.getQ), await post(c.postBody, c.postQ ?? "")]) {
+        expect(res.status, c.getQ).toBe(200);
+        const found = (res.body.entry ?? []).map((e: any) => e.resource.id).sort();
+        expect(found, c.getQ).toEqual(c.ids);
+        expect(res.body.total, c.getQ).toBe(c.getQ.includes("_summary=count") ? 2 : c.ids.length);
+        expect(res.body.link.find((l: any) => l.relation === "self")?.url, c.getQ).toBe(c.self);
+      }
+    }
+
+    const first = await post("family=&_count=1&_sort=_id");
+    expect(first.body.total).toBe(2);
+    expect(first.body.entry[0].resource.id).toBe("p1");
+    const next = first.body.link.find((l: any) => l.relation === "next").url;
+    const page = await engine.handle(new Request(next), access);
+    expect(page.status).toBe(200);
+    const last: any = await page.json();
+    expect(last.entry.map((e: any) => e.resource.id)).toEqual(["p2"]);
+    expect(last.link.some((l: any) => l.relation === "next")).toBe(false);
+    expect((await post("family=&_filter=family+eq+%22%22")).status).toBe(400);
+
+    // Valid empty chain/modifier/text parameters are ignored; invalid or malformed nonempty values still return 400.
+    const okEmpty = await engine.handle(
+      new Request(base + "/Task?status=&status:not=&summary:contains=&owner.family=&_has:Communication:part-of:sender=&_text="),
+      access
+    );
+    expect(okEmpty.status).toBe(200);
+    expect(((await okEmpty.json()) as any).link[0].url).toBe(base + "/Task");
+
+    for (const bad of [
+      "/Practitioner?bogus=",
+      "/Practitioner?family:bogus=",
+      "/Practitioner?_count=",
+      "/Practitioner?_sort=",
+      "/Practitioner?_filter=",
+      "/Practitioner?family=a,,b",
+      "/Practitioner?identifier=|",
+      "/Practitioner?identifier=,",
+      "/Task?_text=%20",
+      "/Binary?_text=",
+    ]) {
+      const res = await engine.handle(new Request(base + bad), access);
+      expect(res.status, bad).toBe(400);
+    }
+
+    // R4-005 HTTP checks: bare boolean tokens match; empty or supplied system pipes return 400 on GET and POST.
+    for (const okPath of [
+      "/Practitioner?active=true",
+      "/Practitioner?active:not=false",
+      "/Practitioner?_filter=active%20eq%20true",
+    ]) {
+      const res = await engine.handle(new Request(base + okPath), access);
+      expect(res.status, okPath).toBe(200);
+      expect(((await res.json()) as any).entry.map((e: any) => e.resource.id)).toEqual(["p1"]);
+    }
+    for (const badPath of [
+      "/Practitioner?active=urn:example|true",
+      "/Practitioner?active=|true",
+      "/Practitioner?active=urn:example|",
+      "/Practitioner?active:not=urn:example|true",
+      "/Practitioner?_filter=" + encodeURIComponent("active eq urn:example|true"),
+      "/Group?actual=urn:example|true",
+      "/Group?actual=|true",
+      "/Composition?action-done=urn:example|true",
+      "/Composition?action-done=|false",
+    ]) {
+      const getRes = await engine.handle(new Request(base + badPath), access);
+      expect(getRes.status, "GET " + badPath).toBe(400);
+      const [resourceType, q] = badPath.slice(1).split("?");
+      const postRes = await engine.handle(
+        new Request(`${base}/${resourceType}/_search`, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: q,
+        }),
+        access
+      );
+      expect(postRes.status, "POST " + badPath).toBe(400);
+    }
+  } finally {
+    await db.close();
+  }
+});
+
 test.skipIf(!url || !process.env.ENGINE_HISTORY_SCALE)(
-  "facet counts above the snapshot limit stay in PostgreSQL",
+  "facets above 100,000 matches agree on counts, ID scans and packed pages",
   async () => {
     const { db } = await fresh();
     try {
+      const start = performance.now();
+      let staged = start;
       await db.begin(async (tx) => {
         await tx`select set_config('engine.slot', active::text,true) from index_state`;
         await tx`insert into resource(key,kind,scope,current_version)
@@ -905,18 +1771,43 @@ test.skipIf(!url || !process.env.ENGINE_HISTORY_SCALE)(
             'status','requested','intent','order')::text,now() from resource`;
         await tx`insert into term(key,scope,ordinal,code,value)
           select key,scope,0,'status','requested' from resource`;
+        staged = performance.now();
       });
+      const committed = performance.now();
       await db`analyze`;
       const engine = new Engine(db, "http://localhost/fhir");
       const actor = { actor: "reader", scopes: ["public"], epoch: "1" };
       const query = "Task?_facet=status,owner&_summary=count";
+      const planned = performance.now();
       const result = await engine.search(actor, query);
+      const first = performance.now();
+      const repeated = await engine.search(actor, query);
+      const warm = performance.now();
+      console.log("100005 Tasks (ms)", {
+        stage: Math.round(staged - start),
+        commit: Math.round(committed - staged),
+        analyze: Math.round(planned - committed),
+        firstFacet: Math.round(first - planned),
+        repeatFacet: Math.round(warm - first),
+      });
+      expect(repeated.meta).toEqual(result.meta);
       expect(result.total).toBe(100003);
       expect(result.entry).toEqual([]);
       expect(result.link).toHaveLength(1);
       expect(
         result.meta!.extension.map((b: any) => b.extension.at(-1).valueInteger)
       ).toEqual([100003, 100003]);
+      for (const sort of ["_id", "-modified,_id"]) {
+        const page = await engine.search(actor, "Task?_facet=status,owner&_sort=" + sort + "&_count=10");
+        const next = await engine.search(actor, page.link[1].url);
+        for (const bundle of [page, next]) {
+          expect(bundle.meta).toEqual(result.meta);
+          expect(bundle.total).toBe(result.total);
+          expect(bundle.entry).toHaveLength(10);
+        }
+        const ids = [...page.entry, ...next.entry].map(e => e.resource.id);
+        expect(new Set(ids).size).toBe(20);
+      }
       const none = await engine.search(actor, query + "&status=completed");
       expect(none.total).toBe(0);
       expect(none.meta).toBeUndefined();
@@ -926,3 +1817,55 @@ test.skipIf(!url || !process.env.ENGINE_HISTORY_SCALE)(
   },
   60000
 );
+
+test.skipIf(!url)("snapshot links require the issuing worker and the original grant, restart recovers by fresh search", async () => {
+  const { db, dsn } = await fresh();
+  const base = "http://localhost/fhir";
+  const grant = { actor: "viewer", epoch: "1", scopes: ["public"] };
+  const first = base + "/Basic?_sort=_id&_count=1&_total=accurate";
+
+  // Independent OS processes, same DB, grant and public base. Each child tries
+  // a previous link before starting its own replacement search.
+  async function worker(next: string) {
+    const child = Bun.spawn([process.execPath, "-e", `
+      import { SQL } from "bun";
+      import { Engine } from "./store";
+      const { base, grant, next, first } = JSON.parse(process.env.INPUT);
+      const db = new SQL(process.env.ENGINE_TEST_DB);
+      const engine = new Engine(db, base);
+      const prior = await engine.handle(new Request(next), grant);
+      const fresh = await engine.handle(new Request(first), grant);
+      console.log(JSON.stringify({ status: prior.status, error: await prior.json(), page: await fresh.json() }));
+      await db.close();
+    `], {
+      cwd: import.meta.dir,
+      env: { ENGINE_TEST_DB: dsn, INPUT: JSON.stringify({ base, grant, next, first }) },
+      stdout: "pipe", stderr: "pipe",
+    });
+    expect(await child.exited, await new Response(child.stderr).text()).toBe(0);
+    const result = JSON.parse(await new Response(child.stdout).text());
+    expect(result.status).toBe(410);
+    expect(result.error.resourceType).toBe("OperationOutcome");
+    expect(result.page.total).toBe(2);
+    expect(result.page.entry[0].resource.id).toBe("a");
+    expect(JSON.stringify(result)).not.toContain("hidden");
+    return result.page.link.find((l: any) => l.relation === "next").url;
+  }
+
+  try {
+    await seed(db, ["a", "hidden", "z"].map(id => ({
+      scope: id === "hidden" ? "ops" : "public",
+      resource: { resourceType: "Basic", id, code: { text: id } },
+    })));
+    const engine = new Engine(db, base);
+    const page: any = await (await engine.handle(new Request(first), grant)).json();
+    const next = page.link.find((l: any) => l.relation === "next").url;
+    const afterExit = await worker(next);
+    await worker(afterExit);
+    expect((await engine.handle(new Request(next), { ...grant, epoch: "2" })).status).toBe(410);
+    const same: any = await (await engine.handle(new Request(next), grant)).json();
+    expect(same.entry.map((e: any) => e.resource.id)).toEqual(["z"]);
+  } finally {
+    await db.close();
+  }
+}, 15000);

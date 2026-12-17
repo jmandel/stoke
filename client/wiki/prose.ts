@@ -46,13 +46,8 @@ export function readingCopy(
               if (target && keys.has(target.split("-")[0])) mentions.add(target);
             }
             if (!ref) return whole;
-            const { page, section } = splitRef(ref);
-            const target = storedTarget(links, "links to", ref) || storedTarget(links, "links to", page);
-            const id = target?.startsWith("Composition/") ? target.slice(12) : find(page);
-            if (!id || !/^[-a-zA-Z0-9.]+$/.test(id)) return whole;
-            return (
-              "[" + ref.replace(/[[\]\\]/g, "\\$&") + "](" + pageUrl({id,title:page}) + (section ? "#" + fragment(section) : "") + ")"
-            );
+            const href = wikiHref(ref, links, find);
+            return href ? "[" + ref.replace(/[[\]\\]/g, "\\$&") + "](" + href + ")" : whole;
           },
         );
     })
@@ -90,4 +85,12 @@ export function mentionedKeys(text:string, trackers:Set<string>) {
   const found=new Set<string>();
   readingCopy(text,[],trackers,()=>undefined,found);
   return [...found];
+}
+
+export function wikiHref(ref:string,links:PageLink[],find:(title:string)=>string|undefined) {
+  const { page, section } = splitRef(ref);
+  const target = storedTarget(links, "links to", ref) || storedTarget(links, "links to", page);
+  const id = target?.startsWith("Composition/") ? target.slice(12) : find(page);
+  if (!id || !/^[-a-zA-Z0-9.]+$/.test(id)) return;
+  return pageUrl({id,title:page}) + (section ? "#" + fragment(section) : "");
 }

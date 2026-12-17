@@ -1,5 +1,6 @@
 // A complete year ending yesterday UTC. Zero rows preserve quiet days and hours.
-export function activityCalendar(snapshot: string) {
+import { owners } from "./responsibility";
+export function activityCalendar(snapshot: string, community = true) {
   const end = new Date(snapshot).toISOString().slice(0, 10);
   const weekday = {
     field: "weekday",
@@ -11,19 +12,18 @@ export function activityCalendar(snapshot: string) {
   const style = { width: "container", height: 118, mark: { type: "bar", color: "#17856c", tooltip: true } };
   return {
     title: "Workgroup activity calendar",
-    help: "Explore a year of issue and page activity by day, weekday and hour in UTC. Excludes views and estimated edit times.",
+    help: "Explore a year of issue and page activity by day, weekday and hour in UTC. Excludes opens and inferred workflow steps.",
     sql: `WITH owners AS (
- SELECT 'Task/'||i.id AS target, coalesce(f.wg,s.title) AS wg
- FROM issues i
- LEFT JOIN (SELECT issue_id,min(field_value) AS wg FROM issue_fields
-            WHERE field_key='workgroup' GROUP BY issue_id) f ON f.issue_id=i.id
- LEFT JOIN spaces s ON 'Group/'||s.id=i.workgroup AND s.space_key<>'JIRA'
+ SELECT 'Task/'||issue_id AS target, coalesce(team, 'Unassigned') AS wg
+ FROM (
+${owners(community)}
+ ) o
  UNION ALL
  SELECT 'Composition/'||p.id,s.title FROM pages p JOIN spaces s ON 'Group/'||s.id=p.space
 ), events AS (
- SELECT try_cast(a.recorded AS TIMESTAMPTZ) AS stamp, o.wg
+ SELECT make_timestamp(epoch_us(try_cast(a.recorded AS TIMESTAMPTZ))) AS stamp, o.wg
  FROM activity a JOIN owners o ON o.target=a.target
- WHERE a.scenario IN ('source','replay') AND a.event_kind IN
+ WHERE a.event_kind IN
  ('page_publish','page_edit','issue_create','issue_edit','transition','comment')
  AND o.wg IS NOT NULL
 ), counts AS (

@@ -34,3 +34,24 @@ test("cancelling the read or switching identity suppresses a retry", async () =>
     expect(calls).toBe(2);
   } finally {setActingAs(original)}
 });
+
+test("a busy read reports one retry before sending the second attempt", async () => {
+  const events: string[] = [];
+  const send = async () => {
+    events.push("send");
+    return events.length === 1 ? busy() : new Response("ready");
+  };
+  const response = await workspaceFetch(path, {method:"GET"}, send, () => events.push("retrying"));
+  expect(await response.text()).toBe("ready");
+  expect(events).toEqual(["send", "retrying", "send"]);
+});
+
+test("writes and long retry delays do not show a retry notice", async () => {
+  const events: string[] = [];
+  for (const method of ["POST", "GET"]) {
+    const result = await workspaceFetch(path, {method}, async () => busy(method === "GET" ? "30" : "1"),
+      () => events.push("retrying"));
+    expect(result.status).toBe(503);
+  }
+  expect(events).toEqual([]);
+});

@@ -18,7 +18,7 @@
 //        judgement, which only widens what may match: `Composition?_text=x&status=final,amended` is
 //        still untouched by a draft's save (status preliminary);
 //      - anything else of a type (`Task/_history`, `Task?_sort=…`): any write of the type;
-//      - answers that may draw on other types (_include, _revinclude, _has, chained parameters,
+//      - answers that may draw on other types (_include, _revinclude, _has, _filter, chained parameters,
 //        operations, system-level searches and _history, paging links): any write.
 //    A write whose earlier version is not known (an update the proxy added itself, or one seen only
 //    by type) counts as matching everything of its type.
@@ -34,7 +34,7 @@
 
 import { EXT } from "./model";
 
-export interface Cached { status: number; headers: [string, string][]; /** The body (small answers), or */ body?: string; /** the body gzipped (anything of 1 kB or more: kept only compressed). */ gz?: Uint8Array<ArrayBuffer>; /** Raw bytes: passed on, never kept. */ raw?: ArrayBuffer }
+export interface Cached { transient?: boolean; status: number; headers: [string, string][]; /** The body (small answers), or */ body?: string; /** the body gzipped (anything of 1 kB or more: kept only compressed). */ gz?: Uint8Array<ArrayBuffer>; /** Raw bytes: passed on, never kept. */ raw?: ArrayBuffer }
 
 /** A write the proxy knows about: the resource before and after (absent for a create or a delete). */
 export interface CacheWrite { type: string; id?: string; before?: any; after?: any; unknownBefore?: boolean }
@@ -44,6 +44,18 @@ export interface CacheWrite { type: string; id?: string; before?: any; after?: a
  * resource (`id`), or those whose resource passes `match` before or after the write.
  */
 export type Dep = "*" | { type: string; id?: string; match?: (r: any, id: string | undefined) => boolean; why?: string; /** Only a resource entering or leaving the result matters (a count). */ membership?: boolean };
+
+// The proxy can keep an answer longer than the server keeps its search
+// snapshot. A cache hit must never hand out a stale continuation, even on
+// the first page. Check before gzip, and also cover internal plain reads.
+// A literal in resource text can only cause a conservative cache miss.
+export function hasContinuation(text: string) {
+  return text.includes("_cursor=") || text.includes("_getpages=");
+}
+function reusable(value: Cached) {
+  return value.status === 200 && !value.raw && !value.transient &&
+    !(value.body && hasContinuation(value.body));
+}
 
 interface Entry { value: Cached; bytes: number; at: number; deps: Dep[]; load?: () => Promise<Cached>; hits: number; lastHit: number; refreshing?: boolean }
 /** An answer read this often within WARM_WINDOW_MS is fetched again at once when a write drops it. */
@@ -197,7 +209,9 @@ export function depsOf(path: string): Dep[] | undefined {
   if (!/^[A-Z][A-Za-z]+$/.test(first)) return ["*"]; // the base: system search, _history, paging links
   if (parts.some((s) => s.startsWith("$"))) return ["*"]; // operations
   const q = new URLSearchParams(query);
-  for (const k of q.keys()) if (/^_(include|revinclude|has)|\./.test(k) || k.startsWith("_has:")) return ["*"];
+  // A Boolean expression can traverse references in either direction.
+  // Parameter names alone cannot establish its dependencies.
+  for (const k of q.keys()) if (/^_(include|revinclude|has)|\./.test(k) || k === "_filter") return ["*"];
   // One resource (Type/id, its _history or one version): only writes of that resource.
   if (parts[1] && parts[1] !== "_history" && parts[1] !== "_search") return [{ type: first, id: parts[1] }];
   if (parts.length > 1) return [{ type: first }]; // type-level _history, _search
@@ -356,7 +370,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
     try {
       const value = await mine.p;
       const size = (value.body?.length ?? 0) * 2 + (value.gz?.byteLength ?? 0) + 200;
-      if (value.status === 200 && !value.raw && size <= maxEntryBytes && !staleSince(deps, mine.seq)) {
+      if (reusable(value) && size <= maxEntryBytes && !staleSince(deps, mine.seq)) {
         drop(key);
         entries.set(key, { value, bytes: size, at: Date.now(), deps, load, hits: prevHits, lastHit: prevLastHit });
         bytes += size;
@@ -377,7 +391,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
     const from = seq;
     e.load!().then((value) => {
       const size = (value.body?.length ?? 0) * 2 + (value.gz?.byteLength ?? 0) + 200;
-      if (entries.get(key) !== e || value.status !== 200 || value.raw || size > maxEntryBytes || staleSince(e.deps, from)) return;
+      if (entries.get(key) !== e || !reusable(value) || size > maxEntryBytes || staleSince(e.deps, from)) return;
       drop(key);
       entries.set(key, { ...e, value, bytes: size, at: Date.now(), refreshing: false });
       bytes += size;
@@ -392,7 +406,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
   function put(key: string, deps: Dep[], value: Cached) {
     const size = (value.body?.length ?? 0) * 2 + (value.gz?.byteLength ?? 0) + 200;
     drop(key);
-    if (size > maxEntryBytes) return;
+    if (!reusable(value) || size > maxEntryBytes) return;
     entries.set(key, { value, bytes: size, at: Date.now(), deps, hits: 0, lastHit: 0 });
     bytes += size;
     stats.stored++;

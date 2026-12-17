@@ -1,3 +1,4 @@
+import { parsePageFormBlock } from "../wiki/pageForm";
 import {parseQuarterBlock} from "../wiki/quarters";
 import { parseMotion } from "../wiki/motion";
 import { parseAttendance } from "../wiki/attendance";
@@ -38,6 +39,8 @@ test("every property type is in both", () => {
 test("every fenced example parses as the block it shows", () => {
   for (const s of SYNTAX) for (const i of s.items) if (i.example?.startsWith("```")) {
     if (i.id === "prose-motion") expect(parseMotion(i.example)?.outcome).toBe("Proposed");
+    else if (i.id === "prose-form") expect(parsePageFormBlock(i.example)?.response).toBe("QuestionnaireResponse/response-id");
+    else if (i.id === "prose-collection") expect(parsePageFormBlock(i.example)?.collection).toBe("Basic/collection-id");
     else if (i.id === "prose-quarters") expect(parseQuarterBlock(i.example)?.session).toBe("2028-01-11-q2");
     else if (i.id === "prose-attendance") expect(parseAttendance(i.example)?.people.length).toBe(1);
     else if (i.id === "examples-code") {

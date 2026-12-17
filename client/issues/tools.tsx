@@ -3,12 +3,12 @@ import { read } from "../api";
 import { useSearchChoices } from "./feedback";
 import { memo, useId, useLayoutEffect, useMemo, useState, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { X, Check, Search, ChevronRight, ChevronLeft, ArrowUp, ArrowDown, Plus, SquareTerminal, ListFilter } from "lucide-react";
+import { X, Check, Search, ChevronRight, ChevronLeft, ArrowUp, ArrowDown, Plus, SquareTerminal, ListFilter, BookOpen } from "lucide-react";
 import { type Issue } from "../../src/model";
-import { queryFields, type Clause, type Node } from "../../src/query";
-import { filterCodes, issueFields, suggest, type Suggestion } from "../../src/querySuggest";
+import { categoryNames, queryFields, type Clause, type Node } from "../../src/query";
+import { filterCodes, issueFields, issueValues, suggest, type Suggestion } from "../../src/querySuggest";
 import { useDirectory } from "./useDirectory";
-import { atom, parts, render, join, compile, name } from "./query";
+import { atom, parts, render, join, compile, name, noResponsibleGroup, peopleFields, queryPeople } from "./query";
 
 export function Sheet({
   title,
@@ -145,6 +145,72 @@ export function Columns({
   );
 }
 
+function QueryGuide({ initial, close, load, scoped }: {
+  initial?: string;
+  close: () => void;
+  load: (query: string) => void;
+  scoped: boolean;
+}) {
+  const { trackers, spaces } = useDirectory();
+  const [statuses, showStatuses] = useState(false);
+  const [key, choose] = useState(initial ?? (trackers.find(t => t.key === "FHIR") ?? trackers[0])?.key);
+  const tracker = trackers.find(t => t.key === key);
+  const prefix = tracker ? "tracker = " + atom(tracker.key) + " AND " : "";
+  const home = spaces.find(s => s.homeUnit && s.key === "OO") ?? spaces.find(s => s.homeUnit);
+  const examples = [
+    ...(!scoped && home ? [["Open issues for a group", "workgroup = " + atom(home.key) + " AND done = false"]] : []),
+    ["Issues in progress", prefix + 'statusCategory = "In progress"'],
+    ["Recently updated issues", "updated >= -7d ORDER BY updated DESC"],
+    ["My open issues", "assignee = currentUser() AND done = false"],
+  ];
+  return (
+    <Sheet title="Query guide" width={680} className="iq-guide" close={close}>
+      {tracker && <div className="iq-mode" role="group" aria-label="Guide sections">
+        <button aria-pressed={!statuses} onClick={() => showStatuses(false)}>Examples</button>
+        <button aria-pressed={statuses} onClick={() => showStatuses(true)}>Status lookup</button>
+      </div>}
+      {!statuses && <>
+      <p>Choose an example to load it into the editor. Edit the query, then select <strong>Run query</strong>.</p>
+      <div className="iq-guide-examples">
+        {examples.map(([label, q]) => (
+          <button key={label} onClick={() => load(q)}>
+            <strong>{label}</strong><span>{q}</span><ChevronRight size={16} />
+          </button>
+        ))}
+      </div>
+      <h3>Build a search</h3>
+      <p>Start with a field, an operator and a value. Use quotes for names with spaces. Press <kbd>Ctrl</kbd> + <kbd>Space</kbd> for suggestions.</p>
+      <ul>
+        {!scoped && <li><b>responsible</b>, <b>workgroup</b> and <b>accelerator</b> all search the same assigned group by key or name. Use <b>responsible IS EMPTY</b> to find issues without a group.</li>}
+        <li>Use <b>AND</b> to require both conditions, <b>OR</b> for either and parentheses to group alternatives. Use <b>IN</b> for a list, as in <b>priority IN (High, Highest)</b>.</li>
+        <li>Use <b>summary ~ "patient"</b> to search titles or <b>text ~ patient</b> to include descriptions.</li>
+      </ul>
+      </>}
+      {statuses && tracker && <>
+        <div className="iq-guide-heading">
+          <h3>Tracker</h3>
+          <select className="input" aria-label="Tracker for status guide" value={tracker.key} onChange={e => choose(e.target.value)}>
+            {trackers.map(t => <option key={t.id} value={t.key}>{t.key}</option>)}
+          </select>
+        </div>
+        <p>Choose a status, code or category to build a query for <strong>{tracker.name}</strong>. Categories vary by tracker. <b>done = false</b> includes both To do and In progress.</p>
+        <table aria-label="Workflow statuses">
+          <thead><tr><th>Status</th><th>Code</th><th>Category</th></tr></thead>
+          <tbody>{tracker.states.map(s => (
+            <tr key={s.code}>
+              <td><button onClick={() => load(prefix + "status = " + atom(s.name))}>{s.name}</button></td>
+              <td><button onClick={() => load(prefix + "statusCode = " + atom(s.code))}>{s.code}</button></td>
+              <td><button onClick={() => load(prefix + "statusCategory = " + atom(categoryNames[s.category]))}>{categoryNames[s.category]}</button></td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </>}
+    </Sheet>
+  );
+}
+
+const workflowChoices = new Set(["responsible", "status", "statuscode", "statuscategory"]);
+
 export const Filters = memo(function Filters({
   fixedField,
   query,
@@ -156,12 +222,13 @@ export const Filters = memo(function Filters({
   fixedField?: string;
   query: string;
   rows: Issue[];
-  run: (q: string) => void;
+  run: (q: string, submit?: boolean) => void;
   advanced: boolean;
   toggle: () => void;
 }) {
   const d = useDirectory();
   const [draft, set] = useState(query);
+  const [guide, showGuide] = useState(false);
   const [needle, find] = useState("");
   const [edit, pick] = useState<{ field: string; index?: number }>();
   const [error, fail] = useState("");
@@ -180,14 +247,19 @@ export const Filters = memo(function Filters({
   const fields = useMemo(() => queryFields(d.trackers), [d.trackers]);
   const label = (k: string) => fields.get(k)?.name || name(k);
   // Avoid mapping every practitioner and ranking all of their handles per keystroke.
-  const people = useMemo(
-    () => Array.from(d.users.values(), (u) => ({ label: u.login || u.id, hint: u.name, key: (u.name + " " + (u.login || u.id)).toLowerCase() })),
-    [d.users],
-  );
+  const people = useMemo(() => queryPeople(d.users), [d.users]);
+  // While composing a query use the completed clauses before the cursor.
+  // The last executed search can be for an entirely different tracker.
+  const trackerKey = useMemo(() => {
+    try {
+      const prefix = text && cursor >= 0 ? draft.slice(0, cursor).replace(/\s+AND\s+[^()]*$/i, "") : draft;
+      const terms = parts(text ? prefix : query).terms;
+      for (const n of terms) if (n.kind === "clause" && n.field === "tracker" && n.op === "=")
+        return d.trackers.find(t => t.key.toLowerCase() === n.values[0].toLowerCase() || t.name.toLowerCase() === n.values[0].toLowerCase())?.key;
+    } catch { /* A partial clause may not yet have a tracker. */ }
+  }, [text, draft, query, cursor, d.trackers]);
   const vocab = useMemo(() => {
-    const trackers = terms.flatMap((n) =>
-      n.kind === "clause" && n.field === "tracker" && n.op === "=" ? d.trackers.filter((t) => t.key === n.values[0]) : [],
-    );
+    const trackers = d.trackers.filter(t => t.key === trackerKey);
     return {
       spaces: d.spaces,
       trackers: trackers.length ? trackers : d.trackers,
@@ -195,8 +267,11 @@ export const Filters = memo(function Filters({
       labels: [...new Set(rows.flatMap((i) => i.labels))],
       epics: rows,
     };
-  }, [terms, d.spaces, d.trackers, rows]);
-  const fieldsFor = useMemo(() => issueFields(d.trackers).filter(f=>f.name!==fixedField), [d.trackers,fixedField]);
+  }, [trackerKey, d.spaces, d.trackers, rows]);
+  const community = d.spaces.some(s => s.homeUnit);
+  const fieldsFor = useMemo(() => issueFields(d.trackers).filter(f =>
+    f.name !== fixedField && (community || f.name !== "responsible")
+  ), [d.trackers, fixedField, community]);
   const source=text?draft:query;
   const context=cursor<0?"":suggest(draft,cursor,vocab,{fields:fieldsFor,values:()=>[]}).context;
   const activeField=edit?.field||(context.startsWith("value for ")?context.slice(10):"");
@@ -215,14 +290,7 @@ export const Filters = memo(function Filters({
         if(field==="labels")return [...new Set([...vocab.labels,...(labels?.concept??[]).map((x:{code:string})=>x.code)])].map(x=>value(x));
         if(field===activeField&&options.length)return options.map(([code,display])=>value(code,display));
         if(field===activeField&&samples.length&&!fields.get(field)?.options?.length&&fields.get(field)?.type!=="date"&&!specs.size)return samples.map(x=>value(x));
-        if (!["assignee", "reporter", "involves", "commenter", "mentioned"].includes(field)) return;
-        const term = (q.slice(0, at).match(/(?:^|[=!,<(])\s*["']?([^"',()]*)$/)?.[1] || "").toLowerCase();
-        const matches: Suggestion[] = [{ kind: "function", insert: "currentUser()", label: "currentUser()", hint: "you" }];
-        for (const p of people) {
-          if (!term || p.key.includes(term)) matches.push({ kind: "value", insert: atom(p.label), label: p.label, hint: p.hint });
-          if (matches.length >= 40) break;
-        }
-        return matches;
+        if (peopleFields.has(field)) return people(q.slice(0, at).match(/(?:^|[=!,<(])\s*["']?([^"',()]*)$/)?.[1] || "");
       },
     });
   const suggestions = cursor < 0 ? null : optionsFor(draft, cursor);
@@ -277,14 +345,14 @@ export const Filters = memo(function Filters({
       input.current?.setSelectionRange(end, end);
     });
   };
-  function apply(next: string) {
+  function apply(next: string, submit = false) {
     try {
       compile(next, d);
       fail("");
       find("");
       pick(undefined);
       set(next);
-      run(next);
+      run(next, submit);
       return true;
     } catch (e: any) {
       fail(e.message);
@@ -295,7 +363,9 @@ export const Filters = memo(function Filters({
     let copy = terms.slice();
     if (i != null) copy.splice(i, 1, ...(c ? [c] : []));
     else if (c) {
-      if (c.field === "status" || c.field === "key") copy = copy.filter((n) => n.kind !== "clause" || n.field !== "done");
+      if (["status", "statuscode", "statuscategory", "key"].includes(c.field))
+        copy = copy.filter(n => n.kind !== "clause" || n.field !== "done");
+      if (c.field === "done") copy = copy.filter(n => n.kind !== "clause" || n.field !== "statuscategory");
       copy.push(c);
     }
     apply(join(copy, order));
@@ -351,7 +421,7 @@ export const Filters = memo(function Filters({
                     if (!e.metaKey && !e.ctrlKey && suggestions?.items[idx]) complete(idx);
                     else {
                       at(-1);
-                      apply(draft);
+                      apply(draft, true);
                     }
                     return;
                   }
@@ -399,7 +469,7 @@ export const Filters = memo(function Filters({
               title="Run query (Ctrl or ⌘ + Enter)"
               onClick={() => {
                 at(-1);
-                apply(draft);
+                apply(draft, true);
               }}
             >
               Run query
@@ -425,7 +495,7 @@ export const Filters = memo(function Filters({
               <input type="search" placeholder="Search text or paste issue keys" value={needle} onChange={(e) => find(e.target.value)} />
               {needle && <button className="button quiet small">Search</button>}
             </form>
-            {["status", "assignee", "workgroup"]
+            {["status", "assignee", "responsible"]
               .filter((k) => fieldsFor.some((f) => f.name === k))
               .map((k) => (
                 <button className="button small quiet iq-short" key={k} onClick={() => pick({ field: k })}>
@@ -438,7 +508,18 @@ export const Filters = memo(function Filters({
             </button>
           </>
         )}
+        <button className="button small quiet iq-guide-open" onClick={() => showGuide(true)}>
+          <BookOpen /> Query guide
+        </button>
       </div>
+      {guide && <QueryGuide initial={trackerKey} scoped={!!fixedField} close={() => showGuide(false)} load={q => {
+        showGuide(false);
+        if (!text) toggle();
+        set(q);
+        fail("");
+        at(-1);
+        requestAnimationFrame(() => input.current?.focus());
+      }} />}
       {text && query !== draft && (
         <small className="muted iq-hint">
           Enter or Tab accepts a suggestion. Ctrl / ⌘ Enter runs the query.{" "}
@@ -462,7 +543,8 @@ export const Filters = memo(function Filters({
             return (
               <div key={i} className="iq-chip">
                 <button title={title} onClick={() => (simple && n.kind === "clause" ? pick({ field: n.field, index: i }) : toggle())}>
-                  {n.kind === "clause" && simple ? (
+                  {n.kind === "clause" && n.field === "triage" && n.op === "=" && n.values[0]?.toLowerCase() === "true" ? noResponsibleGroup :
+                   n.kind === "clause" && simple ? (
                     n.field === "done" && n.op === "=" ? (
                       n.values[0] === "false" ? (
                         "Open"
@@ -509,13 +591,19 @@ export const Filters = memo(function Filters({
               back={edit.index == null ? () => pick({ field: "" }) : undefined}
               sample={rows.flatMap((i) => i.fields[f.name] || [])}
               options={(s) => {
+                if (peopleFields.has(f.name)) return people(s);
+                // The picker searches whole names and shows the full vocabulary.
+                // The text editor instead completes a single token at the cursor.
+                if (workflowChoices.has(f.name))
+                  return issueValues(f.name, vocab).filter(o =>
+                    [o.label, o.hint].some(v => v?.toLowerCase().includes(s.trim().toLowerCase())));
                 const q = f.name + " " + f.ops[0] + " " + s;
                 return optionsFor(q, q.length).items.filter((o) => ["value", "function"].includes(o.kind) && o.label !== '"…"');
               }}
               submit={(n) => change(n, edit.index)}
             />
           ) : (
-            <FieldSearch labels={fieldsFor.map((f) => [f.name, label(f.name)])} choose={(field) => pick({ field })} />
+            <FieldSearch labels={fieldsFor.map((f) => [f.name, label(f.name), f.hint])} choose={(field) => pick({ field })} />
           )}
           {error && <p role="alert">{error}</p>}
         </Sheet>
@@ -542,9 +630,10 @@ function FieldSearch({ labels, choose }: { labels: string[][]; choose: (k: strin
         }}
       />
       <div className="iq-list">
-        {hits.map(([k, v]) => (
+        {hits.map(([k, v, hint]) => (
           <button className="iq-option" key={k} onClick={() => choose(k)}>
             {v}
+            {workflowChoices.has(k) && <small>{hint}</small>}
             <ChevronRight />
           </button>
         ))}
@@ -626,7 +715,7 @@ function ClausePicker({
                 Use “{q}”
               </button>
             )}
-            {[...choices].slice(0, 50).map(([k, h]) => (
+            {[...choices].slice(0, workflowChoices.has(field) ? choices.size : 50).map(([k, h]) => (
               <button type="button" key={k} className="iq-option" aria-selected={values.includes(k)} onClick={() => select(k)}>
                 {k}
                 <small>{h}</small>

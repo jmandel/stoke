@@ -1,3 +1,4 @@
+import { content } from "../src/port/contentPolicy";
 import { publicSpaces } from "./public-spaces";
 // Only these two isolated Compose projects can be seeded.
 export const rehearsal = process.env.STOKE_REHEARSAL === "1";
@@ -11,4 +12,4 @@ export const demoSpaces =
           process.env.HOME + "/hobby/fhir-community-search/exports") +
           "/community.db"
       )
-    : ["FHIRI", "FMG", "FHIR", "BRR", "CDS", "AP", "HDH", "TSC"];
+    : content.confluence.demoSpaces;

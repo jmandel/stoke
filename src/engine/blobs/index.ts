@@ -1,10 +1,10 @@
 import { protect, collect } from "./collection";
 import type { SQL, TransactionSQL } from "bun";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createReadStream } from "node:fs";
+import { constants } from "node:fs";
 import { open, mkdir, link, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
+import { archiveLines } from "../archive/lines";
 import { SearchError } from "../query";
 import { parseResource, serializeResource, validateResource } from "../wire";
 import { binaryReceipt, digestUrl, pointer } from "./pointer";
@@ -12,6 +12,15 @@ export { binaryReceipt } from "./pointer";
 
 const digest = (bytes: Buffer) =>
   createHash("sha256").update(bytes).digest("hex");
+
+function decodeBytes(data: unknown) {
+  if (typeof data !== "string") throw new SearchError("Invalid base64");
+  const original = data.replace(/\s/g, "");
+  const bytes = Buffer.from(original, "base64");
+  if (bytes.toString("base64") !== original)
+    throw new SearchError("Invalid base64");
+  return bytes;
+}
 
 function checkUpload(r: any) {
   if (r._data?.extension?.some((e: any) => e?.url === digestUrl))
@@ -29,9 +38,18 @@ export async function prepareBinaries(
   if (!Array.isArray(bundle.entry)) return raw;
   for (const entry of bundle.entry) {
     const r = entry?.resource;
+    // Contained files always stay inline and use the same validation as standalone uploads.
+    if (Array.isArray(r?.contained)) {
+      for (const child of r.contained) {
+        if (child?.resourceType !== "Binary") continue;
+        checkUpload(child);
+        if (child.data !== undefined) decodeBytes(child.data);
+      }
+    }
     if (r?.resourceType !== "Binary") continue;
     checkUpload(r);
     if (files) entry.resource = await files.stage(r);
+    else if (r.data !== undefined) decodeBytes(r.data);
   }
   return files ? serializeResource(bundle) : raw;
 }
@@ -104,10 +122,7 @@ export class BinaryFiles {
       throw new SearchError("Invalid Binary");
     }
     if (binary.data === undefined) return binary;
-    const original = binary.data.replace(/\s/g, "");
-    const bytes = Buffer.from(original, "base64");
-    if (bytes.toString("base64") !== original)
-      throw new SearchError("Invalid base64");
+    const bytes = decodeBytes(binary.data);
     const hash = await this.put(bytes);
     const { data, ...r } = binary;
     return {
@@ -133,21 +148,17 @@ export class BinaryFiles {
 
   // The database archive defines the exact version cut. Walk its immutable
   // revision file, including superseded and deleted Binary versions.
-  private async copyArchiveObjects(
+  async copyArchiveObjects(
     directory: string,
     destination: BinaryFiles
   ) {
-    const input = createReadStream(join(directory, "revision.ndjson"));
     const seen = new Set<string>();
     // Stream a digest of first encounters in revision-file order. The
     // content-address itself authenticates the exact bytes read below.
     const inventory = createHash("sha256");
     let bytes = 0;
-    try {
-      for await (const line of createInterface({
-        input,
-        crlfDelay: Infinity,
-      })) {
+    for await (const lines of archiveLines(join(directory, "revision.ndjson"))) {
+      for (const line of lines) {
         const row = JSON.parse(line);
         if (!row.key.startsWith("Binary/") || !row.body) continue;
         const hash = pointer(parseResource(row.body));
@@ -158,15 +169,13 @@ export class BinaryFiles {
         inventory.update(hash + " " + data.length + "\n");
         seen.add(hash);
       }
-    } finally {
-      input.destroy();
     }
     return { count: seen.size, bytes, sha256: inventory.digest("hex") };
   }
 
   async backup(db: SQL, directory: string) {
     const { backup } = await import("../archive");
-    return this.save(directory, (path) => backup(db, path));
+    return this.save(directory, (path) => backup(db, path, "legacy-files"));
   }
 
   async exportScopes(
@@ -175,7 +184,7 @@ export class BinaryFiles {
     request: import("../archive/selection").Selection
   ) {
     const { exportScopes } = await import("../archive");
-    return this.save(directory, (path) => exportScopes(db, path, request));
+    return this.save(directory, (path) => exportScopes(db, path, request, "legacy-files"));
   }
 
   private async save(
@@ -190,14 +199,24 @@ export class BinaryFiles {
       new BinaryFiles(join(directory, "objects"))
     );
     const { finish } = await import("../recovery/manifest");
-    await finish(directory, objects);
-    return { manifest, objects: objects.count };
+    const digest = await finish(directory, objects);
+    return { manifest, objects: objects.count, digest };
+  }
+
+  // The operator must supply the digest recorded at backup time, independently
+  // of the archive being recovered. A scoped export cannot replace a workspace.
+  async recoverWorkspace(db: SQL, directory: string, digest: string) {
+    return this.load(db, directory, { digest });
   }
 
   async restore(db: SQL, directory: string) {
+    return this.load(db, directory);
+  }
+
+  private async load(db: SQL, directory: string, workspace?: { digest: string }) {
     const { restore } = await import("../archive");
     const { verify } = await import("../recovery/manifest");
-    const completed = await verify(directory);
+    const completed = await verify(directory, workspace);
     const snapshot = join(directory, "database");
     const files = new BinaryFiles(join(directory, "objects"));
     const restored = await restore(
@@ -213,7 +232,9 @@ export class BinaryFiles {
           objects.sha256 !== completed.objects.sha256
         )
           throw Error("Binary inventory checksum mismatch");
-      }
+      },
+      undefined,
+      workspace ? "bulk-exact" : "incremental"
     );
     return { ...restored, objects: completed.objects.count };
   }

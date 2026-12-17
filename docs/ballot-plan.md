@@ -11,7 +11,7 @@ A voter should be able to sign up for three ballots in one visit, attach a negat
 | Ballot cycle | A named collection with a common schedule. January, May and September are the regular cycles. | January 2027, Jira code `2027-Jan`. Voting can begin in December. |
 | Ballot | One specification, scope and round of review within a cycle. Each has a stable ID. | The ballot identified by [BALDEF-2032](https://stoke.exe.xyz/browse/BALDEF-2032) |
 | Voting pool | The eligible roster for that ballot. HL7 also calls it the consensus group. | Includes registered people who never return a vote |
-| Registration | One accepted place in that pool, in a particular voting capacity. | Voting for an affiliate |
+| Registration | One voter’s enrollment in that pool under a specific appointment. | Voting for an affiliate |
 | My submission | My overall response under that registration, including any item votes. | [BALLOT-23740](https://stoke.exe.xyz/browse/BALLOT-23740) is a submission |
 | Item vote | The position a voter attaches to one feedback issue under that submission. | Affirmative on X but negative on Y |
 | Work group vote | A motion deciding how the group will handle the feedback. | Resolving X leaves my item vote intact |
@@ -30,7 +30,7 @@ Usually all rows share dates. Allow a different signup window, delay, extension,
 
 The cycle link opens a searchable list with **All ballots**, **My ballots**, and **Accepting signups**. Each row shows the short specification name, level, exception dates, my capacity, my submission status and one next action. Keep postponed and closed ballots discoverable. Link a ballot directly from the list, issue, deadline or personal inbox.
 
-Select eligible rows, choose capacity and interest once, adjust exceptions per row, review and confirm. Show why a row is unavailable and where to resolve membership, designation or payment. Keep individual, organizational, affiliate and approved nonmember routes distinct. Enforce seat limits transactionally. Return a receipt per ballot, including failures and previously accepted rows. Retrying cannot consume a second seat. Allow leaving within the permitted window. Subsequent rounds may carry eligible registrations forward under the applicable rule. Preserve the reason and source round.
+Select eligible rows, choose capacity and interest once, adjust exceptions per row, review and confirm. Show why a row is unavailable and where to resolve membership, designation or payment. Keep individual, organizational, affiliate and approved nonmember routes distinct. Ballots have no signup limit. Check each voter’s appointment independently. Return a receipt per ballot, including failures and previously accepted rows. Retrying cannot consume a second seat. Allow leaving within the permitted window. Subsequent rounds may carry eligible registrations forward under the applicable rule. Preserve the reason and source round.
 
 After signup show **Registered · No vote returned**. A person can browse a specification and file ordinary feedback year-round. Enrollment never follows from reporting an issue or being on a mailing list.
 
@@ -82,7 +82,7 @@ The directory can help resolve a person. Its listing combines individual members
 | --- | --- | --- |
 | Visitor | Published schedules, material and released results | Ordinary feedback under existing tracker rules |
 | Voter | Own eligible capacities, registrations, submissions and eligible source choices | Register self and manage own responses within the active ballot rules |
-| Organization or affiliate key contact | Limited coordination view for that organization | Review coverage and request corrections. Seat designation needs a separate explicit grant from HQ. |
+| Organization or affiliate key contact | Limited coordination view for that organization | Review coverage and designate eligible representatives within their organization’s allocation. A seat with an active registration is locked. |
 | Designated voting representative | Own designated seat for the relevant organization | Register and then vote in that capacity. Serving as key contact grants no voting seat. |
 | Work group co-chair | Authorized feedback and reconciliation queue | Record WG dispositions and assigned reconciliation work. Cannot act for a voter. |
 | Ballot staff | Assigned pools, eligibility evidence, notices and close records | Manage schedules, approve exceptions and run authorized close or certification actions with recorded reasons |
@@ -105,8 +105,12 @@ Propose separate delegations for reading one's ballot, preparing a submission an
 | Milestone | Working result and evidence | Documentation shipped with it |
 | --- | --- | --- |
 | 1. Browse | Import cycles, ballots and packages. Verify the January split and an out-of-cycle example against source IDs. Expose missing matches. | Link this glossary from the architecture overview and Issues help. Maintain one [source mapping](ballot-evidence.md). |
-| 2. Register | Staff can schedule exceptions. Voters can enroll in bulk. Two simultaneous requests for the last seat leave exactly one acceptance. | Publish profile examples and field ownership in the FHIR guide. Add trusted role sources, grants, revocation and demo limits to the security model. |
+| 2. Register | Staff can schedule exceptions. Voters can enroll in bulk. Concurrent eligible voters both register. Repeating one voter’s signup creates only one registration. | Publish profile examples and field ownership in the FHIR guide. Add trusted role sources, grants, revocation and demo limits to the security model. |
 | 3. Vote | Add weight to existing issues, preview overall position, manage following and stop following. Exercise multiple capacities, a closing deadline and a revoked role on desktop, Android and API. | Generate UI help and scoped agent examples from the same action definitions. Include readable failures and retry examples. |
 | 4. Reconcile | Reproduce a real historical close, follow source changes, withdraw one of two negatives, replay notices and compare the final tally with HQ. | Publish the tally formula, versioned policy fixtures, audit links and reporting boundaries. Test links, examples and scope denial with each release. |
 
 Keep the architecture's current behavior separate from this proposal. Retire the separate simulation when these paths agree. Confirm the authoritative key-contact and voting designation source, who may see coordination status, exception procedures and official certification with HQ before using real protected records.
+
+### Concurrent registration checks
+
+On an isolated PostgreSQL instance, run `bash scripts/engine-check.sh --ballot-race` to exercise two workers sharing the same ballot records. Distinct eligible voters must both succeed. Concurrent retries by one person must leave one active registration. Check amendments and designation changes against current state before accepting signup. The appointment identifies whom the voter represents. The number of people already registered never affects eligibility.

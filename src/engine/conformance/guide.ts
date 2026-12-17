@@ -1,3 +1,4 @@
+import { filterExtensions } from "../search/filter-profile";
 import {
   SEARCH_PARAMS,
   searchParameter,
@@ -35,6 +36,7 @@ export function inventory() {
     definitions: [...definitions.values()],
     resources,
     controls,
+    filterExtensions,
     unionOperation,
     facetDefinition,
     limitations,
@@ -44,11 +46,14 @@ export function inventory() {
 // Core SearchParameters are referenced by canonical URL. Include the complete
 // Stoke definitions so an offline client can inspect the composite components.
 export function bundle() {
+  const installedUrls = new Set(
+    resources.flatMap(({ type }) => parametersFor(type).map((p) => p.url))
+  );
   const definitions = [
     unionOperation,
     facetDefinition,
-    ...SEARCH_PARAMS.map(searchParameter),
-    actionState,
+    ...SEARCH_PARAMS.map(searchParameter).filter((p) => installedUrls.has(p.url)),
+    ...(installedUrls.has(actionState.url) ? [actionState] : []),
   ];
   return {
     resourceType: "Bundle",
@@ -99,7 +104,7 @@ export function guide() {
         list(common) +
         ". Use `_text` on rendered narrative except for " +
         list(text.map((r) => r.type)) +
-        ". Use `_content` only on Communication to search individual payload strings. Both accept plain words or a quoted phrase.",
+        ". Use `payload-text` on Communication to search individual payload strings. Use `_content` for words anywhere in the Communication, including its metadata. A quoted phrase must occur within one value.",
       ...Object.entries(matchRules).map(
         ([name, rule]) => "- **" + name + "** — " + rule
       ),
@@ -116,6 +121,7 @@ export function guide() {
       "### Boolean expressions with `_filter`",
       "Every resource type accepts the following subset of [R4 expressions](https://hl7.org/fhir/R4/search_filter.html). " +
         expressionFilter.documentation,
+      "For Group.characteristic and DocumentReference.relatesTo, brackets constrain one repetition. Compare code and value within characteristic, or code and target within relatesTo. The value parameter selects coded concepts and booleans. Token fields support eq, ne and exact, references support re, and both support pr.",
       "For example, find tasks whose summary contains a phrase and that are either requested or assigned to a particular practitioner. Quote phrases as JSON strings, then URL-encode the whole expression as one parameter.",
       code(taskExpression),
       "### Additional filters by resource type",
@@ -130,7 +136,7 @@ export function guide() {
       }),
       "## Ordinary search controls",
       ...controls.map((c) => "- " + code(c.name) + " — " + c.documentation),
-      "For ordinary searches, sort on indexed fields other than composites, `_filter`, `_text` and `_content`. Use `_facet` only on Task.",
+      "For ordinary searches, sort on indexed fields other than composites, `_filter`, `_text`, `_content`, `payload-text` and `issue-discovery`. Use `_facet` only on Task.",
       childNote,
       "## Task/$or",
       unionOperation.description + " " + unionOperation.comment,
@@ -164,8 +170,13 @@ export function guide() {
       "## Examples",
       [
         "```http",
+        "GET Group?characteristic-value=eligible%24true",
+        "GET Group?" + new URLSearchParams({ _filter: "characteristic[code eq eligible].value eq true" }),
+        "GET DocumentReference?" + new URLSearchParams({ _filter: "relatesTo[code eq replaces].target re DocumentReference/earlier" }),
         "GET Composition?action-owner-state=Practitioner%2Fperson%24true",
         "GET Task?owner:Practitioner.family=smith&_include=Task:owner",
+        "GET Task?_revinclude=Communication:part-of&_include:iterate=Communication:sender",
+        "GET Task?_id=example&_include=*&_revinclude=Communication:*",
         "GET Task?" + new URLSearchParams({ _filter: taskExpression }),
         "GET Task/$or?" + examples,
         "```",

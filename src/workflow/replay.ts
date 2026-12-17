@@ -128,6 +128,28 @@ export function isRestricted(d: any): boolean {
 }
 
 const LINK: Record<string, IssueLink["type"]> = { duplicate: "duplicates", related: "relates to" };
+// Allocate suffixes before removing restricted comments. Never accept a
+// caller-supplied ID from export JSON or pass a hidden body to the renderer.
+const originalCommentIds = new WeakMap<object, string>();
+export function jiraCommentIds(d: any): string[] {
+  const used = new Map<string, number>();
+  return (d.comments ?? []).map((c: any) => {
+    const base = `jira-c-${hash(`${d.key}|${c.created_at}|${c.author?.username ?? ""}`).slice(0, 20)}`;
+    const n = (used.get(base) ?? 0) + 1;
+    used.set(base, n);
+    return originalCommentIds.get(c) ?? (n === 1 ? base : `${base}-${n}`);
+  });
+}
+
+export function omitJiraComments(doc: any, blocked: ReadonlySet<string>) {
+  const ids = jiraCommentIds(doc);
+  doc.comments = doc.comments.filter((c: any, i: number) => {
+    if (blocked.has("Communication/" + ids[i])) return false;
+    originalCommentIds.set(c, ids[i]);
+    return true;
+  });
+}
+
 /** The facts of a Jira document: everything the plan needs, people already mapped to accounts. */
 export function factsOf(d: any, people: People, toMarkdown: (s: string | null | undefined) => string): Facts {
   if (isRestricted(d)) throw new Error(`${d.key} has a Jira security level; restricted issues are never mirrored`);
@@ -148,12 +170,10 @@ export function factsOf(d: any, people: People, toMarkdown: (s: string | null | 
     const type: IssueLink["type"] = l.relation==="Vote" ? "votes on" : LINK[l.relation] ?? (/block/i.test(l.label ?? "") ? (/is blocked/i.test(l.label) ? "is blocked by" : "blocks") : /duplicat/i.test(l.label ?? "") ? "duplicates" : "relates to");
     if (!links.some((x) => x.key === l.key && x.type === type)) links.push({ type, key: l.key });
   }
-  const used = new Map<string, number>();
-  const comments = (d.comments || []).map((c: any) => {
-    const base = `jira-c-${hash(`${d.key}|${c.created_at}|${c.author?.username ?? ""}`).slice(0, 20)}`;
-    const n = (used.get(base) ?? 0) + 1;
-    used.set(base, n);
-    return { id: n === 1 ? base : `${base}-${n}`, who: people.id(c.author), time: fhirTime(c.created_at)!, body: toMarkdown(c.body) || "(empty)" };
+  const ids = jiraCommentIds(d);
+  const comments = (d.comments || []).map((c: any, i: number) => {
+    if (c.visibility || isRestricted(c)) throw Error("Restricted Jira comment in replay input");
+    return { id: ids[i], who: people.id(c.author) ?? people.fallback, time: fhirTime(c.created_at)!, body: toMarkdown(c.body) || "(empty)" };
   });
   const created = fhirTime(d.created_at)!;
   const dupOf = d.duplicate_of?.key ?? links.find((l) => l.type === "duplicates")?.key;
@@ -163,7 +183,7 @@ export function factsOf(d: any, people: People, toMarkdown: (s: string | null | 
     summary: d.summary ?? d.key, description: toMarkdown(d.description), type: slug(d.issue_type ?? "issue"),
     priority: PRIORITY[(d.priority ?? "medium").toLowerCase()] ?? "urgent",
     created, updated: fhirTime(d.updated_at ?? d.created_at)!, resolved: fhirTime(d.resolved_at),
-    reporter: people.id(d.reporter) ?? people.id(d.creator) ?? people.fallback, assignee: people.id(d.assignee),
+    reporter: people.id(d.reporter ?? d.creator) ?? people.fallback, assignee: people.id(d.assignee),
     labels: asList(d.labels).map((x) => x.toLowerCase()),
     end: { status: slug(d.status ?? "none"), resolution: d.resolution ? slug(d.resolution) : undefined, fields },
     comments, links: links.filter((l) => !(l.type === "duplicates" && l.key === dupOf)), duplicateOf: dupOf,
@@ -376,7 +396,11 @@ export function answersFor(q: Questionnaire, s: Snapshot, f: Pick<Facts, "summar
 const formFields = (pl: Planner) => new Set(pl.template.forms.flatMap((q) => definitionItems(q).map(({ target }) => (target.kind === "field" ? target.key : "")).filter(Boolean)));
 
 /** Plan an issue's history: from nothing (a first import) or from where Stoke has it (a refresh). */
-export function planIssue(pl: Planner, f: Facts, opts: { from?: Issue; since?: string } = {}): Plan {
+export function planIssue(pl: Planner, f: Facts, opts: {
+  from?: Issue; since?: string;
+  /** A caller retaining evidence of an out-of-workflow field edit may verify it against the raw source. */
+  acceptFieldEdit?: (entry: History, state: string) => boolean;
+} = {}): Plan {
   const problems: string[] = [];
   const steps: Step[] = [];
   const tr = pl.tracker;
@@ -466,7 +490,8 @@ export function planIssue(pl: Planner, f: Facts, opts: { from?: Issue; since?: s
         else if (next.status === state && !resChanged) {
           // Fields the workflow sets only in its steps, edited in Jira without one (a resolution description
           // reworded after the vote): no step here; the import's last edit brings the issue to Jira's values.
-          problems.push(`edited outside a step in ${stateOf(tr, state)?.name ?? state}`);
+          if (!opts.acceptFieldEdit?.(h, state))
+            problems.push(`edited outside a step in ${stateOf(tr, state)?.name ?? state}`);
         } else {
           const path = pl.path(state, next.status, next.resolution, snap.resolution, f.type);
           const label = `${stateOf(tr, state)?.name ?? state} -> ${stateOf(tr, next.status)?.name ?? next.status}${next.resolution ? ` (${next.resolution})` : ""}`;
@@ -744,6 +769,8 @@ export function needsEdit(i: Issue, e: NonNullable<Step["edit"]>): boolean {
 export function endDiff(issue: Issue | undefined, f: Facts): string[] {
   if (!issue) return ["not created"];
   const out: string[] = [];
+  if (issue.summary !== f.summary) out.push("summary: source differs");
+  if ((issue.description ?? "") !== f.description) out.push("description: source differs");
   if (issue.status !== f.end.status) out.push(`status ${issue.status} != ${f.end.status}`);
   if ((issue.resolution ?? "") !== (f.end.resolution ?? "")) out.push(`resolution ${issue.resolution ?? "-"} != ${f.end.resolution ?? "-"}`);
   const keys = new Set([...Object.keys(issue.fields), ...Object.keys(f.end.fields)]);

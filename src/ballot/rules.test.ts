@@ -103,3 +103,16 @@ test("same-organization following is resolved at close, then each ballot is inde
   expect(position(next)).toBe("abstain");
   expect(position(closed[0])).toBe("negative");
 });
+
+test("a registered voter can return and revise an overall vote without issue votes", () => {
+  const rows = pool();
+  expect(() => revise(r, rows, "one", now - 1, "affirmative")).toThrow();
+  expect(() => revise(r, rows, "one", now, "negative")).toThrow("change request");
+  rows[0] = revise(r, rows, "one", now, "affirmative");
+  expect(position(rows[0])).toBe("affirmative");
+  rows[0] = revise(r, rows, "one", close - 1, "abstain");
+  expect(() => revise(r, rows, "one", close, "affirmative")).toThrow();
+  const final = closePositions(r, rows, new Map(), close);
+  expect(position(final[0])).toBe("abstain");
+  expect(final[0].votes).toEqual([]);
+});

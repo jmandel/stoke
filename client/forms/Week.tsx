@@ -23,6 +23,8 @@ import { AgentButton } from "../Agent";
 import { formTarget } from "../../src/agent/targets";
 import { all, ApiError, read, write } from "../api";
 import { useData } from "../useData";
+import { replaceFilters } from "../useListFilters";
+import { attendanceView } from "./attendanceView";
 import { identify, Link, notify, useWorkspace } from "../workspace";
 import { dayLabel, rolls } from "../wiki/QuarterInsert";
 import { Wait } from "../process/common";
@@ -205,7 +207,7 @@ function RollTable({
 }
 
 const symbols = { present: "✓", partial: "◐", absent: "×", regrets: "R" };
-export function Week({ q, focus, initial }: { q: Questionnaire; focus: string; initial?: string }) {
+export function Week({ q, params, initial }: { q: Questionnaire; params: URLSearchParams; initial?: string }) {
   const me = useWorkspace((s) => s.me),
     group = useGroup(q),
     { data, error, refresh } = useRoll(q);
@@ -222,12 +224,10 @@ export function Week({ q, focus, initial }: { q: Questionnaire; focus: string; i
   const own = me === ownerOf(q);
   const roster=useRoster(spaceOf(q));
   const sessions = sessionsOf(q);
-  const days = Array.from(new Set(sessions.map((s) => s.id.slice(0, 10)))).sort();
-  const [day, show] = useState(
-    focus.slice(0, 10) || days.find((d) => d === new Date().toLocaleDateString("sv-SE")) || days[0],
-  );
-  const [review, toggle] = useState(!!focus);
-  const [whole, expand] = useState(false);
+  // Live roll updates after midnight must not move a check-in to another day.
+  const [today] = useState(() => new Date().toLocaleDateString("sv-SE"));
+  const { days, focus, day, review, whole } = attendanceView(params, sessions, today);
+  const showRoll = (roll: "day" | "whole" | "hidden") => replaceFilters({ day: focus ? "" : day, roll });
   const cols = sessions.filter((s) => s.id.startsWith(day));
   const row = data?.find((row) => row.person === person);
   const editable = !!me && (me === person || own);
@@ -243,17 +243,16 @@ export function Week({ q, focus, initial }: { q: Questionnaire; focus: string; i
           <button
             key={d}
             aria-pressed={day === d}
-            onClick={() => {
-              show(d);
-              expand(false);
-            }}
+            onClick={() => replaceFilters({ session: "", day: d, roll: review ? "day" : "" })}
           >
             <span>{dayLabel(d).split(",")[0]}</span>
             {d.slice(5).replace("-", "/")}
           </button>
         ))}
       </nav>
-      {!data ? (
+      {!day ? (
+        <p role="alert">Session unavailable. Choose a meeting day above.</p>
+      ) : !data ? (
         <Wait error={error} />
       ) : (
         <>
@@ -261,11 +260,11 @@ export function Week({ q, focus, initial }: { q: Questionnaire; focus: string; i
             <div className="wgm-line">
               <strong>Group roll</strong>
               {review && (
-                <button className="button" onClick={() => expand(!whole)}>
+                <button className="button" onClick={() => showRoll(whole ? "day" : "whole")}>
                   {whole ? "Selected day" : "Whole meeting"}
                 </button>
               )}
-              <button className="button" onClick={() => toggle(!review)} aria-expanded={review}>
+              <button className="button" onClick={() => showRoll(review ? "hidden" : "day")} aria-expanded={review}>
                 {review ? "Hide roll" : "Show roll"}
               </button>
             </div>

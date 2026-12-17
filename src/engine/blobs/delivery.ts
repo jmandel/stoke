@@ -1,10 +1,11 @@
 import { isImageType, sniffImage } from "../../binary/model";
 import { SearchError } from "../query";
+import { requestsFhirJson } from "../wire/http";
 
 // Only accept an already authorized, hydrated top-level Binary. The HTTP
 // route never takes a file name or digest, including for conditional reads.
 export function nativeResponse(request: Request, binary: any) {
-  if (/application\/(fhir\+)?json/i.test(request.headers.get("accept") ?? ""))
+  if (requestsFhirJson(request.headers.get("accept")))
     return;
   if (!binary.data) throw new SearchError("Unavailable", 404);
   const bytes = Buffer.from(binary.data, "base64");

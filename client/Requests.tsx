@@ -5,10 +5,13 @@ import { reviewOf } from "../src/workflow/review";
 import { isFillForm } from "../src/forms/requests";
 import { onNotice, watchKind } from "../src/live/client";
 import { all } from "./api";
-import { Link, go } from "./workspace";
+import { Link } from "./workspace";
+import { replaceFilters, useListFilters } from "./useListFilters";
+import { filterPath } from "./filterParams";
 import { useData } from "./useData";
 import { useDirectory } from "./issues/useDirectory";
 import { field, user } from "./issues/query";
+import { reviewAccess, unknownRecipient } from "./issues/reviewAccess";
 
 const scopes = [
   ["received", "For me", Inbox],
@@ -16,15 +19,6 @@ const scopes = [
   ["sent", "Sent by me", Send],
 ] as const;
 type Scope = (typeof scopes)[number][0];
-const href = (scope: Scope, group = "") =>
-  "/inbox?view=requests&scope=" + scope + (group ? "&group=" + encodeURIComponent(group) : "");
-
-function recipientGroup(i: Issue) {
-  if (i.type !== "pss-approval") return;
-  const round = reviewOf(i.raw);
-  if (round) return round.groups.find((g) => g.id === i.space)?.id;
-  return i.space && i.space !== "jira-other" ? i.space : undefined;
-}
 
 async function requests(me: string, scope: Scope, signal: AbortSignal) {
   const query =
@@ -45,16 +39,12 @@ async function requests(me: string, scope: Scope, signal: AbortSignal) {
   return { rows, projects };
 }
 
-function RequestRow({ issue: i, scope, project }: { issue: Issue; scope: Scope; project?: Issue }) {
+function RequestRow({ issue: i, scope, project, review }: {
+  issue: Issue; scope: Scope; project?: Issue; review?: ReturnType<typeof reviewAccess>;
+}) {
   const d = useDirectory();
-  const round = reviewOf(i.raw);
+  const round = review?.round;
   const form = isFillForm(i.raw);
-  const group = recipientGroup(i);
-  const recipient = form
-    ? user(d, i.assignee)
-    : round?.groups.find((g) => g.id === group)?.name ||
-      d.spaces.find((s) => s.id === group)?.name ||
-      "Group unspecified";
   const subject = round?.question || i.summary;
   const context = project
     ? project.key + " · " + project.summary
@@ -77,8 +67,8 @@ function RequestRow({ issue: i, scope, project }: { issue: Issue; scope: Scope; 
         </small>
       </span>
       <span>
-        {recipient}
-        {!form && <small>{i.assignee ? user(d, i.assignee) : "Unassigned"}</small>}
+        {review?.recipient ?? user(d, i.assignee)}
+        {review && <small>{review.label}{i.assignee && " · Assigned to " + user(d, i.assignee)}</small>}
       </span>
       <span>
         <span>{field(i, "status", d)}</span>
@@ -96,8 +86,14 @@ export function Requests({ me, params }: { me: string; params: URLSearchParams }
   const scope = scopes.find(([key]) => key === params.get("scope"))?.[0] ?? "received";
   const group = params.get("group") ?? "";
   const [refresh, update] = useState(0);
-  const [showCompleted, include] = useState(false);
-  const [filter, setFilter] = useState("");
+  const showCompleted = scope !== "groups" && params.get("completed") === "1";
+  const { text: filter, search: setFilter } = useListFilters();
+  const href = (value: Scope) => filterPath("/inbox?view=requests", {
+    scope: value,
+    q: params.get("q") || "",
+    group: value === "groups" ? group : "",
+    completed: value !== "groups" && showCompleted ? "1" : "",
+  });
   useEffect(() => {
     let timer: number;
     const stop = watchKind("issue");
@@ -113,11 +109,13 @@ export function Requests({ me, params }: { me: string; params: URLSearchParams }
     };
   }, []);
   const { data, error } = useData("requests-" + scope, (s) => requests(me, scope, s), String(refresh));
-  const groups = new Set(data?.rows.map(recipientGroup));
-  const groupOptions = d.spaces.filter((s) => groups.has(s.id) || s.id === group);
+  const reviews = new Map(data?.rows.map(i => [i.id, reviewAccess(i, d)]));
+  const groups = new Map([...reviews.values()].flatMap(r => r?.group ? [[r.group.id, r.group.name] as const] : []));
+  const groupOptions = [...groups].sort((a,b) => a[1].localeCompare(b[1]));
   const needle = filter.trim().toLowerCase();
   const rows = data?.rows.filter((i) => {
-    if (scope === "groups" && group && (recipientGroup(i) ?? "unknown") !== group) return false;
+    const review = reviews.get(i.id);
+    if (scope === "groups" && group && (review?.group?.id ?? "unknown") !== group) return false;
     if (!showCompleted && i.done) return false;
     if (!needle) return true;
     const project = data.projects.get(i.parent ?? "");
@@ -126,11 +124,12 @@ export function Requests({ me, params }: { me: string; params: URLSearchParams }
       i.summary,
       project?.key,
       project?.summary,
-      reviewOf(i.raw)?.question,
+      review?.round?.question,
       user(d, i.assignee),
       user(d, i.reporter),
       field(i, "status", d),
-      d.spaces.find((s) => s.id === recipientGroup(i))?.name,
+      review?.recipient,
+      review?.label,
     ]
       .join(" ")
       .toLowerCase()
@@ -141,7 +140,7 @@ export function Requests({ me, params }: { me: string; params: URLSearchParams }
       <div className="heading">
         <nav className="request-scopes" aria-label="Request direction">
           {scopes.map(([value, title, Icon]) => (
-            <Link key={value} aria-current={scope === value ? "page" : undefined} to={href(value)}>
+            <Link replace key={value} aria-current={scope === value ? "page" : undefined} to={href(value)}>
               <Icon size={15} />
               {title}
             </Link>
@@ -165,19 +164,20 @@ export function Requests({ me, params }: { me: string; params: URLSearchParams }
             aria-label="Receiving group"
             className="input"
             value={group}
-            onChange={(e) => go(href("groups", e.target.value))}
+            onChange={(e) => replaceFilters({ group: e.target.value })}
           >
             <option value="">All groups</option>
-            {groupOptions.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
+            {group && group !== "unknown" && !groups.has(group) && <option value={group}>{group}</option>}
+            {groupOptions.map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
               </option>
             ))}
-            <option value="unknown">Group unspecified</option>
+            <option value="unknown">{unknownRecipient}</option>
           </select>
         ) : (
           <label>
-            <input type="checkbox" checked={showCompleted} onChange={(e) => include(e.target.checked)} /> Include
+            <input type="checkbox" checked={showCompleted} onChange={(e) => replaceFilters({ completed: e.target.checked ? "1" : "" })} /> Include
             completed
           </label>
         )}
@@ -189,8 +189,7 @@ export function Requests({ me, params }: { me: string; params: URLSearchParams }
       </div>
       {scope === "groups" && (
         <p className="muted">
-          Open PSS approvals, including unassigned requests. Group unspecified means the import has no confirmed
-          recipient.
+          Open PSS approvals. Requests without a confirmed receiving group are read only.
         </p>
       )}
       {error ? (
@@ -198,7 +197,7 @@ export function Requests({ me, params }: { me: string; params: URLSearchParams }
       ) : !rows ? (
         <span className="spinner" />
       ) : rows.length ? (
-        rows.map((i) => <RequestRow key={i.id} issue={i} scope={scope} project={data?.projects.get(i.parent ?? "")} />)
+        rows.map((i) => <RequestRow key={i.id} issue={i} scope={scope} review={reviews.get(i.id)} project={data?.projects.get(i.parent ?? "")} />)
       ) : (
         <p className="muted">
           {filter

@@ -84,7 +84,7 @@ export function Encoding({
   return (
     <details className="ac-fields">
       <summary>
-        Fields · {mark} · {s.encoding.x?.field} × {s.encoding.y?.field}
+        Fields · {mark} · {s.encoding.x?.field ?? s.encoding.x?.aggregate} × {s.encoding.y?.field ?? s.encoding.y?.aggregate}
       </summary>
       <fieldset className="ac-map" disabled={disabled}>
         <legend>Map SQL columns to Vega-Lite</legend>

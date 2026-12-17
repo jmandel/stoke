@@ -1,6 +1,5 @@
 import type { ScopedService } from ".";
 import type { IO } from "../../blocks/resolve";
-import { outlineRow } from "../../wiki/outlineServer";
 import { parseResource } from "../wire";
 import { SearchError } from "../query";
 
@@ -42,14 +41,5 @@ export function pageReads(service: ScopedService, who?: string) {
       return get("Task/$or?" + query);
     },
   };
-  async function outline(id: string) {
-    await get("Group/" + id);
-    const result = await all(
-      "Composition?subject=Group/" +
-        id +
-        "&status=final,amended&_elements=title,type,category,subject,status,date,extension,event&_count=500"
-    );
-    return result.entry.map((e: any) => outlineRow(e.resource)).filter(Boolean);
-  }
-  return { io, outline, all, get };
+  return { io, all, get };
 }

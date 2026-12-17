@@ -32,7 +32,20 @@ async function edit(p, line, addition) {
   await p.keyboard.insertText(" " + addition);
   await target.filter({ hasText: addition }).waitFor();
 }
-const saved = (p) => p.getByText("Draft saved", { exact: true }).waitFor();
+// The ribbon can still show the previous checkpoint until the next editor tick.
+// Require a new durable revision, then check its contents without retrying.
+async function saved(p, previousVersion) {
+  const deadline = Date.now() + 12000;
+  for (;;) {
+    const current = await draft();
+    if (Number(current.meta.versionId) > previousVersion) {
+      await p.getByText("Draft saved", { exact: true }).waitFor();
+      return current;
+    }
+    assert(Date.now() < deadline, "Draft version did not advance");
+    await new Promise(resolve => setTimeout(resolve, 120));
+  }
+}
 const count = (r, s) => JSON.stringify(r.section, (k, v) => (k === "text" ? undefined : v)).split(s).length - 1;
 (async () => {
   const browser = await chromium.launch({
@@ -44,7 +57,7 @@ const count = (r, s) => JSON.stringify(r.section, (k, v) => (k === "text" ? unde
     const context = await browser.newContext(opts);
     const first = await open(context, "drew");
     await edit(first, "Decision summary:", ack);
-    await saved(first);
+    await first.getByText("Draft saved", { exact: true }).waitFor();
     const checkpoint = await draft();
     assert.equal(count(checkpoint, ack), 1);
     await context.setOffline(true);
@@ -66,8 +79,7 @@ const count = (r, s) => JSON.stringify(r.section, (k, v) => (k === "text" ? unde
     assert.deepEqual(await draft(), checkpoint);
     const other = await open(await browser.newContext(opts), "sam");
     await edit(other, "Follow-up owner:", peerEdit);
-    await saved(other);
-    const updated = await draft();
+    const updated = await saved(other, Number(checkpoint.meta.versionId));
     assert.equal(count(updated, peerEdit), 1);
     assert.equal(count(updated, lost), 0);
     await context.setOffline(false);
@@ -76,9 +88,8 @@ const count = (r, s) => JSON.stringify(r.section, (k, v) => (k === "text" ? unde
     await recovered.getByRole("button", { name: "Merge into draft" }).click();
     for (const page of [recovered, other]) {
       await page.locator(canvas).getByText(lost, { exact: false }).first().waitFor();
-      await saved(page);
     }
-    const merged = await draft();
+    const merged = await saved(recovered, Number(updated.meta.versionId));
     for (const text of [ack, peerEdit, lost]) assert.equal(count(merged, text), 1, text);
     assert.equal(Number(merged.meta.versionId), Number(checkpoint.meta.versionId) + 2);
     assert.deepEqual(merged.author.map((a) => a.reference).sort(), ["Practitioner/drew", "Practitioner/sam"]);

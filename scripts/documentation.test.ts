@@ -43,11 +43,11 @@ test("each registered section is served on its own and in the full guide", async
 test("every supported token scope has a documented, parseable example", () => {
   const examples = {
     form: "form:https://example.org/forms/test", draft: "draft:page",
-    issue: "issue:a", issues: "issues:a,b", space: "space:group", account: "account",
+    issue: "issue:a", "all-issues": "all-issues", issues: "issues:a,b", space: "space:group", account: "account",
   } satisfies Record<Scope["kind"], string>;
   for (const [kind, example] of Object.entries(examples)) {
     expect(kind).toBe(parseScope(example)!.kind);
-    expect(guideBlocks["agent-tokens"]).toContain("| `" + kind + (kind === "account" ? "`" : ":"));
+    expect(guideBlocks["agent-tokens"]).toContain("| `" + kind + (kind === "account" || kind === "all-issues" ? "`" : ":"));
   }
 });
 
@@ -78,4 +78,23 @@ test("documentation links resolve to repository files and headings", () => {
     });
   }
   expect(errors).toEqual([]);
+});
+
+test("community proposal uses FHIR R4 examples for issue assignment and account repair", async () => {
+  const { validateResource } = await import("../src/engine/wire");
+  const examples = marked.lexer(read("docs/community-model.md")).flatMap(token =>
+    token.type === "code" && token.lang === "json" ? [JSON.parse(token.text)] : []);
+  for (const resource of examples) validateResource(resource);
+  const requests = examples.filter(r => r.resourceType === "Parameters");
+  const answers = requests.map(r => r.parameter.find((p:any) => p.name === "questionnaireResponse")?.resource);
+  for (const form of answers) {
+    expect(form?.resourceType).toBe("QuestionnaireResponse");
+    expect(form?.status).toBe("completed");
+    expect(form?.questionnaire).toMatch(/\|[0-9]+$/);
+  }
+  const references = answers.flatMap(form => form.item.flatMap((item:any) =>
+    item.answer.flatMap((a:any) => a.valueReference ? [a.valueReference.reference] : [])));
+  expect(references.some(r => r.startsWith("Organization/"))).toBe(true);
+  expect(references.filter(r => /^Practitioner\/[^/]+\/_history\/.+/.test(r))).toHaveLength(2);
+  expect(examples.some(r => r.resourceType === "OperationOutcome" && r.issue[0].code === "conflict")).toBe(true);
 });

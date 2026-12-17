@@ -5,12 +5,14 @@ import r4 from "fhirpath/fhir-context/r4";
 import type { View } from "./catalog";
 import { archiveRoot } from "../wiki/archive";
 import { EXT_PAGE } from "../wiki/model";
-import { NS, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY, SYS_FIELD_SET_KEY } from "../model";
+import { COMMUNITY, NS, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY, SYS_FIELD_SET_KEY } from "../model";
 
 // Public demo only. Extraction filters are in addition to catalog predicates.
 export function eligible(r: any) {
   if (r.meta?.security?.length) return false;
   switch (r.resourceType) {
+    case "Organization":
+      return !!r.type?.some((t: any) => t.coding?.some((c: any) => c.system === COMMUNITY.unitKind));
     case "Basic":
       return !!r.identifier?.some((x: any) =>
         [SYS_TRACKER_KEY, SYS_WORKFLOW_KEY, SYS_FIELD_SET_KEY].includes(x.system)

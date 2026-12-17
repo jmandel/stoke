@@ -346,6 +346,17 @@ describe("live lists: count columns", () => {
       return fakeIO([]).get(path);
     },
   });
+  test("response titles and links use only the exact form version", async () => {
+    const resolved = await resolveEmbed(embed("```responses\nauthor = anne\nshow form\n```"), ctx, {
+      async get(path) {
+        const records = path.startsWith("QuestionnaireResponse?") ? [qrs[0], {...qrs[2], author:qrs[0].author}] :
+          [{...forms[0], id:"new", title:"New title", version:"2"}, forms[0], {...forms[1], version:"2"}];
+        return { entry: records.map(resource => ({ resource })) };
+      },
+    });
+    expect(resolved.error).toBeUndefined();
+    expect(resolved.rows.map(r => r.cells.form.text).sort()).toEqual([forms[0].title, forms[1].url].sort());
+  });
   test("a count over many rows is split into searches of 8 rows' values, in parallel; the counts are the same", async () => {
     const many = Array.from({ length: 20 }, (_, n) => ({ resourceType: "Questionnaire", id: `f${n}`, url: `https://x/Questionnaire/f${n}`, title: `Form ${String(n).padStart(2, "0")}`, status: "active", version: "1" }));
     const answers = many.flatMap((f, n) => Array.from({ length: n % 3 }, (_, k) => ({ resourceType: "QuestionnaireResponse", id: `a${n}-${k}`, questionnaire: `${f.url}|1`, author: { reference: "Practitioner/u-anne" }, status: "completed" })));

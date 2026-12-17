@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef } from "react";
 import { stateName } from "../../src/model";
 import type { Issue, Tracker } from "../../src/model";
+import { groupHistory } from "./reassignment";
+import { useDirectory } from "./useDirectory";
 import { FIELD_LABEL } from "../../src/issuePatch";
 
 function values(i: Issue, tracker: Tracker) {
@@ -36,10 +38,16 @@ export function RevisionReview({
   }, [current]);
   const a = values(prior, tracker),
     b = values(current, tracker);
+  const { spaces } = useDirectory();
+  if (prior.placement || current.placement) {
+    a.responsibleGroup = groupHistory(prior, spaces);
+    b.responsibleGroup = groupHistory(current, spaces);
+  }
   const fields = new Set([...Object.keys(a), ...Object.keys(b)]);
   const changed = [...fields].filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
   const labels: Record<string, string> = {
     ...FIELD_LABEL,
+    responsibleGroup: "Responsible group",
     resolution: "Resolution",
     resolved: "Resolved",
     reporter: "Reporter",

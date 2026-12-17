@@ -1,3 +1,4 @@
+import { isIdentityScope } from "../community/account";
 import { refreshChannel, scopeTag } from "./events/refresh";
 import { requireValid, type RequiredCheck } from "./validation";
 import { requireGeneration } from "./generations";
@@ -5,9 +6,11 @@ import type { SQL, TransactionSQL } from "bun";
 import { randomUUID, createHash } from "node:crypto";
 import { parametersFor } from "./metadata";
 import { indexedValues } from "./search/text";
-import { parseResource, serializeResource, validateResource } from "./wire";
+import { isSubsetted, parseResource, serializeResource, validateResource } from "./wire";
 import type { BinaryFiles } from "./blobs";
 import { binaryReceipt, prepareBinaries } from "./blobs";
+import { instanceAddress } from "./wire/address";
+import { localBasePrefix, stripLocalBase } from "./search/traversal";
 import { SearchError } from "./query";
 
 export function projectRevision(r: any, version: number, scope?: string) {
@@ -54,6 +57,34 @@ export async function insertTerms(
     await tx`insert into term ${tx(rows.slice(i, i + 4096))}`;
 }
 
+// A writer owns the resource head and has pinned the active generation.
+// Compare the entire indexed tuple, including repeat boundaries and scope.
+// Materializing kept ordinals lets us delete the complement and send only
+// changed rows to the insert path. No UPDATE grant or digest equality needed.
+export async function replaceTerms(
+  tx: TransactionSQL,
+  key: string,
+  rows: ReturnType<typeof projectRevision>["rows"],
+  incremental = rows.some(r => r.value.length >= 4096)
+) {
+  if (!incremental || !rows.length) {
+    await tx`delete from term where key=${key}`;
+    return insertTerms(tx, rows);
+  }
+  const same = await tx`with kept as materialized (
+    select t.ordinal from term t
+    join jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb)
+      as n(ordinal int,code text,value text,system text,scope text,occurrence int)
+      on t.ordinal=n.ordinal
+    where t.key=${key} and (t.code,t.value,t.system,t.scope,t.occurrence)
+      is not distinct from (n.code,n.value,n.system,n.scope,n.occurrence)
+  ), removed as (
+    delete from term where key=${key} and ordinal not in (select ordinal from kept)
+  ) select ordinal from kept`;
+  const retained = new Set(same.map((r: {ordinal:number}) => r.ordinal));
+  await insertTerms(tx, rows.filter(r => !retained.has(r.ordinal)));
+}
+
 export async function append(
   tx: TransactionSQL,
   r: any,
@@ -64,54 +95,98 @@ export async function append(
   const { revision, rows } = projectRevision(r, version, scope);
   if (check !== undefined) await requireValid(check, revision.body);
   await tx`insert into revision ${tx([revision])}`;
-  await tx`delete from term where key=${revision.key}`;
-  await insertTerms(tx, rows);
+  await replaceTerms(tx, revision.key, rows);
 }
-type Decision = { actor: string; device?: string; key: string; bundle: any };
+type Projection = ReturnType<typeof projectRevision>;
+type Change = {
+  kind: string;
+  revision: Omit<Projection["revision"], "body"> & { body: string | null };
+  rows: Projection["rows"];
+};
+
+// Placement rewrites many small Tasks in bounded batches under a pinned
+// generation with exclusive ownership of their heads. Compare each stored
+// ordinal before writing. Keep repeated values only at the same occurrence.
+async function patchBatchTerms(tx: TransactionSQL, changes: Change[], prior: Change[]) {
+  const desired = new Map(prior.map(c => [c.revision.key, c.rows]));
+  const keys = [...desired.keys()];
+  const existing: Projection["rows"] = await tx`select key,ordinal,code,value,system,scope,occurrence
+    from term where key in ${tx(keys)}`;
+  const kept = new Map<string, Set<number>>();
+  const remove: { key: string; ordinal: number }[] = [];
+  for (const { key, ordinal, code, value, system, scope, occurrence } of existing) {
+    const next = desired.get(key)?.[ordinal];
+    if (next && next.ordinal === ordinal && next.code === code && next.value === value &&
+        next.system === system && next.scope === scope && next.occurrence === occurrence) {
+      let ordinals = kept.get(key);
+      if (!ordinals) kept.set(key, ordinals = new Set());
+      ordinals.add(ordinal);
+    } else remove.push({ key, ordinal });
+  }
+  if (remove.length) await tx`delete from term t using
+    jsonb_to_recordset(${JSON.stringify(remove)}::text::jsonb) as d(key text,ordinal integer)
+    where t.key=d.key and t.ordinal=d.ordinal`;
+  await insertTerms(tx, changes.flatMap(c =>
+    c.rows.filter(row => !kept.get(row.key)?.has(row.ordinal))));
+}
+
+// PostgreSQL sees one bounded batch per layer, in dependency order.
+// All version checks and writes stay in the caller's serializable transaction.
+export async function persistProjections(
+  tx: TransactionSQL, changes: Change[], { compareTerms = false } = {}
+) {
+  const fresh = changes.filter(c => c.revision.version === 1);
+  const prior = changes.filter(c => c.revision.version > 1);
+  if (fresh.length) {
+    const heads = fresh.map(({kind,revision:r}) => ({key:r.key, kind, scope:r.scope, current_version:1}));
+    await tx`insert into resource ${tx(heads)}`;
+  }
+  if (prior.length === 1) {
+    const r = prior[0].revision;
+    await tx`update resource set current_version=${r.version},deleted=${r.body === null} where key=${r.key}`;
+  } else if (prior.length) {
+    const updates = prior.map(({revision:r}) => ({key:r.key, version:r.version, deleted:r.body === null}));
+    await tx`update resource r set current_version=u.version, deleted=u.deleted
+      from jsonb_to_recordset(${JSON.stringify(updates)}::text::jsonb)
+        as u(key text,version integer,deleted boolean) where r.key=u.key`;
+  }
+  await tx`insert into revision ${tx(changes.map(c => c.revision))}`;
+  if (compareTerms && prior.length) return patchBatchTerms(tx, changes, prior);
+  const remove: string[] = [];
+  const insert: Projection["rows"] = [];
+  for (const {revision:r,rows} of changes) {
+    // A new head has no old terms. Keep the incremental diff for large
+    // bodies where reindexing unchanged text would dominate write cost.
+    if (r.version > 1 && rows.some(row => row.value.length >= 4096)) {
+      await replaceTerms(tx, r.key, rows, true);
+    } else {
+      if (r.version > 1) remove.push(r.key);
+      for (const row of rows) insert.push(row);
+    }
+  }
+  if (remove.length) await tx`delete from term where key in ${tx(remove)}`;
+  await insertTerms(tx, insert);
+}
+
+// User transactions enqueue notifications. Offline migration uses the same
+// head, revision and term writes without replaying activity to subscribers.
+async function persist(tx: TransactionSQL, changes: Change[]) {
+  await persistProjections(tx, changes);
+  await tx`insert into outbox ${tx(changes.map(({revision:{key,version}}) => ({key,version})))}`;
+}
+
 function hash(parts: unknown[]) {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
-// Internal persistence boundary. Only accept change sets already authorized and
-// constructed by the workflow handler. Never mount as an HTTP transaction route.
-export async function commitDecision(db: SQL, scope: string, input: Decision) {
-  const { actor, device, key } = input;
-
-  const raw = serializeResource(input.bundle);
-
-  const bundle = parseResource(raw);
-  const [update, answer, proof] = bundle.entry ?? [];
-  if (
-    bundle.type !== "transaction" ||
-    bundle.resourceType !== "Bundle" ||
-    bundle.entry?.length !== 3 ||
-    update?.request?.method !== "PUT" ||
-    update.resource?.resourceType !== "Task" ||
-    !/^Task\/[A-Za-z0-9.-]{1,64}$/.test(update.request.url) ||
-    update.request.url !== "Task/" + update.resource.id ||
-    ![answer, proof].every(
-      (e, i) =>
-        e?.request?.method === "POST" &&
-        e.request.url === ["QuestionnaireResponse", "Provenance"][i] &&
-        e.resource?.resourceType === e.request.url &&
-        /^urn:uuid:[\da-f-]+$/i.test(e.fullUrl)
-    ) ||
-    answer.fullUrl === proof.fullUrl
-  )
-    throw new SearchError("Expected one versioned decision");
-  if (
-    answer.resource.subject?.reference !== update.request.url ||
-    ![update.request.url, answer.fullUrl].every((k) =>
-      proof.resource.target?.some((ref: any) => ref.reference === k)
-    )
-  )
-    throw new SearchError("Inconsistent decision graph");
-  return transaction(db, { actor, device, key, scope }, bundle);
-}
-
 // Supplied by a trusted host after checking the operation and actor. A
 // transaction has a single write boundary and may refer to public resources.
 export type Writer = {
+  /** Trusted FHIR base of the reader. Never taken from a request header. */
+  base?: string;
   preview?: boolean;
+  /** Called on each attempt once the final identities and previous versions are locked. */
+  bindEvidence?: (changes: readonly Readonly<Mutation>[]) => void;
+  collectionParent?: {key:string;scope:string};
   files?: BinaryFiles;
   requiredCheck?: RequiredCheck;
   scope: string;
@@ -193,7 +268,7 @@ async function conditionalTarget(
   return rows[0]?.key as string | undefined;
 }
 
-function resolveGraph(items: Mutation[]) {
+function resolveGraph(items: Mutation[], base?: string) {
   const fullUrls = new Map<string, string>();
   const targets = new Map<string, string>();
   for (const item of items) {
@@ -204,6 +279,14 @@ function resolveGraph(items: Mutation[]) {
     if (fullUrls.has(e.fullUrl)) throw new SearchError("Duplicate fullUrl");
     fullUrls.set(e.fullUrl, url);
   }
+  const { walk, refs } = referenceWalker(fullUrls, targets, base);
+  for (const item of items)
+    if (!item.skip) walk(item.e.resource, item.kind === "Provenance");
+  return refs;
+}
+
+function referenceWalker(fullUrls: Map<string, string>, targets: Map<string, string>, base?: string) {
+  const prefix = localBasePrefix(base);
   const refs = new Set<string>();
   function walk(value: any, proof: boolean) {
     if (!value || typeof value !== "object") return;
@@ -217,18 +300,29 @@ function resolveGraph(items: Mutation[]) {
         target = resolved;
       }
       value.reference = proof ? targets.get(target) ?? target : target;
-      if (
-        /^[A-Z][a-zA-Z]+\/[A-Za-z0-9.-]+(?:\/_history\/[0-9]+)?$/.test(
-          value.reference
-        )
-      )
-        refs.add(value.reference);
+      const local = stripLocalBase(value.reference, prefix) ?? value.reference;
+      if (instanceAddress.test(local)) refs.add(local);
+      else if (/^[A-Z][a-zA-Z]+\/[A-Za-z0-9.-]+(?:\/_history\/[0-9]+)?$/.test(local))
+        throw new SearchError("Missing or unavailable reference", 422);
     }
     for (const child of Object.values(value)) walk(child, proof);
   }
-  for (const item of items)
-    if (!item.skip) walk(item.e.resource, item.kind === "Provenance");
-  return refs;
+  return { walk, refs };
+}
+
+// Offline rehearsal. Validate a selected set of current bodies in one reader
+// snapshot using the same reference rules as a subsequent transaction.
+export async function checkStoredReferences(tx: TransactionSQL, keys: readonly string[], scope: string, base?: string) {
+  const { walk, refs } = referenceWalker(new Map(), new Map(), base);
+  for (let start = 0; start < keys.length; start += 128) {
+    const batch = keys.slice(start, start + 128);
+    const rows = await tx`select v.body from resource r
+      join revision v on v.key=r.key and v.version=r.current_version
+      where r.key in ${tx(batch)} and not r.deleted and r.scope=${scope}`;
+    if (rows.length !== batch.length) throw new SearchError("Missing or unavailable rehearsal resource", 422);
+    for (const row of rows) walk(JSON.parse(row.body), false);
+  }
+  await checkReferences(tx, refs, scope, []);
 }
 
 async function checkReferences(
@@ -236,7 +330,8 @@ async function checkReferences(
   refs: Set<string>,
   scope: string,
   deleted: string[],
-  device?: string
+  device?: string,
+  parent?: Writer["collectionParent"]
 ) {
   if (refs.size) {
     const [missing] =
@@ -244,21 +339,25 @@ async function checkReferences(
         ...refs,
       ])}::text::jsonb) t(ref)
     left join resource r on r.key=split_part(t.ref,'/_history/',1) and
-      (r.scope in ('public',${scope}) or (r.scope='authority' and r.kind='Device' and r.key=${device??null}))
+      (r.scope in ('public',${scope}) or (r.key=${parent?.key??null} and r.scope=${parent?.scope??null}) or (r.scope='authority' and r.kind='Device' and r.key=${device??null}))
     left join revision v on v.key=r.key and v.version=coalesce(nullif(split_part(t.ref,'/_history/',2),'')::int,r.current_version)
     where v.body is null limit 1`;
     if (missing) throw new SearchError("Missing or unavailable reference", 422);
   }
-  // Deletions are rare. Until there is a complete edge projection, check the
-  // current graph including references outside the installed search parameters.
+  // Probe all reference paths, even those without a SearchParameter.
+  // One GIN probe per deleted key keeps LIMIT 1 from favoring a scan of
+  // every body. Only current heads block deletion. Versioned references
+  // continue to identify the retained history and do not match the key.
   if (deleted.length) {
-    const [used] =
-      await tx`select 1 from resource r join revision v on v.key=r.key and v.version=r.current_version
-   where not r.deleted and exists (
-     select from jsonb_path_query(v.body::jsonb,'lax $.**.reference', '{}'::jsonb, true) q(val)
-     where q.val in (select value from jsonb_array_elements(${JSON.stringify(
-       deleted
-     )}::text::jsonb))) limit 1`;
+    const [used] = await tx`select 1
+      from jsonb_array_elements(${JSON.stringify(deleted)}::text::jsonb) d
+      cross join lateral (
+        select key,version from revision
+        where jsonb_path_query_array(body::jsonb,'lax $.**.reference','{}',true)
+          @> jsonb_build_array(d.value)
+        offset 0
+      ) v join resource r on r.key=v.key and r.current_version=v.version
+      where not r.deleted limit 1`;
     if (used) throw new SearchError("Resource is still referenced", 409);
   }
 }
@@ -284,12 +383,15 @@ export async function executeCommand(
   writer: Writer,
   command: string,
   raw: string,
-  authorize: (tx: TransactionSQL) => Promise<() => any>
+  authorize: (tx: TransactionSQL) => Promise<() => any>,
+  onReplay?: () => void
 ) {
   const { scope, actor, device, key, dependencies } = writer;
   if (!actor || !scope) throw new SearchError("Missing write authority", 403);
   const previewDone = new Error("Validated without committing");
-  const operation = key && !writer.preview ? hash([command, scope, actor, device, key]) : null;
+  // Keep private identity responses outside the ordinary workflow receipt grant.
+  const prefix = isIdentityScope(scope) ? scope + ":" : "";
+  const operation = key && !writer.preview ? prefix + hash([command, scope, actor, device, key]) : null;
   const digest = hash([raw]);
   // PostgreSQL serializable isolation guards conditional creation and incoming
   // reference predicates. Rebuild all local identities after a serialization retry.
@@ -310,6 +412,7 @@ export async function executeCommand(
           if (previous) {
             if (previous.digest !== digest)
               throw new SearchError("Request key already used", 409);
+            onReplay?.();
             return parseResource(previous.response);
           }
         }
@@ -330,7 +433,7 @@ export async function executeCommand(
               throw new SearchError("Authority or definition changed", 412);
           }
         }
-        for (const m of [...items].sort((a, b) => a.url.localeCompare(b.url))) {
+        for (const m of items) {
           if (m.identifier) {
             const existing = await conditionalTarget(
               tx,
@@ -343,15 +446,27 @@ export async function executeCommand(
               m.url = existing;
             }
           }
-          const [row] =
-            await tx`select scope,current_version,deleted from resource where key=${m.url} for update`;
+        }
+        // Conditional creates may resolve to existing keys. Lock the final
+        // heads in database order across workers before checking any version.
+        const heads = new Map<string, {scope:string; current_version:number; deleted:boolean}>();
+        // FHIR keys are ASCII. Match JS ordering inside each chunk even on
+        // databases whose default collation folds punctuation or case.
+        const keys = items.map(m => m.url).sort();
+        for (let i = 0; i < keys.length; i += 1024) {
+          const rows = await tx`select key,scope,current_version,deleted from resource
+            where key in ${tx(keys.slice(i, i + 1024))} order by key collate "C" for update`;
+          for (const row of rows) heads.set(row.key, row);
+        }
+        for (const m of items) {
+          const row = heads.get(m.url);
           if (row && row.scope !== scope)
             throw new SearchError("Resource unavailable", 404);
           const { ifMatch, ifNoneMatch } = m.e.request;
           m.existing = !!row && !row.deleted;
           if (
             (ifMatch &&
-              (!m.existing || ifMatch !== `W/"${row.current_version}"`)) ||
+              (!row || row.deleted || ifMatch !== `W/"${row.current_version}"`)) ||
             (ifNoneMatch && m.existing)
           )
             throw new SearchError("Version precondition failed", 412);
@@ -359,36 +474,42 @@ export async function executeCommand(
             throw new SearchError("Resource unavailable", 404);
           m.version = (row?.current_version ?? 0) + (m.skip ? 0 : 1);
         }
-        const refs = resolveGraph(items);
+        writer.bindEvidence?.(items);
+        const refs = resolveGraph(items, writer.base);
         const [clock] = await tx`select clock_timestamp() as now`;
         const instant = clock.now.toISOString();
         const entry = [];
+        const pending: Change[] = [];
+        let bytes = 0;
         for (const { url, kind, method, e, version, existing, skip } of items) {
           const deleted = method === "DELETE";
           let resource;
-          if (!skip) {
-            if (version > 1)
-              await tx`update resource set current_version=${version},deleted=${deleted} where key=${url}`;
-            else
-              await tx`insert into resource(key,kind,scope,current_version) values (${url},${kind},${scope},1)`;
-            if (deleted) {
-              await tx`insert into revision(key,version,scope,recorded) values (${url},${version},${scope},${instant})`;
-              await tx`delete from term where key=${url}`;
-            } else {
-              resource = e.resource;
-              resource.id = url.split("/")[1];
-              resource.meta = {
-                ...resource.meta,
-                versionId: String(version),
-                lastUpdated: instant,
-              };
-              await append(tx, resource, version, scope, writer.requiredCheck);
-            }
-            await tx`insert into outbox(key,version) values (${url},${version})`;
-          } else {
+          if (skip) {
             const [stored] =
               await tx`select body from revision where key=${url} and version=${version}`;
             resource = parseResource(stored.body);
+          } else {
+            if (deleted) {
+              pending.push({kind, revision:{key:url, version, scope, recorded:instant, body:null}, rows:[]});
+            } else {
+              resource = e.resource;
+              if (existing && isSubsetted(resource))
+                throw new SearchError("Cannot replace a resource with a SUBSETTED representation. Read the full version before editing.", 422);
+              resource.id = url.split("/")[1];
+              resource.meta = {...resource.meta, versionId:String(version), lastUpdated:instant};
+              const projected = projectRevision(resource, version, scope);
+              // Page source must not disclose private response references.
+              if (kind === "Composition") for (const t of projected.rows)
+                if (t.code === "@form-placement") refs.add(t.value);
+              if (writer.requiredCheck !== undefined)
+                await requireValid(writer.requiredCheck, projected.revision.body);
+              bytes += Buffer.byteLength(projected.revision.body);
+              pending.push({kind, ...projected});
+            }
+            if (pending.length >= 256 || bytes >= 4 * 1024 * 1024) {
+              await persist(tx, pending);
+              pending.length = bytes = 0;
+            }
           }
           entry.push({
             resource: binaryReceipt(resource),
@@ -404,6 +525,7 @@ export async function executeCommand(
             },
           });
         }
+        if (pending.length) await persist(tx, pending);
         // Same-Bundle creates and updates were invisible during resolution.
         // Reject ambiguous identities regardless of entry order, including
         // an unconditional write that also supplies a conditional identifier.
@@ -417,13 +539,10 @@ export async function executeCommand(
               412
             );
         }
-        await checkReferences(
-          tx,
-          refs,
-          scope,
-          items.filter((m) => m.method === "DELETE").map((m) => m.url),
-          device
-        );
+        const deleted = items.filter((m) => m.method === "DELETE").map((m) => m.url);
+        const prefix = localBasePrefix(writer.base);
+        if (prefix) deleted.push(...deleted.map(key => prefix + key));
+        await checkReferences(tx, refs, scope, deleted, device,writer.collectionParent);
         if (writer.preview) {
           await tx`set constraints all immediate`;
           throw previewDone;

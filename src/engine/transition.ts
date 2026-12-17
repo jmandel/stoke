@@ -1,3 +1,7 @@
+import { editIssue, editWrites } from "../community/issueEdit";
+import { reassign, reassignmentWrites } from "../community/reassignment";
+import { authorizeDecision } from "../community/authority";
+import { checkCommunityIssue } from "./validation/community";
 import { checkIssue } from "./validation/issue";
 import type { RequiredCheck } from "./validation";
 // Trusted host boundary for the existing Stoke workflow. No caller-supplied
@@ -35,7 +39,10 @@ type Decision = {
   key: string;
 };
 type Authority = {
+  communityDecisions?: boolean;
+  explicitKey?: boolean;
   requiredCheck?: RequiredCheck;
+  base?: string;
   scope: string;
   practitioner: string;
   device?: string;
@@ -43,6 +50,23 @@ type Authority = {
   committed?(sent: any, current: any): void;
   authenticate(tx: TransactionSQL): Promise<Session | null>;
 };
+
+// New commands require an explicit retry key across lost acknowledgments.
+// Existing clients can continue to submit older transitions without a key.
+export function transitionKey(
+  request: Request,
+  code: string,
+  preview: boolean
+) {
+  const key = request.headers.get("idempotency-key");
+  if (key === null) {
+    if (!preview && (code === reassign || code === editIssue))
+      throw new SearchError("Expected Idempotency-Key", 400);
+    return crypto.randomUUID();
+  }
+  if (!key || key.length > 160) throw new SearchError("Invalid operation key");
+  return key;
+}
 
 export async function transition(db: SQL, auth: Authority, input: Decision) {
   const { task, ifMatch, transition, key } = input;
@@ -69,6 +93,7 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
       key,
       preview: input.preview,
       requiredCheck: auth.requiredCheck,
+      base: auth.base,
     },
     "transition",
     JSON.stringify([task, ifMatch, transition, raw]),
@@ -83,6 +108,7 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
       )
         throw new SearchError("Session unavailable", 401);
       const { principal, method, agent } = session;
+      const delegated = !!agent || !!principal.delegation;
       const who = actor.split("/")[1];
       if (
         agent
@@ -115,8 +141,10 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
           const url = new URLSearchParams(path.split("?")[1]).get("url");
           const forms =
             await tx`select v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
+            join term t on t.key=r.key and t.code='url'
+              and t.folded_digest=md5(lower(${url}::text))::uuid and t.value=${url}
             where r.kind='Questionnaire' and r.scope in ('public',${scope}) and not r.deleted
-            and v.body::jsonb->>'url'=${url} order by r.key for share of r`;
+            order by r.key for share of r`;
           return {
             entry: forms.map((f: any) => ({ resource: parseResource(f.body) })),
           };
@@ -152,7 +180,25 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
           throw new SearchError("Stale decision", 412);
         const [{ now }] = await tx`select clock_timestamp() as now`;
         const time = now.toISOString();
+        let communityDecision = false;
         const wf = workflowServer({
+          // A delegated reader of this issue may have no grant to another
+          // issue in the very same tracker. Only public targets qualify.
+          readPublicDuplicate: async reference => {
+            const [row] = await tx`select v.body from resource r
+              join revision v on v.key=r.key and v.version=r.current_version
+              where r.key=${reference} and r.kind='Task' and r.scope='public'
+                and not r.deleted for share of r`;
+            return row && parseResource(row.body);
+          },
+          authorizeCommunityDecision: async (stored, code) => {
+            if (!auth.communityDecisions || stored.id !== current.id || code !== transition)
+              throw new SearchError("Decision unavailable", 403);
+            if (!input.preview && !auth.explicitKey) throw new SearchError("Expected Idempotency-Key", 400);
+            const choices = await authorizeDecision(tx, actor, stored, code, now, true, delegated);
+            communityDecision = true;
+            return choices;
+          },
           read,
           readCached: read,
           practitionerName: async (id) =>
@@ -163,47 +209,53 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
           },
         });
         let bundle: any;
-        const response = await wf.transition(
-          task.split("/")[1],
-          { transition, questionnaireResponse: parseResource(raw) },
-          { practitioner: who, method, agent, time },
-          ifMatch,
-          async ([update, record]) => {
-            const fullUrl = record.fullUrl;
-            const proof = {
-              resourceType: "Provenance",
-              recorded: time,
-              activity: {
-                coding: [update.transition.coding],
-                text: update.transition.text,
+        const assemble = async ([update, record]: any[]) => {
+          const fullUrl = record.fullUrl;
+          const proof = {
+            resourceType: "Provenance",
+            recorded: time,
+            activity: {
+              coding: [update.transition.coding],
+              text: update.transition.text,
+            },
+            agent: provenanceAgents(who, method, agent),
+            target: [{ reference: task }, { reference: fullUrl }],
+            entity: [{ role: "source", what: { reference: fullUrl } }],
+          };
+          bundle = {
+            resourceType: "Bundle",
+            type: "transaction",
+            entry: [
+              {
+                request: { method: "PUT", url: task, ifMatch },
+                resource: setVia(update.resource, agent),
               },
-              agent: provenanceAgents(who, method, agent),
-              target: [{ reference: task }, { reference: fullUrl }],
-              entity: [{ role: "source", what: { reference: fullUrl } }],
-            };
-            bundle = {
-              resourceType: "Bundle",
-              type: "transaction",
-              entry: [
-                {
-                  request: { method: "PUT", url: task, ifMatch },
-                  resource: setVia(update.resource, agent),
-                },
-                {
-                  fullUrl,
-                  request: { method: "POST", url: "QuestionnaireResponse" },
-                  resource: setVia(record.resource, agent),
-                },
-                {
-                  fullUrl: "urn:uuid:" + crypto.randomUUID(),
-                  request: { method: "POST", url: "Provenance" },
-                  resource: proof,
-                },
-              ],
-            };
-            return new Response(null, { status: 204 });
-          }
-        );
+              {
+                fullUrl,
+                request: { method: "POST", url: "QuestionnaireResponse" },
+                resource: setVia(record.resource, agent),
+              },
+              {
+                fullUrl: "urn:uuid:" + crypto.randomUUID(),
+                request: { method: "POST", url: "Provenance" },
+                resource: proof,
+              },
+            ],
+          };
+          return new Response(null, { status: 204 });
+        };
+        const qr = parseResource(raw);
+        if (transition === editIssue && !auth.communityDecisions) throw new SearchError("Edit unavailable", 403);
+        const amend = transition === editIssue ? editWrites : transition === reassign ? reassignmentWrites : undefined;
+        const response = amend
+            ? await assemble(await amend(tx, current, scope, actor, qr, now, delegated))
+            : await wf.transition(
+                task.split("/")[1],
+                { transition, questionnaireResponse: qr },
+                { practitioner: who, method, agent, time },
+                ifMatch,
+                assemble
+              );
         if (!response.ok && [400, 409, 422].includes(response.status)) {
           const outcome: any = await response.json();
           if (outcome.resourceType === "OperationOutcome")
@@ -214,9 +266,11 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
             "Workflow rejected the response",
             response.ok ? 422 : response.status
           );
-        checkIssue(
-          bundle.entry.find((e: any) => e.request.url === task)?.resource
-        );
+        if (!amend) {
+          const changed = bundle.entry.find((e: any) => e.request.url === task)?.resource;
+          if (communityDecision) checkCommunityIssue(changed);
+          else checkIssue(changed);
+        }
         notify = () => auth.committed?.(bundle, current);
         return bundle;
       };

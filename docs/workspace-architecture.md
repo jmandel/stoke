@@ -1,6 +1,8 @@
 # Stoke architecture
 
-**HAPI stores the work. Bun decides which changes are legal and coordinates who sees them. React presents the work and keeps interactions responsive.** The browser and external agents use the same public FHIR endpoint. A standalone copy of the FHIR data preserves the issues, forms, answers and pages. Running their workflows also requires Stoke's code.
+Stoke can use the native [PostgreSQL FHIR engine](stoke-engine.md) or an upstream HAPI server. Bun coordinates writes and authorization. React presents the workspace. The diagram and store column below describe the HAPI deployment.
+
+For the agreed relationships and proposed migration, see [People, groups and work in Stoke](community-model.md). The [delivery plan](community-migration.md) moves issue authority to trackers and unifies people and appointments. The behavior described on this page is the current implementation. The browser and external agents use the same public FHIR endpoint. A standalone copy of the FHIR data preserves the issues, forms, answers and pages. Running their workflows also requires Stoke's code.
 
 ```mermaid
 flowchart LR
@@ -37,6 +39,30 @@ For instance, a workflow can require membership in the issue's responsible space
 
 Trusted replay can supply historical actors and times and bypass selected checks. Bulk seeds and account maintenance can also write directly to HAPI. Later detection of a version cannot retroactively validate it. See [permissions and attribution](security-model.md) for the rules, exceptions and prerequisites for private use.
 
+## Spaces, workgroups and trackers
+
+An issue can be FHIR feedback, be assigned to Patient Care, and be owned by the Patient Care space. These answer three independent questions.
+
+| Question | Record | Example |
+| --- | --- | --- |
+| Where does the issue live? | A space is a FHIR `Group`. The Task's `issue-space` reference selects the owner for space policy and role checks. A space can offer multiple trackers for creation. | `Group/cf-pc` |
+| Which committee should discuss it? | The Work Group choice on the Task records responsibility. Imported Jira codes come from a [workgroup catalog](../src/workgroups.ts). A committee can exist without a corresponding space. | `pc`, displayed as Patient Care |
+| Which process does it follow? | The Task's `issue-tracker` reference points to a `Basic` defining the issue prefix, workflow and field set. | `Basic/tracker-fhir` or `Basic/tracker-cda` |
+
+For the public Jira import examined in R78, the FHIR tracker alone spanned 34 owner Groups including the catch-all. Patient Care had 3,636 FHIR and 76 CDA issues. Across trackers, 2,782 Tasks had a named workgroup and the catch-all owner. Changing a label or routing work to another committee must never silently transfer access. The [importer](../src/port/jiraSpaces.ts) checks the expected imported ID, key, unique match and name before assigning an owner. Unmapped or ambiguous cases stay in the fallback Group.
+
+### Searching these relationships
+
+In the issue workbench, `space = PC` means ownership, `workgroup = PC` means committee, and `tracker = FHIR` means process. Combine these explicitly when necessary. In the masthead and the space's issue list, a space is a starting point for discovery. Its pages belong to that space. Its issue list uses the [following rules](../client/issues/query.ts).
+
+* A verified committee space such as FHIRI searches the associated workgroup across trackers. This includes readable legacy tickets with a different owner.
+* The FHIR and CDA product spaces (`FHIR` and `CPF`) search their corresponding trackers across committees. The `CDA` space represents the CDA Management Group.
+* Other spaces use the owner reference. A locally created space cannot acquire a committee binding by copying its name.
+
+Each query still intersects the reader's actual permissions. Neither a space-to-committee mapping nor a tracker filter grants access. See [workflow authorization](workflows.md#who-can-change-fhir-feedback).
+
+Today the stored workgroup index is derived from the label. The [proposed migration](community-model.md#sequence-and-cutover) replaces that field with a stable responsible-unit reference and retires the space owner as a source of issue authority. Compare old and proposed access before switching. Preserve historical ownership and issue keys.
+
 ## Follow a disposition from form to commit
 
 See [where issue permissions live](security-model.md#where-issue-permissions-live) for the boundary between FHIR records, the proxy’s policy checks and browser controls.
@@ -69,13 +95,15 @@ The [transition handler](../src/workflow/server.ts) and [engine](../src/workflow
 
 The server conditions the Task update on the version it read. Generic PUT and PATCH cannot change workflow-controlled fields through a shortcut. Ordinary edits do not all require a caller-supplied version. After a conflict, reload before reapplying intent. After a lost reply, inspect history before retrying because the commit may have succeeded.
 
-For an investigation, compare `Task/{id}/_history` (what changed), `QuestionnaireResponse?subject=Task/{id}` (answers) and `Provenance?target=Task/{id}` (attribution). Traffic AuditEvents serve a separate purpose. Draft history can be pruned and deletion can remove related Provenance. These records have no tamper-proof retention guarantee.
+For an investigation, compare `Task/{id}/_history` (what changed), `QuestionnaireResponse?subject=Task/{id}` (answers) and `Provenance?target=Task/{id}` (attribution). The [activity report](analytics-history.md) combines recorded changes with separate anonymous hourly counts. Stoke does not generate security AuditEvents from these data. Draft history can be pruned and deletion can remove related Provenance. These records have no tamper-proof retention guarantee.
 
 ## How ballots relate to issue decisions
 
 A work group resolves an issue through its own workflow. [Imported ballot evidence](ballot-evidence.md) records a separate decision by a voter. Follow a child vote Task to its submission through `partOf`, to the specification issue through the vote link and from the submission to its ballot definition. The submission holds the overall position. Resolving a linked issue cannot change that position by itself.
 
 The [Ballot Desktop plan and glossary](ballot-plan.md) describe the proposed cycle, registration, voting and reconciliation flows. The design separates a verified organizational appointment from a ballot registration and keeps the organizational coordination view narrower than the underlying voter records. Current imported Tasks and the demo simulation cannot establish official eligibility.
+
+The demo stores each cycle as a Basic, each scheduled ballot as a Questionnaire and a registration with its evolving vote as a QuestionnaireResponse. A PractitionerRole identifies the capacity in which someone acts. The server checks the active window on each command. Tests advance a controlled clock across boundaries. The live demo uses server time. Administrative close freezes the effective responses and captures issue versions at close. A delayed close cannot establish which version was visible at the exact deadline. Official certification, notices and private membership data remain outside this demonstration.
 
 ## A request about a published page
 

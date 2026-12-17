@@ -1,3 +1,4 @@
+import { hasUnits } from "./responsibility";
 import { dashboards, defaultGroup, reportSQL, standalone, tables, visual, type Dashboard } from "./workgroupSql";
 import { chartExamples } from "./presets";
 import { reportLibrary, savedSql } from "./library";
@@ -72,11 +73,16 @@ function subject(p: URLSearchParams, items: Subject[]) {
     invalid("Unknown analytics subject.", 404)
   );
 }
+function currentCatalog(cat: Catalog) {
+  if (cat.views.some((v) => v.name === "activity"))
+    invalid("This snapshot contains retired demo activity. Rebuild analytics to use recorded events.", 410);
+  return cat;
+}
 export async function publication(input: any, root = analyticsRoot) {
   if (!root) invalid("No analytics snapshot configured.", 503);
   const id = (await Bun.file(root + "/current").text()).trim();
   if (!generation.test(id)) invalid("Snapshot unavailable.", 503);
-  const cat: Catalog = await Bun.file(root + "/" + id + "/catalog.json").json();
+  const cat = currentCatalog(await Bun.file(root + "/" + id + "/catalog.json").json());
   const sql = savedSql(input);
   if (!sql || typeof input.title !== "string" || !input.title.trim() || input.title.length > 140)
     invalid("Provide a SQLQuery Library with a title and one SQL attachment.");
@@ -124,7 +130,7 @@ export async function analytics(
     const base = root + "/" + id;
     const catalogFile = Bun.file(base + "/catalog.json");
     if (!(await catalogFile.exists())) invalid("Snapshot expired. Refresh the catalog.", 410);
-    const cat: Catalog = await catalogFile.json();
+    const cat = currentCatalog(await catalogFile.json());
     const items = [...cat.views, ...cat.reports];
     const headers = new Headers({
       "cache-control": "no-store",
@@ -132,7 +138,8 @@ export async function analytics(
       "x-content-type-options": "nosniff",
     });
     if (path === "/analytics/charts.json") {
-      const examples = chartExamples(cat.snapshot).flatMap(({ name, title, help, sql, spec, path, inputs }) => {
+      const community = hasUnits(cat.views);
+      const examples = chartExamples(cat.snapshot, community).flatMap(({ name, title, help, sql, spec, path, inputs }) => {
         const source = items.find((x) => x.name === name);
         return source
           ? [
@@ -155,11 +162,12 @@ export async function analytics(
             ]
           : [];
       });
-      const inputs = items.filter((x) => tables.includes(x.name)).map(({ name, parquet }) => ({ name, parquet }));
+      const needed = tables(community);
+      const inputs = items.filter((x) => needed.includes(x.name)).map(({ name, parquet }) => ({ name, parquet }));
       const workgroups =
-        inputs.length === tables.length
+        inputs.length === needed.length
           ? (Object.keys(dashboards) as Dashboard[]).map((mode) => {
-              const sql = standalone(reportSQL(mode, cat.snapshot, defaultGroup, ""));
+              const sql = standalone(reportSQL(mode, cat.snapshot, defaultGroup, ""), community);
               const table = "wg_" + mode;
               return {
                 title: dashboards[mode],
@@ -168,7 +176,7 @@ export async function analytics(
                 table,
                 sql,
                 inputs,
-                spec: { ...visual(mode, cat.snapshot), usermeta: { stoke: { table, inputs: tables, sql } } },
+                spec: { ...visual(mode, cat.snapshot), usermeta: { stoke: { table, inputs: needed, sql } } },
               };
             })
           : [];

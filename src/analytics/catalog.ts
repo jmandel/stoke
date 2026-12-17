@@ -2,6 +2,7 @@
 // Keep repeats in separate views so independent arrays never multiply one another.
 // ids are FHIR logical ids. References retain their type, e.g. Task/123.
 import {
+  COMMUNITY,
   CS_ISSUE_TYPE,
   CS_RESOLUTION,
   CS_STATE,
@@ -13,6 +14,7 @@ import {
   SYS_TRACKER_KEY,
   SYS_WORKFLOW_KEY,
 } from "../model";
+import { operationSystem, participantSystem } from "../provenance";
 import { CS_WIKI, EXT_PAGE } from "../wiki/model";
 import { capacityUrl, rosterSystem } from "../wiki/membership";
 import { EXT_ACTION } from "../blocks/checklist";
@@ -90,12 +92,13 @@ export const views: View[] = [
     title: "Issues",
     ...issue,
     description:
-      "One current issue per Task. Workgroup and assignee are current, even for issues that moved. State is the workflow code. Resolution can be a proposal on open issues. Resolved is Task completion, not necessarily the decision date. Flags describe current fields without requesters or free text.",
+      "One current issue per Task. The optional responsible_unit references an Organization. The workgroup column holds a Group only for legacy issues. Assignments reflect the current snapshot. State is the workflow code. Resolution can be a proposal on open issues. Resolved is Task completion, not necessarily the decision date. Flags describe current fields without requesters or free text.",
     columns: {
       id: "id",
       issue_key: identifier(SYS_ISSUE_KEY),
       title: "description",
       tracker: ref(EXT.issueTracker),
+      responsible_unit: ref(COMMUNITY.responsibleUnit),
       workgroup: ref(EXT.issueSpace),
       state: code("businessStatus", CS_STATE),
       task_status: "status",
@@ -132,6 +135,7 @@ export const views: View[] = [
       authored: "authored",
       actor: "author.reference",
       jira_replay: "id.startsWith('jr-')",
+      inferred: `id.startsWith('jr-') and item.where(linkId='note').answer.value.where(matches('^(Synthesised from the HL7 Jira snapshot|Bridging Jira.s move|Jira created this issue in )')).exists()`,
       questionnaire: "questionnaire",
     },
   },
@@ -251,6 +255,14 @@ export const views: View[] = [
     },
   },
   {
+    name: "units",
+    title: "Community groups",
+    resource: "Organization",
+    where: "type.coding.where(system='" + COMMUNITY.unitKind + "').exists()",
+    description: "One public Community organization per row. Join issues.responsible_unit to its Organization reference. A group's home space is independent of issue responsibility.",
+    columns: { id: "id", title: "name", kind: "type.coding.where(system='" + COMMUNITY.unitKind + "').code" },
+  },
+  {
     name: "spaces",
     title: "Spaces",
     resource: "Group",
@@ -263,7 +275,7 @@ export const views: View[] = [
     title: "Trackers by space",
     resource: "Group",
     where: identifier(SYS_SPACE_KEY) + ".exists()",
-    description: "One tracker configured on a space. Use issues.workgroup to find actual issue ownership.",
+    description: "One legacy tracker link on a space. Use issues.responsible_unit for Community issue ownership.",
     columns: { space_id: "id" },
     forEach: ext(EXT.spaceTracker),
     child: { tracker: "value.reference" },
@@ -508,6 +520,20 @@ export const views: View[] = [
     columns: { schedule: "questionnaire" },
     forEach: "item",
     child: { session_id: "linkId", mark: `item.answer.value.where(system='${NS}/CodeSystem/attendance-mark').code` },
+  },
+  {
+    name: "issue_edits",
+    title: "Issue edits",
+    resource: "Provenance",
+    description: "One single-target Task update receipt. The author reference is absent when no author is recorded or visible.",
+    where: `target.count() = 1 and target.first().reference.startsWith('Task/') and activity.coding.where(system='${operationSystem}' and code='UPDATE').exists()`,
+    columns: {
+      id: "id",
+      issue: "target.first().reference.replaceMatches('/_history/.*$', '')",
+      revision: "target.first().reference",
+      recorded: "recorded",
+      actor: `agent.where(type.coding.where(system='${participantSystem}' and code='author').exists()).single().who.reference`,
+    },
   },
   {
     name: "jira_moves",

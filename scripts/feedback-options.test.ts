@@ -1,6 +1,9 @@
 import {expect,test} from "bun:test";
-import {feedbackSets} from "./import-feedback-options";
+import {feedbackSets,loadFeedbackSets} from "./import-feedback-options";
 import {feedbackPrefill,optionSystem} from "../src/workflow/feedback";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 test("only explicit report context can seed the form",()=>{
   const link=new URLSearchParams("specification=FHIR-core&raisedinversion=R5&relatedartifacts=A&relatedartifacts=B&relatedartifacts=A&resolution=accepted&status=resolved&relatedurl=javascript:alert(1)&issueType=bad");
@@ -14,4 +17,18 @@ test("catalogue keeps Jira keys and inactive records without assuming version me
   expect(sets.map(s=>s.id)).toEqual(["jira-FHIR-core","jira-FHIR"]);
   expect(sets[0].expansion.contains[2]).toEqual({system:optionSystem("relatedartifacts"),code:"FHIR-core-old",display:"Old",inactive:true});
   expect(()=>feedbackSets([spec,spec],"")).toThrow();
+});
+
+test("specifications are read from the local snapshot only", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "specifications-"));
+  try {
+    const file = join(dir, "SPECS.json");
+    await expect(loadFeedbackSets(file)).rejects.toThrow("jira:specifications");
+    writeFileSync(file, JSON.stringify([{key:"FHIR-core",name:"Core",version:[],page:[]}]));
+    const sets = await loadFeedbackSets(file);
+    expect(sets.map(s=>s.id)).toEqual(["jira-FHIR-core","jira-FHIR"]);
+    expect(await loadFeedbackSets(file)).toEqual(sets);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });

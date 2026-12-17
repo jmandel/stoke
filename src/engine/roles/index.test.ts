@@ -1,42 +1,18 @@
-import { SQL } from "bun";
+import { withRuntimeRoles } from "./fixture";
 import { expect, test } from "bun:test";
 import { createHmac, randomBytes } from "node:crypto";
 import { tokenToBasic } from "../../agent/model";
-import { Engine, initialize, seed } from "../store";
+import { Engine, seed } from "../store";
 import { decisionFixtures } from "../decisions";
 import { policyResource } from "../access";
 import { ScopedService } from "../service";
-import { installEvents, registerConsumer } from "../events";
-import { installRuntimeRoles } from "./index";
+import { registerConsumer } from "../events";
 
 const url = process.env.ENGINE_TEST_DB;
 test.skipIf(!url)(
   "workflow and reader logins operate without ownership or authority writes",
   async () => {
-    const admin = new SQL(url!);
-    const stem = "roles_" + randomBytes(8).toString("hex");
-    const migration = stem + "_migration",
-      reader = stem + "_read",
-      workflow = stem + "_workflow";
-    const connections: SQL[] = [];
-    const logins = [migration, reader, workflow];
-    try {
-      for (const role of logins) {
-        const password = randomBytes(24).toString("hex");
-        await admin.unsafe("create role " + role + " login noinherit password '" + password + "'");
-        if (role !== migration)
-          await admin.unsafe("grant engine_reader to " + role + " with inherit false, set true");
-        const dsn = new URL(url!);
-        dsn.pathname = "/" + stem;
-        dsn.username = role;
-        dsn.password = password;
-        connections.push(new SQL(dsn.href, { max: 1 }));
-      }
-      await admin.unsafe("create database " + stem + " owner " + migration);
-      const [owner, read, write] = connections;
-      await initialize(owner);
-      await installEvents(owner);
-      await installRuntimeRoles(owner, { reader, workflow });
+    await withRuntimeRoles(async (owner, read, write, workflow) => {
       const secret = randomBytes(32).toString("base64url"),
         pepper = crypto.randomUUID();
       const token = tokenToBasic({
@@ -53,7 +29,7 @@ test.skipIf(!url)(
         scope: "restricted",
         id: "policy",
         root: "Basic/tracker-fhir",
-        readers: [{ kind: "person", reference: "Practitioner/drew" }],
+        readers: [{ kind: "group", reference: "Group/readers" }],
         managers: ["Practitioner/sam"],
       });
       const fixture = await decisionFixtures();
@@ -63,6 +39,10 @@ test.skipIf(!url)(
           scope: resource.resourceType === "Task" || resource.id === "tracker-fhir" ? "restricted" : "public",
         })),
         { scope: "authority", resource: rule },
+        { scope: "authority", resource: {
+          resourceType:"Group", id:"readers", type:"practitioner", actual:true, active:true,
+          member:[{entity:{reference:"Practitioner/drew"}}],
+        } },
         { scope: "authority", resource: token },
       ]);
       await registerConsumer(owner, { id: "notice", actor: "Basic/chair", kinds: ["Task"] });
@@ -72,8 +52,28 @@ test.skipIf(!url)(
       expect((await engine.search(access, "Task")).total).toBeGreaterThan(0);
       await expect(engine.read(access, "Basic/chair")).rejects.toMatchObject({ status: 404 });
       expect((await engine.search({ ...access, scopes: ["public"] }, "Task")).total).toBe(0);
+      await expect(write`select * from authority_policy`).rejects.toMatchObject({errno:"42501"});
+      await expect(read`select * from authority_policy`).rejects.toMatchObject({errno:"42501"});
+      await expect(read`select * from authority_member`).rejects.toThrow();
+      await expect(read`select * from read_policy_candidates(array['*'])`).rejects.toMatchObject({ errno:"42501" });
+      await expect(write.begin(async tx => {
+        await tx`set local role engine_reader`;
+        await tx`select * from read_policy_candidates(array['*'])`;
+      })).rejects.toMatchObject({ errno:"42501" });
+      await expect(read.begin(async tx => {
+        await tx`set local role engine_reader`;
+        await tx`select * from authority_member`;
+      })).rejects.toMatchObject({ errno:"42501" });
       await expect(read`select * from revision`).rejects.toThrow();
+      expect((await engine.search(access, "Group?member=Practitioner/drew")).entry
+        .some(e=>e.resource.id==="readers")).toBe(false);
       const service = new ScopedService(write, base, pepper);
+      const picked = (path: string, who?: string) => service.handle(new Request(base + "/" + path), who);
+      expect((await picked("Task/feedback")).status).toBe(404);
+      expect((await picked("Task/feedback","Practitioner/drew")).status).toBe(200);
+      expect((await picked("Basic/chair","Practitioner/drew")).status).toBe(404);
+      expect((await picked("Task/feedback","Practitioner/missing")).status).toBe(401);
+      expect((await picked("Task/feedback")).status).toBe(404);
       const call = (path: string, opts: RequestInit = {}) =>
         service.handle(
           new Request(base + "/" + path, {
@@ -130,18 +130,14 @@ test.skipIf(!url)(
         "update index_state set singleton=true",
         "delete from event_consumer",
         "delete from outbox",
+        "delete from authority_member",
         "create table unexpected (key text)",
       ])
         await expect(write.unsafe(denied)).rejects.toMatchObject({ errno: "42501" });
       expect(
         (await owner`select current_version from resource where key='Basic/chair'`)[0].current_version
       ).toBe(1);
-    } finally {
-      await Promise.all(connections.map((c) => c.close()));
-      await admin.unsafe("drop database if exists " + stem + " with (force)");
-      for (const role of logins) await admin.unsafe("drop role if exists " + role);
-      await admin.close();
-    }
+    });
   },
   15000
 );

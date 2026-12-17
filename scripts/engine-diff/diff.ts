@@ -41,13 +41,13 @@ function hapi(url: string, transaction?: any) {
 }
 
 let loaded = new Set<string>();
-function projected(c: Case) {
-  return records.filter(
+function projected(c: Case, dataset = records) {
+  return dataset.filter(
     (r) => c.scopes.includes(r.scope) && (!c.only || r.scope === "public" || c.only.includes(key(r.resource)))
   );
 }
-function project(c: Case) {
-  const visible = projected(c);
+function project(c: Case, dataset = records) {
+  const visible = projected(c, dataset);
   const next = new Set(visible.map((r) => key(r.resource)));
   const entry: any[] = [];
   for (const url of [...loaded].reverse())
@@ -119,6 +119,49 @@ async function collect(c: Case, useHapi: boolean) {
   return { ids, pages };
 }
 
+// Keep the tracker fixture separate so existing unconstrained cases retain
+// the original graph. Stoke sees all four. HAPI receives only A, B and C.
+async function identifierCases() {
+  const system = { system: "urn:members" };
+  const fixture = [
+    [system],
+    [system, { system: "urn:other", value: "42" }],
+    [{ ...system, value: "42" }],
+    [system],
+  ].map((identifier, i) => ({
+    scope: i === 3 ? "ops" : "public",
+    resource: { resourceType: "Practitioner", id: "token-" + "abcd"[i], identifier },
+  }));
+  await seed(db, fixture);
+  // The last column pins observed HAPI 9.0.0 differences separately from
+  // the R4 expectation. A change on either side requires review.
+  const checks: [string, string, string?][] = [
+    ["identifier=urn:members|", "abc", "c"],
+    ["identifier=urn:members|42", "c"],
+    ["identifier=42", "bc"],
+    ["identifier:missing=false", "abc", "bc"],
+    ["identifier:not=urn:members|", "", "ab"],
+    ["identifier=urn:other|42", "b"],
+    ["identifier=|42", ""],
+    ["identifier=urn:members|&identifier=urn:other|42", "b", ""],
+  ];
+  const keys = (letters: string) => [...letters].map(id => "Practitioner/token-" + id);
+  for (const [name, letters, baseline = letters] of checks) {
+    const c = {
+      name, scopes: ["public"],
+      path: "Practitioner?_id=token-a,token-b,token-c,token-d&_sort=_id&_count=2&" + name,
+      expected: keys(letters),
+    };
+    project(c, fixture);
+    const stoke = await collect(c, false);
+    assert.deepEqual(stoke.ids, c.expected, name + " engine order");
+    const other = await collect({ ...c, expected: keys(baseline) }, true);
+    assert.deepEqual(other.ids, keys(baseline), name + " HAPI order");
+    console.log(letters === baseline ? "Match" : "Known difference", name,
+      { stoke: stoke.ids, hapi: other.ids });
+  }
+}
+
 const dates = new Map(records.map(({ resource: r }) => [key(r), r.date ?? r.authoredOn]));
 let skipped = 0,
   ties = 0,
@@ -151,6 +194,7 @@ try {
     } else console.log("Match", c.name, other.pages);
   }
   console.log({ engine: cases.length, hapi: cases.length - skipped, pages, ties, skipped });
+  await identifierCases();
 } finally {
   await db.close();
 }

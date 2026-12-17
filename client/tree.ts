@@ -1,7 +1,7 @@
 import {siblingOrder} from "../src/wiki/placement";
 import {useEffect} from "react";
 import {create} from "zustand";
-import {read} from "./api";
+import {ApiError, revalidate} from "./api";
 import {useWorkspace} from "./workspace";
 import type { OutlineRow } from "../src/wiki/outlineServer";
 export type Row=OutlineRow;
@@ -30,30 +30,50 @@ export function buildTree(rows:Row[]){
 }
 export type Tree=ReturnType<typeof buildTree>;
 const trees=create<Record<string,Tree|undefined>>(()=>({}));
-const fetched=new Map<string,{at:number;revision:number}>();
-const loading=new Map<string,Promise<Tree>>();
+const fetched = new Map<string, { at: number; revision: number; tag?: string }>();
+const loading = new Map<string, { revision: number; promise: Promise<Tree> }>();
+useWorkspace.subscribe((current, previous) => {
+  if (current.me === previous.me) return;
+  fetched.clear();
+  loading.clear();
+  trees.setState({}, true);
+});
+
 // Only search an outline the viewer already loaded for this workspace revision.
-export function currentOutline(id:string){
-  return fetched.get(id)?.revision===useWorkspace.getState().revision?trees.getState()[id]:undefined;
+export function currentOutline(id: string) {
+  return fetched.get(id)?.revision === useWorkspace.getState().revision ? trees.getState()[id] : undefined;
 }
-export function loadTree(id:string,force=false){
-  const loaded=trees.getState()[id];
-  const revision=useWorkspace.getState().revision;
-  const cached=fetched.get(id);
-  if(loaded&&!force&&cached?.revision===revision&&Date.now()-cached.at<15_000)return Promise.resolve(loaded);
-  const underway=loading.get(id);if(underway)return underway;
-  const next=read<Row[]>("Group/"+id+"/$outline").then(rows=>{
-    const tree=buildTree(rows);
-    fetched.set(id,{at:Date.now(),revision});
-    trees.setState({[id]:tree});
-    return tree;
-  }).finally(()=>loading.delete(id));
-  loading.set(id,next);
-  return next;
+export function loadTree(id: string, force = false) {
+  const loaded = trees.getState()[id];
+  const { revision, me } = useWorkspace.getState();
+  const cached = fetched.get(id);
+  const underway = loading.get(id);
+  if (!force && underway?.revision === revision) return underway.promise;
+  if (loaded && !force && cached?.revision === revision && Date.now() - cached.at < 15_000) return Promise.resolve(loaded);
+  const current = () => loading.get(id)?.promise === promise && useWorkspace.getState().me === me;
+  const promise: Promise<Tree> = revalidate<Row[]>("Group/" + id + "/$outline", loaded && cached?.tag)
+    .then(result => {
+      if (!current() || useWorkspace.getState().revision !== revision)
+        throw new DOMException("Outline superseded", "AbortError");
+      const tree = result ? buildTree(result.data) : loaded!;
+      fetched.set(id, { at: Date.now(), revision, tag: result ? result.tag : cached?.tag });
+      if (result) trees.setState({ [id]: tree });
+      return tree;
+    })
+    .catch(error => {
+      if (current() && error instanceof ApiError && [401,403,404,410].includes(error.status)) {
+        fetched.delete(id);
+        trees.setState({ [id]: undefined });
+      }
+      throw error;
+    })
+    .finally(() => { if (current()) loading.delete(id); });
+  loading.set(id, { revision, promise });
+  return promise;
 }
-export function useTree(id?:string){
-  const revision=useWorkspace(s=>s.revision);
-  const tree=trees(s=>s[id||""]);
-  useEffect(()=>{if(id)void loadTree(id).catch(()=>{})},[revision,id]);
+export function useTree(id?: string) {
+  const revision = useWorkspace(s => s.revision);
+  const tree = trees(s => s[id || ""]);
+  useEffect(() => { if (id) void loadTree(id).catch(() => {}); }, [revision,id]);
   return tree;
 }

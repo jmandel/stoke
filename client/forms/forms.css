@@ -170,3 +170,91 @@
 .fm th {
   background: var(--wash);
 }
+
+/* Collections use a wider results view. Keep editing and confirmation readable. */
+.fm.fc-area {max-width: 1240px; min-width: 0}
+.fc-setup {max-width: 720px; margin-block: 20px; overflow-wrap: anywhere}
+.fc-setup small, .fc-context {color: var(--muted); font-size: 13px}
+.fc-setup input[type=radio], .fc-setup input[type=checkbox] {margin: 0 8px 0 0; accent-color: var(--accent)}
+.fc-context, .fc-fields, .fc-filters {display:flex; flex-wrap:wrap; align-items:center; gap:12px}
+.fc-context {column-gap:22px}
+.fc-filters {margin-block:18px}
+.fc-filters .input {max-width: min(100%, 230px); width:auto}
+.fc-filters input[type=search] {flex: 1 1 250px; max-width:none; min-width:0}
+.fc-list {border-top:1px solid var(--line)}
+.fc-entry {display:grid; grid-template-columns: minmax(0,1.3fr) minmax(0,1fr) 96px 110px; align-items:center; padding:17px 10px; gap:20px; border-bottom:1px solid var(--line); color:var(--ink); font-size:14px}
+.fc-entry:hover {background:var(--wash); text-decoration:none}
+.fc-entry strong {font-size:15px; color:var(--accent)}
+.fc-entry small {margin-top:4px}
+.fc-entry>span:last-child {text-align:right; font-variant-numeric:tabular-nums}
+.fc-status {display:inline-flex; text-transform:capitalize; align-items:center; width:fit-content; border-radius:6px; padding:4px 9px; font-size:12px; font-weight:600; color:var(--subtle); background:var(--wash)}
+.fc-open,.fc-active {background:color-mix(in srgb, #159475 13%, var(--paper));color:color-mix(in srgb,#158866 65%,var(--ink))}
+.fc-scheduled,.fc-draft {background:var(--soft); color:var(--accent)}
+.fc-group {border:0; min-width:0; border-top:1px solid var(--line); padding:12px 0; margin:25px 0 0}
+.fc-group legend {padding-right:12px; font-weight:600}
+.fc-group>label {display:block; margin-block:10px; font-size:14px}
+.fc-group .fm-tools {gap:17px;display:flex;flex-wrap:wrap}
+.fc-group small {display:block}
+.fc-group small svg {vertical-align:middle}
+.fc-choices {max-height:210px; overflow:auto; border:1px solid var(--line); border-radius:8px}
+.fc-choices button.fm-row {display:flex; align-items:center; justify-content:space-between; border:0; border-bottom:1px solid var(--line); background:none; width:100%; padding:12px; text-align:left; color:var(--ink)}
+.fc-choices button:hover {background:var(--soft)}
+.fc-review,.fc-empty {background:var(--wash); padding:20px; border-radius:10px; margin-block:18px}
+.fc-review h3 {margin:0}
+.fc-review p:last-child {margin-bottom:0}
+.fc-empty {text-align:center;padding-block:42px}
+.fc-empty svg {color:var(--accent)}
+.fc-bar {display:grid;grid-template-columns: minmax(120px,1fr) 2fr 44px;gap:12px;align-items:center;margin:8px 0;max-width:620px}
+.fc-bar progress {width:100%;height:12px;accent-color:var(--accent)}
+@media(max-width:760px){
+ .fc-entry {grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:14px 0}
+ .fc-entry>span.fc-status {grid-column:2;grid-row:1;justify-self:end}
+ .fc-entry>div:nth-child(2) {grid-column:1;grid-row:2;font-size:13px}
+ .fc-entry>span:last-child {font-size:12px}
+ .fc-filters .input {flex:1 1 130px;max-width:100%; min-width:0}
+ .fc-filters input[type=search] {flex-basis:100%}
+ .fc-area .fm-tabs {gap:12px; font-size:13px}
+ .fc-group .fm-tools {gap:10px}
+}
+
+.fc-document-search {flex: 1; min-width: 0}
+.fc-documents {padding: 0; margin: 14px 0; list-style: none; border-top: 1px solid var(--line)}
+.fc-documents li {display: flex; align-items: center; gap: 16px; padding: 13px 0; border-bottom: 1px solid var(--line)}
+.fc-documents li > a:first-child {display: flex; align-items: baseline; gap: 10px; flex: 1; font-weight: 550}
+.fc-documents svg {flex-shrink: 0; align-self: flex-start; margin-top: 3px; color: var(--muted)}
+.fc-documents time, .fc-documents .fc-source {font-size: 13px}
+.fc-documents time {color: var(--muted); font-variant-numeric: tabular-nums}
+@media (max-width: 620px) {
+  .fc-documents li {flex-wrap: wrap; row-gap: 6px; padding-left: 26px}
+  .fc-documents li > a:first-child {flex-basis: 100%; margin-left: -26px}
+}
+.fc-page {display:grid; grid-template-columns:18px minmax(0,2fr) minmax(0,1fr) 92px 96px; gap:16px; align-items:center; padding:16px 8px; border-bottom:1px solid var(--line); font-size:14px; color:var(--muted)}
+.fc-same-template {grid-template-columns:18px minmax(0,1fr) 92px 96px}
+.fc-page strong {color:var(--accent);font-weight:550;font-size:15px}
+.fc-page time {text-align:right;font-variant-numeric:tabular-nums}
+.fc-page:hover {background:var(--wash);text-decoration:none}
+.fc-page:hover strong {text-decoration:underline}
+@media(max-width:760px) {
+ .fc-page, .fc-same-template {grid-template-columns:18px 1fr auto;gap:5px 9px;padding:14px 0;font-size:13px}
+ .fc-page svg {grid-column:1;align-self:start;margin-top:2px}
+ .fc-page strong,.fc-page .fc-kind {grid-column:2/-1}
+ .fc-page span:nth-last-child(2) {grid-column:2}
+}
+.fc-archive {margin:18px 0}
+.fc-archive summary {cursor:pointer;color:var(--accent);font-weight:550}
+
+/* A collection and the wiki page that uses it are separate destinations. */
+.fc-import {position:relative}
+.fc-pool::after {content:"";position:absolute;inset:0}
+.fc-home {position:relative;display:inline-flex;align-items:baseline;gap:6px;color:var(--accent)}
+.fc-home svg {flex:none;align-self:flex-start;margin-top:2px}
+.fc-home:hover {text-decoration:underline}
+.fc-record {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;min-width:140px;max-width:260px}
+.fc-pool strong svg {vertical-align:-2px; margin-right:7px}
+.fc-schedule-guide {font-size:14px;max-width:72ch}
+.fc-proposal {max-width:760px;margin-inline:auto}
+.fc-proposal h1 {margin:24px 0 6px}
+.fc-proposal>p {color:var(--muted);margin:0 0 20px}
+.fc-proposal .iq-question:has(.iq-check) {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));column-gap:20px;row-gap:8px}
+.fc-proposal .iq-question:has(.iq-check)>:not(.iq-check) {grid-column:1/-1}
+.fc-proposal .iq-check {align-items:flex-start}

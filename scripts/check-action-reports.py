@@ -23,10 +23,12 @@ def get(path):
 
 
 spaces = {"FHIR", "FHIRI", "TSC", "FMG", "CDS", "BRR", "HDH"}
+config = json.loads((pathlib.Path(__file__).resolve().parents[1] / "deploy/ingestion.json").read_text())
+spaces.difference_update(config["content"]["confluence"]["excludedSpaces"])
 pages = {
     str(p): (s, str(parent), set(json.loads(labels or "[]")))
     for p, s, parent, labels in db("community.db").execute(
-        "select id,space_key,parent_id,labels_json from pages where is_deleted=0 and space_key!='HL7BM' and id not in(select id from excluded_pages)"
+        "select id,space_key,parent_id,labels_json from pages where is_deleted=0 and id not in(select id from excluded_pages)"
     )
     if s in spaces
 }

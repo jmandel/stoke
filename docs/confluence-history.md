@@ -40,3 +40,18 @@ Jira filters in the original release are supplemented only by globally shared de
 For files, compare pending-review.json and pending-downloads.json with the actual bytes, including embedded metadata. Record approved SHA-256 digests as a JSON array in `.archive/approved-sha256.json`. Rebuild the preview to verify the approved counts. Stoke checks the owning page, attachment version and file digest again during import. Other files retain their source links where available.
 
 The [demo file budget](../scripts/demo-file-budget.json) caps a clean public seed at 100 inline images totaling 24 MiB and 12 downloads totaling 8 MiB. Put preferred hashes first in the approval list. Within each category Stoke keeps approved files for one owning page together when they fit. The budget covers imported payload bytes. Database overhead, existing versions, user uploads and the private collection are separate. Deploy only the selected manifests and their referenced files. The staging directory also holds unapproved candidates.
+
+## Measure historical conversion
+
+Use a frozen copy of the private `prepare` directory on SSD. Run each worker count in a fresh process. The [benchmark](../scripts/source-revisions-bench.ts) reads `pages.json` and `history.db` locally and writes only aggregate statistics to standard output.
+
+```sh
+bun --no-env-file scripts/source-revisions-bench.ts "$PREPARED" 1
+bun --no-env-file scripts/source-revisions-bench.ts "$PREPARED" 2
+```
+
+Each worker decompresses and converts whole page histories with the release converter. The scheduler estimates work from compressed bytes and row counts. It preserves source ordinals across gaps. The SHA-256 covers a JSON array of page IDs and digests in numeric page order. Each inner digest covers that page’s FHIR DocumentReferences, one JSON line per recovered version in ascending order. Compare the digest, page and revision counts and byte totals across runs.
+
+On a Ryzen 5 3600 with Bun 1.4.4 and two logical CPUs available, one warm sample covered 14,767 recovered revisions across 4,891 pages. Input totaled 386,519,349 uncompressed bytes, with a largest revision of 1,390,931 bytes. One worker took 26.92 seconds and peaked at 238 MiB. Two workers took 18.48 seconds and peaked at 342 MiB. Their partitions took 18.37 and 14.47 seconds. Both runs hashed the same 239,664,811 output bytes and wrote no intermediate FHIR files.
+
+This measures conversion after eligibility selection. It uses only page ID and space for reference context. It omits current heads, server lookups, reviewed identity and attachment resolution, database writes and independent source verification. The sample had 176,597 earlier versions still pending collection. The timing cannot establish full rebuild feasibility or parity with a published workspace.

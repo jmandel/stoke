@@ -14,18 +14,12 @@ create policy no_authority on indexed_term as restrictive for select to engine_r
 
 -- Trusted host work before SET LOCAL ROLE. This principal authenticates and
 -- resolves memberships across scopes, builds workflow graphs and replays receipts.
-grant select on resource,revision,term,indexed_term to @workflow;
-create policy host_facts on resource for select to @workflow using (
-  kind in ('Basic','Device','Group','Practitioner','Questionnaire','Task',
-           'QuestionnaireResponse','Communication','Provenance')
-);
-create policy host_facts on revision for select to @workflow using (
-  split_part(key,'/',1) in ('Basic','Device','Group','Practitioner','Questionnaire','Task',
-           'QuestionnaireResponse','Communication','Provenance')
-);
-create policy host_facts on indexed_term for select to @workflow using (
-  scope<>'authority' and slot=(select active from index_state)
-);
+grant select on resource,revision,term,indexed_term,authority_member to @workflow;
+grant execute on function public.read_policy_candidates(text[]) to @workflow;
+-- workflow-facts.sql installs the same predicates on new and upgraded hosts.
+create policy host_facts on resource for select to @workflow using (false);
+create policy host_facts on revision for select to @workflow using (false);
+create policy host_facts on indexed_term for select to @workflow using (false);
 
 -- FOR SHARE requires an UPDATE privilege and a visible UPDATE policy.
 -- Allow locks, deny all new states on the guards.
@@ -38,8 +32,8 @@ create policy state_lock on index_state for update to @workflow using(true) with
 create policy guard_read on decision_guard for select to @workflow using(true);
 create policy guard_lock on decision_guard for update to @workflow using(true) with check(false);
 
--- Existing Tasks may advance by one revision. New resources are only the
--- answer and attribution. Authority, scope and identity remain immutable.
+-- Baseline workflow grants. workflow-intake.sql adds new Tasks and the
+-- tracker counter check. Authority, scope and identity remain immutable.
 grant insert(key,kind,scope,current_version),update(current_version,deleted) on resource to @workflow;
 create policy append_evidence on resource for insert to @workflow with check (
   scope<>'authority' and kind in ('QuestionnaireResponse','Provenance') and current_version=1
@@ -49,7 +43,7 @@ create policy advance_task on resource for update to @workflow using(true)
 create function guard_workflow_update() returns trigger language plpgsql as $$
 begin
   if old.deleted or new.current_version <> old.current_version+1 then
-    raise insufficient_privilege using message='Expected a new version of a live Task';
+    raise insufficient_privilege using message='Expected a new version of a live resource';
   end if;
   return new;
 end $$;

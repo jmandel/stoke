@@ -34,7 +34,7 @@ export const PROP_TYPE_TEXT: Record<PropType, string> = {
 };
 
 export const KIND_TEXT: Record<EmbedKind, string> = {
-  issues: "issues (the issue query language, as in Search: tracker, space, status… and each tracker's own fields, such as workgroup; their names are also columns)",
+  issues: "issues (the issue query language, as in Search: tracker, responsible, status… and each tracker's own fields, such as specification; their names are also columns)",
   pages: "published wiki pages; any other field or column is a page property",
   actions: "action items: the checklist lines that name a person, on published pages",
   responses: "form responses; any other field or column is a question's text",
@@ -89,7 +89,7 @@ export const SYNTAX: SyntaxSection[] = [
           `What a count can compare with the row (field = row…, or !=): ${EMBED_KINDS.map((k) => `${k}: ${joinFields(k).map((f) => `${f.name} (${f.type})`).join(", ")}`).join("; ")}. The two sides must be the same type: \`space = row.space\`, \`author = row.Leads\`, \`form = row\` on a forms list, \`links = row\` (pages that link to or show the row's page). Comments are not a list kind, so they cannot be counted.`,
         ].join("\n"),
         example: "```pages\nfrom template \"Track page\"\nshow title, Leads, count(responses where space = row.space) as Sign-ups\n```",
-        fhir: "One search per count column for the whole list, never one per row: the row clause is given every row's values at once, only the elements the check needs are read, and the results are grouped by row. Sign-ups per track page: QuestionnaireResponse?subject=Group/<a>,Group/<b>,…&_elements=questionnaire,subject,author,status,authored (a sign-up's subject is its track's Group). Open issues per space: Task?space=Group/<a>,Group/<b>&…&_elements=extension,owner,requester (an issue's space is its issue-space extension). Pages linking to each row: Composition?link-target=Composition/<a>,Composition/<b>.",
+        fhir: "One search per count column for the whole list, never one per row: the row clause is given every row's values at once, only the elements the check needs are read, and the results are grouped by row. Sign-ups per track page: QuestionnaireResponse?subject=Composition/<a>,Composition/<b>,…&_elements=questionnaire,subject,author,status,authored (a sign-up's subject is its track page). Open issues per space: Task?space=Group/<a>,Group/<b>&…&_elements=extension,owner,requester (an issue's space is its issue-space extension). Pages linking to each row: Composition?link-target=Composition/<a>,Composition/<b>.",
       },
       {
         id: "lists-scopes", title: "Page-relative scopes",
@@ -195,6 +195,14 @@ export const SYNTAX: SyntaxSection[] = [
         text: "Insert Attendance on any page. In an attendance fence, the first row holds quorum, decision (unrecorded, met or unmet), rule and note. Each later row holds role (chair, cochair, member, exofficio or guest), name, attendance (unmarked, present, partial, regrets or absent) and notes. Use a backslash to escape a pipe or another backslash. Quorum is recorded manually.",
         example: "```attendance\nquorum | unrecorded | |\nmember | Participant name | unmarked |\n```",
         fhir: "Stored as Markdown in the versioned Composition. Names are snapshots. These rows never assign tasks. Standard minutes reuse a single prior roster without guests and reset marks, notes and the quorum decision." },
+      { id:"prose-form", title:"Embedded form response",
+        text:"Choose Insert → Add a form → Fill out a collection to submit to an existing collection from this page. For one document on a published page, choose Use a form → Fill out now. Submissions save immediately, even if you discard the page draft. Home page readers can see shared answers. Only the author and collection managers can see private answers, so the picker inserts a collection link for those. Choose Show a response to reuse an existing shared answer.",
+        example:'```page-form\n{"response":"QuestionnaireResponse/response-id","view":"answer"}\n```',
+        fhir:"The Composition embeds a Basic collection or a QuestionnaireResponse. Access follows the collection’s home page. Each response keeps the exact template version it used." },
+      { id:"prose-collection", title:"Form collections",
+        text:"Choose Insert → Add a form → Show an existing collection to display a button, inline form, table, list or history from another page. Use a form → Collect responses starts a separate collection on this published page. Reusing a template alone does not share submissions.",
+        example:'```page-form\n{"collection":"Basic/collection-id","view":"table","columns":["topic"]}\n```',
+        fhir:"Read Basic/<id> and follow QuestionnaireResponse?collection=Basic/<id>&status=completed,amended through all pages. Columns use question linkIds. For submission and visibility rules see /llms-full.txt?section=forms." },
       { id:"prose-quarters",title:"Working group meeting attendance",
         text:"Insert → Attendance → Working group meeting lets you select the group’s schedule or create one. Show the whole meeting by giving the Questionnaire ID alone. Add a session ID to show one quarter. The view stays live after publication.",
         example:"```quarters\nwgm-example 2028-01-11-q2\n```",

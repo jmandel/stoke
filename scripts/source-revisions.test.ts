@@ -3,6 +3,9 @@ import { revisionDocument, revisionDocuments } from "./source-revisions";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { useContentFixture } from "./fixtures/content";
+
+useContentFixture();
 
 const version = {
   number: 3,
@@ -40,7 +43,7 @@ test("Historical Markdown uses the public import rules before base64 encoding", 
   ])
     expect(() => revisionDocument(page, bad, {})).toThrow();
   expect(() =>
-    revisionDocument({ ...page, ancestors: [{ id: "193662902" }] }, old, {})
+    revisionDocument({ ...page, ancestors: [{ id: "990099" }] }, old, {})
   ).toThrow();
   expect(() =>
     revisionDocument(

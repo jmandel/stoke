@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { SYS_SPACE_KEY } from "../model";
-import { jiraSpaceLookup } from "./jiraSpaces";
+import { workgroupSpaces, WORK_GROUPS } from "../workgroups";
+import { jiraSpaceLookup, workGroupForSpace } from "./jiraSpaces";
 
 const space = (value: string, name: string, id = "cf-" + value.toLowerCase()) =>
   ({ id, name, identifier: [{ system: SYS_SPACE_KEY, value }] });
@@ -37,4 +38,17 @@ test("missing, unrelated, ambiguous and local spaces stay unassigned", () => {
     space("SOA", "Orchestration, Services, and Architecture"),
   ]);
   for (const code of ["cgp", "cg", "cgit", "cds", "soa", "unknown", undefined]) expect(lookup(code)).toBeUndefined();
+});
+
+test("each verified workgroup binding round trips and local lookalikes stay separate", () => {
+  const spaces = workgroupSpaces.map(b => space(b.key, b.name));
+  const lookup = jiraSpaceLookup(spaces);
+  expect(new Set(workgroupSpaces.map(b => b.key)).size).toBe(spaces.length);
+  for (const {code, key, name} of workgroupSpaces) {
+    const group = { id: "cf-" + key.toLowerCase(), key, name };
+    expect(lookup(code)?.id).toBe(group.id);
+    expect(workGroupForSpace(group)).toBe(WORK_GROUPS[code]);
+    expect(workGroupForSpace({ ...group, id: "local" })).toBeUndefined();
+    expect(workGroupForSpace({ ...group, name: "Unrelated" })).toBeUndefined();
+  }
 });

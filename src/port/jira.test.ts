@@ -1,4 +1,6 @@
 // bun test src/port/jira.test.ts
+import { jiraSearchResolver } from "./jiraSearchLinks";
+import { rewriteJiraSearches } from "./links";
 import { describe, expect, test } from "bun:test";
 import { jiraToMarkdown } from "./jira";
 import { jqlColumns, translateJql } from "./jql";
@@ -6,6 +8,14 @@ import { HL7_FIELDS, UTG } from "../workflow/hl7";
 import type { Tracker } from "../model";
 
 describe("Jira markup", () => {
+  test("plain prose still resolves bare links and normalizes line breaks", () => {
+    expect(jiraToMarkdown("  Agenda\r\n\r\n\r\nNotes.  ")).toBe("Agenda\n\nNotes.");
+    expect(jiraToMarkdown("Read https://confluence.hl7.org/display/FHIRI/Home", {
+      links: { page: () => ({ path: "/pages/1", title: "Home" }), issue: () => false },
+    })).toBe("Read [[Home]]");
+    expect(jiraToMarkdown("  h2. Agenda\n  bq. Notes.")).toBe("## Agenda\n> Notes.");
+    expect(jiraToMarkdown("text }}")).toBe("text `");
+  });
   test("headings, emphasis, code, links, mentions, lists", () => {
     const md = jiraToMarkdown("h2. Proposal\nUse *bold* and _italic_ and {{Patient.name}}.\n* one\n** nested\n# first\nSee [the spec|https://hl7.org/fhir] or [https://x.org].\n[~grahamegrieve] agrees.", { user: (u) => (u === "grahamegrieve" ? "jira-grahamegrieve" : undefined) });
     expect(md).toBe("## Proposal\nUse **bold** and *italic* and `Patient.name`.\n- one\n  - nested\n1. first\nSee [the spec](https://hl7.org/fhir) or <https://x.org>.\n@jira-grahamegrieve agrees.");
@@ -42,7 +52,7 @@ const ok = (jql: string) => { const r = translateJql(jql, ctx); if ("error" in r
 
 describe("JQL", () => {
   test("project, work group and status", () => {
-    expect(ok(`project = FHIR AND "Work Group" = "FHIR Infrastructure" AND status != Applied`).query).toBe(`tracker = FHIR AND workgroup = "FHIR Infrastructure" AND status != Applied`);
+    expect(ok(`project = FHIR AND "Work Group" = "FHIR Infrastructure" AND status != Applied`).query).toBe(`tracker = FHIR AND responsible = "FHIR Infrastructure" AND status != Applied`);
     expect(ok(`project = "FHIR Specification Feedback" AND Specification = "SMART on FHIR (FHIR) [FHIR-smart]" AND status = Triaged`).query).toBe("tracker = FHIR AND specification = FHIR-smart AND status = Triaged");
   });
   test("lists, custom field ids, ORDER BY (with what has no Stoke form dropped)", () => {
@@ -66,17 +76,18 @@ describe("JQL", () => {
   });
   test("columns", () => {
     expect(jqlColumns("key,summary,type,created,updated,due,assignee,reporter,priority,status,resolution", [FHIR]).show).toEqual(["key", "summary", "type", "created", "updated", "due", "assignee", "reporter", "priority", "status", "resolution"]);
-    expect(jqlColumns("key,summary,Work Group,customfield_99", [FHIR])).toEqual({ show: ["key", "summary", "Work Group"], dropped: ["customfield_99"] });
+    expect(jqlColumns("key,summary,Work Group,customfield_99", [FHIR])).toEqual({ show: ["key", "summary", "responsible"], dropped: ["customfield_99"] });
   });
 });
 
 test("Jira category, work group codes, and issue order follow the mirrored tracker", () => {
   expect(ok('cf[11400] = "[brr]" AND statusCategory != Done ORDER BY issue').query)
-    .toBe('workgroup = "Biomedical Research & Regulation" AND done = false');
+    .toBe('responsible = "Biomedical Research & Regulation" AND done = false');
   expect(ok('statusCategory = Done ORDER BY issuekey DESC').order).toBe("ORDER BY key DESC");
-  expect(ok('cf[11400] = "FHIR Infrastructure [fhir-i]"').query).toBe('workgroup = "FHIR Infrastructure"');
-  expect(jqlColumns("key,customfield_11400,cf[11402]", [FHIR]).show).toEqual(["key", "Work Group", "Grouping"]);
-  expect(translateJql("statusCategory = New", ctx)).toHaveProperty("error");
+  expect(ok('cf[11400] = "FHIR Infrastructure [fhir-i]"').query).toBe('responsible = "FHIR Infrastructure"');
+  expect(jqlColumns("key,customfield_11400,cf[11402]", [FHIR]).show).toEqual(["key", "responsible", "Grouping"]);
+  expect(ok("statusCategory = New").query).toBe('statusCategory = "To do"');
+  expect(translateJql("statusCategory = Other", ctx)).toHaveProperty("error");
 });
 
 test("Jira negative field tests exclude missing values unless explicitly requested", () => {
@@ -126,4 +137,30 @@ test("saved filter failures reveal neither the saved query nor nested diagnostic
 test("checkboxes in Jira tables and lists use Markdown", () => {
   expect(jiraToMarkdown("|☑|☐|")).toBe("|[x]|[ ]|");
   expect(jiraToMarkdown("| ☑ | ☐ Next |\n* ☑ Done\nSymbol ☑ here")).toBe("| [x] | [ ] Next |\n- [x] Done\nSymbol ☑ here");
+});
+
+describe("Jira navigator links in imported Markdown", () => {
+  const resolver = jiraSearchResolver({ ...ctx, homes: [
+    { key: "FHIRI", name: "FHIR Infrastructure", homeUnit: "8e9eabfd-d05d-47e2-99da-1ce795a71265" }
+  ] });
+  const rewrite = (md: string) => rewriteJiraSearches(md, resolver);
+  const link = (q: string) => "[Read](https://jira.hl7.org/issues/?" + q + ")";
+  const jql = (q: string) => link("jql=" + encodeURIComponent(q));
+  test("uses the native tracker and expands saved searches once", () => {
+    expect(rewrite("[FHIR](https://jira.hl7.org/projects/FHIR)")).toBe("[FHIR](/t/FHIR)");
+    const saved = rewrite(link("filter=1"));
+    expect(decodeURIComponent(saved)).toBe("[Read](/issues?q=(tracker = FHIR AND status = Triaged))");
+    expect(rewrite(saved)).toBe(saved);
+    const direct = rewrite(jql('project in (FHIR) AND "Work Group" = "FHIR Infrastructure" ORDER BY assignee'));
+    expect(decodeURIComponent(direct)).toContain('responsible = "FHIR Infrastructure"&jiraSort=partial');
+    expect(ok("Grouping = EMPTY").query).toBe("grouping IS EMPTY");
+  });
+  test("leaves examples, unknown filters, ambiguous or unsupported searches alone", () => {
+    for (const md of [link("filter=2"), link("filter=1&jql=project%3DFHIR"), "`"+link("filter=1")+"`",
+      "![image](https://jira.hl7.org/issues/?filter=1)", jql("project in (FHIR"), jql("project in (FHIR FHIR)"),
+      jql("project = FHIR AND status CHANGED"), jql("comment ~ FHIR"), jql('cf[11400] = "missing group"'),
+      jql('project = FHIR AND Grouping IN (Empty, Urgent)'), jql('project = "FHIR')]) {
+      expect(rewrite(md)).toBe(md);
+    }
+  });
 });

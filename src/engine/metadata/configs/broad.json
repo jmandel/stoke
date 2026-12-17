@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "broad",
+  "base": "all",
+  "custom": false,
+  "exclude": [
+    "Practitioner.address",
+    "Practitioner.address-city",
+    "Practitioner.address-country",
+    "Practitioner.address-postalcode",
+    "Practitioner.address-state",
+    "Practitioner.address-use",
+    "Practitioner.email",
+    "Practitioner.phone",
+    "Practitioner.telecom"
+  ],
+  "require": {
+    "list": true,
+    "compartments": ["Practitioner"],
+    "canonicalDefinitions": true
+  }
+}

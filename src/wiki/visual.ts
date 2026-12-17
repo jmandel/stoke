@@ -1,4 +1,5 @@
 import { parseCreation } from "./creation";
+import { parsePageFormBlock, type PageFormBlock } from "./pageForm";
 import { parseQuarterBlock } from "./quarters";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -15,7 +16,7 @@ import { splitBlocks } from "../blocks/model";
 import { GridWidget } from "./gridWidget";
 import { gridOf } from "./table";
 
-export type Picker = "creation" | "motion" | "attendance" | "link" | "image" | "list" | "page" | "include" | "date" | "mention" | "table" | "issue" | "outline" | "file" | "action" | "properties";
+export type Picker = "form" | "creation" | "motion" | "attendance" | "link" | "image" | "list" | "page" | "include" | "date" | "mention" | "table" | "issue" | "outline" | "file" | "action" | "properties";
 export interface Pick { kind: Picker | "callout" | "warning" | "code" | "rule"; source?: string; from?: number; url?: string }
 export type OpenPicker = (pick: Pick) => void;
 
@@ -98,17 +99,18 @@ class RollWidget extends WidgetType {
 }
 
 type RenderWeek=(form:string,session:string)=>React.ReactNode;
-class QuarterWidget extends WidgetType{
- constructor(readonly pick:Pick,readonly open:OpenPicker,readonly week:{form:string;session:string},readonly render:RenderWeek){super()}
- override eq(o:QuarterWidget){return this.pick.from===o.pick.from&&this.pick.source===o.pick.source}
+type RenderForm = (block: PageFormBlock) => React.ReactNode;
+class LiveWidget extends WidgetType{
+ constructor(readonly pick:Pick,readonly render:()=>React.ReactNode, readonly edit?:()=>void){super()}
+ override eq(o:LiveWidget){return this.pick.from===o.pick.from&&this.pick.source===o.pick.source}
  override toDOM(view:EditorView){
  const host=document.createElement("div");
  // Contain child margins so the measured block height includes every pixel above the next line.
  host.style.display="flow-root";
  const root=createRoot(host);
  rollRoots.set(host,root);
- root.render(createElement("div",null,this.render(this.week.form,this.week.session),
- createElement("button",{type:"button",title:"Edit Working group attendance",className:"button",onClick:()=>this.open(this.pick)},"Change attendance view")));
+ root.render(createElement("div",null,this.render(),
+ this.edit && createElement("button",{type:"button",title:"Edit Working group attendance",className:"button",onClick:this.edit},"Change attendance view")));
  const observer=new ResizeObserver(()=>view.requestMeasure());
  observer.observe(host);
  this.cleanup=()=>observer.disconnect();
@@ -143,7 +145,7 @@ class EditBlock extends WidgetType {
   }
 }
 
-function project(state: EditorState, open: OpenPicker, renderWeek?:RenderWeek) {
+function project(state: EditorState, open: OpenPicker, renderWeek?:RenderWeek, renderForm?: RenderForm) {
   const { doc } = state;
   const parts: Range<Decoration>[] = [], hidden: Range<Decoration>[] = [];
   const hide = (from: number, to: number, widget?: WidgetType, block = false) => {
@@ -206,9 +208,14 @@ function project(state: EditorState, open: OpenPicker, renderWeek?:RenderWeek) {
           hide(from,to,new EditBlock({kind:"motion",from,source:raw},open,"Motion",motion.outcome+" · "+motion.question),true);
           return false;
         }
+        const form = parsePageFormBlock(raw);
+        if (form && renderForm && doc.lineAt(from).from === from) {
+          hide(from, to, new LiveWidget({kind:"form",from,source:raw}, () => renderForm(form)), true);
+          return false;
+        }
         const week=parseQuarterBlock(raw);
         if(week&&doc.lineAt(from).from===from){
-          hide(from,to,renderWeek?new QuarterWidget({kind:"attendance",from,source:raw},open,week,renderWeek):new EditBlock({kind:"attendance",from,source:raw},open,"Working group attendance",week.session||"Whole meeting"),true);
+          hide(from,to,renderWeek?new LiveWidget({kind:"attendance",from,source:raw},()=>renderWeek(week.form,week.session),()=>open({kind:"attendance",from,source:raw})):new EditBlock({kind:"attendance",from,source:raw},open,"Working group attendance",week.session||"Whole meeting"),true);
           return false;
         }
         const roll=parseAttendance(raw);
@@ -283,10 +290,10 @@ function project(state: EditorState, open: OpenPicker, renderWeek?:RenderWeek) {
   return { visible: Decoration.set(parts, true), atomic: Decoration.set(hidden, true) };
 }
 
-export function visualProjection(open: OpenPicker, renderWeek?:RenderWeek) {
+export function visualProjection(open: OpenPicker, renderWeek?:RenderWeek, renderForm?: RenderForm) {
   return StateField.define({
-    create: (s) => project(s, open,renderWeek),
-    update: (prev, tr) => tr.docChanged || syntaxTree(tr.startState) !== syntaxTree(tr.state) ? project(tr.state, open,renderWeek) : prev,
+    create: (s) => project(s, open,renderWeek,renderForm),
+    update: (prev, tr) => tr.docChanged || syntaxTree(tr.startState) !== syntaxTree(tr.state) ? project(tr.state, open,renderWeek,renderForm) : prev,
     provide: (field) => [
       EditorView.decorations.from(field, (p) => p.visible),
       EditorView.atomicRanges.of((v) => v.state.field(field).atomic),

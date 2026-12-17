@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { affects, cacheWrites, depsOf, readCache, type Cached, type CacheWrite, type Dep } from "./readCache";
+import { hasContinuation, affects, cacheWrites, depsOf, readCache, type Cached, type CacheWrite, type Dep } from "./readCache";
 import { EXT, addInvolved } from "./model";
 
 const ok = (body: string): Cached => ({ status: 200, headers: [["content-type", "application/fhir+json"]], body });
@@ -25,6 +25,9 @@ describe("read cache: what an answer depends on", () => {
     expect(depsOf("Task?_sort=-_lastUpdated&_count=12")).toEqual([{ type: "Task" }]); // nothing narrows it
     expect(depsOf("Communication?recipient=Practitioner/u&_include=Communication:part-of")).toEqual(["*"]);
     expect(depsOf("Task?subject:Group.name=x")).toEqual(["*"]);
+    expect(depsOf("Task?_filter=owner.family%20eq%20smith")).toEqual(["*"]);
+    expect(depsOf("Task?_filter=_has:Communication:part-of:sender%20re%20Practitioner/p")).toEqual(["*"]);
+    expect(depsOf("Task?_revinclude:iterate=Task:part-of")).toEqual(["*"]);
     expect(depsOf("Patient?_has:Observation:patient:code=1234")).toEqual(["*"]);
     expect(depsOf("?_getpages=abc&_getpagesoffset=200")).toEqual(["*"]);
     expect(depsOf("_history?_since=2026-01-01")).toEqual(["*"]);
@@ -119,6 +122,22 @@ describe("read cache: what an answer depends on", () => {
 });
 
 describe("read cache", () => {
+  test("never reuse expiring paging links, including the initial compressed Bundle", async () => {
+    const cache = readCache();
+    for (const query of ["_cursor=opaque", "_getpages=opaque"]) {
+      const body = JSON.stringify({ resourceType:"Bundle", link:[{relation:"next", url:"/fhir/Task?" + query}] });
+      for (const value of [ok(body), { ...ok(""), gz: Bun.gzipSync(body), transient: hasContinuation(body) }]) {
+        const load = async () => value;
+        expect((await cache.get("Task", T("Task"), load)).how).toBe("miss");
+        expect((await cache.get("Task", T("Task"), load)).how).toBe("miss");
+        expect(cache.peek("Task")).toBeUndefined();
+      }
+    }
+    const load = async () => ok('{"resourceType":"Bundle","entry":[]}');
+    await cache.get("Task", T("Task"), load);
+    expect((await cache.get("Task", T("Task"), load)).how).toBe("hit");
+  });
+
   test("a hit until a write that may change it; then the next read sees the write (read-your-writes)", async () => {
     const c = readCache();
     const s = server("v1");

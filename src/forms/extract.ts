@@ -2,7 +2,7 @@
 //
 // The mapping lives on the Questionnaire in one complex extension (form-creates-issue):
 //
-//   space          valueIdentifier   key of the space the issue is created in (in that space's first tracker)
+//   space          valueIdentifier   key of a legacy space with a single tracker
 //   field (0..*)   complex           one issue field:
 //     target         valueCode         summary | description | type | priority | labels
 //     linkId         valueString       the question whose answer fills it, or
@@ -15,7 +15,7 @@
 // extractIssue() is pure: it reads the mapping, the form and one response, and returns the
 // issue fields. Creating the Task (and linking it to the response) is up to the caller.
 
-import { PRIORITIES, SYS_SPACE_KEY, type Priority, type TrackerType } from "../model";
+import { PRIORITIES, SYS_SPACE_KEY, type Priority, type Space, type TrackerType } from "../model";
 import { EXT_FORM, answerText, answersByLinkId, findItem, questions, valueOf, type Answer, type Questionnaire, type QuestionnaireResponse } from "./model";
 
 export type IssueField = "summary" | "description" | "type" | "priority" | "labels";
@@ -25,6 +25,17 @@ export const ISSUE_FIELDS: { id: IssueField; name: string }[] = [
 ];
 export interface FieldMap { target: IssueField; linkId?: string; template?: string; value?: string; map?: { from: string; to: string }[] }
 export interface IssueMapping { space?: string; fields: FieldMap[]; labels?: string[]; appendAnswers?: boolean }
+// The legacy mapping specifies a space, never a tracker. Its transaction
+// cannot substitute for an authorized tracker intake on a scoped site.
+export function formIssueRoute(scoped: boolean, matches: Pick<Space, "id" | "trackers">[]) {
+  if (scoped) return { error: "Forms collect responses only in this workspace. File issues separately in the tracker." };
+  if (matches.length !== 1) return { error: "Automatic issue creation needs one matching space." };
+  const [space] = matches;
+  if (!space.trackers.length) return { error: "This space has no tracker for automatic issue creation." };
+  if (space.trackers.length > 1) return { error: "This space has multiple trackers. Forms can’t choose between them." };
+  const [trackerId] = space.trackers;
+  return { spaceId: space.id, trackerId };
+}
 /** `type` is the answer as given (a type's code or name); the proxy matches it against the tracker the issue goes in. */
 export interface ExtractedIssue { space?: string; summary: string; description: string; type?: string; priority?: Priority; labels: string[] }
 

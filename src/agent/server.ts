@@ -109,7 +109,7 @@ export function agentAuth(d: Deps) {
     const state = tokenState(t);
     if (state !== "active") throw d.deny(401, `This agent token was ${state === "revoked" ? `revoked on ${t.revoked}` : `valid until ${t.expires}`}; ask its owner for a new one`, "login");
     const scope = parseScope(t.scope);
-    if (!scope) throw d.deny(401, `This agent token has an unreadable scope (${t.scope})`, "login");
+    if (!scope || (scope.kind === "all-issues" && !d.registry)) throw d.deny(401, `This agent token has an unreadable scope (${t.scope})`, "login");
     // Last used, at most every few minutes (a write to the FHIR server per request would be wasteful).
     if (!t.lastUsed || Date.now() - Date.parse(t.lastUsed) > LAST_USED_EVERY) {
       t.lastUsed = new Date().toISOString();
@@ -156,6 +156,7 @@ export function agentAuth(d: Deps) {
     // A PUT that changes a resource must name the version read; one that creates it (a page's first draft) has none to name.
     if (w.method === "PUT" && !w.ifMatch && w.current) throw d.deny(428, `${what}: agent writes must send If-Match: W/"<versionId>" with the version they read`, "required");
     const s = a.scope;
+    if (s.kind === "all-issues") throw refuse("use the native issue workflow");
     if (s.kind === "account") return;
     if (s.kind === "draft") {
       if(w.method==="PUT"&&isRoll(w.current)&&isRoll(w.resource)&&w.current.subject?.reference==="Composition/"+draftIdOf(s.id)&&
@@ -350,7 +351,7 @@ export function agentAuth(d: Deps) {
     const label = String(body.label ?? DEFAULT_LABEL).trim().slice(0, 60) || DEFAULT_LABEL;
     const scope = parseScope(String(body.scope ?? ""));
     if (!scope) return err(400, "scope must be draft:<page id>, form:<Questionnaire url>, issue:<Task id>, issues:<comma-separated Task ids>, space:<Group id> or account");
-    if (d.registry && !d.registry.accepts(scope)) return err(400, "This credential registry does not support the requested scope");
+    if ((!d.registry && scope.kind === "all-issues") || (d.registry && !d.registry.accepts(scope))) return err(400, "This credential registry does not support the requested scope");
     const bad = await checkTarget(scope);
     if (bad) return err(400, bad);
     const days = body.expiresInDays == null ? DEFAULT_LIFETIME_DAYS : Number(body.expiresInDays);

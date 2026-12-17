@@ -1,43 +1,33 @@
+import { hasUnits } from "../src/analytics/responsibility";
+import { AnalyticsNav, ViewModes, gallery, queryPath } from "./AnalyticsNavigation";
 import { ActionMenu } from "./ActionMenu";
 import { AnalyticsHome } from "./AnalyticsHome";
 import { ImportQuality } from "./ImportQuality";
 import { Dictionary } from "./Dictionary";
-import { setChart, useFragment } from "./analyticsLinks";
+import { chartArgs, useFragment } from "./analyticsLinks";
 import { Workgroup } from "./Workgroup";
 import { AgentButton } from "./Agent";
 import { analyticsTarget } from "../src/agent/analytics";
 import { engine, AnalyticsLoading, initialProgress } from "./AnalyticsLoading";
 import { presets, reportSpec } from "../src/analytics/presets";
-import { ChartBuilder } from "./ChartBuilder";
+import { ChartBuilder, keepAnonymousQuery, usePendingQuery } from "./ChartBuilder";
 import { reportLibrary, savedSql, sqlProfile } from "../src/analytics/library";
 import { all, write } from "./api";
-import { identify, go } from "./workspace";
+import { useSnapshot } from "./useData";
+import { replaceFilters } from "./useListFilters";
+import { chooseAccount, go } from "./workspace";
 import React, { useEffect, useMemo, useState } from "react";
-import {
-  ArrowDownToLine,
-  ArrowUpRight,
-  ChartNoAxesColumn,
-  ChevronDown,
-  CodeXml,
-  Columns3,
-  Database,
-  FileJson2,
-  FlaskConical,
-  Link2,
-  Play,
-  Search,
-  SquareTerminal,
-  Table2,
-} from "lucide-react";
+import { ArrowDownToLine, ArrowUpRight, CodeXml, Columns3, FileJson2, Link2 } from "lucide-react";
 import { Link, notify, useWorkspace } from "./workspace";
 import { Overlay } from "./wiki/Overlay";
 
-type Entry = {
+type Metadata = {
   name: string;
   title: string;
   description: string;
   definition: string;
-  simulated?: boolean;
+};
+type Entry = Metadata & {
   parquet: string;
   bytes: number;
   rows: number;
@@ -47,8 +37,15 @@ type View = Entry & {
   resource: string;
   columns: Record<string, string>;
 };
-type Report = Entry & { sql: string };
-export type Catalog = { snapshot: string; generation: string; views: View[]; reports: Report[] };
+// Saved Library queries have SQL, but no precomputed Parquet snapshot.
+type Report = { sql: string } & (Entry | (Metadata & { parquet?: undefined; bytes?: undefined }));
+export type Catalog = {
+  snapshot: string;
+  generation: string;
+  views: View[];
+  reports: Report[];
+  savedStatus?: React.ReactNode;
+};
 type Row = Record<string, unknown>;
 type Query = { name?: string; sql?: string; limit: number };
 
@@ -80,43 +77,56 @@ async function json(url: string, signal: AbortSignal, body?: object) {
 function useCatalog() {
   const library = useWorkspace((s) => (s.href.includes("report=saved_") ? s.href : ""));
 
-  const [catalog, set] = useState<Catalog>();
-  const [error, fail] = useState("");
   const [attempt, retry] = useState(0);
-  useEffect(() => {
-    const c = new AbortController();
-    fail("");
-    json(catalogPath, c.signal)
-      .then((data) => {
-        if (!Array.isArray(data.views) || !Array.isArray(data.reports)) throw Error("Invalid analytics catalog.");
-        set(data);
-        all("Library?_profile=" + encodeURIComponent(sqlProfile) + "&_count=100", c.signal)
-          .then((resources) => {
-            if (c.signal.aborted) return;
-            const saved = resources.flatMap((r) => {
-              const sql = savedSql(r);
-              return !sql
-                ? []
-                : [
-                    {
-                      name: "saved_" + r.id,
-                      definition: "/fhir/Library/" + r.id,
-                      sql,
-                      title: r.title,
-                      description: "Community report · saved in FHIR Library/" + r.id,
-                      simulated: /\b(activity|activity_history|readership)\b/i.test(sql),
-                    },
-                  ];
-            });
-            if (saved.length) set({ ...data, reports: [...data.reports, ...saved] });
-          })
-          .catch(() => {});
-      })
-      .catch((e) => {
-        if (!c.signal.aborted) fail(e.message);
+  const [libraryAttempt, retryLibrary] = useState(0);
+  const { data: base, error } = useSnapshot<Catalog>("catalog-" + attempt, async (signal) => {
+    const data = await json(catalogPath, signal);
+    if (!Array.isArray(data.views) || !Array.isArray(data.reports)) throw Error("Invalid analytics catalog.");
+    return data;
+  });
+  const saved = useSnapshot<Report[]>(
+    base ? "library-" + libraryAttempt + "-" + library : "",
+    async (signal) => {
+      const resources = await all(
+        "Library?_profile=" + encodeURIComponent(sqlProfile) + "&_count=100",
+        signal
+      );
+      return resources.flatMap((r) => {
+        const sql = savedSql(r);
+        return !sql
+          ? []
+          : [
+              {
+                name: "saved_" + r.id,
+                definition: "/fhir/Library/" + r.id,
+                sql,
+                title: r.title,
+                description: "Public query · Review the SQL before running it.",
+              },
+            ];
       });
-    return () => c.abort();
-  }, [attempt, library]);
+    }
+  );
+  // A failed Library read should never imply the list is empty. Keep the
+  // built-ins and any open editor mounted while retrying only that read.
+  const catalog = useMemo(
+    () =>
+      base && {
+        ...base,
+        reports: saved.data?.length ? [...base.reports, ...saved.data] : base.reports,
+        savedStatus: saved.error ? (
+          <p role="alert">
+            Couldn’t load saved queries.{" "}
+            <button className="button small" onClick={() => retryLibrary((n) => n + 1)}>
+              Retry
+            </button>
+          </p>
+        ) : !saved.data ? (
+          <p role="status">Loading saved queries…</p>
+        ) : null,
+      },
+    [base, saved.data, saved.error]
+  );
   return {
     catalog,
     status: error ? (
@@ -143,88 +153,16 @@ async function copy(text: string, message: string) {
   }
 }
 
-function CatalogList({ catalog, selected, close }: { catalog: Catalog; selected?: Entry; close?: () => void }) {
-  const [filter, set] = useState("");
-  const term = filter.trim().toLowerCase();
-  const sections = [
-    {
-      label: "Saved queries",
-      entries: catalog.reports.filter(
-        (r) =>
-          r.name.startsWith("saved_") && [r.name, r.title, r.description].join(" ").toLowerCase().includes(term)
-      ),
-    },
-    {
-      label: "Data views",
-      entries: catalog.views.filter((v) =>
-        [v.name, v.title, v.resource, ...Object.keys(v.columns)].join(" ").toLowerCase().includes(term)
-      ),
-    },
-  ];
-  return (
-    <nav className="an-list" aria-label="Analytics catalog">
-      <label className="find-field">
-        <Search size={15} />
-        <input
-          type="search"
-          data-initial=""
-          value={filter}
-          onChange={(e) => set(e.target.value)}
-          aria-label="Find views, columns or saved queries"
-          placeholder="View, column or saved query"
-        />
-      </label>
-      <div className="an-entries">
-        {sections.map(({ label, entries }) =>
-          entries.length ? (
-            <section key={label}>
-              <div className="eyebrow">
-                {label} · {entries.length}
-              </div>
-              {entries.map((x) => (
-                <Link
-                  key={x.name}
-                  to={address(x)}
-                  aria-current={x === selected ? "page" : undefined}
-                  onClick={close}
-                >
-                  {"sql" in x ? <ChartNoAxesColumn size={16} /> : <Table2 size={16} />}
-                  <span>
-                    {x.title}
-                    {"resource" in x && (
-                      <small>
-                        {x.name} · {x.rows.toLocaleString()}
-                      </small>
-                    )}
-                  </span>
-                </Link>
-              ))}
-            </section>
-          ) : null
-        )}
-        {sections.every((s) => !s.entries.length) && (
-          <p>
-            No matches.{" "}
-            <button className="button quiet" onClick={() => set("")}>
-              Clear filter
-            </button>
-          </p>
-        )}
-      </div>
-    </nav>
-  );
-}
-
 export default function Analytics() {
   const href = useWorkspace((s) => s.href);
+  const user = useWorkspace((s) => s.me);
   const { catalog, status } = useCatalog();
-  const [mobile, show] = useState(false);
 
   const params = new URL(href, location.origin).searchParams;
   const fragment = new URLSearchParams(useFragment());
   if (!catalog) return status;
-  if (href.split("?")[0] === "/analytics/definitions")
-    return <Dictionary catalog={catalog} name={params.get("view")} />;
+  const definition = href.split("?")[0] === "/analytics/definitions" && params.get("view") !== "activity";
+  if (definition && !params.has("view")) return <Dictionary catalog={catalog} name={params.get("view")} />;
   if (fragment.get("review") === "imports") return <ImportQuality catalog={catalog} params={fragment} />;
   if (fragment.has("dashboard")) return <Workgroup catalog={catalog} params={fragment} />;
   if (params.has("dashboard")) {
@@ -235,53 +173,52 @@ export default function Analytics() {
   const target = params.get("target");
   if (!target && sql === null && !params.has("report") && !params.has("view"))
     return <AnalyticsHome catalog={catalog} />;
+  // Bookmarks from when activity was a source table still open the calendar.
+  if (params.get("view") === "activity") {
+    params.delete("view");
+    params.set("report", "activity");
+  }
   const selected = params.has("view")
     ? catalog.views.find((v) => v.name === params.get("view"))
     : params.has("report")
-      ? catalog.reports.find((r) => r.name === params.get("report"))
-      : sql !== null
-        ? undefined
-        : catalog.reports[0] || catalog.views[0];
+    ? catalog.reports.find((r) => r.name === params.get("report"))
+    : sql !== null
+    ? undefined
+    : catalog.reports[0] || catalog.views[0];
+  const queryOnly = params.has("query") && params.has("report");
+  const snapshot = params.has("snapshot") && params.has("report") && !!selected?.parquet;
+  const chart = chartArgs().get("chart");
+  const isChart =
+    !queryOnly &&
+    !snapshot &&
+    sql === null &&
+    selected &&
+    gallery(catalog).some((x) => x.path === address(selected) + (chart ? "#chart=" + chart : ""));
   return (
     <div className="an-workspace">
-      <aside>
-        <div className="an-name">
-          <Database size={19} />
-          Analytics
-        </div>
-        <CatalogList catalog={catalog} selected={selected} />
-      </aside>
-      {mobile && (
-        <Overlay heading="Browse analytics" close={() => show(false)}>
-          <Link className="an-directory" to="/analytics/definitions" onClick={() => show(false)}>
-            Data dictionary →
-          </Link>
-          <CatalogList catalog={catalog} selected={selected} close={() => show(false)} />
-        </Overlay>
-      )}
       <div className="an-main">
-        <nav className="an-top" aria-label="Analytics navigation">
-          <Link to="/analytics" className="an-root">
-            Analytics
-          </Link>
-          <button aria-label="Browse analytics" className="an-browse" onClick={() => show(true)}>
-            Browse <ChevronDown size={14} />
-          </button>
-          <Link className="an-new" to="/analytics?sql=">
-            <SquareTerminal size={14} />
-            New query
-          </Link>
-          <Link className="an-dict" to="/analytics/definitions">
-            Data dictionary
-          </Link>
-        </nav>
-        {target && /^(Task|Composition)\/[a-zA-Z0-9.-]{1,64}$/.test(target) ? (
+        <AnalyticsNav
+          catalog={catalog}
+          active={isChart ? "Charts" : (params.has("view") || snapshot) && sql === null ? "Tables" : "Queries"}
+        />
+        {definition ? (
+          <Dictionary catalog={catalog} name={params.get("view")} />
+        ) : target && /^(Task|Composition)\/[a-zA-Z0-9.-]{1,64}$/.test(target) ? (
           <ActivityHistory catalog={catalog} key={target} target={target} />
+        ) : params.get("report")?.startsWith("saved_") && catalog.savedStatus ? (
+          catalog.savedStatus
         ) : selected || sql !== null ? (
-          <Workbench key={href} subject={selected} initial={sql} catalog={catalog} />
+          <Workbench
+            key={JSON.stringify([user, href, chart])}
+            queryOnly={queryOnly}
+            snapshot={snapshot}
+            subject={selected}
+            initial={sql}
+            catalog={catalog}
+          />
         ) : (
           <p role="alert">
-            This report or view is unavailable. <Link to="/analytics">Open analytics</Link>
+            This query or table is unavailable. <Link to="/analytics">Open analytics</Link>
           </p>
         )}
       </div>
@@ -290,28 +227,35 @@ export default function Analytics() {
 }
 
 function Workbench({
+  queryOnly,
+  snapshot,
   subject,
   initial,
   catalog,
 }: {
   subject?: Report | View;
+  queryOnly: boolean;
+  snapshot: boolean;
   initial: string | null;
   catalog: Catalog;
 }) {
   const view = subject && "resource" in subject ? subject : undefined;
   const report = subject && "sql" in subject ? subject : undefined;
-  const base = report
-    ? report.sql + (report.name === "activity_history" ? "\nLIMIT 1000" : "")
+  const preview = report && ["activity", "activity_history"].includes(report.name);
+  const base = snapshot
+    ? 'SELECT * FROM "' + subject!.name + '" LIMIT 1000'
+    : report
+    ? report.sql + (preview ? "\nLIMIT 1000" : "")
     : view
-      ? 'SELECT * FROM "' + view.name + '" LIMIT 1000'
-      : "";
+    ? 'SELECT * FROM "' + view.name + '" LIMIT 1000'
+    : "";
 
   const manual = initial !== null || !!subject?.name.startsWith("saved_");
 
-  const files = useMemo(() => [...catalog.views, ...catalog.reports].filter((x) => x.parquet), [catalog]);
+  const files = useMemo(() => [...catalog.views, ...catalog.reports].filter((x) => x.parquet !== undefined), [catalog]);
   const examples = useMemo(() => {
     const name = subject?.name || "query";
-    const list = subject?.parquet ? presets(name, catalog.snapshot) : [];
+    const list = subject?.parquet ? presets(name, catalog.snapshot, hasUnits(catalog.views)) : [];
     const main = {
       title: subject?.title || "Custom query",
       help:
@@ -319,43 +263,55 @@ function Workbench({
           ? "The chart starts in 2020 because earlier records often show creation and resolution at the same time. The table includes all years. Recent years favor faster decisions because unresolved issues are excluded."
           : "",
       sql: initial ?? base,
-      spec: manual ? {} : reportSpec(name),
+      spec: manual || queryOnly || snapshot ? {} : reportSpec(name),
     };
-    if (list.length && !manual) return [...list, main];
+    if (list.length && !manual && !snapshot && !queryOnly) return [...list, main];
     return [main];
   }, [subject, initial]);
-  const selected = Number(new URLSearchParams(useFragment()).get("chart")) - 1;
+  const selected = Number(chartArgs().get("chart")) - 1;
   const index = examples[selected] ? selected : examples.length - 1;
   const preset = index !== examples.length - 1 ? examples[index] : undefined;
-  const [sql, set] = useState(examples[index].sql);
+  const chart = Object.keys(examples[index].spec).length > 0;
+  const related =
+    !chart && subject && !manual && !snapshot
+      ? gallery(catalog).filter((x) => "name" in x && x.name === subject.name)
+      : [];
+  const me = useWorkspace((s) => s.me);
+  const account = useWorkspace((s) => s.users.get(me)?.name || me);
+  const resume = usePendingQuery();
+  const [sql, set] = useState(resume?.sql ?? examples[index].sql);
   const [schema, inspect] = useState(false);
-  const [saving, save] = useState(false);
+  const [saving, save] = useState(!!resume);
   const [busy, busyState] = useState(false);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(resume?.title ?? "");
+  const [saveError, failSave] = useState("");
   async function publish() {
     if (!title.trim() || !sql.trim() || busy) return;
+    failSave("");
+    if (!me) {
+      await chooseAccount((demoId) => {
+        if (keepAnonymousQuery(demoId, sql, title)) return true;
+        failSave("This browser couldn’t keep your query through sign-in. Copy your SQL before changing accounts.");
+        return false;
+      });
+      return;
+    }
     busyState(true);
     try {
-      if (!(await identify())) return;
       const r = await write<any>("POST", "Library", reportLibrary(title.trim(), sql));
-      if (!r.id) throw new Error("Missing report ID.");
+      if (!r.id) throw new Error("Missing query ID.");
       go("/analytics?report=saved_" + r.id);
     } catch (e) {
-      notify((e as Error).message, "error");
+      failSave((e as Error).message);
     } finally {
       busyState(false);
     }
   }
   const edited = !subject || sql !== (preset?.sql ?? base);
-  const calendar = !edited && view?.name === "activity" && preset?.title === "Workgroup activity calendar";
+  const calendar = !edited && report?.name === "activity" && preset?.title === "Workgroup activity calendar";
   const link =
     (subject ? address(subject) : "/analytics") +
     (edited ? (subject ? "&" : "?") + "sql=" + encodeURIComponent(sql) : "");
-  const simulated =
-    subject?.simulated ||
-    [...catalog.views, ...catalog.reports].some(
-      (v) => v.simulated && sql.toLowerCase().includes(v.name.toLowerCase())
-    );
   useEffect(() => {
     window.scrollTo(0, 0);
   }, []);
@@ -363,29 +319,11 @@ function Workbench({
     <>
       <div className="an-titlebar">
         <h1>
-          {examples.length > 1 ? (
-            <label className="an-switch">
-              <span>{examples[index].title}</span>
-              <ChevronDown size={18} />
-              <select
-                aria-label="Visualization"
-                value={index}
-                onChange={(e) => {
-                  const i = Number(e.target.value);
-                  set(examples[i].sql);
-                  setChart(i + 1);
-                }}
-              >
-                {examples.map((item, i) => (
-                  <option key={i} value={i}>
-                    {item.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            subject?.title || "SQL query"
-          )}
+          {chart
+            ? examples[index].title
+            : snapshot
+            ? subject!.title + " · Snapshot"
+            : subject?.title || "SQL query"}
         </h1>
         <button
           className="an-icon"
@@ -395,41 +333,47 @@ function Workbench({
         >
           <Link2 size={18} />
         </button>
-        <ActionMenu label="Report actions">
-          {subject?.parquet && (
+        <ActionMenu label={chart ? "Chart actions" : view || snapshot ? "Table actions" : "Query actions"}>
+          {subject?.parquet && !chart && (
             <small>
               {subject.name} · {subject.rows.toLocaleString()} rows
             </small>
           )}
-          {view && preset && (
-            <Link to={"/analytics/definitions?view=" + view.name}>View definition and joins</Link>
-          )}
-          {view && (
+
+          {view && !chart && (
             <button aria-expanded={schema} onClick={() => inspect(!schema)}>
               <Columns3 size={16} />
               {schema ? "Hide columns" : "Columns"} · {Object.keys(view.columns).length}
             </button>
           )}
-          {subject?.parquet && (
+          {subject?.parquet && !chart && (
             <a href={subject.parquet} download>
               <ArrowDownToLine size={16} />
-              Parquet · {size(subject.bytes)}
+              {report ? "Snapshot Parquet" : "Parquet"} · {size(subject.bytes)}
             </a>
           )}
-          <button disabled={!sql.trim()} onClick={() => save(true)}>
+          <button
+            disabled={!sql.trim()}
+            onClick={() => {
+              failSave("");
+              save(true);
+            }}
+          >
             Save SQL
           </button>
-          {report && (
+          {report && !chart && !snapshot && (
             <button
               disabled={edited}
-              title={edited ? "Only published reports can be embedded" : undefined}
-              onClick={() => copy("```report\n" + report.name + "\n```", "Report block copied for a wiki page")}
+              title={edited ? "Save the query before embedding it" : undefined}
+              onClick={() =>
+                copy("```report\n" + report.name + "\n```", "Query embed copied for a wiki page")
+              }
             >
               <CodeXml size={15} />
               Copy embed
             </button>
           )}
-          {subject && (
+          {subject && !chart && (
             <a href={subject.definition} target="_blank" rel="noopener">
               <FileJson2 size={15} />
               Definition
@@ -439,9 +383,9 @@ function Workbench({
       </div>
 
       {saving && (
-        <Overlay heading="Save a public report" close={() => save(false)}>
+        <Overlay heading="Save public query" close={() => save(false)} busy={busy}>
           <label>
-            Report title
+            Query name
             <input
               className="input"
               data-initial=""
@@ -451,35 +395,71 @@ function Workbench({
             />
           </label>
           <p>
-            The title and SQL will be public. Leave out credentials and private information. Changes can be saved
-            as a new report.
+            {me ? (
+              <>
+                Saving as <strong>{account}</strong>. The name and SQL will be public. Leave out credentials
+                and private information.
+              </>
+            ) : (
+              "Choose an account to publish a public query. This tab will keep your draft through the reload and ask you to confirm before publishing."
+            )}
           </p>
+          <details>
+            <summary>Review SQL</summary>
+            <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{sql}</pre>
+          </details>
+          {saveError && <p role="alert">{saveError}</p>}
           <button className="button primary" disabled={!title.trim() || busy} onClick={publish}>
-            {busy ? "Saving…" : "Save to Library"}
+            {busy ? "Saving…" : me ? "Save query" : "Choose account and keep draft"}
           </button>
         </Overlay>
+      )}
+      {view && !chart && !manual && <ViewModes view={view} />}
+      {report &&
+        report.parquet &&
+        !chart &&
+        !manual &&
+        (snapshot ? (
+          <p className="an-context">
+            Precomputed table ·{" "}
+            {report.rows > 1000
+              ? "First 1,000 of " + report.rows.toLocaleString() + " rows"
+              : report.rows.toLocaleString() + " rows"}{" "}
+            <Link to={queryPath(report.name)}>Open built-in query</Link>
+          </p>
+        ) : (
+          <p className="an-context">
+            Built-in query · {preview ? "First 1,000 rows" : "Runs in your browser"}{" "}
+            <Link to={address(report) + "&snapshot=1"}>
+              View precomputed table ({report.rows.toLocaleString()} rows)
+            </Link>
+          </p>
+        ))}
+      {related.length > 0 && (
+        <div className="an-context">
+          Related charts{" "}
+          {related.map((x) => (
+            <Link key={x.path} to={x.path}>
+              {x.title} <ArrowUpRight size={14} />
+            </Link>
+          ))}
+        </div>
       )}
       <div className="an-heading">
         {calendar ? (
           <details>
             <summary>How activity is counted</summary>
             <p>
-              Issue creation, edits, transitions, comments and page publications and edits over 365 complete UTC
-              days. Excludes views and simulated activity. Pages count toward their space. Issues count toward the
-              first current workgroup alphabetically, falling back to their space.
+              Issue creation, edits, transitions, comments and page publications and edits over 365 complete
+              UTC days. Excludes opens and inferred workflow steps. Pages count toward their space. Issues
+              count toward the current responsible group. Issues without one appear under Unassigned.
             </p>
           </details>
         ) : (
-          subject && (!preset || edited) && <p>{subject.description}</p>
+          subject && !chart && <p>{subject.description}</p>
         )}
-        {view && !preset && (
-          <Link to={"/analytics/definitions?view=" + view.name}>View definition and joins →</Link>
-        )}
-        {simulated && !calendar && (
-          <div className="an-sim">
-            <FlaskConical size={16} />
-            Data source · Demo backstory. Seeded views and actors are fictional. Observed opens are anonymous.
-          </div>
+        {report?.parquet && report.name === "readership" && !report.rows && (
+          <p>No anonymous opens were recorded in this snapshot.</p>
         )}
       </div>
       {view && schema && (
@@ -506,16 +486,19 @@ function Workbench({
         files={files}
         examples={examples}
         manual={manual}
+        resume={resume}
         onSQL={set}
         start={examples.length - 1}
         table={(rows) => <DataTable key={Object.keys(rows[0]).join(",")} rows={rows} />}
         dataset={{
           ...subject,
           name: subject?.name || "query",
-          title: subject?.title || "Custom SQL",
+          title: chart ? examples[index].title : subject?.title || "Custom SQL",
           generation: catalog.generation,
           snapshot: catalog.snapshot,
-          href: subject ? address(subject) : "/analytics?sql=",
+          href: subject
+            ? address(subject) + (snapshot ? "&snapshot=1" : queryOnly ? "&query=1" : "")
+            : "/analytics?sql=",
         }}
       />
     </>
@@ -534,7 +517,7 @@ function Results({ query, catalog }: { query: Query; catalog: Catalog }) {
         throw Error("Expected a single read-only SQL query.");
       const m = (await import(engine)) as typeof import("./chartEngine");
       const db = await m.openFiles(
-        [...catalog.views, ...catalog.reports].filter((x) => x.parquet),
+        [...catalog.views, ...catalog.reports].filter((x) => x.parquet !== undefined),
         c.signal,
         report,
         discover
@@ -621,34 +604,29 @@ export function AnalyticsReport({ name }: { name: string }) {
   const report = catalog?.reports.find((r) => r.name === name);
   const query = useMemo(() => ({ name, limit: 100 }), [name]);
   if (!catalog) return status;
+  if (name.startsWith("saved_") && catalog.savedStatus) return catalog.savedStatus;
   if (!report)
     return (
       <p>
-        Unknown report. <Link to="/analytics">Browse analytics</Link>
+        Unknown query. <Link to="/analytics">Browse analytics</Link>
       </p>
     );
   return (
     <section className="an-embed">
-      <Link to={address(report)}>
+      <Link to={queryPath(report.name)}>
         {report.title} <ArrowUpRight size={14} />
       </Link>
       <small>Snapshot · {stamp(catalog.snapshot)}</small>
       <AgentButton
-        label="Report agent"
+        label="Query agent"
         target={analyticsTarget({
           generation: catalog.generation,
           snapshot: catalog.snapshot,
           source: report,
           sql: report.sql,
-          href: address(report),
+          href: queryPath(report.name),
         })}
       />
-      {report.simulated && (
-        <p className="an-sim">
-          <FlaskConical size={15} />
-          Data source · Demo backstory
-        </p>
-      )}
       <Results catalog={catalog} query={query} />
     </section>
   );
@@ -657,7 +635,8 @@ export function AnalyticsReport({ name }: { name: string }) {
 function ActivityHistory({ target, catalog }: { target: string; catalog: Catalog }) {
   const generation = catalog.generation;
   const imported = /^Composition\/cf-[0-9]+$/.test(target);
-  const [mode, setMode] = useState("all");
+  const selected = new URL(useWorkspace((s) => s.href), location.origin).searchParams.get("history");
+  const mode = selected === "changes" || (imported && selected === "source") ? selected : "all";
   const query = useMemo(
     () => ({
       sql:
@@ -665,7 +644,7 @@ function ActivityHistory({ target, catalog }: { target: string; catalog: Catalog
           ? `SELECT CAST(source_version AS INTEGER) AS version, edited, availability
 FROM source_revisions WHERE target = '${target}' AND edited IS NOT NULL
 ORDER BY version DESC`
-          : `SELECT recorded, event_kind, scenario, actor, version, evidence, views
+          : `SELECT recorded, event_kind, actor, version, evidence, views
 FROM activity_history
 WHERE target = '${target}'${mode === "all" ? "" : " AND views = 0"}
 ORDER BY recorded DESC, evidence DESC`,
@@ -678,12 +657,11 @@ ORDER BY recorded DESC, evidence DESC`,
       <div className="an-heading">
         <div className="eyebrow">Activity history</div>
         <h1>{target}</h1>
-        <div className="an-sim">
-          <FlaskConical size={16} />
+        <p>
           {mode === "source"
             ? "Original version numbers and timestamps. Gaps can be unavailable or pending."
-            : "Synthetic rows estimate missing history. Seeded actors are fictional. Observed opens are anonymous."}
-        </div>
+            : "Only recorded changes are shown. Opens are anonymous and grouped by hour."}
+        </p>
       </div>
       <div className="an-actions">
         <label>
@@ -691,7 +669,7 @@ ORDER BY recorded DESC, evidence DESC`,
             className="button"
             aria-label="History filter"
             value={mode}
-            onChange={(e) => setMode(e.target.value)}
+            onChange={(e) => replaceFilters({ history: e.target.value === "all" ? "" : e.target.value })}
           >
             <option value="all">All activity</option>
             <option value="changes">Changes and comments</option>
@@ -708,7 +686,7 @@ ORDER BY recorded DESC, evidence DESC`,
                 : catalog.reports.find((x) => x.name === "activity_history"),
             custom: true,
             sql: query.sql,
-            href: "/analytics?target=" + target,
+            href: "/analytics?target=" + target + (mode === "all" ? "" : "&history=" + mode),
           })}
         />
         <Link className="button" to={"/analytics?sql=" + encodeURIComponent(query.sql)}>

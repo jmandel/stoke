@@ -21,7 +21,8 @@ test("R4 names, literals and JSON strings preserve data", () => {
   for (const v of ["x) ] and y", "a,b|c", "a\\b", 'x"y', "a\nb", "🐝"]) {
     expect(parseFilter("owner.family CO " + JSON.stringify(v))).toEqual({
       op: "test",
-      path: "owner.family",
+      path: "family",
+      hops: [{ reference: "owner" }],
       operator: "co",
       value: v,
     });
@@ -69,9 +70,9 @@ test("reject incomplete syntax and unsupported paths without echoing data", () =
   ]) {
     expect(() => parseFilter(input)).toThrow(/Invalid _filter/);
   }
-  expect(() =>
-    parseFilter("related[type eq has-component].target pr true")
-  ).toThrow(/bracketed/);
+  for (const input of ["x[].y eq z", "x[a eq b] eq z", "_has:Task:part-of:",
+    "x[a eq b.y eq z"])
+    expect(() => parseFilter(input)).toThrow(/Invalid _filter/);
   expect(() => parseFilter("x eq private-value trailing")).toThrow(
     /^((?!private-value).)*$/
   );
@@ -85,4 +86,16 @@ test("bound parser work for long chains and deep nesting", () => {
   expect(parseFilter(nested(16)).op).toBe("test");
   expect(() => parseFilter(nested(17))).toThrow(/nested/);
   expect(() => parseFilter("x eq " + "a".repeat(8192))).toThrow(/8192/);
+});
+
+test("typed forward hops bind to the same target as their bracket", () => {
+  expect(parseFilter('part-of:Task[status eq requested].owner:Practitioner._text PHRASE "review notes"')).toEqual({
+    op: "test", path: "_text", operator: "phrase", value: "review notes",
+    hops: [
+      { reference: "part-of", target: "Task", where: parseFilter("status eq requested") },
+      { reference: "owner", target: "Practitioner" },
+    ],
+  });
+  for (const path of ["owner:.family", "owner:practitioner.family", "owner:Practitioner", "owner::Task.status"])
+    expect(() => parseFilter(path + " eq p")).toThrow(/Invalid _filter/);
 });

@@ -1,6 +1,6 @@
 # Measuring Stoke reads
 
-Use the isolated copy on `stoke-load.exe.xyz` port 8799 and the dedicated `stoke-loadgen.exe.xyz` VM. The runner accepts a fixed profile and has no destination option. The FHIR namespace in search parameters identifies a coding system. All HTTP requests go to the loopback relay. Redirects fail and results contain aggregate measurements only.
+The historical targets `stoke-load`, `stoke-load2` and generator `stoke-loadgen` were deleted. Only the local rehearsal is available until isolated targets are provisioned. Keep load traffic off the live sites. The runner accepts a fixed profile and has no destination option. The FHIR namespace in search parameters identifies a coding system. All HTTP requests go to the loopback relay. Redirects fail and results contain aggregate measurements only.
 
 ## Rehearse locally
 

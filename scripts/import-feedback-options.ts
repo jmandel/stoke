@@ -1,5 +1,7 @@
 // Import HL7's generated Jira dropdowns into the local demo. No connection
 // to Jira and no network request when somebody opens a reporting form.
+import { resolve } from "node:path";
+import config from "../deploy/ingestion.json";
 import { demoBase } from "./demo-target";
 import { NS } from "../src/model";
 import { familySet, optionSystem, type FeedbackOption } from "../src/workflow/feedback";
@@ -24,11 +26,16 @@ export function feedbackSets(input:Spec[],timestamp:string) {
   ])),set(familySet,"FHIR specifications",options("specification",specs))];
 }
 
+export async function loadFeedbackSets(file?:string) {
+  const root=process.env.STOKE_EXPORTS || resolve(import.meta.dir,"..",config.exports.root);
+  const path=file || process.env.STOKE_FEEDBACK_OPTIONS || resolve(root,config.exports.specifications);
+  const snapshot=Bun.file(path);
+  if(!await snapshot.exists()) throw Error("Missing "+path+". Run bun run jira:specifications in fhir-community-search.");
+  return feedbackSets(await snapshot.json(),new Date(snapshot.lastModified).toISOString());
+}
+
 if(import.meta.main){
-  const file=process.argv[2];
-  const res=file ? undefined : await fetch(source,{redirect:"error"});
-  if(res && !res.ok) throw Error("HL7 options HTTP "+res.status);
-  const records=feedbackSets(res ? await res.json() : await Bun.file(file!).json(),new Date().toISOString());
+  const records=await loadFeedbackSets(process.argv[2]);
   let changed=0;
   for(const r of records){
     const url=demoBase+"/ValueSet/"+r.id;

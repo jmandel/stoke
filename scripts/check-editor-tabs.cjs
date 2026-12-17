@@ -15,7 +15,7 @@ import {SYS_SPACE_KEY} from "./src/model";
 const compiled=await Bun.build({entrypoints:["index.html"],minify:true,splitting:true,publicPath:"/",target:"browser",define:{"process.env.NODE_ENV":JSON.stringify("production")}});
 if(!compiled.success) throw Error(JSON.stringify(compiled.logs));
 const [page,group]=[
-  {...pageComposition({id:"test-minutes",title:"WGM minutes",author:"u-you",space:"cf-fhiri",sections:[{markdown:"Agenda\\n\\nDiscussion"}]}),meta:{versionId:"1"}},
+  {...pageComposition({id:"test-minutes",title:"WGM minutes",author:"u-you",space:"cf-fhiri",sections:[{markdown:"Agenda\\n\\nDiscussion [Project Scope Statements](/t/PSS)"}]}),meta:{versionId:"1"}},
   {resourceType:"Group",id:"cf-fhiri",name:"FHIR Infrastructure",identifier:[{system:SYS_SPACE_KEY,value:"FHIRI"}]}
 ];
 const assets={};
@@ -44,7 +44,7 @@ async function type(p, where, text) {
     text
   );
 }
-async function check(browser) {
+async function check(browser, linksOnly = false) {
   const context = await browser.newContext({ viewport: { width: 1366, height: 830 }, serviceWorkers: "block" });
   const errors = [];
   context.on("page", (p) => p.on("pageerror", (e) => errors.push(e.message)));
@@ -78,6 +78,41 @@ async function check(browser) {
     return p;
   }
   try {
+    if (linksOnly) {
+      const p=await open();
+      for (const width of [1366, 360]) {
+        await p.setViewportSize({width,height:680});
+        const link=p.locator(".wr-link").filter({hasText:"Project Scope Statements"}).first();
+        await link.click();
+        const popup=p.getByRole("dialog",{name:"Link details"});
+        await popup.waitFor({timeout:3000});
+        assert.equal(await popup.locator("a").getAttribute("href"),"/t/PSS");
+        assert.equal(await popup.locator("a").getAttribute("target"),"_blank");
+        const rect=await popup.boundingBox();
+        assert(rect.x>=0 && rect.x+rect.width<=width);
+        if(process.env.SHOTS) await p.screenshot({path:process.env.SHOTS+"/link-"+width+".png"});
+        await button(p,"Edit link").click();
+        const form=p.getByRole("dialog",{name:"Edit link"});
+        await form.getByLabel("Text",{exact:true}).fill("Proposals");
+        await form.getByLabel("Link",{exact:true}).fill("javascript:alert(1)");
+        await button(p,"Apply").click();
+        await form.getByRole("alert").waitFor();
+        await form.getByLabel("Link",{exact:true}).fill("/issues");
+        await button(p,"Apply").click();
+        await p.locator(".wr-link").filter({hasText:"Proposals"}).click();
+        assert.equal(await popup.locator("a").getAttribute("href"),"/issues");
+        await button(p,"Remove link").click();
+        assert.match(await canvas(p).innerText(),/Proposals/);
+        assert.equal(await p.locator(".wr-link").count(),0);
+        await p.keyboard.press("Control+z");
+        await p.locator(".wr-link").filter({hasText:"Proposals"}).waitFor({timeout:1500});
+        await p.keyboard.press("Control+z");
+        await link.waitFor();
+      }
+      assert.deepEqual(errors,[]);
+      console.log("Visual link actions and undo passed at desktop and phone widths");
+      return;
+    }
     const [a, b] = await Promise.all([open(), open()]);
     await type(a, "Control+Home", "Attendance: 18 ");
     await type(b, "Control+End", " Motion passed");
@@ -146,6 +181,7 @@ async function check(browser) {
 (async () => {
   const browser = await chromium.launch({ executablePath: "/usr/bin/chromium" });
   try {
+    await check(browser,true);
     await check(browser);
   } finally {
     await browser.close();

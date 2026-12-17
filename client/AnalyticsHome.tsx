@@ -13,22 +13,14 @@ import {
   Workflow,
 } from "lucide-react";
 import { Link } from "./workspace";
-import { chartExamples } from "../src/analytics/presets";
+import { AnalyticsNav, gallery } from "./AnalyticsNavigation";
 
 import type { Catalog } from "./Analytics";
 
 export function AnalyticsHome({ catalog }: { catalog: Catalog }) {
   const reports = catalog.reports.filter((r) => r.parquet);
   const sample = "/analytics?report=time_to_resolution";
-  const entries = [
-    {
-      title: "Workgroup decision flow",
-      path: "/analytics#dashboard=flow",
-      topic: "Dashboard",
-      help: "Are decisions keeping pace with incoming FHIR issues? Inspect a week, prepare an agenda or follow changes through implementation.",
-    },
-    ...chartExamples(catalog.snapshot).map((e) => ({ ...e, topic: "Chart" })),
-  ];
+  const entries = gallery(catalog);
   return (
     <main className="an-home">
       <header>
@@ -41,6 +33,20 @@ export function AnalyticsHome({ catalog }: { catalog: Catalog }) {
           New query
         </Link>
       </header>
+      <AnalyticsNav catalog={catalog} home/>
+      <h2>Charts and dashboards</h2>
+      <div className="ah-gallery">
+        {entries.map((e) => (
+          <Link to={e.path} key={e.path}>
+            <small>{e.topic}</small>
+            <strong>
+              {e.title}
+              <ArrowUpRight size={15} />
+            </strong>
+            <span>{e.help}</span>
+          </Link>
+        ))}
+      </div>
       <p className="ah-intro">
         Stoke uses <strong>SQL on FHIR</strong> to turn HL7’s work into tables you can query. Each source table has
         a <strong>ViewDefinition</strong> that specifies which FHIR resources become rows and which FHIRPath
@@ -53,7 +59,7 @@ export function AnalyticsHome({ catalog }: { catalog: Catalog }) {
             [
               Server,
               "FHIR R4",
-              "HAPI stores issues as Tasks and workflow actions as QuestionnaireResponses.",
+              "Stoke stores issues as Tasks and workflow actions as QuestionnaireResponses.",
               "Server capabilities",
               "/fhir/metadata",
             ],
@@ -74,7 +80,7 @@ export function AnalyticsHome({ catalog }: { catalog: Catalog }) {
             [
               SquareTerminal,
               "DuckDB-Wasm",
-              "Your browser joins issues and transitions using the report SQL.",
+              "Your browser joins issues and transitions using the query SQL.",
               "Read the SQL",
               sample + "#tab=sql",
             ],
@@ -119,11 +125,11 @@ export function AnalyticsHome({ catalog }: { catalog: Catalog }) {
         </a>
         <a href="/analytics/catalog.json">
           <Braces size={16} />
-          Data catalog
+          Catalog JSON
         </a>
         <a href="/analytics/charts.json">
           <Workflow size={16} />
-          Chart recipes
+          Chart recipes JSON
         </a>
         <time>Snapshot · {catalog.snapshot.slice(0, 16).replace("T", " ")} UTC</time>
       </nav>
@@ -132,7 +138,7 @@ export function AnalyticsHome({ catalog }: { catalog: Catalog }) {
           <div className="eyebrow">Try it yourself</div>
           <h2>How long does a decision take?</h2>
           <p>
-            Trace one measure from FHIR to a chart. The report’s SQL is also available as a{" "}
+            Trace one measure from FHIR to a chart. The SQL is also available as a{" "}
             <a href={reports.find((r) => r.name === "time_to_resolution")?.definition}>FHIR Library</a>.
           </p>
           <Link to={sample}>
@@ -156,19 +162,6 @@ export function AnalyticsHome({ catalog }: { catalog: Catalog }) {
           </li>
         </ol>
       </section>
-      <h2>Dashboards and examples</h2>
-      <div className="ah-gallery">
-        {entries.map((e) => (
-          <Link to={e.path} key={e.path}>
-            <small>{e.topic}</small>
-            <strong>
-              {e.title}
-              <ArrowUpRight size={15} />
-            </strong>
-            <span>{e.help}</span>
-          </Link>
-        ))}
-      </div>
       <footer>
         Use the <Link to="/analytics/definitions">data dictionary</Link> for column names, FHIRPath expressions,
         joins and individual Parquet downloads.{" "}

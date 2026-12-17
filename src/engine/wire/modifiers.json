@@ -1,0 +1,93 @@
+{
+  "ActivityDefinition": [
+    "doNotPerform"
+  ],
+  "AllergyIntolerance": [
+    "clinicalStatus",
+    "verificationStatus"
+  ],
+  "BodyStructure": [
+    "active"
+  ],
+  "CareTeam": [
+    "status"
+  ],
+  "CommunicationRequest": [
+    "doNotPerform"
+  ],
+  "Condition": [
+    "clinicalStatus",
+    "verificationStatus"
+  ],
+  "Contract": [
+    "status"
+  ],
+  "Device": [
+    "status"
+  ],
+  "DeviceRequest": [
+    "status"
+  ],
+  "EnrollmentRequest": [
+    "status"
+  ],
+  "EnrollmentResponse": [
+    "status"
+  ],
+  "HealthcareService": [
+    "active"
+  ],
+  "Immunization": [
+    "isSubpotent"
+  ],
+  "InsurancePlan": [
+    "status"
+  ],
+  "Location": [
+    "status"
+  ],
+  "MeasureReport": [
+    "improvementNotation"
+  ],
+  "Medication": [
+    "status"
+  ],
+  "MedicationKnowledge": [
+    "status"
+  ],
+  "MedicationRequest": [
+    "doNotPerform"
+  ],
+  "Organization": [
+    "active"
+  ],
+  "Patient": [
+    "active",
+    "deceased[x]",
+    "link"
+  ],
+  "Person": [
+    "active"
+  ],
+  "RelatedPerson": [
+    "active"
+  ],
+  "Schedule": [
+    "active"
+  ],
+  "ServiceRequest": [
+    "doNotPerform"
+  ],
+  "Specimen": [
+    "status"
+  ],
+  "Substance": [
+    "status"
+  ],
+  "SupplyDelivery": [
+    "status"
+  ],
+  "SupplyRequest": [
+    "status"
+  ]
+}

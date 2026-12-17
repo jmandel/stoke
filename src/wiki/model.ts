@@ -1,3 +1,4 @@
+import {applyData,dataOn,type StructuredData} from "./structured";
 // Wiki pages on plain FHIR R4 (docs/realtime-design.md, section 6). Pure: shared by the browser,
 // the proxy (server.ts) and the scripts.
 //
@@ -11,7 +12,7 @@
 //   Tree        extension parent-page -> Composition (the parent page), page-order (a decimal).
 //   Draft       a separate Composition with status preliminary, id <page id>-draft, extension
 //               draft-of -> the page; its author[] are the draft's contributors. Publishing copies it
-//               into the page as a new version and deletes it (POST Composition/<id>/$publish).
+//               into the page as a new version and retains the draft (POST Composition/<id>/$publish).
 //
 // Markdown <-> sections (the editor edits the whole page as one Markdown text):
 //   - text before the first `## ` heading is the intro section (code summary, no title);
@@ -31,6 +32,8 @@ import { narrativeOf, paragraphs, stripHints, type Block } from "../narrative";
 
 export const CS_WIKI = `${NS}/CodeSystem/wiki`;
 export const EXT_PAGE = {
+  formHistory: `${NS}/StructureDefinition/imported-form-history`,
+  formSave: `${NS}/StructureDefinition/imported-form-save`,
   archiveRoot: `${NS}/StructureDefinition/archive-root`,
   /** On minutes only, the time zone of the local day in Composition.event.period. */
   meetingZone: `${NS}/StructureDefinition/meeting-time-zone`,
@@ -247,6 +250,7 @@ export function compositionToPage(c: any): Page {
 }
 
 export interface NewPage {
+  structured?: StructuredData | null;
   id?: string; title: string; space: string; type?: PageType; home?: boolean; sections: Section[];
   parent?: string; order?: number; fromTemplate?: string; meeting?: Meeting; author?: string; date?: string;
 }
@@ -259,6 +263,7 @@ export function pageComposition(p: NewPage): any {
     ...(p.fromTemplate ? [{ url: EXT_PAGE.fromTemplate, valueUri: p.fromTemplate }] : []),
   ];
   const date = p.date ?? new Date().toISOString();
+  const section = fhirSections(p.sections);
   return withNarrative({
     resourceType: "Composition", ...(p.id ? { id: p.id } : {}),
     ...(extension.length ? { extension } : {}),
@@ -271,12 +276,12 @@ export function pageComposition(p: NewPage): any {
     author: [{ reference: `Practitioner/${p.author ?? "unknown"}` }],
     title: p.title,
     ...(p.author ? { attester: [{ mode: "official", time: date, party: { reference: `Practitioner/${p.author}` } }] } : {}),
-    section: fhirSections(p.sections),
+    ...(section.length ? { section } : {}),
   });
 }
 
 /** What a draft holds that publishing copies into the page: title, sections, place in the tree. */
-export interface PageContent { title: string; sections: Section[]; parent?: string; order?: number }
+export interface PageContent { structured?: StructuredData | null; title: string; sections: Section[]; parent?: string; order?: number }
 const TREE_EXTS = [EXT_PAGE.parent, EXT_PAGE.order];
 /** Preserve non-editor fields (anchors, imported extensions, codings) on
  * sections when rebuilding the Markdown projection. Reuse whole subtrees for
@@ -325,9 +330,11 @@ function setContent(c: any, x: PageContent, original = c.section) {
     ...(x.order != null ? [{ url: EXT_PAGE.order, valueDecimal: x.order }] : []),
   ];
   const { extension: _e, section: _s, ...rest } = c;
-  return withNarrative({ ...rest, ...(extension.length ? { extension } : {}), title: x.title, section: preserveSections(original || [], fhirSections(x.sections)) });
+  const section = preserveSections(original || [], fhirSections(x.sections));
+  const out = withNarrative({ ...rest, ...(extension.length ? { extension } : {}), title: x.title, ...(section.length ? { section } : {}) });
+  return x.structured === undefined ? out : applyData(out,x.structured);
 }
-export const contentOf = (p: Page): PageContent => ({ title: p.title, sections: p.sections, parent: p.parent, order: p.order });
+export const contentOf = (p: Page): PageContent => ({ structured:dataOn(p.raw)??null, title: p.title, sections: p.sections, parent: p.parent, order: p.order });
 
 /** A draft of `page` holding `content` (a new draft, or `current` with new content). */
 export function draftComposition(page: any, content: PageContent, current?: any): any {

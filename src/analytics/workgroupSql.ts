@@ -1,3 +1,4 @@
+import { owners, ownerTables } from "./responsibility";
 import { schema } from "./presets";
 // All dashboard inputs are raw snapshot views. No dependence on SQL-run,
 // saved reports, local time or a secondary analytics API.
@@ -7,29 +8,30 @@ export const dashboards = {
   delivery: "Changes to apply",
 } as const;
 export type Dashboard = keyof typeof dashboards;
-export const tables = ["issues", "issue_fields", "transitions", "comments", "spaces", "trackers"];
+export const tables = (community = true) => [...ownerTables(community), "transitions", "comments", "trackers"];
 export const literal = (s: string) => "'" + s.replaceAll("'", "''") + "'";
 const open = "('submitted','triaged','waiting-for-input')";
 export const allGroups = "All work groups";
 export const defaultGroup = "FHIR Infrastructure";
-export const baseSQL = `WITH fields AS (
+export const baseSQL = (community = true) => `WITH fields AS (
  SELECT issue_id,
-   max(field_value) FILTER (WHERE field_key='workgroup') AS wg,
    string_agg(field_value, ', ') FILTER (WHERE field_key='specification') AS spec,
    string_agg(field_value, ', ') FILTER (WHERE field_key='scheduling') AS scheduling,
    string_agg(field_value, ', ') FILTER (WHERE field_key='appliedforversion') AS target_version,
    max(field_value) FILTER (WHERE field_key='changeimpact') AS impact
  FROM (SELECT issue_id, field_key, field_value FROM issue_fields
- WHERE field_key IN ('workgroup','specification','scheduling','appliedforversion','changeimpact')
+ WHERE field_key IN ('specification','scheduling','appliedforversion','changeimpact')
  ORDER BY field_value) GROUP BY issue_id
 )
 SELECT i.id, i.issue_key, i.title, i.state, i.issue_type, i.created, i.assignee,
        i.resolution, i.in_person_requested, i.disposition_text_present, i.vote_date,
-       coalesce(f.wg, CASE WHEN s.space_key <> 'JIRA' THEN s.title END,'No work group') AS wg,
+       coalesce(o.team,'No work group') AS wg,
        coalesce(f.spec,'No specification') AS spec, f.scheduling, f.target_version, f.impact
 FROM issues i JOIN trackers t ON i.tracker='Basic/'||t.id
 LEFT JOIN fields f ON f.issue_id=i.id
-LEFT JOIN spaces s ON i.workgroup='Group/'||s.id
+JOIN (
+${owners(community)}
+) o ON o.issue_id=i.id
 WHERE t.tracker_key='FHIR'`;
 
 export function reportSQL(kind: Dashboard, snapshot: string, group: string, spec: string) {
@@ -91,8 +93,8 @@ FROM active i LEFT JOIN clocks k ON k.id=i.id LEFT JOIN discussion d ON i.id=d.i
 ORDER BY days DESC NULLS LAST,i.issue_key`
   );
 }
-export const standalone = (sql: string) =>
-  "WITH feedback AS (\n" + baseSQL + "\n)\n" + sql.replace(/^WITH /, ", ");
+export const standalone = (sql: string, community = true) =>
+  "WITH feedback AS (\n" + baseSQL(community) + "\n)\n" + sql.replace(/^WITH /, ", ");
 
 export const kinds = {
   agenda: ["Submitted", "Triaged", "Proposed", "Waiting for input"],

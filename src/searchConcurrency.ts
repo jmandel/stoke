@@ -28,6 +28,12 @@ export function queuedSearch(path: string) {
 // The 2-vCPU mixed attendance runs in docs/load-host.md favored one search per core.
 // Drop disconnected waiters and bound how long a search may wait to start.
 export function searchConcurrency(limit = availableParallelism(), waitMs = 4000, now = () => performance.now()) {
+  const schedule = searchQueue(limit, waitMs, now);
+  return <T>(path: string, search: () => Promise<T>, signal?: AbortSignal) =>
+    schedule(searchClass(path), search, signal);
+}
+
+export function searchQueue(limit: number, waitMs = 4000, now = () => performance.now()) {
   type Waiter = { resume: () => void; at: number };
   const ordinary = new Set<Waiter>();
   const suggestions = new Set<Waiter>();
@@ -48,11 +54,10 @@ export function searchConcurrency(limit = availableParallelism(), waitMs = 4000,
     else active--;
   }
   let active = 0;
-  return async function run<T>(path: string, search: () => Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
-    const kind = searchClass(path);
+  return async function run<T>(kind: "suggestion" | "ordinary" | false, search: () => Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
+    if (signal?.aborted) return;
     if (!kind) return search();
     const waiting = kind === "suggestion" ? suggestions : ordinary;
-    if (signal?.aborted) return;
     if (active < limit) active++;
     else {
       const admitted = await new Promise<boolean>((resolve) => {

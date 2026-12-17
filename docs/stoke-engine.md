@@ -107,6 +107,8 @@ Keep large bodies out of the hot scan. The current issue projection contains the
 
 ### Compile one visible set
 
+See [search capabilities and gaps](engine-search.md) for the current implementation and proposed extensions.
+
 Parse GET and POST search into typed terms before SQL generation. Validate modifiers, types and limits. Combine ordinary conjunctions and alternatives, same-child tests, reverse references and branch unions in one relational plan. Preserve FHIR semantics for missing values, negation, date precision and token systems. Apply each criterion at its declared level.
 
 ```text

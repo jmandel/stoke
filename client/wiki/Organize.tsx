@@ -13,7 +13,7 @@ import { EXT } from "../../src/model";
 import { branchIds, placements } from "../../src/wiki/placement";
 
 export function Organize({ page, onClose }: { page: Page; onClose: () => void }) {
-  const spaces = useWorkspace((s) => s.spaces);
+  const spaces = useWorkspace((s) => s.spaces).filter(s=>!s.restricted);
   const [version] = useState(page.versionId);
   const stale = page.versionId !== version;
   const [archive, archiving] = useState(false);
@@ -117,7 +117,7 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
     locate(page.parent || "");
   }
   async function submit() {
-    if (!ready || busy) return;
+    if (!ready || busy || !group) return;
     wait(true);
     fail("");
     try {
@@ -231,7 +231,7 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
             <div className="organize-preview">
               <strong>Access</strong>
               <p>
-                Both demo spaces are readable by everyone. Neither inherits parent restrictions. Space-scoped agents
+                Both spaces are readable by everyone. Space-scoped agents
                 will need access to {group?.key} to edit these pages after the move.
               </p>
               {plan.length > 1 && <p>Also updates positions on {plan.length - 1} destination siblings.</p>}
@@ -370,7 +370,7 @@ export function Organize({ page, onClose }: { page: Page; onClose: () => void })
                     : "Page links and access stay the same. Children follow their parent. Unpublished text stays in the shared draft."}
               </p>
               {copy && target !== page.space && (
-                <p>The destination space governs edits to this copy. All demo spaces are readable.</p>
+                <p>Anyone can read this copy in its destination space.</p>
               )}
               {plan.length > 1 && <p>Also sets positions on {plan.length - 1} siblings to keep them in order.</p>}
               {issues.length > 0 && (

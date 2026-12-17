@@ -1,3 +1,4 @@
+import { content } from "../src/port/contentPolicy";
 // Only aggregate activity leaves this process. See docs/wgm-traffic.md for the calendar and limitations.
 import { Database } from "bun:sqlite";
 import { jiraSelection } from "../src/port/jiraExport";
@@ -97,8 +98,9 @@ for (const [key, i] of source.byKey) {
 }
 const wiki = new Database(root + "/community.db", { readonly: true });
 wiki.exec("pragma temp_store=memory");
+const excluded = JSON.stringify(content.confluence.excludedSpaces);
 const permitted =
-  " FROM pages p join spaces s using(space_key) WHERE p.is_deleted=0 and p.status='current' and p.space_key!='HL7BM' and s.excluded_reason is null and not exists(select 1 from excluded_pages e where e.id=p.id)";
+  " FROM pages p join spaces s using(space_key) WHERE p.is_deleted=0 and p.status='current' and p.space_key collate nocase not in (select value from json_each(?1)) and s.excluded_reason is null and not exists(select 1 from excluded_pages e where e.id=p.id)";
 type Activity = {
   id: string;
   space_key: string;
@@ -124,10 +126,10 @@ function record(row: Activity, kind: "pagesCreated" | "lastEdits" | "pageComment
 const spaces = new Set<string>();
 let pages = 0;
 for (const row of wiki
-  .query<Activity, []>(
+  .query<Activity, [string]>(
     "SELECT p.id,p.space_key,p.created_at,p.creator_key,p.version_when,p.version_by_key,p.version_number" + permitted,
   )
-  .iterate()) {
+  .iterate(excluded)) {
   pages++;
   spaces.add(row.space_key);
   record(row, "pagesCreated");
@@ -136,16 +138,16 @@ for (const row of wiki
 for (const table of ["comments", "attachments"]) {
   const field = table === "comments" ? "author_key" : "creator_key";
   for (const row of wiki
-    .query<Activity, []>(
+    .query<Activity, [string]>(
       "SELECT c.page_id as id,c.space_key,c.created_at,c." +
         field +
         " as creator_key FROM " +
         table +
-        " c WHERE c.space_key!='HL7BM' and c.page_id IN (SELECT p.id" +
+        " c WHERE c.space_key collate nocase not in (select value from json_each(?1)) and c.page_id IN (SELECT p.id" +
         permitted +
         ")",
     )
-    .iterate())
+    .iterate(excluded))
     record(row, table === "comments" ? "pageComments" : "attachments");
 }
 wiki.close();

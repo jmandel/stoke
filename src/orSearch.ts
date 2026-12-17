@@ -3,7 +3,7 @@
 // only its own full Tasks from HAPI. The proxy can cache ordered IDs using the
 // same write invalidation as the individual FHIR searches.
 import {hasChild,matchingParents} from "./childSearch";
-import { fullTextPages, scanPages } from "./scan";
+import { fullTextPages, isSearchMatch, scanPages } from "./scan";
 export const MAX_WINDOW = 1000;
 export const EXACT_TOTAL = 5000;
 export const CHUNK = 100;
@@ -66,7 +66,7 @@ export function sortPlan(sort: string) {
   return { cmp, elements: [...new Set(["id", ...parts.map((p) => p.k.el).filter(Boolean)])].join(",") };
 }
 
-const entries = (b: any) => (b?.entry || []).map((e: any) => e.resource).filter(Boolean);
+const entries = (b: any) => (b?.entry || []).filter(isSearchMatch).map((e: any) => e.resource).filter(Boolean);
 const nextOf = (b: any) => b?.link?.find((l: any) => l.relation === "next")?.url?.replace(/^.*?\/fhir\/?/, "");
 
 const fullText = (branch:string) => new URLSearchParams(branch.split("?")[1]).has("_text");

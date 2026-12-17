@@ -28,7 +28,7 @@ The scheduling operation generates a finite set of dates in one FHIR transaction
 
 ## FHIR R4 mapping guide
 
-HAPI is authoritative. Store durable records in the standard resources below. Materialized indexes are rebuildable. Server-side operations supply computed views and permission checks. [R4 Appointment](https://hl7.org/fhir/R4/appointment.html) supplies dated events. Use the [R5 recurrence convention](https://hl7.org/fhir/R5/appointment-definitions.html#Appointment.recurrenceTemplate) via [HL7 cross-version extensions](https://hl7.org/fhir/uv/xver-r5.r4/0.1.0/StructureDefinition-ext-R5-Appointment.recurrenceTemplate.html). Preserve original IDs even if a host changes.
+The configured FHIR store holds the authoritative records. The native engine stores them in PostgreSQL. Upstream deployments use HAPI. Materialized indexes are rebuildable. Server-side operations supply computed views and permission checks. [R4 Appointment](https://hl7.org/fhir/R4/appointment.html) supplies dated events. Use the [R5 recurrence convention](https://hl7.org/fhir/R5/appointment-definitions.html#Appointment.recurrenceTemplate) via [HL7 cross-version extensions](https://hl7.org/fhir/uv/xver-r5.r4/0.1.0/StructureDefinition-ext-R5-Appointment.recurrenceTemplate.html). Preserve original IDs even if a host changes.
 
 | Concept | R4 representation | Rules |
 |---|---|---|
@@ -50,6 +50,12 @@ HAPI is authoritative. Store durable records in the standard resources below. Ma
 
 The simulation permits choosing any account. Keep all real private data outside the demo. Protect personal selections and restricted demo fields from generic reads using authenticated encryption under the service secret. An identity picker still permits impersonation. Real private feeds require real authentication. Serve public events only via calendar feeds. For iCalendar use a stable UID per occurrence, UTC start/end, DTSTAMP, SEQUENCE, STATUS and the Stoke link. Escape text, honor UTF-8 line folding and CRLF. Omit join secrets and private subscriber details.
 
+## Native agenda reads
+
+For `GET /api/calendar`, the [native reader](../src/engine/current.ts) checks the public account and reads the caller's current public membership Groups, the eligible personal preference record, appointments and referenced templates in one PostgreSQL repeatable-read transaction. A membership change committed during a read takes effect on the next read. Browser account selection never supplies the grant itself. An inactive account is rejected for normal requests. The separately authenticated import path retains historical attribution.
+
+The [calendar service](../src/calendar/service.ts) still applies workgroup terms, role dates, delegated scope, audience and recurrence rules. A space-scoped agent cannot read personal preferences. Anonymous readers skip sealed candidates on the indexed path. The directory of hosts and WGM dates is loaded separately and reused by the worker. Writes, calendar feeds and the upstream FHIR adapter keep their existing paths.
+
 ## UI and agent operations
 
 See [request and response types](../src/calendar/types.ts) and the running server’s [agent guide](http://127.0.0.1:8798/llms.txt). Requests use JSON. Errors return OperationOutcome. Use an account token for personal choices. Scheduling requires host authority and account or matching space scope.
@@ -64,7 +70,7 @@ See [request and response types](../src/calendar/types.ts) and the running serve
 
 Keep SESSION_SECRET stable across restarts. Losing it makes protected records unreadable. The simulation lets visitors choose an identity. Never put real private data into that environment.
 
-## Refresh from the Call Center
+## Refresh HAPI from the Call Center
 
 Stop the local proxy while refreshing HAPI. In the community repository, use the signed-in browser on the configured CDP endpoint and run the following command. Add --dry-run to check the plan without writing to HAPI.
 

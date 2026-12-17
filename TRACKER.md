@@ -138,6 +138,8 @@ Design: docs/macros-proposal.md (Phases 1 and 2, decided Dec 2026), as adjusted 
 
 # Search everything; compressed app bundle (Dec 2026)
 
+Track native search defects, interoperability gaps, performance limits and verification in the [FHIR R4 search tracker](docs/engine-r4-tracker.md).
+
 | Thread | Status |
 |---|---|
 | Whole-text narratives (`src/narrative.ts`): the proxy stamps every Task, Questionnaire and Composition it writes (pages: title + every section), the import too; `_text` finds words in descriptions, page bodies, form descriptions | done; tested on a copy of production with full text on (docs/fhir-design.md "Full-text search") |

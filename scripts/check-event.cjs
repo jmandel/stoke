@@ -35,8 +35,8 @@ async function remove(path) {
   }
   try {
     await p.goto(event);
-    await p.locator(".ct-directory summary").filter({ hasText: "26 imported" }).waitFor();
-    await p.getByText("New track page", { exact: true }).click();
+    await p.locator(".ct-navigation").getByRole("link",{name:/Tracks/}).click();
+    await p.getByText("Propose a track", { exact: true }).click();
     await p.getByPlaceholder("Give the page a name").fill(title);
     await button("Create draft").click();
     await p.waitForURL(/\/p\/[^/]+\/[a-f0-9-]{36}\/edit/);
@@ -68,12 +68,13 @@ async function remove(path) {
     }
     assert.equal(responses.size, 2);
     console.log("Two separate systems for one person");
+    await p.locator(".ct-navigation").getByRole("link",{name:"Overview"}).click();
     await p.getByRole("button", { name: /^(Add|Edit) kickoff$/ }).click();
     await p.locator(".ct-kick input[type=date]").fill("2026-05-12");
     await p.getByLabel("Time and zone").fill("11:00 UTC");
     await button("Save to draft and review").click();
     await p.waitForURL(origin + "/p/*/" + id + "/edit");
-    await button("Source").click();
+    await button("Markdown").click();
     await p.locator(".cm-content").first().click();
     await p.keyboard.press("Control+End");
     await p.keyboard.insertText("\n\nReport from " + title);
@@ -84,12 +85,13 @@ async function remove(path) {
       .first()
       .waitFor();
     await p.locator(".ct-time").filter({ hasText: "11:00 UTC" }).waitFor();
-    await p.getByRole("button", { name: /Participants · 1/ }).waitFor();
+    await p.locator(".ct-navigation").getByRole("link", { name: /Participants.*1/ }).waitFor();
     await p.setViewportSize({ width: 390, height: 844 });
     await p.goto(event);
+    await p.locator(".ct-navigation").getByRole("link",{name:/Tracks/}).click();
     await p.getByLabel("Find a track").fill(title);
     await p.locator(".ct-line").filter({ hasText: title }).click();
-    await p.getByRole("button", { name: /Participants · 1/ }).click();
+    await p.locator(".ct-navigation").getByRole("link", { name: /Participants.*1/ }).click();
     await p.getByText("1 participant · 2 systems", { exact: true }).waitFor();
     for (const system of ["A", "B"])
       await p

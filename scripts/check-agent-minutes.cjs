@@ -122,7 +122,7 @@ const get = async (url, headers = {}) => {
         redirect: "error",
       });
     };
-    await button("Source").click();
+    await button("Markdown").click();
     const editor = p.locator(".cm-content[contenteditable=true]").first();
     await editor.click();
     await p.keyboard.press("Control+End");
@@ -176,7 +176,7 @@ const get = async (url, headers = {}) => {
     await button("Create draft").click();
     await p.waitForURL(/\/p\/[^/]+\/minutes-.*\/edit$/);
     const next=f+"Composition/"+new URL(p.url()).pathname.split("/")[3];
-    await button("Source").click();
+    await button("Markdown").click();
     await p.locator(".cm-content").first().waitFor();
     const nextDraft=JSON.stringify((await get(next+"-draft",actor)).section);
     assert(nextDraft.includes(id+"?version="+version));

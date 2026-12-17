@@ -12,7 +12,9 @@ import { CS_WIKI } from "../../src/wiki/model";
 import { SYS_ISSUE_KEY, SYS_SPACE_KEY } from "../../src/model";
 import assert from "node:assert/strict";
 
-const [base, out] = process.argv.slice(2);
+const [base, out, mode] = process.argv.slice(2);
+assert(mode === undefined || mode === "--full-pages");
+const fullPages = mode === "--full-pages";
 assert(base && out?.endsWith(".ndjson.gz"));
 const path = join(base, "confluence/data.db");
 const allowed = new Set(releasePages(path).map((p) => p.id));
@@ -57,13 +59,14 @@ function* records() {
         date: new Date(p.version_when).toISOString(),
         text: narrativeOf([
           [1, title],
-          [0, clean(p.plain_text)],
+          [0, clean(p.plain_text, fullPages ? Infinity : 4096)],
         ]),
       });
     }
   } finally {
     db.close();
   }
+  if (fullPages) return;
   const jira = new Database(join(base, "jira/jira.db"), { readonly: true });
   const selection = jiraSelection();
   try {

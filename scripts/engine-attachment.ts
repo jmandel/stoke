@@ -27,7 +27,7 @@ export async function attachmentJourney(root: string, db: SQL) {
   const [stored] = await db`select body from revision where key=${
     "Binary/" + binary.id
   } and version=1`;
-  assert.ok(!stored.body.includes(bytes.toString("base64")));
+  assert.equal(JSON.parse(stored.body).data, bytes.toString("base64"));
   const document = {
     resourceType: "DocumentReference",
     status: "current",
@@ -55,6 +55,6 @@ export async function attachmentJourney(root: string, db: SQL) {
     assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
   }
   console.log(
-    "Verified attachment ownership, external storage and byte-exact versioned downloads"
+    "Verified attachment ownership, inline PostgreSQL storage and byte-exact versioned downloads"
   );
 }

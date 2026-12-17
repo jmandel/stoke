@@ -89,3 +89,34 @@ export async function projectPage(
     throw Error("Search index differs from current revisions");
   return values.length;
 }
+
+// Offline migrations can operate on an older slot. Always use the revision
+// named by that slot's head, including tombstones, and verify every term.
+export async function reprojectKinds(
+  tx: TransactionSQL,
+  slot: string,
+  kinds: readonly string[],
+  include = tx`true`
+) {
+  let heads = 0,
+    terms = 0;
+  for (const kind of kinds) {
+    let after = kind + "/";
+    for (;;) {
+      const rows = await tx`with pending as materialized (
+          select h.key,h.version from index_head h
+          where h.slot=${slot} and h.key>${after} and h.key<${kind + "0"} and ${include}
+          order by h.key limit 128
+        ) select h.key,h.version,v.scope,v.body,v.version as stored,
+          v.body is null as deleted,null::integer as projected
+        from pending h left join revision v using(key,version) order by h.key`;
+      if (!rows.length) break;
+      if (rows.some((v: { stored: number | null }) => v.stored == null))
+        throw Error("Missing index revision");
+      terms += await projectPage(tx, slot, rows, "fill");
+      heads += rows.length;
+      after = rows.at(-1)!.key;
+    }
+  }
+  return { heads, terms };
+}

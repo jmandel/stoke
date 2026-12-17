@@ -1,124 +1,34 @@
+import { requireInlineBinaries } from "../blobs/inline";
 import { Dependencies, selectScopes } from "./selection";
-import type { Projection, Selection } from "./selection";
+import type { Selection } from "./selection";
 // Offline maintenance by a trusted database owner. No caller-provided query,
 // file names, scopes, or SQL are accepted from a FHIR endpoint.
 import type { SQL, TransactionSQL } from "bun";
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { open, mkdir, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { generation } from "../metadata";
 import { requireGeneration, rebuildGeneration } from "../generations";
-import { checkBody, projectPage } from "../generations/project";
+import { projectPage } from "../generations/project";
 
-const format = "stoke-engine-v1";
-const tables = ["resource", "revision", "receipt", "outbox"] as const;
-const queueFormat = "stoke-engine-v2";
-const queueTables = ["event_consumer", "event_delivery"] as const;
-type Table = typeof tables[number] | typeof queueTables[number];
-type Detail = { sha256: string; bytes: number; rows: number };
-export type Manifest = {
-  selection?: Projection;
-  format: typeof format | typeof queueFormat;
-  generation: string;
-  files: Record<typeof tables[number], Detail> & Partial<Record<typeof queueTables[number], Detail>>;
-};
-const queries = {
-  resource: "select key,kind,scope,current_version,deleted from resource order by key",
-  revision: `select key,version,body,to_char(recorded at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as recorded from revision order by key collate "C",version`,
-  receipt: 'select operation,digest,response from receipt order by operation collate "C"',
-  outbox: 'select key,version from outbox order by key collate "C",version',
-  event_consumer: 'select id,actor,kinds from event_consumer order by id collate "C"',
-  // Pending rows include in-flight leases. A lease belongs only to the old process.
-  event_delivery:
-    'select consumer,key,version,attempts from event_delivery order by consumer collate "C",key,version',
-  heads: `select r.key,r.scope,r.current_version as version,r.deleted,v.body from resource r join revision v
- on v.key=r.key and v.version=r.current_version order by r.key`,
-};
-
-async function* batches(tx: TransactionSQL, source: keyof typeof queries) {
-  // Each prepared FETCH must always have the same result schema.
-  const cursor = "archive_" + source;
-  await tx.unsafe("declare " + cursor + " no scroll cursor for " + queries[source]);
-  for (;;) {
-    const rows: any[] = await tx.unsafe("fetch forward 64 from " + cursor);
-    if (!rows.length) break;
-    yield rows;
-  }
-  await tx.unsafe("close " + cursor);
-}
-
-// Map only the expected columns into the SQL insert helper.
-function checked(table: Table, row: any, deps?: Dependencies) {
-  const { key, kind, scope, current_version, deleted, body, recorded, version, operation, digest, response } = row;
-  const positive = (n: any) => Number.isInteger(n) && n > 0;
-  switch (table) {
-    case "event_consumer":
-      if (
-        typeof row.id === "string" &&
-        row.id &&
-        typeof row.actor === "string" &&
-        row.actor &&
-        Array.isArray(row.kinds) &&
-        row.kinds.length &&
-        row.kinds.every((k: unknown) => typeof k === "string")
-      )
-        return { id: row.id, actor: row.actor, kinds: row.kinds };
-      break;
-    case "event_delivery":
-      if (
-        typeof row.consumer === "string" &&
-        row.consumer &&
-        typeof key === "string" &&
-        positive(version) &&
-        Number.isInteger(row.attempts) &&
-        row.attempts >= 0
-      )
-        return { consumer: row.consumer, key, version, attempts: row.attempts };
-      break;
-    case "resource":
-      if (
-        typeof key === "string" &&
-        /^[A-Z][A-Za-z0-9]+\/[A-Za-z0-9.-]{1,64}$/.test(key) &&
-        kind === key.split("/")[0] &&
-        typeof scope === "string" &&
-        scope &&
-        positive(current_version) &&
-        typeof deleted === "boolean"
-      )
-        return { key, kind, scope, current_version, deleted };
-      break;
-    case "revision":
-      if (
-        typeof key === "string" &&
-        positive(version) &&
-        (body === null || typeof body === "string") &&
-        typeof recorded === "string" &&
-        /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(recorded)
-      ) {
-        const resource = checkBody(row);
-        deps?.scan(resource);
-        return { key, version, body, recorded };
-      }
-      break;
-    case "receipt":
-      if (typeof operation === "string" && typeof digest === "string" && typeof response === "string")
-        return { operation, digest, response };
-      break;
-    case "outbox":
-      if (typeof key === "string" && positive(version)) return { key, version };
-      break;
-  }
-  throw Error("Invalid archive record in " + table);
-}
+import {
+  batches, checked, format, queueFormat, queueTables, records, tables, type Manifest, type Table, type Detail,
+} from "./streams";
+export type { Manifest } from "./streams";
 
 async function checkHeads(tx: TransactionSQL) {
-  const problem = await tx`select 1 from resource r left join revision v
-   on v.key=r.key and v.version=r.current_version
-   where v.key is null or r.deleted<>(v.body is null)
-      or exists(select 1 from revision later where later.key=r.key and later.version>r.current_version)
-   limit 1`;
-  if (problem.length) throw Error("Inconsistent revision head or tombstone");
+  // A valid archive must check every key. The revision PK guarantees at
+  // most one matching head per resource, even during a deferred FK check.
+  // Project the null flag before joining (OFFSET 0 prevents flattening)
+  // so a batched hash join never spills full FHIR bodies to disk.
+  const [check] = await tx`select
+    count(*) filter (where v.version=r.current_version and r.deleted=v.tombstone)
+      = (select count(*) from resource)
+    and count(*) filter (where v.version>r.current_version)=0 as valid
+    from resource r join (
+      select key,version,body is null as tombstone from revision offset 0
+    ) v using(key)`;
+  if (!check.valid) throw Error("Inconsistent revision head or tombstone");
 }
 
 async function snapshot(tx: TransactionSQL) {
@@ -134,14 +44,14 @@ async function hasDelivery(tx: TransactionSQL) {
   return r.consumers as boolean;
 }
 
-export function backup(db: SQL, directory: string) {
-  return writeArchive(db, directory, null);
+export function backup(db: SQL, directory: string, storage: "inline" | "legacy-files" = "inline") {
+  return writeArchive(db, directory, null, storage);
 }
-export function exportScopes(db: SQL, directory: string, request: Selection) {
+export function exportScopes(db: SQL, directory: string, request: Selection, storage: "inline" | "legacy-files" = "inline") {
   if (!request) throw Error("Export scope unavailable");
-  return writeArchive(db, directory, request);
+  return writeArchive(db, directory, request, storage);
 }
-async function writeArchive(db: SQL, directory: string, request: Selection | null): Promise<Manifest> {
+async function writeArchive(db: SQL, directory: string, request: Selection | null, storage: "inline" | "legacy-files"): Promise<Manifest> {
   await mkdir(directory, { mode: 0o700 });
   const files = {} as Record<Table, Detail>;
   const selection = await db.begin(async (tx) => {
@@ -161,7 +71,7 @@ async function writeArchive(db: SQL, directory: string, request: Selection | nul
         if (!omit)
           for await (const page of batches(tx, table)) {
             const chunk = Buffer.from(
-              page.map((row) => JSON.stringify(checked(table, row, deps)) + "\n").join("")
+              page.map((row) => JSON.stringify(checked(table, row, deps, storage)) + "\n").join("")
             );
             await deps?.flush(tx);
             hash.update(chunk);
@@ -195,84 +105,130 @@ async function writeArchive(db: SQL, directory: string, request: Selection | nul
   return manifest;
 }
 
-async function restoreTable(tx: TransactionSQL, directory: string, table: Table, detail: Detail) {
-  const hash = createHash("sha256");
-  let rows = 0,
-    bytes = 0,
-    rest = "";
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  const page: any[] = [];
-  async function flush() {
-    if (!page.length) return;
-    if (table === "revision") {
-      // The body stays opaque text, including decimal spelling. Recover the
-      // authoritative owner in one join instead of a trigger lookup per row.
-      const inserted = await tx`insert into revision(key,scope,version,body,recorded)
-        select r.key,r.scope,v.version,v.body,v.recorded
-        from jsonb_to_recordset(${JSON.stringify(page)}::text::jsonb)
-          v(key text,version integer,body text,recorded timestamptz)
-        join resource r on r.key=v.key collate "C" returning key`;
-      if (inserted.length !== page.length) throw Error("Missing revision owner");
-    } else if (table === "event_consumer") {
-      await tx`insert into event_consumer(id,actor,kinds)
-        select id,actor,kinds from jsonb_to_recordset(${JSON.stringify(
-          page
-        )}::text::jsonb) t(id text,actor text,kinds jsonb)`;
-    } else await tx`insert into ${tx(table)} ${tx(page)}`;
-    page.length = 0;
+export type RestoreProgress = (stage: string, rows: number) => void;
+
+// A listing is initially empty. Its deferred refresh can cache a sequential
+// DELETE for each incoming key and rescan every preceding row until commit.
+// Each listing starts filling at a different point in key order. Give the
+// planner statistics once that table has a representative first batch.
+// Use only fixed engine table names, including on older installations.
+const restoreTables = [
+  "resource", "revision", "index_head", "indexed_term",
+  "appointment_listing", "communication_link", "text_listing", "composition_listing",
+  "composition_header", "task_listing", "reference_edge",
+];
+async function analyzeNewTables(tx: TransactionSQL, pending: Set<string>) {
+  if (!pending.size) return;
+  const populated = await tx`select relname from pg_catalog.pg_stat_xact_user_tables
+    where schemaname='public' and n_tup_ins >= 512`;
+  for (const { relname } of populated) {
+    if (pending.delete(relname)) await tx`analyze public.${tx(relname)}`;
   }
-  for await (const chunk of createReadStream(join(directory, table + ".ndjson"))) {
-    hash.update(chunk);
-    bytes += chunk.length;
-    const lines = (rest + decoder.decode(chunk, { stream: true })).split("\n");
-    rest = lines.pop()!;
-    for (const line of lines) {
-      page.push(checked(table, JSON.parse(line)));
-      rows++;
-      if (page.length === 64) await flush();
-    }
-  }
-  rest += decoder.decode();
-  if (rest || hash.digest("hex") !== detail.sha256 || rows !== detail.rows || bytes !== detail.bytes)
-    throw Error("Archive checksum or count mismatch in " + table);
-  await flush();
 }
 
-async function project(tx: TransactionSQL, write: boolean) {
-  let heads = 0,
-    terms = 0;
+// Both portable formats write ASCII resource keys and revision keys in C
+// order. Join each resource page to its entire history without accumulating
+// a prolific resource's earlier revisions. Keep only the current bodies for
+// extraction. Flush deferred foreign keys and listing triggers AFTER terms
+// are complete for the range. No commit occurs before all checks succeed.
+async function restoreHeads(tx: TransactionSQL, directory: string, manifest: Manifest, progress?: RestoreProgress) {
+  const [{ active }] = await tx`select active from index_state`;
+  const history = records(directory, "revision", manifest.files.revision);
+  const pending = new Set(restoreTables);
+  let heads = 0, last = "", flushed = 0;
+  try {
+    let revisions = (await history.next()).value || [];
+    for await (const resources of records(directory, "resource", manifest.files.resource)) {
+      for (const row of resources) {
+        if (row.key <= last) throw Error("Expected resource archive in C key order");
+        last = row.key;
+      }
+      await tx`insert into resource ${tx(resources)}`;
+      const current = new Map(resources.map(r => [r.key, {
+        key: r.key, scope: r.scope, version: r.current_version, deleted: r.deleted, projected: null,
+        body: null as string | null,
+      }]));
+      while (revisions.length && revisions[0].key <= last) {
+        const end = revisions.findIndex(r => r.key > last);
+        const page = revisions.splice(0, end < 0 ? revisions.length : end);
+        for (const row of page) {
+          const owner = current.get(row.key);
+          if (!owner) throw Error("Missing revision owner or unordered revision archive");
+          row.scope = owner.scope;
+          if (row.version === owner.version) owner.body = row.body;
+        }
+        // Preserve the original FHIR JSON text and microsecond timestamps.
+        await tx`insert into revision(key,scope,version,body,recorded)
+          select key,scope,version,body,recorded
+          from jsonb_to_recordset(${JSON.stringify(page)}::text::jsonb)
+            v(key text,scope text,version integer,body text,recorded timestamptz)`;
+        if (!revisions.length) revisions = (await history.next()).value || [];
+      }
+      await projectPage(tx, active, [...current.values()], "restore");
+      heads += resources.length;
+      if (heads - flushed >= 1024) {
+        await tx.unsafe("set constraints all immediate; set constraints all deferred").simple();
+        await analyzeNewTables(tx, pending);
+        flushed = heads;
+        progress?.("import", heads);
+      }
+    }
+    if (revisions.length) throw Error("Missing revision owner");
+    await tx`set constraints all immediate`;
+    if (heads !== flushed) progress?.("import", heads);
+  } finally {
+    await history.return(undefined);
+  }
+}
+
+async function project(tx: TransactionSQL, progress?: RestoreProgress, stage = "verify") {
+  let heads = 0, terms = 0;
   const [{ active }] = await tx`select active from index_state`;
   for await (const page of batches(tx, "heads")) {
     heads += page.length;
-    terms += await projectPage(tx, active, page, write ? "restore" : "verify");
+    terms += await projectPage(tx, active, page, "verify");
+    if (heads % 1024 === 0) progress?.(stage, heads);
   }
+  if (heads % 1024) progress?.(stage, heads);
   return { generation, heads, terms };
 }
 
-export async function verifyIndex(db: SQL) {
+export async function verifyIndex(db: SQL, progress?: RestoreProgress) {
   return db.begin(async (tx) => {
     await snapshot(tx);
     await requireGeneration(tx);
     await checkHeads(tx);
-    return project(tx, false);
+    return project(tx, progress, "readback");
   });
 }
 
-async function rebuild(tx: TransactionSQL) {
-  await checkHeads(tx);
-  await tx`delete from term`;
-  await project(tx, true);
-  await tx`analyze index_head, indexed_term`;
-  return project(tx, false);
-}
-
 export const reindex = rebuildGeneration;
+
+// A full generation upgrade loads in resource-key order. Inserting the
+// folded value digest in that order causes random B-tree leaf reads. Keep
+// every constraint and the indexes used by listing triggers during import.
+// Only the stock secondary index on a fresh, exclusively locked destination
+// is eligible. Leave operator-maintained definitions and metadata alone.
+async function stockExactIndex(tx: TransactionSQL) {
+  const [row] = await tx`select pg_catalog.pg_get_indexdef(i.indexrelid) as definition
+    from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid=i.indexrelid
+    where i.indrelid='public.indexed_term'::regclass
+      and i.indexrelid=pg_catalog.to_regclass('public.exact_term')
+      and i.indisvalid and i.indisready and not i.indisunique
+      and not i.indisclustered and not i.indisreplident
+      and c.reltablespace=0 and c.reloptions is null
+      and pg_catalog.obj_description(c.oid,'pg_class') is null`;
+  return row?.definition ===
+    "CREATE INDEX exact_term ON public.indexed_term USING btree (code, folded_digest, key)";
+}
 
 export async function restore(
   db: SQL,
   directory: string,
   expectedManifest?: string,
-  prepareFiles?: (tx: TransactionSQL) => Promise<void>
+  prepareFiles?: (tx: TransactionSQL) => Promise<void>,
+  progress?: RestoreProgress,
+  indexing: "incremental" | "bulk-exact" = "incremental"
 ) {
   const data = await readFile(join(directory, "manifest.json"));
   if (expectedManifest && createHash("sha256").update(data).digest("hex") !== expectedManifest)
@@ -299,14 +255,35 @@ export async function restore(
     const existing = await tx`select 1 where exists(select from resource) or exists(select from revision)
         or exists(select from term) or exists(select from receipt) or exists(select from outbox)`;
     if (existing.length) throw Error("Restore requires an empty initialized database");
+    const bulk = indexing === "bulk-exact" && await stockExactIndex(tx);
+    if (bulk) await tx`drop index public.exact_term`;
+    await restoreHeads(tx, directory, manifest, progress);
+    if (!prepareFiles) await requireInlineBinaries(tx);
+    // restoreHeads has drained the deferred triggers. DDL, data and the
+    // independent projection check all roll back on any later failure.
+    if (bulk) {
+      await tx`create index exact_term on public.indexed_term (code,folded_digest,key)`;
+      if (!await stockExactIndex(tx)) throw Error("Exact term index differs after bulk build");
+    }
+    await tx`analyze resource, revision, index_head, indexed_term`;
     // Insert outbox first, before restoring registrations. Fanout must never
     // regenerate already acknowledged or suppressed notifications.
     for (const table of selected) {
-      await restoreTable(tx, directory, table, manifest.files[table]!);
-      if (table === "resource") await tx`analyze resource`;
-      if (table === "revision") await tx`analyze revision`;
+      if (table === "resource" || table === "revision") continue;
+      let rows = 0;
+      for await (const page of records(directory, table, manifest.files[table]!)) {
+        if (table === "event_consumer") {
+          await tx`insert into event_consumer(id,actor,kinds)
+            select id,actor,kinds from jsonb_to_recordset(${JSON.stringify(page)}::text::jsonb)
+              t(id text,actor text,kinds jsonb)`;
+        } else await tx`insert into ${tx(table)} ${tx(page)}`;
+        rows += page.length;
+        if (rows % 1024 === 0) progress?.(table, rows);
+      }
+      if (rows % 1024) progress?.(table, rows);
     }
-    const index = await rebuild(tx);
+    await checkHeads(tx);
+    const index = await project(tx, progress);
     return { manifest, index };
   });
 }

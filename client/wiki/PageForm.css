@@ -1,0 +1,122 @@
+.page-form {
+  container: formblock / inline-size;
+  font: 400 15px/1.5 var(--sans);
+  margin: 1.2em 0;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: var(--paper);
+  color: var(--ink);
+}
+.page-form > div,
+.page-form > details {
+  padding: 14px 18px;
+}
+.page-form-message,
+.page-form-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: var(--wash);
+}
+.page-form-message {
+  padding: 14px 18px;
+}
+.page-form-title {
+  border-bottom: 1px solid var(--line);
+}
+.page-form-title strong {
+  flex: 1 1 160px;
+}
+.page-form-title svg,
+.page-form-title a {
+  color: var(--accent);
+}
+.page-form-title a,
+.page-form-title span,
+.page-form-record time {
+  font-size: 13px;
+}
+.page-form dl {
+  margin: 0;
+}
+.page-form dl > div {
+  display: grid;
+  grid-template-columns: minmax(110px, 32%) 1fr;
+  gap: 14px;
+}
+.page-form dl > div + div {
+  margin-top: 12px;
+}
+.page-form dt,
+.page-form time,
+.page-form-title span {
+  color: var(--muted);
+}
+.page-form dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.page-form summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 550;
+}
+.page-form-record + .page-form-record,
+.page-form-record + details {
+  border-top: 1px solid var(--line);
+}
+.page-form details > div {
+  padding: 14px 0;
+}
+.page-form > .page-form-scroll {
+  overflow: auto;
+  max-height: 55vh;
+  padding: 0;
+}
+.page-form table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 14px;
+}
+.page-form th,
+.page-form td {
+  text-align: left;
+  padding: 10px 16px;
+  vertical-align: top;
+  min-width: 135px;
+  border-bottom: 1px solid var(--line);
+  white-space: pre-wrap;
+}
+.page-form th {
+  position: sticky;
+  top: 0;
+  background: var(--paper);
+}
+@container formblock (max-width:490px) {
+  .page-form dl > div {
+    display: block;
+  }
+  .page-form dt {
+    font-size: 13px;
+  }
+}
+.page-form { scroll-margin-top: 8rem; }
+.page-form > .page-form-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px 12px;
+  font-size: 13px;
+  color: var(--muted);
+  padding-block: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.page-form-meta > span { font-weight: 600; text-transform: capitalize; }
+.page-form-meta > small { flex-basis: 100%; font: inherit; }
+.page-form caption { padding: 10px 16px; text-align: left; font-weight: 600; }

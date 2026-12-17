@@ -1,0 +1,4338 @@
+{
+  "Account": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "type",
+    "name",
+    "subject",
+    "servicePeriod",
+    "coverage",
+    "owner",
+    "description"
+  ],
+  "Account.coverage": [
+    "modifierExtension",
+    "coverage",
+    "priority"
+  ],
+  "Account.guarantor": [
+    "modifierExtension"
+  ],
+  "ActivityDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "description",
+    "useContext",
+    "jurisdiction",
+    "effectivePeriod",
+    "kind",
+    "code",
+    "doNotPerform"
+  ],
+  "ActivityDefinition.participant": [
+    "modifierExtension"
+  ],
+  "ActivityDefinition.dynamicValue": [
+    "modifierExtension"
+  ],
+  "AdverseEvent": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "actuality",
+    "category",
+    "event",
+    "subject",
+    "encounter",
+    "date",
+    "detected",
+    "recordedDate",
+    "resultingCondition",
+    "location",
+    "seriousness",
+    "severity",
+    "outcome",
+    "recorder",
+    "contributor",
+    "suspectEntity",
+    "subjectMedicalHistory",
+    "referenceDocument",
+    "study"
+  ],
+  "AdverseEvent.suspectEntity": [
+    "modifierExtension",
+    "instance",
+    "causality"
+  ],
+  "AdverseEvent.suspectEntity.causality": [
+    "modifierExtension",
+    "assessment",
+    "productRelatedness",
+    "author",
+    "method"
+  ],
+  "AllergyIntolerance": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "clinicalStatus",
+    "verificationStatus",
+    "type",
+    "category",
+    "criticality",
+    "code",
+    "patient",
+    "asserter"
+  ],
+  "AllergyIntolerance.reaction": [
+    "modifierExtension"
+  ],
+  "Appointment": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "cancelationReason",
+    "serviceCategory",
+    "serviceType",
+    "specialty",
+    "appointmentType",
+    "reasonCode",
+    "start",
+    "end"
+  ],
+  "Appointment.participant": [
+    "modifierExtension",
+    "type",
+    "actor",
+    "required",
+    "status"
+  ],
+  "AppointmentResponse": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "appointment",
+    "participantType",
+    "actor",
+    "participantStatus"
+  ],
+  "AuditEvent": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "type",
+    "subtype",
+    "action",
+    "recorded",
+    "outcome",
+    "outcomeDesc",
+    "purposeOfEvent"
+  ],
+  "AuditEvent.agent": [
+    "modifierExtension",
+    "who",
+    "requestor"
+  ],
+  "AuditEvent.agent.network": [
+    "modifierExtension"
+  ],
+  "AuditEvent.source": [
+    "modifierExtension",
+    "observer"
+  ],
+  "AuditEvent.entity": [
+    "modifierExtension",
+    "what",
+    "name",
+    "query"
+  ],
+  "AuditEvent.entity.detail": [
+    "modifierExtension"
+  ],
+  "Basic": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "code",
+    "subject",
+    "created",
+    "author"
+  ],
+  "Binary": [
+    "id",
+    "meta",
+    "implicitRules",
+    "contentType",
+    "securityContext"
+  ],
+  "BiologicallyDerivedProduct": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier"
+  ],
+  "BiologicallyDerivedProduct.collection": [
+    "modifierExtension"
+  ],
+  "BiologicallyDerivedProduct.processing": [
+    "modifierExtension"
+  ],
+  "BiologicallyDerivedProduct.manipulation": [
+    "modifierExtension"
+  ],
+  "BiologicallyDerivedProduct.storage": [
+    "modifierExtension"
+  ],
+  "BodyStructure": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "active",
+    "morphology",
+    "location",
+    "description",
+    "patient"
+  ],
+  "Bundle": [
+    "id",
+    "meta",
+    "implicitRules",
+    "identifier",
+    "type",
+    "timestamp",
+    "total",
+    "link",
+    "entry",
+    "signature"
+  ],
+  "Bundle.link": [
+    "modifierExtension",
+    "relation",
+    "url"
+  ],
+  "Bundle.entry": [
+    "modifierExtension",
+    "link",
+    "fullUrl",
+    "resource",
+    "search",
+    "request",
+    "response"
+  ],
+  "Bundle.entry.search": [
+    "modifierExtension",
+    "mode",
+    "score"
+  ],
+  "Bundle.entry.request": [
+    "modifierExtension",
+    "method",
+    "url",
+    "ifNoneMatch",
+    "ifModifiedSince",
+    "ifMatch",
+    "ifNoneExist"
+  ],
+  "Bundle.entry.response": [
+    "modifierExtension",
+    "status",
+    "location",
+    "etag",
+    "lastModified",
+    "outcome"
+  ],
+  "CapabilityStatement": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction",
+    "kind",
+    "instantiates",
+    "imports",
+    "software",
+    "implementation",
+    "fhirVersion",
+    "format",
+    "patchFormat",
+    "implementationGuide",
+    "rest",
+    "messaging",
+    "document"
+  ],
+  "CapabilityStatement.software": [
+    "modifierExtension",
+    "name",
+    "version",
+    "releaseDate"
+  ],
+  "CapabilityStatement.implementation": [
+    "modifierExtension",
+    "description",
+    "url",
+    "custodian"
+  ],
+  "CapabilityStatement.rest": [
+    "modifierExtension",
+    "mode",
+    "security",
+    "resource",
+    "operation"
+  ],
+  "CapabilityStatement.rest.security": [
+    "modifierExtension",
+    "cors",
+    "service"
+  ],
+  "CapabilityStatement.rest.resource": [
+    "modifierExtension",
+    "type",
+    "profile",
+    "supportedProfile",
+    "operation"
+  ],
+  "CapabilityStatement.rest.resource.interaction": [
+    "modifierExtension"
+  ],
+  "CapabilityStatement.rest.resource.searchParam": [
+    "modifierExtension"
+  ],
+  "CapabilityStatement.rest.resource.operation": [
+    "modifierExtension",
+    "name",
+    "definition"
+  ],
+  "CapabilityStatement.rest.interaction": [
+    "modifierExtension"
+  ],
+  "CapabilityStatement.messaging": [
+    "modifierExtension",
+    "supportedMessage"
+  ],
+  "CapabilityStatement.messaging.endpoint": [
+    "modifierExtension"
+  ],
+  "CapabilityStatement.messaging.supportedMessage": [
+    "modifierExtension",
+    "mode",
+    "definition"
+  ],
+  "CapabilityStatement.document": [
+    "modifierExtension",
+    "mode",
+    "profile"
+  ],
+  "CarePlan": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "instantiatesCanonical",
+    "instantiatesUri",
+    "basedOn",
+    "replaces",
+    "partOf",
+    "status",
+    "intent",
+    "category",
+    "title",
+    "description",
+    "subject",
+    "encounter",
+    "period",
+    "created",
+    "author",
+    "addresses"
+  ],
+  "CarePlan.activity": [
+    "modifierExtension"
+  ],
+  "CarePlan.activity.detail": [
+    "modifierExtension",
+    "status",
+    "doNotPerform"
+  ],
+  "CareTeam": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "category",
+    "name",
+    "subject",
+    "encounter",
+    "period",
+    "managingOrganization"
+  ],
+  "CareTeam.participant": [
+    "modifierExtension",
+    "role",
+    "member",
+    "onBehalfOf"
+  ],
+  "CatalogEntry": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "orderable",
+    "referencedItem"
+  ],
+  "CatalogEntry.relatedEntry": [
+    "modifierExtension"
+  ],
+  "ChargeItem": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "code",
+    "subject",
+    "context",
+    "occurrence[x]",
+    "quantity",
+    "bodysite",
+    "enterer",
+    "enteredDate",
+    "account"
+  ],
+  "ChargeItem.performer": [
+    "modifierExtension"
+  ],
+  "ChargeItemDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "title",
+    "derivedFromUri",
+    "partOf",
+    "replaces",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "description",
+    "useContext",
+    "jurisdiction",
+    "effectivePeriod",
+    "code"
+  ],
+  "ChargeItemDefinition.applicability": [
+    "modifierExtension"
+  ],
+  "ChargeItemDefinition.propertyGroup": [
+    "modifierExtension"
+  ],
+  "ChargeItemDefinition.propertyGroup.priceComponent": [
+    "modifierExtension"
+  ],
+  "Claim": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "type",
+    "use",
+    "patient",
+    "billablePeriod",
+    "created",
+    "insurer",
+    "provider",
+    "priority",
+    "insurance"
+  ],
+  "Claim.related": [
+    "modifierExtension"
+  ],
+  "Claim.payee": [
+    "modifierExtension"
+  ],
+  "Claim.careTeam": [
+    "modifierExtension"
+  ],
+  "Claim.supportingInfo": [
+    "modifierExtension"
+  ],
+  "Claim.diagnosis": [
+    "modifierExtension"
+  ],
+  "Claim.procedure": [
+    "modifierExtension"
+  ],
+  "Claim.insurance": [
+    "modifierExtension",
+    "sequence",
+    "focal",
+    "coverage"
+  ],
+  "Claim.accident": [
+    "modifierExtension"
+  ],
+  "Claim.item": [
+    "modifierExtension"
+  ],
+  "Claim.item.detail": [
+    "modifierExtension"
+  ],
+  "Claim.item.detail.subDetail": [
+    "modifierExtension"
+  ],
+  "ClaimResponse": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "type",
+    "use",
+    "patient",
+    "created",
+    "insurer",
+    "request",
+    "outcome",
+    "total"
+  ],
+  "ClaimResponse.item": [
+    "modifierExtension"
+  ],
+  "ClaimResponse.item.adjudication": [
+    "modifierExtension"
+  ],
+  "ClaimResponse.item.detail": [
+    "modifierExtension"
+  ],
+  "ClaimResponse.item.detail.subDetail": [
+    "modifierExtension"
+  ],
+  "ClaimResponse.addItem": [
+    "modifierExtension"
+  ],
+  "ClaimResponse.addItem.detail": [
+    "modifierExtension"
+  ],
+  "ClaimResponse.addItem.detail.subDetail": [
+    "modifierExtension"
+  ],
+  "ClaimResponse.total": [
+    "modifierExtension",
+    "category",
+    "amount"
+  ],
+  "ClaimResponse.payment": [
+    "modifierExtension"
+  ],
+  "ClaimResponse.processNote": [
+    "modifierExtension"
+  ],
+  "ClaimResponse.insurance": [
+    "modifierExtension"
+  ],
+  "ClaimResponse.error": [
+    "modifierExtension"
+  ],
+  "ClinicalImpression": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "code",
+    "description",
+    "subject",
+    "encounter",
+    "effective[x]",
+    "date",
+    "assessor",
+    "problem"
+  ],
+  "ClinicalImpression.investigation": [
+    "modifierExtension"
+  ],
+  "ClinicalImpression.finding": [
+    "modifierExtension"
+  ],
+  "CodeSystem": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction",
+    "caseSensitive",
+    "valueSet",
+    "hierarchyMeaning",
+    "compositional",
+    "versionNeeded",
+    "content",
+    "supplements",
+    "count",
+    "filter",
+    "property"
+  ],
+  "CodeSystem.filter": [
+    "modifierExtension",
+    "code",
+    "description",
+    "operator",
+    "value"
+  ],
+  "CodeSystem.property": [
+    "modifierExtension",
+    "code",
+    "uri",
+    "description",
+    "type"
+  ],
+  "CodeSystem.concept": [
+    "modifierExtension"
+  ],
+  "CodeSystem.concept.designation": [
+    "modifierExtension"
+  ],
+  "CodeSystem.concept.property": [
+    "modifierExtension"
+  ],
+  "Communication": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "instantiatesCanonical",
+    "instantiatesUri",
+    "basedOn",
+    "partOf",
+    "status",
+    "statusReason",
+    "priority",
+    "subject",
+    "encounter",
+    "reasonCode",
+    "reasonReference"
+  ],
+  "Communication.payload": [
+    "modifierExtension"
+  ],
+  "CommunicationRequest": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "basedOn",
+    "replaces",
+    "groupIdentifier",
+    "status",
+    "priority",
+    "doNotPerform",
+    "encounter",
+    "occurrence[x]",
+    "authoredOn",
+    "requester",
+    "sender",
+    "reasonCode",
+    "reasonReference"
+  ],
+  "CommunicationRequest.payload": [
+    "modifierExtension"
+  ],
+  "CompartmentDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "version",
+    "name",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "code",
+    "search",
+    "resource"
+  ],
+  "CompartmentDefinition.resource": [
+    "modifierExtension",
+    "code",
+    "param"
+  ],
+  "Composition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "type",
+    "category",
+    "subject",
+    "encounter",
+    "date",
+    "author",
+    "title",
+    "confidentiality",
+    "custodian",
+    "event"
+  ],
+  "Composition.attester": [
+    "modifierExtension"
+  ],
+  "Composition.relatesTo": [
+    "modifierExtension"
+  ],
+  "Composition.event": [
+    "modifierExtension",
+    "code",
+    "period",
+    "detail"
+  ],
+  "Composition.section": [
+    "modifierExtension"
+  ],
+  "ConceptMap": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction",
+    "source[x]",
+    "target[x]"
+  ],
+  "ConceptMap.group": [
+    "modifierExtension"
+  ],
+  "ConceptMap.group.element": [
+    "modifierExtension"
+  ],
+  "ConceptMap.group.element.target": [
+    "modifierExtension",
+    "equivalence"
+  ],
+  "ConceptMap.group.element.target.dependsOn": [
+    "modifierExtension"
+  ],
+  "ConceptMap.group.unmapped": [
+    "modifierExtension"
+  ],
+  "Condition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "clinicalStatus",
+    "verificationStatus",
+    "code",
+    "bodySite",
+    "subject",
+    "encounter",
+    "onset[x]",
+    "recordedDate",
+    "recorder",
+    "asserter"
+  ],
+  "Condition.stage": [
+    "modifierExtension"
+  ],
+  "Condition.evidence": [
+    "modifierExtension",
+    "code",
+    "detail"
+  ],
+  "Consent": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "scope",
+    "category",
+    "patient",
+    "dateTime",
+    "performer",
+    "organization",
+    "source[x]",
+    "policyRule",
+    "verification",
+    "provision"
+  ],
+  "Consent.policy": [
+    "modifierExtension"
+  ],
+  "Consent.verification": [
+    "modifierExtension",
+    "verified"
+  ],
+  "Consent.provision": [
+    "modifierExtension",
+    "type",
+    "period",
+    "action",
+    "securityLabel",
+    "purpose",
+    "class",
+    "code",
+    "dataPeriod",
+    "data"
+  ],
+  "Consent.provision.actor": [
+    "modifierExtension"
+  ],
+  "Consent.provision.data": [
+    "modifierExtension",
+    "meaning",
+    "reference"
+  ],
+  "Contract": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "version",
+    "status",
+    "issued",
+    "applies",
+    "subject",
+    "name",
+    "title",
+    "type",
+    "subType"
+  ],
+  "Contract.contentDefinition": [
+    "modifierExtension"
+  ],
+  "Contract.term": [
+    "modifierExtension",
+    "identifier",
+    "issued",
+    "applies",
+    "text"
+  ],
+  "Contract.term.securityLabel": [
+    "modifierExtension"
+  ],
+  "Contract.term.offer": [
+    "modifierExtension",
+    "topic"
+  ],
+  "Contract.term.offer.party": [
+    "modifierExtension"
+  ],
+  "Contract.term.offer.answer": [
+    "modifierExtension"
+  ],
+  "Contract.term.asset": [
+    "modifierExtension"
+  ],
+  "Contract.term.asset.context": [
+    "modifierExtension"
+  ],
+  "Contract.term.asset.valuedItem": [
+    "modifierExtension"
+  ],
+  "Contract.term.action": [
+    "modifierExtension",
+    "doNotPerform"
+  ],
+  "Contract.term.action.subject": [
+    "modifierExtension"
+  ],
+  "Contract.signer": [
+    "modifierExtension"
+  ],
+  "Contract.friendly": [
+    "modifierExtension"
+  ],
+  "Contract.legal": [
+    "modifierExtension"
+  ],
+  "Contract.rule": [
+    "modifierExtension"
+  ],
+  "Coverage": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "type",
+    "policyHolder",
+    "subscriber",
+    "subscriberId",
+    "beneficiary",
+    "dependent",
+    "period",
+    "payor",
+    "order",
+    "network"
+  ],
+  "Coverage.class": [
+    "modifierExtension",
+    "type",
+    "value",
+    "name"
+  ],
+  "Coverage.costToBeneficiary": [
+    "modifierExtension",
+    "type",
+    "value[x]"
+  ],
+  "Coverage.costToBeneficiary.exception": [
+    "modifierExtension",
+    "type",
+    "period"
+  ],
+  "CoverageEligibilityRequest": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "purpose",
+    "patient",
+    "created",
+    "insurer"
+  ],
+  "CoverageEligibilityRequest.supportingInfo": [
+    "modifierExtension"
+  ],
+  "CoverageEligibilityRequest.insurance": [
+    "modifierExtension"
+  ],
+  "CoverageEligibilityRequest.item": [
+    "modifierExtension"
+  ],
+  "CoverageEligibilityRequest.item.diagnosis": [
+    "modifierExtension"
+  ],
+  "CoverageEligibilityResponse": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "purpose",
+    "patient",
+    "created",
+    "request",
+    "outcome",
+    "insurer"
+  ],
+  "CoverageEligibilityResponse.insurance": [
+    "modifierExtension",
+    "coverage"
+  ],
+  "CoverageEligibilityResponse.insurance.item": [
+    "modifierExtension"
+  ],
+  "CoverageEligibilityResponse.insurance.item.benefit": [
+    "modifierExtension"
+  ],
+  "CoverageEligibilityResponse.error": [
+    "modifierExtension"
+  ],
+  "DetectedIssue": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "code",
+    "severity",
+    "patient",
+    "identified[x]",
+    "author",
+    "implicated"
+  ],
+  "DetectedIssue.evidence": [
+    "modifierExtension"
+  ],
+  "DetectedIssue.mitigation": [
+    "modifierExtension"
+  ],
+  "Device": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "udiCarrier",
+    "status",
+    "safety"
+  ],
+  "Device.udiCarrier": [
+    "modifierExtension",
+    "deviceIdentifier",
+    "carrierAIDC",
+    "carrierHRF"
+  ],
+  "Device.deviceName": [
+    "modifierExtension"
+  ],
+  "Device.specialization": [
+    "modifierExtension"
+  ],
+  "Device.version": [
+    "modifierExtension"
+  ],
+  "Device.property": [
+    "modifierExtension"
+  ],
+  "DeviceDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "safety",
+    "parentDevice"
+  ],
+  "DeviceDefinition.udiDeviceIdentifier": [
+    "modifierExtension"
+  ],
+  "DeviceDefinition.deviceName": [
+    "modifierExtension"
+  ],
+  "DeviceDefinition.specialization": [
+    "modifierExtension"
+  ],
+  "DeviceDefinition.capability": [
+    "modifierExtension"
+  ],
+  "DeviceDefinition.property": [
+    "modifierExtension"
+  ],
+  "DeviceDefinition.material": [
+    "modifierExtension"
+  ],
+  "DeviceMetric": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "type",
+    "unit",
+    "source",
+    "parent",
+    "operationalStatus",
+    "color",
+    "category",
+    "measurementPeriod",
+    "calibration"
+  ],
+  "DeviceMetric.calibration": [
+    "modifierExtension",
+    "type",
+    "state",
+    "time"
+  ],
+  "DeviceRequest": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "instantiatesCanonical",
+    "instantiatesUri",
+    "basedOn",
+    "priorRequest",
+    "groupIdentifier",
+    "status",
+    "intent",
+    "priority",
+    "code[x]",
+    "subject",
+    "encounter",
+    "occurrence[x]",
+    "authoredOn",
+    "requester",
+    "performerType",
+    "performer",
+    "reasonCode",
+    "reasonReference"
+  ],
+  "DeviceRequest.parameter": [
+    "modifierExtension"
+  ],
+  "DeviceUseStatement": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "basedOn",
+    "status",
+    "subject",
+    "derivedFrom",
+    "timing[x]",
+    "recordedOn",
+    "source",
+    "device",
+    "reasonCode",
+    "reasonReference",
+    "bodySite"
+  ],
+  "DiagnosticReport": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "category",
+    "code",
+    "subject",
+    "encounter",
+    "effective[x]",
+    "issued",
+    "performer",
+    "resultsInterpreter",
+    "media"
+  ],
+  "DiagnosticReport.media": [
+    "modifierExtension",
+    "link"
+  ],
+  "DocumentManifest": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "masterIdentifier",
+    "identifier",
+    "status",
+    "type",
+    "subject",
+    "author",
+    "description",
+    "content"
+  ],
+  "DocumentManifest.related": [
+    "modifierExtension"
+  ],
+  "DocumentReference": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "masterIdentifier",
+    "identifier",
+    "status",
+    "docStatus",
+    "type",
+    "category",
+    "subject",
+    "date",
+    "author",
+    "relatesTo",
+    "description",
+    "securityLabel",
+    "content",
+    "context"
+  ],
+  "DocumentReference.relatesTo": [
+    "modifierExtension",
+    "code",
+    "target"
+  ],
+  "DocumentReference.content": [
+    "modifierExtension",
+    "attachment",
+    "format"
+  ],
+  "DocumentReference.context": [
+    "modifierExtension",
+    "period"
+  ],
+  "EffectEvidenceSynthesis": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "date",
+    "publisher",
+    "contact",
+    "description",
+    "useContext",
+    "jurisdiction",
+    "effectivePeriod",
+    "population",
+    "exposure",
+    "exposureAlternative",
+    "outcome",
+    "effectEstimate"
+  ],
+  "EffectEvidenceSynthesis.sampleSize": [
+    "modifierExtension"
+  ],
+  "EffectEvidenceSynthesis.resultsByExposure": [
+    "modifierExtension"
+  ],
+  "EffectEvidenceSynthesis.effectEstimate": [
+    "modifierExtension"
+  ],
+  "EffectEvidenceSynthesis.effectEstimate.precisionEstimate": [
+    "modifierExtension"
+  ],
+  "EffectEvidenceSynthesis.certainty": [
+    "modifierExtension"
+  ],
+  "EffectEvidenceSynthesis.certainty.certaintySubcomponent": [
+    "modifierExtension"
+  ],
+  "Encounter": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "class",
+    "type",
+    "serviceType",
+    "subject",
+    "episodeOfCare",
+    "participant",
+    "appointment",
+    "reasonCode",
+    "reasonReference",
+    "diagnosis"
+  ],
+  "Encounter.statusHistory": [
+    "modifierExtension"
+  ],
+  "Encounter.classHistory": [
+    "modifierExtension"
+  ],
+  "Encounter.participant": [
+    "modifierExtension",
+    "type",
+    "individual"
+  ],
+  "Encounter.diagnosis": [
+    "modifierExtension",
+    "condition"
+  ],
+  "Encounter.hospitalization": [
+    "modifierExtension"
+  ],
+  "Encounter.location": [
+    "modifierExtension"
+  ],
+  "Endpoint": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "connectionType",
+    "name",
+    "managingOrganization",
+    "period",
+    "payloadType",
+    "payloadMimeType",
+    "address"
+  ],
+  "EnrollmentRequest": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status"
+  ],
+  "EnrollmentResponse": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status"
+  ],
+  "EpisodeOfCare": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "type",
+    "diagnosis",
+    "patient",
+    "managingOrganization",
+    "period"
+  ],
+  "EpisodeOfCare.statusHistory": [
+    "modifierExtension"
+  ],
+  "EpisodeOfCare.diagnosis": [
+    "modifierExtension",
+    "condition",
+    "role",
+    "rank"
+  ],
+  "EventDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction",
+    "approvalDate",
+    "lastReviewDate",
+    "effectivePeriod",
+    "trigger"
+  ],
+  "Evidence": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "date",
+    "publisher",
+    "contact",
+    "description",
+    "useContext",
+    "jurisdiction",
+    "effectivePeriod",
+    "exposureBackground",
+    "exposureVariant",
+    "outcome"
+  ],
+  "EvidenceVariable": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "shortTitle",
+    "status",
+    "date",
+    "publisher",
+    "contact",
+    "description",
+    "useContext",
+    "jurisdiction",
+    "effectivePeriod",
+    "type",
+    "characteristic"
+  ],
+  "EvidenceVariable.characteristic": [
+    "modifierExtension",
+    "definition[x]"
+  ],
+  "ExampleScenario": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction"
+  ],
+  "ExampleScenario.actor": [
+    "modifierExtension"
+  ],
+  "ExampleScenario.instance": [
+    "modifierExtension"
+  ],
+  "ExampleScenario.instance.version": [
+    "modifierExtension"
+  ],
+  "ExampleScenario.instance.containedInstance": [
+    "modifierExtension"
+  ],
+  "ExampleScenario.process": [
+    "modifierExtension",
+    "title"
+  ],
+  "ExampleScenario.process.step": [
+    "modifierExtension"
+  ],
+  "ExampleScenario.process.step.operation": [
+    "modifierExtension"
+  ],
+  "ExampleScenario.process.step.alternative": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "type",
+    "use",
+    "patient",
+    "billablePeriod",
+    "created",
+    "insurer",
+    "provider",
+    "outcome",
+    "insurance",
+    "total"
+  ],
+  "ExplanationOfBenefit.related": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.payee": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.careTeam": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.supportingInfo": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.diagnosis": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.procedure": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.insurance": [
+    "modifierExtension",
+    "focal",
+    "coverage"
+  ],
+  "ExplanationOfBenefit.accident": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.item": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.item.adjudication": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.item.detail": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.item.detail.subDetail": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.addItem": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.addItem.detail": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.addItem.detail.subDetail": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.total": [
+    "modifierExtension",
+    "category",
+    "amount"
+  ],
+  "ExplanationOfBenefit.payment": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.processNote": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.benefitBalance": [
+    "modifierExtension"
+  ],
+  "ExplanationOfBenefit.benefitBalance.financial": [
+    "modifierExtension"
+  ],
+  "FamilyMemberHistory": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "instantiatesCanonical",
+    "instantiatesUri",
+    "status",
+    "dataAbsentReason",
+    "patient",
+    "date",
+    "name",
+    "relationship",
+    "sex",
+    "age[x]",
+    "estimatedAge",
+    "deceased[x]",
+    "reasonCode",
+    "reasonReference"
+  ],
+  "FamilyMemberHistory.condition": [
+    "modifierExtension"
+  ],
+  "Flag": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "category",
+    "code",
+    "subject",
+    "period",
+    "encounter",
+    "author"
+  ],
+  "Goal": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "lifecycleStatus",
+    "achievementStatus",
+    "category",
+    "priority",
+    "description",
+    "subject",
+    "start[x]",
+    "statusDate",
+    "expressedBy"
+  ],
+  "Goal.target": [
+    "modifierExtension",
+    "measure",
+    "detail[x]",
+    "due[x]"
+  ],
+  "GraphDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "version",
+    "name",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction",
+    "start"
+  ],
+  "GraphDefinition.link": [
+    "modifierExtension"
+  ],
+  "GraphDefinition.link.target": [
+    "modifierExtension"
+  ],
+  "GraphDefinition.link.target.compartment": [
+    "modifierExtension"
+  ],
+  "Group": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "active",
+    "type",
+    "actual",
+    "code",
+    "name",
+    "quantity",
+    "managingEntity"
+  ],
+  "Group.characteristic": [
+    "modifierExtension"
+  ],
+  "Group.member": [
+    "modifierExtension"
+  ],
+  "GuidanceResponse": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "requestIdentifier",
+    "identifier",
+    "module[x]",
+    "status"
+  ],
+  "HealthcareService": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "active",
+    "providedBy",
+    "category",
+    "type",
+    "specialty",
+    "location",
+    "name",
+    "comment",
+    "photo"
+  ],
+  "HealthcareService.eligibility": [
+    "modifierExtension"
+  ],
+  "HealthcareService.availableTime": [
+    "modifierExtension"
+  ],
+  "HealthcareService.notAvailable": [
+    "modifierExtension"
+  ],
+  "ImagingStudy": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "modality",
+    "subject",
+    "encounter",
+    "started",
+    "basedOn",
+    "referrer",
+    "interpreter",
+    "endpoint",
+    "numberOfSeries",
+    "numberOfInstances",
+    "procedureReference",
+    "procedureCode",
+    "location",
+    "reasonCode",
+    "reasonReference",
+    "note",
+    "description",
+    "series"
+  ],
+  "ImagingStudy.series": [
+    "modifierExtension",
+    "uid",
+    "number",
+    "modality",
+    "description",
+    "numberOfInstances",
+    "endpoint",
+    "bodySite",
+    "laterality",
+    "specimen",
+    "started",
+    "performer"
+  ],
+  "ImagingStudy.series.performer": [
+    "modifierExtension",
+    "function",
+    "actor"
+  ],
+  "ImagingStudy.series.instance": [
+    "modifierExtension"
+  ],
+  "Immunization": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "vaccineCode",
+    "patient",
+    "occurrence[x]",
+    "primarySource",
+    "performer",
+    "note",
+    "isSubpotent"
+  ],
+  "Immunization.performer": [
+    "modifierExtension",
+    "function",
+    "actor"
+  ],
+  "Immunization.education": [
+    "modifierExtension"
+  ],
+  "Immunization.reaction": [
+    "modifierExtension"
+  ],
+  "Immunization.protocolApplied": [
+    "modifierExtension"
+  ],
+  "ImmunizationEvaluation": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "patient",
+    "targetDisease",
+    "immunizationEvent",
+    "doseStatus"
+  ],
+  "ImmunizationRecommendation": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "patient",
+    "date",
+    "recommendation"
+  ],
+  "ImmunizationRecommendation.recommendation": [
+    "modifierExtension",
+    "vaccineCode",
+    "targetDisease",
+    "contraindicatedVaccineCode",
+    "forecastStatus",
+    "forecastReason",
+    "doseNumber[x]"
+  ],
+  "ImmunizationRecommendation.recommendation.dateCriterion": [
+    "modifierExtension"
+  ],
+  "ImplementationGuide": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction",
+    "packageId",
+    "license",
+    "fhirVersion",
+    "dependsOn",
+    "global"
+  ],
+  "ImplementationGuide.dependsOn": [
+    "modifierExtension",
+    "uri",
+    "packageId",
+    "version"
+  ],
+  "ImplementationGuide.global": [
+    "modifierExtension",
+    "type",
+    "profile"
+  ],
+  "ImplementationGuide.definition": [
+    "modifierExtension"
+  ],
+  "ImplementationGuide.definition.grouping": [
+    "modifierExtension"
+  ],
+  "ImplementationGuide.definition.resource": [
+    "modifierExtension"
+  ],
+  "ImplementationGuide.definition.page": [
+    "modifierExtension"
+  ],
+  "ImplementationGuide.definition.parameter": [
+    "modifierExtension"
+  ],
+  "ImplementationGuide.definition.template": [
+    "modifierExtension"
+  ],
+  "ImplementationGuide.manifest": [
+    "modifierExtension",
+    "rendering",
+    "resource"
+  ],
+  "ImplementationGuide.manifest.resource": [
+    "modifierExtension",
+    "reference"
+  ],
+  "ImplementationGuide.manifest.page": [
+    "modifierExtension"
+  ],
+  "InsurancePlan": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "type",
+    "name",
+    "ownedBy",
+    "administeredBy",
+    "coverageArea"
+  ],
+  "InsurancePlan.contact": [
+    "modifierExtension"
+  ],
+  "InsurancePlan.coverage": [
+    "modifierExtension"
+  ],
+  "InsurancePlan.coverage.benefit": [
+    "modifierExtension"
+  ],
+  "InsurancePlan.coverage.benefit.limit": [
+    "modifierExtension"
+  ],
+  "InsurancePlan.plan": [
+    "modifierExtension",
+    "identifier",
+    "coverageArea"
+  ],
+  "InsurancePlan.plan.generalCost": [
+    "modifierExtension"
+  ],
+  "InsurancePlan.plan.specificCost": [
+    "modifierExtension"
+  ],
+  "InsurancePlan.plan.specificCost.benefit": [
+    "modifierExtension"
+  ],
+  "InsurancePlan.plan.specificCost.benefit.cost": [
+    "modifierExtension"
+  ],
+  "Invoice": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "type",
+    "subject",
+    "recipient",
+    "date",
+    "totalNet",
+    "totalGross"
+  ],
+  "Invoice.participant": [
+    "modifierExtension"
+  ],
+  "Invoice.lineItem": [
+    "modifierExtension"
+  ],
+  "Invoice.lineItem.priceComponent": [
+    "modifierExtension"
+  ],
+  "Library": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "type",
+    "date",
+    "publisher",
+    "contact",
+    "description",
+    "useContext",
+    "jurisdiction",
+    "effectivePeriod",
+    "content"
+  ],
+  "Linkage": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "active",
+    "author",
+    "item"
+  ],
+  "Linkage.item": [
+    "modifierExtension",
+    "type",
+    "resource"
+  ],
+  "List": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "mode",
+    "title",
+    "code",
+    "subject",
+    "date",
+    "source"
+  ],
+  "List.entry": [
+    "modifierExtension",
+    "deleted"
+  ],
+  "Location": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "operationalStatus",
+    "name",
+    "description",
+    "mode",
+    "type",
+    "physicalType",
+    "managingOrganization"
+  ],
+  "Location.position": [
+    "modifierExtension"
+  ],
+  "Location.hoursOfOperation": [
+    "modifierExtension"
+  ],
+  "Measure": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "description",
+    "useContext",
+    "jurisdiction",
+    "effectivePeriod",
+    "disclaimer",
+    "scoring",
+    "compositeScoring",
+    "type",
+    "riskAdjustment",
+    "rateAggregation",
+    "rationale",
+    "clinicalRecommendationStatement",
+    "improvementNotation",
+    "definition",
+    "guidance"
+  ],
+  "Measure.group": [
+    "modifierExtension"
+  ],
+  "Measure.group.population": [
+    "modifierExtension"
+  ],
+  "Measure.group.stratifier": [
+    "modifierExtension"
+  ],
+  "Measure.group.stratifier.component": [
+    "modifierExtension"
+  ],
+  "Measure.supplementalData": [
+    "modifierExtension"
+  ],
+  "MeasureReport": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "type",
+    "measure",
+    "subject",
+    "date",
+    "reporter",
+    "period",
+    "improvementNotation"
+  ],
+  "MeasureReport.group": [
+    "modifierExtension",
+    "code",
+    "measureScore"
+  ],
+  "MeasureReport.group.population": [
+    "modifierExtension",
+    "code"
+  ],
+  "MeasureReport.group.stratifier": [
+    "modifierExtension"
+  ],
+  "MeasureReport.group.stratifier.stratum": [
+    "modifierExtension"
+  ],
+  "MeasureReport.group.stratifier.stratum.component": [
+    "modifierExtension"
+  ],
+  "MeasureReport.group.stratifier.stratum.population": [
+    "modifierExtension"
+  ],
+  "Media": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "basedOn",
+    "partOf",
+    "status",
+    "type",
+    "modality",
+    "view",
+    "subject",
+    "encounter",
+    "created[x]",
+    "issued",
+    "operator",
+    "reasonCode",
+    "bodySite",
+    "deviceName",
+    "device",
+    "height",
+    "width",
+    "frames",
+    "duration",
+    "content"
+  ],
+  "Medication": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "code",
+    "status",
+    "manufacturer",
+    "amount"
+  ],
+  "Medication.ingredient": [
+    "modifierExtension"
+  ],
+  "Medication.batch": [
+    "modifierExtension"
+  ],
+  "MedicationAdministration": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "instantiates",
+    "partOf",
+    "status",
+    "medication[x]",
+    "subject",
+    "effective[x]",
+    "performer"
+  ],
+  "MedicationAdministration.performer": [
+    "modifierExtension",
+    "actor"
+  ],
+  "MedicationAdministration.dosage": [
+    "modifierExtension"
+  ],
+  "MedicationDispense": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "medication[x]",
+    "subject",
+    "whenPrepared"
+  ],
+  "MedicationDispense.performer": [
+    "modifierExtension"
+  ],
+  "MedicationDispense.substitution": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "code",
+    "status",
+    "manufacturer",
+    "amount",
+    "synonym"
+  ],
+  "MedicationKnowledge.relatedMedicationKnowledge": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.monograph": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.ingredient": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.cost": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.monitoringProgram": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.administrationGuidelines": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.administrationGuidelines.dosage": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.administrationGuidelines.patientCharacteristics": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.medicineClassification": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.packaging": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.drugCharacteristic": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.regulatory": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.regulatory.substitution": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.regulatory.schedule": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.regulatory.maxDispense": [
+    "modifierExtension"
+  ],
+  "MedicationKnowledge.kinetics": [
+    "modifierExtension"
+  ],
+  "MedicationRequest": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "intent",
+    "priority",
+    "doNotPerform",
+    "reported[x]",
+    "medication[x]",
+    "subject",
+    "authoredOn",
+    "requester",
+    "performerType",
+    "instantiatesCanonical",
+    "instantiatesUri",
+    "basedOn",
+    "groupIdentifier"
+  ],
+  "MedicationRequest.dispenseRequest": [
+    "modifierExtension"
+  ],
+  "MedicationRequest.dispenseRequest.initialFill": [
+    "modifierExtension"
+  ],
+  "MedicationRequest.substitution": [
+    "modifierExtension"
+  ],
+  "MedicationStatement": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "basedOn",
+    "partOf",
+    "status",
+    "category",
+    "medication[x]",
+    "subject",
+    "context",
+    "effective[x]",
+    "dateAsserted"
+  ],
+  "MedicinalProduct": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "type",
+    "domain",
+    "combinedPharmaceuticalDoseForm",
+    "legalStatusOfSupply",
+    "additionalMonitoringIndicator",
+    "specialMeasures",
+    "paediatricUseIndicator",
+    "productClassification",
+    "marketingStatus",
+    "pharmaceuticalProduct",
+    "packagedMedicinalProduct",
+    "attachedDocument",
+    "masterFile",
+    "contact",
+    "clinicalTrial",
+    "name",
+    "crossReference",
+    "manufacturingBusinessOperation",
+    "specialDesignation"
+  ],
+  "MedicinalProduct.name": [
+    "modifierExtension",
+    "productName",
+    "namePart",
+    "countryLanguage"
+  ],
+  "MedicinalProduct.name.namePart": [
+    "modifierExtension",
+    "part",
+    "type"
+  ],
+  "MedicinalProduct.name.countryLanguage": [
+    "modifierExtension",
+    "country",
+    "jurisdiction",
+    "language"
+  ],
+  "MedicinalProduct.manufacturingBusinessOperation": [
+    "modifierExtension",
+    "operationType",
+    "authorisationReferenceNumber",
+    "effectiveDate",
+    "confidentialityIndicator",
+    "manufacturer",
+    "regulator"
+  ],
+  "MedicinalProduct.specialDesignation": [
+    "modifierExtension",
+    "identifier",
+    "type",
+    "intendedUse",
+    "indication[x]",
+    "status",
+    "date",
+    "species"
+  ],
+  "MedicinalProductAuthorization": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "subject",
+    "country",
+    "jurisdiction",
+    "status",
+    "statusDate",
+    "restoreDate",
+    "validityPeriod",
+    "dataExclusivityPeriod",
+    "dateOfFirstAuthorization",
+    "internationalBirthDate",
+    "legalBasis",
+    "jurisdictionalAuthorization",
+    "holder",
+    "regulator",
+    "procedure"
+  ],
+  "MedicinalProductAuthorization.jurisdictionalAuthorization": [
+    "modifierExtension",
+    "identifier",
+    "country",
+    "jurisdiction",
+    "legalStatusOfSupply",
+    "validityPeriod"
+  ],
+  "MedicinalProductAuthorization.procedure": [
+    "modifierExtension",
+    "identifier",
+    "type",
+    "date[x]",
+    "application"
+  ],
+  "MedicinalProductContraindication": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "subject",
+    "disease",
+    "diseaseStatus",
+    "comorbidity",
+    "therapeuticIndication",
+    "otherTherapy",
+    "population"
+  ],
+  "MedicinalProductContraindication.otherTherapy": [
+    "modifierExtension",
+    "therapyRelationshipType",
+    "medication[x]"
+  ],
+  "MedicinalProductIndication": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "subject",
+    "diseaseSymptomProcedure",
+    "diseaseStatus",
+    "comorbidity",
+    "intendedEffect",
+    "duration",
+    "otherTherapy",
+    "undesirableEffect",
+    "population"
+  ],
+  "MedicinalProductIndication.otherTherapy": [
+    "modifierExtension",
+    "therapyRelationshipType",
+    "medication[x]"
+  ],
+  "MedicinalProductIngredient": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "role",
+    "allergenicIndicator",
+    "manufacturer",
+    "specifiedSubstance",
+    "substance"
+  ],
+  "MedicinalProductIngredient.specifiedSubstance": [
+    "modifierExtension",
+    "code",
+    "group",
+    "confidentiality",
+    "strength"
+  ],
+  "MedicinalProductIngredient.specifiedSubstance.strength": [
+    "modifierExtension",
+    "presentation",
+    "presentationLowLimit",
+    "concentration",
+    "concentrationLowLimit",
+    "measurementPoint",
+    "country",
+    "referenceStrength"
+  ],
+  "MedicinalProductIngredient.specifiedSubstance.strength.referenceStrength": [
+    "modifierExtension",
+    "substance",
+    "strength",
+    "strengthLowLimit",
+    "measurementPoint",
+    "country"
+  ],
+  "MedicinalProductIngredient.substance": [
+    "modifierExtension",
+    "code",
+    "strength"
+  ],
+  "MedicinalProductInteraction": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "subject",
+    "description",
+    "interactant",
+    "type",
+    "effect",
+    "incidence",
+    "management"
+  ],
+  "MedicinalProductInteraction.interactant": [
+    "modifierExtension",
+    "item[x]"
+  ],
+  "MedicinalProductManufactured": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "manufacturedDoseForm",
+    "unitOfPresentation",
+    "quantity",
+    "manufacturer",
+    "ingredient",
+    "physicalCharacteristics",
+    "otherCharacteristics"
+  ],
+  "MedicinalProductPackaged": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "subject",
+    "description",
+    "legalStatusOfSupply",
+    "marketingStatus",
+    "marketingAuthorization",
+    "manufacturer",
+    "batchIdentifier",
+    "packageItem"
+  ],
+  "MedicinalProductPackaged.batchIdentifier": [
+    "modifierExtension",
+    "outerPackaging",
+    "immediatePackaging"
+  ],
+  "MedicinalProductPackaged.packageItem": [
+    "modifierExtension",
+    "identifier",
+    "type",
+    "quantity",
+    "material",
+    "alternateMaterial",
+    "device",
+    "manufacturedItem",
+    "packageItem",
+    "physicalCharacteristics",
+    "otherCharacteristics",
+    "shelfLifeStorage",
+    "manufacturer"
+  ],
+  "MedicinalProductPharmaceutical": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "administrableDoseForm",
+    "unitOfPresentation",
+    "ingredient",
+    "device",
+    "characteristics",
+    "routeOfAdministration"
+  ],
+  "MedicinalProductPharmaceutical.characteristics": [
+    "modifierExtension",
+    "code",
+    "status"
+  ],
+  "MedicinalProductPharmaceutical.routeOfAdministration": [
+    "modifierExtension",
+    "code",
+    "firstDose",
+    "maxSingleDose",
+    "maxDosePerDay",
+    "maxDosePerTreatmentPeriod",
+    "maxTreatmentPeriod",
+    "targetSpecies"
+  ],
+  "MedicinalProductPharmaceutical.routeOfAdministration.targetSpecies": [
+    "modifierExtension",
+    "code",
+    "withdrawalPeriod"
+  ],
+  "MedicinalProductPharmaceutical.routeOfAdministration.targetSpecies.withdrawalPeriod": [
+    "modifierExtension",
+    "tissue",
+    "value",
+    "supportingInformation"
+  ],
+  "MedicinalProductUndesirableEffect": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "subject",
+    "symptomConditionEffect",
+    "classification",
+    "frequencyOfOccurrence",
+    "population"
+  ],
+  "MessageDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "replaces",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "description",
+    "useContext",
+    "jurisdiction",
+    "purpose",
+    "base",
+    "parent",
+    "event[x]",
+    "category",
+    "focus"
+  ],
+  "MessageDefinition.focus": [
+    "modifierExtension",
+    "code",
+    "min"
+  ],
+  "MessageDefinition.allowedResponse": [
+    "modifierExtension"
+  ],
+  "MessageHeader": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "event[x]",
+    "destination",
+    "sender",
+    "enterer",
+    "author",
+    "source",
+    "responsible",
+    "reason",
+    "response",
+    "focus",
+    "definition"
+  ],
+  "MessageHeader.destination": [
+    "modifierExtension",
+    "name",
+    "target",
+    "endpoint",
+    "receiver"
+  ],
+  "MessageHeader.source": [
+    "modifierExtension",
+    "name",
+    "software",
+    "version",
+    "contact",
+    "endpoint"
+  ],
+  "MessageHeader.response": [
+    "modifierExtension",
+    "identifier",
+    "code",
+    "details"
+  ],
+  "MolecularSequence": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "type",
+    "coordinateSystem",
+    "patient",
+    "specimen",
+    "device",
+    "performer",
+    "quantity",
+    "referenceSeq",
+    "variant",
+    "observedSeq",
+    "quality",
+    "readCoverage",
+    "repository",
+    "pointer",
+    "structureVariant"
+  ],
+  "MolecularSequence.referenceSeq": [
+    "modifierExtension",
+    "chromosome",
+    "genomeBuild",
+    "orientation",
+    "referenceSeqId",
+    "referenceSeqPointer",
+    "referenceSeqString",
+    "strand",
+    "windowStart",
+    "windowEnd"
+  ],
+  "MolecularSequence.variant": [
+    "modifierExtension",
+    "start",
+    "end",
+    "observedAllele",
+    "referenceAllele",
+    "cigar",
+    "variantPointer"
+  ],
+  "MolecularSequence.quality": [
+    "modifierExtension",
+    "type",
+    "standardSequence",
+    "start",
+    "end",
+    "score",
+    "method",
+    "truthTP",
+    "queryTP",
+    "truthFN",
+    "queryFP",
+    "gtFP",
+    "precision",
+    "recall",
+    "fScore",
+    "roc"
+  ],
+  "MolecularSequence.quality.roc": [
+    "modifierExtension",
+    "score",
+    "numTP",
+    "numFP",
+    "numFN",
+    "precision",
+    "sensitivity",
+    "fMeasure"
+  ],
+  "MolecularSequence.repository": [
+    "modifierExtension",
+    "type",
+    "url",
+    "name",
+    "datasetId",
+    "variantsetId",
+    "readsetId"
+  ],
+  "MolecularSequence.structureVariant": [
+    "modifierExtension",
+    "variantType",
+    "exact",
+    "length",
+    "outer",
+    "inner"
+  ],
+  "MolecularSequence.structureVariant.outer": [
+    "modifierExtension",
+    "start",
+    "end"
+  ],
+  "MolecularSequence.structureVariant.inner": [
+    "modifierExtension",
+    "start",
+    "end"
+  ],
+  "NamingSystem": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "name",
+    "status",
+    "kind",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction",
+    "uniqueId"
+  ],
+  "NamingSystem.uniqueId": [
+    "modifierExtension",
+    "type",
+    "value"
+  ],
+  "NutritionOrder": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "instantiatesCanonical",
+    "instantiatesUri",
+    "status",
+    "intent",
+    "patient",
+    "dateTime",
+    "orderer"
+  ],
+  "NutritionOrder.oralDiet": [
+    "modifierExtension",
+    "type",
+    "instruction"
+  ],
+  "NutritionOrder.oralDiet.nutrient": [
+    "modifierExtension"
+  ],
+  "NutritionOrder.oralDiet.texture": [
+    "modifierExtension"
+  ],
+  "NutritionOrder.supplement": [
+    "modifierExtension",
+    "type",
+    "instruction"
+  ],
+  "NutritionOrder.enteralFormula": [
+    "modifierExtension",
+    "baseFormulaType",
+    "administrationInstruction"
+  ],
+  "NutritionOrder.enteralFormula.administration": [
+    "modifierExtension"
+  ],
+  "Observation": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "basedOn",
+    "partOf",
+    "status",
+    "code",
+    "subject",
+    "focus",
+    "encounter",
+    "effective[x]",
+    "issued",
+    "performer",
+    "value[x]",
+    "hasMember",
+    "derivedFrom",
+    "component"
+  ],
+  "Observation.referenceRange": [
+    "modifierExtension"
+  ],
+  "Observation.component": [
+    "modifierExtension",
+    "code",
+    "value[x]"
+  ],
+  "ObservationDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "category",
+    "code",
+    "identifier"
+  ],
+  "ObservationDefinition.quantitativeDetails": [
+    "modifierExtension"
+  ],
+  "ObservationDefinition.qualifiedInterval": [
+    "modifierExtension"
+  ],
+  "OperationDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "version",
+    "name",
+    "title",
+    "status",
+    "kind",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction",
+    "affectsState",
+    "code",
+    "base",
+    "resource",
+    "system",
+    "type",
+    "instance"
+  ],
+  "OperationDefinition.parameter": [
+    "modifierExtension"
+  ],
+  "OperationDefinition.parameter.binding": [
+    "modifierExtension"
+  ],
+  "OperationDefinition.parameter.referencedFrom": [
+    "modifierExtension"
+  ],
+  "OperationDefinition.overload": [
+    "modifierExtension"
+  ],
+  "OperationOutcome": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "issue"
+  ],
+  "OperationOutcome.issue": [
+    "modifierExtension",
+    "severity",
+    "code",
+    "details",
+    "diagnostics",
+    "location",
+    "expression"
+  ],
+  "Organization": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "active",
+    "type",
+    "name",
+    "partOf"
+  ],
+  "Organization.contact": [
+    "modifierExtension"
+  ],
+  "OrganizationAffiliation": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "active",
+    "period",
+    "organization",
+    "participatingOrganization",
+    "network",
+    "code",
+    "specialty",
+    "location",
+    "telecom"
+  ],
+  "Parameters": [
+    "id",
+    "meta",
+    "implicitRules",
+    "parameter"
+  ],
+  "Parameters.parameter": [
+    "modifierExtension",
+    "name",
+    "value[x]",
+    "resource",
+    "part"
+  ],
+  "Patient": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "active",
+    "name",
+    "telecom",
+    "gender",
+    "birthDate",
+    "deceased[x]",
+    "address",
+    "managingOrganization",
+    "link"
+  ],
+  "Patient.contact": [
+    "modifierExtension"
+  ],
+  "Patient.communication": [
+    "modifierExtension"
+  ],
+  "Patient.link": [
+    "modifierExtension",
+    "other",
+    "type"
+  ],
+  "PaymentNotice": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "created",
+    "payment",
+    "recipient",
+    "amount"
+  ],
+  "PaymentReconciliation": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "period",
+    "created",
+    "paymentIssuer",
+    "paymentDate",
+    "paymentAmount"
+  ],
+  "PaymentReconciliation.detail": [
+    "modifierExtension"
+  ],
+  "PaymentReconciliation.processNote": [
+    "modifierExtension"
+  ],
+  "Person": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "name",
+    "telecom",
+    "gender",
+    "birthDate",
+    "managingOrganization",
+    "active"
+  ],
+  "Person.link": [
+    "modifierExtension"
+  ],
+  "PlanDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "type",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "description",
+    "useContext",
+    "jurisdiction",
+    "effectivePeriod"
+  ],
+  "PlanDefinition.goal": [
+    "modifierExtension"
+  ],
+  "PlanDefinition.goal.target": [
+    "modifierExtension"
+  ],
+  "PlanDefinition.action": [
+    "modifierExtension"
+  ],
+  "PlanDefinition.action.condition": [
+    "modifierExtension"
+  ],
+  "PlanDefinition.action.relatedAction": [
+    "modifierExtension"
+  ],
+  "PlanDefinition.action.participant": [
+    "modifierExtension"
+  ],
+  "PlanDefinition.action.dynamicValue": [
+    "modifierExtension"
+  ],
+  "Practitioner": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "active",
+    "name",
+    "telecom",
+    "address",
+    "gender",
+    "birthDate"
+  ],
+  "Practitioner.qualification": [
+    "modifierExtension"
+  ],
+  "PractitionerRole": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "active",
+    "period",
+    "practitioner",
+    "organization",
+    "code",
+    "specialty",
+    "location",
+    "telecom"
+  ],
+  "PractitionerRole.availableTime": [
+    "modifierExtension"
+  ],
+  "PractitionerRole.notAvailable": [
+    "modifierExtension"
+  ],
+  "Procedure": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "instantiatesCanonical",
+    "instantiatesUri",
+    "basedOn",
+    "partOf",
+    "status",
+    "statusReason",
+    "category",
+    "code",
+    "subject",
+    "encounter",
+    "performed[x]",
+    "recorder",
+    "asserter",
+    "performer",
+    "location",
+    "reasonCode",
+    "reasonReference",
+    "bodySite",
+    "outcome"
+  ],
+  "Procedure.performer": [
+    "modifierExtension",
+    "function",
+    "actor"
+  ],
+  "Procedure.focalDevice": [
+    "modifierExtension"
+  ],
+  "Provenance": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "target",
+    "recorded"
+  ],
+  "Provenance.agent": [
+    "modifierExtension",
+    "type",
+    "who"
+  ],
+  "Provenance.entity": [
+    "modifierExtension",
+    "role",
+    "what"
+  ],
+  "Questionnaire": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "subjectType",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction",
+    "effectivePeriod",
+    "code"
+  ],
+  "Questionnaire.item": [
+    "modifierExtension",
+    "enableWhen"
+  ],
+  "Questionnaire.item.enableWhen": [
+    "modifierExtension"
+  ],
+  "Questionnaire.item.answerOption": [
+    "modifierExtension"
+  ],
+  "Questionnaire.item.initial": [
+    "modifierExtension"
+  ],
+  "QuestionnaireResponse": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "basedOn",
+    "partOf",
+    "questionnaire",
+    "status",
+    "subject",
+    "encounter",
+    "authored",
+    "author",
+    "source"
+  ],
+  "QuestionnaireResponse.item": [
+    "modifierExtension"
+  ],
+  "QuestionnaireResponse.item.answer": [
+    "modifierExtension"
+  ],
+  "RelatedPerson": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "active",
+    "patient",
+    "relationship",
+    "name",
+    "telecom",
+    "gender",
+    "birthDate",
+    "address"
+  ],
+  "RelatedPerson.communication": [
+    "modifierExtension"
+  ],
+  "RequestGroup": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "instantiatesCanonical",
+    "instantiatesUri",
+    "groupIdentifier",
+    "status",
+    "intent",
+    "priority",
+    "code"
+  ],
+  "RequestGroup.action": [
+    "modifierExtension",
+    "description",
+    "textEquivalent"
+  ],
+  "RequestGroup.action.condition": [
+    "modifierExtension"
+  ],
+  "RequestGroup.action.relatedAction": [
+    "modifierExtension"
+  ],
+  "ResearchDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "description",
+    "useContext",
+    "jurisdiction",
+    "effectivePeriod",
+    "population",
+    "exposure",
+    "exposureAlternative",
+    "outcome"
+  ],
+  "ResearchElementDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "shortTitle",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "description",
+    "useContext",
+    "jurisdiction",
+    "effectivePeriod",
+    "type",
+    "characteristic"
+  ],
+  "ResearchElementDefinition.characteristic": [
+    "modifierExtension",
+    "definition[x]"
+  ],
+  "ResearchStudy": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "title",
+    "protocol",
+    "partOf",
+    "status",
+    "primaryPurposeType",
+    "phase",
+    "category",
+    "focus",
+    "condition",
+    "contact",
+    "keyword",
+    "location",
+    "enrollment",
+    "period",
+    "sponsor",
+    "principalInvestigator",
+    "site",
+    "reasonStopped"
+  ],
+  "ResearchStudy.arm": [
+    "modifierExtension"
+  ],
+  "ResearchStudy.objective": [
+    "modifierExtension"
+  ],
+  "ResearchSubject": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "period",
+    "study",
+    "individual"
+  ],
+  "RiskAssessment": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "method",
+    "code",
+    "subject",
+    "encounter",
+    "occurrence[x]",
+    "condition",
+    "performer"
+  ],
+  "RiskAssessment.prediction": [
+    "modifierExtension"
+  ],
+  "RiskEvidenceSynthesis": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "date",
+    "publisher",
+    "contact",
+    "description",
+    "useContext",
+    "jurisdiction",
+    "effectivePeriod",
+    "population",
+    "exposure",
+    "outcome",
+    "riskEstimate"
+  ],
+  "RiskEvidenceSynthesis.sampleSize": [
+    "modifierExtension"
+  ],
+  "RiskEvidenceSynthesis.riskEstimate": [
+    "modifierExtension"
+  ],
+  "RiskEvidenceSynthesis.riskEstimate.precisionEstimate": [
+    "modifierExtension"
+  ],
+  "RiskEvidenceSynthesis.certainty": [
+    "modifierExtension"
+  ],
+  "RiskEvidenceSynthesis.certainty.certaintySubcomponent": [
+    "modifierExtension"
+  ],
+  "Schedule": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "active",
+    "serviceCategory",
+    "serviceType",
+    "specialty",
+    "actor",
+    "planningHorizon"
+  ],
+  "SearchParameter": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "version",
+    "name",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "description",
+    "useContext",
+    "jurisdiction",
+    "code",
+    "base",
+    "type"
+  ],
+  "SearchParameter.component": [
+    "modifierExtension"
+  ],
+  "ServiceRequest": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "instantiatesCanonical",
+    "instantiatesUri",
+    "basedOn",
+    "replaces",
+    "requisition",
+    "status",
+    "intent",
+    "category",
+    "priority",
+    "doNotPerform",
+    "code",
+    "orderDetail",
+    "quantity[x]",
+    "subject",
+    "encounter",
+    "occurrence[x]",
+    "asNeeded[x]",
+    "authoredOn",
+    "requester",
+    "performerType",
+    "performer",
+    "locationCode",
+    "locationReference",
+    "reasonCode",
+    "reasonReference",
+    "specimen",
+    "bodySite",
+    "patientInstruction"
+  ],
+  "Slot": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "serviceCategory",
+    "serviceType",
+    "specialty",
+    "appointmentType",
+    "schedule",
+    "status",
+    "start",
+    "end"
+  ],
+  "Specimen": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "accessionIdentifier",
+    "status",
+    "type",
+    "subject",
+    "receivedTime",
+    "condition"
+  ],
+  "Specimen.collection": [
+    "modifierExtension",
+    "collector",
+    "collected[x]",
+    "duration",
+    "fastingStatus[x]"
+  ],
+  "Specimen.processing": [
+    "modifierExtension"
+  ],
+  "Specimen.container": [
+    "modifierExtension",
+    "identifier"
+  ],
+  "SpecimenDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "typeCollected",
+    "patientPreparation",
+    "timeAspect",
+    "collection"
+  ],
+  "SpecimenDefinition.typeTested": [
+    "modifierExtension"
+  ],
+  "SpecimenDefinition.typeTested.container": [
+    "modifierExtension"
+  ],
+  "SpecimenDefinition.typeTested.container.additive": [
+    "modifierExtension"
+  ],
+  "SpecimenDefinition.typeTested.handling": [
+    "modifierExtension"
+  ],
+  "StructureDefinition": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction",
+    "keyword",
+    "fhirVersion",
+    "kind",
+    "abstract",
+    "context",
+    "contextInvariant",
+    "type",
+    "baseDefinition",
+    "derivation"
+  ],
+  "StructureDefinition.mapping": [
+    "modifierExtension"
+  ],
+  "StructureDefinition.context": [
+    "modifierExtension",
+    "type",
+    "expression"
+  ],
+  "StructureDefinition.snapshot": [
+    "modifierExtension"
+  ],
+  "StructureDefinition.differential": [
+    "modifierExtension"
+  ],
+  "StructureMap": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction",
+    "structure",
+    "import",
+    "group"
+  ],
+  "StructureMap.structure": [
+    "modifierExtension",
+    "url",
+    "mode",
+    "alias"
+  ],
+  "StructureMap.group": [
+    "modifierExtension",
+    "name",
+    "extends",
+    "typeMode",
+    "documentation",
+    "input",
+    "rule"
+  ],
+  "StructureMap.group.input": [
+    "modifierExtension",
+    "name",
+    "type",
+    "mode"
+  ],
+  "StructureMap.group.rule": [
+    "modifierExtension",
+    "name",
+    "source",
+    "target",
+    "rule",
+    "dependent"
+  ],
+  "StructureMap.group.rule.source": [
+    "modifierExtension",
+    "context",
+    "min",
+    "max",
+    "type",
+    "defaultValue[x]",
+    "element",
+    "listMode",
+    "variable",
+    "condition",
+    "check",
+    "logMessage"
+  ],
+  "StructureMap.group.rule.target": [
+    "modifierExtension",
+    "context",
+    "contextType",
+    "element",
+    "variable",
+    "listMode",
+    "listRuleId",
+    "transform",
+    "parameter"
+  ],
+  "StructureMap.group.rule.target.parameter": [
+    "modifierExtension",
+    "value[x]"
+  ],
+  "StructureMap.group.rule.dependent": [
+    "modifierExtension",
+    "name",
+    "variable"
+  ],
+  "Subscription": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "contact",
+    "end",
+    "reason",
+    "criteria",
+    "error",
+    "channel"
+  ],
+  "Subscription.channel": [
+    "modifierExtension",
+    "type",
+    "endpoint",
+    "payload",
+    "header"
+  ],
+  "Substance": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "category",
+    "code",
+    "description",
+    "instance",
+    "ingredient"
+  ],
+  "Substance.instance": [
+    "modifierExtension",
+    "identifier",
+    "expiry",
+    "quantity"
+  ],
+  "Substance.ingredient": [
+    "modifierExtension",
+    "quantity",
+    "substance[x]"
+  ],
+  "SubstanceNucleicAcid": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "sequenceType",
+    "numberOfSubunits",
+    "areaOfHybridisation",
+    "oligoNucleotideType",
+    "subunit"
+  ],
+  "SubstanceNucleicAcid.subunit": [
+    "modifierExtension",
+    "subunit",
+    "sequence",
+    "length",
+    "sequenceAttachment",
+    "fivePrime",
+    "threePrime",
+    "linkage",
+    "sugar"
+  ],
+  "SubstanceNucleicAcid.subunit.linkage": [
+    "modifierExtension",
+    "connectivity",
+    "identifier",
+    "name",
+    "residueSite"
+  ],
+  "SubstanceNucleicAcid.subunit.sugar": [
+    "modifierExtension",
+    "identifier",
+    "name",
+    "residueSite"
+  ],
+  "SubstancePolymer": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "class",
+    "geometry",
+    "copolymerConnectivity",
+    "modification",
+    "monomerSet",
+    "repeat"
+  ],
+  "SubstancePolymer.monomerSet": [
+    "modifierExtension",
+    "ratioType",
+    "startingMaterial"
+  ],
+  "SubstancePolymer.monomerSet.startingMaterial": [
+    "modifierExtension",
+    "material",
+    "type",
+    "isDefining",
+    "amount"
+  ],
+  "SubstancePolymer.repeat": [
+    "modifierExtension",
+    "numberOfUnits",
+    "averageMolecularFormula",
+    "repeatUnitAmountType",
+    "repeatUnit"
+  ],
+  "SubstancePolymer.repeat.repeatUnit": [
+    "modifierExtension",
+    "orientationOfPolymerisation",
+    "repeatUnit",
+    "amount",
+    "degreeOfPolymerisation",
+    "structuralRepresentation"
+  ],
+  "SubstancePolymer.repeat.repeatUnit.degreeOfPolymerisation": [
+    "modifierExtension",
+    "degree",
+    "amount"
+  ],
+  "SubstancePolymer.repeat.repeatUnit.structuralRepresentation": [
+    "modifierExtension",
+    "type",
+    "representation",
+    "attachment"
+  ],
+  "SubstanceProtein": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "sequenceType",
+    "numberOfSubunits",
+    "disulfideLinkage",
+    "subunit"
+  ],
+  "SubstanceProtein.subunit": [
+    "modifierExtension",
+    "subunit",
+    "sequence",
+    "length",
+    "sequenceAttachment",
+    "nTerminalModificationId",
+    "nTerminalModification",
+    "cTerminalModificationId",
+    "cTerminalModification"
+  ],
+  "SubstanceReferenceInformation": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "comment",
+    "gene",
+    "geneElement",
+    "classification",
+    "target"
+  ],
+  "SubstanceReferenceInformation.gene": [
+    "modifierExtension",
+    "geneSequenceOrigin",
+    "gene",
+    "source"
+  ],
+  "SubstanceReferenceInformation.geneElement": [
+    "modifierExtension",
+    "type",
+    "element",
+    "source"
+  ],
+  "SubstanceReferenceInformation.classification": [
+    "modifierExtension",
+    "domain",
+    "classification",
+    "subtype",
+    "source"
+  ],
+  "SubstanceReferenceInformation.target": [
+    "modifierExtension",
+    "target",
+    "type",
+    "interaction",
+    "organism",
+    "organismType",
+    "amount[x]",
+    "amountType",
+    "source"
+  ],
+  "SubstanceSourceMaterial": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "sourceMaterialClass",
+    "sourceMaterialType",
+    "sourceMaterialState",
+    "organismId",
+    "organismName",
+    "parentSubstanceId",
+    "parentSubstanceName",
+    "countryOfOrigin",
+    "geographicalLocation",
+    "developmentStage",
+    "fractionDescription",
+    "organism",
+    "partDescription"
+  ],
+  "SubstanceSourceMaterial.fractionDescription": [
+    "modifierExtension",
+    "fraction",
+    "materialType"
+  ],
+  "SubstanceSourceMaterial.organism": [
+    "modifierExtension",
+    "family",
+    "genus",
+    "species",
+    "intraspecificType",
+    "intraspecificDescription",
+    "author",
+    "hybrid",
+    "organismGeneral"
+  ],
+  "SubstanceSourceMaterial.organism.author": [
+    "modifierExtension",
+    "authorType",
+    "authorDescription"
+  ],
+  "SubstanceSourceMaterial.organism.hybrid": [
+    "modifierExtension",
+    "maternalOrganismId",
+    "maternalOrganismName",
+    "paternalOrganismId",
+    "paternalOrganismName",
+    "hybridType"
+  ],
+  "SubstanceSourceMaterial.organism.organismGeneral": [
+    "modifierExtension",
+    "kingdom",
+    "phylum",
+    "class",
+    "order"
+  ],
+  "SubstanceSourceMaterial.partDescription": [
+    "modifierExtension",
+    "part",
+    "partLocation"
+  ],
+  "SubstanceSpecification": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "type",
+    "status",
+    "domain",
+    "description",
+    "source",
+    "comment",
+    "moiety",
+    "property",
+    "referenceInformation",
+    "structure",
+    "code",
+    "name",
+    "molecularWeight",
+    "relationship",
+    "nucleicAcid",
+    "polymer",
+    "protein",
+    "sourceMaterial"
+  ],
+  "SubstanceSpecification.moiety": [
+    "modifierExtension",
+    "role",
+    "identifier",
+    "name",
+    "stereochemistry",
+    "opticalActivity",
+    "molecularFormula",
+    "amount[x]"
+  ],
+  "SubstanceSpecification.property": [
+    "modifierExtension",
+    "category",
+    "code",
+    "parameters",
+    "definingSubstance[x]",
+    "amount[x]"
+  ],
+  "SubstanceSpecification.structure": [
+    "modifierExtension",
+    "stereochemistry",
+    "opticalActivity",
+    "molecularFormula",
+    "molecularFormulaByMoiety",
+    "isotope",
+    "molecularWeight",
+    "source",
+    "representation"
+  ],
+  "SubstanceSpecification.structure.isotope": [
+    "modifierExtension",
+    "identifier",
+    "name",
+    "substitution",
+    "halfLife",
+    "molecularWeight"
+  ],
+  "SubstanceSpecification.structure.isotope.molecularWeight": [
+    "modifierExtension",
+    "method",
+    "type",
+    "amount"
+  ],
+  "SubstanceSpecification.structure.representation": [
+    "modifierExtension",
+    "type",
+    "representation",
+    "attachment"
+  ],
+  "SubstanceSpecification.code": [
+    "modifierExtension",
+    "code",
+    "status",
+    "statusDate",
+    "comment",
+    "source"
+  ],
+  "SubstanceSpecification.name": [
+    "modifierExtension",
+    "name",
+    "type",
+    "status",
+    "preferred",
+    "language",
+    "domain",
+    "jurisdiction",
+    "synonym",
+    "translation",
+    "official",
+    "source"
+  ],
+  "SubstanceSpecification.name.official": [
+    "modifierExtension",
+    "authority",
+    "status",
+    "date"
+  ],
+  "SubstanceSpecification.relationship": [
+    "modifierExtension",
+    "substance[x]",
+    "relationship",
+    "isDefining",
+    "amount[x]",
+    "amountRatioLowLimit",
+    "amountType",
+    "source"
+  ],
+  "SupplyDelivery": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "basedOn",
+    "partOf",
+    "status",
+    "occurrence[x]"
+  ],
+  "SupplyDelivery.suppliedItem": [
+    "modifierExtension"
+  ],
+  "SupplyRequest": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "status",
+    "category",
+    "priority",
+    "item[x]",
+    "quantity",
+    "occurrence[x]",
+    "authoredOn",
+    "requester",
+    "supplier"
+  ],
+  "SupplyRequest.parameter": [
+    "modifierExtension"
+  ],
+  "Task": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "instantiatesCanonical",
+    "instantiatesUri",
+    "basedOn",
+    "groupIdentifier",
+    "partOf",
+    "status",
+    "statusReason",
+    "businessStatus",
+    "intent",
+    "code",
+    "description",
+    "focus",
+    "for",
+    "encounter",
+    "executionPeriod",
+    "lastModified",
+    "requester",
+    "owner",
+    "location"
+  ],
+  "Task.restriction": [
+    "modifierExtension"
+  ],
+  "Task.input": [
+    "modifierExtension"
+  ],
+  "Task.output": [
+    "modifierExtension"
+  ],
+  "TerminologyCapabilities": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction",
+    "copyright",
+    "kind",
+    "software",
+    "implementation",
+    "lockedDate"
+  ],
+  "TerminologyCapabilities.software": [
+    "modifierExtension",
+    "name",
+    "version"
+  ],
+  "TerminologyCapabilities.implementation": [
+    "modifierExtension",
+    "description",
+    "url"
+  ],
+  "TerminologyCapabilities.codeSystem": [
+    "modifierExtension"
+  ],
+  "TerminologyCapabilities.codeSystem.version": [
+    "modifierExtension",
+    "code",
+    "isDefault"
+  ],
+  "TerminologyCapabilities.codeSystem.version.filter": [
+    "modifierExtension"
+  ],
+  "TerminologyCapabilities.expansion": [
+    "modifierExtension"
+  ],
+  "TerminologyCapabilities.expansion.parameter": [
+    "modifierExtension"
+  ],
+  "TerminologyCapabilities.validateCode": [
+    "modifierExtension"
+  ],
+  "TerminologyCapabilities.translation": [
+    "modifierExtension"
+  ],
+  "TerminologyCapabilities.closure": [
+    "modifierExtension"
+  ],
+  "TestReport": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "identifier",
+    "name",
+    "status",
+    "testScript",
+    "result",
+    "score",
+    "tester",
+    "issued"
+  ],
+  "TestReport.participant": [
+    "modifierExtension"
+  ],
+  "TestReport.setup": [
+    "modifierExtension"
+  ],
+  "TestReport.setup.action": [
+    "modifierExtension"
+  ],
+  "TestReport.setup.action.operation": [
+    "modifierExtension"
+  ],
+  "TestReport.setup.action.assert": [
+    "modifierExtension"
+  ],
+  "TestReport.test": [
+    "modifierExtension"
+  ],
+  "TestReport.test.action": [
+    "modifierExtension"
+  ],
+  "TestReport.teardown": [
+    "modifierExtension"
+  ],
+  "TestReport.teardown.action": [
+    "modifierExtension"
+  ],
+  "TestScript": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction"
+  ],
+  "TestScript.origin": [
+    "modifierExtension"
+  ],
+  "TestScript.destination": [
+    "modifierExtension"
+  ],
+  "TestScript.metadata": [
+    "modifierExtension"
+  ],
+  "TestScript.metadata.link": [
+    "modifierExtension"
+  ],
+  "TestScript.metadata.capability": [
+    "modifierExtension"
+  ],
+  "TestScript.fixture": [
+    "modifierExtension"
+  ],
+  "TestScript.variable": [
+    "modifierExtension"
+  ],
+  "TestScript.setup": [
+    "modifierExtension"
+  ],
+  "TestScript.setup.action": [
+    "modifierExtension"
+  ],
+  "TestScript.setup.action.operation": [
+    "modifierExtension"
+  ],
+  "TestScript.setup.action.operation.requestHeader": [
+    "modifierExtension"
+  ],
+  "TestScript.setup.action.assert": [
+    "modifierExtension"
+  ],
+  "TestScript.test": [
+    "modifierExtension"
+  ],
+  "TestScript.test.action": [
+    "modifierExtension"
+  ],
+  "TestScript.teardown": [
+    "modifierExtension"
+  ],
+  "TestScript.teardown.action": [
+    "modifierExtension"
+  ],
+  "ValueSet": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "url",
+    "identifier",
+    "version",
+    "name",
+    "title",
+    "status",
+    "experimental",
+    "date",
+    "publisher",
+    "contact",
+    "useContext",
+    "jurisdiction",
+    "immutable"
+  ],
+  "ValueSet.compose": [
+    "modifierExtension",
+    "lockedDate",
+    "inactive",
+    "include"
+  ],
+  "ValueSet.compose.include": [
+    "modifierExtension",
+    "system",
+    "version",
+    "filter",
+    "valueSet"
+  ],
+  "ValueSet.compose.include.concept": [
+    "modifierExtension"
+  ],
+  "ValueSet.compose.include.concept.designation": [
+    "modifierExtension"
+  ],
+  "ValueSet.compose.include.filter": [
+    "modifierExtension",
+    "property",
+    "op",
+    "value"
+  ],
+  "ValueSet.expansion": [
+    "modifierExtension"
+  ],
+  "ValueSet.expansion.parameter": [
+    "modifierExtension"
+  ],
+  "ValueSet.expansion.contains": [
+    "modifierExtension"
+  ],
+  "VerificationResult": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "target",
+    "targetLocation",
+    "need",
+    "status",
+    "statusDate",
+    "validationType",
+    "validationProcess",
+    "failureAction"
+  ],
+  "VerificationResult.primarySource": [
+    "modifierExtension",
+    "type",
+    "communicationMethod",
+    "canPushUpdates"
+  ],
+  "VerificationResult.attestation": [
+    "modifierExtension",
+    "who",
+    "onBehalfOf",
+    "communicationMethod",
+    "date"
+  ],
+  "VerificationResult.validator": [
+    "modifierExtension"
+  ],
+  "VisionPrescription": [
+    "id",
+    "meta",
+    "implicitRules",
+    "modifierExtension",
+    "status",
+    "created",
+    "patient",
+    "dateWritten",
+    "prescriber",
+    "lensSpecification"
+  ],
+  "VisionPrescription.lensSpecification": [
+    "modifierExtension",
+    "product",
+    "eye"
+  ],
+  "VisionPrescription.lensSpecification.prism": [
+    "modifierExtension"
+  ]
+}

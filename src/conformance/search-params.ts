@@ -1,6 +1,7 @@
 // The custom SearchParameters Stoke relies on, published by conformance.ts.
 // HAPI indexes a resource when it is written, so adding one to a loaded server needs a reindex.
-import { EXT, NS } from "../model";
+import { TRACK_EVENT } from "../connectathon/model";
+import { COMMUNITY, EXT, NS } from "../model";
 import { EXT_PAGE } from "../wiki/model";
 import { EXT_PROP } from "../blocks/properties";
 import { EXT_ACTION } from "../blocks/checklist";
@@ -8,6 +9,11 @@ import { EXT_MENTION } from "../blocks/model";
 
 export interface SearchParamDef { id: string; base: string; code: string; type: string; expression: string; target?: string[]; description: string; component?: { id: string; expression: string }[] }
 export const SEARCH_PARAMS: SearchParamDef[] = [
+  { id: "composition-track-event", base: "Composition", code: "track-event", type: "reference", expression: `Composition.extension('${TRACK_EVENT}').value`, target: ["Composition"], description: "The Connectathon event page that a track belongs to" },
+  {id:"composition-structured-questionnaire",base:"Composition",code:"structured-questionnaire",type:"reference",expression:`Composition.extension('${NS}/StructureDefinition/structured-questionnaire').value`,target:["Questionnaire"],description:"The Questionnaire that defines the fields of a structured wiki page"},
+  {id:"basic-collection-home",base:"Basic",code:"collection-home",type:"reference",expression:`Basic.extension('${NS}/StructureDefinition/collection-home').value`,target:["Composition"],description:"The published home of a form collection"},
+  {id:"basic-collection-questionnaire",base:"Basic",code:"collection-questionnaire",type:"reference",expression:`Basic.extension('${NS}/StructureDefinition/collection-questionnaire').value`,target:["Questionnaire"],description:"The current versioned questionnaire for new responses"},
+  {id:"questionnaire-response-collection",base:"QuestionnaireResponse",code:"collection",type:"reference",expression:`QuestionnaireResponse.extension('${NS}/StructureDefinition/form-collection').value`,target:["Basic"],description:"The collection that owns a page response"},
   { id: "task-sprint", base: "Task", code: "sprint", type: "reference", expression: `Task.extension('${EXT.sprint}').value`, target: ["Basic"], description: "Sprint the issue is planned into" },
   // Forms belong to a space by useContext (code workflow) -> the space's Group: Questionnaire?space=Group/<id>.
   { id: "questionnaire-space", base: "Questionnaire", code: "space", type: "reference", expression: "Questionnaire.useContext.value.ofType(Reference)", target: ["Group"], description: "The space a form belongs to (useContext -> Group)" },
@@ -51,6 +57,10 @@ export const SEARCH_PARAMS: SearchParamDef[] = [
   // done flag of one repeating extension together (in a probe, owner A open + owner B done matched
   // "A done"), so each item carries an index token instead.
   { id: "composition-action-owner-done", base: "Composition", code: "action-owner-done", type: "token", expression: `Composition.extension('${EXT_ACTION}').extension('index').value`, description: "Pages with an action item for this person in this state, in the same item: action-owner-done=<base>/Practitioner/<id>|false (open) or |true (done)" },
+  // Community placement. Resolve related spaces through the independently scoped Basic.
+  { id: "task-responsible-unit", base: "Task", code: "responsible-unit", type: "reference", expression: `Task.extension('${COMMUNITY.responsibleUnit}').value`, target: ["Organization"], description: "Unit currently responsible for the issue" },
+  { id: "group-home-unit", base: "Group", code: "home-unit", type: "reference", expression: `Group.extension('${COMMUNITY.homeUnit}').value`, target: ["Organization"], description: "Unit whose official home this space provides" },
+  { id: "basic-related-space", base: "Basic", code: "related-space", type: "reference", expression: `Basic.extension('${COMMUNITY.relatedSpace}').value`, target: ["Group"], description: "Space linked to the issue named in the relationship subject" },
 ];
 
 export function searchParameter(sp: (typeof SEARCH_PARAMS)[number]) {

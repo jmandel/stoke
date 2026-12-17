@@ -487,7 +487,7 @@ const qBug = r.json;
 const issueRef = qBug.extension?.find((e: any) => e.url === EXT_FORM.responseIssue)?.valueReference?.reference;
 assert("the response links to the new issue (response-issue)", /^Task\/[^/]+$/.test(issueRef ?? ""), issueRef);
 const made = issueRef ? (await req(null, "GET", issueRef)).json : {};
-assert("the issue is in the mapped space, in its first tracker, with the next key", made.extension?.find((e: any) => e.url === EXT.issueSpace)?.valueReference?.reference === "Group/smart-imaging-2027-01-track"
+assert("the issue is in the mapped space, in its only tracker, with the next key", made.extension?.find((e: any) => e.url === EXT.issueSpace)?.valueReference?.reference === "Group/smart-imaging-2027-01-track"
   && made.extension?.find((e: any) => e.url === EXT.issueTracker)?.valueReference?.reference === `Basic/${SIA_T.id}` && made.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value === `SIA-${c0 + 1}` && (await counter()) === c0 + 1,
   `${made.identifier?.[0]?.value} counter ${c0}`);
 assert("summary, type and labels come from the mapping", made.description === "Anonymous bug from proxy test" && made.code?.coding?.[0]?.code === "bug" && made.extension?.some((e: any) => e.url === EXT.label && e.valueCoding?.code === "from-form"));

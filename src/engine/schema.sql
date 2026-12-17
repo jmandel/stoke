@@ -52,21 +52,23 @@ create index resource_scope on resource(kind,scope);
 alter table resource enable row level security;
 alter table revision enable row level security;
 alter table term enable row level security;
--- All three tables use exactly the same scope predicate. A single
--- historical read should never hash the entire set of visible keys.
-do $$
-declare rel text;
+-- Install the same policy on base tables and derived indexes whose
+-- (key,scope) foreign key proves ownership. No function calls at read time.
+create or replace function install_visibility(rel regclass) returns void language plpgsql as $$
 begin
-  foreach rel in array array['resource','revision','term'] loop
     execute format($policy$
-      create policy visible on %I for select to engine_reader using (
-        scope in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'scopes'))
+      create policy visible on %s for select to engine_reader using (
+        scope not in ('authority','identity-contacts','identity-cases','identity-directory')
+        and scope in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'scopes'))
         and (scope='public' or (select current_setting('engine.access',true)::jsonb->'only') is null
           or key in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'only')))
       )
     $policy$,rel);
-  end loop;
 end $$;
+revoke all on function install_visibility(regclass) from public;
+select install_visibility('resource');
+select install_visibility('revision');
+select install_visibility('term');
 grant select on resource,revision,term to engine_reader;
 create table receipt (
   operation text primary key,

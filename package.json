@@ -9,6 +9,7 @@
     }
   },
   "scripts": {
+    "ingest": "bun --no-env-file scripts/ingest.ts",
     "start": "bun server.ts",
     "check:docs": "bun test scripts/documentation.test.ts src/agent",
     "typecheck": "tsc --noEmit -p ."

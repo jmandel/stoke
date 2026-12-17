@@ -71,6 +71,23 @@ describe.skipIf(!endpoint)("operator recovery", () => {
     await Promise.all(sessions.splice(0).map((db) => db.close()));
     if (root) await rm(root, { recursive: true, force: true });
   });
+  test("Unicode line and paragraph separators inside a revision survive backup and restore", async () => {
+    const description = "Agenda\u2028Decision\u2029Follow-up";
+    await seed(source, [{
+      scope: "board",
+      resource: { resourceType: "Task", id: "minutes", status: "requested", intent: "order", description },
+    }]);
+    await put("agenda", "board", "file");
+    const saved = await files.backup(source, archive);
+    expect(saved.objects).toBe(1);
+    expect(await readFile(join(archive, "database/revision.ndjson"), "utf8")).toContain(description);
+    await expect(copy.recoverWorkspace(target, archive, "")).rejects.toThrow("Workspace manifest checksum");
+    const restored = await copy.recoverWorkspace(target, archive, saved.digest);
+    expect(await verifyIndex(target)).toEqual(restored.index);
+    const engine = new Engine(target, "http://localhost/fhir", copy);
+    expect((await engine.read(reader, "Task/minutes")).description).toBe(description);
+    expect((await engine.read(reader, "Binary/agenda")).data).toBe(btoa("file"));
+  });
   test("a portable scope restores its own history, tombstones and files without authority or delivery state", async () => {
     const principal = { actor: "chair", practitioner: "Practitioner/chair", epoch: "trusted" };
     const request = { principal, scopes: ["panel"] };
@@ -152,6 +169,7 @@ describe.skipIf(!endpoint)("operator recovery", () => {
       "Export scope unavailable"
     );
     await put("agenda", "panel", "after export");
+    await expect(copy.recoverWorkspace(target, archive, saved.digest)).rejects.toThrow("full backup");
     const restored = await copy.restore(target, archive);
     expect(restored.objects).toBe(3);
     expect(await verifyIndex(target)).toEqual(restored.index);

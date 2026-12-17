@@ -2,6 +2,7 @@
 // choices and definition-based extraction, written compactly for the shipped templates (templates.ts)
 // and the Jira mirror's workflow (fhirFeedback.ts).
 
+import type { DecisionCode } from "../community/decisions";
 import { EXT, NS, type FieldDef, type Workflow } from "../model";
 import { EXT_FORM, type QItem, type Questionnaire } from "../forms/model";
 import { SDC, fieldExpression } from "../forms/sdc";
@@ -11,6 +12,11 @@ export const CS_LAUNCH = `${NS}/CodeSystem/launch-context`;
 /** The canonical url of a workflow's transition form: <base>/Questionnaire/wf-<workflow key>-<transition code>. */
 export const formUrl = (workflowKey: string, code: string) => `${NS}/Questionnaire/${formId(workflowKey, code)}`;
 export const formId = (workflowKey: string, code: string) => `wf-${workflowKey}-${code}`.slice(0, 64);
+
+// The tracker key can be reused and multiple trackers can share a workflow.
+// Bind the projected form to the selected Basic while retaining the source version.
+export const communityFormUrl = (form: string, trackerId: string, action: "create" | DecisionCode) =>
+  `${form.split("|")[0]}/tracker/${trackerId}/community-${action}`;
 
 /** The launch context every transition form declares: the issue (Task), who fills it in, the issue's space. */
 export const LAUNCH_CONTEXT = [

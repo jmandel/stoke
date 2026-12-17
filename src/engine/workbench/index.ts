@@ -1,8 +1,9 @@
+import { taskTerms } from "../search/task-terms";
 import type { TransactionSQL } from "bun";
 import { MAX_BRANCHES } from "../../query";
 import { sortPlan } from "../../orSearch";
-import { plan, SearchError } from "../query";
-import { parametersFor } from "../metadata";
+import { plan, SearchError, type SearchIndexes } from "../query";
+import { containedEnabled, parametersFor } from "../metadata";
 import { NS } from "../../model";
 
 export const facetUrl = NS + "/StructureDefinition/task-facet";
@@ -18,29 +19,54 @@ const dimensions = new Map(
 );
 type Hit = { key: string; version: number };
 
-// Reconstruct only the scalar sort inputs used by the Stoke comparator.
+// Reconstruct only the scalar sort inputs installed in this build's Task registry.
 // The first projected coding/identifier wins in source order, as in orSearch.
-const sortKeys = new Map([
-  ["_lastUpdated", "_lastUpdated"],
-  ["modified", "modified"],
-  ["authored-on", "authored-on"],
-  ["priority-order", "priority"],
-  ["status-order", "status"],
-  ["identifier", "identifier"],
-  ["summary", "summary"],
-  ["code", "code"],
-  ["due", "due"],
-]);
+const installedTaskCodes = new Set(parametersFor("Task").map((p) => p.code));
+const sortKeys = new Map<string, string>(
+  ([
+    ["_lastUpdated", "_lastUpdated", ["_lastUpdated"]],
+    ["modified", "modified", ["modified"]],
+    ["authored-on", "authored-on", ["authored-on"]],
+    ["priority-order", "priority", ["priority-order", "priority"]],
+    ["status-order", "status", ["status-order", "status"]],
+    ["identifier", "identifier", ["identifier"]],
+    ["summary", "summary", ["summary"]],
+    ["code", "code", ["code"]],
+    ["due", "due", ["due"]],
+  ] as const)
+    .filter(([, , required]) => required.every((code) => installedTaskCodes.has(code)))
+    .map(([key, termCode]) => [key, termCode] as const)
+);
 
-export function workbenchPlan(params: URLSearchParams, union: boolean) {
+export function workbenchPlan(params: URLSearchParams, union: boolean, scopeCounts = false, indexes?: SearchIndexes) {
   const args = new URLSearchParams(params);
+  if (containedEnabled) {
+    const contained = args.get("_contained");
+    if (contained && contained !== "false")
+      throw new SearchError(union ? "_contained is not supported in Task/$or" : "_facet is not supported with _contained");
+    if (args.has("_containedType"))
+      throw new SearchError("_containedType requires _contained=true or _contained=both");
+  }
   const fields = [
     ...new Set(args.getAll("_facet").flatMap((s) => s.split(","))),
   ];
   if (fields.some((code) => !dimensions.has(code)))
     throw new SearchError("Unsupported Task facet");
   args.delete("_facet");
-  if (!union) return { query: plan("Task", args), fields };
+  const compile = (branches?: URLSearchParams[], sort?: string) => {
+    const query = plan("Task", args, branches, scopeCounts, indexes);
+    if (!fields.length) return { query, fields, sort };
+    // Validate the original controls first. The companion count uses the
+    // same filters and grant, with no sort joins or page-specific bindings.
+    const params = new URLSearchParams(args);
+    params.delete("_maxresults");
+    params.delete("_stoke-excerpt");
+    params.set("_count", "0");
+    const all = query.countKeys ? query : plan("Task", params, branches, scopeCounts, indexes);
+    const facetSource = { keys: all.countKeys!, values: all.values, listing: all.listingSource, counts: all.counts };
+    return { query, fields, sort, facetSource };
+  };
+  if (!union) return compile();
 
   const searches = args.getAll("branch");
   if (!searches.length || searches.length > MAX_BRANCHES)
@@ -66,7 +92,7 @@ export function workbenchPlan(params: URLSearchParams, union: boolean) {
   if (args.getAll("_sort").length > 1) throw new SearchError("Duplicate sort");
   const sort = args.get("_sort") ?? "-_lastUpdated";
   if (sort === "_id" || sort === "-_id")
-    return { query: plan("Task", args, branches), fields };
+    return compile(branches);
   const parts = sort.split(",");
   if (parts.at(-1) === "_id") parts.pop();
   if (
@@ -75,7 +101,7 @@ export function workbenchPlan(params: URLSearchParams, union: boolean) {
   )
     throw new SearchError("Unsupported workbench sort");
   args.delete("_sort");
-  return { query: plan("Task", args, branches), fields, sort: parts.join(",") };
+  return compile(branches, parts.join(","));
 }
 
 export async function orderUnion(
@@ -150,45 +176,74 @@ function extension({ code, value, system, n }: Bucket) {
 }
 export type Facet = ReturnType<typeof extension>;
 
-// The keys come from the compiler for count-only requests, or from the
-// existing pinned snapshot when the caller also requested a page.
+// Aggregate the entire visible set inside the same transaction as the page.
 export async function facets(
   tx: TransactionSQL,
-  source: Hit[] | { keys: string; values: string[] },
+  source: { keys: string; values: string[]; listing?: string; counts?: string },
   fields: string[]
 ): Promise<{ total: number; extensions: Facet[] }> {
-  const { keys, values } = Array.isArray(source)
-    ? {
-        keys: 'select jsonb_array_elements_text($1::text::jsonb) collate "C" as key',
-        values: [JSON.stringify(source.map((h) => h.key))],
-      }
-    : source;
-  const defs = fields.map((code) => ({
-    code,
-    ref: dimensions.get(code) === "reference",
-  }));
-  // Restrict the field list to metadata in workbenchPlan. Only the compiled
-  // SQL fragment and placeholder number enter this statement as syntax.
-  const sql = `with hits as materialized (${keys}), fields as (
-    select * from jsonb_to_recordset($${
-      values.length + 1
-    }::text::jsonb) as f(code text,ref boolean)
-  ), matched as (
-    select t.key,t.code,t.system,t.value from hits join term t using(key) join fields f using(code)
-    where not f.ref or exists(select from resource target where target.key=t.value and not target.deleted)
-  ), totals as (select count(*) as n from hits), buckets as (
-    select code,system,value,count(distinct key) as n from matched group by code,system,value
-    union all
-    select code,null,null,(select n from totals)-count(distinct key) as n
-    from fields left join matched using(code) group by code
-  )
-  select null as code,null as system,null as value,n::text as size from totals
-  union all
-  select code,system,value,n::text from buckets where n>0
-  order by code nulls first,system,value limit 10002`;
+  const { keys, values, listing } = source;
+  // Listing columns preserve distinct status codings, including an empty
+  // array for a missing status. Use them even in a multi-field request.
+  const compact = fields.filter(code => listing && (code === "business-status" || code === "status"));
+  const general = fields.filter(code => !compact.includes(code));
+  const column = (code: string) => code === "status" ? "statuses" : "business_status";
+  const grouped = compact.length > 0 && general.length === 0;
+  const counts = grouped && source.counts;
+  const hits = counts ? `select r.weight as n, ${compact.map(column).join(",")} ${counts}` : compact.length
+    ? `select ${grouped ? "count(*) as n" : "r.key"},${compact.map(code => "r." + column(code)).join(",")}
+        ${listing} ${grouped ? "group by " + compact.map(code => "r." + column(code)).join(",") : ""}`
+    : keys;
+  const parts = [
+    `hits as materialized (${hits})`,
+    `totals as (select ${grouped ? "coalesce(sum(n),0)" : "count(*)"} as n from hits)`,
+  ];
+  const results = ["select null::text as code,null::text as system,null::text as value,n::text as size from totals"];
+  for (const code of compact) {
+    const status = code === "status";
+    const source = grouped ? "hits" :
+      `(select ${column(code)},count(*) as n from hits group by 1) h`;
+    const lateral = status
+      ? `unnest(${column(code)}) as coding(value)`
+      : `(select system,value from unnest(${column(code)}) where value is not null) as coding`;
+    results.push(`select '${status ? "status" : "business-status"}',${status ? "null::text" : "coding.system"},
+        coding.value,sum(n)::text
+      from ${source} left join lateral ${lateral} on true
+      group by 2,3`);
+  }
+  if (general.length) {
+    const params = general.map((_, i) => "$" + (values.length + i + 1) + "::text");
+    parts.push(`fields(code,ref) as (values ${params.map((param,i) =>
+      `(${param},${dimensions.get(general[i]) === "reference"})`).join(",")})`);
+    // Expose code and Task key bounds to the planner. Joining hits inside
+    // each arm permits point probes for a narrow filter or one index scan
+    // per field for broad counts. Both arms read the same RLS-filtered view.
+    parts.push(`selected as materialized (${taskTerms(params, true)})`);
+    // Check each distinct target once under the same grant. A hidden or
+    // deleted target contributes only to the missing bucket.
+    parts.push(`targets as materialized (
+      select value from (select distinct value from selected join fields using(code) where ref) refs
+      where exists(select from resource target where target.key=refs.value and not target.deleted)
+    )`, `matched as (
+      select key,code,system,value from selected join fields using(code)
+      where not ref or value in (select value from targets)
+    )`);
+    // One grouping yields both per-value and per-field distinct counts.
+    // Start missing counts from fields so an entirely absent field survives.
+    parts.push(`counts as (
+      select code,system,value,grouping(value) as subtotal,count(distinct key) as n
+        from matched group by grouping sets ((code,system,value),(code))
+    )`);
+    results.push(`select code,system,value,n::text from counts where subtotal=0`,
+      `select code,null,null,(totals.n-coalesce(c.n,0))::text
+        from fields cross join totals left join (select code,n from counts where subtotal=1) c using(code)
+        where totals.n>coalesce(c.n,0)`);
+  }
+  const sql = `with ${parts.join(",\n")} ${results.join("\nunion all\n")}
+    order by code nulls first,system,value limit 10002`;
   const [summary, ...rows] = await tx.unsafe<
     Array<Omit<Bucket, "n"> & { size: string }>
-  >(sql, [...values, JSON.stringify(defs)]);
+  >(sql, [...values, ...general]);
   const total = Number(summary.size);
   if (total > 2147483647)
     throw new SearchError("Total exceeds FHIR integer range", 422);

@@ -159,6 +159,7 @@ export function answerKeyFor(i: QItem): string | undefined {
     case "integer": return "answerInteger";
     case "decimal": return "answerDecimal";
     case "date": return "answerDate";
+    case "time": return "answerTime";
     case "dateTime": return "answerDateTime";
     case "string": case "text": case "url": return "answerString";
     case "choice": case "open-choice": {

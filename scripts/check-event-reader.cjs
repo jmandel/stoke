@@ -13,17 +13,19 @@ const origin="http://127.0.0.1:8798";
     await p.route("**/*",r=>r.request().method()==="GET" && new URL(r.request().url()).origin===origin ? r.continue():r.abort());
     p.setDefaultTimeout(10000);
     await p.goto(origin+"/pages/cf-498537691");
-    await p.locator(".ct-directory summary").filter({hasText:"26 imported"}).waitFor();
+    await p.locator(".ct-navigation").getByRole("link",{name:/Tracks/}).click();
+    await p.locator(".ct-line").first().waitFor();
     const links=await p.locator(".ct-directory .ct-line").evaluateAll(els=>els.map(el=>el.pathname));
     for (const {id} of tracks) {
       const path=links.find(x=>x.endsWith("/"+id.slice(3)));
       if (!path) {failures.push([id,"directory"]);continue}
       await p.goto(origin+path);
       const panel=p.locator(".ct-panel");
-      await panel.getByRole("button",{name:"Sign up",exact:true}).waitFor();
-      await panel.getByRole("button",{name:/Participants ·/}).click();
       await p.locator(".folio-article").waitFor();
-      assert.equal(await panel.locator('a[href="/pages/cf-498537691"]').count(),1);
+      await panel.getByRole("button",{name:"Sign up",exact:true}).waitFor();
+      await p.locator(".ct-navigation").getByRole("link",{name:/Participants/}).click();
+      await panel.locator(".ct-members").waitFor();
+      assert.equal(await panel.locator('a[href="/pages/cf-498537691?ct=tracks"]').count(),1);
       for (const width of [390,320,768]) {
         await p.setViewportSize({width,height:840});
         const ok=await p.evaluate(async()=>{

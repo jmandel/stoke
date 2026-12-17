@@ -157,7 +157,7 @@ async function cleanup() {
     if(motion || stale){
       await p.goto(origin+"/pages/new?space=FHIRI&minutes&series="+label+"&day=2028-01-10");
       await button("Create draft").click();
-      await button("Source").click();
+      await button("Markdown").click();
       await p.locator(".cm-content[contenteditable=true]").first().click();
       await p.keyboard.press("Control+End");
       await p.keyboard.insertText("\n\nDiscussion of "+keys[0]+" and "+keys[1]+"\n\n");
@@ -287,7 +287,7 @@ async function cleanup() {
     const field = (name) => form.getByLabel(name, { exact: true }).first();
     async function openAction(key, name) {
       await p.goto(origin + "/browse/" + key);
-      await p.locator(".iq-flow").first().waitFor();
+      await p.locator(".iq-flow[aria-busy=false]").first().waitFor();
       if (await button(name).count()) await button(name).click();
       else {
         await button("More actions").click();

@@ -29,10 +29,10 @@ import {
   answerKeyFor,
 } from "../../src/forms/tree";
 import { itemExpression, SDC } from "../../src/forms/sdc";
-import { readMapping, withMapping, checkMapping } from "../../src/forms/extract";
+import { readMapping, withMapping, checkMapping, formIssueRoute } from "../../src/forms/extract";
 import { Form } from "../issues/Form";
 import { go, notify, useWorkspace, Link } from "../workspace";
-import { write } from "../api";
+import { scopedWorkspace, write } from "../api";
 import { match, launch } from "./context";
 
 function fresh(space?: string): Questionnaire {
@@ -50,7 +50,8 @@ function fresh(space?: string): Questionnaire {
   );
 }
 export function Builder({ source, space, next }: { source?: Questionnaire; space?: string; next?: number }) {
-  const spaces = useWorkspace((s) => s.spaces),
+  const allSpaces = useWorkspace((s) => s.spaces),
+    spaces = allSpaces.filter(s => !s.restricted),
     me = useWorkspace((s) => s.me),
     trackers = useWorkspace((s) => s.trackers);
   const draft = source?.status === "draft";
@@ -64,17 +65,20 @@ export function Builder({ source, space, next }: { source?: Questionnaire; space
     [preview, view] = useState(false),
     [error, fail] = useState(""),
     [busy, wait] = useState(false);
-  const spaceObj = spaces.find((s) => s.id === spaceOf(q)),
-    tr = trackers.find((t) => t.id === spaceObj?.trackers[0]);
   const mapping = readMapping(q);
-  const problems = () => [
+  const route = formIssueRoute(scopedWorkspace, spaces.filter(s =>
+    mapping?.space ? s.key === mapping.space : s.id === spaceOf(q)));
+  const tr = trackers.find(t => t.id === route.trackerId);
+  const unavailable = route.error || (!tr ? "The destination tracker is unavailable."
+    : tr.requiresPage ? "This tracker requires a page. File issues from the page instead." : "");
+  const problems = (publish = false) => [
     ...checkForm(q),
     ...(!questions(q).length ? ["Add at least one question."] : []),
     ...(mapping ? checkMapping(q, mapping, tr?.types) : []),
-    ...(mapping && !tr ? ["Choose a space with a tracker."] : []),
+    ...(publish && mapping && unavailable ? [unavailable] : []),
   ];
   async function save(status: "draft" | "active") {
-    const problemsNow = problems();
+    const problemsNow = problems(status === "active");
     if (problemsNow.length) return fail(problemsNow.join(" · "));
     wait(true);
     fail("");
@@ -94,7 +98,17 @@ export function Builder({ source, space, next }: { source?: Questionnaire; space
       );
       notify(status === "active" ? "Form published" : "Draft saved");
       useWorkspace.getState().refresh();
-      go("/forms/" + result.id);
+      const params = new URLSearchParams(location.search);
+      const wiki = params.get("from")==="wiki";
+      if(params.get("from")==="collection"&&status==="active"&&!mapping) {
+        params.delete("from");
+        params.set("template",result.id);
+        go("/forms/collections/new?"+params);
+        return;
+      }
+      if (wiki && status === "active")
+        window.opener?.postMessage({ type: "stoke-template-published", id: result.id }, location.origin);
+      go("/forms/" + result.id + (status === "draft" && params.has("from") ? "?"+params : ""));
     } catch (e: any) {
       fail(e.message);
     } finally {
@@ -132,6 +146,13 @@ export function Builder({ source, space, next }: { source?: Questionnaire; space
     ));
   }
   const rendered = useMemo(() => fields(q.item), [q.item, focus]);
+  if (allSpaces.some(s => s.restricted && (s.id === spaceOf(q) || s.key === space || s.id === space))) return (
+    <>
+      <h1>Forms require a public space</h1>
+      <p>You can also create a form without assigning it to a space.</p>
+      <Link className="button" to="/forms/new">Create a form</Link>
+    </>
+  );
   return (
     <>
       <div className="fm-line">
@@ -213,7 +234,8 @@ export function Builder({ source, space, next }: { source?: Questionnaire; space
             Add question
           </button>
           <h2>Submission settings</h2>
-          <label className="fm-check">
+          {!mapping && <p className="muted">Publish this version to use it in a collection. Choose who can submit and read answers when you create the collection.</p>}
+          {mapping && <label className="fm-check">
             <input
               type="checkbox"
               checked={isPublic(q)}
@@ -222,11 +244,20 @@ export function Builder({ source, space, next }: { source?: Questionnaire; space
               }
             />
             Accept anonymous responses
-          </label>
-          <label className="fm-check">
+          </label>}
+          {unavailable ? (
+            <div className="muted">
+              <p>{unavailable}</p>
+              {mapping && <>
+                <p>Remove automatic issue creation before publishing this version.</p>
+                <button className="button small" type="button" onClick={() => { set(withMapping(q)); fail(""); }}>
+                  Remove automatic issue creation
+                </button>
+              </>}
+            </div>
+          ) : <label className="fm-check">
             <input
               type="checkbox"
-              disabled={!mapping && !tr}
               checked={!!mapping}
               onChange={(e) =>
                 set(
@@ -242,9 +273,9 @@ export function Builder({ source, space, next }: { source?: Questionnaire; space
                 )
               }
             />
-            Create an issue on submission {tr ? "in " + tr.key : "· choose a space with a tracker"}
-          </label>
-          {mapping && (
+            Create an issue on submission in {tr?.key}
+          </label>}
+          {mapping && !unavailable && (
             <label className="fm-field">
               Issue summary from
               <select

@@ -1,6 +1,8 @@
+import { appointmentRows, appointmentsAt, ballotRoles, appointments, owned } from "./authority";
+import { enroll } from "./cycles-operation";
 import { taskToIssue } from "../model";
-import { ballotForm, ballotQuery, canonical, definition, response, submission } from "./model";
-import { closePositions, revise, type Action, type Feedback } from "./rules";
+import { ballotForm, ballotQuery, definition, response, submission } from "./model";
+import { closePositions, revise, type Action, type Submission, type Feedback } from "./rules";
 import { scanAll } from "../scan";
 
 export class BallotError extends Error {
@@ -12,8 +14,12 @@ export class BallotError extends Error {
   }
 }
 type Write = { type: string; id: string; method: "PUT"; resource: any; ballot: true; ifMatch?: string };
-type IO = { read: (path: string) => Promise<any>; send: (writes: Write[]) => Promise<Response> };
-const put = (resource: any, current?: any): Write => ({
+export type IO = {
+  read: (path: string) => Promise<any>;
+  send: (writes: Write[]) => Promise<Response>;
+  coordinate?: <T>(job: () => Promise<T>) => Promise<T>;
+};
+export const put = (resource: any, current?: any): Write => ({
   type: resource.resourceType,
   id: resource.id,
   method: "PUT",
@@ -22,11 +28,16 @@ const put = (resource: any, current?: any): Write => ({
   ...(current ? { ifMatch: 'W/"' + current.meta.versionId + '"' } : {}),
 });
 
-// The local proxy serializes commands across overlapping rounds. Re-read the
-// roster and feedback inside the queue. HAPI also checks the written versions.
+// Keep only one local contender in the native scheduling pool. The shared
+// key spans rounds because seat designations, followers and duplicate issue
+// checks depend on other ballots. Acquire before reading the roster and hold
+// through the FHIR transaction. A standalone upstream has only the local queue.
 let tail = Promise.resolve();
 export function ballotCommand(id: string, user: string, params: any, io: IO) {
-  const pending = tail.then(() => perform(id, user, params, io));
+  return serialize(() => perform(id, user, params, io), io.coordinate);
+}
+export function serialize<T>(action: () => Promise<T>, coordinate?: IO["coordinate"]) {
+  const pending = tail.then(() => coordinate ? coordinate(action) : action());
   tail = pending.then(
     () => {},
     () => {},
@@ -43,84 +54,170 @@ async function perform(id: string, user: string, params: any, { read, send }: IO
   if (!q?.url || !q?.meta?.tag?.some((t: any) => t.code === "ballot")) throw new BallotError(404, "Ballot unavailable");
   const round = definition(q);
   if (arg("roundVersion")?.valueString !== q.meta.versionId) throw new BallotError(409, "Reload the current ballot");
-  const now = Date.now(),
-    at = new Date(now).toISOString();
+  if (action === "register" || action === "leave") return enroll(q, user, action, arg, { read, send });
+  const now = Date.now();
+  const at = new Date(now).toISOString();
   if (["open", "close", "final"].includes(action)) {
-    if (round.owner !== user) throw new BallotError(403, "Only the round coordinator can change the period");
-    if (action === "open" && round.phase === "registration")
-      return send([
-        put(ballotForm({ ...round, phase: "open", opens: at, ends: new Date(now + 7 * 86400000).toISOString() }), q),
-      ]);
+    if (
+      round.owner !== user ||
+      (round.schedule && !(await ballotRoles(user, read, now)).some((r) => r.code === "coordinator"))
+    )
+      throw new BallotError(403, "Only the ballot coordinator can change the period");
+    if (action === "open" && !round.schedule && round.phase === "registration" && now < Date.parse(round.ends))
+      return send([put(ballotForm({ ...round, phase: "open" }), q)]);
     if (action === "final" && round.phase === "reconciling")
       return send([put(ballotForm({ ...round, phase: "final" }), q)]);
-    if (action !== "close" || round.phase !== "open") throw new BallotError(409, "The ballot phase has changed");
+    if (action !== "close" || round.phase !== "open" || now < Date.parse(round.ends))
+      throw new BallotError(409, "Check the ballot phase and scheduled cutoff before continuing.");
   }
-  // Follow and close need the round roster. Other actions need only this
-  // member's submissions across rounds to prevent duplicate feedback links.
-  const scope =
-    action === "close" || action === "follow"
-      ? "questionnaire=" + encodeURIComponent(canonical(id))
-      : "subject=Practitioner/" + user;
-  const raw = await scanAll("QuestionnaireResponse?" + ballotQuery + "&" + scope + "&_count=500", read);
+  // Other rounds can already hold a vote on the same item, including an
+  // effective vote via a source. This collection only covers demo responses.
+  const raw = await registrations(read);
   const rows = raw.filter((r) => !r.id.endsWith("-close"));
   const submissions = rows.map(submission);
+  const current = new Map(rows.map((r) => [r.id, r]));
+  const authorized = (s: Submission, seats: any[]) => {
+    if (!round.schedule && !s.authority) return;
+    if (!activeSeat(s, seats))
+      throw new BallotError(403, "A voting appointment changed. Contact the ballot coordinator.");
+  };
   if (action === "close") {
+    const pool = submissions.filter((s) => s.round === id);
+    if (new Set(pool.map((s) => s.member)).size !== pool.length)
+      throw new BallotError(409, "Resolve duplicate registrations before closing.");
     const issues = new Map<string, Feedback>();
-    for (const s of submissions.filter((s) => s.round === id))
+    for (const s of pool) {
       for (const v of s.votes) {
         if (v.removed || issues.has(v.issue)) continue;
         const task = await read("Task/" + v.issue);
         if (!task) throw new BallotError(409, "A feedback item is unavailable");
         issues.set(v.issue, taskToIssue(task));
       }
-    // Advancing the clock is an explicit coordinator action in this simulation.
-    const ended = { ...round, ends: now < Date.parse(round.ends) ? at : round.ends };
-    const closed = closePositions(ended, submissions, issues, now);
-    const writes = [put(ballotForm({ ...ended, phase: "reconciling" }), q)];
+    }
+    const rowsAtClose = await appointmentRows(read);
+    const seats = appointmentsAt(rowsAtClose, Date.now());
+    if (round.schedule && !owned(seats, user).some(r => r.code === "coordinator"))
+      throw new BallotError(403, "A current ballot coordinator appointment is required.");
+    for (const s of pool) authorized(s, seats);
+    let closed;
+    try {
+      closed = closePositions(round, submissions, issues, now);
+    } catch (e) {
+      throw new BallotError(409, (e as Error).message);
+    }
+    const writes = [put(ballotForm({ ...round, phase: "reconciling" }), q)];
     for (const s of closed) {
       if (raw.some((r) => r.id === s.id + "-close"))
         throw new BallotError(409, "An original close record already exists");
-      writes.push(
-        put(response(s, user, at, true)),
-        put(
-          response(s, user, at),
-          rows.find((r) => r.id === s.id),
-        ),
-      );
+      const original = current.get(s.id);
+      const frozen = {
+        ...s,
+        policy: round.schedule?.policy || "Demo 1",
+        returnVersion: original.meta.versionId,
+        sourceVersion: s.follows ? current.get(s.follows).meta.versionId : undefined,
+      };
+      writes.push(put(response(frozen, user, at, true)), put(response(frozen, user, at), original));
     }
     return send(writes);
   }
   const mine = submissions.find((s) => s.round === id && s.member === user);
-  if (action === "register") {
-    if (round.phase !== "registration" || mine)
-      throw new BallotError(409, "Registration is closed or you already have a submission.");
-    const registration = {
-      id: "ballot-" + crypto.randomUUID(),
-      round: id,
-      member: user,
-      explicit: "no-vote" as const,
-      votes: [],
-    };
-    return send([put(response(registration, user, at))]);
-  }
   if (!mine) throw new BallotError(403, "No registration for this ballot");
-  const old = rows.find((r) => r.id === mine.id);
-  if (arg("submissionVersion")?.valueString !== old.meta.versionId)
+  const old = current.get(mine.id);
+  // A replacement registration (or a different signed-in voter) can have
+  // the same version. Never infer the confirmed registration from the actor.
+  if (arg("registration")?.valueString !== mine.id || arg("submissionVersion")?.valueString !== old.meta.versionId)
     throw new BallotError(409, "Your ballot changed. Review the latest position.");
-  let issue: Feedback | undefined;
-  if (arg("feedback")) {
-    const ref = arg("feedback")?.valueReference?.reference;
+  const target = arg("follow")?.valueString;
+  let source: Submission | undefined;
+  if (action === "follow") {
+    source = submissions.find(
+      (s) => s.round === id && s.id === target && mine.organization && s.organization === mine.organization,
+    );
+    if (!source || arg("sourceVersion")?.valueString !== current.get(source.id).meta.versionId)
+      throw new BallotError(409, "Review the current source before following.");
+  }
+  const refs = params.parameter.filter((p: any) => p.name === "feedback");
+  const versions = params.parameter.filter((p: any) => p.name === "feedbackVersion");
+  if (refs.length !== versions.length || refs.length > 100)
+    throw new BallotError(400, "Provide up to 100 feedback items with their versions.");
+  const issues: Feedback[] = [];
+  for (const [index, param] of refs.entries()) {
+    const ref = param?.valueReference?.reference;
     if (typeof ref !== "string" || !/^Task\/[A-Za-z0-9.-]{1,64}$/.test(ref))
       throw new BallotError(400, "Expected a feedback Task reference");
     const task = await read(ref);
-    if (!task || arg("feedbackVersion")?.valueString !== task.meta.versionId)
+    if (!task || versions[index]?.valueString !== task.meta.versionId)
       throw new BallotError(409, "Review the current issue before voting.");
-    issue = taskToIssue(task);
+    issues.push(taskToIssue(task));
   }
+  const seatRows = await appointmentRows(read);
+  const commit = Date.now();
+  const seats = appointmentsAt(seatRows, commit);
+  authorized(mine, seats);
+  if (source) authorized(source, seats);
+  const index = submissions.indexOf(mine);
+  let next = mine;
   try {
-    const next = revise(round, submissions, user, Date.now(), action as Action, issue, arg("follow")?.valueString);
-    return send([put(response(next, user, at), old)]);
+    for (const issue of issues.length ? issues : [undefined]) {
+      next = revise(round, submissions, user, commit, action as Action, issue, target);
+      submissions[index] = next;
+    }
   } catch (e) {
     throw new BallotError(422, (e as Error).message);
   }
+  return send([put(response(next, user, new Date(commit).toISOString()), old)]);
+}
+
+async function registrations(read: IO["read"]) {
+  const raw = await scanAll("QuestionnaireResponse?" + ballotQuery + "&_count=500", read);
+  return raw.filter((q) => q.status !== "entered-in-error");
+}
+function activeSeat(s: Submission, seats: any[]) {
+  const roles = owned(seats, s.member);
+  return roles.some(
+    (r) =>
+      r.code === "voter" &&
+      r.id === s.authority &&
+      r.version === s.authorityVersion &&
+      (r.organization || undefined) === s.organization &&
+      r.capacity === s.capacity,
+  );
+}
+// The issue workflow needs my submissions and cross-round duplicate checks.
+// An immediate follower may have voted elsewhere through another source.
+// effectiveSubmission follows a single edge, so retain those sources too.
+function issueRows<T extends Submission>(user: string, rows: T[]) {
+  const mine = new Set(rows.filter(s => s.member === user).map(s => s.id));
+  const members = new Set([user]);
+  for (const s of rows) if (s.follows && mine.has(s.follows)) members.add(s.member);
+  const sources = new Set(rows.filter(s => members.has(s.member)).map(s => s.follows));
+  return rows.filter(s => members.has(s.member) || sources.has(s.id));
+}
+
+export async function ballotAccess(user: string, read: IO["read"], issue = false) {
+  if (issue) {
+    // Only a hint to avoid loading every registration for a nonparticipant.
+    // Never use the probe as authority for a command.
+    const subject = encodeURIComponent("Practitioner/" + user);
+    const result = await read("QuestionnaireResponse?" + ballotQuery +
+      "&subject=" + subject + "&_count=1&_total=none&_elements=id");
+    if (result?.resourceType !== "Bundle") throw Error("Ballot registration lookup failed");
+    if (!result.entry?.length) return { roles: [], eligible: [], rows: [] };
+  }
+  const seats = await appointments(read, Date.now());
+  const roles = owned(seats, user);
+  const eligible: string[] = [];
+  const voters = roles.filter(r => r.code === "voter");
+  if (!issue && !voters.length) return { roles, eligible };
+  const orgs = new Set(voters.filter(r => r.organization).map(r => r.organization));
+  const rows = (await registrations(read)).filter(q => !q.id.endsWith("-close"))
+    .map(q => ({ ...submission(q), version: q.meta.versionId, authored: q.authored }));
+  const relevant = issue ? issueRows(user, rows) : rows;
+  if (voters.length) {
+    for (const s of relevant) {
+      if ((s.member === user || (s.organization && orgs.has(s.organization))) && activeSeat(s, seats))
+        eligible.push(s.id);
+    }
+  }
+  return issue ? { roles, eligible, rows: relevant } : { roles, eligible };
 }

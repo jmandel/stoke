@@ -1,0 +1,155 @@
+.sf-desk {
+  --answer-fill: color-mix(in srgb, var(--soft) 50%, var(--paper));
+  --answer-line: color-mix(in srgb, var(--accent) 24%, var(--paper));
+  min-width: 0;
+}
+.folio-canvas.sf-scroll {
+  overflow: auto;
+  scroll-padding-block: 32px;
+}
+.sf-page {
+  width: min(var(--leaf), 100% - 2 * var(--edge));
+  margin: 0 auto;
+  padding: 12px 0 110px;
+  overflow-wrap: anywhere;
+}
+.sf-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px 16px;
+  font-size: 13px;
+  color: var(--muted);
+  padding-bottom: 12px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.sf-heading span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.sf-heading button {
+  flex: none;
+}
+.sf-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(212px, 100%), 1fr));
+  align-items: start;
+  gap: 20px 16px;
+  margin-top: 20px;
+}
+.sf-fields section, .sf-value {
+  min-width: 0;
+}
+.sf-fields :is(.sf-group, .sf-caption, .sf-prose) {
+  grid-column: 1/-1;
+}
+.sf-fields h2 {
+  font-size: clamp(18px, 1.55vw, 22px);
+  letter-spacing: -.02em;
+  font-weight: 650;
+  margin: 4px 0 8px;
+  line-height: 1.4;
+}
+.sf-fields .sf-prose h2, .sf-name {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -.01em;
+  margin: 0 0 6px;
+}
+.sf-fields :is(.sf-caption, small) {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 0;
+}
+.sf-fields small {
+  display: block;
+  margin-block: 5px;
+}
+.sf-name {
+  display: block;
+  color: var(--ink);
+}
+.sf-value, .sf-resolve {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.sf-value .input {
+  flex: 1 1 135px;
+  max-width: 100%;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 15px;
+  min-height: 41px;
+}
+.sf-resolve strong {
+  flex: 1 0 100%;
+  font-size: 14px;
+}
+.sf-resolve button {
+  white-space: normal;
+}
+/* The same surface marks every editable value, including empty answers.
+   Form instructions, labels and read-only attachments stay on plain paper. */
+.sf-scroll :is(.folio-title-wrap, .folio-passage, .sf-value .input) {
+  background: var(--answer-fill);
+  border: 1px solid var(--answer-line);
+  border-radius: 7px;
+  transition: border-color .15s, box-shadow .15s;
+}
+.sf-scroll :is(.folio-title-wrap, .folio-passage, .sf-value .input):hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--paper));
+}
+.sf-scroll :is(.folio-title-wrap, .folio-passage, .sf-value .input):focus-within {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--soft);
+}
+.sf-scroll :is(.folio-title, .folio-title-copy) {
+  padding: 6px 10px;
+  box-shadow: none;
+}
+.sf-prose .folio-passage .cm-editor {
+  height: auto;
+}
+.sf-prose .folio-passage .cm-scroller {
+  overflow: visible;
+  font: 400 16px/1.72 var(--sans);
+}
+.sf-prose .folio-passage .cm-content {
+  margin: 0;
+  max-width: 100%;
+  min-height: 42px;
+  padding: 7px 10px;
+}
+.sf-prose .folio-passage .cm-line {
+  overflow-wrap: anywhere;
+}
+.sf-prose .cm-ySelectionInfo {
+  max-width: 165px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  border-radius: 3px 3px 3px 0;
+  font-weight: 550;
+}
+.sf-surround {
+  margin-block: 18px;
+}
+@container folio (max-width: 620px) {
+  .sf-fields {
+    gap: 14px;
+  }
+  .sf-value .input {
+    font-size: 16px;
+  }
+  .sf-page {
+    padding-bottom: 56px;
+  }
+}

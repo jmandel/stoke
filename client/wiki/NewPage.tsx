@@ -1,8 +1,11 @@
+import { startDocument, structuredTemplate, supportsDocument } from "../../src/wiki/structured";
+import { formTitle } from "../../src/forms/model";
+import { loadPageForms } from "./formChoices";
 import {pageUrl} from "../../src/wiki/urls";
 import { suggestedTitle } from "../../src/wiki/creation";
 import {useRoster,fetchRoster} from "./Membership";
 import {expectedRoll} from "../../src/wiki/membership";
-import { igIndex, igTemplate, proposalDraft } from "../../src/wiki/igProposal";
+import { igIndex, igTemplate } from "../../src/wiki/igProposal";
 import React, { useEffect, useState } from "react";
 import { ArrowRight, CalendarDays, File, LayoutTemplate } from "lucide-react";
 import { fromTemplate, getPage, startPage } from "../../src/wiki/api";
@@ -22,14 +25,41 @@ const choices = [
   { label: "From a template", icon: LayoutTemplate },
 ];
 export function NewPage({ query }: { query: URLSearchParams }) {
+  const me = useWorkspace((s) => s.me);
   const spaces = useWorkspace((s) => s.spaces);
-  const [key, setKey] = useState(query.get("space") || useWorkspace.getState().activeSpace || spaces[0]?.key);
+  const [key] = useState(query.get("space") || useWorkspace.getState().activeSpace || spaces.find(s=>!s.restricted)?.key);
+  const selected=spaces.find(s=>s.key===key);
+  if (!selected || selected.restricted) return (
+    <div className="folio-empty">
+      <h1>{selected ? "Pages are read-only in " + selected.name : "Space unavailable"}</h1>
+      <p>Choose a public space to create a page or meeting minutes.</p>
+      <div className="flex">
+        {selected && <Link className="button" to={"/s/"+selected.key+"/pages"}>View pages</Link>}
+        <Link className="button" to="/spaces">Browse spaces</Link>
+      </div>
+    </div>
+  );
+  if (!me) return (
+    <div className="folio-empty">
+      <h1>Start a page in {selected.name}</h1>
+      <button className="button primary" onClick={() => void identify()}>Choose account to create</button>
+    </div>
+  );
+  return <StartPage key={me} query={query} initial={selected.key}/>;
+}
+
+function StartPage({query,initial}:{query:URLSearchParams;initial:string}) {
+  const spaces = useWorkspace((s) => s.spaces).filter(s=>!s.restricted);
+  const [key, setKey] = useState(initial);
   const space = spaces.find((s) => s.key === key);
-  const [tpl, select] = useState(query.get("template") || "");
+  const [tpl, select] = useState(query.has("questionnaire")?"q:"+query.get("questionnaire"):query.get("template") || "");
   const templateMode = query.get("type") === "wiki-template";
-  const [choice, choose] = useState(query.has("minutes") || query.get("type") === "minutes" ? 1 : tpl ? 2 : 0);
+  const [choice, choose] = useState(query.has("minutes") || query.get("type") === "minutes" ? 1 : tpl || query.get("start")==="template" ? 2 : 0);
   const tree = useTree(space?.id);
   const templates = tree?.templates || [];
+  const forms = useData(choice===2&&!templateMode?"page-templates/"+spaces.length:"",async signal=>
+    (await loadPageForms(signal,spaces,true)).filter(supportsDocument).sort((a,b)=>formTitle(a).localeCompare(formTitle(b))));
+  const questionnaire = choice===2 && tpl.startsWith("q:") ? forms.data?.find(q=>q.id===tpl.slice(2)) : undefined;
   const [title, name] = useState(() => query.get("series") || suggestedTitle(query.get("title") || "", dayAt(Intl.DateTimeFormat().resolvedOptions().timeZone), space));
   const [zone, setZone] = useState(() => query.get("zone") || Intl.DateTimeFormat().resolvedOptions().timeZone);
   const [day, date] = useState(() => query.get("day") || dayAt(Intl.DateTimeFormat().resolvedOptions().timeZone));
@@ -101,8 +131,9 @@ export function NewPage({ query }: { query: URLSearchParams }) {
         }
       }
       const previous = prior ? await getPage(prior.id) : undefined;
-      const source = (choice === 2 || minutes) && tpl ? await getPage(tpl) : undefined;
-      if (source && (source.type !== "wiki-template" || source.status === "preliminary"))
+      if((minutes||choice===2)&&tpl.startsWith("q:")&&!questionnaire)throw Error("Choose an available page template.");
+      const source = (choice === 2 || minutes) && tpl && !questionnaire ? await getPage(tpl) : undefined;
+      if (source && (source.type !== "wiki-template" || source.status === "preliminary" || !spaces.some(s=>s.id===source.space)))
         throw Error("Choose a published template.");
       if (minutes && live && (!body.trim() || /^\s*`{3,}/m.test(body))) throw Error("Enter a query without a code fence.");
       const topics = [fixedAgenda(agenda), live ? "```issues\n" + body.trim() + "\n```" : ""].filter(Boolean).join("\n\n");
@@ -116,7 +147,8 @@ export function NewPage({ query }: { query: URLSearchParams }) {
         type: templateMode ? "wiki-template" : "wiki-page",
         ...(source ? fromTemplate(source) : { sections: [] }),
       };
-      if (proposal && source) data.sections = proposalDraft(source.sections, data.title);
+      if(choice===2 && source)Object.assign(data,structuredTemplate(source,data.title));
+      if(questionnaire)Object.assign(data,startDocument(questionnaire));
       if (meeting) {
         const fresh=await fetchRoster(space.id);
         if(fresh.version!==roster.data?.version) {
@@ -240,8 +272,13 @@ export function NewPage({ query }: { query: URLSearchParams }) {
                   {t.title}
                 </option>
               ))}
-              {tpl && !templates.some((t) => t.id === tpl) && <option value={tpl}>{tpl}</option>}
+              {!minutes && !!forms.data?.length && <optgroup label="Structured pages">
+                {forms.data.map(q=><option key={q.id} value={"q:"+q.id}>{formTitle(q)}</option>)}
+              </optgroup>}
+              {tpl && !questionnaire && !templates.some((t) => t.id === tpl) && <option value={tpl}>{tpl}</option>}
             </select>
+            {!minutes && (questionnaire || proposal || /^template-.+-track$/.test(tpl)) && <small>Start with shared fields. You can convert to freeform at any time.</small>}
+            {!minutes && forms.error && <small role="alert">Could not load form templates. {forms.error}</small>}
           </label>
         )}
         <label>

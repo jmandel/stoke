@@ -259,6 +259,7 @@ export function subscriptions(d: Deps) {
       else if (topic === "object-activity") allowed = await only("focus", isQ)();
     }
     if (allowed) return;
+    if (s.kind === "all-issues") return "This issue grant does not authorize subscriptions";
     const what = s.kind === "space" ? `the space Group/${s.id} (filter space=<its key>, or focus=<a resource in it>)`
       : s.kind === "draft" ? `Composition/${s.id} (object-activity with focus=Composition/${s.id})`
       : s.kind === "issues" ? "the selected issues (focus=Task/<id>)"

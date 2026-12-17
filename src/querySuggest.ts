@@ -1,10 +1,10 @@
 // Context-aware query typeahead: decides what can come next at the cursor
 // (field, operator, value, keyword, ORDER BY field) and ranks matching options.
 import { PRIORITIES, type Tracker } from "./model";
-import { DATE_WINDOWS, queryFields } from "./query";
+import { DATE_WINDOWS, queryFields, issueField, categoryNames } from "./query";
 
 export interface Vocab {
-  spaces: { key: string; name: string }[];
+  spaces: { key: string; name: string; homeUnit?: string }[];
   /** Trackers: their keys, and the names of their states, resolutions, types and fields. */
   trackers: Tracker[];
   users: { login: string; name: string }[];
@@ -17,9 +17,12 @@ export interface SuggestResult { from: number; to: number; items: Suggestion[]; 
 
 const ISSUE_FIELDS: { name: string; hint: string; ops: string[] }[] = [
   { name: "tracker", hint: "Key prefix (issue-tracker)", ops: ["=", "in", "!="] },
-  { name: "space", hint: "The space that owns it (issue-space)", ops: ["=", "in", "!="] },
-  { name: "status", hint: "Workflow state", ops: ["=", "!=", "in", "not in"] },
-  { name: "done", hint: "In a done state (Task.status completed or cancelled)", ops: ["="] },
+  { name: "responsible", hint: "Workgroup, committee or accelerator by key or name", ops: ["=", "in", "!=", "not in", "is EMPTY", "is not EMPTY"] },
+  { name: "space", hint: "Legacy issue space", ops: ["=", "in", "!="] },
+  { name: "status", hint: "Workflow status by name or code", ops: ["=", "!=", "in", "not in"] },
+  { name: "statuscategory", hint: "To do, In progress or Done across workflows", ops: ["=", "!=", "in", "not in"] },
+  { name: "statuscode", hint: "Exact workflow status code", ops: ["=", "!=", "in", "not in"] },
+  { name: "done", hint: "Open (false) or finished (true)", ops: ["="] },
   { name: "resolution", hint: "How it was resolved (statusReason)", ops: ["=", "!=", "in", "not in", "is EMPTY", "is not EMPTY"] },
   { name: "type", hint: "Issue type", ops: ["=", "!=", "in", "not in"] },
   { name: "priority", hint: "Highest … Low", ops: ["=", "!=", "in", "not in"] },
@@ -76,13 +79,25 @@ function lex(s: string): Tok[] {
 const quote = (v: string) => (/^[\w.@()-]+$/.test(v) ? v : `"${v.replace(/"/g, '\\"')}"`);
 const up = (t?: Tok) => t?.v.toUpperCase();
 
-function issueValues(field: string, vocab: Vocab): Suggestion[] {
+export function issueValues(field: string, vocab: Vocab): Suggestion[] {
   const v = (label: string, hint?: string, kind: SuggestKind = "value"): Suggestion => ({ label, insert: quote(label), hint, kind });
   switch (field) {
+    case "responsible": return vocab.spaces.filter(s => s.homeUnit).map(s => v(s.key, s.name));
     case "space": return vocab.spaces.map((p) => v(p.key, p.name));
     case "tracker": return vocab.trackers.map((t) => v(t.key, t.name));
     case "done": return [v("false", "open"), v("true", "done or otherwise resolved")];
-    case "status": return uniq(vocab.trackers.flatMap((t) => t.states.map((s) => ({ s, t }))), (x) => x.s.name).map(({ s, t }) => v(s.name, `${s.category === "done" ? "done" : s.category === "new" ? "to do" : "in progress"} · ${t.key}`));
+    case "statuscategory": return Object.entries(categoryNames).map(([code, label]) => v(label, code));
+    case "status":
+    case "statuscode": {
+      const choices = new Map<string, Set<string>>();
+      for (const t of vocab.trackers) for (const state of t.states) {
+        const label = field === "status" ? state.name : state.code;
+        const hints = choices.get(label) ?? new Set<string>();
+        hints.add(`${categoryNames[state.category]} · ${field === "status" ? state.code : state.name}`);
+        choices.set(label, hints);
+      }
+      return [...choices].map(([label, hints]) => v(label, [...hints].join(" / ")));
+    }
     case "resolution": return uniq(vocab.trackers.flatMap((t) => t.resolutions.map((r) => ({ r, t }))), (x) => x.r.name).map(({ r, t }) => v(r.name, t.key));
     case "type": case "issuetype": return uniq(vocab.trackers.flatMap((t) => t.types), (x) => x.name).map((x) => v(x.name));
     case "priority": return PRIORITIES.map((p) => v(p.name, `Task.priority = ${p.id}`));
@@ -144,11 +159,12 @@ export function suggest(text: string, cursor: number, vocab: Vocab, opts: Sugges
 
   const orderIdx = toks.findIndex((t, k) => up(t) === "ORDER" && up(toks[k + 1]) === "BY");
   const fieldNames = FIELDS.map((f) => f.name);
+  const fieldName = (v: string) => fieldNames.includes("responsible") ? issueField(v) : v.toLowerCase();
   // Field governing the current clause: walk back to the nearest field name before an operator/IN.
   const clauseField = () => {
     for (let k = toks.length - 1; k >= 0; k--) {
       const t = toks[k];
-      if (t.kind === "word" && fieldNames.includes(t.v.toLowerCase()) && (toks[k + 1]?.kind === "op" || ["IN", "NOT", "IS"].includes(up(toks[k + 1]) ?? ""))) return t.v.toLowerCase();
+      if (t.kind === "word" && fieldNames.includes(fieldName(t.v)) && (toks[k + 1]?.kind === "op" || ["IN", "NOT", "IS"].includes(up(toks[k + 1]) ?? ""))) return fieldName(t.v);
       if (["AND", "OR"].includes(up(t) ?? "")) return null;
     }
     return null;
@@ -167,17 +183,20 @@ export function suggest(text: string, cursor: number, vocab: Vocab, opts: Sugges
     if (up(prev) === "BY" || prev?.kind === "comma") items = ORDER_FIELDS.map((f) => ({ label: f, insert: f, kind: "field" as SuggestKind }));
     else if (prev && ORDER_FIELDS.includes(prev.v.toLowerCase())) items = [{ label: "DESC", insert: "DESC", kind: "keyword", hint: "newest / highest first" }, { label: "ASC", insert: "ASC", kind: "keyword" }, { label: ",", insert: ",", kind: "keyword", hint: "then by…" }];
     else if (["ASC", "DESC"].includes(up(prev) ?? "")) items = [{ label: ",", insert: ",", kind: "keyword", hint: "then by…" }];
-  } else if (!prev || ["AND", "OR"].includes(up(prev)!) || prev.kind === "lp" && up(prev2) !== "IN" || (up(prev) === "NOT" && up(prev2) !== "IS" && !(prev2?.kind === "word" && fieldNames.includes(prev2.v.toLowerCase())))) {
+  } else if (!prev || ["AND", "OR"].includes(up(prev)!) || prev.kind === "lp" && up(prev2) !== "IN" || (up(prev) === "NOT" && up(prev2) !== "IS" && !(prev2?.kind === "word" && fieldNames.includes(fieldName(prev2.v))))) {
     context = "field";
     items = [
       ...(opts.scopes ?? []),
-      ...FIELDS.map((f) => ({ label: f.name, insert: /^[\w-]+$/.test(f.name) ? f.name : `"${f.name}"`, hint: f.hint, kind: "field" as SuggestKind })),
+      ...FIELDS.map((f) => {
+        const label = f.name === "statuscategory" ? "statusCategory" : f.name === "statuscode" ? "statusCode" : f.name;
+        return { label, insert: /^[\w-]+$/.test(label) ? label : `"${label}"`, hint: f.hint, kind: "field" as SuggestKind };
+      }),
       { label: "(", insert: "(", hint: "group with parentheses", kind: "keyword" },
       ...(up(prev) !== "NOT" ? [{ label: "NOT", insert: "NOT", hint: "negate the next clause or group", kind: "keyword" as SuggestKind }] : []),
     ];
     if (!prev) items.push({ label: "ORDER BY", insert: "ORDER BY", kind: "keyword" });
-  } else if (prev.kind === "word" && fieldNames.includes(prev.v.toLowerCase()) && !(prev2?.kind === "op")) {
-    const f = FIELDS.find((x) => x.name === prev.v.toLowerCase())!;
+  } else if (prev.kind === "word" && fieldNames.includes(fieldName(prev.v)) && !(prev2?.kind === "op")) {
+    const f = FIELDS.find((x) => x.name === fieldName(prev.v))!;
     context = `operator for ${f.name}`;
     items = f.ops.map((o) => ({ label: o, insert: o === "in" || o === "not in" ? `${o} (` : o, hint: OP_HINT[o], kind: "operator" as SuggestKind }));
   } else if (up(prev) === "IS") {
@@ -201,7 +220,7 @@ export function suggest(text: string, cursor: number, vocab: Vocab, opts: Sugges
     for (const t of toks) depth += t.kind === "lp" ? 1 : t.kind === "rp" ? -1 : 0;
     items = [
       { label: "AND", insert: "AND", kind: "keyword", hint: "both must match" },
-      { label: "OR", insert: "OR", kind: "keyword", hint: "either matches (one search per branch)" },
+      { label: "OR", insert: "OR", kind: "keyword", hint: "either condition matches" },
       ...(depth > 0 ? [{ label: ")", insert: ")", kind: "keyword" as SuggestKind, hint: "close group" }] : []),
       { label: "ORDER BY", insert: "ORDER BY", kind: "keyword", hint: "sort results" },
     ];

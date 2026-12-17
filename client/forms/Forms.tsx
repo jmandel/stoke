@@ -1,14 +1,29 @@
+import {publicFormSpace} from "../wiki/formChoices";
+import {supportsDocument} from "../../src/wiki/structured";
+import { sourcePage } from "./Documents";
+import { archiveValue } from "./archiveValue";
+import { FormDirectory, TemplateCollections } from "./FormDirectory";
+import { NewCollection } from "./CollectionSetup";
+import { CollectionDetail,ResponsePlacements } from "./CollectionDetail";
+import { Questions } from "./Questions";
+import {returnPage,collectionPath,loadCollection,loadActions,loadHome} from "./collections";
+import {isSharedDocument,responseCollection} from "../../src/forms/collection";
+import {isPageQuestionnaire} from "../../src/forms/pageEligibility";
+import {pageUrl} from "../../src/wiki/urls";
 import {Week} from "./Week";
+import { formRouteKey } from "./attendanceView";
 import {protectedBallot} from "../../src/ballot/model";
-import { launch, match } from "./context";
-import { useState, useMemo, memo } from "react";
-import { ArrowLeft, ClipboardList, Copy, Download, Plus, Settings2 } from "lucide-react";
+import { match } from "./context";
+import { useEffect, useState, useMemo, memo } from "react";
+import { ArrowLeft, Copy, Download, FileText, Settings2 } from "lucide-react";
 import { Link, go, identify, notify, useWorkspace } from "../workspace";
 import { all, read, write } from "../api";
 import { AgentButton } from "../Agent";
 import { formTarget, responseTarget } from "../../src/agent/targets";
-import { Form } from "../issues/Form";
+import { Answer } from "./Answer";
+export {Answer};
 import {useData} from "../useData";
+import { ReadFailure } from "../ReadFailure";
 import { Wait, date } from "../process/common";
 import type { Questionnaire, QuestionnaireResponse, QRItem } from "../../src/forms/model";
 import {
@@ -17,19 +32,19 @@ import {
   canonicalOf,
   EXT_FORM,
   formTitle,
+  isPageSubmission,
   isPublic,
   ownerOf,
   spaceOf,
   versionNumber,
   issueOf,
-  requestOf,
-  setExtension,
 } from "../../src/forms/model";
 import { columnsFor, rowsFor, summarize, cellText, columnTitle, toCsv } from "../../src/forms/summary";
 import { requestedForm, isFillForm } from "../../src/forms/requests";
-import { readMapping } from "../../src/forms/extract";
-import { taskToIssue, EXT, NS } from "../../src/model";
+import { taskToIssue } from "../../src/model";
 import { Builder } from "./Builder";
+import { canEditResponse } from "../../src/forms/responsePolicy";
+import { isArchivedForm } from "../../src/forms/archive";
 import { formRoleOf } from "../../src/connectathon/questionnaires";
 
 const versions = async (url: string, signal: AbortSignal) =>
@@ -41,22 +56,25 @@ const response = (x: QuestionnaireResponse) => "/responses/" + x.id;
 const valid = (id: string) => /^[a-zA-Z0-9.-]{1,64}$/.test(id) && id !== "." && id !== "..";
 const workflow = (q: Questionnaire) => q.extension?.some((e) => e.url === EXT_FORM.workflow);
 export default function Forms() {
-  const href = useWorkspace((s) => s.href.replace(/^(\/forms\/[^/?]+)\/responses$/, "$1"));
+  // Directory filters are client-side. Only a change of form, identity or
+  // launch context should reset an editor or repeat its FHIR reads.
+  const context = useWorkspace(s => formRouteKey(s.href));
   const me = useWorkspace((s) => s.me);
   return (
-    <article className="fm">
-      <Route key={me + "|" + href} />
+    <article className={context==="/forms"||context.startsWith("/forms/collections/")?"fm fc-area":"fm"}>
+      <Route key={me + "|" + context} context={context} />
     </article>
   );
 }
-function Route() {
+function Route({ context }: { context: string }) {
+  const spaces = useWorkspace(s=>s.spaces);
   const route = useWorkspace((s) => s.path),
     href = useWorkspace((s) => s.href),
     me = useWorkspace((s) => s.me);
   const [, kind, id, mode] = route.split("/");
   const params = new URL(href, location.origin).searchParams;
   const request = params.get("request");
-  const { data, error } = useData(id && id !== "new" ? kind + "/" + id + "?" + params : "", async (signal) => {
+  const { data, error } = useData(id && id !== "new" && id !== "collections" ? context : "", async (signal) => {
     if (!valid(id) || (request && !valid(request))) throw Error("Invalid identifier");
     const qr =
       kind === "responses" ? await read<QuestionnaireResponse>("QuestionnaireResponse/" + id, signal) : undefined;
@@ -83,14 +101,18 @@ function Route() {
     }
     return { q, list, qr };
   });
-  if (!id) return <Directory />;
+  if (!id) return <FormDirectory />;
+  if (id === "collections" && kind === "forms") {
+    if (mode === "new") return me ? <NewCollection params={params}/> : <SignIn/>;
+    return valid(mode) ? <CollectionDetail id={mode} params={params} /> : <p>Collection unavailable</p>;
+  }
   if (id === "new" && kind === "forms") return me ? <Builder space={params.get("space") || ""} /> : <SignIn />;
   if (!data) return <Wait error={error} />;
   const { q, list, qr } = data;
-  if(q?.id?.startsWith("wgm-"))return <Week q={q} focus={params.get("session")||""} initial={qr?.subject?.reference?.slice(13)}/>;
-  if (qr) return <Submission key={qr.meta?.versionId} qr={qr} q={q} />;
+  if (q?.id?.startsWith("wgm-")) return <Week q={q} params={params} initial={qr?.subject?.reference?.slice(13)} />;
+  if (qr) return <Submission key={responseCollection(qr)||qr.meta?.versionId} qr={qr} q={q} openEditor={params.get("edit") === "1"} />;
   if (!q) return <p>Form unavailable</p>;
-  const own = !!me && me === ownerOf(q) && !workflow(q) && !formRoleOf(q);
+  const own = !!me && me === ownerOf(q) && !isArchivedForm(q) && !workflow(q) && !formRoleOf(q);
   if (own && mode === "edit") return <Builder source={q} next={versionNumber(list[0] || q) + 1} />;
   return (
     <>
@@ -120,9 +142,9 @@ function Route() {
       <div className="fm-line">
         <div className="fm-tools">
           <span className="muted">
-            {q.publisher} · {q.status}
+            {isArchivedForm(q) ? "Archived · Read only" : [q.publisher, q.status].filter(Boolean).join(" · ")}
           </span>
-          <select
+          {(!isArchivedForm(q) || list.length > 1) && <select
             className="input"
             aria-label="Version"
             value={id}
@@ -130,10 +152,10 @@ function Route() {
           >
             {list.map((v) => (
               <option key={v.id} value={v.id}>
-                Version {v.version || "1"}
+                Version {isArchivedForm(v) ? v.version?.slice(0, 8) : v.version || "1"}
               </option>
             ))}
-          </select>
+          </select>}
         </div>
         {own && (
           <div className="fm-tools">
@@ -154,7 +176,7 @@ function Route() {
                 Retire version
               </button>
             )}
-            <Link className="button small" to={path(q) + "/edit"}>
+            <Link className="button small" to={path(q) + "/edit" + (params.has("from")?"?"+params:"")}>
               <Settings2 size={15} />
               {q.status === "draft" ? "Edit draft" : "New version"}
             </Link>
@@ -168,13 +190,21 @@ function Route() {
             Form
           </Link>
           <Link aria-current={mode === "responses" ? "page" : undefined} to={path(q) + "/responses"}>
-            Responses
+            Standalone responses
           </Link>
         </div>
       )}
       {mode === "responses" ? own ? <Results q={q} /> : <p>Choose the owner’s account to browse results.</p> : null}
       <div hidden={mode === "responses"}>
-        {workflow(q) ? (
+        {isPageQuestionnaire(q)&&!request||isArchivedForm(q) ? (
+          <>
+            {isArchivedForm(q)&&<p>This form was imported from Confluence and is closed to new responses.</p>}
+            {isPageQuestionnaire(q) && publicFormSpace(q,spaces) && supportsDocument(q) && <Link className="button" to={"/pages/new?questionnaire="+q.id}>Create a structured page</Link>}
+            <TemplateCollections q={q}/>
+            <h2>Questions</h2>
+            <Questions items={q.item}/>
+          </>
+        ) : workflow(q) ? (
           <p>Open this form through its issue transition.</p>
         ) : formRoleOf(q) ? (
           <p>Sign up from the associated track page.</p>
@@ -196,134 +226,7 @@ function SignIn() {
     </button>
   );
 }
-function Directory() {
-  const [search, set] = useState("");
-  const spaces = useWorkspace((s) => s.spaces),
-    me = useWorkspace((s) => s.me);
-  const [mine, toggle] = useState(false);
-  const { data, error } = useData("forms", async (signal) =>
-    (
-      await all<Questionnaire>(
-        "Questionnaire?_count=200&_sort=_id&_elements=url,meta,title,publisher,extension,status,version,useContext,date",
-        signal
-      )
-    )
-      .filter((q) => !protectedBallot(q) && !workflow(q) && ownerOf(q) && !formRoleOf(q))
-      .sort((a, b) => (b.date || "").localeCompare(a.date || ""))
-  );
-  const list = data?.filter(
-    (q) =>
-      (!mine || ownerOf(q) === me) &&
-      (ownerOf(q) === me || q.status === "active") &&
-      [formTitle(q), q.publisher].join(" ").toLowerCase().includes(search.toLowerCase())
-  );
-  return (
-    <>
-      <div className="fm-line">
-        <h1>Forms</h1>
-        <Link className="button primary" to="/forms/new">
-          <Plus size={15} />
-          New form
-        </Link>
-      </div>
-      <div className="fm-line">
-        <input
-          className="input"
-          type="search"
-          aria-label="Find forms"
-          value={search}
-          onChange={(e) => set(e.target.value)}
-          placeholder="Find by form or publisher"
-        />
-        {me && (
-          <label>
-            <input type="checkbox" checked={mine} onChange={(e) => toggle(e.target.checked)} /> My forms
-          </label>
-        )}
-      </div>
-      {!list ? (
-        <Wait error={error} />
-      ) : !list.length ? (
-        <p>No matching forms.</p>
-      ) : (
-        list.map((q) => (
-          <Link key={q.id} className="fm-row" to={path(q)}>
-            <ClipboardList size={17} />
-            <div>
-              <strong>{formTitle(q)}</strong>
-              <small>
-                {spaces.find((x) => x.id === spaceOf(q))?.name} · {q.publisher}
-              </small>
-            </div>
-            <span className="mono">
-              v{q.version} · {q.status}
-            </span>
-          </Link>
-        ))
-      )}
-    </>
-  );
-}
-function Answer({ q, qr, request }: { q: Questionnaire; qr?: QuestionnaireResponse; request?: string }) {
-  const me = useWorkspace((s) => s.me);
-  const amend = !!qr && qr.status !== "in-progress";
-  const [nonce] = useState(() => crypto.randomUUID());
-  const { data: drafts } = useData(!qr && me ? "drafts" + q.id : "", async (signal) => {
-    const query = new URLSearchParams({
-      author: "Practitioner/" + me,
-      questionnaire: canonicalOf(q),
-      status: "in-progress",
-    });
-    return (await all<QuestionnaireResponse>("QuestionnaireResponse?" + query, signal)).filter(
-      (x) =>
-        authorOf(x) === me &&
-        x.questionnaire === canonicalOf(q) &&
-        requestOf(x) === (request ? "Task/" + request : undefined)
-    );
-  });
-  async function save(next: QuestionnaireResponse) {
-    let body = amend ? { ...next, status: "amended" } : next;
-    if (request) body = setExtension(body, EXT_FORM.request, { valueReference: { reference: "Task/" + request } });
-    const identifier = { system: NS + "/identifier/form-submission", value: nonce };
-    const token = "identifier=" + encodeURIComponent(identifier.system + "|" + nonce);
-    let out;
-    try {
-      out = qr
-        ? await write("PUT", "QuestionnaireResponse/" + qr.id, body, match(qr))
-        : await write("POST", "QuestionnaireResponse", { ...body, identifier }, { "If-None-Exist": token });
-    } catch (e: any) {
-      if (qr || e.status !== 409) throw e;
-      out = (await read("QuestionnaireResponse?" + token)).entry?.[0]?.resource;
-      if (!out || out.questionnaire !== canonicalOf(q) || (authorOf(out) || "") !== me) throw e;
-    }
-    notify(out.status === "in-progress" ? "Draft saved" : amend ? "Changes saved" : "Response submitted");
-    useWorkspace.getState().refresh();
-    go("/responses/" + out.id);
-  }
-  return (
-    <>
-      {drafts?.map((x) => (
-        <Link className="fm-row" key={x.id} to={response(x)}>
-          Resume draft · {date(x.authored || "")}
-        </Link>
-      ))}
-      <div className="fm-notice">
-        {me ? "Your account is recorded with your answers." : "You are submitting anonymously."} People with
-        workspace access can read responses{me ? ", including drafts" : ""}. Keep sensitive details out.
-        {readMapping(q) && !amend && <strong> Submitting also creates an issue from your answers.</strong>}
-      </div>
-      <Form
-        questionnaire={q}
-        context={launch(me)}
-        response={qr}
-        submitLabel={amend ? "Save amendment" : "Submit response"}
-        onSubmit={save}
-        onDraft={me && !amend ? save : undefined}
-      />
-    </>
-  );
-}
-function Answers({ items }: { items?: QRItem[] }) {
+function Answers({ items, archived }: { items?: QRItem[]; archived: boolean }) {
   return (
     <>
       {items?.map((i, n) => (
@@ -331,60 +234,106 @@ function Answers({ items }: { items?: QRItem[] }) {
           <strong>{i.text || i.linkId}</strong>
           {i.answer?.map((a, j) => (
             <div key={j}>
-              {answerText(a)}
-              {a.item && <Answers items={a.item} />}
+              {archived ? archiveValue(answerText(a)) : answerText(a)}
+              {a.item && <Answers archived={archived} items={a.item} />}
             </div>
           ))}
-          {i.item && <Answers items={i.item} />}
+          {i.item && <Answers archived={archived} items={i.item} />}
         </div>
       ))}
     </>
   );
 }
-function Submission({ qr, q }: { qr: QuestionnaireResponse; q?: Questionnaire }) {
+function Submission({ qr, q, openEditor }: { qr: QuestionnaireResponse; q?: Questionnaire; openEditor: boolean }) {
   const users = useWorkspace((s) => s.users),
     me = useWorkspace((s) => s.me);
-  const [edit, toggle] = useState(qr.status === "in-progress" && authorOf(qr) === me);
-  const can =
-    !!q &&
-    !!me &&
-    me === authorOf(qr) &&
-    !qr.extension?.some((e: any) => e.url === EXT.transitionRecord) &&
-    !workflow(q) &&
-    !formRoleOf(q) &&
-    ["completed", "amended", "in-progress"].includes(qr.status);
+  const id=responseCollection(qr);
+  const access=useData(id||"",async signal=>{
+    const [{c},actions]=await Promise.all([loadCollection(id!,signal),loadActions(id!,signal)]);
+    return {c,actions,home:await loadHome(c.home,signal)};
+  });
+  const shared=isSharedDocument(access.data?.c);
+  const can = canEditResponse(q, qr, me,access.data?.c)&&(!id||access.data?.actions.amend);
+  const back=returnPage();
+  const [edit, toggle] = useState(openEditor || (!id&&qr.status === "in-progress"));
+  const [busy,wait] = useState(false);
+  // If the collection closes while an editor is open, keep the entered
+  // answers on screen. Access to the response itself is still required.
+  const [opened,keep]=useState(false);
+  useEffect(()=>{
+    if(!edit)keep(false);
+    else if(can)keep(true);
+  },[edit,can]);
+  const editing=edit&&(opened||can);
+  const archived = isArchivedForm(qr);
+  const source = sourcePage(qr);
+  const page=source?.id;
   const issue = issueOf(qr);
-  const { data } = useData(issue || "", async (s) => taskToIssue(await read(issue!, s)));
+  const { data, error, retry } = useData(issue || "", async (s) => taskToIssue(await read(issue!, s)));
   return (
     <>
       <div className="fm-line">
         {q ? (
           <Link to={path(q)}>
-            <ArrowLeft size={14} /> Form · v{q.version}
+            <ArrowLeft size={14} /> {archived ? "View form" : "Form · v" + q.version}
           </Link>
         ) : (
           <Link to="/forms">Forms</Link>
         )}
         <AgentButton target={responseTarget({ response: qr, form: q })} />
       </div>
-      <h1>{q ? formTitle(q) : "Response"}</h1>
+      {back&&<Link to={back}>Return to page</Link>}
+      {id && (access.data ? (
+        <div className="fm-tools">
+          <Link to={collectionPath(id)}>{access.data.c.title}</Link> ·
+          <Link to={pageUrl(access.data.home)}>{access.data.home.title}</Link>
+          {shared && access.data.actions.manage && <Link className="button small" to={collectionPath(id)+"?tab=settings"}>Settings</Link>}
+        </div>
+      ) : <Wait error={access.error}/>)}
+      <h1>{archived&&source?source.title:q ? formTitle(q) : "Response"}</h1>
+      {archived && source && (
+        <div className="fm-line">
+          <span className="muted">{q && source.title !== formTitle(q) && formTitle(q)}</span>
+          <Link className="button small" to={"/pages/" + source.id}><FileText size={15}/>View original page</Link>
+        </div>
+      )}
+      {id&&<ResponsePlacements id={id} qr={qr}/>}
+      {id&&q?.status==="retired"&&access.data?.actions.submit&&<Link className="button" to={collectionPath(id)+"?fill=1"}>Start a new response</Link>}
+      {archived && (
+        <p className="fm-notice">
+          This archived response is read-only.
+        </p>
+      )}
+      {id && access.data && <p className="muted">{shared?"Shared document. Anyone can read saved changes. Page editors can continue editing while open.":access.data.c.visibility==="readers"?"Readers of the owning space can read this response.":"Only the author and collection managers can read this response."} {shared&&access.data.actions.status==="open"?"":access.data.actions.reason}</p>}
+      {!id && isPageSubmission(qr) && page && (
+        <p>Anyone who can read the <Link to={"/pages/" + page}>original page</Link> can read this response.</p>
+      )}
       <div className="fm-line">
         <span>
-          {users.get(authorOf(qr) || "")?.name || qr.author?.display || authorOf(qr) || "Anonymous"} · {qr.status} ·{" "}
-          {date(qr.authored || "")}
+          {[users.get(authorOf(qr) || "")?.name || qr.author?.display || authorOf(qr) || (archived ? "Imported" : "Anonymous"),
+            !archived && !shared && qr.status, qr.authored && date(qr.authored)].filter(Boolean).join(" · ")}
         </span>
-        {can && (
-          <button className="button" onClick={() => toggle(!edit)}>
-            {edit ? "Cancel" : qr.status === "in-progress" ? "Resume draft" : "Amend response"}
+        {(can||editing) && (
+          <button className="button" disabled={busy} onClick={() => openEditor && edit ? go(response(qr)+(back?"?returnTo="+encodeURIComponent(back):""), true) : toggle(!edit)}>
+            {edit ? "Cancel" : shared?"Edit document":qr.status === "in-progress" ? "Resume draft" : "Amend response"}
           </button>
         )}
       </div>
+      {error && <ReadFailure retry={retry}>Couldn’t load the linked issue.</ReadFailure>}
       {data && (
         <Link to={"/browse/" + data.key}>
           {data.key} · {data.summary}
         </Link>
       )}
-      {edit && can && q ? <Answer q={q} qr={qr} /> : <Answers items={qr.item} />}
+      {editing && q ? (
+        <Answer paused={!can} q={q} qr={qr} collection={access.data?.c} onBusyChange={wait}
+          onSaved={!id?undefined:saved=>{
+            toggle(false);
+            go(response(saved)+(back?"?returnTo="+encodeURIComponent(back):""),true);
+          }}/>
+      ) : shared&&!qr.item?.length?(
+        <p className="fm-notice">This document is blank.{can?" Choose Edit document to start filling it in.":""}</p>
+      ):<Answers archived={archived} items={qr.item} />}
     </>
   );
 }
@@ -392,18 +341,19 @@ function Results({ q }: { q: Questionnaire }) {
   const [show, setShow] = useState(false),
     [limit, more] = useState(50);
   const users = useWorkspace((s) => s.users);
-  const { data, error } = useData("results" + q.id, async (signal) =>
+  const { data, error, retry } = useData("results" + q.id, async (signal) =>
     (
       await all<QuestionnaireResponse>(
         "QuestionnaireResponse?questionnaire=" + encodeURIComponent(canonicalOf(q)) + "&_count=100",
         signal
       )
-    ).filter((r) => r.questionnaire === canonicalOf(q) && ["completed", "amended"].includes(r.status))
+    ).filter((r) => !responseCollection(r) && r.questionnaire === canonicalOf(q) && ["completed", "amended"].includes(r.status))
   );
   const columns = useMemo(() => columnsFor([q]), [q]);
   const rows = useMemo(() => rowsFor(data || []), [data]);
   const author = (qr: QuestionnaireResponse) => users.get(authorOf(qr) || "")?.name || authorOf(qr) || "Anonymous";
-  if (!data) return <Wait error={error} />;
+  if (error) return <ReadFailure retry={retry}>Couldn’t load responses. {error}</ReadFailure>;
+  if (!data) return <Wait />;
 
   function download() {
     const url = URL.createObjectURL(new Blob([toCsv(columns, rows, author)], { type: "text/csv;charset=utf-8" }));
@@ -476,7 +426,7 @@ function Results({ q }: { q: Questionnaire }) {
                     </td>
                     <td>{date(r.qr.authored || "")}</td>
                     {columns.map((c) => (
-                      <td key={c.linkId}>{cellText(r.cells.get(c.linkId))}</td>
+                      <td key={c.linkId}>{isArchivedForm(q) ? archiveValue(cellText(r.cells.get(c.linkId))) : cellText(r.cells.get(c.linkId))}</td>
                     ))}
                   </tr>
                 ))}

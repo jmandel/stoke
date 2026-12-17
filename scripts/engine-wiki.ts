@@ -1,3 +1,4 @@
+import { spaceToGroup } from "../src/model";
 import { quarterBlock, schedule } from "../src/wiki/quarters";
 import { markdownToSections, pageComposition } from "../src/wiki/model";
 
@@ -38,6 +39,10 @@ export function wikiSeed(): any[] {
     .join("\n\n");
   const common = { space: "community", author: "drew", date: "2026-11-02T14:00:00Z" };
   return [
+    spaceToGroup({
+      id: "cds", key: "CDS", name: "Clinical Decision Support",
+      members: ["sam", "drew"], trackers: [], description: "", color: "#335599",
+    }),
     schedule(
       "wgm-fhiri",
       "community",

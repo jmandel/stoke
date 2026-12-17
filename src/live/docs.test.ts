@@ -119,3 +119,56 @@ describe("doc sessions on the proxy", () => {
     expect(docs).toBeLessThan(Math.ceil(MAX_TOTAL_STATE / MAX_STATE) + 1);
   });
 });
+
+import { editDraft } from "./server/draftEdit";
+import { markdownToSections, pageComposition } from "../wiki/model";
+
+describe("passage edits", () => {
+  const markdown = "Opening.\n\n## Decisions\n\nMeet Tuesday.\n";
+  const page = {...pageComposition({id:"p1", title:"Notes", space:"group", author:"ann",
+    sections:markdownToSections(markdown)}), meta:{versionId:"1"}};
+  const actor = { practitioner:"ann", method:"token", agent:{device:"d1",label:"Assistant"}, tokenId:"a" };
+  const input = (revision:string, find:string, replace:string) => JSON.stringify({
+    resourceType:"Parameters", parameter:Object.entries({revision,find,replace}).map(([name,valueString])=>({name,valueString})),
+  });
+  const unexpected = async () => { throw Error("Unexpected save"); };
+  async function revision(s:ReturnType<typeof service>["s"]) {
+    const r = await editDraft(s, actor, {page, name:"Ann"}, undefined, unexpected);
+    return (await r.json() as any).parameter.find((p:any)=>p.name==="revision").valueString;
+  }
+  test("first edit without an open browser creates only a draft and rejects a replay", async () => {
+    const {s} = service();
+    const change = input(await revision(s),"Tuesday","Wednesday");
+    let draft;
+    await editDraft(s,actor,{page,name:"Ann"},change,async (body,headers) => {
+      expect(body.id).toBe("p1-draft");
+      expect(headers.has("if-match")).toBeFalse();
+      expect(headers.has("x-stoke-doc-lineage")).toBeFalse();
+      draft = {...body,meta:{versionId:"1"}};
+      return Response.json(draft);
+    });
+    expect(s.session(DOC)).toBeUndefined();
+    expect(JSON.stringify(draft)).toContain("Wednesday");
+    expect(await err(editDraft(s,actor,{page,draft,name:"Ann"},change,unexpected))).toBe(409);
+  });
+  test("after a lost response a live edit stays in the room and is never applied twice", async () => {
+    const {s,published} = service();
+    const seed = seedDoc("Notes",markdown,"lin-aaaaaaaa");
+    await s.process(msg("join",{update:seed,base:"Composition/p1/_history/1"}),{practitioner:"ann"});
+    const change = input(await revision(s),"Tuesday","Tuesday at noon");
+    await expect(editDraft(s,actor,{page,name:"Ann"},change,async () => {throw Error("lost");})).rejects.toThrow("lost");
+    expect(s.session(DOC)?.text).toBe(markdown.replace("Tuesday","Tuesday at noon"));
+    expect(await err(editDraft(s,actor,{page,name:"Ann"},change,unexpected))).toBe(409);
+    expect(published).toHaveLength(2);
+    expect(published[0].actor.via.device).toBe("d1");
+    // The human typed before the server received their update.
+    const offline = new Y.Doc();
+    Y.applyUpdate(offline,seed);
+    const t = offline.getText("markdown");
+    t.insert(0,"Human. ");
+    const u = docParams(published[0].data).get("update").valueBase64Binary;
+    Y.applyUpdate(offline,fromBase64(u));
+    expect(t.toString()).toBe("Human. "+markdown.replace("Tuesday","Tuesday at noon"));
+    offline.destroy();
+  });
+});

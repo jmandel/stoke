@@ -6,17 +6,18 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { extract } from "./index";
 import { initialize, seed } from "../store";
-import { append, commitDecision } from "../commit";
+import { append } from "../commit";
+import { commitDecision } from "../decisions/submit";
 import { decisionFixtures } from "../decisions";
 import { pageComposition, markdownToSections } from "../../wiki/model";
 import { archivedAs } from "../../wiki/archive";
-import { chunk, seedId } from "../../analytics/archive";
 import { revisionList, revisionView } from "../../analytics/revisions";
 import { counter, countsView } from "../../analytics/counts";
-import { history, auditView } from "../../analytics/history";
 import { projector } from "../../analytics/project";
 import { views } from "../../analytics/catalog";
-import { EXT } from "../../model";
+import { COMMUNITY, EXT, SYS_ISSUE_KEY } from "../../model";
+import { baseSQL } from "../../analytics/workgroupSql";
+import { chartExamples } from "../../analytics/presets";
 
 const url = process.env.ENGINE_TEST_DB;
 async function fresh() {
@@ -57,20 +58,6 @@ async function corpus(db: SQL) {
   count.record("Composition/cf-1");
   count.record("Composition/cf-2");
   await count.flush();
-  const doc = chunk(
-    [task, privateTask].flatMap((r) =>
-      [...history(r, Date.parse("2028-01-01T00:00:00Z"))]
-        .filter((e) => e.meta.tag[1].code === "synthetic")
-        .map((e) => JSON.stringify(e))
-    )
-  );
-  const manifest = {
-    resourceType: "List",
-    id: seedId,
-    status: "current",
-    mode: "snapshot",
-    entry: [{ item: { reference: "DocumentReference/" + doc.id } }],
-  };
   await seed(
     db,
     [
@@ -78,8 +65,6 @@ async function corpus(db: SQL) {
       archived,
       tagged,
       deleted,
-      doc,
-      manifest,
       revisionList(1, [
         [1, 1, "snapshot", date],
         [2, 1, "snapshot", date],
@@ -162,14 +147,88 @@ describe.skipIf(!url)("Native SQL on FHIR input", () => {
     expect(rows.issues).toBe(1);
     expect(rows.transitions).toBe(1);
     expect(rows.pages).toBe(1);
+    expect(rows.activity).toBeUndefined();
+    const activity = await Bun.file(join(scratch, generation, "activity.json")).json();
+    expect(activity.resourceType).toBe("Library");
+    const history = await Bun.file(join(scratch, generation, "activity_history.json")).json();
+    expect(history.relatedArtifact.map((a: any) => a.label).sort()).toEqual(["activity", "view_counts"]);
+    const checks = Bun.spawnSync(["duckdb", "-no-init", "-json", "-c", `
+      SELECT (SELECT sum(views)::BIGINT FROM 'readership.parquet') AS opens,
+        sum(views)::BIGINT AS history_opens,
+        count(*) FILTER (WHERE target='Composition/cf-1' AND event_kind='page_publish') AS publications,
+        count(*) FILTER (WHERE target NOT IN ('Task/feedback','Composition/cf-1')) AS hidden,
+        count(*) FILTER (WHERE views=0 AND evidence IS NULL) AS unsupported
+      FROM 'activity_history.parquet'`], { cwd: join(scratch, generation) });
+    expect(checks.exitCode, checks.stderr.toString()).toBe(0);
+    expect(JSON.parse(checks.stdout.toString())).toEqual([
+      { opens: 1, history_opens: 1, publications: 1, hidden: 0, unsupported: 0 },
+    ]);
     for (const entry of [...catalog.views, ...catalog.reports]) {
       expect(Bun.file(join(scratch, generation, entry.name + ".parquet")).size).toBe(entry.bytes);
+    }
+  }, 30000);
+  test.skipIf(!Bun.which("duckdb"))("Preview analytics validates coverage and public Community responsibility independently of legacy space routing", async () => {
+    await corpus(db);
+    const unit = (id: string) => ({
+      resourceType: "Organization", id, active: true, name: id,
+      type: [{ coding: [{ system: COMMUNITY.unitKind, code: "committee" }] }],
+    });
+    const template = (await decisionFixtures()).seed.find(r => r.resourceType === "Task");
+    const issue = (n: number, destination?: string) => ({
+      ...template, id: "new-" + n, identifier: [{system: SYS_ISSUE_KEY, value: "FHIR-" + (20 + n)}],
+      extension: [
+        { url: EXT.issueTracker, valueReference: { reference: "Basic/tracker-fhir" } },
+        ...(destination ? [{ url: COMMUNITY.responsibleUnit, valueReference: { reference: destination } }] : []),
+      ],
+    });
+    await seed(db, [
+      { scope: "admin", resource: unit("private") },
+      ...[unit("committee"), { ...unit("tagged"), meta: secret }, { resourceType: "Organization", id: "external", name: "Other" },
+        ...Array.from({length: 10}, (_, n) => issue(n, "Organization/committee")),
+        issue(10), issue(11, "Organization/private"), issue(12, "Organization/tagged"), issue(13, "Organization/external"),
+      ].map(resource => ({ scope: "public", resource })),
+    ]);
+    const coverage = join(scratch, "coverage.json");
+    const output = join(scratch, "release");
+    await Bun.write(coverage, JSON.stringify({
+      ok: true, expected: 14, matched: 14,
+      byTracker: [
+        { tracker: "CDA", ok: true, expected: 0, matched: 0, legacyExtras: 0 },
+        { tracker: "FHIR", ok: true, expected: 14, matched: 14, legacyExtras: 1 },
+      ],
+    }));
+    const release = () => Bun.spawnSync(["bash", "scripts/engine-preview-analytics.sh", coverage, output], {
+      env: { ...process.env, STOKE_ENGINE_DSN: dsn, ANALYTICS_DB_CONTAINER: "invalid!" },
+    });
+    const result = release();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString().trim().split("\n").at(-1)!)).toEqual([{ tracker: "FHIR", issues: 15 }]);
+    // Reusing the same directory must never replace a generated snapshot.
+    expect(release().exitCode).not.toBe(0);
+    const cwd = join(output, await Bun.file(join(output, "current")).text());
+    const run = (sql: string) => {
+      const query = Bun.spawnSync(["duckdb", "-no-init", "-batch", "-bail", "-readonly", "-json", "tables.db", "-c", sql], { cwd });
+      expect(query.exitCode, query.stderr.toString()).toBe(0);
+      return JSON.parse(query.stdout.toString());
+    };
+    expect(run("SELECT id, title FROM pages")).toEqual([{ id: "cf-1", title: "Published minutes" }]);
+    expect(run("SELECT * FROM units")).toEqual([{id:"committee", title:"committee", kind:"committee"}]);
+    expect(run("SELECT DISTINCT responsible_unit FROM issues WHERE responsible_unit IS NOT NULL"))
+      .toEqual([{ responsible_unit: "Organization/committee" }]);
+    expect(run("SELECT workgroup, sum(issues)::int AS n FROM workload GROUP BY workgroup ORDER BY workgroup"))
+      .toEqual([{workgroup:"FHIR Infrastructure",n:1},{workgroup:"Unassigned",n:4},{workgroup:"committee",n:10}]);
+    expect(run("SELECT wg,count(*) AS n FROM ("+baseSQL()+") GROUP BY wg ORDER BY wg"))
+      .toEqual([{wg:"FHIR Infrastructure",n:1},{wg:"No work group",n:4},{wg:"committee",n:10}]);
+    expect(run("SELECT count(*) AS n FROM ("+baseSQL(false)+") WHERE wg='FHIR Infrastructure'")).toEqual([{n:1}]);
+    for (const chart of chartExamples("2026-12-01T00:00:00Z").filter(c => c.inputs.includes("units"))) {
+      const rows = run(chart.sql);
+      expect(rows.some((r: any) => (r.wg ?? r.team) === "committee")).toBeTrue();
     }
   }, 30000);
   test("project mixed scopes and earlier page versions from one public snapshot", async () => {
     await corpus(db);
     const rows: Record<string, any[]> = {};
-    const projects = [...views, revisionView, countsView, auditView].map((v) => {
+    const projects = [...views, revisionView, countsView].map((v) => {
       rows[v.name] = [];
       const project = projector(v);
       return (r: any, past: boolean) => {
@@ -198,8 +257,6 @@ describe.skipIf(!url)("Native SQL on FHIR input", () => {
     expect(rows.page_versions.map((x) => x.version_id)).toEqual(["4", "1"]);
     expect(rows.source_revisions.map((x) => x.target)).toEqual(["Composition/cf-1"]);
     expect(rows.view_counts.map((x) => x.target)).toEqual(["Composition/cf-1"]);
-    expect(rows.activity.length).toBeGreaterThan(0);
-    expect(rows.activity.every((x) => x.target === "Task/feedback")).toBe(true);
     expect(rows.comments).toEqual([]);
     expect(rows.page_links).toEqual([]);
     expect(JSON.stringify(rows)).not.toContain("private-task");
@@ -253,27 +310,19 @@ describe.skipIf(!url)("Native SQL on FHIR input", () => {
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     expect(JSON.parse(result.stdout.toString())).toEqual([{ issues: 1, decisions: 1, revisions: 2, opens: 1 }]);
   });
-  test("refuse an incomplete public activity set", async () => {
-    const doc = chunk([]);
-    await seed(db, [
-      { scope: "admin", resource: doc },
-      {
-        scope: "public",
-        resource: {
-          resourceType: "List",
-          id: seedId,
-          status: "current",
-          mode: "snapshot",
-          entry: [{ item: { reference: "DocumentReference/" + doc.id } }],
-        },
+  test("legacy simulation manifests stay inert even when the document is missing", async () => {
+    await seed(db, [{
+      scope: "public",
+      resource: {
+        resourceType: "List",
+        id: "stoke-activity-seed-v1",
+        status: "current",
+        mode: "snapshot",
+        entry: [{ item: { reference: "DocumentReference/retired" } }],
       },
-    ]);
-    await expect(
-      extract(
-        db,
-        () => {},
-        () => {}
-      )
-    ).rejects.toThrow("Incomplete public activity");
+    }]);
+    const seen: string[] = [];
+    await extract(db, () => {}, (r) => { seen.push(r.resourceType); });
+    expect(seen).toEqual([]);
   });
 });

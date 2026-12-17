@@ -6,8 +6,12 @@ import {
 } from "node:crypto";
 import { SearchError } from "../query";
 
-type Position = {
+export const cursorBudget = 500000;
+export const cursorSlots = 2048;
+
+export type Position = {
   offset: number;
+  lastKey?: string;
   after?: { at: string; key: string; version: number };
 };
 type Ticket = Position & { id: string; expires: number };
@@ -43,7 +47,7 @@ export class Cursors<S extends { kind: string; auth: string }> {
         if (v.expires <= now) this.live.delete(k);
         else total += v.cost;
       }
-      if (total > 500000 || this.live.size >= 2048)
+      if (total > cursorBudget || this.live.size >= cursorSlots)
         throw new SearchError("Cursor capacity reached", 503);
       id = randomUUID();
       this.ids.set(snapshot, id);
@@ -82,7 +86,7 @@ export class Cursors<S extends { kind: string; auth: string }> {
     } catch {
       throw expired();
     }
-    const { id, expires, offset, after } = ticket;
+    const { id, expires, ...position } = ticket;
     const snapshot = this.live.get(id)?.snapshot;
     if (
       !snapshot ||
@@ -91,6 +95,6 @@ export class Cursors<S extends { kind: string; auth: string }> {
       snapshot.auth !== auth
     )
       throw expired();
-    return { snapshot, offset, after };
+    return { snapshot, ...position };
   }
 }

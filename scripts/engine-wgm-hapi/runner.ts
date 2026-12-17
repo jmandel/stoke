@@ -9,7 +9,7 @@ import { wgmSeed, runWgm, waitForRehearsalProxy } from "../engine-wgm";
 
 assert.equal(hostname(), "wgm-private-runner");
 const profile = process.argv[2];
-assert(["pair", "community", "sustained", "quarter"].includes(profile));
+assert(["pair", "community", "distinct", "sustained", "quarter"].includes(profile));
 const upstream = "http://hapi:8080/fhir";
 async function api(path: string, data?: unknown) {
   const response = await fetch(upstream + path, {

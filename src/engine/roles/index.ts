@@ -7,6 +7,10 @@ export async function installRuntimeRoles(
   { reader, workflow }: { reader: string; workflow: string }
 ) {
   const sql = await Bun.file(import.meta.dir + "/install.sql").text();
+  const facts = await Bun.file(import.meta.dir + "/workflow-facts.sql").text();
+  const intake = await Bun.file(import.meta.dir + "/workflow-intake.sql").text();
+  const contacts = await Bun.file(import.meta.dir + "/contact-privacy.sql").text();
+  const comments = await Bun.file(import.meta.dir + "/workflow-comments.sql").text();
   await owner.begin(async (tx) => {
     const [identity] = await tx`select current_user as owner,current_database() as db`;
     const names = [identity.owner, "engine_reader", reader, workflow];
@@ -40,5 +44,9 @@ export async function installRuntimeRoles(
       .replaceAll("@reader", '"' + reader + '"')
       .replaceAll("@database", '"' + identity.db + '"');
     await tx.unsafe(grants).simple();
+    await tx.unsafe(facts).simple();
+    await tx.unsafe(intake).simple();
+    await tx.unsafe(contacts.replaceAll("@workflow", '"' + workflow + '"')).simple();
+    await tx.unsafe(comments.replaceAll("@workflow", '"' + workflow + '"')).simple();
   });
 }

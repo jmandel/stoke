@@ -1,3 +1,4 @@
+import {editorMarkdown as toText} from "./structured";
 // Real-time co-editing of a wiki page (docs/realtime-design.md, section 5): everyone with the
 // editor open edits one Yjs document holding the page's Markdown (Y.Text "markdown") and title
 // (Y.Map "meta"). The CRDT is never stored; the draft Composition is the record.
@@ -24,7 +25,6 @@
 //  - Crash safety: unsaved text is kept in localStorage per editor and draft. A later peer save
 //    does not establish that this editor’s changes reached the server.
 import { activeSlots, holdSlot, recoveryCopies, type SavedCopy } from "./recovery";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from "y-protocols/awareness";
 import { FHIR_BASE, FhirError, actingAsId, fhirRequest } from "../fhir";
@@ -32,7 +32,7 @@ import { docBundle, docParams, fromBase64, hashText, readDoc, type DocCode, type
 import { docLive, onDocFrame, onDocReady, onNotice, watchDoc, watchObject } from "../live/client";
 import { presenceSession } from "../live/presenceClient";
 import { getPage } from "./api";
-import { discardDraft, fromText, getDraft, publishDraft, saveDraft, toText } from "./draft";
+import { discardDraft, fromText, getDraft, publishDraft, saveDraft } from "./draft";
 import { EXT_PAGE, compositionToPage, draftComposition, draftIdOf, markdownToSections, type Page } from "./model";
 import { applyEdits, checkpointDue, leaderOf, threeWay, type Edit } from "./merge";
 
@@ -74,13 +74,14 @@ const refOf = (p: Page) => `Composition/${p.id}/_history/${p.versionId}`;
 const lineageOf = (p?: Page) => p?.raw?.extension?.find((e: any) => e.url === EXT_PAGE.lineage)?.valueString as string | undefined;
 
 /** A publication review pins both the published version and the shared draft. */
+export class ReviewChanged extends Error {}
 export interface Publication { page: Page; draft: Page; markdown: string; title: string }
 export interface CoState {
   pageVersion?: string;
   ready: boolean; online: boolean; saving: boolean; dirty: boolean; editors: number; leader: boolean;
   /** The Y.Doc was replaced (a different lineage): editors bind again. */
   generation: number;
-  error?: string;
+  error?: string; saveError?: string;
   storageFailed?: boolean;
   /** Unsaved text from this editor that differs from the saved draft. */
   restore?: { key:string; at:number }[];
@@ -138,6 +139,8 @@ export class CoSession {
   private heard = new Map<number, number>();
   private renewedAt = 0;
   private settling?: Promise<void>;
+  private openingBase?: string;
+  private discarding = false;
   private discarded = false;
   private joinedOnce!: () => void;
   private whenJoined = new Promise<void>((r) => { this.joinedOnce = r; });
@@ -161,9 +164,10 @@ export class CoSession {
   setTitle(v: string) { this.meta.set("title", v); }
 
   // ---------- start and stop ----------
-  async start() {
-    const [page, draft] = await Promise.all([getPage(this.pageId), getDraft(this.pageId)]);
-    if (this.closed) return;
+  async start(open: () => Promise<Page | undefined> = () => getPage(this.pageId)) {
+    const [page, draft] = await Promise.all([open(), getDraft(this.pageId)]);
+    // A read-only route can decline the editor before it joins live channels.
+    if (this.closed || !page) return;
     this.page = page;
     const from = draft ?? page;
     this.base = { ref: refOf(from), draft, page, title: from.title, text: toText(from) };
@@ -221,7 +225,7 @@ export class CoSession {
     this.text = this.ydoc.getText("markdown");
     this.meta = this.ydoc.getMap("meta");
     this.awareness = new Awareness(this.ydoc);
-    this.awareness.setLocalState({ ...(old ?? {}), cursor: null, session: this.session, editor: true, user: { name: this.me.name, color: colorOf(this.me.id), colorLight: colorOf(this.me.id) + "33" } });
+    this.awareness.setLocalState({ ...(old ?? {}), cursor: null, titleHead: null, session: this.session, editor: true, user: { name: this.me.name, color: colorOf(this.me.id), colorLight: colorOf(this.me.id) + "33" } });
     this.ydoc.on("update", (u: Uint8Array, origin: any) => {
       this.lastChange = Date.now();
       if (origin !== "remote") { this.pending.push(u); this.counts.updates++; this.scheduleFlush(); }
@@ -250,7 +254,7 @@ export class CoSession {
       // first timer tick, the network fails, or a protected import cannot save.
       this.localAt = 0;
       this.writeCopy(true, Date.now());
-      if (this.joined && this.state.leader && (hidden ? this.state.online : docLive()) && !this.sendFailed) {
+      if (!this.discarding && this.joined && this.state.leader && (hidden ? this.state.online : docLive()) && !this.sendFailed) {
         if (hidden) {
           try { this.keepaliveSave(); } catch { /* the local copy survives */ }
         } else await this.checkpoint().catch(() => {});
@@ -267,12 +271,12 @@ export class CoSession {
 
   // ---------- messages ----------
   private async post(code: DocCode, x: { update?: Uint8Array; state?: Uint8Array; base?: string; hash?: string }, keepalive = false) {
-    const body = docBundle({ code, doc: this.doc, session: this.session, lineage: this.lineage, base: x.base ?? this.base.ref, update: x.update, state: x.state, hash: x.hash, source: "Stoke browser tab" });
+    const body = docBundle({ code, structuredPages:true, doc: this.doc, session: this.session, lineage: this.lineage, base: x.base ?? this.base.ref, update: x.update, state: x.state, hash: x.hash, source: "Stoke browser tab" });
     if (keepalive) {
       await fetch(`${FHIR_BASE}/$process-message`, { method: "POST", keepalive: true, body: JSON.stringify(body), headers: { accept: "application/fhir+json", "content-type": "application/fhir+json", "x-stoke-acting-as": actingAsId() } });
       return { ok: true, status: 200, json: undefined as any };
     }
-    return fhirRequest("POST", "$process-message", body, {}, true, AbortSignal.timeout(12_000));
+    return fhirRequest("POST", "$process-message", body, {}, AbortSignal.timeout(12_000));
   }
 
   private join(): Promise<void> {
@@ -294,7 +298,13 @@ export class CoSession {
           Y.applyUpdate(this.ydoc, update, "remote");
           this.pending.splice(0, sent); // they were in the state just sent
         } else this.rebase(lineage, update);
-        if (base && base !== this.base.ref) { this.base = { ref: base }; this.baseHash = hash ?? ""; }
+        if (base && base !== this.base.ref) {
+          // A retained room may still point to a discarded draft. Keep the
+          // first mismatch across reconnects until the leader reconciles it.
+          if (!this.state.ready) this.openingBase ??= base;
+          this.base = { ref: base };
+          this.baseHash = hash ?? "";
+        }
         // Others' cursors, aged as the server last heard from them (so a closed tab soon drops out).
         for (const a of all("awareness")) {
           const part = (n: string) => (a.part || []).find((x: any) => x.name === n);
@@ -305,7 +315,6 @@ export class CoSession {
         }
         this.joined = true; this.sendFailed = false;
         this.joinAttempts = this.retryJoinAt = this.retrySaveAt = 0;
-        this.joinedOnce();
         this.set({ error: undefined });
         this.sendAwareness();
         for (const m of this.stash.splice(0)) if (m.lineage === this.lineage && m.code !== "checkpoint") this.apply(m); // the join answered the latest base
@@ -313,8 +322,9 @@ export class CoSession {
         this.scheduleFlush();
         // The saved draft may have changed while no one was editing: the leader looks before saving.
         this.leaderCheck();
-        if (this.state.leader) { const r = this.refresh().catch(() => {}); this.settling = r; r.finally(() => { if (this.settling === r) this.settling = undefined; }); }
+        if (this.state.leader) this.settle();
         else this.readPage().catch(() => {});
+        if (!this.openingBase) this.joinedOnce();
       } catch { if (transport === this.transport) this.sendFailed = true; }
       finally {
         this.joining = undefined;
@@ -405,9 +415,21 @@ export class CoSession {
     }
     return { sessions, people };
   }
+  private settle() {
+    const run = this.refresh();
+    this.settling = run;
+    run.then(() => {
+      if (this.settling === run && this.state.leader) {
+        this.openingBase = undefined;
+        this.joinedOnce();
+      }
+    }, () => {}).finally(() => { if (this.settling === run) this.settling = undefined; });
+  }
   private leaderCheck() {
     const { sessions, people } = this.editorsNow();
+    const wasLeader = this.state.leader;
     this.set({ leader: leaderOf(sessions) === this.session, editors: people.size });
+    if (!wasLeader && this.state.leader && this.joined && !this.joining && this.openingBase && !this.settling) this.settle();
   }
   private isDirty() { return hashText(this.title, this.text.toString()) !== this.baseHash; }
 
@@ -421,12 +443,23 @@ export class CoSession {
     if (gone.length) removeAwarenessStates(this.awareness, gone, "gone");
     const dirty = this.isDirty();
     if (dirty && !this.dirtySince) this.dirtySince = now;
-    if (!dirty) this.dirtySince = 0;
+    if (!dirty) {
+      this.dirtySince = 0;
+      // A follower can get the checkpoint before the leader's Yjs update.
+      // Wait for both, subject to the same offline timeout as the join.
+      if (this.openingBase && this.base.ref !== this.openingBase) {
+        this.openingBase = undefined;
+        this.joinedOnce();
+      }
+      // A lost PUT response can be followed by a live read of the very
+      // checkpoint we wrote. Once durable content matches, no retry is due.
+      this.retrySaveAt = 0;
+    }
     this.leaderCheck();
     const changed = this.normHash() !== this.publishedHash;
-    this.set({ dirty, changed, published: this.page.status !== "preliminary" && !dirty && !changed, online: this.joined && docLive() && !this.sendFailed });
+    this.set({ dirty, changed, saveError: dirty ? this.state.saveError : undefined, published: this.page.status !== "preliminary" && !dirty && !changed, online: this.joined && docLive() && !this.sendFailed });
     if (!dirty) this.saved = {title:this.title, text:this.text.toString()};
-    if (this.state.leader && this.state.online && now >= this.retrySaveAt && !this.discarded && !this.settling && checkpointDue({ dirty, saving: Boolean(this.savingP), lastChange: this.lastChange, dirtySince: this.dirtySince, lastSave: this.lastSave }, now)) this.checkpoint().catch(() => {});
+    if (this.state.leader && this.state.online && now >= this.retrySaveAt && !this.discarding && !this.discarded && !this.settling && checkpointDue({ dirty, saving: Boolean(this.savingP), lastChange: this.lastChange, dirtySince: this.dirtySince, lastSave: this.lastSave }, now)) this.checkpoint().catch(() => {});
     this.writeCopy(dirty, now);
   }
 
@@ -434,7 +467,7 @@ export class CoSession {
   private async ensureBase() {
     if (this.base.text != null) return;
     const ref = this.base.ref;
-    const r = await fhirRequest("GET", ref, undefined, {}, true);
+    const r = await fhirRequest("GET", ref);
     if (!r.ok) throw new FhirError(r.status, r.json);
     const p = compositionToPage(r.json);
     if (this.base.ref !== ref) return;
@@ -459,7 +492,7 @@ export class CoSession {
             this.baseHash = hash;
             this.saved = {title, text};
             this.dirtySince = 0;
-            this.set({ error: undefined });
+            this.set({ saveError: undefined });
             if (!this.isDirty()) this.clearCopy();
             this.post("checkpoint", { base: this.base.ref, hash }).catch(() => {});
             return;
@@ -471,7 +504,7 @@ export class CoSession {
         throw new Error("The draft is changing too quickly to save. Stoke will retry.");
       } catch (e) {
         this.retrySaveAt = Date.now() + 5_000;
-        this.set({error:(e as Error).message});
+        this.set({saveError:(e as Error).message});
         throw e;
       } finally { this.savingP = undefined; this.set({ saving: false }); }
     })();
@@ -506,7 +539,7 @@ export class CoSession {
   /** The doc's title and text as they would read back once saved (Markdown normalized by the section model). */
   private normHash() {
     const title = this.title, text = this.text.toString(), key = hashText(title, text);
-    if (this.normMemo.key !== key) this.normMemo = { key, hash: hashText(title.trim() || this.page.title, toText({ sections: markdownToSections(text) } as any)) };
+    if (this.normMemo.key !== key) this.normMemo = { key, hash: hashText(title.trim() || this.page.title, text.includes("<!-- stoke-document ") ? text : toText({ sections: markdownToSections(text) } as any)) };
     return this.normMemo.hash;
   }
 
@@ -533,7 +566,9 @@ export class CoSession {
     await this.ensureBase();
     const base = this.base;
     const edits = threeWay(base.text!, this.text.toString(), latestText);
-    const retitle = latest.title !== base.title;
+    // An offline editor may already have typed a new title when a
+    // deletion or replacement reaches it. Only replace the old title.
+    const retitle = latest.title !== base.title && this.title === base.title;
     if (edits.length || retitle) {
       this.ydoc.transact(() => { applyToText(this.text, edits); if (retitle) this.meta.set("title", latest.title); }, "merge");
       this.counts.merges++;
@@ -557,7 +592,7 @@ export class CoSession {
    * needs a fresh review. New edits after the snapshot stay in the shared draft. */
   async publish(review: Publication, summary?: string): Promise<Page> {
     if (review.markdown !== this.text.toString() || review.title !== this.title || review.page.id !== this.pageId) {
-      throw new Error("The draft changed. Review the latest changes before publishing.");
+      throw new ReviewChanged("The draft changed. Review the latest changes before publishing.");
     }
     try {
       const p = await publishDraft(review.page, review.draft, summary);
@@ -566,8 +601,7 @@ export class CoSession {
       return p;
     } catch (e) {
       if (e instanceof FhirError && (e.status === 409 || e.status === 412)) {
-        await this.refresh();
-        throw new Error("A newer version is available. Review the changes again before publishing.");
+        throw new ReviewChanged("The page or draft changed. Review the latest changes before publishing.");
       }
       throw e;
     }
@@ -588,11 +622,18 @@ export class CoSession {
 
   /** Discard the draft (everyone's unpublished changes) and leave; the others' leader merges it. */
   async discard() {
-    this.discarded = true;
-    clearInterval(this.tickTimer);
-    await this.savingP?.catch(() => {});
-    const d = await getDraft(this.pageId);
-    if (d) await discardDraft(d);
+    if (this.closed || this.discarding) throw new Error("This editing session is already closing.");
+    // Pause server saves only. Keep presence, recovery and the timer alive
+    // until the deletion is confirmed, even when the request fails.
+    this.discarding = true;
+    try {
+      await this.savingP?.catch(() => {});
+      const d = await getDraft(this.pageId);
+      if (d) await discardDraft(d);
+      this.discarded = true;
+    } finally {
+      this.discarding = false;
+    }
     this.clearCopy();
     await this.leave();
   }
@@ -676,17 +717,4 @@ export class CoSession {
     this.updateCopies();
     return "done";
   }
-}
-
-/** The co-editing session for a page's editor (undefined until there is an account and a page). */
-export function useCoSession(pageId: string | undefined, me: { id: string; name: string } | undefined) {
-  const s = useMemo(() => (pageId && me?.id ? new CoSession(pageId, me) : undefined), [pageId, me?.id]);
-  useEffect(() => {
-    if (!s) return;
-    s.start().catch((e) => s.fail(e?.message ?? String(e)));
-    if (typeof window !== "undefined") (window as any).__coedit = s;
-    return () => { s.leave(); };
-  }, [s]);
-  const state = useSyncExternalStore(s?.subscribe ?? (() => () => {}), s?.snapshot ?? (() => undefined));
-  return { session: s, state };
 }

@@ -5,13 +5,7 @@ import { compile, requestPath, type Directory } from "./query";
 const facetUrl = NS + "/StructureDefinition/task-facet";
 export type StatusRow = { name: string; query: string; n: number };
 
-export async function statusCounts(
-  q: string,
-  directory: Directory,
-  tracker: string | undefined,
-  facets: boolean,
-  load: (path: string) => Promise<any>,
-): Promise<StatusRow[]> {
+export function statusOptions(q: string, directory: Directory, tracker?: string) {
   const t = directory.trackers.find((t) => t.id === tracker);
   const [where, order] = splitOrder(q);
   const base = statusBase(where);
@@ -23,6 +17,17 @@ export async function statusCounts(
       ];
   const rows = choices.map(({ name, code, clause }) => ({ name, code, query: withOrder([base, clause], order) }));
 
+  return { rows, base, t };
+}
+
+export async function statusCounts(
+  q: string,
+  directory: Directory,
+  tracker: string | undefined,
+  facets: boolean,
+  load: (path: string) => Promise<any>,
+): Promise<StatusRow[]> {
+  const { rows, base, t } = statusOptions(q, directory, tracker);
   if (!facets) {
     return Promise.all(
       rows.map(async ({ name, query }) => {

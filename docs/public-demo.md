@@ -12,7 +12,17 @@ The review covered the homepages and descriptions of the 146 initial candidates,
 
 The importer uses a consistent SQLite snapshot and publishes only reviewed spaces and unrestricted issues. Recovered revisions follow their current page’s eligibility and redaction rules. History coverage varies by space. The calendar uses the anonymous occurrence inventory to select public dates. A public date can include approved meeting links and invited lists. Files have a separate [release budget](../scripts/demo-file-budget.json).
 
-## Refresh procedure
+## Member directory
+
+Open [Community](https://stoke.exe.xyz/community) and choose **Switch to Demo User**. Each read checks the chosen Practitioner against the active administrator group. Switching accounts discards the loaded directory. Anyone who can reach the demo may pick an administrator, so treat all displayed fields as public to that audience.
+
+Generate linked profiles with the [shared Community release pipeline](community-build.md). The public snapshot contains reviewed names, affiliations, roles, roster sources, board portraits and approved profile links. Populated directory emails and phone numbers become REDACTED before public packaging. Missing fields stay absent. Only the private site receives the original contacts and private declared capacities. Run the manifest checks before and after switching the service. Only the service account should read either bundle.
+
+For a minimal, unlinked directory fixture only, use [directory-demo](../scripts/directory-demo.ts). Leave profile serving disabled for such fixtures. The old index-only export dropped profile details and has been retired.
+
+The current public deployment uses the native engine. The HAPI instructions below are for the separate comparison stack.
+
+## HAPI rehearsal refresh
 
 Build in a clean disposable rehearsal stack, with its proxy stopped. This deletes the **local rehearsal** volumes including external Binary data. Never reuse a broader snapshot. Refreshing in place can retain excluded records in history or the search index.
 
@@ -25,7 +35,7 @@ Check the printed private summary for verified status. Compare its keys against 
 
 Use the [pinned overrides](../deploy/public.override.yml) with the base Compose file and [disk storage](../deploy/binary-disk.yml) as the last overlay. The VM uses project `stoke-public`, HAPI bound on loopback 8197, and the systemd `stoke` service on port 8000. Its public simulation settings include `NODE_ENV=production`, `STOKE_DEMO=1`, `STOKE_DEMO_BIND=::` and `PUBLIC_URL=https://stoke.exe.xyz`. This permits the public demo identity picker and disables outbound webhooks. Keep the import credential unset.
 
-## Update the application on the existing demo
+## HAPI application update
 
 Use [the release script](../scripts/release.sh) to package a committed revision. It includes the Markdown sources for the agent and analytics guides. CI builds the server and maintenance scripts from the extracted archive to catch missing imports.
 

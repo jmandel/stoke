@@ -1,3 +1,5 @@
+import type { JqlResult } from "./jql";
+import {gforgeIssue} from "./gforge";
 // Links in ported content (docs/confluence-port.md, "Links"): a link to a Confluence page or a Jira
 // issue that Stoke holds points inside Stoke; everything else stays an ordinary external link. One
 // set of rules for the Confluence converter (src/port/confluence.ts), the Jira mirror's text
@@ -19,7 +21,7 @@ export const CONFLUENCE_HOST = "confluence.hl7.org", JIRA_HOST = "jira.hl7.org";
 export const LEGACY_HOSTS = ["confluence.hl7.org", "wiki.hl7.org", "jira.hl7.org"];
 
 export interface ConfluenceTarget { id?: string; space?: string; title?: string; anchor?: string }
-export type JiraTarget = { key: string } | { jql: string } | { filter: string };
+export type JiraTarget = { key: string } | { jql: string } | { filter: string } | { project: string };
 
 /** A Confluence tiny link's id (`/x/14kSG`): the page id's bytes, little-endian, in URL-safe base64. */
 export function tinyIdToPageId(tiny: string): string | undefined {
@@ -63,15 +65,21 @@ export function confluenceTarget(href: string, relative = false): ConfluenceTarg
 
 /** What a Jira URL points at: an issue, a JQL search, a saved filter. */
 export function jiraTarget(href: string): JiraTarget | undefined {
+  const legacy = gforgeIssue(href);
+  if (legacy) return { key: legacy };
   const path = onHost(href, JIRA_HOST);
   if (!path) return undefined;
   const p = path.replace(/#.*$/, "");
   let m = /^\/(?:browse|projects\/[^/]+\/issues)\/([A-Z][A-Z0-9_]+-\d+)\b/i.exec(p);
   if (m) return { key: m[1].toUpperCase() };
   const q = p.includes("?") ? new URLSearchParams(p.slice(p.indexOf("?") + 1)) : undefined;
-  m = /^\/(?:issues\/?|secure\/IssueNavigator\.jspa|browse\/[^/?]+)(?:\?|$)/i.exec(p);
+  const project = /^\/(?:browse|projects)\/([a-z][a-z0-9_]*)(?:\/issues)?\/?$/i.exec(p);
+  if (project) return { project: project[1].toUpperCase() };
+  m = /^\/(?:issues\/?|secure\/IssueNavigator\.jspa|browse\/[^/?]+|projects\/[^/?]+\/issues\/?)(?:\?|$)/i.exec(p);
   if (m && q) {
     const jql = q.get("jql") ?? q.get("jqlQuery");
+    if (["jql", "jqlQuery", "filter", "requestId"].reduce((n,k) => n + q.getAll(k).length, 0) > 1) return;
+    if (/^\/projects\//i.test(p)) return;
     if (jql?.trim()) return { jql: jql.trim() };
     const filter = q.get("filter") ?? q.get("requestId");
     if (filter) return { filter };
@@ -97,9 +105,16 @@ export interface LinkResolver {
   page(t: ConfluenceTarget): PageHit | undefined;
   /** A Jira key Stoke holds (a mirrored issue). */
   issue(key: string): boolean;
+  tracker?(key: string): boolean;
   /** JQL -> Stoke's issue query, when it translates. */
-  jql?(jql: string): string | undefined;
+  jql?(jql: string): string | { query: string; partialSort: boolean } | undefined;
 }
+/** A missing sort can be signalled in the navigator. Never drop a selection criterion. */
+export function translatedSearch(t?: JqlResult) {
+  if (!t || "error" in t || t.dropped.some(d => !d.startsWith("ORDER BY "))) return;
+  return { query: [t.query, t.order].filter(Boolean).join(" "), partialSort: t.dropped.length > 0 };
+}
+
 export type LinkOutcome = { kind: "page" | "issue" | "search"; href: string } | { kind: "external"; href: string; host: string; why?: string };
 
 const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -149,12 +164,22 @@ export function rewriteLink(href: string, label: string, r: LinkResolver, outcom
     const plain = label.trim().replace(/^\*+|\*+$/g, "");
     return sameAsHref(label, href) || plain.toUpperCase() === jt.key ? jt.key : `${label} (${jt.key})`;
   }
-  if (jt && "jql" in jt) {
-    const q = r.jql?.(jt.jql);
-    if (q) { outcome?.({ kind: "search", href }); return `[${sameAsHref(label, href) ? mdLabel(`Issues: ${q}`) : label}](/issues?q=${encodeURIComponent(q).replace(/\(/g, "%28").replace(/\)/g, "%29")})`; }
+  if (jt && "project" in jt && r.tracker?.(jt.project)) {
+    outcome?.({ kind: "search", href });
+    return `[${sameAsHref(label, href) ? jt.project : label}](/t/${jt.project})`;
+  }
+  if (jt && ("jql" in jt || ("filter" in jt && /^[1-9]\d{0,12}$/.test(jt.filter)))) {
+    const translated = r.jql?.("jql" in jt ? jt.jql : "filter = " + jt.filter);
+    if (translated) {
+      const q = typeof translated === "string" ? translated : translated.query;
+      const suffix = typeof translated !== "string" && translated.partialSort ? "&jiraSort=partial" : "";
+      const text = sameAsHref(label, href) ? ("filter" in jt ? "Jira filter " + jt.filter : mdLabel("Issues: " + q)) : label;
+      outcome?.({ kind: "search", href });
+      return `[${text}](/issues?q=${encodeURIComponent(q).replace(/\(/g, "%28").replace(/\)/g, "%29")}${suffix})`;
+    }
   }
   const host = externalHost(href);
-  if (host) outcome?.({ kind: "external", href, host, ...(jt ? { why: "key" in jt ? `${jt.key} not mirrored` : "jql" in jt ? "JQL does not translate" : `saved filter ${jt.filter}` } : {}) });
+  if (host) outcome?.({ kind: "external", href, host, ...(jt ? { why: "key" in jt ? `${jt.key} not mirrored` : "jql" in jt ? "JQL does not translate" : "project" in jt ? "tracker not imported" : `saved filter ${jt.filter}` } : {}) });
   return undefined;
 }
 
@@ -170,21 +195,28 @@ export function rewriteMarkdownLinks(md: string, r: LinkResolver, outcome?: (o: 
 // Run after converting Confluence storage, which can contain bare URLs
 // alongside anchors. Leave every other already-converted link alone.
 export function rewriteLegacyProse(md:string,r:LinkResolver,outcome?:(o:LinkOutcome)=>void) {
-  return /wiki\.hl7\.org/i.test(md) ? rewriteUnprotected(md,r,outcome,true) : md;
+  return /wiki\.hl7\.org/i.test(md) ? rewriteUnprotected(md,r,outcome,isLegacyWiki) : md;
 }
 
-function rewriteUnprotected(md:string,r:LinkResolver,outcome?: (o:LinkOutcome)=>void,legacyOnly=false) {
+export function rewriteJiraSearches(md: string, resolver: LinkResolver, outcome?: (o:LinkOutcome)=>void) {
+  return /jira\.hl7\.org/i.test(md) ? rewriteUnprotected(md,resolver,outcome,href => {
+    const target = jiraTarget(href);
+    return !!target && !("key" in target);
+  }) : md;
+}
+
+function rewriteUnprotected(md:string,r:LinkResolver,outcome?: (o:LinkOutcome)=>void,accept?: (href:string)=>boolean) {
   // Code (fences and inline) and hints (<!-- … -->, the port's note naming the source page) are left alone.
   const parts = md.split(/(^ {0,3}(?:```|~~~)[^\n]*\n[\s\S]*?^ {0,3}(?:```|~~~)[ \t]*$|`[^`\n]+`|<!--[\s\S]*?-->)/m);
-  return parts.map((part, i) => (i % 2 ? part : rewriteProse(part, r, outcome,legacyOnly))).join("");
+  return parts.map((part, i) => (i % 2 ? part : rewriteProse(part, r, outcome,accept))).join("");
 }
-function rewriteProse(s: string, r: LinkResolver, outcome?: (o: LinkOutcome) => void,legacyOnly=false): string {
+function rewriteProse(s: string, r: LinkResolver, outcome?: (o: LinkOutcome) => void,accept?: (href:string)=>boolean): string {
   // [label](url "title"), <url>, bare url: one pass, so a rewritten link is not seen again.
-  return s.replace(/(!?)\[((?:\\.|[^\]\\])*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)|<((?:https?:)?\/\/[^>\s]+)>|((?:https?:\/\/)[^\s<>()\]]+[^\s<>()\].,;:!?'"])/g,
-    (whole, bang: string, label: string, url: string, angle: string, bare: string) => {
-      if (bang) return whole;
+  return s.replace(/(!?)\[((?:\\.|[^\]\\])*)\]\(\s*<?((?:[^()\s>]|\([^()\s>]*\))+)>?(?:\s+"[^"]*")?\s*\)|<((?:https?:)?\/\/[^>\s]+)>|((?:https?:\/\/)[^\s<>()\]]+[^\s<>()\].,;:!?'"])/g,
+    (whole, bang: string, label: string, url: string, angle: string, bare: string, offset: number) => {
+      if (bang || (bare && s[offset + whole.length] === "(")) return whole;
       const href = url ?? angle ?? bare;
-      if (legacyOnly && !isLegacyWiki(href)) return whole;
+      if (accept && !accept(href)) return whole;
       return rewriteLink(href, url ? label : "", r, outcome) ?? whole;
     });
 }

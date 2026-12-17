@@ -1,3 +1,4 @@
+import { replaceFilters } from "../useListFilters";
 import {pageUrl} from "../../src/wiki/urls";
 import { MentionInput } from "../MentionInput";
 import { peopleIndex } from "../mentionHandles";
@@ -9,8 +10,8 @@ import type { Comment } from "../../src/model";
 import { locate, threads, quoteExtensions, decisionOf, type Quote, type Decision } from "../../src/wiki/threads";
 import { Avatar } from "../Avatar";
 import { Markdown } from "../Markdown";
-import { identify, Link, notify, useWorkspace } from "../workspace";
-import { write } from "../api";
+import { go, identify, Link, notify, useWorkspace } from "../workspace";
+import { commentSender } from "../api";
 import { sentenceAt, textIndex } from "./anchors";
 
 // Older Android Chrome anchors fixed descendants to a query container.
@@ -47,13 +48,17 @@ type Props = {
   show: (visible: boolean) => void;
   editing?: { mode: string; published: string };
   historical: boolean;
+  readOnly?: boolean;
   initial: string;
 };
-export function Discussion({ page, comments, refresh, article, active, show, historical, initial, editing }: Props) {
+export function Discussion({ page, comments, refresh, article, active, show, historical, initial, editing, readOnly }: Props) {
+  const me = useWorkspace((s) => s.me);
+  const locked = historical || readOnly || !me;
   const users = useWorkspace((s) => s.users);
   const [body, type] = useState("");
   const [reply, to] = useState("");
   const [quote, attach] = useState<Quote>();
+  const [postComment] = useState(commentSender);
   const [busy, wait] = useState(false);
   const [pick, offer] = useState<Pick>();
   const [single, isolate] = useState(!!initial && navigator.maxTouchPoints > 0);
@@ -78,7 +83,7 @@ export function Discussion({ page, comments, refresh, article, active, show, his
   useEffect(() => {
     if (!choosing) return;
     const root = article.current?.querySelector<HTMLElement>(surface);
-    if (!root || active || historical) { choose(false); return; }
+    if (!root || active || locked) { choose(false); return; }
     root.classList.add("choose-passage");
     const prevent = (e:Event) => { e.preventDefault(); e.stopPropagation(); };
     function tap(e:MouseEvent) {
@@ -102,7 +107,7 @@ export function Discussion({ page, comments, refresh, article, active, show, his
       root.removeEventListener("click",tap,true);
       document.removeEventListener("keydown",escape);
     };
-  }, [choosing, active, surface, historical, edition, editing?.published]);
+  }, [choosing, active, surface, locked, edition, editing?.published]);
   useEffect(() => {
     if (!pick) return;
     const key = (e: KeyboardEvent) => {
@@ -116,7 +121,14 @@ export function Discussion({ page, comments, refresh, article, active, show, his
     return () => document.removeEventListener("keydown", key);
   }, [pick, body, quote, reply]);
   const [focus, select] = useState(initial);
-  const [filter, change] = useState("all");
+  const [localFilter, setLocalFilter] = useState("all");
+  const href = useWorkspace((s) => editing ? "" : s.href);
+  const threadsFilter = new URL(href, location.origin).searchParams.get("threads");
+  const filter = editing ? localFilter : threadsFilter && ["open", "resolved", "unplaced"].includes(threadsFilter) ? threadsFilter : "all";
+  function change(value: string) {
+    if (editing) setLocalFilter(value);
+    else if (href === useWorkspace.getState().href) replaceFilters({ threads: value === "all" ? "" : value });
+  }
   const [error, fail] = useState("");
   const [ranges, setRanges] = useState(new Map<string, Range>());
   const input = useRef<HTMLTextAreaElement>(null);
@@ -160,7 +172,7 @@ export function Discussion({ page, comments, refresh, article, active, show, his
   useEffect(() => {
     const root = article.current?.querySelector<HTMLElement>(surface);
     // Never compete with the phone's native selection and copy controls.
-    if (!root || historical || navigator.maxTouchPoints > 0 || matchMedia("(pointer: coarse)").matches) return;
+    if (!root || locked || navigator.maxTouchPoints > 0 || matchMedia("(pointer: coarse)").matches) return;
     let timer: number;
     function selection() {
       clearTimeout(timer);
@@ -197,7 +209,7 @@ export function Discussion({ page, comments, refresh, article, active, show, his
       window.removeEventListener("scroll", clear, true);
       window.removeEventListener("resize", clear);
     };
-  }, [article, edition, historical, surface, editing?.published]);
+  }, [article, edition, locked, surface, editing?.published]);
   useEffect(() => {
     const root = article.current?.querySelector<HTMLElement>(surface);
     if (!root || !groups.some((g) => g.quote)) {
@@ -279,7 +291,7 @@ export function Discussion({ page, comments, refresh, article, active, show, his
     return () => root.removeEventListener("click", click);
   }, [ranges, article, show, active, body, reply, surface]);
   async function send(id: string, action?: Decision) {
-    if (busy || (!action && !body.trim())) return;
+    if (locked || busy || (!action && !body.trim())) return;
     const uid = useWorkspace.getState().me || (await identify());
     if (!uid) return;
     wait(true);
@@ -287,7 +299,7 @@ export function Discussion({ page, comments, refresh, article, active, show, his
     const text = action ? (action === "thread-resolved" ? "Resolved" : "Reopened") : body.trim();
     const recipient = peopleIndex(users).recipients(text);
     try {
-      const saved = await write("POST", "Communication", {
+      const saved = await postComment({
         resourceType: "Communication",
         status: "completed",
         partOf: [{ reference: target }],
@@ -332,8 +344,11 @@ export function Discussion({ page, comments, refresh, article, active, show, his
     return (
       <div key={c.id} className="thread-message" data-message={c.id}>
         <div className="thread-who">
-          <Avatar id={c.author} size={21} />
-          <strong>{users.get(c.author || "")?.name ?? c.author}</strong>
+          {c.author && users.has(c.author) && <Avatar id={c.author} size={21} />}
+          <strong>{users.get(c.author || "")?.name ?? "Author unavailable"}</strong>
+          {c.sender && c.sender !== c.author && users.has(c.sender) && (
+            <small>Imported via {users.get(c.sender)?.name}</small>
+          )}
           <button
             title="Copy comment link"
             aria-label="Copy comment link"
@@ -462,7 +477,14 @@ export function Discussion({ page, comments, refresh, article, active, show, his
           ← All comments
         </button>
       )}
-      {!historical && !focused && !reply && composer}
+      {!me && !historical && !readOnly && (
+        <button className="button small" onClick={() => {
+          // Keep the comments panel open across a scoped account reload.
+          if (!initial) go(pageUrl(page) + "?activity=comments", true);
+          void identify();
+        }}>Choose account to comment</button>
+      )}
+      {!locked && !focused && !reply && composer}
       {!focused && (
         <div className="thread-filter">
           <span>
@@ -519,7 +541,7 @@ export function Discussion({ page, comments, refresh, article, active, show, his
               {resolved && !replies.some((c) => decisionOf(c.raw)) && <span className="thread-state">Resolved</span>}
               {message(root)}
               {!!replies.length && <div className="thread-replies">{replies.map(message)}</div>}
-              {!historical &&
+              {!locked &&
                 (reply === root.id ? (
                   composer
                 ) : (

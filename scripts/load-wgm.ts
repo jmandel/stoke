@@ -24,7 +24,8 @@ import { issueWork } from "./wgm-issues";
 const [stage, ...extra] = process.argv.slice(2);
 const sustained = !!process.env.STOKE_WGM_REHEARSAL && stage === "sustained";
 const quarter = !!process.env.STOKE_WGM_REHEARSAL && stage === "quarter";
-const mode = sustained || quarter ? "community" : stage;
+const distinct = quarter || (!!process.env.STOKE_WGM_REHEARSAL && stage === "distinct");
+const mode = sustained || distinct ? "community" : stage;
 if (process.env.STOKE_WGM_REHEARSAL && ["pair", "community"].includes(mode) && !extra.length) useRehearsalProxy();
 else if (
   !["stoke-load", "stoke-loadgen"].includes(hostname()) ||
@@ -135,25 +136,27 @@ function tab(r: Room, who: string, slot: number) {
   return { who, open, type, renew, text, checkpoint };
 }
 async function run() {
-  const people = await accounts(quarter ? groups * followers + Math.floor(groups * 2.5) : groups * 3 + followers);
+  const people = await accounts(distinct ? groups * followers + Math.floor(groups * 2.5) : groups * 3 + followers);
   let nextPerson = 0;
   const rooms = [];
   for (let i = 0; i < groups; i++) {
     const writers = 2 + (i % 2),
-      owner = quarter ? nextPerson : i * 3;
+      owner = distinct ? nextPerson : i * 3;
     const r = await draft(base, people[owner], i);
     const tabs = Array.from({ length: writers + followers }, (_, j) =>
-      tab(r, people[quarter ? nextPerson++ : j < writers ? owner + j : groups * 3 + j - writers], j),
+      tab(r, people[distinct ? nextPerson++ : j < writers ? owner + j : groups * 3 + j - writers], j),
     );
     rooms.push({ r, writers, tabs });
   }
   const all = rooms.flatMap((x) => x.tabs);
+  const identities = new Set(all.map(t => t.who));
+  if (all.some(t => !t.who) || (distinct && identities.size !== all.length)) throw new Fault("invalid room identities");
   await batch(rooms, (x) => x.tabs[0].open());
   await batch(
     rooms.flatMap((x) => x.tabs.slice(1)),
     (x) => x.open(),
   );
-  log({ phase: "joined", tabs: all.length, chars: rooms[0].r.text.length, joinMs: stats(joins) });
+  log({ phase: "joined", tabs: all.length, identities: identities.size, chars: rooms[0].r.text.length, joinMs: stats(joins) });
   let release!: () => void,
     waiting = false;
   const gate = new Promise<void>((resolve) => {

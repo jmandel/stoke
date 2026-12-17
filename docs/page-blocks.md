@@ -19,6 +19,43 @@ Status: built Dec 2026 (Phases 1 and 2 of [macros-proposal.md](macros-proposal.m
 
 Plus `parent-page` and `from-template` (`from-template:below=Composition/<id>/_history/`) for scopes. All are in `scripts/search-params.ts`.
 
+## Embedded form responses
+
+In the page editor, open **Insert → Add a form**. Choose where the answers should go.
+
+| Goal | Steps | What gets saved |
+|---|---|---|
+| Start a shared document | **Use a form → choose a template → Save and insert** | One editable response on this page. You can leave questions blank. |
+| Keep a list of editable entries | **Use a form → choose a template → Collect responses → Shared register** | A collection on a published public page. Each entry is a separate shared document. |
+| Collect individual submissions | **Use a form → choose a template → Collect responses → Individual submissions** | A collection with its own audience, dates and amendment policy. |
+| Add to an existing collection | **Fill out a collection**, choose the destination | Save an entry in the register or submit an individual response. The draft embeds the answer if shared, or links to the collection if private. |
+| Display an existing set of answers or invite submissions | **Show an existing collection** | A button, inline form, table, list or history on this page. |
+| Show an existing shared answer | **Show a response**, choose its collection, then preview the answer | A reference to the original response. Subsequent amendments appear here too. |
+
+**Use a form** ranks eligible versions by the number of submitted responses visible to you. Search by title, space, publisher or description. **New form** opens the builder in a separate tab. Publish there to select the new version in this picker. Ballots, attendance, dedicated event registration and issue workflows use their own tools.
+
+You can start a shared document on a new public page before its first publication. To start a register or collect individual submissions, choose a published page. To manage collections owned by a page, open **Forms** on the published page. Reusing the same questions in two new collections keeps their answers separate.
+
+**Access follows the collection’s home page.** A placement can reference a home in the same space or a public home. **Save and insert shares answers immediately**, even before publishing the draft. Anyone can read a saved form on a public page. Signed-in editors of the original page can use **Edit form** in the page view. Each save updates the same record wherever it appears. Concurrent changes require review before saving again. Private answers are visible only to the author and collection managers. For these the picker inserts only `[Open form collection](/forms/collections/<id>)`. Keep the answer ID and contents out of the page source. If the audience changes during entry, review the new settings before retrying. If the questions changed, copy your answers before opening the new version.
+
+Discarding the draft or removing a placement leaves the response intact. If insertion fails after saving, use the saved response link or copy the block into the draft without creating a duplicate. For individual submissions the author can use **Edit response** while amendments are enabled and the collection and original template allow it. Imported historical submissions are read-only.
+
+### Placement and FHIR
+
+Store a single line of JSON in each `page-form` fence. Use relative FHIR references. The first example shows a specific shared response. The second displays a collection table with question link IDs as columns.
+
+```page-form
+{"response":"QuestionnaireResponse/r1","view":"answer"}
+```
+
+```page-form
+{"collection":"Basic/fc-workshop","view":"table","columns":["topic","track"]}
+```
+
+The [loader](../src/wiki/pageForm.ts) reads the collection and follows all pages of `QuestionnaireResponse?collection=Basic/fc-workshop` using `status=in-progress` for shared records or `status=completed,amended` for individual submissions. Each answer renders against its own exact Questionnaire version. A historical request can identify a specific answer with `preferred`. Never infer the intended answer from row order. See [historical replay](confiforms-replay.md).
+
+For page forms, use the participant UI. Agent tokens may help prepare a draft but cannot save collection responses. The browser sends a QuestionnaireResponse with a unique identifier and matching `If-None-Exist`. For an existing collection, send the `form-collection` extension, omit `subject` and include `X-Stoke-Collection-Version` from the Basic version reviewed. For a single document, send the public page as `subject` for launch. The server creates the collection and replaces the launch subject with the collection reference. Amendments use the response ETag in `If-Match`. See the [FHIR contract](form-collections.md#fhir-contract) for payloads.
+
 ## Live lists
 
 ````markdown
@@ -56,7 +93,7 @@ show title, Leads, Kickoff
 - `![[Page]]` / `![[Page#Section]]` on its own line: the source's published text, inline, with a "From …" link and a left rule, never collapsed. `[[Page]]` links. Missing pages or sections show as "Missing: …" (in the editor as an error underline, in the page as text).
 - The id the proxy stored wins over the title, so a renamed page still resolves. `POST Composition/<page>/$rename {title: <old title>}` rewrites references to the current title on every page that refers to it (found by `link-target`).
 - Re-render on publish: transclusions refetch on page change events like lists.
-- Not built: a space-wide "broken references" list (the editor shows them as you type; see open questions).
+- There is no space-wide broken reference list or live check while typing.
 
 ## Action items
 
@@ -81,9 +118,7 @@ In a table, choose **Checkbox** on the table toolbar. Shift+Enter continues in t
 
 ## The editor
 
-`src/blocks/editor.ts` adds a CodeMirror linter and completion, over a vocabulary loaded once per editor (`useEditorVocab`: pages with section titles, templates with their declarations, forms with question texts; spaces and people from the store):
-- underlines unknown list kinds (did you mean), fields, columns, spaces, forms, templates, pages and sections, property keys a template does not declare (did you mean Kickoff?), values that do not fit their type. Errors are wavy, warnings dotted, so they are told apart by shape.
-- completes list kinds after a fence, fields, operators, values and scopes in a list (the query bar's `suggest`, generalised with `SuggestOptions`), columns on the `show` line, declared keys and their values in Properties, page titles after `[[` and sections after `#`. Every hint links to the help section.
+[Studio](../client/wiki/Studio.tsx) supplies the current editing modes. [The block editor helpers](../src/blocks/editor.ts) have tests for CodeMirror diagnostics and completions. Studio does not load those helpers or supply their vocabulary of accessible pages, sections, templates and forms. Users cannot rely on live validation of block syntax or references while typing.
 
 ## Connectathon
 

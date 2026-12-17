@@ -1,3 +1,5 @@
+import { canonicalOf } from "../forms/model";
+import { isSearchMatch } from "../scan";
 import { hasChild } from "../childSearch";
 import { branchIds } from "./branch";
 import { join, parts, requireView, validViewId } from "../views";
@@ -21,7 +23,7 @@ import { EXT_TOTAL_AT_LEAST } from "../orSearch";
 // Issues are the one exception: the issue query language compiles to Task searches as it always
 // has (src/query.ts), sorted by the server; `in this space` works there too.
 import { CS_WIKI } from "../wiki/model";
-import { EXT, SYS_SPACE_KEY, PRIORITIES, CS_KIND, fieldKey, resolutionName, stateOf, statusLabel, taskSpaceId, taskToIssue, typeName, type Issue, type Tracker } from "../model";
+import { homeUnitOf, EXT, SYS_SPACE_KEY, PRIORITIES, CS_KIND, fieldKey, resolutionName, stateOf, statusLabel, taskSpaceId, taskToIssue, typeName, type Issue, type Tracker } from "../model";
 import { compileQuery, findField, parseQuery, pushNot, relDate, issueSearchPath, type Clause, type Node } from "../query";
 import { CAT_EXT_GROUP } from "../connectathon/model";
 import { propKey, propSystem, propsOf, propSortKey, propToken, type PropValue } from "./properties";
@@ -30,9 +32,10 @@ import { EMBED_KINDS, MAX_COUNTED, MAX_COUNTS, MAX_ROWS, countSpec, isEmbedKind,
 import { FIELDS as ISSUE_FIELDS } from "../querySuggest";
 
 // ---------- context ----------
-export interface ResolveSpace { id: string; key: string; name: string; raw?: any }
+export interface ResolveSpace { homeUnit?: string; id: string; key: string; name: string; raw?: any }
 export interface ResolveUser { id: string; name: string; login?: string }
 export interface ResolveCtx {
+  nativeFilter?: boolean;
   /** The page the list is on: its id, its space (Group id) and its stored resolutions. */
   page?: { id: string; space?: string; links?: PageLink[] };
   spaces: ResolveSpace[];
@@ -54,7 +57,7 @@ export async function fetchAll(io: IO, path: string, max = MAX_ROWS): Promise<{ 
   const out: any[] = [];
   let b = await io.get(path);
   for (let pages = 0; ; pages++) {
-    for (const e of b?.entry || []) if (e.search?.mode !== "include") out.push(e.resource);
+    for (const e of b?.entry || []) if (isSearchMatch(e)) out.push(e.resource);
     const next = b?.link?.find((l: any) => l.relation === "next")?.url;
     if (!next || out.length >= max || pages > 10) return { resources: out.slice(0, max), more: Boolean(next) || out.length > max };
     b = await io.get(next.replace(/^.*?\/fhir\/?/, ""));
@@ -130,7 +133,8 @@ export const LIST_KINDS: Record<EmbedKind, KindDef> = {
       { id: "type", label: "Type", hint: "Issue type" }, { id: "due", label: "Due", hint: "Due date" },
       { id: "updated", label: "Updated", hint: "Last change" }, { id: "created", label: "Created", hint: "Task.authoredOn" },
       { id: "labels", label: "Labels", hint: "Labels" }, { id: "resolution", label: "Resolution", hint: "How it ended" },
-      { id: "space", label: "Space", hint: "Space key" },
+      { id: "responsible", label: "Responsible group", hint: "Official home of the assigned group" },
+      { id: "space", label: "Space", hint: "Legacy issue space" },
     ],
     defaults: ["key", "summary", "assignee", "status"],
     row: { self: "issue", refs: [{ name: "space", type: "space", hint: "The issue's space" }, { name: "assignee", type: "person", hint: "Task.owner" }, { name: "reporter", type: "person", hint: "Task.requester" }] },
@@ -522,7 +526,7 @@ function answerTexts(qr: any, question: string): string[] {
 
 function responseSources(qr: any, ctx: ResolveCtx, forms: any[]): Source[] {
   const url = (qr.questionnaire ?? "").split("|")[0];
-  const f = forms.find((q) => q.url === url);
+  const f = forms.find((q) => canonicalOf(q) === qr.questionnaire);
   const author = qr.author?.reference?.replace(/^Practitioner\//, "");
   const spaceIds = [qr.subject?.reference?.replace(/^Group\//, ""), ...(f?.useContext || []).map((u: any) => u.valueReference?.reference?.replace(/^Group\//, ""))];
   return [{
@@ -925,6 +929,8 @@ async function issueQueryCtx(src: string, ctx: ResolveCtx, io: IO) {
   let sprints: { id: string; name: string }[] = [];
   if (/\bsprint\b/i.test(src)) sprints = (await fetchAll(io, `Basic?code=${enc(`${CS_KIND}|sprint`)}&_elements=id,code&_count=500`, 500)).resources.map((b: any) => ({ id: b.id, name: b.code?.text ?? b.id }));
   return {
+    nativeFilter: ctx.nativeFilter,
+    homes: ctx.spaces,
     me: ctx.me ?? "", thisSpace: ctx.spaces.find((s) => s.id === ctx.page?.space)?.key, userByName: (s: string) => person(s),
     sprintByName: (s: string) => sprints.find((x) => x.name.toLowerCase() === s.toLowerCase())?.id,
     issueIdByKey: () => undefined,
@@ -939,7 +945,7 @@ async function resolveIssues(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result>
   const compiled = compileQuery(src, await issueQueryCtx(e.query, ctx, io));
   const path = issueSearchPath(compiled, 0, MAX_ROWS);
   const bundle = compiled.branches && io.union ? await io.union(compiled.branches, compiled.sort, MAX_ROWS) : await io.get(path);
-  const issues: Issue[] = (bundle?.entry || []).map((x: any) => taskToIssue(x.resource));
+  const issues: Issue[] = (bundle?.entry || []).filter(isSearchMatch).map((x: any) => taskToIssue(x.resource));
   const cf = columnsFor(e, def);
   const notes = [...cf.notes];
   // A column that is no issue field is a tracker's custom field (by key or name), or a mistake.
@@ -981,6 +987,11 @@ async function resolveIssues(e: Embed, ctx: ResolveCtx, io: IO): Promise<Result>
         case "created": return dateCell(i.created);
         case "labels": return i.labels.length ? cell(i.labels.join(", ")) : none;
         case "resolution": return i.resolution ? cell(resolutionName(tr, i.resolution) ?? i.resolution) : none;
+        case "responsible": {
+          const unit = i.placement?.responsibleUnit;
+          const homes = unit && ctx.spaces.filter(s => s.homeUnit === unit);
+          return homes && homes.length === 1 ? cell(homes[0].name, { href: `/s/${homes[0].key}` }) : none;
+        }
         case "space": { const s = spaceOfIssue(i); return s ? cell(s.key, { href: `/s/${s.key}` }) : none; }
         default: return none;
       }
@@ -1025,4 +1036,4 @@ export function resultCsv(r: Result): string {
 }
 
 /** Spaces for a context built from raw Groups (the proxy). */
-export const spacesFromGroups = (groups: any[]): ResolveSpace[] => groups.map((g) => ({ id: g.id, key: g.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value ?? g.id, name: g.name ?? g.id, raw: g }));
+export const spacesFromGroups = (groups: any[]): ResolveSpace[] => groups.map((g) => ({ id: g.id, homeUnit: homeUnitOf(g), key: g.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value ?? g.id, name: g.name ?? g.id, raw: g }));

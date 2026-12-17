@@ -162,7 +162,7 @@ async function check(browser, width, colorScheme) {
     window.saved = s.text.toString();
     if (v.state.selection.main.head <= window.saved.indexOf("-->")) throw Error("Selection inside import metadata");
   });
-  await button("Source").click();
+  await button("Markdown").click();
   await p.locator(".wr-literal,.wr-import").first().waitFor({ state: "hidden" });
   assert(await p.evaluate(() => window.sessionProbe.v.state.doc.toString() === window.saved));
   await button("Write").click();
@@ -176,7 +176,7 @@ async function check(browser, width, colorScheme) {
   });
   await p.evaluate(() => window.sessionProbe.s.refresh());
   assert(await p.locator(".wr-import").evaluate((el) => el.textContent.includes("v9999")));
-  await button("Source").click();
+  await button("Markdown").click();
   assert(
     await p.evaluate(
       () =>

@@ -14,6 +14,15 @@ export function submittedSystems(rows: QuestionnaireResponse[], pageId: string) 
   );
 }
 
+export function directorySearch(eventId: string) {
+  return "Composition?track-event=" + encodeURIComponent("Composition/" + eventId) +
+    "&status=final,amended&category:not=archived&_elements=title,status,extension,subject&_count=100";
+}
+
+export function trackCancelled(c: any) {
+  return propsOf(c).some(p => p.key === "track-status" && /^cancelled$/i.test(p.text.trim()));
+}
+
 export function directoryEntry(resource: any, eventId: string) {
   if (eventPageOf(resource) !== "Composition/" + eventId || !["final", "amended"].includes(resource.status)) return;
   const props = propsOf(resource);
@@ -24,7 +33,7 @@ export function directoryEntry(resource: any, eventId: string) {
   const example = /\(example\)$/i.test(title) && /smart-imaging\.json/i.test(source?.note || "");
   const imported = Boolean(!example && source?.pageId);
   const leads = get("leads"),
-    group = get("work-group");
+    group = get("work-group") || get("submitted-by");
   return {
     id: String(resource.id),
     title,
@@ -33,6 +42,7 @@ export function directoryEntry(resource: any, eventId: string) {
     group,
     example,
     imported,
+    cancelled: trackCancelled(resource),
     search: [title, group, leads, get("type")].join(" ").toLowerCase(),
   };
 }

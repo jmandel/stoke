@@ -1,3 +1,4 @@
+import { content } from "../src/port/contentPolicy";
 // Local operator evidence only. Never copy titles, per-page notes or queries into the summary.
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, statSync, renameSync } from "node:fs";
@@ -33,7 +34,7 @@ export async function snapshot(data: string, event: string) {
 // Each passing check writes only its own aggregate counts. An interrupted
 // verification cannot be mistaken for a successful run. Never parse stdout.
 const fields = {
-  projects: ["FHIR", "HTA", "PSS", "UP", "CDA", "BALDEF", "BALLOT"],
+  projects: content.jira.projects,
   workspace: [
     "expectedTasks",
     "foundTasks",
@@ -48,18 +49,18 @@ const fields = {
   pss: ["subtasks", "parents"],
 } as const;
 type Check = keyof typeof fields;
-function counts(keys: readonly string[], input: Record<string, number>) {
+function counts(keys: readonly string[], input: Record<string, unknown>) {
   return Object.fromEntries(
     keys.map((key) => {
       const value = input?.[key];
-      if (!Number.isSafeInteger(value) || value < 0) throw Error("Missing or invalid verification count: " + key);
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw Error("Missing or invalid verification count: " + key);
       return [key, value];
     }),
   );
 }
 export async function recordCheck<K extends Check>(
   name: K,
-  values: Record<(typeof fields)[K][number], number>,
+  values: K extends "projects" ? Record<string, unknown> : Record<(typeof fields)[K][number], number>,
   out = process.env.STOKE_VERIFICATION_DIR,
 ) {
   if (out)

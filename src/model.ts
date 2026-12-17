@@ -1,3 +1,4 @@
+import { profileLink } from "./personLinks";
 // Mapping between workspace concepts and plain FHIR R4 resources.
 //
 //   Space    -> Group (type=practitioner, actual=true), identifier = space key, member = Practitioner,
@@ -14,6 +15,7 @@ import { narrativeOf, paragraphs } from "./narrative";
 
 export const BASE = "https://stoke.exe.xyz/fhir";
 export const NS = "https://stoke.exe.xyz/fhir";
+export const CREDITED_AUTHOR = `${NS}/StructureDefinition/credited-author`;
 export const CS_KIND = `${NS}/CodeSystem/kind`;
 export const CS_ISSUE_TYPE = `${NS}/CodeSystem/issue-type`;
 /** Workflow state codes (Task.businessStatus): each tracker defines its own, in this one system. */
@@ -42,6 +44,17 @@ export const SYS_SPACE_KEY = `${NS}/sid/project-key`;
 export const SYS_SOURCE = `${NS}/sid/source-url`;
 /** The index token's system for a custom field: <NS>/field/<key> (as page properties use <NS>/property/<key>). */
 export const fieldSystem = (key: string) => `${NS}/field/${key}`;
+/** Draft FHIR vocabulary for the offline Community rehearsal, separate from live EXT. */
+export const COMMUNITY = {
+  version: "0.1.0",
+  issue: NS + "/StructureDefinition/community-issue",
+  space: NS + "/StructureDefinition/community-space",
+  link: NS + "/StructureDefinition/community-space-link",
+  responsibleUnit: NS + "/StructureDefinition/responsible-unit",
+  homeUnit: NS + "/StructureDefinition/home-unit",
+  relatedSpace: NS + "/StructureDefinition/related-space",
+  unitKind: NS + "/CodeSystem/unit-kind",
+} as const;
 export const EXT = {
   /** Retired (Dec 2026: no sprints, no ranking): a write drops them; scripts/migrate-no-sprints.ts removes them. */
   sprint: `${NS}/StructureDefinition/sprint`,
@@ -50,6 +63,8 @@ export const EXT = {
   link: `${NS}/StructureDefinition/issue-link`,
   /** On Task: the tracker it belongs to (Reference(Basic)); never changes. */
   issueTracker: `${NS}/StructureDefinition/issue-tracker`,
+  /** On Task: the source contained an attachment omitted from the import. */
+  sourceAttachmentUnavailable: `${NS}/StructureDefinition/source-attachment-unavailable`,
   /** On Task: the space that owns it (Reference(Group)); changes when the issue moves. */
   issueSpace: `${NS}/StructureDefinition/issue-space`,
   /** On Task: one custom field value (complex: key, value[x], index). */
@@ -212,9 +227,18 @@ export const backlogState = (tr: Pick<Workflow, "states">) => tr.states.find((s)
 /** The transitions the workflow offers from a state (Create excluded). */
 export const transitionsFrom = (wf: Pick<Workflow, "transitions">, state: string, type?: string) => wf.transitions.filter((t) => appliesToType(t,type) && (t.from.includes(state) || t.from.includes("*")));
 /** The status as people say it: the state's name, or for a done issue resolved otherwise than plainly ("Won't do"), the resolution. */
-export function statusLabel(tr: Pick<Workflow, "states" | "resolutions"> | undefined, i: Pick<Issue, "status" | "done" | "resolution">) {
+export function statusLabel(
+  tr: Pick<Workflow, "states" | "resolutions"> | undefined,
+  i: Pick<Issue, "status" | "done" | "resolution" | "placement" | "raw">,
+  { stateOnly = false } = {}
+) {
   const st = stateOf(tr, i.status);
-  const res = tr?.resolutions.find((r) => r.code === i.resolution);
+  // Imported Community Tasks can be visible without their workflow definition.
+  if (!st && i.status && (i.placement || (i.raw && listedTaskUnit(i.raw)))) {
+    const display = i.raw?.businessStatus?.coding?.find((c: any) => c.system === CS_STATE && c.code === i.status)?.display;
+    if (typeof display === "string" && display.trim()) return display.trim();
+  }
+  const res = !stateOnly && tr?.resolutions.find((r) => r.code === i.resolution);
   if (st?.category === "done" && res && res.name !== st.name && tr?.resolutions[0]?.code !== res.code) return res.name;
   return st?.name ?? i.status;
 }
@@ -248,8 +272,11 @@ export interface Issue {
   key: string;
   /** The tracker (Basic id): its prefix is the key's, its workflow and fields apply. */
   tracker: string;
-  /** The space that owns the issue (Group id). */
+  /** Legacy Group id. Empty once responsibility has moved to the tracker. */
   space: string;
+  /** Present on Community issues. No unit means awaiting triage. */
+  placement?: { responsibleUnit?: string };
+  readonly sourceAttachmentUnavailable?: boolean;
   summary: string;
   description: string;
   /** Issue type code, from the tracker's types. */
@@ -277,18 +304,19 @@ export interface Issue {
   raw?: any;
 }
 
-export interface Space { authority?: import("./workflow/access").Authority; id: string; versionId?: string; key: string; name: string; description: string; lead?: string; color: string; source?: string; trackers: string[]; members: string[]; shortcuts?: Shortcut[]; raw?: any }
+export interface Space { homeUnit?: string; restricted?: boolean; authority?: import("./workflow/access").Authority; id: string; versionId?: string; key: string; name: string; description: string; lead?: string; color: string; source?: string; trackers: string[]; members: string[]; shortcuts?: Shortcut[]; raw?: any }
 /** A link in a space's sidebar, above its pages (EXT.spaceShortcut). */
 export interface Shortcut { title: string; url: string }
-export interface User { id: string; name: string; login?: string; avatar?: string; email?: string }
+export const demoDefaultTag = { system: "urn:stoke:demo", code: "picker-default" } as const;
+export interface User { id: string; name: string; login?: string; avatar?: string; email?: string; profileLinks?: string[]; demoDefault?: boolean; demoAdmin?: boolean }
 /** `issue` is the Task id when the comment is on an issue; `about` is the full partOf reference. */
-export interface Comment { id: string; issue: string; about: string; author?: string; body: string; created: string; raw?: any }
+export interface Comment { id: string; issue: string; about: string; sender?: string; author?: string; body: string; created: string; raw?: any }
 
 const ext = (r: any, url: string) => (r.extension || []).find((e: any) => e.url === url);
 const exts = (r: any, url: string) => (r.extension || []).filter((e: any) => e.url === url);
 const part = (e: any, url: string) => (e.extension || []).find((x: any) => x.url === url);
 const refIdOf = (ref: string | undefined, type: string) => (ref?.startsWith(`${type}/`) ? ref.slice(type.length + 1) : undefined);
-/** The tracker (Basic id) and owning space (Group id) a Task names. */
+/** Tracker and legacy space ids. A home never implies issue ownership. */
 export const taskTrackerId = (t: any) => refIdOf(ext(t, EXT.issueTracker)?.valueReference?.reference, "Basic");
 export const taskSpaceId = (t: any) => refIdOf(ext(t, EXT.issueSpace)?.valueReference?.reference, "Group");
 
@@ -320,7 +348,29 @@ export function votePerson(task:any,key:string,text:string):string|undefined {
   if(person?.display===text)return person.reference?.match(/^Practitioner\/([A-Za-z0-9.-]+)$/)?.[1];
 }
 
+// Display mapping only. The engine validates the complete Task and checks
+// tracker policy independently before accepting a change. Partial projections
+// cannot establish that the omitted space or assignment is absent.
+function placementOf(t: any) {
+  if (ext(t, EXT.issueSpace) || !taskTrackerId(t) || t.groupIdentifier ||
+      !t.identifier?.some((id: any) => id.system === SYS_ISSUE_KEY && id.value) ||
+      t.meta?.tag?.some((tag: any) => tag.code === "SUBSETTED")) return;
+  const units = exts(t, COMMUNITY.responsibleUnit);
+  if (!units.length) return {};
+  const id = listedTaskUnit(t);
+  return id ? { responsibleUnit: id } : undefined;
+}
+
+// A projected Task can establish a positive display match. Absence on a
+// projection says nothing about assignment, editing or decision rights.
+export function listedTaskUnit(t: any): string | undefined {
+  const units = exts(t, COMMUNITY.responsibleUnit);
+  if (units.length !== 1 || ext(t, EXT.issueSpace)) return;
+  return /^Organization\/([a-zA-Z0-9.-]{1,64})$/.exec(units[0].valueReference?.reference)?.[1];
+}
+
 export function taskToIssue(t: any): Issue {
+  const placement = placementOf(t);
   const reason = t.statusReason?.coding?.find((c: any) => c.system === CS_RESOLUTION)?.code as string | undefined;
   const fields: Record<string, string[]> = {};
   for (const e of exts(t, EXT.issueField)) {
@@ -333,8 +383,10 @@ export function taskToIssue(t: any): Issue {
     key: t.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value ?? t.id,
     tracker: taskTrackerId(t) ?? "",
     space: taskSpaceId(t) ?? "",
+    ...(placement ? { placement } : {}),
     summary: t.description ?? "",
     description: t.note?.[0]?.text ?? "",
+    ...(ext(t, EXT.sourceAttachmentUnavailable)?.valueBoolean === true ? { sourceAttachmentUnavailable: true } : {}),
     type: t.code?.coding?.find((c: any) => c.system === CS_ISSUE_TYPE)?.code ?? "",
     status: t.businessStatus?.coding?.find((c: any) => c.system === CS_STATE)?.code ?? "",
     done: t.status === "completed" || t.status === "cancelled",
@@ -374,10 +426,16 @@ export function issueToTask(i: Issue, tr: Tracker): any {
   const done = st?.category === "done";
   const res = i.resolution ? tr.resolutions.find((r) => r.code === i.resolution) : undefined;
   const own = [EXT.sprint, EXT.points, EXT.rank, EXT.link, EXT.label, EXT.modifiedBy, EXT.issueTracker, EXT.issueSpace, EXT.issueField];
-  const keepExt = (i.raw?.extension || []).filter((e: any) => !own.includes(e.url));
+  const placement = i.placement;
+  if (placement && (i.space || Object.keys(i.fields).some(k => ["workgroup", "responsibleunit"].includes(fieldKey(k)))))
+    throw Error("A Community issue cannot carry legacy routing fields");
+  if (!placement && i.raw && ext(i.raw, COMMUNITY.responsibleUnit))
+    throw Error("Cannot serialize an ambiguous issue assignment");
+  const keepExt = (i.raw?.extension || []).filter((e: any) => !own.includes(e.url) && e.url !== COMMUNITY.responsibleUnit);
   const extension = [
     { url: EXT.issueTracker, valueReference: { reference: `Basic/${i.tracker}` } },
-    { url: EXT.issueSpace, valueReference: { reference: `Group/${i.space}` } },
+    ...(!placement ? [{ url: EXT.issueSpace, valueReference: { reference: `Group/${i.space}` } }]
+      : placement.responsibleUnit ? [{ url: COMMUNITY.responsibleUnit, valueReference: { reference: `Organization/${placement.responsibleUnit}` } }] : []),
     ...keepExt,
     ...(i.points != null ? [{ url: EXT.points, valueDecimal: i.points }] : []),
     ...i.labels.map((l) => ({ url: EXT.label, valueCoding: { system: CS_LABEL, code: l } })),
@@ -548,12 +606,19 @@ export function trackerToBasic(t: TrackerRecord): any {
 /** A space shortcut as its Group extension. */
 export const shortcutExt = (x: Shortcut) => ({ url: EXT.spaceShortcut, extension: [{ url: "title", valueString: x.title }, { url: "url", valueUrl: x.url }] });
 
+export function homeUnitOf(g: any): string | undefined {
+  const links = exts(g, COMMUNITY.homeUnit);
+  if (links.length === 1)
+    return /^Organization\/([a-zA-Z0-9.-]{1,64})$/.exec(links[0].valueReference?.reference)?.[1];
+}
+
 export function groupToSpace(g: any): Space {
   return {
     id: g.id,
     versionId: g.meta?.versionId,
     key: g.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value,
     name: g.name ?? g.id,
+    homeUnit: homeUnitOf(g),
     description: ext(g, EXT.projectDesc)?.valueMarkdown ?? "",
     lead: ext(g, EXT.projectLead)?.valueReference?.reference?.replace("Practitioner/", ""),
     color: ext(g, EXT.projectColor)?.valueString ?? "#0C66E4",
@@ -571,6 +636,7 @@ export function spaceToGroup(s: Space): any {
     resourceType: "Group",
     ...(s.id ? { id: s.id } : {}),
     extension: [
+      ...(s.homeUnit ? [{ url: COMMUNITY.homeUnit, valueReference: { reference: `Organization/${s.homeUnit}` } }] : []),
       ...(s.description ? [{ url: EXT.projectDesc, valueMarkdown: s.description }] : []),
       { url: EXT.projectColor, valueString: s.color },
       ...(s.source ? [{ url: EXT.projectSource, valueUrl: s.source }] : []),
@@ -586,24 +652,62 @@ export function spaceToGroup(s: Space): any {
   };
 }
 
+// Confluence supplied two placeholder labels depending on whether the
+// old username survived. Keep the Practitioner for historical references.
+export function workspaceAccounts(resources: any[]): User[] {
+  const accounts: User[] = [];
+  for (const p of resources) {
+    if (p.meta?.tag?.some((t: any) => t.system === "urn:stoke:demo" && t.code === "retired")) continue;
+    const user = practitionerToUser(p);
+    if (p.active === false && !user.login && user.id.startsWith("cf-")) {
+      const name = user.name.trim();
+      if (/^Unknown User \([^()]+\)$/i.test(name) ||
+          (/^unknown$/i.test(name) && /^cf-unknown(?:-[a-zA-Z0-9]{6})?$/.test(user.id))) continue;
+    }
+    accounts.push(user);
+  }
+  return accounts;
+}
+
 export function practitionerToUser(p: any): User {
   const n = p.name?.[0];
   const login: string | undefined = ext(p, EXT.githubLogin)?.valueString;
+  const links = (p.telecom ?? []).filter((c:any) => c.system === "url" && c.use !== "old" &&
+    !c.period && profileLink(c.value)).map((c:any) => c.value);
   return {
     id: p.id,
     name: n?.text ?? [n?.given?.join(" "), n?.family].filter(Boolean).join(" ") ?? p.id,
     login,
+    // Picker placement only. Permission checks use protected grants.
+    ...(p.meta?.tag?.some((t: any) => t.system === demoDefaultTag.system && t.code === demoDefaultTag.code) && { demoDefault: true }),
+    ...(p.meta?.tag?.some((t: any) => t.system === "urn:stoke:demo" && t.code === "super-admin") && { demoAdmin: true }),
     avatar: p.photo?.[0]?.url ?? (login && /^[A-Za-z0-9-]{1,39}$/.test(login) ? `https://avatars.githubusercontent.com/${login}?s=96` : undefined),
+    ...(links.length ? { profileLinks: links } : {}),
     email: p.telecom?.find((t: any) => t.system === "email")?.value,
   };
 }
 
+/** The import owns the historical byline. A normal edit can change other extensions. */
+export function preserveCommentCredit(resource: any, current?: any) {
+  const stored = current?.extension?.filter((e: any) => e.url === CREDITED_AUTHOR) ?? [];
+  const next = resource.extension?.filter((e: any) => e.url !== CREDITED_AUTHOR) ?? [];
+  if (stored.length || next.length) resource.extension = [...next, ...stored];
+  else delete resource.extension;
+}
+
 export function commToComment(c: any): Comment {
+  const sender = c.sender?.reference?.replace("Practitioner/", "");
+  // A reviewed byline is display credit only. Keep the FHIR sender
+  // for involvement, search by sender and permission to edit the comment.
+  const credits = c.extension?.filter((e: any) => e.url === CREDITED_AUTHOR);
+  const credit = credits?.length === 1 && credits[0].valueReference?.reference;
   return {
     id: c.id,
     issue: c.partOf?.[0]?.reference?.replace("Task/", ""),
     about: c.partOf?.[0]?.reference ?? "",
-    author: c.sender?.reference?.replace("Practitioner/", ""),
+    sender,
+    author: typeof credit === "string" && /^Practitioner\/[A-Za-z0-9.-]{1,64}$/.test(credit)
+      ? credit.slice("Practitioner/".length) : sender,
     body: c.payload?.[0]?.contentString ?? "",
     created: c.sent ?? c.meta?.lastUpdated,
     raw: c,

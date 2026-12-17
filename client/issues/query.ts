@@ -1,16 +1,22 @@
-import {workGroupForSpace} from "../../src/port/jiraSpaces";
+import { dispositionHeading } from "../../src/workflow/preferred";
+import { nativeIssueFilter } from "../api";
 import { tableMarkdown } from "../../src/wiki/table";
 import { compileQuery, type QueryContext } from "../../src/query";
-import { PRIORITIES, type Issue, type Tracker, type Space, type User, statusLabel, typeName, resolutionName } from "../../src/model";
+import { listedTaskUnit, PRIORITIES, type Issue, type Tracker, type Space, type User, statusLabel, typeName, resolutionName } from "../../src/model";
 export const defaultFields = ["key", "summary", "status", "assignee", "priority", "updated"];
 export const openQuery = "done = false ORDER BY updated DESC";
+export const noResponsibleGroup = "No responsible group";
+// Keep the native placement predicate in saved queries and old tracker links.
+// It says nothing about the workflow state. Open is a separate filter.
+export const triageQuery = "triage = true AND " + openQuery;
+export const triagePath = (tracker: string) => "/t/" + tracker + "?" + new URLSearchParams({ q: triageQuery });
 export const viewPath = (q: string, columns?: string[]) =>
   "/issues?" + new URLSearchParams({ q, ...(columns?.length ? { cols: columns.join(",") } : {}) });
-import { parts, join } from "../../src/views";
+import { atom, parts, join } from "../../src/views";
+import type { Suggestion } from "../../src/querySuggest";
 export { parts, join, render, atom, type Parsed, columnExt } from "../../src/views";
-export function spaceFilter(space: Pick<Space,"id"|"key"|"name">) {
-  const group=workGroupForSpace(space);
-  if(group)return {field:"workgroup",value:group};
+export function spaceFilter(space: Pick<Space,"id"|"key"|"name"|"homeUnit">) {
+  if (space.homeUnit) return { field: "responsible", value: space.key };
   if(space.id==="cf-fhir"&&space.key==="FHIR")return {field:"tracker",value:"FHIR"};
   if(space.id==="cf-cpf"&&space.key==="CPF")return {field:"tracker",value:"CDA"};
   return {field:"space",value:space.key};
@@ -35,14 +41,46 @@ export interface Directory {
   spaces: Space[];
   me: string;
 }
-export function compile(q: string, d: Directory) {
+// Both the visual filter and the query editor use the label as a value.
+// Keep names and handles searchable, but persist the Practitioner id.
+export const peopleFields = new Set(["assignee", "reporter", "involves", "commenter", "mentioned"]);
+export function queryPeople(users: Directory["users"]) {
+  const people = Array.from(users.values(), ({ id, name, login }) => {
+    const hint = login && login !== id ? name + " · " + login : name;
+    return { id, hint, key: (id + " " + hint).toLowerCase() };
+  });
+  return (term: string) => {
+    const needle = term.trim().toLowerCase();
+    const matches: Suggestion[] = [];
+    if ("currentuser() you".includes(needle)) matches.push({kind:"function", insert:"currentUser()", label:"currentUser()", hint:"you"});
+    for (const { id, hint, key } of people) {
+      if (!key.includes(needle)) continue;
+      matches.push({ kind: "value", label: id, insert: atom(id), hint });
+      if (matches.length >= 40) break;
+    }
+    return matches;
+  };
+}
+function accountId(users: Directory["users"], value: string) {
+  if (users.has(value)) return value;
+  const term = value.toLowerCase();
+  const matches = [...users.values()].filter(u => u.login?.toLowerCase() === term || u.name.toLowerCase() === term);
+  if (matches.length > 1) {
+    const ids = matches.map(u => u.id).sort().slice(0, 4).join(", ");
+    throw Error(`Multiple accounts match “${value}”. Choose a suggestion or enter an account ID (${ids}${matches.length > 4 ? ", …" : ""}).`);
+  }
+  return matches[0]?.id;
+}
+export function compile(q: string, d: Directory, issueDiscovery = false) {
   const ctx: QueryContext = {
+    issueDiscovery,
+    nativeFilter: nativeIssueFilter,
     trackers: d.trackers,
+    homes: d.spaces,
     me: d.me,
     issueIdByKey: () => undefined,
     spaceIdByKey: (key) => d.spaces.find((s) => s.key.toLowerCase() === key.toLowerCase())?.id,
-    userByName: (name) =>
-      d.users.get(name)?.id || [...d.users.values()].find((u) => [u.login, u.name].some((x) => x?.toLowerCase() === name.toLowerCase()))?.id,
+    userByName: (name) => accountId(d.users, name),
   };
   if (!d.me && /\bcurrentuser\(\)/i.test(q)) throw Error("Choose an account to search your own work.");
   return compileQuery(q, ctx);
@@ -60,6 +98,9 @@ export const names: Record<string, string> = {
   type: "Type",
   tracker: "Tracker",
   space: "Space",
+  responsible: "Responsible group",
+  statuscategory: "Status category",
+  statuscode: "Status code",
   labels: "Labels",
   resolution: "Disposition",
   due: "Due",
@@ -67,6 +108,12 @@ export const names: Record<string, string> = {
 };
 export const name = (x: string) => names[x] || x[0].toUpperCase() + x.slice(1);
 export const user = (d: Directory, id?: string) => (id ? d.users.get(id)?.name || id : "Unassigned");
+// Listing projections include extensions. A positive reference is enough
+// for display, but only a complete Task can establish placement for a write.
+export function listedUnit(i: Issue): string | undefined {
+  if (i.placement) return i.placement.responsibleUnit;
+  return i.raw && listedTaskUnit(i.raw);
+}
 export function field(i: Issue, id: string, d: Directory) {
   const t = d.trackers.find((t) => t.id === i.tracker);
   switch (id) {
@@ -79,6 +126,11 @@ export function field(i: Issue, id: string, d: Directory) {
       return i[id] || "";
     case "priority":
       return PRIORITIES.find((p) => p.id === i.priority)?.name || i.priority;
+    case "responsible": {
+      const unit = listedUnit(i);
+      const homes = unit && d.spaces.filter(s => s.homeUnit === unit);
+      return homes && homes.length === 1 ? homes[0].name : "";
+    }
     case "space":
       return d.spaces.find((s) => s.id === i.space)?.key || i.space;
     case "tracker":
@@ -87,8 +139,11 @@ export function field(i: Issue, id: string, d: Directory) {
       return statusLabel(t, i);
     case "type":
       return typeName(t, i.type);
-    case "resolution":
-      return resolutionName(t, i.resolution) || "";
+    case "resolution": {
+      const label = resolutionName(t, i.resolution) || "";
+      return t && (i.placement || listedUnit(i)) && dispositionHeading(t, i) === "Proposed disposition"
+        ? "Proposed · " + label : label;
+    }
     case "labels":
       return i.labels.join(", ");
     case "assignee":
@@ -119,7 +174,7 @@ export function csv(issues: Issue[], columns: string[], d: Directory, labels: Re
 
 export const ballotQuery = (key: string) =>
   "tracker = FHIR AND selectedballot = " + JSON.stringify(key) + " ORDER BY updated DESC";
-export const ballotFields = ["key", "summary", "status", "field:workgroup", "field:specification", "updated"];
+export const ballotFields = ["key", "summary", "status", "responsible", "field:specification", "updated"];
 
 // Preserve the workbench selection as ordinary page content. The revision URL
 // identifies the exact Task even when another issue later has the same key.

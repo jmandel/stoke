@@ -1,0 +1,205 @@
+{
+  "format": 1,
+  "plans": {
+    "sites": [
+      "--audit",
+      "stoke",
+      "woodear"
+    ],
+    "refresh": [
+      "--refresh",
+      "--audit",
+      "--migration",
+      "--officers",
+      "stoke",
+      "woodear"
+    ],
+    "replay": [
+      "--audit",
+      "--migration",
+      "--officers",
+      "stoke",
+      "woodear"
+    ],
+    "restore": [
+      "--audit",
+      "--migration",
+      "--officers",
+      "--recover",
+      "stoke",
+      "woodear"
+    ],
+    "reconcile": [
+      "--audit",
+      "--migration",
+      "--officers",
+      "--recover",
+      "--reconcile",
+      "stoke",
+      "woodear"
+    ],
+    "public": [
+      "--refresh",
+      "stoke"
+    ]
+  },
+  "sites": {
+    "stoke": {
+      "origin": "https://stoke.exe.xyz",
+      "audience": "public",
+      "demoSuperAdmin": true,
+      "directoryContacts": {
+        "email": "redact",
+        "phone": "redact"
+      },
+      "forms": {
+        "answers": "displayed",
+        "redact": "public-archive"
+      }
+    },
+    "woodear": {
+      "origin": "https://woodear.angler-snares.ts.net:8798",
+      "audience": "tailnet",
+      "demoSuperAdmin": true,
+      "directoryContacts": {
+        "email": "include",
+        "phone": "include"
+      },
+      "forms": {
+        "answers": "readable",
+        "redact": "none"
+      }
+    }
+  },
+  "exports": {
+    "root": "../fhir-community-search/exports",
+    "community": "community.db",
+    "confluence": "confluence/data.db",
+    "forms": "confluence/confiforms.db",
+    "jira": "jira/jira.db",
+    "calls": "calls-public.json",
+    "board": "directory/leadership",
+    "specifications": "jira/SPECS.json"
+  },
+  "overlays": {
+    "root": "reconciliation",
+    "community": "community",
+    "forms": "confiforms"
+  },
+  "content": {
+    "decisions": "reconciliation/content/decisions.json",
+    "confluence": {
+      "spaces": {
+        "workingGroups": [
+          "Ant",
+          "ARD",
+          "ATT",
+          "BRR",
+          "CBCP",
+          "CDS",
+          "CGP",
+          "CGW",
+          "CIC",
+          "CIMI",
+          "CONF",
+          "CQIWC",
+          "EC",
+          "EHR",
+          "EST",
+          "FHIRI",
+          "FM",
+          "HCD",
+          "HSS",
+          "IMIN",
+          "INM",
+          "ITS",
+          "LHS",
+          "MH",
+          "MnM",
+          "OO",
+          "PA",
+          "PC",
+          "PE",
+          "PHAR",
+          "PHWG",
+          "PS",
+          "PUB",
+          "SD",
+          "SEC",
+          "SOA",
+          "VOC"
+        ],
+        "productFamilies": [
+          "CDA",
+          "CPF",
+          "FHIR",
+          "FMG",
+          "TA",
+          "TSMG",
+          "V2MG",
+          "VPF"
+        ],
+        "projects": [
+          "AP"
+        ]
+      },
+      "excludedSpaces": [
+        "HL7BM"
+      ],
+      "demoSpaces": [
+        "FHIRI",
+        "FMG",
+        "FHIR",
+        "BRR",
+        "CDS",
+        "AP",
+        "HDH",
+        "TSC",
+        "OO"
+      ]
+    },
+    "jira": {
+      "projects": [
+        "FHIR",
+        "CDA",
+        "HTA",
+        "UP",
+        "PSS",
+        "BALDEF",
+        "BALLOT"
+      ],
+      "mirrorDefaults": [
+        "FHIR",
+        "HTA",
+        "UP",
+        "PSS"
+      ],
+      "roleCommentExceptions": [
+        "Submitters"
+      ]
+    },
+    "forms": {
+      "scope": "hosted-pages",
+      "sessionProposals": {
+        "cf-498537691": { "title": "Connectathon 44 session proposals", "space": "cf-fhir" }
+      },
+      "documentHomes": {
+        "legacy-publication-request": 5996924,
+        "publication-request": 5996924,
+        "publication-extension-request": 5996924,
+        "stu-update-publication-request": 5996924,
+        "unballoted-update-request": 5996924,
+        "out-of-cycle-ballot-request": 5996924,
+        "ballot-recirculation": 5996924,
+        "errata-request": 5996924,
+        "specification-withdrawal": 5996924,
+        "project-scope-statement": 6001939
+      },
+      "implicitColumns": [
+        "connectathon-session-proposal",
+        "work-group-liaison",
+        "working-group-meeting-topic"
+      ]
+    }
+  }
+}

@@ -5,7 +5,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 const pkg = "hl7.fhir.r4.core#4.0.1";
-export function generate(dir = join(homedir(), ".fhir/packages", pkg, "package")) {
+export function generate(dir = join(homedir(), ".fhir/packages", pkg, "package"),
+  modifiers: Record<string, string[]> = {}, summaries: Record<string, string[]> = {}) {
   const read = (filename: string) => JSON.parse(readFileSync(join(dir, filename), "utf8"));
   const manifest = read("package.json");
   if (manifest.name + "#" + manifest.version !== pkg) throw Error("Expected " + pkg);
@@ -90,6 +91,13 @@ export function generate(dir = join(homedir(), ".fhir/packages", pkg, "package")
       const last = e.path.lastIndexOf(".");
       const parent = e.path.slice(0, last),
         name = e.path.slice(last + 1);
+      // Keep the projection policy separate from the wire grammar used by
+      // backup manifests. Mandatory fields are already marked in the shape.
+      if (e.isModifier && !e.min && sd.kind === "resource" && !sd.abstract && parent === sd.type &&
+          name !== "modifierExtension" && name !== "implicitRules")
+        (modifiers[parent] ??= []).push(name);
+      if (sd.kind === "resource" && !sd.abstract && (e.isSummary || e.isModifier))
+        (summaries[parent] ??= []).push(name);
       const fields = (shapes[parent] ??= {});
       if (fields[name] || ![0, 1].includes(e.min) || !["1", "*"].includes(e.max))
         throw Error("Unexpected shape " + e.path);
@@ -132,8 +140,20 @@ export function generate(dir = join(homedir(), ".fhir/packages", pkg, "package")
 }
 if (import.meta.main) {
   const file = join(import.meta.dir, "r4.json");
-  const text = generate(process.argv.slice(2).find((x) => x !== "--check"));
+  const modifiers: Record<string, string[]> = {};
+  const summaries: Record<string, string[]> = {};
+  const text = generate(process.argv.slice(2).find((x) => x !== "--check"), modifiers, summaries);
+  const summaryFile = join(import.meta.dir, "summaries.json");
+  const summaryTable = JSON.stringify(summaries, null, 2) + "\n";
+  const modifierFile = join(import.meta.dir, "modifiers.json");
+  const table = JSON.stringify(modifiers, null, 2) + "\n";
   if (process.argv.includes("--check")) {
+    if (readFileSync(summaryFile, "utf8") !== summaryTable) throw Error("Stale R4 summary fields");
     if (readFileSync(file, "utf8") !== text) throw Error("Stale R4 wire structures");
-  } else writeFileSync(file, text);
+    if (readFileSync(modifierFile, "utf8") !== table) throw Error("Stale R4 projection modifiers");
+  } else {
+    writeFileSync(summaryFile, summaryTable);
+    writeFileSync(file, text);
+    writeFileSync(modifierFile, table);
+  }
 }

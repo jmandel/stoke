@@ -1,3 +1,4 @@
+import { isDeletion, participantSystem } from "../../src/provenance";
 import { readFieldChange } from "../../src/workflow/source-field";
 import { readSourceMove, type SourceMove } from "../../src/workflow/source-move";
 import { readBallotLink } from "../../src/workflow/ballot-links";
@@ -9,6 +10,7 @@ import { authorOf, type QuestionnaireResponse } from "../../src/forms/model";
 export function issueHistory(target: string, changes: any[], forms: QuestionnaireResponse[]) {
   const responses = new Map(forms.filter((r) => r.subject?.reference === target).map((r) => [r.id, r]));
   const edits = [];
+  const deletions = [];
   const originals: SourceMove[] = [];
   const native = new Map<string, { label?: string; form?: QuestionnaireResponse; systemAgent?: string; recorded?: string }>();
   const imported = [],
@@ -45,6 +47,16 @@ export function issueHistory(target: string, changes: any[], forms: Questionnair
       ?.reference.split("/")
       .at(-1);
     if (!version) continue;
+    if (isDeletion(r)) {
+      const who = r.agent?.find((a: any) => a.type?.coding?.some((c: any) =>
+        c.system === participantSystem && c.code === "author"
+      ))?.who;
+      const author = /^Practitioner\/([A-Za-z0-9.-]+)(?:\/_history\/[^/]+)?$/.exec(who?.reference)?.[1];
+      deletions.push({ at: String(r.recorded), deletion: {
+        id: String(r.id), version: String(version), author, display: String(who?.display || "Unknown actor"),
+      } });
+      continue;
+    }
     const ref = [...(r.entity || []).map((e: any) => e.what), ...(r.target || [])]
       .find((x) => x?.reference?.startsWith("QuestionnaireResponse/"))
       ?.reference.split("/")[1];
@@ -64,6 +76,7 @@ export function issueHistory(target: string, changes: any[], forms: Questionnair
   imported.sort((a, b) => Date.parse(b.form.authored!) - Date.parse(a.form.authored!));
   links.sort((a, b) => b.at.localeCompare(a.at) || Number(b.history) - Number(a.history));
   const timeline = [
+    ...deletions,
     ...imported.map((step) => ({ at: step.form.authored!, step })),
     ...edits.map((edit) => ({ at: edit.at, edit })),
     ...originals.map((original) => ({ at: original.at, original })),

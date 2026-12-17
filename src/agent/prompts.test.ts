@@ -1,12 +1,14 @@
 // bun test src/agent
 import { describe, expect, test } from "bun:test";
 import { canonicalOf, walkItems, type Questionnaire } from "../forms/model";
+import { collectionExtension } from "../forms/collection";
 import { issueReport, testReport } from "../forms/samples";
 import { compileQuery } from "../query";
 import { compositionToPage, markdownToSections, pageComposition } from "../wiki/model";
 import { TOKEN_PLACEHOLDER, parseScope, formatScope, scopeSummary, setVia, viaOf, tokenState, basicToToken, tokenToBasic } from "./model";
 import { consolePrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePrompt, responseSkeleton, searchPrompt, spacePrompt, aboutPrompt, type PromptContext } from "./prompts";
-import { joinTracker, type Tracker } from "../model";
+import { spaceTarget } from "./targets";
+import { COMMUNITY, joinTracker, type Tracker } from "../model";
 import { CONNECTATHON } from "../workflow/templates";
 const TR: Tracker = joinTracker({ id: "tr-sia", key: "SIA", name: "SIA", counter: 4, workflow: CONNECTATHON.workflow.id, fieldSet: CONNECTATHON.fieldSet.id }, CONNECTATHON.workflow, CONNECTATHON.fieldSet);
 
@@ -120,6 +122,16 @@ describe("other prompts", () => {
     expect(p).toContain("Task?space=Group/g1");
     expect(p).toContain(`${O}/s/SIA`);
   });
+  test("the agent handoff for an official home follows the group, independently of tracker access", () => {
+    const group = { id: "g", extension: [{ url: COMMUNITY.homeUnit, valueReference: {reference: "Organization/unit-a"} }] };
+    const target = spaceTarget({group, name:"Council", key:"CO"});
+    const prompt = target.prompt(withToken("space:g"));
+    expect(prompt).toContain("Task?responsible-unit=Organization/unit-a");
+    expect(target.curl!(O)).toContain("Task?responsible-unit=Organization/unit-a");
+    expect(prompt).not.toContain("Task?space=Group/g");
+    expect(prompt).not.toContain("PATCH " + O + "/fhir/Task/");
+    expect(prompt).toContain("tracker controls issue access");
+  });
   test("search: one query, and OR branches", () => {
     const ctx = { me: "", userByName: (s: string) => s, sprintByName: (s: string) => s, issueIdByKey: (k: string) => k, trackers: [TR, { ...TR, id: "tr-b", key: "B" }], spaceIdByKey: (k: string) => k };
     const one = searchPrompt({ origin: O }, { query: "type = Bug", compiled: compileQuery("type = Bug", ctx) });
@@ -132,6 +144,11 @@ describe("other prompts", () => {
   test("console and about", () => {
     expect(consolePrompt({ origin: O }, { path: "Task?_count=5" })).toContain(`GET ${O}/fhir/Task?_count=5`);
     expect(aboutPrompt({ origin: O })).toContain(`${O}/llms-full.txt`);
+  });
+  test("collection response prompts leave amendments to a participant in Stoke", () => {
+    const p = responsePrompt(withToken("account"), { response: { resourceType: "QuestionnaireResponse", id: "r1", status: "completed", questionnaire: "https://x/q|2", extension: [collectionExtension("fc-test")] } });
+    expect(p).toContain("GET https://jf.test/fhir/Basic/fc-test");
+    expect(p).not.toContain("PUT https://jf.test/fhir/QuestionnaireResponse");
   });
   test("response prompt amends with If-Match", () => {
     const p = responsePrompt(withToken("form:https://x/q"), { response: { resourceType: "QuestionnaireResponse", id: "r1", status: "completed", questionnaire: "https://x/q|2", meta: { versionId: "3" } } as any });
@@ -219,7 +236,8 @@ describe("page prompt", () => {
     const at = SECTIONS.map((s) => p.indexOf(s));
     expect(at.every((x) => x >= 0)).toBe(true);
     expect(p).toContain("PUT https://jf.test/fhir/Composition/page-x-draft");
-    expect(p).toContain('If-Match: W/"2"');
+    expect(p).toContain('If-Match: W/"<draft versionId>"');
+    expect(p).toContain('X-Stoke-Page-Version: <reviewed page versionId>');
     expect(p).toContain("POST https://jf.test/fhir/Composition/page-x/$publish");
     expect(p).toMatch(/publish only after I confirm/);
   });
@@ -230,8 +248,23 @@ describe("page prompt", () => {
     const prompt = pagePrompt(withToken("draft:minutes-x"), {page, draft:{versionId:"6",authors:["u-you"]}});
     for(const part of ['"Work group"', "2028-03-21 (America/New_York)", "/Composition/home", "/Composition/tpl/_history/4",
       "GET https://jf.test/fhir/Composition/minutes-x-draft", "GET https://jf.test/fhir/Composition/minutes-x/$render?draft=true",
-      'If-Match: W/"6"', "section.entry","pages-syntax"]) expect(prompt).toContain(part);
+      'If-Match: W/"<draft versionId>"', "section.entry","pages-syntax"]) expect(prompt).toContain(part);
     for(const part of ["$publish","/$move","copy the page's","POST https://jf.test/fhir/Communication"]) expect(prompt).not.toContain(part);
+  });
+  test("a native draft handoff uses a live passage and verifies the saved draft", () => {
+    const prompt = pagePrompt({...withToken("draft:page-x"),scopedWorkspace:true,task:"Edit one example"}, {page});
+    for (const part of ["Edit one example","GET https://jf.test/fhir/Composition/page-x/$edit-draft","POST https://jf.test/fhir/Composition/page-x/$edit-draft","GET https://jf.test/fhir/Composition/page-x-draft","lost reply","your cursor"])
+      expect(prompt).toContain(part);
+    expect(prompt).not.toMatch(/PUT https:|\$publish|DELETE https:/);
+  });
+  test("a custom task still includes safe shared saves and recovery", () => {
+    for (const draft of [undefined, { versionId:"4", authors:["sam"] }]) {
+      const prompt = pagePrompt({...withToken("draft:page-x"), task:"Add a summary", subscribe:"sse"}, {page, draft});
+      for (const part of ["Add a summary", "You and the person can both save", "409, 412 or 428", "losing a response", "GET the draft again", "Never discard", "If-Match", "X-Stoke-Doc-Lineage"])
+        expect(prompt).toContain(part);
+      expect(prompt).not.toMatch(/\$publish|POST https:|DELETE https:|If-Match: W\/"4"|wait for my OK/);
+      expect(prompt.includes("Only for first creation")).toBe(!draft);
+    }
   });
   test("the draft body is the page with status preliminary and draft-of", () => {
     const d = bodies(pagePrompt(withToken("space:grp"), {page})).find((b) => b.id === "page-x-draft");

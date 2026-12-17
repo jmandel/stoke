@@ -6,7 +6,7 @@
 //
 // `stampPage` is pure (the import uses it with what it already has); `pageStamper` wraps it for the
 // proxy, reading templates, pages, forms and accounts through the caller's `read`.
-import { EXT, practitionerToUser } from "../model";
+import { EXT, workspaceAccounts } from "../model";
 import { scanAll } from "../scan";
 import { CS_WIKI, EXT_PAGE } from "../wiki/model";
 import { propSchema, readProps, withProps, type PropDef } from "./properties";
@@ -91,8 +91,8 @@ export function pageStamper(read: Read, directory?: () => Promise<ReturnType<typ
   // read all pages once. A failed lookup must not erase assignments on save.
   function personFn() {
     if (directory) return directory();
-    return people ??= scanAll("Practitioner?_elements=id,name,extension,meta&_count=1000",read)
-      .then(rows=>accountHandles(rows.filter(r=>!r.meta?.tag?.some((t:any)=>t.system==="urn:stoke:demo"&&t.code==="retired")).map(practitionerToUser)))
+    return people ??= scanAll("Practitioner?_elements=active,id,name,extension,meta&_count=1000",read)
+      .then(rows=>accountHandles(workspaceAccounts(rows)))
       .catch(error=>{people=undefined;throw error});
   }
   async function schemaFor(c: any): Promise<PropDef[] | undefined> {

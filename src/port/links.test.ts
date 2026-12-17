@@ -88,3 +88,13 @@ test("migrated and defunct references in storage and indented Jira prose respect
   expect(jira).toContain("\n[article](/pages/cf-12)");
   expect(jira).toContain("\n"+url+"\n");
 });
+
+test("GForge FHIR numbers retain their issue keys only for mirrored targets", () => {
+  const href="http://gforge.hl7.org/gf/project/fhir/tracker/?action=TrackerItemEdit&tracker_id=677&tracker_item_id=8848";
+  const md="[Task 8848]("+href+")";
+  const r={page:()=>undefined, issue:(key:string)=>key==="FHIR-8848"};
+  expect(rewriteMarkdownLinks(md,r)).toContain("FHIR-8848");
+  expect(rewriteMarkdownLinks(md,{...r,issue:()=>false})).toBe(md);
+  expect(jiraTarget(href.replace("/fhir/","/tsc/"))).toBeUndefined();
+  expect(jiraTarget(href.replace("tracker_item_id","tracker_query_id"))).toBeUndefined();
+});

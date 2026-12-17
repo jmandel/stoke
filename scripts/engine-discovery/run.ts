@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { Engine, initialize, seed } from "../../src/engine/store";
-import { rankMatches } from "../../client/rank";
+import { rankMatches, titleWindow } from "../../client/rank";
 import protocol from "./queries.json";
 const dir = process.argv[2];
 const url = new URL(process.env.ENGINE_TEST_DB!);
@@ -43,7 +43,7 @@ async function page({ query, space }: typeof protocol.queries[number]) {
   const words = query.split(/\s+/);
   const [titles, summaries, body, details, scheduled, exact] =
     await Promise.all([
-      search("Composition", { _sort: "-date" }, words),
+      search("Composition", { _sort: "-date", _count: String(titleWindow(query, 32)) }, words),
       search("Task", { _sort: "-modified" }, words),
       search("Composition", { _text: query, _sort: "-date" }),
       search("Task", { _text: query, _sort: "-modified" }),

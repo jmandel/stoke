@@ -1,8 +1,7 @@
 .ballot-screen {
-  max-width: 1080px;
   font-size: 14px;
 }
-.ballot-screen > section {
+.ballot-screen > section:not(.pc-box) {
   border-top: 1px solid var(--line);
   padding: 18px 0;
 }
@@ -105,4 +104,32 @@
   background: var(--wash);
   line-height: 1.7;
   margin-bottom: 12px;
+}
+.ballot-source {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: var(--wash);
+}
+.ballot-source p {
+  margin: 6px 0;
+}
+.ballot-review {
+  max-height: 30vh;
+  overflow-y: auto;
+}
+.ballot-tallies {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+}
+.ballot-actions {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.ballot-mine .pc-top h2 {
+  margin: 0;
+}
+.ballot-roster td:last-child {
+  white-space: normal;
 }

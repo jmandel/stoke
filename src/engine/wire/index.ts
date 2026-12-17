@@ -1,8 +1,11 @@
 import r4 from "./r4.json";
+import summaries from "./summaries.json";
+import modifiers from "./modifiers.json";
 import { maxDepth, numericToken } from "./codec";
-export { parseResource, serializeResource } from "./codec";
+export { cloneResource, parseResource, parseRevision, serializeResource } from "./codec";
 
 const resources = new Set<string>(r4.resources);
+export const isResourceType = (name: string) => resources.has(name);
 const primitives = new Map(
   Object.entries(r4.primitives).map(([name, pattern]) => [name, new RegExp("^(?:" + pattern + ")$", "u")])
 );
@@ -34,6 +37,80 @@ for (const [name, spec] of Object.entries(r4.shapes)) {
   shapes.set(name, { fields, required });
 }
 
+// Walk actual R4 values, including primitive extensions and contained
+// resources. JSON property names and choice suffixes are never values.
+export function visitPrimitives(resource: any, emit: (type: string, value: string) => void,
+  skip: (type: string, obj: any) => boolean) {
+  function visit(type: string, obj: any) {
+    if (type === "Resource") type = obj.resourceType;
+    const shape = shapes.get(type);
+    if (!shape || skip(type, obj)) return;
+    for (const name of Object.keys(obj)) {
+      const field = shape.fields.get(name.startsWith("_") ? name.slice(1) : name);
+      if (!field) continue;
+      const child = name.startsWith("_") ? "Element" : field.type;
+      const walk = (parent: any, key: string) => {
+        const value = parent[key];
+        if (value == null) return;
+        if (primitives.has(child)) emit(child, numericToken(parent, key) ?? String(value));
+        else visit(child, value);
+      };
+      if (Array.isArray(obj[name])) obj[name].forEach((_: unknown, i: number) => walk(obj[name], String(i)));
+      else walk(obj, name);
+    }
+  }
+  visit(resource.resourceType, resource);
+}
+
+export const subsettedTag = Object.freeze({
+  system: "http://terminology.hl7.org/CodeSystem/v3-ObservationValue",
+  code: "SUBSETTED",
+});
+export function isSubsetted(resource: any) {
+  const tags = resource?.meta?.tag;
+  return Array.isArray(tags) && tags.some(t => t?.system === subsettedTag.system && t.code === subsettedTag.code);
+}
+
+// _elements uses base choice names (value, medication, ...).
+// Resolve the actual JSON names and mandatory/modifier fields from the pinned shape.
+export type Summary = "true" | "text" | "data";
+export function addProjectionFields(type: string, keep: Set<string>, summary?: Summary) {
+  const shape = shapes.get(type);
+  if (!shape) throw Error("Unknown resource shape");
+  keep.add("implicitRules");
+  if (summary === "text") keep.add("text");
+  const summaryNames = summary === "true" ? summaries[type as keyof typeof summaries] : undefined;
+  const modifier = modifiers[type as keyof typeof modifiers];
+  for (const field of shape.fields.values()) {
+    if ((summary === "data" && field.name !== "text") || summaryNames?.includes(field.group) ||
+        shape.required.includes(field.group) || modifier?.includes(field.group) ||
+        (field.group.endsWith("[x]") && keep.has(field.group.slice(0, -3))))
+      keep.add(field.name);
+  }
+}
+
+// Backbone fields carry their own isSummary flags in the base snapshot.
+// Keep selected datatypes intact, including primitive extension companions.
+export function summarizeBackbones(type: string, resource: any) {
+  const shape = shapes.get(type)!;
+  for (const key of Object.keys(resource)) {
+    const child = shape.fields.get(key)?.type;
+    if (!child?.includes(".")) continue;
+    const keep = new Set(["id","modifierExtension"]);
+    addProjectionFields(child, keep, "true");
+    const prune = (part: any) => {
+      for (const k of Object.keys(part))
+        if (!keep.has(k.replace(/^_/, ""))) delete part[k];
+      summarizeBackbones(child, part);
+      return Object.keys(part).length > 0;
+    };
+    if (Array.isArray(resource[key])) {
+      resource[key] = resource[key].filter(prune);
+      if (!resource[key].length) delete resource[key];
+    } else if (!prune(resource[key])) delete resource[key];
+  }
+}
+
 function primitive(type: string, obj: any, key: string, path: string) {
   const v = obj[key];
   let lexical: string | undefined;
@@ -60,14 +137,17 @@ function primitive(type: string, obj: any, key: string, path: string) {
   if (!lexical || !primitives.get(type)!.test(lexical)) throw Error(path + " expected " + type);
 }
 
-type Fragments = { ids: Set<string>; inside: boolean };
+type Fragments = { ids: Set<string>; inside: boolean; externalContainer?: boolean };
+const containerFragmentUrl = /\/[A-Z][A-Za-z]+\/[A-Za-z0-9.-]{1,64}#([A-Za-z0-9.-]{1,64})$/;
+const fragmentRefPattern = /^#[A-Za-z0-9.-]{1,64}$/;
 function check(
   obj: any,
   type: string,
   path: string,
   depth: number,
   fragments?: Fragments,
-  hasValue = false
+  hasValue = false,
+  inSearchset = false
 ): void {
   if (depth > maxDepth) throw Error("FHIR JSON nesting limit exceeded");
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw Error(path + " expected an object");
@@ -129,20 +209,25 @@ function check(
       const v = field.repeat ? value?.[i] : value;
       const m = field.repeat ? meta?.[i] : meta;
       if (v == null && m == null) throw Error(sub + " missing value and extension");
-      if (m != null) check(m, "Element", sub + " metadata", depth + 1, fragments, v != null);
+      if (m != null) check(m, "Element", sub + " metadata", depth + 1, fragments, v != null, false);
       if (v == null) continue;
       if (field.primitive) {
         primitive(field.type, field.repeat ? value : obj, field.repeat ? String(i) : name, sub);
         if (field.binding && !expansions.get(field.binding)!.has(v))
           throw Error(sub + " outside required " + field.binding);
       } else {
-        const scope =
-          field.type !== "Resource"
-            ? fragments
-            : name === "contained"
-            ? { ids: fragments!.ids, inside: true }
-            : undefined;
-        check(v, field.type, sub, depth + 1, scope);
+        let scope: Fragments | undefined;
+        let childSearchset = false;
+        if (field.type !== "Resource") {
+          scope = fragments;
+          childSearchset = type === "Bundle" && name === "entry" && obj.type === "searchset";
+        } else if (name === "contained") scope = { ids: fragments!.ids, inside: true };
+        else if (inSearchset && type === "Bundle.entry" && name === "resource" && typeof obj.fullUrl === "string") {
+          const frag = containerFragmentUrl.exec(obj.fullUrl);
+          if (frag && typeof v?.id === "string" && frag[1] === v.id)
+            scope = { ids: new Set(), inside: true, externalContainer: true };
+        }
+        check(v, field.type, sub, depth + 1, scope, false, childSearchset);
       }
     }
   }
@@ -151,7 +236,10 @@ function check(
   if (
     type === "Reference" &&
     obj.reference?.startsWith("#") &&
-    !(obj.reference === "#" ? fragments?.inside : fragments?.ids.has(obj.reference.slice(1)))
+    !(obj.reference === "#"
+      ? fragments?.inside
+      : fragments?.ids.has(obj.reference.slice(1)) ||
+        (fragments?.externalContainer && fragmentRefPattern.test(obj.reference)))
   )
     throw Error(path + " unresolved local reference");
   if (type === "Attachment" && used.has("data") && !used.has("contentType"))

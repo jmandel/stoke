@@ -27,13 +27,13 @@ export function WorkInbox({ me }: { me: string }) {
       ) : (
         <>
           <nav className="tabs" aria-label="Inbox">
-            <Link to="/inbox" aria-current={!mentions && !requests ? "page" : undefined}>
+            <Link replace to="/inbox" aria-current={!mentions && !requests ? "page" : undefined}>
               My work
             </Link>
-            <Link to="/inbox?view=requests" aria-current={requests ? "page" : undefined}>
+            <Link replace to="/inbox?view=requests" aria-current={requests ? "page" : undefined}>
               Requests
             </Link>
-            <Link to="/inbox?view=mentions" aria-current={mentions ? "page" : undefined}>
+            <Link replace to="/inbox?view=mentions" aria-current={mentions ? "page" : undefined}>
               Mentions
             </Link>
           </nav>

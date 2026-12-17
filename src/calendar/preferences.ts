@@ -1,10 +1,13 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { CS_KIND, NS } from "../model";
 import { open, seal } from "./crypto";
-import type { Call, Owner, Personal, Preference, Filter, Saved } from "./types";
+import type { Actor, Call, Owner, Personal, Preference, Filter, Saved } from "./types";
 export const failure = (status: number, message: string) =>
   Object.assign(new Error(message), { status });
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+export function accountPreferences(actor: Actor) {
+  return !!actor.practitioner && (!actor.agent || actor.agent.scope.kind === "account");
+}
 export const preferenceId = (who: string) =>
   "cal-p-" + digest(who).slice(0, 48);
 export const preferenceUrl = NS + "/StructureDefinition/calendar-selections";

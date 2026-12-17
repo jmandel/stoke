@@ -32,3 +32,34 @@ test("one snapshot serves long repeatable scans, binding and renewing each page 
   expect(() => read(last)).toThrow("expired");
   expect(() => pool.issue({ ...snapshot }, { offset: 1 })).not.toThrow();
 });
+
+test("a full snapshot pool rejects new searches without evicting live pages", () => {
+  let now = 0;
+  const pool = new Cursors<typeof snapshot>(() => 250000, () => now);
+  const first = pool.issue(snapshot, { offset: 10 });
+  const second = pool.issue({ ...snapshot }, { offset: 10 });
+  const read = (token: string) =>
+    pool.resume(new URLSearchParams({ _cursor: token }), "Task", "alice");
+  const allocate = () => pool.issue({ ...snapshot }, { offset: 10 });
+  expect(allocate).toThrow("capacity");
+  now = 119999;
+  expect(read(first)?.snapshot).toBe(snapshot);
+  const renewed = pool.issue(snapshot, { offset: 20 });
+  expect(allocate).toThrow("capacity");
+  now++;
+  expect(() => read(first)).toThrow("expired");
+  expect(() => read(second)).toThrow("expired");
+  expect(read(renewed)?.offset).toBe(20);
+  expect(read(allocate())?.offset).toBe(10);
+  expect(allocate).toThrow("capacity");
+});
+
+test("tiny searches still respect the live snapshot count limit", () => {
+  let now = 0;
+  const pool = new Cursors<typeof snapshot>(() => 1, () => now);
+  const allocate = () => pool.issue({ ...snapshot }, { offset: 1 });
+  for (let i = 0; i < 2048; i++) allocate();
+  expect(allocate).toThrow("capacity");
+  now = 120000;
+  expect(allocate).not.toThrow();
+});

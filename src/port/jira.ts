@@ -22,6 +22,14 @@ export interface JiraMarkupContext {
 export function jiraToMarkdown(src: string | null | undefined, ctx: JiraMarkupContext = {}): string {
   if (!src) return "";
   const text = src.replace(/\r\n?/g, "\n").replace(/\u0000/g, "");
+  // Skip tokenization for ordinary prose. Bare URLs still go through the
+  // resolver, and indented lines still need the legacy wiki paste rule.
+  const plain = !/[{}[!*_#+|-]|^(?:[^\S\n]*(?:h[1-6]|bq)\.\s| {4}|\t)/m.test(text);
+  const md = (plain ? text : markup(text, ctx)).replace(/\n{3,}/g, "\n\n").trim();
+  return ctx.links ? rewriteMarkdownLinks(md, ctx.links, ctx.outcome) : md;
+}
+
+function markup(text: string, ctx: JiraMarkupContext) {
   const out: string[] = [];
   const blocks = text.split(/(\{code(?::[^}]*)?\}[\s\S]*?\{code\}|\{noformat\}[\s\S]*?\{noformat\})/g);
   for (const b of blocks) {
@@ -31,8 +39,7 @@ export function jiraToMarkdown(src: string | null | undefined, ctx: JiraMarkupCo
     if (nf) { out.push(`\n\`\`\`\n${nf[1].replace(/^\n|\n$/g, "")}\n\`\`\`\n`); continue; }
     out.push(prose(b, ctx));
   }
-  const md = out.join("").replace(/\n{3,}/g, "\n\n").trim();
-  return ctx.links ? rewriteMarkdownLinks(md, ctx.links, ctx.outcome) : md;
+  return out.join("");
 }
 
 function prose(s: string, ctx: JiraMarkupContext): string {
@@ -66,11 +73,12 @@ function prose(s: string, ctx: JiraMarkupContext): string {
 }
 
 function inline(s: string, ctx: JiraMarkupContext): string {
+  if (!/[{}[!*_+-]/.test(s)) return s;
   // Links first, so their text is not re-marked: [text|url], [url], [~user].
   const stash: string[] = [];
   const keep = (x: string) => `\u0000${stash.push(x) - 1}\u0000`;
   s = s.replace(/\{\{([^}]+)\}\}/g, (_, c: string) => keep(`\`${c}\``));
-  s = s.replace(/\[~([^\]]+)\]/g, (_, u: string) => keep(ctx.user?.(u) ? `@${ctx.user(u)}` : `@${u}`));
+  s = s.replace(/\[~([^\]]+)\]/g, (_, u: string) => keep(`@${ctx.user?.(u) || u}`));
   s = s.replace(/\[([^\]|]+)\|((?:https?|mailto):[^\]]+)\]/g, (_, t: string, u: string) => keep(`[${t}](${u.trim()})`));
   s = s.replace(/\[((?:https?|mailto):[^\]|]+)\]/g, (_, u: string) => keep(`<${u.trim()}>`));
   s = s.replace(/!([^!\s][^!]*?\.(?:png|jpe?g|gif|webp))(\|[^!]*)?!/gi, (_, f: string) => keep(/^https?:/.test(f) ? `![](${f})` : `(attachment: ${f})`));

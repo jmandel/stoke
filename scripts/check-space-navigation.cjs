@@ -95,7 +95,7 @@ const origin = "http://127.0.0.1:" + (process.argv.includes("--demo") ? "8798" :
       await search.press("Enter");
       await p.waitForURL(/\/s\/FHIRI\/issues\?.*Patient/i);
       const target = new URL(await p.getByTitle("Open in Issues").getAttribute("href"),origin);
-      assert.match(target.searchParams.get("q"), /workgroup = "FHIR Infrastructure" AND .*Patient/i);
+      assert.match(target.searchParams.get("q"), /responsible = "?FHIRI"? AND .*Patient/i);
       if(width<=840)await p.getByTitle("Switch area").click();
       await p.getByLabel("Calendar in FHIRI", {exact:true}).click();
       await p.waitForURL("**/s/FHIRI/calendar");

@@ -1,10 +1,33 @@
 // bun test src/forms
 import { describe, expect, test } from "bun:test";
-import { checkMapping, extractIssue, readMapping } from "./extract";
+import { checkMapping, extractIssue, formIssueRoute, readMapping } from "./extract";
 import { buildItems, prefillState, responseFrom, stateFromResponse, validateState, answersByLinkId, type FillState } from "./model";
 import { feedbackSurvey, issueReport, testReport } from "./samples";
 import { columnsFor, histogram, rowsFor, summarize, toCsv } from "./summary";
 import { checkForm, duplicateItem, moveItem, removeItem, renameLinkId } from "./tree";
+
+import { hasExpressions, SDC } from "./sdc";
+
+test("form issue extraction never infers a tracker from ordering or a scoped workspace", () => {
+  const space = { id: "example", trackers: ["one"] };
+  expect(formIssueRoute(false, [space])).toEqual({ spaceId: space.id, trackerId: "one" });
+  expect(formIssueRoute(true, [space]).error).toMatch(/collect responses only/);
+  expect(formIssueRoute(false, []).error).toMatch(/one matching space/);
+  expect(formIssueRoute(false, [space, space]).error).toMatch(/one matching space/);
+  expect(formIssueRoute(false, [{ ...space, trackers: [] }]).error).toMatch(/no tracker/);
+  for (const trackers of [["one", "two"], ["two", "one"]]) {
+    expect(formIssueRoute(false, [{ ...space, trackers }]).error).toMatch(/multiple trackers/);
+  }
+});
+
+test("only SDC forms require the evaluator, including expressions in nested items", () => {
+  const item = { linkId: "a", type: "string", enableWhen: [{ question: "b", operator: "exists", answerBoolean: true }] };
+  expect(hasExpressions({item: [item], extension: [{url: "urn:custom"}]})).toBe(false);
+  for (const url of Object.values(SDC)) {
+    expect(hasExpressions({item: [item, {item: [{extension: [{url}]}]}]})).toBe(true);
+  }
+  expect(hasExpressions({extension: [{url: SDC.variable}]})).toBe(true);
+});
 
 describe("extract", () => {
   const q = issueReport();
@@ -75,6 +98,20 @@ describe("fill state", () => {
     expect(back.groups["test"]).toBe(2);
     expect(back.answers["test#1/test-resource"]).toEqual([{ valueString: "MR brain" }]);
     expect(buildItems(q, back)).toEqual(qr.item!);
+  });
+
+  test("shared form saves allow incomplete answers but still validate entered values", () => {
+    const form = { ...q, item: [
+      { linkId: "name", type: "string", required: true },
+      { linkId: "website", type: "url" },
+      { linkId: "count", type: "integer" },
+    ] } as typeof q;
+    const input = prefillState(form, {});
+    expect(validateState(form, input).map((e) => e.linkId)).toEqual(["name"]);
+    expect(validateState(form, input, undefined, { partial: true })).toEqual([]);
+    input.answers.website = [{ valueUri: "missing-scheme" }];
+    input.answers.count = [{ valueInteger: 2.5 }];
+    expect(validateState(form, input, undefined, { partial: true }).map((e) => e.linkId)).toEqual(["website", "count"]);
   });
 
   test("required + type errors", () => {

@@ -146,3 +146,20 @@ test("a version written by the Jira importer is attributable even when the Task 
   expect(history.native.get("7")).toMatchObject({systemAgent:"HL7 Jira mirror", recorded, label:"Imported meeting fields"});
   expect(history.native.has("4")).toBeFalse();
 });
+
+test("a delete and the last edit remain separate regardless of record order", () => {
+  const target = "Task/ex";
+  const ref = [{reference: target + "/_history/7"}];
+  const edit = {target: ref, activity: {text: "Revised"}};
+  const removed = {
+    id: "delete", target: ref, recorded: "2026-12-01T04:00:00Z",
+    activity: {coding: [{system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: "DELETE"}]},
+    agent: [{type: {coding: [{system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author"}]},
+      who: {reference: "Practitioner/actor"}}],
+  };
+  for (const changes of [[edit, removed], [removed, edit]]) {
+    const { native, timeline } = issueHistory(target, changes, []);
+    expect(native.get("7")?.label).toBe("Revised");
+    expect(timeline).toMatchObject([{at: removed.recorded, deletion: {author: "actor", version: "7"}}]);
+  }
+});

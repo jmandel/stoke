@@ -1,12 +1,17 @@
-import { account } from "../src/port/importIdentity";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
+import { JiraEventCoverage } from "../src/port/jiraEventCoverage";
+import { jiraSelection } from "../src/port/jiraExport";
+import { reviewedPeople } from "../src/port/reviewedPeople";
+import { jiraEventActors, sameEventActor } from "../src/port/jiraEventActors";
+import { supplementalJira } from "../src/port/supplementalJira";
 import {publicReplacer} from "./public-text";
 import { recordCheck } from "./seed-report";
 import { Database } from "bun:sqlite";
 import { demoBase } from "./demo-target";
-import { fieldChangeRecords, readFieldChange, sourceFieldTag } from "../src/workflow/source-field";
-import { sourceMoveTag, sourceMoveRecord, readSourceMove } from "../src/workflow/source-move";
-import { jiraTemplates } from "../src/workflow/jira-projects";
-import { isRestricted, factsOf, Planner, planIssue, fhirTime, slug } from "../src/workflow/replay";
+import { readFieldChange, sourceFieldTag } from "../src/workflow/source-field";
+import { sourceMoveTag, readSourceMove } from "../src/workflow/source-move";
+import { isRestricted } from "../src/workflow/replay";
 import {
   ballotLinks,
   ballotLinkTag,
@@ -17,74 +22,65 @@ import {
 import { scanPages } from "../src/scan";
 
 const opt = process.argv.slice(2);
-if (opt.length > 1 || !["--apply", "--check", undefined].includes(opt[0]))
-  throw Error("Usage: bun scripts/import-jira-events.ts [--apply|--check]");
+const diagnostic = opt[0] === "--diagnose-people";
+if (
+  diagnostic
+    ? opt.length < 2 || opt.length > 3 || opt.slice(1).some(value => !value || value.startsWith("--"))
+    : opt.length > 1 || !["--apply", "--check", undefined].includes(opt[0])
+)
+  throw Error(
+    "Usage: bun scripts/import-jira-events.ts [--apply|--check|--diagnose-people people.json [private-coverage.json]]",
+  );
+const reviewed = !!process.env.STOKE_REVIEWED_PEOPLE;
+if (diagnostic && !reviewed) throw Error("Set STOKE_REVIEWED_PEOPLE to private bindings for the diagnostic");
+if (reviewed && process.env.STOKE_SPACES === "public") throw Error("Private event attribution cannot run on a public seed");
+const coverage = reviewed ? new JiraEventCoverage(diagnostic ? "diagnostic" : "strict") : undefined;
+if (diagnostic && opt[2]) {
+  const root = realpathSync(dirname(opt[2]));
+  const repo = realpathSync(join(import.meta.dir, ".."));
+  const stat = statSync(root);
+  if (root === repo || root.startsWith(repo + sep) || stat.uid !== process.getuid?.() || stat.mode & 0o077)
+    throw Error("Use a private coverage directory outside the repository");
+}
+async function loadActors() {
+  if (!coverage) return;
+  const people: any[] = [];
+  if (diagnostic) {
+    const targets: { id: string; name: string }[] = JSON.parse(readFileSync(opt[1],"utf8"));
+    for (const t of targets) people.push({ id:t.id, name:[{ text:t.name }] });
+  } else {
+    for await (const rows of scanPages("Practitioner?_count=1000&_elements=id,name", fhir)) people.push(...rows);
+  }
+  if (new Set(people.map(p=>p.id)).size !== people.length) throw Error("Duplicate Practitioner");
+  const resolve = reviewedPeople(people);
+  if (!resolve) throw Error("Missing private bindings");
+  return jiraEventActors(resolve,coverage,diagnostic ? "diagnostic" : "strict");
+}
+const actors = await loadActors();
 const db = new Database(
   (process.env.STOKE_EXPORTS || process.env.HOME + "/hobby/fhir-community-search/exports") + "/community.db",
   { readonly: true },
 );
 const events = new Map<string, BallotLink>();
-const fieldChanges = new Map<string, any>();
-const originals = new Map<string, ReturnType<typeof sourceMoveRecord>>();
-const planners = new Map(
-  Object.entries(jiraTemplates).map(([key, t]) => [
-    key,
-    new Planner(t, "tracker-" + key.toLowerCase(), key),
-  ]),
+const supplemental = supplementalJira(actors && coverage ? {actors, coverage} : undefined);
+const { fieldChanges, originals } = supplemental;
+// Match the primary importer's vetoes and raw account-key evidence on
+// the same export. Keep the legacy path streaming when no review is supplied.
+const selection = coverage ? jiraSelection(coverage) : undefined;
+if (selection) db.transaction(() => selection.include(db))();
+const restricted = selection?.excluded ?? new Set(
+  db.query<{ key:string },[]>("select key from restricted").all().map(r=>r.key)
 );
-// Only compare the planned state and timestamp. Author and markup conversion
-// are irrelevant to this comparison and must never write a second Task.
-function originalMoves(d: any, planner: Planner) {
-  const histories = d.changelog?.histories || [];
-  const changes = histories.flatMap((h: any) =>
-    (h.items || []).filter((i: any) => i.field === "status" && i.fromString !== i.toString).map((i: any) => ({ h, i })),
-  );
-  if (!changes.length) return;
-  const facts = factsOf(d, { id: () => undefined, handle: (s) => s, fallback: "jira-unknown" }, (s) => s || "");
-  const plan = planIssue(planner, facts);
-  for (const { h, i } of changes) {
-    const at = fhirTime(h.created)!;
-    if (
-      plan.steps.some(
-        (s) =>
-          s.kind === "transition" &&
-          s.time === at &&
-          planner.tracker.transitions.find((t) => t.code === s.transition)?.to === slug(i.toString),
-      )
-    )
-      continue;
-    const r = sourceMoveRecord({
-      target: "Task/" + facts.taskId,
-      at,
-      history: String(h.id),
-      from: i.fromString,
-      to: i.toString,
-    });
-    if (originals.has(r.id)) throw Error("Duplicate source move identifier");
-    originals.set(r.id, r);
+function* legacyIssues() {
+  for (const row of db.query<{ key:string;data:string },[]>("select key,data from issues").iterate()) {
+    const issue = JSON.parse(row.data);
+    if (issue.key === row.key && !restricted.has(row.key) && !isRestricted(issue)) yield issue;
   }
 }
-const restricted = new Set(
-  db
-    .query<{ key: string }, []>("select key from restricted")
-    .all()
-    .map((r) => r.key),
-);
 const feedback = new Set<string>();
-for (const row of db.query<{ key: string; data: string }, []>("select key,data from issues").iterate()) {
-  const issue = JSON.parse(row.data);
-  if (issue.key !== row.key || restricted.has(row.key) || isRestricted(issue)) continue;
-  const planner = planners.get(issue.project);
-  if (!planner) continue;
-  originalMoves(issue, planner);
-  for (const h of issue.changelog?.histories || []) {
-    for (const r of fieldChangeRecords("Task/jira-" + issue.key.toLowerCase(), h, fhirTime(h.created)!)) {
-      const who = r.agent[0].who;
-      who.display = account.label(who.display);
-      if (fieldChanges.has(r.id)) throw Error("Duplicate Jira field change identifier");
-      fieldChanges.set(r.id, r);
-    }
-  }
+for (const issue of selection?.byKey.values() ?? legacyIssues()) {
+  if (!supplemental.collect(issue)) continue;
+  if (diagnostic) continue;
   for (const link of ballotLinks(issue, restricted)) {
     const id = linkProvenance(link).id;
     if (events.has(id) || id.length > 64) throw Error("Invalid or duplicate Jira link event identifier");
@@ -93,6 +89,12 @@ for (const row of db.query<{ key: string; data: string }, []>("select key,data f
   }
 }
 db.close();
+if (diagnostic) {
+  const { report, summary } = supplemental.diagnostic();
+  if (opt[2]) writeFileSync(opt[2], JSON.stringify(report, null, 2), {mode:0o600,flag:"wx"});
+  console.log(JSON.stringify(summary, null, 2));
+  process.exit(0);
+}
 if (!events.size) throw Error("No source link history found");
 async function fhir(path: string, body?: any) {
   const res = await fetch(demoBase + "/" + path, {
@@ -109,7 +111,7 @@ const fieldTag = encodeURIComponent(sourceFieldTag.system + "|" + sourceFieldTag
 for await (const rows of scanPages("Provenance?_tag=" + fieldTag + "&_count=1000", fhir)) {
   for (const r of rows) {
     const expected = fieldChanges.get(r.id);
-    if (!expected || JSON.stringify(readFieldChange(r)) !== JSON.stringify(readFieldChange(expected)))
+    if (!expected || (actors && !sameEventActor(r,expected)) || JSON.stringify(readFieldChange(r)) !== JSON.stringify(readFieldChange(expected)))
       throw Error("Stored Jira field change differs from the export");
     fieldChanges.delete(r.id);
   }
@@ -120,7 +122,7 @@ const moveTag = encodeURIComponent(sourceMoveTag.system + "|" + sourceMoveTag.co
 for await (const rows of scanPages("Provenance?_tag=" + moveTag + "&_count=1000", fhir)) {
   for (const r of rows) {
     const original = originals.get(r.id);
-    if (!original || JSON.stringify(readSourceMove(r)) !== JSON.stringify(readSourceMove(original)))
+    if (!original || (actors && !sameEventActor(r,original)) || JSON.stringify(readSourceMove(r)) !== JSON.stringify(readSourceMove(original)))
       throw Error("Stored source move differs from the export");
     originals.delete(r.id);
   }

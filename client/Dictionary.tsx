@@ -1,9 +1,11 @@
+import {AnalyticsNav,ViewModes} from "./AnalyticsNavigation";
 import {ActionMenu} from "./ActionMenu";
 import React, { useEffect, useState } from "react";
-import { ArrowRight, Database, Play, Search, Link2 } from "lucide-react";
+import { ArrowRight, Play, Search, Link2 } from "lucide-react";
 import { connections, sampleSql, sections } from "../src/analytics/dictionary";
 import { analyticsTarget } from "../src/agent/analytics";
 import { AgentButton } from "./Agent";
+import { useListFilters, replaceFilters } from "./useListFilters";
 import { Link } from "./workspace";
 import { copyView } from "./analyticsLinks";
 import { AnalyticsLoading, engine, initialProgress } from "./AnalyticsLoading";
@@ -37,8 +39,8 @@ const stories = [
   ],
 ];
 export function Dictionary({ catalog, name }: { catalog: Catalog; name: string | null }) {
-  const [term, search] = useState("");
-  const [resource, choose] = useState("");
+  const { params, text: term, search } = useListFilters();
+  const resource = catalog.views.find((v) => v.resource === params.get("resource"))?.resource || "";
   const view = catalog.views.find((v) => v.name === name);
   const visible = catalog.views.filter(
     (v) =>
@@ -57,14 +59,15 @@ export function Dictionary({ catalog, name }: { catalog: Catalog; name: string |
   }, [name]);
   return (
     <div className="dict">
-      <header>
-        <Link to="/analytics">Analytics</Link> / {name ? <Link to={root}>Data dictionary</Link> : "Data dictionary"}
+      {!name && <AnalyticsNav catalog={catalog} active="Tables"/>}
+      {!name && <header>
+        <h1>SQL on FHIR data dictionary</h1>
         <ActionMenu label="Dictionary options">
         <small>Snapshot · {catalog.snapshot.slice(0, 16).replace("T", " ")} UTC</small>
         <a href={"/analytics/catalog.json?generation=" + catalog.generation}>Catalog JSON</a>
         <a href="/analytics/guide">Guide</a>
         </ActionMenu>
-      </header>
+      </header>}
       {name ? (
         view ? (
           <Detail key={view.name} view={view} catalog={catalog} />
@@ -75,7 +78,6 @@ export function Dictionary({ catalog, name }: { catalog: Catalog; name: string |
         )
       ) : (
         <>
-          <h1>SQL on FHIR data dictionary</h1>
           <p>
             Explore {catalog.views.length} views of Stoke’s public FHIR R4 data. Each ViewDefinition uses FHIRPath to
             turn one resource type into rows. Open a view to see the mappings, run a query or download its Parquet file.
@@ -104,7 +106,7 @@ export function Dictionary({ catalog, name }: { catalog: Catalog; name: string |
                 onChange={(e) => search(e.target.value)}
               />
             </label>
-            <select aria-label="Resource type" value={resource} onChange={(e) => choose(e.target.value)}>
+            <select aria-label="Resource type" value={resource} onChange={(e) => replaceFilters({ resource: e.target.value })}>
               <option value="">All resource types</option>
               {[...new Set(catalog.views.map((v) => v.resource))].sort().map((r) => (
                 <option key={r}>{r}</option>
@@ -130,8 +132,7 @@ export function Dictionary({ catalog, name }: { catalog: Catalog; name: string |
                   <button
                     className="button"
                     onClick={() => {
-                      search("");
-                      choose("");
+                      search("", { resource: "" });
                     }}
                   >
                     Clear filters
@@ -149,7 +150,6 @@ export function Dictionary({ catalog, name }: { catalog: Catalog; name: string |
                       </span>
                       <span>
                         {v.description.split(". ")[0].replace(/\.$/, "")}
-                        {v.simulated && <em>Includes simulated activity</em>}
                       </span>
                       <span>
                         {v.resource}
@@ -175,7 +175,7 @@ function Detail({ view: v, catalog: c }: { view: View; catalog: Catalog }) {
   const joins = connections(v.name).filter((x) => c.views.some((other) => other.name === x.table));
   const relevant = stories.filter(([id]) => id === v.name);
   if (["issues","transitions"].includes(v.name)) relevant.push([v.name,"","","/analytics?report=time_to_resolution","Time to first resolution"]);
-  if (v.name === "activity") relevant.push([v.name,"","","/analytics?view=activity#chart=1","Workgroup calendar"]);
+
   if (v.name === "page_imports") relevant.push([v.name,"","","/analytics#review=imports","Import review"]);
   if (["issues", "issue_fields", "trackers", "spaces", "comments"].includes(v.name))
     relevant.push([v.name, "", "", "/analytics#dashboard=agenda", "Meeting preparation"]);
@@ -214,32 +214,17 @@ function Detail({ view: v, catalog: c }: { view: View; catalog: Catalog }) {
           })}
         />
       </div>
-      <div className="dict-meta">
-        <Database size={15} />
-        <code>{v.name}</code>
-        <span>{v.resource}</span>
-        <span>{fmt(v.rows)} rows</span>
-        <span>{Object.keys(v.columns).length} columns</span>
-      </div>
+      <ViewModes view={v} definition/>
       <p>{v.description}</p>
       {!v.rows && <p className="dict-note">This view is defined but has no rows in this snapshot.</p>}
-      {v.simulated && (
-        <p className="dict-note">
-          Includes fictional demo activity. For observed anonymous opens use{" "}
-          <Link to={path("view_counts")}>view_counts</Link>.
-        </p>
-      )}
       <div className="dict-actions">
-        <Link className="button small" to={"/analytics?view=" + v.name}>
-          Explore rows
-        </Link>
         <a className="button small" href={v.parquet} download>
           Parquet · {fmt(Math.ceil(v.bytes / 1024))} KiB
         </a>
         <a href={v.canonical}>Canonical ViewDefinition ↗</a>
         <a href={v.definition}>Snapshot JSON ↗</a>
       </div>
-      <h2>Try a query</h2>
+      <h2>Example SQL</h2>
       <div className="dict-sql">
         <pre>{sql}</pre>
         <div className="dict-actions">
@@ -247,7 +232,7 @@ function Detail({ view: v, catalog: c }: { view: View; catalog: Catalog }) {
             <Play size={13} />
             {run ? "Close results" : "Run in browser"}
           </button>
-          <Link to={"/analytics?view=" + v.name + "&sql=" + encodeURIComponent(sql)}>Edit SQL</Link>
+          <Link to={"/analytics?view=" + v.name + "&sql=" + encodeURIComponent(sql)}>Open in SQL editor</Link>
           {relevant.map((s) => (
             <Link key={s[3]} to={s[3]}>
               {s[4]} ↗

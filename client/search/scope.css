@@ -1,0 +1,31 @@
+.scope-field {display:flex;align-items:center;min-width:0}
+.scope-text {position:relative;flex:1;min-width:0;overflow:hidden}
+.scope-text input#global-find,.scope-mirror {
+  font:inherit;letter-spacing:0;line-height:32px;height:32px;font-kerning:none;font-variant-ligatures:none;
+  white-space:pre;display:block;padding:0;margin:0;border:0;background:none;
+}
+.scope-text input#global-find {position:relative;color:white;outline:none;width:100%}
+.scope-text input::placeholder {color:#c5cdde}
+.scope-mirror {position:absolute;left:0;top:0;pointer-events:none;color:transparent;user-select:none}
+.scope-mirror b {position:relative;display:inline-block;font:inherit}
+.scope-mirror b {background:#6884dd4d;box-shadow:inset 0 -2px #9faeff;border-radius:5px}
+.scope-field>button {width:32px;align-self:stretch;color:#c5cdde}
+.scope-field button:hover {color:white}
+.scope-hint {position:absolute;left:0;top:0;line-height:32px;color:#c5cdde;pointer-events:none}
+.scope-options {padding:4px 6px;overflow-y:auto;overscroll-behavior:contain;color:var(--ink);font:400 14px/1.4 var(--sans)}
+.scope-options button {width:100%;min-height:40px;text-align:left;gap:10px;border-radius:6px;padding:6px 10px;justify-content:start}
+.scope-options .space-mark {width:21px;height:21px}
+.scope-options button span {min-width:0;overflow-wrap:anywhere}
+.scope-options button code {margin-left:auto;font-size:12px;color:var(--muted)}
+.scope-options button:hover {background:var(--wash)}
+.scope-options button[aria-selected=true] {color:var(--accent)}
+.scope-options button[data-active=true] {background:var(--soft)}
+.scope-options p {padding:6px 10px;color:var(--muted)}
+@media(pointer:coarse),(max-width:640px){
+  .scope-field>button {width:40px}
+  .scope-options button {min-height:44px}
+
+}
+
+.scope-choices {display:flex;align-items:center;justify-content:space-between;grid-column:1/-1;grid-row:2;font-size:13px;color:var(--muted);padding-left:16px;border-bottom:1px solid var(--line)}
+.scope-choices button {min-height:40px;padding:0 18px;color:var(--accent);font-weight:600}

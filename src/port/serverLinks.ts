@@ -5,7 +5,7 @@
 import { CS_WIKI } from "../wiki/model";
 import { SYS_ISSUE_KEY, TRACKERS_QUERY, joinTrackers, type Tracker } from "../model";
 import { translateJql } from "./jql";
-import type { LinkResolver, PageHit } from "./links";
+import { translatedSearch, type LinkResolver, type PageHit } from "./links";
 
 export interface ServerPage { id: string; title: string; group?: string; sections: string[] }
 export interface ServerLinks {
@@ -16,6 +16,7 @@ export interface ServerLinks {
   groupOf: Map<string, string>;
   mirrored: Set<string>;
   trackers: Tracker[];
+  filters?: Record<string,string>;
   people: Set<string>;
 }
 
@@ -59,7 +60,7 @@ export function serverResolver(s: ServerLinks, from?: string): LinkResolver {
     const reaches = p.group === from ? same.filter((x) => x.group === from).length === 1 : same.length === 1;
     return { ...(reaches ? { title: p.title } : {}), path: `/pages/${p.id}`, sections: p.sections };
   };
-  const jqlCtx = { trackers: s.trackers, filter: () => undefined, user: (u: string) => (s.people.has(`jira-${slug(u)}`) ? `jira-${slug(u)}` : undefined) };
+  const jqlCtx = { trackers: s.trackers, filter: (id: string) => s.filters?.[id], user: (u: string) => (s.people.has(`jira-${slug(u)}`) ? `jira-${slug(u)}` : undefined) };
   return {
     page: (t) => {
       if (t.id) return hit(s.pages.get(`cf-${t.id}`));
@@ -68,6 +69,7 @@ export function serverResolver(s: ServerLinks, from?: string): LinkResolver {
       return hit((s.byTitle.get(t.title.toLowerCase()) ?? []).find((p) => p.id.startsWith("cf-") && p.group === g));
     },
     issue: (k) => s.mirrored.has(k),
-    jql: (q) => { const t = translateJql(q, jqlCtx); return "error" in t ? undefined : [t.query, t.order].filter(Boolean).join(" "); },
+    tracker: key => s.trackers.some(t => t.key === key),
+    jql: q => translatedSearch(translateJql(q, jqlCtx)),
   };
 }

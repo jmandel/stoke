@@ -6,6 +6,7 @@
 // Parsing: htmlparser2 in XML mode (storage is XHTML: namespaced tags, self-closing elements,
 // CDATA bodies), with HTML entities (&nbsp;, &rsquo;, …) decoded by `entities` afterwards, since
 // XML mode decodes only the five XML ones.
+import { formReplacements, type ArchivedFormPage } from "./confluenceForms";
 import { importCheckbox } from "./checkbox";
 import { creationMarkdown, creationPath } from "../wiki/creation";
 import { igIndex, igTemplate } from "../wiki/igProposal";
@@ -13,7 +14,7 @@ import { tableContext } from "../wiki/table";
 import { parseDocument } from "htmlparser2";
 import type { ChildNode, Element } from "domhandler";
 import { decodeHTML } from "entities";
-import { rewriteLink, rewriteLegacyProse, type LinkOutcome, type LinkResolver } from "./links";
+import { translatedSearch, rewriteLink, rewriteLegacyProse, type LinkOutcome, type LinkResolver } from "./links";
 
 export type Grade = "exact" | "approximate" | "lossy" | "dropped";
 export const GRADES: Grade[] = ["exact", "approximate", "lossy", "dropped"];
@@ -24,6 +25,8 @@ export interface PageRef { title: string; spaceKey?: string }
 export interface ConvertContext {
   /** The Confluence page being converted (for relative references). */
   pageId?: string; spaceKey?: string; title?: string;
+  /** Reviewed non-attendance macros on this exact source version only. */
+  sourceVersion?: number; archivedForms?: ArchivedFormPage;
   /** Confluence template IDs actually imported in the page's own space. */
   templateIds?: ReadonlySet<string>;
   /** The Stoke title of an imported page, or undefined if the page is not imported. */
@@ -51,6 +54,7 @@ export interface ConvertContext {
   /** Is this Jira key an issue Stoke has (its project is a mirrored tracker)? Then it is written as a bare key: a live reference. */
   issueKey?: (key: string) => boolean;
   /** A JQL table -> an `issues` list: the query, ORDER BY and columns in Stoke's language, or why not. */
+  tracker?: (key: string) => boolean;
   jql?: (jql: string, columns?: string) => { query: string; order?: string; show: string[]; dropped: string[] } | { error: string };
   confluenceBase?: string; jiraBase?: string;
   /** Converting a template: placeholders and template variables become hints. */
@@ -64,13 +68,13 @@ export interface Converted {
 }
 
 const CONFLUENCE = "https://confluence.hl7.org", JIRA = "https://jira.hl7.org";
-const EMBED_FENCE = /^```(issues|pages|actions|responses|forms|people)\b/;
+const EMBED_FENCE = /^```(issues|pages|actions|responses|forms|people|page-form)\b/;
 
 // ---------- DOM helpers ----------
 const isEl = (n: ChildNode | undefined): n is Element => !!n && (n as any).type !== "text" && (n as any).type !== "comment" && (n as any).type !== "cdata" && "name" in (n as any);
 const kids = (n: Element): ChildNode[] => (n.children || []) as ChildNode[];
 const kidEls = (n: Element, name?: string) => kids(n).filter((c): c is Element => isEl(c) && (!name || c.name === name));
-const child = (n: Element, name: string) => kidEls(n, name)[0];
+const child = (n: Element, name: string) => kids(n).find((c): c is Element => isEl(c) && c.name === name);
 const attr = (n: Element | undefined, a: string) => (n?.attribs?.[a] !== undefined ? decodeHTML(n.attribs[a]) : undefined);
 /** All text under a node (CDATA included), entities decoded. */
 function textOf(n: ChildNode): string {
@@ -93,6 +97,8 @@ const descendants = (n: Element, name: string): Element[] => kidEls(n).flatMap((
 // ---------- Markdown helpers ----------
 /** Escape text so Markdown shows it as written (inline; line-start rules are handled per block). */
 export function escapeText(s: string, inCell = false): string {
+  // Most prose nodes contain no Markdown metacharacters.
+  if (!/[\\*`[\]_&<~|]/.test(s)) return s;
   let out = s.replace(/\\/g, "\\\\").replace(/([*`[\]])/g, "\\$1")
     .replace(/(^|[^\w])_|_(?=[^\w]|$)/g, (m) => m.replace("_", "\\_"))
     .replace(/&(?=#?\w+;)/g, "&amp;")
@@ -145,7 +151,9 @@ function isInlineMacro(m: Element) {
 
 export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Converted {
   const creations = new Set<string>();
-  const doc = parseDocument(xhtml, { xmlMode: true, recognizeCDATA: true, recognizeSelfClosing: true, decodeEntities: false });
+  const doc = parseDocument(xhtml, { xmlMode: true, recognizeCDATA: true, recognizeSelfClosing: true, decodeEntities: false,
+    withStartIndices: !!ctx.archivedForms, withEndIndices: !!ctx.archivedForms });
+  const replacements = ctx.archivedForms && formReplacements(doc, xhtml, ctx.pageId, ctx.sourceVersion, ctx.archivedForms);
   const notes: PortNote[] = [];
   const note = (what: string, grade: Grade, detail?: string) => notes.push({ what, grade, ...(detail ? { detail } : {}) });
   const properties: { key: string; value: string }[] = [];
@@ -155,8 +163,17 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   // Heading levels: the shallowest heading used becomes ## (Stoke's section level).
   // A shallowest level used only once or twice above many headings of the next level (minutes
   // templates end with one "h1 Action Items" after eight h2s) is treated as that level's peer.
-  const inTable = (e: Element): boolean => { for (let p = e.parent as Element | null; p; p = p.parent as Element | null) if (p.name === "td" || p.name === "th") return true; return false; };
-  const counts = ["h1", "h2", "h3", "h4", "h5", "h6"].map((h) => descendants(root, h).filter((e) => !inTable(e)).length);
+  // Count all levels in one pass. Headings in cells render as bold text
+  // and cannot affect section depth, so skip the entire cell subtree.
+  const counts = [0, 0, 0, 0, 0, 0];
+  function countHeadings(parent: Element) {
+    for (const node of kids(parent)) {
+      if (!isEl(node) || node.name === "td" || node.name === "th") continue;
+      if (/^h[1-6]$/.test(node.name)) counts[Number(node.name[1]) - 1]++;
+      countHeadings(node);
+    }
+  }
+  countHeadings(root);
   let top = counts.findIndex((n) => n > 0) + 1 || 2;
   if (top < 6 && counts[top - 1] <= 2 && counts[top] >= 2 * counts[top - 1] + 1) top++;
   const level = (n: number) => Math.min(6, Math.max(2, n - top + 2));
@@ -227,7 +244,8 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
       return path ? { path } : undefined;
     },
     issue: (k) => Boolean(ctx.issueKey?.(k)),
-    jql: (q) => { const t = ctx.jql?.(q); return t && !("error" in t) ? [t.query, t.order].filter(Boolean).join(" ") : undefined; },
+    tracker: ctx.tracker,
+    jql: q => translatedSearch(ctx.jql?.(q)),
   };
   const heard = (o: LinkOutcome) => {
     if (o.kind !== "external") { note(`link:to-${o.kind}`, "exact"); return; }
@@ -318,8 +336,9 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
     const page = child(el, "ri:page"), att = child(el, "ri:attachment"), user = child(el, "ri:user"), space = child(el, "ri:space");
     const url = child(el, "ri:url"), blog = child(el, "ri:blog-post"), entity = child(el, "ri:content-entity");
     if (user) return label.trim() && !/^@/.test(label.trim()) ? `${label} (${mention(user)})` : mention(user);
-    if (page) return pageLink(pageRefOf(page)!, body || plain ? kidsText(body ?? plain).trim() : undefined, anchor);
-    if (att) return attachmentLink(att, body || plain ? kidsText(body ?? plain) : undefined);
+    const linkBody = body ?? plain;
+    if (page) return pageLink(pageRefOf(page)!, linkBody ? kidsText(linkBody).trim() : undefined, anchor);
+    if (att) return attachmentLink(att, linkBody ? kidsText(linkBody) : undefined);
     if (url) { const href = attr(url, "ri:value") ?? ""; return urlLink(href, label) ?? `[${label || escapeText(href)}](${href})`; }
     if (space) {
       const k = attr(space, "ri:space-key") ?? "";
@@ -627,6 +646,11 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
   }
   function macroBlocks(m: Element): string[] {
     const name = attr(m, "ac:name") ?? "";
+    const forms = replacements?.get(m);
+    if (forms) {
+      note(`macro:${name}`, "approximate", "archival form, read only");
+      return forms;
+    }
     const title = param(m, "title");
     switch (name) {
       case "code": case "noformat": {

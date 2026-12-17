@@ -22,7 +22,8 @@ language plpgsql as $$
 begin
   insert into event_delivery (consumer,key,version)
     select c.id,new.key,new.version
-    from event_consumer c where c.kinds ? split_part(new.key,'/',1);
+    from event_consumer c where c.kinds ? split_part(new.key,'/',1)
+      and not exists (select from resource where key=new.key and scope in ('identity-contacts','identity-cases','identity-directory'));
   return new;
 end
 $$;

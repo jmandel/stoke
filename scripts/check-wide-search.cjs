@@ -4,7 +4,7 @@ const { chromium } = require("playwright-core");
 const { readFileSync } = require("node:fs");
 const assert = require("node:assert/strict");
 const origin = "http://127.0.0.1:8798";
-const query = 'tracker = FHIR AND (status = Triaged OR workgroup = "Clinical Decision Support") ORDER BY updated DESC';
+const query = 'tracker = FHIR AND (status = Triaged OR responsible = CDS) ORDER BY updated DESC';
 (async () => {
   const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", args: ["--no-sandbox"] });
   try {

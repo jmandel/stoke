@@ -2,9 +2,8 @@ import { requireGeneration } from "../generations";
 // Public analytical input only. No connection to HAPI, external storage,
 // user-selected identity, or public API endpoint.
 import type { SQL, TransactionSQL } from "bun";
-import { events, seedId } from "../../analytics/archive";
 import { eligible } from "../../analytics/project";
-import { EXT, NS } from "../../model";
+import { COMMUNITY, EXT, NS } from "../../model";
 import { parseResource } from "../wire";
 
 type Visit = (resource: any, historical: boolean) => void | Promise<void>;
@@ -14,7 +13,7 @@ const queries = {
   current: `select r.key,r.current_version as version,v.body,v.recorded from resource r
    join revision v on v.key=r.key and v.version=r.current_version
    where r.scope='public' and not r.deleted and r.kind in
-   ('Task','Composition','Communication','Provenance','Questionnaire','QuestionnaireResponse','Basic','Group','MeasureReport','List','Practitioner')
+   ('Task','Composition','Communication','Provenance','Questionnaire','QuestionnaireResponse','Basic','Group','MeasureReport','List','Practitioner','Organization')
    order by r.key`,
   history: `select r.key,v.version,v.body,v.recorded from resource r
    join revision v on v.key=r.key and v.version<r.current_version
@@ -50,7 +49,7 @@ function restrict(r: any, visible: Set<string>) {
   }
   const hiddenTarget = (ref: unknown) =>
     typeof ref === "string" &&
-    /^(Task|Composition|Basic|Group|Practitioner|QuestionnaireResponse|Communication)\//.test(
+    /^(Task|Composition|Basic|Group|Organization|Practitioner|QuestionnaireResponse|Communication)\//.test(
       ref.startsWith(NS + "/") ? ref.slice(NS.length + 1) : ref
     ) &&
     !allowed(ref);
@@ -63,6 +62,7 @@ function restrict(r: any, visible: Set<string>) {
       if (Array.isArray(child)) {
         node[key] = child.filter((e) => {
           if (
+            (e?.url === COMMUNITY.responsibleUnit && !allowed(e.valueReference?.reference)) ||
             hiddenTarget(e?.reference) ||
             hiddenTarget(e?.valueReference?.reference) ||
             hiddenTarget(e?.valueUri)
@@ -102,33 +102,6 @@ function restrict(r: any, visible: Set<string>) {
   return true;
 }
 
-async function activity(tx: TransactionSQL, manifest: any, visible: Set<string>, visit: Visit) {
-  const seen = new Set<string>();
-  for (const e of manifest.entry ?? []) {
-    const key = e.item?.reference;
-    if (typeof key !== "string" || !key.startsWith("DocumentReference/" + seedId + "-") || seen.has(key))
-      throw Error("Invalid activity manifest");
-    seen.add(key);
-    const [row] = await tx`select r.key,v.version,v.body,v.recorded from resource r
-      join revision v on v.key=r.key and v.version=r.current_version
-      where r.scope='public' and not r.deleted and r.key=${key}`;
-    if (!row) throw Error("Incomplete public activity archive");
-    const doc = unpack(row);
-    if (doc.status !== "current" || doc.meta?.security?.length || !doc.content?.[0]?.attachment?.data)
-      throw Error("Unavailable activity archive");
-    for (const event of events(doc)) {
-      if (
-        event.meta?.security?.length ||
-        !visible.has(event.entity?.[0]?.what?.reference) ||
-        !visible.has(event.entity?.[1]?.what?.reference)
-      )
-        continue;
-      const pending = visit(event, false);
-      if (pending) await pending;
-    }
-  }
-}
-
 export async function extract(db: SQL, start: (snapshot: string) => void, visit: Visit) {
   await db.begin(async (tx) => {
     await tx`set transaction isolation level repeatable read read only`;
@@ -140,10 +113,8 @@ export async function extract(db: SQL, start: (snapshot: string) => void, visit:
     start(clock.instant.toISOString());
 
     const visible = new Set<string>();
-    let manifest;
     for await (const row of scan(tx, "current")) {
       const r = unpack(row);
-      if (row.key === "List/" + seedId && r.status === "current" && !r.meta?.security?.length) manifest = r;
       if (eligible(r) || (r.resourceType === "Practitioner" && !r.meta.security?.length)) {
         visible.add(row.key);
         if (r.resourceType === "Composition") visible.add(row.key + "/_history/" + row.version);
@@ -154,7 +125,6 @@ export async function extract(db: SQL, start: (snapshot: string) => void, visit:
     for await (const row of scan(tx, "history")) {
       if (visible.has(row.key) && eligible(unpack(row))) visible.add(row.key + "/_history/" + row.version);
     }
-    if (manifest) await activity(tx, manifest, visible, visit);
     for (const kind of ["current", "history"] as const) {
       for await (const row of scan(tx, kind)) {
         if (!visible.has(row.key) || row.key.startsWith("Practitioner/")) continue;

@@ -8,7 +8,8 @@ import { publicText } from "./public-text";
 import { approvedSpace, withheldPages } from "./public-spaces";
 
 const identity = importIdentity(true);
-export function revisionDocument(page: any, source: any, ctx: ConvertContext) {
+type AuthorId = (userKey: string) => string | undefined;
+export function revisionDocument(page: any, source: any, ctx: ConvertContext, authorId?: AuthorId) {
   const id = String(page.id),
     n = source.version?.number;
   if (
@@ -28,6 +29,8 @@ export function revisionDocument(page: any, source: any, ctx: ConvertContext) {
     throw Error("Invalid Confluence revision");
   }
   const editor = source.version.by?.displayName;
+  const key = source.version.by?.userKey;
+  const actor = typeof key === "string" && key.trim() ? authorId?.(key) : undefined;
   const title = publicText(source.title || "Untitled");
   // Current votes and the current attachment directory aren't historical evidence.
   const converted = convertStorage(publicText(source.body.value), {
@@ -67,9 +70,10 @@ export function revisionDocument(page: any, source: any, ctx: ConvertContext) {
     ],
     date: new Date(source.version.when).toISOString(),
     description: title,
-    ...(editor
-      ? { author: [{ display: publicText(identity.label(editor)) }] }
-      : {}),
+    ...(editor || actor ? { author: [{
+      ...(editor ? { display: publicText(identity.label(editor)) } : {}),
+      ...(actor ? { reference: "Practitioner/" + actor } : {}),
+    }] } : {}),
     context: { related: [{ reference: "Composition/cf-" + id }] },
     content: [
       {
@@ -86,7 +90,8 @@ export function revisionDocument(page: any, source: any, ctx: ConvertContext) {
 export function* revisionDocuments(
   path: string,
   pages: any[],
-  context: (page: any) => ConvertContext
+  context: (page: any) => ConvertContext,
+  authorId?: AuthorId
 ) {
   const db = new Database(path, { readonly: true });
   try {
@@ -113,7 +118,7 @@ export function* revisionDocuments(
           new TextDecoder().decode(Bun.zstdDecompressSync(row.data))
         );
         if (r.version?.number !== v) throw Error("Wrong Confluence revision");
-        yield revisionDocument(p, r, ctx);
+        yield revisionDocument(p, r, ctx, authorId);
       }
       yield revisionDocument(
         p,
@@ -124,7 +129,8 @@ export function* revisionDocuments(
           version: p.version,
           body: p.body.storage,
         },
-        ctx
+        ctx,
+        authorId
       );
     }
   } finally {

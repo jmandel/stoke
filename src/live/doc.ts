@@ -45,7 +45,7 @@ export const DOC_DEFINITION: Record<DocCode, string> = {
   awareness: "The sender's cursor, selection and name (y-protocols awareness); a null state means it left.",
   checkpoint: "The doc's text was saved (or an outside change merged); base names that version.",
 };
-export const DOC_PARAMS = ["doc", "session", "lineage", "base", "update", "state", "hash", "who", "via"];
+export const DOC_PARAMS = ["doc", "session", "lineage", "base", "update", "state", "hash", "who", "via", "structuredPages"];
 /** Doc ids this server co-edits: a wiki page's draft. */
 export const DOC_RE = /^Composition\/[A-Za-z0-9.-]{1,58}-draft$/;
 export const BASE_RE = /^Composition\/[A-Za-z0-9.-]{1,64}\/_history\/[0-9]{1,9}$/;
@@ -57,6 +57,7 @@ export const DOC_MAX_BYTES = 512_000;
 
 export interface DocInput {
   code: DocCode; doc: string; session: string; lineage: string;
+  structuredPages?: boolean;
   base?: string; update?: Uint8Array; state?: Uint8Array; hash?: string;
   /** The tab or agent instance, for MessageHeader.source.name. */
   source?: string;
@@ -98,6 +99,7 @@ export function docBundle(m: DocInput): any {
           { name: "doc", valueString: m.doc },
           { name: "session", valueString: m.session },
           { name: "lineage", valueString: m.lineage },
+          ...(m.structuredPages ? [{ name: "structuredPages", valueBoolean: true }] : []),
           ...(m.base ? [{ name: "base", valueString: m.base }] : []),
           ...(m.update ? [{ name: "update", valueBase64Binary: toBase64(m.update) }] : []),
           ...(m.state ? [{ name: "state", valueBase64Binary: toBase64(m.state) }] : []),

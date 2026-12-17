@@ -1,7 +1,12 @@
+import { contactQuery } from "../filterParams";
+import { replaceFilters } from "../useListFilters";
+import { listOffset } from "./readerFilters";
 import {issueKeyPattern} from "../../src/wiki/issueMentions";
 import {AnalyticsReport} from "../Analytics";
 import {pageUrl} from "../../src/wiki/urls";
 import {isLegacyWiki} from "../../src/port/legacyWiki";
+import { PageForm } from "./PageForm";
+import { parsePageFormBlock } from "../../src/wiki/pageForm";
 import {QuarterSummary} from "../forms/Week";
 import {fencedBlocks} from "../../src/wiki/fences";
 import {parseQuarterBlock} from "../../src/wiki/quarters";
@@ -37,53 +42,88 @@ import {
 } from "../../src/blocks/model";
 import { compositionToPage, type Page } from "../../src/wiki/model";
 import { Link, identify, notify, useWorkspace } from "../workspace";
-import { read, write } from "../api";
+import { read, write, nativeIssueFilter } from "../api";
 import { Markdown } from "../Markdown";
 
 function useLinks(page: Page) {
   return useMemo(() => pageLinksStored(page.raw, EXT.link), [page.raw]);
 }
 
+// Each published list owns its condition, sort and page. Preview controls
+// and contact searches stay out of history. Only Apply commits a query.
+function useTableFilters(issues: boolean, slot?: string) {
+  const href = useWorkspace((s) => slot ? s.href : "");
+  const params = new URL(href, location.origin).searchParams;
+  const [local, setLocal] = useState({ condition: "", sort: "", page: "" });
+  const extra = issues ? (slot && params.get(slot)) ?? local.condition : "";
+  const sort = (slot && params.get(slot + "Sort")) ?? local.sort;
+  const page = (slot && params.get(slot + "Page")) ?? local.page;
+  function apply(condition: string) {
+    const hidden = !slot || contactQuery(condition);
+    setLocal({ condition: hidden ? condition : "", sort: "", page: "" });
+    if (slot) replaceFilters({ [slot]: hidden ? "" : condition, [slot + "Sort"]: "", [slot + "Page"]: "" });
+  }
+  function order(col: string) {
+    const next = sort === col ? "-" + col : col;
+    if (slot) replaceFilters({ [slot + "Sort"]: next, [slot + "Page"]: "" });
+    else setLocal({ ...local, sort: next, page: "" });
+  }
+  function jump(n: number) {
+    const value = n > 1 ? String(n) : "";
+    if (slot) replaceFilters({ [slot + "Page"]: value });
+    else setLocal({ ...local, page: value });
+  }
+  return { extra, sort: Number(sort), page, apply, order, jump };
+}
+
 /** Resolve as this viewer. The stored links keep renamed pages connected. */
-export function LiveTable({ embed, page, interactive = false }: { embed: Embed; page: Page; interactive?: boolean }) {
+export function LiveTable({ embed, page, interactive = false, slot }: {
+  embed: Embed;
+  page: Page;
+  interactive?: boolean;
+  slot?: string;
+}) {
   const [data, setData] = useState<Result>();
   const [failure, fail] = useState("");
-  const [offset, setOffset] = useState(0);
-  const [sort, order] = useState({ col: "", sign: 1 });
+  const { extra, sort, page: current, apply: refine, order, jump } = useTableFilters(embed.kind === "issues", slot);
   const [query, inspect] = useState(false);
   const revision = useWorkspace((s) => s.revision);
   const me = useWorkspace((s) => s.me);
   const links = useLinks(page);
   const key = useWorkspace((s) => s.spaces.find((x) => x.id === page.space)?.key);
   const [filtering, showFilter] = useState(false);
-  const [pending, enter] = useState("");
-  const [extra, refine] = useState("");
+  const [pending, enter] = useState<string>();
+  // An address can supply a condition, never a new follow, show or limit directive.
+  const invalid = !!extra && (/[\r\n]/.test(extra) || parseEmbedBody(extra).query !== extra);
   const body = extra ? embed.body + "\n" + extra : embed.body;
   const canTick = interactive && embed.kind === "actions";
   const followed = data?.followed;
   const columns = data?.columns.map((c) => c.id);
-  const browse = embed.kind !== "issues" ? undefined
+  const browse = embed.kind !== "issues" || invalid || contactQuery(extra) ? undefined
     : embed.follow === undefined ? issueNavigator(body, key, columns)
     : !followed ? undefined
     : extra || embed.query || embed.order || embed.show ? issueNavigator(followed.query, key, columns)
     : namedPath(followed.id);
   const apply = () => {
-    refine(pending.trim());
-    order({ col: "", sign: 1 });
+    refine((pending ?? extra).trim());
+    enter(undefined);
   };
   const clear = () => {
     refine("");
-    enter("");
+    enter(undefined);
     showFilter(false);
   };
   const size = Math.min(100, embed.limit || 10);
   useEffect(() => {
     const { spaces, trackers, users } = useWorkspace.getState();
     const c = new AbortController();
-    const ctx = { spaces, trackers, users: [...users.values()], me, page: { id: page.id, space: page.space, links } };
+    const ctx = { nativeFilter: nativeIssueFilter, spaces, trackers, users: [...users.values()], me, page: { id: page.id, space: page.space, links } };
     setData(undefined);
     fail("");
-    setOffset(0);
+    if (invalid) {
+      fail("Enter a single issue condition.");
+      return;
+    }
     resolveEmbed(extra ? { ...embed, body, ...parseEmbedBody(body) } : embed, ctx, {
       get: (path) => read(path, c.signal),
     }).then(
@@ -95,13 +135,15 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
       },
     );
     return () => c.abort();
-  }, [page.id, page.space, links, me, revision, embed.kind, body]);
+  }, [page.id, page.space, links, me, revision, embed.kind, body, invalid]);
   const rows = [...(data?.rows ?? [])];
-  if (sort.col)
+  const offset = listOffset(current, size, rows.length);
+  const sorted = columns?.[Math.abs(sort) - 1];
+  if (sorted)
     rows.sort((a, b) => {
-      const x = a.cells[sort.col]?.sort ?? "",
-        y = b.cells[sort.col]?.sort ?? "";
-      return sort.sign * (x < y ? -1 : x > y ? 1 : 0);
+      const x = a.cells[sorted]?.sort ?? "",
+        y = b.cells[sorted]?.sort ?? "";
+      return Math.sign(sort) * (x < y ? -1 : x > y ? 1 : 0);
     });
   return (
     <section className="folio-list">
@@ -120,14 +162,14 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
         )}
         <div className="folio-list-actions">
           {browse && (
-            <>
-              <Link to={browse} target="_blank" rel="noopener" title="Open in a new tab">
-                Open all
-              </Link>
-              <button type="button" onClick={() => showFilter(!filtering)} aria-expanded={filtering}>
-                {extra ? "Filtered" : "Filter"}
-              </button>
-            </>
+            <Link to={browse} target="_blank" rel="noopener" title="Open in a new tab">
+              Open all
+            </Link>
+          )}
+          {embed.kind === "issues" && (
+            <button type="button" onClick={() => showFilter(!filtering)} aria-expanded={filtering}>
+              {extra ? "Filtered" : "Filter"}
+            </button>
           )}
           <button type="button" onClick={() => inspect(!query)} aria-expanded={query}>
             <Code2 />
@@ -141,7 +183,7 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
             className="input mono"
             aria-label="Additional issue condition"
             placeholder="e.g. priority = High"
-            value={pending}
+            value={pending ?? extra}
             onChange={(e) => enter(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
@@ -180,17 +222,14 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
             <thead>
               <tr>
                 {canTick && <th>Done</th>}
-                {data.columns.map((col) => (
+                {data.columns.map((col, i) => (
                   <th key={col.id}>
                     <button
                       type="button"
-                      onClick={() => {
-                        setOffset(0);
-                        order({ col: col.id, sign: sort.col === col.id ? -sort.sign : 1 });
-                      }}
+                      onClick={() => order(String(i + 1))}
                     >
                       {col.label}
-                      {sort.col === col.id && (sort.sign > 0 ? <ArrowUp /> : <ArrowDown />)}
+                      {sorted === col.id && (sort > 0 ? <ArrowUp /> : <ArrowDown />)}
                     </button>
                   </th>
                 ))}
@@ -240,7 +279,7 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
                 type="button"
                 aria-label="Previous rows"
                 disabled={!offset}
-                onClick={() => setOffset(offset - size)}
+                onClick={() => jump(offset / size)}
               >
                 <ChevronLeft />
               </button>
@@ -249,7 +288,7 @@ export function LiveTable({ embed, page, interactive = false }: { embed: Embed; 
                 type="button"
                 aria-label="Next rows"
                 disabled={offset + size >= rows.length}
-                onClick={() => setOffset(offset + size)}
+                onClick={() => jump(offset / size + 2)}
               >
                 <ChevronRight />
               </button>
@@ -296,11 +335,13 @@ export const Document = React.memo(function Document({
   text,
   editable = false,
   published = false,
+  shareFilters = false,
 }: {
   page: Page;
   text: string;
   editable?: boolean;
   published?:boolean;
+  shareFilters?: boolean;
 }) {
   const users = useWorkspace((s) => s.users);
   const [markerPrefix] = useState(() => crypto.randomUUID());
@@ -383,7 +424,8 @@ export const Document = React.memo(function Document({
     splitBlocks(input).map((item, i) => {
       if (item.type === "embed")
         return ++lists <= MAX_EMBEDS ? (
-          <LiveTable key={i + ":" + item.embed.body} embed={item.embed} page={page} interactive={editable} />
+          <LiveTable key={"list" + lists + ":" + item.embed.body} embed={item.embed} page={page} interactive={editable}
+            slot={published && shareFilters ? "list" + lists : undefined} />
         ) : (
           <small key={i}>Live list limit reached</small>
         );
@@ -513,13 +555,14 @@ function ActionCheck({ id, item }: { id: string; item: StoredItem }) {
 const Piece = React.memo(function Piece({text,className}:{text:string;className?:string}){
  const reports=fencedBlocks(text,"report",raw=>/^```report\s*\n([a-z][a-zA-Z0-9_.-]*)\s*\n```$/.exec(raw.trim())?.[1])
    .slice(0,8).map(({from,to,value})=>({from,to,report:value}));
- const blocks=[...reports,...attendanceBlocks(text),...motions(text),...fencedBlocks(text,"quarters",parseQuarterBlock).map(({from,to,value})=>({from,to,week:value}))].sort((a,b)=>a.from-b.from);
+ const forms=fencedBlocks(text,"page-form",parsePageFormBlock).map(({from,to,value})=>({from,to,form:value}));
+ const blocks=[...forms,...reports,...attendanceBlocks(text),...motions(text),...fencedBlocks(text,"quarters",parseQuarterBlock).map(({from,to,value})=>({from,to,week:value}))].sort((a,b)=>a.from-b.from);
  if(!blocks.length)return <PollText text={text} className={className}/>;
  let start=0;
  const parts:React.ReactNode[]=[];
  for(const b of blocks){
    if(b.from>start)parts.push(<Markdown wiki key={"p"+start} text={text.slice(start,b.from)} className={className}/>);
-   parts.push("report" in b?<AnalyticsReport key={"r"+b.from} name={b.report}/>:"week" in b?<QuarterSummary key={"w"+b.from} {...b.week}/>:"attendance" in b?<AttendanceRead key={"a"+b.from} value={b.attendance}/>:<MotionRead key={"m"+b.from} motion={b.value}/>);
+   parts.push("form" in b?<PageForm key={"f"+b.from} block={b.form}/>:"report" in b?<AnalyticsReport key={"r"+b.from} name={b.report}/>:"week" in b?<QuarterSummary key={"w"+b.from} {...b.week}/>:"attendance" in b?<AttendanceRead key={"a"+b.from} value={b.attendance}/>:<MotionRead key={"m"+b.from} motion={b.value}/>);
    start=b.to;
  }
  if(start<text.length)parts.push(<Markdown wiki key={"p"+start} text={text.slice(start)} className={className}/>);

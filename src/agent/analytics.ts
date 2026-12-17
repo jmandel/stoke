@@ -10,7 +10,6 @@ export type DataSource = {
   definition?: string;
   rows?: number;
   bytes?: number;
-  simulated?: boolean;
 };
 type Context = {
   generation: string;
@@ -112,12 +111,10 @@ export function analyticsTarget(x: Context): AgentTarget {
           : [
               x.custom
                 ? "Current SQL editor text. It may be unrun."
-                : "SQL used to define the report or preview the view. Its input tables are in the catalog.",
+                : "SQL for the named query or source table preview. Its input tables are in the catalog.",
               JSON.stringify({ sql: x.sql }),
             ]),
-        ...(s?.simulated || !s || x.custom
-          ? ["Separate fictional seeded activity from recorded facts. Use view_counts for observed anonymous opens."]
-          : []),
+        "Use activity for recorded changes and view_counts for anonymous opens. Missing observations cannot establish zero traffic.",
         ...(table && ["pages", "page_versions", "page_history", "page_editing", "source_revisions"].includes(table)
           ? [
               "Confluence history is partial. Distinguish confirmed source dates, missing and pending versions, and Stoke maintenance writes.",

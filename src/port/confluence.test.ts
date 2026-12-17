@@ -27,6 +27,13 @@ describe("text and structure", () => {
     expect(out).toBe("## Agenda\n\na\n\n### Item\n\nb\n\n## Notes");
     expect(markdownToSections(out).map((s) => s.title)).toEqual(["Agenda", "Notes"]);
   });
+  test("nested headings count towards the outline, but table cell headings do not", () => {
+    const out = md("<div><h3>Agenda</h3><h4>Item</h4></div>" +
+      "<table><tr><th><h1>Label</h1></th><td><div><h2>Value</h2></div></td></tr></table>");
+    expect(out).toStartWith("## Agenda\n\n### Item");
+    expect(out).toContain("**Label**");
+    expect(out).toContain("**Value**");
+  });
   test("a rare top level (one h1 after many h2) is a peer of the next; headings keep link labels only", () => {
     expect(md("<h2>A</h2><h2>B</h2><h2>C</h2><h1>Action Items</h1>")).toBe("## A\n\n## B\n\n## C\n\n## Action Items");
     expect(md(`<h2>${macro("jira", { key: "FHIR-9" })} <strong>x</strong></h2>`)).toBe("## FHIR-9 **x**");

@@ -56,19 +56,23 @@ export async function finish(dir: string, objects: Inventory) {
     definitions: sha256(packageText),
   };
   const partial = join(dir, "manifest.partial");
-  await write(partial, JSON.stringify(completed, null, 2) + "\n");
+  const root = JSON.stringify(completed, null, 2) + "\n";
+  await write(partial, root);
   await syncDirectory(database);
   if (objects.count) await syncDirectory(join(dir, "objects"));
   await syncDirectory(dir);
   await rename(partial, join(dir, "manifest.json"));
   await syncDirectory(dir);
   await syncDirectory(dirname(dir));
+  return sha256(root);
 }
 
 // Authenticate the directory externally before opening it. Integrity checks
 // protect against interrupted copies and corruption, not forged backups.
-export async function verify(dir: string): Promise<Completion> {
-  const completed: Completion = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8"));
+export async function verify(dir: string, workspace?: { digest: string }): Promise<Completion> {
+  const root = await readFile(join(dir, "manifest.json"));
+  if (workspace && sha256(root) !== workspace.digest) throw Error("Workspace manifest checksum mismatch");
+  const completed: Completion = JSON.parse(root.toString("utf8"));
   if (completed.format !== format || !completed.objects || !/^[a-f0-9]{64}$/.test(completed.database))
     throw Error("Invalid workspace backup");
   if (
@@ -77,7 +81,9 @@ export async function verify(dir: string): Promise<Completion> {
   )
     throw Error("Definition checksum or engine package mismatch");
   const db = await readFile(join(dir, "database", "manifest.json"));
-  if (sha256(db) !== completed.database || JSON.parse(db.toString("utf8")).generation !== generation)
-    throw Error("Database manifest checksum or generation mismatch");
+  if (sha256(db) !== completed.database) throw Error("Database manifest checksum mismatch");
+  const manifest = JSON.parse(db.toString("utf8"));
+  if (manifest.generation !== generation) throw Error("Database manifest generation mismatch");
+  if (workspace && "selection" in manifest) throw Error("Workspace recovery requires a full backup");
   return completed;
 }

@@ -1,12 +1,16 @@
 // https://hl7.org/fhir/R4/search_filter.html
 // Parse syntax only. The compiler checks paths and type-specific operators.
+export type Hop = { reference: string; target?: string; where?: Expr };
 export type Expr =
+  | { op: "has"; source: string; reference: string; bracketed?: boolean; child: Expr }
   | { op: "and" | "or"; left: Expr; right: Expr }
   | { op: "not"; child: Expr }
-  | { op: "test"; path: string; operator: string; value: string };
+  | { op: "test"; path: string; hops?: Hop[]; operator: string; value: string };
 
+// match and phrase are Stoke's indexed text comparisons. Only the
+// search compiler knows which resource fields can accept them.
 const operators = new Set(
-  "eq ne co sw ew gt lt ge le ap sa eb pr po ss sb in ni re".split(" ")
+  "eq ne co sw ew gt lt ge le ap sa eb pr po ss sb in ni re match phrase exact within".split(" ")
 );
 
 export function parseFilter(input: string): Expr {
@@ -56,9 +60,43 @@ export function parseFilter(input: string): Expr {
       pos++;
       return negate ? node({ op: "not", child }) : child;
     }
-    const path = take(/[a-zA-Z_][a-zA-Z_0-9-]*(?:\.[a-zA-Z_][a-zA-Z_0-9-]*)*/y);
+    const name = () => take(/[a-zA-Z_][a-zA-Z_0-9-]*/y);
+    const bracket = () => {
+      const child = expression(depth + 1);
+      if (!take(/\]/y)) fail("expected closing bracket");
+      return child;
+    };
+    if (take(/_has:/y)) {
+      const source = take(/[A-Z][A-Za-z]+/y);
+      if (!source || !take(/:/y)) fail("expected reverse resource");
+      const reference = name();
+      if (!reference) fail("expected reverse reference");
+      // R5 compares a single index. Stoke also supports a Boolean
+      // expression on a single referring resource in brackets.
+      if (take(/\[/y)) return node({ op: "has", source, reference, bracketed: true, child: bracket() });
+      if (!take(/:/y)) fail("expected reverse predicate");
+      return comparison(name(), [], { source, reference });
+    }
+    let path = name();
+    const hops: Hop[] = [];
+    while (input[pos] === "[" || input[pos] === "." || input[pos] === ":") {
+      if (!path) fail("expected reference");
+      const hop: Hop = { reference: path };
+      // Stoke allows the ordinary forward qualifier here. It belongs to
+      // the edge even when a bracket constrains the referenced resource.
+      if (take(/:/y)) {
+        hop.target = take(/[A-Z][a-zA-Z0-9]*/y);
+        if (!hop.target) fail("expected reference target type");
+      }
+      if (take(/\[/y)) hop.where = bracket();
+      if (!take(/\./y)) fail("expected chained parameter");
+      hops.push(hop);
+      path = name();
+    }
+    return comparison(path, hops);
+  }
+  function comparison(path: string, hops: Hop[], reverse?: {source: string; reference: string}) {
     if (!path) fail("expected search parameter");
-    if (input[pos] === "[") fail("bracketed paths are unsupported");
     space();
     const operator = take(/[a-zA-Z]+/y).toLowerCase();
     if (!operators.has(operator)) fail("unknown comparison operator");
@@ -66,14 +104,21 @@ export function parseFilter(input: string): Expr {
     const literal = value();
     if (literal.includes("\0") || !literal.isWellFormed())
       fail("invalid literal");
-    return node({ op: "test", path, operator, value: literal });
+    // Presence sees the union of all reachable values. A path with no
+    // visible target also satisfies pr false. Keep a bracketed predicate
+    // inside its parent edge, so [owner pr false] still requires a child.
+    const absent = (reverse || hops.length) && operator === "pr" && literal.toLowerCase() === "false";
+    const test = node({ op: "test", path, ...(hops.length ? { hops } : {}),
+      operator, value: absent ? "true" : literal });
+    const pathTest = reverse ? node({ op: "has", ...reverse, child: test }) : test;
+    return absent ? node({ op: "not", child: pathTest }) : pathTest;
   }
   function expression(depth: number): Expr {
     let left = primary(depth);
     // R4 gives AND and OR equal precedence. Build the tree in input order.
     for (;;) {
       const gap = take(/[\s\p{White_Space}]+/uy);
-      if (pos === input.length || input[pos] === ")") return left;
+      if (pos === input.length || input[pos] === ")" || input[pos] === "]") return left;
       if (!gap) fail("expected space before logical operator");
       const op = take(/[a-zA-Z]+/y).toLowerCase();
       if (op !== "and" && op !== "or") fail("expected and/or");
@@ -82,6 +127,6 @@ export function parseFilter(input: string): Expr {
     }
   }
   const tree = expression(0);
-  if (pos !== input.length) fail("unexpected closing parenthesis");
+  if (pos !== input.length) fail("unexpected closing delimiter");
   return tree;
 }

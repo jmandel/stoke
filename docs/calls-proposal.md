@@ -24,7 +24,7 @@ The directory supplies the rule, date range and a link to one dated call. Both s
 
 The signed-in subscription sample contained 169 events with 169 distinct UIDs and no RRULE or RECURRENCE-ID. Separate iCalendar downloads for two dates of one weekly call likewise had different UIDs. Signed-in edit forms for those dates and a cancelled occurrence carried the dated ID and no series identifier. The invitation picker loads the group and list directory. Its hidden `editcalladditionallistservs` field can contain real invited list IDs. This is signed-in metadata and does not establish public visibility.
 
-The [calendar importer](calendar.md#refresh-from-the-call-center) checks dated rows against explicit directory schedules. A read-only export pairing occurrence IDs with native series IDs would help recover moved dates, exceptions and historical schedules no longer listed.
+The [calendar importer](calendar.md#refresh-hapi-from-the-call-center) checks dated rows against explicit directory schedules. A read-only export pairing occurrence IDs with native series IDs would help recover moved dates, exceptions and historical schedules no longer listed.
 
 ## A week in Stoke
 

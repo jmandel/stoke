@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowRight, ClipboardList, FileClock, X } from "lucide-react";
-import { groupedReviews, reviewOf, type ScopeVersion, type ReviewRound } from "../../src/workflow/review";
+import { groupedReviews, type ScopeVersion, type ReviewRound } from "../../src/workflow/review";
+import { reviewAccess } from "./reviewAccess";
 import { taskToIssue, type Issue } from "../../src/model";
 import { read, write } from "../api";
 import { useData } from "../useData";
@@ -67,17 +68,18 @@ function SubmittedScope({ scope }: { scope: ScopeVersion }) {
 }
 
 export function ReviewContext({ issue }: { issue: Issue }) {
-  const round = reviewOf(issue.raw);
-  if (!round) return null;
-  const group = round.groups.find((g) => g.id === issue.space);
+  const review = reviewAccess(issue, useDirectory());
+  if (!review) return null;
+  const { round } = review;
   return (
     <div className="iq-reviewed-scope">
       <div className="iq-line">
-        <b>Review for {group?.name}</b>
+        <b>{review.label} · {review.recipient}</b>
         <span className="iq-spacer" />
-        <ScopeButton scope={round.scope} label={"View scope · Version " + round.scope.version} />
+        {round && <ScopeButton scope={round.scope} label={"View scope · Version " + round.scope.version} />}
       </div>
-      <p>{round.question}</p>
+      {review.reason && <p>{review.reason}</p>}
+      {round && <p>{round.question}</p>}
     </div>
   );
 }

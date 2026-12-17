@@ -2,6 +2,8 @@ import { ArrowUpRight, Files, Users } from "lucide-react";
 import { useEffect } from "react";
 import { Link, useWorkspace, go } from "../workspace";
 import { IssueRows } from "../issues/Issues";
+import { useDirectory } from "../issues/useDirectory";
+import { reviewAccess } from "../issues/reviewAccess";
 import { compile, requestPath, viewPath } from "../issues/query";
 import { ballotQuery, ballotFields } from "../issues/query";
 import { useData } from "../useData";
@@ -22,7 +24,7 @@ const filters = [
     id: "approvals",
     label: "Work group replies",
     query: 'tracker = PSS AND type = "PSS Approval" AND status = Review',
-    description: "Open a project to read its scope statement. Choose a work group to record its reply.",
+    description: "Open a project to read its scope statement. Requests without a confirmed receiving group are read only.",
   },
   {
     id: "scope",
@@ -47,7 +49,7 @@ export default function Reviews() {
   const ballot = selected === "ballots";
   const tab = filters.find((f) => f.id === selected) || filters[0];
   useEffect(() => {
-    if (ballot) go(/^BALLOT-\d+$/.test(key) ? viewPath(ballotQuery(key), ballotFields) : "/t/BALLOT", true);
+    if (ballot) go(/^BALLOT-\d+$/.test(key) ? viewPath(ballotQuery(key), ballotFields) : "/ballots", true);
   }, [ballot, key]);
   const { data: pages } = useData(ballot ? "" : "review-documents", async (signal) => {
     const ids = resources.flatMap(([, ids]) => ids.map((id) => "cf-" + id));
@@ -72,6 +74,7 @@ export default function Reviews() {
           <nav className="pc-tabs" aria-label="Review type">
             {filters.map((t) => (
               <Link
+                replace
                 key={t.id}
                 to={"/reviews?view=" + t.id}
                 aria-current={!ballot && t.id === tab.id ? "page" : undefined}
@@ -118,16 +121,18 @@ export default function Reviews() {
 // Return the project scopes with their open approvals in one FHIR search.
 // Only matching approvals count toward the total. Included parents provide context.
 function Approvals() {
+  const d = useDirectory();
   const query = filters[0].query + " ORDER BY updated DESC";
   const { data, error } = useData("pss-approvals", async (signal) => {
     const path = requestPath(compile(query, useWorkspace.getState()), 0, 100);
     const bundle = await read(
-      path + "&_include=Task:part-of&_elements=identifier,status,description,partOf,lastModified,businessStatus",
+      path + "&_include=Task:part-of&_elements=identifier,status,description,partOf,lastModified,businessStatus,code,extension,input",
       signal,
     );
     const open: Issue[] = [],
       projects = new Map<string, Issue>();
     for (const entry of bundle.entry || []) {
+      if (entry.search?.mode === "outcome") continue;
       const issue = taskToIssue(entry.resource);
       if (entry.search?.mode === "include") projects.set(issue.id, issue);
       else open.push(issue);
@@ -158,13 +163,19 @@ function Approvals() {
               </Link>
             )}
             <div className="pc-responses">
-              {items.map((i) => (
-                <Link key={i.id} to={"/browse/" + i.key}>
-                  <span className="mono">{i.key}</span>
-                  {i.summary}
-                  <ArrowUpRight size={13} />
-                </Link>
-              ))}
+              {items.map((i) => {
+                const review = reviewAccess(i, d);
+                return (
+                  <Link key={i.id} to={"/browse/" + i.key}>
+                    <span className="mono">{i.key}</span>
+                    <span>
+                      {i.summary}
+                      {review && <span className="pc-recipient muted">{review.label} · {review.recipient}</span>}
+                    </span>
+                    <ArrowUpRight size={13} />
+                  </Link>
+                );
+              })}
             </div>
           </section>
         );

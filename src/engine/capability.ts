@@ -1,3 +1,5 @@
+import { practitionerCompartmentUrl } from "./search/compartment";
+import { filterBoundaryUrl, filterExtensions, filterPreference } from "./search/filter-profile";
 import {
   childNote,
   controls,
@@ -22,7 +24,7 @@ export function capability(extraTaskOperations: Operation[] = []) {
   return {
     resourceType: "CapabilityStatement",
     status: "draft",
-    date: "2026-12-14",
+    date: "2026-12-15",
     kind: "instance",
     fhirVersion: release,
     format: ["json"],
@@ -31,14 +33,23 @@ export function capability(extraTaskOperations: Operation[] = []) {
     rest: [
       {
         mode: "server",
+        extension: [{
+          url: filterBoundaryUrl,
+          extension: [
+            { url: "negotiation", valueString: "Prefer: " + filterPreference },
+            ...Object.keys(filterExtensions).map(valueCode => ({ url: "feature", valueCode })),
+          ],
+        }],
         documentation: [...readerNotes, ...shared, ...limitations].join("\n\n"),
         interaction: systemInteractions.map((code) => ({ code })),
-        resource: resources.map(({ type, searches, includes }) => ({
+        compartment: [practitionerCompartmentUrl],
+        resource: resources.map(({ type, searches, includes, revIncludes }) => ({
           type,
           interaction: interactions.map((code) => ({ code })),
           versioning: "versioned",
           readHistory: true,
           ...(includes.length ? { searchInclude: [...includes] } : {}),
+          ...(revIncludes.length ? { searchRevInclude: [...revIncludes] } : {}),
           searchParam: searches.map((p) => ({ ...p })),
           ...(type === "Task"
             ? {

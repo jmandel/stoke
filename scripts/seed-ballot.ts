@@ -1,3 +1,4 @@
+import {seedBallotRoles} from "./seed-ballot-roles";
 // Deliberately synthetic member accounts. No real member is registered by this seed.
 import { demoBase } from "./demo-target";
 import { ballotForm, response } from "../src/ballot/model";
@@ -5,6 +6,7 @@ const id = "ballot-us-core-demo";
 const existing = await fetch(demoBase + "/Questionnaire/" + id, { redirect: "error" });
 if (existing.ok) {
   console.log("Retained simulation");
+  await seedBallotRoles();
   process.exit(0);
 }
 if (existing.status !== 404) throw Error("Unexpected local ballot lookup " + existing.status);
@@ -56,3 +58,4 @@ const r = await fetch(demoBase, {
 });
 if (!r.ok) throw Error("Ballot seed failed " + r.status);
 console.log("Simulated roster", registrations.length);
+await seedBallotRoles();

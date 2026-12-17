@@ -4,13 +4,14 @@ import { peopleIndex } from "../mentionHandles";
 import { useEffect, useState } from "react";
 import { Link2 } from "lucide-react";
 import { commToComment, type Issue } from "../../src/model";
-import { all, write, ApiError, instanceHistory } from "../api";
+import { all, write, commentSender, ApiError, instanceHistory } from "../api";
 import { Avatar } from "../Avatar";
 import { Markdown } from "../Markdown";
 import { Redline } from "../Redline";
 import { useData, useSnapshot } from "../useData";
 import { identify, notify, useWorkspace } from "../workspace";
 
+import { createStore, useStore } from "zustand";
 import { useDirectory } from "./useDirectory";
 
 function CommentHistory({ record }: { record: any }) {
@@ -39,6 +40,17 @@ function CommentHistory({ record }: { record: any }) {
   );
 }
 
+// Preserve a new comment and its retry identity across in-app navigation,
+// including when the response arrives while the composer is unmounted.
+// Keep this tab-local and discard everything on an account change.
+function newDraft(message = "") {
+  return createStore(() => ({ message, busy: false, error: "", postComment: commentSender() }));
+}
+const drafts = new Map<string, ReturnType<typeof newDraft>>();
+useWorkspace.subscribe((current, previous) => {
+  if (current.me !== previous.me) drafts.clear();
+});
+
 function Composer({
   target,
   original,
@@ -51,9 +63,19 @@ function Composer({
   done?: () => void;
 }) {
   const d = useDirectory();
-  const [message, type] = useState(() => (original ? commToComment(original).body : ""));
-  const [busy, wait] = useState(false);
-  const [error, fail] = useState("");
+  const [draft] = useState(() => original ? newDraft(commToComment(original).body) : drafts.get(target) ?? newDraft());
+  const { message, busy, error, postComment } = useStore(draft);
+  function type(message: string) {
+    draft.setState({ message });
+    if (original) return;
+    if (drafts.get(target) === draft) drafts.delete(target);
+    if (message) {
+      drafts.set(target, draft);
+      if (drafts.size > 50) drafts.delete(drafts.keys().next().value!);
+    }
+  }
+  const wait = (busy: boolean) => draft.setState({ busy });
+  const fail = (error: string) => draft.setState({ error });
   const editing = !!original;
   const [reviewed, review] = useState<string>();
   const conflict = editing && latest.meta.versionId !== original.meta.versionId;
@@ -63,25 +85,24 @@ function Composer({
     (!editing || message.trim() !== commToComment(latest).body) &&
     (!conflict || reviewed === latest.meta.versionId);
   async function send() {
-    if (!ready || !(await identify())) return;
+    if (!ready || !(await identify()) || draft.getState().busy) return;
     wait(true);
     fail("");
     try {
       const recipient = peopleIndex(d.users).recipients(message);
-      await write(
-        editing ? "PUT" : "POST",
-        editing ? "Communication/" + original.id : "Communication",
-        {
-          resourceType: "Communication",
-          status: "completed",
-          sender: { reference: "Practitioner/" + useWorkspace.getState().me },
-          partOf: [{ reference: target }],
-          ...latest,
-          recipient,
-          payload: [{ contentString: message.trim() }],
-        },
-        editing ? { "If-Match": 'W/"' + latest.meta.versionId + '"' } : {},
-      );
+      const resource = {
+        resourceType: "Communication",
+        status: "completed",
+        sender: { reference: "Practitioner/" + useWorkspace.getState().me },
+        partOf: [{ reference: target }],
+        ...latest,
+        recipient: recipient.length ? recipient : undefined,
+        payload: [{ contentString: message.trim() }],
+      };
+      if (editing) await write("PUT", "Communication/" + original.id, resource, {
+        "If-Match": 'W/"' + latest.meta.versionId + '"',
+      });
+      else await postComment(resource);
       type("");
       done?.();
       d.refresh();
@@ -166,6 +187,9 @@ function CommentRow({ record, issue, active }: { record: any; issue: Issue; acti
         <Avatar id={c.author} size={22} />
         <div className="iq-spacer">
           <b><PersonLink id={c.author}/></b>
+          {c.sender && c.sender !== c.author && d.users.has(c.sender) && (
+            <small>Imported via <PersonLink id={c.sender}/></small>
+          )}
           <time dateTime={c.created} title={new Date(c.created).toLocaleString()}>
             {new Date(c.created).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
           </time>
@@ -192,7 +216,7 @@ function CommentRow({ record, issue, active }: { record: any; issue: Issue; acti
         >
           <Link2 />
         </button>
-        {c.author === d.me && !original && (
+        {c.sender && c.sender === d.me && !original && (
           <button className="button quiet small" onClick={() => edit(record)}>
             Edit
           </button>
@@ -216,6 +240,7 @@ export function useIssueComments(target:string) {
 
 export function IssueComments({ issue, visible, comments }: { issue: Issue; visible: boolean; comments:ReturnType<typeof useIssueComments> }) {
   const target = "Task/" + issue.id;
+  const me = useWorkspace((s) => s.me);
   const comment = new URL(
     useWorkspace((s) => s.href),
     location.origin,
@@ -227,7 +252,9 @@ export function IssueComments({ issue, visible, comments }: { issue: Issue; visi
   }, [visible, comment, found]);
   return (
     <>
-      <Composer target={target} />
+      {me ? <Composer key={me + ":" + target} target={target} /> : (
+        <button className="button small" onClick={() => void identify()}>Choose account to comment</button>
+      )}
       {error && <p role="alert">{error}</p>}
       {comment && data && !found && <p role="status">This comment is unavailable.</p>}
       {data?.map((record) => (

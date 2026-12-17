@@ -1,0 +1,77 @@
+.landing.contact-admin { max-width: 830px; overflow-wrap: anywhere }
+.contact-admin .eyebrow { display: flex; align-items: center; gap: 6px }
+.contact-admin small, .contact-scope { font-size: 12px; font-weight: 400; color: var(--muted) }
+.contact-person { padding-bottom: 16px; border-bottom: 1px solid var(--line); margin-bottom: 20px }
+.contact-person > div { min-width: 0 }
+.contact-job { display: flex; align-items: start; gap: 12px; text-align: left; font-size: 13px; min-width: 0 }
+.contact-job > span { display: grid; gap: 3px; min-width: 0 }
+.contact-job small { text-wrap: balance }
+.contact-job strong { font-size: 15px }
+.contact-job svg { margin-top: 3px; color: var(--accent) }
+.contact-choice, .contact-assignment {
+  width: 100%; justify-content: space-between; gap: 10px; margin-top: 12px;
+  padding: 14px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink)
+}
+.contact-choice:hover, .contact-choice:focus-visible { border-color: var(--accent); background: var(--wash) }
+.contact-choice svg { flex: none }
+.contact-assignment { background: var(--wash); margin-bottom: 20px }
+.contact-admin form, .contact-field { display: grid; min-width: 0; gap: 6px }
+.contact-admin form { gap: 16px; font-size: 13px }
+.contact-admin form .button { justify-self: start }
+.contact-field { font-weight: 550 }
+.contact-field .input { font-weight: 400; resize: vertical }
+.contact-scope { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 14px }
+.contact-history { margin-top: 24px }
+.contact-history .contact-job { border-top: 1px solid var(--line); padding: 12px 0 }
+.contact-history .contact-job svg { color: var(--muted) }
+
+.identity-fields { display:contents }
+.identity-admin nav { margin-bottom: 22px }
+.identity-admin section + section { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 20px }
+.identity-admin small { display: block; line-height: 1.5; margin-top: 3px }
+.identity-admin p { font-size: 14px }
+.identity-admin h2 { font-size: 19px }
+.identity-admin h3 { margin-top: 20px; font-size: 15px }
+.identity-admin [role=alert] { color:var(--danger, #b33427) }
+.identity-options, .identity-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; align-items:start }
+.identity-options button, .identity-account { border: 1px solid var(--line); border-radius: 9px; padding: 14px; text-align: left }
+.identity-options button { justify-content:start; gap:10px; font-size:15px; font-weight:600; color:var(--ink) }
+.identity-options button[aria-pressed=true] { background:var(--soft); color:var(--accent); border-color:var(--accent) }
+.identity-options svg { flex:none }
+.identity-slot .find-field,.identity-slot button { width:100%; text-align:left }
+.identity-slot .contact-choice span:nth-child(2) { flex:1; min-width:0; overflow-wrap:anywhere }
+.identity-account { background:var(--wash); margin-top:8px }
+.identity-account strong { display:block; font-size:16px; margin-top:5px }
+.identity-actions { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-block:14px }
+.identity-admin table { width:100%; border-collapse:collapse; table-layout:fixed; font-size:14px; margin-top:14px }
+.identity-admin td,.identity-admin th { padding:7px 10px; border-bottom:1px solid var(--line); text-align:right; font-variant-numeric:tabular-nums }
+.identity-admin th:first-child { width:42%; text-align:left; font-weight:500 }
+.identity-admin thead { background:var(--wash) }
+.identity-admin li { font-size:13px; color:var(--subtle); margin-top:6px }
+.identity-admin ul { padding-inline-start:20px }
+.identity-admin select { margin:14px 0 }
+@media(max-width:640px) {
+  .identity-options,.identity-pair { grid-template-columns:1fr; gap:10px }
+  .identity-options button,.identity-account { padding:10px }
+  .identity-admin table { font-size:13px }
+  .identity-admin td,.identity-admin th { padding:7px 4px }
+}
+
+.identity-queue .identity-actions { justify-content:space-between }
+.identity-queue .identity-row {
+  display:grid; width:100%; grid-template-columns: 10rem minmax(0,1fr) auto auto;
+  color:var(--ink); font-size:14px; text-align:left; gap:16px; align-items:center;
+  padding:16px 6px; background:none; border:0; border-top:1px solid var(--line); cursor:pointer;
+}
+.identity-queue .identity-row:hover, .identity-queue .identity-row:focus-visible { background:var(--wash) }
+.identity-row strong { display:flex; align-items:center; gap:6px; font-weight:600 }
+.identity-row span:first-child strong { color:var(--accent) }
+.identity-row time, .identity-row > svg { color:var(--muted); font-size:13px }
+@media(max-width:640px) {
+  .identity-admin nav { gap:10px }
+  .identity-queue .identity-row { grid-template-columns:minmax(0,1fr) auto; gap:8px; padding-inline:0 }
+  .identity-row span { grid-column:1 }
+  .identity-row span:first-child { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+  .identity-row span:first-child small { margin-top:0 }
+  .identity-row > svg { grid-column:2; grid-row:1/4 }
+}

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseResource, serializeResource, validateResource } from "./index";
+import { addProjectionFields, parseResource, parseRevision, serializeResource, validateResource } from "./index";
 import r4 from "./r4.json";
 
 test("unmodified numeric tokens survive storage metadata, reference resolution and resource copies", () => {
@@ -189,4 +189,36 @@ test("the entry contract stays R4 where 6.0.0-snapshot1 differs", () => {
   });
   validateResource(photo(1));
   expect(() => validateResource(photo("1"))).toThrow("expected unsignedInt");
+});
+
+test("committed and incoming resources preserve number tokens in every JSON value position", () => {
+  for (const token of ["0","-0","-9","123456789012345","9007199254740993","-9007199254740995",
+    "1.000","-0.0001","0.1234567890123456789","1e-100","-42E+2","4.20e3","1E400"]) {
+    for (const value of [token, `[ ${token} ]`, `[0, ${token}, 0]`, `{"x": ${token} }`]) {
+      const text = `{"resourceType":"Basic","v":${value}}`;
+      for (const parse of [parseResource,parseRevision])
+        expect(serializeResource(parse(text))).toBe(text.replaceAll(" ",""));
+      const encoding = { exactNumbers: false };
+      const projected = parseRevision(text, encoding);
+      // A later plain revision cannot clear a previous precision requirement.
+      parseRevision('{"resourceType":"Basic","v":42}', encoding);
+      expect(encoding.exactNumbers ? serializeResource(projected) : JSON.stringify(projected))
+        .toBe(text.replaceAll(" ",""));
+    }
+  }
+});
+
+test("typed projections retain requested and required choice fields using the pinned shape", () => {
+  const fields = new Set(["value"]);
+  addProjectionFields("Observation", fields);
+  for (const key of ["valueQuantity","valueString","code","status","implicitRules"])
+    expect(fields.has(key)).toBeTrue();
+  expect(fields.has("note")).toBeFalse();
+  const patient = new Set<string>();
+  addProjectionFields("Patient", patient);
+  expect(patient.has("active")).toBeTrue();
+  const mandatory = new Set<string>();
+  addProjectionFields("MedicationRequest", mandatory);
+  expect(mandatory.has("medicationReference")).toBeTrue();
+  expect(mandatory.has("medicationCodeableConcept")).toBeTrue();
 });

@@ -1,0 +1,76 @@
+.cycle-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 0.95fr);
+  align-items: start;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.cycle-row strong {
+  font-size: 14px;
+}
+.cycle-row button {
+  margin-block: 5px;
+}
+.cycle-review {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.cycle-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-block: 12px;
+}
+.cycle-fields label {
+  min-width: 0;
+}
+.cycle-fields .input {
+  min-width: 0;
+  max-width: 100%;
+}
+.cycle-review summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.ballot-screen select {
+  max-width: 100%;
+}
+@media (max-width: 760px) {
+  .cycle-row {
+    grid-template-columns: 20px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .cycle-row > div:nth-child(n + 3) {
+    grid-column: 2;
+  }
+  .cycle-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.cycle-bulk,.cycle-demo,.cycle-other {display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0;font-size:14px}
+.cycle-demo {background:var(--wash);padding:10px 14px;border-radius:8px;justify-content:space-between}
+.cycle-bulk strong,.cycle-other {font-size:15px;font-weight:600}
+.cycle-row:not(.cycle-detail) > div:first-child {display:flex;align-items:center;height:22px}
+.cycle-row > div > strong:first-child {display:block;line-height:22px}
+.cycle-row .pc-strip {margin-bottom:0}
+.cycle-bulk label {display:flex;align-items:center;gap:15px;margin-right:auto;min-height:36px;cursor:pointer}
+.cycle-bulk input,.cycle-row input[type=checkbox] {width:17px;height:17px;accent-color:var(--accent);margin:0}
+.cycle-bulk button.primary {min-width:108px;font-variant-numeric:tabular-nums}
+.cycle-other {margin-top:18px}
+@media(max-width:760px){.cycle-bulk label{gap:11px}}
+@media(max-width:650px){.cycle-bulk strong{width:100%}.cycle-bulk {gap:4px;font-size:13px}.cycle-bulk .button{padding-inline:6px}.cycle-bulk button.primary{min-width:90px}}
+.cycle-row.cycle-detail {grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) auto}
+.cycle-detail > div:last-child:empty {display:none}
+.cycle-schedule summary {cursor:pointer;color:var(--accent)}
+.cycle-schedule dl {margin:6px 0 0}
+.cycle-schedule dl > div {display:flex;flex-wrap:wrap;gap:0 12px}
+.cycle-schedule dt {min-width:94px;color:var(--ink)}
+.cycle-schedule dd {margin:0}
+@media (max-width:760px) {
+  .cycle-row.cycle-detail {display:flex;flex-direction:column}
+}

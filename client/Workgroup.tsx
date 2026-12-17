@@ -1,3 +1,5 @@
+import { hasUnits } from "../src/analytics/responsibility";
+import { AnalyticsNav } from "./AnalyticsNavigation";
 import { Link2 as LinkSymbol } from "lucide-react";
 import { copyView, replaceFragment } from "./analyticsLinks";
 import { AnalyticsLoading, engine, initialProgress } from "./AnalyticsLoading";
@@ -33,7 +35,8 @@ const labels = {
 };
 export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSearchParams }) {
   const { snapshot, generation } = catalog;
-  const files = useMemo(() => catalog.views.filter((v) => tables.includes(v.name)), [catalog.views]);
+  const community = hasUnits(catalog.views);
+  const files = useMemo(() => catalog.views.filter((v) => tables(community).includes(v.name)), [catalog.views, community]);
   const mode = (
     Object.hasOwn(dashboards, params.get("dashboard") || "") ? params.get("dashboard") : "agenda"
   ) as Dashboard;
@@ -58,20 +61,20 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
   const [progress, report] = useState(initialProgress);
   const [inputs, discover] = useState<Array<Catalog["views"][number] | Catalog["reports"][number]>>([]);
   const query = reportSQL(mode, end, group, spec);
-  const sql = standalone(query);
+  const sql = standalone(query, community);
 
   useEffect(() => {
     const c = new AbortController();
     (async () => {
-      if (files.length !== tables.length) throw Error("Incomplete snapshot. Please reload.");
+      if (files.length !== tables(community).length) throw Error("Incomplete snapshot. Please reload.");
       const m = (await import(engine)) as typeof import("./chartEngine");
-      const sources = [...catalog.views, ...catalog.reports].filter((x) => x.parquet);
+      const sources = [...catalog.views, ...catalog.reports].filter((x) => x.parquet !== undefined);
       const db = await m.openFiles(sources, c.signal, report, (found) =>
         discover(sources.filter((x) => found.includes(x)))
       );
       report((p) => ({ ...p, phase: "Matching issues to work groups" }));
 
-      const scopes = await db.query("SELECT DISTINCT wg,spec FROM (" + baseSQL + ") feedback ORDER BY 1,2");
+      const scopes = await db.query("SELECT DISTINCT wg,spec FROM (" + baseSQL(community) + ") feedback ORDER BY 1,2");
       if (!c.signal.aborted) set({ db, scopes });
     })().catch((e) => {
       if (!c.signal.aborted) {
@@ -93,9 +96,8 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
 
   return (
     <div className="wg">
+      <AnalyticsNav catalog={catalog} active="Charts"/>
       <header>
-        <Link to="/analytics">Analytics</Link>
-        <span> / </span>
         <Link to="/t/FHIR">FHIR tracker</Link>
         <time dateTime={snapshot} title={snapshot}>
           Snapshot · {snapshot.slice(0, 10)}
@@ -110,14 +112,14 @@ export function Workgroup({ catalog, params }: { catalog: Catalog; params: URLSe
       <div className="wg-filters">
         <label>
           Work group
-          <select disabled={!ws} value={group} onChange={(e) => go(href(mode, e.target.value, ""))}>
+          <select disabled={!ws} value={group} onChange={(e) => go(href(mode, e.target.value, ""), true)}>
             <option>{allGroups}</option>
             {opts([...(group === allGroups ? [] : [group]), ...(ws?.scopes || []).map((r) => r.wg)])}
           </select>
         </label>
         <label>
           Specification
-          <select disabled={!ws} value={spec} onChange={(e) => go(href(mode, group, e.target.value))}>
+          <select disabled={!ws} value={spec} onChange={(e) => go(href(mode, group, e.target.value), true)}>
             <option value="">All specifications</option>
             {opts(
               [
@@ -198,7 +200,7 @@ function Panel({
     if (replace && location.hash.includes("dashboard=")) replaceFragment(next);
     else go("/analytics#" + next, replace);
   }
-  const turn = (n: number) => change({ page: n ? String(n + 1) : "" });
+  const turn = (n: number) => change({ page: n ? String(n + 1) : "" }, true);
   const flow = mode === "flow",
     agenda = mode === "agenda",
     unit = flow ? "events" : "issues";

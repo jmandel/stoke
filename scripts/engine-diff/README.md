@@ -24,6 +24,23 @@ On 2026-12-14 the driver passed all 22 Stoke cases. HAPI 9.0.0 matched the expec
 
 The exact number of equal-date differences may vary with database execution plans. Stoke always requires ascending logical IDs within each tie.
 
+## System-only identifiers · 15 December 2026
+
+The [driver](diff.ts) now adds eight standard searches to the original 18. The additional fixture uses the [R4-001 cases](../../docs/engine-r4-tracker.md#minimal-fixture-for-r4-001). Stoke holds practitioners A through D and grants the reader A through C. HAPI receives A through C. All eight queries request two matches per page, constrain IDs to the fixture and sort by ID. The run checks the exact IDs, totals, page sizes and order on each backend against separate expectations. Differences are printed explicitly. An unexpected change on either backend fails the run.
+
+| Predicate | Stoke | HAPI 9.0.0 |
+| --- | --- | --- |
+| `identifier=urn:members\|` | A B C | C |
+| `identifier=urn:members\|42` | C | C |
+| `identifier=42` | B C | B C |
+| `identifier:missing=false` | A B C | B C |
+| `identifier:not=urn:members\|` | None | A B |
+| `identifier=urn:other\|42` | B | B |
+| `identifier=\|42` | None | None |
+| `identifier=urn:members\|&identifier=urn:other\|42` | B | None |
+
+The four differences concern a system present without an identifier value. [R4 token search](https://hl7.org/fhir/R4/search.html#token) defines the system-only form by the system property. The result for B illustrates why independent repetitions matter. Its first identifier supplies the members system and its second supplies the other system with value 42. Neither identifier supplies the pair members and 42. This comparison exercises matching on a prefiltered HAPI database. It makes no claim about HAPI enforcing Stoke grants.
+
 ## Compare HTTP latency
 
 Run `bash scripts/engine-diff/bench.sh` in a checkout with dependencies installed. This separate benchmark uses Docker and OpenSSL. All containers share a disposable internal network without published ports. It starts the pinned HAPI R4 server, the Stoke engine under Bun 1.4.4, one PostgreSQL 16 instance per server with its data on tmpfs, and a separate Bun client. Each container has a one-CPU quota.
@@ -93,3 +110,7 @@ For the two broad Task queries both servers counted 405 and 1,983 hits. With des
 In the scoped reader plan for `minutes`, PostgreSQL used the term code index to retrieve 2,000 rows and evaluated the narrative predicate for every candidate, rejecting 1,997. The expression GIN index was unused. Storing the simple dictionary vector at write time brought the same three-hit plan from 12.79 to 1.59 ms. The broad `review` plan went from 25.20 to 10.46 ms. Reader policies stayed in force. The predicate still scans candidates, and the stored vectors cost space. Reinitialize the disposable database when switching schema versions.
 
 The [repeated HTTP run](text.vectors.jsonl) preserved every Stoke result ID and count. The median of the twelve warm medians dropped from 21.04 to 7.01 ms. HAPI measured 10.59 ms on this pass. For the 1,983-hit search HAPI had a lower median (14.37 vs 17.46 ms) and a different first page. Both large HAPI first pages changed across restarts. The small searches returned identical sets to the first run on both engines.
+
+## Timed comparison with live access decisions
+
+Run `bash scripts/engine-diff/bench.sh parity --threads` for the separate two-engine comparison of reverse chaining and includes. It checks ordered matches, totals and related comments against an independent fixture for each reader. The adapter constrains HAPI's primary matches. Comments in this test share their parent's visibility. See [the fixture, limitations and results](../../docs/engine-hapi-parity.md#r38--finding-and-including-comments).

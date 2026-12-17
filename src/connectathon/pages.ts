@@ -180,7 +180,7 @@ function keyDateItem(d: KeyDate) {
   return [`- ${head}`, ...more.map((m) => `  - ${m.replace(/\n+/g, " ")}`)].join("\n");
 }
 
-/** The event page's track list: an ordinary live list of the pages made from the track template. */
+/** Exact text of the old generated list, used only to retire that block on replay. */
 export const TRACK_LIST = "```pages\nfrom template \"Track page\"\nshow title, Leads, Kickoff, count(responses where page = row) as Sign-ups\n```";
 
 export function eventSections(e: EventPage): Section[] {
@@ -199,7 +199,6 @@ export function eventSections(e: EventPage): Section[] {
     { title: "Links", code: "links", markdown: e.url ? bullets([link("Confluence page", e.url)]) : "" },
     ...props([["Short name", e.shortName], ["Connectathon number", e.number != null ? String(e.number) : undefined], ["Status", e.status]]),
     { title: "Key dates", code: "key-dates", markdown: keyDates.map(keyDateItem).join("\n") },
-    { title: "Tracks", markdown: TRACK_LIST },
     ...rest,
   ];
 }

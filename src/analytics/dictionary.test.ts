@@ -2,11 +2,10 @@ import { expect, test } from "bun:test";
 import { views } from "./catalog";
 import { revisionView } from "./revisions";
 import { countsView } from "./counts";
-import { auditView } from "./history";
 import { connections, sampleSql, sections } from "./dictionary";
 import { selectOnly } from "./query";
 
-const all = [...views, revisionView, countsView, auditView];
+const all = [...views, revisionView, countsView];
 test("Every view has one category, a read-only example and valid join keys", () => {
   const groups = sections(all);
   expect(

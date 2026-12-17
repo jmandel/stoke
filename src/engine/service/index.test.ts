@@ -6,10 +6,10 @@ import { createHmac, randomBytes } from "node:crypto";
 import { tokenToBasic } from "../../agent/model";
 import { policyResource, authorityScope } from "../access";
 import { decisionFixtures } from "../decisions";
-import { initialize, seed } from "../store";
+import { initialize, scopedRead, seed } from "../store";
 import { transaction } from "../commit";
 import { installEvents, registerConsumer } from "../events";
-import { ScopedService } from "./index";
+import { publicPractitioner, ScopedService, viewer } from "./index";
 
 const url = process.env.ENGINE_TEST_DB;
 test.skipIf(!url)(
@@ -109,6 +109,35 @@ test.skipIf(!url)(
       });
       const headers = { authorization: "Bearer jft_chair." + secret };
       const get = async (path: string) => fetch(base + "/" + path, { headers });
+      for (const response of [
+        await fetch(base + "?_type=Task,Basic", { headers }),
+        await fetch(base + "/_search", {
+          method: "POST", headers: { ...headers, "content-type": "application/x-www-form-urlencoded" },
+          body: "_type=Task,Basic",
+        }),
+      ]) {
+        expect(response.status).toBe(200);
+        const page = await response.json();
+        const keys = page.entry.map((e: any) => e.resource.resourceType + "/" + e.resource.id);
+        expect(keys).toContain("Task/feedback");
+        for (const key of ["Task/sibling", "Basic/chair", "Basic/tracker-policy", "Basic/tracker-fhir"])
+          expect(keys).not.toContain(key);
+      }
+      const compartment = await get("Practitioner/drew/Group");
+      expect(compartment.status).toBe(200);
+      expect(JSON.stringify(await compartment.json())).not.toContain("eligible");
+      const batch = () => fetch(base, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/fhir+json" },
+        body: JSON.stringify({
+          resourceType: "Bundle", type: "batch",
+          entry: ["Task/feedback", "Task/sibling", "Basic/chair", "Task?_summary=count"]
+            .map(url => ({ request: { method: "GET", url } })),
+        }),
+      });
+      const reply: any = await (await batch()).json();
+      expect(reply.entry.map((e: any) => Number.parseInt(e.response.status))).toEqual([200, 404, 404, 200]);
+      expect(reply.entry[3].resource.total).toBe(2);
       const cs: any = await (await get("metadata")).json();
       validateResource(cs);
       for (const action of cs.rest[0].resource.find(
@@ -300,6 +329,7 @@ test.skipIf(!url)(
       );
       expect((await get("Task/feedback")).status).toBe(401);
       expect((await send()).status).toBe(401);
+      expect((await batch()).status).toBe(401);
       expect(
         await db`select * from outbox where key='Task/feedback'`
       ).toHaveLength(1);
@@ -309,4 +339,56 @@ test.skipIf(!url)(
     }
   },
   15000
+);
+
+test.skipIf(!url)(
+  "picked identities use the same snapshot as grants and data, historical attribution still requires a public account",
+  async () => {
+    const dsn = new URL(url!);
+    const admin = new SQL(dsn.href);
+    const name = "identity_" + crypto.randomUUID().replaceAll("-", "");
+    dsn.pathname = "/" + name;
+    const db = new SQL(dsn.href);
+    const key = "Practitioner/picker";
+    const person = { resourceType: "Practitioner", id: "picker" };
+    const check = (id = key) => scopedRead(db, tx => viewer(tx, id), async (_, grant) => grant);
+    const write = (active?: boolean) => transaction(db, { actor: "fixture", scope: "public" }, {
+      resourceType: "Bundle", type: "transaction",
+      entry: [active === undefined
+        ? { request: { method: "DELETE", url: key } }
+        : { request: { method: "PUT", url: key }, resource: { ...person, active } }],
+    });
+    await admin.unsafe("create database " + name);
+    try {
+      await initialize(db);
+      await seed(db, [
+        { scope: "public", resource: person },
+        { scope: "restricted", resource: { ...person, id: "hidden" } },
+      ]);
+      expect(await publicPractitioner(db, "Practitioner/hidden", true)).toBeUndefined();
+      expect(await publicPractitioner(db, "Practitioner/missing", true)).toBeUndefined();
+      for (const id of ["Practitioner/hidden","Practitioner/missing","Basic/picker","Practitioner/picker/_history/1"])
+        await expect(check(id)).rejects.toMatchObject({status:401});
+      const initial = await check();
+      expect(initial.actor).toBe(key);
+      // A concurrent deactivation commits between two reads in one snapshot.
+      await db.begin("isolation level repeatable read read only", async (tx) => {
+        const before = await viewer(tx, key);
+        await write(false);
+        expect(await viewer(tx, key)).toEqual(before);
+      });
+      await expect(check()).rejects.toMatchObject({ status: 401 });
+      expect(await publicPractitioner(db, key)).toBeUndefined();
+      expect(Number(await publicPractitioner(db, key, true))).toBe(2);
+      await write(true);
+      expect((await check()).epoch).not.toBe(initial.epoch);
+      await write();
+      expect(await publicPractitioner(db, key, true)).toBeUndefined();
+      await expect(check()).rejects.toMatchObject({ status: 401 });
+    } finally {
+      await db.close();
+      await admin.unsafe("drop database " + name);
+      await admin.close();
+    }
+  }, 15000
 );

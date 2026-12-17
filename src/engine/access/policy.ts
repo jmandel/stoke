@@ -1,10 +1,13 @@
+import { isIdentityScope } from "../../community/account";
 import { NS } from "../../model";
 import { rosterSpace, termsOf } from "../../wiki/membership";
 
 export const authorityScope = "authority";
 export const membershipGroup = "Group/verified-hl7-members";
 const policySystem = NS + "/CodeSystem/engine-policy";
-const url = (name: string) => NS + "/StructureDefinition/read-policy-" + name;
+export const adminRoster = "Group/stoke-space-admins";
+export const policyExtension = (name: string) => NS + "/StructureDefinition/read-policy-" + name;
+const url = policyExtension;
 export const person = /^Practitioner\/[A-Za-z0-9.-]{1,64}$/;
 const group = /^Group\/[A-Za-z0-9.-]{1,64}$/;
 const unit = /^[A-Za-z0-9.-]{1,64}$/;
@@ -65,6 +68,7 @@ export function policyOf(fact: Fact) {
     !scope ||
     scope === "public" ||
     scope === authorityScope ||
+    isIdentityScope(scope) ||
     !/^(Group|Basic)\/[A-Za-z0-9.-]{1,64}$/.test(root)
   )
     return;
@@ -91,6 +95,25 @@ function activePeriod(period: any, now: string) {
   );
 }
 
+export function directMember(g: any, who: string, now: string): boolean {
+  if (
+    g?.active !== true ||
+    g.actual !== true ||
+    g.type !== "practitioner" ||
+    g.modifierExtension ||
+    !Array.isArray(g.member)
+  )
+    return false;
+  return g.member.some(
+    (m: any) =>
+      m?.entity?.reference === who &&
+      !m.inactive &&
+      !m._inactive &&
+      !m.modifierExtension &&
+      activePeriod(m.period, now)
+  );
+}
+
 export function evidence(
   fact: Fact,
   groups: Map<string, Fact>,
@@ -108,25 +131,7 @@ export function evidence(
 
   function member(key: string) {
     const record = groups.get(key);
-    const g = record?.body;
-    if (
-      g?.active !== true ||
-      g.actual !== true ||
-      g.type !== "practitioner" ||
-      g.modifierExtension
-    )
-      return;
-    if (
-      g.member?.some(
-        (m: any) =>
-          !m.inactive &&
-          !m._inactive &&
-          !m.modifierExtension &&
-          m.entity.reference === who &&
-          activePeriod(m.period, now)
-      )
-    )
-      return record;
+    if (directMember(record?.body, who, now)) return record;
   }
   function cochair(scope: string) {
     if (scope !== "*" && !unit.test(scope)) return;

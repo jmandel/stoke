@@ -32,6 +32,36 @@ function op(
     ...(resource ? { resource: [resource] } : {}),
   };
 }
+// Only the native service implements these. Keep them out of the HAPI proxy's list.
+const out = (name: string, type: string, min = 1) => ({ name, use: "out", min, max: "1", type });
+export const collectionOperations = [
+  {
+    ...op("Composition", "instance", "start-connectathon", "Start a Connectathon",
+      "POST to a published parent page as a signed-in editor. Creates a public event, a track template and an open session schedule together. The number must be unique in the space. Use an IANA time zone. Returns the event page."),
+    parameter: [
+      {name:"number", use:"in", min:1, max:"1", type:"integer"},
+      {name:"title", use:"in", min:1, max:"1", type:"string"},
+      {name:"zone", use:"in", min:1, max:"1", type:"string"},
+      out("return","Composition"),
+    ],
+  },
+  {
+    ...op("Basic", "instance", "allowed-actions", "Form collection actions",
+      "GET the caller's management, submission and amendment permissions and the effective status (scheduled, open, closed or archived). For anonymous readers, submitAfterSignIn indicates whether signing in can enable submissions. Formal amendments require authorship. Shared documents require edit rights on the original page.", false),
+    parameter: [out("manage", "boolean"), out("status", "code"), out("reason", "string", 0), out("submit", "boolean"), out("submitAfterSignIn", "boolean"), out("amend", "boolean")],
+  },
+  {
+    ...op("Basic", "instance", "where-used", "Pages using a form collection",
+      "GET a searchset Bundle of readable published wiki pages displaying this collection or one of its visible responses.", false),
+    parameter: [out("return", "Bundle")],
+  },
+  {
+    ...op("Composition", "instance", "collection-actions", "Page collection actions",
+      "GET whether the caller can create a collection, edit shared documents here and whether the page is public.", false),
+    parameter: [out("manage", "boolean"), out("editDocument", "boolean"), out("public", "boolean")],
+  },
+];
+
 export const operations = [
   op(
     "Task",

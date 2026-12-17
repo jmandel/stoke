@@ -1,6 +1,7 @@
+import {AnalyticsNav} from "./AnalyticsNavigation";
 import {Link2 as LinkSymbol} from "lucide-react";
 import React, { useEffect, useState } from "react";
-import { Link, go } from "./workspace";
+import { Link } from "./workspace";
 import type { Catalog } from "./Analytics";
 import { AnalyticsLoading, engine, initialProgress } from "./AnalyticsLoading";
 import { AgentButton } from "./Agent";
@@ -123,13 +124,12 @@ function Review({
     key = keys.find((k) => k === params.get("problem")) || "lossy",
     sort = params.get("order") || "links",
     q = params.get("q") || "";
-  function update(change: Record<string, string>, replace = false) {
+  function update(change: Record<string, string>) {
     const next = new URLSearchParams(params);
     next.delete("page");
     for (const [k, value] of Object.entries(change))
       value ? next.set(k, value) : next.delete(k);
-    if (replace) replaceFragment(next);
-    else go("/analytics#" + next);
+    replaceFragment(next);
   }
   const { scope, counts, selection, groups } = React.useMemo(() => {
     const scope = rows.filter((r) => !group || r.space === group);
@@ -163,8 +163,8 @@ function Review({
   };
   return (
     <div className="wg quality">
+      <AnalyticsNav catalog={catalog} active="Charts"/>
       <header>
-        <Link to="/analytics">Analytics</Link> /{" "}
         <Link to="/analytics/definitions?view=page_imports">
           Import definition
         </Link>
@@ -263,7 +263,7 @@ function Review({
           aria-label="Filter pages"
           placeholder="Page title or ID…"
           value={q}
-          onChange={(e) => update({ q: e.target.value }, true)}
+          onChange={(e) => update({ q: e.target.value })}
         />
       </div>
       <div className="wg-list">

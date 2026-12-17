@@ -1,3 +1,5 @@
+import { replaceFilters } from "../useListFilters";
+import { listOffset } from "../wiki/readerFilters";
 import {pageUrl} from "../../src/wiki/urls";
 import { useEffect, useMemo, useState } from "react";
 import { mentionedKeys } from "../wiki/prose";
@@ -27,8 +29,10 @@ function CurrentIssue({issue:i, page}:{issue:Issue;page?:Page}) {
 }
 
 function Mentions({keys,version}:{keys:string[];version?:string}) {
-  const [offset,setOffset]=useState(0);
   const size=20;
+  const href = useWorkspace((s) => s.href);
+  const offset = listOffset(new URL(href, location.origin).searchParams.get("mentionsPage"), size, keys.length);
+  const setOffset = (value: number) => replaceFilters({ mentionsPage: value ? String(value / size + 1) : "" });
   const batch=keys.slice(offset,offset+size);
   const path=batch.length ? "Task?"+new URLSearchParams({
     identifier:batch.map(k=>SYS_ISSUE_KEY+"|"+k).join(","),_count:String(size),

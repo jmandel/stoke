@@ -1,3 +1,4 @@
+import { ChartSelection } from "./ChartSelection";
 import { copyView, useFragment, chartArgs, setChart, replaceFragment } from "./analyticsLinks";
 import { AnalyticsLoading, engine, initialProgress } from "./AnalyticsLoading";
 import { AgentButton } from "./Agent";
@@ -5,7 +6,7 @@ import type { DataSource } from "../src/agent/analytics";
 import { analyticsTarget } from "../src/agent/analytics";
 import { presets } from "../src/analytics/presets";
 import React, { useEffect, useState } from "react";
-import { Link } from "./workspace";
+import { Link, useWorkspace } from "./workspace";
 import { Encoding, starter } from "./Encoding";
 type Engine = typeof import("./chartEngine");
 export type Session = Awaited<ReturnType<Engine["openFiles"]>>;
@@ -16,6 +17,7 @@ export function ChartBuilder({
   examples,
   start,
   onSQL,
+  resume,
   manual,
   table,
 }: {
@@ -24,6 +26,7 @@ export function ChartBuilder({
   examples: ReturnType<typeof presets>;
   start: number;
   onSQL: (s: string) => void;
+  resume?: QueryDraft;
   manual: boolean;
   table: (r: any[], sql: string) => React.ReactNode;
 }) {
@@ -53,7 +56,7 @@ export function ChartBuilder({
           inputs={inputs}
           custom={examples}
           dataset={dataset}
-          studio={{ start, onSQL, manual, table, progress }}
+          studio={{ start, onSQL, resume, manual, table, progress }}
         />
       ) : error ? (
         <p role="alert">{error}</p>
@@ -76,6 +79,65 @@ function save(name: string, data: unknown) {
   download(name, url);
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
+// Back to an edited query should restore the editor without executing it.
+// Keep only a random key in history. Text stays in this tab's memory.
+type Draft = { sql: string; code: string; user: string };
+const drafts = new Map<string, Draft>();
+
+// Only the explicit anonymous Save SQL flow crosses a reload. Keep one
+// short-lived draft in this tab, scoped to its route and chosen identity.
+type QueryDraft = { sql: string; title: string; code?: string };
+const pendingQuery = "stoke.pendingQuery";
+export function keepAnonymousQuery(demoId: string | null, sql: string, title: string) {
+  if (useWorkspace.getState().me) return false;
+  const prior = drafts.get(history.state?.studioEntry);
+  const code = prior?.user === "" ? prior.code : undefined;
+  try {
+    sessionStorage.setItem(
+      pendingQuery,
+      JSON.stringify({
+        demoId,
+        sql,
+        title,
+        code,
+        url: location.href,
+        expires: Date.now() + 10 * 60_000,
+      })
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+export function usePendingQuery() {
+  const [draft] = useState<QueryDraft | undefined>(() => {
+    try {
+      const { me, signedIn } = useWorkspace.getState();
+      const value = JSON.parse(sessionStorage.getItem(pendingQuery) || "null");
+      if (
+        value?.url === location.href &&
+        value.expires > Date.now() &&
+        me &&
+        (signedIn ? value.demoId === null : value.demoId === me) &&
+        typeof value.sql === "string" &&
+        typeof value.title === "string" &&
+        (value.code === undefined || typeof value.code === "string")
+      )
+        return value;
+    } catch {
+      /* Storage may be disabled. */
+    }
+  });
+  React.useLayoutEffect(() => {
+    try {
+      sessionStorage.removeItem(pendingQuery);
+    } catch {
+      /* Storage disabled. */
+    }
+  }, []);
+  return draft;
+}
+
 export function Builder({
   db,
   dataset,
@@ -88,6 +150,7 @@ export function Builder({
   studio?: {
     start: number;
     onSQL: (s: string) => void;
+    resume?: QueryDraft;
     manual: boolean;
     table: (r: any[], sql: string) => React.ReactNode;
     progress: typeof initialProgress;
@@ -99,29 +162,49 @@ export function Builder({
   const examples = custom;
   const fragment = useFragment();
   const args = chartArgs();
-  const requested = args.has("chart") ? Number(args.get("chart")) - 1 : (studio?.start ?? 0);
+  const requested = args.has("chart") ? Number(args.get("chart")) - 1 : studio?.start ?? 0;
   const index =
-    Number.isInteger(requested) && requested >= 0 && requested < examples.length
-      ? requested
-      : (studio?.start ?? 0);
+    Number.isInteger(requested) && requested >= 0 && requested < examples.length ? requested : studio?.start ?? 0;
   const example = examples[index];
-  const [sql, setSQL] = useState(example.sql);
+  const user = useWorkspace((s) => s.me);
+  const [recovered] = useState(() => {
+    if (studio?.resume) return studio.resume;
+    const prior = studio && drafts.get(history.state?.studioEntry);
+    return prior?.user === user ? prior : undefined;
+  });
+  const [sql, setSQL] = useState(recovered?.sql ?? example.sql);
   function editSQL(s: string) {
     setSQL(s);
     studio?.onSQL(s);
   }
-  const [code, edit] = useState(pretty(example.spec));
+  const [code, edit] = useState(recovered?.code ?? pretty(example.spec));
+  React.useLayoutEffect(() => {
+    if (!studio) return;
+    let key = history.state?.studioEntry;
+    if (sql === example.sql && code === pretty(example.spec)) {
+      if (key) drafts.delete(key);
+      return;
+    }
+    if (!key) {
+      key = crypto.randomUUID();
+      history.replaceState({ ...history.state, studioEntry: key }, "");
+    }
+    drafts.set(key, { sql, code, user });
+    if (drafts.size > 30) drafts.delete(drafts.keys().next().value!);
+  }, [sql, code, user]);
   const first = React.useRef(true);
   const tab =
     (studio?.manual && !args.has("tab")) || args.get("tab") === "sql"
       ? "SQL"
+      : studio && args.get("tab") === "rows"
+      ? "Rows"
       : args.get("tab") === "vega"
-        ? "Vega-Lite"
-        : "Chart";
+      ? "Vega-Lite"
+      : "Chart";
   function select(t: string) {
     const a = chartArgs();
     if (t === "Chart") a.set("tab", "chart");
-    else a.set("tab", t === "SQL" ? "sql" : "vega");
+    else a.set("tab", t === "SQL" ? "sql" : t === "Rows" ? "rows" : "vega");
     replaceFragment(a);
   }
   const renderID = React.useRef(0);
@@ -252,6 +335,13 @@ export function Builder({
     }
   }
   useEffect(() => {
+    if (first.current && recovered) {
+      first.current = false;
+      studio?.onSQL(recovered.sql);
+      if (tab !== "Vega-Lite" && tab !== "SQL") select(recovered.sql === example.sql ? "Vega-Lite" : "SQL");
+      busy(false);
+      return;
+    }
     editSQL(example.sql);
     edit(pretty(example.spec));
     if (first.current && studio?.manual) {
@@ -275,7 +365,12 @@ export function Builder({
   }, [selection]);
   const dirty = output && (sql !== output.sql || code !== output.code);
   function choose(i: number) {
-    setChart(i + 1);
+    if (!studio) setChart(i + 1);
+    else {
+      const args = chartArgs();
+      for (const key of [...args.keys()]) if (key.startsWith("p.")) args.delete(key);
+      replaceFragment(args);
+    }
     if (i === index) {
       editSQL(example.sql);
       edit(pretty(example.spec));
@@ -311,28 +406,63 @@ export function Builder({
   });
   const original = output?.sql === example.sql && output.code === pretty(example.spec);
   const tableOnly = output ? !output.spec : pretty(example.spec) === "{}";
+  const tabs = studio && !tableOnly ? ["Chart", "Rows", "SQL", "Vega-Lite"] : ["Chart", "SQL", "Vega-Lite"];
+  const editing = tab === "SQL" || tab === "Vega-Lite";
+  const sourcesOnly = inputs?.every(f => !("sql" in f));
+  const snapshotsOnly = inputs?.every(f => "sql" in f);
+  const inputLabel = sourcesOnly ? "Source table" : snapshotsOnly ? "Precomputed table" : "Input";
+
   return (
     <>
       <div className="ac-toolbar">
         <div className="ac-tabs">
-          {["Chart", "SQL", "Vega-Lite"].map((t) => (
-            <button key={t} aria-pressed={tab === t} onClick={() => select(t)}>
-              {t === "Chart" && tableOnly ? "Table" : t}
+          {tabs.map((t) => (
+            <button
+              key={t}
+              aria-pressed={(tableOnly && tab === "Rows" ? "Chart" : tab) === t}
+              onClick={() => select(t)}
+            >
+              {t === "Chart" && tableOnly ? "Rows" : t}
             </button>
           ))}
         </div>
-        {(tab !== "Chart" || !output || dirty) && (
+        {(editing || !output || dirty) && (
           <button
             className="button primary small"
             disabled={pending || !sql.trim()}
             onClick={() => run(sql, code)}
           >
-            Apply
+            {tableOnly && studio && tab !== "Vega-Lite" ? "Run query" : "Apply"}
           </button>
         )}
       </div>
+      {studio &&
+        inputs &&
+        inputs.length > 0 &&
+        (!tableOnly || tab === "SQL" || inputs.some((f) => f.name !== name)) && (
+          <nav className="ac-inputs" aria-label="Query inputs">
+            {inputLabel}{inputs.length > 1 ? "s" : ""}
+            {inputs.map((f) => {
+              const derived = "sql" in f;
+              return (
+                <Link
+                  key={f.name}
+                  to={
+                    derived
+                      ? "/analytics?report=" + encodeURIComponent(f.name) + "&snapshot=1"
+                      : "/analytics?view=" + encodeURIComponent(f.name)
+                  }
+                >
+                  {f.name}
+                  {derived && !snapshotsOnly ? " · precomputed" : ""}
+                </Link>
+              );
+            })}
+          </nav>
+        )}
       {tab === "SQL" && inputs && inputs.length > 0 && (
         <div className="ac-sources">
+          Download
           {inputs.map((f) => (
             <a key={f.name} href={f.parquet} download>
               {f.name}.parquet
@@ -340,13 +470,13 @@ export function Builder({
           ))}
         </div>
       )}
-      {tab !== "Chart" && (
+      {editing && (
         <div className="ac-edit">
           <small>
             {tab === "SQL"
               ? inputs
                 ? studio
-                  ? "Join snapshot tables by name. Apply runs the SQL in this browser."
+                  ? "Join snapshot tables by name. Queries run in this browser."
                   : "Inputs · " + inputs.map((x) => x.name).join(", ")
                 : "Table " + name + " · " + db.fields.join(", ")
               : "Bind query rows with data.name = stoke. Local values and transformations are supported."}
@@ -410,26 +540,38 @@ export function Builder({
         {pending
           ? "Rendering…"
           : !output
-            ? "Review SQL and Vega-Lite, then Apply to run locally."
-            : dirty
-              ? "Unapplied changes · Review SQL and specification before applying"
-              : tableOnly
-                ? tab === "Vega-Lite"
-                  ? "Bind your specification to data.name = stoke, or draft a chart and adjust its fields."
-                  : ""
-                : original
-                  ? example.help
-                  : output?.rows.length + " input rows"}
+          ? tableOnly
+            ? "Review the SQL before running it in your browser."
+            : "Review SQL and Vega-Lite, then Apply to run locally."
+          : dirty
+          ? tableOnly
+            ? "Query changed. Run it to update the results."
+            : "Unapplied changes · Review SQL and specification before applying"
+          : tableOnly
+          ? tab === "Vega-Lite"
+            ? "Bind your specification to data.name = stoke, or draft a chart and adjust its fields."
+            : ""
+          : tab === "Rows"
+          ? "All rows from this query, before any chart selections or visual filters."
+          : original && tab === "Chart"
+          ? example.help
+          : output?.rows.length + " input rows"}
       </div>
+      {original && !dirty && output && tab === "Chart" && example.spec.usermeta?.stoke?.story && (
+        <ChartSelection story={example.spec.usermeta.stoke.story} rows={output.rows} />
+      )}
       <iframe
         ref={frame}
         sandbox="allow-scripts"
         title="Interactive Vega-Lite chart"
         src="/analytics/engine-v1/plot.html?params=2"
-        style={{ height: output?.spec ? height : 0 }}
+        style={{ height: output?.spec && tab !== "Rows" ? height : 0 }}
       />
-      <div className="ac-heading">
-        {output && <span>{output.rows.length.toLocaleString()} query rows</span>}
+      {original && !dirty && output && tab === "Chart" && example.spec.usermeta?.stoke?.story === "queue" && (
+        <ChartSelection story="queue" rows={output.rows} links />
+      )}
+      <div className="ac-heading" hidden={tab === "Rows" && !tableOnly}>
+        {output?.spec && <span>{output.rows.length.toLocaleString()} query rows</span>}
         <div className="ac-buttons">
           {!studio && !inputs && original && !dirty && (
             <button className="button small" onClick={copyView}>
@@ -437,7 +579,7 @@ export function Builder({
             </button>
           )}
           <AgentButton
-            label="Chart agent"
+            label={tableOnly ? "Query agent" : "Chart agent"}
             target={analyticsTarget({
               inputs,
               source: dataset,
@@ -481,9 +623,11 @@ export function Builder({
               Save recipe
             </button>
           )}
-          <button className="button small" disabled={pending} onClick={() => file.current?.click()}>
-            Load spec
-          </button>
+          {(!tableOnly || tab === "Vega-Lite") && (
+            <button className="button small" disabled={pending} onClick={() => file.current?.click()}>
+              Load spec
+            </button>
+          )}
           {output?.spec && (
             <>
               <button

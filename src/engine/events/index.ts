@@ -40,7 +40,8 @@ export async function registerConsumer(db: SQL, consumer: Consumer, replayRetain
     }
     if (replayRetained)
       await tx`insert into event_delivery(consumer,key,version)
-      select ${id},key,version from outbox where ${kinds}::text::jsonb ? split_part(key,'/',1)`;
+      select ${id},key,version from outbox join resource using(key)
+      where scope not in ('identity-contacts','identity-cases','identity-directory') and ${kinds}::text::jsonb ? split_part(key,'/',1)`;
   });
 }
 export async function unregisterConsumer(db: SQL, id: string) {

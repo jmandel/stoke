@@ -73,6 +73,28 @@ describe("synthesised history (no changelog)", () => {
 });
 
 describe("changelog history", () => {
+  test("only a verified field edit can waive the same-state edit diagnostic", () => {
+    const status = "Resolved - change required";
+    const { f, plan } = run({ ...base, key: "FHIR-90012", status, resolution: "Persuasive",
+      updated_at: "2025-02-01T10:00:00.000Z", change_impact: "Non-substantive",
+      changelog: { histories: [
+        { id: "1", author: lloyd, created: "2025-01-31T10:00:00.000Z", items: [
+          { field: "status", fromString: "Submitted", toString: status },
+          { field: "resolution", fromString: null, toString: "Persuasive" }] },
+        { id: "2", author: grahame, created: "2025-02-01T10:00:00.000Z", items: [
+          { field: "Change Impact", fromString: null, toString: "Non-substantive" }] },
+      ] },
+    });
+    expect(plan.problems).toEqual(["edited outside a step in " + status]);
+    const accepted = planIssue(pl, f, {
+      acceptFieldEdit: (entry, state) => state === "resolved-change-required" && entry.sourceId === "2",
+    });
+    expect(accepted.problems).toEqual([]);
+    expect(accepted.steps).toEqual(plan.steps);
+    f.history![1]!.resolution = "retracted";
+    f.end.resolution = "retracted";
+    expect(planIssue(pl, f, { acceptFieldEdit: () => true }).problems.length).toBeGreaterThan(0);
+  });
   test("FHIR-29877 preserves the reopen when the next resolution edit starts empty", () => {
     const states = ["Submitted","Triaged","Duplicate","Resolved - change required","Triaged","Triaged","Resolved - change required","Applied","Published"];
     const histories = states.slice(1).map((toString,k)=>({

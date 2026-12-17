@@ -4,7 +4,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.pc-screen {
+.pc-screen:not(.page-frame) {
   max-width: 1250px;
   margin: 0 auto;
   padding: clamp(18px, 3.5vw, 48px);
@@ -162,8 +162,12 @@
   padding-left: 13px;
 }
 .pc-responses a {
-  padding: 3px 0;
+  padding: 6px 0;
   font-size: 13px;
+}
+.pc-recipient {
+  display: block;
+  margin-top: 2px;
 }
 .pc-all {
   font-size: 13px;

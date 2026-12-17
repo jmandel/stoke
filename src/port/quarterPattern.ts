@@ -1,3 +1,4 @@
+import { excludedSpace } from "./contentPolicy";
 import { isTag } from "domhandler";
 import { DomUtils, parseDocument } from "htmlparser2";
 import { NS } from "../model";
@@ -17,7 +18,7 @@ export function archivedQuarters(p: {
     !source?.includes("confiform-field-definition") ||
     !/^\d+$/.test(p.id) ||
     !p.space?.key ||
-    p.space.key === "HL7BM"
+    excludedSpace(p.space.key)
   )
     return;
   const doc = parseDocument(source, { xmlMode: true });

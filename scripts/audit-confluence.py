@@ -20,12 +20,14 @@ def connect(filename):
     return db
 
 
+config = json.loads((Path(__file__).resolve().parents[1] / "deploy/ingestion.json").read_text())
+excluded = config["content"]["confluence"]["excludedSpaces"]
 db = connect("community.db")
 raw = connect("community.db")
 pages = dict(
     db.execute("""select p.id, p.space_key from pages p join spaces s using(space_key)
- where p.is_deleted=0 and p.space_key!='HL7BM' and s.excluded_reason is null
- and not exists (select 1 from excluded_pages x where x.id=p.id)""")
+ where p.is_deleted=0 and p.space_key collate nocase not in (select value from json_each(?)) and s.excluded_reason is null
+ and not exists (select 1 from excluded_pages x where x.id=p.id)""", (json.dumps(excluded),))
 )
 groups = defaultdict(set)
 counts = Counter()
@@ -183,7 +185,7 @@ for page, version in db.execute("select page_id,version_number from attachments"
         if (version or 0) > 1:
             mark(page, "attachments/revised")
 for page, parent, title, body in db.execute(
-    "select id,parent_id,title,body_storage from pages where is_deleted=0 and space_key!='HL7BM'"
+    "select id,parent_id,title,body_storage from pages where is_deleted=0"
 ):
     if page not in pages:
         continue

@@ -5,8 +5,11 @@ umask 077
 cd "$(dirname "$0")/.."
 export TMPDIR="${STOKE_SCRATCH:-$HOME/hobby/.agent-scratch/stoke-build}"
 mkdir -p "$TMPDIR"
-data="${STOKE_EXPORTS:-$HOME/hobby/fhir-community-search/exports}"
-event="${STOKE_TRACK_DATA:-$HOME/hobby/jirafhir/data/connectathon}"
+mapfile -t paths < <(bun --no-env-file -e 'import config from "./deploy/ingestion.json";import {resolve} from "node:path";
+const data=resolve(process.env.STOKE_EXPORTS || config.exports.root);
+for(const path of [data,resolve(config.overlays.root,"connectathon"),resolve(data,config.exports.community),resolve(data,config.exports.calls)]) console.log(path)')
+data="${paths[0]}"
+event="${STOKE_TRACK_DATA:-${paths[1]}}"
 project=stoke-workspace
 export STOKE_LOCAL_PORT=8196
 proxy=8798
@@ -48,11 +51,11 @@ verify() {
   local -x STOKE_VERIFICATION_DIR="${1:-}"
   bun scripts/check-workspace.ts
   bun scripts/import-jira-events.ts --check
-  bun scripts/link-pss.ts "$data/community.db" --dry-run
+  bun scripts/link-pss.ts "${paths[2]}" --dry-run
 }
 archive="${STOKE_ARCHIVE:-$data/../.archive}"
 collector="$data/../archive/collect.cjs"
-export STOKE_ARCHIVE="$archive" STOKE_EXPORTS="$data" COMMUNITY_DB="$data/community.db"
+export STOKE_ARCHIVE="$archive" STOKE_EXPORTS="$data" COMMUNITY_DB="${paths[2]}"
 case "${1:-}" in
   archive)
     mkdir -p "$archive"
@@ -86,10 +89,6 @@ case "${1:-}" in
   stop) compose stop ;;
   check) verify ;;
   feedback-options) bun scripts/import-feedback-options.ts "${@:2}" ;;
-  seed-activity)
-    export ANALYTICS_DB_CONTAINER="$project-db-1"
-    flock -n "$TMPDIR/snapshot.lock" bun scripts/seed-activity.ts
-    ;;
   analytics)
     export STOKE_ANALYTICS_DIR="$TMPDIR/analytics/local" ANALYTICS_DB_CONTAINER="$project-db-1"
     flock -n "$TMPDIR/snapshot.lock" bun scripts/analytics.ts
@@ -116,7 +115,7 @@ case "${1:-}" in
     exec bun server.ts ;;
   seed|refresh|reseed)
     exporter="$data/../confluence/export-port.ts"
-    for file in "$data/community.db" "$exporter" "$event"/{tracks,event,templates}.json; do
+    for file in "$COMMUNITY_DB" "$exporter" "$event"/{tracks,event,templates}.json; do
       [[ -r "$file" && -s "$file" ]] || { echo "Missing source file $file" >&2; exit 1; }
     done
     exec 8>"$TMPDIR/seed.lock"
@@ -135,7 +134,7 @@ case "${1:-}" in
     }
     trap finish_seed EXIT
     # A seed needs a fixed read snapshot while the collectors keep writing.
-    bun scripts/seed-snapshot.ts "${STOKE_SEED_SOURCE:-$data/community.db}" "$out/community.db"
+    bun scripts/seed-snapshot.ts "${STOKE_SEED_SOURCE:-$COMMUNITY_DB}" "$out/community.db"
     data="$out"
     export STOKE_EXPORTS="$data"
     filters="$out/filters.json"
@@ -168,12 +167,13 @@ case "${1:-}" in
     bun scripts/conformance.ts "$hapi" --workflows-only
     bun scripts/import-connectathon.ts "$hapi" --data "$event" --layout-dir="$out/port/pages"
     STOKE_HISTORY_DB="" bun scripts/port-confluence.ts "$hapi" "${marker_args[@]}" --export "$out/port" --jira-filters "$filters" --report "$out/pages.json"
-    bun scripts/mirror-jira.ts "$hapi" --db "$data/community.db" --projects FHIR,HTA,UP,PSS,CDA,BALDEF,BALLOT --mode bulk
+    projects=$(bun -e 'import config from "./deploy/ingestion.json"; console.log(config.content.jira.projects.join(","))')
+    bun scripts/mirror-jira.ts "$hapi" --db "$data/community.db" --projects "$projects" --mode bulk
     bun scripts/link-pss.ts "$data/community.db"
     bun scripts/import-jira-events.ts --apply
     bun scripts/demo-workflows.ts
     bun scripts/demo-admin.ts
-    calls="${STOKE_PUBLIC_CALL_IDS:-$(dirname "$COMMUNITY_DB")/calls-public.json}"
+    calls="${STOKE_PUBLIC_CALL_IDS:-${paths[3]}}"
     if [[ -f "$calls" ]]; then
       bun scripts/import-calls.ts "$hapi" --db "$COMMUNITY_DB" --public-ids "$calls"
     elif [[ -n ${STOKE_PUBLIC_CALL_IDS:-} ]] || curl -fsS "$hapi/Basic/calendar-directory" -o /dev/null 2>/dev/null; then
@@ -196,5 +196,5 @@ case "${1:-}" in
     # Finish inside the parsed case even if the script was edited during a long import.
     exit 0
     ;;
-  *) echo 'Usage: scripts/workspace.sh [--rehearsal] archive|coverage|prepare|up|seed|refresh|reseed|check|feedback-options|seed-activity|analytics|serve|stop|reset-demo-only' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/workspace.sh [--rehearsal] archive|coverage|prepare|up|seed|refresh|reseed|check|feedback-options|analytics|serve|stop|reset-demo-only' >&2; exit 2 ;;
 esac

@@ -31,7 +31,7 @@ export function MotionRead({ motion: m }: { motion: Motion }) {
               Copy motion link
             </button>
           ) : (
-            <small>Duplicate motion ID. Give each motion its own ID in Source.</small>
+            <small>Duplicate motion ID. Give each motion its own ID in Markdown mode.</small>
           ))}
       </div>
       <div className="motion-question">{m.question}</div>

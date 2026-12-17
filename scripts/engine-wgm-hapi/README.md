@@ -5,6 +5,7 @@ From the repository root, run one of these commands at a time. Start with the pa
 ```sh
 bash scripts/engine-wgm-hapi/run.sh pair
 bash scripts/engine-wgm-hapi/run.sh community
+bash scripts/engine-wgm-hapi/run.sh distinct
 bash scripts/engine-wgm-hapi/run.sh sustained
 bash scripts/engine-wgm-hapi/run.sh quarter
 ```
@@ -12,6 +13,8 @@ bash scripts/engine-wgm-hapi/run.sh quarter
 For the matching native run, use `bash scripts/engine-check.sh --workspace --wgm pair` or substitute the same profile. The [profile table](../engine-wgm.md) gives the schedule and participant counts. A quarter runs for 90 minutes plus setup and verification. Keep the console output and exit status. Alternate engines on an otherwise idle host before comparing latency distributions.
 
 ## What the test exercises
+
+Use `distinct` for a 72-second meeting with 450 different attendees. The original `community` profile covers 450 tabs with 70 distinct attendees. The driver reports both counts at join time. Check the [comparison and limitations](../../docs/engine-capacity.md#r120--distinct-meeting-participants) before extrapolating to active users.
 
 The [runner](runner.ts) calls the same decision fixture builder, [WGM seed](../engine-wgm.ts), proxy startup check and protocol driver as the native harness. It installs the actual Stoke SearchParameters on a fresh HAPI R4 database before writing the resources in dependency order. The runner checks transaction statuses and confirms the tracker search returns 481 Tasks for the fixture tracker and zero for an unknown tracker. HAPI assigns its own version metadata and update timestamps.
 

@@ -1,3 +1,4 @@
+import { excludedSpace } from "../src/port/contentPolicy";
 // Local, read-only evidence audit. Only keys, dates, counts and source identifiers
 // leave the script. Do not materialize these observations as current votes.
 import { Database } from "bun:sqlite";
@@ -141,12 +142,13 @@ jira.close();
 
 const cf = open("community.db");
 const visible =
-  "from pages p join spaces s on p.space_key=s.space_key where p.status='current' and p.is_deleted=0 and s.excluded_reason is null and p.space_key!='HL7BM' and p.id not in (select id from excluded_pages)";
+  "from pages p join spaces s on p.space_key=s.space_key where p.status='current' and p.is_deleted=0 and s.excluded_reason is null and p.id not in (select id from excluded_pages)";
 const pages = new Set<number>();
 for (const r of rows(
   cf,
-  "select p.id,p.plain_text " + visible + " and p.id in (select rowid from pages_fts where pages_fts match 'BALDEF')"
+  "select p.id,p.space_key,p.plain_text " + visible + " and p.id in (select rowid from pages_fts where pages_fts match 'BALDEF')"
 )) {
+  if (excludedSpace(r.space_key)) continue;
   for (const match of r.plain_text.match(/\bBALDEF-\d+\b/g) || []) {
     if (restricted.has(match)) continue;
     pages.add(r.id);
@@ -156,8 +158,9 @@ for (const r of rows(
 const matrices = [];
 for (const r of rows(
   cf,
-  "select p.id,p.plain_text " + visible + " and p.id in (97454842,97471307,104569209,104571239,104574648) order by p.id"
+  "select p.id,p.space_key,p.plain_text " + visible + " and p.id in (97454842,97471307,104569209,104571239,104574648) order by p.id"
 )) {
+  if (excludedSpace(r.space_key)) continue;
   const cases = r.plain_text.match(/\bTC-\d+\b/g) || [];
   matrices.push({ id: r.id, caseMentions: cases.length, distinctLabels: new Set(cases).size });
 }

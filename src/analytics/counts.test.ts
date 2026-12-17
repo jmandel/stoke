@@ -26,3 +26,19 @@ test("visible opens accumulate by target and UTC hour with stable retry IDs", as
     ["Task/2", "1970-01-01T01:00:00.000Z", "1"],
   ]);
 });
+
+test("shutdown joins a periodic flush including records arriving during the save", async () => {
+  const wait = Promise.withResolvers<void>();
+  let writes = 0;
+  const c = counter(async () => { writes++; await wait.promise; });
+  c.record("Task/first");
+  const periodic = c.flush();
+  c.record("Task/second");
+  let stopped = false;
+  const closing = c.flush().then(() => { stopped = true; });
+  await Bun.sleep(1);
+  expect(stopped).toBeFalse();
+  wait.resolve();
+  await Promise.all([closing, periodic]);
+  expect(writes).toBe(2);
+});

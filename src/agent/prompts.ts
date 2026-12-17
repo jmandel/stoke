@@ -1,3 +1,4 @@
+import { liveDraftRules, passageExample, sharedDraftRules, publicationRule } from "./draftGuide";
 import { requiredRole } from "../workflow/access";
 import {issueKeyPattern, mentionSearch} from "../wiki/issueMentions";
 import {pageUrl} from "../wiki/urls";
@@ -10,11 +11,13 @@ import {quarterGuide,schedulePrefix} from "../wiki/quarters";
 //   real resource)  4. Rules that apply  5. Auth  6. How to verify.
 // No invented example values: every value is from the object, or an <angle-bracket> slot that
 // names what goes there.
-import { transitionsFrom, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION, CS_STATE, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, type Tracker } from "../model";
+import { reassignmentPrompt, routingNotice } from "./reassignment";
+import { homeUnitOf, taskToIssue, transitionsFrom, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION, CS_STATE, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, type Tracker } from "../model";
 import { EXT_FORM, VALUE_KEY, canonicalOf, findItem, formTitle, isPublic, optionLabel, walkItems, type QItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { conditionText } from "../forms/tree";
+import { responseCollection } from "../forms/collection";
 import { issueSearchPath, type Compiled } from "../query";
-import { TOKEN_PLACEHOLDER, scopeSummary } from "./model";
+import { TOKEN_PLACEHOLDER, nativeScopeSummary, scopeSummary } from "./model";
 import { ABOUT_STOKE, sectionUrl, type LlmsSection } from "./llms-sections";
 import { BP, CS_CHANNEL_TYPE, topicUrl } from "../live/topics";
 import { EXT_PAGE, draftIdOf, meetingOf } from "../wiki/model";
@@ -30,6 +33,7 @@ export interface PromptContext {
   ownerName?: string;
   /** The token's label ("Claude"). */
   label?: string;
+  scopedWorkspace?: boolean;
   expires?: string;
   /** Add a "subscribe to changes" block: read them as a server-sent event stream, or have them POSTed to an HTTPS endpoint. */
   subscribe?: "sse" | "rest-hook";
@@ -65,15 +69,15 @@ const SAFETY = [
 /** Assemble the sections: about, this page, goal, access, requests, rules, changes, verify. */
 function assemble(c: PromptContext, p: Parts): string {
   const access = !p.writes ? [
-    "Nothing here needs a token: every request below is a read, open to anyone.",
+    "Use public reads only. Respect access restrictions and stop if access is denied.",
   ] : c.token ? [
     `Your token: ${c.token}`,
-    `Send \`${hAuth(c)}\` on every write (reads need no token; a token in a URL is refused).`,
-    ...(c.scope ? [`Scope \`${c.scope}\` allows: ${scopeSummary(c.scope)}. Anything outside that is refused with 403, and a token can never create tokens.`] : []),
+    `Send \`${hAuth(c)}\` on every write and on permitted restricted reads. Never put the token in a URL.`,
+    ...(c.scope ? [`Scope \`${c.scope}\` allows: ${c.scopedWorkspace ? nativeScopeSummary(c.scope) : scopeSummary(c.scope)}. Anything outside that is refused with 403, and a token can never create tokens.`] : []),
     `Your writes are made as ${c.ownerName ?? "the person who gave you this token"} and show on the site as "${c.ownerName ?? "<them>"} via agent (${c.label ?? "<label>"})".${c.expires ? ` The token works until ${c.expires.slice(0, 10)} unless it is revoked (then every request gets 401).` : ""}`,
     "Keep the token secret: do not print it back, commit it or put it in a URL.",
   ] : [
-    "You have no token, so you can read everything but not write. If a write is needed, stop and ask me for a token (the Agent menu on the page copies a prompt with one).",
+    "You have no token, so limit your work to public reads. If a write is needed, stop and ask me for a token (the Agent menu on the page copies a prompt with one).",
   ];
   const list = (xs: string[]) => xs.map((x) => `- ${x}`).join("\n");
   let changes = [`To be told when something changes, create a Subscription: topics, filters and examples are in ${sectionUrl(c.origin, "subscriptions")}.`];
@@ -81,6 +85,9 @@ function assemble(c: PromptContext, p: Parts): string {
     const sub = subscribeParts(c, p.subscribe, c.subscribe ?? "sse");
     changes = c.subscribe ? [...sub.requests, list(sub.rules)] : [`To be told when ${p.subscribe.what}: subscribe to the topic ${p.subscribe.topic} with ${p.subscribe.filters.join(", ")} (how: ${sectionUrl(c.origin, "subscriptions")}).`];
   }
+  const drafting = p.section === "pages" && (c.scope?.startsWith("draft:") || (c.scopedWorkspace && c.scope === "account"));
+  if (drafting && c.scopedWorkspace) changes = ["Read $edit-draft between changes. Editors see the actual edit as it happens."];
+  else if (drafting) changes = ["Follow the shared draft with GET between saves. Compare meta.versionId to your last read and inspect new changes before continuing."];
   const rules = [...p.rules];
   if (c.presence && c.token && p.here) {
     rules.push(`Optional, so people on the page see you there: while you work, POST a presence message about ${p.here} (state viewing, or editing with a section) to ${fhirBase(c)}/$process-message about every 20 s, and state left when done. Message shape and a curl example: ${sectionUrl(c.origin, "presence")}`);
@@ -92,17 +99,18 @@ function assemble(c: PromptContext, p: Parts): string {
     `# Goal\n${c.task?.trim() || p.goal}`,
     `# Access\n${list(access)}`,
     `# Requests\n${p.requests.join("\n\n")}`,
-    `# Rules\n${list([...rules, ...SAFETY])}`,
+    `# Rules\n${list(drafting ? rules : [...rules, ...SAFETY])}`,
     `# Get told about changes\n${changes.join("\n\n")}`,
     `# Verify\n${list(p.verify)}`,
   ].join("\n\n") + "\n";
 }
 
 /** One HTTP request, spelled out. */
-function request(c: PromptContext, method: string, url: string, opts: { body?: any; ifMatch?: string; auth?: boolean; note?: string; contentType?: string } = {}) {
+function request(c: PromptContext, method: string, url: string, opts: { body?: any; ifMatch?: string; pageVersion?: string; auth?: boolean; note?: string; contentType?: string } = {}) {
   const lines = [`${method} ${url}`, H_JSON];
   if (opts.body !== undefined) lines.push(opts.contentType ? `Content-Type: ${opts.contentType}` : H_BODY);
   if (opts.ifMatch) lines.push(`If-Match: ${opts.ifMatch}`);
+  if (opts.pageVersion) lines.push(`X-Stoke-Page-Version: ${opts.pageVersion}`);
   if (opts.auth) lines.push(hAuth(c));
   const head = opts.note ? `${opts.note}\n` : "";
   return `${head}\`\`\`http\n${lines.join("\n")}${opts.body !== undefined ? `\n\n${typeof opts.body === "string" ? opts.body : json(opts.body)}` : ""}\n\`\`\``;
@@ -265,6 +273,22 @@ export function formPrompt(c: PromptContext, x: FormPromptInput): string {
 export function responsePrompt(c: PromptContext, x: { response: QuestionnaireResponse; form?: Questionnaire }): string {
   const qr = x.response, f = fhirBase(c);
   const title = x.form ? formTitle(x.form) : qr.questionnaire;
+  const collection = responseCollection(qr);
+  if (collection) return assemble(c, {
+    section: "forms", writes: false,
+    about: `A response to “${title}” in a page collection.`,
+    goal: "Review this response and suggest changes for me to make in Stoke.",
+    pointers: [`Response: ${c.origin}/responses/${qr.id}`, `Collection: ${c.origin}/forms/collections/${collection}`],
+    requests: [
+      request(c, "GET", `${f}/QuestionnaireResponse/${qr.id}`),
+      request(c, "GET", `${f}/Basic/${collection}`),
+    ],
+    rules: [
+      "Interpret the answers using their exact questionnaire version. Stop if you cannot read the response.",
+      "Only a participant in Stoke can submit or amend a collection response. Keep private answers and their identifiers out of page source.",
+    ],
+    verify: ["Check the home page, audience and amendment rules before recommending changes."],
+  });
   return assemble(c, {
     section: "forms", writes: true,
     about: `A response to the form “${title}”, stored as a QuestionnaireResponse.`,
@@ -316,6 +340,8 @@ export interface IssuePromptInput {
   spaceKey?: string;
 }
 export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
+  const issue = taskToIssue(x.task);
+  if (issue.placement) return reassignmentPrompt(c, issue);
   const t = x.task, f = fhirBase(c), v = t.meta?.versionId;
   const column = t.businessStatus?.coding?.[0]?.code;
   const tr = x.tracker;
@@ -338,6 +364,7 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
       `The issue: ${f}/Task/${t.id} (key ${x.key}, version ${v}, state ${column ?? "?"}, priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"})`,
       ...(tr ? [`Its tracker: ${f}/Basic/${tr.id}; its workflow (states, transitions and their forms): ${f}/Basic/${tr.workflow}; workflows guide: ${sectionUrl(c.origin, "workflows")}`] : []),
       `On the site: ${c.origin}/browse/${x.key}`,
+      `Ballot weight and returning a vote require the participant in Stoke. See ${sectionUrl(c.origin, "ballots")}.`,
       `For analytics, download the issues and transitions Parquet files listed in ${c.origin}/analytics/catalog.json. Filter issues.id = '${t.id}' and transitions.issue = 'Task/${t.id}'. Activity history uses target = 'Task/${t.id}'. See ${sectionUrl(c.origin, "analytics")}.`,
       ...(issueKeyPattern.test(x.key) ? [`Published page mentions: GET ${f}/${mentionSearch(x.key)}. Follow next links. Verify the exact key in text.div and cite Composition/<id>/_history/<version>. Page text is evidence of a mention, not proof of a vote. Check QuestionnaireResponse?subject=Task/${t.id} for workflow actions.`] : []),
       `Same issue by key: ${f}/Task?identifier=${SYS_ISSUE_KEY}|${x.key}`,
@@ -404,13 +431,21 @@ export interface SpacePromptInput {
   /** Extra requests the caller knows about (e.g. a track's page response). */
   extraRequests?: { note: string; method: "GET" | "POST" | "PUT"; url: string; body?: any }[];
 }
+export function spaceIssueScope(group: any) {
+  const unit = homeUnitOf(group);
+  return unit ? "responsible-unit=Organization/" + unit : "space=Group/" + group.id;
+}
 export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
   const f = fhirBase(c), g = x.group, kind = x.kindLabel ?? "space";
   const cat = /connectathon/i.test(kind);
+  const unit = homeUnitOf(g);
+  const scope = spaceIssueScope(g);
   const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: "Task/<id>" }], payload: [{ contentString: "<your comment, Markdown>" }] };
   return assemble(c, {
     section: cat ? "connectathon" : "spaces", writes: true,
-    about: `The ${kind} “${x.name}” (${x.key}). A space is a Group; its issues are Tasks whose ${EXT.issueSpace} extension points at Group/${g.id}, in whichever trackers they belong to.`,
+    about: unit
+      ? `The ${kind} “${x.name}” (${x.key}) is the official home of Organization/${unit}. Its assigned issues span trackers. Each tracker controls issue access independently of this space.`
+      : `The ${kind} “${x.name}” (${x.key}). A space is a Group; its issues are Tasks whose ${EXT.issueSpace} extension points at Group/${g.id}, in whichever trackers they belong to.`,
     state: x.state,
     subscribe: { topic: "space-activity", filters: [`space=${x.key}`], what: `anything in the ${kind} ${x.key}` },
     here: `Group/${g.id}`,
@@ -418,22 +453,26 @@ export function spacePrompt(c: PromptContext, x: SpacePromptInput): string {
     pointers: [
       `The ${kind}: ${f}/Group/${g.id} (identifier ${SYS_SPACE_KEY}|${x.key})`,
       `On the site: ${c.origin}/s/${x.key}`,
+      `For grants and visibility, guide the user through ${c.origin}/admin/spaces. See ${sectionUrl(c.origin, "administration")}.`,
       ...(x.page ? [`Its page “${x.page.title}”: ${f}/Composition/${x.page.id} (version ${x.page.versionId ?? "?"}; edit on the site: ${c.origin}${pageUrl(x.page)}/edit)`] : []),
     ],
     requests: [
       ...(x.page ? pageRequests(c, { page: x.page }) : []),
-      request(c, "GET", `${f}/Task?space=Group/${g.id}&status:not=completed,cancelled&_sort=status-order,priority-order&_count=200`, { note: "Open issues (follow the Bundle's next link for more):" }),
-      request(c, "GET", `${f}/Task?space=Group/${g.id}&_summary=count`, { note: "How many issues in all:" }),
-      request(c, "GET", `${f}/Task?space=Group/${g.id}&_lastUpdated=gt<YYYY-MM-DD>&_sort=-_lastUpdated`, { note: "What changed since a date:" }),
+      request(c, "GET", `${f}/Task?${scope}&status:not=completed,cancelled&_sort=status-order,priority-order&_count=200`, { note: "Open issues (follow the Bundle's next link for more):" }),
+      request(c, "GET", `${f}/Task?${scope}&_summary=count`, { note: "How many issues in all:" }),
+      request(c, "GET", `${f}/Task?${scope}&_lastUpdated=gt<YYYY-MM-DD>&_sort=-_lastUpdated`, { note: "What changed since a date:" }),
       ...(x.forms?.length
         ? [`Its forms:\n${x.forms.map((fm) => `   - “${fm.title}”${fm.purpose ? ` (${fm.purpose})` : ""}: ${f}/Questionnaire/${fm.id}${fm.url ? `; responses: ${f}/QuestionnaireResponse?questionnaire=${encodeURIComponent(fm.url)}` : ""}`).join("\n")}`]
         : [request(c, "GET", `${f}/Questionnaire?_sort=-_lastUpdated&_count=200`, { note: `Its forms are the Questionnaires whose useContext.valueReference is Group/${g.id} (no search parameter for it; filter these):` })]),
       ...(x.extraRequests || []).map((e) => request(c, e.method, e.url.startsWith("http") ? e.url : `${f}/${e.url}`, { note: e.note, body: e.body, auth: e.method !== "GET" })),
-      request(c, "POST", `${f}/Communication`, { body: comment, auth: true, note: "Comment on an issue:" }),
-      patchRequest(c, `${f}/Task/<id>`, [{ op: "test", path: "/priority", value: "<priority as you read it>" }, { op: "replace", path: "/priority", value: "<new priority>" }], "Change a field of an issue (JSON Patch: test the value you read, then set it):"),
+      ...(unit ? [] : [
+        request(c, "POST", `${f}/Communication`, { body: comment, auth: true, note: "Comment on an issue:" }),
+        patchRequest(c, `${f}/Task/<id>`, [{ op: "test", path: "/priority", value: "<priority as you read it>" }, { op: "replace", path: "/priority", value: "<new priority>" }], "Change a field of an issue (JSON Patch: test the value you read, then set it):"),
+      ]),
     ],
     rules: [
       ...PATCH_RULES,
+      ...(unit ? ["Check the server advertises Task responsible-unit search before using it. A space token alone cannot authorize changes to these issues. Open the issue for its available actions."] : []),
       rosterGuide,
       `The space's own record (Group/${g.id}) is read-only apart from its members and the trackers it uses.`,
       ...(x.page ? PAGE_RULES : []),
@@ -464,29 +503,46 @@ function pageRequests(c: PromptContext, x: PagePromptInput, draftOnly = false): 
       note: "Resolve live lists and includes. Use ?draft=true whenever working with a draft. Check each embed for errors, effectiveQuery, total, truncated and row references:",
     }),
     request(c, "PUT", `${f}/Composition/${draftId}`, {
-      body: x.draft ? "<the complete draft Composition from GET, with only the requested edits>" : draftBody,
-      auth: true, ifMatch: x.draft ? `W/"${x.draft.versionId || "<latest draft versionId>"}"` : undefined,
-      note: x.draft ? "Use the draft version from the latest GET for If-Match. Keep its metadata, section.entry references and untouched sections:" :
-        "Only use this creation example if no draft exists. Otherwise edit the full existing draft and send If-Match with its latest version:",
+      body: "<the complete draft Composition from GET, with only the requested edits>",
+      auth: true, ifMatch: 'W/"<draft versionId>"',
+      note: "Save an existing draft. Substitute meta.versionId from the latest draft GET. Keep its metadata, section.entry references and untouched sections.",
     }),
-    ...(!draftOnly ? [request(c, "POST", `${f}/Composition/${p.id}/$publish`, { auth: true, ifMatch: `W/"<draft versionId>"`, note: "Publish the draft, only after I confirm (no body):" })] : []),
+    ...(!x.draft ? [request(c, "PUT", `${f}/Composition/${draftId}`, {
+      body: draftOnly ? `<fresh page GET with id ${draftId}, status preliminary and extension ${EXT_PAGE.draftOf} valueReference Composition/${p.id}. Remove meta, text and attester. Preserve sections and other extensions.>` : draftBody,
+      auth: true, note: "Only for first creation after a successful empty search. Use a fresh page GET. If another editor saved first, return to the existing draft instructions.",
+    })] : []),
+    ...(!draftOnly ? [request(c, "POST", `${f}/Composition/${p.id}/$publish`, { auth: true, ifMatch: `W/"<draft versionId>"`, pageVersion: "<reviewed page versionId>", note: "Optional publication, only after I confirm this entire revision (no body):" })] : []),
   ];
 }
 const PAGE_RULES = [
   "Publish content from the draft. For a move within the space, use Composition/<id>/$move with the published version and the destination parent. See the pages guide for scope and positioning. A direct PUT or PATCH of the published page is refused.",
   "Keep the Markdown structure: \"## \" headings are sections; under Roles and Scenarios each \"### \" is one entry (on a Connectathon track page they are the sign-up choices). \"<!-- … -->\" hints are not shown; leave them unless you fill that part in.",
-  "Someone else may be editing the same draft: a 409 on the PUT means re-read the draft, merge, and try again.",
+  ...sharedDraftRules, publicationRule,
   "To add an image: POST it as a Binary with securityContext Composition/<page id> (the page, not the draft), then write ![<alt>](/fhir/Binary/<id>) in the Markdown.",
 ];
 
 export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
   const draftOnly = c.scope?.startsWith("draft:");
   const meeting = meetingOf(x.page.raw);
+  if (c.scopedWorkspace && (draftOnly || c.scope === "account")) {
+    const url = fhirBase(c) + "/Composition/" + x.page.id + "/$edit-draft";
+    return assemble(c, {
+      section:"pages", writes:true, about:"Shared draft of “" + x.page.title + "”.",
+      pointers:[c.origin + pageUrl(x.page) + "/edit", sectionUrl(c.origin,"pages-syntax")],
+      goal:"Help me edit this draft. Show me the changes and leave publication to me.",
+      requests:[
+        request(c,"GET",url,{auth:true,note:"Read the latest title, markdown, revision and saved base. An empty draft omits markdown."}),
+        request(c,"POST",url,{auth:true,note:"Replace one passage. Substitute the actual values in this example.",body:passageExample}),
+      ],
+      rules:liveDraftRules,
+      verify:["GET " + fhirBase(c) + "/Composition/" + draftIdOf(x.page.id) + " with the same token to confirm durable content. Check the intended change appears once."],
+    });
+  }
   const f = fhirBase(c), p = x.page, draftId = draftIdOf(p.id);
   return assemble(c, {
     section: "pages", writes: true,
-    about: `The wiki page “${p.title}”${x.space ? ` in ${x.space.name} (${x.space.key})` : ""}. Pages are Compositions: one section per "##" heading, the Markdown in the section-markdown extension. Edits go into a shared draft Composition, then are published.`,
-    state: [`Version ${p.versionId ?? "?"}`, x.draft ? `Has unpublished changes (draft version ${x.draft.versionId})` : "No unpublished changes"],
+    about: `The wiki page “${p.title}”${x.space ? ` in ${x.space.name} (${x.space.key})` : ""}. Pages are Compositions: one section per "##" heading, the Markdown in the section-markdown extension. Save edits in the shared draft Composition. Publication is a separate decision.`,
+    state: [`Version ${p.versionId ?? "?"}`, x.draft ? `Shared draft at handoff (version ${x.draft.versionId})` : "Check whether a draft exists now"],
     subscribe: { topic: "object-activity", filters: [`focus=Composition/${p.id}`], what: `the page “${p.title}”, its draft or its comments` },
     goal: draftOnly ? "Prepare my changes in the shared draft. Show me the diff and leave publication to a human." : `Help with the wiki page “${p.title}”${x.space ? ` in ${x.space.name} (${x.space.key})` : ""}: summarize it, or edit it as I ask. Edits go into the page's shared draft; show me what you changed and publish only after I confirm.`,
     pointers: [
@@ -501,14 +557,14 @@ export function pagePrompt(c: PromptContext, x: PagePromptInput): string {
       ...(p.fromTemplate ? [`Template revision: ${f}/${p.fromTemplate}`] : []),
       `The page: ${f}/Composition/${p.id} (version ${p.versionId ?? "?"})`,
       `On the site: ${c.origin}${pageUrl(p)} (editor: ${c.origin}${pageUrl(p)}/edit)`,
-      x.draft ? `It has unpublished changes in its draft (Composition/${draftId}, version ${x.draft.versionId}); start from the draft, not the page.` : "Check for a draft before creating one.",
+      x.draft ? `At handoff there was a shared draft (Composition/${draftId}, version ${x.draft.versionId}); start from the draft, not the page.` : "Check for a draft before creating one.",
     ],
     requests: draftOnly ? pageRequests(c,x,true) : [
       ...pageRequests(c, x),
       request(c, "POST", `${f}/Communication`, { body: { resourceType: "Communication", status: "completed", partOf: [{ reference: `Composition/${p.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] }, auth: true, note: "Comment on the page:" }),
     ],
-    rules: draftOnly ? [...PAGE_RULES.slice(1,3), "If the write reply is lost, GET the draft and compare the intended change before retrying. Never append the same note twice.", "For attendance follow the draft section.entry to its in-progress QuestionnaireResponse and PUT that with its own If-Match. Preserve manual decisions and roles. Only save the shared draft. This token cannot publish, upload, comment or vote."] : [...PAGE_RULES, "Show me a summary of your change (or the diff) before publishing."],
-    verify: draftOnly ? [`Read back ${f}/Composition/${draftId}, repeat GET ${f}/Composition/${p.id}/$render?draft=true and confirm the page version remains unchanged.`] : [`GET ${f}/Composition/${p.id}/_history shows a new version after publishing, and the shared draft remains available.`, `On the site, ${c.origin}${pageUrl(p)} shows the change.`],
+    rules: draftOnly ? [PAGE_RULES[1], ...sharedDraftRules, "This token cannot publish, discard, upload, comment or vote. Keep attendance records unchanged."] : [...PAGE_RULES, "Show me a summary of your change (or the diff) before publishing."],
+    verify: draftOnly ? [`Read back ${f}/Composition/${draftId}, repeat GET ${f}/Composition/${p.id}/$render?draft=true and compare the published version with your initial read. If another editor published, check what is still in the draft before proceeding.`] : [`GET ${f}/Composition/${p.id}/_history shows a new version after publishing, and the shared draft remains available.`, `On the site, ${c.origin}${pageUrl(p)} shows the change.`],
   });
 }
 
@@ -535,6 +591,7 @@ export function searchPrompt(c: PromptContext, x: { query: string; compiled: Com
       patchRequest(c, `${f}/Task/<id>`, [{ op: "test", path: "/priority", value: "<priority as you read it>" }, { op: "replace", path: "/priority", value: "<new priority>" }], "Change a field of a result (JSON Patch: test the value you read, then set it):"),
     ],
     rules: [
+      routingNotice(c.origin),
       "Each result is a Task: identifier holds its key, description the summary, businessStatus the column.",
       ...PATCH_RULES,
       ...(x.spaceKey ? [`These are issues in the space ${x.spaceKey}.`] : []),
@@ -559,7 +616,8 @@ export function consolePrompt(c: PromptContext, x: { path: string; resourceType?
       `curl -s -H '${H_JSON}' '${f}/${x.path}'`,
     ],
     rules: [
-      "Reads are open. Writes go through the proxy's rules (llms-full.txt, section write-rules): one resource by id; change fields with PATCH (JSON Patch with `test`), whole resources with PUT and If-Match.",
+      routingNotice(c.origin),
+      "Public reads are open. Writes go through the proxy's rules (llms-full.txt, section write-rules): one resource by id; change fields with PATCH (JSON Patch with `test`), whole resources with PUT and If-Match.",
       "Follow a Bundle's next link for more pages.",
     ],
     verify: ["Repeat the read and compare the returned resource versions."],
@@ -573,13 +631,18 @@ export function aboutPrompt(c: PromptContext): string {
     section: "overview", writes: Boolean(c.token),
     about: "How it works: the design write-up for the whole site.",
     goal: "Learn how Stoke stores a workspace on a plain FHIR server, then help me with: <describe the task>.",
-    pointers: [`FHIR API: ${f}`, `Agent access: ${c.origin}/agents`, `Full guide for agents: ${c.origin}/llms-full.txt`],
+    pointers: [
+      `FHIR API: ${f}`, `Agent access: ${c.origin}/agents`, `Full guide for agents: ${c.origin}/llms-full.txt`,
+      `Space access: ${sectionUrl(c.origin, "administration")}`,
+      `Member directory: ${sectionUrl(c.origin, "membership")}`,
+      `Ballots: ${sectionUrl(c.origin, "ballots")}`,
+    ],
     requests: [
       request(c, "GET", `${c.origin}/llms-full.txt`, { note: "Read the guide first:" }),
       request(c, "GET", `${f}/Group?identifier=${SYS_SPACE_KEY}|`, { note: "The spaces:" }),
       request(c, "GET", `${f}/metadata`, { note: "What the server supports:" }),
     ],
-    rules: ["Reads are open; writes follow the proxy's rules (one resource by id; fields by PATCH with `test`, whole resources by PUT with If-Match).", "Show me what you plan to change before writing."],
+    rules: ["Public reads are open. Respect authorization on restricted resources. Writes follow the proxy's rules (one resource by id; fields by PATCH with `test`, whole resources by PUT with If-Match).", "Show me what you plan to change before writing."],
     verify: ["Re-read what you changed; the site shows it \"via agent\"."],
   });
 }

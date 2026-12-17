@@ -4,10 +4,14 @@ import type { Page, Section } from "../../src/wiki/model";
 import { compositionToPage } from "../../src/wiki/model";
 import { igIndex, igTemplate, startProposal, proposalGaps } from "../../src/wiki/igProposal";
 import type { CoSession } from "../../src/wiki/coedit";
-import { read } from "../api";
+import { read, trackerCreateEnabled } from "../api";
+import { fmgReviewLink, fmgUnavailable } from "../issues/filing";
 import { Link } from "../workspace";
 import { viewPath } from "../issues/query";
 import { Overlay } from "./Overlay";
+
+const fmgQueue = viewPath('tracker = FMG AND type = "IG proposal" AND done = false', ["key","summary","status","due","updated"]);
+const processPage = "/pages/cf-76162146";
 
 export function ProposalActions({ page, changed }: { page: Page; changed: boolean }) {
   if (page.id === igIndex || page.id === igTemplate)
@@ -17,26 +21,25 @@ export function ProposalActions({ page, changed }: { page: Page; changed: boolea
           <FilePlus2 />
           Create new FHIR IG proposal
         </Link>
-        <Link to={viewPath('tracker = FMG AND type = "IG proposal" AND done = false', ["key","summary","status","due","updated"])}>
-          FMG queue
-        </Link>
+        <Link to={fmgQueue}>FMG queue</Link>
         <Link to="/pages/cf-474742968">Approvals log</Link>
-        <Link to="/pages/cf-76162146">
+        <Link to={processPage}>
           Proposal process and deadlines <ArrowRight />
         </Link>
       </div>
     );
   if (page.parent !== igIndex || !page.versionId) return null;
-  const params = new URLSearchParams({
-    tracker: "FMG",
-    space: "FMG",
-    type: "ig-proposal",
-    page: page.id,
-    version: page.versionId,
-  });
+  const review = fmgReviewLink(trackerCreateEnabled(), page.id, page.versionId);
+  if (!review) return (
+    <div className="folio-banner proposal-actions">
+      <span>{fmgUnavailable}</span>
+      <Link to={fmgQueue}>FMG queue</Link>
+      <Link to={processPage}>Proposal process and deadlines <ArrowRight /></Link>
+    </div>
+  );
   return (
     <div className="folio-banner proposal-actions">
-      <Link className="button" to={"/issues/new?" + params}>
+      <Link className="button" to={review}>
         Request FMG review <ArrowRight />
       </Link>
       <span>
@@ -49,7 +52,9 @@ export function ProposalActions({ page, changed }: { page: Page; changed: boolea
 export function ProposalGuide({
   session,
   jump,
+  markdown,
 }: {
+  markdown?: string;
   session: CoSession;
   jump: (heading: string, restore: boolean) => void;
 }) {
@@ -70,14 +75,14 @@ export function ProposalGuide({
       clearTimeout(timer);
       timer = window.setTimeout(() => update(session.text.toString()), 300);
     }
-    session.text.observe(changed);
+    if(markdown === undefined)session.text.observe(changed);
     return () => {
       abort.abort();
       clearTimeout(timer);
-      session.text.unobserve(changed);
+      if(markdown === undefined)session.text.unobserve(changed);
     };
   }, [session]);
-  const gaps = proposalGaps(template ?? [], text).sort((a, b) => Number(a.sponsor) - Number(b.sponsor));
+  const gaps = proposalGaps(template ?? [], markdown ?? text).sort((a, b) => Number(a.sponsor) - Number(b.sponsor));
   return (
     <div className="proposal-guide">
       <strong>IG proposal</strong>

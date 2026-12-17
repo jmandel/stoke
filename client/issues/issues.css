@@ -21,6 +21,9 @@
 .iq-heading,.iq-spacer {flex:1;min-width:0}
 .iq-heading h1 {font-size:26px;margin-top:4px;line-height:1.2;letter-spacing:-.044em}
 .iq-heading {min-width:min(230px,100%)}
+.iq-queues {display:flex;flex-wrap:wrap;gap:18px;margin:0 var(--inset) 14px;border-bottom:1px solid var(--line)}
+.iq-queues a {display:flex;align-items:center;min-height:40px;font-size:13px;color:var(--subtle);font-weight:550;border-bottom:2px solid transparent}
+.iq-queues a[aria-current],.iq-queues a:hover {color:var(--accent);border-color:currentColor;text-decoration:none}
 .iq-filter {padding-bottom:14px;border-bottom:1px solid var(--line)}
 .iq-filter-head,.iq-chips,.iq-tools,.iq-flow {flex-wrap:wrap}
 .iq-mode {padding:3px;background:var(--wash);border:1px solid var(--line);border-radius:7px;gap:2px}
@@ -41,7 +44,7 @@
 .iq-expression textarea {width:100%;display:block;min-height:62px;resize:vertical;font:500 13px/1.5 var(--mono)}
 .iq-complete {position:absolute;z-index:10;top:100%;left:0;width:min(430px,100%);max-height:260px;overflow:auto;border:1px solid var(--strong);border-radius:7px;padding:5px;background:var(--paper);box-shadow:var(--elevation)}
 .iq-complete .iq-option {overflow-wrap:anywhere;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}
-.iq-complete .iq-option small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.iq-complete .iq-option small {white-space:normal;max-width:100%}
 .iq-tools {font-size:13px;min-height:49px;gap:4px}
 .iq-tools [role=status] {margin-right:8px}
 .iq-tools strong {font-size:15px;letter-spacing:-.024em}
@@ -110,8 +113,9 @@
 .iq-list .iq-line {padding:3px 6px 3px 11px;font-size:13px;gap:4px}
 .iq-list .iq-line>svg {color:var(--accent);margin-right:6px}
 .iq-line {min-height:33px;flex-wrap:wrap}
+.iq-status-note {margin:0 0 10px;color:var(--subtle);font-size:13px}
 .iq-option {width:100%;justify-content:flex-start;padding:8px 11px;font:500 13px/1.5 var(--sans);border-radius:5px;text-align:left;min-height:35px}
-.iq-option small,.iq-option svg:last-child,.iq-option small~svg {margin-left:auto}
+.iq-option small,.iq-option svg:last-child:not(:first-child),.iq-option small~svg {margin-left:auto}
 .iq-option:hover,.iq-list .iq-line:hover {background:var(--wash)}
 .iq-option[aria-selected=true],.iq-notes button[aria-pressed=true] {background:var(--soft);color:var(--accent)}
 .iq-actions {justify-content:flex-end;flex-wrap:wrap;gap:6px;margin-top:14px;padding:12px 0 0;border-top:1px solid var(--line)}
@@ -119,6 +123,15 @@
 .iq-form fieldset {border:0;padding:0;margin:14px 0}
 .iq-form .iq-actions {position:sticky;bottom:-1px;background:var(--paper);padding-bottom:8px}
 .iq-group {border-left:2px solid var(--line);padding-left:14px}
+.iq-group-fields {display:grid;gap:14px;min-width:0}
+.iq-group-fields[data-group="vote"] {grid-template-columns:repeat(6,minmax(0,1fr));column-gap:10px}
+.iq-group-fields[data-group="vote"]>* {grid-column:1/-1;min-width:0}
+.iq-group-fields[data-group="vote"]>:is([data-field=votefor],[data-field=voteagainst],[data-field=voteabstain]) {grid-column:span 2}
+@media(min-width:640px){
+  .iq-group-fields[data-group="vote"]>:is([data-field=votemover],[data-field=voteseconder]) {grid-column:span 3}
+}
+.iq-answer-copy {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-block:10px}
+.iq-answer-copy textarea {flex-basis:100%}
 .iq-question {display:grid;gap:6px}
 .iq-control {min-width:0}
 .iq-control .input {flex:1}
@@ -135,7 +148,7 @@
 .iq-saved .iq-line {margin-bottom:6px}
 
 /* Issue reading and workflow. */
-.iq-detail {margin:0 auto;padding:26px clamp(24px,4vw,68px) 70px;max-width:1350px;overflow-wrap:anywhere}
+.iq-detail {overflow-wrap:anywhere}
 .iq-detail>header {font-size:13px;color:var(--muted)}
 .iq-detail>header a:first-child {color:var(--subtle)}
 .iq-detail h1 {font-size:clamp(23px,2vw,31px);line-height:1.25;margin:12px 0 20px;letter-spacing:-.04em}
@@ -208,7 +221,7 @@
  .iq-table .iq-person {max-width:145px}
  .iq-table tbody tr:is(:focus-visible,.iq-current) {box-shadow:inset 3px 0 var(--accent)}
  .iq-table tbody tr:is(:focus-visible,.iq-current) td:first-child {box-shadow:none}
- .iq-head .iq-heading {flex:1;min-width:0;overflow-wrap:anywhere}
+ .iq-head .iq-heading {flex:1 0 calc(100% - 52px);min-width:0;overflow-wrap:anywhere}
  .iq-head-actions{width:100%;gap:4px}
  .iq-head-actions .primary{margin-left:auto}
  .iq-head-actions .agent-launch{font-size:0;padding:0;gap:0;width:42px;flex:none}
@@ -241,7 +254,7 @@
 @media(max-width:780px){
  .iq-body {display:block}
  .iq-facts {margin-top:18px;padding:0;border:0}
- .iq-detail,.iq-create {padding:15px 18px}
+ .iq-mini,.iq-create {padding:15px 18px}
  .iq-fields {grid-template-columns:1fr}
  .iq-preview-bar {gap:3px;padding:7px}
  .iq-compact {gap:6px}
@@ -479,10 +492,10 @@
  .iq-detail>header.iq-line :is(.icon-button,button.button){min-width:40px;width:40px;height:44px;flex:none;padding:0;gap:0;font-size:0;background:transparent;border:none;box-shadow:none;color:var(--subtle)}
  .iq-detail>header.iq-line>.iq-spacer{min-width:0}
  .iq-detail>.iq-flow{gap:4px;padding-block:5px}
- .iq-flow>.iq-state{order:-3;flex:1}
- .iq-flow>.iq-map-button{order:-2}
- .iq-flow>svg{display:none}
- .iq-flow::before{content:"";order:-1;flex-basis:100%;height:0}
+ .iq-detail>.iq-flow>.iq-state{order:-3;flex:1}
+ .iq-detail>.iq-flow>.iq-map-button{order:-2}
+ .iq-detail>.iq-flow>svg{display:none}
+ .iq-detail>.iq-flow::before{content:"";order:-1;flex-basis:100%;height:0}
  .iq-flow>.iq-move-anchor{margin-left:auto}
  .iq-flow :is(.button,.iq-moves button){min-height:40px}
  .iq-head-actions .agent-launch{box-shadow:none;border:0;background:transparent}
@@ -552,3 +565,99 @@
 .iq-revision table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-block: 12px; font-size: 13px }
 .iq-revision th,.iq-revision td { text-align: left; vertical-align: top; padding: 6px; white-space: pre-wrap; border-bottom: 1px solid color-mix(in srgb,currentColor 20%,transparent) }
 .iq-revision th:first-child { width: 25% }
+@media(max-width:540px){
+  .iq-revision tr {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .iq-revision th:first-child {width:auto;grid-column:1/-1}
+  .iq-revision thead th:first-child {display:none}
+  .iq-revision tbody th {background:var(--wash)}
+  .iq-form .input {font-size:16px;min-height:40px}
+}
+
+/* Embedded activity lists share column widths even when the tracker changes. */
+.iq-activity {
+  display:grid;
+  grid-template-columns:max-content minmax(0,1fr) fit-content(13em) max-content;
+  column-gap:12px;
+  container:activity / inline-size;
+}
+.iq-activity>* {grid-column:1/-1}
+.iq-activity>.iq-compact {display:grid;grid-template-columns:subgrid;column-gap:inherit}
+.iq-activity .iq-compact .iq-summary {
+  display:block;min-width:0;order:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+}
+.iq-activity .iq-state {min-width:0;white-space:normal;overflow-wrap:anywhere}
+.iq-activity time {text-align:right;white-space:nowrap}
+.iq-placeholder i {display:block;width:6em;height:.85em;border-radius:4px;background:var(--line);margin-block:.35em}
+.iq-placeholder i.iq-summary {width:85%}
+.iq-placeholder:nth-child(even) i.iq-summary {width:65%}
+.iq-placeholder i:last-child:not(.iq-summary) {width:3em}
+@container activity (max-width:620px) {
+  .iq-activity>.iq-compact {grid-template-columns:auto minmax(0,1fr) auto;gap:5px 8px}
+  .iq-activity .iq-compact .iq-summary {
+    grid-column:1/-1;grid-row:2;display:-webkit-box;-webkit-box-orient:vertical;
+    -webkit-line-clamp:2;white-space:normal;text-wrap:pretty;
+  }
+  .iq-activity .iq-state {justify-self:end}
+}
+
+.iq-placement {gap:10px 14px}
+.iq-triage-access {display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;color:var(--muted);font-size:14px}
+.iq-responsible {display:flex;align-items:center;flex-wrap:wrap;gap:3px 8px;min-width:0;min-height:28px}
+.iq-responsible :is(a,strong) {font-weight:560}
+.iq-responsible svg.lucide {width:14px;height:14px}
+.iq-placement>.iq-state {padding-right:14px;border-right:1px solid var(--line)}
+.iq-change-group {flex:1 0 100%;min-width:0;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:flex-end;padding:12px;background:var(--wash);border-radius:8px}
+.iq-change-group label {display:grid;gap:4px;flex:1 1 240px;max-width:420px;min-width:0;font-weight:550}
+.iq-change-group select {width:100%;font-weight:400;text-overflow:ellipsis}
+.iq-change-group :is(small,[role=alert]) {flex-basis:100%}
+.iq-mini .iq-placement>.iq-state {flex-basis:100%;border-right:none}
+@media(max-width:640px){
+  .iq-placement>.iq-state {border-right:none}
+  .iq-placement .iq-responsible {flex:1 1 160px;min-height:40px;align-items:start;flex-direction:column}
+  .iq-change-group select {min-height:40px;font-size:16px}
+}
+
+.iq-view-choice select{max-width:100%;min-width:0}
+.iq-paths,.iq-path{display:grid;align-items:center;gap:14px}
+.iq-paths{grid-template-columns:1fr 3fr;padding:12px 0}
+.iq-paths>strong,.iq-path button:last-child{border:1px solid var(--line);border-radius:7px;padding:12px;background:var(--wash);overflow-wrap:anywhere;text-align:center}
+.iq-paths>strong{color:var(--accent)}
+.iq-path{grid-template-columns:1.5fr auto 1fr;padding:6px 0}
+.iq-path svg{color:var(--subtle);width:18px}
+.iq-path button{display:block;min-width:0;font-size:14px;color:var(--accent);white-space:normal}
+.iq-path button:enabled:hover{text-decoration:underline}
+.iq-path button:disabled{color:var(--subtle);opacity:1}
+.iq-path span{display:block;padding:5px}
+@media(max-width:620px){
+  .iq-paths{grid-template-columns:1fr}
+  .iq-path{gap:5px;grid-template-columns:1fr auto 1fr}
+  .iq-path button:last-child{padding:8px}
+}
+
+/* Issue query tutorial and live workflow reference. */
+.iq-guide .iq-sheet-body {font-size:14px;line-height:1.5}
+.iq-guide p,.iq-guide li {color:var(--subtle);margin:0}
+.iq-guide ul {padding-left:20px;margin:9px 0}
+.iq-guide li+li {margin-top:7px}
+.iq-guide h3 {font-size:17px;margin:20px 0 6px}
+.iq-guide b,.iq-guide kbd,.iq-guide-examples span,.iq-guide td:nth-child(2) button {font:500 13px/1.5 var(--mono)}
+.iq-guide b {color:var(--ink)}
+.iq-guide-examples {margin-top:12px;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.iq-guide-examples button {display:grid;width:100%;grid-template-columns:minmax(0,1fr) auto;text-align:left;padding:9px 14px;gap:2px 12px}
+.iq-guide-examples button+button,.iq-guide tr {border-top:1px solid var(--line)}
+.iq-guide-examples button:hover,.iq-guide tr:hover {background:var(--wash)}
+.iq-guide-examples svg {grid-column:2;grid-row:1/3;align-self:center}
+.iq-guide-examples span,.iq-guide-examples svg,.iq-guide td button {color:var(--accent)}
+.iq-guide-heading {display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 9px}
+.iq-guide-heading h3 {margin:0}
+.iq-guide .iq-mode {display:inline-flex;margin-bottom:12px}
+.iq-guide .iq-guide-heading select.input {width:auto;min-width:112px;max-width:64%}
+.iq-guide table {table-layout:fixed;border-collapse:collapse;width:100%;margin-top:14px;text-align:left}
+.iq-guide th {background:var(--wash);color:var(--subtle);padding:7px 6px;font-size:13px}
+.iq-guide td {padding:0 6px}
+.iq-guide td button {text-align:left;padding:8px 0;max-width:100%;overflow-wrap:anywhere}
+.iq-guide td button:hover {text-decoration:underline}
+@container (max-width:720px) {
+  .iq-filter-head .iq-guide-open {margin-left:auto}
+  .iq-filter-head .iq-advanced {order:1}
+}

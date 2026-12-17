@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 case "${1-}" in
-  pair|community|sustained|quarter) [[ $# == 1 ]] || exit 2 ;;
-  *) echo "Expected pair, community, sustained or quarter" >&2; exit 2 ;;
+  pair|community|distinct|sustained|quarter) [[ $# == 1 ]] || exit 2 ;;
+  *) echo "Expected pair, community, distinct, sustained or quarter" >&2; exit 2 ;;
 esac
 WGM_PASSWORD=$(openssl rand -hex 24)
 export WGM_PASSWORD

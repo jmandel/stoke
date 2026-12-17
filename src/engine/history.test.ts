@@ -1,7 +1,11 @@
+import { rebuildGeneration, rollbackGeneration } from "./generations";
 import { SQL } from "bun";
 import { test, expect } from "bun:test";
-import { Engine, initialize, seed } from "./store";
+import { Engine, initialize, scopedRead, seed, type Access } from "./store";
 import { transaction } from "./commit";
+import { scanAppointments, scanCurrent } from "./current";
+import { toAppointment } from "../calendar/model";
+import { createStore } from "../calendar/store";
 
 const url = process.env.ENGINE_TEST_DB;
 const run = test.skipIf(!url);
@@ -21,6 +25,28 @@ async function scenario(check: (db: SQL, reader: Engine) => Promise<void>) {
   }
 }
 const person = (id: string) => ({ resourceType: "Practitioner", id });
+run("type ranges, instance history and current scans keep scope and timestamp boundaries", () =>
+  scenario(async (db, reader) => {
+    await seed(db, [
+      { scope: "public", resource: person("visible") },
+      { scope: "private", resource: person("private") },
+      { scope: "public", resource: { resourceType: "PractitionerRole", id: "visible" } },
+    ]);
+    const rows: string[] = [];
+    await scanCurrent(db, access, "Practitioner", r => rows.push(r.id));
+    expect(rows).toEqual(["visible"]);
+    const all = await reader.history(access, "_history");
+    expect(all.total).toBe(2);
+    const type = await reader.history(access, "Practitioner/_history");
+    expect(type.total).toBe(1);
+    expect(type.entry[0].resource.id).toBe("visible");
+    const cutoff = encodeURIComponent(type.entry[0].response.lastModified);
+    for (const path of ["Practitioner/_history", "Practitioner/visible/_history"]) {
+      expect((await reader.history(access, path + "?_since=" + cutoff)).total).toBe(1);
+      expect((await reader.history(access, path + "?_since=9999-01-01T00:00:00Z")).total).toBe(0);
+    }
+  })
+);
 run(
   "an in-flight insert with an older timestamp cannot enter a history continuation",
   () =>
@@ -110,3 +136,173 @@ run(
     }),
   30000
 );
+
+run("agenda reads restrict dates and template edges to current visible heads and keep private dates sealed", () =>
+  scenario(async db => {
+    const secret = crypto.randomUUID();
+    const base = {
+      id:"night", owner:"147", ownerName:"Group", title:"Meeting", version:"1", minutes:45,
+      cancelled:true, audience:"public" as const, start:"2026-10-26T23:45:00Z",
+    };
+    const occurrence = {...base, series:"template", recurrenceId:1};
+    const template = {...base, id:"template", cancelled:false, isTemplate:true,
+      rule:{frequency:"weekly" as const,until:"2027-03-01"}};
+    const sealed = {...base, id:"sealed", cancelled:false, audience:"chairs" as const};
+    await seed(db, [template, occurrence, sealed, {...template,id:"unused"},
+      {...base,id:"tomorrow",start:"2026-10-28T00:00:00Z"},
+      {...template,id:"limited"}, {...occurrence,id:"no-parent",series:"limited"},
+      {...sealed,id:"hidden"},
+    ].map(call => ({
+      resource:toAppointment(call,secret),
+      scope:["limited","hidden"].includes(call.id) ? "private" : "public",
+    })));
+    const from = Date.parse("2026-10-27"), to = Date.parse("2026-10-28");
+    const visited: string[] = [];
+    const store = createStore("http://127.0.0.1:1", secret, (visit, window) =>
+      scanAppointments(db,access,r => { visited.push(r.id); return visit(r); },window));
+    const ids = async (id: string | null) => (await store.agenda(from,to,id)).map(r=>r.id).sort();
+    expect(await ids(null)).toEqual(["night","no-parent","sealed","template"]);
+    expect(visited.sort()).toEqual(["night","no-parent","sealed","template"]);
+    expect(await ids("night")).toEqual(["night","template"]);
+    visited.length = 0;
+    const publicRows = await store.agenda(from,to,null,{skipSealed:true});
+    expect(publicRows.map(r=>r.id).sort()).toEqual(["night","no-parent","template"]);
+    expect(visited).not.toContain("sealed");
+    expect(await store.agenda(NaN,NaN,"sealed",{skipSealed:true})).toEqual([]);
+    expect(await ids("hidden")).toEqual([]);
+    expect(await ids("no-parent")).toEqual(["no-parent"]);
+    expect(await ids("sealed")).toEqual(["sealed"]);
+    expect(await db`select key from term where key='Appointment/sealed' and code='date'`).toHaveLength(0);
+    const moved = {...sealed, audience:"public" as const, start:"2026-12-01T12:00:00.000Z"};
+    await transaction(db, {actor:"fixture",scope:"public"}, {
+      resourceType:"Bundle",type:"transaction",
+      entry:[{resource:toAppointment(moved,secret),request:{method:"PUT",url:"Appointment/sealed"}}],
+    });
+    visited.length = 0;
+    expect(await ids(null)).toEqual(["night","no-parent","template"]);
+    expect(visited).not.toContain("sealed");
+    expect((await store.agenda(NaN,NaN,moved.id))[0].start).toBe(moved.start);
+  }));
+
+run("calendar upgrades, live writes, slot changes and tombstones preserve visible appointment versions", () =>
+  scenario(async db => {
+    // Start with an existing calendar and its old date + envelope indexes.
+    await db.unsafe(`
+      drop trigger appointment_listing_change on index_head;
+      drop function refresh_appointment_listing();
+      drop view appointment_rows;
+      drop table appointment_listing;
+    `).simple();
+    const secret = crypto.randomUUID();
+    const call = {
+      id:"morning", owner:"147", ownerName:"Group", title:"Open", version:"1",
+      minutes:45, cancelled:false, audience:"public" as const, start:"2026-10-26T09:00:00-05:00",
+    };
+    const appointment = toAppointment(call,secret);
+    const key = "Appointment/morning";
+    await seed(db, [
+      { scope:"public", resource:appointment },
+      { scope:"public", resource:toAppointment({...call,id:"sealed",title:"Secret",audience:"chairs"},secret) },
+      { scope:"staff", resource:toAppointment({...call,id:"staff"},secret) },
+    ]);
+    const window = { earliest:Date.parse("2026-10-26T14:00Z"), until:Date.parse("2026-10-27") };
+    const read = async (grant: Access = access) => {
+      const seen: string[] = [];
+      await scanAppointments(db,grant,r => { seen.push(r.id + "/" + r.meta.versionId); return undefined; },window);
+      return seen.sort();
+    };
+    const staff = {...access, scopes:["staff"], only:["Appointment/staff"]};
+    const before = await read();
+    expect(before).toEqual(["morning/1","sealed/1"]);
+    const install = await Bun.file(import.meta.dir + "/search/appointment-list.sql").text();
+    await db.begin(async tx => { await tx.unsafe(install).simple(); });
+    expect(await read()).toEqual(before);
+    expect(await read(staff)).toEqual(["staff/1"]);
+    expect(await read({...staff,only:[]})).toEqual([]);
+    const [envelope] = await db`select stamp,body from appointment_listing where sealed`;
+    expect(envelope.stamp).toBeNull();
+    expect(JSON.parse(envelope.body).start).toBeUndefined();
+    expect(JSON.parse(envelope.body).description).toBeUndefined();
+    const write = (resource?: any) => transaction(db,{actor:"fixture",scope:"public"}, {
+      resourceType:"Bundle",type:"transaction",
+      entry:[{request:{method:resource ? "PUT" : "DELETE",url:key},resource}],
+    });
+    await rebuildGeneration(db);
+    expect(await read()).toEqual(before);
+    // Reader sees one slot, including when the other slot still holds
+    // the earlier version and the source has just changed.
+    await scopedRead(db,access,async tx => {
+      const visible = () => tx`select version from appointment_listing where key=${key}`;
+      expect(await visible()).toEqual([{version:1}]);
+      await write(toAppointment({...call,start:"2026-10-27T00:00:00Z"},secret));
+      expect(await visible()).toEqual([{version:1}]);
+    });
+    expect(await read()).toEqual(["sealed/1"]);
+    await rollbackGeneration(db);
+    expect(await read()).toEqual(["sealed/1"]);
+    await write(appointment);
+    expect(await read()).toEqual(["morning/3","sealed/1"]);
+    await write();
+    expect(await read()).toEqual(["sealed/1"]);
+    await rebuildGeneration(db);
+    expect(await read()).toEqual(["sealed/1"]);
+  }), 15000);
+
+run("agenda reads use one snapshot for picked accounts, memberships, preferences and sealed dates", () =>
+  scenario(async db => {
+    const { scanAgenda } = await import("./current");
+    const { readAgenda } = await import("../calendar/store");
+    const { encodePreferences, decodePreferences } = await import("../calendar/preferences");
+    const secret = crypto.randomUUID();
+    const actor = { practitioner: "visitor", method: "picked" };
+    const group = (id: string) => ({
+      resourceType: "Group", id, type: "person", actual: true,
+      member: [{ entity: { reference: "Practitioner/visitor" } }],
+    });
+    const call = {
+      id: "team", owner: "147", ownerName: "Team", title: "Member call", version: "1", minutes: 45,
+      cancelled: false, audience: "members" as const, start: "2026-10-26T23:45:00Z",
+    };
+    const prefs = encodePreferences("visitor", {
+      ...decodePreferences("visitor", null, secret), dates: ["team"],
+    }, secret);
+    const member = person("visitor");
+    await seed(db, [
+      ...[member, prefs, toAppointment(call, secret),
+        ...Array.from({length: 501}, (_, i) => group("member-" + i)),
+      ].map(resource => ({ scope: "public", resource })),
+      ...[person("restricted"), group("hidden")].map(resource => ({ scope: "private", resource })),
+    ]);
+    const request = new Request("http://localhost/api/calendar?id=team");
+    const read = (as: import("../calendar/types").Actor, grant: Parameters<typeof scanAgenda>[1] = access) =>
+      readAgenda((_, visit, window) => scanAgenda(db, grant, as, visit, window), request, secret, NaN, NaN, "team");
+    const anonymous = await read({});
+    expect(anonymous.calls).toHaveLength(0);
+    expect(anonymous.groups).toHaveLength(0);
+    expect(anonymous.preferences).toBeNull();
+    await expect(read({ practitioner: "restricted" })).rejects.toMatchObject({ status: 401 });
+    await expect(read({ practitioner: "absent" })).rejects.toMatchObject({ status: 401 });
+    expect((await read({...actor, agent:{scope:{kind:"space", id:"147"}}})).preferences).toBeNull();
+    // Commit between the start of the repeatable read and the account
+    // check. No mixture of the new and old authorizations may be returned.
+    const before = await read(actor, async () => {
+      await transaction(db, {actor:"fixture",scope:"public"}, {
+        resourceType:"Bundle", type:"transaction", entry:[
+          { request:{ method:"PUT", url:"Practitioner/visitor" }, resource:{ ...member, active:false } },
+          { request:{ method:"DELETE", url:"Group/member-500" } },
+          { request:{ method:"DELETE", url:"Basic/" + prefs.id } },
+          { request:{ method:"DELETE", url:"Appointment/team" } },
+        ],
+      });
+      return access;
+    });
+    expect(before.groups).toHaveLength(501);
+    expect(before.groups.some(g => g.id === "hidden")).toBe(false);
+    expect(before.calls.map(c => c.id)).toEqual(["team"]);
+    expect(decodePreferences("visitor", before.preferences, secret).dates).toEqual(["team"]);
+    await expect(read(actor)).rejects.toMatchObject({ status: 401 });
+    const after = await read({...actor, method:"import"});
+    expect(after.groups).toHaveLength(500);
+    expect(after.preferences).toBeNull();
+    expect(after.calls).toHaveLength(0);
+  }));

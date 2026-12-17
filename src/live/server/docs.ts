@@ -16,7 +16,7 @@
 //  - Contributors: everyone who sent an update to a doc is listed for its next saves (server.ts
 //    adds them to the draft's author[] and the Provenance), until the page is published from the
 //    draft or the draft is deleted.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as Y from "yjs";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
@@ -49,7 +49,7 @@ interface Deps {
   publish: (m: { topic: string; event: string; attrs: MessageEvent["attrs"]; data: any; actor?: Actor; replay?: boolean }) => unknown;
   facts: ReturnType<typeof factsBuilder>;
   /** Why this principal may not write the doc's resource (undefined: it may). */
-  mayWrite: (p: DocPrincipal, doc: string) => Promise<string | undefined>;
+  mayWrite: (p: DocPrincipal, doc: string, structuredPages: boolean) => Promise<string | undefined>;
   now?: () => number;
 }
 
@@ -123,7 +123,7 @@ export function docService(d: Deps) {
     if ((code === "update" || code === "awareness" || code === "join") && !update?.length) bad(`A ${code} message needs an update (valueBase64Binary)`);
     if (code === "checkpoint" && !base) bad("A checkpoint names the saved version: base");
     const source = String(h.source?.name ?? "").slice(0, MAX_SOURCE).replace(/[\u0000-\u001f]/g, "");
-    return { code, doc: doc as string, session: session as string, lineage: lineage as string, base, update, state, hash, source };
+    return { structuredPages: get("structuredPages")?.valueBoolean === true, code, doc: doc as string, session: session as string, lineage: lineage as string, base, update, state, hash, source };
   }
   const belongs = (base: string, doc: string) => base.startsWith(`${doc}/_history/`) || base.startsWith(`${doc.replace(/-draft$/, "")}/_history/`);
 
@@ -167,31 +167,11 @@ export function docService(d: Deps) {
     return (person?.name?.[0]?.text || [person?.name?.[0]?.given?.join(" "), person?.name?.[0]?.family].filter(Boolean).join(" ") || who) as string;
   }
 
-  /**
-   * One message from a client: the response message, or a DocError. `raw` is the request body
-   * text (already size-checked by the caller, checked again here).
-   */
-  async function process(raw: string, p: DocPrincipal): Promise<any> {
-    if (!p.practitioner) throw new DocError(401, "Co-editing needs an account or an agent token that may write the doc (choose an account, or send Authorization: Bearer <agent token>)", "login");
-    if (raw.length > DOC_MAX_BYTES) throw new DocError(413, `A doc message is at most ${DOC_MAX_BYTES} bytes`, "too-costly");
-    let body: any;
-    try { body = JSON.parse(raw); } catch { throw new DocError(400, "The request body is not valid JSON", "structure"); }
-    const m = parse(body);
-    const key = `${p.practitioner}|${p.tokenId ?? ""}`;
-    if (!take(key)) throw new DocError(429, `Too many doc messages: at most ${DOC_BURST} at once, then ${Math.round(1000 / DOC_REFILL_MS)} a second per account or token (send typing in batches of about 50 ms)`, "throttled");
-    const ak = `${key}|${m.doc}`;
-    if (!((allowed.get(ak) ?? 0) > now())) {
-      const why = await d.mayWrite(p, m.doc);
-      if (why) throw new DocError(403, `Only someone who may write ${m.doc} may edit it: ${why}`, "forbidden");
-      allowed.set(ak, now() + ALLOW_MS);
-    }
-    sweep();
-    const t = now();
-    const who = p.practitioner;
-    const whoName = await nameOf(who);
+  function broadcast(p: DocPrincipal, m: {doc:string; session:string; lineage:string; source:string}, whoName:string, t:number) {
+    const who = p.practitioner!;
     const via = p.method === "token" && p.agent ? { reference: `Device/${p.agent.device}`, display: p.agent.label } : undefined;
     const actor: Actor = { practitioner: who, method: (p.method ?? "picked") as Actor["method"], ...(p.agent && p.method === "token" ? { via: { device: p.agent.device, label: p.agent.label } } : {}) };
-    const fanOut = (code: DocCode, extra: { update?: Uint8Array; base?: string; hash?: string }) => {
+    return (code: DocCode, extra: { update?: Uint8Array; base?: string; hash?: string }) => {
       const pid = randomUUID();
       const bundle = {
         resourceType: "Bundle", id: randomUUID(), type: "message", timestamp: new Date(t).toISOString(),
@@ -214,6 +194,94 @@ export function docService(d: Deps) {
       };
       d.publish({ topic: "doc-update", event: "doc-update", attrs: { doc: m.doc }, data: bundle, actor, replay: false });
     };
+  }
+
+  // The caller authenticates a one-page grant on every request. Keep checking
+  // the text and broadcasting the change in one synchronous turn. There is
+  // no agent-owned document, leader election or synthetic typing timer.
+  function liveDraft(doc: string) {
+    sweep();
+    const s = sessions.get(doc);
+    if (!s || !s.editors.size) return;
+    const text = s.ydoc.getText("markdown");
+    const title = s.ydoc.getMap("meta").get("title");
+    if (typeof title !== "string" || !s.base) throw new DocError(409, "Wait for the editor to finish opening", "conflict");
+    const base = s.base;
+    return {
+      title, markdown: text.toString(), lineage: s.lineage, base,
+      saved(p: DocPrincipal, name: string, ref: string, hash: string) {
+        if (sessions.get(doc) !== s || s.base !== base) return;
+        s.base = ref;
+        s.hash = hash;
+        broadcast(p, {doc, session: randomUUID(), lineage: s.lineage, source: "Stoke agent"}, name, now())("checkpoint", {base:ref, hash});
+      },
+      replace(p: DocPrincipal, name: string, from: number, length: number, insert: string) {
+        if (!p.agent || !p.practitioner || !take(p.practitioner + "|" + p.tokenId))
+          throw new DocError(429, "Slow down and read the draft again", "throttled");
+        // Build the minimal update on a copy so the usual size checks run
+        // before changing anyone’s document. Relative positions follow typing.
+        const copy = new Y.Doc();
+        try {
+          Y.applyUpdate(copy, Y.encodeStateAsUpdate(s.ydoc));
+          const body = copy.getText("markdown");
+          let update!: Uint8Array;
+          copy.once("update", u => { update = u; });
+          copy.transact(() => {
+            if (length) body.delete(from, length);
+            if (insert) body.insert(from, insert);
+          });
+          if (update.length > DOC_MAX_BYTES) throw new DocError(413, "Edit a shorter passage");
+          const pos = (offset:number) => Y.createRelativePositionFromTypeIndex(body, offset);
+          const state = {
+            cursor: { anchor: pos(from), head: pos(from + insert.length) },
+            user: { name: name + " via agent", who: p.practitioner, color: "#8151bd", colorLight: "#8151bd33" },
+          };
+          const enc = encoding.createEncoder();
+          encoding.writeVarUint(enc, 1);
+          // One transient cursor per device, refreshed by each real edit.
+          const id = createHash("sha256").update(p.agent.device).digest().readUInt32BE();
+          encoding.writeVarUint(enc, id);
+          encoding.writeVarUint(enc, ++cursorClock);
+          encoding.writeVarString(enc, JSON.stringify(state));
+          const send = broadcast(p, {doc, session: "agent-" + id, lineage: s.lineage, source: "Stoke agent"}, name, now());
+          apply(s, update);
+          contribute(doc, p.practitioner);
+          send("update", { update });
+          send("awareness", { update: encoding.toUint8Array(enc) });
+        } finally { copy.destroy(); }
+      },
+    };
+  }
+  let cursorClock = Date.now();
+  function contribute(doc: string, who: string) {
+    const c = contributors.get(doc) ?? new Set<string>();
+    c.add(who);
+    contributors.set(doc, c);
+  }
+
+  /**
+   * One message from a client: the response message, or a DocError. `raw` is the request body
+   * text (already size-checked by the caller, checked again here).
+   */
+  async function process(raw: string, p: DocPrincipal): Promise<any> {
+    if (!p.practitioner) throw new DocError(401, "Co-editing needs an account or an agent token that may write the doc (choose an account, or send Authorization: Bearer <agent token>)", "login");
+    if (raw.length > DOC_MAX_BYTES) throw new DocError(413, `A doc message is at most ${DOC_MAX_BYTES} bytes`, "too-costly");
+    let body: any;
+    try { body = JSON.parse(raw); } catch { throw new DocError(400, "The request body is not valid JSON", "structure"); }
+    const m = parse(body);
+    const key = `${p.practitioner}|${p.tokenId ?? ""}`;
+    if (!take(key)) throw new DocError(429, `Too many doc messages: at most ${DOC_BURST} at once, then ${Math.round(1000 / DOC_REFILL_MS)} a second per account or token (send typing in batches of about 50 ms)`, "throttled");
+    const ak = `${key}|${m.doc}|${m.structuredPages}`;
+    if (!((allowed.get(ak) ?? 0) > now())) {
+      const why = await d.mayWrite(p, m.doc, m.structuredPages);
+      if (why) throw new DocError(403, `Only someone who may write ${m.doc} may edit it: ${why}`, "forbidden");
+      allowed.set(ak, now() + ALLOW_MS);
+    }
+    sweep();
+    const t = now();
+    const who = p.practitioner;
+    const whoName = await nameOf(who);
+    const fanOut = broadcast(p, m, whoName, t);
     const out: any[] = [];
     let s = sessions.get(m.doc);
     const editor = () => {
@@ -223,7 +291,7 @@ export function docService(d: Deps) {
       s!.active = t;
       return e;
     };
-    const contributed = () => { const c = contributors.get(m.doc) ?? new Set<string>(); c.add(who); contributors.set(m.doc, c); };
+    const contributed = () => contribute(m.doc, who);
 
     if (m.code === "join") {
       if (!s) {
@@ -276,7 +344,7 @@ export function docService(d: Deps) {
         contributed();
         fanOut("update", { update: m.update, base: m.base });
       } else if (m.code === "awareness") {
-        const a = stampAwareness(m.update!, via ? `${whoName} via agent (${via.display})` : whoName, who);
+        const a = stampAwareness(m.update!, p.method === "token" && p.agent ? `${whoName} via agent (${p.agent.label})` : whoName, who);
         if (a.left) s.editors.delete(m.session); else e.awareness = a.bytes;
         fanOut("awareness", { update: a.bytes });
       } else {
@@ -315,7 +383,7 @@ export function docService(d: Deps) {
   const timer = setInterval(sweep, 5_000);
   (timer as any).unref?.();
   return {
-    process, contributorsOf, forget, sweep,
+    process, liveDraft, contributorsOf, forget, sweep,
     /** The page was published from the doc: contributors count again from here. */
     published: (doc: string) => { contributors.delete(doc); },
     session: (doc: string) => { const s = sessions.get(doc); return s && { lineage: s.lineage, base: s.base, editors: s.editors.size, text: s.ydoc.getText("markdown").toString() }; },

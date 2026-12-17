@@ -1,12 +1,13 @@
 import { SYS_SPACE_KEY } from "../model";
 import { onDay, rosterSpace, termsOf } from "../wiki/membership";
 import { administrators } from "../workflow/access";
-import { createStore } from "./store";
+import { createStore, readAgenda, type AppointmentScan, type AgendaScan } from "./store";
 import { manage } from "./manage";
 import { fromAppointment, toAppointment } from "./model";
 import { matches } from "./filter";
 import { ical } from "./ical";
 import {
+  accountPreferences,
   decodePreferences,
   encodePreferences,
   failure,
@@ -18,6 +19,8 @@ import {
 import type { Actor, Call, Owner, Preference } from "./types";
 
 type Dependencies = {
+  scanAppointments?: AppointmentScan;
+  scanAgenda?: AgendaScan;
   upstream: string;
   secret: string;
   stable: boolean;
@@ -54,7 +57,7 @@ function check(status: number) {
     throw failure(503, "Calendar storage unavailable. Try again.");
 }
 export function calendarService(d: Dependencies) {
-  const store = createStore(d.upstream, d.secret);
+  const store = createStore(d.upstream, d.secret, d.scanAppointments);
   const read = async (path: string) => {
     const r = await fetch(d.upstream + "/" + path, {
       headers: { accept: "application/fhir+json", "cache-control": "no-cache" },
@@ -64,20 +67,21 @@ export function calendarService(d: Dependencies) {
     check(r.status);
     return (await r.json()) as any;
   };
-  async function grants(actor: Actor, hosts: Owner[]) {
+  async function grants(actor: Actor, hosts: Owner[], groups?: any[]) {
     const who = actor.practitioner,
       scope = actor.agent?.scope;
     const memberships = new Set<string>(),
       chairs = new Set<string>();
     let admin = false;
     if (who) {
-      const list = await read(
-        "Group?member=Practitioner/" + who + "&_count=500"
-      );
+      if (!groups) {
+        const list = await read("Group?member=Practitioner/" + who + "&_count=500");
+        groups = (list?.entry ?? []).map((e: any) => e.resource);
+      }
       const today = new Intl.DateTimeFormat("sv-SE", {
         timeZone: "America/New_York",
       }).format(new Date());
-      for (const { resource: g } of list?.entry ?? []) {
+      for (const g of groups ?? []) {
         if (d.demo && administrators(g).includes(who)) admin = true;
         if (rosterSpace(g)) {
           const term = onDay(termsOf(g), today).find((t) => t.person === who);
@@ -183,6 +187,28 @@ export function calendarService(d: Dependencies) {
       return { version, updated: r.lastModified || new Date().toISOString() };
     });
   }
+  async function getState(actor: Actor) {
+    const who = actor.practitioner;
+    const resource = who && accountPreferences(actor) ? await read("Basic/" + preferenceId(who)) : null;
+    return decodePreferences(who ?? "", resource, d.secret);
+  }
+  async function agendaInputs(req: Request, from: number, to: number, id: string | null) {
+    if (d.scanAgenda) {
+      const [agenda, hosts, wgm] = await Promise.all([
+        readAgenda(d.scanAgenda, req, d.secret, from, to, id), store.owners(), store.wgm(),
+      ]);
+      const auth = await grants(agenda.actor, hosts, agenda.groups);
+      const state = decodePreferences(agenda.actor.practitioner ?? "", agenda.preferences, d.secret);
+      return { calls: agenda.calls, auth, state, wgm };
+    }
+    const actor = await d.principal(req);
+    const [calls, auth, state, wgm] = await Promise.all([
+      store.agenda(from, to, id, { skipSealed: !actor.practitioner }),
+      store.owners().then((o) => grants(actor, o)),
+      getState(actor), store.wgm(),
+    ]);
+    return { calls, auth, state, wgm };
+  }
   async function handler(req: Request) {
     const url = new URL(req.url),
       path = url.pathname,
@@ -212,21 +238,12 @@ export function calendarService(d: Dependencies) {
         view.name
       );
     }
-    const actor = await d.principal(req),
-      who = actor.practitioner;
-    const accessPrefs =
-      !!who && (!actor.agent || actor.agent.scope.kind === "account");
-    const getState = async () =>
-      decodePreferences(
-        who ?? "",
-        accessPrefs ? await read("Basic/" + preferenceId(who!)) : null,
-        d.secret
-      );
     if (req.method === "GET") {
       const event = /^\/api\/calendar\/event\/([a-zA-Z0-9.-]{1,64})\.ics$/.exec(
         path
       );
       if (event) {
+        await d.principal(req);
         const id = event[1];
         if (id === "." || id === "..") throw failure(404, "Public event unavailable");
         const call = fromAppointment(await read("Appointment/" + id), d.secret);
@@ -241,12 +258,8 @@ export function calendarService(d: Dependencies) {
         to = Date.parse(url.searchParams.get("to") ?? "");
       if (!id && !(from < to && to - from <= 100 * 86400000))
         throw failure(400, "Supply from and to within 100 days, or one id");
-      const [calls, auth, state, wgm] = await Promise.all([
-        store.agenda(from, to, id),
-        store.owners().then((o) => grants(actor, o)),
-        getState(),
-        store.wgm(),
-      ]);
+      if (id && !/^[a-zA-Z0-9.-]{1,64}$/.test(id)) throw failure(404, "Call unavailable");
+      const { calls, auth, state, wgm } = await agendaInputs(req, from, to, id);
       // The rule belongs to the template. Project it onto readable dates for
       // the calendar without exposing any restricted template fields.
       const patterns = new Map(
@@ -254,6 +267,12 @@ export function calendarService(d: Dependencies) {
           .filter((c) => c.isTemplate && auth.visible(c))
           .map((c) => [c.id, c.rule && {...c.rule,anchor:c.start}])
       );
+      const space = url.searchParams.get("space")?.trim().toUpperCase().split(",");
+      const q = url.searchParams.get("q")?.trim();
+      const owners = space
+        ? auth.owners.filter(o => o.space && space.includes(o.space.toUpperCase())).map(o => o.id)
+        : undefined;
+      // An empty owners array means unrestricted in the calendar filter.
       const rows = calls
         .filter((c) => {
           if (c.isTemplate) return false;
@@ -262,7 +281,9 @@ export function calendarService(d: Dependencies) {
           return (
             ms < to &&
             (ms >= from || ms + c.minutes * 60000 > from) &&
-            auth.visible(c)
+            auth.visible(c) &&
+            (!owners || owners.length > 0) &&
+            ((!q && !owners) || matches(c, { q, owners }, state))
           );
         })
         .map((c) => ({
@@ -279,7 +300,9 @@ export function calendarService(d: Dependencies) {
         wgm,
       });
     }
+    const actor = await d.principal(req);
     if (req.method !== "POST") throw failure(405, "Use GET or POST");
+    const who = actor.practitioner;
     if (!who) throw failure(401, "Choose an account first");
     if (!d.stable)
       throw failure(
@@ -306,8 +329,8 @@ export function calendarService(d: Dependencies) {
       const auth = await grants(actor, await store.owners());
       const calls = (await store.list()).filter(auth.visible);
       if (path === "/api/calendar/preferences") {
-        if (!accessPrefs) throw failure(403, "Account scope required");
-        const state = await getState();
+        if (!accountPreferences(actor)) throw failure(403, "Account scope required");
+        const state = await getState(actor);
         const token = updatePreferences(
           who,
           state,
@@ -357,7 +380,7 @@ export function calendarService(d: Dependencies) {
     });
   }
   return {
-    warm: () => Promise.all([store.list(), store.owners()]).then(() => {}),
+    warm: () => Promise.all([d.scanAppointments ? undefined : store.list(), store.owners()]).then(() => {}),
     handle: async (req: Request) => {
       try {
         return await handler(req);

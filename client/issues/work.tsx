@@ -1,6 +1,6 @@
-import {workGroupForSpace} from "../../src/port/jiraSpaces";
+import { isCorrection } from "../../src/community/decisions";
 import { DispositionEvidence, dispositionKeys } from "./Disposition";
-import { commToComment, votePerson } from "../../src/model";
+import { commToComment, resolutionName, votePerson } from "../../src/model";
 import { PersonLink } from "./PersonLink";
 import {feedbackPrefill} from "../../src/workflow/feedback";
 import {IssuePages} from "./IssuePages";
@@ -16,14 +16,15 @@ import { Rounds, ReviewContext } from "./Reviews";
 import { groupedReviews, reviewOf } from "../../src/workflow/review";
 import { pageInputs, parseSubmittedPage, isSubmittedVersion, type SubmittedPage } from "../../src/wiki/submission";
 import { IssuePage, PageChoice, versionUrl } from "../process/PageIssues";
-import { useData, useSnapshot } from "../useData";
+import { useData, useLiveDetail, useSnapshot } from "../useData";
 import { useDirectory } from "./useDirectory";
+import { useSpaceAdminAccess } from "../useSpaceAdminAccess";
+import { ReadFailure } from "../ReadFailure";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   Eye,
   Workflow,
-  LockKeyhole,
   FileText,
   Check,
   ArrowRight,
@@ -39,11 +40,13 @@ import {
 import {
   appliesToType,
   createTransitions,
+  startState,
   supportsState,
   typeName,
   issueToTask,
   PRIORITIES,
   stateName,
+  statusLabel,
   taskToIssue,
   transitionsFrom,
   type Issue,
@@ -55,47 +58,118 @@ import { onNotice, watchObject } from "../../src/live/client";
 import { permitted, requiredRole, restriction } from "../../src/workflow/access";
 import { dispositionHeading, preferredActions, proposedAction } from "../../src/workflow/preferred";
 import { applyTransition, definitionItems } from "../../src/workflow/engine";
-import { answerText, questions, versionNumber, type Questionnaire, type QuestionnaireResponse } from "../../src/forms/model";
+import { answerText, questions, type Questionnaire, type QuestionnaireResponse } from "../../src/forms/model";
 import { issueTargetFor } from "../../src/agent/targets";
-import { useWorkspace, Link, go, identify, notify, pin } from "../workspace";
+import { useWorkspace, layer, Link, go, identify, notify, pin } from "../workspace";
 import { changedFields, FIELD_LABEL } from "../../src/issuePatch";
-import { ApiError, all, read, write, instanceHistory } from "../api";
+import { ApiError, all, read, write, instanceHistory, scopedWorkspace, trackerCreateEnabled } from "../api";
 
 import { FormRequest } from "../forms/Forms";
 import { AgentButton } from "../Agent";
+import { filingTarget } from "../../src/agent/intake";
 import { IssueComments, useIssueComments } from "./IssueComments";
 import { Markdown } from "../Markdown";
 import { Ballot } from "../process/Panels";
 import { Attachments } from "../Attachments";
 import { RevisionReview } from "./RevisionReview";
-import { Form, PriorNote } from "./Form";
+import { Form, PriorNote, questionLabel } from "./Form";
+import { bulkEditWarning, completeSelection, isProjection } from "./listing";
 import { viewPath, field, user } from "./query";
 import { State, IssueRows } from "./Issues";
 import { Sheet } from "./tools";
 
-function guard(i: Issue) {
-  if (!i.versionId) throw Error("Missing revision. Reload this issue before editing.");
-  return { "If-Match": 'W/"' + i.versionId + '"' };
-}
+import { beginCreate, trackerForm, trackerLaunch } from "./trackerCreate";
+import { COMMUNITY, CS_ISSUE_TYPE, EXT, SYS_ISSUE_KEY } from "../../src/model";
+import { ResponsibleGroup } from "./ResponsibleGroup";
+import { cleared, loadEdit, resolveEdit, reviewEdit, type EditDraft, type EditField, type EditForm, type EditReview } from "./editIssue";
+import { groupHistory } from "./reassignment";
+import { guard, params, qrParam, transition } from "./transition";
+
 async function issueByKey(key: string, signal?: AbortSignal) {
   const b = await read("Task?identifier=" + encodeURIComponent(key) + "&_count=2", signal);
   const r = b.entry?.find((e: any) => e.resource.identifier?.some((id: any) => id.value === key))?.resource;
   if (!r) throw Error("Issue unavailable. Check the key or choose a different account.");
   return taskToIssue(r);
 }
-function params(parts: any[]) {
-  return { resourceType: "Parameters", parameter: parts };
+async function duplicateByKey(key: string) {
+  const matches = await read("Task?identifier=" + encodeURIComponent(SYS_ISSUE_KEY + "|" + key) + "&_count=2");
+  const resource = matches.entry?.[0]?.resource;
+  if (matches.entry?.length !== 1 || matches.link?.some((l: any) => l.relation === "next") ||
+      resource?.resourceType !== "Task" || !resource.id || taskToIssue(resource).key !== key)
+    throw Error("Enter the exact key of a public issue.");
+  return { reference: "Task/" + resource.id };
 }
-const qrParam = (resource: QuestionnaireResponse) => ({ name: "questionnaireResponse", resource });
-async function transition(i: Issue, move: Transition, qr: QuestionnaireResponse, preview = false, key = crypto.randomUUID()) {
-  return write("POST", "Task/" + i.id + (preview ? "/$validate-transition" : "/$transition"), params([{ name: "transition", valueCode: move.code }, qrParam(qr)]), { ...guard(i), "Idempotency-Key": key });
+function isProposal(t: Tracker, m: Transition) {
+  return t.workflowKey === "fhir-feedback" && /^propose(?:-|$)/.test(m.code);
+}
+type DecisionForm = { q: Questionnaire; qr: QuestionnaireResponse; previousResponse?: QuestionnaireResponse };
+
+function formContents(parameters: any): DecisionForm {
+  const get = (name: string) => parameters.parameter.find((x: any) => x.name === name)?.resource;
+  return { q: get("questionnaire"), qr: get("response"), previousResponse: get("previousResponse") };
 }
 
-function isProposal(t: Tracker, m: Transition) {
-  return ["FHIR","CDA"].includes(t.key) && /^propose(?:-|$)/.test(m.code);
+function decisionPath(issue: Issue, move: Transition) {
+  return "Task/" + issue.id + "/$populate?transition=" + encodeURIComponent(move.code);
 }
+
+function TriageAccess({ tracker }: { tracker: string }) {
+  const { trackerRules, error, retry } = useSpaceAdminAccess();
+  const canSwitch = useWorkspace(s => s.demoPicker && !s.signedIn);
+  return (
+    <div className="iq-triage-access">
+      <span>This account can’t triage this issue.</span>
+      {error && <ReadFailure retry={retry}>Couldn’t check access to tracker rules.</ReadFailure>}
+      {trackerRules && <Link to={"/admin/spaces?view=rules&tracker=" + encodeURIComponent(tracker) + "&action=triage"}>Who can triage?</Link>}
+      {canSwitch && <button className="button small" onClick={() => layer("account")}>Switch account</button>}
+    </div>
+  );
+}
+
+type DecisionAccess = DecisionForm | "denied" | "unavailable" | "failed";
+function decisionLabel(tracker: Tracker, issue: Issue, move: Transition) {
+  return isCorrection(move.code) ? "Correct disposition" :
+    isProposal(tracker, move) && issue.resolution && move.to === issue.status ? "Edit proposal" : move.name;
+}
+
+// The action bar and map share the same server-authorized forms. A group
+// home, the imported workflow and the account picker cannot grant access.
+async function decisionAccess(issue: Issue, move: Transition, signal: AbortSignal): Promise<DecisionAccess> {
+  try {
+    const form = formContents(await read(decisionPath(issue, move), signal));
+    const { q, qr } = form;
+    if (q?.resourceType !== "Questionnaire" || !q.url || !q.version || qr?.resourceType !== "QuestionnaireResponse" || qr.subject?.reference !== "Task/" + issue.id ||
+        qr.questionnaire !== q.url + "|" + q.version || qr.status !== "in-progress")
+      return "failed";
+    return form;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 403) return "denied";
+    if (e instanceof ApiError && [401, 404, 409, 422].includes(e.status)) return "unavailable";
+    return "failed";
+  }
+}
+
+function useWorkflowDecisions(issue: Issue, tracker: Tracker, moves: Transition[], ready: boolean) {
+  const revision = useWorkspace(s => s.revision);
+  // useSnapshot scopes by actor. Keep approvals bound to the version we saw,
+  // and let each action become available independently.
+  const key = ready && moves.length ? JSON.stringify([
+    issue.id, issue.versionId, tracker.workflow, revision, moves.map(m => m.code),
+  ]) : "";
+  const { data } = useSnapshot<Map<string, DecisionAccess>>(key, async (signal, publish) => {
+    const results = new Map<string, DecisionAccess>();
+    await Promise.all(moves.map(async move => {
+      results.set(move.code, await decisionAccess(issue, move, signal));
+      publish(new Map(results));
+    }));
+    return results;
+  });
+  return data;
+}
+
 function WorkflowForm({
   issue: opened,
+  decision,
   move,
   tracker,
   space,
@@ -113,7 +187,8 @@ function WorkflowForm({
   issue?: Issue;
   move?: Transition;
   tracker: Tracker;
-  space: Space;
+  space?: Space;
+  decision?: DecisionForm;
   done: (i: Issue) => void;
   cancel: () => void;
   staged?: QuestionnaireResponse;
@@ -123,23 +198,27 @@ function WorkflowForm({
   const [accepted, accept] = useState<Issue>();
   const [conflict, compare] = useState<Issue>();
   const issue = accepted ?? opened;
+  const spaces = useWorkspace(s => s.spaces);
+  if (!space && !(issue && move && decision)) throw Error("Missing issue context.");
   // Keep the authored instant and key together across an ambiguous retry.
   // A changed answer or a reviewed Task version is a different operation.
   const attempt = useRef<{ signature: string; key: ReturnType<typeof crypto.randomUUID>; response: QuestionnaireResponse } | null>(null);
   const [requestId] = useState(() => crypto.randomUUID());
   const path =
     issue && move
-      ? "Task/" + issue.id + "/$populate?transition=" + encodeURIComponent(move.code)
+      ? decisionPath(issue, move)
       : "Task/$populate?" +
         new URLSearchParams({
           tracker: tracker.key,
-          space: space.key,
+          space: space!.key,
           ...(creation ? { transition: creation.transition.code, issueType: creation.type } : {}),
         });
   const { data: value, error } = useSnapshot(path, async (signal) => {
-    const [p, person] = await Promise.all([read(path, signal), read("Practitioner/" + me, signal)]);
-    const get = (name: string) => p.parameter.find((x: any) => x.name === name)?.resource;
-    const q = get("questionnaire"), qr = get("response");
+    const [form, person] = await Promise.all([
+      decision ?? read(path, signal).then(formContents),
+      read("Practitioner/" + me, signal),
+    ]);
+    const { q, qr } = form;
     if (pageTitle && q.item?.some((x: any) => x.linkId === "summary" && x.type === "string")) {
       const summary = qr.item?.find((x: any) => x.linkId === "summary");
       if (!summary?.answer?.length) {
@@ -148,24 +227,32 @@ function WorkflowForm({
         else (qr.item ??= []).push({ linkId: "summary", answer });
       }
     }
-    return { q, qr, previousResponse: get("previousResponse"), person };
+    if (decision && tracker.workflowKey === "fhir-feedback" && move?.code === "triage") return { ...form, person, q: { ...q, description: undefined } };
+    if (decision && move && isProposal(tracker, move)) {
+      const labels: Record<string, string> = {
+        resolution: "Proposed disposition", resolutiondescription: "Rationale",
+        "resolutiondescription-required": "Rationale", appliedforversion: "Proposed version",
+      };
+      const item = q.item?.map(i => labels[i.linkId] ? { ...i, text: labels[i.linkId] } : i);
+      return { ...form, person, q: { ...q, description: undefined, item } };
+    }
+    return { ...form, person };
   });
   if (error) return <p role="alert">{error}</p>;
   if (!value) return <div className="spinner" />;
+  const feedback = tracker.workflowKey === "fhir-feedback";
   const proposal = move && isProposal(tracker, move);
   const launch = new URLSearchParams(location.search);
-  const workGroup=workGroupForSpace(space);
-  if(workGroup && !launch.has("workgroup"))launch.set("workgroup",workGroup);
   const draft = { resourceType: "Task", status: "draft", intent: "order" };
   return (
     <>
-      {move && restriction(move, space, me,tracker.key,issue) && <p role="alert">{restriction(move, space, me,tracker.key,issue)}</p>}
-      {move && issue && (
+      {move && !decision && restriction(move, space, me,tracker.key,issue) && <p role="alert">{restriction(move, space, me,tracker.key,issue)}</p>}
+      {move && issue && !conflict && (
         <div className="iq-flow">
           <State i={issue} />
-          <ArrowRight />
-          {stateName(tracker, move.to)}
-          <small>{requiredRole(tracker.key,issue.status,move)}</small>
+          {!(decision && (proposal || isCorrection(move.code))) && <><ArrowRight />{stateName(tracker, move.to)}</>}
+          {issue.placement?.responsibleUnit && <small>{groupHistory(issue, spaces)}</small>}
+          {space && <small>{requiredRole(tracker.key,issue.status,move)}</small>}
         </div>
       )}
       {tracker.key === "PSS" && issue?.type === "pss-approval" && issue.status === "review" && move && (
@@ -176,22 +263,59 @@ function WorkflowForm({
       )}
       {proposal && issue && move && (
         <p className="iq-proposal-note">
-          Saves a proposed disposition for work group review. The issue {issue.status === move.to ? "remains in" : "moves to"}{" "}
+          Suggest an outcome for review. Voting and resolving are separate steps.
+          {" "}The issue {issue.status === move.to ? "remains in" : "moves to"}{" "}
           <strong>{stateName(tracker, move.to)}</strong> and stays open.
         </p>
       )}
-      {["FHIR","CDA"].includes(tracker.key) && move?.code.startsWith("resolve-") && (
+      {!conflict && feedback && move?.code.startsWith("resolve-") && (
         <p className="iq-proposal-note">Confirm the disposition and enter the vote from the minutes below. Check the vote date before saving.</p>
+      )}
+      {!conflict && feedback && move?.code === "triage" && (
+        <p className="iq-proposal-note">{issue?.placement?.responsibleUnit
+          ? "Accept this issue for discussion. The responsible group and individual assignee stay the same."
+          : "Choose the group that will discuss this issue. The individual assignee stays the same."}</p>
+      )}
+      {!conflict && feedback && move?.code === "defer" && (
+        <p className="iq-proposal-note">Close this issue for future consideration. Record the group’s rationale and any vote from the minutes.</p>
+      )}
+      {!conflict && feedback && move?.code === "withdraw" && (
+        <p className="iq-proposal-note">Record the submitter’s withdrawal. Explain how they confirmed it. This closes the issue as Retracted.</p>
+      )}
+      {!conflict && feedback && move?.code === "duplicate" && (
+        <p className="iq-proposal-note">Close this issue as Duplicate. Link to the original public issue so everyone who can read this issue can follow the link.</p>
+      )}
+      {!conflict && feedback && move && isCorrection(move.code) && (
+        <p className="iq-proposal-note">Correct the recorded disposition of <strong>{resolutionName(tracker, issue?.resolution)}</strong>. The original rationale and vote stay in History. This correction records no new vote.</p>
+      )}
+      {!conflict && feedback && move?.code === "apply" && (
+        <p className="iq-proposal-note">Record which specification version contains the approved change. This closes the issue and keeps its vote.</p>
+      )}
+      {!conflict && feedback && move?.code === "publish" && (
+        <p className="iq-proposal-note">Record that the specification was published. The applied version and original vote stay unchanged.</p>
+      )}
+      {!conflict && feedback && move?.code === "unapply" && (
+        <p className="iq-proposal-note">Return this issue to work in progress. The decision, vote and target version stay on the issue.</p>
+      )}
+      {!conflict && feedback && move?.code === "reopen" && (
+        <p className="iq-proposal-note">The previous decision stays in History. This returns the issue to Triaged.{issue?.status === "duplicate" && " The current duplicate link will be removed."} Record any replacement decision separately.</p>
       )}
       <Form
         key={path}
+        recoverable={!!decision}
         review={issue && conflict && move ? resume => (
           <RevisionReview prior={issue} current={conflict} tracker={tracker}
-            blocked={conflict.space !== issue.space || !transitionsFrom(tracker, conflict.status, conflict.type).some(t=>t.code===move.code)
+            blocked={issue.placement?.responsibleUnit !== conflict.placement?.responsibleUnit
+              ? "The responsible group changed. Copy your answers before closing and check with the new group."
+              : decision && move.code === "provide-input" && conflict.assignee !== issue.assignee
+              ? "The individual assignee changed. Copy your answer and check who should respond."
+              : decision && isCorrection(move.code) && conflict.resolution !== issue.resolution
+              ? "The recorded disposition changed. Copy your explanation and review the latest record."
+              : conflict.space !== issue.space || (decision && conflict.status !== issue.status) || !transitionsFrom(tracker, conflict.status, conflict.type).some(t=>t.code===move.code)
               ? "This action is no longer available. Check the latest issue before continuing."
-              : restriction(move, space, me, tracker.key, conflict) || undefined}
+              : decision ? undefined : restriction(move, space, me, tracker.key, conflict) || undefined}
             accept={() => {
-              resume({ issue: conflict.raw, user: value.person, space: space.raw });
+              resume({ issue: conflict.raw, user: value.person, space: space?.raw });
               accept(conflict);
               compare(undefined);
             }}
@@ -202,14 +326,15 @@ function WorkflowForm({
         feedback={!issue && !move && tracker.key==="FHIR" ? feedbackPrefill(launch) : undefined}
         response={staged && staged.questionnaire === value.qr.questionnaire ? staged : value.qr}
         previousResponse={value.previousResponse}
-        context={{ issue: issue?.raw || draft, user: value.person, space: space.raw }}
+        context={{ issue: issue?.raw || draft, user: value.person, space: space?.raw }}
         onCancel={cancel}
         submitLabel={
           stage
             ? "Stage " + issue?.key
+            : decision && move && isCorrection(move.code) ? "Save correction"
             : proposal
               ? "Save proposal"
-              : ["FHIR","CDA"].includes(tracker.key) && move?.code.startsWith("resolve-")
+              : feedback && move?.code.startsWith("resolve-")
                 ? "Save resolution"
                 : move?.name || creation?.transition.name || "Create issue"
         }
@@ -217,12 +342,13 @@ function WorkflowForm({
           if (me !== useWorkspace.getState().me) throw Error("Account changed. Reopen the form.");
           // $transition resolves display-only issue keys. Bulk staging runs the
           // extraction locally, so resolve links before the local validation too.
+          const signature = JSON.stringify([me, issue?.id, issue?.versionId, move?.code, { ...qr, authored: undefined }]);
           const linkIds = new Set(
             definitionItems(value.q)
               .filter(({ target }) => target.kind === "core" && target.path === "Task.extension:issueLink")
               .map(({ item }) => item.linkId),
           );
-          if (linkIds.size) {
+          if (linkIds.size && signature !== attempt.current?.signature) {
             qr = structuredClone(qr);
             const resolve = async (items: QuestionnaireResponse["item"]) => {
               for (const item of items ?? []) {
@@ -231,8 +357,12 @@ function WorkflowForm({
                     const key = answer.valueReference?.display?.trim().toUpperCase();
                     if (!key || answer.valueReference?.reference) continue;
                     if (key === issue?.key) throw Error("Choose a different issue to link.");
-                    const target = await issueByKey(key);
-                    answer.valueReference = { reference: "Task/" + target.id, display: target.key };
+                    if (decision && move?.code === "duplicate") {
+                      answer.valueReference = await duplicateByKey(key);
+                    } else {
+                      const target = await issueByKey(key);
+                      answer.valueReference = { reference: "Task/" + target.id, display: target.key };
+                    }
                   }
                 }
                 if (item.item) await resolve(item.item);
@@ -250,7 +380,7 @@ function WorkflowForm({
               issue,
               who: me,
               now: new Date().toISOString(),
-              ctx: { user: value.person, space: space.raw, issue: issue.raw },
+              ctx: { user: value.person, space: space?.raw, issue: issue.raw },
             });
             if (result.errors.length) throw Error(result.errors.map((e) => e.message).join(" · "));
             if (proposal && !result.changes.length && !qr.item?.some((x) => x.linkId === "note" && answerText(x.answer?.[0]).trim()))
@@ -269,7 +399,6 @@ function WorkflowForm({
           if (me !== useWorkspace.getState().me) throw Error("Account changed. Reopen the form.");
           if (issue && move) {
             try {
-              const signature = JSON.stringify([me, issue.id, issue.versionId, move.code, { ...qr, authored: undefined }]);
               if (attempt.current?.signature !== signature)
                 attempt.current = { signature, key: crypto.randomUUID(), response: structuredClone(qr) };
               const task = await transition(issue, move, attempt.current.response, false, attempt.current.key);
@@ -277,8 +406,10 @@ function WorkflowForm({
                 throw Error("Could not confirm the save. Retry with the same answers or check the issue history.");
               done(taskToIssue(task));
             } catch (e) {
-              if (e instanceof TypeError && /fetch|network/i.test(e.message))
+              if ((e instanceof TypeError && /fetch|network/i.test(e.message)) || (e instanceof ApiError && (e.status === 408 || e.status >= 500)))
                 throw Error("Could not confirm the save. Retry with the same answers or check the issue history.");
+              if (decision && e instanceof ApiError && e.status === 403)
+                throw Error("You no longer have permission for this action. Copy your answers before closing.");
               if (!(e instanceof ApiError) || e.status !== 412) throw e;
               const current = taskToIssue(await read("Task/" + issue.id));
               if (current.id !== issue.id || current.key !== issue.key || current.tracker !== issue.tracker ||
@@ -287,6 +418,7 @@ function WorkflowForm({
             }
             return;
           }
+          if (!space) throw Error("Choose a space.");
           const task = await write(
                   "POST",
                   "Task/$create",
@@ -322,7 +454,113 @@ function WorkflowForm({
   );
 }
 export function CreateIssue() {
-  const { trackers, spaces, me, refresh } = useDirectory();
+  return trackerCreateEnabled() ? <TrackerCreateIssue /> : <SpaceCreateIssue />;
+}
+
+function TrackerCreateIssue() {
+  const { trackers, me, refresh } = useDirectory();
+  const href = useWorkspace(s => s.href);
+  const query = new URL(href, location.origin).searchParams;
+  const { options, target, error, invalid } = trackerLaunch(trackers, query);
+  const tracker = target?.tracker;
+  const issueType = target?.types.length ? query.get("type") || target.types[0].code : undefined;
+  const valid = !issueType || target?.types.some(t => t.code === issueType);
+  const path = me && tracker && valid ? "Task/$populate?" + new URLSearchParams({
+    tracker: tracker.key, transition: "create", ...(issueType && { issueType }),
+  }) : "";
+  const form = useSnapshot(path, async signal => {
+    const [payload, user] = await Promise.all([read(path, signal), read("Practitioner/" + me, signal)]);
+    return { ...trackerForm(target!, payload), user };
+  });
+  const [saving, save] = useState(false);
+  const active = useRef(false);
+  useEffect(() => () => { active.current = false; }, []);
+  const [retry, setRetry] = useState<ReturnType<typeof beginCreate>>();
+  const retryButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (retry && !saving) {
+      retryButton.current?.focus({ preventScroll: true });
+      retryButton.current?.scrollIntoView({ block: "center" });
+    }
+  }, [retry, saving]);
+  const [message, warn] = useState("");
+  const submit = async (send: ReturnType<typeof beginCreate>) => {
+    if (active.current) return;
+    if (me !== useWorkspace.getState().me) throw Error("Account changed. Reopen the form.");
+    active.current = true;
+    save(true);
+    try {
+      const issue = await send();
+      if (!active.current || me !== useWorkspace.getState().me || href !== useWorkspace.getState().href) return;
+      if (!issue) {
+        setRetry(() => send);
+        warn("Couldn’t confirm creation. Retry the same request to check for a saved issue.");
+        return;
+      }
+      refresh();
+      notify("Created " + issue.key);
+      go("/browse/" + issue.key);
+    } catch (e: any) {
+      if (!retry) throw e;
+      warn(e.message);
+    } finally {
+      active.current = false;
+      save(false);
+    }
+  };
+  return (
+    <div className="iq-create">
+      <div className="iq-line"><Link to="/issues">Issues</Link> <ChevronRight /> New
+        <span className="iq-spacer" />
+        {tracker && form.data && !retry && <AgentButton target={filingTarget(tracker.key, issueType)} disabled={saving} />}
+      </div>
+      <h1>Create issue</h1>
+      {!me ? <button className="button primary" onClick={() => identify()}>Choose account to create</button> :
+        error ? <p role="alert">{error} <Link to="/issues/new">Choose tracker</Link></p> :
+        !options?.length ? <p>No trackers available for issue creation.</p> :
+        <div className="iq-fields">
+          <label>Tracker
+            <select className="input" value={tracker?.key || ""} disabled={saving || !!retry}
+              onChange={e => go("/issues/new?tracker=" + encodeURIComponent(e.target.value), true)}>
+              <option disabled value="">Choose a tracker</option>
+              {options.map(({ tracker: t }) => <option key={t.id} value={t.key}>{t.key} · {t.name}</option>)}
+            </select>
+          </label>
+          {target && issueType && <label>Issue type
+            <select className="input" value={valid ? issueType : ""} disabled={saving || !!retry}
+              onChange={e => go("/issues/new?" + new URLSearchParams({tracker: target.tracker.key, type: e.target.value}), true)}>
+              <option disabled value="">Choose an issue type</option>
+              {target.types.map(t => <option key={t.code} value={t.code}>{t.name}</option>)}
+            </select>
+          </label>}
+        </div>}
+      {me && invalid && <p role="alert">The requested tracker is unavailable for issue creation.</p>}
+      {me && tracker && <>
+        <p>Access follows the {tracker.key} tracker. This issue starts without a responsible group.</p>
+        {form.error ? <p role="alert">{form.error}</p> : !valid ? <p role="alert">Choose an available issue type.</p> :
+          !form.data ? <div className="spinner" /> :
+          <Form key={path} questionnaire={form.data.q} response={form.data.qr} recoverable
+            context={{ user: form.data.user, issue: {
+              resourceType: "Task", status: "draft", intent: "order", meta: { profile: [COMMUNITY.issue] },
+              extension: [{url: EXT.issueTracker, valueReference: {reference: "Basic/" + tracker.id}}],
+              ...(issueType && { code: {coding: [{system: CS_ISSUE_TYPE, code: issueType}]} }),
+            } }}
+            externalType={!!issueType} feedback={tracker.key === "FHIR" ? feedbackPrefill(query) : undefined}
+            submitLabel="Create issue" onCancel={() => go("/issues")}
+            onSubmit={qr => submit(beginCreate(tracker, issueType, qr))}
+            review={retry ? () => <div>
+              <p role="alert">{message}</p>
+              <button ref={retryButton} type="button" className="button primary" disabled={saving} onClick={() => submit(retry)}>Retry creation</button>
+            </div> : undefined}
+          />}
+      </>}
+    </div>
+  );
+}
+
+function SpaceCreateIssue() {
+  const { trackers, spaces: allSpaces, me, refresh } = useDirectory();
+  const spaces = allSpaces.filter(s => !s.restricted);
   const href = useWorkspace((s) => s.href);
   const url = new URL(href, location.origin);
   const fromPage = url.searchParams.has("page");
@@ -345,6 +583,17 @@ export function CreateIssue() {
   const child = tr?.key === "PSS" && creator?.code === "create-review";
   const choices = spaces.filter((s) => tr && s.trackers.includes(tr.id));
   const sp = spaces.find((s) => s.key === space) || choices.find((s) => s.key === "FHIRI") || choices[0] || spaces[0];
+  if (!sp || allSpaces.some(s => s.key === space && s.restricted)) return (
+    <div className="iq-create">
+      <h1>Create issue</h1>
+      <p>Choose a public space to file an issue.</p>
+      {sp && <button className="button" onClick={() => {
+        url.searchParams.delete("space");
+        setS("");
+        go(url.pathname + url.search, true);
+      }}>Choose space</button>}
+    </div>
+  );
   return (
     <div className="iq-create">
       <div className="iq-line">
@@ -458,14 +707,12 @@ function FollowIssue({ code }: { code: string }) {
 
 export function Detail({ code, compact = false, snapshot, revision = null }: { code: string; compact?: boolean; snapshot?: Issue; revision?: string | null }) {
   const d = useDirectory();
-  // A search hit already contains the full Task. Display it immediately
-  // while validating its current version for editing.
+  // A projected row can supply the heading immediately, but never an edit form.
   const fixed = revision !== null;
   const [settled, settle] = useState(!compact);
-  // A keyed preview can render the complete search hit immediately. Subscribe
-  // and revalidate together when the reader stops stepping through rows.
+  // Subscribe and revalidate when the reader stops stepping through rows.
   const pendingPreview = !settled && !!snapshot;
-  const live = useData(fixed || pendingPreview ? "" : code, (s) => issueByKey(code, s));
+  const live = useLiveDetail(fixed || pendingPreview ? "" : code, (s) => issueByKey(code, s));
   const past = useSnapshot(fixed ? code + "#" + revision : "", async (signal) => {
     if (!revision || !/^Task\/[A-Za-z0-9.-]{1,64}\/_history\/[0-9]+$/.test(revision))
       throw Error("Invalid issue revision.");
@@ -497,12 +744,13 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
     };
   }, [i?.id, fixed, pendingPreview]);
   const [edit, setEdit] = useState<Issue>(),
-    [move, setMove] = useState<{ issue: Issue; move: Transition }>();
+    [move, setMove] = useState<{ issue: Issue; move: Transition; decision: DecisionForm; actor: string }>();
   const [info, details] = useState(false);
-  if (error)
+  if (error && !loaded)
     return (
       <div className="iq-empty">
         <p role="alert">{error}</p>
+        {!fixed && <button className="button small" onClick={d.refresh}>Retry</button>}{" "}
         <Link to="/issues">Back to issues</Link>
       </div>
     );
@@ -510,18 +758,34 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
   const tr = d.trackers.find((t) => t.id === i.tracker);
   const sp = d.spaces.find((s) => s.id === i.space);
   if (!tr) return <p>Tracker unavailable.</p>;
+  if (isProjection(i)) {
+    if (loaded) return <p role="alert">Could not load the complete issue. Refresh and try again.</p>;
+    return (
+      <article className="iq-detail iq-mini" aria-busy="true">
+        <header className="iq-line">
+          <Link to={"/t/" + tr.key}>{tr.key}</Link>
+          <ChevronRight />
+          <Link className="mono" to={"/browse/" + i.key}>{i.key}</Link>
+        </header>
+        <h1>{i.summary}</h1>
+        <div className="iq-flow"><State i={i} /></div>
+      </article>
+    );
+  }
+  const refreshWarning = error && (
+    <p role="alert">Couldn’t refresh this issue. Showing the last loaded version.{" "}
+      <button className="button small" type="button" onClick={d.refresh}>Retry</button>
+    </p>
+  );
   const currentPath = "/browse/" + i.key;
   const path = currentPath + (fixed ? "?revision=" + revision : "");
   const editable = async () => {
     if (await identify()) setEdit(i);
   };
-  const pick = async (move: Transition) => {
-    if (await identify()) setMove({ issue: i, move });
-  };
   const scope = tr.key === "PSS" && i.type === "project-scope-statement";
   const heading = dispositionHeading(tr, i);
   const proposed = heading === "Proposed disposition";
-  const fields = tr.fields.filter((f) => i.fields[f.key]?.length && !(heading && dispositionKeys.has(f.key)));
+  const fields = tr.fields.filter((f) => f.key !== "workgroup" && i.fields[f.key]?.length && !(heading && dispositionKeys.has(f.key)));
   const facts = (!compact || info) && (
     <aside className="iq-facts">
       <div className="iq-line">
@@ -540,8 +804,10 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
         <dd>{field(i, "priority", d)}</dd>
         <dt>Type</dt>
         <dd>{field(i, "type", d)}</dd>
-        <dt>Space</dt>
-        <dd>{sp ? <Link to={"/s/" + sp.key}>{sp.name}</Link> : i.space}</dd>
+        {!i.placement && <>
+          <dt>Space</dt>
+          <dd>{sp ? <Link to={"/s/" + sp.key}>{sp.name}</Link> : i.space}</dd>
+        </>}
         <dt>Labels</dt>
         <dd>{i.labels.length ? i.labels.map((v,n)=><span key={v}>{n?", ":""}<Link to={viewPath("labels = "+JSON.stringify(v)+" ORDER BY updated DESC")}>{v}</Link></span>) : "—"}</dd>
         {i.resolution && !heading && (
@@ -566,13 +832,13 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
           <dl>
             {fields.map((f) => (
               <div key={f.key} className="iq-dl">
-                <dt>{f.name}</dt>
+                <dt>{proposed && f.key === "appliedforversion" ? "Proposed version" : f.name}</dt>
                 <dd>{f.type === "markdown" ? <Markdown text={i.fields[f.key].join("\n")} /> : f.type==="link"||f.key==="relatedurl"?i.fields[f.key].map((value,n)=><div key={n}>
                   {isLegacyWiki(value)?value+" (defunct wiki)":/^https?:\/\/[^\s]+$/i.test(value)&&URL.canParse(value)?<a href={value} target="_blank" rel="noreferrer">{value}</a>:value}
                 </div>):["votemover","voteseconder"].includes(f.key)?i.fields[f.key].map((value,n)=>{
                   const id=votePerson(i.raw,f.key,value);
-                  return <div key={n}>{id?<Link to={"/people/"+encodeURIComponent(id)}>{value}</Link>:value}</div>
-                }):["selectedballot","votesameas"].includes(f.key)?i.fields[f.key].map((value,n)=><div key={n}>{/^BALLOT-\d+$/.test(value)?<Link to={"/browse/"+value+"?tab=ballot"}>{value}</Link>:value}</div>):["specification","relatedartifacts","organization","orgcategory","workgroup","raisedinversion","relatedpages","ballotcycle","ballotproduct"].includes(f.key) ?
+                  return <div key={n}><PersonLink id={id} display={value}/></div>
+                }):["selectedballot","votesameas"].includes(f.key)?i.fields[f.key].map((value,n)=><div key={n}>{/^BALLOT-\d+$/.test(value)?<Link to={"/browse/"+value+"?tab=ballot"}>{value}</Link>:value}</div>):["specification","relatedartifacts","organization","orgcategory","raisedinversion","relatedpages","ballotcycle","ballotproduct"].includes(f.key) ?
                   i.fields[f.key].map((value,n)=><div key={n}><Link title={"Find issues for "+value} to={viewPath("tracker = "+tr.key+" AND "+f.key+" = "+JSON.stringify(value)+" ORDER BY updated DESC",["key","summary","status","resolution","updated"])}>{value}</Link></div>)
                   : i.fields[f.key].map(value=>isLegacyWiki(value) ? value+" (defunct wiki)" : value).join(", ")}</dd>
               </div>
@@ -586,7 +852,8 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
     </aside>
   );
   return (
-    <article className={"iq-detail" + (compact ? " iq-mini" : "")}>
+    <article className={"iq-detail" + (compact ? " iq-mini" : " page-frame")}>
+      {!edit && !move && refreshWarning}
       <header className="iq-line">
         <Link to={"/t/" + tr.key}>{tr.key}</Link>
         <ChevronRight />
@@ -609,9 +876,13 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
         </button>
         {fixed ? <Link className="button small" to={currentPath}>Open current issue</Link> : (
           <>
-            <button className="button small quiet" aria-label="Edit" title="Edit issue" onClick={editable}>
-              <Edit3 /> Edit
-            </button>
+            {i.placement && loaded && settled && scopedWorkspace && d.me && i.versionId &&
+              <CommunityEdit key={JSON.stringify([d.me, i.id])} issue={i} done={remember} />}
+            {!i.placement && (
+              <button className="button small quiet" aria-label="Edit" title="Edit issue" onClick={editable}>
+                <Edit3 /> Edit
+              </button>
+            )}
             <AgentButton
               target={issueTargetFor({ task: i.raw, key: i.key, summary: i.summary, tracker: tr, spaceKey: sp?.key, spaceId: i.space })}
             />
@@ -623,37 +894,28 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
       {fixed ? (
         <div className="iq-flow">
           <strong>Snapshot · revision {i.versionId}</strong>
-          <span>{stateName(tr, i.status)}</span>
+          <span>{statusLabel(tr, i, { stateOnly: true })}</span>
           <small>Read only · Issue fields at this revision</small>
+          {i.placement && <ResponsibleGroup issue={i} />}
         </div>
       ) : (
         <>
           <IssuePage task={i.raw} />
           <ReviewContext issue={i} />
-          <WorkflowBar issue={i} tracker={tr} space={sp} pick={pick} />
+          <WorkflowBar key={i.id} issue={i} tracker={tr} space={sp} ready={!!loaded && settled}
+            done={loaded ? remember : undefined}
+            openForm={(move, decision) => setMove({ issue: i, move, decision, actor: d.me })} />
           {tr.workflowKey==="fmg"&&i.type==="publication-request"&&<Publication issue={i}/> }
         </>
       )}
-      {heading && (
-        <section className="iq-proposal" data-disposition={proposed ? "proposed" : "recorded"}>
-          <h3>
-            {heading} <strong>{field(i, "resolution", d)}</strong>
-          </h3>
-          <DispositionEvidence issue={i} />
-          {i.fields.resolutiondescription?.length ? (
-            <Markdown text={i.fields.resolutiondescription.join("\n")} />
-          ) : null}
-          {proposed && !fixed && <ProposalActions issue={i} tracker={tr} space={sp} pick={pick} />}
-          {proposed && !fixed && settled && <ProposalNote issue={i} tracker={tr} />}
-        </section>
-      )}
+      {fixed && <Disposition issue={i} tracker={tr} />}
       <div className="iq-body">
         <div className="iq-story">
           {compact && (
             <>
               <button className="iq-option" aria-expanded={info} onClick={() => details(!info)}>
                 <UserRound />
-                {user(d, i.assignee)}
+                {i.placement && !i.assignee ? "No individual assignee" : user(d, i.assignee)}
                 <small>{info ? "Hide details" : "Show details"}</small>
                 <ChevronDown />
               </button>
@@ -668,6 +930,9 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
               ? <p className="muted" aria-busy="true">Loading description…</p>
               : i.description ? <Markdown text={i.description} /> : <p className="muted">No description.</p>}
           </>}
+          {i.sourceAttachmentUnavailable && (
+            <p className="muted">An attachment from the original issue is unavailable in this import.</p>
+          )}
           {!fixed && settled && (
             <>
               <Ballot issue={i} />
@@ -679,11 +944,13 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
         </div>
         {!compact && facts}
       </div>
-      {edit && <Edit issue={edit} tracker={tr} close={() => setEdit(undefined)} />}
-      {move && sp && (
-        <Sheet className="iq-form-sheet" width={630} title={move.move.name} close={() => setMove(undefined)}>
+      {edit && !i.placement && <Edit issue={edit} tracker={tr} close={() => setEdit(undefined)} warning={refreshWarning} />}
+      {move && !fixed && move.issue.id === i.id && move.actor === d.me && (
+        <Sheet className="iq-form-sheet" width={630} title={decisionLabel(tr, move.issue, move.move)} close={() => setMove(undefined)}>
+          {refreshWarning}
           <WorkflowForm
             issue={move.issue}
+            decision={move.decision}
             move={move.move}
             tracker={tr}
             space={sp}
@@ -819,8 +1086,212 @@ function Reference({ type, id }: { type: string; id: string }) {
   );
 }
 
-function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker; close: () => void }) {
+// Keep the opened form independent of later permission probes and live changes.
+// The server still checks the original actor, Task version and authority on save.
+function CommunityEdit({ issue, done }: { issue: Issue; done: (next: Issue) => void }) {
+  const { me, refresh } = useDirectory();
+  const { data, error } = useData(issue.id + "#" + issue.versionId, signal => loadEdit(issue, me, signal));
+  const [form, open] = useState<EditForm>();
+  return <>
+    {data && <button className="button small quiet" aria-label="Edit" title="Edit issue" onClick={() => open(data)}>
+      <Edit3 /> Edit
+    </button>}
+    {error && !form && <button className="button small quiet" title="Couldn’t check edit access" onClick={refresh}>Retry edit check</button>}
+    {form && issue.id === form.issue.id && form.actor === me &&
+      <IssueEditSheet form={form} current={issue} done={done} close={() => open(undefined)} />}
+  </>;
+}
+
+function IssueEditSheet({ form: opened, current, done, close }: {
+  form: EditForm; current: Issue; done: (next: Issue) => void; close: () => void;
+}) {
+  const { me, users, refresh } = useDirectory();
+  const [review, update] = useState<EditReview>({ form: opened, draft: opened.initial, conflicts: [] });
+  const { form, draft, conflicts } = review;
+  const [stale, markStale] = useState(false);
+  const [loading, load] = useState(false);
+  const reviewController = useRef<AbortController | null>(null);
+  useEffect(() => () => reviewController.current?.abort(), []);
+  const reviewStatus = useRef<HTMLParagraphElement>(null);
+  const [pending, retain] = useState<ReturnType<EditForm["begin"]>>();
+  const [busy, wait] = useState(false);
+  const [error, fail] = useState("");
+  const alert = useRef<HTMLParagraphElement>(null);
+  const people = useId();
+  const who = draft.assignee;
+  const locked = busy || loading || !!pending || !!conflicts.length;
+  const changed = stale || Number(current.versionId) > Number(form.issue.versionId);
+  const currentActor = () => me === form.actor && me === useWorkspace.getState().me;
+  const patch = (value: Partial<EditDraft>) => {
+    update({ ...review, draft: { ...draft, ...value } });
+    fail("");
+  };
+  const clear = (field: "description" | "assignee" | "labels", text: string) => form.canClear(field) &&
+    <label className="iq-check">
+      <input type="checkbox" checked={!!draft.clear[field]} onChange={e => patch({ clear: { ...draft.clear, [field]: e.target.checked } })}/>
+      {text}
+    </label>;
+  function report(message: string) {
+    fail(message);
+    requestAnimationFrame(() => alert.current?.focus());
+  }
+  async function reviewLatest() {
+    if (locked || !currentActor()) return;
+    const controller = new AbortController();
+    reviewController.current = controller;
+    load(true);
+    fail("");
+    try {
+      const next = await reviewEdit(form, draft, controller.signal);
+      if (!currentActor() || controller.signal.aborted) return;
+      update(next);
+      markStale(false);
+      refresh();
+      requestAnimationFrame(() => reviewStatus.current?.focus());
+    } catch (e) {
+      if (currentActor() && !controller.signal.aborted)
+        report(e instanceof ApiError && [401,403,404].includes(e.status)
+          ? "Edit access is no longer available. Your draft is still here."
+          : e instanceof TypeError ? "Couldn’t load the latest issue. Your draft is still here." : (e as Error).message);
+    } finally { load(false); }
+  }
+  function display(value: EditDraft, field: EditField) {
+    if (cleared(value,field)) return field === "assignee" ? "Unassign" : "Clear " + field;
+    if (field === "priority") return PRIORITIES.find(p => p.id === value.priority)?.name || value.priority;
+    if (field === "assignee" && users.has(value.assignee)) return users.get(value.assignee)?.name + " · " + value.assignee;
+    return value[field] || "Empty";
+  }
+  async function save() {
+    if (busy || loading || conflicts.length || (changed && !pending) || !currentActor()) return;
+    let submit = pending;
+    if (!submit) {
+      if (!draft.clear.assignee && who && who !== form.initial.assignee && !users.has(who))
+        return report("Select an account ID from the directory.");
+      try { submit = form.begin(draft); }
+      catch (e) { return report((e as Error).message); }
+    }
+    wait(true);
+    fail("");
+    try {
+      const next = await submit();
+      if (!currentActor()) return;
+      if (!next) throw Error("Unconfirmed edit");
+      done(next);
+      close();
+      refresh();
+      notify("Saved " + next.key);
+    } catch (e) {
+      if (!currentActor()) return;
+      if (!(e instanceof ApiError) || e.status >= 500 || [408,429].includes(e.status)) {
+        retain(() => submit);
+        report("Couldn’t confirm the save. Retry the same changes or check the issue history.");
+      } else {
+        retain(undefined);
+        if ([409,412].includes(e.status)) markStale(true);
+        else report([401,403,404].includes(e.status) ? "You no longer have access to edit this issue. Your draft is still here." : e.message);
+      }
+    } finally { wait(false); }
+  }
+  function dismiss() {
+    if (busy) return;
+    if (pending) refresh();
+    close();
+  }
+  return (
+    <Sheet className="iq-form-sheet" title={"Edit " + form.issue.key} width={670} close={dismiss}>
+      <form className="iq-form" onSubmit={e => { e.preventDefault(); void save(); }}>
+        {form !== opened && (
+          <section className="iq-reviewed-scope">
+            <p role="status" tabIndex={-1} ref={reviewStatus}>
+              Reviewing version {form.issue.versionId}. {conflicts.length
+                ? "Choose a value for each field that changed in both drafts."
+                : "Your edits are here alongside the latest changes. Nothing has been saved yet."}
+            </p>
+            {conflicts.map(field => {
+              const label = field === "labels" ? "Labels" : FIELD_LABEL[field];
+              const blocked = field === "description" && draft.clear.description && !form.canClear(field);
+              return <fieldset key={field} aria-label={label + " conflict"}>
+                <legend><strong>{label}</strong></legend>
+                <div className="iq-fields">
+                  <div>
+                    <small>Your draft</small>
+                    <p>{display(draft, field)}</p>
+                    <button type="button" className="button small" disabled={blocked}
+                      onClick={() => update(resolveEdit(review, field, "mine"))}>Keep mine</button>
+                    {blocked && <p>The new description has other notes or metadata. It can no longer be cleared.</p>}
+                  </div>
+                  <div>
+                    <small>Latest</small>
+                    <p>{display(form.initial, field)}</p>
+                    <button type="button" className="button small"
+                      onClick={() => update(resolveEdit(review, field, "latest"))}>Use latest</button>
+                  </div>
+                </div>
+              </fieldset>;
+            })}
+          </section>
+        )}
+        <fieldset className="iq-editor" disabled={locked}>
+          <label>
+            Summary
+            <input data-initial-focus className="input" required value={draft.summary} onChange={e => patch({summary:e.target.value})}/>
+          </label>
+          <div>
+            <label>
+              Description
+              <textarea className="input" rows={6} disabled={draft.clear.description} value={draft.description}
+                onChange={e => patch({description:e.target.value})}/>
+            </label>
+            {clear("description","Clear description")}
+          </div>
+          <div className="iq-fields">
+            <div>
+              <label>
+                Assignee
+                <input className="input" type="search" list={people} value={who} placeholder="Unassigned"
+                  disabled={draft.clear.assignee} onChange={e => patch({assignee:e.target.value})}/>
+              </label>
+              <datalist id={people}>{[...users.values()]
+                .filter(u => [u.id,u.name,u.login].some(s => s?.toLowerCase().includes(who.toLowerCase())))
+                .slice(0,70).map(u => <option key={u.id} value={u.id}>{u.name}</option>)}</datalist>
+              {users.has(who) && !draft.clear.assignee && <small>{users.get(who)?.name}</small>}
+              {clear("assignee","Unassign")}
+            </div>
+            <label>
+              Priority
+              <select className="input" value={draft.priority} onChange={e => patch({priority:e.target.value})}>
+                {PRIORITIES.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+          </div>
+          <div>
+            <label>
+              Labels
+              <textarea className="input" rows={2} disabled={draft.clear.labels} placeholder="One label per line"
+                value={draft.labels} onChange={e => patch({labels:e.target.value})}/>
+            </label>
+            {clear("labels","Clear labels")}
+          </div>
+        </fieldset>
+        {error && <p tabIndex={-1} ref={alert} role="alert">{error}</p>}
+        <div className="iq-actions">
+          {changed && !pending && !busy && !conflicts.length && <>
+            <span role="alert" className="iq-spacer">This issue changed. Your draft is still here.</span>
+            <button className="button" type="button" disabled={loading} onClick={reviewLatest}>
+              {loading ? "Checking…" : "Review latest"}
+            </button>
+          </>}
+          <button className="button quiet" type="button" disabled={busy} onClick={dismiss}>{pending ? "Check issue" : "Cancel"}</button>
+          <button className="button primary" type="submit" disabled={busy || loading || !!conflicts.length || (changed && !pending)}>{busy ? "Saving…" : pending ? "Retry save" : "Save"}</button>
+        </div>
+      </form>
+    </Sheet>
+  );
+}
+
+function Edit({ issue: i, tracker: t, close, warning }: { issue: Issue; tracker: Tracker; close: () => void; warning?: ReactNode }) {
   const d = useDirectory();
+  const editableFields = t.fields.filter(f => f.key !== "workgroup" && !t.locked.includes(f.key));
   const authority=d.spaces.find(space=>space.id===i.space)?.authority;
   const text=!["FHIR","CDA"].includes(t.key)||permitted(authority,d.me,"edit-text");
   const assign=!["FHIR","CDA"].includes(t.key)||permitted(authority,d.me,"assign-group");
@@ -870,6 +1341,7 @@ function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker;
   }
   return (
     <Sheet className="iq-form-sheet" title={"Edit " + i.key} width={670} close={close}>
+      {warning}
       <form
         className="iq-editor"
         onSubmit={(e) => {
@@ -938,11 +1410,9 @@ function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker;
             <input placeholder="Issue key" className="input" value={link} onChange={(e) => connect(e.target.value)} />
           </label>
         </div>
-        {t.fields.some(f => !t.locked.includes(f.key)) && <details>
+        {!!editableFields.length && <details>
           <summary>Tracker fields</summary>
-          {t.fields
-            .filter((f) => !t.locked.includes(f.key))
-            .map((f) => {
+          {editableFields.map((f) => {
               const setValues = (v: string) => patch({ fields: { ...current.fields, [f.key]: v.split("\n") } });
               const v = current.fields[f.key]?.join("\n") || "";
               return (
@@ -950,7 +1420,7 @@ function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker;
                   {f.name}
                   {f.multiple ? " · one per line" : ""}
                   {f.options?.length && !f.multiple ? (
-                    <select className="input" disabled={!assign&&f.key==="workgroup"} value={v} onChange={(e) => setValues(e.target.value)}>
+                    <select className="input" value={v} onChange={(e) => setValues(e.target.value)}>
                       <option value="">None</option>
                       {f.options.map((o) => (
                         <option key={o}>{o}</option>
@@ -960,7 +1430,6 @@ function Edit({ issue: i, tracker: t, close }: { issue: Issue; tracker: Tracker;
                     <textarea
                       className="input"
                       value={v}
-                      readOnly={!assign && f.key === "workgroup"}
                       rows={f.multiple || f.type === "markdown" ? 3 : 1}
                       onChange={(e) => setValues(e.target.value)}
                     />
@@ -1076,6 +1545,15 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
       {history && (!value || !records) && !error && !historyError && <p role="status">Loading history…</p>}
       {history && comments.error && <p role="alert">{comments.error}</p>}
       {timeline.map(entry => {
+        if ("deletion" in entry) {
+          const {id, version, author, display} = entry.deletion;
+          const label = "Deleted version " + version;
+          if (search && !(label + " " + (author ? user(d, author) : display)).toLowerCase().includes(search.toLowerCase())) return null;
+          return <div key={"deletion-"+id} className="iq-history-comment">
+            <b>{label}</b><br/>
+            <small>{author ? <PersonLink id={author}/> : display} · {new Date(entry.at).toLocaleString()}</small>
+          </div>;
+        }
         if ("comment" in entry) {
           const c = entry.comment;
           if (search && !["comment",user(d,c.author),c.body].join(" ").toLowerCase().includes(search.toLowerCase())) return null;
@@ -1104,16 +1582,20 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
             "resolution",
             "due",
             "space",
+            ...(version.placement || prev?.placement ? ["Responsible group"] : []),
             "links",
             ...new Set([...Object.keys(version.fields), ...Object.keys(prev?.fields || {})].map((f) => "field:" + f)),
           ];
           const text = (x: Issue, key: string) =>
+            key === "Responsible group" ? groupHistory(x, d.spaces) :
+            key === "status" && x.placement ? statusLabel(d.trackers.find(t => t.id === x.tracker), x, { stateOnly: true }) :
             key === "description" ? x.description : key === "links" ? x.links.map((l) => l.type + " " + l.target).join(", ") : field(x, key, d);
           const changes = keys.flatMap((k) => {
             const from = prev ? text(prev, k) : "",
               to = text(version, k);
             if (from === to || (!prev && !to)) return [];
-            const label = d.trackers.find((t) => t.id === version.tracker)?.fields.find((f) => "field:" + f.key === k)?.name || k;
+            const label = d.trackers.find((t) => t.id === version.tracker)?.fields.find((f) => "field:" + f.key === k)?.name ||
+              (k === "status" ? "Status" : k === "resolution" ? "Resolution" : k);
             return [{ label, from, to }];
           });
           const label =
@@ -1207,7 +1689,23 @@ function Discussion({ issue: i, compact }: { issue: Issue; compact: boolean }) {
 }
 
 type BulkProps = { items: Issue[]; close: () => void; finish: () => void };
-export function Bulk({ items, close, finish }: BulkProps) {
+export function Bulk(props: BulkProps) {
+  const { items, close } = props;
+  const projected = items.some(isProjection);
+  const key = projected ? JSON.stringify(items.map(i => [i.id, i.versionId])) : "";
+  const { data, error } = useSnapshot(key, signal =>
+    completeSelection(items, path => read(path, signal)));
+  const complete = projected ? data : items;
+  const warning = complete && bulkEditWarning(complete);
+  if (complete && !warning) return <BulkEditor {...props} items={complete} />;
+  return (
+    <Sheet title={"Review " + items.length + " issues"} close={close} width={580}>
+      {warning ? <p>{warning}</p> : error ? <p role="alert">{error}</p> : <p role="status">Loading selected revisions…</p>}
+    </Sheet>
+  );
+}
+
+function BulkEditor({ items, close, finish }: BulkProps) {
   const d = useDirectory();
   const [mode, choose] = useState("label"),
     [value, set] = useState(""),
@@ -1517,7 +2015,7 @@ function Answers({ response }: { response: QuestionnaireResponse }) {
       <div key={i}>
         {x.answer && (
           <p>
-            <strong>{x.text || x.linkId}</strong> · {linkedMotions(x.answer.map(answerText).join(", "))}
+            <strong>{questionLabel(x)}</strong> · {linkedMotions(x.answer.map(answerText).join(", "))}
           </p>
         )}
         {lines(x.item)}
@@ -1532,43 +2030,51 @@ function Answers({ response }: { response: QuestionnaireResponse }) {
   );
 }
 
-type FlowProps = { issue: Issue; tracker: Tracker; space?: Space; pick: (t: Transition) => void };
+type FlowProps = { issue: Issue; tracker: Tracker };
+type WorkflowActions = {
+  form: (move: Transition) => DecisionForm | undefined;
+  reason: (move: Transition) => string;
+  pick: (move: Transition) => void;
+};
+
+function Disposition({ issue: i, tracker: t, actions }: FlowProps & { actions?: WorkflowActions }) {
+  const heading = dispositionHeading(t, i);
+  if (!heading) return null;
+  const proposed = heading === "Proposed disposition";
+  return (
+    <section className="iq-proposal" data-disposition={proposed ? "proposed" : "recorded"}>
+      <h3>{heading} <strong>{resolutionName(t, i.resolution)}</strong></h3>
+      <DispositionEvidence issue={i} />
+      {i.fields.resolutiondescription?.length ? <Markdown text={i.fields.resolutiondescription.join("\n")} /> : null}
+      {proposed && actions && <ProposalActions issue={i} tracker={t} actions={actions} />}
+    </section>
+  );
+}
+
 function editProposal(t: Tracker, i: Issue) {
   const candidates = transitionsFrom(t, i.status, i.type).filter((m) => isProposal(t, m));
   return candidates.find((m) => m.to === i.status) || candidates[0];
 }
-function ProposalNote({ issue: i, tracker: t }: { issue: Issue; tracker: Tracker }) {
-  const edit = editProposal(t, i);
-  const { data: value } = useData<QuestionnaireResponse | undefined>(i.id + "-" + i.versionId + "-" + edit?.code, async (signal) => {
-    if (!edit) return;
-    const request = await read("Task/" + i.id + "/$populate?transition=" + encodeURIComponent(edit.code) + "&previousOnly=true", signal);
-    return request.parameter?.find((p: any) => p.name === "previousResponse")?.resource;
-  });
-  return value ? <PriorNote response={value} /> : null;
-}
-
-function ProposalActions({ issue: i, tracker: t, space, pick }: FlowProps) {
-  const me = useWorkspace((s) => s.me);
+function ProposalActions({ issue: i, tracker: t, actions }: FlowProps & { actions: WorkflowActions }) {
   const edit = editProposal(t, i);
   const next = proposedAction(t, i);
-  const blocked = next && (!me || !space || restriction(next, space, me,t.key,i));
+  const previous = edit && actions.form(edit)?.previousResponse;
   return (
     <>
       <div className="iq-proposal-buttons">
-        {next && (
-          <button className={"button small" + (blocked ? "" : " primary")} disabled={!!blocked} onClick={() => pick(next)}>
-            {blocked ? <LockKeyhole /> : <ArrowRight />}
+        {next && actions.form(next) && (
+          <button className="button small primary" onClick={() => actions.pick(next)}>
+            <ArrowRight />
             {next.name}
           </button>
         )}
-        {edit && (
-          <button className="button quiet small" onClick={() => pick(edit)}>
+        {edit && actions.form(edit) && (
+          <button className="button quiet small" onClick={() => actions.pick(edit)}>
             <Edit3 />
             Edit proposal
           </button>
         )}
       </div>
-      {next && blocked && me && space && <div className="iq-membership">{restriction(next,space,me,t.key,i)}</div>}
       {(next?.code.startsWith("resolve-") || next?.code === "defer") && (
         <small>
           Review the disposition and record the work group’s vote from the minutes in the resolution form.
@@ -1577,12 +2083,18 @@ function ProposalActions({ issue: i, tracker: t, space, pick }: FlowProps) {
       )}
       {next?.code === "duplicate" && <small>Identify the original issue to mark this one as a duplicate.</small>}
       {next?.code === "withdraw" && <small>Withdrawal closes the issue as retracted.</small>}
-      {!next && <small>This disposition has no direct resolution action. Edit the proposal or review the workflow.</small>}
+      {!next && <small>This disposition has no direct resolution action. Review the workflow for next steps.</small>}
+      {previous && <PriorNote response={previous} />}
     </>
   );
 }
-function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
-  const me = useWorkspace((s) => s.me);
+function WorkflowBar({ issue: i, tracker: t, space, ready, done, openForm }: FlowProps & {
+  space?: Space;
+  ready: boolean;
+  done?: (next: Issue) => void;
+  openForm: (move: Transition, form: DecisionForm) => void;
+}) {
+  const { me, refresh } = useDirectory();
   const [open, show] = useState(false),
     [map, inspect] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
@@ -1590,14 +2102,28 @@ function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
   const menuId = useId();
   useDeadline(i.fields.pollend?.[0]);
   const moves = transitionsFrom(t, i.status, i.type);
-  const reason = (m: Transition) => (!space ? "Responsible space unavailable" : !me ? "Choose an account first" : pollBlock(i,m.code,Date.now()) || restriction(m, space, me,t.key,i));
+  const access = useWorkflowDecisions(i, t, moves, ready && !!me && !!i.versionId);
+  const reason = (move: Transition): string => {
+    if (!me) return "Choose an account";
+    const result = access?.get(move.code);
+    if (!result) return "Checking…";
+    if (result === "failed") return "Check failed";
+    if (typeof result === "string") return "Unavailable";
+    // Older space workflows also restrict actions by membership and poll time.
+    return pollBlock(i, move.code, Date.now()) || (space && restriction(move, space, me, t.key, i)) || "";
+  };
+  const form = (move: Transition) => {
+    const result = access?.get(move.code);
+    return typeof result === "object" && !reason(move) ? result : undefined;
+  };
   const proposed = dispositionHeading(t, i) === "Proposed disposition";
   const next = proposed ? proposedAction(t, i) : undefined;
   const edit = proposed ? editProposal(t, i) : undefined;
   const onCard = (m: Transition) => m.code === next?.code || m.code === edit?.code;
-  const top = preferredActions(t, i).filter((m) => !onCard(m) && moves.some((x) => x.code === m.code));
-  const locked = top.find((m) => reason(m));
-  const extra = moves.filter((m) => !onCard(m) && !top.some((x) => x.code === m.code));
+  const top = preferredActions(t, i).filter(m => !onCard(m) && form(m));
+  const extra = moves.filter(m => !onCard(m) && form(m) && !top.some(x => x.code === m.code));
+  const failed = moves.filter(m => access?.get(m.code) === "failed");
+  const actions = { form, reason, pick: choose };
   useEffect(() => {
     if (!open) return;
     const popup = menu.current?.querySelector<HTMLElement>("[role=menu]");
@@ -1620,9 +2146,11 @@ function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
     };
   }, [open]);
   function choose(m: Transition) {
+    const current = form(m);
+    if (!current) return;
     show(false);
     inspect(false);
-    pick(m);
+    openForm(m, current);
   }
   function view() {
     show(false);
@@ -1630,22 +2158,22 @@ function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
   }
   return (
     <>
-      <div className={"iq-flow" + (t.key === "PSS" ? " iq-choices" : "")}>
+      <div className={"iq-flow" + (t.key === "PSS" ? " iq-choices" : "") + (i.placement ? " iq-placement" : "")}
+        aria-busy={!!me && !!moves.length && access?.size !== moves.length}>
         {t.key === "PSS" && <strong>{typeName(t, i.type)}</strong>}
         <State i={i} label={dispositionHeading(t,i) ? stateName(t,i.status) : undefined} />
-        {!!moves.length && <ArrowRight />}
+        {i.placement && <ResponsibleGroup issue={i} done={done} />}
+        {!!top.length && <ArrowRight />}
         {!!top.length && (
           <span className="iq-primary-moves">
             {top.map((m) => (
               <button
                 className="button small"
                 key={m.code}
-                disabled={!!reason(m)}
-                title={reason(m) || m.name + " → " + stateName(t, m.to)}
+                title={m.name + " → " + stateName(t, m.to)}
                 onClick={() => choose(m)}
               >
-                {reason(m) && <LockKeyhole />}
-                {m.name}
+                {decisionLabel(t, i, m)}
               </button>
             ))}
           </span>
@@ -1703,13 +2231,12 @@ function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
               >
                 <p className="eyebrow">From {stateName(t, i.status)}</p>
                 {extra.map((m) => (
-                  <button role="menuitem" disabled={!!reason(m)} key={m.code} onClick={() => choose(m)}>
+                  <button role="menuitem" aria-label={decisionLabel(t, i, m)} aria-describedby={menuId + m.code} key={m.code} onClick={() => choose(m)}>
                     <span>
-                      {m.name}
-                      <small>→ {stateName(t, m.to)}</small>
-                      {reason(m) && <small>{reason(m)}</small>}
+                      {decisionLabel(t, i, m)}
+                      <small id={menuId + m.code}>→ {stateName(t, m.to)}</small>
                     </span>
-                    {reason(m) ? <LockKeyhole /> : <ChevronRight />}
+                    <ChevronRight />
                   </button>
                 ))}
                 <button role="menuitem" onClick={view}>
@@ -1724,23 +2251,35 @@ function WorkflowBar({ issue: i, tracker: t, space, pick }: FlowProps) {
           <Workflow />
           View workflow
         </button>
-        {map && <WorkflowMap issue={i} tracker={t} space={space} pick={choose} close={() => inspect(false)} />}
+        {map && <WorkflowMap issue={i} tracker={t} actions={actions} close={() => inspect(false)} />}
       </div>
-      {me && space && locked && !proposed && <div className="iq-membership">{reason(locked)}</div>}
+      {access?.get("triage") === "denied" && <TriageAccess tracker={t.key} />}
+      {!!failed.length && <div role="alert" className="iq-membership">
+        Couldn’t load {failed.map(m => m.name).join(", ")}.
+        <button className="button small" onClick={refresh}>Retry</button>
+      </div>}
+      <Disposition issue={i} tracker={t} actions={actions} />
     </>
   );
 }
 
-function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & { close: () => void }) {
-  const me = useWorkspace((s) => s.me);
-  const [focus, select] = useState(i.status),
-    [example, preview] = useState<Transition>();
-  const [view, setView] = useState<"actions" | "matrix" | "impact">("actions"),
+export function WorkflowMap({ issue: i, tracker: t, actions, close }: {
+  tracker: Tracker;
+  issue?: Issue;
+  close: () => void;
+  actions?: WorkflowActions;
+}) {
+  const [focus, select] = useState(i?.status ?? startState(t) ?? ""),
+    [example, preview] = useState<Transition>(),
+    [selectedType, setType] = useState("");
+  const type = i?.type ?? (selectedType || undefined);
+  const [view, setView] = useState<"actions" | "diagram" | "matrix" | "impact">(i ? "actions" : "diagram"),
     [destination, limit] = useState("");
-  const states = t.states.filter((s) => s.code === i.status || supportsState(t, s.code, i.type));
+  const inspecting = example && actions?.form(example);
+  const states = t.states.filter((s) => !type || s.code === i?.status || supportsState(t, s.code, type));
   const groups = [{ name: "Creation", code: "" }, ...states];
   const all = focus === "*";
-  const from = (code: string) => (code ? transitionsFrom(t, code, i.type) : createTransitions(t, i.type));
+  const from = (code: string) => (code ? transitionsFrom(t, code, type) : createTransitions(t, type));
   const rows = groups
     .filter((s) => all || focus === s.code)
     .flatMap((s) =>
@@ -1754,17 +2293,33 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
     setView("actions");
   }
   return (
-    <Sheet className="iq-workflow" title={t.key === "PSS" ? typeName(t, i.type) : t.workflowName} width={960} close={close}>
+    <Sheet className="iq-workflow" title={i && t.key === "PSS" ? typeName(t, i.type) : t.workflowName} width={960} close={close}>
       <div className="iq-line iq-view-choice">
-        <strong className="mono">{i.key}</strong>
-        <State i={i} />
+        <strong className="mono">{i?.key ?? t.key}</strong>
+        {i ? <State i={i} /> : t.types.length > 1 && view !== "impact" && (
+          <select aria-label="Issue type" value={selectedType} onChange={e => {
+            setType(e.target.value);
+            select(createTransitions(t, e.target.value || undefined)[0]?.to ?? "");
+            limit("");
+          }}>
+            <option value="">All issue types</option>
+            {t.types.map(y => <option key={y.code} value={y.code}>{y.name}</option>)}
+          </select>
+        )}
         <span className="iq-spacer" />
         <small>
-          {view === "impact" ? t.states.length : states.length} states · {view === "impact" ? t.transitions.length : t.transitions.filter((m) => appliesToType(m, i.type)).length} transitions
+          {view === "impact" ? t.states.length : states.length} states · {view === "impact" ? t.transitions.length : t.transitions.filter((m) => appliesToType(m, type)).length} transitions
         </small>
         <div className="iq-states">
           <button aria-pressed={view === "actions"} onClick={() => setView("actions")}>
             Actions
+          </button>
+          <button aria-pressed={view === "diagram"} onClick={() => {
+            if (all) select(i?.status ?? createTransitions(t, type)[0]?.to ?? "");
+            limit("");
+            setView("diagram");
+          }}>
+            Diagram
           </button>
           <button aria-pressed={view === "matrix"} onClick={() => setView("matrix")}>
             Matrix
@@ -1800,7 +2355,7 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
               </thead>
               <tbody>
                 {[...states, groups[0]].map((s, n) => (
-                  <tr key={s.code} className={s.code === i.status ? "iq-here" : ""}>
+                  <tr key={s.code} className={s.code === i?.status ? "iq-here" : ""}>
                     <th scope="row">
                       {s.code && <span>{n + 1}</span>}
                       {s.name}
@@ -1829,27 +2384,51 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
       ) : (
         <>
           <div className="iq-states iq-sources" aria-label="Source state">
-            <button aria-pressed={all} onClick={() => selectSource("*")}>
+            {view === "actions" && <button aria-pressed={all} onClick={() => selectSource("*")}>
               All states
-            </button>
+            </button>}
             {groups.map((s) => (
-              <button key={s.code} aria-pressed={focus === s.code} onClick={() => selectSource(s.code)}>
+              <button key={s.code} aria-pressed={focus === s.code} onClick={() => { select(s.code); limit(""); }}>
                 {s.name}
-                {s.code === i.status && <b>Current</b>}
+                {s.code === i?.status && <b>Current</b>}
               </button>
             ))}
           </div>
+          {view === "diagram" ? (
+            <div className="iq-map iq-diagram">
+              <p className="muted">Follow a destination to explore its next steps. Choose an action to inspect the route.</p>
+              <div className="iq-paths">
+                <strong>{groups.find(s => s.code === focus)?.name}</strong>
+                <div>
+                  {states.map(state => {
+                    const moves = from(focus).filter(m => m.to === state.code);
+                    return moves.length > 0 && <div className="iq-path" key={state.code}>
+                      <button onClick={() => selectSource(focus, state.code)}>
+                        {moves.map(m => <span key={m.code}>{m.name}</span>)}
+                      </button>
+                      <ArrowRight aria-hidden />
+                      <button disabled={focus === state.code} onClick={() => select(state.code)}>
+                        {state.name}{focus === state.code && " (same state)"}
+                      </button>
+                    </div>;
+                  })}
+                  {!from(focus).length && <p>No outgoing actions from this state.</p>}
+                </div>
+              </div>
+            </div>
+          ) : <>
           <div className="iq-map-help">
             {destination ? (
               <button onClick={() => limit("")}>To {stateName(t, destination)} · Clear destination ×</button>
             ) : (
-              "Choose a source state. Only available actions in the current state can run. The server rechecks on submit."
+              i ? "Choose a source state. Only available actions in the current state can run. The server rechecks on submit."
+                : "Choose a source state to inspect its transitions. Open an issue to see which actions you can take."
             )}
           </div>
           <div key={focus + "-" + destination} className="iq-map iq-map-rows">
             <table>
               <colgroup>
-                {[18, 28, 20, 20, 14].map((w, k) => (
+                {(i ? [18, 28, 20, 20, 14] : [24, 32, 24, 20]).map((w, k) => (
                   <col key={k} style={{ width: w + "%" }} />
                 ))}
               </colgroup>
@@ -1858,22 +2437,20 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
                   <th>From</th>
                   <th>Action</th>
                   <th>To</th>
-                  <th>Required role</th>
-                  <th>Form</th>
+                  {i ? <><th>Your access</th><th>Form</th></> : <th>Issue types</th>}
                 </tr>
               </thead>
               <tbody>
                 {rows.map(({ s, move: m }) => {
-                  const current = s.code === i.status;
-                  const role = requiredRole(t.key,s.code,m);
-                  const blocked = !space ? "Missing space" : !me ? "Choose an account" : pollBlock(i,m.code,Date.now()) || restriction(m, space, me,t.key,i);
+                  const current = s.code === i?.status;
+                  const form = current && actions?.form(m);
                   return (
                     <tr key={s.code + "-" + m.code} className={current ? "iq-here" : ""}>
                       <td>{s.name}</td>
                       <td>
-                        {current && !blocked ? (
-                          <button className="button small" onClick={() => pick(m)}>
-                            {m.name}
+                        {form && actions && i ? (
+                          <button className="button small" onClick={() => actions.pick(m)}>
+                            {decisionLabel(t, i, m)}
                             <ArrowRight />
                           </button>
                         ) : (
@@ -1881,16 +2458,16 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
                         )}
                       </td>
                       <td>{stateName(t, m.to)}</td>
+                      {!i ? <td>{m.issueTypes?.length ? m.issueTypes.map(code => typeName(t,code)).join(", ") : "All"}</td> : <>
+                      <td>{current && actions ? actions.reason(m) || "Available" : "—"}</td>
                       <td>
-                        {role}
-                        {current && <small>{blocked || "Available"}</small>}
+                        {!form ? "—" :
+                          <button className="button quiet small" title={"Inspect " + m.name + " form"} onClick={() => preview(m)}>
+                            <FileText />
+                            Inspect
+                          </button>}
                       </td>
-                      <td>
-                        <button className="button quiet small" title={"Inspect " + m.name + " form"} onClick={() => preview(m)}>
-                          <FileText />
-                          Inspect
-                        </button>
-                      </td>
+                      </>}
                     </tr>
                   );
                 })}
@@ -1898,46 +2475,33 @@ function WorkflowMap({ issue: i, tracker: t, space, pick, close }: FlowProps & {
             </table>
             {!rows.length && <p>No outgoing actions from this state.</p>}
           </div>
+          </>}
         </>
       )}
-      {example && <FormOutline move={example} close={() => preview(undefined)} />}
+      {example && inspecting && <FormOutline move={example} q={inspecting.q} close={() => preview(undefined)} />}
     </Sheet>
   );
 }
-function FormOutline({ move: m, close }: { move: Transition; close: () => void }) {
-  const { data: q, error } = useData(m.form, async (signal) => {
-    const rows = await all<Questionnaire>("Questionnaire?url=" + encodeURIComponent(m.form.split("|")[0]) + "&_count=100", signal);
-    const current = rows.filter((q) => q.status === "active").sort((a, b) => versionNumber(b) - versionNumber(a))[0];
-    if (!current) throw Error("No active form for this action.");
-    return current;
-  });
+function FormOutline({ move: m, q, close }: { move: Transition; q: Questionnaire; close: () => void }) {
   return (
     <Sheet className="iq-inspect" title={m.name} close={close}>
-      {error ? (
-        <p role="alert">{error}</p>
-      ) : !q ? (
-        <div className="spinner" />
-      ) : (
-        <>
-          <p className="eyebrow">Questionnaire · version {q.version || 1}</p>
-          <h3>{q.title}</h3>
-          {q.description && <p>{q.description}</p>}
-          <p className="muted">The form may hide questions based on earlier answers. An asterisk marks required questions when shown.</p>
-          {questions(q).map(({ item, sections }) => (
-            <div className="iq-line" key={item.linkId}>
-              <span className="iq-spacer">
-                {sections.length ? sections.join(" / ") + " / " : ""}
-                {item.text || item.linkId}
-                {item.required ? " *" : ""}
-              </span>
-              <small>{item.type}</small>
-            </div>
-          ))}
-          <a className="iq-more" href={"/fhir/Questionnaire/" + q.id} target="_blank" rel="noreferrer">
-            FHIR definition <ExternalLink />
-          </a>
-        </>
-      )}
+      <p className="eyebrow">Questionnaire · version {q.version || 1}</p>
+      <h3>{q.title}</h3>
+      {q.description && <p>{q.description}</p>}
+      <p className="muted">The form may hide questions based on earlier answers. An asterisk marks required questions when shown.</p>
+      {questions(q).map(({ item, sections }) => (
+        <div className="iq-line" key={item.linkId}>
+          <span className="iq-spacer">
+            {sections.length ? sections.join(" / ") + " / " : ""}
+            {item.text || item.linkId}
+            {item.required ? " *" : ""}
+          </span>
+          <small>{item.type}</small>
+        </div>
+      ))}
+      {q.id && <a className="iq-more" href={"/fhir/Questionnaire/" + q.id} target="_blank" rel="noreferrer">
+        FHIR definition <ExternalLink />
+      </a>}
     </Sheet>
   );
 }

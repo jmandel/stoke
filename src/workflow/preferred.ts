@@ -3,8 +3,8 @@ import counts from "./counts.json";
 
 // The vote settles a disposition. Implementation and publication can still
 // be outstanding, so Task.status and the derived done flag cannot decide this.
-export function dispositionHeading(t: Pick<Tracker,"key">, i: Pick<Issue,"resolution"|"status">) {
-  if (t.key !== "FHIR" || !i.resolution) return;
+export function dispositionHeading(t: Pick<Tracker, "key"> & { workflowKey?: string }, i: Pick<Issue, "resolution" | "status">) {
+  if ((t.workflowKey ? t.workflowKey !== "fhir-feedback" : t.key !== "FHIR") || !i.resolution) return;
   switch (i.status) {
     case "submitted":
     case "triaged":
@@ -62,7 +62,11 @@ export function preferredActions(t: Tracker, i: Issue): Transition[] {
   }
   const matching = proposedAction(t, i);
   if (matching) return [matching];
-  if (t.key === "FHIR" && i.status === "triaged") return moves.filter((m) => m.code === "propose");
+  if (t.workflowKey === "fhir-feedback") {
+    if (i.status === "submitted") return moves.filter(m => m.code === "triage");
+    if (i.status === "triaged") return moves.filter(m => m.code === "propose");
+    if (i.status === "waiting-for-input") return moves.filter(m => m.code === "provide-input");
+  }
   const key = t.key + "/" + i.status;
   const observed: Record<string, Record<string, number>> = counts;
   const row = observed[key + "/" + i.resolution] ?? observed[key];

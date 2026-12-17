@@ -12,7 +12,7 @@ const paths = {
   tree: "/s/FHIRI/pages",
   event: "/pages/cf-498537691",
   find: "/find?q=minutes",
-  ballot: "/t/BALLOT",
+  ballot: "/ballots",
   fmg: "/t/FMG",
   error: "/unavailable",
 };

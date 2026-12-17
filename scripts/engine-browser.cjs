@@ -8,10 +8,39 @@ assert.match(root, /^http:\/\/127\.0\.0\.1:\d+$/);
     args: ["--no-sandbox"],
   });
   try {
+    if (process.argv.includes("--ballots")) {
+      await require("./engine-ballot-journey.cjs").journey(browser, root);
+    }
+    if (process.argv.includes("--community-intake")) {
+      await require("./engine-community-intake.cjs")(browser, root);
+      return;
+    }
+    if (process.argv.includes("--community-journey")) {
+      await require("./engine-community-journey.cjs")(browser, root);
+      return;
+    }
+    if (process.argv.includes("--routing-agent")) {
+      await require("./engine-routing-agent.cjs")(browser, root);
+      return;
+    }
+    if (process.argv.includes("--community-decision")) {
+      await require("./engine-community-decision.cjs")(browser, root);
+      return;
+    }
+    if (process.argv.includes("--routing")) {
+      await require("./engine-routing.cjs")(browser,root);
+      return;
+    }
+    if (process.argv.includes("--journeys")) {
+      await require("./engine-journeys.cjs")(browser, root);
+      if (!process.argv.includes("--browser")) return;
+    }
     if (process.argv.includes("--workbench"))
       await require("./engine-workbench.cjs")(browser, root);
-    if (process.argv.includes("--wiki"))
+    if (process.argv.includes("--wiki")) {
+      await require("./engine-stars.cjs")(browser, root);
       await require("./engine-wiki.cjs")(browser, root);
+    }
     if (process.argv.includes("--mixed")) await require("./engine-conflict.cjs")(browser, root);
     for (const width of [1366, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 850 } });

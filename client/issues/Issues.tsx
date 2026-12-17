@@ -1,7 +1,8 @@
-import { WorkflowEdit } from "./WorkflowEdit";
+import { filingLink } from "./filing";
+import { isSearchMatch } from "../../src/scan";
+import { screen } from "../screen";
 import { activeViews, filterSearch, namedPath, requireView, retireView, validViewId, viewResource, type Saved } from "../../src/views";
 import { useData } from "../useData";
-import { Ballots } from "../process/Ballots";
 import { useShallow } from "zustand/react/shallow";
 import { useDirectory } from "./useDirectory";
 import { memo, useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -34,20 +35,28 @@ import {
   Search,
   Archive,
   UserRound,
+  Workflow,
   X,
 } from "lucide-react";
 import { NS, taskToIssue, type Issue } from "../../src/model";
 import { queryFields, type Compiled } from "../../src/query";
 import { searchTarget } from "../../src/agent/targets";
+import { usesCommunityRouting } from "../../src/agent/intake";
 import { onNotice, watchKind } from "../../src/live/client";
 import { Avatar } from "../Avatar";
 import { AgentButton } from "../Agent";
 import { go, Link, useWorkspace, notify, identify, pin } from "../workspace";
-import { all, read, write, taskFacets } from "../api";
-import { statusCounts, type StatusRow } from "./statusCounts";
-import { inSpace, spaceFilter, compile, csv, revisionTable, defaultFields, field, join, names, openQuery, parts, requestPath, scoped, viewPath } from "./query";
+import { ApiError, all, read, write, trackerCreateEnabled, taskFacets, boundedSearch, windowedSearch, nativeIssueFilter, scopedWorkspace } from "../api";
+import { statusCounts, statusOptions, type StatusRow } from "./statusCounts";
+import { inSpace, spaceFilter, compile, csv, revisionTable, defaultFields, field, join, names, noResponsibleGroup, openQuery, parts, requestPath, scoped, triagePath, triageQuery, viewPath } from "./query";
+import { listingPath } from "./listing";
 import { Columns, Filters, Sheet } from "./tools";
-import { Detail, CreateIssue, Bulk } from "./work";
+const WorkflowMap = screen(() => import("./work").then(m => m.WorkflowMap));
+const WorkflowEdit = screen(() => import("./WorkflowEdit").then(m => m.WorkflowEdit));
+const BallotActions = screen(() => import("../process/Ballots").then(m => m.BallotActions), null);
+const Detail = screen(() => import("./work").then(m => m.Detail));
+const CreateIssue = screen(() => import("./work").then(m => m.CreateIssue));
+const Bulk = screen(() => import("./work").then(m => m.Bulk), null);
 
 const pageSizes = [25,50,100,200,500];
 const pageSizeKey = "stoke.issuePageSize";
@@ -61,23 +70,30 @@ const dates = [
   new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" }),
 ];
 const thisYear = String(new Date().getFullYear());
-type Page = { rows: Issue[]; total: number; approx: boolean; c: Compiled; path: string };
-async function fetchPage(c: Compiled, start: number, count: number, signal?: AbortSignal): Promise<Page> {
-  const path = requestPath(c, start, count);
-  const data = await read(path, signal);
-  const rows = (data.entry || []).map((e: any) => taskToIssue(e.resource));
+type Page = { warning?: string; rows: Issue[]; total: number; approx: boolean; c: Compiled; path: string };
+async function fetchPage(c: Compiled, start: number, count: number, signal?: AbortSignal, preview = false, onRetry?: () => void): Promise<Page> {
+  const path = listingPath(requestPath(c, start, count, preview && boundedSearch, windowedSearch), windowedSearch);
+  const data = await read(path, signal, onRetry);
+  const entries = data.entry || [];
+  const rows = entries.filter(isSearchMatch).map((e: any) => taskToIssue(e.resource));
+  const warning = entries.find((e: any) => e.search?.mode === "outcome")?.resource?.issue?.[0]?.diagnostics;
   const total =
     data.total ?? data.extension?.find((e: any) => e.url === NS + "/StructureDefinition/total-at-least")?.valueInteger ?? rows.length;
-  return { rows, total, approx: data.total == null, c, path };
+  return { rows, warning, total, approx: data.total == null, c, path };
 }
-function usePage(q: string, start: number, count: number, held = false, accurate = false) {
+function usePage(q: string, start: number, count: number, held = false, accurate = false, preview = false) {
   const { me, revision, loading, trackers } = useWorkspace(
     useShallow(({ me, revision, loading, trackers }) => ({ me, revision, loading, trackers })),
   );
-  const [data, set] = useState<Page>(),
+  // Retain rows during a refresh of the same query only. Never present
+  // the previous tracker's count or actions under a different heading.
+  const viewKey = JSON.stringify([q, start, count, me, preview]);
+  const [loaded, set] = useState<{viewKey: string; data: Page}>(),
     [error, fail] = useState(""),
     [busy, wait] = useState(true);
   const [fresh, renew] = useState(0);
+  const [retrying, setRetrying] = useState(false);
+  const [invalid, setInvalid] = useState(false);
   useEffect(() => {
     let timer: number;
     const off = watchKind("issue");
@@ -99,16 +115,17 @@ function usePage(q: string, start: number, count: number, held = false, accurate
   // its first/last key. Hand that same response to the list exactly once.
   // A new query, identity, live notification or revision invalidates it.
   const incoming = useRef<{signature:string; page:Page} | null>(null);
-  const signatureAt = (offset:number) => JSON.stringify([q, offset, count, me, revision, fresh, accurate]);
+  const signatureAt = (offset:number) => JSON.stringify([q, offset, count, me, revision, fresh, accurate, preview]);
   const signature = signatureAt(start);
   const adjacent = incoming.current?.signature === signature ? incoming.current.page : undefined;
   const adopt = (offset:number, page:Page) => { incoming.current = {signature:signatureAt(offset),page}; };
   const token = held ? null : signature;
   useEffect(() => {
     incoming.current = null;
+    setRetrying(false);
     if (adjacent && !loading) {
       fetched.current = signature;
-      set(adjacent);
+      set({viewKey, data: adjacent});
       fail("");
       wait(false);
       return;
@@ -118,20 +135,38 @@ function usePage(q: string, start: number, count: number, held = false, accurate
       if (held || fetched.current === token) wait(false);
       return;
     }
+    // A syntax or field error requires editing the query, never a network retry.
+    let compiled: Compiled;
+    try {
+      compiled = compile(q, useWorkspace.getState());
+      setInvalid(false);
+    } catch (err) {
+      setInvalid(true);
+      fail((err as Error).message);
+      wait(false);
+      return;
+    }
     const ctl = new AbortController();
+    // Bound the whole list request, including Retry-After and response decoding.
+    const deadline = AbortSignal.timeout(8000);
+    const signal = AbortSignal.any([ctl.signal, deadline]);
     wait(true);
     fail("");
     Promise.resolve()
-      .then(() => fetchPage({...compile(q, useWorkspace.getState()),accurate}, start, count, ctl.signal))
+      .then(() => fetchPage({...compiled,accurate}, start, count, signal, preview, () => setRetrying(true)))
       .then(
         (data) => {
           if (!ctl.signal.aborted) {
             fetched.current = signature;
-            set(data);
+            set({viewKey, data});
           }
         },
         (e) => {
-          if (!ctl.signal.aborted) fail(e.message);
+          if (!ctl.signal.aborted) {
+            fail(deadline.aborted ? "Issue search timed out."
+              : e instanceof ApiError && e.status === 503 ? "Issue search is temporarily unavailable."
+              : e.message);
+          }
         },
       )
       .finally(() => {
@@ -139,7 +174,8 @@ function usePage(q: string, start: number, count: number, held = false, accurate
       });
     return () => ctl.abort();
   }, [token, loading, trackers]);
-  return { data:adjacent ?? data, error, busy, adopt };
+  const data = adjacent ?? (loaded?.viewKey === viewKey ? loaded.data : undefined);
+  return { data, error, busy: busy || (!data && !error), retrying: busy && retrying, retry: invalid ? undefined : () => renew(n => n + 1), adopt };
 }
 export function IssueRows({ query, space, columns, limit = 8, heading }: { heading?: string; query: string; space?: string; columns?: string[]; limit?: number }) {
   const directory = useDirectory();
@@ -147,13 +183,23 @@ export function IssueRows({ query, space, columns, limit = 8, heading }: { headi
   try {
     q = scoped(query, undefined, space);
   } catch {}
-  const { data, error } = usePage(q, 0, limit);
+  const { data, error } = usePage(q, 0, limit, false, false, true);
   const ids = columns?.length ? columns : ["key", "summary", "status"];
   if (error) return <p role="alert">{error}</p>;
-  if (!data) return heading ? null : <div className="spinner" />;
-  if (heading && !data.rows.length) return null;
+  const activity = ids.join(",") === "key,summary,status,updated";
+  const layout = activity ? "iq-embed iq-activity" : "iq-embed";
+  if (heading && !data?.rows.length) return null;
+  if (!data) return (
+    <div className={layout} role="status" aria-label="Loading issues">
+      {Array.from({ length: Math.min(limit, 8) }, (_, index) => (
+        <div className="iq-compact iq-placeholder" key={index} aria-hidden="true">
+          <i /><i className="iq-summary" />{activity && <><i /><i /></>}
+        </div>
+      ))}
+    </div>
+  );
   return (
-    <div className="iq-embed">
+    <div className={layout}>
       {heading && <strong>{heading}</strong>}
       {data.rows.length ? (
         data.rows.map((i) => (
@@ -168,8 +214,7 @@ export function IssueRows({ query, space, columns, limit = 8, heading }: { headi
       )}
       {data.total > 0 && (
         <Link className="iq-more" to={viewPath(q, ids)}>
-          Open all {data.total.toLocaleString()}
-          {data.approx ? "+" : ""} <ArrowUpRight />
+          Open all {data.approx ? "issues" : data.total.toLocaleString()} <ArrowUpRight />
         </Link>
       )}
     </div>
@@ -264,7 +309,6 @@ export function Issues({scope}: {scope?:string} = {}) {
   if (loading || (id !== null && !view.data)) return <div className="spinner" />;
   const workflow = path.match(/^\/issues\/workflows\/([a-zA-Z0-9.-]{1,64})$/);
   if (workflow) return <WorkflowEdit key={workflow[1]} id={workflow[1]} />;
-  if (path === "/t/BALLOT") return <Ballots/>;
   if (path.startsWith("/browse/")) {
     const revision = new URL(href, location.origin).searchParams.get("revision");
     // Tabs and comment anchors are navigation within the same working copy.
@@ -306,7 +350,7 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
   const accurate = params.get("total")==="accurate";
   const limit = pageSize(params);
   const signature = JSON.stringify([q, offset, limit, accurate]);
-  const { data, busy, error, adopt } = usePage(q, offset, limit, !!selected.length || (!!active && stable.current === signature), accurate);
+  const { data, busy, error, retrying, retry, adopt } = usePage(q, offset, limit, !!selected.length || (!!active && stable.current === signature), accurate);
   useEffect(() => {
     if (!busy && !error && data) stable.current = signature;
   }, [busy, error, data]);
@@ -348,6 +392,11 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
   } catch {}
   const exact = (field: string) => clauses.terms.flatMap((n) => (n.kind === "clause" && n.field === field && n.op === "=" ? n.values : []))[0];
   const tr = trackers.find((t) => t.key === (tracker || exact("tracker"))?.toUpperCase());
+  const newIssue = trackerCreateEnabled() ? filingLink(trackers, tr?.key)
+    : "/issues/new?" + new URLSearchParams({ tracker: tr?.key || "", space: scope || exact("space") || "" });
+  const queues = nativeIssueFilter && !scope && !currentView && tr;
+  const withoutGroup = queues && q === scoped(triageQuery, tr.key);
+  const community = scopedWorkspace || (nativeIssueFilter && clauses.terms.some(usesCommunityRouting)) ? { tracker: tr?.key } : undefined;
   const header = scope ? scope+" issues" : currentView?.title || (source && source.title + " · Modified") || views.find((v) => v.q === q)?.title || tr?.name || "Custom search";
   const close = () => show("");
   const focusedTarget = selected.length
@@ -355,9 +404,10 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
         query: "key IN (" + selected.map((i) => i.key).join(", ") + ")",
         compiled: compile("key IN (" + selected.map((i) => i.key).join(", ") + ")", d),
         total: selected.length,
+        community,
       })
     : undefined;
-  const change = (values: Record<string, string>, replace = false) => {
+  const change = (values: Record<string, string>, replace = true) => {
     const search = new URLSearchParams(params);
     for (const [k, v] of Object.entries(values)) v ? search.set(k, v) : search.delete(k);
     go(d.path + "?" + search, replace);
@@ -370,16 +420,25 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
     const url = viewPath(query.trim(), columns);
     return scope ? d.path + url.slice(url.indexOf("?")) : url;
   }, [scope, d.path, columns]);
-  const run = useCallback((query: string) => go(searchPath(query) + origin + "&rows=" + limit), [searchPath, origin, limit]);
+  // Preserve the named view / tracker that launched a custom search.
+  // Subsequent facets and ordering edit the current results in place.
+  const refining = !currentView && !tracker && !active;
+  const run = useCallback((query: string, submit = false) =>
+    go(searchPath(query) + origin + "&rows=" + limit, refining && !submit),
+    [searchPath, origin, limit, refining]);
   const refine = (query:string) => {
     if (!scope) return run(query);
     const {terms, order} = parts(query);
     run(join(terms.slice(1), order));
   };
   const switchMode = useCallback(() => toggle((v) => !v), []);
-  const open = (key: string) => {
+  const open = (key: string, offset?: number) => {
     const source = active ? history.state?.issueList : d.href;
-    change({ selectedIssue: key }, !!active);
+    // Stepping across pages replaces the preview. Keep its starting row
+    // on the results entry so Back can still focus it after a reload.
+    if (!active) history.replaceState({ ...history.state, issueRow: key }, "");
+    // A copied preview must use the same result window in a fresh browser.
+    change({ selectedIssue: key, rows: String(limit), ...(offset === undefined ? {} : { offset: String(offset) }) }, !!active);
     history.replaceState({ ...history.state, issueList: source }, "");
   };
   const crossing = useRef<AbortController | null>(null);
@@ -406,7 +465,7 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
       const nextIssue = next.rows[absolute - nextOffset];
       if (!nextIssue) throw Error("Results changed. Refresh the list to continue.");
       adopt(nextOffset, next);
-      change({ offset: String(nextOffset), selectedIssue: nextIssue.key }, true);
+      open(nextIssue.key, nextOffset);
     } catch (e: any) {
       if (!request.signal.aborted) notify(e.message, "error");
     } finally {
@@ -443,9 +502,11 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
       }
       returnRow.current = active;
     } else if (returnRow.current && !busy) {
-      const key = CSS.escape(returnRow.current);
+      const findRow = (key?: string) =>
+        key ? table.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`) : undefined;
+      // Prefer the latest preview if it still belongs to this result page.
+      const row = findRow(returnRow.current) ?? findRow(history.state?.issueRow);
       returnRow.current = null;
-      const row = table.current?.querySelector<HTMLElement>(`[data-key="${key}"]`);
       if (row && document.activeElement === document.body) {
         row.focus({ preventScroll: true });
         row.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -569,7 +630,6 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
       ))}
       <Link to="/analytics#dashboard=agenda"><ChartNoAxesColumn/>FHIR dashboards</Link>
       <p className="eyebrow">Trackers</p>
-      <Link to="/t/BALLOT"><b>BALLOT</b><span>Balloting</span></Link>
       {[...trackers]
         .sort((a, b) => a.key.localeCompare(b.key))
         .map((t) => (
@@ -603,6 +663,9 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
   );
   const list = (
     <div className="iq-center">
+      {params.get("jiraSort") === "partial" && <small className="muted" style={{ padding: "8px var(--inset) 0" }}>
+        This imported search keeps the Jira filters. Some Jira sort fields are unavailable, so the order may differ.
+      </small>}
       <header className="iq-head">
         {!scope && <button className="icon-button iq-rail-toggle" title="Show issue navigation" onClick={() => collapse(!narrow)}>
           <PanelLeft />
@@ -610,7 +673,12 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
         <div className="iq-heading">
           <h1>{header}</h1>
         </div>
+        {(tracker === "BALLOT" || tracker === "BALDEF") && <Link className="iq-global" to="/ballots">Signup &amp; voting <ArrowUpRight/></Link>}
         {scope && <Link className="iq-global" title="Open in Issues" to={viewPath(q, columns)}>Workbench <ArrowUpRight/></Link>}
+        {tr && <button className="button quiet small" onClick={() => show("workflow")}>
+          <Workflow /> View workflow
+        </button>}
+        {tr && panel === "workflow" && <WorkflowMap key={tr.id} tracker={tr} close={() => show("")} />}
         {tr && (
           <button
             className="icon-button"
@@ -640,23 +708,31 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
             <BookmarkPlus />
             {canUpdate ? "Save changes" : source ? "Save a copy" : "Save view"}
           </button>
-          {data && <AgentButton disabled={busy || !!error} target={searchTarget({ query: q, compiled: data.c, total: data.approx ? undefined : total })} />}
-          <Link className="button primary" to={"/issues/new?" + new URLSearchParams({ tracker: tr?.key || "", space: scope || exact("space") || "" })}>
+          {data && <AgentButton disabled={busy || !!error} target={searchTarget({ query: q, compiled: data.c, total: data.approx ? undefined : total, community })} />}
+          {newIssue && <Link className="button primary" to={newIssue}>
             <Plus />
             New issue
-          </Link>
+          </Link>}
         </div>
       </header>
 
+      {queues && (
+        <nav className="iq-queues" aria-label="Tracker queues">
+          <Link to={"/t/" + tr.key} aria-current={q === scoped(openQuery, tr.key) ? "page" : undefined}>Open issues</Link>
+          <Link to={triagePath(tr.key)} aria-current={withoutGroup ? "page" : undefined}>{noResponsibleGroup}</Link>
+        </nav>
+      )}
       <Filters fixedField={fixedField} query={editable} key={q} rows={rows} run={run} advanced={advanced} toggle={switchMode} />
       {error && (
         <p role="alert">
-          {error} {data ? "Showing your last successful search." : ""}
+          {error} {data ? "Showing your last successful search." : ""}{" "}
+          {retry && <button className="button small" disabled={busy || !!selected.length} onClick={retry}>Retry</button>}
         </p>
       )}
+      {data?.warning && <p role="status">{data.warning}</p>}
       <div className="iq-tools">
         <span role="status">
-          {data ? (
+          {retrying ? "Search busy. Retrying…" : data ? (
             <>
               <strong>
                 {data.approx ? "≥" : ""}
@@ -664,11 +740,7 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
               </strong>{" "}
               {total === 1 ? "issue" : "issues"}
             </>
-          ) : busy ? (
-            "Searching…"
-          ) : (
-            "No results"
-          )}
+          ) : busy ? "Searching…" : null}
         </span>
         <button className="button small quiet" disabled={busy || !!error} onClick={() => show("status")}>
           <ChartNoAxesColumn />
@@ -689,7 +761,7 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
         <button className="icon-button" title="Inspect FHIR search" onClick={() => show("plan")}>
           <FileCode2 />
         </button>
-        {data && (
+        {(data || busy) && (
           <div className="iq-page">
             <select aria-label="Issues per page" title="Issues per page" value={limit} disabled={busy || !!selected.length}
               onChange={e=>{
@@ -700,7 +772,7 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
               }}>
               {pageSizes.map(size=><option key={size} value={size}>{size} rows</option>)}
             </select>
-            <span>{rows.length ? (offset + 1)+"–"+(offset + rows.length) : "0"}</span>
+            <span>{busy && !data ? "…" : rows.length ? (offset + 1)+"–"+(offset + rows.length) : "0"}</span>
             <button
               className="icon-button"
               title="Previous page"
@@ -784,16 +856,18 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
         {!busy && !rows.length && !error && (
           <div className="iq-empty">
             <Search />
-            <h2>No issues match</h2>
+            <h2>{withoutGroup ? "No open issues match this group filter" : "No issues match"}</h2>
+            {withoutGroup ? <Link className="button" to={"/t/" + tr.key}>See open {tr.key} issues</Link> :
             <button className="button" onClick={() => run("")}>
               See all issues
-            </button>
+            </button>}
           </div>
         )}
       </div>
       {selected.length ? (
         <div className="iq-picked">
           <b>{selected.length} selected</b>
+          {me && <BallotActions issues={selected} />}
           {focusedTarget && (
             <AgentButton
               label="Agent for selection"
@@ -801,13 +875,13 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
                 ...focusedTarget,
                 title: "Selected issues",
                 what: selected.length === 1 ? "issue " + selected[0].key : selected.length + " selected issues",
-                scopes: [{
+                scopes: focusedTarget.guidanceOnly ? [] : [{
                   value: selected.length === 1 ? "issue:"+selected[0].id : "issues:"+selected.map(i=>i.id).join(","),
                   name: selected.length === 1 ? "Only "+selected[0].key : "Only these "+selected.length+" issues",
                 }],
                 prompt: (ctx) =>
                   focusedTarget.prompt(ctx) +
-                  "\nLimit any work to these selected revisions. Check for newer versions before editing.\n" +
+                  "\nLimit the review to these selected revisions. Report any newer versions separately.\n" +
                   selected.map((i) => i.key + " · Task/" + i.id + "/_history/" + i.versionId).join("\n"),
               }}
             />
@@ -1099,41 +1173,45 @@ const IssueRow = memo(function IssueRow({
 });
 function StatusCounts({ q, tracker, run, close }: { q: string; tracker?: string; run: (q: string) => void; close: () => void }) {
   const d = useDirectory();
-  const [results, set] = useState<StatusRow[]>();
+  const options = useMemo(() => statusOptions(q, d, tracker), [q, d, tracker]);
+  const [attempt, retry] = useState(0);
+  const [state, set] = useState<{ options: typeof options; attempt: number; rows?: StatusRow[] }>();
+  const current = state?.options === options && state.attempt === attempt ? state : undefined;
   useEffect(() => {
     const ctrl = new AbortController();
-    set(undefined);
     statusCounts(q, d, tracker, taskFacets, (path) => read(path, ctrl.signal))
       .then((rows) => {
-        if (!ctrl.signal.aborted) set(rows);
+        if (!ctrl.signal.aborted) set({ options, attempt, rows });
       })
-      .catch((e) => {
-        if (!ctrl.signal.aborted) {
-          notify(e.message, "error");
-          set([]);
-        }
+      .catch(() => {
+        if (!ctrl.signal.aborted) set({ options, attempt });
       });
     return () => ctrl.abort();
-  }, [q, tracker, d]);
+  }, [q, tracker, d, options, attempt]);
   return (
-    <Sheet className="iq-filter-sheet" title="By status" close={close}>
-      <p>Counts keep your other filters. Choose a status to replace the current status filter.</p>
-      {!results ? (
-        <div className="spinner" />
-      ) : (
-        results.map((r) => (
+    <Sheet title="By status" close={close}>
+      <p className="iq-status-note">Choose a status to replace the current one. Other filters stay in place.</p>
+      {options.rows.map(({ name, code, query }, i) => {
+        const n = current?.rows?.[i]?.n;
+        return (
           <button
             className="iq-option"
-            key={r.name}
+            key={code}
             onClick={() => {
               close();
-              run(r.query);
+              run(query);
             }}
           >
-            {r.name}
-            <small>{r.n < 0 ? "Unknown" : r.n.toLocaleString()}</small>
+            {name}
+            <small>{n == null ? (current ? "" : "…") : n < 0 ? "Unknown" : n.toLocaleString()}</small>
           </button>
-        ))
+        );
+      })}
+      {current && !current.rows && (
+        <div className="iq-line" role="status">
+          Counts unavailable.
+          <button className="button small" onClick={() => retry(attempt + 1)}>Retry</button>
+        </div>
       )}
     </Sheet>
   );

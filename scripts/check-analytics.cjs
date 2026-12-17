@@ -35,25 +35,24 @@ async function check(browser, width) {
     return route.abort();
   });
   try {
-    await at("/analytics?report=reopens");
+    await at("/analytics?report=workload");
     await page.locator(".an-results").waitFor();
-    await click(button("Report actions"));
+    await click(button("Query actions"));
     await button("Copy embed").waitFor();
     await page.keyboard.press("Escape");
-    assert.equal(await page.locator(".an-main .an-sim").count(), 0);
     await checkWidth();
 
-    if (mobile) await click(button("Browse analytics"));
-    const finder = page.getByRole("searchbox", { name: "Find views, columns or saved queries" });
+    await click(button("Tables"));
+    const finder = page.getByRole("searchbox", { name: "Find a table or column" });
     await finder.fill("issues");
-    await click(page.locator('.an-entries a[href="/analytics?view=issues"]:visible'));
+    await click(page.locator('.an-picker a[href="/analytics?view=issues"]:visible'));
     await page.locator(".an-results").waitFor();
-    await click(button("Report actions"));
+    await click(button("Table actions"));
     await click(page.getByRole("button", { name: /^Columns/ }));
     await page.locator(".an-schema td").filter({ hasText: "businessStatus" }).first().waitFor();
     await checkWidth();
     if (!mobile) {
-      await click(button("Report actions"));
+      await click(button("Table actions"));
       const [download] = await Promise.all([page.waitForEvent("download"), click(link(/^Parquet ·/))]);
       const path = await download.path();
       assert.ok(path, "Parquet download failed");
@@ -66,7 +65,7 @@ async function check(browser, width) {
     await click(button("SQL"));
     const editor = page.getByRole("textbox", { name: "SQL source", exact: true });
     await editor.fill(sql);
-    await click(button("Apply"));
+    await click(button("Run query"));
     await page.getByRole("columnheader", { name: "issue_count" }).waitFor();
     const count = Number(await page.locator(".an-scroll:not(.an-schema) td").first().innerText());
     assert.ok(count > 0);
@@ -76,14 +75,17 @@ async function check(browser, width) {
     assert.equal(await editor.inputValue(), sql);
     assert.equal(await page.locator(".an-results").count(), 0, "Shared SQL must wait for an explicit run");
     await at("/analytics?report=activity_history");
-    await page.locator(".an-main .an-sim").waitFor();
     await page.locator(".an-results").waitFor();
-    await page.getByRole("columnheader", { name: "scenario" }).waitFor();
+    await page.getByRole("columnheader", { name: "evidence" }).waitFor();
     await checkWidth();
-    for (const [report, column] of [["page_history","confirmed"],["page_editing","repeat_edits"]]) {
+    assert.equal(await page.getByRole("columnheader", { name: "scenario" }).count(), 0);
+    await at("/analytics?view=activity#chart=1");
+    await page.getByText("How activity is counted").waitFor();
+    await page.locator("iframe[title*=Vega-Lite]:visible").waitFor();
+    await checkWidth();
+    for (const [report, column] of [["activity","evidence"],["page_history","confirmed"],["page_editing","repeat_edits"]]) {
       await at("/analytics?report="+report);
       await page.getByRole("columnheader", {name:column, exact:true}).waitFor();
-      assert.equal(await page.locator(".an-main .an-sim").count(), 0);
       await checkWidth();
     }
     assert.deepEqual(errors, []);

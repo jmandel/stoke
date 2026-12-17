@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { X } from "lucide-react";
-export function Overlay({ heading, children, close }: { heading: string; children: React.ReactNode; close: () => void }) {
+export function Overlay({ heading, children, close, busy }: { busy?: boolean; heading: string; children: React.ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const el = ref.current!;
@@ -12,15 +12,16 @@ export function Overlay({ heading, children, close }: { heading: string; childre
     <dialog
       ref={ref}
       aria-label={heading}
+      aria-busy={busy}
       className="folio-pop"
       onCancel={(e) => {
         e.preventDefault();
-        close();
+        if (!busy) close();
       }}
     >
       <header>
         <h2>{heading}</h2>
-        <button type="button" className="icon-button" onClick={close} aria-label="Close dialog">
+        <button type="button" className="icon-button" disabled={busy} onClick={close} aria-label="Close dialog">
           <X />
         </button>
       </header>

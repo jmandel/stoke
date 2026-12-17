@@ -1,10 +1,14 @@
+import { content } from "../src/port/contentPolicy";
+import { ambiguousCutoff, suffixFacts } from "../src/port/jiraRefresh";
 import { votePeople } from "../src/port/votePeople";
+import {reviewedPeople, reviewedJira} from "../src/port/reviewedPeople";
 import { account } from "../src/port/importIdentity";
 import {publicReplacer} from "./public-text";
 // Mirror HL7 Jira projects into Stoke as live trackers whose issues have a Stoke history
 // (docs/confluence-port.md "Jira", docs/workflows.md "Importing history").
 //
 //   bun scripts/mirror-jira.ts <hapi-base> --db <jira-export.db> [--db <another.db>] [--projects FHIR,HTA,UP,PSS,CDA,BALDEF,BALLOT] [--mode bulk|replay]
+//       [--previous-db <earlier Jira export matching the current mirror>]
 //       [--app <stoke base> --concurrency 8] [--keys FHIR-1,FHIR-2] [--limit N] [--dry-run]
 //   e.g. bun scripts/mirror-jira.ts http://localhost:18081/fhir --db ~/hobby/fhir-community-search/exports/community.db
 //        STOKE_IMPORT_SECRET=… bun scripts/mirror-jira.ts http://localhost:18081/fhir --db … --mode replay --app http://localhost:8000
@@ -58,7 +62,7 @@ import { loadServerLinks, serverResolver } from "../src/port/serverLinks";
 import { jiraTemplates as TEMPLATE } from "../src/workflow/jira-projects";
 import type { Template } from "../src/workflow/templates";
 import {
-  IMPORTER, JIRA, MIRROR_VERSION, backfillMeetingFields, currentMirrorMapping, Planner, draftTaskOf, stampDone, withFinalStamp, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
+  fhirTime, IMPORTER, JIRA, MIRROR_VERSION, backfillMeetingFields, currentMirrorMapping, Planner, draftTaskOf, stampDone, withFinalStamp, editedIssue, endDiff, factsOf, needsEdit, planIssue, responseOf, simulate, slug, taskIdOf,
   type Facts, type People, type Plan, type Simulated,
 } from "../src/workflow/replay";
 
@@ -141,7 +145,10 @@ async function writeBatch(resources: any[], why?: string, matchVersion = false) 
 // ---------- read the export ----------
 const t0 = Date.now();
 const docs = new Map<string, any[]>();
-const {byKey,excluded,include,connectBallots}=jiraSelection();
+import { CommentCredits } from "../src/port/sourceCredits";
+import { JiraCommentAccounts } from "../src/port/jiraAccounts";
+const jiraAccounts = process.env.STOKE_REVIEWED_PEOPLE ? new JiraCommentAccounts() : undefined;
+const {byKey,excluded,include,connectBallots}=jiraSelection(jiraAccounts, "full", "required");
 const selectedProjects=opt("--projects")?.split(",").map(k=>k.trim().toUpperCase());
 if (MODE==="replay" && selectedProjects?.some(k=>k==="BALLOT" || k==="BALDEF")) throw Error("Use --mode bulk to preserve Jira ballot updates without attributing unobserved transitions.");
 const readProjects = selectedProjects && new Set(selectedProjects);
@@ -160,7 +167,7 @@ const withHistory = [...byKey.values()].filter((d) => d.changelog?.histories?.le
 console.log(`${byKey.size} issues from ${DBS.length} export${DBS.length === 1 ? "" : "s"}, ${withHistory} with Jira's change history (the rest are synthesised)`);
 console.log(`excluded ${restricted.length} restricted keys (security fields or restriction table)`);
 if (opt("--restricted-keys")) await Bun.write(opt("--restricted-keys")!, restricted.join("\n") + (restricted.length ? "\n" : ""));
-const wanted = selectedProjects ?? [...docs.keys()].filter((p) => ["FHIR","HTA","UP","PSS"].includes(p));
+const wanted = selectedProjects ?? [...docs.keys()].filter((p) => content.jira.mirrorDefaults.includes(p));
 for (const p of wanted) if (!docs.has(p)) console.warn(`project ${p} is not in ${DB}; export it first (fhir-community-search: bun run jira:download --project ${p})`);
 for (const p of wanted) if (!TEMPLATE[p]) throw new Error(`project ${p} has no workflow here (src/workflow/hl7.ts): ${Object.keys(TEMPLATE).join(", ")}`);
 for (const [p, ds] of docs) {
@@ -180,6 +187,7 @@ const groups = await all(`Group?identifier=${encodeURIComponent(SYS_SPACE_KEY + 
 const groupByKey = new Map(groups.map((g: any) => [g.identifier.find((i: any) => i.system === SYS_SPACE_KEY).value as string, g]));
 const practs = await all("Practitioner?_count=1000&_elements=id,name");
 const nameOf = new Map<string, string>(practs.map((p: any) => [p.id, p.name?.[0]?.text ?? p.id]));
+const reviewed = reviewedPeople(practs);
 const byName = new Map<string, string>();
 // Prefer accounts people use, then the Confluence port's imported ones.
 for (const pr of [...practs].sort((a, b) => Number(a.id.startsWith("cf-") || a.id.startsWith("jira-")) - Number(b.id.startsWith("cf-") || b.id.startsWith("jira-")))) {
@@ -190,7 +198,8 @@ for (const pr of [...practs].sort((a, b) => Number(a.id.startsWith("cf-") || a.i
 // ---------- people ----------
 const newPeople = new Map<string, any>();
 const personId = new Map<string, string>();
-const people: People = {
+const reviewedActors = reviewed && reviewedJira(reviewed, UNKNOWN.id, jiraAccounts);
+const people: People = reviewedActors ?? {
   fallback: UNKNOWN.id,
   id(u) {
     if (!u?.username && !u?.name) return undefined;
@@ -288,12 +297,27 @@ const changedInStoke = new Map<string, string>();
 }
 const problemCounts = new Map<string, number>();
 const note = (p: string) => { const k = p.replace(/\b[A-Z]+-\d+\b/g, "<key>"); problemCounts.set(k, (problemCounts.get(k) ?? 0) + 1); };
-interface Job { project: string; pl: Planner; f: Facts; plan: Plan; from?: any; space: any; rank: number; /** Written by an earlier mirror version: its old history goes. */ replace?: boolean }
+interface Job { bylines?: CommentCredits; project: string; pl: Planner; f: Facts; plan: Plan; from?: any; space: any; rank: number; /** Written by an earlier mirror version: its old history goes. */ replace?: boolean }
 const jobs: Job[] = [];
 const backfills: any[] = [];
 const dupDropped: string[] = [];
 const diverged: string[] = [];
 let unchanged = 0;
+// Keep the earlier cut separate. It may establish an exact event prefix,
+// never supply a missing current issue or override a current restriction.
+const previousPath = opt("--previous-db");
+const previous = previousPath && !FRESH ? jiraSelection(undefined, "full", "required") : undefined;
+if (previous && previousPath) {
+  const changed = new Set<string>();
+  for (const [key, doc] of byKey) {
+    const stamp = stampOf(serverTasks.get(taskIdOf(key)));
+    if (stamp.lastEdited && stamp.lastEdited !== fhirTime(doc.updated_at)) changed.add(key);
+  }
+  if (changed.size) {
+    const db = new Database(previousPath, { readonly: true });
+    try { previous.include(db, readProjects, changed); } finally { db.close(); }
+  }
+}
 for (const p of projects) {
   // The transition forms as the server has them (migrate-workflows.ts adds a new version when a template changes): responses answer the latest.
   const current = new Map<string, any>();
@@ -323,10 +347,48 @@ for (const p of projects) {
       const why = await divergedSince(f.taskId, st.lastEdited ?? cur.meta.lastUpdated);
       if (why) { diverged.push(`${f.key}: ${why}`); continue; }
     }
-    const plan = planIssue(pl, f, refresh ? { from: taskToIssue(cur), since: st.lastEdited } : {});
+    let facts = f, since = st.lastEdited;
+    if (refresh) {
+      const existing = taskToIssue(cur);
+      if (existing.summary !== f.summary || (existing.description ?? "") !== f.description ||
+          JSON.stringify(existing.fields.workgroup ?? []) !== JSON.stringify(f.end.fields.workgroup ?? [])) {
+        diverged.push(f.key + ": review changed text or work group before refreshing");
+        continue;
+      }
+      if (previous) {
+        const prior = previous.byKey.get(f.key);
+        try {
+          if (!prior || !since) throw Error("Missing earlier issue");
+          facts = suffixFacts(factsOf(prior, people, toMarkdown), f, since);
+          since = undefined; // Even a same-instant new comment belongs to the suffix.
+        } catch {
+          diverged.push(f.key + ": source prefix changed or missing");
+          continue;
+        }
+      } else if (!since || ambiguousCutoff(since, f)) {
+        diverged.push(f.key + ": imprecise source time, supply --previous-db");
+        continue;
+      }
+    }
+    const plan = planIssue(pl, facts, refresh ? { from: taskToIssue(cur), since } : {});
+    let bylines: CommentCredits | undefined;
+    if (reviewed?.hasRepairs && reviewedActors && jiraAccounts) {
+      if (cur && !refresh) throw Error("Use a fresh shadow for historical attribution. Existing history must be preserved.");
+      // The ordinary suffix comparison uses the original bindings. Only
+      // new comment steps carry repaired author credit, never transitions.
+      const byId = new Map(f.comments.map((c, i) => [c.id, d.comments[i]]));
+      for (const step of plan.steps) if (step.kind === "comment") {
+        const comment = byId.get(step.comment!.id);
+        const credit = reviewedActors.comment(comment.author, jiraAccounts.commentKey(comment));
+        if (credit && credit !== step.who) {
+          if (MODE !== "bulk") throw Error("Historical comment credit requires offline bulk replay");
+          (bylines ??= new CommentCredits()).record(step.comment!.id, step.who, credit);
+        }
+      }
+    }
     plan.problems.forEach(note);
     const space = Array.isArray(d.work_group) && d.work_group.length > 1 ? fallback : spaceOf(f.workGroup) ?? fallback;
-    jobs.push({ project: p, pl, f, plan, from: refresh ? cur : undefined, space, rank: byNum(f.key), replace: Boolean(cur && !refresh && !FRESH) });
+    jobs.push({ bylines, project: p, pl, f, plan, from: refresh ? cur : undefined, space, rank: byNum(f.key), replace: Boolean(cur && !refresh && !FRESH) });
   }
 }
 console.log(`${jobs.length} issues to replay, ${backfills.length} field updates, ${unchanged} unchanged, ${diverged.length} changed in Stoke since their import (left alone), ${newPeople.size} new accounts; planned in ${Date.now() - t0} ms`);
@@ -419,7 +481,8 @@ async function bulk() {
     sim.problems.filter((p) => !j.plan.problems.includes(p)).forEach(note);
     tally(j.f, sim.result);
     if (!sim.task) continue;
-    tagVotePeople(sim.task);
+    j.bylines?.apply(sim.resources);
+    if(!reviewed)tagVotePeople(sim.task); // No source identity on free-text vote names.
     batchIds.push(j.f.taskId);
     // This job can reference itself and already committed issues. Copying
     // the whole committed set for every issue makes a full import quadratic.

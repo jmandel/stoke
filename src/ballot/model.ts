@@ -1,3 +1,4 @@
+import { parseScheduleJson } from "./cycles";
 import { NS } from "../model";
 import { EXT_FORM, ownerOf } from "../forms/model";
 import { position, type Round, type Submission } from "./rules";
@@ -26,6 +27,16 @@ export interface Definition extends Round {
   title: string;
   owner: string;
 }
+const scheduleUrl = NS + "/StructureDefinition/ballot-schedule";
+const metadata = [
+  "authority",
+  "authorityVersion",
+  "capacity",
+  "interest",
+  "sourceVersion",
+  "returnVersion",
+  "policy",
+] as const;
 export function ballotForm(r: Definition) {
   const scope = (key: string, values: string[]) =>
     values.map((text) => ({ code: coding(key), valueCodeableConcept: { text } }));
@@ -36,7 +47,10 @@ export function ballotForm(r: Definition) {
     version: "1",
     meta: { tag: [tag] },
     title: r.title,
-    extension: [{ url: EXT_FORM.owner, valueReference: { reference: "Practitioner/" + r.owner } }],
+    extension: [
+      { url: EXT_FORM.owner, valueReference: { reference: "Practitioner/" + r.owner } },
+      ...(r.schedule ? [{ url: scheduleUrl, valueString: JSON.stringify(r.schedule) }] : []),
+    ],
     status: r.phase === "final" ? "retired" : "active",
     subjectType: ["Practitioner"],
     code: [coding(r.phase)],
@@ -48,6 +62,7 @@ export function ballotForm(r: Definition) {
     ],
     item: [
       { linkId: "organization", text: "Voting organization", type: "string" },
+      ...metadata.map((linkId) => ({ linkId, type: "string", readOnly: true })),
       choice("explicit", "Explicit position", ["no-vote", "affirmative", "abstain"]),
       { linkId: "follows", text: "Follow submission", type: "reference" },
       { ...choice("overall", "Overall position", ["no-vote", "affirmative", "abstain", "negative"]), readOnly: true },
@@ -74,6 +89,7 @@ export function definition(q: any): Definition {
   return {
     id: q.id,
     title: q.title,
+    schedule: parseScheduleJson(q.extension?.find((e: any) => e.url === scheduleUrl)?.valueString || "null") ?? undefined,
     owner,
     phase: q.code[0].code,
     opens: q.effectivePeriod.start,
@@ -98,6 +114,7 @@ export function response(s: Submission, actor: string, at: string, snapshot = fa
     authored: at,
     item: [
       ...(s.organization ? [answer("organization", { valueString: s.organization })] : []),
+      ...metadata.flatMap((key) => (s[key] ? [answer(key, { valueString: s[key] })] : [])),
       answer("explicit", code(s.explicit)),
       answer("overall", code(position(s))),
       ...(s.follows ? [answer("follows", ref("QuestionnaireResponse/" + s.follows))] : []),
@@ -120,6 +137,7 @@ export function submission(qr: any): Submission {
     id: qr.id,
     round: qr.questionnaire.slice(ballotBase.length).split("|")[0],
     member: qr.subject.reference.split("/")[1],
+    ...Object.fromEntries(metadata.flatMap((key) => (get(key)?.valueString ? [[key, get(key).valueString]] : []))),
     organization: get("organization")?.valueString,
     explicit: get("explicit").valueCoding.code,
     follows: get("follows")?.valueReference.reference.split("/")[1],

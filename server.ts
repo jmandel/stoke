@@ -1,6 +1,13 @@
+import {dataOn} from "./src/wiki/structured";
+import { autoVersion as AUTO_VERSION, operationCoding, type Operation } from "./src/provenance";
+import { unitHomePath } from "./src/community/unitHome";
+import { membershipPath } from "./src/community/membership";
+import { contactPath, reviewPath } from "./src/community/account";
+import { communityReader } from "./src/engine/service/directory";
 import { describeStoke, stokeOperation } from "./src/conformance/operations";
 import { reference } from "./src/conformance/reference";
 import {browserEngine} from "./src/analytics/browser";
+import { requestDrain, onTermination, restarting } from "./src/serverDrain";
 import { viewEndpoint } from "./src/analytics/counts";
 import {analytics,analyticsRoot,describeAnalytics,publication} from "./src/analytics/server";
 import { rosterId,rosterSpace,rosterFor,termsOf } from "./src/wiki/membership";
@@ -10,25 +17,36 @@ import { submittedPage, submissionError } from "./src/wiki/submission";
 // users in with GitHub. All application data lives in the FHIR server.
 import { pinsOf, preferenceId, pinResource } from "./src/preferenceModel";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import index from "./index.html";
 import {
-  CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, TRACKERS_QUERY, basicToTracker, groupToSpace, issueToTask, joinTrackers, startState,
-  addInvolved, commentPeople, involvedOf, practitionerToUser, taskToIssue, taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
+  COMMUNITY, CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, TRACKERS_QUERY, basicToTracker, groupToSpace, issueToTask, joinTrackers, startState,
+  addInvolved, commentPeople, preserveCommentCredit, involvedOf, workspaceAccounts, taskToIssue, taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
 } from "./src/model";
 import { adminGroup, administrators, authorityFor, permitted } from "./src/workflow/access";
 import { workflowServer } from "./src/workflow/server";
 import {schedulePrefix, scheduleIdOf, sessionsOf, schedule, visitResponse, visitsOf} from "./src/wiki/quarters";
-import { EXT_FORM, canonicalOf, spaceOf, isPublic, ownerOf, versionNumber } from "./src/forms/model";
-import { extractIssue, readMapping, typeFromAnswer } from "./src/forms/extract";
+import { isArchivedForm } from "./src/forms/archive";
+import { startEventPath } from "./src/engine/service/connectathon";
+import { collectionOperation } from "./src/engine/service/collections";
+import { isCollection,collectionReferenceUrl } from "./src/forms/collection";
+import { isPageSubmission, EXT_FORM, canonicalOf, spaceOf, isPublic, ownerOf, versionNumber } from "./src/forms/model";
+import { extractIssue, readMapping, typeFromAnswer, formIssueRoute, type IssueMapping } from "./src/forms/extract";
 import { requestDate, requestInput, completeRequest, isFillForm, requestedForm } from "./src/forms/requests";
 import { calendarService } from "./src/calendar/service";
 import { agentAuth, type Agent } from "./src/agent/server";
 import { VIA_TYPES, basicToToken, formatScope, isTokenBasic, setVia, tokenState } from "./src/agent/model";
+import { DocError } from "./src/live/server/docs";
+import { editDraft } from "./src/live/server/draftEdit";
+import {verifyDocument} from "./src/wiki/structuredWrite";
 import { liveEvents } from "./src/live/server";
 import { llmsFull, llmsShort } from "./src/agent/llms";
 import { formRoleOf, participationId, type FormRole } from "./src/connectathon/questionnaires";
-import { ballotCommand, BallotError } from "./src/ballot/operation";
+import { coordination, designate } from "./src/ballot/authority";
+import { cycleCommand, cycleList } from "./src/ballot/cycles-operation";
+import { ballotCommand, BallotError, ballotAccess, serialize as ballotExclusive, type IO as BallotIO } from "./src/ballot/operation";
 import { protectedBallot } from "./src/ballot/model";
+import { trackCancelled } from "./src/connectathon/directory";
 import { TRACK_EVENT, TRACK_LEAD, eventPageOf, CAT_EXT_GROUP, spaceKindOf } from "./src/connectathon/model";
 import { participationFromPage, trackTemplateId } from "./src/connectathon/pages";
 import { isAttendanceResponse, attendanceCanonical, responseFor, attendanceOf, rollEntry, pageRolls, replaceRoll } from "./src/wiki/attendance-fhir";
@@ -39,12 +57,12 @@ import {scanAll} from "./src/scan";
 import { queuedSearch, searchConcurrency } from "./src/searchConcurrency";
 import { taskSearchWindow } from "./src/taskSearchWindow";
 import { taskSearchWithTotal } from "./src/readCacheTotals";
-import { cacheWrites, depsOf, readCache, type CacheWrite } from "./src/readCache";
+import { cacheWrites, depsOf, hasContinuation, readCache, type CacheWrite } from "./src/readCache";
 import { localPath } from "./src/localPath";
 import { MAX_IMAGE_BODY } from "./src/binary/model";
 import { type BodyLease, type UploadAdmission, binaryProxy, bodyBudget, readLimited, uploadLimits, uploadLimitsFromEnv } from "./src/binary/server";
 import { startSweeper } from "./src/binary/sweep";
-import { appBundle } from "./src/appBundle";
+import { appBundle, accountResponses, pickEncoding } from "./src/appBundle";
 import { stampNarrative } from "./src/narrative";
 import { countingFetch, noteCache, opsMetrics, routeKey, serverTiming, track, type ReqClass } from "./src/opsMetrics";
 import { accountHandles, pageStamper, compositionMarkdown } from "./src/blocks/stamp";
@@ -56,6 +74,7 @@ import { branchIds, placements, placed, type Placement } from "./src/wiki/placem
 import { workflowCoordination } from "./src/workflow/coordination";
 import { warmWorkspace } from "./src/warmWorkspace";
 import { outlineService, outlineRow, type OutlineRow } from "./src/wiki/outlineServer";
+import { PUBLIC_URL } from "./src/serverOrigin";
 import { orSearch } from "./src/orSearch";
 import { MAX_BRANCHES } from "./src/query";
 import { spacesFromGroups, type IO } from "./src/blocks/resolve";
@@ -69,7 +88,6 @@ const rehearsal = process.env.STOKE_ENGINE_REHEARSAL
   ? await import("./src/engine/proxy").then(({ rehearsalEngine }) =>
       rehearsalEngine(process.env.STOKE_ENGINE_REHEARSAL!, UPSTREAM))
   : undefined;
-const PUBLIC_URL = process.env.PUBLIC_URL ?? "https://stoke.exe.xyz";
 // One demo process owns all drafts and streams. Only serve links for configured origins.
 const tailnet = process.env.STOKE_DEMO === "1" ? process.env.STOKE_TAILNET_URL : undefined;
 const tailHost = tailnet && new URL(tailnet).host;
@@ -88,7 +106,7 @@ const runSearch = searchConcurrency();
 const cacheOn = process.env.READ_CACHE_MB !== "0";
 
 
-interface Session { login: string; practitioner: string; name: string; avatar?: string }
+interface Session { githubId?: number; login: string; practitioner: string; name: string; avatar?: string }
 
 const sign = (v: string) => createHmac("sha256", SECRET).update(v).digest("base64url");
 function makeCookie(s: Session) {
@@ -103,9 +121,9 @@ function session(req: Request): Session | undefined {
   if (!raw) return;
   const [v, mac] = raw.split(".");
   const want = sign(v);
-  if (!mac || mac.length !== want.length || !timingSafeEqual(Buffer.from(mac), Buffer.from(want))) return;
+  if (!mac || Buffer.byteLength(mac) !== want.length || !timingSafeEqual(Buffer.from(mac), Buffer.from(want))) return;
   const s = JSON.parse(Buffer.from(v, "base64url").toString());
-  if (s.exp < Date.now()) return;
+  if (!Number.isFinite(s.exp) || s.exp <= Date.now()) return;
   return s;
 }
 
@@ -132,6 +150,14 @@ const knownPractitioners = new Set<string>();
 const IMPORT_SECRET = process.env.STOKE_IMPORT_SECRET;
 const IMPORT_PREFIX = "Bearer stoke-import.";
 async function principal(req: Request): Promise<Principal> {
+  const actor = await principalClaim(req);
+  if (actor.practitioner && (actor.method === "picked" || actor.method === "import"))
+    await knownPractitioner(actor.practitioner, actor.method === "import");
+  return actor;
+}
+// A picked or imported account is unverified until principal() or the
+// native calendar reader checks it against the current public directory.
+async function principalClaim(req: Request): Promise<Principal> {
   const auth = req.headers.get("authorization")?.trim() ?? "";
   const time = req.headers.get("x-stoke-time") ?? undefined;
   if (auth.startsWith(IMPORT_PREFIX)) {
@@ -140,21 +166,43 @@ async function principal(req: Request): Promise<Principal> {
     const id = req.headers.get("x-stoke-acting-as");
     if (!id) throw new Denied(401, "The importer names who made each change: X-Stoke-Acting-As: <Practitioner id>", "login");
     if (time && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(time)) throw new Denied(400, "X-Stoke-Time is an ISO date-time with a zone", "invalid");
-    await knownPractitioner(id);
+    checkPractitionerId(id);
     return { practitioner: id, method: "import", time };
   }
   if (time) throw new Denied(403, "X-Stoke-Time (writing a past time) is only for the import credential");
   const agent = await agents.fromBearer(req);
   if (agent) return { practitioner: agent.owner, method: "token", tokenId: agent.token, scope: formatScope(agent.scope), agent };
-  const gh = githubEnabled ? session(req)?.practitioner : undefined;
-  if (gh) return { practitioner: gh, method: "github" };
-  const id = req.headers.get("x-stoke-acting-as");
-  if (!id) return {};
-  await knownPractitioner(id);
-  return { practitioner: id, method: "picked" };
+  const claim = browserClaim(req);
+  if (!claim) return {};
+  return { practitioner: claim.id, method: claim.method };
 }
-async function knownPractitioner(id: string) {
+// A picker claim is unverified. Resolve it through principal() or a
+// transactional account check before using it for access decisions.
+function browserClaim(req: Request) {
+  const gh = githubEnabled ? session(req)?.practitioner : undefined;
+  if (gh) return { id: gh, method: "github" as const };
+  const id = req.headers.get("x-stoke-acting-as");
+  if (!id) return;
+  checkPractitionerId(id);
+  return { id, method: "picked" as const };
+}
+// Stewardship in a signed deployment always requires the provider session.
+// Only a simulation with GitHub disabled can use an explicit picker claim.
+function stewardClaim(req: Request) {
+  const signed = githubEnabled ? session(req) : undefined;
+  const picked = !githubEnabled && process.env.STOKE_DEMO === "1" ? req.headers.get("x-stoke-acting-as") : null;
+  const id = signed?.practitioner ?? (picked && /^[A-Za-z0-9.-]{1,64}$/.test(picked) ? picked : undefined);
+  return { signed, actor: id && "Practitioner/" + id, method: signed ? "github" as const : "picked" as const };
+}
+function checkPractitionerId(id: string) {
   if (!/^[A-Za-z0-9.-]{1,64}$/.test(id)) throw new Denied(401, "X-Stoke-Acting-As must be a Practitioner id", "login");
+}
+async function knownPractitioner(id: string, historical = false) {
+  if (rehearsal) {
+    if (!await rehearsal.knownPractitioner(id, historical))
+      throw new Denied(401, "Account unavailable", "login");
+    return;
+  }
   if (knownPractitioners.has(id)) return;
   const r = await fetch(`${UPSTREAM}/Practitioner/${id}?_elements=id`, { headers: { accept: "application/fhir+json" } });
   if (r.status === 404 || r.status === 410) throw new Denied(401, `X-Stoke-Acting-As: no account Practitioner/${id}`, "login");
@@ -189,19 +237,12 @@ async function read(path: string): Promise<any> {
   return r.ok ? r.json() : undefined;
 }
 
-async function upstream(method: string, path: string, body?: any) {
-  const r = await fetch(`${UPSTREAM}/${path}`, {
-    method,
-    headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  return r.ok ? r.json() : undefined;
-}
-
 // ---------- writes ----------
 // See docs/security-model.md for the rules shared with /llms-full.txt.
 // RULES and operation handlers below enforce them.
 interface Write {
+  // Only for single Communication POSTs, before stamping sender, time or identifiers.
+  commentReceipt?: { operation:string; digest:string };
   createOnly?: boolean;
   fromRoll?: string;
   /** Generated by the ballot operation after checking registration and period. */
@@ -249,7 +290,6 @@ interface Extra { resource?: any; request: { ifNoneMatch?: string; method: "POST
   indexOnly?: Write }
 class Denied extends Error { constructor(public status: number, message: string, public code = "forbidden", public path?: string) { super(message); } }
 
-const AUTO_VERSION = "http://hapifhir.io/fhir/StructureDefinition/auto-version-references-at-path";
 const CS_WIKI_TYPE = `${NS}/CodeSystem/wiki`;
 const kindOf = (b: any) => b?.code?.coding?.find((c: any) => c.system === CS_KIND)?.code as string | undefined;
 const refId = (ref: string | undefined, type: string) => (ref?.startsWith(`${type}/`) ? ref.slice(type.length + 1).split("/")[0] : undefined);
@@ -332,13 +372,20 @@ const trackerFor = (t: any) => workflows.trackerOfTask(t);
 
 type Rule = (w: Write, who: string | undefined, all: Write[], extra: Extra[]) => void | Promise<void>;
 
-/** Every version of a form, by its url. */
-const versionsOf = async (url: string): Promise<any[]> => ((await read(`Questionnaire?url=${encodeURIComponent(url)}&_count=100`))?.entry || []).map((e: any) => e.resource);
+/** Scope the search to the named version when filling a form, even for long version histories. */
+async function versionsOf(url: string, version?: string) {
+  const escape = (s: string) => s.replace(/[\\,$|]/g, "\\$&");
+  const params = new URLSearchParams({ url: escape(url), _count: "100" });
+  if (version) params.set("version", escape(version));
+  const forms = await scanAll("Questionnaire?" + params, read);
+  return forms.filter(q => q.url === url && (!version || q.version === version));
+}
 /** The form a canonical names: url|version exactly, or the latest version of a plain url. */
 async function resolveForm(canonical: string | undefined) {
-  if (!canonical) return undefined;
-  const [url, version] = canonical.split("|");
-  const vs = (await versionsOf(url)).filter((q) => !version || q.version === version);
+  if (typeof canonical !== "string") return undefined;
+  const [url, version, extra] = canonical.split("|");
+  if (!url || version === "" || extra !== undefined) return undefined;
+  const vs = await versionsOf(url, version);
   return vs.sort((a, b) => versionNumber(a) - versionNumber(b)).pop();
 }
 async function countResponses(canonical: string) {
@@ -391,26 +438,40 @@ async function closeRequests(qr: any, previous:any, qrRef: string, form: any, wh
   }
 }
 
+// Validate both when publishing and when completing a response. The space's
+// tracker list can change between those operations.
+async function mappedIssueTarget(form: any, mapping: IssueMapping) {
+  const scoped = !!rehearsal?.service;
+  const groups = [];
+  if (!scoped) {
+    const groupId = spaceOf(form);
+    if (mapping.space) {
+      const result = await read("Group?identifier=" + encodeURIComponent(SYS_SPACE_KEY + "|" + mapping.space) + "&_count=2");
+      for (const entry of result?.entry ?? []) groups.push(entry.resource);
+    } else if (groupId) {
+      const group = await read("Group/" + groupId);
+      if (group) groups.push(group);
+    }
+  }
+  const route = formIssueRoute(scoped, groups.filter(g => g?.identifier?.some((i:any) =>
+    i.system === SYS_SPACE_KEY && i.value && (!mapping.space || i.value === mapping.space))).map(groupToSpace));
+  if (!route.trackerId || !route.spaceId) throw new Denied(422, route.error || "Invalid form destination", "invalid");
+  const tracker = await workflows.loadTracker(route.trackerId);
+  if (tracker.requiresPage) throw new Denied(422, "This tracker requires a page. File issues from the page instead.", "invalid");
+  return { tracker, space: route.spaceId };
+}
+
 /** A submitted response to a form with the form-creates-issue mapping: create the issue and link both ways. */
 async function createIssueFrom(qr: any, qrRef: string, form: any, who: string | undefined, extra: Extra[]) {
   const m = readMapping(form);
-  const x = m && extractIssue(form, qr, m);
-  if (!m || !x) return;
-  const groupId = form.useContext?.find((u: any) => u.valueReference?.reference?.startsWith("Group/"))?.valueReference.reference.slice(6);
-  const g = x.space
-    ? (await read(`Group?identifier=${encodeURIComponent(`${SYS_SPACE_KEY}|${x.space}`)}`))?.entry?.[0]?.resource
-    : groupId ? await read(`Group/${groupId}`) : undefined;
-  const key = g?.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value;
-  if (!g || !key) throw new Denied(422, `The form creates issues in space ${x.space ?? groupId ?? "(none)"}, which does not exist`, "invalid");
-  // The issue goes in the space's first tracker (its Create default).
-  const trackerId = groupToSpace(g).trackers[0];
-  if (!trackerId) throw new Denied(422, `The form creates issues in space ${key}, which uses no tracker`, "invalid");
-  const tr = await workflows.loadTracker(trackerId);
-  const issueKey = await mintKey(trackerId, extra);
+  if (!m) return;
+  const {tracker: tr, space} = await mappedIssueTarget(form, m);
+  const x = extractIssue(form, qr, m)!;
+  const issueKey = await mintKey(tr.id, extra);
   const now = new Date().toISOString();
   const type = typeFromAnswer(x.type, tr.types) ?? tr.types.find((t) => t.pickable)?.code ?? tr.types[0].code;
   const issue: Issue = {
-    id: "", key: issueKey, tracker: tr.id, space: g.id, summary: x.summary, description: x.description, type, status: startState(tr),
+    id: "", key: issueKey, tracker: tr.id, space, summary: x.summary, description: x.description, type, status: startState(tr),
     done: false, priority: x.priority ?? "urgent", labels: x.labels, fields: {}, links: [], created: now, updated: now, reporter: who, modifiedBy: who,
   };
   const task = issueToTask(issue, tr);
@@ -573,6 +634,7 @@ const RULES: Record<string, Rule> = {
       const targetDeleted = w.method === "DELETE" && about && all.some((x) => x.method === "DELETE" && `${x.type}/${x.id}` === about);
       if (!targetDeleted) throw new Denied(403, `Only the author of a comment can ${w.method === "DELETE" ? "delete" : "edit"} it (Communication/${w.id} was sent by ${sender ?? "nobody"})`);
     }
+    if (r && !w.importer) preserveCommentCredit(r, cur);
     if (r) r.sender = { reference: `Practitioner/${who}` };
     // New comments get the server's clock, so they can't be backdated; edits keep the original time.
     if (r && w.method === "POST") r.sent = w.time ?? new Date().toISOString();
@@ -581,6 +643,7 @@ const RULES: Record<string, Rule> = {
     if (r) await involveInIssue(r, all, extra);
   },
   async Basic(w, who) {
+    if (w.id?.startsWith("fc-") || [w.resource,w.current].some(isCollection)) throw new Denied(403,"Save collections individually.");
     if (w.id?.startsWith("cal-p-") || w.id === "calendar-directory") throw new Denied(403, "Use the calendar service");
     const r = w.resource, cur = w.current;
     // Every version involved must be a filter, a tracker, a workflow or a field set: a Basic of no kind
@@ -695,6 +758,8 @@ const RULES: Record<string, Rule> = {
       if (r) r.publisher = cur?.publisher ?? "Stoke";
       return;
     }
+    const mapping = r?.status === "active" && readMapping(r);
+    if (mapping) await mappedIssueTarget(r, mapping);
     if (cur) {
       const owner = ownerOf(cur);
       if (owner !== who) throw new Denied(403, `Only the form's owner (${owner ?? "nobody"}) can ${w.method === "DELETE" ? "delete" : "change"} Questionnaire/${w.id}`);
@@ -760,6 +825,10 @@ const RULES: Record<string, Rule> = {
     const known = new Set<string>([`Practitioner/${who}`, ...(cur?.author || []).map((a: any) => a.reference)]);
     let page: any;
     if (draft) {
+      // A first browser save can arrive after another participant created
+      // the shared copy. Report the race so the editor reads and merges it.
+      if (w.method === "PUT" && cur && !w.ifMatch)
+        throw new Denied(409, "A shared draft already exists. Read and merge its latest version.", "conflict");
       const pageRef = r.extension.find((e: any) => e.url === EXT_PAGE.draftOf)?.valueReference?.reference ?? "";
       if (cur && pageRef !== cur.extension?.find((e: any) => e.url === EXT_PAGE.draftOf)?.valueReference?.reference) throw new Denied(403, "A draft's draft-of cannot change");
       const pageId = refId(pageRef, "Composition");
@@ -838,6 +907,8 @@ const RULES: Record<string, Rule> = {
     if (draft && w.lineage) r.extension.push({ url: EXT_PAGE.lineage, valueString: w.lineage });
     if (!r.extension.length) delete r.extension;
     await stampRolls(w,who!,extra);
+    try { await verifyDocument(r,page??cur,cur,readCached); }
+    catch(e) { throw new Denied(422,(e as Error).message,"invalid"); }
     Object.assign(r, withNarrative(r));
     // Page blocks (src/blocks/stamp.ts): properties, action items, references and mentions, derived
     // from the Markdown on every write. A new draft keeps its page's action item ids.
@@ -894,8 +965,9 @@ const RULES: Record<string, Rule> = {
     const id=typeof a?.url==="string" && a.url.match(/^\/fhir\/Binary\/([A-Za-z0-9.-]{1,64})$/)?.[1];
     if (!id || typeof parent!=="string" || !/^(Composition|Task)\/[A-Za-z0-9.-]{1,64}$/.test(parent))
       throw new Denied(422,"An attachment needs a local Binary and a page or issue.");
-    const [file,owned]=await Promise.all([read("Binary/"+id),binary.isUploader(id,who!)]);
-    if (!owned || file?.contentType!=="application/octet-stream" || file.securityContext?.reference!==parent)
+    const file=await read("Binary/"+id);
+    if (file?.contentType!=="application/octet-stream" || file.securityContext?.reference!==parent ||
+        !who || !(await binary.isUploader(id,who,file.meta?.versionId)))
       throw new Denied(403,"Attach your own upload to its original page or issue.");
     const title=String(a.title||"").trim();
     if (!title || title.length>200 || /[\x00-\x1f\x7f/\\]/.test(title)) throw new Denied(422,"Invalid file name.");
@@ -909,6 +981,17 @@ const RULES: Record<string, Rule> = {
   },
   async QuestionnaireResponse(w, who, all, extra) {
     const r = w.resource, cur = w.current;
+    if ([r,cur].some(q=>q?.extension?.some((e:any)=>e.url===collectionReferenceUrl))) throw new Denied(403,"Use the collection response action.");
+    // A bundle or an amendment cannot detach a response, change its parent
+    // or use the public adapter in place of a page-authorized write.
+    if (isPageSubmission(r) || isPageSubmission(cur)) {
+      if (rehearsal?.service) throw new Denied(403, "Submit page responses individually with their original page.");
+      if (!who || !isPageSubmission(r) || (cur && (!isPageSubmission(cur) || cur.subject?.reference !== r.subject?.reference)))
+        throw new Denied(403, "The response needs its original page.");
+      const parent = r.subject?.reference;
+      const page = /^Composition\/[A-Za-z0-9.-]{1,64}$/.test(parent) && await read(parent);
+      if (!isPageResource(page) || isDraft(page)) throw new Denied(404, "Page unavailable.");
+    }
     if (w.id?.startsWith("visit-") || [cur,r].some(q=>q?.questionnaire?.startsWith(schedulePrefix))) {
       if (!who) throw new Denied(401,"Sign in to record attendance.","login");
       if (w.method!=="PUT" || !w.id?.startsWith("visit-") || !r.questionnaire?.startsWith(schedulePrefix) ||
@@ -961,15 +1044,19 @@ const RULES: Record<string, Rule> = {
     if (isRecord(cur) || isRecord(r)) throw new Denied(403, `A transition's record (QuestionnaireResponse with transition-record) is written by POST Task/<id>/$transition and never changed`);
     const author = refId(cur?.author?.reference, "Practitioner");
     // Connectathon forms (sign-ups): no anonymous writes.
-    const role: FormRole | undefined = formRoleOf((await resolveForm(cur?.questionnaire ?? r?.questionnaire)) ?? {});
+    const form = await resolveForm(cur?.questionnaire ?? r?.questionnaire);
+    if (form?.extension?.some((e: any) => e.url === EXT_FORM.workflow))
+      throw new Denied(403, "Answer this form through its issue workflow.");
+    const role: FormRole | undefined = formRoleOf(form ?? {});
+    if (!role && !isPageSubmission(r) &&
+        (r?.subject?.type === "Composition" || /(?:^|\/)Composition\//.test(r?.subject?.reference ?? "")))
+      throw new Denied(422, "Use a page submission identifier to answer this form on a page.");
     if (role && !who) throw new Denied(401, `Responses to connectathon forms (${role}) need an account`, "login");
     if (w.method === "DELETE") {
       if (author && author === who) return;
-      const form = await resolveForm(cur?.questionnaire);
       if (form && ownerOf(form) === who) return;
       throw new Denied(403, `Only the author of a response or the form's owner can delete it (QuestionnaireResponse/${w.id} is by ${author ?? cur?.author?.display ?? "nobody"})`);
     }
-    let form: any;
     if (cur) {
       if (!author || author !== who) throw new Denied(403, `Only the author of a response can change it (QuestionnaireResponse/${w.id} is by ${author ?? cur.author?.display ?? "nobody"})`);
       if (r.questionnaire !== cur.questionnaire) throw new Denied(403, "A response's form (questionnaire) cannot change");
@@ -979,9 +1066,7 @@ const RULES: Record<string, Rule> = {
       r.author = cur.author;
       // The issue link is the proxy's to write; keep whatever the stored version has.
       r.extension = [...(r.extension || []).filter((e: any) => e.url !== EXT_FORM.responseIssue), ...(cur.extension || []).filter((e: any) => e.url === EXT_FORM.responseIssue)];
-      form = await resolveForm(r.questionnaire);
     } else {
-      form = await resolveForm(r.questionnaire);
       if (!form) throw new Denied(422, `The form ${r.questionnaire ?? "(no questionnaire)"} does not exist on this server`, "invalid");
       if (form.status !== "active") throw new Denied(403, `“${form.title ?? form.name ?? form.id}” is ${form.status}, not open for responses`);
       if (!["in-progress", "completed"].includes(r.status)) throw new Denied(403, `A new response is in-progress or completed, not ${r.status}`);
@@ -996,44 +1081,72 @@ const RULES: Record<string, Rule> = {
     if (role === "participation") {
       const ref = r.subject?.reference ?? "";
       const id = refId(ref,"Composition") || refId(ref,"Group");
-      if (!id || participationId(id) !== form.id || !(await readCached(ref))) throw new Denied(422,"Sign up on the track this form belongs to","invalid");
+      if (!id || participationId(id) !== form.id || !(await readCached(ref)) || trackCancelled(await readCached(ref))) throw new Denied(422,"Sign up on the track this form belongs to","invalid");
     }
     if (!r.extension.length) delete r.extension;
     r.authored = new Date().toISOString();
     const ref = w.method === "POST" ? w.fullUrl! : `QuestionnaireResponse/${w.id}`;
     const requestOf=(x:any)=>x.extension?.find((e:any)=>e.url===EXT_FORM.request)?.valueReference?.reference;
     if(cur && requestOf(r)!==requestOf(cur))throw new Denied(403,"A response cannot switch requests");
-    if (form) await closeRequests(r, cur, ref, form, who, all, extra);
     const submitted = r.status === "completed" && (!cur || cur.status === "in-progress");
-    if (submitted && form && !r.extension?.some((e: any) => e.url === EXT_FORM.responseIssue)) await createIssueFrom(r, ref, form, who, extra);
+    if (submitted && form?.status !== "active") throw new Denied(403, "This form is no longer open for responses.");
+    if (form) await closeRequests(r, cur, ref, form, who, all, extra);
+    if (submitted && !r.extension?.some((e: any) => e.url === EXT_FORM.responseIssue)) await createIssueFrom(r, ref, form, who, extra);
   },
 };
 
 /** Apply the rules above to one write (throws Denied), and stamp the acting user onto it. */
 async function check(w: Write, who: string | undefined, all: Write[], extra: Extra[], agent: Agent | undefined) {
   const rule = RULES[w.type];
-  if (!rule) throw new Denied(403, `${w.type} is read-only in Stoke (writable: ${Object.keys(RULES).join(", ")})`);
+  const seatWrite = w.ballot && w.type === "PractitionerRole";
+  if (!rule && !seatWrite) throw new Denied(403, `${w.type} is read-only in Stoke (writable: ${Object.keys(RULES).join(", ")})`);
   if (!who && !(w.type === "QuestionnaireResponse" && w.method === "POST")) throw new Denied(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before making changes", "login");
   if (w.patch || w.restoreFrom) await computeResult(w);
   if (w.method !== "DELETE") {
     if (w.resource?.resourceType !== w.type) throw new Denied(400, `${w.method} ${w.type} needs a ${w.type} resource in the body`, "invalid");
     if (w.method === "PUT" && w.resource.id !== w.id) throw new Denied(400, `Resource id ${w.resource.id ?? "(missing)"} does not match ${w.type}/${w.id}`, "invalid");
   }
+  if ((w.type === "Questionnaire" || w.type === "QuestionnaireResponse") &&
+      (isArchivedForm(w.current) || isArchivedForm(w.resource)))
+    throw new Denied(403, "Imported ConfiForms questionnaires and responses are read-only.");
   if (w.ifNoneExist != null) await checkIfNoneExist(w);
   const cur = w.current;
   // A stale If-Match is a conflict (as HAPI would answer it), whatever the other rules say.
   const v = w.ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? w.ifMatch;
   if (v && cur && cur.meta?.versionId !== v) throw new Denied(409, `${w.type}/${w.id} has changed: version ${cur.meta?.versionId} is current, not ${v}`, "conflict");
+  // Older clients and issue receipts use HAPI's version zero for a first
+  // write. Keep the create precondition atomic on the native engine too.
+  if (rehearsal && !cur && w.method === "PUT" && w.ifMatch === 'W/"0"') {
+    w.createOnly = true;
+    delete w.ifMatch;
+  }
+  // A new shared draft is a create-only write even when two first
+  // editors read the same empty search on different workers.
+  if (rehearsal && !cur && w.method === "PUT" && !w.ifMatch &&
+      w.type === "Composition" && isDraft(w.resource)) w.createOnly = true;
   // Agent tokens: their records are never written through /fhir, and a token write stays inside its scope.
   agents.guard(w);
   // A transition's record goes with its Task, whose write the token's scope is checked on.
   if (agent && !w.recording) await agents.checkScope(w, all, agent);
-  if (w.type === "Questionnaire" || w.type === "QuestionnaireResponse") {
+  // Community placement changes have their own versioned authorization.
+  // Legacy writes, including restore and PATCH, cannot mint a home or turn
+  // a converted Task back into a space-owned issue.
+  if (w.type === "Task" || w.type === "Group" || w.type === "Basic") {
+    const locations = (r: any) => Array.isArray(r?.extension)
+      ? r.extension.filter((e: any) => e?.url === COMMUNITY.homeUnit ||
+          e?.url === COMMUNITY.relatedSpace || e?.url === COMMUNITY.responsibleUnit)
+      : [];
+    if (!isDeepStrictEqual(locations(cur), locations(w.resource)) ||
+        (w.type === "Task" && cur && taskTrackerId(cur) && !taskSpaceId(cur)))
+      throw new Denied(403, "Community placement requires an authorized tracker or space operation.");
+  }
+  if (seatWrite || w.type === "Basic" || w.type === "Questionnaire" || w.type === "QuestionnaireResponse") {
     if (w.ballot) {
+      if (!w.ifMatch) w.createOnly=true;
       if (!w.ifMatch && cur) throw new Denied(409, "The ballot record already exists", "conflict");
       return;
     }
-    if (protectedBallot(cur) || protectedBallot(w.resource))
+    if ((w.type==="Basic" && w.id?.startsWith("ballot-cycle-")) || protectedBallot(cur) || protectedBallot(w.resource))
       throw new Denied(403, "Ballot changes require the ballot operation");
   }
   await rule(w, who, all, extra);
@@ -1093,7 +1206,7 @@ async function computeResult(w: Write) {
   w.ifMatch = `W/"${cur.meta?.versionId}"`;
 }
 
-function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal, w?: Write, also?: string) {
+function provenance(target: string, activity: Operation, p: Principal, w?: Write, also?: string) {
   const extension = [
     ...(w?.patch ? [{ url: EXT.patch, extension: [
       { url: "format", valueCode: w.patch.format },
@@ -1111,7 +1224,7 @@ function provenance(target: string, activity: "CREATE" | "UPDATE", p: Principal,
     recorded: w?.transition?.recorded ?? p.time ?? new Date().toISOString(),
     // A transition names itself ("Resolve"), with a summary ("Resolve by Lloyd: Persuasive with Modification"); other writes are create or revise.
     activity: w?.transition ? { coding: [w.transition.coding], text: w.transition.text }
-      : { coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-DataOperation", code: activity, display: activity === "CREATE" ? "create" : "revise" }] },
+      : { coding: [operationCoding(activity)] },
     ...(w?.transition ? { reason: [{ text: w.transition.text }], entity: [{ role: "source", what: { reference: w.transition.also, display: "the transition's form, as answered" } }] } : {}),
     ...(w?.remap ? { reason: [{ text: `Workflow ${w.remap.workflow} changed: ${w.remap.from} moved to ${w.remap.to}` }] } : {}),
     // The acting user as author ("Anonymous": a public form answered without an account); a
@@ -1179,7 +1292,9 @@ async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
     // The complete workflow scan already fetched this version, and HAPI
     // will check it at commit. Avoid a second 2,000 concurrent Task reads.
     if (w.remap && w.current?.meta?.versionId && w.ifMatch === `W/"${w.current.meta.versionId}"`) return;
-    w.current = await current(w, fresh);
+    // Another worker may have committed a ballot revision while we waited
+    // for the shared lock. Check the same fresh head as the ballot command.
+    w.current = await current(w, fresh || !!w.ballot);
   }));
   // Creates get their urn:uuid up front, so writes the rules add can refer to them.
   for (const w of writes) if (w.method === "POST") w.fullUrl ??= `urn:uuid:${crypto.randomUUID()}`;
@@ -1203,6 +1318,11 @@ async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
   }));
   for (const [k, w] of writes.entries()) {
     if (w.method === "DELETE") {
+      if (rehearsal) {
+        // The native adapter pins the prior revision after locking the head.
+        entry.push({ resource: provenance(entry[k].request.url, "DELETE", p, w), request: { method: "POST", url: "Provenance" } });
+        continue;
+      }
       // HAPI won't delete a resource that is still referenced, so its Provenance goes with it.
       const b = await fetch(`${UPSTREAM}/Provenance?target=${w.type}/${w.id}&_elements=id&_count=1000`, { headers: { accept: "application/fhir+json" } }).then((r) => r.json());
       for (const e of b.entry || []) entry.push({ request: { method: "DELETE", url: `Provenance/${e.resource.id}` } });
@@ -1217,7 +1337,7 @@ async function buildTransaction(writes: Write[], p: Principal, fresh = false) {
   // The proxy's own writes come after the caller's (whose entries are answered in order), each with its Provenance.
   for (const x of extra) {
     entry.splice(writes.length + extra.indexOf(x), 0, { ...(x.fullUrl ? { fullUrl: x.fullUrl } : {}), ...(x.resource ? { resource: x.resource } : {}), request: x.request });
-    if (x.activity !== "DELETE") entry.push({ resource: provenance(x.fullUrl ?? x.request.url, x.activity, p), request: { method: "POST", url: "Provenance" } });
+    if (x.activity !== "DELETE" || rehearsal) entry.push({ resource: provenance(x.fullUrl ?? x.request.url, x.activity, p), request: { method: "POST", url: "Provenance" } });
   }
   const checked = writes.concat(extra.flatMap((x) => x.indexOnly ? [x.indexOnly] : []));
   return { tx: { resourceType: "Bundle", type: "transaction", entry }, checked, bumpsCounter: extra.some((x) => x.counter || x.indexOnly) };
@@ -1271,6 +1391,15 @@ async function write(req: Request, path: string, json: any, p: Principal): Promi
       writes = [{ method, ...parseUrl(method, path), resource: restoreFrom ? undefined : json, ifMatch, ifNoneExist: req.headers.get("if-none-exist") ?? undefined, restoreFrom, lineage }];
     }
   }
+  const key = req.headers.get("idempotency-key");
+  if (rehearsal && single && path === "Communication" && req.method === "POST" && key) {
+    if (key.length > 255) throw new Denied(400, "Idempotency-Key is too long", "invalid");
+    const digest = (input: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(input)).digest("hex");
+    writes[0].commentReceipt = {
+      operation: digest([p.practitioner, p.agent?.device, key]),
+      digest: digest([json, writes[0].ifNoneExist]),
+    };
+  }
   const commit=()=>send(writes,p,single,req.headers.get("prefer") ?? undefined);
   return writes.some(w=>w.type==="Composition" && (!w.lineage || !w.ifMatch)) ? inTree(commit) : commit();
 }
@@ -1284,9 +1413,39 @@ function send(writes: Write[], p: Principal, single: boolean, prefer?: string): 
   return commit();
 }
 
+// Avoid a wave of losing transactions when several users need the same
+// derived write. Queue locally before native cross-worker admission to keep
+// a single popular key from exhausting the pool. If-Match remains authoritative.
+const pendingWrites = new Map<string, Promise<void>>();
 async function sendChecked(writes: Write[], p: Principal, single: boolean, prefer?: string): Promise<Response> {
-  // A new issue bumps its tracker's counter under If-Match. If someone else took that number
-  // first (409), build the transaction again from fresh reads.
+  const keys = new Set<string>();
+  for (const w of writes) {
+    if (w.method !== "POST" || !w.resource) continue;
+    if (w.type === "Task") {
+      const id = taskTrackerId(w.resource);
+      if (id) keys.add("Basic/" + id);
+    }
+    if (w.type === "Communication") {
+      const task = /^Task\/[A-Za-z0-9.-]+/.exec(w.resource.partOf?.[0]?.reference)?.[0];
+      if (task) keys.add(task);
+    }
+  }
+  if (!keys.size) return commitChecked(writes, p, single, prefer);
+  const previous = Promise.all(Array.from(keys, key => pendingWrites.get(key)));
+  let release!: () => void;
+  const done = new Promise<void>(resolve => { release = resolve; });
+  for (const key of keys) pendingWrites.set(key, done);
+  try {
+    await previous;
+    const commit = () => commitChecked(writes, p, single, prefer);
+    return await (rehearsal ? rehearsal.coordinate(keys, commit) : commit());
+  } finally {
+    for (const key of keys) if (pendingWrites.get(key) === done) pendingWrites.delete(key);
+    release();
+  }
+}
+
+async function commitChecked(writes: Write[], p: Principal, single: boolean, prefer?: string): Promise<Response> {
   // HAPI externalizes a new Binary at STORAGE_PRECOMMIT_RESOURCE_CREATED.
   // Requesting its representation inside the transaction can try to read
   // the bytes before that hook runs (HAPI-1330). Keep Provenance atomic.
@@ -1296,14 +1455,22 @@ async function sendChecked(writes: Write[], p: Principal, single: boolean, prefe
   for (let tries = 0; ; tries++) {
     const { tx, bumpsCounter, checked: c } = await buildTransaction(structuredClone(writes), p, tries > 0);
     sent = tx; checked = c;
-    r = await fetch(UPSTREAM, {
+    const receipt = single && writes[0].commentReceipt;
+    r = rehearsal?.service && p.agent?.scope.kind === "draft"
+      ? await rehearsal.saveAgentDraft(p.agent, tx)
+      : await fetch(UPSTREAM, {
       method: "POST",
-      headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", prefer: reply },
+      headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", prefer: reply,
+        ...(rehearsal && writes[0]?.ballot ? rehearsal.ballotHeaders() : {}),
+        ...(receipt ? {"x-stoke-comment-operation":receipt.operation, "x-stoke-comment-digest":receipt.digest} : {}) },
       body: JSON.stringify(tx),
     });
     res = await r.json();
-    // A patch or restore was computed from a version someone has since replaced: re-read and re-apply.
-    if (r.status === 409 && (bumpsCounter || writes.some((w) => w.patch || w.restoreFrom)) && tries < 6) {
+    // A generated If-Match (counter, involvement index, unguarded patch or restore)
+    // may have raced. Recompute from fresh reads using the ORIGINAL request so a
+    // caller's own preconditions are always checked again, never advanced.
+    const conflict = r.status === 409 || (rehearsal && r.status === 412);
+    if (conflict && (bumpsCounter || writes.some((w) => !w.ifMatch && (w.patch || w.restoreFrom))) && tries < 6) {
       await Bun.sleep(Math.random() * 40 * (tries + 1)); // spread out writers racing for the same resource
       continue;
     }
@@ -1314,12 +1481,15 @@ async function sendChecked(writes: Write[], p: Principal, single: boolean, prefe
   if (r.status === 400 && /HAPI-1272/.test(JSON.stringify(res))) return fhirResponse(res, 409, headers);
   if (!r.ok) return fhirResponse(res, r.status, headers);
   // The read cache forgets what this transaction may have changed before anyone hears back (read-your-writes).
-  const changes=cacheWrites(sent,res,checked);
-  cache.wroteResources(changes);
-  updateViews(changes);
-  live.committed(sent, res, p); // live events: the one emit site, after the transaction succeeded
-
-  if (single) primeCurrent(res.entry?.[0]?.resource);
+  // A replay returns the original result. Its versions can be older than
+  // the current heads and its generated transaction entries can differ.
+  if (!r.headers.has("x-stoke-replayed")) {
+    const changes=cacheWrites(sent,res,checked);
+    cache.wroteResources(changes);
+    updateViews(changes);
+    live.committed(sent, res, p);
+    if (single) primeCurrent(res.entry?.[0]?.resource);
+  }
   for (const w of writes) if (w.type === "Binary" && w.method === "DELETE") binary.expunge(w.id!); // an undone upload leaves no bytes behind
   if (!single) {
     res.entry = res.entry?.slice(0, writes.length); // the caller's entries, in order; the Provenance stays on the server
@@ -1345,13 +1515,35 @@ async function sendChecked(writes: Write[], p: Principal, single: boolean, prefe
 }
 
 /** Page outlines per space (GET Group/<id>/$outline), kept from the pages this proxy writes. */
-const outline = outlineService({ upstream: UPSTREAM });
+const sharedReads = rehearsal?.sharedReads;
+const outline = rehearsal?.publicOutline
+  ? await import("./src/wiki/engineTree").then(({tree})=>({
+      json:(id:string)=>tree(rehearsal.sharedReads.db,id),
+      committed:(_written:any[],_deleted:string[])=>{} // Native writes replace outline terms atomically.
+    }))
+  : outlineService({ upstream: UPSTREAM });
 /**
  * Everyone's name, login and avatar for the shell (GET Practitioner/$directory): about 2,000 accounts
  * on a mirrored server are two HAPI pages and 2 MB of JSON, so the proxy keeps the short form in
  * memory (dropped when an account is written here; re-read after DIRECTORY_MS for imports around it).
  */
 const DIRECTORY_MS = 5 * 60_000;
+// Synthetic ballot authority is independent of workspace visibility. These
+// commands always use the public-only bridge, even for a private space manager.
+const ballotDemo = process.env.STOKE_DEMO === "1";
+const communityEnabled = rehearsal && ballotDemo && (await rehearsal.sharedReads.db`select exists
+  (select from resource where scope='identity-directory' and not deleted) as installed`)[0].installed;
+const accounts = accountResponses({
+  ...(communityEnabled ? {"x-stoke-profiles":"1"} : {}),
+  ...(ballotDemo ? {"x-stoke-ballots":"demo"} : {}),
+  ...(githubEnabled ? {"x-stoke-github":"1"} : {}),
+  ...(/^[0-9a-f]{16}$/.test(process.env.STOKE_BUILD_ID ?? "") ? {"x-stoke-build":process.env.STOKE_BUILD_ID!} : {}),
+  "x-stoke-engine": rehearsal ? "native-postgres" : "upstream",
+  ...(rehearsal?.service?.trackerIntake ? {"x-stoke-tracker-intake":"1"} : {}),
+  ...(rehearsal?.service && rehearsal.issueDiscovery ? {"x-stoke-issue-discovery":"1"} : {}),
+  ...(rehearsal?.service ? {"x-stoke-profile-roles":"1","x-stoke-scoped":"1","x-stoke-excerpts":"1","x-stoke-cursor-excerpts":"1","x-stoke-typed-elements":"1","x-stoke-payload-text":"1"} : {}),
+  ...(rehearsal ? {"x-stoke-task-facets":"1","x-stoke-issue-filter":"1","x-stoke-bounded-search":"3"} : {}),
+});
 /** The last answer (served while a newer one is read) and the read in flight. */
 let directory: { json?: string; at: number; pending?: Promise<string> } | undefined;
 function directoryJson(): Promise<string> {
@@ -1359,8 +1551,14 @@ function directoryJson(): Promise<string> {
   if (fresh) return Promise.resolve(directory!.json!);
   if (!directory?.pending) {
     const pending = (async () => {
-      const people=await scanAll("Practitioner?_count=1000&_elements=meta,name,photo,extension,telecom",read);
-      return JSON.stringify(people.filter(r=>!r.meta?.tag?.some((t:any)=>t.system==="urn:stoke:demo"&&t.code==="retired")).map(practitionerToUser));
+      let people:any[];
+      if(sharedReads) {
+        people=[];
+        const {scanCurrent}=await import("./src/engine/current");
+        await scanCurrent(sharedReads.db,sharedReads.access,"Practitioner",r=>people.push(r));
+        people.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+      } else people=await scanAll("Practitioner?_count=1000&_elements=active,meta,name,photo,extension,telecom",read);
+      return JSON.stringify(workspaceAccounts(people));
     })();
     const prev = directory?.json;
     directory = { json: prev, at: directory?.at ?? 0, pending };
@@ -1388,8 +1586,7 @@ function updateViews(changes:CacheWrite[]){
  * POST Composition/<id>/$publish [If-Match: the draft's version]: the page's next version is a
  * copy of its draft (title, sections, place in the tree). The draft is not touched: it stays the
  * shared working copy, so people editing it carry on undisturbed. The Provenance names the
- * publisher and everyone who wrote the draft since the page's last version (from the draft's
- * Provenance). Answers with the page.
+ * publisher and the contributors to the reviewed draft. Answers with the page.
  */
 async function publish(pageId: string, ifMatch: string | undefined, p: Principal, headers: Headers): Promise<Response> {
   if (!p.practitioner) throw new Denied(401, "Choose an account (X-Stoke-Acting-As: <Practitioner id>) before publishing", "login");
@@ -1405,17 +1602,17 @@ async function publish(pageId: string, ifMatch: string | undefined, p: Principal
   if (!draft) throw new Denied(409, `Composition/${pageId} has no draft to publish (write Composition/${draftIdOf(pageId)} first)`, "conflict");
   const v = ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? ifMatch;
   if (v && v !== draft.meta?.versionId) throw new Denied(409, `The draft has changed: version ${draft.meta?.versionId} is current, not ${v}`, "conflict");
-  // Who wrote the draft since the page's last version: the agents of the draft's Provenance since then.
+  // The native adapter derives credit from pinned versions under the draft
+  // lock. Only the HAPI bridge needs the older timestamp approximation.
   const since = new Date(page.meta?.lastUpdated ?? 0).toISOString();
-  // Every page of them: a long co-editing session saves the draft thousands of times.
-  const provs = await readAll(`Provenance?target=Composition/${draft.id}&recorded=gt${encodeURIComponent(since)}&_elements=agent&_count=1000`);
+  const provs = rehearsal ? [] : await readAll(`Provenance?target=Composition/${draft.id}&recorded=gt${encodeURIComponent(since)}&_elements=agent&_count=1000`);
   const contributors = [...new Set(provs.flatMap((r: any) => (r.agent || []).map((a: any) => refId(a.who?.reference, "Practitioner"))).filter(Boolean))] as string[];
   const res = await send([
     { method: "PUT", type: "Composition", id: pageId, resource: publishedFrom(page, draft, p.practitioner, undefined, summary), ifMatch: `W/"${page.meta.versionId}"`, publishing: { contributors, draft: `Composition/${draft.id}/_history/${draft.meta.versionId}` } },
   ], p, true);
   if (res.ok) {
     live.docs.published(`Composition/${draft.id}`); // co-editors count again from here
-    if (process.env.STOKE_KEEP_DRAFT_HISTORY !== "1") void pruneDraftHistory(draft); // after the answer: thousands of versions take seconds
+    if (!rehearsal && process.env.STOKE_KEEP_DRAFT_HISTORY !== "1") void pruneDraftHistory(draft); // after the answer: thousands of versions take seconds
   }
   return res;
 }
@@ -1512,7 +1709,7 @@ async function renderPage(pageId: string, draft: boolean, p: Principal): Promise
   ]);
   const users = (practs.entry || []).map((e: any) => ({ id: e.resource.id, name: e.resource.name?.[0]?.text ?? e.resource.id, login: (e.resource.extension || []).find((x: any) => x.url === EXT.githubLogin)?.valueString }));
   const page = compositionToPage(c);
-  const ctx = { page: { id: page.draftOf ?? page.id, space: page.space, links: pageLinksOf(c) }, spaces: spacesFromGroups((groups.entry || []).map((e: any) => e.resource)), trackers: joinTrackers((trackers.entry || []).map((e: any) => e.resource)).trackers, users, me: p.practitioner };
+  const ctx = { nativeFilter: !!rehearsal, page: { id: page.draftOf ?? page.id, space: page.space, links: pageLinksOf(c) }, spaces: spacesFromGroups((groups.entry || []).map((e: any) => e.resource)), trackers: joinTrackers((trackers.entry || []).map((e: any) => e.resource)).trackers, users, me: p.practitioner };
   const out = await renderBlocks(compositionMarkdown(c), c, ctx, io);
   const str = (name: string, v?: string) => (v == null ? [] : [{ name, valueString: v }]);
   return fhirResponse({
@@ -1823,31 +2020,35 @@ function fhirResponse(body: any, status: number, headers = new Headers()) {
 /** Request bodies in memory at once, all requests together (see bodyBudget). */
 const bodies = bodyBudget(Number(process.env.STOKE_BODY_BUDGET ?? 64_000_000));
 
-/** POST <Type>/_search: a search too long for a URL. At most this much form body. */
+/** A search too long for a URL. At most this much form body. */
 const MAX_SEARCH_BODY = 1_000_000;
-const SEARCH_POST = /^\/fhir\/([A-Z][A-Za-z]+)\/_search$/;
+const SEARCH_POST = /^\/fhir\/[A-Z][A-Za-z]+\/_search$/;
+const SCOPED_SEARCH_POST = /^\/fhir\/(?:[A-Z][A-Za-z]+\/[A-Za-z0-9.-]{1,64}\/(?:[A-Z][A-Za-z]+|\*)\/)?_search$/;
 /**
- * POST <Type>/_search with a form body (FHIR's search by POST): answered exactly as GET <Type>?<url
- * query and body parameters> would be, through the read cache, with the caller's identity checked
- * the same way.
+ * Route type, system and compartment forms through the identical GET path.
+ * The caller's headers alone identify the principal. Form fields are search
+ * parameters, even if a field happens to be named like a header.
  */
 async function searchByPost(req: Request): Promise<Response> {
   const url = new URL(req.url);
-  if (!/^application\/x-www-form-urlencoded\b/i.test(req.headers.get("content-type") ?? "")) return fhirResponse(outcome("not-supported", "POST _search takes a form body (application/x-www-form-urlencoded)"), 415, new Headers({ "content-type": "application/fhir+json" }));
+  if (req.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/x-www-form-urlencoded") return fhirResponse(outcome("not-supported", "POST _search takes a form body (application/x-www-form-urlencoded)"), 415, new Headers({ "content-type": "application/fhir+json" }));
   if (Number(req.headers.get("content-length") ?? 0) > MAX_SEARCH_BODY) return fhirResponse(outcome("too-costly", `A search body is limited to ${MAX_SEARCH_BODY} bytes`), 413, new Headers({ "content-type": "application/fhir+json" }));
   const text = await req.text();
   if (text.length > MAX_SEARCH_BODY) return fhirResponse(outcome("too-costly", `A search body is limited to ${MAX_SEARCH_BODY} bytes`), 413, new Headers({ "content-type": "application/fhir+json" }));
   const params = new URLSearchParams(url.search);
   for (const [k, v] of new URLSearchParams(text)) params.append(k, v);
   const headers = new Headers();
-  for (const h of ["accept", "accept-encoding", "cache-control", "prefer", "authorization", "x-stoke-acting-as", "cookie", "x-forwarded-for"]) { const v = req.headers.get(h); if (v) headers.set(h, v); }
-  const type = SEARCH_POST.exec(url.pathname)![1];
-  return proxyRequest(new Request(`${url.origin}/fhir/${type}?${params}`, { method: "GET", headers }));
+  for (const h of ["accept", "accept-encoding", "cache-control", "prefer", "authorization", "x-stoke-acting-as", "x-stoke-time", "cookie", "x-forwarded-for"]) { const v = req.headers.get(h); if (v !== null) headers.set(h, v); }
+  const path = url.pathname.slice(0, -"/_search".length);
+  return proxyRequest(new Request(`${url.origin}${path}?${params}`, { method: "GET", headers, signal: req.signal }));
 }
 
 async function proxy(req: Request): Promise<Response> {
   if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return proxyRequest(req);
-  if (req.method === "POST" && SEARCH_POST.test(new URL(req.url).pathname)) return searchByPost(req);
+  if (req.method === "POST") {
+    const path = new URL(req.url).pathname;
+    if (SEARCH_POST.test(path) || (rehearsal?.service && SCOPED_SEARCH_POST.test(path))) return searchByPost(req);
+  }
   // A write's body share is held until it has been answered (parsing and sending copy it).
   const lease = bodies.lease();
   try { return await proxyRequest(req, lease); } finally { lease.release(); }
@@ -1858,7 +2059,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     return new Response(null, { status: 204, headers: {
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-      "access-control-allow-headers": "accept, content-type, if-match, if-none-exist, prefer, cache-control, x-stoke-acting-as, x-stoke-restore-from, x-stoke-doc-lineage, authorization, last-event-id",
+      "access-control-allow-headers": "accept, content-type, if-match, if-none-match, if-none-exist, x-stoke-collection-version, prefer, cache-control, x-stoke-acting-as, x-stoke-restore-from, x-stoke-doc-lineage, authorization, last-event-id",
       "access-control-expose-headers": "etag, location, content-location, last-modified",
       "access-control-max-age": "86400",
     } });
@@ -1872,45 +2073,119 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
   // The isolated mixed workspace uses authority records for scoped tokens.
   // Never fall through to a public cache or the demo account on a bad grant.
   const scoped = rehearsal?.service;
-  const scopedSearch = /^\/fhir\/[A-Z][A-Za-z]+\/_search$/.test(url.pathname);
-  // Advertise the mixed engine contract consistently during discovery,
-  // including before a client has chosen a credential.
-  if (scoped && req.method === "GET" && url.pathname === "/fhir/metadata") return scoped.handle(req);
+  // Keep anonymous and demo-account batches on the same native routes as
+  // their standalone GETs. Other resource types can have a dedicated proxy.
+  const scopedGet = (pathname: string) => rehearsal!.scopedGet(pathname);
+  // Steward-only operations appear in private, viewer-specific metadata.
+  const operationPath = url.pathname.slice("/fhir/".length);
+  if (scoped && ((req.method === "GET" && operationPath === "metadata") ||
+      (scoped.contactsEnabled && (contactPath.test(operationPath) || reviewPath.test(operationPath) ||
+        unitHomePath.test(operationPath) || membershipPath.test(operationPath))))) {
+    const { signed, actor, method } = stewardClaim(req);
+    if (req.method === "POST") {
+      const payload = await readLimited(req, 16384, lease);
+      if ("refused" in payload) return refuse(413, "too-costly", "Request body too large");
+      req = new Request(req.url, { method: "POST", headers: req.headers, body: payload.text, signal: req.signal });
+    }
+    const result = await scoped.handle(req, actor, method, signed?.githubId);
+    if (result.ok && req.method === "POST") {
+      if (unitHomePath.test(operationPath)) cache.wrote(["Organization", "Group", "Provenance"]);
+      if (membershipPath.test(operationPath)) cache.wrote(["PractitionerRole", "Provenance"]);
+    }
+    return result;
+  }
+  // Draft credentials are separate from issue delegation. Never resolve
+  // a browser claim or inherit the owner's private reads for an embed.
+  if (scoped && req.headers.has("authorization") && /^Composition(?:\/|$)/.test(operationPath)) {
+    try {
+      const editing = operationPath.endsWith("/$edit-draft") && !url.search && (req.method === "GET" || req.method === "POST");
+      const input = editing && req.method === "POST" ? await readLimited(req, 512_000, lease) : undefined;
+      if (input && "refused" in input) return refuse(413, "too-costly", "Edit a shorter passage");
+      const editPage = editing ? /^Composition\/([a-zA-Z0-9.-]{1,64})\/\$edit-draft$/.exec(operationPath)?.[1] : undefined;
+      const grant = await scoped.draftAgent(req, editPage);
+      if (editing && !grant) return refuse(403, "forbidden", "A draft grant is required");
+      if (grant && grant.agent.scope.kind === "draft") {
+        const page = "Composition/" + grant.agent.scope.id;
+        const draft = "Composition/" + draftIdOf(grant.agent.scope.id);
+        if (editing && operationPath === page + "/$edit-draft") {
+          const principal = {practitioner:grant.practitioner, method:grant.method, agent:grant.agent, tokenId:grant.agent.token};
+          if (input) {
+            const why = await mayWriteDoc(principal, draft, true);
+            if (why) return refuse(403, "forbidden", why);
+          }
+          return await editDraft(live.docs, principal, grant.snapshot, input?.text, (body, headers) =>
+            write(new Request(req.url, {method:"PUT", headers}), draft, body, principal));
+        }
+        if (req.method === "GET") {
+          if (operationPath === page + "/$render" && (!url.search || url.search === "?draft=true"))
+            return await renderPage(grant.agent.scope.id, url.searchParams.get("draft") === "true", {});
+          if ((!url.search && (operationPath === page || operationPath === draft)) ||
+              (operationPath === "Composition" && url.searchParams.size === 1 &&
+                url.searchParams.get("_id") === draftIdOf(grant.agent.scope.id))) {
+            const headers = new Headers(req.headers);
+            headers.delete("authorization");
+            return await scoped.handle(new Request(req.url, {headers, signal:req.signal}));
+          }
+        }
+        if (req.method !== "PUT" || operationPath !== draft || url.search ||
+            ["x-stoke-time", "x-stoke-doc-lineage", "x-stoke-restore-from", "if-none-exist"].some(h => req.headers.has(h)))
+          return refuse(403, "forbidden", "This token can only save its shared draft");
+        const payload = await readLimited(req, MAX_BODY, lease);
+        if ("refused" in payload) return refuse(413, "too-costly", "Request body too large");
+        let json;
+        try { json = JSON.parse(payload.text); }
+        catch { return refuse(400, "structure", "Expected a draft Composition"); }
+        return await write(req, draft, json, grant);
+      }
+    } catch (e) {
+      if (e instanceof Denied) return refuse(e.status, e.code, e.message);
+      if (e instanceof DocError) return refuse(e.status, e.code, e.message);
+      if (e instanceof rehearsal!.SearchError) return refuse(e.status, "processing", e.message);
+      return refuse(503, "transient", "Check the shared draft before retrying");
+    }
+  }
   if (scoped && req.headers.has("authorization")) {
     if (req.method === "POST") {
       const payload = await readLimited(req, MAX_BODY, lease);
       if ("refused" in payload) return refuse(413, "too-costly", "Request body too large");
-      return scoped.handle(new Request(req.url,{method:"POST",headers:req.headers,body:payload.text}));
+      return scoped.handle(new Request(req.url,{method:"POST",headers:req.headers,body:payload.text,signal:req.signal}));
     }
     return scoped.handle(req);
   }
-  // Who this request acts as. A bad token is refused (401) even for reads; any failure refuses (fail closed).
+  // Only routes terminating in the scoped reader may resolve a picker
+  // claim there. viewer() checks the live public Practitioner and resolves
+  // permissions in the same snapshot as the data. All host operations
+  // below (including POST bundles, which may write) need a verified principal.
+  const binaryRead = (req.method === "GET" || req.method === "HEAD") && /^\/fhir\/Binary(?:\/|$)/.test(url.pathname);
   let p: Principal;
-  try { p = await principal(req); } catch (e) {
+  try {
+    if (scoped && (binaryRead || (req.method === "GET" && (scopedGet(url.pathname)||collectionOperation.test(operationPath))))) {
+      if (req.headers.get("x-stoke-time")) return refuse(403, "forbidden", "X-Stoke-Time requires the import credential");
+      const claim = browserClaim(req);
+      return scoped.handle(req, claim && "Practitioner/" + claim.id);
+    }
+    p = await principal(req);
+  } catch (e) {
     if (e instanceof Denied) return refuse(e.status, e.code, e.message);
     return refuse(503, "transient", "Could not establish who this request acts as; nothing was done");
-  }
-  if (scoped) {
-    const person = p.practitioner ? "Practitioner/" + p.practitioner : undefined;
-    if (req.method === "POST" && scopedSearch) {
-      const payload = await readLimited(req, MAX_BODY, lease);
-      if ("refused" in payload) return refuse(413, "too-costly", "Request body too large");
-      return scoped.handle(new Request(req.url,{method:"POST",headers:req.headers,body:payload.text}),person);
-    }
-    if ((req.method === "GET" || req.method === "HEAD") && /^\/fhir\/Binary(?:\/|$)/.test(url.pathname))
-      return scoped.handle(req,person);
-    if (req.method === "GET" && (/^\/fhir\/(?:Task|Basic|Group|Composition|QuestionnaireResponse|Communication|Provenance|DocumentReference|Questionnaire|Practitioner)(?:\/[A-Za-z0-9.-]+)?(?:\/_history(?:\/[0-9]+)?)?$/.test(url.pathname) ||
-      url.pathname === "/fhir/Task/$or" || url.pathname === "/fhir/_history"))
-      return scoped.handle(req,person);
   }
   const op = req.method === "GET" && stokeOperation(url.pathname, process.env.STOKE_DEMO === "1");
   if (op) return fhirResponse(op, 200, new Headers({ "content-type": "application/fhir+json" }));
   if (/^\/fhir\/(?:\$sql-(?:run|export)$|(?:ViewDefinition|Library)\/analytics-)/.test(url.pathname))
     return analytics(req,publicBase(),analyticsRoot,read);
+  // Every type-level filing request on a converted workspace goes through the
+  // protected tracker policy. Never fall back to a space on a denied request.
+  const participantRequest = (request: Request) => {
+    if (!p.practitioner || (p.method !== "picked" && p.method !== "github"))
+      return refuse(401, "login", "Choose an account");
+    return scoped!.handle(request, "Practitioner/" + p.practitioner, p.method);
+  };
+  if (scoped && operationPath === "Basic/$tracker-rules") return participantRequest(req);
   // $populate also answers a GET (Task/<id>/$populate?transition=resolve, Task/$populate?tracker=SIA&space=SIA).
   const popOp = req.method === "GET" && /^Task\/(?:([A-Za-z0-9.-]{1,64})\/)?\$populate$/.exec(url.pathname.replace(/^\/fhir\/?/, ""));
   if (popOp) {
     try {
+      if (scoped?.trackerIntake && !popOp[1]) return await participantRequest(req);
       if (scoped && popOp[1]) return await rehearsal!.populate(popOp[1],Object.fromEntries(url.searchParams),p.practitioner);
       return await workflows.populate(popOp[1], Object.fromEntries(url.searchParams), p); } catch (e) {
       if (e instanceof Denied) return refuse(e.status, e.code, e.message);
@@ -1958,18 +2233,32 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     }
   }
   if (req.method === "GET" && url.pathname.replace(/^\/fhir\/?/, "") === "Practitioner/$directory") {
-    try { return fhirResponse(await directoryJson(), 200, new Headers({ "content-type": "application/json", "cache-control": "no-cache", ...(scoped ? {"x-stoke-scoped":"1"} : {}), ...(rehearsal ? {"x-stoke-task-facets":"1"} : {}) })); } catch (e) {
+    try {
+      const response = accounts(req, (await directoryJson()).replaceAll(UPSTREAM, `${publicBase()}/fhir`));
+      // The bytes of the directory are shared. Set the signed identity only
+      // on this authenticated browser response, never in the cached file.
+      if (p.method === "github" && p.practitioner) {
+        response.headers.set("x-stoke-signed-practitioner", p.practitioner);
+        response.headers.set("cache-control", "private, no-store");
+      }
+      return response;
+    } catch (e) {
       console.error("$directory failed:", (e as Error)?.message);
       return refuse(503, "transient", "The account list could not be read");
     }
   }
-  // A space's page outline (src/wiki/outlineServer.ts): every page's title and place, from memory.
+  // A space's page outline (src/wiki/outlineServer.ts): titles and hierarchy under the reader grant.
   const outlineOp = req.method === "GET" && /^Group\/([A-Za-z0-9.-]{1,64})\/\$outline$/.exec(url.pathname.replace(/^\/fhir\/?/, ""));
   if (outlineOp) {
     if (scoped) {
       try {
-        const rows = await rehearsal!.pageReads(scoped,p.practitioner).outline(outlineOp[1]);
-        return Response.json(rows,{headers:{"cache-control":"private, no-store"}});
+        // Always reauthorize and read the visible rows before validating. A
+        // changed grant can change the tree even if no page was edited.
+        const json = await scoped.outlineJson(outlineOp[1], p.practitioner && "Practitioner/" + p.practitioner);
+        const etag = 'W/"' + new Bun.CryptoHasher("sha256").update(json).digest("hex") + '"';
+        const headers = { "cache-control": "private, no-store", "content-type": "application/json", etag };
+        if (req.headers.get("if-none-match") === etag) return new Response(null, {status: 304, headers});
+        return new Response(json, {headers});
       } catch (e) {
         if (e instanceof rehearsal!.SearchError) return refuse(e.status,"processing",e.message);
         return refuse(500,"exception","Outline unavailable");
@@ -1987,6 +2276,18 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       console.error("$render failed:", (e as Error)?.message);
       return refuse(500, "exception", "The page could not be rendered");
     }
+  }
+  const ballotUser = !p.agent && p.method !== "import" ? p.practitioner : undefined;
+  const ballotIO: BallotIO = {read, coordinate: rehearsal?.coordinateBallot, send: writes => send(writes, p, writes.length === 1)};
+  if (ballotDemo && req.method === "GET" && ["Basic/$cycles","Basic/$ballot-roles","Basic/$ballot-roles?context=issue","Basic/$ballot-seats"].includes(path)) {
+    if (!ballotUser && path !== "Basic/$cycles") return refuse(403,"forbidden","Choose a demo participant.");
+    const user=ballotUser??"";
+    try {
+      const data=path==="Basic/$cycles" ? await cycleList(user,ballotIO)
+        : path==="Basic/$ballot-seats" ? await coordination(user,read,Date.now())
+        : await ballotAccess(user,read,path==="Basic/$ballot-roles?context=issue");
+      return Response.json(data,{headers:{"cache-control":"private, no-store"}});
+    } catch { return refuse(503,"exception","Ballot data could not be read."); }
   }
   // Subscriptions (writes and $status/$events/$binding-token) and SubscriptionTopic reads: src/live/server.
   const liveResponse = await live.route(req, path, p, clientIp(req), lease);
@@ -2027,6 +2328,32 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     try { json = text ? JSON.parse(text) : undefined; } catch {
       return fhirResponse(outcome("structure", "The request body is not valid JSON"), 400, new Headers({ "content-type": "application/fhir+json" }));
     }
+    if (scoped && req.method === "POST" && startEventPath.test(operationPath)) {
+      const result = await participantRequest(new Request(req.url, {method:req.method,headers:req.headers,body:text,signal:req.signal}));
+      if (result.ok) cache.wrote(["Composition","Questionnaire","Basic","Provenance"]);
+      return result;
+    }
+    if(scoped&&isCollection(json)&&req.method==="PUT"&&/^Basic\/fc-[A-Za-z0-9.-]{1,61}$/.test(path))
+      return participantRequest(new Request(req.url,{method:req.method,headers:req.headers,body:text,signal:req.signal}));
+    if (scoped && isPageSubmission(json) &&
+        ((path === "QuestionnaireResponse" && req.method === "POST") ||
+          (/^QuestionnaireResponse\/[A-Za-z0-9.-]{1,64}$/.test(path) && req.method === "PUT"))) {
+      return participantRequest(new Request(req.url, {method:req.method, headers:req.headers, body:text, signal:req.signal}));
+    }
+    // The public adapter cannot choose an issue's audience. Use the
+    // authenticated scoped writer for both new comments and author edits.
+    if (scoped && ((path === "Communication" && req.method === "POST") ||
+        (/^Communication\/[A-Za-z0-9.-]{1,64}$/.test(path) && req.method === "PUT")) &&
+        json?.partOf?.[0]?.reference?.startsWith?.("Task/")) {
+      return participantRequest(new Request(req.url, {method:req.method,headers:req.headers,body:text,signal:req.signal}));
+    }
+    if (scoped && !path && req.method === "POST" && json?.resourceType === "Bundle" && json.type === "batch") {
+      if (Array.isArray(json.entry) && json.entry.some((entry: any) =>
+        typeof entry?.request?.url !== "string" || !scopedGet("/fhir/" + entry.request.url.split("?", 1)[0])))
+        return refuse(400, "not-supported", "Use standalone requests for routes outside the native reader");
+      return scoped.handle(new Request(req.url, {method:"POST", headers:req.headers, body:text, signal:req.signal}),
+        p.practitioner ? "Practitioner/" + p.practitioner : undefined);
+    }
     // Publishing a page's draft (src/wiki/draft.ts): the proxy writes the page from the draft.
     const pub = req.method === "POST" && /^Composition\/([A-Za-z0-9.-]{1,64})\/\$publish$/.exec(path);
     if (pub) {
@@ -2039,11 +2366,16 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     }
     // Workflows: transitions, creates, pre-filled forms, workflow changes that move issues (src/workflow/server.ts).
     const ballotOp = /^Questionnaire\/(ballot-[A-Za-z0-9.-]+)\/\$ballot$/.exec(path);
-    if (process.env.STOKE_DEMO === "1" && req.method === "POST" && ballotOp) {
+    if (ballotDemo && req.method === "POST" && (ballotOp || path==="Basic/$cycles" || path==="Basic/$ballot-seats")) {
+      if(!ballotUser) return refuse(403,"forbidden","Ballot actions require a demo participant session.");
       try {
-        return await ballotCommand(ballotOp[1], p.practitioner ?? "", json, {
-          read, send: writes => send(writes, p, writes.length === 1),
-        });
+        if(path==="Basic/$cycles") return await cycleCommand(ballotUser,json,ballotIO);
+        if(path==="Basic/$ballot-seats") return await ballotExclusive(async()=>{
+          const choice=await designate(ballotUser,json,read,Date.now());
+          if(!choice.write) return refuse(409,"conflict",choice.error);
+          return ballotIO.send([choice.write]);
+        }, ballotIO.coordinate);
+        return await ballotCommand(ballotOp![1],ballotUser,json,ballotIO);
       } catch(e) {
         if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
         if (e instanceof BallotError) return refuse(e.status, e.status===409 ? "conflict" : "processing", e.message);
@@ -2054,6 +2386,8 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     const wfOp = /^(?:Task\/([A-Za-z0-9.-]{1,64})\/\$(transition|validate-transition|populate)|Task\/\$(create|populate|request-form)|Basic\/([A-Za-z0-9.-]{1,64})\/\$(update-workflow))(?:\?.*)?$/.exec(path);
     if (req.method === "POST" && wfOp) {
       try {
+        if (scoped?.trackerIntake && (wfOp[3] === "populate" || wfOp[3] === "create"))
+          return await participantRequest(new Request(req.url, {method:"POST",headers:req.headers,body:text,signal:req.signal}));
         if (wfOp[3] === "request-form") return await requestForm(json,p);
         if (rehearsal && wfOp[2] === "validate-transition") {
           const {res} = await rehearsal.decide(req,wfOp[1],json,p);
@@ -2148,7 +2482,10 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
     const { value, how } = await cache.get(key, deps, async (signal) => {
       const load = (query: string) => taskSearchWithTotal(cache, query, scope, bypass,
         (p) => query === path ? searchFromHapi(p, headers) : fromHapi(p, headers), (p) => fromHapi(p, headers), searchStats);
-      const res = await runSearch(path, () => bypass || headers.has("prefer") || !/json|^\*\/\*$/.test(headers.get("accept") || "*/*")
+      // The native engine already pins the complete search and its total.
+      // HAPI's no-store probe would run large native lists twice.
+      const res = await runSearch(path, () => rehearsal ? fromHapi(path, headers)
+        : bypass || headers.has("prefer") || !/json|^\*\/\*$/.test(headers.get("accept") || "*/*")
         ? load(path) : taskSearchWindow(cache, path, scope, load, searchStats), signal);
       if (!res) return {
         status: 503, headers: [["content-type", "application/fhir+json"], ["retry-after", "2"]],
@@ -2159,7 +2496,7 @@ async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> 
       const text = await res.text();
       // Compressed once here and kept only compressed (FHIR JSON shrinks ~10-20x): a cache hit costs no
       // compression, and the cache holds ~15 times more. The rare client without gzip gets it inflated.
-      return text.length >= GZIP_MIN ? { status: res.status, headers: [...res.headers], gz: Bun.gzipSync(text) } : { status: res.status, headers: [...res.headers], body: text };
+      return text.length >= GZIP_MIN ? { status: res.status, headers: [...res.headers], gz: Bun.gzipSync(text), transient: hasContinuation(text) } : { status: res.status, headers: [...res.headers], body: text };
     }, bypass, queuedSearch(path) ? req.signal : undefined);
     noteCache(how);
     const out = new Headers(value.headers);
@@ -2204,7 +2541,7 @@ const UNSTORED_MIN_COUNT = 100;
 
 /** Responses at least this long are gzipped for clients that accept it. */
 const GZIP_MIN = 1024;
-const acceptsGzip = (req: Request) => /\bgzip\b/.test(req.headers.get("accept-encoding") ?? "");
+const acceptsGzip = (req: Request) => pickEncoding(req.headers.get("accept-encoding"), false) === "gzip";
 /** gzip a /fhir answer (JSON, XML, text) for a client that accepts it; anything else as it is. */
 async function gzipped(req: Request, res: Response): Promise<Response> {
   if (!acceptsGzip(req) || res.headers.has("content-encoding") || !res.body || res.status === 204 || res.status === 304) return res;
@@ -2212,7 +2549,7 @@ async function gzipped(req: Request, res: Response): Promise<Response> {
   if (!/json|xml|text\//.test(type) || /event-stream/.test(type)) return res;
   const text = await res.text();
   const headers = new Headers(res.headers);
-  headers.set("vary", "accept-encoding");
+  headers.append("vary", "accept-encoding");
   if (text.length < GZIP_MIN) return new Response(text, { status: res.status, headers });
   headers.set("content-encoding", "gzip");
   headers.delete("content-length");
@@ -2234,7 +2571,7 @@ async function fromHapi(path: string, headers: Headers, method = "GET", body?: s
     cs.software = { name: "Stoke", ...(cs.software?.name ? { version: `on ${cs.software.name} ${cs.software.version ?? ""}`.trim() } : {}) };
     cs.implementation = { ...(cs.implementation || {}), description: `Stoke (${publicBase()}); guide for agents: ${publicBase()}/llms.txt`, url: `${publicBase()}/fhir` };
     if(analyticsRoot) for(const rest of cs.rest||[]) if(rest.mode==="server")describeAnalytics(rest);
-    for (const rest of cs.rest || []) rest.documentation = `Stoke: a workspace that lives in FHIR, on this server. Reads are open; writes follow the proxy's rules. Agents: start at ${publicBase()}/llms.txt (full guide ${publicBase()}/llms-full.txt).`;
+    for (const rest of cs.rest || []) rest.documentation = `Stoke: a workspace that lives in FHIR, on this server. Access depends on the resource and caller. Agents: start at ${publicBase()}/llms.txt (full guide ${publicBase()}/llms-full.txt).`;
     return fhirResponse(cs, 200, new Headers({ "content-type": r.headers.get("content-type")! }));
   }
   // Raw bytes from HAPI (a Binary read that missed binary.serve: /fhir//Binary/x, /fhir/Binary/x/,
@@ -2273,19 +2610,42 @@ async function githubCallback(req: Request): Promise<Response> {
   }).then((r) => r.json());
   if (!tok.access_token) return new Response("GitHub login failed", { status: 400 });
   const gh = await fetch("https://api.github.com/user", { headers: { authorization: `Bearer ${tok.access_token}`, "user-agent": "stoke" } }).then((r) => r.json());
-  const id = practitionerId(gh.login);
-  // Imported GitHub users already exist as Practitioners; first-time users get one.
-  const existing = await upstream("GET", `Practitioner/${id}`);
-  await upstream("PUT", `Practitioner/${id}`, {
-    ...(existing ?? {}),
-    resourceType: "Practitioner", id, active: true,
-    extension: [{ url: EXT.githubLogin, valueString: gh.login }],
-    identifier: [{ system: "https://github.com", value: gh.login }],
-    name: [{ text: gh.name || gh.login }],
-    photo: [{ contentType: "image/png", url: `https://avatars.githubusercontent.com/${gh.login}?s=96` }],
-  });
-  cache.wrote(["Practitioner"]);
-  const s: Session = { login: gh.login, practitioner: id, name: gh.name || gh.login, avatar: gh.avatar_url };
+  if (!Number.isSafeInteger(gh.id) || gh.id <= 0 || typeof gh.login !== "string" || !/^[A-Za-z0-9-]{1,39}$/.test(gh.login))
+    return new Response("GitHub did not return an account. Please try again.", { status: 502 });
+  const fallback = practitionerId(gh.login);
+  let bound: string | undefined;
+  try {
+    bound = await rehearsal?.service?.githubAccount(gh.id, fallback);
+  } catch (e) {
+    if (rehearsal && e instanceof rehearsal.SearchError && e.status === 401)
+      return new Response("This GitHub account needs review by a Stoke administrator.", { status: 403 });
+    throw e;
+  }
+  const id = bound ?? fallback;
+  if (!bound) {
+    // Existing profiles are maintained by Community. A login must not
+    // rename, reactivate or replace an imported person's identifiers.
+    const current = await fetch(`${UPSTREAM}/Practitioner/${id}`, { headers: { accept: "application/fhir+json" } });
+    if (current.status === 404) {
+      const profile = {
+        resourceType: "Practitioner", id, active: true,
+        extension: [{ url: EXT.githubLogin, valueString: gh.login }],
+        identifier: [{ system: "https://github.com", value: gh.login }],
+        name: [{ text: gh.name || gh.login }],
+        photo: [{ contentType: "image/png", url: `https://avatars.githubusercontent.com/${gh.login}?s=96` }],
+      };
+      const created = await fetch(`${UPSTREAM}/Practitioner/${id}`, {
+        method: "PUT", headers: { "content-type": "application/fhir+json", "if-none-match": "*" },
+        body: JSON.stringify(profile),
+      });
+      if (!created.ok) return new Response("Could not create a Stoke account. Please try again.", { status: 503 });
+      cache.wrote(["Practitioner"]);
+      directory = undefined;
+    } else if (!current.ok || (await current.json()).active === false) {
+      return new Response("The Stoke account is unavailable.", { status: current.status === 410 || current.ok ? 403 : 503 });
+    }
+  }
+  const s: Session = { githubId: gh.id, login: gh.login, practitioner: id, name: gh.name || gh.login, avatar: gh.avatar_url };
   const headers = new Headers({ location: localPath(ret) });
   headers.append("set-cookie", makeCookie(s));
   headers.append("set-cookie", "stoke_state=; Path=/; Max-Age=0");
@@ -2319,7 +2679,7 @@ const live = liveEvents({
   read: (path: string) => readCached(path),
   deny: (status, message, code) => new Denied(status, message, code),
   tokenActive: async (id) => { const b = await read(`Basic/${id}`); return Boolean(b && isTokenBasic(b) && tokenState(basicToToken(b)) === "active"); },
-  mayWriteDoc: (p, doc) => mayWriteDoc(p as Principal, doc), // the principal route() was given
+  mayWriteDoc: (p, doc, structuredPages) => mayWriteDoc(p as Principal, doc, structuredPages), // the principal route() was given
   externalWrite: (writes) => externalWrites(writes), // the backstop saw writes that bypassed the proxy
 });
 
@@ -2355,7 +2715,7 @@ async function externalWrites(writes: { type: string; id: string; version: strin
  * a PUT of the draft as it is now (or, before there is one, a new draft of the page): the write
  * rules and the token scope, without writing anything. Returns why not, or undefined.
  */
-async function mayWriteDoc(p: Principal, doc: string): Promise<string | undefined> {
+async function mayWriteDoc(p: Principal, doc: string, structuredPages: boolean): Promise<string | undefined> {
   const id = doc.replace(/^Composition\//, "");
   const draft = await readCached(`Composition/${id}`);
   let resource: any;
@@ -2365,6 +2725,7 @@ async function mayWriteDoc(p: Principal, doc: string): Promise<string | undefine
     if (!page || !isPageResource(page) || isDraft(page) || draftIdOf(page.id) !== id) return `${doc} is not the draft of a wiki page`;
     resource = draftComposition(page, contentOf(compositionToPage(page)));
   }
+  if (!structuredPages && dataOn(resource)) return "This page now uses structured fields. Copy any unsaved edits, then reload to join.";
   const w: Write = { method: "PUT", type: "Composition", id, resource, current: draft, ifMatch: draft ? `W/"${draft.meta?.versionId}"` : undefined };
   try { await check(w, p.practitioner, [w], [], p.agent); return; } catch (e) {
     if (e instanceof Denied) return e.message;
@@ -2386,6 +2747,8 @@ async function streamRoute(req: Request, srv: Bun.Server<unknown>): Promise<Resp
   try { p = await principal(req); } catch (e) {
     return fhirResponse(outcome(e instanceof Denied ? e.code : "transient", e instanceof Denied ? e.message : "Could not establish who this request acts as"), e instanceof Denied ? e.status : 503, new Headers({ "content-type": "application/fhir+json" }));
   }
+  // Authentication may have finished after the open streams were closed.
+  if (requests.closing) return restarting();
   srv.timeout(req, 0);
   return live.stream(req, p, clientIp(req));
 }
@@ -2408,7 +2771,7 @@ const binary = binaryProxy({ upstream: UPSTREAM, read, deny: (status, message, c
 const uploads = uploadLimits(uploadLimitsFromEnv(process.env));
 
 /** What /llms.txt and /llms-full.txt are generated from (src/agent/llms.ts). */
-const llmsContext = (req: Request) => ({ publicUrl: requestBase(req), read, writable: Object.keys(RULES), githubEnabled });
+const llmsContext = (req: Request) => ({ publicUrl: requestBase(req), native: !!rehearsal, mixed: !!rehearsal?.service, trackerIntake: !!rehearsal?.service?.trackerIntake, demo: process.env.STOKE_DEMO === "1", read, writable: Object.keys(RULES), githubEnabled });
 
 /** Production: the app shell bundled once and served precompressed (src/appBundle.ts). Development: Bun's HTML import (hot reload). */
 const DEV = !tailnet && process.env.NODE_ENV !== "production";
@@ -2417,27 +2780,41 @@ const shell = DEV ? undefined : await appBundle(`${import.meta.dir}/index.html`)
 /** Which class a /fhir request counts under in /ops/stats. */
 function fhirClass(req: Request, path: string): ReqClass {
   if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return "read";
-  if (/^[A-Z][A-Za-z]+\/_search(\?|$)/.test(path)) return "read"; // a search by POST
+  const route = "/fhir/" + path.split("?", 1)[0];
+  if (SEARCH_POST.test(route) || SCOPED_SEARCH_POST.test(route)) return "read";
   return /^(Subscription|\$process-message)/.test(path) ? "live" : "write";
 }
 const fhirPath = (req: Request) => { const u = new URL(req.url); return u.pathname.replace(/^\/fhir\/?/, "") + u.search; };
 /** A /fhir route, counted and timed (src/opsMetrics.ts). */
-const counted = (fn: (req: Request) => Promise<Response>) => (req: Request) => {
+const requests = requestDrain();
+const counted = (fn: (req: Request) => Promise<Response>) => requests.admit((req: Request) => {
   const path = fhirPath(req);
   return track(fhirClass(req, path), routeKey(req.method, path), async () => {
     const res = await origins.run(requestBase(req), () => fn(req));
     if (!res.headers.has("server-timing")) { const st = serverTiming(); if (st) try { res.headers.set("server-timing", st); } catch { /* immutable headers */ } }
     return res;
   });
-};
+});
 const countedStatic = (fn: (req: Request) => Response | Promise<Response>, key: string) => (req: Request) => track("static", key, () => fn(req));
 const shellRoutes = shell ? Object.fromEntries(Object.entries(shell.routes).map(([p, fn]) => [p, countedStatic(fn, `GET ${p.replace(/-[a-z0-9]+\./, "-*.")}`)])) : {};
 
 const calendar = calendarService({
+  scanAgenda: sharedReads ? async (req, visit, window) => {
+    const { scanAgenda } = await import("./src/engine/current");
+    return scanAgenda(sharedReads.db, sharedReads.access, await principalClaim(req), visit, window);
+  } : undefined,
+  scanAppointments: sharedReads ? async (visit, window) => {
+    const { scanAppointments } = await import("./src/engine/current");
+    await scanAppointments(sharedReads.db, sharedReads.access, visit, window);
+  } : undefined,
   upstream: UPSTREAM, secret: SECRET, stable: !!process.env.SESSION_SECRET, demo: process.env.STOKE_DEMO==="1",
   principal, base: requestBase, provenance:(target,activity,p)=>provenance(target,activity,p as Principal),
   wrote: types=>cache.wrote(types),
 });
+const memberDirectory = communityEnabled && rehearsal
+  ? communityReader(rehearsal.sharedReads.db, principal, new URL(tailnet || PUBLIC_URL).origin, !!tailHost)
+  : async (_req:Request) => new Response(null, {status:404});
+const views = analyticsRoot && process.env.STOKE_COUNT_VIEWS === "1" ? viewEndpoint(analyticsRoot, UPSTREAM) : undefined;
 const server = Bun.serve({
   port: PORT,
   ...(process.env.STOKE_DEMO === "1" && { hostname: process.env.STOKE_DEMO_BIND || "127.0.0.1" }),
@@ -2446,12 +2823,19 @@ const server = Bun.serve({
     ...shellRoutes,
     "/analytics/definitions": shell ? countedStatic(shell.index, "GET /analytics/definitions") : index,
     "/analytics/engine-v1/*": browserEngine,
-    "/analytics/view": analyticsRoot && process.env.STOKE_COUNT_VIEWS==="1" ? viewEndpoint(analyticsRoot,UPSTREAM) : () => new Response(null,{status:204}),
+    "/analytics/view": views ? requests.admit(views.handle) : () => new Response(null,{status:204}),
     "/analytics/*": req=>analytics(req,requestBase(req)),
     "/fhir": counted(async (req) => gzipped(req, await fhirBaseRoute(req))),
     "/fhir/$stream": (req, srv) => track("live", "GET $stream", () => streamRoute(req, srv)),
+    "/fhir/Practitioner/$profile": counted(async req => gzipped(req, await memberDirectory(req))),
     "/fhir/*": counted(async (req) => gzipped(req, await proxy(req))),
-    "/auth/me": async (req) => track("read", "GET /auth/me", async () => Response.json({ githubEnabled, user: githubEnabled ? session(req) ?? null : null, exeUser: req.headers.get("x-exedev-email"), canWrite: true })),
+    "/auth/me": async (req) => track("read", "GET /auth/me", async () => {
+      const { signed, actor, method } = stewardClaim(req);
+      const steward = await rehearsal?.service?.stewardAccess(req, actor, method, signed?.githubId);
+      const user = signed ? { ...signed, githubId: undefined } : null;
+      return Response.json({ githubEnabled, user, exeUser: req.headers.get("x-exedev-email"), canWrite: true, steward, canCorrectContacts: !!steward?.identity },
+        { headers: { "cache-control": "private, no-store" } });
+    }),
     "/auth/github": (req) => {
       if (!githubEnabled) return new Response("GitHub sign-in is not configured", { status: 404 });
       const nonce = randomBytes(16).toString("hex");
@@ -2463,12 +2847,25 @@ const server = Bun.serve({
       u.searchParams.set("state", `${nonce}|${ret}`);
       return new Response(null, { status: 302, headers: { location: u.toString(), "set-cookie": `stoke_state=${nonce}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600` } });
     },
-    "/auth/callback": githubCallback,
-    "/api/calendar": calendar.handle,
-    "/api/calendar/*": calendar.handle,
-    "/calendar/feed/*": calendar.handle,
-    "/auth/agent-tokens": tokenRoute,
-    "/auth/agent-tokens/*": tokenRoute,
+    "/auth/callback": requests.admit(githubCallback),
+    "/api/admin/spaces": requests.admit(async (req: Request) => {
+      const reject = (status:number) => Response.json({error:"Space administration requires an authorized account."},
+        {status, headers:{"cache-control":"private, no-store"}});
+      if (!rehearsal) return reject(404);
+      if (req.headers.has("authorization") || req.headers.get("sec-fetch-site") === "cross-site") return reject(403);
+      let p:Principal;
+      try { p = await principal(req); } catch (e) { return reject(e instanceof Denied ? e.status : 503); }
+      if (!p.practitioner || !(p.method === "github" || (p.method === "picked" && process.env.STOKE_DEMO==="1"))) return reject(403);
+      const res = await rehearsal.administerSpaces(req,p.practitioner);
+      if (req.method!=="GET" && res.ok) cache.wrote(["Group","Basic","Provenance"]);
+      return res;
+    }),
+    "/fhir/Practitioner/$community": counted(async req => gzipped(req, await memberDirectory(req))),
+    "/api/calendar": requests.admit(async (req: Request) => gzipped(req, await calendar.handle(req))),
+    "/api/calendar/*": requests.admit(calendar.handle),
+    "/calendar/feed/*": requests.admit(calendar.handle),
+    "/auth/agent-tokens": requests.admit(tokenRoute),
+    "/auth/agent-tokens/*": requests.admit(tokenRoute),
     "/reference": reference,
     "/reference/*": reference,
     "/llms.txt": async (req) => new Response(await llmsShort(llmsContext(req)), { headers: { "content-type": "text/plain; charset=utf-8" } }),
@@ -2480,11 +2877,31 @@ const server = Bun.serve({
   },
 });
 console.log(`Stoke on :${PORT} -> ${UPSTREAM} (GitHub sign-in ${githubEnabled ? "on" : "off"})`);
-live.start();
-if (!DEV && process.env.STOKE_WARM_GROUPS !== undefined) {
+const started = live.start();
+if (sharedReads || (!DEV && process.env.STOKE_WARM_GROUPS !== undefined)) {
   void calendar.warm().catch(() => console.warn("Calendar warmup failed. Will retry on demand."));
+}
+if (rehearsal?.publicOutline) {
+  void directoryJson().catch(()=>console.warn("Directory warmup failed"));
+}
+else if (!DEV && process.env.STOKE_WARM_GROUPS !== undefined) {
   void warmWorkspace(process.env.STOKE_WARM_GROUPS, directoryJson, outline.json,
     kind => console.warn("Workspace warm-up failed (" + kind + "). The next visit will retry."));
 }
 // Hourly: delete images older than a day that no current resource refers to (src/binary/sweep.ts).
-if (process.env.STOKE_BINARY_SWEEP !== "off") startSweeper({ upstream: UPSTREAM });
+if (!rehearsal && process.env.STOKE_BINARY_SWEEP !== "off") startSweeper({ upstream: UPSTREAM });
+
+export async function stopApplication() {
+  const admitted = requests.close();
+  const stopped = server.stop(false);
+  live.streams.closeAll();
+  await started;
+  live.subs.stop();
+  live.backstop.stop();
+  await Promise.all([admitted, stopped]);
+  live.docs.stop();
+  live.presence.stop();
+  await views?.stop();
+}
+
+if (import.meta.main) onTermination(stopApplication);

@@ -81,7 +81,7 @@ module.exports = async function workbench(browser, root) {
       await button("By status").click();
       const sheet = page.getByRole("dialog", { name: "By status" });
       const options = sheet.locator(".iq-option");
-      await options.first().waitFor();
+      await options.first().locator("small").filter({hasText:/[0-9]/}).waitFor();
       page.off("request", observe);
       assert.equal(paths.length, 1);
       assert.equal(paths[0].pathname, endpoint);
@@ -120,6 +120,13 @@ module.exports = async function workbench(browser, root) {
     }
     try {
       await page.goto(root + "/issues?rows=25");
+      await button("Columns").click();
+      const columns = page.getByRole("dialog", {name:"Choose columns"});
+      const icons = columns.locator(".iq-option > svg");
+      await icons.first().waitFor();
+      const positions = await icons.evaluateAll(nodes => nodes.map(el => el.getBoundingClientRect().left));
+      assert(positions.length > 2 && Math.max(...positions)-Math.min(...positions) < 1);
+      await columns.getByRole("button", {name:"Close"}).click();
       await button("Query").click();
       await page.getByLabel("Issue query", { exact: true }).fill(query);
       const pending = page.waitForResponse(
@@ -132,6 +139,19 @@ module.exports = async function workbench(browser, root) {
       assert.equal(first.total, 29);
       await rows(29, expected.slice(0, 25));
       await measure("union");
+      // Hold the count response until the filter controls are usable.
+      const facet = url => url.searchParams.has("_facet");
+      let holdFacet;
+      const held = new Promise(resolve => { holdFacet = resolve; });
+      await page.route(facet, route => holdFacet(route), { times: 1 });
+      await button("By status").click();
+      const dialog = page.getByRole("dialog", { name: "By status" });
+      const open = dialog.getByRole("button", {name:/^Open/});
+      await open.click({trial:true});
+      await (await held).fulfill({status:503, json:{error:"Unavailable"}});
+      await dialog.getByRole("button", {name:"Retry"}).click();
+      await open.locator("small").filter({hasText:"29"}).waitFor();
+      await dialog.getByRole("button", {name:"Close"}).click();
       await statusCounts("/fhir/Task/$or", "status", { Open: "29", Done: "0" });
       await page.getByTitle("Next page", { exact: true }).click();
       await rows(29, expected.slice(25));
@@ -184,6 +204,9 @@ module.exports = async function workbench(browser, root) {
         expected.slice(25)
       );
       const counts = new URL(response.url());
+      // Native lists project Task fields. A count uses _summary in place
+      // of that projection, retaining the exact same search predicates.
+      counts.searchParams.delete("_elements");
       counts.searchParams.set("_facet", "tracker");
       counts.searchParams.set("_summary", "count");
       const summary = await page.evaluate(
@@ -198,7 +221,7 @@ module.exports = async function workbench(browser, root) {
           ).json(),
         counts.href
       );
-      assert.equal(summary.total, 29);
+      assert.equal(summary.total, 29, summary.issue?.[0]?.diagnostics);
       assert.equal(summary.entry?.length ?? 0, 0);
       assert.deepEqual(
         summary.meta.extension.map((e) => {
@@ -214,6 +237,65 @@ module.exports = async function workbench(browser, root) {
           ["tracker", "Basic/tracker-fhir", 1],
         ]
       );
+      // A bare results link uses this browser's page size. A shared preview
+      // must carry that size even when its recipient has a different default.
+      const list = root + "/issues?" + new URLSearchParams({ q: query });
+      await page.evaluate(() => localStorage.setItem("stoke.issuePageSize", "25"));
+      await page.goto(list);
+      await rows(29, expected.slice(0, 25));
+      const last = page.locator('tr[data-key="CDA-25"]');
+      await last.focus();
+      await page.keyboard.press("Enter");
+      await button("Next result").waitFor();
+      const preview = page.url();
+      const recipient = await browser.newPage({
+        viewport: page.viewportSize(), isMobile: width < 500, hasTouch: width < 500, serviceWorkers: "block",
+      });
+      try {
+        recipient.setDefaultTimeout(10000);
+        recipient.on("pageerror", e => errors.push(e.message));
+        await recipient.route("**/*", r => new URL(r.request().url()).origin === root ? r.continue() : r.abort());
+        await recipient.addInitScript(() => localStorage.setItem("stoke.person", "drew"));
+        await recipient.goto(preview);
+        await recipient.locator(".iq-preview-bar").getByText("25 of 29", { exact: true }).waitFor();
+        assert.equal(await recipient.getByLabel("Issues per page").inputValue(), "25");
+        await recipient.getByRole("button", { name: "Back to results" }).click();
+        await recipient.waitForSelector('tr[data-key="CDA-25"]:focus');
+        assert.equal(new URL(recipient.url()).searchParams.has("selectedIssue"), false);
+      } finally {
+        await recipient.close();
+      }
+      await button("Next result").click();
+      await rows(29, expected.slice(25));
+      const adjacent = page.url();
+      assert.equal(new URL(adjacent).searchParams.get("selectedIssue"), "CDA-26");
+      async function returned() {
+        await page.waitForURL(list);
+        await rows(29, expected.slice(0, 25));
+        await page.waitForSelector('tr[data-key="CDA-25"]:focus');
+        assert(await last.evaluate(row => {
+          const rect = row.getBoundingClientRect();
+          return rect.top >= 0 && rect.bottom <= innerHeight + 1;
+        }));
+      }
+      await page.goBack();
+      await returned();
+      await page.goForward();
+      await page.waitForURL(adjacent);
+      await rows(29, expected.slice(25));
+      await page.locator(".iq-preview-bar").getByText("26 of 29", { exact: true }).waitFor();
+      await page.reload();
+      await page.locator(".iq-preview-bar").getByText("26 of 29", { exact: true }).waitFor();
+      await button("Back to results").click();
+      await returned();
+      // When the latest result is on the original page, keep its focus.
+      await page.keyboard.press("Enter");
+      await button("Previous result").click();
+      await page.locator(".iq-preview-bar").getByText("24 of 29", { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await page.waitForURL(list);
+      await page.waitForSelector('tr[data-key="CDA-24"]:focus');
+      console.log(width, "issue preview retained page size, adjacent result, Back, Forward, reload and row focus");
       if (process.argv.includes("--mixed")) {
         await page.goto(root + "/pages/panel-agenda");
         await page

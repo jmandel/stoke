@@ -20,7 +20,11 @@ export function pointer(r: any): string | undefined {
 }
 
 export function binaryReceipt(resource: any) {
-  if (!pointer(resource)) return resource;
+  if (resource?.resourceType !== "Binary") return resource;
+  if (!pointer(resource)) {
+    const { data, ...receipt } = resource;
+    return receipt;
+  }
   const r = { ...resource, _data: { ...resource._data } };
   r._data.extension = r._data.extension.filter((e: any) => e.url !== digestUrl);
   if (!r._data.extension.length) delete r._data.extension;

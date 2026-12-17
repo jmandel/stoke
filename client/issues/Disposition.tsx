@@ -1,6 +1,6 @@
 import { votePerson } from "../../src/model";
 import type { Issue } from "../../src/model";
-import { Link } from "../workspace";
+import { PersonLink } from "./PersonLink";
 
 const tally = [
   ["votefor", "for"],
@@ -68,7 +68,7 @@ export function DispositionEvidence({ issue }: { issue: Issue }) {
                 return (
                   <div key={key + n}>
                     <dt>{label}</dt>
-                    <dd>{id ? <Link to={"/people/" + encodeURIComponent(id)}>{name}</Link> : name}</dd>
+                    <dd><PersonLink id={id} display={name} /></dd>
                   </div>
                 );
               })

@@ -148,6 +148,11 @@ export function freeze(
 }
 if (import.meta.main) {
   const [mode, data, archive, out, finalDirectory] = Bun.argv.slice(2);
+  if (mode === "filters") {
+    const { filters } = pageFilters(resolve(data, "community.db"), []);
+    process.stdout.write(JSON.stringify(filters, null, 2) + "\n");
+    process.exit(0);
+  }
   if (!["request", "prepare", "coverage"].includes(mode) || !out)
     throw Error("Invalid release stage");
   mkdirSync(out, { recursive: true, mode: 0o700 });
@@ -167,6 +172,29 @@ if (import.meta.main) {
     process.env.STOKE_SEED_BLOBS
   );
   if (mode === "request") process.exit(0);
+  const { filters, initial, ids } = pageFilters(snapshot, pages);
+  save("filters", filters);
+  const history = snapshot;
+  const frozen = resolve(out, "history.db");
+  if (mode === "prepare")
+    save("revision-index", freeze(history, frozen, pages, snapshot));
+  const db = mode === "prepare" ? frozen : history;
+  const summary = {
+    pages: pages.length,
+    spaces: new Set(pages.map((p) => p.space_key)).size,
+    history: existsSync(db) ? coverage(pages, db) : null,
+    files,
+    filters: {
+      baseline: Object.keys(initial).length,
+      available: Object.keys(filters).length,
+      unavailable: [...ids].filter((id) => !filters[id]).length,
+    },
+  };
+  save("coverage", summary);
+  console.log(JSON.stringify(summary, null, 2));
+}
+
+export function pageFilters(snapshot: string, pages: Pick<Page, "id">[]) {
   const raw = new Database(snapshot, {
     readonly: true,
   });
@@ -190,31 +218,17 @@ if (import.meta.main) {
         .all() as any[]
     ).map((r) => [r.id, r.jql])
   );
-  const extra = Object.fromEntries(
+  const extra: Record<string, {status:number; shared:boolean; jql:string}> = Object.fromEntries(
     (raw.query("select * from filter_dependencies").all() as any[]).map((r) => [
       r.id,
       { ...r, shared: r.shared === 1 },
     ])
   );
   raw.close();
+  // Plain links can name shared filters absent from the Jira macro table.
+  // Include global dependencies without scanning every exported page body.
+  for (const [id, record] of Object.entries(extra))
+    if (record.shared && record.status === 200) ids.add(id);
   const filters = releaseFilters(initial, extra, ids);
-  save("filters", filters);
-  const history = snapshot;
-  const frozen = resolve(out, "history.db");
-  if (mode === "prepare")
-    save("revision-index", freeze(history, frozen, pages, snapshot));
-  const db = mode === "prepare" ? frozen : history;
-  const summary = {
-    pages: pages.length,
-    spaces: new Set(pages.map((p) => p.space_key)).size,
-    history: existsSync(db) ? coverage(pages, db) : null,
-    files,
-    filters: {
-      baseline: Object.keys(initial).length,
-      available: Object.keys(filters).length,
-      unavailable: [...ids].filter((id) => !filters[id]).length,
-    },
-  };
-  save("coverage", summary);
-  console.log(JSON.stringify(summary, null, 2));
+  return { filters, initial, ids };
 }

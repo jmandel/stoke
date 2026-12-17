@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "sites": ["woodear", "stoke"],
+  "filing": ["FHIR", "CDA", "HTA", "UP", "PSS", "REQUEST"],
+  "feedback": ["FHIR", "CDA"],
+  "routeAndTriage": "any-eligible-chair",
+  "editAndDecide": "assigned-unit",
+  "approvedParticipants": "247c7c7216c33aefb8fae69190953de8c6ce73f30e73a50cb3907a33a45752fc",
+  "approvedTransaction": "b5fd83718056c3c0e780f4b7a3032560596d3fa770fba2bd5f098baae8e967ad"
+}

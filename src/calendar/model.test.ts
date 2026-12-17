@@ -216,6 +216,69 @@ test("read store exhausts overlapping search clients once, then replaces committ
   }
 });
 
+test("warm agenda keeps overnight dates and related templates through replacements", async () => {
+  const date = {...call, series:"weekly", recurrenceId:1, start:"2026-10-26T23:30:00Z", cancelled:true};
+  const template = {...call, id:"weekly", isTemplate:true, rule:{frequency:"weekly" as const, until:"2027-04-30"}};
+  const rows = [template,date,{...call,id:"later",start:"2026-10-28T00:00:00Z"}];
+  const server = Bun.serve({
+    hostname:"127.0.0.1", port:0,
+    fetch() {
+      return Response.json({resourceType:"Bundle",total:rows.length,
+        entry:rows.map(c=>({resource:toAppointment(c,"secret")}))});
+    },
+  });
+  try {
+    const store = createStore(server.url.href,"secret");
+    await store.list();
+    const ids = async () => (await store.agenda(Date.parse("2026-10-27"), Date.parse("2026-10-28"),null)).map(c=>c.id);
+    expect(await ids()).toEqual([date.id,"weekly"]);
+    store.replace([{...date,start:"2026-11-01T00:00:00Z"}]);
+    expect(await ids()).toEqual([]);
+    expect((await store.agenda(NaN,NaN,date.id)).map(c=>c.id)).toEqual([date.id,"weekly"]);
+    store.invalidate();
+    await store.list();
+    expect(await ids()).toEqual([date.id,"weekly"]);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("native reads select the window, id or full list anew after a concurrent edit", async () => {
+  const windows: unknown[] = [];
+  let current = call;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const store = createStore("http://127.0.0.1:1", "secret", async (visit, window) => {
+    windows.push(window);
+    const row = current;
+    if (windows.length === 1) await gate;
+    visit(toAppointment(row, "secret"));
+  });
+  const from = Date.parse("2026-10-27"), to = Date.parse("2026-10-28");
+  const old = store.agenda(from, to, null);
+  current = {...call, title:"Revised"};
+  expect((await store.agenda(from,to,null))[0].title).toBe("Revised");
+  release();
+  expect((await old)[0].title).toBe(call.title);
+  expect((await store.agenda(NaN,NaN,call.id))[0].title).toBe("Revised");
+  expect((await store.list())[0].title).toBe("Revised");
+  current = call;
+  expect((await store.list())[0].title).toBe(call.title);
+  const window = { earliest: from - 86400000, until: to };
+  expect(windows).toEqual([window,window,{id: call.id},undefined,undefined]);
+});
+
+test("an unavailable native snapshot fails closed and the next read retries", async () => {
+  let attempts = 0;
+  const store = createStore("http://127.0.0.1:1", "secret", async visit => {
+    if (!attempts++) throw Error("snapshot unavailable");
+    visit(toAppointment(call, "secret"));
+  });
+  const read = () => store.agenda(NaN, NaN, call.id);
+  await expect(read()).rejects.toThrow("snapshot unavailable");
+  expect((await read()).map(c => c.id)).toEqual([call.id]);
+});
+
 test("cold agenda coalesces reads and includes overnight, cancelled and sealed calls plus series templates", async () => {
   const night = { ...call, start: "2026-10-26T23:30:00Z", cancelled: true };
   const hidden = { ...call, id: "private", audience: "chairs" as const };

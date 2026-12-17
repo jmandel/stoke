@@ -110,3 +110,48 @@ test.skipIf(!process.env.ENGINE_TEST_DB)(
   },
   60000
 );
+
+test.skipIf(!process.env.ENGINE_TEST_DB)(
+  "worker scheduling holds overlapping keys through failure and leaves unrelated keys available",
+  async () => {
+    const { admitWrite } = await import("./writeAdmission");
+    const a = new SQL(process.env.ENGINE_TEST_DB!, { max: 1 });
+    const b = new SQL(process.env.ENGINE_TEST_DB!, { max: 1 });
+    const c = new SQL(process.env.ENGINE_TEST_DB!, { max: 1 });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const one = crypto.randomUUID(), two = crypto.randomUUID();
+    const order: string[] = [];
+    const first = admitWrite(a, new Set([one, two]), async () => {
+      order.push("first");
+      entered.resolve();
+      await release.promise;
+      order.push("abort");
+      throw new Error("conditional conflict");
+    }).catch((e: Error) => e.message);
+    try {
+      await entered.promise;
+      const [worker] = await b`select pg_backend_pid() as id`;
+      const second = admitWrite(b, new Set([two, one]), async () => {
+        order.push("second");
+        return 42;
+      });
+      const deadline = performance.now() + 2000;
+      while (true) {
+        const blocked = await c`select 1 from pg_locks where pid=${worker.id}
+          and locktype='advisory' and not granted`;
+        if (blocked.length) break;
+        if (performance.now() > deadline) throw Error("Worker never waited for the shared key");
+        await Bun.sleep(5);
+      }
+      await admitWrite(c, new Set([crypto.randomUUID()]), async () => { order.push("other"); });
+      release.resolve();
+      expect(await first).toBe("conditional conflict");
+      expect(await second).toBe(42);
+      expect(order).toEqual(["first", "other", "abort", "second"]);
+    } finally {
+      release.resolve();
+      await Promise.all([a.close(), b.close(), c.close()]);
+    }
+  }
+);

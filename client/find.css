@@ -1,35 +1,66 @@
 .discovery{max-width:980px;margin:auto;padding:clamp(18px,4vw,48px) clamp(14px,4vw,48px) 64px}
-.discovery form,.discovery label,.discovery nav,.discovery-tools,.discovery-paging{display:flex;align-items:center;gap:8px}
-.discovery form{margin:18px 0}
-.discovery label{min-width:0;flex:1;padding:0 12px;border:1px solid var(--strong);border-radius:6px;color:var(--muted)}
-.discovery label:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--soft)}
-.discovery input{background:none;border:none;outline:0;width:100%;min-width:0;font-size:16px;color:var(--ink)}
-.discovery input,.discovery form button{height:40px}
-.discovery nav{gap:clamp(10px,3vw,26px);border-bottom:1px solid var(--line);font-size:14px;flex-wrap:wrap}
+.discovery header,.discovery nav,.discovery-tools,.discovery-paging{display:flex;align-items:center;gap:8px}
+.discovery header{justify-content:space-between;gap:12px}
+.discovery header .button{flex-shrink:0}
+.discovery h1{font-size:26px;margin:0;overflow-wrap:anywhere}
+.discovery h2{font-size:16px;margin:16px 0 6px}
+.discovery h2 a,.discovery-space{display:inline-flex;align-items:center;gap:6px}
+.discovery h2 a{color:var(--ink);min-height:32px}
+.discovery h2 a:hover{color:var(--accent)}
+.discovery-space{margin-top:4px;font-size:14px}
+.discovery nav{margin-top:8px;gap:clamp(14px,2vw,26px);border-bottom:1px solid var(--line);font-size:14px;white-space:nowrap;overflow:auto;scrollbar-width:thin}
 .discovery nav a{color:var(--subtle);font-weight:540;line-height:42px;border-bottom:2px solid transparent}
 .discovery nav a[aria-current]{border-color:var(--accent);color:var(--accent)}
 .discovery-tools{padding:14px 0 4px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
-.discovery-tools select.input{width:auto;max-width:min(100%,280px);min-width:0;font-size:13px}
-.discovery-tools a{margin-inline-start:auto}
+.discovery-match{display:flex;background:var(--wash);border:1px solid var(--line);border-radius:7px;padding:3px;gap:3px}
+.discovery-match a{padding:7px 12px;color:var(--subtle);font-weight:550;border-radius:4px}
+.discovery-match a[aria-current]{color:var(--accent);background:var(--soft)}
+.discovery-tools>a{margin-inline-start:auto}
 .discovery-paging{font-size:12px;color:var(--muted);height:46px;gap:4px}
 .discovery-paging span{margin:0 auto 0 0}
-.discovery-paging button{width:36px;height:36px;border-radius:5px}
-.discovery-paging button:enabled:hover,.discovery li a:hover{background:var(--wash)}
+.discovery-paging a{display:inline-flex;align-items:center;gap:5px}
+.discovery-more{overflow-anchor:none}
+.discovery li a:hover{background:var(--wash)}
 .discovery ul{list-style:none;margin:0 0 16px;padding:0;border-top:1px solid var(--line)}
 .discovery li a{display:grid;grid-template-columns:24px 1fr auto auto;align-items:center;gap:10px;color:var(--ink);padding:11px 6px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .discovery li a:hover{text-decoration:none;color:var(--accent)}
 .discovery li :is(svg,small,time){font-size:12px;color:var(--muted)}
 .discovery li time{font-variant-numeric:tabular-nums}
 .discovery li small{max-width:24ch}
-.discovery mark{color:inherit;background:var(--soft);font-weight:620}
+.discovery mark,.jump-options mark{color:inherit;background:var(--soft);font-weight:620}
 @media(max-width:610px){
  .discovery h1{font-size:22px}
- .discovery nav{justify-content:space-between;gap:4px;font-size:clamp(11px,3.4vw,14px)}
- .discovery-tools select.input{flex:1;min-height:40px}
- .discovery-tools a{width:100%;padding:5px 0}
+ .discovery nav{gap:18px;scrollbar-width:none}
+ .discovery-match a{padding-block:10px}
+ .discovery-tools>a{width:100%;padding:5px 0}
  .discovery li a{grid-template-columns:24px 1fr auto;padding:11px 0;gap:4px 8px}
  .discovery li a>:first-child{grid-row:1/3;align-self:start;margin-top:3px}
  .discovery li span:not(.avatar){grid-column:2/4}
  .discovery li small{grid-column:2;max-width:none}
- .discovery-paging button{width:44px;height:44px}
 }
+.discovery .scoped-pages li a{grid-template-columns:20px minmax(0,1fr) auto;gap:8px;min-height:44px}
+.discovery .scoped-pages li a>:first-child{grid-row:auto;align-self:center;margin:0}
+.discovery .scoped-pages li a span{grid-column:2}
+.discovery .match-context{grid-column:2/-1;line-height:1.45;font-size:13px;color:var(--subtle);overflow-wrap:anywhere}
+.discovery-space + .discovery-space{margin-inline-start:12px}
+
+/* Fast responses skip the loading paint. Keep row geometry from frame one. */
+.discovery-pending {
+  color:var(--muted);
+  font-size:13px;
+  animation:discovery-appear 100ms 150ms backwards;
+}
+.discovery-wait {padding:16px 0 6px;line-height:32px}
+.discovery-placeholders {border-top:1px solid var(--line);max-height:38dvh;overflow:hidden}
+.discovery-placeholder {
+  display:flex;align-items:center;gap:12px;height:44px;padding-inline:6px;
+  border-bottom:1px solid var(--line);
+}
+.discovery-placeholder :only-child,.discovery-placeholder::before,.discovery-placeholder::after {
+  display:block;height:10px;border-radius:3px;background:color-mix(in srgb,var(--muted) 14%,transparent);
+}
+.discovery-placeholder::before {content:"";width:15px;height:16px}
+.discovery-placeholder::after {content:"";width:min(12%,70px);margin-left:auto}
+@keyframes discovery-appear {from{opacity:0}to{opacity:1}}
+@media(max-width:610px){.discovery-placeholder{padding-inline:0}}
+@media(prefers-reduced-motion:reduce){.discovery-pending{animation-duration:0s}}
