@@ -203,12 +203,18 @@ export function compareLastUpdated(
   const valueExpr = `(${alias}.body::jsonb->'meta'->>'lastUpdated')`;
   const exact = compareDate(value, "'_lastUpdated'", bind, false, expression, now, alias, valueExpr);
   if (!exact) return;
-  const q = bind(raw) + "::text";
   let coarse = "";
-  if (prefix === "ge") coarse = `${alias}.recorded > ${start(q)} - interval '1 second' and `;
-  else if (prefix === "gt" || prefix === "sa") coarse = `${alias}.recorded > ${end(q)} - interval '1 second' and `;
-  else if (prefix === "le" || prefix === "lt" || prefix === "eb") coarse = `${alias}.recorded < ${end(q)} + interval '1 microsecond' and `;
-  else if ((!prefix || prefix === "eq") && !expression) {
+  if (prefix === "ge") {
+    const q = bind(raw) + "::text";
+    coarse = `${alias}.recorded > ${start(q)} - interval '1 second' and `;
+  } else if (prefix === "gt" || prefix === "sa") {
+    const q = bind(raw) + "::text";
+    coarse = `${alias}.recorded > ${end(q)} - interval '1 second' and `;
+  } else if (prefix === "le" || prefix === "lt" || prefix === "eb") {
+    const q = bind(raw) + "::text";
+    coarse = `${alias}.recorded < ${end(q)} + interval '1 microsecond' and `;
+  } else if ((!prefix || prefix === "eq") && !expression) {
+    const q = bind(raw) + "::text";
     coarse = `${alias}.recorded >= ${start(q)} - interval '1 second' and ${alias}.recorded < ${end(q)} + interval '1 microsecond' and `;
   }
   return `(${valueExpr} is not null and ${coarse}${exact})`;
