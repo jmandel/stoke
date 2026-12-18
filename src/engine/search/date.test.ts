@@ -4,10 +4,9 @@ import { filterQuery, searchFixture } from "./search-fixture";
 import { compareDate, dateBoundsMicros, start, end, rangeStart, rangeEnd } from "./date";
 import { temporalDDL } from "./temporal";
 import { Engine, initialize, seed, type Access } from "../store";
-import { extractForParameters, generation, preDateIntervalGeneration } from "../metadata";
+import { extractForParameters, generation } from "../metadata";
 import { rebuildGeneration } from "../generations";
 import { verifyIndex } from "../archive";
-import { upgradePresence } from "../../../scripts/engine-presence";
 
 const dsn = process.env.ENGINE_TEST_DB;
 
@@ -418,13 +417,10 @@ test.skipIf(!dsn)(
           return new;
         end $$;
       `).simple();
-      await db`update index_build set definition=${preDateIntervalGeneration}`;
+      await db`update index_build set definition=${"0".repeat(64)}`;
       await expect(engine.search(pub, "Composition?date=2024-02")).rejects.toMatchObject({ status: 503 });
 
-      // Path A: upgradePresence refuses rev 7 once later extractor revisions add new postings (no in-place relabel).
-      await expect(upgradePresence(db)).rejects.toThrow("Unrecognized extraction generation");
-
-      // Path B: rebuildGeneration refreshes term_dates() under the publication lock and advances cleanly to generation.
+      // rebuildGeneration refreshes term_dates() under the publication lock and advances cleanly to generation.
       await rebuildGeneration(db);
       await verifyIndex(db);
       const [defRow] = await db`select definition from index_build join index_state on slot=active`;
@@ -684,9 +680,6 @@ test.skipIf(!dsn)(
       // Reads and verifyIndex fail with 503 / generation mismatch.
       await expect(engine.search(pub, "Organization?name=SMART")).rejects.toMatchObject({ status: 503 });
       await expect(verifyIndex(db)).rejects.toThrow("generation mismatch");
-
-      // In-place upgrade helper MUST refuse changed metadata (no silent fingerprint relabel).
-      await expect(upgradePresence(db)).rejects.toThrow("Unrecognized extraction generation");
 
       // Installing temporalDDL alone updates term_dates() but does NOT advance index_build.definition.
       await db.begin(async (tx) => {

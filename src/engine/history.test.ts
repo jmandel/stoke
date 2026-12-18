@@ -147,63 +147,66 @@ run("agenda reads restrict dates and template edges to current visible heads and
     const occurrence = {...base, series:"template", recurrenceId:1};
     const template = {...base, id:"template", cancelled:false, isTemplate:true,
       rule:{frequency:"weekly" as const,until:"2027-03-01"}};
-    const sealed = {...base, id:"sealed", cancelled:false, audience:"chairs" as const};
-    await seed(db, [template, occurrence, sealed, {...template,id:"unused"},
+    const chairsCall = {...base, id:"chairs-only", cancelled:false, audience:"chairs" as const};
+    const chairsScope = "calendar:chairs:147";
+    const chairAccess = { ...access, scopes: ["public", chairsScope] };
+    await seed(db, [template, occurrence, chairsCall, {...template,id:"unused"},
       {...base,id:"tomorrow",start:"2026-10-28T00:00:00Z"},
       {...template,id:"limited"}, {...occurrence,id:"no-parent",series:"limited"},
-      {...sealed,id:"hidden"},
+      {...chairsCall,id:"hidden"},
     ].map(call => ({
-      resource:toAppointment(call,secret),
-      scope:["limited","hidden"].includes(call.id) ? "private" : "public",
+      resource:toAppointment(call),
+      scope:call.id === "chairs-only" ? chairsScope : ["limited","hidden"].includes(call.id) ? "private" : "public",
     })));
     const from = Date.parse("2026-10-27"), to = Date.parse("2026-10-28");
     const visited: string[] = [];
-    const store = createStore("http://127.0.0.1:1", secret, (visit, window) =>
-      scanAppointments(db,access,r => { visited.push(r.id); return visit(r); },window));
+    const store = createStore("http://127.0.0.1:1", undefined, (visit, window) =>
+      scanAppointments(db,chairAccess,r => { visited.push(r.id); return visit(r); },window));
     const ids = async (id: string | null) => (await store.agenda(from,to,id)).map(r=>r.id).sort();
-    expect(await ids(null)).toEqual(["night","no-parent","sealed","template"]);
-    expect(visited.sort()).toEqual(["night","no-parent","sealed","template"]);
+    expect(await ids(null)).toEqual(["chairs-only","night","no-parent","template"]);
+    expect(visited.sort()).toEqual(["chairs-only","night","no-parent","template"]);
     expect(await ids("night")).toEqual(["night","template"]);
     visited.length = 0;
-    const publicRows = await store.agenda(from,to,null,{skipSealed:true});
+    const publicRows = await store.agenda(from,to,null,{publicOnly:true});
     expect(publicRows.map(r=>r.id).sort()).toEqual(["night","no-parent","template"]);
-    expect(visited).not.toContain("sealed");
-    expect(await store.agenda(NaN,NaN,"sealed",{skipSealed:true})).toEqual([]);
+    expect(visited).not.toContain("chairs-only");
+    expect(await store.agenda(NaN,NaN,"chairs-only",{publicOnly:true})).toEqual([]);
     expect(await ids("hidden")).toEqual([]);
     expect(await ids("no-parent")).toEqual(["no-parent"]);
-    expect(await ids("sealed")).toEqual(["sealed"]);
-    expect(await db`select key from term where key='Appointment/sealed' and code='date'`).toHaveLength(0);
-    const moved = {...sealed, audience:"public" as const, start:"2026-12-01T12:00:00.000Z"};
-    await transaction(db, {actor:"fixture",scope:"public"}, {
+    expect(await ids("chairs-only")).toEqual(["chairs-only"]);
+    // Plain FHIR Appointment in native RLS scope has its date indexed in term
+    expect(await db`select key from term where key='Appointment/chairs-only' and code='date'`).toHaveLength(1);
+    const moved = {...chairsCall, start:"2026-12-01T12:00:00.000Z"};
+    await transaction(db, {actor:"fixture",scope:chairsScope}, {
       resourceType:"Bundle",type:"transaction",
-      entry:[{resource:toAppointment(moved,secret),request:{method:"PUT",url:"Appointment/sealed"}}],
+      entry:[{resource:toAppointment(moved),request:{method:"PUT",url:"Appointment/chairs-only"}}],
     });
     visited.length = 0;
     expect(await ids(null)).toEqual(["night","no-parent","template"]);
-    expect(visited).not.toContain("sealed");
+    expect(visited).not.toContain("chairs-only");
     expect((await store.agenda(NaN,NaN,moved.id))[0].start).toBe(moved.start);
   }));
 
 run("calendar upgrades, live writes, slot changes and tombstones preserve visible appointment versions", () =>
   scenario(async db => {
-    // Start with an existing calendar and its old date + envelope indexes.
+    // Start with an existing calendar without appointment_listing.
     await db.unsafe(`
       drop trigger appointment_listing_change on index_head;
       drop function refresh_appointment_listing();
       drop view appointment_rows;
       drop table appointment_listing;
     `).simple();
-    const secret = crypto.randomUUID();
     const call = {
       id:"morning", owner:"147", ownerName:"Group", title:"Open", version:"1",
       minutes:45, cancelled:false, audience:"public" as const, start:"2026-10-26T09:00:00-05:00",
     };
-    const appointment = toAppointment(call,secret);
+    const appointment = toAppointment(call);
     const key = "Appointment/morning";
+    const chairsScope = "calendar:chairs:147";
     await seed(db, [
       { scope:"public", resource:appointment },
-      { scope:"public", resource:toAppointment({...call,id:"sealed",title:"Secret",audience:"chairs"},secret) },
-      { scope:"staff", resource:toAppointment({...call,id:"staff"},secret) },
+      { scope:chairsScope, resource:toAppointment({...call,id:"chairs",title:"Secret",audience:"chairs"}) },
+      { scope:"staff", resource:toAppointment({...call,id:"staff"}) },
     ]);
     const window = { earliest:Date.parse("2026-10-26T14:00Z"), until:Date.parse("2026-10-27") };
     const read = async (grant: Access = access) => {
@@ -212,17 +215,16 @@ run("calendar upgrades, live writes, slot changes and tombstones preserve visibl
       return seen.sort();
     };
     const staff = {...access, scopes:["staff"], only:["Appointment/staff"]};
+    const chairGrant = {...access, scopes:["public", chairsScope]};
     const before = await read();
-    expect(before).toEqual(["morning/1","sealed/1"]);
+    expect(before).toEqual(["morning/1"]);
+    expect(await read(chairGrant)).toEqual(["chairs/1","morning/1"]);
     const install = await Bun.file(import.meta.dir + "/search/appointment-list.sql").text();
     await db.begin(async tx => { await tx.unsafe(install).simple(); });
     expect(await read()).toEqual(before);
+    expect(await read(chairGrant)).toEqual(["chairs/1","morning/1"]);
     expect(await read(staff)).toEqual(["staff/1"]);
     expect(await read({...staff,only:[]})).toEqual([]);
-    const [envelope] = await db`select stamp,body from appointment_listing where sealed`;
-    expect(envelope.stamp).toBeNull();
-    expect(JSON.parse(envelope.body).start).toBeUndefined();
-    expect(JSON.parse(envelope.body).description).toBeUndefined();
     const write = (resource?: any) => transaction(db,{actor:"fixture",scope:"public"}, {
       resourceType:"Bundle",type:"transaction",
       entry:[{request:{method:resource ? "PUT" : "DELETE",url:key},resource}],
@@ -234,26 +236,25 @@ run("calendar upgrades, live writes, slot changes and tombstones preserve visibl
     await scopedRead(db,access,async tx => {
       const visible = () => tx`select version from appointment_listing where key=${key}`;
       expect(await visible()).toEqual([{version:1}]);
-      await write(toAppointment({...call,start:"2026-10-27T00:00:00Z"},secret));
+      await write(toAppointment({...call,start:"2026-10-27T00:00:00Z"}));
       expect(await visible()).toEqual([{version:1}]);
     });
-    expect(await read()).toEqual(["sealed/1"]);
+    expect(await read()).toEqual([]);
     await rollbackGeneration(db);
-    expect(await read()).toEqual(["sealed/1"]);
+    expect(await read()).toEqual([]);
     await write(appointment);
-    expect(await read()).toEqual(["morning/3","sealed/1"]);
+    expect(await read()).toEqual(["morning/3"]);
     await write();
-    expect(await read()).toEqual(["sealed/1"]);
+    expect(await read()).toEqual([]);
     await rebuildGeneration(db);
-    expect(await read()).toEqual(["sealed/1"]);
+    expect(await read()).toEqual([]);
   }), 15000);
 
-run("agenda reads use one snapshot for picked accounts, memberships, preferences and sealed dates", () =>
+run("agenda reads use one snapshot for picked accounts, memberships, user-scoped preferences and RLS calls", () =>
   scenario(async db => {
     const { scanAgenda } = await import("./current");
     const { readAgenda } = await import("../calendar/store");
     const { encodePreferences, decodePreferences } = await import("../calendar/preferences");
-    const secret = crypto.randomUUID();
     const actor = { practitioner: "visitor", method: "picked" };
     const group = (id: string) => ({
       resourceType: "Group", id, type: "person", actual: true,
@@ -263,19 +264,23 @@ run("agenda reads use one snapshot for picked accounts, memberships, preferences
       id: "team", owner: "147", ownerName: "Team", title: "Member call", version: "1", minutes: 45,
       cancelled: false, audience: "members" as const, start: "2026-10-26T23:45:00Z",
     };
+    const memberScope = "calendar:members:147";
+    const visitorScope = "user:visitor";
+    const visitorAccess: Access = { ...access, scopes: ["public", visitorScope, memberScope] };
     const prefs = encodePreferences("visitor", {
-      ...decodePreferences("visitor", null, secret), dates: ["team"],
-    }, secret);
+      ...decodePreferences("visitor", null), dates: ["team"],
+    });
     const member = person("visitor");
     await seed(db, [
-      ...[member, prefs, toAppointment(call, secret),
-        ...Array.from({length: 501}, (_, i) => group("member-" + i)),
-      ].map(resource => ({ scope: "public", resource })),
+      ...[member, ...Array.from({length: 501}, (_, i) => group("member-" + i))]
+        .map(resource => ({ scope: "public", resource })),
+      { scope: visitorScope, resource: prefs },
+      { scope: memberScope, resource: toAppointment(call) },
       ...[person("restricted"), group("hidden")].map(resource => ({ scope: "private", resource })),
     ]);
     const request = new Request("http://localhost/api/calendar?id=team");
-    const read = (as: import("../calendar/types").Actor, grant: Parameters<typeof scanAgenda>[1] = access) =>
-      readAgenda((_, visit, window) => scanAgenda(db, grant, as, visit, window), request, secret, NaN, NaN, "team");
+    const read = (as: import("../calendar/types").Actor, grant: Parameters<typeof scanAgenda>[1] = visitorAccess) =>
+      readAgenda((_, visit, window) => scanAgenda(db, grant, as, visit, window), request, NaN, NaN, "team");
     const anonymous = await read({});
     expect(anonymous.calls).toHaveLength(0);
     expect(anonymous.groups).toHaveLength(0);
@@ -290,16 +295,24 @@ run("agenda reads use one snapshot for picked accounts, memberships, preferences
         resourceType:"Bundle", type:"transaction", entry:[
           { request:{ method:"PUT", url:"Practitioner/visitor" }, resource:{ ...member, active:false } },
           { request:{ method:"DELETE", url:"Group/member-500" } },
+        ],
+      });
+      await transaction(db, {actor:"fixture",scope:visitorScope}, {
+        resourceType:"Bundle", type:"transaction", entry:[
           { request:{ method:"DELETE", url:"Basic/" + prefs.id } },
+        ],
+      });
+      await transaction(db, {actor:"fixture",scope:memberScope}, {
+        resourceType:"Bundle", type:"transaction", entry:[
           { request:{ method:"DELETE", url:"Appointment/team" } },
         ],
       });
-      return access;
+      return visitorAccess;
     });
     expect(before.groups).toHaveLength(501);
     expect(before.groups.some(g => g.id === "hidden")).toBe(false);
     expect(before.calls.map(c => c.id)).toEqual(["team"]);
-    expect(decodePreferences("visitor", before.preferences, secret).dates).toEqual(["team"]);
+    expect(decodePreferences("visitor", before.preferences).dates).toEqual(["team"]);
     await expect(read(actor)).rejects.toMatchObject({ status: 401 });
     const after = await read({...actor, method:"import"});
     expect(after.groups).toHaveLength(500);

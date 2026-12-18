@@ -91,9 +91,11 @@ export async function startConnectathon(db: SQL, ctx: IssueWriter, req: Request,
           .update(space + "/" + number)
           .digest("hex")
           .slice(0, 24);
+      const numStr = String(number);
       const [prior] = await tx`select r.key from term t join resource r using(key)
         join revision v on v.key=r.key and v.version=r.current_version
-        where t.code='property' and t.system=${propSystem("connectathon-number")} and t.value=${String(number)}
+        where t.code='property' and t.system=${propSystem("connectathon-number")}
+          and t.folded_digest=md5(lower(${numStr}))::uuid and t.value=${numStr}
         and r.scope='public' and not r.deleted and r.kind='Composition'
         and v.body::jsonb #>> '{subject,reference}'=${home.subject}
         and v.body::jsonb->>'status' in ('final','amended') limit 1`;

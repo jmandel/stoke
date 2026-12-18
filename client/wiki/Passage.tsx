@@ -151,16 +151,39 @@ export function Passage({
   linkId,
   label,
   tools,
+  ytext,
 }: {
   session: CoSession;
   linkId: string;
   label: string;
   tools: PageTools;
+  ytext?: Y.Text;
 }) {
   const { text, awareness } = session;
   const host = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
   useLayoutEffect(() => {
+    // Native Y.Map("fields") prose field: bind directly to its nested Y.Text with zero marker smuggling.
+    if (ytext) {
+      setError("");
+      const manager = new Y.UndoManager(ytext);
+      const view = new EditorView({
+        parent: host.current!,
+        doc: ytext.toString(),
+        extensions: [
+          tools.extensions(manager),
+          placeholder("Start writing…"),
+          EditorView.contentAttributes.of({ "aria-label": label, "aria-multiline": "true" }),
+          yCollab(ytext, awareness, { undoManager: manager }),
+          keepScrollOnRemoteChanges(() => view),
+        ],
+      });
+      return () => {
+        view.destroy();
+        manager.destroy();
+      };
+    }
+
     const raw = text.toString();
     const span = rangesOf(raw).get(linkId);
     const missing = "This field changed outside the form. Review the latest draft before editing.";
@@ -245,7 +268,7 @@ export function Passage({
       view.destroy();
       manager.destroy();
     };
-  }, [text, awareness, linkId, label, session]);
+  }, [text, awareness, linkId, label, session, ytext]);
   return (
     <div className="folio-passage">
       <div ref={host} />

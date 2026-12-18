@@ -2,7 +2,7 @@
 
 **Question.** Can a trusted service supply a set of permitted containers once and let PostgreSQL filter records, versions and links before counting and paging?
 
-**Yes, in the synthetic schema.** The [SQL](../scripts/spikes/access-pg.sql) assigns an integer scope to each of 100,000 Task projections. The service has already resolved the actor's permitted scope IDs. A revision must have a visible owner. A link must have two visible endpoints. The database reader has SELECT only. When a scope is missing the reader sees no rows, including public ones. Anonymous requests must explicitly supply the public scope.
+**Yes, in the synthetic schema.** The SQL assigns an integer scope to each of 100,000 Task projections. The service has already resolved the actor's permitted scope IDs. A revision must have a visible owner. A link must have two visible endpoints. The database reader has SELECT only. When a scope is missing the reader sees no rows, including public ones. Anonymous requests must explicitly supply the public scope.
 
 Run `bash scripts/spikes/access-pg.sh` from the repository root with Docker. It runs postgres:16-alpine with networking disabled, an in-memory data directory and no application connection. The script exits on a failed assertion and stops its container. The initial distribution puts 1,000 rows in each of 100 scopes. The second distribution puts 95,000 in the public scope and leaves five private scopes.
 

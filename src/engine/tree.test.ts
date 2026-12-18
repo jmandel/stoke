@@ -6,8 +6,6 @@ import { rebuildGeneration, rollbackGeneration } from "./generations";
 import { verifyIndex } from "./archive";
 import { parseResource } from "./wire";
 import { EXT } from "../model";
-import { preDecimalGeneration, preOutlineGeneration } from "./metadata";
-import { upgradeOutlines } from "../../scripts/engine-tree";
 import { tree } from "../wiki/engineTree";
 import { CS_WIKI } from "../wiki/model";
 
@@ -55,25 +53,15 @@ test.skipIf(!process.env.ENGINE_TEST_DB)(
       expect(await read("b",{...grant,only:["Group/b"]})).toEqual([]);
       expect(await read("b",grant)).toEqual(["moving"]);
 
-      // Simulate the prior generation and verify the incremental migration
-      // against a fresh extraction of every term.
-      await db`drop trigger composition_listing_change on index_head`;
-      await db`drop function refresh_composition_listing()`;
-      await db`drop view composition_terms`;
-      await db`drop table composition_listing`;
+      // Simulate a prior generation and verify full rebuild restores all terms.
       await db`delete from indexed_term where code='@outline'`;
-      await db`update index_build set definition=${preOutlineGeneration}`;
+      await db`update indexed_term set value='2' where code='rank'`;
+      await db`update index_build set definition=${"0".repeat(64)}`;
       await expect(read("a")).rejects.toMatchObject({status:503});
-      expect(await upgradeOutlines(db)).toBe(3);
-      expect(await upgradeOutlines(db)).toBe(0);
+      await rebuildGeneration(db);
       await verifyIndex(db);
       expect(await read("b",grant)).toEqual(["moving"]);
-      await db`update indexed_term set value='2' where code='rank'`;
-      await db`update index_build set definition=${preDecimalGeneration}`;
-      await expect(read("a")).rejects.toMatchObject({status:503});
-      expect(await upgradeOutlines(db)).toBe(0);
-      expect((await db`select value from indexed_term where code='rank'`)[0].value).toBe("2.00");
-      await verifyIndex(db);
+      expect((await db`select value from term where code='rank'`)[0].value).toBe("2.00");
       const engine = new Engine(db, "http://localhost/fhir");
       const preview = async (title: string, access: Access = grant, offset = 0) => {
         const path = "Composition?title:contains=" + encodeURIComponent(title) +

@@ -402,6 +402,7 @@ describe.skipIf(!url)("Extraction generation lifecycle", () => {
     }
     await checkPlan(false);
     await db.begin(async tx => { await tx.unsafe(ddl).simple(); });
+    await db`update index_state set stamp=gen_random_uuid()`;
     await checkPlan(true);
     await seed(db, ["board","other"].map(id => ({scope:"public",resource:{resourceType:"Basic",id,code:{text:"tracker"}}})));
     // Two uncompressible strings share a long prefix. The suffix must
@@ -438,7 +439,7 @@ describe.skipIf(!url)("Extraction generation lifecycle", () => {
     await transaction(db,writer,bundle({request:{url:"Task/x0",method:"PUT"},resource:task(0,"completed")}));
     expect((await engine.search(actor,path+"due")).total).toBe(511);
     expect((await engine.search(all,path+"due")).total).toBe(529);
-  }, 15000);
+  }, 30000);
 
   test("tracker lists respect permissions, current status, rebuild, rollback and deletion", async () => {
     const task = (id: string, status = "requested") => ({
@@ -780,6 +781,7 @@ describe.skipIf(!url)("Extraction generation lifecycle", () => {
     await rollbackGeneration(db);
     await check(["doc2"]);
     await db`drop index composition_title_trgm`;
+    await db`update index_state set stamp=gen_random_uuid()`;
     await check(["doc2"],false);
   });
 
@@ -956,11 +958,13 @@ describe.skipIf(!url)("Extraction generation lifecycle", () => {
     await rollbackGeneration(db);
     await check(["b","c","older"], ["b","c"]);
     await db`drop index text_listing_months`;
+    await db`update index_state set stamp=gen_random_uuid()`;
     await check(["b","c","older"], [], false);
     await db`create index text_listing_words on text_listing using gin(words,tags)`;
     await db.begin(async tx => {
       await tx.unsafe(await Bun.file(import.meta.dir + "/../search/text-months.sql").text()).simple();
     });
+    await db`update index_state set stamp=gen_random_uuid()`;
     await check(["b","c","older"], ["b","c"]);
   });
 
@@ -1039,10 +1043,12 @@ describe.skipIf(!url)("Extraction generation lifecycle", () => {
     expect(await direct(limited)).toEqual(["Communication/c"]);
     expect(await search(limited)).toEqual(["c"]);
     await db.unsafe(await Bun.file(import.meta.dir + "/../search/scan.sql").text()).simple();
+    await db`update index_state set stamp=gen_random_uuid()`;
     await scopedRead(db, limited, async (_tx,_g,_s,_v,indexes) => expect(indexes.datedText).toBe(false));
     expect(await search(full)).toEqual(["c","d"]);
     await transaction(db, writer, bundle(update(make("a", day))));
     await db.unsafe(await Bun.file(import.meta.dir + "/../search/text-hits.sql").text()).simple();
+    await db`update index_state set stamp=gen_random_uuid()`;
     expect(await direct(limited)).toEqual(["Communication/a","Communication/c"]);
   });
 

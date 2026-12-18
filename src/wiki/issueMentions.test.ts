@@ -16,3 +16,11 @@ test("cite the decision line in its publication without pulling in unrelated sec
   expect(mention?.url).toEndWith("?version=4&mention=FHIR-12&occurrence=2");
   expect(pageMention({...page,status:"preliminary"},"FHIR-12")).toBeUndefined();
 });
+
+test("htmlparser2 + entities decodes HTML entities and skips script/style tags cleanly", () => {
+  const html = '<script>const x = "FHIR-99 was resolved";</script><style>.FHIR-99{}</style><p data-label="a > b">Motion &mdash; FHIR-99 approved &amp; carried&#33;</p>';
+  const hit = mentionPassage(html, "FHIR-99");
+  expect(hit?.occurrence).toBe(1);
+  expect(hit?.before).toContain("—");
+  expect(hit?.after).toContain("approved & carried!");
+});

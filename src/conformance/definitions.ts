@@ -20,6 +20,7 @@ import { CS_PRESENCE, PRESENCE_CONCEPTS } from "../live/presence";
 import { CS_DOC, DOC_CONCEPTS } from "../live/doc";
 import { communityExtensions } from "../community/contract";
 import { SEARCH_PARAMS, searchParameter } from "./search-params";
+import { MEETING_EXT } from "../meetings/model";
 import { EXT_PROP, PROP_TYPES } from "../blocks/properties";
 import { EXT_ACTION } from "../blocks/checklist";
 import { EXT_MENTION } from "../blocks/model";
@@ -672,6 +673,71 @@ export function definitions(workflowsOnServer: Workflow[], {wikiOnly=false,workf
         { id: "Extension.url", path: "Extension.url", fixedUri: EXT_SUB.client },
         { id: "Extension.value[x]", path: "Extension.value[x]", min: 1, type: [{ code: "string" }] },
       ]),
+    );
+    resources.push(
+      sd(
+        MEETING_EXT.kind,
+        "Meeting kind",
+        "Category of a Stoke meeting Basic (wgm, connectathon, devdays, other).",
+        [{ type: "element", expression: "Basic" }],
+        [
+          { id: "Extension", path: "Extension", short: "Meeting kind", definition: "Category of a meeting.", min: 0, max: "1" },
+          { id: "Extension.extension", path: "Extension.extension", max: "0" },
+          { id: "Extension.url", path: "Extension.url", fixedUri: MEETING_EXT.kind },
+          { id: "Extension.value[x]", path: "Extension.value[x]", min: 1, type: [{ code: "code" }] },
+        ],
+      ),
+      sd(
+        MEETING_EXT.period,
+        "Meeting period",
+        "Start and end dates of a Stoke meeting Basic.",
+        [{ type: "element", expression: "Basic" }],
+        [
+          { id: "Extension", path: "Extension", short: "Meeting period", definition: "Date range of a meeting.", min: 0, max: "1" },
+          { id: "Extension.extension", path: "Extension.extension", max: "0" },
+          { id: "Extension.url", path: "Extension.url", fixedUri: MEETING_EXT.period },
+          { id: "Extension.value[x]", path: "Extension.value[x]", min: 1, type: [{ code: "Period" }] },
+        ],
+      ),
+      sd(
+        MEETING_EXT.meeting,
+        "Meeting reference",
+        "Reference to the meeting Basic that owns or scopes this resource (List, OrganizationAffiliation, or Questionnaire).",
+        [
+          { type: "element", expression: "List" },
+          { type: "element", expression: "OrganizationAffiliation" },
+          { type: "element", expression: "Questionnaire" },
+        ],
+        [
+          { id: "Extension", path: "Extension", short: "Meeting reference", definition: "Reference to the owning meeting Basic.", min: 0, max: "1" },
+          { id: "Extension.extension", path: "Extension.extension", max: "0" },
+          { id: "Extension.url", path: "Extension.url", fixedUri: MEETING_EXT.meeting },
+          { id: "Extension.value[x]", path: "Extension.value[x]", min: 1, type: [{ code: "Reference", targetProfile: ["http://hl7.org/fhir/StructureDefinition/Basic"] }] },
+        ],
+      ),
+      sd(
+        MEETING_EXT.pollSubject,
+        "Meeting poll subject",
+        "Session Appointment or topic Basic that a meeting poll Questionnaire is attached to.",
+        [{ type: "element", expression: "Questionnaire" }],
+        [
+          { id: "Extension", path: "Extension", short: "Meeting poll subject", definition: "Session or topic that a poll Questionnaire is attached to.", min: 0, max: "1" },
+          { id: "Extension.extension", path: "Extension.extension", max: "0" },
+          { id: "Extension.url", path: "Extension.url", fixedUri: MEETING_EXT.pollSubject },
+          {
+            id: "Extension.value[x]",
+            path: "Extension.value[x]",
+            min: 1,
+            type: [{
+              code: "Reference",
+              targetProfile: [
+                "http://hl7.org/fhir/StructureDefinition/Appointment",
+                "http://hl7.org/fhir/StructureDefinition/Basic",
+              ],
+            }],
+          },
+        ],
+      ),
     );
   }
 

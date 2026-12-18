@@ -172,3 +172,86 @@ describe("passage edits", () => {
     offline.destroy();
   });
 });
+
+describe("native Bun WebSocket /ws/doc + server-side debounced persistence", () => {
+  test("two WebSocket peers sync Yjs updates natively and server persists debounced checkpoints", async () => {
+    const { decodeWsFrame, encodeWsSync, WS_SYNC_UPDATE, WS_SYNC_STEP2 } = await import("./doc");
+    const saved: { title: string; markdown: string; contributors: string[] }[] = [];
+    let version = 1;
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async (k: string) => ({ name: [{ text: k.endsWith("alice") ? "Alice" : "Bob" }] }) } as any,
+      mayWrite: async () => undefined,
+      seed: async () => ({ title: "Notes", markdown: "Hello", base: "Composition/p1/_history/1" }),
+      persist: async (_doc, snap) => {
+        saved.push({ title: snap.title, markdown: snap.markdown, contributors: snap.contributors });
+        version++;
+        return { base: `Composition/p1-draft/_history/${version}`, hash: `h-${version}` };
+      },
+      saveIdleMs: 40,
+      saveMaxMs: 120,
+    });
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        const who = new URL(req.url).searchParams.get("who") ?? "alice";
+        return svc.ws.upgrade(req, server, { practitioner: who, method: "picked" });
+      },
+      websocket: svc.ws.handlers,
+    });
+    try {
+      const docA = new Y.Doc();
+      const docB = new Y.Doc();
+      const checkpoints: any[] = [];
+      const connect = (who: string, ydoc: Y.Doc) =>
+        new Promise<WebSocket>((resolve, reject) => {
+          const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}?who=${who}`);
+          ws.binaryType = "arraybuffer";
+          let synced = false;
+          ws.onmessage = (ev) => {
+            const f = decodeWsFrame(ev.data as ArrayBuffer);
+            if (!f) return;
+            if (f.kind === "sync" && (f.subtag === WS_SYNC_STEP2 || f.subtag === WS_SYNC_UPDATE)) {
+              Y.applyUpdate(ydoc, f.payload, "remote");
+              if (!synced) { synced = true; resolve(ws); }
+            } else if (f.kind === "meta" && f.meta.type === "checkpoint") {
+              checkpoints.push(f.meta);
+            }
+          };
+          ws.onerror = reject;
+        });
+      const wsA = await connect("alice", docA);
+      const wsB = await connect("bob", docB);
+      expect(docA.getText("markdown").toString()).toBe("Hello");
+      expect(docB.getText("markdown").toString()).toBe("Hello");
+
+      // Alice types, update streams over WS to Bob, and server persists debounced checkpoint.
+      let updateA!: Uint8Array;
+      docA.once("update", (u) => { updateA = u; });
+      docA.getText("markdown").insert(5, " world");
+      wsA.send(encodeWsSync(WS_SYNC_UPDATE, updateA));
+
+      for (let i = 0; i < 40 && docB.getText("markdown").toString() !== "Hello world"; i++) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(docB.getText("markdown").toString()).toBe("Hello world");
+
+      // Wait for debounced server-side checkpoint broadcast
+      for (let i = 0; i < 40 && checkpoints.length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(saved.length).toBeGreaterThanOrEqual(1);
+      expect(saved[0].markdown).toBe("Hello world");
+      expect(saved[0].contributors).toEqual(["alice"]);
+      expect(checkpoints.some((c) => c.base === "Composition/p1-draft/_history/2")).toBe(true);
+
+      wsA.close();
+      wsB.close();
+      docA.destroy();
+      docB.destroy();
+    } finally {
+      svc.stop();
+      srv.stop(true);
+    }
+  });
+});

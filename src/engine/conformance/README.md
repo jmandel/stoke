@@ -78,7 +78,11 @@ Available operators in the default profile
 - Reference — `re`
 - Full text (Stoke) — `match`, `phrase`
 
+- `appointment-type` — Token policy v1 matches system and value case-sensitively for every system, independent of local CodeSystem records. Use code, system|code, |code or system| (bare value only without pipe syntax for boolean, uri and ContactPoint sources). Supports :not and :missing. Supports :text for case- and accent-insensitive prefixes on display or concept text. Supports :in, :not-in, :above and :below for local terminology.
+
 - `identifier` — Case-sensitive code, system|code, |code or system|. Supports :of-type (type-system|type-code|value on one Identifier), :text (prefix on type text/display), :not and :missing.
+
+- `service-category` — Token policy v1 matches system and value case-sensitively for every system, independent of local CodeSystem records. Use code, system|code, |code or system| (bare value only without pipe syntax for boolean, uri and ContactPoint sources). Supports :not and :missing. Supports :text for case- and accent-insensitive prefixes on display or concept text. Supports :in, :not-in, :above and :below for local terminology.
 
 - `service-type` — Token policy v1 matches system and value case-sensitively for every system, independent of local CodeSystem records. Use code, system|code, |code or system| (bare value only without pipe syntax for boolean, uri and ContactPoint sources). Supports :not and :missing. Supports :text for case- and accent-insensitive prefixes on display or concept text. Supports :in, :not-in, :above and :below for local terminology.
 
@@ -128,7 +132,11 @@ Available operators in the default profile
 
 - `empty-reason` — Token policy v1 matches system and value case-sensitively for every system, independent of local CodeSystem records. Use code, system|code, |code or system| (bare value only without pipe syntax for boolean, uri and ContactPoint sources). Supports :not and :missing. Supports :text for case- and accent-insensitive prefixes on display or concept text. Supports :in, :not-in, :above and :below for local terminology.
 
+- `near` — Match Location.position within a WGS84 spherical radius using latitude|longitude[|distance[|units]] (defaults to 10 km when distance is omitted, and km when units are omitted; supports km, m, cm, [mi_us], mi, [nmi_i], [ft_i], [yd_i]). Supports :missing.
+
 - `measure` — Canonical URL with optional |version and #fragment. Supports :below (versions of that canonical identity), :not and :missing.
+
+- `modality` — Token policy v1 matches system and value case-sensitively for every system, independent of local CodeSystem records. Use code, system|code, |code or system| (bare value only without pipe syntax for boolean, uri and ContactPoint sources). Supports :not and :missing. Supports :text for case- and accent-insensitive prefixes on display or concept text. Supports :in, :not-in, :above and :below for local terminology.
 
 - `active` — Exact bare value without pipe syntax. Supports :not and :missing.
 
@@ -198,21 +206,21 @@ For example, find tasks whose summary contains a phrase and that are either requ
 
 **Appointment**
 
-- token — `identifier`, `part-status`, `service-type`, `status`
-- reference — `actor`, `location`, `practitioner`
+- token — `appointment-type`, `identifier`, `part-status`, `service-category`, `service-type`, `status`
+- reference — `actor`, `location`, `practitioner`, `supporting-info`
 - date — `date`
 
 **Basic**
 
-- token — `code`, `identifier`
+- token — `code`, `identifier`, `meeting-kind`
 - reference — `author`, `patient`, `subject`, `collection-home`, `collection-questionnaire`, `tracker-workflow`, `tracker-field-set`, `related-space`
-- date — `created`
+- date — `created`, `meeting-date`
 
 **Communication**
 
 - token — `category`, `identifier`, `medium`, `status`
 - string — `payload-text`
-- reference — `based-on`, `part-of`, `recipient`, `sender`, `subject`
+- reference — `based-on`, `part-of`, `recipient`, `sender`, `subject`, `about`
 - uri — `instantiates-uri`
 - date — `received`, `sent`
 
@@ -260,17 +268,35 @@ For example, find tasks whose summary contains a phrase and that are either requ
 - reference — `item`, `source`, `subject`
 - date — `date`
 
+**Location**
+
+- token — `identifier`, `status`, `type`
+- string — `address-city`, `name`
+- reference — `organization`, `partof`
+
 **MeasureReport**
 
 - token — `identifier`, `status`
 - reference — `evaluated-resource`, `measure`, `reporter`, `subject`
 - date — `date`, `period`
 
+**Media**
+
+- token — `identifier`, `modality`, `status`, `type`
+- reference — `operator`, `subject`, `part-of`
+- date — `created`
+
 **Organization**
 
-- token — `active`, `identifier`
+- token — `active`, `identifier`, `type`
 - string — `name`
 - reference — `partof`
+
+**OrganizationAffiliation**
+
+- token — `active`, `role`
+- reference — `participating-organization`, `primary-organization`, `meeting`
+- date — `date`
 
 **Practitioner**
 
@@ -293,7 +319,7 @@ For example, find tasks whose summary contains a phrase and that are either requ
 
 - token — `code`, `identifier`, `status`, `version`
 - string — `description`, `name`, `publisher`, `title`
-- reference — `space`
+- reference — `space`, `meeting`, `poll-subject`
 - uri — `url`
 - date — `date`, `effective`
 

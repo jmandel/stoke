@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { extractForParameters, extractLocated, defaultGeneration18, generation } from "../metadata";
+import { extractForParameters, extractLocated, defaultGeneration20, generation } from "../metadata";
 import { generateProfile } from "../metadata/generate";
 import inventory from "../metadata/inventory.json";
 import core from "../metadata/r4.json";
@@ -374,10 +374,10 @@ describe("R4-209 UCUM conversions, exact decimal bounds, and scalar extraction",
     expect(emptyObsQty.presence.map((p) => p.value).sort()).toEqual(["combo-value-quantity", "value-quantity"]);
   });
 
-  test("default r4.json, generation 18, inventory classification, and union deduplication stay invariant", () => {
+  test("default r4.json, generation 19, inventory classification, and union deduplication stay invariant", () => {
     const digest = createHash("sha256").update(JSON.stringify(core.definitions)).digest("hex");
-    expect(digest).toBe("5f4e0894fbd7f83fb1902fa54b239f9be8cad650738d49b92cc54c7c7b85c202");
-    expect(generation).toBe(defaultGeneration18);
+    expect(digest).toBe("0e8b1198639ade20276adc4120d19a4aa4382c09de6dc2ee044c926ff92b8d77");
+    expect(generation).toBe(defaultGeneration20);
 
     const scalarCounts: Record<string, number> = {};
     const compositeCounts: Record<string, number> = {};

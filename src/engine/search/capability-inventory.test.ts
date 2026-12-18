@@ -14,6 +14,7 @@ import { EXT_PAGE } from "../../wiki/model";
 import { EXT_PROP } from "../../blocks/properties";
 import { EXT_ACTION } from "../../blocks/checklist";
 import { EXT_MENTION } from "../../blocks/model";
+import { MEETING_EXT } from "../../meetings/model";
 const dsn = process.env.ENGINE_TEST_DB;
 
 type ParamCase = {
@@ -157,7 +158,10 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         id: "appt-pos",
         identifier: [makeId("pos", "appt")],
         status: "booked",
+        serviceCategory: [makeCode("POS-CODE", "Positive ServiceCategory")],
         serviceType: [makeCode("POS-CODE", "Positive ServiceType")],
+        appointmentType: makeCode("POS-CODE", "Positive ApptType"),
+        supportingInformation: [makeRef("Basic/basic-pos", "ref-appt-info")],
         start: "2025-06-20T10:00:00Z",
         end: "2025-06-20T11:00:00Z",
         participant: [
@@ -173,13 +177,16 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
       },
       {
         actor: { value: "Practitioner/prac-pos", typedMod: { type: "Practitioner", id: "prac-pos" }, refIdentifier: "urn:cap:refid|ref-appt" },
+        "appointment-type": { value: `${capCs}|POS-CODE`, textPrefix: "positive" },
         date: { value: "2025-06-20", dateEq: "eq2025-06-20T10:00:00Z", dateGtMiss: "gt2025-07-01" },
         identifier: { value: "urn:cap:id|appt-pos", ofType: `${idTypeSys}|MRN|appt-pos`, textPrefix: "medical" },
         location: { value: "Location/loc-pos", typedMod: { type: "Location", id: "loc-pos" }, refIdentifier: "urn:cap:refid|ref-appt-loc" },
         "part-status": { value: "accepted", skipMissingTrue: true },
         practitioner: { value: "Practitioner/prac-pos", typedMod: { type: "Practitioner", id: "prac-pos" }, refIdentifier: "urn:cap:refid|ref-appt" },
+        "service-category": { value: `${capCs}|POS-CODE`, textPrefix: "positive" },
         "service-type": { value: `${capCs}|POS-CODE`, textPrefix: "positive" },
         status: { value: "booked", skipMissingTrue: true },
+        "supporting-info": { value: "Basic/basic-pos", typedMod: { type: "Basic", id: "basic-pos" }, refIdentifier: "urn:cap:refid|ref-appt-info" },
       }
     ),
     Basic: withHidden(
@@ -197,6 +204,8 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
           { url: EXT.trackerWorkflow, valueReference: { reference: "Basic/basic-neg" } },
           { url: COMMUNITY.relatedSpace, valueReference: { reference: "Group/grp-pos" } },
           { url: EXT.trackerFieldSet, valueReference: { reference: "Basic/basic-neg" } },
+          { url: MEETING_EXT.kind, valueCode: "wgm" },
+          { url: MEETING_EXT.period, valuePeriod: { start: "2025-06-18", end: "2025-06-22" } },
         ],
       },
       {
@@ -216,6 +225,8 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         "tracker-workflow": { value: "Basic/basic-neg", typedMod: { type: "Basic", id: "basic-neg" } },
         "related-space": { value: "Group/grp-pos", typedMod: { type: "Group", id: "grp-pos" } },
         "tracker-field-set": { value: "Basic/basic-neg", typedMod: { type: "Basic", id: "basic-neg" } },
+        "meeting-kind": { value: "wgm" },
+        "meeting-date": { value: "2025-06", dateEq: "eq2025-06", dateGtMiss: "gt2025-07-01" },
       }
     ),
     Communication: withHidden(
@@ -230,6 +241,7 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         category: [makeCode("POS-CODE", "Positive Comm")],
         medium: [makeCode("POS-CODE", "Positive Medium")],
         subject: makeRef("Group/grp-pos", "ref-comm-subj"),
+        about: [makeRef("Basic/basic-pos", "ref-comm-about")],
         sent: "2025-06-19T08:00:00Z",
         received: "2025-06-19T08:05:00Z",
         recipient: [makeRef("Practitioner/prac-pos", "ref-comm-rec")],
@@ -243,6 +255,7 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         payload: [{ contentString: "QuietNote Communication" }],
       },
       {
+        about: { value: "Basic/basic-pos", typedMod: { type: "Basic", id: "basic-pos" }, refIdentifier: "urn:cap:refid|ref-comm-about" },
         "based-on": { value: "Task/task-pos", typedMod: { type: "Task", id: "task-pos" }, refIdentifier: "urn:cap:refid|ref-comm-based" },
         category: { value: `${capCs}|POS-CODE`, textPrefix: "positive" },
         identifier: { value: "urn:cap:id|comm-pos", ofType: `${idTypeSys}|MRN|comm-pos`, textPrefix: "medical" },
@@ -526,6 +539,34 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         title: { value: "Active Work", contains: "Work", exactWrongCase: "active worklist" },
       }
     ),
+    Location: withHidden(
+      {
+        resourceType: "Location",
+        id: "loc-pos",
+        identifier: [makeId("pos", "loc")],
+        status: "active",
+        name: "Grand Ballroom",
+        type: [makeCode("POS-CODE", "Positive LocType")],
+        address: { city: "Pittsburgh" },
+        position: { longitude: -80.005, latitude: 40.441 },
+        managingOrganization: makeRef("Organization/org-pos", "ref-loc-org"),
+        partOf: makeRef("Location/loc-neg", "ref-loc-parent"),
+      },
+      {
+        resourceType: "Location",
+        id: "loc-neg",
+      },
+      {
+        "address-city": { value: "Pitts", contains: "burgh", exactWrongCase: "pittsburgh" },
+        identifier: { value: "urn:cap:id|loc-pos", ofType: `${idTypeSys}|MRN|loc-pos`, textPrefix: "medical" },
+        name: { value: "Grand", contains: "Ballroom", exactWrongCase: "grand ballroom" },
+        near: { value: "40.441|-80.005|5|km" },
+        organization: { value: "Organization/org-pos", typedMod: { type: "Organization", id: "org-pos" }, refIdentifier: "urn:cap:refid|ref-loc-org" },
+        partof: { value: "Location/loc-neg", typedMod: { type: "Location", id: "loc-neg" }, refIdentifier: "urn:cap:refid|ref-loc-parent" },
+        status: { value: "active" },
+        type: { value: `${capCs}|POS-CODE`, textPrefix: "positive" },
+      }
+    ),
     MeasureReport: withHidden(
       {
         resourceType: "MeasureReport",
@@ -559,12 +600,44 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         subject: { value: "Group/grp-pos", typedMod: { type: "Group", id: "grp-pos" }, refIdentifier: "urn:cap:refid|ref-mr-subj" },
       }
     ),
+    Media: withHidden(
+      {
+        resourceType: "Media",
+        id: "media-pos",
+        identifier: [makeId("pos", "media")],
+        partOf: [makeRef("Basic/basic-pos", "ref-media-part")],
+        status: "completed",
+        type: makeCode("POS-CODE", "Positive MediaType"),
+        modality: makeCode("POS-CODE", "Positive Modality"),
+        subject: makeRef("Patient/pat-pos", "ref-media-subj"),
+        createdDateTime: "2025-06-22T12:00:00Z",
+        operator: makeRef("Practitioner/prac-pos", "ref-media-op"),
+        content: { contentType: "image/png", url: "https://example.org/media/cap-pos.png" },
+      },
+      {
+        resourceType: "Media",
+        id: "media-neg",
+        status: "preparation",
+        content: { contentType: "image/png", url: "https://example.org/media/cap-neg.png" },
+      },
+      {
+        created: { value: "2025-06-22", dateEq: "eq2025-06-22T12:00:00Z", dateGtMiss: "gt2025-07-01" },
+        identifier: { value: "urn:cap:id|media-pos", ofType: `${idTypeSys}|MRN|media-pos`, textPrefix: "medical" },
+        modality: { value: `${capCs}|POS-CODE`, textPrefix: "positive" },
+        operator: { value: "Practitioner/prac-pos", typedMod: { type: "Practitioner", id: "prac-pos" }, refIdentifier: "urn:cap:refid|ref-media-op" },
+        "part-of": { value: "Basic/basic-pos", typedMod: { type: "Basic", id: "basic-pos" }, refIdentifier: "urn:cap:refid|ref-media-part" },
+        status: { value: "completed", skipMissingTrue: true },
+        subject: { value: "Patient/pat-pos", typedMod: { type: "Patient", id: "pat-pos" }, refIdentifier: "urn:cap:refid|ref-media-subj" },
+        type: { value: `${capCs}|POS-CODE`, textPrefix: "positive" },
+      }
+    ),
     Organization: withHidden(
       {
         resourceType: "Organization",
         id: "org-pos",
         identifier: [makeId("pos", "org")],
         active: true,
+        type: [makeCode("POS-CODE", "Positive OrgType")],
         name: "Northwind Health Institute",
         partOf: makeRef("Organization/org-neg", "ref-org-parent"),
       },
@@ -579,6 +652,34 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         identifier: { value: "urn:cap:id|org-pos", ofType: `${idTypeSys}|MRN|org-pos`, textPrefix: "medical" },
         name: { value: "Northwind Health", contains: "Health", exactWrongCase: "northwind health institute", skipMissingTrue: true },
         partof: { value: "Organization/org-neg", typedMod: { type: "Organization", id: "org-neg" }, refIdentifier: "urn:cap:refid|ref-org-parent" },
+        type: { value: `${capCs}|POS-CODE`, textPrefix: "positive" },
+      }
+    ),
+    OrganizationAffiliation: withHidden(
+      {
+        resourceType: "OrganizationAffiliation",
+        id: "oa-pos",
+        active: true,
+        period: { start: "2025-06-01", end: "2025-06-30" },
+        organization: makeRef("Organization/org-neg", "ref-oa-prim"),
+        participatingOrganization: makeRef("Organization/org-pos", "ref-oa-part"),
+        code: [makeCode("POS-CODE", "Positive Role")],
+        extension: [
+          { url: MEETING_EXT.meeting, valueReference: { reference: "Basic/basic-pos" } },
+        ],
+      },
+      {
+        resourceType: "OrganizationAffiliation",
+        id: "oa-neg",
+        active: false,
+      },
+      {
+        active: { value: "true", skipMissingTrue: true },
+        date: { value: "2025-06", dateEq: "eq2025-06", dateGtMiss: "gt2025-07-01" },
+        meeting: { value: "Basic/basic-pos", typedMod: { type: "Basic", id: "basic-pos" } },
+        "participating-organization": { value: "Organization/org-pos", typedMod: { type: "Organization", id: "org-pos" }, refIdentifier: "urn:cap:refid|ref-oa-part" },
+        "primary-organization": { value: "Organization/org-neg", typedMod: { type: "Organization", id: "org-neg" }, refIdentifier: "urn:cap:refid|ref-oa-prim" },
+        role: { value: `${capCs}|POS-CODE`, textPrefix: "positive" },
       }
     ),
     Practitioner: withHidden(
@@ -684,6 +785,10 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         description: "Standardized outpatient intake questionnaire",
         effectivePeriod: { start: "2025-06-01", end: "2025-06-30" },
         useContext: [{ code: { system: "http://terminology.hl7.org/CodeSystem/usage-context-type", code: "workflow" }, valueReference: { reference: "Group/grp-pos" } }],
+        extension: [
+          { url: MEETING_EXT.meeting, valueReference: { reference: "Basic/basic-pos" } },
+          { url: MEETING_EXT.pollSubject, valueReference: { reference: "Appointment/appt-pos" } },
+        ],
         item: [{ linkId: "q1", type: "string", code: [{ system: capCs, code: "POS-CODE", display: "Positive Item" }] }],
       },
       {
@@ -697,7 +802,9 @@ describe.skipIf(!dsn)("R4-604 Populated capability inventory", () => {
         description: { value: "Standardized", contains: "outpatient", exactWrongCase: "standardized outpatient intake questionnaire" },
         effective: { value: "2025-06", dateEq: "eq2025-06", dateGtMiss: "gt2025-07-01" },
         identifier: { value: "urn:cap:id|q-pos", ofType: `${idTypeSys}|MRN|q-pos`, textPrefix: "medical" },
+        meeting: { value: "Basic/basic-pos", typedMod: { type: "Basic", id: "basic-pos" } },
         name: { value: "IntakeFo", contains: "Form", exactWrongCase: "intakeform" },
+        "poll-subject": { value: "Appointment/appt-pos", typedMod: { type: "Appointment", id: "appt-pos" } },
         publisher: { value: "HL7", contains: "International", exactWrongCase: "hl7 international" },
         space: { value: "Group/grp-pos", typedMod: { type: "Group", id: "grp-pos" } },
         status: { value: "active", skipMissingTrue: true },

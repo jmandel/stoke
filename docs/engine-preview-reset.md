@@ -87,9 +87,9 @@ python3 scripts/engine-restore-sample.py "$PRIVATE/stage/database" "$DATABASE_SH
 STOKE_COPY_STORAGE=disk bash scripts/engine-restore-copy.sh "$PRIVATE/sample" "$SAMPLE_SHA" 5 parallel
 ```
 
-Use the `database` digest in the approved stage receipt for `DATABASE_SHA`. The [sampler](../scripts/engine-restore-sample.py) includes a key when the first 64 bits of its SHA-256 modulo the stride are zero. It retains all revisions of that key. Cross-resource references can point outside the sample. Never use the sample for a site or as proof of eligibility, authorization or referential integrity.
+Use the `database` digest in the approved stage receipt for `DATABASE_SHA`. The sampler includes a key when the first 64 bits of its SHA-256 modulo the stride are zero. It retains all revisions of that key. Cross-resource references can point outside the sample. Never use the sample for a site or as proof of eligibility, authorization or referential integrity.
 
-The [benchmark](../scripts/engine-restore-copy.sh) uses two new databases in one disposable container. It runs the standard bulk restore first, followed by the trial and a separate [database comparison](../scripts/engine-restore-compare.ts). Without `STOKE_COPY_STORAGE=disk` the data directory uses tmpfs. Timings include index readback, exclude the independent comparison and begin at a converted FHIR archive. The comparison checks schema metadata, source bytes and versions, ordered terms, derived tables and queue contents. It normalizes generated identifiers, transaction IDs, delivery timing and net count deltas. The tests also exercise failed builds, seven same-count changes and ordinary writes after loading.
+The benchmark uses two new databases in one disposable container. It runs the standard bulk restore first, followed by the trial and a separate [database comparison](../scripts/engine-restore-compare.ts). Without `STOKE_COPY_STORAGE=disk` the data directory uses tmpfs. Timings include index readback, exclude the independent comparison and begin at a converted FHIR archive. The comparison checks schema metadata, source bytes and versions, ordered terms, derived tables and queue contents. It normalizes generated identifiers, transaction IDs, delivery timing and net count deltas. The tests also exercise failed builds, seven same-count changes and ordinary writes after loading.
 
 ## Per-site steps
 
@@ -114,59 +114,47 @@ Each journey uses the packaged native entry point with a fresh PostgreSQL databa
 
 ## Import one site's Community records
 
-The [site command](../scripts/engine-preview-site.ts) stages one approved audience through the existing [Community installer](community-build.md#release-one-audience). Use the same reconciled run, site identity run and digests as the database stage. Keep the original frozen inputs under `RUN/../../inputs`. Supply a new output directory under a private parent.
+The [site command](../scripts/engine-preview-site.ts) replays and verifies one approved audience directly in memory against the reconciled run, site identity run, digests, and candidate PostgreSQL database. Keep the original frozen inputs under `RUN/../../inputs`.
 
 ```bash
 umask 077
 site=stoke  # or woodear for the private tailnet host
 bun --no-env-file scripts/engine-preview-site.ts \
   "$RUN" "$RUN_SHA" "$IDENTITY_RUN" "$POLICY_SHA" \
-  "$site" "$PRIVATE/new-$site" \
-  --database "$PRIVATE/stage" "$STAGE_SHA"
+  "$site" --database "$PRIVATE/stage" "$STAGE_SHA"
 ```
 
-Set `STOKE_ENGINE_REHEARSAL` to the isolated candidate database URL on `127.0.0.1` with the generated `journey_` name. In a read-only snapshot the command checks the installed generation, each linked and redirected public Practitioner's reviewed version and content, and the absence of accounts for the display-only leaders. An inactive account can have a profile and stays inactive. This checks the profile targets only. The database restore and export check covers the complete archive. Use `--offline` in place of the last line for source and package verification before a database exists. That result reports `databaseVerified: false`.
+Set `STOKE_ENGINE_REHEARSAL` to the isolated candidate database URL on `127.0.0.1` with the generated `journey_` name. In a read-only snapshot the command checks the installed generation, each linked and redirected public Practitioner's reviewed version and content, and the absence of accounts for the display-only leaders. An inactive account can have a profile and stays inactive. This checks the profile targets only. The database restore and export check covers the complete archive. Use `--offline` in place of `--database ...` for source verification before a database exists. That result reports `databaseVerified: false`.
 
-The installer replays the private role rows from the reconciled run's reviewed unit inventory and matches their digest. A sites-only build can have a different unit inventory. Both must agree on the profile evidence and decisions. It regenerates the directory from original contact positions, board and committee evidence, declarations and reviewed links. It compares decoded entries, roles, contact fields, profile index and every FHIR collection with the selected approved release. UUIDs inside each collection can differ between builds. The output preserves the exact approved files, including the encrypted directory and its key.
+The verifier replays the private role rows from the reconciled run's reviewed unit inventory and matches their digest, regenerates the directory and profiles in memory from original contact positions, board and committee evidence, declarations and reviewed links, and checks every digest against the approved release manifest without writing intermediate `directory.bin` or `profiles/*.json` files.
 
-Only `$PRIVATE/new-$site/$site` goes to the selected host. The public package substitutes `REDACTED` for supplied email and phone values during the build. Woodear retains contacts and approved self-reports. The package is an offline import input. Never configure directory paths on the service.
-
-Run `bun run ingest stage "$name" "$site" "$PRIVATE/new-$site/$site"` from the checkout with a completed [ingestion run](ingestion.md) before transfer. Keep the two hashes it prints as `STOKE_PREVIEW_AUTHORS_SHA` and `STOKE_PREVIEW_FORMS_SHA`. The [author evidence command](#confluence-author-links) below describes the individual step already performed by ingestion. On a freshly restored offline site copy with [tracker rules](#install-the-simulation-tracker-rules) already installed, run the packaged installers once. Skip this block if you passed the site and its input directory to `unpack`, which runs the same installers.
+Run the direct build-host site loader on the local loopback PostgreSQL database **before** packing `cluster.tar.zst` for transfer (`bun run ingest load "$site" --install --run "$name"`). The individual direct build-host steps are:
 
 ```bash
 export STOKE_DEMO=1
-# Source the restored volume's private environment to set STOKE_ENGINE_REHEARSAL.
+# Set STOKE_ENGINE_REHEARSAL to the local loopback journey_* database on the build host.
+bun --no-env-file scripts/engine-preview-collections.ts --install
 bun --no-env-file scripts/engine-preview-admin.ts "$site" --validate
 bun --no-env-file scripts/engine-preview-admin.ts "$site" --install
-bun --no-env-file scripts/engine-preview-directory.ts "$site" "$PRIVATE/new-$site/$site"
+bun --no-env-file scripts/engine-preview-directory.ts --site "$site" --identity-run "$IDENTITY_RUN"
 bun --no-env-file scripts/engine-preview-links.ts --install
-bun --no-env-file scripts/engine-preview-authors.ts --install "$PRIVATE/new-$site/$site/authors.zst" "$STOKE_PREVIEW_AUTHORS_SHA"
-export STOKE_CONFIFORMS="$PRIVATE/new-$site/$site/forms.zst"
-export STOKE_CONFIFORMS_SHA="$STOKE_PREVIEW_FORMS_SHA"
-bun --no-env-file scripts/confiforms/install.ts --install-preview "$site"
-bun --no-env-file scripts/confiforms/install.ts --check-preview "$site"
+bun --no-env-file scripts/engine-preview-authors.ts --install --identity-run "$IDENTITY_RUN"
+bun --no-env-file scripts/confiforms/install.ts --site "$site" --install
+bun --no-env-file scripts/confiforms/install.ts --site "$site" --check
 ```
 
-The [site configuration](../deploy/ingestion.json) controls the optional Demo Super Admin. Its direct grants cover space, group, Community and tracker management. They confer no chair appointment, ballot identity or automatic access to private content. Demo User remains a space operator. The directory installer updates public Practitioner biographies and reviewed redirects, imports protected FHIR directory and role records, and keeps declarations separate. Rebuild a fresh copy after partial setup. Keep the source package outside the served tree and verify the app without it. Configure the actual tailnet origin on Woodear only.
+The [site configuration](../deploy/ingestion.json) controls the optional Demo Super Admin, contact redaction, form redaction, and Whova policy. Its direct grants cover space, group, Community and tracker management. They confer no chair appointment, ballot identity or automatic access to private content. Demo User remains a space operator. The directory installer updates public Practitioner biographies and reviewed redirects, imports protected FHIR directory and role records, and keeps declarations separate (tailnet only). Rebuild a fresh copy after partial setup. Configure the actual tailnet origin on Woodear only.
 
 On R145 each audience supplied 273 profiles, 23 portraits, 1,424 listings and 278 office records. The protected directory held 2,921 resources per site. Woodear had three additional self-report resources.
 
 ### Confluence author links
 
-On the private build host use the frozen source SQLite database with its Confluence revisions and the verified identity run used for this preview. Keep the original Practitioner inventories under `$IDENTITY_RUN/../../inputs`. The [evidence builder](../scripts/confluence-author-evidence.ts) checks their digests, the reviewed bindings and any source corrections. It applies the public page selection before producing a compact packet of page and version IDs, dates, public account IDs and digests. The packet still contains private linkage evidence. Keep it outside the served directory and send it only over the private deployment channel.
+On the private build host use the frozen source SQLite database (`community.db`) with its Confluence revisions and the verified identity run used for this preview. Keep the original Practitioner inventories under `$IDENTITY_RUN/../../inputs`. The [evidence builder](../scripts/confluence-author-evidence.ts) checks their digests, the reviewed bindings and any source corrections directly in memory — no intermediate `.zst` packet is written or transferred. Run the [installer](../scripts/engine-preview-authors.ts) directly on the build host with `STOKE_DEMO=1` and `STOKE_ENGINE_REHEARSAL` set to the local loopback database (or over an SSH loopback tunnel for an in-place update):
 
 ```bash
-umask 077
-bun --no-env-file scripts/confluence-author-evidence.ts "$FROZEN_SOURCE_DB" "$IDENTITY_RUN" "$PRIVATE/authors.zst"
-install -m 600 "$PRIVATE/authors.zst" "$PRIVATE/new-$site/$site/authors.zst"
-```
-
-Retain the printed SHA-256 independently. Export that value as `STOKE_PREVIEW_AUTHORS_SHA` on each destination before running the site form of `unpack`. The transfer verifies the packet and runs the [installer](../scripts/engine-preview-authors.ts). For a one-time update of an already provisioned offline site copy, set `STOKE_DEMO=1` and `STOKE_ENGINE_REHEARSAL` as above. Run these commands with the private packet path.
-
-```bash
-bun --no-env-file scripts/engine-preview-authors.ts --check "$PACKET" "$STOKE_PREVIEW_AUTHORS_SHA"
-bun --no-env-file scripts/engine-preview-authors.ts --install "$PACKET" "$STOKE_PREVIEW_AUTHORS_SHA"
-bun --no-env-file scripts/engine-preview-authors.ts --check "$PACKET" "$STOKE_PREVIEW_AUTHORS_SHA"
+bun --no-env-file scripts/engine-preview-authors.ts --check --identity-run "$IDENTITY_RUN" --db "$FROZEN_SOURCE_DB"
+bun --no-env-file scripts/engine-preview-authors.ts --install --identity-run "$IDENTITY_RUN" --db "$FROZEN_SOURCE_DB"
+bun --no-env-file scripts/engine-preview-authors.ts --check --identity-run "$IDENTITY_RUN" --db "$FROZEN_SOURCE_DB"
 ```
 
 The second check should report zero changes. Inspect counts of mismatches, conflicts and unresolved authors separately. The installer uses a source user key to select a public Practitioner. It checks the original display, page, version and edit date before appending a new FHIR version. It preserves existing author references and only fills missing or importer-only bylines on unchanged pages without drafts. It creates no accounts or rights. A missing key, stale target or conflicting identity calls for review.
@@ -193,7 +181,7 @@ bun --no-env-file scripts/engine-preview-admin.ts "$site" --validate-forms
 bun --no-env-file scripts/engine-preview-admin.ts "$site" --install-forms
 ```
 
-After restart, run `node scripts/check-preview-forms.cjs "$SITE_URL" "$STOKE_BUILD_ID"` from the checkout. This opens the picker and checks the starting forms without submitting answers. Run `node scripts/check-preview-imported-forms.cjs "$SITE_URL"` to verify [historical forms](confiforms-replay.md) and page-specific responses. The packaged site restore requires both authors.zst and forms.zst.
+After restart, run `node scripts/check-preview-forms.cjs "$SITE_URL" "$STOKE_BUILD_ID"` from the checkout. This opens the picker and checks the starting forms without submitting answers. Run `node scripts/check-preview-imported-forms.cjs "$SITE_URL"` to verify [historical forms](confiforms-replay.md) and page-specific responses.
 
 ## Verify the served Community experience
 
@@ -281,14 +269,15 @@ Build in a new, isolated PostgreSQL 16 cluster. Finish the source comparison, bo
 
 ```bash
 umask 077
-bash scripts/engine-preview-transfer.sh pack "$PG_CONTAINER_ID" "$DATABASE" "$PRIVATE/transfer"
+# Pack a finished site cluster (runs SQL public leak-gate checks for --site stoke):
+bash scripts/engine-preview-transfer.sh pack --site "$site" "$PG_CONTAINER_ID" "$DATABASE" "$PRIVATE/transfer-$site"
 # Retain the printed checksum independently. Use a fresh volume on each host.
-bash scripts/engine-preview-transfer.sh unpack "$NEW_VOLUME" "$DATABASE" "$PRIVATE/transfer" "$CHECKSUM" "$IMAGE_ID"
+bash scripts/engine-preview-transfer.sh unpack "$NEW_VOLUME" "$DATABASE" "$PRIVATE/transfer-$site" "$CHECKSUM" "$IMAGE_ID"
 ```
 
-Use a new `stoke-preview-*` volume name and an identical PostgreSQL build and architecture. Set `STOKE_PREVIEW_VOLUME_ROOT` to a private absolute data directory to use a separate disk. Copy only `cluster.tar.zst`, `inventory`, `postgres.sha` and `checksums` over a private transport. Restore verifies checksums, the PostgreSQL manifest and inventory offline, then writes a new per-host password file beside the archive. Keep it private. Use fresh object storage and each site's own Community package. Rebuild analytics from the clean offline database using `STOKE_ENGINE_DSN` and `bash scripts/engine-preview-analytics.sh ISSUE_COVERAGE_JSON NEW_ABSOLUTE_DIRECTORY`. Allow 1 GB for the offline DuckDB build. Exporting the full activity history exceeded 256 MB. Check the tracker totals and organization references before serving.
+Use a new `stoke-preview-*` volume name and an identical PostgreSQL build and architecture. Set `STOKE_PREVIEW_VOLUME_ROOT` to a private absolute data directory to use a separate disk. Copy only `cluster.tar.zst`, `inventory`, `postgres.sha`, `site` (for site-packed clusters) and `checksums` over a private transport. Restore verifies checksums, the PostgreSQL manifest and inventory offline, then writes a new per-host password file beside the archive. Keep it private. Use fresh object storage. Rebuild analytics from the clean offline database using `STOKE_ENGINE_DSN` and `bash scripts/engine-preview-analytics.sh ISSUE_COVERAGE_JSON NEW_ABSOLUTE_DIRECTORY`. Allow 1 GB for the offline DuckDB build. Exporting the full activity history exceeded 256 MB. Check the tracker totals and organization references before serving.
 
-To start the restored server immediately, append a free loopback port to the unpack command. The script rechecks inventory after starting the container, then writes a private `$NEW_VOLUME.env` beside the archive with the new `STOKE_ENGINE_REHEARSAL` URL. Keep this file and the password on the destination host. The container name matches the volume. Omitting the port leaves the restored volume offline. For a simulation base that already includes the reviewed tracker rules, append `"$PORT" "$site" "$SITE_INPUT"` together to install site grants and directory records before starting the application.
+To start the restored server immediately, append a free loopback port to the unpack command. The script rechecks inventory after starting the container, then writes a private `$NEW_VOLUME.env` beside the archive with the new `STOKE_ENGINE_REHEARSAL` URL. Keep this file and the password on the destination host. The container name matches the volume. Omitting the port leaves the restored volume offline. All site-specific overlays (directory, authors, ConfiForms, Whova, admin) are loaded on the build host before `pack --site`, so `unpack` requires no extra site bundles or installer scripts.
 
 ## Reuse a verified preview for development
 
@@ -305,7 +294,7 @@ The [trial wrapper](../scripts/engine-preview-trial.sh) creates a random databas
 
 ## Mixed workload on converted data
 
-Take a separate disposable PostgreSQL copy of the verified clean database after installing the reviewed simulation bundle and **before** adding test data. Set `STOKE_CAPACITY_POLICIES` to the absolute path of the matching private `--bundle` output. The driver checks all appointments, rules and activation evidence. Leave this variable unset only for a clean fixture without installed grants. Use a loopback `journey_<32 hex>` database and set `STOKE_CAPACITY_CLONE` to its connection URL. The [driver](../scripts/engine-capacity.ts) checks the private home scopes, seeds synthetic readers and policies and makes synthetic writes. Keep this copy out of service. Run after other disk-heavy jobs finish.
+Take a separate disposable PostgreSQL copy of the verified clean database after installing the reviewed simulation bundle and **before** adding test data. Set `STOKE_CAPACITY_POLICIES` to the absolute path of the matching private `--bundle` output. The driver checks all appointments, rules and activation evidence. Leave this variable unset only for a clean fixture without installed grants. Use a loopback `journey_<32 hex>` database and set `STOKE_CAPACITY_CLONE` to its connection URL. The driver checks the private home scopes, seeds synthetic readers and policies and makes synthetic writes. Keep this copy out of service. Run after other disk-heavy jobs finish.
 
 ```bash
 STOKE_ENGINE_POOL_SIZE=10 STOKE_ENGINE_SEARCH_LIMIT=5 STOKE_CAPACITY_SEED=985 \

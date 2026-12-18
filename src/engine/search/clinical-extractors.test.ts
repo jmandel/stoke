@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { extractForParameters, extractLocated, defaultGeneration18, generation, parametersFor } from "../metadata";
+import { extractForParameters, extractLocated, defaultGeneration20, generation, parametersFor } from "../metadata";
 import { generate } from "../metadata/generate";
 import inventory from "../metadata/inventory.json";
 
@@ -33,8 +33,8 @@ function stageCandidateTree(extraSupported: Record<string, string>): string {
 }
 
 describe("Q2 clinical extractors, reference unions, Address/ContactPoint & alternate branches (unit)", () => {
-  test("preserves exact default Stoke generation 18 and keeps preview Practitioner contact search off", () => {
-    expect(generation).toBe(defaultGeneration18);
+  test("preserves exact default Stoke generation 19 and keeps preview Practitioner contact search off", () => {
+    expect(generation).toBe(defaultGeneration20);
     const pracCodes = parametersFor("Practitioner").map((p) => p.code);
     for (const contact of ["email", "phone", "telecom", "address"]) {
       expect(pracCodes).not.toContain(contact);

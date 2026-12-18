@@ -73,3 +73,40 @@ test("preserve empty responses and original questionnaire choices and version", 
   expect(out.item[0].answerOption).toEqual(q.item[0].answerOption);
   expect(out.version).toBe(q.version);
 });
+
+test("public import scrubs tel: valueUri answers and QuestionnaireResponse.extension payloads", () => {
+  const qr = {
+    ...sample,
+    extension: [
+      { url: "https://stoke.exe.xyz/fhir/StructureDefinition/collection", valueReference: { reference: "Basic/col-1" } },
+      { url: "urn:ext:note", valueString: "Email leak@example.org or join zoom.us/j/12345" },
+      { url: "urn:ext:phone", valueUri: "tel:+15551234567" },
+      { url: "urn:ext:cp", valueContactPoint: { system: "email", value: "secret@example.org" } },
+      {
+        url: "urn:ext:nested",
+        extension: [
+          { url: "who", valueReference: { reference: "Practitioner/p1", display: "alice@example.org", identifier: { value: "raw-id" } } },
+        ],
+      },
+    ],
+    item: [
+      { linkId: "dial", answer: [{ valueUri: "tel:+15559876543" }] },
+      { linkId: "bareZoom", answer: [{ valueString: "Join zoom.us/j/999 or //zoom.us/j/888" }] },
+    ],
+  };
+  const r = siteResource(qr, "stoke");
+  expect(r.item[0].answer[0]).toEqual({ valueString: "REDACTED" });
+  expect(r.item[1].answer[0].valueString).toBe("Join REDACTED or REDACTED");
+  expect(r.extension[0]).toEqual({
+    url: "https://stoke.exe.xyz/fhir/StructureDefinition/collection",
+    valueReference: { reference: "Basic/col-1" },
+  });
+  expect(r.extension[1]).toEqual({ url: "urn:ext:note", valueString: "Email REDACTED or join REDACTED" });
+  expect(r.extension[2]).toEqual({ url: "urn:ext:phone", valueString: "REDACTED" });
+  expect(r.extension[3]).toEqual({ url: "urn:ext:cp", valueContactPoint: { system: "email", value: "REDACTED" } });
+  expect(r.extension[4].extension[0]).toEqual({
+    url: "who",
+    valueReference: { reference: "Practitioner/p1", display: "REDACTED" },
+  });
+  expect(JSON.stringify(r)).not.toMatch(/tel:|5559876543|5551234567|leak@example|secret@example|alice@example|raw-id|zoom\.us/);
+});

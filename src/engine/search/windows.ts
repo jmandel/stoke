@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Hit } from "./hits";
 
 type Rows = (Hit & { total?: string | number })[];
-type Visibility = { scopes: string[]; only?: string[]; epoch: string };
+type Visibility = { scopes: string[]; only?: string[]; ownerTask?: string; issuesOnly?: boolean; epoch: string };
 
 // A PostgreSQL repeatable-read snapshot identifies the committed rows this
 // reader can see. Share only ordered public hit IDs and versions. Each caller
@@ -26,7 +26,13 @@ export class SearchWindows<T extends { length: number } = Rows> {
   ): Promise<T> {
     // Share across actors only for the public scope. Keep restricted reads
     // independent even when two principals have identical current rights.
-    if (grant.scopes.length !== 1 || grant.scopes[0] !== "public" || grant.only !== undefined)
+    if (
+      grant.scopes.length !== 1 ||
+      grant.scopes[0] !== "public" ||
+      grant.only !== undefined ||
+      grant.ownerTask !== undefined ||
+      grant.issuesOnly === true
+    )
       return load();
     // The epoch binds credentials and cursors to their principal. Once a
     // reader is known to have exactly public visibility, the row policy

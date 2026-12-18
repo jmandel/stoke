@@ -8,7 +8,7 @@ import {
   containedCompositeStride,
   containedEnabled,
   extract,
-  defaultGeneration18,
+  defaultGeneration20,
   generation,
   indexContainedChild,
 } from "../metadata";
@@ -43,7 +43,7 @@ function stageContainedTree(r4JsonContent: string): string {
 describe("F1 / R4-213 opt-in contained search: default Stoke invariance, linear chaining & wire rules", () => {
   test("default Stoke leaves contained search OFF, preserves gen 15, and emits zero contained postings", () => {
     expect(containedEnabled).toBe(false);
-    expect(generation).toBe(defaultGeneration18);
+    expect(generation).toBe(defaultGeneration20);
 
     const controlNames = controls.map((c) => c.name);
     expect(controlNames).not.toContain("_contained");

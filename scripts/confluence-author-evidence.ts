@@ -1,8 +1,8 @@
-// Private, offline input for engine-preview-authors. Keep all raw identities,
-// page text and reviewer records on the build host.
+// Private, build-host input for engine-preview-authors. Computes AuthorEvidence
+// directly in memory from community.db and the verified identity run — no .zst packet.
 import assert from "node:assert/strict";
 import { confluenceAccounts, type AuthorEvidence, type SourceEdit, namePin, sha } from "../src/port/confluenceAuthors";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { importIdentity } from "../src/port/importIdentity";
@@ -103,14 +103,4 @@ export function prepareAuthors(snapshot: string, run: string): AuthorEvidence {
     db.close();
   }
   return { pages, edits, reviewed };
-}
-
-if (import.meta.main) {
-  const [source, run, output, ...extra] = process.argv.slice(2);
-  assert(output && !extra.length, "Expected frozen community.db, verified identity run and new private output path");
-  const evidence = prepareAuthors(source, run);
-  const bytes = Bun.zstdCompressSync(Buffer.from(JSON.stringify(evidence)), { level: 5 });
-  writeFileSync(output, bytes, { mode: 0o600, flag: "wx" });
-  console.log({ pages: Object.keys(evidence.pages).length, edits: Object.keys(evidence.edits).length,
-    keyed: Object.values(evidence.edits).filter(e => e.author).length, sha256: sha(bytes) });
 }

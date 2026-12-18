@@ -4,6 +4,7 @@
 import type { SQL, TransactionSQL } from "bun";
 import { createHash } from "node:crypto";
 import { isIdentityScope } from "../../community/account";
+import { isUserScope } from "../access/policy";
 import { requireGeneration } from "../generations";
 import { projectPage } from "../generations/project";
 import { batches, checked, format, queueFormat, queueTables, records, tables,
@@ -14,7 +15,7 @@ const all = [...tables, ...queueTables];
 const empty = { rows: 0, bytes: 0, sha256: createHash("sha256").digest("hex") };
 const equal = (a: Detail, b: Detail) => a.rows === b.rows && a.bytes === b.bytes && a.sha256 === b.sha256;
 const detail = (manifest: Manifest, table: Table) => manifest.files[table] ?? empty;
-const reserved = (scope: string) => scope === "authority" || isIdentityScope(scope);
+const reserved = (scope: string) => scope === "authority" || isIdentityScope(scope) || isUserScope(scope);
 
 function compare(table: Table, a: any, b: any) {
   // Receipt keys need byte order. The other keys are ASCII FHIR addresses.

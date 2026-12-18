@@ -1,16 +1,20 @@
-// Run with the installer environment. Compare every imported save with
-// its own source, without printing contact or form data from either site.
+// Compare every imported ConfiForms save against the direct SQLite site
+// projection, without printing contact or form data from either site.
 import { isDeepStrictEqual } from "node:util";
 import { SQL } from "bun";
 import assert from "node:assert/strict";
-import { readApproved } from "./package";
+import { buildSiteForms } from "./prepare";
 import { verify } from "./install";
+import { assertSiteName } from "../../src/port/sitePolicy";
 import { dataOn } from "../../src/wiki/structured";
 import { EXT_PAGE } from "../../src/wiki/model";
 import { directoryEntry } from "../../src/connectathon/directory";
 import { scheduleIds } from "../../src/connectathon/schedule";
 assert(process.env.STOKE_ENGINE_REHEARSAL);
-const plan = verify(readApproved(process.env.STOKE_CONFIFORMS, process.env.STOKE_CONFIFORMS_SHA));
+const args = process.argv.slice(2);
+const siteIdx = args.indexOf("--site");
+const site = assertSiteName(siteIdx >= 0 ? args[siteIdx + 1] : args[0] ?? process.env.STOKE_SITE ?? "");
+const plan = verify(buildSiteForms(site));
 const db = new SQL(process.env.STOKE_ENGINE_REHEARSAL);
 try {
   await db.begin("isolation level repeatable read read only", async (tx) => {

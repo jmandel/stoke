@@ -1,13 +1,14 @@
 // Loopback FHIR adapter for an isolated public-only workspace. The Bun
 // application owns authentication and business rules for every external call.
 import type { SQL } from "bun";
+import type { BinaryFiles } from "../src/engine/blobs";
 import { Engine } from "../src/engine/store";
 import { workspaceTransaction } from "../src/engine/publication";
 import { transaction } from "../src/engine/commit";
 import { parseResource, serializeResource } from "../src/engine/wire";
 import { SearchError } from "../src/engine/query";
 
-export function startBridge(db: SQL, base?: string) {
+export function startBridge(db: SQL, base?: string, files?: BinaryFiles) {
   const access = { actor: "public", epoch: "1", scopes: ["public"] };
   const headers = { "content-type": "application/fhir+json" };
   let engine: Engine;
@@ -86,6 +87,6 @@ export function startBridge(db: SQL, base?: string) {
       }
     },
   });
-  engine = new Engine(db, backend.url.origin + "/fhir");
+  engine = new Engine(db, backend.url.origin + "/fhir", files);
   return { backend, engine };
 }

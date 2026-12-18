@@ -2,10 +2,9 @@ import { contentFixture } from "../scripts/fixtures/content";
 import { scan } from "../scripts/reconcile-people";
 import { profileNavigation } from "../scripts/community-navigation";
 import { sourceKey } from "./port/reconciliation";
-import { stageSite } from "../scripts/community-stage";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { sitePolicy } from "../scripts/community-build";
+import { buildSiteDirectory, sitePolicy } from "../scripts/community-build";
 import { Database } from "bun:sqlite";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -60,7 +59,6 @@ async function buildFixture(base: string) {
     `);
   db.close();
   const release = join(base, "runs", "release");
-  const dest = join(release, "stoke");
   const json = async (file: string, value: unknown) => {
     const path = join(inputs, file + ".json");
     await writeFile(path, JSON.stringify(value));
@@ -191,11 +189,12 @@ async function buildFixture(base: string) {
     roster: 2,
     affiliations: 1,
   });
-  const tailnet = join(release, "woodear");
-  for (const site of ["woodear", "stoke"]) expect(stageSite(release, site).profiles).toBe(1);
-  expect(await Bun.file(join(dest, "directory-contacts.json")).exists()).toBe(false);
-  expect(await Bun.file(join(dest, "profiles", "_index.json")).text()).not.toContain(sourceId);
-  const privateProfile = await Bun.file(join(tailnet, "profiles", "author.json")).json();
+  const dest = buildSiteDirectory("stoke", { run: release });
+  const tailnet = buildSiteDirectory("woodear", { run: release });
+  expect(await Bun.file(join(release, "stoke")).exists()).toBe(false);
+  expect(await Bun.file(join(release, "woodear")).exists()).toBe(false);
+  expect(JSON.stringify(dest.profiles)).not.toContain(sourceId);
+  const privateProfile = tailnet.bundles.get("author");
   const receipt = await Bun.file(join(release, "manifest.json")).json();
   expect(receipt.inputs["declarations.json"]).toBe(
     createHash("sha256")
@@ -210,7 +209,6 @@ async function buildFixture(base: string) {
       { system: "phone", value: "555-1234" },
     ])
   );
-  expect(await Bun.file(join(tailnet, "directory-contacts.json")).exists()).toBe(false);
   expect(() => sitePolicy("unknown")).toThrow();
   return { dest, tailnet, old, photo, url, privateProfile, json, build, claim, declarations };
 }
@@ -224,7 +222,7 @@ test("the offline export rejects stale, malformed or unbound declarations", asyn
   await json("declarations", []);
   const removed = build("removed", "--refresh");
   if (removed.exitCode !== 0) throw Error(removed.stderr.toString());
-  const revised = await Bun.file(join(base, "runs", "removed", "woodear", "profiles", "author.json")).json();
+  const revised = buildSiteDirectory("woodear", { run: join(base, "runs", "removed") }).bundles.get("author");
   expect(personDetails(revised, link.id)?.memberships).toEqual([]);
   expect(personDetails(revised, link.id)?.roles).toEqual(privateDetails.roles);
   await json("declarations", [{ ...claim, status: "withdrawn" }]);

@@ -1,6 +1,5 @@
-import { collectionGeneration } from "./collections";
 import type { TransactionSQL } from "bun";
-import { generation, preContentGeneration } from "../metadata";
+import { defaultGeneration20, generation, preContentGeneration } from "../metadata";
 import { reprojectKinds } from "./project";
 
 export async function installContent(tx: TransactionSQL) {
@@ -12,7 +11,7 @@ export async function installContent(tx: TransactionSQL) {
 // ordinals before @whole, so appending only the content suffix is unsafe.
 // Generation 15 adds Community extensions to Task, Basic and Group, plus terminology URL terms.
 export async function backfillContent(tx: TransactionSQL, slot: string) {
-  if (generation !== collectionGeneration)
+  if (generation !== defaultGeneration20)
     throw Error("Unknown content transition. Use a full rebuild.");
   await installContent(tx);
   await reprojectKinds(tx, slot, [

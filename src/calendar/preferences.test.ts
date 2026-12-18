@@ -53,14 +53,15 @@ test("preferences are bound to their owner, tokens rotate and revoke", () => {
   expect(personal(p)).not.toHaveProperty("tokens");
   expect(JSON.stringify(p)).not.toContain(token);
   const resource = {
-    ...encodePreferences("me", p, "secret"),
+    ...encodePreferences("me", p),
     meta: { versionId: "1" },
   };
-  expect(JSON.stringify(resource)).not.toContain("Personal agenda");
-  expect(() => decodePreferences("other", resource, "secret")).toThrow();
-  expect(() => decodePreferences("me", resource, "different")).toThrow();
+  // Plain JSON stored in user:<id> RLS scope (no SESSION_SECRET encryption).
+  expect(JSON.stringify(resource)).toContain("Personal agenda");
+  expect(JSON.stringify(resource)).not.toContain(token);
+  expect(() => decodePreferences("other", resource)).toThrow();
   expect(
-    resolveToken(decodePreferences("me", resource, "secret"), token)?.id
+    resolveToken(decodePreferences("me", resource), token)?.id
   ).toBe(id);
   edit({ version: "", action: "revoke", id });
   expect(resolveToken(p, token)).toBeUndefined();

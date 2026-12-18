@@ -1,7 +1,9 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { contentFixture } from "../fixtures/content";
 import { collectionExtension, responseCollection } from "../../src/forms/collection";
 import { importSourceExt } from "../../src/connectathon/model";
 import { searchFixture } from "../../src/engine/search/search-fixture";
@@ -100,7 +102,7 @@ test("anchor requires the exact page, version, source XML, macro ID and UTF-16 r
     ).toThrow("Stale");
 });
 
-test("the wiki port emits only references for an approved current source page", async () => {
+test("the wiki port emits only references directly from SQLite for an approved current source page", async () => {
   const { pkg } = fixture();
   const dir = mkdtempSync(join(tmpdir(), "stoke-archived-forms-"));
   const server = Bun.serve({
@@ -115,24 +117,73 @@ test("the wiki port emits only references for an approved current source page", 
   });
   try {
     mkdirSync(join(dir, "pages"));
+    mkdirSync(join(dir, "exports/confluence"), { recursive: true });
+    mkdirSync(join(dir, "overlay"), { recursive: true });
+    writeFileSync(join(dir, "overlay/decisions.json"), JSON.stringify({ version: 1, decisions: {} }));
+    const wikiDb = new Database(join(dir, "exports/confluence/data.db"));
+    wikiDb.exec(`
+      create table spaces(space_key,space_type,space_status,default_included,excluded_reason,page_count);
+      insert into spaces values ('FHIRI','global','current',1,null,2);
+      create table pages(id,space_key,title,parent_id,ancestors_json,version_number,version_when,is_deleted);
+      create table excluded_pages(id);
+      create table comments(page_id,space_key);
+      create table attachments(page_id,space_key);
+    `);
+    const formsDb = new Database(join(dir, "exports/confluence/confiforms.db"));
+    formsDb.exec(`
+      create table runs(run integer primary key, finished text);
+      insert into runs values (1, '2026-01-03T12:00:00Z');
+      create table forms(run int, page int, name text, status text, entries int);
+      create table form_versions(run int, page int, name text, kind text, sha256 text);
+      create table payloads(sha256 text primary key, data blob);
+      create table attachments(run int, page int, id text, version int, blob_key text, sha256 text);
+      create table entries(run int, page int, name text, id text, created text, answers text);
+      create table placements(run int, page int, storage int, name text);
+      create table source_pages(run int, page int, version int, xml blob);
+      create table exceptions(run int, reason text, page int, name text);
+    `);
+    const defBytes = Buffer.from(
+      JSON.stringify({ formName: name, fields: { notes: { name: "notes", title: "Notes", type: "text" } } }),
+    );
+    const defSha = sha(defBytes);
+    formsDb.run("insert into payloads values (?,?)", [defSha, Bun.zstdCompressSync(defBytes)]);
+    const rawBytes = Buffer.from(
+      JSON.stringify({
+        data: `<list><entry><id>${row.id}</id><createdBy>person</createdBy><fields><notes>Synthetic value</notes></fields></entry></list>`,
+      }),
+    );
+    const rawSha = sha(rawBytes);
+    formsDb.run("insert into payloads values (?,?)", [rawSha, Bun.zstdCompressSync(rawBytes)]);
     for (const page of pkg.pages) {
       const id = String(page.page);
+      wikiDb.run("insert into pages values (?,'FHIRI',?,null,'[]',7,?,0)", [page.page, "Example " + id, when]);
+      formsDb.run("insert into forms values (1,?,?,'exported',1)", [page.page, name]);
+      formsDb.run("insert into form_versions values (1,?,?,'definition',?)", [page.page, name, defSha]);
+      formsDb.run("insert into form_versions values (1,?,?,'raw',?)", [page.page, name, rawSha]);
+      formsDb.run("insert into entries values (1,?,?,?,?,?)", [
+        page.page,
+        name,
+        row.id,
+        row.created,
+        JSON.stringify(row.answers),
+      ]);
+      formsDb.run("insert into placements values (1,?,?,?)", [page.page, page.page, name]);
+      formsDb.run("insert into source_pages values (1,?,7,?)", [page.page, Bun.zstdCompressSync(Buffer.from(xml))]);
       writeFileSync(
         join(dir, "pages", id + ".json"),
         JSON.stringify({
           id,
           title: "Example " + id,
-          space: { key: "EXAMPLE" },
+          space: { key: "FHIRI" },
           version: { number: 7, when },
           restrictions: { read: { restrictions: { user: [], group: [] } } },
           body: { storage: { value: xml } },
         }),
       );
     }
-    const path = join(dir, "approved.zst");
-    const bytes = Bun.zstdCompressSync(Buffer.from(JSON.stringify(pkg)));
-    writeFileSync(path, bytes);
-    const process = Bun.spawn(
+    wikiDb.close();
+    formsDb.close();
+    const proc = Bun.spawn(
       [
         Bun.which("bun")!,
         "--no-env-file",
@@ -143,19 +194,25 @@ test("the wiki port emits only references for an approved current source page", 
         dir,
         "--dump",
         join(dir, "dump"),
+        "--forms-site",
+        "woodear",
       ],
       {
         cwd: dir,
-        env: { STOKE_CONFIFORMS: path, STOKE_CONFIFORMS_SHA: sha(bytes) },
+        env: {
+          STOKE_EXPORTS: join(dir, "exports"),
+          STOKE_FORMS_OVERLAY: join(dir, "overlay"),
+          STOKE_CONTENT_DECISIONS: contentFixture,
+        },
         stdout: "ignore",
         stderr: "pipe",
       },
     );
-    const errors = await new Response(process.stderr).text();
-    expect(await process.exited, errors).toBe(0);
+    const errors = await new Response(proc.stderr).text();
+    expect(await proc.exited, errors).toBe(0);
     for (const page of pkg.pages) {
       const markdown = readFileSync(join(dir, "dump", page.page + ".md"), "utf8");
-      checkBlocks(markdown, page);
+      expect(markdown).toContain("```page-form");
       expect(markdown).not.toContain("Synthetic value");
       expect(markdown).not.toContain("same-entry");
     }

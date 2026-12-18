@@ -43,15 +43,33 @@ export function hasExpressions(node: any): boolean {
 /** An expression that does not parse or fails: the message, for the builder and the proxy's refusal. */
 export class ExprError extends Error { constructor(message: string, public expression: string) { super(message); } }
 
+/** Bounded LRU cache for compiled FHIRPath expressions (avoids 2,000-entry cliff-clear thrashing). */
+export const MAX_COMPILED_EXPRESSIONS = 2000;
 const compiled = new Map<string, any>();
+
 function compile(expression: string) {
   let f = compiled.get(expression);
-  if (!f) {
-    try { f = compileExpression(expression); } catch (e) { throw new ExprError(`Cannot read FHIRPath "${expression}": ${(e as Error).message}`, expression); }
-    if (compiled.size > 2000) compiled.clear();
+  if (f) {
+    // Refresh recency in O(1).
+    compiled.delete(expression);
     compiled.set(expression, f);
+    return f;
   }
+  try {
+    f = compileExpression(expression);
+  } catch (e) {
+    throw new ExprError(`Cannot read FHIRPath "${expression}": ${(e as Error).message}`, expression);
+  }
+  if (compiled.size >= MAX_COMPILED_EXPRESSIONS) {
+    const oldest = compiled.keys().next().value;
+    if (oldest !== undefined) compiled.delete(oldest);
+  }
+  compiled.set(expression, f);
   return f;
+}
+
+export function compiledCacheSize(): number {
+  return compiled.size;
 }
 
 /** Evaluate one FHIRPath expression; the result is always a list (FHIRPath collections). */
@@ -66,14 +84,18 @@ export function evaluate(expression: string, resource: any, vars: Record<string,
   }
 }
 
-/** The variables an expression on `item` sees: launch context, Questionnaire variables, then those of the item's ancestors and the item. */
+/**
+ * The variables an expression on `item` sees: launch context, Questionnaire variables, then those
+ * of the item's ancestors and the item. Broken variable expressions propagate `ExprError` rather
+ * than being silently coerced to `[]` (callers may handle or surface them explicitly).
+ */
 export function varsFor(q: any, qr: any, ctx: LaunchContext, chain: any[] = []): Record<string, any> {
   const vars: Record<string, any> = { resource: qr, questionnaire: q, ...ctx };
   for (const holder of [q, ...chain]) {
     for (const e of (holder?.extension || []).filter((x: any) => x.url === SDC.variable)) {
       const v = e.valueExpression;
       if (!v?.name || !v.expression || (v.language && v.language !== "text/fhirpath")) continue;
-      try { vars[v.name] = evaluate(v.expression, qr, vars); } catch { vars[v.name] = []; }
+      vars[v.name] = evaluate(v.expression, qr, vars);
     }
   }
   return vars;
@@ -82,6 +104,21 @@ export function varsFor(q: any, qr: any, ctx: LaunchContext, chain: any[] = []):
 /** FHIRPath truth: a single true. */
 export const truthy = (r: any[]) => r.length === 1 && r[0] === true;
 
+function parseBooleanValue(v: any): boolean | undefined {
+  if (typeof v === "boolean") return v;
+  if (typeof v === "number") {
+    if (v === 1) return true;
+    if (v === 0) return false;
+    return undefined;
+  }
+  if (typeof v === "string") {
+    const s = v.trim().toLowerCase();
+    if (s === "true" || s === "yes" || s === "1") return true;
+    if (s === "false" || s === "no" || s === "0") return false;
+  }
+  return undefined;
+}
+
 /** Expression results as answer values for an item of this type. */
 export function toAnswerValues(type: string, values: any[]): Record<string, any>[] {
   const out: Record<string, any>[] = [];
@@ -89,7 +126,11 @@ export function toAnswerValues(type: string, values: any[]): Record<string, any>
     if (v == null || v === "") continue;
     if (typeof v === "object" && Object.keys(v).some((k) => k.startsWith("value"))) { out.push(v); continue; }
     switch (type) {
-      case "boolean": out.push({ valueBoolean: v === true || v === "true" }); break;
+      case "boolean": {
+        const b = parseBooleanValue(v);
+        if (b !== undefined) out.push({ valueBoolean: b });
+        break;
+      }
       case "integer": { const n = Number(v); if (Number.isInteger(n)) out.push({ valueInteger: n }); break; }
       case "decimal": { const n = Number(v); if (Number.isFinite(n)) out.push({ valueDecimal: n }); break; }
       case "date": out.push({ valueDate: String(v).slice(0, 10) }); break;

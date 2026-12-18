@@ -1,26 +1,21 @@
-// One offline entry point. Never connect to a running site or fetch from Atlassian.
+// One offline build-host entry point. Never connect to a running site or fetch from Atlassian.
+// Loads directly from SQLite + reconciliation overlays using deploy/ingestion.json — zero .zst bundles.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, lstatSync, realpathSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, lstatSync, renameSync } from "node:fs";
 import { join, resolve, basename } from "node:path";
 import config from "../deploy/ingestion.json";
 import { sha } from "../src/port/confluenceAuthors";
+import { assertSiteName, resolveIngestionPaths } from "../src/port/sitePolicy";
 import { reviewTracks } from "./confiforms/review-tracks";
 import { refreshForms } from "./confiforms/refresh";
 import { reviewContent } from "./review-content";
 
 process.umask(0o077);
-const repo = resolve(import.meta.dir, "..");
-const local = join(repo, config.overlays.root);
-const source = resolve(process.env.STOKE_EXPORTS || resolve(repo, config.exports.root));
-const paths = Object.fromEntries(
-  Object.entries(config.exports)
-    .filter(([k]) => k !== "root")
-    .map(([k, v]) => [k, join(source, v)]),
-);
+const { repoRoot: repo, exportsRoot: source, overlaysRoot: local, exports: paths } = resolveIngestionPaths();
 const community = resolve(process.env.STOKE_COMMUNITY_ROOT || join(repo, "../.agent-scratch/stoke-community"));
-const [command, name, ...args] = process.argv.slice(2);
+const [command, ...rest] = process.argv.slice(2);
 const usage =
-  "ingest paths | run NAME [sites|refresh|reconcile] | forms NAME [RUN_NUMBER] | accept NAME | stage NAME SITE NEW_SITE_DIRECTORY";
+  "ingest paths | run NAME [sites|refresh|reconcile] | forms NAME [RUN_NUMBER] [--packet] | accept NAME | load SITE [--check|--install] [--run NAME | --identity-run DIR]";
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const write = (path: string, body: Buffer | string) => writeFileSync(path, body, { flag: "wx", mode: 0o600 });
 function privateDir(path: string) {
@@ -30,6 +25,22 @@ function privateDir(path: string) {
     "Expected private directory " + path,
   );
 }
+function runScript(script: string, params: string[], extraEnv: Record<string, string> = {}) {
+  const result = Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir, script), ...params], {
+    env: {
+      ...process.env,
+      STOKE_EXPORTS: source,
+      STOKE_INGEST_COMMUNITY_DB: paths.community,
+      STOKE_COMMUNITY_ROOT: community,
+      ...extraEnv,
+    },
+    cwd: repo,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  assert(result.exitCode === 0, "Review " + script + " output");
+}
+
 if (command === "paths") {
   console.log(
     JSON.stringify(
@@ -45,6 +56,46 @@ if (command === "paths") {
   );
   process.exit(0);
 }
+
+if (command === "load") {
+  const [siteArg, ...flags] = rest;
+  const site = assertSiteName(siteArg ?? "");
+  let mode: "--check" | "--install" = "--check";
+  let runName: string | undefined;
+  let identityRun: string | undefined;
+  for (let i = 0; i < flags.length; i++) {
+    const f = flags[i];
+    if (f === "--check" || f === "--install") mode = f;
+    else if (f === "--run") runName = flags[++i];
+    else if (f === "--identity-run") identityRun = flags[++i];
+    else throw Error(usage);
+  }
+  assert(process.env.STOKE_ENGINE_REHEARSAL, "Set STOKE_ENGINE_REHEARSAL to the local loopback PG database");
+  if (runName) {
+    assert(!identityRun && /^[a-z0-9][a-z0-9_-]*$/i.test(runName), usage);
+    const completePath = join(local, "runs", runName, "complete.json");
+    assert(existsSync(completePath), "Incomplete or missing review run: " + runName);
+    identityRun = json(completePath).identityRun;
+  }
+  const env = { STOKE_DEMO: "1" };
+  runScript("engine-upgrade-meetings.ts", [mode], env);
+  runScript("engine-preview-admin.ts", [site, mode === "--install" ? "--install" : "--validate"], env);
+  if (identityRun) {
+    if (mode === "--install")
+      runScript("engine-preview-directory.ts", ["--site", site, "--identity-run", identityRun, "--db", paths.community], env);
+    runScript("engine-preview-links.ts", [mode], env);
+    runScript("engine-preview-authors.ts", [mode, "--identity-run", identityRun, "--db", paths.community], env);
+  } else {
+    runScript("engine-preview-links.ts", [mode], env);
+  }
+  runScript("confiforms/install.ts", ["--site", site, mode], env);
+  if (existsSync(join(import.meta.dir, "import-whova.ts")) && existsSync(paths.whova)) {
+    runScript("import-whova.ts", ["--site", site, mode], env);
+  }
+  process.exit(0);
+}
+
+const [name, ...args] = rest;
 assert(name && /^[a-z0-9][a-z0-9_-]*$/i.test(name), usage);
 assert(
   Bun.spawnSync(["git", "check-ignore", "-q", join(local, "runs", name, "baseline.json")], { cwd: repo }).exitCode ===
@@ -60,37 +111,27 @@ const overlay = join(local, config.overlays.forms);
 const report = join(folder, "content.json");
 const baseline = join(overlay, "baseline.json");
 const contentBaseline = join(local, "content/baseline.json");
-function runScript(script: string, params: string[]) {
-  const result = Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir, script), ...params], {
-    env: {
-      ...process.env,
-      STOKE_EXPORTS: source,
-      STOKE_INGEST_COMMUNITY_DB: paths.community,
-      STOKE_COMMUNITY_ROOT: community,
-    },
-    cwd: repo,
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  assert(result.exitCode === 0, "Review " + script + " output");
-}
+
 if (command === "run" || command === "forms") {
-  const plan = args[0] ?? "sites";
+  const writePacket = command === "forms" && args.includes("--packet");
+  const cleanArgs = args.filter((a) => a !== "--packet");
+  const plan = cleanArgs[0] ?? "sites";
   assert(
-    args.length <= 1 &&
-      (command === "run" ? ["sites", "refresh", "reconcile"].includes(plan) : !args.length || /^[1-9]\d*$/.test(plan)),
+    cleanArgs.length <= 1 &&
+      (command === "run" ? ["sites", "refresh", "reconcile"].includes(plan) : !cleanArgs.length || /^[1-9]\d*$/.test(plan)),
     usage,
   );
   mkdirSync(folder, { mode: 0o700 });
   if (command === "run") write(join(folder, "plan.json"), JSON.stringify({ plan }) + "\n");
   const tracks = reviewTracks(paths.confluence);
-  write(join(folder,"track-review.json"),JSON.stringify(tracks,null,2)+"\n");
-  console.log("Connectathon track review",tracks.counts);
+  write(join(folder, "track-review.json"), JSON.stringify(tracks, null, 2) + "\n");
+  console.log("Connectathon track review", tracks.counts);
   const result = refreshForms(
     source,
     overlay,
     folder,
-    command === "forms" && args.length ? Number(args[0]) : undefined,
+    command === "forms" && cleanArgs.length ? Number(cleanArgs[0]) : undefined,
+    { writePacket },
   );
   console.log(JSON.stringify(result, null, 2));
   if (command === "run") {
@@ -103,20 +144,19 @@ if (command === "run" || command === "forms") {
     assert(!content.inventory.unconfiguredProjects.length, "Check new projects in content.json");
     runScript("community-overlays.ts", ["build", name, "--plan=" + plan]);
     const identityRun = join(community, "overlays", name, "runs", name);
-    runScript("confluence-author-evidence.ts", [paths.community, identityRun, join(folder, "authors.zst")]);
     write(
       join(folder, "complete.json"),
       JSON.stringify({
         identityRun,
         plan,
-        authorDigest: sha(readFileSync(join(folder, "authors.zst"))),
         contentDigest: sha(readFileSync(report)),
         baselineDigest: sha(readFileSync(join(folder, "baseline.json"))),
       }) + "\n",
     );
   }
   console.log("Private reports", folder);
-} else if (command === "accept" || command === "stage") {
+} else if (command === "accept") {
+  assert(!args.length, usage);
   privateDir(folder);
   const current = join(folder, "baseline.json");
   const receipt = json(current);
@@ -132,56 +172,11 @@ if (command === "run" || command === "forms") {
       sha(readFileSync(current)) === complete.baselineDigest && sha(readFileSync(report)) === complete.contentDigest,
       "Changed review inventory",
     );
-  if (command === "accept") {
-    assert(!args.length, usage);
-    for (const [from, to] of [[current, baseline], ...(complete ? [[report, contentBaseline]] : [])]) {
-      if (existsSync(to))
-        write(join(folder, "previous-" + basename(to === baseline ? current : report)), readFileSync(to));
-      write(to + ".next", readFileSync(from));
-      renameSync(to + ".next", to);
-    }
-    console.log("Updated comparison baseline only. No decisions were changed.");
-  } else {
-    const [site, path] = args;
-    assert(args.length === 2 && complete && Object.hasOwn(config.sites, site), usage);
-    const target = realpathSync(path);
-    privateDir(target);
-    assert(
-      basename(target) === site && existsSync(join(target, "profiles/_index.json")),
-      "Expected staged Community directory for " + site,
-    );
-    const manifest = json(join(complete.identityRun, "manifest.json"));
-    const expected = manifest.outputs.find((x: any) => x.site === site);
-    assert(
-      expected && expected.origin === config.sites[site as keyof typeof config.sites].origin,
-      "Wrong site manifest",
-    );
-    const dir = expected.audience === "tailnet" ? join(target, "directory") : target;
-    for (const [file, digest] of [
-      [join(dir, "directory.bin"), expected.directory],
-      [join(dir, "key"), expected.key],
-      [join(target, "profiles/_index.json"), expected.index],
-    ]) {
-      assert(sha(readFileSync(file)) === digest, "Staged directory differs from identity run");
-    }
-    for (const [id, digest] of Object.entries(expected.hashes)) {
-      assert(
-        /^[A-Za-z0-9.-]{1,64}$/.test(id) && sha(readFileSync(join(target, "profiles", id + ".json"))) === digest,
-        "Staged profile differs from identity run",
-      );
-    }
-    const pkg = readFileSync(join(folder, site, "forms.zst")),
-      authors = readFileSync(join(folder, "authors.zst"));
-    assert(
-      sha(pkg) === receipt.sites.find((s: any) => s.site === site)?.sha256 && sha(authors) === complete.authorDigest,
-      "Changed site inputs",
-    );
-    assert(
-      !existsSync(join(target, "forms.zst")) && !existsSync(join(target, "authors.zst")),
-      "Use a new site directory",
-    );
-    write(join(target, "forms.zst"), pkg);
-    write(join(target, "authors.zst"), authors);
-    console.log("export STOKE_PREVIEW_FORMS_SHA=" + sha(pkg) + " STOKE_PREVIEW_AUTHORS_SHA=" + sha(authors));
+  for (const [from, to] of [[current, baseline], ...(complete ? [[report, contentBaseline]] : [])]) {
+    if (existsSync(to))
+      write(join(folder, "previous-" + basename(to === baseline ? current : report)), readFileSync(to));
+    write(to + ".next", readFileSync(from));
+    renameSync(to + ".next", to);
   }
+  console.log("Updated comparison baseline only. No decisions were changed.");
 } else throw Error(usage);

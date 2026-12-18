@@ -53,7 +53,7 @@ Distinguish loading, empty and retryable failure. Use the same unavailable state
 
 ## Cross-screen release checks
 
-Extend [browser journeys](../scripts/engine-journeys.cjs) and [accessibility checks](../scripts/check-accessibility.cjs) with synthetic records. Run desktop, narrow viewport and keyboard paths. Compare rendered results and FHIR responses for anonymous, signed-in, member, chair, manager, steward and delegated clients.
+Extend [browser journeys](../scripts/engine-journeys.cjs) and accessibility checks with synthetic records. Run desktop, narrow viewport and keyboard paths. Compare rendered results and FHIR responses for anonymous, signed-in, member, chair, manager, steward and delegated clients.
 
 1. Open the same provisioned person from every entry point. Claim, change employer, merge, correct and reimport. Verify stable permitted links, distinct namesakes and intact history. A recycled address cannot claim the account. End only the affected employment and review dependent grants. A disputed registration blocks the merge pending ballot staff review.
 2. Create two homes and a shared project. Remove a sponsor, rename a home and record a guest. Verify old URLs, unchanged access and independent terms.

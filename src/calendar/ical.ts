@@ -18,16 +18,18 @@ export function fold(line: string) {
   }
   return result;
 }
-const text = (s: string) =>
+export const escapeIcsText = (s: string) =>
   s
     .replace(/[\\;,]/g, (c) => "\\" + c)
     .replace(/\r\n?|\n/g, "\\n")
     .replace(/[\x00-\x1f\x7f]/g, " ");
-const utc = (time: number) =>
+const text = escapeIcsText;
+export const formatIcsUtc = (time: number) =>
   new Date(time)
     .toISOString()
     .replace(/[-:]/g, "")
     .replace(/\.\d+Z$/, "Z");
+const utc = formatIcsUtc;
 export function ical(rows: Call[], base: string, name: string) {
   const events = rows
     .filter((c) => !c.isTemplate && c.audience === "public")

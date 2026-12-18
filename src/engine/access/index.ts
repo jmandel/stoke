@@ -3,9 +3,9 @@ import type { TransactionSQL } from "bun";
 import { createHash } from "node:crypto";
 import type { Access } from "../store";
 import { parseRevision } from "../wire";
-import { adminRoster,directMember,evidence, person, policyOf } from "./policy";
+import { adminRoster,directMember,evidence, isUserScope, person, policyOf, userScope } from "./policy";
 import type { Fact } from "./policy";
-export { authorityScope, membershipGroup, policyResource } from "./policy";
+export { authorityScope, membershipGroup, policyResource, userScope, isUserScope, userScopePrefix } from "./policy";
 
 // Supplied by a trusted session adapter after verifying the credential and
 // any delegation. Neither HTTP parameters nor the FHIR profile identify a user.
@@ -16,63 +16,22 @@ export type Principal = {
   delegation?: { scope: string; issue?: string };
 };
 
-async function issueKeys(tx: TransactionSQL, scope: string, issue: string) {
-  if (!/^Task\/[A-Za-z0-9.-]{1,64}$/.test(issue)) return [];
-  const [task] = await tx`select key from resource where key=${issue}
+async function hasLiveTask(tx: TransactionSQL, scope: string, issue: string) {
+  if (!/^Task\/[A-Za-z0-9.-]{1,64}$/.test(issue)) return false;
+  const [task] = await tx`select 1 from resource where key=${issue}
     and scope=${scope} and kind='Task' and not deleted`;
-  if (!task) return [];
-
-  // A key grants history too. Reject shared and reparented comments or
-  // responses unless every stored version belongs to this single Task.
-  const rows =
-    await tx`select r.key,v.body from resource r join revision v using(key)
-    where r.scope=${scope} and not r.deleted and v.body is not null
-      and r.kind in ('Communication','QuestionnaireResponse')
-      and exists(select from term t where t.key=r.key and t.value=${issue}
-         and t.code = case r.kind when 'Communication' then 'part-of' else 'subject' end)
-    order by r.key`;
-  const owned = new Map<string, boolean>();
-  for (const row of rows) {
-    const b = parseRevision(row.body);
-    const single =
-      b.resourceType === "Communication"
-        ? b.partOf?.length === 1 && b.partOf[0].reference === issue
-        : b.subject?.reference === issue;
-    owned.set(row.key, owned.get(row.key) !== false && single);
-  }
-  return [
-    issue,
-    ...Array.from(owned)
-      .filter(([, ok]) => ok)
-      .map(([key]) => key),
-  ];
+  return !!task;
 }
 
 // Public data stays public. On restricted scopes, constrain all-issues
-// grants to Tasks and records whose entire history belongs to those Tasks.
-// A private wiki page in the same space must never become searchable here.
+// grants natively in SQL RLS via resource_owner_task (Tasks and records
+// whose entire history belongs to a live Task in that scope).
+// A private wiki page in the same space never becomes searchable here.
 export async function issueAccess(tx: TransactionSQL, principal: Principal): Promise<Access> {
   const access = await resolveAccess(tx, principal);
-  const scopes = access.scopes.filter(scope => scope !== "public");
+  const scopes = access.scopes.filter(scope => scope !== "public" && !isUserScope(scope));
   if (!scopes.length) return access;
-  const tasks = await tx`select scope,key from resource where scope=any(${tx.array(scopes)}::text[])
-    and kind='Task' and not deleted`;
-  const only = new Set<string>(tasks.map((r: any) => r.key));
-  if (only.size) {
-    const rows = await tx`select r.key, v.body from resource r join revision v using(key)
-      where r.scope=any(${tx.array(scopes)}::text[]) and not r.deleted and v.body is not null
-        and r.kind in ('Communication','QuestionnaireResponse')`;
-    const owners = new Map<string, string | null>();
-    for (const row of rows) {
-      const body = parseRevision(row.body);
-      const ref = body.resourceType === "Communication"
-        ? body.partOf?.length === 1 && body.partOf[0].reference : body.subject?.reference;
-      if (!only.has(ref) || (owners.has(row.key) && owners.get(row.key) !== ref)) owners.set(row.key, null);
-      else owners.set(row.key, ref);
-    }
-    for (const [key, owner] of owners) if (owner) only.add(key);
-  }
-  return { ...access, only: [...only] };
+  return { ...access, issuesOnly: true };
 }
 
 // Start from the viewer's direct group references, then expand matching
@@ -156,6 +115,11 @@ export async function resolveAccess(
   const admin = !delegation && groups.has(adminRoster) &&
     directMember(groups.get(adminRoster)?.body,practitioner,new Date(rows[0].stamp).toISOString());
   let answers: string[] = [];
+  // The person's own private scope: only their own session (the actor is the
+  // person, as "Practitioner/<id>" or "<id>"), never a delegated issue token or an
+  // account-wide agent token (actor "Basic/<token>").
+  const ownSession = actor === practitioner || "Practitioner/" + actor === practitioner;
+  if (!delegation && ownSession) scopes.push(userScope(practitioner));
   if (!delegation) {
     answers = await answerScopes(tx, practitioner, scopes, managed,admin);
     if(answers.length) proof.update(JSON.stringify(answers));
@@ -165,10 +129,18 @@ export async function resolveAccess(
   if (managed.size) access.managed = [...managed];
   if (admin) access.workspaceAdmin = true;
   if (answers.length) access.responseScopes = answers;
-  if (delegation?.issue !== undefined)
-    access.only =
-      scopes.includes(delegation.scope) && delegation.scope !== "public"
-        ? await issueKeys(tx, delegation.scope, delegation.issue)
-        : [];
+  if (delegation?.issue !== undefined) {
+    if (
+      scopes.includes(delegation.scope) &&
+      delegation.scope !== "public" &&
+      !isUserScope(delegation.scope) &&
+      (await hasLiveTask(tx, delegation.scope, delegation.issue))
+    ) {
+      access.only = [delegation.issue];
+      access.ownerTask = delegation.issue;
+    } else {
+      access.only = [];
+    }
+  }
   return access;
 }

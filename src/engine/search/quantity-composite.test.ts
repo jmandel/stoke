@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { extractLocated, defaultGeneration18, generation } from "../metadata";
+import { extractLocated, defaultGeneration20, generation } from "../metadata";
 import { ProfileValidationError } from "../metadata/config";
 import { generateProfile } from "../metadata/generate";
 import inventory from "../metadata/inventory.json";
@@ -70,8 +70,8 @@ const ALL_32_QUANTITY_COMPOSITES = [
 describe("Q5b quantity-bearing composites (default invariance, inventory & generateProfile)", () => {
   test("unblocks all 32 quantity-bearing composites and Observation Quantity|SampledData scalars while keeping Money blocked and default build invariant", () => {
     const digest = createHash("sha256").update(JSON.stringify(core.definitions)).digest("hex");
-    expect(digest).toBe("5f4e0894fbd7f83fb1902fa54b239f9be8cad650738d49b92cc54c7c7b85c202");
-    expect(generation).toBe(defaultGeneration18);
+    expect(digest).toBe("0e8b1198639ade20276adc4120d19a4aa4382c09de6dc2ee044c926ff92b8d77");
+    expect(generation).toBe(defaultGeneration20);
 
     const byUrl = new Map(
       (inventory.definitions as Array<{ url: string; code: string; type: string; component?: { definition: string }[]; bases: Record<string, string> }>).map(

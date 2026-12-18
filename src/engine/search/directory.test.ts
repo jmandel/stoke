@@ -856,8 +856,9 @@ describe.skipIf(!dsn)("R4-102 PractitionerRole directory search", () => {
     ]);
 
     // Even with active public AND authority-scoped PractitionerRole rows (including role=cochair),
-    // resolveAccess grants ONLY "public" to Practitioner/mandel — never "secret-space".
-    expect(mandelAccess.scopes).toEqual(["public"]);
+    // resolveAccess grants ONLY "public" to Practitioner/mandel — never "secret-space" —
+    // plus mandel's own private personal scope, which no one else can hold.
+    expect(mandelAccess.scopes).toEqual(["public", "user:mandel"]);
     expect(mgrAccess.scopes).toEqual(["public", "secret-space"]);
 
     // Mandel can query public directory listings, but cannot read or search secret-space resources.

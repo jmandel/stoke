@@ -60,17 +60,7 @@ const fingerprint = (revision: number) =>
       ])
     )
     .digest("hex");
-// Historical digests belong to the definitions and package in use at that
-// time. Recomputing them against the expanded catalog would strand upgrades.
-export const preRepeatGeneration = "0e17cc7944d87f6b6f25cf3c9d79b50f2f9e63084484713c5e9e6bcaf2b0112f";
-export const preDateIntervalGeneration = "e24aba517dd9eda10d6bfd878a84f651be513516587e2523ce789068a8d7ef93";
-export const preDecimalGeneration = "90f4f34e2eac2fe4c93815e74bc134bece1fc49b560b8f3c04814d1b35084a70";
-export const preOfTypeGeneration = "5149557fccb5383715e5d8cf91d58dadf75efd5336e375742752cb50431ade64";
-export const preOutlineGeneration = "8811a5da2dbfc20a954c572ff1176805f98c0eec423dd27a30719a4bd91b3b42";
-export const prePresenceGeneration = "79fd3bc1bf2d273a6a5854d1cd6f8564919c6d2468b76bebfded94a0f44102c3";
-export const preRefIdentifierGeneration = "dcedf9c66e2c8325382323782f6b73760ec4a4cb59d00450afc039adcf07dc4d";
-export const preSystemTokenGeneration = "8d1d84e804f616882aec8a61ba4dfcc008c6718a22b5de45b87fe5961f8ba270";
-export const preTokenTextGeneration = "0a009066483c11ae319e3b38632a862feb9b5766b5af285564de3152d23feba6";
+// Historical digests retained for active in-place upgrade transitions.
 export const preContentGeneration = "1261cd97bed7979246039779d8b823459602f53e5e090b57bb211f8acc38b814";
 export const preCatalogGeneration = "b8f0a095e472261900047438522d3b2daebabdc8ba6348bbc1357c3176c63c3d";
 export const preCommunityGeneration = "0d4bd09f80320ec9597b0f7f9ef2376a21cb56b3fdef8ce303420eb257272234";
@@ -78,7 +68,9 @@ export const preCollectionGeneration = "6b1a9e211929487a840bdf45c7ea99f1bec7a72d
 export const preStructuredGeneration = "4c9103b84f481996d65126a33cbed05bd1cfaa26fb83e43e3607f7d935ac739d";
 export const preTrackEventGeneration = "68a3e25581d8bbf0ddce3b7ba7a88c2a0315f184587577d13adcc079e4df887f";
 export const defaultGeneration18 = "327c5643df6c45342e2b82a2832ddbfe1b69f959ae5c282c656cdd6efe4119d3";
-export const generation = fingerprint(18);
+export const defaultGeneration19 = "819a877d29d3613a6d82b6cb2bc14dc037993d7e9592c5b63d6d84c237ff5fe6";
+export const defaultGeneration20 = "de6776173b36eba9325f9213d847e64825bfcabf3985779135ebade60107bde6";
+export const generation = fingerprint(20);
 
 // Discriminate local/contained/typed references by target type at write time
 // without performing remote lookups or network I/O. Traversal and includes
@@ -94,7 +86,7 @@ function targetType(resource: any, value: any) {
   }
   // Existing generation 15 postings used literal Reference.type. Keep read,
   // update and rebuild semantics identical until that index is replaced.
-  if ([preCollectionGeneration, preStructuredGeneration, preTrackEventGeneration, defaultGeneration18].includes(generation))
+  if ([preCollectionGeneration, preStructuredGeneration, preTrackEventGeneration, defaultGeneration18, defaultGeneration19, defaultGeneration20].includes(generation))
     return value.type;
   const rawType = value.type;
   return typeof rawType === "string"

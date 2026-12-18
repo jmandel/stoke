@@ -27,7 +27,7 @@ From the Stoke checkout, with the private decisions restored, choose a new name.
 ```sh
 umask 077
 name=forms-review-01
-bun run ingest forms "$name" 1
+bun run ingest forms "$name" 1 --packet
 python3 scripts/confiforms/check-replay.py ../fhir-community-search/exports/confluence/confiforms.db "reconciliation/runs/$name/packet"
 bash scripts/engine-check.sh --focus scripts/confiforms/*.test.ts
 ```
@@ -93,16 +93,14 @@ The transaction appends the saves and then the current page after the existing i
 
 The [preview import](engine-preview-reset.md#page-forms) loads the selected site package into PostgreSQL after its Compositions. For documents the installer checks every response against its source grant, page, template, collection and placement. It retires the prior page-local Basics and rewrites the original wiki blocks in the same transaction. Existing response and page URLs remain stable. Old page-local collection URLs have no redirect. The importer verifies page versions, scope, response ownership, source identifiers and exact canonical versions. A second check must report zero creates and updates. Source changes belong in a fresh build. Run the [wiki checks](../scripts/check-preview-imported-forms.cjs) against both audiences.
 
-For a dry run against an offline preview, set `STOKE_ENGINE_REHEARSAL` to its loopback database URL and select its matching reviewed package.
+For a dry run against an offline preview on the build host, set `STOKE_ENGINE_REHEARSAL` to its loopback database URL and load directly from SQLite for the target site (no intermediate `.zst` bundle):
 
 ```bash
 site=woodear  # or stoke
-dir=reconciliation/runs/documents-03/$site
-STOKE_DEMO=1 STOKE_CONFIFORMS="$dir/forms.zst" STOKE_CONFIFORMS_SHA="$(cat "$dir/forms.sha256")" \
-  bun --no-env-file scripts/confiforms/install.ts --check-preview "$site"
+STOKE_DEMO=1 bun --no-env-file scripts/confiforms/install.ts --site "$site" --check
 ```
 
-`documents` counts eligible pages. `promote` counts pages that still need conversion. After installation, `saves`, `linked`, `promote`, `create` and `update` must all be zero. With the same package and database environment, run `bun scripts/confiforms/check-installed.mjs` to compare the stored revisions and schedule links to the package. Run `node scripts/check-preview-form-history.cjs "$ORIGIN"` for desktop and mobile coverage of version links, comparisons, event schedules, track filters and calendar downloads. Before editing the pages, run `STOKE_SITE="$site" node scripts/check-preview-imported-forms.cjs "$ORIGIN"` to compare working answers against the originals by link ID, check history and verify desktop and mobile rendering.
+`documents` counts eligible pages. `promote` counts pages that still need conversion. After installation (`--install`), `saves`, `linked`, `promote`, `create` and `update` must all be zero. With the same database environment, run `bun scripts/confiforms/check-installed.mjs --site "$site"` to compare the stored revisions and schedule links to the direct SQLite projection. Run `node scripts/check-preview-form-history.cjs "$ORIGIN"` for desktop and mobile coverage of version links, comparisons, event schedules, track filters and calendar downloads. Before editing the pages, run `STOKE_SITE="$site" node scripts/check-preview-imported-forms.cjs "$ORIGIN"` to compare working answers against the originals by link ID, check history and verify desktop and mobile rendering.
 
 ### Editing
 

@@ -2,7 +2,7 @@
 
 ## What reaches the first page
 
-I reviewed the [eight queries](../scripts/engine-discovery/queries.json) against 55,294 issues, 31,214 pages in 46 spaces and 25,822 appointments from the public search fixture. Each query produced up to ten results per group. I scored only the group that mattered to each job using the [review rubric](../scripts/engine-discovery/review.md). Navigation scores are agent assessments. A separate blinded human review is pending.
+I reviewed the [eight queries](../scripts/engine-discovery/queries.json) against 55,294 issues, 31,214 pages in 46 spaces and 25,822 appointments from the public search fixture. Each query produced up to ten results per group. I scored only the group that mattered to each job using the review rubric. Navigation scores are agent assessments. A separate blinded human review is pending.
 
 | Job | Score / 3 | Effort | Evidence by rank |
 |---|---:|---|---|
@@ -24,7 +24,7 @@ The [benchmark](../scripts/engine-discovery/run.ts) replays the query branches, 
 
 ## Evidence inside minutes
 
-The [passage runs](../scripts/engine-discovery/passages.md) used the same 71,508 precomputed MiniLM vectors for 9,830 minutes pages from 41 spaces. Lexical retrieval required all non-stop words in a passage using PostgreSQL English stemming and cover density. Vector retrieval used exact cosine distance. Fusion pooled unique pages with reciprocal rank fusion and kept the strongest excerpt by rank. A reader graded each distinct excerpt once for that query, reusing the prior blind agent grade for 30 identical excerpts and assigning agent grades for eight additional excerpts with method and rank hidden.
+The passage runs used the same 71,508 precomputed MiniLM vectors for 9,830 minutes pages from 41 spaces. Lexical retrieval required all non-stop words in a passage using PostgreSQL English stemming and cover density. Vector retrieval used exact cosine distance. Fusion pooled unique pages with reciprocal rank fusion and kept the strongest excerpt by rank. A reader graded each distinct excerpt once for that query, reusing the prior blind agent grade for 30 identical excerpts and assigning agent grades for eight additional excerpts with method and rank hidden.
 
 | Directly useful excerpts in ten slots | Lexical | Vector | Fused |
 |---|---:|---:|---:|
@@ -54,7 +54,7 @@ A repeat of the exact scan under the current comparison harness took 310 ms medi
 
 ## Issue titles
 
-Encoding all 55,294 issue titles locally with quantized MiniLM took 188 seconds on one CPU thread. The [diagnostic](../scripts/engine-discovery/issue-titles.py) ranked the titles by exact cosine similarity. The [combined list](../scripts/engine-discovery/issue-ranks.ts) fused the first ten lexical and semantic hits while preserving direct identifier lookup. These comparisons use the ten issue slots for each query. An absent hit means it fell outside that list.
+Encoding all 55,294 issue titles locally with quantized MiniLM took 188 seconds on one CPU thread. The diagnostic ranked the titles by exact cosine similarity. The combined list fused the first ten lexical and semantic hits while preserving direct identifier lookup. These comparisons use the ten issue slots for each query. An absent hit means it fell outside that list.
 
 | Task | Lexical | Vector only | Combined |
 |---|---|---|---|
@@ -67,9 +67,9 @@ The smaller test with 2,050 titles suggested fusion *improved* FHIR-35142 to fif
 
 ## Live palette on the full import
 
-[Chromium replay](../scripts/engine-discovery/browser.cjs) runs against a loopback Stoke rehearsal. Pass the origin to Node and optionally a new path for private review data. It blocks requests outside the rehearsal, records frames from the input event, emits aggregate timings and optionally saves the displayed text and destination for every initial group. No live server or imported login is needed.
+Chromium replay runs against a loopback Stoke rehearsal. Pass the origin to Node and optionally a new path for private review data. It blocks requests outside the rehearsal, records frames from the input event, emits aggregate timings and optionally saves the displayed text and destination for every initial group. No live server or imported login is needed.
 
-This is a new review on December 14 with the browser's clock and explicit space filters for a, e and h. The earlier December 7 review used a different corpus, clock and space boost. Scores below are agent judgments using the [same rubric](../scripts/engine-discovery/review.md). Human review is still outstanding. All times include typing debounce on a single loopback browser with warm PostgreSQL. Three first links changed before the final frame. Separate results for [concurrent load](engine-capacity.md#time-to-a-stable-search-result) measure callbacks.
+This is a new review on December 14 with the browser's clock and explicit space filters for a, e and h. The earlier December 7 review used a different corpus, clock and space boost. Scores below are agent judgments using the same rubric. Human review is still outstanding. All times include typing debounce on a single loopback browser with warm PostgreSQL. Three first links changed before the final frame. Separate results for [concurrent load](engine-capacity.md#time-to-a-stable-search-result) measure callbacks.
 
 | Job | First primary / settled primary / complete ms | Score and effort | Evidence |
 |---|---:|---|---|
@@ -89,9 +89,9 @@ For generic minutes, title hits still precede incidental mentions. Within each t
 
 ### Where the synthetic search corpus misled us
 
-The [original exporter](../scripts/engine-discovery/export.ts) inserted workgroup and specification into the test Task narrative. The imported narrative for FHIR-35141 and FHIR-35142 contains “asynchronous” while “exchange” only occurs in the structured specification FHIR-us-exchange-routing. Thus the earlier success on c did not transfer. Changing FHIR narrative search would silently change exact queries.
+The original exporter inserted workgroup and specification into the test Task narrative. The imported narrative for FHIR-35141 and FHIR-35142 contains “asynchronous” while “exchange” only occurs in the structured specification FHIR-us-exchange-routing. Thus the earlier success on c did not transfer. Changing FHIR narrative search would silently change exact queries.
 
-A [disposable PostgreSQL experiment](../scripts/engine-discovery/task-context.sql) sampled 161,196 imported Tasks under the public reader grant. It splits punctuation before indexing title, workgroup and specification together. It requires all words and at least one word from the title. The temporary GIN index was 5,560 KiB excluding the heap. Projection took 2.45 s and index creation 0.59 s. Seven small top-ten probes took 0.39–1.24 ms each, excluding HTTP, resource hydration, live permission checks and write maintenance.
+A disposable PostgreSQL experiment sampled 161,196 imported Tasks under the public reader grant. It splits punctuation before indexing title, workgroup and specification together. It requires all words and at least one word from the title. The temporary GIN index was 5,560 KiB excluding the heap. Projection took 2.45 s and index creation 0.59 s. Seven small top-ten probes took 0.39–1.24 ms each, excluding HTTP, resource hydration, live permission checks and write maintenance.
 
 Both missing-step issues returned at 3 and 4 for c. FHIR-60118 stayed first for e. PostgreSQL's default parser treated dotted element paths as host names and found only three results for g. Splitting punctuation recovered ten, but plain frequency ranking put FHIR-59262 and FHIR-55182 at 5 and 6. Preserve strong title matches. Evaluate this as a supplemental discovery source before narrative-only hits, showing the matching specification or group. It remains an experiment. A live implementation needs transactional index maintenance, scope and key checks at request time, deduplication and continuation tests.
 
@@ -131,7 +131,7 @@ For job a at the Dec 7 protocol clock, regular minutes 513542178 rose from secon
 
 **Keep the current discovery ordering.** The candidate is useful for studying explicit FHIR relevance sorting. On its own it misses the two most important clues for common Stoke jobs, the meeting date and issue context outside the narrative.
 
-[Replay the comparison](../scripts/engine-discovery/rank-review.sql) in psql on the imported generation 11 clone. I reviewed every returned title and rank in the relevant type's first 20 results, 324 rows across six tasks and three orders. This is an agent assessment using the [job rubric](../scripts/engine-discovery/review.md). Independent human ratings remain outstanding. The first two minutes jobs seek the Dec 7 regular meeting. The additional all-space job seeks recent meetings at the Dec 14 import. The import contains later edits and future agendas. Dates in the results are revision dates, which can differ from dates in titles.
+Replay the comparison in psql on the imported generation 11 clone. I reviewed every returned title and rank in the relevant type's first 20 results, 324 rows across six tasks and three orders. This is an agent assessment using the job rubric. Independent human ratings remain outstanding. The first two minutes jobs seek the Dec 7 regular meeting. The additional all-space job seeks recent meetings at the Dec 14 import. The import contains later edits and future agendas. Dates in the results are revision dates, which can differ from dates in titles.
 
 Each arm uses the same public imported narrative matches for one type, excluding templates and synthetic fixtures. Date sorts by descending document time. Density replicates the single-term scoring formula from Neon revision `9d9cfc8` for one plain-text search parameter. It takes two parts title or summary and one part body, using `ts_rank_cd` with flag 32, rounds to six decimals and breaks ties by resource key. Length adds logarithmic document-length normalization (flag 33) to the body only. All three arms use the same scope and positive words. This diagnostic excludes the UI's separate title and cross-field retrieval, grouping and meeting recognition. Assessments reflect what could be identified from the titles.
 
@@ -150,7 +150,7 @@ Neon's separate PostgreSQL 16 run on 143,533 resources reported a warm median ar
 
 ## R75 · Which text should comment search find?
 
-Use `bun scripts/engine-content-scope.ts` with `STOKE_CAPACITY_CLONE` pointing at the disposable imported journey clone. The [read-only comparison](../scripts/engine-content-scope.ts) counts visible Communications once under the public reader role. It compares the existing per-payload word index with a deliberately broad PostgreSQL `jsonb_to_tsvector` control over every string value in the same current revision, including metadata. It does not score phrases or index field names, numbers or booleans. Multiword queries in that control may match across fields.
+Use `bun scripts/engine-content-scope.ts` with `STOKE_CAPACITY_CLONE` pointing at the disposable imported journey clone. The read-only comparison counts visible Communications once under the public reader role. It compares the existing per-payload word index with a deliberately broad PostgreSQL `jsonb_to_tsvector` control over every string value in the same current revision, including metadata. It does not score phrases or index field names, numbers or booleans. Multiword queries in that control may match across fields.
 
 | Words | One payload | Any string fields |
 | --- | ---: | ---: |
@@ -193,7 +193,7 @@ Budget for increased WAL. These short isolated timings do not establish a write 
 
 The initial whole-record lookup took 149 ms to return 106,228 keys for `jira`. PostgreSQL estimated 1,000 and performed a separate date lookup for every key. The full plan took 3.28 seconds. The revised [date fallback](../src/engine/query.ts) checks the actual candidate count. Through 4,096 rows it retains individual lookups. Above that it joins against a single pass over visible dates. The threshold selects work, never truncates matches. [Regression coverage](../src/engine/generations/content.test.ts) crosses the threshold with tied dates, absent dates and a delegated grant.
 
-Run [engine-content-scope.ts](../scripts/engine-content-scope.ts) with `--compare PATH_TO_EARLIER_GEN_13_TREE` on an isolated imported clone. Both readers need the new content posting. Each arm used a fresh reader per call and the same database pool. Four rotated passes over the eleven terms plus a quoted phrase alternated arm order. Each requested 20 newest hits and included their parents. All 48 pairs had identical entries. This is engine time with a warm database, without browser rendering, HTTP or simulated contention.
+Run engine-content-scope.ts with `--compare PATH_TO_EARLIER_GEN_13_TREE` on an isolated imported clone. Both readers need the new content posting. Each arm used a fresh reader per call and the same database pool. Four rotated passes over the eleven terms plus a quoted phrase alternated arm order. Each requested 20 newest hits and included their parents. All 48 pairs had identical entries. This is engine time with a warm database, without browser rendering, HTTP or simulated contention.
 
 | Measurement | Per-key plan | Adaptive plan |
 | --- | ---: | ---: |
@@ -208,7 +208,7 @@ A second paired run after the eleven count controls again matched all 48 pairs. 
 
 ## R78 · Search by role and task
 
-The [job deck](../scripts/engine-discovery/jobs/README.md) adds five provisional personas, 40 jobs and 80 attempts. The original decks stay frozen. Only the 25 development jobs went to Neon. The remaining 15 jobs await a ranking freeze. A condition for success describes what someone could do next. Review the complete first page of each relevant group, allow multiple valid destinations and record misleading near matches. An exact filter failure is a separate defect.
+The job deck adds five provisional personas, 40 jobs and 80 attempts. The original decks stay frozen. Only the 25 development jobs went to Neon. The remaining 15 jobs await a ranking freeze. A condition for success describes what someone could do next. Review the complete first page of each relevant group, allow multiple valid destinations and record misleading near matches. An exact filter failure is a separate defect.
 
 ### Coverage and local checks
 
@@ -258,7 +258,7 @@ These are pooled local completion times across 200 attempts per arm in each comp
 
 **Decision.** Keep the existing issue search. A compact list of partial matches can help a person rephrase a query, but displaying them as ordinary matches would overstate the evidence.
 
-The [SQL diagnostic](../scripts/engine-discovery/jobs/issue-probe.ts) uses the frozen development inputs. Run it with Bun and STOKE_CAPACITY_CLONE inside the same isolated environment as the job runner. Keep stdout private. It creates a temporary GIN index inside a public engine_reader transaction over 161,576 visible Tasks. Each document contains its normalized summary at weight A and first note at weight D. The table and index occupied 96,854,016 bytes together and took about 23 seconds to build on the local clone. This estimates retrieval potential on a fixed audience. It says nothing about authorization overhead on a shared index, updates or application latency.
+The SQL diagnostic uses the frozen development inputs. Run it with Bun and STOKE_CAPACITY_CLONE inside the same isolated environment as the job runner. Keep stdout private. It creates a temporary GIN index inside a public engine_reader transaction over 161,576 visible Tasks. Each document contains its normalized summary at weight A and first note at weight D. The table and index occupied 96,854,016 bytes together and took about 23 seconds to build on the local clone. This estimates retrieval potential on a fixed audience. It says nothing about authorization overhead on a shared index, updates or application latency.
 
 Use all 20 unscoped masthead inputs containing multiple plain English words, even when the desired result is a page. Leave explicit scope, punctuation, identifiers, workbench queries and the validation split alone. Compare an English dictionary conjunction with a second arm that retains the first list and fills vacant positions with matches missing one distinct stem. Require at least two stems. Rank by cover density with logarithmic document length normalization, then modification time and resource key. Verify the original list is an identical prefix, with stable and unique keys in both arms.
 
@@ -287,9 +287,9 @@ A single existing misspelling can defeat a dictionary. In the isolated generatio
 
 ### Local measurement
 
-The [SQL study](../scripts/engine-discovery/jobs/title-recall.sql) ran as a public reader in one repeatable snapshot, generation 15, stamp `6a030609-bae9-45c7-943d-ce54d01a4c39`. It included 31,396 imported page titles and 161,196 imported issue summaries. It excluded the 449 synthetic load-test issues. Of these titles, 9,834 matched the standalone minutes cohort rule and 53,269 issues came from FHIR. Cohort selection uses the original title. Vocabulary counts use punctuation-normalized titles, so their counts can differ.
+The SQL study ran as a public reader in one repeatable snapshot, generation 15, stamp `6a030609-bae9-45c7-943d-ce54d01a4c39`. It included 31,396 imported page titles and 161,196 imported issue summaries. It excluded the 449 synthetic load-test issues. Of these titles, 9,834 matched the standalone minutes cohort rule and 53,269 issues came from FHIR. Cohort selection uses the original title. Vocabulary counts use punctuation-normalized titles, so their counts can differ.
 
-The [sampling protocol](../scripts/engine-discovery/jobs/README.md#known-title-diagnostics) produced 970 altered full titles and 964 fragments. The score is the number of times the intended document appeared in the first ten. “Clean” uses the original words with the current substring finder. “Literal” uses the altered query. “With suggestions” fills vacant positions after all literal hits, in the same order, with deterministic term ranking for alternatives. The test verified that every literal hit kept its position.
+The sampling protocol produced 970 altered full titles and 964 fragments. The score is the number of times the intended document appeared in the first ten. “Clean” uses the original words with the current substring finder. “Literal” uses the altered query. “With suggestions” fills vacant positions after all literal hits, in the same order, with deterministic term ranking for alternatives. The test verified that every literal hit kept its position.
 
 | Change | Attempts | Clean | Literal | With suggestions | Target first |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -354,7 +354,7 @@ The native directory response signals support with `x-stoke-cursor-excerpts: 1` 
 
 Opening the snapshot materializes the whole ordered match set. This additional work starts only after the preview. A broad imported query or many readers opening searches at once could cost substantially more. Measure those workloads and cursor capacity before drawing conclusions about throughput.
 
-**Checks.** Run `bash scripts/engine-check.sh --focus src/engine/search/discovery-continuation.test.ts` and `bun --no-env-file test client/discovery.test.ts client/rank.test.ts src/scan.test.ts`. The HTTP fixture verifies exactly 109 visible destinations out of 110 for each of issues and pages, including changed access between preview and expansion, overlapping evidence and an edit after opening the cursors. The wide-title fixture also checks retry and 145 distinct destinations. A Chromium run against a disposable mixed workspace with 150 seeded pages exercised the paging checks from [quick and expanded discovery](../scripts/check-discovery.cjs) at 1366, 390 and 320 pixels. Both views retried the same cursor after HTTP 502 and refreshed from the beginning after HTTP 410. The [Back check](../scripts/check-discovery-back.cjs) restored focus and scroll after reflow, retried after HTTP 503 and cleared the replay after HTTP 403.
+**Checks.** Run `bash scripts/engine-check.sh --focus src/engine/search/discovery-continuation.test.ts` and `bun --no-env-file test client/discovery.test.ts client/rank.test.ts src/scan.test.ts`. The HTTP fixture verifies exactly 109 visible destinations out of 110 for each of issues and pages, including changed access between preview and expansion, overlapping evidence and an edit after opening the cursors. The wide-title fixture also checks retry and 145 distinct destinations. A Chromium run against a disposable mixed workspace with 150 seeded pages exercised the paging checks from quick and expanded discovery at 1366, 390 and 320 pixels. Both views retried the same cursor after HTTP 502 and refreshed from the beginning after HTTP 410. The Back check restored focus and scroll after reflow, retried after HTTP 503 and cleared the replay after HTTP 403.
 
 ## R130 · Opening and continuing large page searches
 

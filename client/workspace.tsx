@@ -86,7 +86,9 @@ export function dismiss(){
 }
 export function signOut() {
   localStorage.removeItem("stoke.person");
-  location.assign("/auth/logout");
+  fetch("/auth/logout", { method: "POST", credentials: "same-origin" }).finally(() => {
+    location.assign("/");
+  });
 }
 export function selectUser(me:string) {
   if (!useWorkspace.getState().demoPicker || !prepareAccount(me)) return;

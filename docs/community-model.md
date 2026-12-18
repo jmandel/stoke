@@ -307,7 +307,7 @@ Start with **Find a person → Compare accounts → Review impact → Confirm �
 
 ### Migration evidence
 
-The [read-only inventory](../scripts/community-model-audit.ts) examined current public Jira Tasks in an isolated native clone and the local community export. These are different snapshots. The source inventory checks flattened fields and explicit restrictions. The production import must still apply all security vetoes, including raw revisions and subsequent restrictions. These counts are diagnostics, not authorization to publish.
+The read-only inventory examined current public Jira Tasks in an isolated native clone and the local community export. These are different snapshots. The source inventory checks flattened fields and explicit restrictions. The production import must still apply all security vetoes, including raw revisions and subsequent restrictions. These counts are diagnostics, not authorization to publish.
 
 | Public clone | Issues | One known workgroup label | Matched an existing home candidate | Assigned without a matched home | Unassigned |
 | --- | ---: | ---: | ---: | ---: | ---: |

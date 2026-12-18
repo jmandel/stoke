@@ -50,6 +50,7 @@ test("each published filter, include and ordinary indexed sort compiles", () => 
     string: "word",
     reference: "a",
     composite: "Practitioner/person$true",
+    special: "40.44|-80.00|10|km",
   };
   const hints = inventory();
   const urls = new Set(hints.definitions.map((p) => p.url));
@@ -70,7 +71,7 @@ test("each published filter, include and ordinary indexed sort compiles", () => 
       plan(type, new URLSearchParams([[p.name, value]]));
       if (builtIns.has(p.name)) continue;
       expect(p.definition && urls.has(p.definition)).toBe(true);
-      if (p.type !== "composite")
+      if (p.type !== "composite" && p.type !== "special")
         plan(type, new URLSearchParams({ _sort: p.name }));
     }
     if (type === "MeasureReport")

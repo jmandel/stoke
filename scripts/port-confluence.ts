@@ -1,4 +1,6 @@
-import { checkBlocks, readApproved } from "./confiforms/package";
+import { checkBlocks } from "./confiforms/package";
+import { buildSiteForms } from "./confiforms/prepare";
+import { assertSiteName } from "../src/port/sitePolicy";
 import { confluenceAccounts } from "../src/port/confluenceAuthors";
 import { revisionDocuments } from "./source-revisions";
 import { pageDownload } from "../src/port/pageDownload";
@@ -61,7 +63,7 @@ import { sniffImage } from "../src/binary/model";
 // ---------- arguments ----------
 const args = process.argv.slice(2);
 const opt = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
-const BASE = (args.find((a, i) => !a.startsWith("--") && !["--raw-db", "--export", "--report", "--imported", "--dump", "--yield-key", "--jira-filters"].includes(args[i - 1])) ?? "").replace(/\/$/, "");
+const BASE = (args.find((a, i) => !a.startsWith("--") && !["--raw-db", "--export", "--report", "--imported", "--dump", "--yield-key", "--jira-filters", "--forms-site"].includes(args[i - 1])) ?? "").replace(/\/$/, "");
 const refreshRolls = args.includes("--refresh-attendance");
 const refreshActions = args.includes("--refresh-action-reports");
 const refreshLinks = args.includes("--refresh-template-links");
@@ -124,11 +126,10 @@ const restrictedIds = new Set(restricted.map((p) => p.id));
 const cPages: any[] = exportedPages.filter((p) => !restrictedIds.has(p.id));
 // Do not pass current form placements through contextFor: historical versions,
 // templates and comments can share the page ID without sharing its source.
-const formsPath = process.env.STOKE_CONFIFORMS;
-if (!!formsPath !== !!process.env.STOKE_CONFIFORMS_SHA) throw Error("Set both STOKE_CONFIFORMS and STOKE_CONFIFORMS_SHA");
-if (formsPath && process.env.STOKE_DEMO === "1") throw Error("Keep historical ConfiForms out of public demos");
-const formPages = new Map(formsPath && !scoped && !FORMS_ONLY && !COMMENTS_ONLY
-  ? readApproved(formsPath, process.env.STOKE_CONFIFORMS_SHA).pages.map(page => [String(page.page), page] as const) : []);
+const formsSite = opt("--forms-site") ?? process.env.STOKE_FORMS_SITE;
+if (formsSite && process.env.STOKE_DEMO === "1") throw Error("Keep historical ConfiForms out of public demos");
+const formPages = new Map(formsSite && !scoped && !FORMS_ONLY && !COMMENTS_ONLY
+  ? buildSiteForms(assertSiteName(formsSite)).pages.map(page => [String(page.page), page] as const) : []);
 for (const page of formPages.keys()) if (!exportedById.has(page) || restrictedIds.has(page)) throw Error("Approved form page is absent from this port: " + page);
 
 console.log(`excluded ${restricted.length} read-restricted page${restricted.length === 1 ? "" : "s"} (own or inherited restrictions)${unknown.length ? `; ${unknown.length} pages have no restriction information (dry run only)` : ""}`);

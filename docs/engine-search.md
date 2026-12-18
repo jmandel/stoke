@@ -354,7 +354,7 @@ Composition?_text=quorum&_elements=title,subject,date&_total=none&_count=20&_max
 
 This Stoke control requires exactly one `_text` or `issue-discovery` predicate, `_elements`, `_total=none` and a Task or Composition search. For a preview, match `_maxresults` to `_count`. For a cursor, omit `_maxresults` and follow the opaque next link. The cursor retains the query and the authorized match revision. Each eligible `Bundle.entry.search.extension` uses URL `https://stoke.exe.xyz/fhir/StructureDefinition/search-excerpt` with `valueString`. The server uses only the authorized match revision, before projecting the resource. It skips includes and leaves the subsetted resource unchanged. Discovery omits the full narrative or first note from the requested elements. A title hit, missing note or noncontiguous phrase can yield a match without an excerpt. Clients render the hint as text. The same formatter runs in the browser for older services and ordinary full-body responses. See [capacity measurements](engine-capacity.md#response-size-and-first-loads).
 
-The [passage experiment](../scripts/engine-discovery/passages.md) combines PostgreSQL lexical ranking with pgvector similarity from local MiniLM embeddings. A passage supplies evidence for its page, so several matching paragraphs can yield one page result. This is an offline experiment. Interactive search does not use embeddings.
+The passage experiment combines PostgreSQL lexical ranking with pgvector similarity from local MiniLM embeddings. A passage supplies evidence for its page, so several matching paragraphs can yield one page result. This is an offline experiment. Interactive search does not use embeddings.
 
 ## Priorities and boundaries
 
@@ -369,7 +369,7 @@ Keep remote terminology services and general expansion out of the query path. Ad
 
 Start with PostgreSQL. Inspect actual plans, buffers and rows read. Use typed columns for sorting, indexed edges for joins and positional text for phrases. PostgreSQL can combine index scans with bitmap operations. That differs from maintaining an additional copy of issue membership in each Bun process.
 
-The [local comparison](engine-evidence.md) checked 100 workgroup and specification queries over 161,196 Tasks. In one run, selection p95 was 28.32 ms for SQL including the local round trip and 0.199 ms for a prebuilt in-process index. Construction took 1.33 seconds and process memory grew by 89 MiB including transient allocations. Both measurements omit body retrieval and rendering. The [benchmark](../scripts/engine-bitmap-bench.ts) uses one public snapshot. It cannot establish correctness during edits or permission changes.
+The [local comparison](engine-evidence.md) checked 100 workgroup and specification queries over 161,196 Tasks. In one run, selection p95 was 28.32 ms for SQL including the local round trip and 0.199 ms for a prebuilt in-process index. Construction took 1.33 seconds and process memory grew by 89 MiB including transient allocations. Both measurements omit body retrieval and rendering. The benchmark uses one public snapshot. It cannot establish correctness during edits or permission changes.
 
 Keep that design experimental until it beats an optimized SQL plan end to end under varied concurrent reads and writes. Include cold starts, distinct filters, long searches, restricted readers, changes during paging, revocations and per-process memory. Require a reliable fallback when freshness cannot be proven. Any persistent derived index needs atomic updates or a versioned rebuild with verified catch-up.
 

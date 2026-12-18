@@ -2,7 +2,7 @@ import { protect, collect } from "./collection";
 import type { SQL, TransactionSQL } from "bun";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { open, mkdir, link, unlink } from "node:fs/promises";
+import { open, mkdir, link, unlink, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { archiveLines } from "../archive/lines";
 import { SearchError } from "../query";
@@ -54,8 +54,35 @@ export async function prepareBinaries(
   return files ? serializeResource(bundle) : raw;
 }
 
+export type NativeBinaryStream = {
+  size: number;
+  head: Buffer;
+  file: ReturnType<typeof Bun.file>;
+};
+
+export function collectBinaryPointers(raw: string): string[] {
+  if (!raw.includes(digestUrl)) return [];
+  const bundle = parseResource(raw);
+  if (!Array.isArray(bundle.entry)) return [];
+  const hashes = new Set<string>();
+  for (const entry of bundle.entry) {
+    const r = entry?.resource;
+    if (r?.resourceType !== "Binary") continue;
+    const hash = pointer(r);
+    if (hash) hashes.add(hash);
+  }
+  return [...hashes];
+}
+
 export class BinaryFiles {
+  private bound = false;
   constructor(private readonly directory: string) {}
+
+  async bind(db: SQL) {
+    if (this.bound) return;
+    await db.begin((tx) => this.protect(tx));
+    this.bound = true;
+  }
 
   protect(tx: TransactionSQL) {
     return protect(tx, this.directory);
@@ -63,6 +90,33 @@ export class BinaryFiles {
 
   collect(db: SQL, graceMs: number) {
     return collect(db, this.directory, graceMs);
+  }
+
+  async has(hash: string): Promise<boolean> {
+    const st = await lstat(join(this.directory, hash)).catch(() => undefined);
+    return !!st?.isFile();
+  }
+
+  async openNative(binary: any): Promise<NativeBinaryStream | undefined> {
+    const hash = pointer(binary);
+    if (!hash) return undefined;
+    const path = join(this.directory, hash);
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const st = await file.stat();
+      if (!st.isFile()) throw Error("Expected Binary file");
+      const head = Buffer.alloc(Math.min(64, st.size));
+      const { bytesRead } = head.length
+        ? await file.read(head, 0, head.length, 0)
+        : { bytesRead: 0 };
+      return {
+        size: st.size,
+        head: head.subarray(0, bytesRead),
+        file: Bun.file(path),
+      };
+    } finally {
+      await file.close();
+    }
   }
 
   private async read(hash: string) {
@@ -82,6 +136,15 @@ export class BinaryFiles {
 
   private async put(bytes: Buffer) {
     const hash = digest(bytes);
+    const target = join(this.directory, hash);
+    // Fast-path: content-addressed blob already exists on disk with matching
+    // byte length — skip temp file creation, write, fsync, link, and dir sync.
+    const existing = await lstat(target).catch(() => undefined);
+    if (existing) {
+      if (!existing.isFile() || existing.size !== bytes.length)
+        throw Error("Binary checksum mismatch");
+      return hash;
+    }
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     const temporary = join(this.directory, ".stage-" + randomUUID());
     const file = await open(temporary, "wx", 0o600);
@@ -95,10 +158,12 @@ export class BinaryFiles {
       }
       // link is atomic and refuses replacement even under concurrent uploads.
       try {
-        await link(temporary, join(this.directory, hash));
+        await link(temporary, target);
       } catch (e: any) {
         if (e.code !== "EEXIST") throw e;
-        await this.read(hash);
+        const raced = await lstat(target).catch(() => undefined);
+        if (!raced?.isFile() || raced.size !== bytes.length)
+          throw Error("Binary checksum mismatch");
       }
     } finally {
       await unlink(temporary);
@@ -123,18 +188,40 @@ export class BinaryFiles {
     }
     if (binary.data === undefined) return binary;
     const bytes = decodeBytes(binary.data);
+    return this.stageBytes(binary, bytes);
+  }
+
+  // Stage raw bytes directly without base64 encoding (used by trusted bulk
+  // loaders such as scripts/import-whova.ts for large slide decks and photos).
+  async stageBytes(binary: any, raw: Buffer | Uint8Array) {
+    if (binary?.resourceType !== "Binary")
+      throw new SearchError("Expected Binary");
+    checkUpload(binary);
+    const { data: _ignored, ...meta } = binary;
+    try {
+      validateResource({ ...meta, data: "AA==" });
+    } catch {
+      throw new SearchError("Invalid Binary");
+    }
+    const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
     const hash = await this.put(bytes);
-    const { data, ...r } = binary;
     return {
-      ...r,
+      ...meta,
       _data: {
-        ...r._data,
+        ...meta._data,
         extension: [
-          ...(r._data?.extension ?? []),
+          ...(meta._data?.extension ?? []),
           { url: digestUrl, valueString: hash },
         ],
       },
     };
+  }
+
+  // Read verified raw bytes for a pointer-backed Binary without base64 encoding.
+  async readBytes(binary: any): Promise<Buffer | undefined> {
+    const hash = pointer(binary);
+    if (!hash) return undefined;
+    return this.read(hash);
   }
 
   async hydrate(binary: any) {

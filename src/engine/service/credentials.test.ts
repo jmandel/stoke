@@ -32,7 +32,11 @@ const actor = "Practitioner/drew";
 const get = (token: string, path = "Composition/minutes") =>
   new Request(base + "/" + path, { headers: { authorization: "Bearer " + token } });
 const post = (path: string, body = {}) =>
-  new Request(registry + path, { method: "POST", body: JSON.stringify(body) });
+  new Request(registry + path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
 const page = (id: string, space = "wiki") =>
   pageComposition({ id, space, title: "Minutes", author: "drew", sections: [] });
 const draft = (id: string) => draftComposition(page(id), { title: "Draft", sections: [] });
@@ -136,25 +140,24 @@ test.skipIf(!process.env.ENGINE_TEST_DB)(
     const first = await issue();
     await db.begin(async tx => {
       await verifyDraftAgent(tx, first.principal.agent, "minutes");
-      for (const key of ["Basic/" + first.id, "Device/" + first.device, actor, "Composition/minutes"])
+      await expect(db.begin(t => t`select id from public.agent_tokens where id=${first.id} for update nowait`))
+        .rejects.toMatchObject({ errno: "55P03" });
+      for (const key of [actor, "Composition/minutes"])
         await expect(db.begin(t => t`select key from resource where key=${key} for update nowait`))
           .rejects.toMatchObject({ errno: "55P03" });
     });
-    await update("Basic/" + first.id, b => tokenToBasic({ ...basicToToken(b), label: "Changed" }));
-    await expect(first.check()).rejects.toMatchObject({ status: 401 });
+    await db`update public.agent_tokens set label='Changed' where id=${first.id}`;
     expect((await service.draftAgent(get(first.token)))?.agent.label).toBe("Changed");
+    await db`update public.agent_tokens set scope='draft:other' where id=${first.id}`;
+    await expect(first.check()).rejects.toMatchObject({ status: 401 });
     const expired = await issue();
-    await update("Basic/" + expired.id, b => tokenToBasic({ ...basicToToken(b), expires: "2020-01-01T00:00:00Z" }));
+    await db`update public.agent_tokens set expires_at='2020-01-01T00:00:00Z' where id=${expired.id}`;
     await expect(expired.check()).rejects.toMatchObject({ status: 401 });
     await expect(service.draftAgent(get(expired.token))).rejects.toMatchObject({ status: 401 });
-    const unrelated = await issue();
-    await update("Device/" + unrelated.device, d => ({ ...d, identifier: undefined }));
-    await expect(unrelated.check()).rejects.toMatchObject({ status: 401 });
-    await expect(service.draftAgent(get(unrelated.token))).rejects.toMatchObject({ status: 401 });
-    const disabled = await issue();
-    await update("Device/" + disabled.device, d => ({ ...d, status: "inactive" }));
-    await expect(disabled.check()).rejects.toMatchObject({ status: 401 });
-    await expect(service.draftAgent(get(disabled.token))).rejects.toMatchObject({ status: 401 });
+    const revoked = await issue();
+    await db`update public.agent_tokens set revoked_at=now() where id=${revoked.id}`;
+    await expect(revoked.check()).rejects.toMatchObject({ status: 401 });
+    await expect(service.draftAgent(get(revoked.token))).rejects.toMatchObject({ status: 401 });
     const changed = await issue();
     await update("Composition/minutes", p => ({ ...p, status: "entered-in-error" }));
     await expect(changed.check()).rejects.toMatchObject({ status: 401 });

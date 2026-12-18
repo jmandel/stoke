@@ -12,9 +12,9 @@
 //    that form and its responses, account anything.
 //  - Limits: MAX_BYTES per message, a token bucket per principal (BURST, then one per REFILL_MS),
 //    at most MAX_PER_WHO buffered sessions-on-subjects per person and MAX_ENTRIES in all.
-//  - Replay buffer: per subject, the latest unexpired message per (who, session). `left` removes
-//    it; entries expire `ttl` seconds after they arrived. Replayed messages carry the ttl that
-//    remains. Lost on restart, harmlessly (clients re-send every 20 s).
+//  - Replay buffer: indexed by subject, space, and who so heartbeat writes and filtered replays
+//    never copy the full buffer. `left` removes an entry; entries expire `ttl` seconds after
+//    arrival. Replayed messages carry the ttl that remains.
 import { randomUUID } from "node:crypto";
 import { parseScope } from "../../agent/model";
 import { attrsAccept, type Filters } from "../topics";
@@ -27,6 +27,7 @@ export const BURST = 30;
 export const REFILL_MS = 2_000;
 export const MAX_PER_WHO = 50;
 export const MAX_ENTRIES = 20_000;
+export const MAX_BUCKETS = 10_000;
 const MAX_SECTION = 200, MAX_SOURCE = 100;
 
 export interface PresencePrincipal { practitioner?: string; method?: string; tokenId?: string; scope?: string; agent?: { device: string; label: string } }
@@ -43,6 +44,9 @@ export function presenceService(d: Deps) {
   const now = d.now ?? Date.now;
   /** subject -> (who|session) -> entry */
   const buffer = new Map<string, Map<string, Entry>>();
+  /** Secondary indexes: who -> entries, space -> entries */
+  const byWho = new Map<string, Set<Entry>>();
+  const bySpace = new Map<string, Set<Entry>>();
   let size = 0;
   const buckets = new Map<string, { tokens: number; at: number }>();
 
@@ -51,44 +55,141 @@ export function presenceService(d: Deps) {
     const b = buckets.get(key) ?? { tokens: BURST, at: t };
     b.tokens = Math.min(BURST, b.tokens + (t - b.at) / REFILL_MS);
     b.at = t;
+    buckets.delete(key);
     buckets.set(key, b);
-    if (buckets.size > 10_000) for (const [k, v] of buckets) if (v.tokens >= BURST) buckets.delete(k);
+    if (buckets.size > MAX_BUCKETS) {
+      const staleMs = BURST * REFILL_MS;
+      for (const [k, v] of buckets) {
+        if (k === key) continue;
+        if (t - v.at >= staleMs || buckets.size > MAX_BUCKETS) buckets.delete(k);
+        if (buckets.size <= MAX_BUCKETS) break;
+      }
+    }
     if (b.tokens < 1) return false;
     b.tokens -= 1;
     return true;
   }
 
-  // ---------- the buffer ----------
+  // ---------- the indexed buffer ----------
+  function unindex(e: Entry) {
+    const ws = byWho.get(e.who);
+    if (ws) {
+      ws.delete(e);
+      if (!ws.size) byWho.delete(e.who);
+    }
+    if (e.space) {
+      const ss = bySpace.get(e.space);
+      if (ss) {
+        ss.delete(e);
+        if (!ss.size) bySpace.delete(e.space);
+      }
+    }
+  }
   function drop(subject: string, key: string) {
     const m = buffer.get(subject);
-    if (m?.delete(key)) size--;
-    if (m && !m.size) buffer.delete(subject);
+    const old = m?.get(key);
+    if (!old) return;
+    m!.delete(key);
+    size--;
+    unindex(old);
+    if (!m!.size) buffer.delete(subject);
   }
   function sweep() {
     const t = now();
-    for (const [subject, m] of buffer) for (const [k, e] of m) if (e.expires <= t) drop(subject, k);
+    for (const [subject, m] of buffer) {
+      for (const [k, e] of m) if (e.expires <= t) drop(subject, k);
+    }
   }
   function put(e: Entry) {
     const key = `${e.who}|${e.session}`;
     let m = buffer.get(e.subject);
     if (!m) buffer.set(e.subject, (m = new Map()));
-    if (!m.has(key)) size++;
+    const prev = m.get(key);
+    if (prev) {
+      unindex(prev);
+    } else {
+      size++;
+    }
     m.set(key, e);
-    // Caps: per person, then overall (the oldest go first).
-    const mine = all().filter((x) => x.who === e.who);
-    if (mine.length > MAX_PER_WHO) mine.sort((a, b) => a.arrived - b.arrived).slice(0, mine.length - MAX_PER_WHO).forEach((x) => drop(x.subject, `${x.who}|${x.session}`));
-    if (size > MAX_ENTRIES) { sweep(); if (size > MAX_ENTRIES) all().sort((a, b) => a.arrived - b.arrived).slice(0, size - MAX_ENTRIES).forEach((x) => drop(x.subject, `${x.who}|${x.session}`)); }
+    let ws = byWho.get(e.who);
+    if (!ws) byWho.set(e.who, (ws = new Set()));
+    ws.add(e);
+    if (e.space) {
+      let ss = bySpace.get(e.space);
+      if (!ss) bySpace.set(e.space, (ss = new Set()));
+      ss.add(e);
+    }
+    // Per-person cap in O(entries_for_who) instead of O(MAX_ENTRIES).
+    if (ws.size > MAX_PER_WHO) {
+      const mine = [...ws].sort((a, b) => a.arrived - b.arrived);
+      for (let i = 0; i < mine.length - MAX_PER_WHO; i++) {
+        const x = mine[i];
+        drop(x.subject, `${x.who}|${x.session}`);
+      }
+    }
+    if (size > MAX_ENTRIES) {
+      sweep();
+      if (size > MAX_ENTRIES) {
+        all()
+          .sort((a, b) => a.arrived - b.arrived)
+          .slice(0, size - MAX_ENTRIES)
+          .forEach((x) => drop(x.subject, `${x.who}|${x.session}`));
+      }
+    }
   }
-  const all = () => [...buffer.values()].flatMap((m) => [...m.values()]);
+  const all = () => {
+    const out: Entry[] = [];
+    for (const m of buffer.values()) for (const e of m.values()) out.push(e);
+    return out;
+  };
+
+  /** Candidate entries for a presence filter, using subject/space indexes when available. */
+  function candidates(filters: Filters): Iterable<Entry> {
+    if (filters.subject?.length) {
+      const out: Entry[] = [];
+      const seen = new Set<string>();
+      for (const raw of filters.subject) {
+        const sub = raw.replace(/^Group\//, "");
+        for (const key of raw === sub ? [raw] : [raw, sub]) {
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const m = buffer.get(key);
+          if (m) for (const e of m.values()) out.push(e);
+        }
+      }
+      return out;
+    }
+    if (filters.space?.length) {
+      const out: Entry[] = [];
+      const seen = new Set<string>();
+      for (const raw of filters.space) {
+        const sp = raw.replace(/^Group\//, "");
+        if (seen.has(sp)) continue;
+        seen.add(sp);
+        const ss = bySpace.get(sp);
+        if (ss) for (const e of ss) out.push(e);
+      }
+      return out;
+    }
+    return all();
+  }
 
   /** The buffered messages a Subscription with these filters should see now (ttl = what remains). */
   function replay(filters: Filters): { attrs: MessageEvent["attrs"]; actor: Actor; data: any }[] {
-    sweep();
     const t = now();
-    return all().filter((e) => attrsAccept(filters, { subject: e.subject, space: e.space })).map((e) => ({
-      attrs: { subject: e.subject, space: e.space }, actor: e.actor,
-      data: withTtl(e.bundle, Math.max(1, Math.ceil((e.expires - t) / 1000))),
-    }));
+    const out: { attrs: MessageEvent["attrs"]; actor: Actor; data: any }[] = [];
+    const expired: Entry[] = [];
+    for (const e of candidates(filters)) {
+      if (e.expires <= t) { expired.push(e); continue; }
+      if (!attrsAccept(filters, { subject: e.subject, space: e.space })) continue;
+      out.push({
+        attrs: { subject: e.subject, space: e.space },
+        actor: e.actor,
+        data: withTtl(e.bundle, Math.max(1, Math.ceil((e.expires - t) / 1000))),
+      });
+    }
+    for (const e of expired) drop(e.subject, `${e.who}|${e.session}`);
+    return out;
   }
   const withTtl = (b: any, ttl: number) => {
     const c = structuredClone(b);
@@ -144,8 +245,8 @@ export function presenceService(d: Deps) {
     if (!s) return `The agent token's scope is not readable`;
     if (s.kind === "account") return;
     const type = subject.split("/")[0];
-    if (s.kind === "draft" && subject === "Composition/"+s.id) return;
-    if (s.kind === "issues" && s.ids.some(id => subject === "Task/"+id)) return;
+    if (s.kind === "draft" && subject === "Composition/" + s.id) return;
+    if (s.kind === "issues" && s.ids.some((id) => subject === "Task/" + id)) return;
     if (s.kind === "issue" && subject === `Task/${s.id}`) return;
     if (s.kind === "space") {
       if (subject === `Group/${s.id}`) return;
@@ -236,6 +337,15 @@ export function presenceService(d: Deps) {
   const timer = setInterval(sweep, 15_000);
   (timer as any).unref?.();
 
-  return { process, replay, sweep, parse, size: () => (sweep(), size), entries: () => (sweep(), all()), stop: () => clearInterval(timer) };
+  return {
+    process,
+    replay,
+    sweep,
+    parse,
+    size: () => (sweep(), size),
+    bucketCount: () => buckets.size,
+    entries: () => (sweep(), all()),
+    stop: () => clearInterval(timer),
+  };
 }
 export type Presence = ReturnType<typeof presenceService>;

@@ -125,4 +125,4 @@ Publishing first saves the draft. The caller invokes `POST /fhir/Composition/{id
 
 ## 7. Verification
 
-Use [live unit tests](../src/live/server) for replay and routing. The [proxy suite](../scripts/test-proxy.ts) exercises real requests and [browser checks](../scripts/check-coedit.cjs) exercise concurrent editing. Run write tests against a disposable workspace. In particular, distinguish seeing text in a peer's editor, recovering it from the saved draft and seeing it in the published reader.
+Use [live unit tests](../src/live/server) for replay and routing. The proxy suite exercises real requests and browser checks exercise concurrent editing. Run write tests against a disposable workspace. In particular, distinguish seeing text in a peer's editor, recovering it from the saved draft and seeing it in the published reader.

@@ -1,28 +1,34 @@
 import { SQL } from "bun";
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readDirectorySnapshot } from "../src/demoDirectory";
 import { generation } from "../src/engine/metadata";
 import { initialize, seed } from "../src/engine/store";
 import { inventory } from "../src/port/communityOrganizations";
 import { inspectProfiles, communityPolicy, sitePolicy } from "./community-build";
+import { canonical } from "./community-compare";
 import { digest } from "./community-resources";
 import { projectRoles, writeRoles } from "./community-roles";
-import { exportDirectory } from "./directory-demo";
+import { projectDirectory } from "./directory-demo";
 import { previewSite } from "./engine-preview-site";
 import { buildProfiles } from "./leader-profiles";
 
 const dirs: string[] = [];
-afterEach(() => { for (const path of dirs.splice(0)) rmSync(path, { recursive: true }); });
+afterEach(() => {
+  for (const path of dirs.splice(0)) rmSync(path, { recursive: true });
+});
+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const known = { resourceType: "Practitioner", id: "known", active: false, name: [{ text: "Reviewed account" }] };
+
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "preview-overlay-"));
   dirs.push(root);
-  const inputs = join(root, "inputs"), run = join(root, "runs/combined"), sites = join(root, "sites");
+  const inputs = join(root, "inputs"),
+    run = join(root, "runs/combined"),
+    sites = join(root, "sites");
   const review = join(run, "review");
   for (const folder of [join(inputs, "board"), join(inputs, "units"), review, sites])
     mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -55,10 +61,13 @@ function fixture() {
     { key: personKey, names: ["Display Name"], target: "known", targetName: accountName },
   ]);
   save(join(review, "reserved.json"), []);
-  const files: Record<string,unknown> = {
+  const files: Record<string, unknown> = {
     "units/review.json": { version: inventory([unit], []).version, reviewer: "test", reason: "fixture", units: [] },
-    "board/chairs.json": { chairs: [] }, "board/observations.json": { sources: [] }, "board/leaders.fhir.json": { entry: [] },
-    "people.json": people, "profile-navigation.json": [],
+    "board/chairs.json": { chairs: [] },
+    "board/observations.json": { sources: [] },
+    "board/leaders.fhir.json": { entry: [] },
+    "people.json": people,
+    "profile-navigation.json": [],
     "leaders.json": {
       "private-id": { id: known.id, name: "Display Name", accountName, links: ["https://blog.hl7.org/example"] },
       unbound: { id: "leader-test", name: "Only Directory" },
@@ -70,101 +79,130 @@ function fixture() {
   for (const [file, value] of Object.entries(files)) pins[file] = save(path(file), value);
   const roles = projectRoles(path("community.db"), path("people.json"), review, path("units/review.json"), path("declarations.json"));
   const rehearsal = { roles: writeRoles(run, "roles", roles) };
-  const profiles = buildProfiles(path("community.db"), path("board"), path("leaders.json"), path("people.json"),
-    join(review, "bindings.json"), roles.result.memberships);
+  const profiles = buildProfiles(
+    path("community.db"),
+    path("board"),
+    path("leaders.json"),
+    path("people.json"),
+    join(review, "bindings.json"),
+    roles.result.memberships,
+  );
   let displayHash = "";
-  const outputs = ["stoke", "woodear"].map(site => {
-    const policy = sitePolicy(site), dir = join(sites, site);
-    const { display, ...details } = exportDirectory(path("community.db"), dir, policy.audience,
-      { accounts: [known.id], people: profiles }, policy.directoryContacts);
-    const base = site === "stoke" ? dir : join(dir, "directory");
-    displayHash = save(join(root, "display.json"), display);
-    const hashes = Object.fromEntries(profiles.index.map(p => [p.id, digest(join(dir, "profiles", p.id + ".json"))]));
-    return { site, ...policy, ...details, hashes, directory: digest(join(base, "directory.bin")),
-      key: digest(join(base, "key")), index: digest(join(dir, "profiles/_index.json")) };
+  const outputs = ["stoke", "woodear"].map((site) => {
+    const policy = sitePolicy(site);
+    const projected = projectDirectory(
+      path("community.db"),
+      policy.audience,
+      { accounts: [known.id], people: profiles },
+      policy.directoryContacts,
+    );
+    displayHash = save(join(root, "display.json"), projected.display);
+    const hashes = Object.fromEntries(
+      projected.profiles.map((p) => [p.id, createHash("sha256").update(canonical(projected.bundles.get(p.id))).digest("hex")]),
+    );
+    return {
+      site,
+      ...policy,
+      contactCounts: projected.contactCounts,
+      entries: projected.entries,
+      roles: projected.roles,
+      profiles: projected.profiles.length,
+      hashes,
+      directory: hash(projected.directory),
+      index: hash(projected.profiles),
+    };
   });
-  const shared = { inputs: pins, policy: save(join(root,"policy.json"), communityPolicy()), displayHash,
-    bindings, counts: inspectProfiles(profiles) };
+  const shared = {
+    inputs: pins,
+    policy: save(join(root, "policy.json"), communityPolicy()),
+    displayHash,
+    bindings,
+    counts: inspectProfiles(profiles),
+  };
   const pin = save(join(run, "manifest.json"), { ...shared, rehearsal });
   const policy = save(join(sites, "manifest.json"), { ...shared, outputs });
   const stage = save(join(root, "preview.json"), { pin, policy, generation });
   return { source: { run, pin, sites, policy }, root, stage };
 }
 
-test("separate site installs reproduce original and redacted contacts, sourced roles and profile links", async () => {
+test("separate site projections reproduce original and redacted contacts, sourced roles and profile links in memory", async () => {
   const { source, root } = fixture();
   for (const site of ["stoke", "woodear"]) {
-    const out = join(root, site), install = join(out, site);
-    const result = await previewSite(source, site, out);
+    const result = await previewSite(source, site);
     expect(result).toMatchObject({ databaseVerified: false, linked: 1, displayOnly: 1, links: 1, roster: 2 });
-    const index = JSON.parse(readFileSync(join(install, "profiles/_index.json"), "utf8"));
     const pub = site === "stoke";
-    const visible = await readDirectorySnapshot(pub ? install : join(install, "directory"), index);
+    const visible = result.data.directory;
     expect(visible.entries[0].email).toBe(pub ? "REDACTED" : "example@example.org");
     expect(visible.entries[0].phone).toBe(pub ? "REDACTED" : "555-1234");
-    const profile = readFileSync(join(install, "profiles/known.json"), "utf8");
+    const profile = JSON.stringify(result.data.bundles.get("known"));
     expect(profile.includes("self-reported")).toBe(!pub);
     expect(profile.includes("example@example.org")).toBe(!pub);
     expect(profile).toContain("https://blog.hl7.org/example");
     expect(profile).toContain("leadership.cfm");
-    expect(existsSync(join(install, "manifest.json"))).toBe(false);
   }
   expect(existsSync(join(source.sites, "install"))).toBe(false);
+  expect(existsSync(join(root, "stoke"))).toBe(false);
 });
 
-test("a substituted private profile is refused before writing the public package", async () => {
-  const { source, root } = fixture();
-  const file = "profiles/known.json";
-  writeFileSync(join(source.sites, "stoke", file), readFileSync(join(source.sites, "woodear", file)));
-  const out = join(root, "out");
-  await expect(previewSite(source, "stoke", out)).rejects.toThrow("Altered site artifact");
-  expect(existsSync(out)).toBe(false);
+test("a mismatched profile digest in the site manifest is refused", async () => {
+  const { source } = fixture();
+  const manifestPath = join(source.sites, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  manifest.outputs.find((o: any) => o.site === "stoke").hashes.known = "0".repeat(64);
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const updatedPolicy = digest(manifestPath);
+  await expect(previewSite({ ...source, policy: updatedPolicy }, "stoke")).rejects.toThrow("Altered site artifact");
 });
 
-test.skipIf(!process.env.ENGINE_TEST_DB)("read-only candidate verification accepts inactive targets, refuses drift and invented accounts", async () => {
-  const { source, root, stage } = fixture();
-  const url = new URL(process.env.ENGINE_TEST_DB!);
-  const admin = new SQL(url.href);
-  const name = "journey_" + randomUUID().replaceAll("-", "");
-  try {
-    await admin`create database ${admin(name)}`;
-  } finally {
-    await admin.close();
-  }
-  url.pathname = "/" + name;
-  const db = new SQL(url.href);
-  const verify = (label: string, pin = stage) => previewSite(source, "stoke", join(root, label),
-    { url: url.href, stage: root, digest: pin });
-  try {
-    await initialize(db);
-    await expect(verify("missing")).rejects.toThrow("Missing profile target");
-    await seed(db, [{ resource: known, scope: "public" }]);
-    await expect(verify("wrong-pin", "0".repeat(64))).rejects.toThrow("Changed source or release");
-    expect((await verify("ok")).databaseVerified).toBe(true);
-    // A different roster can share the stage. A different author cannot.
-    const run = join(root, "old");
-    mkdirSync(join(run, "review"), { recursive: true });
-    const prior = { run, sites: run };
-    const old = JSON.parse(readFileSync(join(source.run, "manifest.json"), "utf8"));
-    const oldFile = join(run, "manifest.json"), bindings = join(run, "review/bindings.json");
-    const checkPrior = (label: string, system: string) => {
-      writeFileSync(bindings, JSON.stringify([{ key: JSON.stringify([system, "id"]), target: "known" }]));
-      writeFileSync(oldFile, JSON.stringify({ ...old, bindings: digest(bindings) }));
-      writeFileSync(join(root, "preview.json"), JSON.stringify({ generation, pin: digest(oldFile), policy: digest(oldFile) }));
-      return previewSite(source, "stoke", join(root, label),
-        { url: url.href, stage: root, digest: digest(join(root, "preview.json")), prior });
-    };
-    const original = readFileSync(join(root, "preview.json"));
-    expect((await checkPrior("roster", "hl7.org/leadership")).databaseVerified).toBe(true);
-    await expect(checkPrior("different-author", "jira.hl7.org")).rejects.toThrow("different placement");
-    old.inputs["people.json"] = "changed";
-    await expect(checkPrior("different-account", "hl7.org/leadership")).rejects.toThrow("different placement");
-    writeFileSync(join(root, "preview.json"), original);
-    expect(await db`select key from resource`).toHaveLength(1);
-    await seed(db, [{ resource: { ...known, id: "leader-test" }, scope: "public" }]);
-    await expect(verify("unexpected")).rejects.toThrow("Unexpected, stale or unavailable profile target");
-    expect(existsSync(join(root, "unexpected"))).toBe(false);
-  } finally {
-    await db.close();
-  }
-}, 30000);
+test.skipIf(!process.env.ENGINE_TEST_DB)(
+  "read-only candidate verification accepts inactive targets, refuses drift and invented accounts",
+  async () => {
+    const { source, root, stage } = fixture();
+    const url = new URL(process.env.ENGINE_TEST_DB!);
+    const admin = new SQL(url.href);
+    const name = "journey_" + randomUUID().replaceAll("-", "");
+    try {
+      await admin`create database ${admin(name)}`;
+    } finally {
+      await admin.close();
+    }
+    url.pathname = "/" + name;
+    const db = new SQL(url.href);
+    const verify = (pin = stage) => previewSite(source, "stoke", { url: url.href, stage: root, digest: pin });
+    try {
+      await initialize(db);
+      await expect(verify()).rejects.toThrow("Missing profile target");
+      await seed(db, [{ resource: known, scope: "public" }]);
+      await expect(verify("0".repeat(64))).rejects.toThrow("Changed source or release");
+      expect((await verify()).databaseVerified).toBe(true);
+      // A different roster can share the stage. A different author cannot.
+      const run = join(root, "old");
+      mkdirSync(join(run, "review"), { recursive: true });
+      const prior = { run, sites: run };
+      const old = JSON.parse(readFileSync(join(source.run, "manifest.json"), "utf8"));
+      const oldFile = join(run, "manifest.json"),
+        bindings = join(run, "review/bindings.json");
+      const checkPrior = (system: string) => {
+        writeFileSync(bindings, JSON.stringify([{ key: JSON.stringify([system, "id"]), target: "known" }]));
+        writeFileSync(oldFile, JSON.stringify({ ...old, bindings: digest(bindings) }));
+        writeFileSync(
+          join(root, "preview.json"),
+          JSON.stringify({ generation, pin: digest(oldFile), policy: digest(oldFile) }),
+        );
+        return previewSite(source, "stoke", { url: url.href, stage: root, digest: digest(join(root, "preview.json")), prior });
+      };
+      const original = readFileSync(join(root, "preview.json"));
+      expect((await checkPrior("hl7.org/leadership")).databaseVerified).toBe(true);
+      await expect(checkPrior("jira.hl7.org")).rejects.toThrow("different placement");
+      old.inputs["people.json"] = "changed";
+      await expect(checkPrior("hl7.org/leadership")).rejects.toThrow("different placement");
+      writeFileSync(join(root, "preview.json"), original);
+      expect(await db`select key from resource`).toHaveLength(1);
+      await seed(db, [{ resource: { ...known, id: "leader-test" }, scope: "public" }]);
+      await expect(verify()).rejects.toThrow("Unexpected, stale or unavailable profile target");
+    } finally {
+      await db.close();
+    }
+  },
+  30000,
+);

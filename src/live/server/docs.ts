@@ -1,62 +1,117 @@
 // Co-editing on the proxy (docs/realtime-design.md, section 5; docs/security-model.md, "Co-editing"):
-// POST /fhir/$process-message with a doc message Bundle (src/live/doc.ts).
+// Native Bun WebSocket endpoint (`/ws/doc/<docId>`) carrying binary Yjs sync + awareness frames
+// with server-side debounced persistence (plus backward-compatible `$process-message` support).
 //
-//  - Never stored: nothing goes to HAPI. Each doc being edited has a session in memory: its Yjs
-//    state (every update since the session was seeded from saved text, merged), its lineage, the
-//    latest checkpoint (base) and its editors (last message, latest awareness). A joiner gets the
-//    saved text plus everything typed since as one Yjs update. The session goes when no editor has
-//    sent anything for SESSION_IDLE_MS; the next editor seeds a new one from the saved draft.
-//  - Who: an account or an agent token that may WRITE the doc's resource: the same rules and token
-//    scope as a PUT of the page's draft (`mayWrite`, from server.ts; allowed answers are cached for
-//    30 s). The proxy stamps who (and via) on every message it fans out, and the name in awareness
-//    states, so cursors cannot be labelled with someone else's name.
-//  - Limits: DOC_MAX_BYTES per message, MAX_STATE per doc, MAX_DOCS sessions, and a token bucket
-//    per account or token sized for typing (DOC_BURST, then one per DOC_REFILL_MS), separate from
-//    presence's.
-//  - Contributors: everyone who sent an update to a doc is listed for its next saves (server.ts
-//    adds them to the draft's author[] and the Provenance), until the page is published from the
-//    draft or the draft is deleted.
+//  - Each doc being edited has a session in memory: its Yjs document (Y.Text "markdown", Y.Map "meta",
+//    and for structured pages Y.Map("fields") with nested Y.Text), its lineage, latest checkpoint
+//    (base + hash), connected WebSockets, and editors (awareness).
+//  - Server-side debounced persistence (`d.persist`): replaces browser tab leader election and
+//    64 KB keepalive PUTs. Changes debounce (`saveIdleMs` / `saveMaxMs`) and flush immediately when
+//    the last editor disconnects, broadcasting `{ type: "checkpoint", base, hash }` to all peers.
+//  - Rate limiting & memory hygiene: fixed token-bucket eviction (`now - v.at >= BURST * REFILL_MS`,
+//    capped at MAX_BUCKETS) and bounded/swept `contributors` map.
 import { createHash, randomUUID } from "node:crypto";
+import type { Server, ServerWebSocket } from "bun";
 import * as Y from "yjs";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
-import { BASE_RE, CS_DOC, DOC_BURST, DOC_CODES, DOC_REFILL_MS, DOC_DISPLAY, DOC_MAX_BYTES, DOC_PARAMS, DOC_RE, LINEAGE_RE, fromBase64, toBase64, type DocCode } from "../doc";
+import {
+  BASE_RE, CS_DOC, DOC_BURST, DOC_CODES, DOC_REFILL_MS, DOC_DISPLAY, DOC_MAX_BYTES, DOC_PARAMS, DOC_RE, LINEAGE_RE,
+  WS_SYNC_STEP1, WS_SYNC_STEP2, WS_SYNC_UPDATE,
+  decodeWsFrame, encodeWsAwareness, encodeWsMeta, encodeWsSync, fromBase64, toBase64,
+  type DocCode,
+} from "../doc";
 import { SESSION_RE } from "../presence";
+import { docHash, readStructuredDoc, seedStructuredDoc, type StructuredData } from "../../wiki/structured";
 import type { Actor, MessageEvent } from "./bus";
 import type { factsBuilder } from "./facts";
 
 export const MAX_STATE = 2_000_000;
 export const MAX_DOCS = 300;
-/**
- * All docs' state together. A Y.Doc in memory takes ~20x its encoded size when its updates are
- * many unmergeable 1-character items (each from its own client id), so 300 docs at the 2 MB cap
- * could take ~13 GB; this keeps the worst case under ~1 GB. Real pages are tens of kB.
- */
 export const MAX_TOTAL_STATE = 40_000_000;
+export const MAX_BUCKETS = 10_000;
+export const MAX_CONTRIBUTOR_DOCS = 2_000;
+export const CONTRIBUTOR_TTL_MS = 24 * 60 * 60_000;
 export const EDITOR_TTL_MS = 45_000;
 export const SESSION_IDLE_MS = 90_000;
-/** Replay cursors only of editors heard from this recently (a tab renews every RENEW_MS, src/wiki/coedit.ts). */
+export const DEFAULT_SAVE_IDLE_MS = 2_000;
+export const DEFAULT_SAVE_MAX_MS = 10_000;
 const REPLAY_AWARENESS_MS = 12_000;
 const MAX_AWARENESS = 4_000, MAX_SOURCE = 100, ALLOW_MS = 30_000;
 
 export interface DocPrincipal { practitioner?: string; method?: string; tokenId?: string; scope?: string; agent?: { device: string; label: string } }
 export class DocError extends Error { constructor(public status: number, message: string, public code = "invalid") { super(message); } }
 
-interface Editor { who: string; expires: number; seen: number; awareness?: Uint8Array }
-interface Session { doc: string; lineage: string; ydoc: Y.Doc; approx: number; base?: string; hash?: string; editors: Map<string, Editor>; active: number }
+export interface DocWsData {
+  kind: "doc";
+  doc: string;
+  session: string;
+  principal: DocPrincipal;
+  whoName: string;
+}
+
+export type DocSeed = (doc: string) => Promise<{
+  title: string;
+  markdown: string;
+  structured?: StructuredData | null;
+  before?: string;
+  after?: string;
+  base: string;
+} | undefined>;
+
+export type DocPersist = (doc: string, snap: {
+  title: string;
+  markdown: string;
+  structured: StructuredData | null;
+  before?: string;
+  after?: string;
+  base?: string;
+  lineage: string;
+  contributors: string[];
+  actor: DocPrincipal;
+}) => Promise<{ base: string; hash: string } | undefined>;
+
+interface Editor { who: string; expires: number; seen: number; awareness?: Uint8Array; clientId?: number; clock?: number }
+interface Session {
+  doc: string;
+  lineage: string;
+  ydoc: Y.Doc;
+  approx: number;
+  base?: string;
+  hash?: string;
+  editors: Map<string, Editor>;
+  sockets: Set<ServerWebSocket<DocWsData>>;
+  active: number;
+  dirty: boolean;
+  dirtySince: number;
+  lastActor?: DocPrincipal;
+  saveTimer?: ReturnType<typeof setTimeout>;
+  saving?: Promise<void>;
+}
 
 interface Deps {
   publish: (m: { topic: string; event: string; attrs: MessageEvent["attrs"]; data: any; actor?: Actor; replay?: boolean }) => unknown;
   facts: ReturnType<typeof factsBuilder>;
   /** Why this principal may not write the doc's resource (undefined: it may). */
   mayWrite: (p: DocPrincipal, doc: string, structuredPages: boolean) => Promise<string | undefined>;
+  /** Optional server-side seeder for native WebSocket rooms. */
+  seed?: DocSeed;
+  /** Optional server-side debounced persistence for native WebSocket rooms. */
+  persist?: DocPersist;
+  saveIdleMs?: number;
+  saveMaxMs?: number;
   now?: () => number;
 }
 
+const randomLineage = () => `l${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+
 export function docService(d: Deps) {
   const now = d.now ?? Date.now;
+  const saveIdleMs = d.saveIdleMs ?? DEFAULT_SAVE_IDLE_MS;
+  const saveMaxMs = d.saveMaxMs ?? DEFAULT_SAVE_MAX_MS;
   const sessions = new Map<string, Session>();
-  const contributors = new Map<string, Set<string>>();
+  const seeding = new Map<string, Promise<Session>>();
+  const contributors = new Map<string, { set: Set<string>; at: number }>();
   const allowed = new Map<string, number>();
   const buckets = new Map<string, { tokens: number; at: number }>();
 
@@ -65,23 +120,63 @@ export function docService(d: Deps) {
     const b = buckets.get(key) ?? { tokens: DOC_BURST, at: t };
     b.tokens = Math.min(DOC_BURST, b.tokens + (t - b.at) / DOC_REFILL_MS);
     b.at = t;
+    buckets.delete(key);
     buckets.set(key, b);
-    if (buckets.size > 10_000) for (const [k, v] of buckets) if (v.tokens >= DOC_BURST) buckets.delete(k);
+    if (buckets.size > MAX_BUCKETS) {
+      const staleMs = DOC_BURST * DOC_REFILL_MS;
+      for (const [k, v] of buckets) {
+        if (k === key) continue;
+        if (t - v.at >= staleMs || buckets.size > MAX_BUCKETS) buckets.delete(k);
+        if (buckets.size <= MAX_BUCKETS) break;
+      }
+    }
     if (b.tokens < 1) return false;
     b.tokens -= 1;
     return true;
+  }
+
+  function destroySession(doc: string, s: Session) {
+    if (s.saveTimer) { clearTimeout(s.saveTimer); s.saveTimer = undefined; }
+    s.ydoc.destroy();
+    sessions.delete(doc);
   }
 
   function sweep() {
     const t = now();
     for (const [doc, s] of sessions) {
       for (const [k, e] of s.editors) if (e.expires <= t) s.editors.delete(k);
-      if (!s.editors.size && t - s.active >= SESSION_IDLE_MS) { s.ydoc.destroy(); sessions.delete(doc); }
+      if (!s.editors.size && !s.sockets.size && !s.saving && t - s.active >= SESSION_IDLE_MS) {
+        destroySession(doc, s);
+      }
     }
     for (const [k, until] of allowed) if (until <= t) allowed.delete(k);
+    for (const [doc, rec] of contributors) {
+      if (!sessions.has(doc) && t - rec.at >= CONTRIBUTOR_TTL_MS) contributors.delete(doc);
+    }
   }
 
-  // ---------- checking a message ----------
+  function contribute(doc: string, who: string) {
+    const t = now();
+    let rec = contributors.get(doc);
+    if (!rec) {
+      if (contributors.size >= MAX_CONTRIBUTOR_DOCS) {
+        for (const [k, v] of contributors) {
+          if (!sessions.has(k) && (t - v.at >= CONTRIBUTOR_TTL_MS || contributors.size >= MAX_CONTRIBUTOR_DOCS)) {
+            contributors.delete(k);
+          }
+          if (contributors.size < MAX_CONTRIBUTOR_DOCS) break;
+        }
+      }
+      rec = { set: new Set<string>(), at: t };
+    } else {
+      contributors.delete(doc);
+    }
+    rec.set.add(who);
+    rec.at = t;
+    contributors.set(doc, rec);
+  }
+
+  // ---------- checking a legacy $process-message bundle ----------
   function parse(b: any) {
     const bad = (m: string): never => { throw new DocError(422, m); };
     if (b?.resourceType !== "Bundle" || b.type !== "message") bad("$process-message takes a FHIR message: a Bundle with type = message");
@@ -128,7 +223,7 @@ export function docService(d: Deps) {
   const belongs = (base: string, doc: string) => base.startsWith(`${doc}/_history/`) || base.startsWith(`${doc.replace(/-draft$/, "")}/_history/`);
 
   /** One awareness update with exactly one client; its state's name is replaced by the sender's. */
-  function stampAwareness(u: Uint8Array, name: string, who: string): { bytes: Uint8Array; left: boolean } {
+  function stampAwareness(u: Uint8Array, name: string, who: string): { bytes: Uint8Array; left: boolean; client: number; clock: number } {
     let client: number, clock: number, state: any;
     try {
       const dec = decoding.createDecoder(u);
@@ -146,7 +241,16 @@ export function docService(d: Deps) {
     const enc = encoding.createEncoder();
     encoding.writeVarUint(enc, 1); encoding.writeVarUint(enc, client); encoding.writeVarUint(enc, clock);
     encoding.writeVarString(enc, JSON.stringify(state));
-    return { bytes: encoding.toUint8Array(enc), left: state === null };
+    return { bytes: encoding.toUint8Array(enc), left: state === null, client, clock };
+  }
+
+  function removeAwarenessBytes(client: number, clock: number): Uint8Array {
+    const enc = encoding.createEncoder();
+    encoding.writeVarUint(enc, 1);
+    encoding.writeVarUint(enc, client);
+    encoding.writeVarUint(enc, clock + 1);
+    encoding.writeVarString(enc, "null");
+    return encoding.toUint8Array(enc);
   }
 
   /** Apply a Yjs update to a session (refused if malformed or the doc would grow too large). */
@@ -156,7 +260,7 @@ export function docService(d: Deps) {
       if (s.approx + u.length > MAX_STATE) throw new DocError(413, `A doc's state is at most ${MAX_STATE} bytes`, "too-costly");
     }
     const total = () => { let n = u.length; for (const x of sessions.values()) n += x.approx; return n; };
-    if (total() > MAX_TOTAL_STATE) s.approx = Y.encodeStateAsUpdate(s.ydoc).length; // approx overcounts typing; measure this one
+    if (total() > MAX_TOTAL_STATE) s.approx = Y.encodeStateAsUpdate(s.ydoc).length;
     if (total() > MAX_TOTAL_STATE) throw new DocError(503, "Too much is being edited on this server right now; try again shortly", "transient");
     try { Y.applyUpdate(s.ydoc, u, "remote"); } catch { throw new DocError(422, "update is not a Yjs update"); }
     s.approx += u.length;
@@ -167,7 +271,14 @@ export function docService(d: Deps) {
     return (person?.name?.[0]?.text || [person?.name?.[0]?.given?.join(" "), person?.name?.[0]?.family].filter(Boolean).join(" ") || who) as string;
   }
 
-  function broadcast(p: DocPrincipal, m: {doc:string; session:string; lineage:string; source:string}, whoName:string, t:number) {
+  function broadcastWs(s: Session, frame: Uint8Array, except?: ServerWebSocket<DocWsData>) {
+    for (const sock of s.sockets) {
+      if (sock === except) continue;
+      try { sock.send(frame); } catch {}
+    }
+  }
+
+  function broadcast(p: DocPrincipal, m: { doc: string; session: string; lineage: string; source: string }, whoName: string, t: number) {
     const who = p.practitioner!;
     const via = p.method === "token" && p.agent ? { reference: `Device/${p.agent.device}`, display: p.agent.label } : undefined;
     const actor: Actor = { practitioner: who, method: (p.method ?? "picked") as Actor["method"], ...(p.agent && p.method === "token" ? { via: { device: p.agent.device, label: p.agent.label } } : {}) };
@@ -196,13 +307,272 @@ export function docService(d: Deps) {
     };
   }
 
-  // The caller authenticates a one-page grant on every request. Keep checking
-  // the text and broadcasting the change in one synchronous turn. There is
-  // no agent-owned document, leader election or synthetic typing timer.
+  // ---------- Server-side debounced persistence ----------
+  async function flushPersist(s: Session): Promise<void> {
+    if (!d.persist || !s.dirty || !s.lastActor) return;
+    if (s.saving) { await s.saving; if (s.dirty) return flushPersist(s); return; }
+    if (s.saveTimer) { clearTimeout(s.saveTimer); s.saveTimer = undefined; }
+    const actor = s.lastActor;
+    const title = String(s.ydoc.getMap("meta").get("title") ?? "");
+    const markdown = s.ydoc.getText("markdown").toString();
+    const structuredRead = readStructuredDoc(s.ydoc);
+    const structured = structuredRead?.data ?? null;
+    const snapHash = docHash(title, markdown, structuredRead);
+    s.dirty = false;
+    s.dirtySince = 0;
+    const run = (async () => {
+      try {
+        const res = await d.persist!(s.doc, {
+          title,
+          markdown,
+          structured,
+          before: structuredRead?.before,
+          after: structuredRead?.after,
+          base: s.base,
+          lineage: s.lineage,
+          contributors: contributorsOf(s.doc),
+          actor,
+        });
+        if (res) {
+          s.base = res.base;
+          s.hash = res.hash || snapHash;
+          broadcastWs(s, encodeWsMeta({ type: "checkpoint", base: res.base, hash: s.hash }));
+        }
+      } catch (e: any) {
+        s.dirty = true;
+        s.dirtySince ||= now();
+        broadcastWs(s, encodeWsMeta({ type: "error", message: String(e?.message ?? "Save failed") }));
+      } finally {
+        s.saving = undefined;
+      }
+    })();
+    s.saving = run;
+    await run;
+  }
+
+  function schedulePersist(s: Session, actor: DocPrincipal) {
+    if (!d.persist) return;
+    const t = now();
+    s.dirty = true;
+    s.lastActor = actor;
+    if (!s.dirtySince) s.dirtySince = t;
+    if (s.saveTimer) clearTimeout(s.saveTimer);
+    const elapsed = t - s.dirtySince;
+    const delay = elapsed >= saveMaxMs ? 0 : Math.min(saveIdleMs, saveMaxMs - elapsed);
+    s.saveTimer = setTimeout(() => {
+      s.saveTimer = undefined;
+      void flushPersist(s);
+    }, delay);
+  }
+
+  // ---------- Native Bun WebSocket endpoint (/ws/doc/<docId>) ----------
+  async function getOrSeedSession(doc: string): Promise<Session> {
+    const existing = sessions.get(doc);
+    if (existing) return existing;
+    const inflight = seeding.get(doc);
+    if (inflight) return inflight;
+    if (sessions.size >= MAX_DOCS) throw new DocError(503, "Too many docs are being edited on this server right now; try again shortly", "transient");
+    const task = (async () => {
+      const t = now();
+      const ydoc = new Y.Doc();
+      let base: string | undefined;
+      let hash: string | undefined;
+      if (d.seed) {
+        const seeded = await d.seed(doc);
+        if (seeded) {
+          ydoc.transact(() => {
+            ydoc.getMap("meta").set("title", seeded.title);
+            if (!seeded.structured && seeded.markdown) ydoc.getText("markdown").insert(0, seeded.markdown);
+          });
+          if (seeded.structured) {
+            seedStructuredDoc(ydoc, seeded.structured, { before: seeded.before, after: seeded.after });
+          }
+          base = seeded.base;
+          hash = docHash(seeded.title, seeded.structured ? "" : seeded.markdown, readStructuredDoc(ydoc));
+        }
+      }
+      const s: Session = {
+        doc,
+        lineage: randomLineage(),
+        ydoc,
+        approx: Y.encodeStateAsUpdate(ydoc).length,
+        base,
+        hash,
+        editors: new Map(),
+        sockets: new Set(),
+        active: t,
+        dirty: false,
+        dirtySince: 0,
+      };
+      sessions.set(doc, s);
+      return s;
+    })();
+    seeding.set(doc, task);
+    try {
+      return await task;
+    } finally {
+      if (seeding.get(doc) === task) seeding.delete(doc);
+    }
+  }
+
+  async function wsUpgrade(req: Request, server: Server<any>, p: DocPrincipal): Promise<Response | undefined> {
+    if (!p.practitioner) {
+      return Response.json({ error: "Co-editing requires an authenticated account or agent token" }, { status: 401 });
+    }
+    const url = new URL(req.url);
+    let doc = url.searchParams.get("doc") ?? "";
+    if (!doc) {
+      const m = /^\/ws\/doc\/(.+)$/.exec(url.pathname);
+      if (m) {
+        try { doc = decodeURIComponent(m[1]); } catch { return Response.json({ error: "Invalid doc path" }, { status: 400 }); }
+      }
+    }
+    if (!DOC_RE.test(doc)) {
+      return Response.json({ error: "doc must name a wiki page draft: Composition/<page id>-draft" }, { status: 400 });
+    }
+    const key = `${p.practitioner}|${p.tokenId ?? ""}`;
+    if (!take(key)) {
+      return Response.json({ error: "Rate limit exceeded" }, { status: 429 });
+    }
+    const ak = `${key}|${doc}|true`;
+    if (!((allowed.get(ak) ?? 0) > now())) {
+      const why = await d.mayWrite(p, doc, true);
+      if (why) return Response.json({ error: why }, { status: 403 });
+      allowed.set(ak, now() + ALLOW_MS);
+    }
+    try {
+      await getOrSeedSession(doc);
+    } catch (e: any) {
+      return Response.json({ error: e?.message ?? "Unable to open doc session" }, { status: e?.status ?? 503 });
+    }
+    const whoName = await nameOf(p.practitioner);
+    const session = url.searchParams.get("session");
+    const data: DocWsData = {
+      kind: "doc",
+      doc,
+      session: session && SESSION_RE.test(session) ? session : randomUUID().replace(/-/g, "").slice(0, 16),
+      principal: p,
+      whoName,
+    };
+    if ((server as Server<DocWsData>).upgrade(req, { data })) return undefined;
+    return Response.json({ error: "WebSocket upgrade failed" }, { status: 400 });
+  }
+
+  const wsHandlers = {
+    open(ws: ServerWebSocket<DocWsData>) {
+      const { doc, session, principal } = ws.data;
+      const s = sessions.get(doc);
+      if (!s) { ws.close(1011, "Session unavailable"); return; }
+      const t = now();
+      s.sockets.add(ws);
+      s.editors.set(session, { who: principal.practitioner!, expires: t + EDITOR_TTL_MS, seen: t });
+      s.active = t;
+      // Welcome metadata + full Yjs state + server state vector (so reconnecting peers push offline diffs) + active cursors.
+      const uniquePeople = new Set([...s.editors.values()].map((e) => e.who)).size;
+      ws.send(encodeWsMeta({ type: "welcome", lineage: s.lineage, base: s.base, hash: s.hash, editors: uniquePeople }));
+      ws.send(encodeWsSync(WS_SYNC_STEP2, Y.encodeStateAsUpdate(s.ydoc)));
+      ws.send(encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(s.ydoc)));
+      for (const [k, e] of s.editors) {
+        if (k !== session && e.awareness && t - e.seen < REPLAY_AWARENESS_MS) {
+          ws.send(encodeWsAwareness(e.awareness));
+        }
+      }
+      broadcastWs(s, encodeWsMeta({ type: "editors", editors: uniquePeople }), ws);
+    },
+
+    message(ws: ServerWebSocket<DocWsData>, raw: string | Buffer | Uint8Array) {
+      const { doc, session, principal, whoName } = ws.data;
+      const s = sessions.get(doc);
+      if (!s) { ws.close(1011, "Session gone"); return; }
+      const bytes = typeof raw === "string" ? new TextEncoder().encode(raw) : new Uint8Array(raw);
+      if (bytes.byteLength > DOC_MAX_BYTES) {
+        ws.send(encodeWsMeta({ type: "error", status: 413, message: `Message exceeds ${DOC_MAX_BYTES} bytes` }));
+        return;
+      }
+      const key = `${principal.practitioner}|${principal.tokenId ?? ""}`;
+      if (!take(key)) {
+        ws.send(encodeWsMeta({ type: "error", status: 429, message: "Rate limit exceeded" }));
+        return;
+      }
+      const frame = decodeWsFrame(bytes);
+      if (!frame) {
+        ws.send(encodeWsMeta({ type: "error", status: 400, message: "Malformed doc WebSocket frame" }));
+        return;
+      }
+      const t = now();
+      const ed = s.editors.get(session) ?? { who: principal.practitioner!, expires: 0, seen: 0 };
+      ed.expires = t + EDITOR_TTL_MS;
+      ed.seen = t;
+      s.editors.set(session, ed);
+      s.active = t;
+
+      if (frame.kind === "sync") {
+        if (frame.subtag === WS_SYNC_STEP1) {
+          try {
+            const diff = Y.encodeStateAsUpdate(s.ydoc, frame.payload);
+            ws.send(encodeWsSync(WS_SYNC_STEP2, diff));
+          } catch {
+            ws.send(encodeWsMeta({ type: "error", status: 422, message: "Invalid Yjs state vector" }));
+          }
+          return;
+        }
+        if (frame.subtag === WS_SYNC_STEP2 || frame.subtag === WS_SYNC_UPDATE) {
+          try {
+            apply(s, frame.payload);
+          } catch (e: any) {
+            ws.send(encodeWsMeta({ type: "error", status: e?.status ?? 422, message: e?.message ?? "Invalid Yjs update" }));
+            return;
+          }
+          contribute(doc, principal.practitioner!);
+          broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, frame.payload), ws);
+          schedulePersist(s, principal);
+        }
+        return;
+      }
+
+      if (frame.kind === "awareness") {
+        try {
+          const stampedName = principal.method === "token" && principal.agent ? `${whoName} via agent (${principal.agent.label})` : whoName;
+          const a = stampAwareness(frame.payload, stampedName, principal.practitioner!);
+          if (a.left) s.editors.delete(session);
+          else {
+            ed.awareness = a.bytes;
+            ed.clientId = a.client;
+            ed.clock = a.clock;
+          }
+          broadcastWs(s, encodeWsAwareness(a.bytes), ws);
+        } catch (e: any) {
+          ws.send(encodeWsMeta({ type: "error", status: e?.status ?? 422, message: e?.message ?? "Invalid awareness update" }));
+        }
+      }
+    },
+
+    close(ws: ServerWebSocket<DocWsData>) {
+      const { doc, session } = ws.data;
+      const s = sessions.get(doc);
+      if (!s) return;
+      const prev = s.editors.get(session);
+      s.sockets.delete(ws);
+      s.editors.delete(session);
+      s.active = now();
+      const uniquePeople = new Set([...s.editors.values()].map((e) => e.who)).size;
+      if (s.sockets.size > 0) {
+        if (prev?.clientId !== undefined) {
+          broadcastWs(s, encodeWsAwareness(removeAwarenessBytes(prev.clientId, prev.clock ?? 0)));
+        }
+        broadcastWs(s, encodeWsMeta({ type: "editors", editors: uniquePeople }));
+      } else if (s.dirty && d.persist) {
+        // Last editor closed: flush debounced changes immediately on the server (no browser keepalive PUT!).
+        void flushPersist(s);
+      }
+    },
+  };
+
+  // ---------- Live passage edit helper ----------
   function liveDraft(doc: string) {
     sweep();
     const s = sessions.get(doc);
-    if (!s || !s.editors.size) return;
+    if (!s || (!s.editors.size && !s.sockets.size)) return;
     const text = s.ydoc.getText("markdown");
     const title = s.ydoc.getMap("meta").get("title");
     if (typeof title !== "string" || !s.base) throw new DocError(409, "Wait for the editor to finish opening", "conflict");
@@ -213,56 +583,49 @@ export function docService(d: Deps) {
         if (sessions.get(doc) !== s || s.base !== base) return;
         s.base = ref;
         s.hash = hash;
-        broadcast(p, {doc, session: randomUUID(), lineage: s.lineage, source: "Stoke agent"}, name, now())("checkpoint", {base:ref, hash});
+        broadcastWs(s, encodeWsMeta({ type: "checkpoint", base: ref, hash }));
+        broadcast(p, { doc, session: randomUUID(), lineage: s.lineage, source: "Stoke agent" }, name, now())("checkpoint", { base: ref, hash });
       },
       replace(p: DocPrincipal, name: string, from: number, length: number, insert: string) {
         if (!p.agent || !p.practitioner || !take(p.practitioner + "|" + p.tokenId))
           throw new DocError(429, "Slow down and read the draft again", "throttled");
-        // Build the minimal update on a copy so the usual size checks run
-        // before changing anyone’s document. Relative positions follow typing.
         const copy = new Y.Doc();
         try {
           Y.applyUpdate(copy, Y.encodeStateAsUpdate(s.ydoc));
           const body = copy.getText("markdown");
           let update!: Uint8Array;
-          copy.once("update", u => { update = u; });
+          copy.once("update", (u) => { update = u; });
           copy.transact(() => {
             if (length) body.delete(from, length);
             if (insert) body.insert(from, insert);
           });
           if (update.length > DOC_MAX_BYTES) throw new DocError(413, "Edit a shorter passage");
-          const pos = (offset:number) => Y.createRelativePositionFromTypeIndex(body, offset);
+          const pos = (offset: number) => Y.createRelativePositionFromTypeIndex(body, offset);
           const state = {
             cursor: { anchor: pos(from), head: pos(from + insert.length) },
             user: { name: name + " via agent", who: p.practitioner, color: "#8151bd", colorLight: "#8151bd33" },
           };
           const enc = encoding.createEncoder();
           encoding.writeVarUint(enc, 1);
-          // One transient cursor per device, refreshed by each real edit.
           const id = createHash("sha256").update(p.agent.device).digest().readUInt32BE();
           encoding.writeVarUint(enc, id);
           encoding.writeVarUint(enc, ++cursorClock);
           encoding.writeVarString(enc, JSON.stringify(state));
-          const send = broadcast(p, {doc, session: "agent-" + id, lineage: s.lineage, source: "Stoke agent"}, name, now());
+          const awarenessBytes = encoding.toUint8Array(enc);
+          const send = broadcast(p, { doc, session: "agent-" + id, lineage: s.lineage, source: "Stoke agent" }, name, now());
           apply(s, update);
           contribute(doc, p.practitioner);
+          broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, update));
+          broadcastWs(s, encodeWsAwareness(awarenessBytes));
           send("update", { update });
-          send("awareness", { update: encoding.toUint8Array(enc) });
+          send("awareness", { update: awarenessBytes });
         } finally { copy.destroy(); }
       },
     };
   }
   let cursorClock = Date.now();
-  function contribute(doc: string, who: string) {
-    const c = contributors.get(doc) ?? new Set<string>();
-    c.add(who);
-    contributors.set(doc, c);
-  }
 
-  /**
-   * One message from a client: the response message, or a DocError. `raw` is the request body
-   * text (already size-checked by the caller, checked again here).
-   */
+  /** Legacy $process-message handler (preserved for existing FHIR message tests/clients). */
   async function process(raw: string, p: DocPrincipal): Promise<any> {
     if (!p.practitioner) throw new DocError(401, "Co-editing needs an account or an agent token that may write the doc (choose an account, or send Authorization: Bearer <agent token>)", "login");
     if (raw.length > DOC_MAX_BYTES) throw new DocError(413, `A doc message is at most ${DOC_MAX_BYTES} bytes`, "too-costly");
@@ -296,30 +659,25 @@ export function docService(d: Deps) {
     if (m.code === "join") {
       if (!s) {
         if (sessions.size >= MAX_DOCS) throw new DocError(503, "Too many docs are being edited on this server right now; try again shortly", "transient");
-        s = { doc: m.doc, lineage: m.lineage, ydoc: new Y.Doc(), approx: 0, base: m.base, editors: new Map(), active: t };
+        s = { doc: m.doc, lineage: m.lineage, ydoc: new Y.Doc(), approx: 0, base: m.base, editors: new Map(), sockets: new Set(), active: t, dirty: false, dirtySince: 0 };
         apply(s, m.update!);
         sessions.set(m.doc, s);
         editor();
         out.push({ name: "fresh", valueBoolean: true });
       } else if (s.lineage === m.lineage) {
-        // The same history (a reconnect): take what the joiner has that the session lacks, and
-        // pass it on; answer with what the joiner lacks.
         const before = Y.encodeStateVector(s.ydoc);
-        // A reconnect carries the whole local copy. Charge only the missing
-        // changes, otherwise repeated joins exhaust the shared state budget.
         let news: Uint8Array;
         try { news = Y.diffUpdate(m.update!, before); }
         catch { throw new DocError(422, "update is not a Yjs update"); }
-        if (news.length > 2) { // 2 bytes: an empty update
+        if (news.length > 2) {
           apply(s, news);
+          broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, news));
           fanOut("update", { update: news });
           contributed();
         }
         editor();
         out.push({ name: "fresh", valueBoolean: false });
       } else {
-        // Another history (seeded separately, or from before a restart): the joiner starts over
-        // from the session's state and merges its own text.
         editor();
         out.push({ name: "fresh", valueBoolean: false });
       }
@@ -330,7 +688,6 @@ export function docService(d: Deps) {
         ...(s.hash ? [{ name: "hash", valueString: s.hash }] : []),
         { name: "update", valueBase64Binary: toBase64(sv ? Y.encodeStateAsUpdate(s.ydoc, sv) : Y.encodeStateAsUpdate(s.ydoc)) },
         { name: "state", valueBase64Binary: toBase64(Y.encodeStateVector(s.ydoc)) },
-        // Others' cursors, from editors heard from lately (a tab renews its awareness every 15 s).
         ...[...s.editors].filter(([k, e]) => k !== m.session && e.awareness && t - e.seen < REPLAY_AWARENESS_MS).map(([, e]) => ({
           name: "awareness", part: [{ name: "update", valueBase64Binary: toBase64(e.awareness!) }, { name: "age", valueInteger: t - e.seen }],
         })),
@@ -342,13 +699,16 @@ export function docService(d: Deps) {
       if (m.code === "update") {
         apply(s, m.update!);
         contributed();
+        broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, m.update!));
         fanOut("update", { update: m.update, base: m.base });
       } else if (m.code === "awareness") {
         const a = stampAwareness(m.update!, p.method === "token" && p.agent ? `${whoName} via agent (${p.agent.label})` : whoName, who);
         if (a.left) s.editors.delete(m.session); else e.awareness = a.bytes;
+        broadcastWs(s, encodeWsAwareness(a.bytes));
         fanOut("awareness", { update: a.bytes });
       } else {
         s.base = m.base; s.hash = m.hash;
+        broadcastWs(s, encodeWsMeta({ type: "checkpoint", base: m.base!, hash: m.hash }));
         fanOut("checkpoint", { base: m.base, hash: m.hash });
       }
       out.push({ name: "lineage", valueString: s.lineage });
@@ -368,26 +728,30 @@ export function docService(d: Deps) {
   }
 
   /** Practitioner ids who sent updates to the doc (for the draft's author[] and Provenance). */
-  const contributorsOf = (doc: string) => [...(contributors.get(doc) ?? [])];
-  /**
-   * The draft was deleted (discarded): its contributors start over, and a session no
-   * one is in any more goes (the next editor seeds from the page, not from the old session).
-   */
+  const contributorsOf = (doc: string) => [...(contributors.get(doc)?.set ?? [])];
+  /** The draft was deleted (discarded): reset contributors and drop idle session. */
   const forget = (doc: string) => {
     contributors.delete(doc);
     sweep();
     const s = sessions.get(doc);
-    if (s && !s.editors.size) { s.ydoc.destroy(); sessions.delete(doc); }
+    if (s && !s.editors.size && !s.sockets.size) destroySession(doc, s);
   };
 
   const timer = setInterval(sweep, 5_000);
   (timer as any).unref?.();
   return {
     process, liveDraft, contributorsOf, forget, sweep,
+    ws: { upgrade: wsUpgrade, handlers: wsHandlers },
     /** The page was published from the doc: contributors count again from here. */
     published: (doc: string) => { contributors.delete(doc); },
     session: (doc: string) => { const s = sessions.get(doc); return s && { lineage: s.lineage, base: s.base, editors: s.editors.size, text: s.ydoc.getText("markdown").toString() }; },
-    count: () => sessions.size, stop: () => clearInterval(timer),
+    count: () => sessions.size,
+    bucketCount: () => buckets.size,
+    contributorDocCount: () => contributors.size,
+    stop: () => {
+      clearInterval(timer);
+      for (const [doc, s] of [...sessions]) destroySession(doc, s);
+    },
   };
 }
 export type Docs = ReturnType<typeof docService>;

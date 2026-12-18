@@ -1,5 +1,4 @@
 // Read-only check for reviewed officer, Jira event or paired Jira/Confluence links on a fixed snapshot.
-import { readDirectorySnapshot } from "../src/demoDirectory";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -8,7 +7,9 @@ import { isDeepStrictEqual as equal } from "node:util";
 import type { Decision } from "../src/port/reconciliation";
 import type { supplementalJira } from "../src/port/supplementalJira";
 import { jiraAccountSystem } from "../src/port/jiraAccounts";
+import { assertSiteName } from "../src/port/sitePolicy";
 import type { Data } from "../client/communityDirectory";
+import { buildSiteDirectory } from "./community-build";
 
 type Binding = Pick<Decision, "key" | "target" | "targetName"> & {
   names?: string[];
@@ -176,6 +177,12 @@ function read(path: string, hash?: string) {
 function load(path: string) {
   const manifest = read(join(path, "manifest.json"));
   const { inputs, policy, bindings, displayHash } = manifest;
+  const cache = new Map<string, ReturnType<typeof buildSiteDirectory>>();
+  const projected = (site: string) => {
+    if (!cache.has(site)) cache.set(site, buildSiteDirectory(assertSiteName(site), { run: path }));
+    return cache.get(site)!;
+  };
+  const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
   return {
     policy,
     inputs,
@@ -186,36 +193,33 @@ function load(path: string) {
       assert(equal(summary, manifest.eventSummary), "Event summary mismatch");
       return { summary, report: read(join(path, "review/eventActors.json")) };
     },
-    async directory(site: string) {
+    directory(site: string) {
       const out = manifest.outputs.find((s: { site: string }) => s.site === site);
       assert(out && (out.audience === "public" || out.audience === "tailnet"), "Missing site directory");
-      const root = join(path, site);
-      const dir = out.audience === "public" ? root : join(root, "directory");
-      for (const [name, pin] of [["directory.bin", out.directory], ["key", out.key]])
-        assert(createHash("sha256").update(readFileSync(join(dir, name))).digest("hex") === pin,
-          "Directory artifact checksum mismatch");
-      const index = read(join(root, "profiles", "_index.json"), out.index);
-      const data = await readDirectorySnapshot(dir, index);
-      return { audience: out.audience, origin: out.origin, contacts: out.directoryContacts, data, index };
+      const built = projected(site);
+      assert(digest(built.directory) === out.directory, "Directory projection checksum mismatch");
+      assert(digest(built.profiles) === out.index, "Profile index checksum mismatch");
+      return {
+        audience: out.audience,
+        origin: out.origin,
+        contacts: out.directoryContacts,
+        data: built.directory,
+        index: built.profiles,
+      };
     },
     profiles(site: string) {
-      const out = manifest.outputs.find(
-        (s: { site: string }) => s.site === site
-      );
-      assert(
-        out && out.profiles === Object.keys(out.hashes).length,
-        "Expected complete site output"
-      );
+      const out = manifest.outputs.find((s: { site: string }) => s.site === site);
+      assert(out && out.profiles === Object.keys(out.hashes).length, "Expected complete site output");
+      const built = projected(site);
       return new Map(
         Object.keys(out.hashes).map((id) => {
           assert(/^[a-zA-Z0-9.-]{1,64}$/.test(id));
-          const bundle = read(
-            join(path, site, "profiles", id + ".json"),
-            out.hashes[id]
-          );
+          const bundle = built.bundles.get(id);
+          const norm = bundle && canonical(bundle);
+          assert(norm && createHash("sha256").update(norm).digest("hex") === out.hashes[id], "Profile checksum mismatch");
           assert(bundle.entry[0].resource.id === id, "Unexpected Practitioner");
-          return [id, canonical(bundle)];
-        })
+          return [id, norm];
+        }),
       );
     },
   };
@@ -283,8 +287,8 @@ export function compareReview(a: Snapshot, b: Snapshot, decisions: Binding[], pr
   return { attribution, sites };
 }
 
-// The export generates fresh directory ciphertext and bundle-local UUIDs.
-// Compare decoded, contact-bearing rows only in memory. Report counts only.
+// Compare in-memory site projections across two builds (ignoring bundle-local UUIDs).
+// Report counts only, never contact values.
 export async function compareSiteReplay(baseline: string, candidate: string) {
   const a = load(baseline), b = load(candidate);
   assert(a.policy === b.policy && equal(a.inputs, b.inputs), "Source or policy differs");
@@ -292,7 +296,7 @@ export async function compareSiteReplay(baseline: string, candidate: string) {
     "Reviewed identity data differs");
   const results = [];
   for (const site of ["stoke", "woodear"]) {
-    const prior = await a.directory(site), next = await b.directory(site);
+    const prior = a.directory(site), next = b.directory(site);
     assert(equal(prior, next), "Site directory or profile index differs");
     const profiles = a.profiles(site);
     assert(equal(profiles, b.profiles(site)), "Site profile contents differ");

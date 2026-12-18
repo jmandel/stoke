@@ -1,5 +1,4 @@
 import { NS } from "../model";
-import { seal, open } from "./crypto";
 import { maxCallMinutes } from "./types";
 import type { Call, Rule } from "./types";
 
@@ -8,6 +7,7 @@ const r5 = "http://hl7.org/fhir/5.0/StructureDefinition/extension-Appointment.";
 const sourceSystem = "https://www.hl7.org/concalls/CallDetails.cfm";
 const groupSystem = "https://www.hl7.org/concalls/wgId";
 const localGroupSystem = NS + "/sid/calendar-host";
+export const audienceUrl = root + "audience";
 export const zone = "America/New_York";
 const eastern = new Intl.DateTimeFormat("en-US", {
   timeZone: zone,
@@ -20,8 +20,19 @@ const coding = (system: string, code: string) => ({
 const field = (r: any, url: string) =>
   r.extension?.find((x: any) => x.url === url);
 
+/** Native PG RLS scope for a calendar call: public, or space members/chairs scope. */
+export function callScope(call: Pick<Call, "audience" | "owner" | "space">): string {
+  if (call.audience === "public") return "public";
+  const group = call.space
+    ? /^\d+$/.test(call.owner)
+      ? "cf-" + call.space.toLowerCase()
+      : call.owner
+    : call.owner;
+  return `calendar:${call.audience}:${group}`;
+}
+
 function template(start: string, rule: Rule) {
-  if(rule.frequency==="dates") return {url:root+"listed-through",valueDate:rule.until};
+  if (rule.frequency === "dates") return { url: root + "listed-through", valueDate: rule.until };
   const parts = eastern.formatToParts(new Date(start));
   const weekday = parts.find((p) => p.type === "weekday")!.value.toLowerCase();
   const day = Number(parts.find((p) => p.type === "day")!.value);
@@ -81,8 +92,8 @@ function template(start: string, rule: Rule) {
   };
 }
 function ruleOf(r: any): Rule | undefined {
-  const listed=field(r,root+"listed-through")?.valueDate;
-  if(listed)return {frequency:"dates",until:listed};
+  const listed = field(r, root + "listed-through")?.valueDate;
+  if (listed) return { frequency: "dates", until: listed };
   const t = field(r, r5 + "recurrenceTemplate");
   if (!t) return;
   const weekly = field(t, "weeklyTemplate");
@@ -101,8 +112,14 @@ function ruleOf(r: any): Rule | undefined {
   };
 }
 
-export function toAppointment(call: Call, secret: string, index?: number): any {
+/**
+ * Serialize a calendar Call as a plain FHIR Appointment. Visibility for non-public
+ * audiences ("members" | "chairs") is enforced by native PostgreSQL RLS (`callScope(call)`),
+ * never by application-layer encryption.
+ */
+export function toAppointment(call: Call, secretOrIndex?: string | number, index?: number): any {
   if (call.minutes > maxCallMinutes) throw Error("Calendar calls cannot exceed 24 hours");
+  const resolvedIndex = typeof secretOrIndex === "number" ? secretOrIndex : index;
   const {
     id,
     owner,
@@ -115,7 +132,7 @@ export function toAppointment(call: Call, secret: string, index?: number): any {
     source,
     isTemplate,
   } = call;
-  const slot = call.recurrenceId ?? index;
+  const slot = call.recurrenceId ?? resolvedIndex;
   if (isTemplate) {
     if (
       !rule ||
@@ -144,21 +161,6 @@ export function toAppointment(call: Call, secret: string, index?: number): any {
     },
   ];
   const base = { resourceType: "Appointment", id, participant };
-  if (call.audience !== "public") {
-    // Generic FHIR endpoints expose resource history. Leave no sensitive
-    // searchable fields in the envelope. R4 permits undated proposals.
-    const { version, updated, canManage, ...payload } = call;
-    return {
-      ...base,
-      status: "proposed",
-      extension: [
-        {
-          url: root + "private",
-          valueString: seal(payload, secret, "Appointment/" + id),
-        },
-      ],
-    };
-  }
   const external = /^\d+$/.test(owner);
   const host = {
     reference: space
@@ -171,6 +173,9 @@ export function toAppointment(call: Call, secret: string, index?: number): any {
     display: ownerName,
   };
   const ext: any[] = [{ url: root + "owner", valueReference: host }];
+  if (call.audience !== "public") {
+    ext.push({ url: audienceUrl, valueCode: call.audience });
+  }
   if (space) ext.push({ url: root + "space", valueString: space });
   if (call.list) ext.push({ url: root + "list", valueString: call.list });
   for (const invite of call.invites ?? []) {
@@ -217,24 +222,13 @@ export function toAppointment(call: Call, secret: string, index?: number): any {
   };
 }
 
-export function fromAppointment(r: any, secret: string): Call | null {
+export function fromAppointment(r: any, _secret?: string): Call | null {
   if (r?.resourceType !== "Appointment" || !r.id) return null;
   const meta = {
     id: r.id,
     version: r.meta?.versionId ?? "",
     updated: r.meta?.lastUpdated,
   };
-  const locked = field(r, root + "private");
-  if (locked) {
-    const payload = open(locked.valueString, secret, "Appointment/" + r.id);
-    if (
-      !payload ||
-      payload.id !== r.id ||
-      !["members", "chairs"].includes(payload.audience)
-    )
-      return null;
-    return { ...payload, ...meta };
-  }
   const host = field(r, root + "owner")?.valueReference;
   const rule = ruleOf(r);
   const isTemplate =
@@ -251,10 +245,13 @@ export function fromAppointment(r: any, secret: string): Call | null {
     (!isTemplate && !["booked", "cancelled"].includes(r.status))
   )
     return null;
+  const rawAudience = field(r, audienceUrl)?.valueCode ?? "public";
+  if (rawAudience !== "public" && rawAudience !== "members" && rawAudience !== "chairs")
+    return null;
   const source = r.identifier?.find(
     (i: any) => i.system === sourceSystem
   )?.value;
-  const invites = r.extension
+  const invites = (r.extension ?? [])
     .filter((e: any) => e.url === root + "invited-list")
     .map((e: any) => ({
       owner: field(e, "owner")?.valueIdentifier?.value,
@@ -275,7 +272,7 @@ export function fromAppointment(r: any, secret: string): Call | null {
     title: r.description,
     start: new Date(start).toISOString(),
     minutes: r.minutesDuration ?? 0,
-    audience: "public",
+    audience: rawAudience,
     cancelled: r.status === "cancelled",
     reason: r.cancelationReason?.text,
     list: field(r, root + "list")?.valueString,

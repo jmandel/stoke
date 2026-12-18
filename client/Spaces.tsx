@@ -12,7 +12,7 @@ import {SpaceArchive} from "./wiki/Archive";
 import React,{useState,useEffect,useMemo,useRef} from "react";
 import {ArrowUpRight,ClipboardList,CalendarDays,LockKeyhole,ChevronDown,ChevronRight,FileText,Folder,Layers,ListChecks,Plus,Search,SquareArrowOutUpRight,Star,X,PanelLeftClose} from "lucide-react";
 import {useWorkspace,Link,go,layer,pin} from "./workspace";
-import type {Space} from "../src/model";
+import {isSafeShortcutUrl, type Space} from "../src/model";
 import {useTree,loadTree,type Tree,type Row} from "./tree";
 import {SpaceMark} from "./SpaceMark";
 import {AgentButton} from "./Agent";
@@ -268,7 +268,20 @@ export function SpaceTree({space}:{space:Space}){
     {!filtering&&end<shown.length&&<TreeTail sidebar extend={extend}/>}
     {tree&&!filtering&&!shown.length&&<p className="muted">{tree.home?"No other pages yet":"No pages yet"}</p>}
     </div>
-    {!!space.shortcuts?.length&&<details className="space-links"><summary>Shortcuts</summary>{space.shortcuts.map((x,i)=>x.url.startsWith("/")?<Link key={i} to={x.url}>{x.title}</Link>:<a key={i} href={x.url} target="_blank" rel="noreferrer">{x.title}<ArrowUpRight size={12}/></a>)}</details>}
+    {(() => {
+      const safeShortcuts = (space.shortcuts ?? []).filter(x => x.title && isSafeShortcutUrl(x.url));
+      return !!safeShortcuts.length && (
+        <details className="space-links">
+          <summary>Shortcuts</summary>
+          {safeShortcuts.map((x, i) => {
+            const url = x.url.trim();
+            return /^\/(?![/\\])/.test(url)
+              ? <Link key={i} to={url}>{x.title}</Link>
+              : <a key={i} href={url} target="_blank" rel="noopener noreferrer">{x.title}<ArrowUpRight size={12}/></a>;
+          })}
+        </details>
+      );
+    })()}
   </div>
 }
 

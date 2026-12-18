@@ -10,7 +10,7 @@ import {simulationHost, simulationNotice} from "../src/simulation";
 import {localPath} from "../src/localPath";
 import {Avatar} from "./Avatar";
 import React,{useState,useRef} from "react";
-import {House,Vote,ChartNoAxesCombined,Inbox,Search,Plus,ArrowUpRight,LogIn,LogOut,FilePenLine,X,SquareTerminal,UserRound,KeyRound,CalendarDays,FileText,ListChecks,HelpCircle,Moon,Sun} from "lucide-react";
+import {House,Vote,ChartNoAxesCombined,Inbox,Search,Plus,ArrowUpRight,LogIn,LogOut,FilePenLine,X,SquareTerminal,UserRound,KeyRound,CalendarDays,Presentation,FileText,ListChecks,HelpCircle,Moon,Sun} from "lucide-react";
 import {useChrome,useWorkspace,go,layer,selectUser,signOut,dismiss,identify,prepareAccount} from "./workspace";
 import {directory} from "./discovery";
 import type {User} from "../src/model";
@@ -107,7 +107,8 @@ export function Palette(){
     ]:[
       item("Home","/",undefined,<House/>),
       item("Issues","/issues",undefined,<ListChecks/>),
-      item("Calendar","/calendar",undefined,<CalendarDays/>),
+      item("Conference Calls","/calendar",undefined,<CalendarDays/>),
+      item("Meetings","/meetings","WGMs, Connectathons and DevDays",<Presentation/>),
       item("Ballots","/ballots",undefined,<Vote/>),
       item("Community","/community","People, organizations, membership and leadership",<UserRound/>),
       item("Forms","/forms","Structured pages, collections and templates",<FilePenLine/>),

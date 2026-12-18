@@ -2,7 +2,7 @@ import { isDeepStrictEqual as same } from "node:util";
 import { canonicalOf, stateFromResponse, validateState, VALUE_KEY, valueKeyOf, valueOf } from "../forms/model";
 import { isPageDocumentTemplate, isPageQuestionnaire } from "../forms/pageEligibility";
 import { compositionToPage, sectionsToMarkdown } from "./model";
-import { dataOn, editorMarkdown, sourceDocument, structuredContent, supportsDocument, wikiSchema } from "./structured";
+import { dataOn, sourceDocument, structuredSurrounding, structuredToSections, supportsDocument, wikiSchema } from "./structured";
 
 // One invariant for draft checkpoints, direct FHIR writes and publication. The reader,
 // indexing and freeform conversion must all agree on what the stored answers say.
@@ -83,7 +83,8 @@ export async function verifyDocument(resource: any, page: any, current: any, rea
       if (!old || !same(old, qr.item.find((i: any) => i.linkId === e.linkId)?.answer)) throw Error(e.message);
     }
   }
-  const projection = structuredContent(editorMarkdown(model));
-  if (!same(qr.item, projection.structured?.qr.item) || sectionsToMarkdown(projection.sections) !== text)
+  const sur = structuredSurrounding(model);
+  const expected = structuredToSections(data, sur.before, sur.after);
+  if (sectionsToMarkdown(expected) !== text)
     throw Error("Page text and structured answers differ. Edit the fields or convert to freeform.");
 }

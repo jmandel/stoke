@@ -58,6 +58,6 @@ Run `STOKE_PROFILE_URL=<origin> node scripts/check-profile-issues.cjs` against t
 
 ## R131 · Navigation on both sites
 
-Both sites on `0dd6608ade3adfe3` passed the filter, profile issues and discovery Back journeys. The [author journey](../scripts/community-author.cjs) also checked the original unresolved account bookmark and two imported bylines at 390 and 1366 pixels. A missing author has no profile link. A named publisher can still receive credit. The original unavailable bookmark offers a route back to Community.
+Both sites on `0dd6608ade3adfe3` passed the filter, profile issues and discovery Back journeys. The author journey also checked the original unresolved account bookmark and two imported bylines at 390 and 1366 pixels. A missing author has no profile link. A named publisher can still receive credit. The original unavailable bookmark offers a route back to Community.
 
-The local candidate adds `capacity=any|representative|key-contact|voting-representative` to People. The optional `when=upcoming|past|all` changes the current-period default. Changing the role clears the period. The [browser test](../scripts/community-representation-browser.cjs) uses synthetic responses at both widths. These filters still need a check on a populated deployment.
+The local candidate adds `capacity=any|representative|key-contact|voting-representative` to People. The optional `when=upcoming|past|all` changes the current-period default. Changing the role clears the period. The browser test uses synthetic responses at both widths. These filters still need a check on a populated deployment.

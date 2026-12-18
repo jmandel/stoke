@@ -193,43 +193,75 @@ test("a reviewed officer still adds a public profile, listing and appointment on
   expect(compareReview(before, after, [officer]).sites.map(s => s.added)).toEqual([1, 1]);
 });
 
-test("replay accepts fresh ciphertext and local UUIDs but detects contact and profile drift", async () => {
-  const { createCipheriv, createHash, randomBytes } = await import("node:crypto");
+test("replay detects contact and profile drift directly from SQLite inputs", async () => {
+  const { Database } = await import("bun:sqlite");
+  const { createHash } = await import("node:crypto");
   const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { compareSiteReplay } = await import("./community-compare");
+  const { buildSiteDirectory } = await import("./community-build");
   const root = mkdtempSync(join(tmpdir(), "community-replay-"));
+  const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
   function build(label: string, changed = "") {
-    const run = join(root, label);
-    function put(name: string, content: unknown) {
-      const bytes = Buffer.isBuffer(content) ? content : Buffer.from(JSON.stringify(content));
-      writeFileSync(join(run, name), bytes);
-      return createHash("sha256").update(bytes).digest("hex");
-    }
+    const base = join(root, label);
+    const inputs = join(base, "inputs");
+    const run = join(base, "runs", label);
+    mkdirSync(join(inputs, "board"), { recursive: true });
     mkdirSync(join(run, "review"), { recursive: true });
-    put("review/eventActors.json", {});
-    put("review/eventSummary.json", {});
-    const bindings = put("review/bindings.json", []);
-    const displayHash = put("display.json", {});
-    const outputs = ["stoke", "woodear"].map(site => {
-      const publicSite = site === "stoke", dir = publicSite ? site : site + "/directory";
-      mkdirSync(join(run, dir), { recursive: true });
-      mkdirSync(join(run, site, "profiles"));
-      const points = [{ position: 1, email: publicSite ? "REDACTED" :
-        changed === "email" ? "other@example.org" : "one@example.org" }];
-      const data = { entries: [{ name: "One", id: "1", position: 1 }], roles: [], points };
-      const secret = randomBytes(32), iv = randomBytes(12);
-      const cipher = createCipheriv("aes-256-gcm", secret, iv);
-      const encrypted = Buffer.concat([iv, cipher.update(JSON.stringify(data)), cipher.final(), cipher.getAuthTag()]);
-      const bundle = { entry: [{ fullUrl: "urn:uuid:" + label, resource: {
-        id: "p", resourceType: "Practitioner", active: changed !== "profile",
-      } }] };
-      return { site, audience: publicSite ? "public" : "tailnet", profiles: 1,
-        hashes: { p: put(site + "/profiles/p.json", bundle) }, index: put(site + "/profiles/_index.json", []),
-        key: put(dir + "/key", Buffer.from(secret.toString("hex"))), directory: put(dir + "/directory.bin", encrypted) };
+    const put = (path: string, content: unknown) => {
+      const bytes = Buffer.from(JSON.stringify(content));
+      writeFileSync(path, bytes);
+      return createHash("sha256").update(bytes).digest("hex");
+    };
+    const db = new Database(join(inputs, "community.db"));
+    db.exec(`
+      create table raw_items(kind,fetched_at);
+      insert into raw_items values('directory-source','2026-04-02T00:00:00.000Z');
+      create table spaces(space_key,name,space_type,space_status,default_included,excluded_reason,page_count);
+      create table directory_entries(position,kind,affiliate_code,affiliate_name,given_name,family_name,source_id,organization_label);
+      insert into directory_entries values(1,'Person','a','Issuer','One','Member','src-1',null);
+      create table directory_contacts(position,email,phone);
+      insert into directory_contacts values(1,'${changed === "email" ? "other@example.org" : "one@example.org"}',null);
+      create table directory_units(path,name);
+      insert into directory_units values('/Special/committees/x/','Committee');
+      create table directory_roles(unit_path,contact_id,display,role,term_end);
+      insert into directory_roles values('/Special/committees/x/','src-1','One Member','Co-Chair','May 2027');
+    `);
+    db.close();
+    put(join(inputs, "board/chairs.json"), { chairs: [] });
+    put(join(inputs, "board/observations.json"), { sources: [] });
+    put(join(inputs, "board/leaders.fhir.json"), { entry: [] });
+    put(join(inputs, "people.json"), [{ id: "p", name: "One Member" }]);
+    put(join(inputs, "leaders.json"), {
+      "src-1": {
+        id: "p",
+        name: "One Member",
+        accountName: "One Member",
+        links: changed === "profile" ? ["https://blog.hl7.org/other"] : ["https://blog.hl7.org/one"],
+      },
     });
-    put("manifest.json", { inputs: {}, policy: "same", eventSummary: {}, bindings, displayHash, outputs });
+    put(join(run, "review/eventActors.json"), {});
+    put(join(run, "review/eventSummary.json"), {});
+    const bindings = put(join(run, "review/bindings.json"), [
+      { key: JSON.stringify(["hl7.org/directory/a", "src-1"]), names: ["One Member"], target: "p", targetName: "One Member" },
+    ]);
+    let displayHash = "";
+    const outputs = (["stoke", "woodear"] as const).map((site) => {
+      const built = buildSiteDirectory(site, { run });
+      displayHash = put(join(run, "display.json"), built.display);
+      return {
+        site,
+        audience: site === "stoke" ? "public" : "tailnet",
+        profiles: built.profiles.length,
+        hashes: Object.fromEntries(
+          built.profiles.map((p) => [p.id, createHash("sha256").update(canonical(built.bundles.get(p.id))).digest("hex")]),
+        ),
+        index: hash(built.profiles),
+        directory: hash(built.directory),
+      };
+    });
+    put(join(run, "manifest.json"), { inputs: {}, policy: "same", eventSummary: {}, bindings, displayHash, outputs });
     return run;
   }
   try {

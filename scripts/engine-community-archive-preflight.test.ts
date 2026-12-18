@@ -3,9 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, writeFile, appendFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { release5 } from "../src/engine/generations/release5";
 import { generation } from "../src/engine/metadata";
-import { compareArchive } from "./engine-community-archive-preflight";
+import { compareArchive, release5 } from "./engine-community-archive-preflight";
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 async function fixture(

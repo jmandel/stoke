@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { canonicalOf, walkItems, type Questionnaire } from "../forms/model";
 import { collectionExtension } from "../forms/collection";
-import { issueReport, testReport } from "../forms/samples";
+import { issueReport, testReport } from "../forms/__fixtures__/samples";
 import { compileQuery } from "../query";
 import { compositionToPage, markdownToSections, pageComposition } from "../wiki/model";
 import { TOKEN_PLACEHOLDER, parseScope, formatScope, scopeSummary, setVia, viaOf, tokenState, basicToToken, tokenToBasic } from "./model";

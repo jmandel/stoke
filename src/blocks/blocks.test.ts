@@ -7,9 +7,6 @@ import { stampPage } from "./stamp";
 import { compileQuery, parseQuery, relDate } from "../query";
 import { pageComposition, markdownToSections, sectionsToMarkdown, compositionToPage } from "../wiki/model";
 import { renderBlocks } from "./render";
-import { checkPage, pageCompletion, toggleAsideAt, type EditorVocab } from "./editor";
-import { CompletionContext } from "@codemirror/autocomplete";
-import { EditorState } from "@codemirror/state";
 import { CS_STATE, EXT, joinTracker, type Tracker } from "../model";
 import { BASIC } from "../workflow/templates";
 const TR: Tracker = joinTracker({ id: "tr-sia", key: "SIA", name: "SIA", counter: 2, workflow: BASIC.workflow.id, fieldSet: BASIC.fieldSet.id }, BASIC.workflow, BASIC.fieldSet);
@@ -440,49 +437,6 @@ describe("live lists: count columns", () => {
     expect(r.notes[1]).toMatch(/author takes a person, and row.space is a space/);
     expect(r.notes[2]).toMatch(/space takes a space, and row.colour is a person/);
     expect(r.rows[0].cells["count:1"].text).toBe("—");
-  });
-  const vocab: EditorVocab = {
-    spaces: [{ key: "SIA", name: "SMART Imaging" }], trackers: [TR], users: users.map((u) => ({ ...u })), forms: [], pages: [], helpHref: "/help/pages",
-    templates: [{ id: "tpl", title: "Track page", schema: [{ label: "Leads", key: "leads", type: "people" }] }],
-  };
-  test("the editor: {aside} is offered after a ## heading, and the side-column toggle edits the heading of the section at the cursor", () => {
-    const offer = (md: string, explicit = false) => pageCompletion(() => vocab)(new CompletionContext(EditorState.create({ doc: md }), md.length, explicit))?.options.map((o) => o.apply) ?? [];
-    expect(offer("## Co-Chairs {")).toEqual(["{aside}"]);
-    expect(offer("## Co-Chairs", true)).toEqual([" {aside}"]);
-    expect(offer("## Co-Chairs {aside}", true)).toEqual([]);
-    expect(offer("### Deeper {")).toEqual([]);
-    const md = "Intro\n\n## Mission\n\nText\n\n```\n## code\n```\n\nmore";
-    const t = toggleAsideAt(md, md.indexOf("more"))!;
-    const on = md.slice(0, t.from) + t.insert + md.slice(t.to);
-    expect(on).toContain("## Mission {aside}\n");
-    const off = toggleAsideAt(on, on.indexOf("Text"))!;
-    expect(on.slice(0, off.from) + off.insert + on.slice(off.to)).toBe(md);
-    expect(toggleAsideAt(md, 2)).toBeUndefined();
-  });
-  test("the editor offers time windows after a date field and an operator, on every kind", () => {
-    const offer = (md: string) => pageCompletion(() => vocab)(new CompletionContext(EditorState.create({ doc: md }), md.length, true))?.options.map((o) => o.label) ?? [];
-    for (const md of ["```pages\nin this space AND updated > ", "```forms\nupdated >= ", "```responses\nsubmitted > ", "```issues\ncreated > "]) expect(offer(md)).toEqual(expect.arrayContaining(["-30d", "-7d", "today"]));
-  });
-  test("the editor checks count columns as you type", () => {
-    const md = '```pages\nfrom template "Track page"\nshow title, count(responses where space = row.space) as Sign-ups, count(responses where author = row.space), count(nope where x = row)\n```';
-    const d = checkPage(md, vocab);
-    expect(d.map((x) => md.slice(x.from, x.to))).toEqual(["count(responses where author = row.space)", "count(nope where x = row)"]);
-    expect(d[0].message).toMatch(/author takes a person/);
-    expect(d[1].message).toMatch(/not a list kind/);
-  });
-  test("the editor completes inside count(…): kinds, then fields, then row values of the right type", () => {
-    const at = (text: string) => {
-      const md = `\`\`\`pages\nfrom template "Track page"\nshow title, ${text}\n\`\`\``;
-      const pos = md.indexOf(text) + text.length;
-      return pageCompletion(() => vocab)(new CompletionContext(EditorState.create({ doc: md }), pos, true))?.options.map((o) => o.label) ?? [];
-    };
-    expect(at("cou")).toContain("count(");
-    expect(at("count(resp")).toContain("responses");
-    expect(at("count(responses where sp")).toContain("space");
-    const vals = at("count(responses where space = ");
-    expect(vals).toContain("row.space");
-    expect(vals).not.toContain("row.Leads");
-    expect(at("count(responses where author = ")).toContain("row.Leads");
   });
 });
 

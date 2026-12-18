@@ -1,21 +1,100 @@
 #!/usr/bin/env bash
-# Transfer the freshly built simulation cluster before any browser or load
-# tests write to it. Never run on a serving, shared, or populated lab cluster.
+# Transfer a freshly built PostgreSQL 16 simulation cluster before any browser or
+# load tests write to it. Never run on a serving, shared, or populated lab cluster.
+# Site-specific overlays (directory, authors, ConfiForms, Whova, admin) run on
+# the private build host BEFORE `pack --site woodear|stoke`; `unpack` performs
+# pure PG cluster restore with zero intermediate .zst bundles or site installers.
 set -euo pipefail
 umask 077
 die() { echo "$*" >&2; exit 1; }
-database=${3:-}
-[[ "$database" =~ ^journey_[0-9a-f]{32}$ ]] || die "Expected a fresh journey database"
 
 inventory() {
-  docker exec "$1" psql -XqAt -U postgres -d "$database" -v ON_ERROR_STOP=1 -c "
+  local pg=$1 database=$2 site=${3:-}
+  local scope_guard leak_guard
+  if [[ -z "$site" ]]; then
+    scope_guard="and not exists (select from resource where scope in ('identity-contacts','identity-cases','identity-directory') or kind='Binary')"
+    leak_guard=""
+  elif [[ "$site" == woodear ]]; then
+    scope_guard="and not exists (select from resource where scope='identity-contacts' or (scope='identity-cases' and not (kind='Basic' and key in ('Basic/identity-fields','Basic/identity-flow','Basic/identity-review'))))"
+    leak_guard=""
+  elif [[ "$site" == stoke ]]; then
+    # Fail-closed public leak gate before shipping cluster.tar.zst to stoke.exe.xyz:
+    # - explicit scope allowlist: ONLY ('public','authority','identity-directory'), plus the 3 static
+    #   Basic tracker/workflow/fieldset definitions in identity-cases (zero cases/Tasks/QRs),
+    #   enforced across BOTH resource and ALL historical/deleted revision rows
+    # - scan ALL revision rows (including historical and deleted, not just current_version)
+    # - forbid any unredacted email/phone ContactPoint in identity-directory Lists AND Practitioner.telecom
+    # - forbid any source author or tel: valueUri on archived ConfiForms QuestionnaireResponse/cfm-*
+    # - forbid any Zoom/Teams/Webex/Meet/GoTo/BlueJeans virtual-endpoint or passcode leaks in Whova resources
+    scope_guard="
+      and not exists (
+        select 1 from resource
+        where scope not in ('public','authority','identity-directory')
+          and not (scope='identity-cases' and kind='Basic' and key in ('Basic/identity-fields','Basic/identity-flow','Basic/identity-review'))
+      )
+      and not exists (
+        select 1 from revision
+        where scope not in ('public','authority','identity-directory')
+          and not (scope='identity-cases' and key in ('Basic/identity-fields','Basic/identity-flow','Basic/identity-review'))
+      )"
+    leak_guard="
+      and not exists (
+        select 1 from revision v
+        where v.scope='identity-directory' and v.key like 'List/%' and v.body is not null
+          and exists (
+            select 1
+            from jsonb_array_elements(coalesce(v.body::jsonb->'entry','[]'::jsonb)) e,
+                 jsonb_array_elements(coalesce(e->'extension','[]'::jsonb)) x
+            where x->'valueContactPoint'->>'system' in ('email','phone')
+              and coalesce(x->'valueContactPoint'->>'value','') <> 'REDACTED'
+          )
+      )
+      and not exists (
+        select 1 from revision v
+        where v.key like 'Practitioner/%' and v.body is not null
+          and exists (
+            select 1
+            from jsonb_array_elements(coalesce(v.body::jsonb->'telecom','[]'::jsonb)) t
+            where (t->>'system' in ('email','phone') and coalesce(t->>'value','') <> 'REDACTED')
+               or coalesce(t->>'value','') ~* '^(mailto|tel):'
+          )
+      )
+      and not exists (
+        select 1 from revision v
+        where v.key like 'QuestionnaireResponse/cfm-%' and v.body is not null
+          and ((v.body::jsonb ? 'author') or v.body ~* '\"valueUri\"\\s*:\\s*\"\\s*(tel|mailto):')
+      )
+      and not exists (
+        select 1 from revision v
+        where v.body is not null
+          and (
+            v.key like 'Appointment/whova-%'
+            or v.key like 'Basic/whova-%'
+            or v.key like 'Basic/meeting-%'
+            or v.key like 'DocumentReference/whova-%'
+            or v.key like 'Location/whova-%'
+            or v.key like 'List/whova-%'
+            or v.key like 'Organization/whova-%'
+            or v.key like 'OrganizationAffiliation/whova-%'
+          )
+          and (
+            v.body ~* '(zoom\\.us|zoomgov\\.com|webex\\.[a-z]+|teams\\.microsoft\\.[a-z]+|teams\\.live\\.com|meet\\.google\\.com|goto(meeting|webinar)\\.com|chime\\.aws|bluejeans\\.com)/'
+            or v.body ~* 'StructureDefinition/(meeting-)?virtual-endpoint'
+            or v.body ~* '([?&]|&amp;|%3f|%26)(pwd|password|passcode)(=|%3d)(?!REDACTED)'
+          )
+      )"
+  else
+    die "Unknown transfer site: $site"
+  fi
+  docker exec "$pg" psql -XqAt -U postgres -d "$database" -v ON_ERROR_STOP=1 -c "
     select 1 / case when
       (select array_agg(datname::text) from pg_database where datname not in ('postgres','template0','template1')) = array[current_database()::text]
       and (select array_agg(rolname::text order by rolname) from pg_roles where rolname !~ '^pg_') = array['engine_reader','postgres']
       and not exists (select from pg_stat_activity where backend_type='client backend' and pid<>pg_backend_pid())
       and not exists (select from pg_tablespace where spcname not in ('pg_global','pg_default'))
       and not exists (select from pg_roles where rolname='engine_reader' and (rolcanlogin or rolbypassrls or rolsuper))
-      and not exists (select from resource where scope in ('identity-contacts','identity-cases','identity-directory') or kind='Binary')
+      $scope_guard
+      $leak_guard
       and not exists (select from receipt) and not exists (select from event_consumer)
       and not exists (select from event_delivery)
       and (select bool_and(relrowsecurity) from pg_class where relname in ('resource','revision','indexed_term'))
@@ -28,50 +107,50 @@ inventory() {
 
 case "${1:-}" in
 pack)
-  [[ $# = 4 && "$2" =~ ^[a-f0-9]{64}$ && "$4" = /* && ! -e "$4" ]] ||
-    die "Usage: pack DEDICATED_PG_CONTAINER_ID DATABASE NEW_PRIVATE_DIRECTORY"
-  pg=$2
-  mkdir -m 700 "$4"
-  cd "$4"
-  inventory "$pg" > inventory
+  shift
+  site=""
+  if [[ "${1:-}" == --site ]]; then
+    site=${2:-}
+    [[ "$site" == woodear || "$site" == stoke ]] || die "Expected --site woodear|stoke"
+    shift 2
+  fi
+  [[ $# = 3 && "$1" =~ ^[a-f0-9]{64}$ && "$2" =~ ^journey_[0-9a-f]{32}$ && "$3" = /* && ! -e "$3" ]] ||
+    die "Usage: pack [--site woodear|stoke] DEDICATED_PG_CONTAINER_ID DATABASE NEW_PRIVATE_DIRECTORY"
+  pg=$1 database=$2 out=$3
+  mkdir -m 700 "$out"
+  cd "$out"
+  inventory "$pg" "$database" "$site" > inventory
   [[ $(wc -l < inventory) = 2 ]]
   docker exec "$pg" sh -ec 'uname -m; postgres -V; pg_config --configure' | sha256sum > postgres.sha
-  # Only the authoritative fresh reset and its simulation setup have run.
   # Preserve xid8 history and generated indexes together with the PG cluster.
   docker exec -u postgres "$pg" pg_basebackup -U postgres -X fetch -F tar --manifest-checksums=SHA256 -c fast -D - |
     zstd -q -T1 -2 > cluster.tar.zst
-  inventory "$pg" | cmp - inventory
-  sha256sum cluster.tar.zst inventory postgres.sha > checksums
+  inventory "$pg" "$database" "$site" | cmp - inventory
+  files=(cluster.tar.zst inventory postgres.sha)
+  if [[ -n "$site" ]]; then
+    printf '%s\n' "$site" > site
+    files+=(site)
+  fi
+  sha256sum "${files[@]}" > checksums
   sha256sum checksums
   ;;
 unpack)
-  [[ ( $# = 6 || $# = 7 || $# = 9 ) && "$2" =~ ^stoke-preview-[a-z0-9-]+$ && "$4" = /* && "$5" =~ ^[a-f0-9]{64}$ && "$6" =~ ^sha256:[a-f0-9]{64}$ ]] ||
-    die "Usage: unpack NEW_VOLUME DATABASE PRIVATE_DIRECTORY CHECKSUMS_SHA256 POSTGRES_IMAGE_ID [LOOPBACK_PORT [woodear|stoke SITE_INPUT]]"
-  volume=$2 image=$6 port=${7:-}
-  site=${8:-}
-  if [[ $# = 9 ]]; then
-    [[ "$site" == woodear || "$site" == stoke ]] || die "Unknown preview site"
-    directory=$(realpath "$9")
-    test -s "$directory/profiles/_index.json" || die "Expected a verified site input"
-    authors="$directory/authors.zst"
-    [[ -s "$authors" && ${STOKE_PREVIEW_AUTHORS_SHA:-} =~ ^[a-f0-9]{64}$ ]] ||
-      die "Expected authors.zst and STOKE_PREVIEW_AUTHORS_SHA from the offline author review"
-    [[ $(sha256sum < "$authors" | cut -d' ' -f1) == "$STOKE_PREVIEW_AUTHORS_SHA" ]] ||
-      die "Changed Confluence author evidence"
-    forms="$directory/forms.zst"
-    [[ -s "$forms" && ${STOKE_PREVIEW_FORMS_SHA:-} =~ ^[a-f0-9]{64}$ &&
-       $(sha256sum < "$forms" | cut -d' ' -f1) == "$STOKE_PREVIEW_FORMS_SHA" ]] ||
-      die "Expected matching forms.zst and STOKE_PREVIEW_FORMS_SHA from offline ingestion"
-    installer=$(realpath "$(dirname "$0")/engine-preview-admin.ts")
-    test -s "$installer" || die "Use the transfer script packaged with the preview installer"
-  fi
-  if [[ $# -ge 7 ]]; then
+  [[ ( $# = 6 || $# = 7 ) && "$2" =~ ^stoke-preview-[a-z0-9-]+$ && "$3" =~ ^journey_[0-9a-f]{32}$ && "$4" = /* && "$5" =~ ^[a-f0-9]{64}$ && "$6" =~ ^sha256:[a-f0-9]{64}$ ]] ||
+    die "Usage: unpack NEW_VOLUME DATABASE PRIVATE_DIRECTORY CHECKSUMS_SHA256 POSTGRES_IMAGE_ID [LOOPBACK_PORT]"
+  volume=$2 database=$3 image=$6 port=${7:-}
+  if [[ $# -eq 7 ]]; then
     [[ $port =~ ^[1-9][0-9]{3,4}$ && $port -le 65535 ]] || die "Expected a loopback port from 1000 to 65535"
     if docker container inspect "$volume" >/dev/null 2>&1; then die "Container already exists"; fi
   fi
   cd "$4"
   echo "$5  checksums" | sha256sum --check --quiet
   sha256sum --check --quiet checksums
+  site=""
+  if [[ -f site ]]; then
+    grep -Eq '  site$' checksums || die "Unverified site metadata"
+    site=$(cat site)
+    [[ "$site" == woodear || "$site" == stoke ]] || die "Unknown site metadata"
+  fi
   docker run --rm --network none --entrypoint sh "$image" -ec 'uname -m; postgres -V; pg_config --configure' | sha256sum | cmp - postgres.sha
   if docker volume inspect "$volume" >/dev/null 2>&1; then die "Destination already exists"; fi
   options=()
@@ -94,8 +173,6 @@ unpack)
   docker run --rm --network none --mount "$mount" --user postgres --entrypoint pg_verifybackup "$image" -e /var/lib/postgresql/data
   # Local Unix socket only, with no network or published ports. Initialize
   # separate host credentials before the operator starts any application.
-  # On Linux, flush the filesystem once instead of issuing an fsync
-  # on each restored file. Wait for writable recovery, even on a data disk.
   pg=$(docker run -d --rm --network none --mount "$mount" "$image" -c listen_addresses= -c recovery_init_sync_method=syncfs)
   trap 'docker stop --timeout 60 "$pg" >/dev/null' EXIT
   for i in {1..1800}; do
@@ -103,14 +180,12 @@ unpack)
     if docker exec "$pg" psql -U postgres -XAtqc 'select not pg_is_in_recovery()' 2>/dev/null | grep -qx t; then break; fi
     sleep 2
   done
-  inventory "$pg" | cmp - inventory
+  inventory "$pg" "$database" "$site" | cmp - inventory
   test ! -e "$volume.password"
   openssl rand -hex 32 > "$volume.password"
   printf "alter role postgres password '%s';\n" "$(cat "$volume.password")" |
     docker exec -i "$pg" psql -U postgres -Xq -v ON_ERROR_STOP=1
   if [[ -n "$port" ]]; then
-    # Only a freshly verified volume is eligible. Stop the socket-only
-    # recovery process before starting a separate host-local server.
     docker stop --timeout 60 "$pg" >/dev/null
     trap - EXIT
     pg=$(docker run -d --name "$volume" -p "127.0.0.1:$port:5432" \
@@ -121,19 +196,9 @@ unpack)
       if docker exec "$pg" pg_isready -qh 127.0.0.1 -U postgres; then break; fi
       sleep 1
     done
-    inventory "$pg" | cmp - inventory
+    inventory "$pg" "$database" "$site" | cmp - inventory
     (set -C; printf 'STOKE_ENGINE_REHEARSAL=postgres://postgres:%s@127.0.0.1:%s/%s\n' \
       "$(cat "$volume.password")" "$port" "$database" >"$volume.env")
-    if [[ -n $site ]]; then
-      (set -a; source "$volume.env"; set +a
-       STOKE_DEMO=1 bun --no-env-file "$(dirname "$installer")/engine-preview-collections.ts" --install
-       STOKE_DEMO=1 bun --no-env-file "$installer" "$site" --install
-       STOKE_DEMO=1 bun --no-env-file "$(dirname "$installer")/engine-preview-directory.ts" "$site" "$directory"
-       STOKE_DEMO=1 bun --no-env-file "$(dirname "$installer")/engine-preview-links.ts" --install
-       STOKE_DEMO=1 bun --no-env-file "$(dirname "$installer")/engine-preview-authors.ts" --install "$authors" "$STOKE_PREVIEW_AUTHORS_SHA"
-       STOKE_DEMO=1 STOKE_CONFIFORMS="$forms" STOKE_CONFIFORMS_SHA="$STOKE_PREVIEW_FORMS_SHA" \
-         bun --no-env-file "$(dirname "$installer")/confiforms/install.ts" --install-preview "$site")
-    fi
     trap - EXIT
     echo "Started $volume on 127.0.0.1:$port"
   fi

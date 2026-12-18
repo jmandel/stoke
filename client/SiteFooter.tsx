@@ -21,7 +21,8 @@ export const SiteFooter = React.memo(function SiteFooter() {
         <h2>Workspace</h2>
         <Link to="/spaces">Spaces</Link>
         <Link to="/issues">Issues &amp; trackers</Link>
-        <Link to="/calendar">Calendar</Link>
+        <Link to="/calendar">Conference Calls</Link>
+        <Link to="/meetings">Meetings</Link>
         <Link to="/ballots">Ballots</Link>
         <Link to="/community">Community</Link>
         <Link to="/inbox">Inbox</Link>

@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { fromAppointment, toAppointment } from "./model";
+import { callScope, fromAppointment, toAppointment } from "./model";
 import { directory, catalog, createStore } from "./store";
 import { SYS_SPACE_KEY } from "../model";
 import { instant, boundaries, prepare } from "../../scripts/import-calls";
@@ -40,9 +40,12 @@ test("appointment round trips with typed host and R5 in R4 recurrence", () => {
   expect(() => toAppointment({ ...call, series: "template" }, "")).toThrow(
     "positive"
   );
-  const locked = toAppointment({ ...origin, audience: "chairs" }, "secret");
-  expect(locked.requestedPeriod).toBeUndefined();
-  expect(fromAppointment(locked, "secret")?.isTemplate).toBe(true);
+  const restricted = toAppointment({ ...origin, audience: "chairs" });
+  expect(restricted.requestedPeriod).toEqual([
+    { start: call.start, end: "2026-10-27T19:45:00.000Z" },
+  ]);
+  expect(fromAppointment(restricted)?.isTemplate).toBe(true);
+  expect(fromAppointment(restricted)?.audience).toBe("chairs");
   expect(r.extension[0].valueReference.reference).toBe("Group/cf-fhiri");
   const weekly = r.extension
     .find((e: any) => e.url.endsWith("recurrenceTemplate"))
@@ -74,20 +77,15 @@ test("appointment round trips with typed host and R5 in R4 recurrence", () => {
   );
   expect(fromAppointment(monthly, "")?.rule?.frequency).toBe("monthly");
 });
-test("restricted envelope exposes no timing or host metadata and binds the payload to the resource ID", () => {
-  const locked = toAppointment({ ...call, audience: "chairs" }, "secret");
-  for (const key of [
-    "start",
-    "end",
-    "description",
-    "identifier",
-    "minutesDuration",
-    "comment",
-  ])
-    expect(locked[key]).toBeUndefined();
-  expect(JSON.stringify(locked)).not.toContain(call.ownerName);
-  expect(fromAppointment(locked, "secret")?.title).toBe(call.title);
-  expect(() => fromAppointment({ ...locked, id: "other" }, "secret")).toThrow();
+test("restricted calls serialize as plain FHIR Appointments scoped to space/chair RLS without encryption", () => {
+  const chairs = toAppointment({ ...call, audience: "chairs" });
+  expect(chairs.start).toBe(call.start);
+  expect(chairs.description).toBe(call.title);
+  expect(fromAppointment(chairs)).toMatchObject({ id: call.id, title: call.title, audience: "chairs" });
+  expect(callScope(call)).toBe("public");
+  expect(callScope({ ...call, audience: "members" })).toBe("calendar:members:cf-fhiri");
+  expect(callScope({ ...call, audience: "chairs" })).toBe("calendar:chairs:cf-fhiri");
+  expect(callScope({ owner: "local-wg", audience: "chairs" })).toBe("calendar:chairs:local-wg");
 });
 test("import uses Eastern time across changes, preserves unusual source durations, and omits unapproved rows and credentials", () => {
   expect(instant("2026-03-06T10:00")).toBe("2026-03-06T15:00:00.000Z");
@@ -314,9 +312,10 @@ test("cold agenda coalesces reads and includes overnight, cancelled and sealed c
   } finally { server.stop(true); }
 });
 
-test("single-event iCal reads only the named public date, never an entire agenda", async () => {
+test("single-event iCal reads only the named public date and skips principal() lookup", async () => {
   const { calendarService } = await import("./service");
   const paths: string[] = [];
+  let principalCalls = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch(req) {
@@ -325,19 +324,107 @@ test("single-event iCal reads only the named public date, never an entire agenda
       const id = path.split("/").pop()!;
       return Response.json(toAppointment({
         ...call, id, audience: id === "hidden" ? "members" : "public",
-      }, "test"));
+      }));
     },
   });
   try {
     const service = calendarService({
-      upstream: server.url.origin, secret: "test", stable: true, demo: true,
-      principal: async () => ({}), base: () => server.url.origin,
+      upstream: server.url.origin, demo: true,
+      principal: async () => { principalCalls++; return {}; }, base: () => server.url.origin,
       provenance: () => ({}), wrote: () => {},
     });
     const get = (id: string) => service.handle(new Request(server.url.origin +
       "/api/calendar/event/" + id + ".ics"));
     expect(await (await get("call-1")).text()).toContain("BEGIN:VEVENT");
     expect((await get("hidden")).status).toBe(404);
+    expect(principalCalls).toBe(0);
     expect(paths).toEqual(["/Appointment/call-1", "/Appointment/hidden"]);
   } finally { server.stop(true); }
+});
+
+test("personal .ics feed uses date-windowed scanAppointments instead of full-DB scan", async () => {
+  const { calendarService } = await import("./service");
+  const { decodePreferences, encodePreferences, preferenceId, updatePreferences } = await import("./preferences");
+  const state = decodePreferences("me", null);
+  const token = updatePreferences("me", state, { version: "", action: "save", issue: true, name: "Public", filter: {} }, [], [])!;
+  const prefResource = { ...encodePreferences("me", state), meta: { versionId: "1" } };
+  const windows: unknown[] = [];
+  const upcoming = { ...call, start: new Date(Date.now() + 86400000).toISOString() };
+  const service = calendarService({
+    upstream: "http://127.0.0.1:1",
+    demo: false,
+    principal: async () => { throw Error("should not authenticate feed"); },
+    base: () => "https://stoke.example",
+    provenance: () => ({}),
+    wrote: () => {},
+    readScoped: async (path) => (path === "Basic/" + preferenceId("me") ? prefResource : null),
+    scanAppointments: async (visit, window) => {
+      windows.push(window);
+      visit(toAppointment(upcoming));
+    },
+  });
+  const res = await service.handle(new Request(`https://stoke.example/calendar/feed/${preferenceId("me")}.${token}.ics`));
+  expect(res.status).toBe(200);
+  expect(await res.text()).toContain("BEGIN:VEVENT");
+  expect(windows).toHaveLength(1);
+  expect(windows[0]).toMatchObject({ publicOnly: true });
+  expect(typeof (windows[0] as any).earliest).toBe("number");
+});
+
+test("WG calendar store excludes Whova meeting-session Appointments while keeping WG calls", async () => {
+  const { CS_APPOINTMENT_TYPE, MEETING_APPOINTMENT_CODE, meetingId, sessionId, toSessionAppointment } =
+    await import("../meetings/model");
+  const wgCall = toAppointment(call, "secret");
+  const meetingSession = toSessionAppointment({
+    id: sessionId("septw_202509", "5001"),
+    eventId: "septw_202509",
+    sessionId: "5001",
+    meetingId: meetingId("septw_202509"),
+    title: "FHIR Infrastructure Q1",
+    status: "booked",
+    kind: "wgm",
+    start: call.start,
+    end: "2026-10-27T17:00:00Z",
+    minutesDuration: 60,
+    tracks: [{ id: "101", name: "FHIR-I" }],
+    speakers: [{ name: "Josh Mandel", practitionerId: "p-josh" }],
+  });
+
+  // 1. Direct parser rejects meeting-session Appointments
+  expect(fromAppointment(meetingSession, "secret")).toBeNull();
+  expect(fromAppointment(wgCall, "secret")?.id).toBe(call.id);
+
+  // 2. Native scanAppointments path excludes meeting-session Appointments
+  const nativeStore = createStore("http://127.0.0.1:1", "secret", async (visit) => {
+    visit(wgCall);
+    visit(meetingSession);
+  });
+  expect((await nativeStore.list()).map((c) => c.id)).toEqual([call.id]);
+  expect(
+    (await nativeStore.agenda(Date.parse("2026-10-27"), Date.parse("2026-10-28"), null)).map((c) => c.id),
+  ).toEqual([call.id]);
+
+  // 3. HTTP search path sends appointment-type:not=...|meeting-session and also filters defensively
+  const seenParams: URLSearchParams[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const q = new URL(req.url).searchParams;
+      seenParams.push(q);
+      return Response.json({
+        resourceType: "Bundle",
+        total: 2,
+        entry: [{ resource: wgCall }, { resource: meetingSession }],
+      });
+    },
+  });
+  try {
+    const httpStore = createStore(server.url.href, "secret");
+    const calls = await httpStore.list();
+    expect(calls.map((c) => c.id)).toEqual([call.id]);
+    expect(seenParams.every((q) => q.get("appointment-type:not") === `${CS_APPOINTMENT_TYPE}|${MEETING_APPOINTMENT_CODE}`)).toBe(true);
+  } finally {
+    server.stop(true);
+  }
 });

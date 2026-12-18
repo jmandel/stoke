@@ -19,6 +19,10 @@ interface Deps {
   deny: Deny;
   /** A read from the FHIR server (undefined when not found). */
   read: (path: string) => Promise<any>;
+  /** Optional in-process FHIR fetcher (avoids loopback HTTP on native PG). */
+  fhirFetch?: (path: string, init?: RequestInit) => Promise<Response>;
+  /** Optional expunge hook (no-op on native PG). */
+  expunge?: (path: string, params: any) => Promise<Response>;
 }
 /** The proxy's view of one write (server.ts `Write`). */
 interface BinaryWrite { method: "POST" | "PUT" | "DELETE"; type: string; id?: string; resource?: any; current?: any; ifNoneExist?: string; patch?: unknown }
@@ -114,16 +118,34 @@ export function binaryProxy(d: Deps) {
     if (!m || (req.method !== "GET" && req.method !== "HEAD")) return;
     const accept = req.headers.get("accept") ?? "";
     if (/(^|[?&])_format=/.test(m[4] ?? "") || /application\/(fhir\+)?json|application\/fhir\+xml/.test(accept)) return;
-    const r = await fetch(`${d.upstream}/Binary/${m[1]}${m[2] ?? ""}`, { headers: { accept: "application/fhir+json" } });
+    const relPath = `Binary/${m[1]}${m[2] ?? ""}`;
+    const r = d.fhirFetch
+      ? await d.fhirFetch(relPath, { headers: { accept: "application/fhir+json" } })
+      : await fetch(`${d.upstream}/${relPath}`, { headers: { accept: "application/fhir+json" } });
     if (!r.ok) return new Response(r.status === 404 || r.status === 410 ? "Not found" : "Could not read the image", { status: r.status === 410 ? 404 : r.status, headers: { "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff", "access-control-allow-origin": "*" } });
+    const ifNoneMatch = req.headers.get("if-none-match");
+    const upstreamEtag = r.headers.get("etag");
+    if (ifNoneMatch && upstreamEtag && ifNoneMatch === upstreamEtag) {
+      await r.body?.cancel();
+      const headers = new Headers({
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; img-src 'self' data:; sandbox",
+        "cache-control": "public, max-age=31536000, immutable",
+        "access-control-allow-origin": "*",
+        etag: upstreamEtag,
+      });
+      const lm = r.headers.get("last-modified");
+      if (lm) headers.set("last-modified", lm);
+      return new Response(null, { status: 304, headers });
+    }
     const b = await r.json();
-    const bytes = Buffer.from(typeof b.data === "string" ? b.data : "", "base64");
-    // Serve only verified images inline. Octet-stream files always download, including image files.
-    const image = isImageType(b.contentType) && sniffImage(bytes) === b.contentType;
     const etag = `W/"${b.meta?.versionId ?? "1"}"`;
+    const data = typeof b.data === "string" ? b.data : "";
+    // Check If-None-Match BEFORE decoding the full base64 payload.
+    const headBytes = Buffer.from(data.slice(0, 32), "base64");
+    const image = isImageType(b.contentType) && sniffImage(headBytes) === b.contentType;
     const headers = new Headers({
       "content-type": image ? b.contentType : "application/octet-stream",
-      "content-length": String(bytes.length),
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; img-src 'self' data:; sandbox",
       "content-disposition": image ? "inline" : "attachment",
@@ -132,15 +154,30 @@ export function binaryProxy(d: Deps) {
       etag,
     });
     if (b.meta?.lastUpdated) headers.set("last-modified", new Date(b.meta.lastUpdated).toUTCString());
-    if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
-    return new Response(req.method === "HEAD" ? null : bytes, { status: 200, headers });
+    if (ifNoneMatch === etag) {
+      headers.set("content-length", String(base64Size(data)));
+      return new Response(null, { status: 304, headers });
+    }
+    if (req.method === "HEAD") {
+      headers.set("content-length", String(base64Size(data)));
+      return new Response(null, { status: 200, headers });
+    }
+    const bytes = Buffer.from(data, "base64");
+    headers.set("content-length", String(bytes.length));
+    return new Response(bytes, { status: 200, headers });
   }
 
   /** After a delete: expunge the image's versions, so its bytes leave the database (best effort). */
   function expunge(id: string) {
+    const params = { resourceType: "Parameters", parameter: [{ name: "expungeDeletedResources", valueBoolean: true }, { name: "expungePreviousVersions", valueBoolean: true }] };
+    if (d.expunge) {
+      d.expunge(`Binary/${id}/$expunge`, params).catch(() => {});
+      return;
+    }
+    if (d.fhirFetch) return; // native PG handles binary storage directly
     fetch(`${d.upstream}/Binary/${id}/$expunge`, {
       method: "POST", headers: { "content-type": "application/fhir+json", accept: "application/fhir+json" },
-      body: JSON.stringify({ resourceType: "Parameters", parameter: [{ name: "expungeDeletedResources", valueBoolean: true }, { name: "expungePreviousVersions", valueBoolean: true }] }),
+      body: JSON.stringify(params),
     }).catch(() => {});
   }
 

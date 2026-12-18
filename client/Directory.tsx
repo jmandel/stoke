@@ -10,7 +10,7 @@ import { openCommunityProfile, rememberCommunity, useCommunityVisit } from "./co
 import { Avatar } from "./Avatar";
 import { ApiError, read } from "./api";
 import { useProfileReader } from "./useProfileReader";
-import { useData } from "./useData";
+import { useStaticData } from "./useData";
 import { loadRepresentation } from "./profileRoles";
 import { profileDates, stateLabel } from "../src/profileMembership";
 import {
@@ -104,16 +104,17 @@ function DirectoryView({ me }: { me: string }) {
   const org = params.get("view") === "organizations" || (href.startsWith("/directory") && !legacy);
   const canReadTerms = useProfileReader(me) && !org;
   const capacity = !org ? params.get("capacity") || "" : "";
-  const terms = useData(canReadTerms && capacity ? "representation" : "", signal => loadRepresentation(signal));
-  const filters: Filters = {
-    capacity,
-    when: capacity ? params.get("when") || "" : "",
-    member: params.has("member") || legacy === "people",
-    leadership: params.has("leadership") || legacy === "leadership",
-    affiliate: params.get("affiliate") || "",
-    unit: params.get("unit") || "",
-    office: params.get("office") || "",
-  };
+  const terms = useStaticData(canReadTerms && capacity ? "representation" : "", signal => loadRepresentation(signal));
+  const when = capacity ? params.get("when") || "" : "";
+  const member = params.has("member") || legacy === "people";
+  const leadership = params.has("leadership") || legacy === "leadership";
+  const affiliate = params.get("affiliate") || "";
+  const unit = params.get("unit") || "";
+  const office = params.get("office") || "";
+  const filters: Filters = React.useMemo(
+    () => ({ capacity, when, member, leadership, affiliate, unit, office }),
+    [capacity, when, member, leadership, affiliate, unit, office],
+  );
   const visit = useCommunityVisit();
   const q = params.get("q") ?? visit?.text ?? "";
   // The requested row may mount well after the first frame in a deferred
@@ -140,8 +141,11 @@ function DirectoryView({ me }: { me: string }) {
     loadCommunity(controller.signal).then(value => { if (!controller.signal.aborted) set(value); });
     return () => controller.abort();
   }, [me]);
-  const { visible, groups } = index.search(q, filters);
-  const contactsVisible = typeof data !== "string" && data.entries.some((e) => e.email?.trim() || e.phone?.trim());
+  const { visible, groups } = React.useMemo(() => index.search(q, filters), [index, q, filters]);
+  const contactsVisible = React.useMemo(
+    () => typeof data !== "string" && data.entries.some((e) => e.email?.trim() || e.phone?.trim()),
+    [data],
+  );
   const count = org ? groups.length : visible.length;
   const filtered = Object.values(filters).some(Boolean);
   const reset = () => {
@@ -354,7 +358,7 @@ function DirectoryView({ me }: { me: string }) {
             </div>
           )}
           <DirectoryResults
-            key={JSON.stringify([href, q])}
+            key={org ? "org" : "people"}
             heights={
               org
                 ? groups.map((g) => 58 + g.members.length * 58)

@@ -12,6 +12,8 @@
     "ingest": "bun --no-env-file scripts/ingest.ts",
     "start": "bun server.ts",
     "check:docs": "bun test scripts/documentation.test.ts src/agent",
+    "test:e2e": "bash scripts/test-e2e.sh",
+    "bench:mixed": "bun scripts/bench-mixed-load.ts",
     "typecheck": "tsc --noEmit -p ."
   },
   "devDependencies": {

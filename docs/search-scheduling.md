@@ -34,7 +34,7 @@ can run scheduled searches. `STOKE_ENGINE_POOL_SIZE` sets the pool size.
 down. Waiting searches hold no connection. Point reads, writes and cursor
 continuations bypass this queue.
 
-In two local R144 runs on December 16, 2026, the [driver](../scripts/engine-capacity.ts)
+In two local R144 runs on December 16, 2026, the driver
 offered 40 mixed user actions per second for 12 seconds across 400 identities.
 One action can trigger several requests.
 

@@ -52,16 +52,134 @@ create index resource_scope on resource(kind,scope);
 alter table resource enable row level security;
 alter table revision enable row level security;
 alter table term enable row level security;
+-- Single-owner issue membership maintained incrementally on revision writes.
+-- Tasks own themselves; Communications/QuestionnaireResponses belong to one Task
+-- only if every non-tombstone revision in their history points solely to that Task.
+-- A NULL owner_task marks a permanently tainted (shared or reparented) record.
+create table resource_owner_task (
+  key text collate "C" primary key,
+  scope text not null,
+  owner_task text collate "C",
+  live boolean not null default true,
+  foreign key (key, scope) references resource(key, scope) on update cascade on delete cascade
+);
+create index resource_owner_task_owner on resource_owner_task (scope, owner_task, key)
+  where owner_task is not null and live;
+revoke all on resource_owner_task from public, engine_reader;
+
+create or replace function extract_owner_task(row_key text, body text) returns text
+language sql immutable strict parallel safe set search_path=pg_catalog,pg_temp
+begin atomic
+  select case
+    when row_key like 'Task/%' then row_key
+    when row_key like 'Communication/%' then
+      case when jsonb_typeof(body::jsonb->'partOf') = 'array'
+            and jsonb_array_length(body::jsonb->'partOf') = 1
+            and (body::jsonb->'partOf'->0->>'reference') ~ '^Task/[A-Za-z0-9.-]{1,64}$'
+        then body::jsonb->'partOf'->0->>'reference'
+        else null end
+    when row_key like 'QuestionnaireResponse/%' then
+      case when (body::jsonb->'subject'->>'reference') ~ '^Task/[A-Za-z0-9.-]{1,64}$'
+        then body::jsonb->'subject'->>'reference'
+        else null end
+    else null
+  end;
+end;
+revoke all on function extract_owner_task(text, text) from public;
+
+create or replace function sync_owner_task_revision() returns trigger
+language plpgsql security definer set search_path=pg_catalog,pg_temp as $$
+declare
+  owner text;
+  head_deleted boolean;
+begin
+  if new.body is null then
+    return null;
+  end if;
+  owner := public.extract_owner_task(new.key, new.body);
+  select deleted into head_deleted from public.resource where key = new.key;
+  insert into public.resource_owner_task(key, scope, owner_task, live)
+  values (new.key, new.scope, owner, not coalesce(head_deleted, false))
+  on conflict (key) do update set
+    owner_task = case
+      when public.resource_owner_task.owner_task is not null
+        and public.resource_owner_task.owner_task = excluded.owner_task
+      then public.resource_owner_task.owner_task
+      else null
+    end,
+    live = not coalesce(head_deleted, false);
+  return null;
+end $$;
+revoke all on function sync_owner_task_revision() from public;
+create trigger owner_task_revision after insert or update of body on revision
+  for each row when (new.key like 'Task/%' or new.key like 'Communication/%' or new.key like 'QuestionnaireResponse/%')
+  execute function sync_owner_task_revision();
+
+create or replace function sync_owner_task_resource() returns trigger
+language plpgsql security definer set search_path=pg_catalog,pg_temp as $$
+begin
+  update public.resource_owner_task set live = not new.deleted where key = new.key;
+  return null;
+end $$;
+revoke all on function sync_owner_task_resource() from public;
+create trigger owner_task_resource after update of deleted on resource
+  for each row when (new.kind in ('Task', 'Communication', 'QuestionnaireResponse'))
+  execute function sync_owner_task_resource();
+
+create or replace function public.issue_owned_visible(row_key text, row_scope text) returns boolean
+language sql stable strict security definer set search_path=pg_catalog,pg_temp
+begin atomic
+  select exists (
+    select from public.resource_owner_task o
+    join public.resource_owner_task t
+      on t.key = o.owner_task and t.scope = o.scope and t.owner_task = t.key and t.live
+    where o.key = row_key
+      and o.scope = row_scope
+      and o.live
+      and o.owner_task is not null
+      and (
+        o.owner_task = (current_setting('engine.access', true)::jsonb->>'ownerTask')
+        or (
+          coalesce((current_setting('engine.access', true)::jsonb->>'issuesOnly')::boolean, false)
+          and row_scope not like 'user:%'
+        )
+      )
+  );
+end;
+revoke all on function public.issue_owned_visible(text, text) from public;
+grant execute on function public.issue_owned_visible(text, text) to engine_reader;
+
 -- Install the same policy on base tables and derived indexes whose
--- (key,scope) foreign key proves ownership. No function calls at read time.
+-- (key,scope) foreign key proves ownership. Normal unrestricted reads
+-- short-circuit via InitPlan constants without touching resource_owner_task.
 create or replace function install_visibility(rel regclass) returns void language plpgsql as $$
 begin
     execute format($policy$
       create policy visible on %s for select to engine_reader using (
         scope not in ('authority','identity-contacts','identity-cases','identity-directory')
         and scope in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'scopes'))
-        and (scope='public' or (select current_setting('engine.access',true)::jsonb->'only') is null
-          or key in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'only')))
+        and (
+          scope='public'
+          or (
+            (select current_setting('engine.access',true)::jsonb->'only') is null
+            and (select current_setting('engine.access',true)::jsonb->'ownerTask') is null
+            and not coalesce((select (current_setting('engine.access',true)::jsonb->>'issuesOnly')::boolean), false)
+          )
+          or (
+            (select current_setting('engine.access',true)::jsonb->'only') is not null
+            and key in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'only'))
+          )
+          or (
+            (
+              (select current_setting('engine.access',true)::jsonb->>'ownerTask') is not null
+              or (
+                coalesce((select (current_setting('engine.access',true)::jsonb->>'issuesOnly')::boolean), false)
+                and scope not like 'user:%%'
+              )
+            )
+            and public.issue_owned_visible(key, scope)
+          )
+        )
       )
     $policy$,rel);
 end $$;
@@ -82,6 +200,9 @@ create table outbox (
   foreign key(key,version) references revision
 );
 create index history_time on revision(recorded desc,key desc,version desc);
+create index practitioner_profile_redirect on revision (key, version)
+  where key >= 'Practitioner/' and key < 'Practitioner0' and scope = 'public'
+    and position('https://stoke.exe.xyz/fhir/StructureDefinition/profile-destination' in body) > 0;
 
 -- Decisions share this guard. Changes to authority evidence and definition
 -- sets (including inserts invisible to a previous snapshot) advance it.
@@ -97,7 +218,7 @@ begin
   return null;
 end $$;
 create trigger guard_evidence after insert or update on resource
-  for each row when (new.scope='authority' or new.kind in ('Group','Questionnaire','Device'))
+  for each row when (new.scope='authority')
   execute function advance_decision_guard();
 
 -- Transaction admission only. This table must always be empty.

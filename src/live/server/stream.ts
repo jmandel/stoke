@@ -10,16 +10,8 @@
 //                              wrapped as {topic, subscriptions, attrs, actor, data}
 //   event: subscription-ended  data: {"subscription": id}: it was deleted or swept
 //
-// Presence (topic presence): when a stream connects, and when one of its presence Subscriptions
-// gets new filters (PUT), the latest unexpired presence message of every matching (who, session)
-// is replayed from the presence buffer (src/live/server/presence.ts) as `event: presence` frames
-// without an `id:` (they are current state, not part of the numbered history).
-//
-// `id:` is the bus event number. A reconnect with Last-Event-ID (header, or ?lastEventId= for a
-// first EventSource connection) replays the matching events after it from the replay buffer, or
-// sends `gap`. Auth: the Authorization / X-Stoke-Acting-As headers (browsers read the stream
-// with fetch()), or ?binding-token= from Subscription/$binding-token (single use, 60 s) for
-// EventSource. Only a Subscription's owner may stream it.
+// Fanout is indexed by subscription id via a single bus listener + `subs.matching(e)`, so each
+// bus event touches only matching streams instead of scanning every open connection.
 import type { Bus, BusEvent } from "./bus";
 import type { LivePrincipal, Sub, Subscriptions } from "./subscriptions";
 import { notificationBundle } from "../notification";
@@ -41,10 +33,64 @@ type Refuse = (status: number, code: string, text: string) => Response;
 /** Current-state replay for message topics (presence): what a Subscription should see on attach. */
 export type Replay = (s: Sub) => { event: string; topic: string; attrs: any; actor?: any; data: any }[];
 
-export type Observe = (person:string,send:(event:string,data:object)=>void)=>()=>void;
+export type Observe = (person: string, send: (event: string, data: object) => void) => () => void;
+
+interface StreamHandle {
+  ids: string[];
+  close: () => void;
+  queued: () => number;
+  deliverMatching: (e: BusEvent, matching: Sub[]) => void;
+  onEnded: (id: string) => void;
+  onUpdated: (id: string) => void;
+}
+
 export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Replay, observe?: Observe) {
-  const open = new Set<{ ids: string[]; close: () => void; queued: () => number }>();
+  const open = new Set<StreamHandle>();
+  /** subId -> open streams listening to that subscription (O(matching) fanout). */
+  const bySub = new Map<string, Set<StreamHandle>>();
   const queuedAll = () => { let n = 0; for (const o of open) n += o.queued(); return n; };
+
+  function attachSub(id: string, h: StreamHandle) {
+    let set = bySub.get(id);
+    if (!set) bySub.set(id, (set = new Set()));
+    set.add(h);
+  }
+  function detachSub(id: string, h: StreamHandle) {
+    const set = bySub.get(id);
+    if (!set) return;
+    set.delete(h);
+    if (!set.size) bySub.delete(id);
+  }
+
+  // One shared bus listener routes each event via subs.matching(e) -> bySub in O(matching).
+  const unlistenBus = bus.listen((e) => {
+    if (!open.size) return;
+    const matched = subs.matching(e);
+    if (!matched.length) return;
+    const perStream = new Map<StreamHandle, Sub[]>();
+    for (const s of matched) {
+      const targets = bySub.get(s.id);
+      if (!targets) continue;
+      for (const h of targets) {
+        let list = perStream.get(h);
+        if (!list) perStream.set(h, (list = []));
+        list.push(s);
+      }
+    }
+    for (const [h, list] of perStream) h.deliverMatching(e, list);
+  });
+
+  // One shared close/update dispatcher indexed by subId.
+  const unlistenClose = subs.onClose((id) => {
+    const targets = bySub.get(id);
+    if (!targets) return;
+    for (const h of [...targets]) h.onEnded(id);
+  });
+  const unlistenUpdate = subs.onUpdate((id) => {
+    const targets = bySub.get(id);
+    if (!targets) return;
+    for (const h of [...targets]) h.onUpdated(id);
+  });
 
   function handle(req: Request, p: LivePrincipal, refuse: Refuse, onOpen?: () => void): Response {
     const url = new URL(req.url);
@@ -74,10 +120,7 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
     let ctl!: ReadableStreamDefaultController<Uint8Array>;
     let closed = false;
     const timers: ReturnType<typeof setInterval>[] = [];
-    let unlisten = () => {};
-    let unclose = () => {};
     let unobserve = () => {};
-    let unupdate = () => {};
     const send = (event: string, data: any, id?: number) => {
       if (closed) return;
       notePush(event);
@@ -88,34 +131,45 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
       if (behind > MAX_QUEUED || (behind > 1_000_000 && queuedAll() > MAX_QUEUED_ALL)) close();
     };
     const current = () => ids.map((id) => subs.get(id)).filter(Boolean) as Sub[];
-    /** Every frame for one event; the last one carries the id, so a resume never skips half of it. */
-    const deliver = (e: BusEvent) => {
-      const to = current().filter((s) => subs.accepts(s, e) && (s.status === "active" || s.status === "error"));
-      if (!to.length) return;
+    const deliverMatching = (e: BusEvent, to: Sub[]) => {
+      if (closed || !to.length) return;
       if (e.kind === "message") { send(e.event, { topic: e.topic, subscriptions: to.map((s) => s.id), attrs: e.attrs, actor: e.actor, data: e.data }, e.seq); return; }
       to.forEach((s, k) => send("fhir-notification", subs.bundleFor(s, [e]), k === to.length - 1 ? e.seq : undefined));
+    };
+    /** Every frame for one event during Last-Event-ID replay. */
+    const deliver = (e: BusEvent) => {
+      const to = current().filter((s) => subs.accepts(s, e) && (s.status === "active" || s.status === "error"));
+      deliverMatching(e, to);
+    };
+    const sendReplay = (s: Sub) => {
+      for (const r of replay?.(s) ?? []) send(r.event, { topic: r.topic, subscriptions: [s.id], attrs: r.attrs, actor: r.actor, data: r.data, replay: true });
+    };
+    const onEnded = (id: string) => {
+      if (!ids.includes(id)) return;
+      detachSub(id, handleRef);
+      send("subscription-ended", { subscription: id });
+      ids = ids.filter((x) => x !== id);
+      handleRef.ids = ids;
+      if (!ids.length) close();
+    };
+    const onUpdated = (id: string) => {
+      if (closed || !ids.includes(id)) return;
+      const s = subs.get(id);
+      if (s) sendReplay(s);
     };
     function close() {
       if (closed) return;
       closed = true;
       req.signal?.removeEventListener("abort", close);
       timers.forEach(clearInterval);
-      unlisten();
-      unclose();
-      unupdate();
       unobserve();
+      for (const id of ids) detachSub(id, handleRef);
       for (const s of current()) subs.attached(s, false);
       open.delete(handleRef);
       try { ctl.close(); } catch {}
     }
     const queued = () => (closed ? 0 : Math.max(0, -(ctl?.desiredSize ?? 0)));
-    const handleRef = { ids, close, queued };
-    const onEnded = (id: string) => {
-      if (!ids.includes(id)) return;
-      send("subscription-ended", { subscription: id });
-      ids = ids.filter((x) => x !== id);
-      if (!ids.length) close();
-    };
+    const handleRef: StreamHandle = { ids, close, queued, deliverMatching, onEnded, onUpdated };
 
     const body = new ReadableStream<Uint8Array>({
       start(c) {
@@ -133,17 +187,15 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
           else missed.forEach(deliver);
         }
         if (closed) return; // replay exceeded the queue limit
-        unlisten = bus.listen(deliver);
-        unclose = subs.onClose(onEnded);
+        for (const id of ids) attachSub(id, handleRef);
         // Presence and other current-state topics: what is true now, then live messages.
-        const sendReplay = (s: Sub) => { for (const r of replay?.(s) ?? []) send(r.event, { topic: r.topic, subscriptions: [s.id], attrs: r.attrs, actor: r.actor, data: r.data, replay: true }); };
         mine.forEach(sendReplay);
         if (closed) return;
-        unupdate = subs.onUpdate((id) => { if (!ids.includes(id)) return; const s = subs.get(id); if (s) sendReplay(s); });
         const hb = Math.min(...mine.map((s) => s.heartbeat ?? 30)) * 1000;
         timers.push(setInterval(() => { for (const s of current()) send("heartbeat", notificationBundle({ base, subscription: s.id, topic: topicUrl(s.topic), status: s.status, type: "heartbeat", eventsSinceStart: s.count })); }, hb));
         timers.push(setInterval(() => { if (!closed) try { ctl.enqueue(enc.encode(": keepalive\n\n")); } catch { close(); } }, KEEPALIVE_MS));
-        if (observe && who.method === "picked" && who.practitioner) {
+        // Security #12: subscribe both picked and GitHub sessions to access-invalidation events.
+        if (observe && (who.method === "picked" || who.method === "github") && who.practitioner) {
           unobserve = observe(who.practitioner, send);
           if (closed) unobserve();
         }
@@ -161,5 +213,14 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
     });
   }
 
-  return { handle, count: () => open.size, closeAll: () => [...open].forEach((o) => o.close()) };
+  return {
+    handle,
+    count: () => open.size,
+    closeAll: () => {
+      [...open].forEach((o) => o.close());
+      unlistenBus();
+      unlistenClose();
+      unlistenUpdate();
+    },
+  };
 }

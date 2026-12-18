@@ -162,7 +162,9 @@ export function parseFilter(s: string): { name: string; values: string[] } | und
   for (const part of q.split("&")) {
     const m = /^(?:[A-Z][A-Za-z]+\.)?([a-z][a-z-]*)(?::[a-z-]+)?=(.+)$/.exec(part.trim());
     if (!m) return;
-    out.push({ name: m[1], values: decodeURIComponent(m[2]).split(",").map((v) => v.trim()).filter(Boolean) });
+    let decoded: string;
+    try { decoded = decodeURIComponent(m[2]); } catch { return; }
+    out.push({ name: m[1], values: decoded.split(",").map((v) => v.trim()).filter(Boolean) });
   }
   return out.length === 1 ? out[0] : undefined;
 }

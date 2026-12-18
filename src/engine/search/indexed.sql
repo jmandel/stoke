@@ -18,8 +18,28 @@ begin atomic
       and array[split_part(t.key,'/',1)||':'||t.code] @> array[resource_type||':'||field]
       and t.scope not in ('authority','identity-contacts','identity-cases','identity-directory')
       and t.scope in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'scopes'))
-      and (t.scope='public' or (select current_setting('engine.access',true)::jsonb->'only') is null
-        or t.key in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'only')))
+      and (
+        t.scope='public'
+        or (
+          (select current_setting('engine.access',true)::jsonb->'only') is null
+          and (select current_setting('engine.access',true)::jsonb->'ownerTask') is null
+          and not coalesce((select (current_setting('engine.access',true)::jsonb->>'issuesOnly')::boolean), false)
+        )
+        or (
+          (select current_setting('engine.access',true)::jsonb->'only') is not null
+          and t.key in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'only'))
+        )
+        or (
+          (
+            (select current_setting('engine.access',true)::jsonb->>'ownerTask') is not null
+            or (
+              coalesce((select (current_setting('engine.access',true)::jsonb->>'issuesOnly')::boolean), false)
+              and t.scope not like 'user:%'
+            )
+          )
+          and public.issue_owned_visible(t.key, t.scope)
+        )
+      )
       and t.words @@ (case when phrase then phraseto_tsquery('simple',needle)
                             else plainto_tsquery('simple',needle) end);
 end;
@@ -78,8 +98,28 @@ begin
     where t.slot=(select active from public.index_state)
       and t.scope not in ('authority','identity-contacts','identity-cases','identity-directory')
       and t.scope in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'scopes'))
-      and (t.scope='public' or (select current_setting('engine.access',true)::jsonb->'only') is null
-        or t.key in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'only')))
+      and (
+        t.scope='public'
+        or (
+          (select current_setting('engine.access',true)::jsonb->'only') is null
+          and (select current_setting('engine.access',true)::jsonb->'ownerTask') is null
+          and not coalesce((select (current_setting('engine.access',true)::jsonb->>'issuesOnly')::boolean), false)
+        )
+        or (
+          (select current_setting('engine.access',true)::jsonb->'only') is not null
+          and t.key in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'only'))
+        )
+        or (
+          (
+            (select current_setting('engine.access',true)::jsonb->>'ownerTask') is not null
+            or (
+              coalesce((select (current_setting('engine.access',true)::jsonb->>'issuesOnly')::boolean), false)
+              and t.scope not like 'user:%'
+            )
+          )
+          and public.issue_owned_visible(t.key, t.scope)
+        )
+      )
 $q$ || cond || $q$
       and not exists (select from unnest($4) as required(word)
                       where (strpos(t.folded,required.word) > 0) is not true)

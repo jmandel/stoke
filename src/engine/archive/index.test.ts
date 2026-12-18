@@ -11,8 +11,7 @@ import { append, transaction } from "../commit";
 import { policyResource, resolveAccess } from "../access";
 import { requireGeneration } from "../generations";
 import { initialize, seed, Engine } from "../store";
-import { commitDecision } from "../decisions/submit";
-import { decisionFixtures } from "../decisions";
+import { decisionFixtures, commitDecision } from "../decisions";
 import { parseResource } from "../wire";
 import { directoryScope } from "../../community/account";
 

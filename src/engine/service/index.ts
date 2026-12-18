@@ -9,6 +9,7 @@ import { createWithHome } from "./unitHome";
 import { workContacts, isSteward } from "./contact";
 import { startEventPath, startConnectathon } from "./connectathon";
 import {collectionOperation,collectionInfo,putCollection} from "./collections";
+import { myAgendaPath, putMyAgenda } from "./meetingAgenda";
 import { pageResponse } from "./pageResponse";
 import { issueComment } from "./comments";
 import { publicPractitioner } from "../account";
@@ -17,8 +18,8 @@ import { trackerRules } from "./trackerRules";
 import { operator } from "../access/admin";
 import { encodeTrackerRules } from "../../community/trackerRules";
 import { prepareForm } from "./form";
-import { agentAuth } from "../../agent/server";
-import { broadAgent, broadScope, credential, authenticateDraft, draftTarget, registerCredential } from "./credentials";
+import { agentAuth, pgAgentTokenStore } from "../../agent/server";
+import { broadAgent, broadScope, credential, createNativeCredential, authenticateDraft, draftTarget } from "./credentials";
 import type { RequiredCheck } from "../validation";
 // Mixed-scope reads and decisions for the isolated rehearsal proxy.
 import type { SQL, TransactionSQL } from "bun";
@@ -32,11 +33,12 @@ import {
 } from "../../agent/model";
 import { requireGeneration } from "../generations";
 import { scopedCapability } from "./definitions";
-import { authorityScope, issueAccess, resolveAccess } from "../access";
+import { authorityScope, isUserScope, issueAccess, resolveAccess } from "../access";
 import type { BinaryFiles } from "../blobs";
 
 import { SearchError } from "../query";
-import { Engine } from "../store";
+import { Engine, type Access } from "../store";
+import { allowedOriginsFor, checkCsrf, checkJsonContentType } from "../../server/csrf";
 import { acceptsFormat, acceptsJson, issueCode } from "../wire/http";
 import { tree } from "../../wiki/engineTree";
 import { transition, transitionKey, FormFailure } from "../transition";
@@ -85,6 +87,7 @@ async function issueSession(tx: TransactionSQL, token: string, record: TokenReco
   const practitioner = "Practitioner/" + record.owner;
   const device = "Device/" + record.device;
   const issue = "Task/" + grant.id;
+  const nativePgToken = record.versionId === "pg";
   const rows =
     await tx`select r.key,r.scope,v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
     where r.key in (${practitioner},${device},${issue}) and (r.scope<>${authorityScope} or r.key=${device}) and r.scope not in (${contactScope},${directoryScope},${reviewScope}) and not r.deleted`;
@@ -95,8 +98,7 @@ async function issueSession(tx: TransactionSQL, token: string, record: TokenReco
   if (
     !scope ||
     !facts.has(practitioner) ||
-    !facts.has(device) ||
-    parseResource(facts.get(device)!.body).status !== "active" ||
+    (!nativePgToken && (!facts.has(device) || parseResource(facts.get(device)!.body).status !== "active")) ||
     parseResource(facts.get(practitioner)!.body).active === false
   )
     throw denied();
@@ -116,6 +118,16 @@ async function issueSession(tx: TransactionSQL, token: string, record: TokenReco
       token,
     },
   };
+}
+
+/**
+ * Security #7: Restrict an agent token's resolved Access so it NEVER inherits
+ * workspaceAdmin, user:<id> scopes, or cross-user answer-* scopes.
+ */
+export function restrictAgentAccess(raw: Access): Access {
+  const scopes = raw.scopes.filter((s) => !isUserScope(s) && !s.startsWith("answer-"));
+  const { workspaceAdmin: _wa, responseScopes: _rs, ...rest } = raw;
+  return { ...rest, scopes };
 }
 
 export async function viewer(tx: TransactionSQL, practitioner?: string) {
@@ -190,6 +202,13 @@ export class ScopedService {
         throw new SearchError("Cannot load workspace data", response.status);
       return parseResource(await response.text());
     };
+    const baseStore = pgAgentTokenStore(this.db, {
+      accepts: (scope) => scope.kind === "issue" || scope.kind === "draft" || broadScope(scope.kind),
+    });
+    const store = {
+      ...baseStore,
+      create: (record: TokenRecord) => createNativeCredential(this.db, actor, record),
+    };
     const registry = agentAuth({
       upstream: this.base,
       pepper: this.pepper,
@@ -198,34 +217,7 @@ export class ScopedService {
         (await read("Practitioner/" + id))?.name?.[0]?.text ?? id,
       resolveForm: async () => undefined,
       deny: (status, message) => new SearchError(message, status),
-      registry: {
-        accepts: (scope) => scope.kind === "issue" || scope.kind === "draft" || broadScope(scope.kind),
-        load: async (id) => {
-          const [row] = await this
-            .db`select v.body from resource r join revision v
-            on r.key=v.key and r.current_version=v.version
-            where r.key=${
-              "Basic/" + id
-            } and r.scope=${authorityScope} and not r.deleted`;
-          if (!row) return;
-          const basic = parseResource(row.body);
-          if (isTokenBasic(basic) && basic.author?.reference === actor)
-            return basicToToken(basic);
-        },
-        mine: async (owner) => {
-          if (owner !== user) throw denied();
-          const rows = await this
-            .db`select v.body from resource r join revision v
-            on r.key=v.key and r.current_version=v.version
-            where r.kind='Basic' and r.scope=${authorityScope} and not r.deleted
-            and v.body::jsonb#>>'{author,reference}'=${actor} order by v.recorded desc,r.key`;
-          return rows
-            .map((r: any) => parseResource(r.body))
-            .filter(isTokenBasic)
-            .map(basicToToken);
-        },
-        commit: entry => registerCredential(this.db, actor, entry),
-      },
+      store,
     });
     return registry.route(req, user);
   }
@@ -255,9 +247,14 @@ export class ScopedService {
   private get demoStewards() { return this.demo && !this.bindings?.size; }
   get contactsEnabled() { return this.demoStewards || !!this.bindings?.size; }
 
+  private csrfReject(request: Request, opts: { sensitiveRead?: boolean } = {}) {
+    const origins = allowedOriginsFor(request, [this.base]);
+    return checkCsrf(request, origins, opts);
+  }
+
   private stewardCandidate(request: Request, actor: string | undefined, method: "github" | "picked", githubId?: number) {
     if (!actor || request.headers.has("authorization") || request.headers.has("x-stoke-time") ||
-        request.headers.get("sec-fetch-site") === "cross-site") return false;
+        this.csrfReject(request, { sensitiveRead: true })) return false;
     const picked = request.headers.get("x-stoke-acting-as");
     return method === "picked"
       ? this.demoStewards && githubId === undefined && !!picked && actor === "Practitioner/" + picked
@@ -330,9 +327,10 @@ export class ScopedService {
         if (url.search) throw new SearchError("Expected no parameters");
         if (!acceptsJson(request.headers.get("accept"))) throw new SearchError("Only FHIR JSON is supported", 406);
         const forbidden = () => new SearchError("Workspace administrator required", 403);
+        const githubEnabled = Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET);
         if (!practitioner?.startsWith("Practitioner/") || request.headers.has("authorization") ||
-            request.headers.get("sec-fetch-site") === "cross-site" ||
-            !(method === "github" || (method === "picked" && this.demo))) throw forbidden();
+            this.csrfReject(request, { sensitiveRead: true }) ||
+            !(method === "github" || (method === "picked" && this.demo && !githubEnabled))) throw forbidden();
         const report = await this.db.begin("isolation level repeatable read read only", async tx => {
           if (!await operator(tx, practitioner.slice(13))) throw forbidden();
           const access = await viewer(tx, practitioner);
@@ -376,41 +374,74 @@ export class ScopedService {
         const settings = { base: this.base, requiredCheck: this.requiredCheck };
         if (!parts) {
           if (!practitioner) throw denied();
+          const csrfErr = this.csrfReject(request);
+          if (csrfErr) throw new SearchError(csrfErr, 403);
           return { ...settings, actor: practitioner, method, access: (tx: TransactionSQL) => viewer(tx, practitioner) };
         }
         const authenticateAgent = async (tx: TransactionSQL, lock: boolean) =>
           broadAgent(tx, await credential(tx, parts[1], proof, lock), lock);
         const agent = await this.db.begin(tx => authenticateAgent(tx, false));
         const actor = "Practitioner/" + agent.owner;
+        // Security #7: pass token-scoped Principal (`actor: "Basic/<token>"`) and strip
+        // workspaceAdmin / user:<id> / answer-* scopes so agent tokens never escalate privileges.
+        const agentAccess = async (tx: TransactionSQL) => {
+          const rec = await credential(tx, parts[1], proof, false);
+          const live = await broadAgent(tx, rec, false);
+          const principal = {
+            actor: "Basic/" + live.token,
+            practitioner: "Practitioner/" + live.owner,
+            epoch: (rec.versionId ?? "1") + ":" + rec.scope,
+          };
+          return restrictAgentAccess(await resolveAccess(tx, principal));
+        };
         return { ...settings, actor, method: "token" as const, authenticateAgent,
-          access: (tx: TransactionSQL) => viewer(tx, actor) };
+          access: agentAccess };
       };
       const event = startEventPath.exec(path);
       if (event) {
-        if (parts || !practitioner || request.headers.get("sec-fetch-site") === "cross-site") throw denied();
+        if (parts || !practitioner || this.csrfReject(request)) throw denied();
         if (request.method !== "POST" || url.search) throw new SearchError("POST Parameters to the parent page", 400);
+        const ctErr = checkJsonContentType(request);
+        if (ctErr) throw new SearchError(ctErr, 415);
         return await startConnectathon(this.db, await writer(), request, event[1]);
       }
+      if (myAgendaPath.test(path) && request.method === "PUT") {
+        if (parts || !practitioner || this.csrfReject(request)) throw denied();
+        if (!acceptsJson(request.headers.get("accept"))) throw new SearchError("Only FHIR JSON is supported", 406);
+        const ctErr = checkJsonContentType(request);
+        if (ctErr) throw new SearchError(ctErr, 415);
+        return await putMyAgenda(this.db, await writer(), request, path);
+      }
       if(/^Basic\/fc-[A-Za-z0-9.-]{1,61}$/.test(path)&&request.method==="PUT"){
-        if(parts||!practitioner)throw denied();
+        if(parts||!practitioner||this.csrfReject(request))throw denied();
+        const ctErr = checkJsonContentType(request);
+        if (ctErr) throw new SearchError(ctErr, 415);
         return await putCollection(this.db,await writer(),request,path);
       }
       if ((path === "QuestionnaireResponse" && request.method === "POST") ||
           (/^QuestionnaireResponse\/[A-Za-z0-9.-]{1,64}$/.test(path) && request.method === "PUT")) {
-        if (parts || !practitioner) throw denied();
+        if (parts || !practitioner || this.csrfReject(request)) throw denied();
         if (!acceptsJson(request.headers.get("accept"))) throw new SearchError("Only FHIR JSON is supported", 406);
+        const ctErr = checkJsonContentType(request);
+        if (ctErr) throw new SearchError(ctErr, 415);
         return await pageResponse(this.db, await writer(), request, path);
       }
       if (path === "Task/$populate" || path === "Task/$create") {
         if (!this.trackerIntake) throw unavailable();
         if (!acceptsJson(request.headers.get("accept")))
           throw new SearchError("Only FHIR JSON is supported", 406);
+        if (path === "Task/$create") {
+          const ctErr = checkJsonContentType(request);
+          if (ctErr) throw new SearchError(ctErr, 415);
+        }
         const response = await intake(this.db, await writer(), request, path === "Task/$create");
         return new Response(response.body, {status:response.status, headers});
       }
       if ((path === "Communication" && request.method === "POST") ||
           (/^Communication\/[A-Za-z0-9.-]{1,64}$/.test(path) && request.method === "PUT")) {
         if (!acceptsJson(request.headers.get("accept"))) throw new SearchError("Only FHIR JSON is supported", 406);
+        const ctErr = checkJsonContentType(request);
+        if (ctErr) throw new SearchError(ctErr, 415);
         return await issueComment(this.db, await writer(), request, path);
       }
       const taskOp =
@@ -458,9 +489,12 @@ export class ScopedService {
           const agent = await broadAgent(tx, record);
           const principal = {
             actor: "Basic/" + agent.token, practitioner: "Practitioner/" + agent.owner,
-            epoch: record.versionId! + ":" + record.scope,
+            epoch: (record.versionId ?? "1") + ":" + record.scope,
           };
-          return record.scope === "account" ? resolveAccess(tx, principal) : issueAccess(tx, principal);
+          const raw = record.scope === "account"
+            ? await resolveAccess(tx, principal)
+            : await issueAccess(tx, principal);
+          return restrictAgentAccess(raw);
         });
       if (!parts) throw denied();
       if (

@@ -6,7 +6,7 @@
 
 ## Isolated experiment
 
-The [test driver](../scripts/spikes/partition/check.py) creates one public Practitioner and six Tasks and six Compositions pointing to that person. The dates alternate between three visibility contexts. The partition represents an access boundary. Real workgroup filters and tracker definitions were outside the test.
+The test driver creates one public Practitioner and six Tasks and six Compositions pointing to that person. The dates alternate between three visibility contexts. The partition represents an access boundary. Real workgroup filters and tracker definitions were outside the test.
 
 | Read scope | Globally descending days, separated by page | Total for each type |
 | --- | --- | ---: |
@@ -21,7 +21,7 @@ For both resource types, ADMIN could read an ADMIN resource, its first version a
 
 ## Repeat the positive cases
 
-Run `bash scripts/spikes/partition/run.sh` from the checkout with Docker, unzip, Python 3 and JDK 21. Set JAVAC to the compiler path if needed. The script builds the [fixture interceptor](../scripts/spikes/partition/SpikeScope.java) against the pinned starter's libraries, starts disposable PostgreSQL 16 and HAPI containers on an internal network without host ports, and removes them afterwards. The harness covers the successful cases above. It omits the failed relational case.
+Run `bash scripts/spikes/partition/run.sh` from the checkout with Docker, unzip, Python 3 and JDK 21. Set JAVAC to the compiler path if needed. The script builds the fixture interceptor against the pinned starter's libraries, starts disposable PostgreSQL 16 and HAPI containers on an internal network without host ports, and removes them afterwards. The harness covers the successful cases above. It omits the failed relational case.
 
 The starter used logical partitions, public default ID 0 and named partitions 2 and 3. Cross-partition references were enabled for the shared Practitioner. A test header stands in for trusted scope from Bun and has no authentication. Never install this fixture interceptor in a deployed server. Lucene, subscription delivery, exports, mid-session revocation, user switching and the full Stoke application were outside this test.
 

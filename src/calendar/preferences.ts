@@ -1,21 +1,31 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { CS_KIND, NS } from "../model";
-import { open, seal } from "./crypto";
 import type { Actor, Call, Owner, Personal, Preference, Filter, Saved } from "./types";
+
 export const failure = (status: number, message: string) =>
   Object.assign(new Error(message), { status });
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+
 export function accountPreferences(actor: Actor) {
   return !!actor.practitioner && (!actor.agent || actor.agent.scope.kind === "account");
 }
 export const preferenceId = (who: string) =>
   "cal-p-" + digest(who).slice(0, 48);
+/** Native PG RLS scope for a user's calendar preferences (matches userScope in engine/access). */
+export const preferenceScope = (who: string) =>
+  "user:" + who.replace(/^Practitioner\//, "");
 export const preferenceUrl = NS + "/StructureDefinition/calendar-selections";
+
 type RecordState = Personal & { tokens: Record<string, string> };
+
+/**
+ * Decode plain JSON calendar preferences stored in the user's native PG RLS scope (`user:<id>`).
+ * No application-layer encryption or SESSION_SECRET is needed.
+ */
 export function decodePreferences(
   who: string,
   resource: any,
-  secret: string
+  _secret?: string
 ): RecordState {
   if (!resource)
     return {
@@ -35,20 +45,38 @@ export function decodePreferences(
   const data = resource.extension?.find(
     (e: any) => e.url === preferenceUrl
   )?.valueString;
-  const obj = open(data, secret, id);
+  let obj: any;
+  try {
+    obj = typeof data === "string" ? JSON.parse(data) : null;
+  } catch {
+    throw failure(409, "Calendar preferences are malformed");
+  }
+  if (!obj || typeof obj !== "object" || !Array.isArray(obj.series) || !Array.isArray(obj.views))
+    throw failure(409, "Calendar preferences are malformed");
   // Earlier imports used the first dated call as their series identifier.
-  const templateId = (id: string) =>
-    id.replace(/^hl7-call-(\d+)$/, "hl7-series-$1");
+  const templateId = (sid: string) =>
+    sid.replace(/^hl7-call-(\d+)$/, "hl7-series-$1");
   obj.series = obj.series.map(templateId);
   for (const view of obj.views)
-    if (view.filter.series)
+    if (view.filter?.series)
       view.filter.series = view.filter.series.map(templateId);
-  return { ...obj, version: resource.meta.versionId };
+  return {
+    dates: Array.isArray(obj.dates) ? obj.dates : [],
+    series: obj.series,
+    owners: Array.isArray(obj.owners) ? obj.owners : [],
+    views: obj.views,
+    tokens: obj.tokens && typeof obj.tokens === "object" ? obj.tokens : {},
+    version: resource.meta?.versionId ?? "",
+  };
 }
+
+/**
+ * Encode calendar preferences as a plain FHIR Basic resource for native PG RLS (`user:<id>`).
+ */
 export function encodePreferences(
   who: string,
   state: RecordState,
-  secret: string
+  _secret?: string
 ) {
   const id = preferenceId(who);
   const { version, ...body } = state;
@@ -57,13 +85,15 @@ export function encodePreferences(
     id,
     code: { coding: [{ system: CS_KIND, code: "calendar-preferences" }] },
     subject: { reference: "Practitioner/" + who },
-    extension: [{ url: preferenceUrl, valueString: seal(body, secret, id) }],
+    extension: [{ url: preferenceUrl, valueString: JSON.stringify(body) }],
   };
 }
+
 export function personal(state: RecordState): Personal {
   const { tokens, ...visible } = state;
   return visible;
 }
+
 function criteria(value: any): Filter {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw failure(400, "Invalid filter");
@@ -86,6 +116,7 @@ function criteria(value: any): Filter {
   }
   return result;
 }
+
 export function updatePreferences(
   who: string,
   state: RecordState,
@@ -176,6 +207,7 @@ export function updatePreferences(
   } else throw failure(400, "Unknown preference operation");
   return token;
 }
+
 export function resolveToken(
   state: RecordState,
   token: string

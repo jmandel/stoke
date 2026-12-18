@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeF
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { generate } from "../metadata/generate";
-import { defaultGeneration18, generation } from "../metadata";
+import { defaultGeneration20, generation } from "../metadata";
 import { expressionTypes } from "../metadata/expression-types";
 import inventory from "../metadata/inventory.json";
 import { metaphoneWord, phoneticTokens } from "./phonetic";
@@ -90,8 +90,8 @@ describe("Q6 Location.near parser", () => {
 });
 
 describe("Q6 residual inventory classification & default invariance", () => {
-  test("preserves default generation 18 and reconciles all 1,718 R4.0.1 assignments", () => {
-    expect(generation).toBe(defaultGeneration18);
+  test("preserves default generation 19 and reconciles all 1,718 R4.0.1 assignments", () => {
+    expect(generation).toBe(defaultGeneration20);
     const counts: Record<string, number> = {};
     const missingExpr: string[] = [];
     const extMismatch: string[] = [];
@@ -106,8 +106,8 @@ describe("Q6 residual inventory classification & default invariance", () => {
       }
     }
     expect(counts).toEqual({
-      installed: 174,
-      deferred: 1528,
+      installed: 198,
+      deferred: 1504,
       "special:expression": 1,
       "special:narrative": 1,
       "special:communication-only": 1,

@@ -2,14 +2,15 @@
 // offline preview. Append new FHIR revisions, preserving source timestamps,
 // original display credits, document bytes and prior resource versions.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { SQL } from "bun";
 import { importSourceOf } from "../src/connectathon/model";
 import { persistProjections, projectRevision } from "../src/engine/commit";
 import { requireGeneration } from "../src/engine/generations";
 import { parseResource } from "../src/engine/wire";
 import { confluenceAccounts, type AuthorEvidence, namePin, sha } from "../src/port/confluenceAuthors";
+import { resolveIngestionPaths } from "../src/port/sitePolicy";
 import { archiveRoot } from "../src/wiki/archive";
+import { prepareAuthors } from "./confluence-author-evidence";
 
 const importer = "Practitioner/u-importer";
 const displayPin = (value?: string) => value ? sha(value) : undefined;
@@ -132,16 +133,37 @@ export async function importAuthors(db: SQL, evidence: AuthorEvidence, install =
 }
 
 if (import.meta.main) {
-  const [mode, path, pin, ...extra] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  let mode: "--check" | "--install" | undefined;
+  let identityRun: string | undefined;
+  let communityDb: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--check" || arg === "--install") mode = arg;
+    else if (arg === "--identity-run") identityRun = args[++i];
+    else if (arg === "--db") communityDb = args[++i];
+    else if (!identityRun) identityRun = arg;
+    else if (!communityDb) communityDb = arg;
+    else throw Error("Usage: engine-preview-authors.ts (--check|--install) --identity-run RUN [--db COMMUNITY_DB]");
+  }
   const url = new URL(process.env.STOKE_ENGINE_REHEARSAL!);
-  assert(process.env.STOKE_DEMO === "1" && url.hostname === "127.0.0.1" &&
-    ["postgres:", "postgresql:"].includes(url.protocol) && /^\/journey_[a-f0-9]{32}$/.test(url.pathname) &&
-    !url.search && !url.hash && !extra.length && ["--check","--install"].includes(mode),
-    "Expected an offline preview, --check or --install, private author packet and SHA-256");
-  const bytes = readFileSync(path);
-  assert(sha(bytes) === pin, "Changed Confluence author packet");
-  const evidence = JSON.parse(new TextDecoder().decode(Bun.zstdDecompressSync(bytes)));
+  assert(
+    process.env.STOKE_DEMO === "1" &&
+      url.hostname === "127.0.0.1" &&
+      ["postgres:", "postgresql:"].includes(url.protocol) &&
+      /^\/journey_[a-f0-9]{32}$/.test(url.pathname) &&
+      !url.search &&
+      !url.hash &&
+      mode &&
+      identityRun,
+    "Usage: engine-preview-authors.ts (--check|--install) --identity-run RUN [--db COMMUNITY_DB]",
+  );
+  const source = communityDb ?? resolveIngestionPaths().exports.community;
+  const evidence = prepareAuthors(source, identityRun);
   const db = new SQL(url.href, { max: 1, idleTimeout: 0 });
-  try { console.log(JSON.stringify(await importAuthors(db, evidence, mode === "--install"))); }
-  finally { await db.close(); }
+  try {
+    console.log(JSON.stringify(await importAuthors(db, evidence, mode === "--install")));
+  } finally {
+    await db.close();
+  }
 }

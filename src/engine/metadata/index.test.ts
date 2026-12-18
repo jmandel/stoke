@@ -8,18 +8,30 @@ import { EXT_PROP } from "../../blocks/properties";
 import { EXT_MENTION } from "../../blocks/model";
 import { SEARCH_PARAMS } from "../../conformance/search-params";
 import {
+  MEETING_EXT,
+  affiliationId,
+  meetingId,
+  organizationId,
+  photoId,
+  roomLocationId,
+  sessionId,
+  toMeetingAffiliation,
+  toMeetingBasic,
+  toMeetingCommunication,
+  toMeetingOrganization,
+  toPhotoMedia,
+  toRoomLocation,
+  toSessionAppointment,
+  toVenueLocation,
+  venueLocationId,
+} from "../../meetings/model";
+import {
   extract,
   extractForParameters,
   extractLocated,
   indexTermsWithPresence,
   parametersFor,
   generation,
-  preDateIntervalGeneration,
-  preOfTypeGeneration,
-  prePresenceGeneration,
-  preRefIdentifierGeneration,
-  preSystemTokenGeneration,
-  preTokenTextGeneration,
   presenceTerms,
   systemTokenTerms,
 } from "./index";
@@ -104,9 +116,30 @@ test("R4 and Stoke definitions compile and all Stoke expressions emit expected v
     { resourceType: "Group", extension: [link(EXT.spaceTracker, "Basic/ops"), link(COMMUNITY.homeUnit, "Organization/pc")] },
     {
       resourceType: "Basic",
-      extension: [link(EXT.trackerWorkflow, "Basic/w"), link(EXT.trackerFieldSet, "Basic/f"), link(COMMUNITY.relatedSpace, "Group/project"),link(NS+"/StructureDefinition/collection-home","Composition/a"),{url:NS+"/StructureDefinition/collection-questionnaire",valueCanonical:NS+"/Questionnaire/q"}],
+      extension: [
+        link(EXT.trackerWorkflow, "Basic/w"),
+        link(EXT.trackerFieldSet, "Basic/f"),
+        link(COMMUNITY.relatedSpace, "Group/project"),
+        link(NS + "/StructureDefinition/collection-home", "Composition/a"),
+        { url: NS + "/StructureDefinition/collection-questionnaire", valueCanonical: NS + "/Questionnaire/q" },
+        { url: MEETING_EXT.kind, valueCode: "wgm" },
+        { url: MEETING_EXT.period, valuePeriod: { start: "2025-09-13", end: "2025-09-19" } },
+      ],
     },
-    { resourceType: "Questionnaire", useContext: [{ valueReference: ref("Group/a") }] },
+    { resourceType: "Media", partOf: [ref("Basic/whova-ev-septw-202509")] },
+    { resourceType: "Communication", about: [ref("Basic/whova-ev-septw-202509")] },
+    {
+      resourceType: "Questionnaire",
+      useContext: [{ valueReference: ref("Group/a") }],
+      extension: [
+        link(MEETING_EXT.meeting, "Basic/whova-ev-septw-202509"),
+        link(MEETING_EXT.pollSubject, "Appointment/whova-sess-1"),
+      ],
+    },
+    {
+      resourceType: "OrganizationAffiliation",
+      extension: [link(MEETING_EXT.meeting, "Basic/whova-ev-septw-202509")],
+    },
     {
       resourceType: "QuestionnaireResponse",
       extension: [link(NS+"/StructureDefinition/form-collection","Basic/test"), { url: EXT.transitionRecord, extension: [{ url: "code", valueCode: "resolve" }] }],
@@ -209,10 +242,6 @@ test("decimal postings preserve scale, exponent and digits beyond JS precision",
 });
 
 test("complex presence exceptions and system-only tokens emit reserved @present and @system rows", () => {
-  expect(prePresenceGeneration).toMatch(/^[a-f0-9]{64}$/);
-  expect(preSystemTokenGeneration).toMatch(/^[a-f0-9]{64}$/);
-  expect(generation).not.toBe(prePresenceGeneration);
-  expect(generation).not.toBe(preSystemTokenGeneration);
 
   const exceptions = {
     resourceType: "Task",
@@ -294,8 +323,6 @@ test("complex presence exceptions and system-only tokens emit reserved @present 
 });
 
 test("R4-210 extracts Period and Timing intervals, offsets, precision, located paths and complex presence", () => {
-  expect(preDateIntervalGeneration).toMatch(/^[a-f0-9]{64}$/);
-  expect(generation).not.toBe(preDateIntervalGeneration);
 
   const roleDateParam = {
     url: "http://hl7.org/fhir/SearchParameter/PractitionerRole-date",
@@ -642,8 +669,6 @@ test("R4-102 extracts PractitionerRole active, date Period, organization, practi
 });
 
 test("R4-201 extracts Reference.identifier into internal @ref-id and @system postings without polluting extract()", () => {
-  expect(preRefIdentifierGeneration).toMatch(/^[a-f0-9]{64}$/);
-  expect(generation).not.toBe(preRefIdentifierGeneration);
 
   const task = {
     resourceType: "Task",
@@ -680,8 +705,6 @@ test("R4-201 extracts Reference.identifier into internal @ref-id and @system pos
 });
 
 test("R4-202 extracts Identifier :of-type per (Identifier, Coding) pair without cross-combination", () => {
-  expect(preOfTypeGeneration).toMatch(/^[a-f0-9]{64}$/);
-  expect(generation).not.toBe(preOfTypeGeneration);
 
   const prac = {
     resourceType: "Practitioner",
@@ -731,8 +754,6 @@ test("R4-202 extracts Identifier :of-type per (Identifier, Coding) pair without 
 });
 
 test("R4-203 extracts Token :text display and concept text without altering extract() or @present", () => {
-  expect(preTokenTextGeneration).toMatch(/^[a-f0-9]{64}$/);
-  expect(generation).not.toBe(preTokenTextGeneration);
 
   const task = {
     resourceType: "Task",
@@ -816,4 +837,75 @@ test("generation 15 preserves literal Reference.type in identifier and presence 
   expect(url.extras.map(t => t.code)).toEqual(["@ref-id:subject"]);
   expect(url.presence.map(t => t.value)).toEqual(["subject"]);
   expect(terms("Patient").extras.map(t => t.code)).toContain("@ref-id:patient");
+});
+
+test("generation 19 extracts Meetings R4 and custom search parameters", () => {
+  const evId = "septw_202509";
+  const mId = meetingId(evId);
+  const vId = venueLocationId(evId);
+  const rId = roomLocationId(evId, "967565");
+
+  const meeting = toMeetingBasic({
+    id: mId, eventId: evId, title: "39th WGM", kind: "wgm", mode: "in-person",
+    startDate: "2025-09-13", endDate: "2025-09-19", venueLocationId: vId, tracks: [],
+  });
+  const mTerms = extract(meeting);
+  expect(mTerms).toContainEqual({ code: "meeting-kind", type: "token", value: "wgm" });
+  expect(mTerms.some(t => t.code === "meeting-date" && t.type === "date")).toBe(true);
+
+  const venue = toVenueLocation({
+    id: vId, eventId: evId, name: "Wyndham Grand", mode: "in-person",
+    city: "Pittsburgh", latitude: 40.441, longitude: -80.005, managingOrganizationRef: "Organization/hl7",
+  });
+  const vTerms = extract(venue);
+  expect(vTerms).toContainEqual({ code: "name", type: "string", value: "Wyndham Grand" });
+  expect(vTerms).toContainEqual({ code: "address-city", type: "string", value: "Pittsburgh" });
+  expect(vTerms).toContainEqual({ code: "near", type: "special", value: "40.441,-80.005" });
+  expect(vTerms).toContainEqual({ code: "organization", type: "reference", value: "Organization/hl7" });
+
+  const room = toRoomLocation({ id: rId, eventId: evId, locId: "967565", name: "Benedum", venueLocationId: vId });
+  expect(extract(room)).toContainEqual({ code: "partof", type: "reference", value: `Location/${vId}` });
+
+  const session = toSessionAppointment({
+    id: sessionId(evId, "5001"), eventId: evId, sessionId: "5001", meetingId: mId,
+    title: "FHIR-I Q1", status: "fulfilled", kind: "wgm", start: "2025-09-15T13:00:00Z",
+    roomLocationId: rId, tracks: [{ id: "101", name: "FHIR-I" }],
+    speakers: [{ name: "Josh Mandel", practitionerId: "p-josh" }],
+  });
+  const sTerms = extract(session);
+  expect(sTerms).toContainEqual({ code: "appointment-type", type: "token", system: "https://stoke.exe.xyz/fhir/CodeSystem/appointment-type", value: "meeting-session" });
+  expect(sTerms).toContainEqual({ code: "service-category", type: "token", system: "https://stoke.exe.xyz/fhir/CodeSystem/meeting-kind", value: "wgm" });
+  expect(sTerms).toContainEqual({ code: "supporting-info", type: "reference", value: `Basic/${mId}` });
+  expect(sTerms).toContainEqual({ code: "location", type: "reference", value: `Location/${rId}` });
+  expect(sTerms).toContainEqual({ code: "practitioner", type: "reference", value: "Practitioner/p-josh" });
+
+  const photo = toPhotoMedia({
+    id: photoId(evId, "s1"), eventId: evId, slideId: "s1", meetingId: mId,
+    venueLocationId: vId, created: "2025-09-14T18:00:00Z", sharerPractitionerId: "p-josh",
+    url: "/fhir/Binary/whova-b-" + "a".repeat(32),
+  });
+  const pTerms = extract(photo);
+  expect(pTerms).toContainEqual({ code: "part-of", type: "reference", value: `Basic/${mId}` });
+  expect(pTerms).toContainEqual({ code: "subject", type: "reference", value: `Location/${vId}` });
+  expect(pTerms).toContainEqual({ code: "operator", type: "reference", value: "Practitioner/p-josh" });
+
+  const comm = toMeetingCommunication({
+    id: "whova-qa-test", eventId: evId, meetingId: mId, kind: "meeting-qa",
+    partOfRef: `Appointment/${session.id}`, body: "Question?",
+  });
+  expect(extract(comm)).toContainEqual({ code: "about", type: "reference", value: `Basic/${mId}` });
+
+  const org = toMeetingOrganization({ id: organizationId("Firely"), name: "Firely", kind: "sponsor" });
+  expect(extract(org)).toContainEqual({ code: "type", type: "token", system: "https://stoke.exe.xyz/fhir/CodeSystem/meeting-organization-type", value: "meeting-sponsor" });
+
+  const aff = toMeetingAffiliation({
+    id: affiliationId(evId, "sponsor", "1"), eventId: evId, meetingId: mId, kind: "sponsor",
+    organizationId: org.id, organizationName: "Firely", primaryOrganizationRef: "Organization/hl7",
+    startDate: "2025-09-13", endDate: "2025-09-19",
+  });
+  const aTerms = extract(aff);
+  expect(aTerms).toContainEqual({ code: "participating-organization", type: "reference", value: `Organization/${org.id}` });
+  expect(aTerms).toContainEqual({ code: "primary-organization", type: "reference", value: "Organization/hl7" });
+  expect(aTerms).toContainEqual({ code: "active", type: "token", value: "true" });
+  expect(aTerms).toContainEqual({ code: "meeting", type: "reference", value: `Basic/${mId}` });
 });

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ArrowUpRight, FileText } from "lucide-react";
+import { ArrowUpRight, Calendar, FileText, MessageSquare } from "lucide-react";
 import type { User } from "../src/model";
 import { pageUrl } from "../src/wiki/urls";
 import { useProfileVisit } from "./profileVisit";
@@ -13,9 +13,15 @@ import { boundedSearch, leaderProfiles, read } from "./api";
 import { useProfileReader } from "./useProfileReader";
 import { loadRecordedRoles, loadDirectoryListings, profileFacts } from "./profileRoles";
 import { officialHome } from "./officialHome";
-import { useData } from "./useData";
+import { useStaticData } from "./useData";
 import { IssueRows } from "./issues/Issues";
 import { loadProfileDetails, profileLink } from "./profileDetails";
+import {
+  loadPersonMeetings,
+  loadPractitionerFallback,
+  meetingPostLink,
+  type PersonMeetingsData,
+} from "./personMeetings";
 
 function RecentPages({ id, name }: { id?: string; name: string }) {
   const spaces = useWorkspace((s) => s.spaces);
@@ -60,15 +66,108 @@ function RecentPages({ id, name }: { id?: string; name: string }) {
   );
 }
 
+function PersonMeetings({ id }: { id: string }) {
+  const [showAll, setShowAll] = useState(false);
+  const res = useStaticData(`person-meetings:${id}`, (signal) => loadPersonMeetings(id, signal));
+  if (res.error) return <p role="alert">Couldn’t load meetings &amp; talks.</p>;
+  const data: PersonMeetingsData | undefined = res.data;
+  if (!data || (!data.meetings.length && !data.posts.length)) return null;
+
+  const summaryParts: string[] = [];
+  if (data.attendedCount > 0) {
+    summaryParts.push(`${data.attendedCount} ${data.attendedCount === 1 ? "meeting" : "meetings"} attended`);
+  }
+  if (data.spokeCount > 0) {
+    summaryParts.push(`Speaker at ${data.spokeCount}`);
+  }
+  if (data.totalSessions > 0) {
+    summaryParts.push(`${data.totalSessions} ${data.totalSessions === 1 ? "session" : "sessions"}`);
+  }
+  const visibleMeetings = showAll ? data.meetings : data.meetings.slice(0, 12);
+
+  return (
+    <>
+      {data.meetings.length > 0 && (
+        <section aria-labelledby="profile-meetings">
+          <h2 id="profile-meetings">Meetings &amp; talks</h2>
+          {summaryParts.length > 0 && <p className="muted">{summaryParts.join(" · ")}</p>}
+          <div className="pp-roles">
+            {visibleMeetings.map((m) => (
+              <div key={m.eventId} className="pp-role" data-state={m.spoke ? "Current" : undefined}>
+                <strong>
+                  <Link to={`/meetings/${encodeURIComponent(m.eventId)}`}>{m.title}</Link>
+                </strong>
+                <small>
+                  {m.spoke && <b>Speaker</b>}
+                  {m.attended && <b>Attended</b>}
+                  {m.date}
+                </small>
+                {m.sessionGroups.slice(0, 3).map(({ first, count }) => (
+                  <small key={first.id}>
+                    <Calendar size={12} aria-hidden="true" />{" "}
+                    <Link to={`/meetings/${encodeURIComponent(m.eventId)}/sessions/${encodeURIComponent(first.id)}`}>
+                      {first.title}
+                    </Link>
+                    {count > 1 && ` · ${count} sessions`}
+                  </small>
+                ))}
+                {m.sessionGroups.length > 3 && (
+                  <small>
+                    <Link to={`/meetings/${encodeURIComponent(m.eventId)}/speakers`}>
+                      +{m.sessionGroups.length - 3} more talks →
+                    </Link>
+                  </small>
+                )}
+              </div>
+            ))}
+          </div>
+          {data.meetings.length > 12 && (
+            <button type="button" className="button small" onClick={() => setShowAll((v) => !v)}>
+              {showAll ? "Show fewer meetings" : `Show all ${data.meetings.length} meetings`}
+            </button>
+          )}
+        </section>
+      )}
+      {data.posts.length > 0 && (
+        <section aria-labelledby="profile-meeting-posts">
+          <h2 id="profile-meeting-posts">Meeting Q&amp;A &amp; discussion</h2>
+          {data.posts.slice(0, 10).map((post) => {
+            const kindLabel =
+              post.kind === "meeting-qa"
+                ? "Session Q&A"
+                : post.kind === "meeting-session-comment"
+                  ? "Session comment"
+                  : "Discussion";
+            const snippet = post.body.length > 160 ? post.body.slice(0, 160).trimEnd() + "…" : post.body;
+            return (
+              <Link className="pp-page" key={post.id} to={meetingPostLink(post)}>
+                <MessageSquare size={16} />
+                <span>
+                  {snippet}
+                  <small>{[kindLabel, post.sent?.slice(0, 10)].filter(Boolean).join(" · ")}</small>
+                </span>
+              </Link>
+            );
+          })}
+        </section>
+      )}
+    </>
+  );
+}
+
 export function Person({ id, user }: { id: string; user?: User }) {
   const me = useWorkspace((s) => s.me);
   const spaces = useWorkspace((s) => s.spaces);
   const canLoad = leaderProfiles && !!me;
   const canReadRoles = useProfileReader(me) && user?.id === id;
-  const recorded = useData(canReadRoles ? id : "", signal => loadRecordedRoles(id, signal));
-  const directory = useData(canReadRoles ? id : "", signal => loadDirectoryListings(id, signal));
-  const preview = useData(canLoad ? id : "", signal => loadProfileDetails(id, signal));
+  const recorded = useStaticData(canReadRoles ? `person-recorded:${id}` : "", signal => loadRecordedRoles(id, signal));
+  const directory = useStaticData(canReadRoles ? `person-directory:${id}` : "", signal => loadDirectoryListings(id, signal));
+  const preview = useStaticData(canLoad ? `person-preview:${id}` : "", signal => loadProfileDetails(id, signal));
   const details = preview.data;
+  const needFallback = !user && (!canLoad || details === null);
+  const fallback = useStaticData(needFallback ? `person-fallback:${id}` : "", (signal) =>
+    loadPractitionerFallback(id, signal),
+  );
   const visit = useProfileVisit();
   const href = useWorkspace(s => s.href);
   const field = new URL(href, location.origin).searchParams.get("issues") === "reported" ? "reporter" : "assignee";
@@ -80,16 +179,19 @@ export function Person({ id, user }: { id: string; user?: User }) {
     history.replaceState(state, "");
   }, [redirect]);
   const chooseAccount = useWorkspace(s => s.demoPicker) && leaderProfiles && !me;
-  const name = details?.name ?? user?.name;
+  const name = details?.name ?? user?.name ?? fallback.data?.name;
+  const loadingProfile =
+    (canLoad && details === undefined && !preview.error) ||
+    (needFallback && fallback.data === undefined && !fallback.error);
   if (redirect) return <p role="status">Opening linked profile…</p>;
   if (!name)
     return (
       <article className="landing">
-        {canLoad && details === undefined && !preview.error ? (
+        {loadingProfile ? (
           <p role="status">Opening profile…</p>
         ) : chooseAccount ? (
           <button className="button" onClick={() => layer("account")}>Choose an account to view this profile</button>
-        ) : preview.error ? (
+        ) : preview.error || fallback.error ? (
           <p role="alert">Couldn’t load this profile.</p>
         ) : (
           <>
@@ -100,6 +202,10 @@ export function Person({ id, user }: { id: string; user?: User }) {
         )}
       </article>
     );
+  const fallbackProfile = !details && !user ? fallback.data ?? undefined : undefined;
+  const fallbackSubtitle = fallbackProfile
+    ? [fallbackProfile.title, fallbackProfile.affiliation].filter(Boolean).join(" · ")
+    : "";
   const { offices, first, affiliations, memberships } = profileFacts(recorded.data, details);
   const listings = [...(directory.data ?? []), ...(details?.listings ?? [])].filter((row, i, all) =>
     !memberships.some(c => c.state === "reported" && c.issuer === row.issuer && c.via === row.label) &&
@@ -110,11 +216,19 @@ export function Person({ id, user }: { id: string; user?: User }) {
   return (
     <article {...visit} className="page-frame person-page">
       <nav aria-label="People">
-        <Link to="/community" onClick={returnToCommunity}>Community</Link>
-        {first && (
+        {fallbackProfile?.isWhovaPrivate ? (
           <>
-            {" "}
-            / <Link to="/community?leadership=1">Leadership</Link>
+            <Link to="/meetings">Meetings</Link> / <span>Attendee</span>
+          </>
+        ) : (
+          <>
+            <Link to="/community" onClick={returnToCommunity}>Community</Link>
+            {first && (
+              <>
+                {" "}
+                / <Link to="/community?leadership=1">Leadership</Link>
+              </>
+            )}
           </>
         )}
       </nav>
@@ -126,7 +240,7 @@ export function Person({ id, user }: { id: string; user?: User }) {
         )}
         <div>
           <h1>{name}</h1>
-          {first && (
+          {first ? (
             <>
               <p>
                 {first.title}
@@ -136,6 +250,13 @@ export function Person({ id, user }: { id: string; user?: User }) {
                 <div className="muted">HL7 International</div>
               )}
             </>
+          ) : (
+            fallbackProfile && (
+              <>
+                {fallbackSubtitle && <p>{fallbackSubtitle}</p>}
+                {fallbackProfile.location && <div className="muted">{fallbackProfile.location}</div>}
+              </>
+            )
           )}
           {!!links.length && (
             <div className="pp-links">
@@ -236,7 +357,8 @@ export function Person({ id, user }: { id: string; user?: User }) {
           </div>
         </section>
       )}
-      <RecentPages id={user?.id} name={name} />
+      <PersonMeetings id={id} />
+      {!fallbackProfile?.isWhovaPrivate && <RecentPages id={user?.id} name={name} />}
       {user && (
         <section>
           <h2>Issues</h2>

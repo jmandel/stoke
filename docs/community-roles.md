@@ -195,4 +195,4 @@ bun test client/communityDirectory.test.ts client/profileRoles.test.ts client/pr
 node scripts/community-representation-browser.cjs
 ```
 
-The [browser check](../scripts/community-representation-browser.cjs) mounts the real People and profile screens with intercepted FHIR responses. It exercises simultaneous, upcoming and former terms at 390 and 1,366 pixels, filter restoration, a signed session without a picker selection, stale preview data and the static-only fallback. Use the PostgreSQL checks above to verify authorization and persistence independently.
+The browser check mounts the real People and profile screens with intercepted FHIR responses. It exercises simultaneous, upcoming and former terms at 390 and 1,366 pixels, filter restoration, a signed session without a picker selection, stale preview data and the static-only fallback. Use the PostgreSQL checks above to verify authorization and persistence independently.

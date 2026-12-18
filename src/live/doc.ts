@@ -33,7 +33,70 @@
 //             editor is kept for joiners. A null state means the editor left.
 // checkpoint  The session's text was saved as `base` (or an outside change was merged and `base`
 //             adopted). Fanned out; joiners get the latest base.
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
 import { NS } from "../model";
+
+/** Native WebSocket binary frame tags for /ws/doc/<docId>. */
+export const WS_MSG_SYNC = 0;
+export const WS_MSG_AWARENESS = 1;
+export const WS_MSG_META = 2;
+/** Sync subtags: 0 = state vector, 1 = full/diff state update, 2 = incremental update. */
+export const WS_SYNC_STEP1 = 0;
+export const WS_SYNC_STEP2 = 1;
+export const WS_SYNC_UPDATE = 2;
+
+export type DocWsMeta =
+  | { type: "welcome"; lineage: string; base?: string; hash?: string; editors: number }
+  | { type: "checkpoint"; base: string; hash?: string }
+  | { type: "editors"; editors: number }
+  | { type: "error"; status?: number; message: string };
+
+export function encodeWsSync(subtag: 0 | 1 | 2, payload: Uint8Array): Uint8Array<ArrayBuffer> {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, WS_MSG_SYNC);
+  encoding.writeVarUint(enc, subtag);
+  encoding.writeVarUint8Array(enc, payload);
+  return encoding.toUint8Array(enc) as Uint8Array<ArrayBuffer>;
+}
+
+export function encodeWsAwareness(payload: Uint8Array): Uint8Array<ArrayBuffer> {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, WS_MSG_AWARENESS);
+  encoding.writeVarUint8Array(enc, payload);
+  return encoding.toUint8Array(enc) as Uint8Array<ArrayBuffer>;
+}
+
+export function encodeWsMeta(meta: DocWsMeta): Uint8Array<ArrayBuffer> {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, WS_MSG_META);
+  encoding.writeVarString(enc, JSON.stringify(meta));
+  return encoding.toUint8Array(enc) as Uint8Array<ArrayBuffer>;
+}
+
+export type DecodedWsFrame =
+  | { kind: "sync"; subtag: number; payload: Uint8Array }
+  | { kind: "awareness"; payload: Uint8Array }
+  | { kind: "meta"; meta: DocWsMeta };
+
+export function decodeWsFrame(raw: Uint8Array | ArrayBuffer): DecodedWsFrame | undefined {
+  try {
+    const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    const dec = decoding.createDecoder(bytes);
+    const tag = decoding.readVarUint(dec);
+    if (tag === WS_MSG_SYNC) {
+      return { kind: "sync", subtag: decoding.readVarUint(dec), payload: decoding.readVarUint8Array(dec) };
+    }
+    if (tag === WS_MSG_AWARENESS) {
+      return { kind: "awareness", payload: decoding.readVarUint8Array(dec) };
+    }
+    if (tag === WS_MSG_META) {
+      return { kind: "meta", meta: JSON.parse(decoding.readVarString(dec)) as DocWsMeta };
+    }
+  } catch {
+    return undefined;
+  }
+}
 
 export const CS_DOC = `${NS}/CodeSystem/doc`;
 export const DOC_CODES = ["join", "update", "awareness", "checkpoint"] as const;

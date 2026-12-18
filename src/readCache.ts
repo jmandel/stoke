@@ -268,6 +268,49 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
   const warmOn = opts.warm ?? true;
   const maxBytes = opts.maxBytes ?? 64 * 2 ** 20, maxEntryBytes = opts.maxEntryBytes ?? 2 * 2 ** 20, ttl = opts.ttlMs ?? 5 * 60_000;
   const entries = new Map<string, Entry>();
+  /** Partitioned dependency indexes (R3): eliminate O(entries) scan on every write. */
+  const wildcards = new Set<string>();
+  const byType = new Map<string, Set<string>>();
+  const byResource = new Map<string, Set<string>>();
+  const byTypeResources = new Map<string, Set<string>>();
+  const addBucket = (map: Map<string, Set<string>>, bucket: string, key: string) => {
+    let set = map.get(bucket);
+    if (!set) { set = new Set(); map.set(bucket, set); }
+    set.add(key);
+  };
+  const removeBucket = (map: Map<string, Set<string>>, bucket: string, key: string) => {
+    const set = map.get(bucket);
+    if (!set) return;
+    set.delete(key);
+    if (!set.size) map.delete(bucket);
+  };
+  const indexAdd = (key: string, deps: Dep[]) => {
+    for (const d of deps) {
+      if (d === "*") wildcards.add(key);
+      else if (d.id !== undefined) {
+        addBucket(byResource, `${d.type}/${d.id}`, key);
+        addBucket(byTypeResources, d.type, key);
+      } else {
+        addBucket(byType, d.type, key);
+      }
+    }
+  };
+  const indexRemove = (key: string, deps: Dep[]) => {
+    for (const d of deps) {
+      if (d === "*") wildcards.delete(key);
+      else if (d.id !== undefined) {
+        removeBucket(byResource, `${d.type}/${d.id}`, key);
+        removeBucket(byTypeResources, d.type, key);
+      } else {
+        removeBucket(byType, d.type, key);
+      }
+    }
+  };
+  const storeEntry = (key: string, entry: Entry) => {
+    entries.set(key, entry);
+    indexAdd(key, entry.deps);
+    bytes += entry.bytes;
+  };
   /** Requests in flight, with the write sequence number when each was sent. */
   const inflight = new Map<string, { p: Promise<Cached>; seq: number; deps: Dep[]; clients?: ReturnType<typeof clients> }>();
   // A cache miss may serve several callers. Abandon queued work only when
@@ -295,7 +338,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
   const drop = (k: string) => {
     const e = entries.get(k);
     if (!e) return;
-    bytes -= e.bytes; entries.delete(k);
+    bytes -= e.bytes; entries.delete(k); indexRemove(k, e.deps);
     if (e.hits) { warmHistory.set(k, { hits: e.hits, lastHit: e.lastHit }); if (warmHistory.size > 5000) warmHistory.delete(warmHistory.keys().next().value!); }
   };
   /** Has a write since `since` possibly changed an answer with these deps? */
@@ -313,10 +356,25 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
   function record(ws: CacheWrite[]) {
     if (!ws.length) return;
     for (const w of ws) { seq++; if (inflight.size) log.push({ seq, w }); }
+    const candidates = new Set<string>(wildcards);
+    for (const w of ws) {
+      const typeKeys = byType.get(w.type);
+      if (typeKeys) for (const k of typeKeys) candidates.add(k);
+      if (w.id !== undefined) {
+        const resKeys = byResource.get(`${w.type}/${w.id}`);
+        if (resKeys) for (const k of resKeys) candidates.add(k);
+      } else {
+        const allTypeRes = byTypeResources.get(w.type);
+        if (allTypeRes) for (const k of allTypeRes) candidates.add(k);
+      }
+    }
     const warm: [string, Entry][] = [];
-    for (const [k, e] of entries) if (ws.some((w) => e.deps.some((d) => affects(d, w)))) {
-      drop(k); stats.dropped++;
-      if (warmOn && e.load && e.hits >= WARM_MIN_HITS && Date.now() - e.lastHit < WARM_WINDOW_MS && warm.length < WARM_MAX_PER_WRITE) warm.push([k, e]);
+    for (const k of candidates) {
+      const e = entries.get(k);
+      if (e && ws.some((w) => e.deps.some((d) => affects(d, w)))) {
+        drop(k); stats.dropped++;
+        if (warmOn && e.load && e.hits >= WARM_MIN_HITS && Date.now() - e.lastHit < WARM_WINDOW_MS && warm.length < WARM_MAX_PER_WRITE) warm.push([k, e]);
+      }
     }
     stats.invalidations++;
     // Hot answers are fetched again right away (after the caller's write is committed: next tick), so the
@@ -372,8 +430,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
       const size = (value.body?.length ?? 0) * 2 + (value.gz?.byteLength ?? 0) + 200;
       if (reusable(value) && size <= maxEntryBytes && !staleSince(deps, mine.seq)) {
         drop(key);
-        entries.set(key, { value, bytes: size, at: Date.now(), deps, load, hits: prevHits, lastHit: prevLastHit });
-        bytes += size;
+        storeEntry(key, { value, bytes: size, at: Date.now(), deps, load, hits: prevHits, lastHit: prevLastHit });
         stats.stored++;
         for (const k of entries.keys()) { if (bytes <= maxBytes) break; drop(k); stats.evicted++; }
       }
@@ -393,8 +450,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
       const size = (value.body?.length ?? 0) * 2 + (value.gz?.byteLength ?? 0) + 200;
       if (entries.get(key) !== e || !reusable(value) || size > maxEntryBytes || staleSince(e.deps, from)) return;
       drop(key);
-      entries.set(key, { ...e, value, bytes: size, at: Date.now(), refreshing: false });
-      bytes += size;
+      storeEntry(key, { ...e, value, bytes: size, at: Date.now(), refreshing: false });
       stats.refreshed++;
     }, () => {}).finally(() => { e.refreshing = false; });
   }
@@ -407,8 +463,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
     const size = (value.body?.length ?? 0) * 2 + (value.gz?.byteLength ?? 0) + 200;
     drop(key);
     if (!reusable(value) || size > maxEntryBytes) return;
-    entries.set(key, { value, bytes: size, at: Date.now(), deps, hits: 0, lastHit: 0 });
-    bytes += size;
+    storeEntry(key, { value, bytes: size, at: Date.now(), deps, hits: 0, lastHit: 0 });
     stats.stored++;
     for (const k of entries.keys()) { if (bytes <= maxBytes) break; drop(k); stats.evicted++; }
   }
@@ -423,7 +478,7 @@ export function readCache(opts: { maxBytes?: number; maxEntryBytes?: number; ttl
       return e && Date.now() - e.at < ttl ? e.value : undefined;
     },
     stats: () => ({ ...stats, entries: entries.size, bytes, maxBytes, inflight: inflight.size, log: log.length, hitRate: stats.hits + stats.misses + stats.coalesced ? +((stats.hits + stats.coalesced) / (stats.hits + stats.misses + stats.coalesced)).toFixed(3) : 0 }),
-    clear: () => { seq++; entries.clear(); bytes = 0; },
+    clear: () => { seq++; entries.clear(); wildcards.clear(); byType.clear(); byResource.clear(); byTypeResources.clear(); bytes = 0; },
   };
 }
 export type ReadCache = ReturnType<typeof readCache>;

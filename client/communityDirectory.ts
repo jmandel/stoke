@@ -121,6 +121,11 @@ export function directoryIndex(users: Map<string, User>, data?: Data,
   const organizations = entries
     .filter((e) => e.kind === "Organization")
     .sort((a, b) => (a.org || a.name).localeCompare(b.org || b.name));
+  const orgEntries = organizations.map((e) => ({
+    e,
+    key: orgKey(e),
+    searchable: fold(searchableListing(e).join(" ")),
+  }));
   const searchable = new Map(
     all.map((p) => [
       p,
@@ -136,7 +141,7 @@ export function directoryIndex(users: Map<string, User>, data?: Data,
       ),
     ]),
   );
-  const names = new Set(organizations.map(orgKey));
+  const names = new Set(orgEntries.map((o) => o.key));
   function search(q: string, filters: Filters) {
     const { member, leadership, affiliate, unit, office, capacity, when } = filters;
     const terms = fold(q).trim().split(/\s+/);
@@ -171,10 +176,10 @@ export function directoryIndex(users: Map<string, User>, data?: Data,
         grouped.get(id)!.set(p.key, p);
       }
     }
-    const groups = organizations.flatMap((e) => {
+    const groups = orgEntries.flatMap(({ e, key, searchable: orgSearch }) => {
       if (affiliate && e.affiliate !== affiliate) return [];
-      const own = matches(fold(searchableListing(e).join(" ")));
-      const members = [...(grouped.get(orgKey(e))?.values() ?? [])].filter(
+      const own = matches(orgSearch);
+      const members = [...(grouped.get(key)?.values() ?? [])].filter(
         (p) => own || matches(searchable.get(p)!),
       );
       return members.length || (own && !(member || leadership || unit || office)) ? [{ e, members }] : [];

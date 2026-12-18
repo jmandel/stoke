@@ -1,7 +1,7 @@
 import { StructuredCanvas } from "./StructuredCanvas";
 import { editorModes, type EditorMode } from "./PageTools";
 import { formSave } from "./FormHistory";
-import { readableDocument, restoreAnswers } from "../../src/wiki/structured";
+import { hasStructuredDoc, readableDocument, readableStructuredDoc, restoreAnswers } from "../../src/wiki/structured";
 import { threeWay } from "../../src/wiki/merge";
 import { applyToText } from "../../src/wiki/coedit";
 import {usePageAddress} from "./usePageAddress";
@@ -146,27 +146,50 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
     }
     if (result !== "changed") inspectCopy(undefined);
   };
-  const structured = useSyncExternalStore(React.useCallback((changed:()=>void) => {
-    const t=s.text;
-    t.observe(changed);
-    return () => t.unobserve(changed);
-  },[s.text]),()=>s.text.toString().includes("<!-- stoke-document "));
+  const structured = useSyncExternalStore(
+    React.useCallback(
+      (changed: () => void) => {
+        const t = s.text;
+        const sm = s.ydoc.getMap("structured");
+        t.observe(changed);
+        sm.observe(changed);
+        return () => {
+          t.unobserve(changed);
+          sm.unobserve(changed);
+        };
+      },
+      [s.ydoc, s.text],
+    ),
+    () => hasStructuredDoc(s.ydoc) || s.text.toString().includes("<!-- stoke-document "),
+  );
   const [converting, convert] = useState(false);
   function freeform() {
     try {
-      const current = s.text.toString();
-      const edits = threeWay(current,current,readableDocument(current));
-      s.ydoc.transact(() => applyToText(s.text,edits), "convert");
+      if (hasStructuredDoc(s.ydoc)) {
+        const readable = readableStructuredDoc(s.ydoc) ?? "";
+        s.ydoc.transact(() => {
+          const sm = s.ydoc.getMap("structured");
+          for (const k of [...sm.keys()]) sm.delete(k);
+          for (const k of [...s.fields.keys()]) s.fields.delete(k);
+          if (s.text.length) s.text.delete(0, s.text.length);
+          if (readable) s.text.insert(0, readable);
+        }, "convert");
+      } else {
+        const current = s.text.toString();
+        const edits = threeWay(current, current, readableDocument(current));
+        s.ydoc.transact(() => applyToText(s.text, edits), "convert");
+      }
       mode("Write");
       convert(false);
-    } catch(e) { notify((e as Error).message, "error"); }
+    } catch (e) { notify((e as Error).message, "error"); }
   }
   const [discard, ask] = useState(false);
   const [old, setOld] = useState<Page>();
   const [summary, describe] = useState("");
   usePageAddress(s.page, undefined, true);
   const permalink = pageUrl(s.page);
-  const [base] = useState(() => ({ title: s.title, markdown: s.text.toString() }));
+  const currentMarkdown = () => readableStructuredDoc(s.ydoc) ?? s.text.toString();
+  const [base] = useState(() => ({ title: s.title, markdown: currentMarkdown() }));
   const [title, setTitle] = useState(base.title);
   const [peers, people] = useState("");
   const [words, countWords] = useState(() => wordCount(base.markdown));
@@ -179,15 +202,20 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
       (changed: () => void) => {
         if (!watchText) return () => {};
         const text = s.text;
+        const fields = s.fields;
         text.observe(changed);
-        return () => text.unobserve(changed);
+        fields.observeDeep(changed);
+        return () => {
+          text.unobserve(changed);
+          fields.unobserveDeep(changed);
+        };
       },
-      [s.text, watchText],
+      [s.text, s.fields, watchText],
     ),
-    () => (watchText ? s.text.toString() : ""),
+    () => (watchText ? currentMarkdown() : ""),
   );
   useEffect(() => {
-    const { meta, text, awareness } = s;
+    const { meta, text, fields, awareness } = s;
     let timer = 0;
     const updateTitle = () => setTitle(s.title);
     const names = () =>
@@ -199,17 +227,19 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
       );
     const later = () => {
       clearTimeout(timer);
-      timer = window.setTimeout(() => countWords(wordCount(text.toString())), 350);
+      timer = window.setTimeout(() => countWords(wordCount(currentMarkdown())), 350);
     };
     updateTitle();
     names();
     meta.observe(updateTitle);
     text.observe(later);
+    fields.observeDeep(later);
     awareness.on("change", names);
     return () => {
       clearTimeout(timer);
       meta.unobserve(updateTitle);
       text.unobserve(later);
+      fields.unobserveDeep(later);
       awareness.off("change", names);
     };
   }, [s.ydoc]);

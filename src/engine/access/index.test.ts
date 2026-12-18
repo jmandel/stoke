@@ -8,9 +8,12 @@ import { append } from "../commit";
 import { Engine, initialize, scopedRead, seed } from "../store";
 import {
   authorityScope,
+  issueAccess,
+  isUserScope,
   membershipGroup,
   policyResource,
   resolveAccess,
+  userScope,
 } from "./index";
 import type { Principal } from "./index";
 
@@ -455,5 +458,77 @@ describe.skipIf(!url)("Trusted synthetic membership", () => {
     await expect(engine.search(source, next)).rejects.toMatchObject({
       status: 410,
     });
+  });
+
+  test("a personal user scope belongs only to its owner's own session; no read policy can claim it", async () => {
+    // A forged policy rooted in user:named that would admit every signed-in reader.
+    await seed(db, [
+      { scope: "user:named", resource: root("named-root") },
+      { scope: "user:named", resource: task("named-private") },
+      {
+        scope: authorityScope,
+        resource: policyResource({
+          id: "claims-user-scope", scope: "user:named", root: "Basic/named-root", managers,
+          readers: [{ kind: "signed-in" }],
+        }),
+      },
+    ]);
+    const scopesOf = (id: string, delegation?: Principal["delegation"]) =>
+      db.begin((tx) => auth(id, delegation)(tx)).then((a) => a.scopes);
+    expect(await scopesOf("named")).toContain("user:named");
+    expect((await scopesOf("named")).filter(isUserScope)).toEqual(["user:named"]);
+    for (const id of ["demo", "ops", "other", ""]) expect(await scopesOf(id)).not.toContain("user:named");
+    expect(await scopesOf("named", { scope: "user:named" })).not.toContain("user:named");
+    expect(await scopesOf("named", { scope: "user:named", issue: "Task/named-private" })).not.toContain("user:named");
+    const tasks = async (source: (tx: TransactionSQL) => any) =>
+      (await engine.search(source, "Task")).entry.map((e) => e.resource.id);
+    expect(await tasks(auth("named"))).toContain("named-private");
+    for (const id of ["demo", "ops", "other", ""]) expect(await tasks(auth(id))).not.toContain("named-private");
+    await expect(engine.read(auth("demo"), "Task/named-private")).rejects.toMatchObject({ status: 404 });
+    await expect(
+      engine.read(auth("named", { scope: "user:named", issue: "Task/named-private" }), "Task/named-private"),
+    ).rejects.toMatchObject({ status: 404 });
+    // All-issues grants never scan a personal scope.
+    const issues = await db.begin((tx) => issueAccess(tx, { actor: "Practitioner/named", practitioner: "Practitioner/named", epoch: "s" }));
+    expect(issues.only).toBeUndefined();
+    expect(issues.issuesOnly).toBe(true);
+    expect(userScope("Practitioner/named")).toBe("user:named");
+    expect(isUserScope("user:named") && !isUserScope("public") && !isUserScope("ops")).toBe(true);
+  });
+
+  test("issueAccess enforces SQL-native owner_task RLS without materializing only[]", async () => {
+    await seed(db, [{
+      scope: "ops",
+      resource: {
+        resourceType: "Composition", id: "private-wiki", status: "final",
+        type: { text: "Wiki" }, title: "Secret Notes", date: "2026-01-01",
+        author: [person("ops")],
+      },
+    }]);
+    const grant = (tx: TransactionSQL) =>
+      issueAccess(tx, { actor: "Basic/tok", practitioner: "Practitioner/named", epoch: "s" });
+    const resolved = await db.begin(grant);
+    expect(resolved.only).toBeUndefined();
+    expect(resolved.issuesOnly).toBe(true);
+    const ids = async (kind: string) =>
+      (await engine.search(grant, `${kind}?_sort=_id`)).entry.map((e) => e.resource.id);
+    expect(await ids("Task")).toEqual(["one", "public", "subtask", "two"]);
+    expect(await ids("Communication")).toEqual(["mine", "other"]);
+    expect(await ids("QuestionnaireResponse")).toEqual(["response"]);
+    expect(await ids("Composition")).toEqual([]);
+    await expect(engine.read(grant, "Basic/ops")).rejects.toMatchObject({ status: 404 });
+    await expect(engine.read(grant, "Composition/private-wiki")).rejects.toMatchObject({ status: 404 });
+    await expect(engine.read(grant, "Communication/shared")).rejects.toMatchObject({ status: 404 });
+    await expect(engine.read(grant, "Communication/changed/_history/1")).rejects.toMatchObject({ status: 404 });
+    await expect(engine.read(grant, "Task/named-private")).rejects.toMatchObject({ status: 404 });
+    // Deleting Task/one immediately hides Task/one and its owned Communication & QR
+    try {
+      await db`update resource set deleted=true where key='Task/one'`;
+      expect(await ids("Task")).toEqual(["public", "subtask", "two"]);
+      expect(await ids("Communication")).toEqual(["other"]);
+      expect(await ids("QuestionnaireResponse")).toEqual([]);
+    } finally {
+      await db`update resource set deleted=false where key='Task/one'`;
+    }
   });
 });

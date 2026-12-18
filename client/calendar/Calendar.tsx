@@ -629,6 +629,8 @@ export default function Calendar({ space }: { space?: string }) {
   };
   const update = (patch: Filter) => nav(date, view, { ...query, ...patch });
   const jump = (n: number) => nav(move(date, view, n));
+  const keyActions = useRef({ jump, nav });
+  keyActions.current = { jump, nav };
   useEffect(() => {
     function keys(e: KeyboardEvent) {
       if (
@@ -642,13 +644,13 @@ export default function Calendar({ space }: { space?: string }) {
         return;
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
-        jump(e.key === "ArrowLeft" ? -1 : 1);
+        keyActions.current.jump(e.key === "ArrowLeft" ? -1 : 1);
       }
-      if (e.key === "t") nav(today());
+      if (e.key === "t") keyActions.current.nav(today());
     }
     document.addEventListener("keydown", keys);
     return () => document.removeEventListener("keydown", keys);
-  });
+  }, []);
   function schedule() {
     const o =
       hosts.find((o) => o.canManage) ||

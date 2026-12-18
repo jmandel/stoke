@@ -748,7 +748,7 @@ export function convertStorage(xhtml: string, ctx: ConvertContext = {}): Convert
         note("macro:jira-query", "lossy", t && "error" in t ? `${jql} (${t.error})` : jql);
         return [`${link}${t && "error" in t ? ` *(not translated: ${escapeText(t.error)})*` : ""}`];
       }
-      case "jirachart": case "jiraroadmap": { const jql = param(m, "jql") ?? param(m, "jqlQuery") ?? ""; note(`macro:${name}`, "lossy"); return [`[Jira chart: ${escapeText(decodeURIComponent(jql))}](${jBase}/issues/?jql=${encodeURIComponent(decodeURIComponent(jql))})`]; }
+      case "jirachart": case "jiraroadmap": { const jql = safeDecodeURIComponent(param(m, "jql") ?? param(m, "jqlQuery") ?? ""); note(`macro:${name}`, "lossy"); return [`[Jira chart: ${escapeText(jql)}](${jBase}/issues/?jql=${encodeURIComponent(jql)})`]; }
       case "attachments": {
         const list = ctx.attachments?.() ?? [];
         note("macro:attachments", "approximate", `${list.length} files`);
@@ -1180,6 +1180,14 @@ export function votesFromView(html: string): Map<string, VoteResult> {
  * navigation (web items: Pages, Blog) are left out. A page Stoke has links to it there (`page`
  * gives its Stoke path), a space Stoke has to the space, anything else to Confluence or the web.
  */
+function safeDecodeURIComponent(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 export function shortcutsFromExport(answer: unknown, ctx: { page?: (id: string, title?: string) => string | undefined; space?: (key: string) => string | undefined; confluenceBase?: string } = {}): { title: string; url: string }[] {
   const base = ctx.confluenceBase ?? CONFLUENCE;
   const looksLike = (x: any) => x && typeof x === "object" && typeof x.title === "string" && (typeof x.url === "string" || x.resourceId != null);
@@ -1202,8 +1210,8 @@ export function shortcutsFromExport(answer: unknown, ctx: { page?: (id: string, 
       const pageId = type === "PINNED_PAGE" && l.resourceId != null ? String(l.resourceId) : /(?:\/pages\/|pageId=)(\d+)/.exec(url)?.[1];
       const display = /^(?:https?:\/\/confluence\.hl7\.org)?\/display\/([^/?#]+)\/?([^?#]*)$/.exec(url);
       const spaceOnly = /^(?:https?:\/\/confluence\.hl7\.org)?\/(?:display|spaces)\/([^/?#]+)\/?(?:overview)?$/.exec(url);
-      const stokePage = pageId ? ctx.page?.(pageId) : display?.[2] ? ctx.page?.("", decodeURIComponent(display[2].replace(/\+/g, " "))) : undefined;
-      const stokeSpace = spaceOnly ? ctx.space?.(decodeURIComponent(spaceOnly[1])) : undefined;
+      const stokePage = pageId ? ctx.page?.(pageId) : display?.[2] ? ctx.page?.("", safeDecodeURIComponent(display[2].replace(/\+/g, " "))) : undefined;
+      const stokeSpace = spaceOnly ? ctx.space?.(safeDecodeURIComponent(spaceOnly[1])) : undefined;
       if (stokePage) url = stokePage;
       else if (stokeSpace) url = `/s/${stokeSpace}`;
       else if (url.startsWith("/")) url = base + url;

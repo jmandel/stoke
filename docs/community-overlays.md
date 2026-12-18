@@ -35,7 +35,7 @@ bun --no-env-file scripts/community-build.ts "$BUILD" "$NAME" --plan=sites
 RUN="$BUILD/runs/$NAME"
 ```
 
-Use `$RUN` for the [site staging and PostgreSQL import](community-build.md#release-one-audience) after review. Only stage a completed run for the matching audience. The Community receipt covers the plan definitions, origins, audiences, demo administration and contact policy. Other ingestion settings such as form visibility can change independently.
+Use `$RUN` for the [direct PostgreSQL import](community-build.md#release-one-audience) after review. Only load a completed run for the matching audience. The Community receipt covers the plan definitions, origins, audiences, demo administration and contact policy. Other ingestion settings such as form or Whova visibility can change independently.
 
 ## Review a change, by hand or with an agent
 

@@ -9,15 +9,14 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { validateResource } from "../src/engine/wire";
+import { contactPolicy, isValidSiteOrigin, type DirectoryContacts, type SiteName } from "../src/port/sitePolicy";
 import { propose } from "./community-continuity";
-import type { DirectoryContacts } from "./directory-demo";
-import { contactPolicy, exportDirectory } from "./directory-demo";
+import { projectDirectory, type SiteDirectoryData } from "./directory-demo";
 import { buildProfiles } from "./leader-profiles";
 import { run as auditDuplicates } from "./community-duplicates";
 import { projectRoles, writeRoles } from "./community-roles";
@@ -27,6 +26,7 @@ import { profileNavigation } from "./community-navigation";
 import { evaluate as reviewOfficers, officerAuditInputs, verifyOfficerLinks } from "./community-officers";
 import { run as recoverParents } from "./recover-jira-parents";
 import { buildReconciliation } from "./community-reconcile";
+import { canonical } from "./community-compare";
 import config from "../deploy/ingestion.json";
 
 // The release receipt covers Community audiences and plans. Other parts of
@@ -50,13 +50,8 @@ export function sitePolicy(site: string) {
     "Unknown community site"
   );
   const { origin, audience, directoryContacts } = config.sites[site as Site];
-  assert(
-    (audience === "public" && origin === "https://stoke.exe.xyz") ||
-      (audience === "tailnet" &&
-        /^https:\/\/[\w.-]+\.ts\.net:\d+$/.test(origin)),
-    "Invalid site audience"
-  );
-  const fields = contactPolicy(audience, directoryContacts);
+  assert(isValidSiteOrigin(audience, origin), "Invalid site audience");
+  const fields = contactPolicy(audience as "public" | "tailnet", directoryContacts);
   return { origin, audience, directoryContacts: fields } as {
     directoryContacts: DirectoryContacts;
     origin: string;
@@ -163,6 +158,60 @@ export function buildPlan(argv: string[]) {
   return { plan: name ?? "custom", options, sites, targets };
 }
 
+// Build a site's complete directory & profiles projection directly in memory
+// from a verified Community run (community.db + reviewed bindings + leaders + declarations).
+export function buildSiteDirectory(
+  site: SiteName,
+  opts: { run: string; communityDb?: string; inputsDir?: string; unitsReview?: string },
+): SiteDirectoryData {
+  const policy = sitePolicy(site);
+  const run = opts.run;
+  const inputsDir = opts.inputsDir ?? join(run, "../../inputs");
+  const packet = join(run, "review");
+  const db =
+    opts.communityDb ??
+    (existsSync(join(run, "community.db")) ? join(run, "community.db") : join(inputsDir, "community.db"));
+  const people = join(inputsDir, "people.json");
+  const board = join(inputsDir, "board");
+  const leaders = join(inputsDir, "leaders.json");
+  const declarations = join(inputsDir, "declarations.json");
+  const unitsReview = opts.unitsReview ?? (existsSync(join(inputsDir, "units/review.json")) ? join(inputsDir, "units/review.json") : undefined);
+  const roles = existsSync(declarations)
+    ? projectRoles(db, people, packet, unitsReview, declarations)
+    : undefined;
+  const projection = buildProfiles(
+    db,
+    board,
+    leaders,
+    people,
+    join(packet, "bindings.json"),
+    roles?.result.memberships,
+  );
+  inspectProfiles(projection);
+  const accounts: string[] = read(people).map((p: { id: string }) => p.id);
+  const approvals = join(inputsDir, "profile-navigation.json");
+  const current = join(inputsDir, "profile-practitioners.ndjson");
+  const imported = join(inputsDir, "confluence-practitioners.ndjson");
+  const navigation = existsSync(approvals)
+    ? profileNavigation(
+        records(join(inputsDir, "public-heads.ndjson")),
+        read(join(packet, "resolved.json")),
+        projection.index,
+        read(approvals),
+        {
+          current: existsSync(current) ? records(current) : undefined,
+          imported: existsSync(imported) ? records(imported) : undefined,
+        },
+      )
+    : undefined;
+  return projectDirectory(
+    db,
+    policy.audience,
+    { people: projection, accounts, redirects: navigation?.redirects },
+    policy.directoryContacts,
+  );
+}
+
 async function run() {
   process.umask(0o077);
   const [path, name, ...args] = process.argv.slice(2);
@@ -245,21 +294,61 @@ async function run() {
   for (const file of officerAuditInputs(join(source, "policy.sqlite")))
     if (!files.includes(file)) files.push(file);
 
+  type FileStatSnap = { size: bigint; ino: bigint; mtimeNs: bigint; ctimeNs: bigint };
+  const filePathFor = (file: string) => (file === "community.db" ? db : join(source, file));
+  const checkSqliteClosed = (file: string, path: string) => {
+    if (file.endsWith(".db") || file.endsWith(".sqlite")) {
+      assert(
+        [path, realpathSync(path)].every(
+          (f) => !Bun.file(f + "-wal").size && !Bun.file(f + "-journal").size
+        ),
+        "Use a closed SQLite backup"
+      );
+    }
+  };
+  const snapStat = (path: string): FileStatSnap => {
+    const s = statSync(path, { bigint: true });
+    return { size: s.size, ino: s.ino, mtimeNs: s.mtimeNs, ctimeNs: s.ctimeNs };
+  };
+  const initialStats = new Map<string, FileStatSnap>();
   const fingerprints = async () => {
+    const entries = await Promise.all(
+      files.map(async (file): Promise<[string, string, FileStatSnap]> => {
+        const path = filePathFor(file);
+        checkSqliteClosed(file, path);
+        const before = snapStat(path);
+        const hash = await hashFile(path);
+        const after = snapStat(path);
+        assert.deepEqual(after, before, "Source or decisions changed while hashing " + file);
+        return [file, hash, after];
+      }),
+    );
     const hashes: Record<string, string> = {};
-    for (const file of files) {
-      const path = file === "community.db" ? db : join(source, file);
-      if (file.endsWith(".db") || file.endsWith(".sqlite")) {
-        assert(
-          [path, realpathSync(path)].every(
-            (f) => !Bun.file(f + "-wal").size && !Bun.file(f + "-journal").size
-          ),
-          "Use a closed SQLite backup"
-        );
-      }
-      hashes[file] = await hashFile(path);
+    for (const [file, hash, st] of entries) {
+      hashes[file] = hash;
+      initialStats.set(file, st);
     }
     return hashes;
+  };
+  const verifyInputsUnchanged = async (expected: Record<string, string>) => {
+    await Promise.all(
+      files.map(async (file) => {
+        const path = filePathFor(file);
+        checkSqliteClosed(file, path);
+        const cur = snapStat(path);
+        const prev = initialStats.get(file);
+        if (
+          prev &&
+          cur.size === prev.size &&
+          cur.ino === prev.ino &&
+          cur.mtimeNs === prev.mtimeNs &&
+          cur.ctimeNs === prev.ctimeNs
+        ) {
+          return;
+        }
+        assert.equal(await hashFile(path), expected[file], "Source or decisions changed during generation");
+      }),
+    );
   };
   const inputs = await fingerprints();
   const people = join(source, "people.json"),
@@ -317,64 +406,77 @@ async function run() {
   const outputs = [];
   const directoryFile = join(run, "display.json");
   let displayHash: string | undefined;
+  const sharedDigests = new Map<string, { json: string; canonical: string }>();
+  const sharedDigestFor = (id: string) => {
+    let hit = sharedDigests.get(id);
+    if (!hit) {
+      const sharedBundle = projection.shared.get(id);
+      assert(sharedBundle, "Missing shared profile");
+      hit = { json: digest(JSON.stringify(sharedBundle)), canonical: digest(canonical(sharedBundle)) };
+      sharedDigests.set(id, hit);
+    }
+    return hit;
+  };
   for (const target of targets) {
-    const { site, audience } = target;
-    const out = join(run, "." + site);
-    const { display, ...stats } = exportDirectory(
+    const { audience } = target;
+    const projected = projectDirectory(
       db,
-      out,
       audience,
       {
         people: projection,
         accounts,
         redirects: navigation?.redirects,
       },
-      target.directoryContacts
+      target.directoryContacts,
     );
-    const json = JSON.stringify(display);
-    assert(
-      !/("email"|"phone"|mailto:|tel:|@)/i.test(json),
-      "Unexpected contact in shared directory"
-    );
+    const json = JSON.stringify(projected.display);
+    assert(!/("email"|"phone"|mailto:|tel:|@)/i.test(json), "Unexpected contact in shared directory");
     if (!displayHash) {
       displayHash = digest(json);
       writeFileSync(directoryFile, json, { flag: "wx" });
     } else assert.equal(digest(json), displayHash, "Site projections disagree");
     const hashes: Record<string, string> = {};
     for (const { id } of projection.index) {
-      const path = join(out, "profiles", id + ".json");
-      const bundle = read(path);
-      validateResource(bundle);
-      hashes[id] = digest(JSON.stringify(bundle));
+      // projectDirectory already returns fresh per-site clones; avoid a second structuredClone.
+      const bundle = projected.bundles.get(id);
+      assert(bundle, "Missing projected profile");
       if (audience === "public") {
         const person = bundle.entry[0].resource;
         const points = person.telecom ?? [];
+        let hasContactPoints = false;
         for (const point of points) {
-          if (["email", "phone"].includes(point.system))
+          if (point.system === "email" || point.system === "phone") {
             assert.equal(point.value, "REDACTED", "Unexpected contact value");
+            hasContactPoints = true;
+          }
         }
-        const links = points.filter(
-          (p: any) => !["email", "phone"].includes(p.system)
-        );
-        if (links.length) person.telecom = links;
-        else delete person.telecom;
-        assert.equal(
-          digest(JSON.stringify(bundle)),
-          digest(JSON.stringify(projection.shared.get(id)))
-        );
+        const shared = sharedDigestFor(id);
+        if (!hasContactPoints) {
+          // Identical to already-validated projection.shared: verify JSON parity and reuse canonical hash.
+          assert.equal(digest(JSON.stringify(bundle)), shared.json);
+          hashes[id] = shared.canonical;
+        } else {
+          validateResource(bundle);
+          hashes[id] = digest(canonical(bundle));
+          const links = points.filter((p: any) => p.system !== "email" && p.system !== "phone");
+          if (links.length) person.telecom = links;
+          else delete person.telecom;
+          assert.equal(digest(JSON.stringify(bundle)), shared.json);
+        }
+      } else {
+        validateResource(bundle);
+        hashes[id] = digest(canonical(bundle));
       }
     }
     outputs.push({
       ...target,
-      ...stats,
+      contactCounts: projected.contactCounts,
+      entries: projected.entries,
+      roles: projected.roles,
+      profiles: projected.profiles.length,
       hashes,
-      key: await hashFile(
-        join(out, audience === "tailnet" ? "directory" : "", "key")
-      ),
-      directory: await hashFile(
-        join(out, audience === "tailnet" ? "directory" : "", "directory.bin")
-      ),
-      index: await hashFile(join(out, "profiles", "_index.json")),
+      directory: digest(JSON.stringify(projected.directory)),
+      index: digest(JSON.stringify(projected.profiles)),
     });
   }
   // One source inventory and one set of decisions for both projections.
@@ -499,11 +601,7 @@ async function run() {
       digest: digest(evidence),
     };
   }
-  assert.deepEqual(
-    await fingerprints(),
-    inputs,
-    "Source or decisions changed during generation"
-  );
+  await verifyInputsUnchanged(inputs);
   const policy = digest(JSON.stringify(communityPolicy()));
   const manifest = {
     inputs,
@@ -527,8 +625,6 @@ async function run() {
     bindings,
     outputs,
   };
-  for (const { site } of targets)
-    renameSync(join(run, "." + site), join(run, site));
   writeFileSync(join(run, "manifest.json"), JSON.stringify(manifest, null, 2), {
     flag: "wx",
   });

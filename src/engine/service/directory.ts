@@ -29,19 +29,49 @@ export function communityReader(db: SQL, principal: (req: Request) => Promise<Ac
         const [viewer] = await tx`select v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
           where r.key=${"Practitioner/" + actor.practitioner} and r.scope='public' and not r.deleted`;
         if (!viewer || parseResource(viewer.body).active === false) return deny(403);
-        const rows = await tx`select v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
-          where r.scope=${directoryScope} and not r.deleted
-          ${!profile ? tx`` : photo ? tx`and r.key=${key}` : tx`and (r.key=${key} or
-            (r.kind='PractitionerRole' and v.body::jsonb#>>'{practitioner,reference}'=${key}) or
-            (r.kind='List' and v.body::jsonb#>>'{entry,0,item,reference}'=${key}))`}
-          order by r.key`;
+        const rows = !profile
+          ? await tx`select v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
+              where r.scope=${directoryScope} and not r.deleted order by r.key`
+          : photo
+          ? await tx`select v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
+              where r.scope=${directoryScope} and not r.deleted and r.key=${key} order by r.key`
+          : await tx`with matched as (
+                select ${key}::text collate "C" as key
+                union
+                select t.key from term t
+                where t.scope=${directoryScope}
+                  and t.code in ('practitioner','item')
+                  and t.folded_digest=md5(lower(${key}))::uuid
+                  and t.value=${key}
+                  and ((t.code='practitioner' and t.key>='PractitionerRole/' and t.key<'PractitionerRole0')
+                    or (t.code='item' and t.key>='List/' and t.key<'List0'))
+              )
+              select v.body from matched m
+              join resource r on r.key=m.key
+              join revision v on v.key=r.key and v.version=r.current_version
+              where r.scope=${directoryScope} and not r.deleted
+                and (r.key=${key} or r.kind='PractitionerRole'
+                  or (r.kind='List' and v.body::jsonb#>>'{entry,0,item,reference}'=${key}))
+              order by r.key`;
         if (!profile && !rows.length) return deny(503);
         const resources: any[] = rows.map((row: {body:string}) => parseResource(row.body));
         const refs = profile ? [key] : [...new Set(resources.map(r =>
           r.practitioner?.reference ?? r.entry?.[0]?.item?.reference).filter(Boolean))];
-        const people = await tx`select v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
-          where r.scope='public' and not r.deleted and r.kind='Practitioner'
-            and (r.key in ${tx(refs)} ${profile ? tx`` : tx`or position(${profileDestination} in v.body::text)>0`})`;
+        const people = profile
+          ? await tx`select v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
+              where r.scope='public' and not r.deleted and r.kind='Practitioner' and r.key=${key}`
+          : await tx`with target_keys as (
+                select unnest(${tx.array(refs)}::text[]) collate "C" as key
+                union
+                select v.key from revision v
+                where v.key>='Practitioner/' and v.key<'Practitioner0' and v.scope='public'
+                  and position('https://stoke.exe.xyz/fhir/StructureDefinition/profile-destination' in v.body)>0
+              )
+              select v.body from target_keys k
+              join resource r on r.key=k.key
+              join revision v on v.key=r.key and v.version=r.current_version
+              where r.scope='public' and not r.deleted and r.kind='Practitioner'
+                and (r.key=any(${tx.array(refs)}::text[]) or position(${profileDestination} in v.body)>0)`;
         for (const row of people) {
           const p = parseResource(row.body);
           const redirect = p.extension?.filter((e:any) => e.url===profileDestination);

@@ -6,6 +6,7 @@ import { EXT_PAGE } from "../wiki/model";
 import { EXT_PROP } from "../blocks/properties";
 import { EXT_ACTION } from "../blocks/checklist";
 import { EXT_MENTION } from "../blocks/model";
+import { MEETING_EXT } from "../meetings/model";
 
 export interface SearchParamDef { id: string; base: string; code: string; type: string; expression: string; target?: string[]; description: string; component?: { id: string; expression: string }[] }
 export const SEARCH_PARAMS: SearchParamDef[] = [
@@ -61,6 +62,14 @@ export const SEARCH_PARAMS: SearchParamDef[] = [
   { id: "task-responsible-unit", base: "Task", code: "responsible-unit", type: "reference", expression: `Task.extension('${COMMUNITY.responsibleUnit}').value`, target: ["Organization"], description: "Unit currently responsible for the issue" },
   { id: "group-home-unit", base: "Group", code: "home-unit", type: "reference", expression: `Group.extension('${COMMUNITY.homeUnit}').value`, target: ["Organization"], description: "Unit whose official home this space provides" },
   { id: "basic-related-space", base: "Basic", code: "related-space", type: "reference", expression: `Basic.extension('${COMMUNITY.relatedSpace}').value`, target: ["Group"], description: "Space linked to the issue named in the relationship subject" },
+  // Meetings (Whova WGMs, Connectathons, DevDays — src/meetings/model.ts).
+  { id: "basic-meeting-kind", base: "Basic", code: "meeting-kind", type: "token", expression: `Basic.extension('${MEETING_EXT.kind}').value`, description: "Meeting category (wgm, connectathon, devdays, other)" },
+  { id: "basic-meeting-date", base: "Basic", code: "meeting-date", type: "date", expression: `Basic.extension('${MEETING_EXT.period}').value`, description: "Start and end dates of a meeting" },
+  { id: "media-part-of", base: "Media", code: "part-of", type: "reference", expression: "Media.partOf", target: ["Basic", "Appointment"], description: "Meeting or session that a media item belongs to" },
+  { id: "communication-about", base: "Communication", code: "about", type: "reference", expression: "Communication.about", target: ["Basic", "Appointment"], description: "Meeting or session that a communication is about" },
+  { id: "questionnaire-meeting", base: "Questionnaire", code: "meeting", type: "reference", expression: `Questionnaire.extension('${MEETING_EXT.meeting}').value`, target: ["Basic"], description: "Meeting that a poll Questionnaire belongs to" },
+  { id: "questionnaire-poll-subject", base: "Questionnaire", code: "poll-subject", type: "reference", expression: `Questionnaire.extension('${MEETING_EXT.pollSubject}').value`, target: ["Appointment", "Basic"], description: "Session or topic that a poll Questionnaire is attached to" },
+  { id: "org-affiliation-meeting", base: "OrganizationAffiliation", code: "meeting", type: "reference", expression: `OrganizationAffiliation.extension('${MEETING_EXT.meeting}').value`, target: ["Basic"], description: "Meeting that a sponsor or exhibitor OrganizationAffiliation belongs to" },
 ];
 
 export function searchParameter(sp: (typeof SEARCH_PARAMS)[number]) {

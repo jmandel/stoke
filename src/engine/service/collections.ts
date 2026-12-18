@@ -1,4 +1,5 @@
 import type { SQL, TransactionSQL } from "bun";
+import { createHash } from "node:crypto";
 import {
   collectionOf,
   collectionResource,
@@ -22,7 +23,7 @@ import type { IssueWriter } from "./issueWriter";
 
 const missing = () => new SearchError("Page or collection unavailable", 404);
 async function readable(tx: TransactionSQL, access: Access, key: string, lock: boolean) {
-  if (access.only || !access.scopes.length) throw missing();
+  if (access.only || access.ownerTask || access.issuesOnly || !access.scopes.length) throw missing();
   const [row] =
     await tx`select r.scope,v.body from resource r join revision v on r.key=v.key and r.current_version=v.version
  where r.key=${key} and not r.deleted and r.scope in ${tx(access.scopes)} ${lock ? tx`for share of r` : tx``}`;
@@ -144,10 +145,13 @@ export async function collectionInfo(tx: TransactionSQL, access: Access, match: 
   }
   const key = "Basic/" + c.id;
   const direct =
-    await tx`select t.key from term t where t.code='collection' and t.value=${key} and t.scope in ${tx(access.scopes)}`;
+    await tx`select t.key from term t where t.code='collection'
+ and t.folded_digest=md5(lower(${key}))::uuid and t.value=${key} and t.scope in ${tx(access.scopes)}`;
   const refs = [key, ...direct.map((t: any) => t.key)];
+  const refDigests = refs.map((v) => createHash("md5").update(v.toLowerCase()).digest("hex"));
   const rows =
-    await tx`select v.body from (select distinct t.key from term t where t.code='@form-placement' and t.scope in ${tx(access.scopes)}
+    await tx`select v.body from (select distinct t.key from term t where t.code='@form-placement'
+ and t.folded_digest=any(${tx.array(refDigests)}::uuid[]) and t.scope in ${tx(access.scopes)}
  and t.value=any(${tx.array(refs)}::text[])) p join resource r using(key)
  join revision v on v.key=r.key and v.version=r.current_version
  where r.kind='Composition' and not r.deleted and r.scope in ${tx(access.scopes)} order by r.key`;
@@ -246,7 +250,8 @@ export async function putCollection(db: SQL, ctx: IssueWriter, req: Request, pat
         if (prior.c.status === "archived" && c.status !== "closed")
           throw new SearchError("Restore this collection before reopening it", 422);
         if (prior.c.visibility !== c.visibility || isSharedDocument(prior.c) !== isSharedDocument(c)) {
-          const [answer] = await tx`select 1 from term where code='collection' and value=${path} limit 1`;
+          const [answer] = await tx`select 1 from term where code='collection'
+            and folded_digest=md5(lower(${path}))::uuid and value=${path} limit 1`;
           if (answer)
             throw new SearchError(
               "Responses already exist. Start another collection to change the audience or switch between shared editing and submissions.",

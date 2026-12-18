@@ -1,7 +1,7 @@
 import { isIdentityScope } from "../community/account";
 import { resolveTerminology, type ResolvedTerminology } from "./search/terminology";
 import { idWindow, idTotal, type IdScan } from "./search/id-scan";
-import { acceptsFormat, acceptsJson, issueCode, parseHandlingPreference, prefersR4Filter, withFormat, type HandlingPreference } from "./wire/http";
+import { acceptsFormat, acceptsJson, issueCode, parseHandlingPreference, prefersR4Filter, requestsFhirJson, withFormat, type HandlingPreference } from "./wire/http";
 import { excerptUrl, snippet } from "../searchExcerpt";
 import { restrictedResult } from "../spaceAdmin";
 import { batchReads } from "./search/batch";
@@ -14,7 +14,7 @@ import { workbenchPlan, orderUnion, facets } from "./workbench";
 import { parseCompartmentPath } from "./search/compartment";
 import type { BinaryFiles } from "./blobs";
 import { pointer } from "./blobs/pointer";
-import { nativeResponse } from "./blobs/delivery";
+import { nativeNotModified, nativeResponse } from "./blobs/delivery";
 import { capability } from "./capability";
 import { insertTerms, projectRevision } from "./commit";
 import { parseProjection, projection, projectResource, retainContained, type Projection } from "./search/projection";
@@ -36,7 +36,13 @@ export type Access = {
   epoch: string;
   scopes: string[];
   only?: string[];
+  ownerTask?: string;
+  issuesOnly?: boolean;
 };
+
+export function isKeyRestricted(access: Access): boolean {
+  return access.only !== undefined || access.ownerTask !== undefined || access.issuesOnly === true;
+}
 
 const historicalChainWarning =
   "This search uses current versions of linked resources. Results may differ for links to older versions.";
@@ -135,9 +141,15 @@ function assembleHeader(row: {body:string; narrative?: string}) {
   return row.narrative ? row.body.slice(0,-1) + ',"text":' + row.narrative + '}' : row.body;
 }
 
-// Internal HTTP encoding hint. A symbol cannot collide with a FHIR property.
+// Internal HTTP encoding hints. Symbols cannot collide with FHIR properties.
 const plainJson = Symbol("ordinary JSON projection");
-type ReadSnapshot = [tx: TransactionSQL, grant: Access, stamp: string, visibility: string, indexes: Required<Omit<SearchIndexes, "base" | "now" | "terminology" | "collectTerminology">> & { pageHeaders: boolean }];
+const resourceScope = Symbol("resource scope");
+type CapabilityFlags = Required<Omit<SearchIndexes, "base" | "now" | "terminology" | "collectTerminology">> & { pageHeaders: boolean };
+type ReadSnapshot = [tx: TransactionSQL, grant: Access, stamp: string, visibility: string, indexes: CapabilityFlags];
+const capabilityCache = new WeakMap<SQL, { stamp: string; capabilities: CapabilityFlags }>();
+export function invalidateCapabilityCache(db: SQL) {
+  capabilityCache.delete(db);
+}
 // The trusted host may supply a fixed grant for isolated fixtures. Resolve
 // live grants within the same snapshot as the resources on every request.
 export type AccessSource = Access | ((tx: TransactionSQL) => Promise<Access>);
@@ -176,7 +188,19 @@ export function scopedRead<T>(
       : resolved;
     // Resolve authority before dropping privileges. Install all reader
     // settings in one round trip and finish it before touching any content.
-    // Interactive reads avoid JIT and consume every row of internal cursors.
+    // Cache pg_catalog capability probes per pool keyed by index_state.stamp.
+    const cached = capabilityCache.get(db);
+    if (cached && cached.stamp === stamp) {
+      const [state] = await tx`select
+        set_config('role','engine_reader',true) as reader_role,
+        set_config('jit','off',true) as jit,
+        set_config('cursor_tuple_fraction','1',true) as tuple_fraction,
+        set_config('TimeZone','UTC',true) as zone,
+        set_config('engine.access',${JSON.stringify(access)},true) as grant_json,
+        pg_current_snapshot()::text as visibility`;
+      timing?.mark("grant");
+      return run(tx, access, stamp, state.visibility, cached.capabilities);
+    }
     const [state] = await tx`select
       set_config('role','engine_reader',true) as reader_role,
       set_config('jit','off',true) as jit,
@@ -202,8 +226,7 @@ export function scopedRead<T>(
       to_regclass('public.communication_link') is not null as communication_links,
       to_regclass('public.reference_edge') is not null as reference_edges,
       pg_current_snapshot()::text as visibility`;
-    timing?.mark("grant");
-    return run(tx, access, stamp, state.visibility, {
+    const capabilities: CapabilityFlags = {
       foldedStrings: state.folded_strings,
       datedText: state.dated_text,
       textMonths: state.text_months,
@@ -218,7 +241,10 @@ export function scopedRead<T>(
       taskSpaces: state.task_spaces,
       referenceEdges: state.reference_edges,
       communicationLinks: state.communication_links,
-    });
+    };
+    capabilityCache.set(db, { stamp, capabilities });
+    timing?.mark("grant");
+    return run(tx, access, stamp, state.visibility, capabilities);
   });
 }
 
@@ -276,8 +302,10 @@ export async function seed(
     }[] = [];
     const batch: ReturnType<typeof projectRevision>[] = [];
     let bytes = 0;
+    let total = 0;
     async function flush() {
       if (!batch.length) return;
+      total += batch.length;
       await tx`insert into resource ${tx(heads)}`;
       await tx`insert into revision ${tx(batch.map((b) => b.revision))}`;
       await insertTerms(
@@ -304,6 +332,7 @@ export async function seed(
       if (batch.length >= batchSize || bytes >= 4 * 1024 * 1024) await flush();
     }
     await flush();
+    if (total >= 64) await tx`analyze resource, indexed_term`;
   });
 }
 export class Engine {
@@ -475,10 +504,14 @@ export class Engine {
     await this.hydrateEntries(page.entry);
     return page;
   }
+  private async readRaw(access: AccessSource, path: string) {
+    return scopedRead(this.db, access, (tx, _grant, _stamp, _visibility, indexes) =>
+      this.readInTx(tx, path, indexes.pageHeaders)
+    );
+  }
   async read(access: AccessSource, path: string) {
     if (path.endsWith("/_history")) return this.history(access, path);
-    const resource = await scopedRead(this.db, access, (tx, _grant, _stamp, _visibility, indexes) => this.readInTx(tx, path, indexes.pageHeaders));
-    return this.hydrate(resource);
+    return this.hydrate(await this.readRaw(access, path));
   }
   private async readInTx(tx: TransactionSQL, path: string, pageHeaders: boolean) {
     const split = path.indexOf("?");
@@ -502,13 +535,14 @@ export class Engine {
       }
     }
     const [row] =
-      await tx`select v.body from revision v join resource r using(key)
+      await tx`select v.body,r.scope from revision v join resource r using(key)
       where v.key=${key} and v.version=coalesce(${
         version ?? null
       }::int,r.current_version)`;
     if (!row) throw new SearchError("Unavailable", 404);
     if (row.body === null) throw new SearchError("Deleted", 410);
     const body = parseRevision(row.body);
+    if (type === "Binary") Object.defineProperty(body, resourceScope, { value: row.scope, enumerable: false });
     if (spec) projectResource(body, projection(spec)(body.resourceType)!, spec);
     return body;
   }
@@ -561,9 +595,9 @@ export class Engine {
           const planIndexes = { ...indexes, base: this.base, now, compartment, terminology, collectTerminology: !terminology };
           const work =
             kind === "Task/$or" || (kind === "Task" && effectiveParams.has("_facet"))
-              ? workbenchPlan(effectiveParams, kind === "Task/$or", grant.only === undefined, planIndexes)
+              ? workbenchPlan(effectiveParams, kind === "Task/$or", !isKeyRestricted(grant), planIndexes)
               : undefined;
-          const query = work?.query ?? plan(kind, effectiveParams, undefined, !compartment && grant.only === undefined, planIndexes);
+          const query = work?.query ?? plan(kind, effectiveParams, undefined, !compartment && !isKeyRestricted(grant), planIndexes);
           checkFilterProfile(portable, query.filterExtension);
           return { work, query };
         };
@@ -1041,6 +1075,26 @@ export class Engine {
         return result;
       }
       if (path === "metadata") await requireGeneration(this.db);
+      if (
+        binaryInstance &&
+        !history &&
+        !formats.length &&
+        !projectedBinary &&
+        !requestsFhirJson(request.headers.get("accept"))
+      ) {
+        const raw = await this.readRaw(access, path + url.search);
+        if (raw.resourceType === "Binary") {
+          const scope = (raw as any)[resourceScope] as string | undefined;
+          const isPointer = Boolean(pointer(raw));
+          if (isPointer && !this.files)
+            throw new SearchError("Binary storage unavailable", 503);
+          const notModified = nativeNotModified(request, raw, { scope });
+          if (notModified) return notModified;
+          const stream = isPointer ? await this.files!.openNative(raw) : undefined;
+          const native = nativeResponse(request, raw, stream, { scope });
+          if (native) return native;
+        }
+      }
       const body =
         path === "metadata"
           ? capability()
@@ -1048,7 +1102,8 @@ export class Engine {
           ? await this.history(access, url.href, format)
           : await this.read(access, path + url.search);
       if (body.resourceType === "Binary" && !formats.length && !projectedBinary) {
-        const native = nativeResponse(request, body);
+        const scope = (body as any)[resourceScope] as string | undefined;
+        const native = nativeResponse(request, body, undefined, { scope });
         if (native) return native;
       }
       const wire =

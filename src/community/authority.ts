@@ -6,7 +6,7 @@ import { isDeepStrictEqual as same } from "node:util";
 import { CS_KIND, NS } from "../model";
 import { protectedIntake } from "./intake";
 import { isIdentityScope } from "./account";
-import { authorityScope, person } from "../engine/access/policy";
+import { authorityScope, isUserScope, person } from "../engine/access/policy";
 import { SearchError } from "../engine/query";
 import { checkCommunityIssue } from "../engine/validation/community";
 import { isSubsetted, parseResource, validateResource } from "../engine/wire";
@@ -535,7 +535,7 @@ export async function checkTrackerPolicyReplacement(tx: TransactionSQL, actor: s
   allow(Object.keys(body).every(k => ["resourceType", "id", "code", "subject", "extension"].includes(k)));
   validateResource(body);
   const [root] = await tx`select scope from resource where key=${tracker} and not deleted for share`;
-  allow(root && root.scope !== authorityScope && !isIdentityScope(root.scope));
+  allow(root && root.scope !== authorityScope && !isIdentityScope(root.scope) && !isUserScope(root.scope));
   const key = "Basic/" + body.id;
   const [existing] = await tx`select key,scope,current_version,deleted from resource where key=${key} for update`;
   if (existing ? existing.deleted || existing.scope !== authorityScope || existing.current_version !== prior : prior !== 0)

@@ -3,10 +3,9 @@ import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { transaction } from "../commit";
 import { Engine, seed, type Access } from "../store";
-import { generation, preOfTypeGeneration, preRefIdentifierGeneration, preTokenTextGeneration } from "../metadata";
+import { generation } from "../metadata";
 import { rebuildGeneration } from "../generations";
 import { verifyIndex } from "../archive";
-import { upgradePresence } from "../../../scripts/engine-presence";
 
 const dsn = process.env.ENGINE_TEST_DB;
 
@@ -282,14 +281,12 @@ describe.skipIf(!dsn)("R4-201 Reference :identifier modifier", () => {
       [...getP1.body.entry, ...p2.entry].map((e: any) => e.resource.id)
     ).toEqual(["t-both", "t-hidden-target", "t-id-only", "t-unresolved"]);
 
-    // Simulate a pre-R4-201 rev-8 DB (missing @ref-id:* terms, definition = preRefIdentifierGeneration).
+    // Simulate an older DB (missing @ref-id:* terms).
     await reader.db`delete from indexed_term where code like '@ref-id:%' or (code='@system' and value like '@ref-id:%')`;
-    await reader.db`update index_build set definition=${preRefIdentifierGeneration}`;
+    await reader.db`update index_build set definition=${"0".repeat(64)}`;
     await expect(reader.engine.search(publicGrant, "Task?owner:identifier=urn:staff|REF-1")).rejects.toMatchObject({
       status: 503,
     });
-    // No in-place fingerprint relabel for rev-8 -> rev-9!
-    await expect(upgradePresence(reader.db)).rejects.toThrow("Unrecognized extraction generation");
 
     // Full online rebuildGeneration(reader.db) restores all @ref-id:* postings and passes verifyIndex.
     const summary = await rebuildGeneration(reader.db);
@@ -584,11 +581,10 @@ describe.skipIf(!dsn)("R4-202 Identifier :of-type modifier", () => {
       "p-mr-3",
     ]);
 
-    // Rev-9 -> rev-10 migration: no in-place fingerprint relabel, full rebuild restores @id-type:* terms.
+    // Older generation rebuild restores @id-type:* terms.
     await reader.db`delete from indexed_term where code like '@id-type:%'`;
-    await reader.db`update index_build set definition=${preOfTypeGeneration}`;
+    await reader.db`update index_build set definition=${"0".repeat(64)}`;
     await expect(reader.engine.search(publicGrant, "Practitioner?" + q)).rejects.toMatchObject({ status: 503 });
-    await expect(upgradePresence(reader.db)).rejects.toThrow("Unrecognized extraction generation");
 
     const summary = await rebuildGeneration(reader.db);
     expect(summary.generation).toBe(generation);
@@ -824,13 +820,12 @@ describe.skipIf(!dsn)("R4-203 Token :text modifier", () => {
       "t-repeated",
     ]);
 
-    // Rev-10 -> rev-11 migration: no in-place relabel, full rebuild restores @text:* terms.
+    // Older generation rebuild restores @text:* terms.
     await reader.db`delete from indexed_term where code like '@text:%'`;
-    await reader.db`update index_build set definition=${preTokenTextGeneration}`;
+    await reader.db`update index_build set definition=${"0".repeat(64)}`;
     await expect(reader.engine.search(publicGrant, "Task?code:text=cafe")).rejects.toMatchObject({
       status: 503,
     });
-    await expect(upgradePresence(reader.db)).rejects.toThrow("Unrecognized extraction generation");
 
     const summary = await rebuildGeneration(reader.db);
     expect(summary.generation).toBe(generation);
@@ -1333,6 +1328,7 @@ describe.skipIf(!dsn)("R4-201/202/203 lifecycle, edge-isolation, and query-denia
     // Install optional reference_edge and communication_link projections and verify identical behavior!
     await reader.db.unsafe(readFileSync(new URL("./reference-edge.sql", import.meta.url), "utf8"));
     await reader.db.unsafe(readFileSync(new URL("./communication-links.sql", import.meta.url), "utf8"));
+    await reader.db`update index_state set stamp=gen_random_uuid()`;
     const projectedEngine = new Engine(reader.db, base);
     await verifyNoLogicalEdges(searchClient(() => projectedEngine));
   });

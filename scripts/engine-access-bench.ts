@@ -33,7 +33,7 @@ async function burst(pool:SQL, label:string, members:boolean, extra:string[] = [
   const samples = await Promise.all(Array.from({length:450},async (_,i)=>{
     const then = performance.now();
     const scopes = await scopedRead(pool,tx=>viewer(tx,person(i)),async (_,grant)=>grant.scopes);
-    const expected=["public","unit-"+(i%50),...extra];
+    const expected=["public","user:u"+i,"unit-"+(i%50),...extra];
     if (members && i%2===0) expected.push("members");
     if (scopes.sort().join()!==expected.sort().join()) throw Error("Incorrect access for reader "+i);
     return performance.now()-then;
@@ -106,7 +106,7 @@ try {
   // The manager is on every policy. Report this separately from readers
   // whose audience sets stay small as unrelated policies are added.
   await seed(db,[{scope:"public",resource:{resourceType:"Practitioner",id:"u9001",active:true}}]);
-  const all = new Set(["public","members",...Array.from({length:1000},(_,i)=>i<50 ? "unit-"+i : "extra-"+i)]);
+  const all = new Set(["public","user:u9001","members",...Array.from({length:1000},(_,i)=>i<50 ? "unit-"+i : "extra-"+i)]);
   const samples = [];
   for (let i=0;i<15;i++) {
     const then = performance.now();

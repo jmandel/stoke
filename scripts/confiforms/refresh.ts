@@ -1,60 +1,16 @@
-// Offline only. Capture a comparable inventory even when an archive has no review notes.
+// Offline review & baseline diffing directly from SQLite. Never writes forms.zst.
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sha } from "../../src/port/confluenceAuthors";
 import { releasePages } from "../demo-release";
-import { collectionId } from "./source";
-import { entryFingerprint, type FormDecision } from "./placement";
-import { inspect } from "./prepare";
+import { entryFingerprint } from "./placement";
+import { inspect, parseDecisions } from "./prepare";
 import { replay } from "./replay";
 import config from "../../deploy/ingestion.json";
 
-export function parseDecisions(input: any): Record<string, FormDecision> {
-  assert(
-    input?.version === 1 && input.decisions && typeof input.decisions === "object" && !Array.isArray(input.decisions),
-    "Expected form decisions version 1",
-  );
-  const claimed = new Set<string>();
-  const validKey = (x: any) =>
-    Number.isSafeInteger(x?.page) &&
-    x.page > 0 &&
-    typeof x.name === "string" &&
-    x.name.trim() &&
-    !/attend/i.test(x.name);
-  for (const [key, d] of Object.entries<FormDecision>(input.decisions)) {
-    const mapped = d.source !== undefined || d.templateName !== undefined;
-    const choice = d.preferredEntry !== undefined || d.fingerprint !== undefined;
-    if (mapped) {
-      assert(typeof d.reviewer === "string" && d.reviewer.trim(), "Missing mapping reviewer " + key);
-      if (d.source !== undefined) {
-        assert(validKey(d.source), "Invalid current form key " + key);
-        const live = collectionId(String(d.source.page), d.source.name);
-        assert(!claimed.has(live) && !Object.hasOwn(input.decisions, live), "Conflicting form aliases " + key);
-        claimed.add(live);
-      }
-      if (d.templateName !== undefined)
-        assert(
-          typeof d.templateName === "string" && d.templateName.trim() && !/attend/i.test(d.templateName),
-          "Invalid template name " + key,
-        );
-    }
-    assert(
-      validKey(d) &&
-        key === collectionId(String(d.page), d.name) &&
-        typeof d.reason === "string" &&
-        d.reason.trim() &&
-        d.reason !== "review-again" &&
-        (mapped || choice) &&
-        (!choice ||
-          (/^[0-9a-f]{32}$/.test(d.fingerprint ?? "") &&
-            (d.preferredEntry === null || (typeof d.preferredEntry === "string" && d.preferredEntry.trim())))),
-      "Invalid presentation decision " + key,
-    );
-  }
-  return input.decisions;
-}
+export { parseDecisions };
 
 type Index = Record<string, string>;
 type Inventory = { collections: Index; placements: Index; notes: Index; responses: Index; hosted: Index };
@@ -71,21 +27,21 @@ const json = (file: string, data: unknown) =>
 const read = (file: string) => JSON.parse(readFileSync(file, "utf8"));
 const digest = (data: unknown) => sha(JSON.stringify(data));
 
-export function refreshForms(root: string, overlay: string, output: string, selected?: number) {
+export function refreshForms(
+  root: string,
+  overlay: string,
+  output: string,
+  selected?: number,
+  options: { writePacket?: boolean } = {},
+) {
   const source = join(root, config.exports.forms);
   const decisions = parseDecisions(read(join(overlay, "decisions.json")));
-  const packet = join(output, "packet");
-  const { run } = replay(source, packet, selected, decisions);
-  const lines = (name: string): any[] => {
-    const file = join(packet, name + ".ndjson");
-    return existsSync(file)
-      ? readFileSync(file, "utf8")
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => JSON.parse(line))
-      : [];
-  };
-  const { summary, forSite } = inspect(source, packet, run, decisions);
+  let packet: string | null = null;
+  if (options.writePacket) {
+    packet = join(output, "packet");
+    replay(source, packet, selected, decisions);
+  }
+  const { summary, forSite, rows, run } = inspect(source, packet, selected, decisions);
   const hosts = new Map(
     releasePages(join(root, config.exports.confluence)).map((p) => [Number(p.id), p.version_number]),
   );
@@ -93,13 +49,13 @@ export function refreshForms(root: string, overlay: string, output: string, sele
   const wiki = new Database(join(root, config.exports.confluence), { readonly: true });
   try {
     const title = wiki.query<{ title: string }, [number]>("select title from pages where id=?");
-    for (const { page } of lines("placements")) if (hosts.has(page)) titles.set(page, title.get(page)!.title);
+    for (const { page } of rows<any>("placements")) if (hosts.has(page)) titles.set(page, title.get(page)!.title);
   } finally {
     wiki.close();
   }
   const inventory: Inventory = { collections: {}, placements: {}, notes: {}, responses: {}, hosted: {} };
   const requests = new Set<string>();
-  const placements = lines("placements");
+  const placements = rows<any>("placements");
   for (const p of placements) {
     inventory.placements[p.page + "/" + p.collection] = digest(p);
     if (!hosts.has(p.page)) continue;
@@ -108,13 +64,13 @@ export function refreshForms(root: string, overlay: string, output: string, sele
     if (p.controls.some((x: any) => x.mode === "request")) requests.add(p.collection);
   }
   const candidates = [];
-  const collections = lines("collections");
+  const collections = rows<any>("collections");
   const db = new Database(source, { readonly: true });
   try {
     for (const c of collections) {
       inventory.collections[c.collection] = digest(c);
       if ((requests.has(c.collection) && c.entries > 1 && !c.review) || c.review?.reason === "review-again") {
-        const rows = db
+        const entries = db
           .query<{ id: string; created: string; answers: string }, [number, number, string]>(
             "select id,created,answers from entries where run=? and page=? and name=? order by created,id",
           )
@@ -124,16 +80,16 @@ export function refreshForms(root: string, overlay: string, output: string, sele
           collection: c.collection,
           page: c.page,
           name: c.name,
-          fingerprint: entryFingerprint(rows),
-          entries: rows.map((r) => r.id),
+          fingerprint: entryFingerprint(entries),
+          entries: entries.map((r) => r.id),
         });
       }
     }
   } finally {
     db.close();
   }
-  for (const qr of lines("QuestionnaireResponse")) inventory.responses[qr.id] = digest(qr);
-  const notes = lines("review");
+  for (const qr of rows<any>("QuestionnaireResponse")) inventory.responses[qr.id] = digest(qr);
+  const notes = rows<any>("review");
   for (const note of notes) inventory.notes[digest(note)] = note.reason;
   const file = join(overlay, "baseline.json");
   const baseline = existsSync(file) ? read(file) : null;
@@ -164,15 +120,10 @@ export function refreshForms(root: string, overlay: string, output: string, sele
     const pkg = forSite(site, hosted, titles);
     let withheldResponses = 0;
     for (const g of pkg.collections) {
-      const source = byId.get(g.collection);
-      access[site + "/" + g.collection] = [source.status, g.access, g.scope, g.storage].join("/");
-      withheldResponses += (source.entries ?? 0) - g.count;
+      const src = byId.get(g.collection);
+      access[site + "/" + g.collection] = [src.status, g.access, g.scope, g.storage].join("/");
+      withheldResponses += (src.entries ?? 0) - g.count;
     }
-    const bytes = Bun.zstdCompressSync(Buffer.from(JSON.stringify(pkg)));
-    const dir = join(output, site);
-    mkdirSync(dir, { mode: 0o700 });
-    writeFileSync(join(dir, "forms.zst"), bytes, { flag: "wx", mode: 0o600 });
-    writeFileSync(join(dir, "forms.sha256"), sha(bytes) + "\n", { flag: "wx", mode: 0o600 });
     sites.push({
       site,
       pages: pkg.pages.length,
@@ -182,11 +133,9 @@ export function refreshForms(root: string, overlay: string, output: string, sele
       documentPages: pkg.collections.filter((g) => g.document).length,
       withheldResponses,
       responses: pkg.resources.filter((r) => r.resource.resourceType === "QuestionnaireResponse").length,
-      sha256: sha(bytes),
+      sha256: digest(pkg),
     });
   }
-  // The first v2 comparison establishes an access baseline. Older inventory
-  // hashes still cover raw access outcomes but did not record site policies.
   const accessChanges = baseline?.access ? delta(baseline.access, access) : null;
   json(join(output, "review.json"), {
     diff,

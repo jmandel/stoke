@@ -1,6 +1,5 @@
-// This is an offline build input. Never serve the package or bundle it in the site.
+// Offline ConfiForms data types and shared archive collection helpers.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { collectionResource, documentCollectionSystem } from "../../src/forms/collection";
 import config from "../../deploy/ingestion.json";
 import { NS } from "../../src/model";
@@ -61,14 +60,6 @@ export function documentCollection(q: any) {
     ...archiveCollection(id, home, q),
     identifier: [{ system: documentCollectionSystem, value: family }],
   };
-}
-
-export function readApproved(path: string, pin?: string): ApprovedForms {
-  const bytes = readFileSync(path);
-  assert(pin && sha(bytes) === pin, "Expected a SHA-256 pin for this approved ConfiForms package");
-  const pkg = JSON.parse(new TextDecoder().decode(Bun.zstdDecompressSync(bytes)));
-  assert(pkg.format === 2 && /^[a-f0-9]{64}$/.test(pkg.snapshot), "Wrong ConfiForms package");
-  return pkg;
 }
 
 // Confirm the serialized Composition retained each fence on its own lines,

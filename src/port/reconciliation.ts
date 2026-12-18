@@ -9,8 +9,8 @@ export function sourceKey(system: string, key: string) {
 // source identity -> Practitioner id. Never use it for login or authority.
 
 import { importIdentity } from "./importIdentity";
-type Target = { id: string; name: string };
-type Candidate = Target & { signals: string[] };
+export type Target = { id: string; name: string; contexts?: string[] };
+export type Candidate = { id: string; name: string; signals: string[] };
 export type Decision = {
   key: string;
   action: "link" | "reject" | "hold" | "reopen" | "new";
@@ -43,18 +43,100 @@ const words = (s: string) =>
     .match(/[\p{Letter}\p{Number}]+/gu) ?? [];
 export function isRosterSource(key: string) {
   const [system] = JSON.parse(key);
-  return system === "hl7.org/leadership" || system === "hl7.org/board" || system.startsWith("hl7.org/directory/");
+  return (
+    system === "hl7.org/leadership" ||
+    system === "hl7.org/board" ||
+    system.startsWith("hl7.org/directory/") ||
+    system === "whova.com/jid"
+  );
+}
+
+const CREDENTIAL_RE =
+  /^(?:md|phd|fhl7|mba|mph|msc|ms|rn|jd|do|dds|pharmd|facmi|fhimss|pmp|cissp|cphims|famia|bsn|msn|dnp|mbbs|frcp|fache)$/;
+const HONORIFIC_RE = /^(?:dr\.?|prof\.?|mr\.?|ms\.?|mrs\.?)\s+/i;
+const ORG_STOP_WORDS = new Set([
+  "inc",
+  "llc",
+  "ltd",
+  "corp",
+  "corporation",
+  "company",
+  "co",
+  "the",
+  "of",
+  "and",
+  "for",
+  "health",
+  "healthcare",
+  "systems",
+  "solutions",
+  "services",
+  "group",
+  "international",
+  "usa",
+  "us",
+  "technologies",
+  "technology",
+  "medical",
+  "center",
+  "hospital",
+  "university",
+]);
+
+export function stripNameDecorations(name: string): string {
+  const cleaned = normalize(name)
+    .replace(/\([^)]*\)/g, " ")
+    .replace(HONORIFIC_RE, "")
+    .split(",")[0]!;
+  const tokens = words(cleaned.replace(/[’']/gu, ""));
+  while (tokens.length > 2 && CREDENTIAL_RE.test(tokens.at(-1)!)) tokens.pop();
+  return tokens.join(" ");
+}
+
+type PreparedContext = { norm: string; tokens: Set<string> };
+
+function orgTokens(norm: string): Set<string> {
+  const folded = norm.normalize("NFKD").replace(/\p{Mark}/gu, "");
+  return new Set((folded.match(/[a-z0-9]{2,}/g) ?? []).filter((w) => !ORG_STOP_WORDS.has(w)));
+}
+
+function prepareContexts(contexts?: readonly string[]): PreparedContext[] {
+  if (!contexts?.length) return [];
+  const out: PreparedContext[] = [];
+  for (const raw of contexts) {
+    const norm = normalize(raw);
+    if (!norm) continue;
+    out.push({ norm, tokens: orgTokens(norm) });
+  }
+  return out;
+}
+
+function hasPreparedSharedAffiliation(
+  source: readonly PreparedContext[],
+  target?: readonly PreparedContext[],
+): boolean {
+  if (!source.length || !target?.length) return false;
+  for (const a of source) {
+    for (const b of target) {
+      if (a.norm === b.norm || (a.norm.length >= 4 && b.norm.includes(a.norm)) || (b.norm.length >= 4 && a.norm.includes(b.norm))) {
+        return true;
+      }
+      for (const w of a.tokens) if (b.tokens.has(w)) return true;
+    }
+  }
+  return false;
+}
+
+export function hasSharedAffiliation(sourceContexts: readonly string[], targetContexts?: readonly string[]): boolean {
+  if (!sourceContexts.length || !targetContexts?.length) return false;
+  return hasPreparedSharedAffiliation(prepareContexts(sourceContexts), prepareContexts(targetContexts));
 }
 
 // Only for comparing display variants of an already reviewed contact.
 // This must never select a destination or resolve a new source key.
 export function sameRosterName(a: string, b: string) {
   if (normalize(a) === normalize(b)) return true;
-  const parts = (name: string) => {
-    const tokens = words(name.replace(/[’']/gu, ""));
-    while (tokens.length > 2 && /^(?:md|phd|fhl7|mba|mph|msc|rn|jd)$/.test(tokens.at(-1)!)) tokens.pop();
-    return tokens;
-  };
+  const parts = (name: string) => stripNameDecorations(name).split(" ").filter(Boolean);
   const left = parts(a), right = parts(b);
   if (left.length < 2 || right.length < 2 || left[0] !== right[0] || left.at(-1) !== right.at(-1)) return false;
   const x = left.slice(1,-1), y = right.slice(1,-1);
@@ -76,19 +158,33 @@ const placeholder = (n: string) => /^(unknown|anonymous|former user|deleted user
 
 export function matcher(targets: Target[]) {
   const exact = new Map<string, Target[]>(),
+    stripped = new Map<string, Target[]>(),
     short = new Map<string, Target[]>(),
-    ids = new Map<string, Target>();
+    ids = new Map<string, Target>(),
+    targetContexts = new Map<string, PreparedContext[]>(),
+    targetFirstWord = new Map<string, string | undefined>(),
+    targetCleanFirstWord = new Map<string, string | undefined>();
   function add(map: Map<string, Target[]>, k: string, t: Target) {
-    if (k) map.set(k, [...(map.get(k) ?? []), t]);
+    if (k) {
+      let list = map.get(k);
+      if (!list) map.set(k, (list = []));
+      list.push(t);
+    }
   }
   for (const t of targets) {
     if (!/^[a-zA-Z0-9.-]{1,64}$/.test(t.id) || !t.name?.trim() || ids.has(t.id))
       throw Error("Invalid or duplicate destination");
     ids.set(t.id, t);
+    if (t.contexts?.length) targetContexts.set(t.id, prepareContexts(t.contexts));
     // Never propose service identities or simulated users.
     if (/^(?:u-|sim-|jira-unknown$)/.test(t.id)) continue;
     add(exact, normalize(t.name), t);
+    const cleanTarget = stripNameDecorations(t.name);
+    targetFirstWord.set(t.id, words(t.name)[0]);
+    targetCleanFirstWord.set(t.id, cleanTarget ? words(cleanTarget)[0] : undefined);
+    add(stripped, cleanTarget, t);
     add(short, bucket(t.name), t);
+    if (cleanTarget && bucket(cleanTarget) !== bucket(t.name)) add(short, bucket(cleanTarget), t);
   }
   function suggestions(source: Observation) {
     const map = new Map<string, Candidate>();
@@ -101,16 +197,30 @@ export function matcher(targets: Target[]) {
       const name = normalize(n);
       if (!name || placeholder(name)) continue;
       for (const t of exact.get(name) ?? []) add(t, "same display name");
-      // Treat credentials and middle names as weak evidence only.
+      const clean = stripNameDecorations(n);
+      const cleanFirst = clean ? words(clean)[0] : undefined;
+      if (clean) {
+        for (const t of stripped.get(clean) ?? []) {
+          if (!map.has(t.id)) add(t, "same normalized name");
+        }
+      }
+      // Treat credentials, honorifics, parentheticals and middle names as weak evidence only.
       const variants = new Set([
         name,
-        name.split(",")[0],
+        clean,
+        name.split(",")[0]!,
         name.replace(/ (md|phd|fhl7|mba|mph|msc|rn|jd)\b.*/, ""),
       ]);
       for (const variant of variants) {
+        if (!variant) continue;
+        const variantFirst = words(variant)[0];
         for (const t of short.get(bucket(variant)) ?? []) {
-          if (!map.has(t.id))
-            add(t, words(variant)[0] === words(t.name)[0] ? "given and family" : "initial and family");
+          if (!map.has(t.id)) {
+            const firstMatch =
+              variantFirst === targetFirstWord.get(t.id) ||
+              (cleanFirst !== undefined && cleanFirst === targetCleanFirstWord.get(t.id));
+            add(t, firstMatch ? "given and family" : "initial and family");
+          }
         }
       }
     }
@@ -125,6 +235,16 @@ export function matcher(targets: Target[]) {
       for (const prefix of ["cf-", "jira-"]) {
         const t = ids.get(prefix + slug);
         if (t && t.id !== "jira-unknown") add(t, "legacy handle");
+      }
+    }
+    if (map.size > 0 && source.contexts.length > 0) {
+      const sourceCtx = prepareContexts(source.contexts);
+      if (sourceCtx.length > 0) {
+        for (const row of map.values()) {
+          if (hasPreparedSharedAffiliation(sourceCtx, targetContexts.get(row.id))) {
+            if (!row.signals.includes("shared affiliation")) row.signals.push("shared affiliation");
+          }
+        }
       }
     }
     return [...map.values()].sort((a, b) => b.signals.length - a.signals.length || a.id.localeCompare(b.id));

@@ -603,6 +603,20 @@ export function trackerToBasic(t: TrackerRecord): any {
   };
 }
 
+/** Allow only safe relative paths (/foo, rejecting // and /\) or http(s):// URLs. */
+export function isSafeShortcutUrl(url: string): boolean {
+  const u = url.trim();
+  if (!u || /[\u0000-\u001f\u007f]/.test(u)) return false;
+  if (/^\/(?![/\\])/.test(u)) return true;
+  if (!/^https?:\/\//i.test(u)) return false;
+  try {
+    const parsed = new URL(u);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 /** A space shortcut as its Group extension. */
 export const shortcutExt = (x: Shortcut) => ({ url: EXT.spaceShortcut, extension: [{ url: "title", valueString: x.title }, { url: "url", valueUrl: x.url }] });
 
@@ -625,7 +639,9 @@ export function groupToSpace(g: any): Space {
     source: ext(g, EXT.projectSource)?.valueUrl,
     trackers: exts(g, EXT.spaceTracker).map((e: any) => refIdOf(e.valueReference?.reference, "Basic")).filter(Boolean),
     members: (g.member || []).map((m: any) => m.entity?.reference?.replace("Practitioner/", "")).filter(Boolean),
-    shortcuts: exts(g, EXT.spaceShortcut).map((e: any) => ({ title: part(e, "title")?.valueString ?? "", url: part(e, "url")?.valueUrl ?? "" })).filter((x: Shortcut) => x.title && x.url),
+    shortcuts: exts(g, EXT.spaceShortcut)
+      .map((e: any) => ({ title: part(e, "title")?.valueString ?? "", url: (part(e, "url")?.valueUrl ?? "").trim() }))
+      .filter((x: Shortcut) => x.title && isSafeShortcutUrl(x.url)),
     raw: g,
   };
 }
@@ -642,7 +658,7 @@ export function spaceToGroup(s: Space): any {
       ...(s.source ? [{ url: EXT.projectSource, valueUrl: s.source }] : []),
       ...(s.lead ? [{ url: EXT.projectLead, valueReference: { reference: `Practitioner/${s.lead}` } }] : []),
       ...s.trackers.map((t) => ({ url: EXT.spaceTracker, valueReference: { reference: `Basic/${t}` } })),
-      ...(s.shortcuts ?? []).map(shortcutExt),
+      ...(s.shortcuts ?? []).filter((x) => x.title && isSafeShortcutUrl(x.url)).map(shortcutExt),
     ],
     identifier: [{ system: SYS_SPACE_KEY, value: s.key }],
     type: "practitioner",

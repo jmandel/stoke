@@ -1,8 +1,17 @@
 import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import * as Y from "yjs";
 import { X, FileText } from "lucide-react";
 import { usePageTools, type EditorMode } from "./PageTools";
 import { type CoSession } from "../../src/wiki/coedit";
-import { fieldRanges, parseStructured, proseField, readableDocument } from "../../src/wiki/structured";
+import {
+  fieldRanges,
+  hasStructuredDoc,
+  parseStructured,
+  proseField,
+  readStructuredDoc,
+  readableDocument,
+  readableStructuredDoc,
+} from "../../src/wiki/structured";
 import { isProposalSource } from "../../src/wiki/igProposal";
 import {
   type Answer,
@@ -157,13 +166,33 @@ function ValueControl({
   );
 }
 
-function Control({ session, field: f, raw }: { session: CoSession; field: QItem; raw: string }) {
+function Control({
+  session,
+  field: f,
+  raw,
+  nativeMode,
+}: {
+  session: CoSession;
+  field: QItem;
+  raw: string;
+  nativeMode?: boolean;
+}) {
   const label = labelOf(f);
   const variants = useMemo(() => alternatives(raw), [raw]);
   const [pending, keep] = useState<Answer[]>();
   const acquired = useRef<string | undefined>(undefined);
   const group = useId();
   function replace(next: Answer[], expected: string) {
+    if (nativeMode) {
+      const encoded = JSON.stringify(next);
+      keep(undefined);
+      acquired.current = encoded;
+      if (encoded === expected) return;
+      session.ydoc.transact(() => {
+        session.fields.set(f.linkId, structuredClone(next));
+      });
+      return;
+    }
     const body = session.text.toString();
     let range;
     try {
@@ -252,6 +281,7 @@ function Body({
   page,
   onConvert,
   markdown,
+  nativeMode,
 }: {
   session: CoSession;
   q: Questionnaire;
@@ -259,6 +289,7 @@ function Body({
   onConvert: () => void;
   markdown: string;
   mode: EditorMode;
+  nativeMode: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const { fields } = page;
@@ -344,11 +375,17 @@ function Body({
               {f.readOnly ? (
                 <Document page={session.page} text={fields.get(key)!} />
               ) : (
-                <Passage session={session} linkId={key} label={label} tools={tools} />
+                <Passage
+                  session={session}
+                  linkId={key}
+                  label={label}
+                  tools={tools}
+                  ytext={nativeMode ? (session.fields.get(key) as Y.Text | undefined) : undefined}
+                />
               )}
             </>
           ) : (
-            <Control session={session} field={f} raw={fields.get(key)!} />
+            <Control session={session} field={f} raw={fields.get(key)!} nativeMode={nativeMode} />
           )}
           {!!nested.length && <div className="sf-fields">{blocks(nested)}</div>}
         </section>
@@ -358,7 +395,7 @@ function Body({
   let guideText: string | undefined;
   if (isProposalSource(session.page.fromTemplate) && !conflict) {
     try {
-      guideText = readableDocument(markdown);
+      guideText = nativeMode ? (readableStructuredDoc(session.ydoc) ?? "") : readableDocument(markdown);
     } catch {
       return (
         <p role="alert">
@@ -424,24 +461,58 @@ export function StructuredCanvas({
   mode: EditorMode;
   onConvert: () => void;
 }) {
-  const markdown = useSyncExternalStore(
+  const versionRef = useRef(0);
+  const revision = useSyncExternalStore(
     useCallback(
       (changed: () => void) => {
+        const bump = () => {
+          versionRef.current++;
+          changed();
+        };
         const text = session.text;
-        text.observe(changed);
-        return () => text.unobserve(changed);
+        const fieldsMap = session.fields;
+        const structMap = session.ydoc.getMap("structured");
+        text.observe(bump);
+        fieldsMap.observeDeep(bump);
+        structMap.observe(bump);
+        return () => {
+          text.unobserve(bump);
+          fieldsMap.unobserveDeep(bump);
+          structMap.unobserve(bump);
+        };
       },
-      [session.text],
+      [session.ydoc, session.text, session.fields],
     ),
-    () => session.text.toString(),
+    () => versionRef.current,
   );
-  const page = useMemo(() => {
+  const nativeMode = hasStructuredDoc(session.ydoc);
+  const markdown = nativeMode ? "" : session.text.toString();
+  const page = useMemo<Parsed | undefined>(() => {
+    void revision;
+    if (nativeMode) {
+      const read = readStructuredDoc(session.ydoc);
+      if (!read) return undefined;
+      const fields = new Map<string, string>();
+      for (const item of read.data.qr.item ?? []) {
+        const isProse = Boolean(item.extension?.some((e: any) => e.url?.endsWith("/structured-prose")));
+        if (isProse) fields.set(item.linkId, item.answer?.[0]?.valueString ?? "");
+        else fields.set(item.linkId, JSON.stringify(item.answer ?? []));
+      }
+      return {
+        form: read.data.form,
+        canonical: read.data.qr.questionnaire,
+        schema: read.data.schema,
+        fields,
+        before: read.before,
+        after: read.after,
+      };
+    }
     try {
       return parseStructured(markdown);
     } catch {
       return undefined;
     }
-  }, [markdown]);
+  }, [nativeMode, markdown, revision, session.ydoc]);
   const path =
     page && !page.schema && /^[A-Za-z0-9.-]{1,64}$/.test(page.form) && !/^\.{1,2}$/.test(page.form)
       ? "Questionnaire/" + page.form
@@ -472,6 +543,7 @@ export function StructuredCanvas({
           q={q}
           page={page}
           markdown={markdown}
+          nativeMode={nativeMode}
           session={session}
           onConvert={onConvert}
         />

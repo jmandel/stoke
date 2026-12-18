@@ -40,7 +40,7 @@ describe.skipIf(!dsn)("Q7 cross-cutting modifiers, capability, search controls &
     const out = JSON.parse(proc.stdout.toString().trim());
     expect(out.ok).toBe(true);
     expect(out.mode).toBe("default");
-    expect(out.advParams).toBe(1373);
+    expect(out.advParams).toBe(1404);
   }, 30_000);
 
   test.skipIf(!r4PackageDir)("minimal build-up profile passes full cross-cutting PG16 matrix", () => {

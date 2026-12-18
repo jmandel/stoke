@@ -61,7 +61,7 @@ export async function createWithHome(db: SQL, actor: string, method: "picked" | 
         // A concurrent claimant conflicts with this serializable predicate.
         const [used] = await tx`select 1 from term t join resource r using(key)
           where r.kind='Group' and not r.deleted and t.code='identifier' and t.system=${SYS_SPACE_KEY}
-            and upper(t.value)=${key} limit 1`;
+            and t.folded_digest=md5(lower(${key}))::uuid and upper(t.value)=${key} limit 1`;
         if (used) throw new SearchError("This space key is already in use.", 409);
         const unit = {
           resourceType: "Organization", id: crypto.randomUUID(), active: true, name,

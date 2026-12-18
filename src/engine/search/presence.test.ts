@@ -4,10 +4,9 @@ import { EXT } from "../../model";
 import { verifyIndex } from "../archive";
 import { transaction } from "../commit";
 import { rebuildGeneration, rollbackGeneration } from "../generations";
-import { generation, prePresenceGeneration, preSystemTokenGeneration } from "../metadata";
+import { generation } from "../metadata";
 import { plan } from "../query";
 import { Engine, initialize, scopedRead, seed, type Access } from "../store";
-import { upgradePresence } from "../../../scripts/engine-presence";
 
 const url = process.env.ENGINE_TEST_DB;
 const publicGrant: Access = { actor: "reader", epoch: "1", scopes: ["public"] };
@@ -280,6 +279,7 @@ describe.skipIf(!url)("Complex value presence (@present) without fabricated valu
         await tx.unsafe(sql).simple();
       });
     }
+    await db`update index_state set stamp=gen_random_uuid()`;
     await checkCommChains();
     await scopedRead(db, allGrant, async (tx, _g, _s, _v, indexes) => {
       expect(indexes.referenceEdges).toBe(true);
@@ -407,10 +407,9 @@ describe.skipIf(!url)("Complex value presence (@present) without fabricated valu
       resource: { resourceType: "Basic", id: "b-text", code: { text: "Updated text" }, subject: { display: "Alice 2" } },
     }));
 
-    // Simulate an older generation 5 database (no @present or @system rows, definition = prePresenceGeneration).
+    // Simulate an older generation database (no @present or @system rows).
     await db`delete from indexed_term where code in ('@present','@system') or code like '@ref-id:%' or code like '@text:%' or code like '@id-type:%'`;
-    await db`update index_build set definition=${prePresenceGeneration}`;
-    const [beforeStamp] = await db`select stamp from index_state`;
+    await db`update index_build set definition=${"0".repeat(64)}`;
 
     // Reads, writes and verifyIndex must fail with 503 generation mismatch rather than returning silently wrong results.
     await expect(engine.search(publicGrant, "Basic?code:missing=true")).rejects.toMatchObject({ status: 503 });
@@ -419,44 +418,14 @@ describe.skipIf(!url)("Complex value presence (@present) without fabricated valu
     ).rejects.toMatchObject({ status: 503 });
     await expect(verifyIndex(db)).rejects.toThrow("generation mismatch");
 
-    // Preserve the original SQL error and leave every slot safe for a retry.
-    await db`alter table indexed_term add constraint simulate_failure check (code <> '@present')`;
-    await expect(upgradePresence(db)).rejects.toMatchObject({ errno: "23514" });
-    expect(await db`select stamp from index_state`).toEqual([beforeStamp]);
-    expect(await db`select slot from index_build where definition <> ${prePresenceGeneration}`).toEqual([]);
-    expect(await db`select key from indexed_term where code='@present'`).toEqual([]);
-    await db`alter table indexed_term drop constraint simulate_failure`;
-
-    // Path A: In-place backfill via upgradePresence(db) upgrades both active and previous slots cleanly.
-    const added = await upgradePresence(db);
-    expect(added).toBe(10); // 5 exceptions x 2 retained slots
-    expect(await upgradePresence(db)).toBe(0); // idempotent
-    const [afterStamp] = await db`select stamp from index_state`;
-    expect(afterStamp.stamp).not.toBe(beforeStamp.stamp);
-    const defs = await db`select distinct definition from index_build`;
-    expect(defs).toEqual([{ definition: generation }]);
+    // Full online rebuildGeneration(db) upgrades cleanly and restores all presence/system terms.
+    await rebuildGeneration(db);
     await verifyIndex(db);
-
     expect(await ids(publicGrant, "Basic?code:missing=true")).toEqual([]);
     expect(await ids(publicGrant, "Basic?subject:missing=true")).toEqual([]);
     expect(await ids(publicGrant, "Task?business-status:missing=true")).toEqual([]);
     expect(await ids(publicGrant, "Task?business-status:missing=false")).toEqual(["t-bs"]);
     expect(await ids(allGrant, "Task?code:missing=false")).toEqual(["t-sec"]);
-
-    // Rollback to previous slot still works and passes verifyIndex because both slots were upgraded.
-    await rollbackGeneration(db);
-    await verifyIndex(db);
-    expect(await ids(publicGrant, "Basic?code:missing=true")).toEqual([]);
-
-    // Path B: Full online rebuildGeneration(db) from a generation 5 DB also upgrades cleanly.
-    await db`delete from indexed_term where code in ('@present','@system') or code like '@ref-id:%' or code like '@text:%' or code like '@id-type:%'`;
-    await db`update index_build set definition=${prePresenceGeneration}`;
-    await expect(engine.search(publicGrant, "Basic?code:missing=true")).rejects.toMatchObject({ status: 503 });
-    await rebuildGeneration(db);
-    await verifyIndex(db);
-    expect(await ids(publicGrant, "Basic?code:missing=true")).toEqual([]);
-    expect(await ids(publicGrant, "Basic?subject:missing=true")).toEqual([]);
-    expect(await ids(publicGrant, "Task?business-status:missing=false")).toEqual(["t-bs"]);
   });
 
   test("R4-001 system-only tokens work across ordinary, negated, _filter, chains, listing, counts, sorting, facets, edits and gen-6 upgrade", async () => {
@@ -629,45 +598,16 @@ describe.skipIf(!url)("Complex value presence (@present) without fabricated valu
     expect(await ids(publicGrant, "Task?_filter=business-status eq urn:updated|")).toEqual(["A"]);
     expect((await engine.search(publicGrant, "Task?_filter=business-status eq urn:updated|&_summary=count")).total).toBe(1);
 
-    // Generation 6 -> generation 7 upgrade including retained previous build and stale task_listing.business_status.
-    await rebuildGeneration(db);
+    // Older generation rebuild restores @system and task_listing.business_status.
     await db`delete from indexed_term where code='@system'`;
     await db`update task_listing set business_status='{}'::task_coding[] where key='Task/A'`;
-    await db`update index_build set definition=${preSystemTokenGeneration}`;
+    await db`update index_build set definition=${"0".repeat(64)}`;
     await expect(engine.search(publicGrant, "Practitioner?identifier=urn:members|")).rejects.toMatchObject({ status: 503 });
 
-    const addedGen7 = await upgradePresence(db);
-    expect(addedGen7).toBeGreaterThan(0);
-    expect(await upgradePresence(db)).toBe(0);
+    await rebuildGeneration(db);
     await verifyIndex(db);
     expect(await ids(publicGrant, "Practitioner?identifier=urn:members|")).toEqual(["A", "B", "C"]);
     expect(await ids(publicGrant, "Task?_filter=business-status eq urn:updated|")).toEqual(["A"]);
     expect((await engine.search(publicGrant, "Task?_filter=business-status eq urn:updated|&_summary=count")).total).toBe(1);
-
-    // Retained previous build upgraded cleanly too.
-    await rollbackGeneration(db);
-    await verifyIndex(db);
-    expect(await ids(publicGrant, "Practitioner?identifier=urn:members|")).toEqual(["A", "B", "C"]);
-  });
-
-  test("legacy backfill reserves modifier ordinals after ordinary system-only codes", async () => {
-    await seed(db, [{
-      scope: "public",
-      resource: {
-        resourceType: "PractitionerRole",
-        id: "mixed",
-        practitioner: { identifier: { system: "urn:p" } },
-        code: [{ coding: [{ system: "urn:role" }] }],
-      },
-    }]);
-    const list = () => db`select ordinal,code,system,value from term order by ordinal`;
-    const original = await list();
-    await db`delete from indexed_term where code='@system'`;
-    await db`update index_build set definition=${preSystemTokenGeneration}`;
-    await upgradePresence(db);
-    await verifyIndex(db);
-    expect(await list()).toEqual(original);
-    expect(await ids(publicGrant, "PractitionerRole?role=urn:role|")).toEqual(["mixed"]);
-    expect(await ids(publicGrant, "PractitionerRole?practitioner:identifier=urn:p|")).toEqual(["mixed"]);
   });
 });

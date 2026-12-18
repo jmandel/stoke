@@ -37,7 +37,7 @@ The checked-in [plans](../deploy/ingestion.json) select the same stages as the i
 | `--plan=sites` | Ship reviewed profiles from a closed snapshot | Both sites and the duplicate audit, including verification of adopted officer links. Skips the offline Task migration and generation of new officer candidates. |
 | `--plan=public` | Refresh only the public projection | Uses the same decisions. Keeps the source private and exports redacted contacts |
 
-Audited builds with a pinned Confluence Practitioner inventory also run the [paired identity check](../scripts/community-pairs.md). It simulates splitting the Jira side of each reviewed Jira–Confluence identity, then rejoins it. The private manifest records `pairedAccounts` counts for public page authors, sampled Jira activity, parsed mentions and unchanged bindings. These are checks on the import policy. They do not change login or authority. If `pairedAccounts` is absent the check did not run.
+Audited builds with a pinned Confluence Practitioner inventory also run the paired identity check. It simulates splitting the Jira side of each reviewed Jira–Confluence identity, then rejoins it. The private manifest records `pairedAccounts` counts for public page authors, sampled Jira activity, parsed mentions and unchanged bindings. These are checks on the import policy. They do not change login or authority. If `pairedAccounts` is absent the check did not run.
 
 For a custom build the following switches apply.
 
@@ -78,19 +78,14 @@ Inspect `review/delta.json`, `removed.json`, `held.json`, `merges.json`, `contin
 
 ## Release one audience
 
-[Stage](../scripts/community-stage.ts) the selected audience locally in a private directory.
+Load the selected audience directly on the private build host into its offline PostgreSQL database (no intermediate `directory.bin` or `profiles/*.json` staging files). See [import one site's Community records](engine-preview-reset.md#import-one-sites-community-records):
 
 ```sh
 SITE=stoke
-
-bun --no-env-file scripts/community-stage.ts "$R" "$SITE"
+STOKE_DEMO=1 bun --no-env-file scripts/engine-preview-directory.ts --site "$SITE" --identity-run "$R"
 ```
 
-The command checks the site and configuration digest, validates the key, encrypted directory, profile index and every profile against the completed manifest, and writes only those files to `$R/install/$SITE/`. A failed check leaves no new installable directory. Use a new run if an artifact has changed.
-
-Copy only that folder to the matching host for [offline PostgreSQL import](engine-preview-reset.md#import-one-sites-community-records). Keep directories at 0700 and files at 0600. The running service reads Community through FHIR.
-
-Never transfer the enclosing run folder, policy, review files, source exports or Woodear output to a public machine. Verify the staged service through a local forwarded port, then verify each promoted site from Woodear.
+Never transfer the enclosing run folder, policy, review files, source exports or Woodear database to a public machine. Verify the service through a local forwarded port, then verify each promoted site from Woodear.
 
 ```sh
 bun scripts/community-verify.ts "$R" stoke 19883
@@ -98,7 +93,7 @@ bun scripts/community-verify.ts "$R" stoke
 bun scripts/community-verify.ts "$R" woodear
 ```
 
-[Verification](../scripts/community-verify.ts) checks every Demo User directory contact against its encrypted release row, including listings without a linked profile. It also checks every bound FHIR profile, all board thumbnails and the public field exclusions. It follows FHIR references and compares the visible facts against the approved inputs. Verify in Chromium too. Open a leader with a portrait and an announcement, follow a roster link, then search for a contributor with a role and membership, open the profile and return with Back. Confirm the filters persist on desktop and mobile. Record build IDs, run and exceptions in [delivery](stoke-delivery.md).
+[Verification](../scripts/community-verify.ts) replays the direct in-memory projection from SQLite + reviewed inputs and checks every Demo User directory contact against its release row, including listings without a linked profile. It also checks every bound FHIR profile, all board thumbnails and the public field exclusions. It follows FHIR references and compares the visible facts against the approved inputs. Verify in Chromium too. Open a leader with a portrait and an announcement, follow a roster link, then search for a contributor with a role and membership, open the profile and return with Back. Confirm the filters persist on desktop and mobile. Record build IDs, run and exceptions in [delivery](stoke-delivery.md).
 
 For a data-only refresh, test the staged audience folder with the current application build before switching the service to the new environment file. Record both revisions. After promotion, run this read-only browser check for a newly reconciled author on each site. For a space home, use the canonical address such as `/s/HCD` so the Back check observes the same address after page metadata loads. It derives the expected name and roles from the selected output and checks byline, search, profile and Back at phone and desktop widths.
 

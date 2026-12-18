@@ -366,12 +366,12 @@ test("officer attributions survive a roster change and stop on identity drift", 
 });
 
 test("a reviewed chair follows the same contact through display changes without matching namesakes", () => {
-  for (const system of ["hl7.org/leadership", "hl7.org/board", "hl7.org/directory/INT"]) {
+  for (const system of ["hl7.org/leadership", "hl7.org/board", "hl7.org/directory/INT", "whova.com/jid"]) {
     const db = new Database(":memory:");
     const chair = { key: sourceKey(system, "42"), names: ["Aléx Chen"], handles: [], contexts: ["FHIR"] };
     const first = scan(db, [chair], targets);
     scan(db, [chair], targets, [decision(first.pending[0], "link", "p-alex")]);
-    const updated = { ...chair, names: ["Alex J. Chen, PhD"], contexts: ["CDA"] };
+    const updated = { ...chair, names: ["Dr. Alex J. Chen (He/Him), PhD"], contexts: ["CDA"] };
     const other = { ...updated, key: sourceKey(system, "43") };
     const current = [{ id: "p-alex", name: "Alex Chen, MD" }, { id: "p-other", name: "Alex Chen" }];
     const refreshed = scan(db, [updated, other], current);
@@ -381,4 +381,35 @@ test("a reviewed chair follows the same contact through display changes without 
     expect(scan(db, [updated], [current[1]]).bindings).toHaveLength(0);
     db.close();
   }
+});
+
+import { matcher, stripNameDecorations } from "./reconciliation";
+
+test("matcher strips honorifics and parentheticals and adds shared affiliation signal", () => {
+  expect(stripNameDecorations("Dr. Jordan Rivera (They/Them), MD, FHL7")).toBe("jordan rivera");
+  expect(stripNameDecorations("Prof. Jordan Rivera, PhD")).toBe("jordan rivera");
+  expect(stripNameDecorations("Jordan Rivera Jr")).toBe("jordan rivera jr");
+  const m = matcher([
+    { id: "jira-j1", name: "Jordan Rivera", contexts: ["Acme Genomics"] },
+    { id: "jira-j2", name: "Jordan Rivera", contexts: ["Beacon Clinic"] },
+    { id: "jira-s1", name: "Sam Patel, MD", contexts: ["HL7 International"] },
+  ]);
+  const obs = {
+    key: sourceKey("whova.com/jid", "opaque-jid-1"),
+    names: ["Dr. Jordan Rivera (He/Him), PhD"],
+    handles: [],
+    contexts: ["Beacon Clinic Inc."],
+  };
+  const rev = m.review(obs, []);
+  expect(rev.candidates[0].id).toBe("jira-j2");
+  expect(rev.candidates[0].signals).toContain("same normalized name");
+  expect(rev.candidates[0].signals).toContain("shared affiliation");
+  expect(rev.candidates[1].id).toBe("jira-j1");
+  expect(rev.candidates[1].signals).not.toContain("shared affiliation");
+
+  const doc = m.review(
+    { key: sourceKey("whova.com/jid", "opaque-jid-2"), names: ["Prof. Sam Patel"], handles: [], contexts: [] },
+    [],
+  );
+  expect(doc.candidates).toEqual([{ id: "jira-s1", name: "Sam Patel, MD", signals: ["same normalized name"] }]);
 });

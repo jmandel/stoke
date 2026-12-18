@@ -7,6 +7,7 @@ create table public.task_count_delta (
   business_status public.task_coding[] not null, workgroups text[], specifications text[],
   weight bigint not null
 );
+create index if not exists task_count_delta_slot_scope on public.task_count_delta (slot, scope);
 insert into public.task_count_delta
 select slot,scope,trackers,statuses,business_status,workgroups,specifications,count(*)
 from public.task_listing where not deleted group by 1,2,3,4,5,6,7;
@@ -55,6 +56,23 @@ begin atomic
 end;
 revoke all on function public.fold_task_counts() from public;
 
+-- Non-blocking threshold compaction for periodic background invocation.
+-- Acquires a session-independent transaction advisory lock so concurrent
+-- compactors skip immediately without waiting on each other or writers.
+create or replace function public.try_fold_task_counts(min_rows integer default 500) returns boolean
+language plpgsql security definer set search_path=pg_catalog,pg_temp as $$
+begin
+  if not pg_try_advisory_xact_lock(1937010544, 1) then
+    return false;
+  end if;
+  if (select count(*) from (select 1 from public.task_count_delta limit min_rows) s) < min_rows then
+    return false;
+  end if;
+  perform public.fold_task_counts();
+  return true;
+end $$;
+revoke all on function public.try_fold_task_counts(integer) from public;
+
 -- Only expose live groups in authorized scopes for the active generation.
 -- A grant restricted to individual keys always uses the row-level path.
 create or replace view public.task_counts with (security_barrier=true) as
@@ -69,5 +87,7 @@ from public.task_count_delta
 where slot=(select active from public.index_state) and scope not in ('authority','identity-contacts','identity-cases','identity-directory')
   and scope in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'scopes'))
   and (select current_setting('engine.access',true)::jsonb->'only') is null
+  and (select current_setting('engine.access',true)::jsonb->'ownerTask') is null
+  and (not coalesce((select (current_setting('engine.access',true)::jsonb->>'issuesOnly')::boolean), false) or scope not like 'user:%')
 group by 1,2,3,4,5,6,7 having sum(weight)>0;
 grant select on public.task_counts to engine_reader;

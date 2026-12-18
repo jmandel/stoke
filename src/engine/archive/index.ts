@@ -116,6 +116,7 @@ const restoreTables = [
   "resource", "revision", "index_head", "indexed_term",
   "appointment_listing", "communication_link", "text_listing", "composition_listing",
   "composition_header", "task_listing", "reference_edge",
+  "current_reference", "resource_owner_task",
 ];
 async function analyzeNewTables(tx: TransactionSQL, pending: Set<string>) {
   if (!pending.size) return;
@@ -219,7 +220,7 @@ async function stockExactIndex(tx: TransactionSQL) {
       and c.reltablespace=0 and c.reloptions is null
       and pg_catalog.obj_description(c.oid,'pg_class') is null`;
   return row?.definition ===
-    "CREATE INDEX exact_term ON public.indexed_term USING btree (code, folded_digest, key)";
+    "CREATE INDEX exact_term ON public.indexed_term USING btree (slot, code, folded_digest, key)";
 }
 
 export async function restore(
@@ -262,7 +263,7 @@ export async function restore(
     // restoreHeads has drained the deferred triggers. DDL, data and the
     // independent projection check all roll back on any later failure.
     if (bulk) {
-      await tx`create index exact_term on public.indexed_term (code,folded_digest,key)`;
+      await tx`create index exact_term on public.indexed_term (slot,code,folded_digest,key)`;
       if (!await stockExactIndex(tx)) throw Error("Exact term index differs after bulk build");
     }
     await tx`analyze resource, revision, index_head, indexed_term`;

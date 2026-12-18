@@ -8,7 +8,7 @@ import { parametersFor } from "./metadata";
 import { indexedValues } from "./search/text";
 import { isSubsetted, parseResource, serializeResource, validateResource } from "./wire";
 import type { BinaryFiles } from "./blobs";
-import { binaryReceipt, prepareBinaries } from "./blobs";
+import { binaryReceipt, collectBinaryPointers, prepareBinaries } from "./blobs";
 import { instanceAddress } from "./wire/address";
 import { localBasePrefix, stripLocalBase } from "./search/traversal";
 import { SearchError } from "./query";
@@ -334,45 +334,93 @@ async function checkReferences(
   parent?: Writer["collectionParent"]
 ) {
   if (refs.size) {
-    const [missing] =
-      await tx`select 1 from jsonb_array_elements_text(${JSON.stringify([
-        ...refs,
-      ])}::text::jsonb) t(ref)
-    left join resource r on r.key=split_part(t.ref,'/_history/',1) and
-      (r.scope in ('public',${scope}) or (r.key=${parent?.key??null} and r.scope=${parent?.scope??null}) or (r.scope='authority' and r.kind='Device' and r.key=${device??null}))
-    left join revision v on v.key=r.key and v.version=coalesce(nullif(split_part(t.ref,'/_history/',2),'')::int,r.current_version)
-    where v.body is null limit 1`;
+    // Use unnest(text[], text[], int[]) instead of jsonb_array_elements_text so
+    // PostgreSQL sees the exact reference count instead of a hardcoded 100-row
+    // estimate (which caused Hash Right Join + Seq Scan on `resource`, acquiring
+    // a relation-level SIReadLock under SERIALIZABLE isolation and cascading
+    // 40001 aborts across unrelated concurrent writers).
+    const refList: string[] = [];
+    const refKeys: string[] = [];
+    const refVers: (number | null)[] = [];
+    for (const ref of refs) {
+      refList.push(ref);
+      const cut = ref.indexOf("/_history/");
+      if (cut >= 0) {
+        refKeys.push(ref.slice(0, cut));
+        const verStr = ref.slice(cut + "/_history/".length);
+        refVers.push(verStr ? Number(verStr) : null);
+      } else {
+        refKeys.push(ref);
+        refVers.push(null);
+      }
+    }
+    const [missing] = await tx`select 1
+      from unnest(${tx.array(refList)}::text[], ${tx.array(refKeys)}::text[], ${tx.array(refVers)}::int[]) as t(ref, ref_key, ref_ver)
+      left join resource r on r.key = (t.ref_key collate "C") and
+        (r.scope in ('public',${scope}) or (r.key=${parent?.key??null} and r.scope=${parent?.scope??null}) or (r.scope='authority' and r.kind='Device' and r.key=${device??null}))
+      left join revision v on v.key = r.key and v.version = coalesce(t.ref_ver, r.current_version)
+      where v.body is null
+        and (${device ?? null}::text is null or t.ref <> ${device ?? null}) limit 1`;
     if (missing) throw new SearchError("Missing or unavailable reference", 422);
   }
-  // Probe all reference paths, even those without a SearchParameter.
-  // One GIN probe per deleted key keeps LIMIT 1 from favoring a scan of
-  // every body. Only current heads block deletion. Versioned references
-  // continue to identify the retained history and do not match the key.
+  // Probe current-head incoming references via the current_reference B-tree.
+  // Only same-scope references block deletion: ephemeral personal user:* scopes
+  // (e.g. private List/my-agenda-*) never block deleting public resources, and
+  // private scopes never leak existence via cross-scope 409 responses.
   if (deleted.length) {
     const [used] = await tx`select 1
-      from jsonb_array_elements(${JSON.stringify(deleted)}::text::jsonb) d
-      cross join lateral (
-        select key,version from revision
-        where jsonb_path_query_array(body::jsonb,'lax $.**.reference','{}',true)
-          @> jsonb_build_array(d.value)
-        offset 0
-      ) v join resource r on r.key=v.key and r.current_version=v.version
-      where not r.deleted limit 1`;
+      from public.current_reference cr
+      where cr.target = any(${tx.array(deleted)}::text[])
+        and cr.source_scope = ${scope}
+        and not (cr.source_scope like 'user:%' and ${scope} <> cr.source_scope)
+      limit 1`;
     if (used) throw new SearchError("Resource is still referenced", 409);
   }
 }
 export async function transaction(db: SQL, writer: Writer, source: any) {
   const raw = serializeResource(source);
+  const hasBinary = Boolean(writer.files && raw.includes('"Binary"'));
+  // Ensure the object directory is bound to this database before staging
+  // content-addressed blobs outside the SERIALIZABLE transaction.
+  if (hasBinary) await writer.files!.bind(db);
+  const staged = await prepareBinaries(raw, writer.files);
+  const stagedHashes = hasBinary ? collectBinaryPointers(staged) : [];
   return executeCommand(
     db,
     writer,
     "transaction",
     raw,
     async (tx) => async () => {
-      if (writer.files && raw.includes('"Binary"')) await writer.files.protect(tx);
-      return parseResource(await prepareBinaries(raw, writer.files));
+      if (hasBinary) {
+        await writer.files!.protect(tx);
+        for (const hash of stagedHashes) {
+          if (!(await writer.files!.has(hash))) {
+            return parseResource(await prepareBinaries(raw, writer.files));
+          }
+        }
+      }
+      return parseResource(staged);
     }
   );
+}
+
+const taskFoldCounts = new WeakMap<SQL, number>();
+const TASK_FOLD_INTERVAL = 200;
+
+async function maybeFoldTaskCounts(db: SQL) {
+  const next = (taskFoldCounts.get(db) ?? 0) + 1;
+  if (next < TASK_FOLD_INTERVAL) {
+    taskFoldCounts.set(db, next);
+    return;
+  }
+  taskFoldCounts.set(db, 0);
+  // Run compaction in READ COMMITTED after the writer's SERIALIZABLE
+  // transaction commits, awaited inline so it never races with pool teardown.
+  try {
+    await db`select public.try_fold_task_counts(500)`;
+  } catch {
+    // Best-effort compaction; delta rows remain authoritative until folded.
+  }
 }
 
 // Run the trusted command handler again after a serialization conflict. Always
@@ -396,14 +444,19 @@ export async function executeCommand(
   // PostgreSQL serializable isolation guards conditional creation and incoming
   // reference predicates. Rebuild all local identities after a serialization retry.
   for (let attempt = 0; ; attempt++) {
-    if (attempt > 1) await Bun.sleep(Math.random() * 10 * 2 ** attempt);
+    if (attempt > 0) await Bun.sleep(Math.min(120, (5 + Math.random() * 15) * 1.5 ** (attempt - 1)));
+    let shouldFold = false;
     try {
-      return await db.begin("isolation level serializable", async (tx) => {
+      const result = await db.begin("isolation level serializable", async (tx) => {
         // Enter before the first query takes the transaction snapshot.
-        // Concurrent writers share admission. A serialization retry waits
-        // for earlier attempts, then runs alone across all connection pools.
-        if (attempt) await tx`lock table write_gate in share row exclusive mode`;
-        else await tx`lock table write_gate in row exclusive mode`;
+        // Concurrent writers share admission via ROW EXCLUSIVE; if a multi-resource
+        // writer has been starved by SSI retries (attempt >= 4), escalate only that
+        // attempt to SHARE ROW EXCLUSIVE (readers remain unblocked) to prevent livelock.
+        if (attempt >= 4) {
+          await tx`lock table write_gate in share row exclusive mode`;
+        } else {
+          await tx`lock table write_gate in row exclusive mode`;
+        }
         await requireGeneration(tx, true);
         const prepare = await authorize(tx);
         if (operation) {
@@ -559,14 +612,18 @@ export async function executeCommand(
           await tx`insert into receipt(operation,digest,response) values (${operation},${digest},${serializeResource(
             response
           )})`;
-        return parseResource(serializeResource(response));
+        const out = parseResource(serializeResource(response));
+        if (items.some((m) => !m.skip && m.kind === "Task")) shouldFold = true;
+        return out;
       });
+      if (shouldFold) await maybeFoldTaskCounts(db);
+      return result;
     } catch (e: any) {
       if (e === previewDone) return {
         resourceType:"OperationOutcome",
         issue:[{severity:"information",code:"informational",diagnostics:"Transition validated"}],
       };
-      if (!["40001", "40P01", "23505"].includes(e.errno) || attempt >= 3)
+      if (!["40001", "40P01", "23505"].includes(e.errno) || attempt >= 16)
         throw e;
     }
   }

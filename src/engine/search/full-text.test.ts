@@ -407,8 +407,10 @@ describe.skipIf(!dsn)("ordinary text and Boolean text", () => {
       const page = await search("Task", { _filter: phrase, _revinclude: "Communication:part-of" });
       expect(page.entry.map((e) => e.resource.id).sort()).toEqual(["a", "one", "two"]);
     };
-    const install = async (file: string) =>
-      fixture.db.unsafe(await Bun.file(import.meta.dir + "/" + file + ".sql").text()).simple();
+    const install = async (file: string) => {
+      await fixture.db.unsafe(await Bun.file(import.meta.dir + "/" + file + ".sql").text()).simple();
+      await fixture.db`update index_state set stamp=gen_random_uuid()`;
+    };
     await check();
     try {
       await install("scan");

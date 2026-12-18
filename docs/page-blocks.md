@@ -118,7 +118,7 @@ In a table, choose **Checkbox** on the table toolbar. Shift+Enter continues in t
 
 ## The editor
 
-[Studio](../client/wiki/Studio.tsx) supplies the current editing modes. [The block editor helpers](../src/blocks/editor.ts) have tests for CodeMirror diagnostics and completions. Studio does not load those helpers or supply their vocabulary of accessible pages, sections, templates and forms. Users cannot rely on live validation of block syntax or references while typing.
+[Studio](../client/wiki/Studio.tsx) supplies the current editing modes. The block editor helpers have tests for CodeMirror diagnostics and completions. Studio does not load those helpers or supply their vocabulary of accessible pages, sections, templates and forms. Users cannot rely on live validation of block syntax or references while typing.
 
 ## Connectathon
 

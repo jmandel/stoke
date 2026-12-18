@@ -19,8 +19,28 @@ begin atomic
       and t.code='@whole' and t.key>='Communication/' and t.key<'Communication0'
       and t.scope not in ('authority','identity-contacts','identity-cases','identity-directory')
       and t.scope in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'scopes'))
-      and (t.scope='public' or (select current_setting('engine.access',true)::jsonb->'only') is null
-        or t.key in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'only')))
+      and (
+        t.scope='public'
+        or (
+          (select current_setting('engine.access',true)::jsonb->'only') is null
+          and (select current_setting('engine.access',true)::jsonb->'ownerTask') is null
+          and not coalesce((select (current_setting('engine.access',true)::jsonb->>'issuesOnly')::boolean), false)
+        )
+        or (
+          (select current_setting('engine.access',true)::jsonb->'only') is not null
+          and t.key in (select jsonb_array_elements_text(current_setting('engine.access',true)::jsonb->'only'))
+        )
+        or (
+          (
+            (select current_setting('engine.access',true)::jsonb->>'ownerTask') is not null
+            or (
+              coalesce((select (current_setting('engine.access',true)::jsonb->>'issuesOnly')::boolean), false)
+              and t.scope not like 'user:%'
+            )
+          )
+          and public.issue_owned_visible(t.key, t.scope)
+        )
+      )
       and to_tsvector('simple',public.content_fields(t.code,t.value)) @@ plainto_tsquery('simple',needle)
       and (not phrase or exists (
         select from json_array_elements_text(public.content_fields(t.code,t.value)) f(s)

@@ -22,7 +22,7 @@ The [local field experiment](engine-evidence.md#can-one-index-serve-arbitrary-fi
 
 Both engines ran the [same eight inputs](../scripts/engine-discovery/queries.json) on matching SHA-256 manifests. The snapshot contains 55,294 Tasks, 31,214 Compositions across 46 spaces and 25,822 Appointments. Space supplies context here. These runs measure global discovery, separate from testing explicit scope restrictions.
 
-One independent agent reviewed the complete first pages in randomized order without engine names. The [rubric](../scripts/engine-discovery/review.md) scores the useful group for each job. One query tests two jobs. Both engines got 3/3 for four issue jobs, three minutes jobs and the call check. Both got 1/3 for finding the annual SDC minutes index. Ten individual meetings crowded out the index.
+One independent agent reviewed the complete first pages in randomized order without engine names. The rubric scores the useful group for each job. One query tests two jobs. Both engines got 3/3 for four issue jobs, three minutes jobs and the call check. Both got 1/3 for finding the annual SDC minutes index. Ten individual meetings crowded out the index.
 
 | Query | Local median ms | Neon median ms | What the reviewer could find |
 | --- | ---: | ---: | --- |
@@ -139,7 +139,7 @@ History polling was more sensitive to the plan. Locally we used EXPLAIN with ANA
 
 The revised reader reuses a parameterized predicate for history totals and page reads. It sets custom planning only inside the history transaction. The snapshot visibility test, stable ordering and cursor authorization remain in place.
 
-The local end-to-end reader comparison used an idle mixed clone, the public reader and pages of at most 50 entries. A recent poll covered the last ten seconds of recorded data. The comparison checks totals and digests of complete entries. Use [engine-history-bench.ts](../scripts/engine-history-bench.ts) on a disposable copy with `STOKE_CAPACITY_CLONE` set. Repeat with `--generic` for the session-level stress case. The revised reader locally overrides this setting inside the transaction.
+The local end-to-end reader comparison used an idle mixed clone, the public reader and pages of at most 50 entries. A recent poll covered the last ten seconds of recorded data. The comparison checks totals and digests of complete entries. Use engine-history-bench.ts on a disposable copy with `STOKE_CAPACITY_CLONE` set. Repeat with `--generic` for the session-level stress case. The revised reader locally overrides this setting inside the transaction.
 
 | History scope | Total | Original auto ms | Revised auto ms | Original forced generic ms | Revised generic session ms |
 | --- | ---: | ---: | ---: | ---: | ---: |

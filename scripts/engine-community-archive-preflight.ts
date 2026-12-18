@@ -6,8 +6,10 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { format, queueFormat, records, type Manifest } from "../src/engine/archive/streams";
-import { release5 } from "../src/engine/generations/release5";
 import { generation } from "../src/engine/metadata";
+
+// Historical generation-5 archive digest retained for verifying sealed pre-upgrade cuts.
+export const release5 = "9edfaecec600b5097fac363fb8a4b1b8528628b7ed0caf0f9224391e2dee3dba";
 
 async function pinned(path: string, digest: string) {
   const bytes = await readFile(path);

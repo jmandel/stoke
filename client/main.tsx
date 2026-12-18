@@ -20,6 +20,7 @@ import logo from "../src/logo.svg";
 import {screen} from "./screen";
 
 const Calendar = screen(() => import("./calendar/Calendar").then(m => m.default));
+const Meetings = screen(() => import("./meetings/Meetings").then(m => m.default));
 const Wiki = screen(() => import("./wiki/Wiki").then(m => m.default));
 const Forms = screen(() => import("./forms/Forms").then(m => m.default));
 const Ballots = screen(() => import("./process/Ballots").then(m => m.Ballots));
@@ -85,7 +86,7 @@ function Masthead({compact}:{compact:boolean}){
     <Link to="/" className="wordmark" aria-label="Stoke home"><img src={logo} width="31" height="31" alt=""/></Link>
     <button className="space-trigger" title="Switch space" aria-haspopup="dialog" onClick={()=>layer("spaces")}>{current&&<SpaceMark code={current.key}/>}<span>{current?.name||"Spaces"}</span><span>{current?.key||"Spaces"}</span><ChevronDown size={15}/></button>
     {compact&&current&&<AreaMenu space={current}/>}
-    <nav aria-label="Workspace">{([["Home","/","home"],["Issues","/issues","issues t browse"],["Calendar","/calendar","calendar"],["Ballots","/ballots","ballots"],["Community","/community","community directory people"],["Forms","/forms","forms responses"],["Inbox","/inbox","inbox"],["Analytics","/analytics","analytics"]] as const).map(([label,path,parts])=>
+    <nav aria-label="Workspace">{([["Home","/","home"],["Issues","/issues","issues t browse"],["Conference Calls","/calendar","calendar"],["Meetings","/meetings","meetings"],["Ballots","/ballots","ballots"],["Community","/community","community directory people"],["Forms","/forms","forms responses"],["Inbox","/inbox","inbox"],["Analytics","/analytics","analytics"]] as const).map(([label,path,parts])=>
       <Link key={path} to={path} aria-current={parts.split(" ").includes(selected)?"page":undefined}>{label}</Link>)}</nav>
     <QuickFind/>
     <button className="create-trigger" aria-label="Create" onClick={()=>layer("create")}><Plus size={17}/><span>Create</span></button>
@@ -132,7 +133,7 @@ function App(){
   },[hasRail]);
   const ballots=useWorkspace(isBallotPage);
   const content=failure?<div className="empty"><p>{failure}</p><button className="button" onClick={()=>useWorkspace.getState().reload()}>Try again</button></div>:loading?<PageLoading/>
-    :(path==="/community"||path==="/directory"||path==="/people")?<Directory/>:ballots?<Ballots key={me}/>: (path==="/calendar"||path==="/calendar/"||calendarSpace)?<Calendar key={me+":"+calendarSpace} space={calendarSpace}/>:(path==="/analytics"||path==="/analytics/definitions")?<Analytics/>:path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/admin/identity"?<IdentityAdmin key={me}/>:path==="/admin/work-contacts"?<ContactAdmin key={me}/>:path==="/admin/spaces"?<SpaceAdmin key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space&&path==="/s/"+space.key+"/issues"?<Issues key={me+":"+space.key} scope={space.key}/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
+    :(path==="/community"||path==="/directory"||path==="/people")?<Directory/>:ballots?<Ballots key={me}/>: (path==="/calendar"||path==="/calendar/"||calendarSpace)?<Calendar key={me+":"+calendarSpace} space={calendarSpace}/>:/^\/meetings(\/|$)/.test(path)?<Meetings key={me}/>:(path==="/analytics"||path==="/analytics/definitions")?<Analytics/>:path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/admin/identity"?<IdentityAdmin key={me}/>:path==="/admin/work-contacts"?<ContactAdmin key={me}/>:path==="/admin/spaces"?<SpaceAdmin key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space&&path==="/s/"+space.key+"/issues"?<Issues key={me+":"+space.key} scope={space.key}/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
     :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/inbox"?<WorkInbox key={me} me={me}/>:path==="/reviews"?<Reviews key={me}/>:<Auxiliary key={path+me}/>;
   return <>
     {publicSimulation?<PublicHeader compact={narrow&&inSpace}/>:<Masthead compact={narrow&&inSpace}/>}

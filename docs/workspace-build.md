@@ -24,8 +24,8 @@ In the seed summary, `queryGaps` counts untranslated table occurrences by cause.
 Use the [rehearsal instructions](../README.md#rehearse-the-end-to-end-journeys) for browser dependencies and isolation. Each script declares its expected target and prerequisites. Verify them before running a write test.
 
 - **Shared minutes.** Follow [editor recovery](editor-recovery.md) to check live changes, a recovered draft and publication separately.
-- **Working group meeting attendance.** Check a person's sessions within one group, then switch groups. Preserve overlapping attendance and keep roster terms separate from attendance. See [attendance permissions](security-model.md#attendance) and [quarter checks](../scripts/check-quarters.cjs).
-- **Issue resolution.** Propose a disposition, inspect the stored proposal and record a decision using an eligible actor. Check both the Task and its history with [the disposition checks](../scripts/check-dispositions.cjs).
+- **Working group meeting attendance.** Check a person's sessions within one group, then switch groups. Preserve overlapping attendance and keep roster terms separate from attendance. See [attendance permissions](security-model.md#attendance) and quarter checks.
+- **Issue resolution.** Propose a disposition, inspect the stored proposal and record a decision using an eligible actor. Check both the Task and its history with the disposition checks.
 - **Agent access.** Run [the guide checks](agent-pivots.md#verification) and exercise a scoped operation against the rehearsal. Verify the owner and agent on Provenance.
 
 ## Check paging and search

@@ -1,6 +1,6 @@
 // /auth/agent-tokens against a fake FHIR server that pages its search results.
 import { afterAll, expect, test } from "bun:test";
-import { agentAuth } from "./server";
+import { agentAuth, memoryAgentTokenStore } from "./server";
 import { tokenToBasic, type TokenRecord } from "./model";
 
 const PAGE = 500;
@@ -112,4 +112,72 @@ test("a fixed selection checks the original and replacement targets of a comment
     {...write,method:"DELETE" as const},
   ]) await expect(auth.checkScope(invalid,[],grant)).rejects.toMatchObject({status:403});
   await expect(auth.checkScope({...write,ifMatch:undefined},[],grant)).rejects.toMatchObject({status:428});
+});
+
+test("native AgentTokenStore lifecycle: create, bearer auth, lastUsed, revoke, revoke-all without cache races", async () => {
+  const tokenStore = memoryAgentTokenStore();
+  const api = agentAuth({
+    store: tokenStore,
+    upstream: "http://127.0.0.1:1",
+    pepper: "pepper-secret",
+    deny: (s, m) => Object.assign(new Error(m), { status: s }),
+    read: async () => ({ total: 0 }),
+    resolveForm: async () => undefined,
+    practitionerName: async () => "Ada",
+  });
+  const createRes = await api.route(
+    new Request("https://stoke.example/auth/agent-tokens", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "https://stoke.example",
+        "sec-fetch-site": "same-origin",
+        cookie: "stoke_session=abc",
+      },
+      body: JSON.stringify({ label: "Bot", scope: "account" }),
+    }),
+    "u-ada",
+  );
+  expect(createRes.status).toBe(201);
+  const created: any = await createRes.json();
+  expect(created.token).toMatch(/^jft_at-/);
+  const agent = await api.fromBearer(new Request("https://stoke.example/fhir/Task", { headers: { authorization: `Bearer ${created.token}` } }));
+  expect(agent?.owner).toBe("u-ada");
+  expect(agent?.label).toBe("Bot");
+
+  const revokeRes = await api.route(
+    new Request(`https://stoke.example/auth/agent-tokens/${created.id}/revoke`, {
+      method: "POST",
+      headers: { origin: "https://stoke.example", "sec-fetch-site": "same-origin", cookie: "stoke_session=abc" },
+    }),
+    "u-ada",
+  );
+  expect(revokeRes.status).toBe(200);
+  await expect(
+    api.fromBearer(new Request("https://stoke.example/fhir/Task", { headers: { authorization: `Bearer ${created.token}` } })),
+  ).rejects.toMatchObject({ status: 401 });
+});
+
+test("Security #3 CSRF: POST /auth/agent-tokens rejects same-site, cross-origin, missing Origin on cookie auth, and non-JSON Content-Type", async () => {
+  const api = agentAuth({
+    store: memoryAgentTokenStore(),
+    upstream: "http://127.0.0.1:1",
+    pepper: "pepper-secret",
+    deny: (s, m) => Object.assign(new Error(m), { status: s }),
+    read: async () => undefined,
+    resolveForm: async () => undefined,
+    practitionerName: async () => "Ada",
+  });
+  const post = (headers: Record<string, string>) =>
+    api.route(new Request("https://stoke.exe.xyz/auth/agent-tokens", { method: "POST", headers, body: JSON.stringify({ scope: "account" }) }), "u-ada");
+
+  // Sibling *.exe.xyz VM sends Sec-Fetch-Site: same-site -> 403
+  expect((await post({ "content-type": "application/json", origin: "https://evil.exe.xyz", "sec-fetch-site": "same-site", cookie: "stoke_session=x" })).status).toBe(403);
+  expect((await post({ "content-type": "application/json", origin: "https://stoke.exe.xyz", "sec-fetch-site": "same-site", cookie: "stoke_session=x" })).status).toBe(403);
+  // Missing Origin on cookie-authenticated POST -> 403
+  expect((await post({ "content-type": "application/json", cookie: "stoke_session=x" })).status).toBe(403);
+  // Simple-request text/plain form POST -> 415
+  expect((await post({ "content-type": "text/plain", origin: "https://stoke.exe.xyz", "sec-fetch-site": "same-origin", cookie: "stoke_session=x" })).status).toBe(415);
+  // Valid same-origin JSON request -> 201
+  expect((await post({ "content-type": "application/json", origin: "https://stoke.exe.xyz", "sec-fetch-site": "same-origin", cookie: "stoke_session=x" })).status).toBe(201);
 });

@@ -3,10 +3,15 @@ import { scanPages, ScanCountMismatch } from "../scan";
 import { maxCallMinutes } from "./types";
 import type { Owner, Call, Actor } from "./types";
 import { fromAppointment } from "./model";
+import { CS_APPOINTMENT_TYPE, MEETING_APPOINTMENT_CODE, isMeetingAppointment } from "../meetings/model";
+
+const excludeMeetingSessions =
+  "&appointment-type:not=" + encodeURIComponent(`${CS_APPOINTMENT_TYPE}|${MEETING_APPOINTMENT_CODE}`);
 
 export const catalogID = "calendar-directory";
 const ownerURL = NS + "/StructureDefinition/calendar-host";
 const wgmURL = NS + "/StructureDefinition/calendar-wgm";
+
 export function catalog(owners: Owner[], wgm: string[]) {
   return {
     resourceType: "Basic",
@@ -29,6 +34,7 @@ export function catalog(owners: Owner[], wgm: string[]) {
     ],
   };
 }
+
 export function directory(resource: any, groups: any[]) {
   const ext: any[] = resource?.extension ?? [];
   const result: Owner[] = ext
@@ -59,14 +65,13 @@ export function directory(resource: any, groups: any[]) {
   return { owners: result.sort((a, b) => a.name.localeCompare(b.name)), wgm };
 }
 
-// A list is immutable. Replacements publish a new array, so an index
-// belongs to exactly one version and cannot outlive that version.
 function agendaIndex(calls: Call[]) {
-  const byId = new Map(calls.map(c => [c.id, c]));
-  const dates = calls.filter(c => !c.isTemplate)
-    .map(call => ({ call, start: Date.parse(call.start) }))
-    .filter(row => Number.isFinite(row.start))
-    .sort((a,b) => a.start - b.start);
+  const byId = new Map(calls.map((c) => [c.id, c]));
+  const dates = calls
+    .filter((c) => !c.isTemplate)
+    .map((call) => ({ call, start: Date.parse(call.start) }))
+    .filter((row) => Number.isFinite(row.start))
+    .sort((a, b) => a.start - b.start);
   function lowerBound(ms: number) {
     let lo = 0, hi = dates.length;
     while (lo < hi) {
@@ -77,8 +82,9 @@ function agendaIndex(calls: Call[]) {
     return lo;
   }
   return (from: number, to: number, id: string | null) => {
-    const rows = id ? [byId.get(id)].filter((c): c is Call => !!c && !c.isTemplate)
-      : dates.slice(lowerBound(from - maxCallMinutes * 60000), lowerBound(to)).map(d => d.call);
+    const rows = id
+      ? [byId.get(id)].filter((c): c is Call => !!c && !c.isTemplate)
+      : dates.slice(lowerBound(from - maxCallMinutes * 60000), lowerBound(to)).map((d) => d.call);
     const templates = new Set<Call>();
     for (const row of rows) {
       const template = row.series && byId.get(row.series);
@@ -88,51 +94,67 @@ function agendaIndex(calls: Call[]) {
   };
 }
 
+export type AppointmentWindow =
+  | { id: string; publicOnly?: boolean; skipSealed?: boolean }
+  | { earliest: number; until?: number; publicOnly?: boolean; skipSealed?: boolean };
+
 export type AppointmentScan = (
   visit: (resource: any) => string | undefined,
-  window?: ({ id: string } | { earliest: number; until: number }) & { skipSealed?: boolean }
+  window?: AppointmentWindow,
 ) => Promise<void>;
 
 export type AgendaScan = (
   req: Request,
   visit: Parameters<AppointmentScan>[0],
-  window: NonNullable<Parameters<AppointmentScan>[1]>
+  window: AppointmentWindow,
 ) => Promise<{ actor: Actor; groups: any[]; preferences: any }>;
 
-function agendaWindow(from: number, to: number, id: string | null) {
+function agendaWindow(from: number, to: number, id: string | null): AppointmentWindow {
   return id ? { id } : { earliest: from - maxCallMinutes * 60000, until: to };
 }
 
-// A sealed template can also appear as a referenced parent.
-function collect(secret: string, result: Call[]) {
+function collect(result: Call[]) {
   const seen = new Set<string>();
   return (r: any) => {
-    if (seen.has(r.id)) return;
+    if (seen.has(r.id) || isMeetingAppointment(r)) return;
     seen.add(r.id);
-    const c = fromAppointment(r, secret);
+    const c = fromAppointment(r);
     if (c) result.push(c);
     return c?.series;
   };
 }
 
 export async function readAgenda(
-  scan: AgendaScan, req: Request, secret: string, from: number, to: number, id: string | null
+  scan: AgendaScan,
+  req: Request,
+  from: number,
+  to: number,
+  id: string | null,
 ) {
   const rows: Call[] = [];
-  const facts = await scan(req, collect(secret, rows), agendaWindow(from, to, id));
+  const facts = await scan(req, collect(rows), agendaWindow(from, to, id));
   return { ...facts, calls: agendaIndex(rows)(from, to, id) };
 }
 
-export function createStore(upstream: string, secret: string, scanAppointments?: AppointmentScan) {
+export function createStore(
+  upstream: string,
+  _secret?: string,
+  scanAppointments?: AppointmentScan,
+  fhirFetch?: (path: string, init?: RequestInit) => Promise<Response>,
+) {
   const get = async (path: string) => {
-    const r = await fetch(upstream.replace(/\/$/, "") + "/" + path, {
+    const init: RequestInit = {
       headers: { accept: "application/fhir+json", "cache-control": "no-cache" },
       redirect: "error",
-    });
+    };
+    const r = fhirFetch
+      ? await fhirFetch(path, init)
+      : await fetch(upstream.replace(/\/$/, "") + "/" + path, init);
     if (path === "Basic/" + catalogID && r.status === 404) return null;
     if (!r.ok) throw Error("Calendar read failed with HTTP " + r.status);
     return r.json() as Promise<any>;
   };
+
   async function readDirectory() {
     const groups: any[] = [];
     for await (const page of scanPages(
@@ -142,22 +164,23 @@ export function createStore(upstream: string, secret: string, scanAppointments?:
       groups.push(...page);
     return directory(await get("Basic/" + catalogID), groups);
   }
-  async function readCalls(query = "", window?: Parameters<AppointmentScan>[1]) {
+
+  async function readCalls(query = "", window?: AppointmentWindow) {
     const result: Call[] = [];
     if (scanAppointments) {
-      await scanAppointments(collect(secret, result), window);
+      await scanAppointments(collect(result), window);
       return result;
     }
-    for await (const page of scanPages("Appointment?_count=500" + query, get, 2)) {
+    for await (const page of scanPages("Appointment?_count=500" + excludeMeetingSessions + query, get, 2)) {
       for (const r of page) {
-        const c = fromAppointment(r, secret);
+        if (isMeetingAppointment(r)) continue;
+        const c = fromAppointment(r);
         if (c) result.push(c);
       }
     }
     return result;
   }
-  // Deduplicate concurrent loads. A concurrent create can change the offset
-  // window, so retry a count mismatch with a fresh scan.
+
   let index: Promise<Call[]> | undefined;
   let hosts: ReturnType<typeof readDirectory> | undefined;
   const load = () =>
@@ -166,6 +189,7 @@ export function createStore(upstream: string, secret: string, scanAppointments?:
       throw e;
     }));
   let ready = false;
+
   function list(): Promise<Call[]> {
     if (scanAppointments) return readCalls();
     if (index) return index;
@@ -185,9 +209,6 @@ export function createStore(upstream: string, secret: string, scanAppointments?:
     return (index = request);
   }
 
-  // During startup the complete index can take longer than the gateway
-  // timeout. Read the requested dates independently. Proposed Appointments
-  // include both undated templates and sealed calls, even for a single date.
   const pending = new Map<string, Promise<Call[]>>();
   function subset(query: string) {
     const current = pending.get(query);
@@ -198,11 +219,16 @@ export function createStore(upstream: string, secret: string, scanAppointments?:
     pending.set(query, request);
     return request;
   }
+
   const agendas = new WeakMap<Call[], ReturnType<typeof agendaIndex>>();
-  async function agenda(from: number, to: number, id: string | null, options?: { skipSealed: boolean }) {
+
+  async function agenda(
+    from: number,
+    to: number,
+    id: string | null,
+    options?: { publicOnly?: boolean; skipSealed?: boolean },
+  ) {
     if (id && !/^[a-zA-Z0-9.-]{1,64}$/.test(id)) return [];
-    // A different worker can edit or restrict a call at any time. A native
-    // reader gets a new snapshot per request, including related templates.
     if (scanAppointments) {
       const window = agendaWindow(from, to, id);
       const rows = await readCalls("", { ...window, ...options });
@@ -211,23 +237,49 @@ export function createStore(upstream: string, secret: string, scanAppointments?:
     if (ready) {
       const rows = await list();
       let lookup = agendas.get(rows);
-      if (!lookup) agendas.set(rows, lookup = agendaIndex(rows));
+      if (!lookup) agendas.set(rows, (lookup = agendaIndex(rows)));
       return lookup(from, to, id);
     }
-    // Include overnight starts. The service applies exact overlap and access
-    // checks to both the indexed and cold paths.
-    const query = id ? "&_id=" + id :
-      "&date=ge" + new Date(from - maxCallMinutes * 60000).toISOString() +
-      "&date=lt" + new Date(to).toISOString();
+    const query = id
+      ? "&_id=" + id
+      : "&date=ge" +
+        new Date(from - maxCallMinutes * 60000).toISOString() +
+        "&date=lt" +
+        new Date(to).toISOString();
     const [dates, proposals] = await Promise.all([
       subset("&status=booked,cancelled" + query),
       subset("&status=proposed"),
     ]);
     return dates.concat(proposals);
   }
+
+  /** Date-windowed public feed lookup: uses indexed `appointment_listing`, never full-DB scans. */
+  async function feed(cutoff: number, until?: number): Promise<Call[]> {
+    if (scanAppointments) {
+      const rows = await readCalls("", {
+        earliest: cutoff,
+        ...(until != null ? { until } : {}),
+        publicOnly: true,
+        skipSealed: true,
+      });
+      return rows.filter((c) => !c.isTemplate && c.audience === "public" && Date.parse(c.start) >= cutoff);
+    }
+    if (ready) {
+      return (await list()).filter(
+        (c) => !c.isTemplate && c.audience === "public" && Date.parse(c.start) >= cutoff && (until == null || Date.parse(c.start) < until),
+      );
+    }
+    const q =
+      "&status=booked,cancelled&date=ge" +
+      new Date(cutoff).toISOString() +
+      (until != null ? "&date=lt" + new Date(until).toISOString() : "");
+    return (await subset(q)).filter((c) => !c.isTemplate && c.audience === "public" && Date.parse(c.start) >= cutoff);
+  }
+
   return {
     list,
     agenda,
+    feed,
     owners: async () => (await load()).owners,
     wgm: async () => (await load()).wgm,
     invalidate() {

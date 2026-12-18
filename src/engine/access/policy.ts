@@ -9,6 +9,16 @@ export const adminRoster = "Group/stoke-space-admins";
 export const policyExtension = (name: string) => NS + "/StructureDefinition/read-policy-" + name;
 const url = policyExtension;
 export const person = /^Practitioner\/[A-Za-z0-9.-]{1,64}$/;
+
+// One private scope per person ("user:<id>"), granted only to that person's own
+// undelegated session. No read policy, delegation or admin role can claim it.
+export const userScopePrefix = "user:";
+export function userScope(practitioner: string): string {
+  const id = practitioner.startsWith("Practitioner/") ? practitioner.slice("Practitioner/".length) : practitioner;
+  if (!/^[A-Za-z0-9.-]{1,64}$/.test(id)) throw new Error("Invalid practitioner for a user scope");
+  return userScopePrefix + id;
+}
+export const isUserScope = (scope: string) => typeof scope === "string" && scope.startsWith(userScopePrefix);
 const group = /^Group\/[A-Za-z0-9.-]{1,64}$/;
 const unit = /^[A-Za-z0-9.-]{1,64}$/;
 
@@ -69,6 +79,7 @@ export function policyOf(fact: Fact) {
     scope === "public" ||
     scope === authorityScope ||
     isIdentityScope(scope) ||
+    isUserScope(scope) ||
     !/^(Group|Basic)\/[A-Za-z0-9.-]{1,64}$/.test(root)
   )
     return;

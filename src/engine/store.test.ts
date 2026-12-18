@@ -305,8 +305,7 @@ describe.skipIf(!url)("PostgreSQL isolation", () => {
   });
 });
 
-import { decisionFixtures } from "./decisions";
-import { commitDecision } from "./decisions/submit";
+import { decisionFixtures, commitDecision } from "./decisions";
 import { taskToIssue } from "../model";
 
 describe.skipIf(!url)("Committed workflow decisions", () => {
@@ -613,6 +612,38 @@ describe.skipIf(!url)("FHIR write graph", () => {
       await submit(drop("a"), drop("b"));
       const [result] = await db`select count(*)::int as total from resource where deleted`;
       expect(result.total).toBe(2);
+    } finally {
+      await db.close();
+    }
+  });
+  test("Security #5: ephemeral user:* and cross-scope references do not block deleting public resources or leak 409", async () => {
+    const { db } = await fresh();
+    try {
+      await seed(db, [
+        { scope: "public", resource: { resourceType: "Appointment", id: "pub-session", status: "booked", participant: [{ status: "accepted" }] } },
+        { scope: "public", resource: { resourceType: "Practitioner", id: "pub-doc" } },
+        { scope: "user:alice", resource: { resourceType: "List", id: "my-agenda-1", status: "current", mode: "working", entry: [{ item: { reference: "Appointment/pub-session" } }] } },
+        { scope: "ops", resource: { resourceType: "Task", id: "secret-task", status: "requested", intent: "order", owner: { reference: "Practitioner/pub-doc" } } },
+        { scope: "ops", resource: { resourceType: "Task", id: "ops-target", status: "requested", intent: "order" } },
+        { scope: "ops", resource: { resourceType: "Communication", id: "ops-comment", status: "completed", partOf: [{ reference: "Task/ops-target" }] } },
+      ]);
+      // Personal user:alice bookmark must not block deleting public Appointment/pub-session
+      await transaction(db, { scope: "public", actor: "admin" }, {
+        resourceType: "Bundle", type: "transaction",
+        entry: [{ request: { method: "DELETE", url: "Appointment/pub-session" } }],
+      });
+      // Restricted ops reference must not leak existence via 409 when deleting public Practitioner/pub-doc
+      await transaction(db, { scope: "public", actor: "admin" }, {
+        resourceType: "Bundle", type: "transaction",
+        entry: [{ request: { method: "DELETE", url: "Practitioner/pub-doc" } }],
+      });
+      // Same-scope reference in ops MUST still block deleting Task/ops-target with 409
+      await expect(
+        transaction(db, { scope: "ops", actor: "admin" }, {
+          resourceType: "Bundle", type: "transaction",
+          entry: [{ request: { method: "DELETE", url: "Task/ops-target" } }],
+        })
+      ).rejects.toMatchObject({ status: 409 });
     } finally {
       await db.close();
     }

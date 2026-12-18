@@ -88,7 +88,7 @@ test("a replacement draft updates the discarded title but preserves new typing",
     session.setTitle(typed ? "Local edit" : draft.title);
     const replacement = { ...draft.raw, meta: { versionId: "5" }, title: "Replacement" };
     await requests(
-      [bundle(replacement), Response.json(page.raw), Response.json({})],
+      [bundle(replacement), Response.json(page.raw)],
       () => session.refresh()
     );
     expect(session.title).toBe(typed ? "Local edit" : replacement.title);

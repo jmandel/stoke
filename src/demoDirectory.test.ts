@@ -1,9 +1,8 @@
 import { test, expect } from "bun:test";
-import { createCipheriv, randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readDirectorySnapshot } from "./demoDirectory";
+import { displayData } from "./demoDirectory";
 import { directoryScope } from "./community/account";
 import { directoryData, directoryResources } from "./community/directory";
 import { communityReader } from "./engine/service/directory";
@@ -141,57 +140,39 @@ test.skipIf(!process.env.ENGINE_TEST_DB)(
   20_000
 );
 
-test("the offline snapshot reader allowlists fields and rejects corrupt data", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "local-directory-"));
-  try {
-    const key = randomBytes(32),
-      iv = randomBytes(12);
-    const json = {
-      entries: [
-        {
-          id: "upstream-id",
-          position: 12,
-          name: "Person A",
-          affiliate: "Test",
-          kind: "Person",
-          email: "hidden",
-          address: "hidden",
-        },
-      ],
-      roles: [{ id: "upstream-id", position: 12, role: "Chair", phone: "hidden" }],
-    };
-    const cipher = createCipheriv("aes-256-gcm", key, iv);
-    const payload = Buffer.concat([
-      iv,
-      cipher.update(JSON.stringify(json)),
-      cipher.final(),
-      cipher.getAuthTag(),
-    ]);
-    await writeFile(join(dir, "key"), key.toString("hex"));
-    await writeFile(join(dir, "directory.bin"), payload);
-    const expected = {
-      entries: [
-        {
-          id: "1",
-          name: "Person A",
-          kind: "Person",
-          org: "",
-          affiliate: "Test",
-        },
-      ],
-      roles: [{ id: "1", name: "", unit: "", role: "Chair", term: "" }],
-    };
-    expect(JSON.parse(JSON.stringify(await readDirectorySnapshot(dir, [])))).toEqual(expected);
-    payload[15] ^= 1;
-    await writeFile(join(dir, "directory.bin"), payload);
-    await expect(readDirectorySnapshot(dir, [])).rejects.toThrow();
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+test("displayData allowlists fields and omits unapproved source attributes", () => {
+  const input = {
+    entries: [
+      {
+        id: "upstream-id",
+        position: 12,
+        name: "Person A",
+        affiliate: "Test",
+        kind: "Person",
+        email: "hidden",
+        address: "hidden",
+      },
+    ],
+    roles: [{ id: "upstream-id", position: 12, role: "Chair", phone: "hidden" }],
+  };
+  const expected = {
+    entries: [
+      {
+        id: "1",
+        name: "Person A",
+        kind: "Person",
+        org: "",
+        affiliate: "Test",
+      },
+    ],
+    roles: [{ id: "1", name: "", unit: "", role: "Chair", term: "" }],
+  };
+  expect(JSON.parse(JSON.stringify(displayData(input, undefined, [])))).toEqual(expected);
 });
 
-test("the generator exports private contacts only on opt-in and joins by listing position", async () => {
+test("projectDirectory includes private contacts only on opt-in and joins by listing position", async () => {
   const { Database } = await import("bun:sqlite");
+  const { projectDirectory } = await import("../scripts/directory-demo");
   const base = await mkdtemp(join(tmpdir(), "directory-export-"));
   try {
     const source = join(base, "community.db");
@@ -206,23 +187,10 @@ test("the generator exports private contacts only on opt-in and joins by listing
       create table directory_contacts(position,email,phone);
       insert into directory_contacts values(2,'b@example.org','555-0112');
     `);
-    const launch = (output: string, ...args: string[]) =>
-      Bun.spawnSync([
-        process.execPath,
-        join(import.meta.dir, "../scripts/directory-demo.ts"),
-        source,
-        output,
-        ...args,
-      ]).exitCode;
-    const publicRoot = join(base, "demo");
-    const privateRoot = join(base, "local");
-    expect(launch(publicRoot)).not.toBe(0);
-    expect(launch(privateRoot, "--tailnet")).not.toBe(0);
+    expect(() => projectDirectory(source, "public")).toThrow();
+    expect(() => projectDirectory(source, "tailnet")).toThrow();
     db.exec("insert into directory_contacts values(1,'a@example.org',null)");
     db.close();
-    expect(launch(publicRoot)).toBe(0);
-    expect(launch(privateRoot, "--tailnet")).toBe(0);
-    const { exportDirectory } = await import("../scripts/directory-demo");
     const variants = [
       { email: "redact", phone: "include" },
       { email: "include", phone: "redact" },
@@ -230,17 +198,16 @@ test("the generator exports private contacts only on opt-in and joins by listing
       { email: "redact", phone: "redact" },
     ] as const;
     for (const fields of variants) {
-      const out = join(base, fields.email + fields.phone);
-      exportDirectory(source, out, "tailnet", undefined, fields);
-      const data = await readDirectorySnapshot(join(out, "directory"), []);
+      const data = projectDirectory(source, "tailnet", undefined, fields).directory;
       expect(data.entries[0].email).toBe(fields.email === "include" ? "a@example.org" : "REDACTED");
       expect(data.entries[0].phone).toBeUndefined();
       expect(data.entries[1].email).toBe(fields.email === "include" ? "b@example.org" : "REDACTED");
       expect(data.entries[1].phone).toBe(fields.phone === "include" ? "555-0112" : "REDACTED");
       if (fields.email === "include" || fields.phone === "include")
-        expect(() => exportDirectory(source, join(base, "unsafe"), "public", undefined, fields)).toThrow();
+        expect(() => projectDirectory(source, "public", undefined, fields)).toThrow();
     }
-    const json = JSON.stringify(await readDirectorySnapshot(publicRoot, []));
+    const pub = projectDirectory(source, "public").directory;
+    const json = JSON.stringify(pub);
     expect(JSON.parse(json).entries[1]).toMatchObject({
       phone: "REDACTED",
       email: "REDACTED",

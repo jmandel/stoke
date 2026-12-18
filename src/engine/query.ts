@@ -1343,7 +1343,8 @@ function filter(
     const matched = `(${checks.join(" or ")})`;
     return mod === "not" ? `not ${matched}` : matched;
   }
-  const termScope = cs ? `t.key=${cs.parentKey} and t.occurrence=${cs.occ}` : `t.key=${alias}.key`;
+  const kindRange = !cs && kinds.has(kind) ? ` and t.key>'${kind}/' and t.key<'${kind}0'` : "";
+  const termScope = cs ? `t.key=${cs.parentKey} and t.occurrence=${cs.occ}` : `t.key=${alias}.key${kindRange}`;
   if (mod === "text") {
     const textField = bind(cs ? `@c:${cs.kind}:@text:${name}` : "@text:" + name);
     const matches = choices.map((parts) => {

@@ -1,17 +1,17 @@
-import {rosterSpace,rosterId} from "../wiki/membership";
-import {isAttendanceResponse as isRoll} from "../wiki/attendance-fhir";
+import { rosterSpace, rosterId } from "../wiki/membership";
+import { isAttendanceResponse as isRoll } from "../wiki/attendance-fhir";
 import { draftIdOf, EXT_PAGE, isDraft, isPageResource } from "../wiki/model";
 // Agent tokens on the proxy (docs/agent-pivots.md, "Tokens"): the /auth/agent-tokens
 // endpoints, bearer verification, the per-write scope check and the Provenance agents for a
-// token write. server.ts wires these in; everything else about writes stays in its RULES.
+// token write.
 //
-//  - A token is a Basic (code agent-token) plus a Device, both written straight to the FHIR
-//    server by this module. Clients can never write agent-token Basics through /fhir.
-//  - Only an HMAC-SHA256 of the secret (keyed with SESSION_SECRET) is stored.
-//  - A request with `Authorization: Bearer jft_<id>.<secret>` acts as the token's owner. An
-//    unknown, expired or revoked token is refused with 401 (reads included, so an agent
-//    learns at once that its token is dead). Tokens cannot create or manage tokens.
-//  - Each write is held to the token's scope (form:, issue:, space:, account); PUTs need If-Match.
+//  - Native PG mode (`store: pgAgentTokenStore(db)`): tokens live in `public.agent_tokens` with
+//    atomic `revoked_at` and conditional `last_used_at` updates (no 30 s JS cache, no `revokedHere`
+//    race Set, no async If-Match PUT loops).
+//  - Fallback FHIR mode (when `store` is omitted): legacy Basic+Device transaction store.
+//  - CSRF protection (Security #3): `POST /auth/agent-tokens*` enforces strict `Origin` +
+//    `Sec-Fetch-Site: same-origin` (blocking same-site `*.exe.xyz` and cross-site attacks) and
+//    requires `application/json` / `application/fhir+json` `Content-Type` on token creation.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { CS_KIND, SYS_SPACE_KEY, taskSpaceId } from "../model";
 import { spaceOf } from "../forms/model";
@@ -19,6 +19,9 @@ import {
   authMethodExtension, type AuthMethod, DEFAULT_LABEL, DEFAULT_LIFETIME_DAYS, MAX_LIFETIME_DAYS, TOKEN_PREFIX, basicToToken, formatScope, isTokenBasic, parseScope,
   tokenDevice, tokenState, tokenToBasic, type Scope, type TokenRecord,
 } from "./model";
+import { pgAgentTokenStore, ensureAgentTokensTable, memoryAgentTokenStore, type AgentTokenStore } from "./pgStore";
+
+export { pgAgentTokenStore, ensureAgentTokensTable, memoryAgentTokenStore, type AgentTokenStore };
 
 /** The agent behind a token write: who it acts for, its Device and its scope. */
 export interface Agent { token: string; device: string; label: string; owner: string; scope: Scope }
@@ -27,6 +30,8 @@ export interface AgentWrite { method: "POST" | "PUT" | "DELETE"; type: string; i
 
 type Deny = (status: number, message: string, code?: string) => Error;
 interface Deps {
+  /** Native PostgreSQL agent_tokens store (preferred; eliminates Basic+Device cache & races). */
+  store?: AgentTokenStore;
   /** Optional private registry for hosts that separate credentials from workspace searches. */
   registry?: {
     accepts(scope: Scope): boolean;
@@ -37,6 +42,8 @@ interface Deps {
   upstream: string;
   /** SESSION_SECRET; without it tokens are refused (503). */
   pepper: string | undefined;
+  /** Optional allowed origin override (defaults to request URL origin). */
+  allowedOrigin?: string;
   deny: Deny;
   /** A read from the FHIR server (undefined when not found). */
   read: (path: string) => Promise<any>;
@@ -51,7 +58,6 @@ const CACHE_FOR = 30_000;
 /** Provenance agents for a write: the user as author, plus the token's Device as performer on their behalf. */
 export function provenanceAgents(who: string | undefined, method: AuthMethod | undefined, a?: Agent): any[] {
   const author = {
-    // How the proxy knew who this is: a picked account is a claim, GitHub and tokens are verified.
     extension: [authMethodExtension(who ? method ?? "picked" : "anonymous")],
     type: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/provenance-participant-type", code: "author", display: "Author" }] },
     who: who ? { reference: `Practitioner/${who}` } : { display: "Anonymous" },
@@ -64,12 +70,32 @@ export function provenanceAgents(who: string | undefined, method: AuthMethod | u
   }];
 }
 
+/** Check strict Origin + Sec-Fetch-Site: same-origin on mutating agent-token requests. */
+function csrfError(req: Request, allowedOrigin?: string): string | undefined {
+  const expected = allowedOrigin ?? new URL(req.url).origin;
+  const fetchSite = req.headers.get("sec-fetch-site");
+  if (fetchSite != null && fetchSite !== "same-origin") {
+    return `Cross-origin or same-site request refused (Sec-Fetch-Site: ${fetchSite})`;
+  }
+  const origin = req.headers.get("origin");
+  if (origin != null && origin !== expected) {
+    return `Origin ${origin} does not match ${expected}`;
+  }
+  const hasCookie = Boolean(req.headers.get("cookie"));
+  if (hasCookie && (!origin || origin !== expected)) {
+    return "Cookie-authenticated mutation requires a same-origin Origin header";
+  }
+  if (hasCookie && fetchSite != null && fetchSite !== "same-origin") {
+    return "Cookie-authenticated mutation requires Sec-Fetch-Site: same-origin";
+  }
+  return undefined;
+}
+
 export function agentAuth(d: Deps) {
   const noPepper = () => d.deny(503, "Agent tokens are disabled: the server has no SESSION_SECRET", "security");
   const hash = (secret: string) => { if (!d.pepper) throw noPepper(); return createHmac("sha256", d.pepper).update(secret).digest("base64url"); };
+  // Legacy fallback cache (unused when native PG `d.store` is provided).
   const cache = new Map<string, { t: TokenRecord; at: number }>();
-  // Tokens revoked through this server. A lookup that started before a revoke can finish after it;
-  // without this it would put the old, unrevoked record back in the cache for CACHE_FOR.
   const revokedHere = new Set<string>();
 
   async function put(path: string, body: any, ifMatch?: string) {
@@ -84,6 +110,7 @@ export function agentAuth(d: Deps) {
     return r.json();
   }
   async function load(id: string, fresh = false): Promise<TokenRecord | undefined> {
+    if (d.store) return d.store.get(id);
     if (d.registry) return d.registry.load(id);
     const c = cache.get(id);
     if (!fresh && c && Date.now() - c.at < CACHE_FOR) return c.t;
@@ -105,15 +132,17 @@ export function agentAuth(d: Deps) {
     const t = tm ? await load(tm[1]) : undefined;
     const want = t?.secretHash, got = tm ? hash(tm[2]) : "";
     if (!t || !want || want.length !== got.length || !timingSafeEqual(Buffer.from(want), Buffer.from(got))) throw d.deny(401, "Unknown agent token", "login");
-    if (revokedHere.has(t.id)) throw d.deny(401, "This agent token was revoked", "login");
+    if (!d.store && revokedHere.has(t.id)) throw d.deny(401, "This agent token was revoked", "login");
     const state = tokenState(t);
     if (state !== "active") throw d.deny(401, `This agent token was ${state === "revoked" ? `revoked on ${t.revoked}` : `valid until ${t.expires}`}; ask its owner for a new one`, "login");
     const scope = parseScope(t.scope);
-    if (!scope || (scope.kind === "all-issues" && !d.registry)) throw d.deny(401, `This agent token has an unreadable scope (${t.scope})`, "login");
-    // Last used, at most every few minutes (a write to the FHIR server per request would be wasteful).
-    if (!t.lastUsed || Date.now() - Date.parse(t.lastUsed) > LAST_USED_EVERY) {
+    if (!scope || (scope.kind === "all-issues" && !d.registry && !d.store)) throw d.deny(401, `This agent token has an unreadable scope (${t.scope})`, "login");
+    if (d.store) {
+      if (!t.lastUsed || Date.now() - Date.parse(t.lastUsed) > LAST_USED_EVERY) {
+        d.store.touchLastUsed(t.id, LAST_USED_EVERY).catch(() => {});
+      }
+    } else if (!t.lastUsed || Date.now() - Date.parse(t.lastUsed) > LAST_USED_EVERY) {
       t.lastUsed = new Date().toISOString();
-      // If-Match: a revocation saved in between must not be overwritten by this stale copy.
       load(t.id, true).then((cur) => cur && !revokedHere.has(t.id) && !cur.revoked && cur.versionId && put(`Basic/${t.id}`, tokenToBasic({ ...cur, lastUsed: t.lastUsed }), cur.versionId)).catch(() => {});
     }
     return { token: t.id, device: t.device, label: t.label, owner: t.owner, scope };
@@ -125,14 +154,15 @@ export function agentAuth(d: Deps) {
     if (!r) return false;
     switch (type) {
       case "Task": return taskSpaceId(r) === groupId;
-      case "Group": return r.id === groupId || (r.id===rosterId(groupId)&&rosterSpace(r)===groupId);
+      case "Group": return r.id === groupId || (r.id === rosterId(groupId) && rosterSpace(r) === groupId);
       case "Basic": return r.code?.coding?.some((c: any) => c.system === CS_KIND && c.code === "sprint") && r.subject?.reference === `Group/${groupId}`;
       case "Questionnaire": return spaceOf(r) === groupId;
       case "Composition": return r.subject?.reference === `Group/${groupId}`;
       case "QuestionnaireResponse": {
-        if(isRoll(r)&&/^Composition\/[a-z0-9.-]+-draft$/i.test(r.subject?.reference))
-          return (await d.read(r.subject.reference))?.subject?.reference==="Group/"+groupId;
-        const f = await d.resolveForm(r.questionnaire); return Boolean(f && spaceOf(f) === groupId); }
+        if (isRoll(r) && /^Composition\/[a-z0-9.-]+-draft$/i.test(r.subject?.reference))
+          return (await d.read(r.subject.reference))?.subject?.reference === "Group/" + groupId;
+        const f = await d.resolveForm(r.questionnaire); return Boolean(f && spaceOf(f) === groupId);
+      }
       case "Communication": {
         const about = r.partOf?.[0]?.reference as string | undefined;
         if (!about || depth > 2) return false;
@@ -147,47 +177,42 @@ export function agentAuth(d: Deps) {
 
   /**
    * Hold one write to the token's scope (throws 403/428). Called for every write of a
-   * request made with a token, before the type's own rule. Agent tokens themselves are
-   * refused for everyone in `guard`.
+   * request made with a token, before the type's own rule.
    */
   async function checkScope(w: AgentWrite, all: AgentWrite[], a: Agent) {
     const what = `${w.method} ${w.type}${w.id ? `/${w.id}` : ""}`;
     const refuse = (why: string) => d.deny(403, `The agent token “${a.label}” has scope ${formatScope(a.scope)}: ${why} (${what})`);
-    // A PUT that changes a resource must name the version read; one that creates it (a page's first draft) has none to name.
     if (w.method === "PUT" && !w.ifMatch && w.current) throw d.deny(428, `${what}: agent writes must send If-Match: W/"<versionId>" with the version they read`, "required");
     const s = a.scope;
     if (s.kind === "all-issues") throw refuse("use the native issue workflow");
     if (s.kind === "account") return;
     if (s.kind === "draft") {
-      if(w.method==="PUT"&&isRoll(w.current)&&isRoll(w.resource)&&w.current.subject?.reference==="Composition/"+draftIdOf(s.id)&&
-         w.resource.subject?.reference===w.current.subject.reference){
-        const draft=await d.read(w.current.subject.reference);
-        if(draft?.extension?.some((e:any)=>e.url===EXT_PAGE.draftOf&&e.valueReference?.reference==="Composition/"+s.id))return;
+      if (w.method === "PUT" && isRoll(w.current) && isRoll(w.resource) && w.current.subject?.reference === "Composition/" + draftIdOf(s.id) &&
+         w.resource.subject?.reference === w.current.subject.reference) {
+        const draft = await d.read(w.current.subject.reference);
+        if (draft?.extension?.some((e: any) => e.url === EXT_PAGE.draftOf && e.valueReference?.reference === "Composition/" + s.id)) return;
       }
       if (w.type !== "Composition" || w.method !== "PUT" || w.id !== draftIdOf(s.id) || !w.resource)
         throw refuse("only edits to the specified shared draft are permitted");
       for (const r of [w.current, w.resource]) {
         if (!r) continue;
-        const targets = (r.extension ?? []).filter((e:any)=>e.url===EXT_PAGE.draftOf);
-        if (targets.length !== 1 || targets[0].valueReference?.reference !== "Composition/"+s.id)
+        const targets = (r.extension ?? []).filter((e: any) => e.url === EXT_PAGE.draftOf);
+        if (targets.length !== 1 || targets[0].valueReference?.reference !== "Composition/" + s.id)
           throw refuse("draft-of must match the authorized page");
       }
       return;
     }
     if (s.kind === "issues") {
-      // Match both the existing and replacement comment. A move between
-      // issues must never pull a comment from outside the grant.
       if (w.type === "Task" && w.method === "PUT" && w.id && s.ids.includes(w.id)) return;
       if (w.type === "Communication" && w.method !== "DELETE" && w.resource) {
         for (const r of [w.resource, w.current]) {
-          if (r && (r.partOf?.length !== 1 || !s.ids.some(id => r.partOf[0].reference === "Task/"+id)))
+          if (r && (r.partOf?.length !== 1 || !s.ids.some((id) => r.partOf[0].reference === "Task/" + id)))
             throw refuse("each comment must belong to one selected issue");
         }
         return;
       }
       throw refuse("only updates and comments on the selected issues are permitted");
     }
-    // Images: held to the scope of what they belong to (securityContext); a form token uploads none.
     if (w.type === "Binary" || w.type === "DocumentReference") {
       if (s.kind === "form") throw refuse("it may not upload or delete images");
       const key = s.kind === "space" ? (await d.read(`Group/${s.id}`))?.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value : undefined;
@@ -220,7 +245,6 @@ export function agentAuth(d: Deps) {
       }
       throw refuse(`it may only update Task/${s.id} and post or edit comments on it`);
     }
-    // space
     const g = await d.read(`Group/${s.id}`);
     const key = g?.identifier?.find((i: any) => i.system === SYS_SPACE_KEY)?.value;
     if (!key) throw refuse(`the space Group/${s.id} no longer exists`);
@@ -241,8 +265,10 @@ export function agentAuth(d: Deps) {
     const { secretHash: _h, ...rest } = t;
     return { ...rest, state: tokenState(t), ...(writes != null ? { writes } : {}) };
   };
-  /** Every token the account owns, across all pages (a partial list would make "Revoke all" miss some). */
+
+  /** Every token the account owns. */
   async function mine(owner: string): Promise<TokenRecord[]> {
+    if (d.store) return d.store.listByOwner(owner);
     if (d.registry) return d.registry.mine(owner);
     const out: TokenRecord[] = [];
     const base = new URL(d.upstream).pathname.replace(/\/$/, "");
@@ -260,9 +286,11 @@ export function agentAuth(d: Deps) {
     const seen = new Set<string>();
     return out.filter((t) => !seen.has(t.id) && seen.add(t.id)).sort((x, y) => y.created.localeCompare(x.created));
   }
-  // Block use immediately. Only report success after the Basic and Device
-  // transaction commits. A last-used update can race the owner's request.
+
   async function revoke(t: TokenRecord, owner: string): Promise<TokenRecord | undefined> {
+    if (d.store) {
+      try { return await d.store.revoke(t.id, owner); } catch { return; }
+    }
     const timestamp = new Date().toISOString();
     revokedHere.add(t.id);
     try {
@@ -290,17 +318,18 @@ export function agentAuth(d: Deps) {
       cache.delete(t.id);
     }
   }
-  const revokeError = () => err(503, "Could not confirm revocation in FHIR. Retry revocation before leaving this page.");
+  const revokeError = () => err(503, "Could not confirm revocation. Retry revocation before leaving this page.");
+
   async function checkTarget(s: Scope): Promise<string | undefined> {
     if (s.kind === "form") return (await d.resolveForm(s.url)) ? undefined : `No form has the url ${s.url}`;
     if (s.kind === "draft") {
-      const page = await d.read("Composition/"+s.id);
+      const page = await d.read("Composition/" + s.id);
       return page && isPageResource(page) && !isDraft(page) ? undefined : "Choose a published wiki page";
     }
     if (s.kind === "issues") {
-      const bundle = await d.read("Task?_id="+s.ids.join(",")+"&_elements=id&_count="+s.ids.length);
-      const present = new Set(bundle?.entry?.map((e:any) => e.resource?.id));
-      if (s.ids.some(id => !present.has(id))) return "Some selected issues are unavailable. Refresh the list.";
+      const bundle = await d.read("Task?_id=" + s.ids.join(",") + "&_elements=id&_count=" + s.ids.length);
+      const present = new Set(bundle?.entry?.map((e: any) => e.resource?.id));
+      if (s.ids.some((id) => !present.has(id))) return "Some selected issues are unavailable. Refresh the list.";
     }
     if (s.kind === "issue") return (await d.read(`Task/${s.id}`)) ? undefined : `Task/${s.id} does not exist`;
     if (s.kind === "space") return (await d.read(`Group/${s.id}`)) ? undefined : `Group/${s.id} does not exist`;
@@ -311,7 +340,6 @@ export function agentAuth(d: Deps) {
    * GET  /auth/agent-tokens                                  your tokens, with the writes each made
    * POST /auth/agent-tokens/<id>/revoke                      revoke one
    * POST /auth/agent-tokens/revoke-all                       revoke all of yours
-   * The user is whoever the request acts as (GitHub session or X-Stoke-Acting-As).
    */
   async function route(req: Request, user: string | undefined): Promise<Response> {
     if (req.headers.get("authorization")) return err(403, "Agent tokens cannot create or manage tokens; use the site (/agents) as yourself");
@@ -320,11 +348,8 @@ export function agentAuth(d: Deps) {
     const path = new URL(req.url).pathname.replace(/^\/auth\/agent-tokens\/?/, "");
     if (req.method === "GET" && !path) {
       const ts = await mine(user);
-      // The management screen needs expiry and scope immediately, even when
-      // the account has a long grant history. Omit optional per-device counts.
       if (new URL(req.url).searchParams.get("counts") === "false")
-        return json({ tokens: ts.map(t => publicView(t)) });
-      // A few counts at a time: an account can hold thousands of tokens.
+        return json({ tokens: ts.map((t) => publicView(t)) });
       const counts: number[] = [];
       for (let i = 0; i < ts.length; i += 8) {
         counts.push(...await Promise.all(ts.slice(i, i + 8).map((t) => d.read(`Provenance?agent=Device/${t.device}&_summary=count`).then((b) => b?.total ?? 0))));
@@ -332,10 +357,22 @@ export function agentAuth(d: Deps) {
       return json({ tokens: ts.map((t, k) => publicView(t, counts[k])) });
     }
     if (req.method !== "POST") return err(405, `${req.method} is not supported here`);
+    // Security #3: enforce strict Origin + Sec-Fetch-Site: same-origin on all mutating routes.
+    const csrf = csrfError(req, d.allowedOrigin);
+    if (csrf) return err(403, csrf);
+
     if (path === "revoke-all") {
+      if (d.store) {
+        try {
+          const revoked = await d.store.revokeAll(user);
+          return json({ revoked });
+        } catch {
+          return revokeError();
+        }
+      }
       const live = (await mine(user)).filter((t) => tokenState(t) === "active");
       let failed = false;
-      for (const t of live) if (!await revoke(t, user)) failed = true;
+      for (const t of live) if (!(await revoke(t, user))) failed = true;
       if (failed) return revokeError();
       return json({ revoked: live.length });
     }
@@ -347,11 +384,24 @@ export function agentAuth(d: Deps) {
       return result ? json(publicView(result)) : revokeError();
     }
     if (path) return err(404, "Not found");
-    const body: any = await req.json().catch(() => ({}));
+
+    // Security #3: require JSON Content-Type on POST /auth/agent-tokens creation (blocks simple-request form CSRF).
+    const ct = req.headers.get("content-type") ?? "";
+    if (!/^application\/(?:fhir\+)?json(?:\s*;|$)/i.test(ct)) {
+      return err(415, "Content-Type must be application/json");
+    }
+    const body: any = await req.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return err(400, "Request body must be a JSON object");
+    }
     const label = String(body.label ?? DEFAULT_LABEL).trim().slice(0, 60) || DEFAULT_LABEL;
     const scope = parseScope(String(body.scope ?? ""));
     if (!scope) return err(400, "scope must be draft:<page id>, form:<Questionnaire url>, issue:<Task id>, issues:<comma-separated Task ids>, space:<Group id> or account");
-    if ((!d.registry && scope.kind === "all-issues") || (d.registry && !d.registry.accepts(scope))) return err(400, "This credential registry does not support the requested scope");
+    if (d.store) {
+      if (d.store.accepts && !d.store.accepts(scope)) return err(400, "This credential registry does not support the requested scope");
+    } else if ((!d.registry && scope.kind === "all-issues") || (d.registry && !d.registry.accepts(scope))) {
+      return err(400, "This credential registry does not support the requested scope");
+    }
     const bad = await checkTarget(scope);
     if (bad) return err(400, bad);
     const days = body.expiresInDays == null ? DEFAULT_LIFETIME_DAYS : Number(body.expiresInDays);
@@ -363,10 +413,15 @@ export function agentAuth(d: Deps) {
       id: `at-${suffix}`, device: `agent-${suffix}`, label, scope: formatScope(scope), owner: user,
       created: now.toISOString(), expires: new Date(now.getTime() + days * 864e5).toISOString(), secretHash: hash(secret),
     };
-    await transaction([
-      { resource: tokenDevice(t, await d.practitionerName(user)), request: { method: "PUT", url: `Device/${t.device}` } },
-      { resource: tokenToBasic(t), request: { method: "PUT", url: `Basic/${t.id}` } },
-    ]);
+    const ownerName = await d.practitionerName(user);
+    if (d.store) {
+      await d.store.create(t, ownerName);
+    } else {
+      await transaction([
+        { resource: tokenDevice(t, ownerName), request: { method: "PUT", url: `Device/${t.device}` } },
+        { resource: tokenToBasic(t), request: { method: "PUT", url: `Basic/${t.id}` } },
+      ]);
+    }
     return json({ ...publicView(t), token: `${TOKEN_PREFIX}${t.id}.${secret}` }, 201);
   }
 

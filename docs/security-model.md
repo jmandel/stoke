@@ -130,4 +130,4 @@ The demo account picker allows impersonation. Its FHIR records are readable and 
 
 Require verified identity on every route, remove picked identities, govern membership and workflow changes, and review existing token grants. Apply one visibility policy to reads, references, searches, history, attachment bytes, live delivery, shared caches and exports. A downloaded snapshot cannot inherit a later permission change.
 
-For regression coverage see [proxy tests](../scripts/test-proxy.ts) and [workflow tests](../scripts/test-workflows.ts). Both exercise writes. Use a disposable workspace.
+For regression coverage see proxy tests and workflow tests. Both exercise writes. Use a disposable workspace.

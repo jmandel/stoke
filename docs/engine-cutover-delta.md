@@ -2,7 +2,7 @@
 
 **Offline experiment, December 16.** A PostgreSQL snapshot and a temporary inventory identified a small set of changes while writers continued. The final comparison still reads every source heap. On this fixture it avoided fetching most out-of-line revision bodies. Keep the [shipped upgrade procedure](../src/engine/generations/README.md#catching-up-an-isolated-generation-5-restore) for an actual migration. The prototype has no installer, importer or production write path.
 
-The [R105 export](engine-capacity.md#r105--woodear-generation-5-backup) read 2,230,301 revisions. Five more arrived in the [later rehearsal](engine-capacity.md#r124--later-source-snapshot). The current [catch-up code](../src/engine/archive/advance.ts) authenticates complete old and new streams and checks the destination twice. The [release adapter](../src/engine/generations/release5.ts) also checks historical objects, space history and the full index. This experiment addresses source change identification only.
+The [R105 export](engine-capacity.md#r105--woodear-generation-5-backup) read 2,230,301 revisions. Five more arrived in the [later rehearsal](engine-capacity.md#r124--later-source-snapshot). The current [catch-up code](../src/engine/archive/advance.ts) authenticates complete old and new streams and checks the destination twice. The release adapter also checks historical objects, space history and the full index. This experiment addresses source change identification only.
 
 ## A short final interval on the same source
 

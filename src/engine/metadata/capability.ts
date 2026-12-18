@@ -230,7 +230,7 @@ const INSTALLED_TYPE_EVIDENCE: Record<string, { evidence: string[]; trackerIds: 
     trackerIds: ["R4-106"],
   },
   Group: {
-    evidence: ["src/engine/generations/repetitions.test.ts"],
+    evidence: ["src/engine/metadata/index.test.ts"],
     trackerIds: ["R4-104"],
   },
   Library: {
@@ -315,11 +315,11 @@ const INSTALLED_KEY_EXTRAS: Record<string, { evidence?: string[]; trackerIds?: s
     trackerIds: ["R4-211", "R4-304"],
   },
   "DocumentReference.relation": {
-    evidence: ["src/engine/generations/repetitions.test.ts"],
+    evidence: ["src/engine/metadata/index.test.ts"],
     trackerIds: ["R4-304"],
   },
   "DocumentReference.relatesto": {
-    evidence: ["src/engine/generations/repetitions.test.ts"],
+    evidence: ["src/engine/metadata/index.test.ts"],
     trackerIds: ["R4-304"],
   },
   "Library.url": {
@@ -498,7 +498,6 @@ const LOCAL_CANDIDATE_BUILDS: readonly LocalCandidateBuildSpec[] = [
       "DiagnosticReport.assessed-condition",
       "Immunization.date",
       "InsurancePlan.phonetic",
-      "Location.near",
       "Observation.gene-identifier",
       "Organization.phonetic",
       "Patient.phonetic",

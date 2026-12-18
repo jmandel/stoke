@@ -55,6 +55,9 @@ describe("topics", () => {
     expect(parseFilters(["Task?space=SIA,PCT", "status=done"])).toEqual({ space: ["SIA", "PCT"], status: ["done"] });
     expect(parseFilters(["Task.space=SIA"])).toEqual({ space: ["SIA"] });
     expect(typeof parseFilters(["nonsense"])).toBe("string");
+    // Malformed percent escapes are rejected cleanly instead of throwing URIError.
+    expect(typeof parseFilters(["space=100%"])).toBe("string");
+    expect(typeof parseFilters(["space=%E0%A4%A"])).toBe("string");
     // A name that Object.prototype also has is just a name (not an inherited value).
     expect(parseFilters(["constructor=x", "tostring=y"])).toEqual({ constructor: ["x"], tostring: ["y"] } as any);
   });
@@ -119,13 +122,15 @@ const hook = Bun.serve({
 afterAll(() => { fake.stop(true); hook.stop(true); });
 
 class Denied extends Error { constructor(public status: number, message: string, public code = "forbidden") { super(message); } }
-function setup() {
+function setup(opts?: { allowLoopback?: boolean; observe?: any; resolveHost?: (h: string) => Promise<{ address: string; family?: number }[]> }) {
   const bus = new Bus();
   const subs = subscriptions({
     upstream: `http://localhost:${fake.port}/fhir`, publicUrl: "https://jf.test", production: false, pepper: "p",
     facts: factsBuilder(async () => undefined), deny: (s, m, c) => new Denied(s, m, c), tokenActive: async () => true, bus, retryMs: [30, 30, 30],
+    allowLoopback: opts?.allowLoopback,
+    resolveHost: opts?.resolveHost,
   });
-  return { bus, subs, sse: streams(bus, subs, "https://jf.test/fhir") };
+  return { bus, subs, sse: streams(bus, subs, "https://jf.test/fhir", undefined, opts?.observe) };
 }
 const sseSub = (filter: string) => ({
   resourceType: "Subscription", status: "requested", criteria: topicUrl("space-activity"),
@@ -239,7 +244,7 @@ describe("SSE stream", () => {
 
 describe("rest-hook", () => {
   test("handshake on create, notification on an event, suspended after failing", async () => {
-    const { bus, subs } = setup();
+    const { bus, subs } = setup({ allowLoopback: true });
     received.length = 0;
     const body = {
       resourceType: "Subscription", status: "requested", criteria: topicUrl("issue-changed"),
@@ -249,6 +254,8 @@ describe("rest-hook", () => {
     const w = await subs.write("POST", undefined, body, you);
     expect(w.status).toBe(201);
     expect(w.body.status).toBe("active");
+    // Secret header value is never leaked on the public Subscription resource.
+    expect(w.body.channel.header).toEqual(["X-Secret: [stored]"]);
     expect(readNotification(received[0].body).type).toBe("handshake");
     expect(received[0].headers["x-secret"]).toBe("s3");
     bus.publish({ ...change({ id: "t5", space: "SIA", version: "3" }), resource: { resourceType: "Task", id: "t5" } });
@@ -262,25 +269,56 @@ describe("rest-hook", () => {
     for (let i = 0; i < 100 && subs.get(w.body.id)?.status !== "error"; i++) await tick(20);
     expect(subs.get(w.body.id)?.status).toBe("error");
     failHook = false;
-    // Its owner re-activates it: another handshake, then deliveries again.
+    // Its owner re-activates it: another handshake, then deliveries again (retaining stored secret header).
     const stored = store.get(w.body.id);
     const before = received.length;
     const back = await subs.write("PUT", w.body.id, { ...stored, status: "requested" }, you);
     expect(back.body.status).toBe("active");
     expect(subs.get(w.body.id)?.failures).toBe(0);
+    expect(received[before].headers["x-secret"]).toBe("s3");
     bus.publish(change({ id: "t7", space: "SIA" }));
     for (let i = 0; i < 50 && !received.slice(before).some((r) => readNotification(r.body).type === "event-notification"); i++) await tick(20);
     expect(received.slice(before).map((r) => readNotification(r.body).type)).toEqual(["handshake", "event-notification"]);
     await expect(subs.write("PUT", w.body.id, { ...stored, status: "requested" }, { practitioner: "u-other" })).rejects.toThrow(/owner/);
   });
 
-  test("an endpoint that fails the handshake is refused, and http is only for loopback", async () => {
-    const { subs } = setup();
+  test("an endpoint that fails the handshake is refused, and http is only for loopback when explicitly enabled", async () => {
+    const { subs } = setup({ allowLoopback: true });
     failHook = true;
-    const body = (endpoint: string) => ({ resourceType: "Subscription", status: "requested", criteria: topicUrl("issue-changed"), channel: { type: "rest-hook", endpoint } });
+    const body = (endpoint: string, header?: string[]) => ({
+      resourceType: "Subscription", status: "requested", criteria: topicUrl("issue-changed"),
+      channel: { type: "rest-hook", endpoint, ...(header ? { header } : {}) },
+    });
     await expect(subs.write("POST", undefined, body(`http://127.0.0.1:${hook.port}/hook`), you)).rejects.toThrow(/handshake/);
     failHook = false;
     await expect(subs.write("POST", undefined, body("http://example.org/hook"), you)).rejects.toThrow(/https/);
+    // Sensitive headers are rejected.
+    for (const badHeader of ["Host: internal", "Metadata-Flavor: Google", "X-Forwarded-For: 127.0.0.1", "Transfer-Encoding: chunked", "X-Stoke-Acting-As: admin"]) {
+      await expect(subs.write("POST", undefined, body(`http://127.0.0.1:${hook.port}/hook`, [badHeader]), you)).rejects.toThrow(/not allowed/);
+    }
+  });
+
+  test("SSRF: private, loopback and metadata addresses are blocked unconditionally even when production=false", async () => {
+    const { subs } = setup(); // production: false, allowLoopback: undefined
+    const body = (endpoint: string) => ({ resourceType: "Subscription", status: "requested", criteria: topicUrl("issue-changed"), channel: { type: "rest-hook", endpoint } });
+    await expect(subs.write("POST", undefined, body(`http://127.0.0.1:${hook.port}/hook`), you)).rejects.toThrow(/https|public/);
+    await expect(subs.write("POST", undefined, body(`https://127.0.0.1:${hook.port}/hook`), you)).rejects.toThrow(/public/);
+    await expect(subs.write("POST", undefined, body("https://169.254.169.254/latest/meta-data/"), you)).rejects.toThrow(/public/);
+    await expect(subs.write("POST", undefined, body("https://10.0.0.1/hook"), you)).rejects.toThrow(/public/);
+    await expect(subs.write("POST", undefined, body("https://[64:ff9b:1::1]/hook"), you)).rejects.toThrow(/public/);
+  });
+
+  test("SSE observer subscribes GitHub sessions as well as picked sessions", async () => {
+    const observed: string[] = [];
+    const { subs, sse } = setup({
+      observe: (person: string) => { observed.push(person); return () => {}; },
+    });
+    const gh = { practitioner: "u-gh", method: "github" };
+    const w = await subs.write("POST", undefined, sseSub("space=SIA"), gh);
+    const res = sse.handle(new Request(`https://jf.test/fhir/$stream?subscription=${w.body.id}`), gh, refuse);
+    expect(res.status).toBe(200);
+    expect(observed).toEqual(["u-gh"]);
+    sse.closeAll();
   });
 });
 

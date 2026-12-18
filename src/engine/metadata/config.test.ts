@@ -13,12 +13,12 @@ import stoke from "./configs/stoke.json";
 import minimal from "./configs/minimal.json";
 import broad from "./configs/broad.json";
 import core from "./r4.json";
-import { defaultGeneration18, generation } from "./index";
+import { defaultGeneration20, generation } from "./index";
 
 test("offline Stoke config reproduces the deployed assignments and generation", () => {
   const pairs = core.definitions.flatMap(d => d.base.map(base => base + "." + d.code));
   expect([...assignments(stoke)].sort()).toEqual(pairs.sort());
-  expect(generation).toBe(defaultGeneration18);
+  expect(generation).toBe(defaultGeneration20);
 });
 
 test("experimental assignments only extend Stoke and reject unhandled choice values", async () => {

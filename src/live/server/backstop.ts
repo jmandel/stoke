@@ -27,6 +27,7 @@ export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Pro
   let cursor = Date.now();
   let timer: ReturnType<typeof setInterval> | undefined;
   let busy = false;
+  let retired = !upstream;
 
   const mark = (key: string) => seen.set(key, Date.now());
   const read = async (path: string) => {
@@ -73,7 +74,7 @@ export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Pro
   }
 
   async function poll() {
-    if (busy) return;
+    if (busy || retired) return;
     busy = true;
     const started = Date.now();
     try {
@@ -116,9 +117,11 @@ export function backstop(upstream: string, emit: (f: Found, actor: Actor) => Pro
 
   return {
     /** The proxy emitted (or is emitting) this version. */
-    mark: (type: string, id: string, version: string) => mark(`${type}/${id}/${version}`),
-    start() { timer ??= setInterval(poll, POLL_MS); },
+    mark: (type: string, id: string, version: string) => { if (!retired) mark(`${type}/${id}/${version}`); },
+    start() { if (!retired) timer ??= setInterval(poll, POLL_MS); },
     stop() { if (timer) clearInterval(timer); timer = undefined; },
+    /** Permanently retire the polling backstop (used on native PG where LISTEN/NOTIFY replaces polling). */
+    retire() { retired = true; if (timer) clearInterval(timer); timer = undefined; },
     poll,
   };
 }

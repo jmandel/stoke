@@ -1,50 +1,34 @@
 // Subscription lifecycle (docs/realtime-design.md, "2. Subscriptions"; docs/security-model.md,
-// "Subscriptions"). Every Subscription is created, changed and deleted only
-// through the proxy, one at a time (POST Subscription, PUT/DELETE Subscription/<id>). The rules:
+// "Subscriptions"). Every Subscription is created, changed and deleted only through the proxy,
+// one at a time (POST Subscription, PUT/DELETE Subscription/<id>).
 //
-//  - Shape: the R4 backport profile. criteria = a topic canonical (src/live/topics.ts), filters in
-//    criteria's backport-filter-criteria extensions ("Task?space=SIA"; only the topic's canFilterBy
-//    names; `*` = any value), channel rest-hook (HTTPS endpoint) or our `sse` channel (channel.type
-//    rest-hook + backport-channel-type sse, endpoint = the proxy's $stream), content empty | id-only
-//    (default) | full-resource, heartbeatPeriod 5-3600 s.
-//  - Owner: the proxy stamps subscription-owner = the acting Practitioner, or "Anonymous". A body
-//    naming another owner is refused (403). Only the owner may change or delete it, stream it, or
-//    ask its $status/$events (an anonymous one: only from the same client address).
-//  - Token scope: a token's Subscriptions stay inside its scope (space:, issue:, form: limit topics
-//    and filters to that object; account: anything). They record the token and stop when it does.
-//  - Caps: at most MAX_PER_OWNER live Subscriptions per account, MAX_ANON per client address.
-//  - Anonymous visitors: sse only, topics that need no write access, end at most END_TAB from now.
-//  - rest-hook: HTTPS only (plain http only to loopback outside production; private addresses are
-//    refused in production). A handshake notification is POSTed on create (and on re-activation);
-//    if the endpoint does not answer 2xx the Subscription is not stored (422). Deliveries retry
-//    with backoff; after MAX_FAILURES failures in a row the Subscription is suspended (status error).
-//  - Browser tabs: sse with end ~15 min ahead; the proxy renews end while the tab's stream is
-//    connected, and the sweeper deletes Subscriptions whose end has passed.
-//  - Where they live: sse Subscriptions made without an agent token (browser tabs, anonymous or
-//    signed in) are held in this process's memory only: same id, resource, rules, caps, reads
-//    (GET Subscription/<id>, searches by _id and status) and deletes, but no HAPI write on open,
-//    navigate or close. They are gone after a restart; a tab's stream then gets 404 and the tab
-//    makes new ones. rest-hook Subscriptions, and every Subscription an agent token makes, are
-//    stored in HAPI and survive restarts. Tab Subscriptions an older version stored in HAPI are
-//    deleted from it at startup.
-//  - Subscriptions are listener state, not workspace data: they get no Provenance, and their own
-//    changes are not events.
-import { randomBytes, createHmac, createCipheriv, createDecipheriv, createHash } from "node:crypto";
+//  - SSRF hardening: private, loopback, link-local, metadata, CGNAT, and special IPv6 addresses
+//    are blocked unconditionally (opt-out ONLY via explicit STOKE_ALLOW_LOOPBACK_WEBHOOKS=1 or
+//    test `allowLoopback: true`, never NODE_ENV !== "production"). Outbound deliveries pin the
+//    validated resolved IP on the socket (eliminating DNS rebinding TOCTOU) and reject sensitive
+//    headers (Host, Content-Length, Transfer-Encoding, Metadata-Flavor, X-Forwarded-*, etc.).
+//  - Secret headers: stored in owner-scoped storage (`SubscriptionHeaderStore`, PG-backed via
+//    `pgSubscriptionHeaderStore`) rather than AES-encrypted inside public Subscription resources,
+//    so rotating SESSION_SECRET never breaks deliveries and secret values never leak on reads.
+//  - Indexed fanout: Subscriptions are indexed by (topic, filterName, filterValue) so `matching(e)`
+//    runs in O(matching) rather than scanning every active Subscription.
+import { randomBytes, createHmac } from "node:crypto";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
+import type { SQL } from "bun";
 import { parseScope } from "../../agent/model";
 import { BP, BROWSER_TAB_TAG, CS_CHANNEL_TYPE, EXT_SUB, TOPICS, attrsAccept, filtersAccept, formatFilters, parseFilters, topicCode, topicDef, topicUrl, triggers, type Filters } from "../topics";
 import { notificationBundle, statusParameters, type NotifiedEvent } from "../notification";
 import type { Bus, BusEvent } from "./bus";
 import type { factsBuilder } from "./facts";
-import { privateHostRefusal } from "./publicAddress";
+import { resolvePublicAddress, isLoopbackAddress } from "./publicAddress";
 
 // Three per browser tab (space, object, presence): twelve tabs per account, plus agents.
 export const MAX_PER_OWNER = 40;
-// Without an account there is nothing to count against but the client address, and a whole venue can
-// share one (NAT). Tab Subscriptions are in memory (~2 kB each) and a refused tab polls instead, which
-// costs more, so the per-address cap is only a fairness bound: no one address can take more than half
-// of MAX_ANON_TOTAL, which bounds memory (docs/realtime-design.md, Delivery limits). ANON_SUBSCRIPTIONS_PER_ADDRESS overrides.
 export const MAX_ANON = Number(process.env.ANON_SUBSCRIPTIONS_PER_ADDRESS || 1500);
 export const MAX_ANON_TOTAL = 3000;
+export const MAX_BINDINGS = 10_000;
 export const END_TAB = 15 * 60_000;
 // Allow a full heartbeat watchdog (75 s) and the longest retry (15 s).
 export const TAB_RECONNECT_MS = 90_000;
@@ -57,6 +41,151 @@ const RETRY_MS = [1_000, 5_000, 30_000, 120_000, 600_000];
 const RENEW_BEFORE = 10 * 60_000;
 const SWEEP_EVERY = 60_000;
 const RECENT_PER_SUB = 500;
+const STORED_PLACEHOLDER = "[stored]";
+
+const BLOCKED_HEADER_NAMES = new Set([
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "keep-alive",
+  "upgrade",
+  "te",
+  "trailer",
+  "proxy-authorization",
+  "proxy-connection",
+  "metadata-flavor",
+  "x-google-metadata-request",
+  "x-aws-ec2-metadata-token",
+  "x-aws-ec2-metadata-token-ttl-seconds",
+  "forwarded",
+  "x-real-ip",
+  "x-client-ip",
+  "true-client-ip",
+  "cf-connecting-ip",
+  "cookie",
+  "origin",
+  "referer",
+  "content-type",
+  "user-agent",
+]);
+
+export function isBlockedWebhookHeader(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  if (!lower) return true;
+  if (BLOCKED_HEADER_NAMES.has(lower)) return true;
+  if (lower.startsWith("x-forwarded-") || lower.startsWith("x-stoke-") || lower.startsWith("sec-")) return true;
+  return false;
+}
+
+export interface SubscriptionHeaderStore {
+  get(subId: string, owner: string): Promise<string[]>;
+  set(subId: string, owner: string, headers: string[]): Promise<void>;
+  delete(subId: string, owner: string): Promise<void>;
+}
+
+/** Owner-scoped PostgreSQL storage for rest-hook webhook headers (zero SESSION_SECRET encryption). */
+export function pgSubscriptionHeaderStore(db: SQL): SubscriptionHeaderStore {
+  let ensured: Promise<void> | undefined;
+  const ensure = () => (ensured ??= db`
+    create table if not exists public.subscription_headers (
+      sub_id text not null,
+      owner text not null,
+      headers jsonb not null default '[]'::jsonb,
+      updated_at timestamptz not null default now(),
+      primary key (sub_id, owner)
+    )
+  `.then(() => {}, (e) => { ensured = undefined; throw e; }));
+  return {
+    async get(subId: string, owner: string) {
+      await ensure();
+      const [row] = await db`select headers from public.subscription_headers where sub_id=${subId} and owner=${owner}`;
+      const list = typeof row?.headers === "string" ? JSON.parse(row.headers) : row?.headers;
+      return Array.isArray(list) ? list.filter((x: unknown): x is string => typeof x === "string") : [];
+    },
+    async set(subId: string, owner: string, headers: string[]) {
+      await ensure();
+      if (!headers.length) {
+        await db`delete from public.subscription_headers where sub_id=${subId} and owner=${owner}`;
+        return;
+      }
+      await db`
+        insert into public.subscription_headers (sub_id, owner, headers, updated_at)
+        values (${subId}, ${owner}, ${JSON.stringify(headers)}::jsonb, now())
+        on conflict (sub_id, owner) do update set headers = excluded.headers, updated_at = now()
+      `;
+    },
+    async delete(subId: string, owner: string) {
+      await ensure();
+      await db`delete from public.subscription_headers where sub_id=${subId} and owner=${owner}`;
+    },
+  };
+}
+
+function memoryHeaderStore(): SubscriptionHeaderStore {
+  const map = new Map<string, string[]>();
+  const k = (subId: string, owner: string) => `${owner}|${subId}`;
+  return {
+    async get(subId, owner) { return [...(map.get(k(subId, owner)) ?? [])]; },
+    async set(subId, owner, headers) {
+      if (!headers.length) map.delete(k(subId, owner));
+      else map.set(k(subId, owner), [...headers]);
+    },
+    async delete(subId, owner) { map.delete(k(subId, owner)); },
+  };
+}
+
+/** Pinned-IP HTTP/HTTPS POST so the socket connects ONLY to the already-validated IP. */
+function postPinned(
+  url: URL,
+  resolved: { address: string; family: 4 | 6 },
+  headers: Record<string, string>,
+  body: string,
+  timeoutMs: number,
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const isHttps = url.protocol === "https:";
+    const reqFn = isHttps ? httpsRequest : httpRequest;
+    const hostname = url.hostname.replace(/^\[|\]$/g, "");
+    const payload = Buffer.from(body, "utf8");
+    const reqHeaders: Record<string, string | number> = {
+      ...headers,
+      "content-length": payload.byteLength,
+    };
+    const lookupFn: any = (_h: string, opts: any, cb: any) => {
+      if (typeof opts === "function") {
+        opts(null, resolved.address, resolved.family);
+        return;
+      }
+      if (opts && opts.all) cb(null, [{ address: resolved.address, family: resolved.family }]);
+      else cb(null, resolved.address, resolved.family);
+    };
+    const req = reqFn(
+      {
+        protocol: url.protocol,
+        hostname,
+        port: url.port || (isHttps ? 443 : 80),
+        path: `${url.pathname}${url.search}`,
+        method: "POST",
+        headers: reqHeaders,
+        lookup: lookupFn,
+        ...(isHttps && !isIP(hostname) ? { servername: hostname } : {}),
+        timeout: timeoutMs,
+      } as any,
+      (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode ?? 0));
+      },
+    );
+    req.on("timeout", () => {
+      const err = new Error("TimeoutError");
+      err.name = "TimeoutError";
+      req.destroy(err);
+    });
+    req.on("error", reject);
+    req.end(payload);
+  });
+}
 
 export type Channel = "sse" | "rest-hook";
 export type Content = "empty" | "id-only" | "full-resource";
@@ -87,44 +216,115 @@ interface Deps {
   bus: Bus;
   /** Delays between rest-hook retries (tests shorten them). */
   retryMs?: number[];
+  /** Explicit opt-in for loopback webhooks (tests only; overrides STOKE_ALLOW_LOOPBACK_WEBHOOKS). */
+  allowLoopback?: boolean;
+  /** Optional custom DNS resolver (for tests). */
+  resolveHost?: (host: string) => Promise<{ address: string; family?: number }[]>;
+  /** Optional in-process FHIR fetcher (avoids loopback HTTP to UPSTREAM). */
+  fhirFetch?: (path: string, init?: RequestInit) => Promise<Response>;
+  /** Owner-scoped storage for webhook headers (defaults to in-memory map). */
+  headerStore?: SubscriptionHeaderStore;
 }
 
 const ext = (r: any, url: string) => (r?.extension || []).find((e: any) => e.url === url);
+
+// Filter priority for indexing: prefer the most selective filter on each Subscription.
+const INDEX_PRIORITY = ["doc", "focus", "subject", "space", "form", "assignee", "owner", "mentioned", "track", "event", "type", "status", "kind"];
+const normVal = (filter: string, v: string) => {
+  if (filter === "assignee" || filter === "owner" || filter === "mentioned") return v.replace(/^Practitioner\//, "");
+  if (filter === "track" || filter === "event" || filter === "space" || filter === "subject") return v.replace(/^Group\//, "");
+  return v;
+};
+
+interface TopicBucket {
+  unfiltered: Set<Sub>;
+  /** filterName -> normalized value -> Set<Sub> */
+  byFilter: Map<string, Map<string, Set<Sub>>>;
+}
+
+/** Candidate change topics per FHIR resource type (avoids checking unrelated topics). */
+const CHANGE_TOPICS_BY_TYPE: Record<string, string[]> = {};
+for (const t of TOPICS) {
+  if (t.source !== "write") continue;
+  for (const tr of t.triggers) {
+    (CHANGE_TOPICS_BY_TYPE[tr.resource] ??= []).push(t.code);
+  }
+}
 
 export function subscriptions(d: Deps) {
   const base = `${d.publicUrl}/fhir`;
   const streamUrl = `${base}/$stream`;
   const subs = new Map<string, Sub>();
-  // channel.header values are secrets an endpoint checks, and Subscriptions are readable by
-  // anyone, so they are stored encrypted ("Name: enc1:<iv>.<tag>.<data>", AES-256-GCM).
-  const headerKey = createHash("sha256").update(`subscription-header:${d.pepper}`).digest();
-  const sealHeader = (h: string) => {
-    const i = h.indexOf(":"), name = h.slice(0, i).trim(), value = h.slice(i + 1).trim();
-    if (value.startsWith("enc1:")) return `${name}: ${value}`;
-    const iv = randomBytes(12), c = createCipheriv("aes-256-gcm", headerKey, iv);
-    const data = Buffer.concat([c.update(value, "utf8"), c.final()]);
-    return `${name}: enc1:${iv.toString("base64url")}.${c.getAuthTag().toString("base64url")}.${data.toString("base64url")}`;
-  };
-  const openHeader = (h: string) => {
-    const m = /^([^:]+):\s*enc1:([^.]+)\.([^.]+)\.(.*)$/.exec(h);
-    if (!m) return h;
-    try {
-      const dc = createDecipheriv("aes-256-gcm", headerKey, Buffer.from(m[2], "base64url"));
-      dc.setAuthTag(Buffer.from(m[3], "base64url"));
-      return `${m[1]}: ${Buffer.concat([dc.update(Buffer.from(m[4], "base64url")), dc.final()]).toString("utf8")}`;
-    } catch { return `${m[1]}: `; }
-  };
+  const headerStore = d.headerStore ?? memoryHeaderStore();
   const clientHash = (ip?: string) => createHmac("sha256", d.pepper).update(`client:${ip ?? "?"}`).digest("base64url").slice(0, 22);
+  const loopbackAllowed = () => d.allowLoopback === true || process.env.STOKE_ALLOW_LOOPBACK_WEBHOOKS === "1";
+
+  // ---------- (topic, filterValue) index ----------
+  const topicIndex = new Map<string, TopicBucket>();
+  const indexedMeta = new WeakMap<Sub, { topic: string; filter?: string; keys?: string[] }>();
+
+  function getBucket(topic: string): TopicBucket {
+    let b = topicIndex.get(topic);
+    if (!b) topicIndex.set(topic, (b = { unfiltered: new Set(), byFilter: new Map() }));
+    return b;
+  }
+  function unindexSub(s: Sub) {
+    const meta = indexedMeta.get(s);
+    if (!meta) return;
+    indexedMeta.delete(s);
+    const b = topicIndex.get(meta.topic);
+    if (!b) return;
+    if (!meta.filter) {
+      b.unfiltered.delete(s);
+    } else {
+      const fm = b.byFilter.get(meta.filter);
+      if (fm && meta.keys) {
+        for (const k of meta.keys) {
+          const set = fm.get(k);
+          if (set) {
+            set.delete(s);
+            if (!set.size) fm.delete(k);
+          }
+        }
+        if (!fm.size) b.byFilter.delete(meta.filter);
+      }
+    }
+    if (!b.unfiltered.size && !b.byFilter.size) topicIndex.delete(meta.topic);
+  }
+  function indexSub(s: Sub) {
+    unindexSub(s);
+    const b = getBucket(s.topic);
+    const chosen = INDEX_PRIORITY.find((name) => s.filters[name]?.length) ?? Object.keys(s.filters).find((name) => s.filters[name]?.length);
+    if (!chosen) {
+      b.unfiltered.add(s);
+      indexedMeta.set(s, { topic: s.topic });
+      return;
+    }
+    let fm = b.byFilter.get(chosen);
+    if (!fm) b.byFilter.set(chosen, (fm = new Map()));
+    const keys = [...new Set(s.filters[chosen].map((v) => normVal(chosen, v)))];
+    for (const k of keys) {
+      let set = fm.get(k);
+      if (!set) fm.set(k, (set = new Set()));
+      set.add(s);
+    }
+    indexedMeta.set(s, { topic: s.topic, filter: chosen, keys });
+  }
 
   async function hapi(method: string, path: string, body?: any) {
-    const r = await fetch(`${d.upstream}/${path}`, { method, headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", "cache-control": "no-cache" }, body: body ? JSON.stringify(body) : undefined });
+    const init: RequestInit = {
+      method,
+      headers: { "content-type": "application/fhir+json", accept: "application/fhir+json", "cache-control": "no-cache" },
+      body: body ? JSON.stringify(body) : undefined,
+    };
+    const r = d.fhirFetch ? await d.fhirFetch(path, init) : await fetch(`${d.upstream}/${path}`, init);
     const text = await r.text();
     let json: any; try { json = text ? JSON.parse(text) : undefined; } catch { json = text; }
     return { ok: r.ok, status: r.status, json, etag: r.headers.get("etag") };
   }
 
   // ---------- reading a stored Subscription ----------
-  function parse(raw: any): Sub | undefined {
+  function parse(raw: any, resolvedHeaders?: string[]): Sub | undefined {
     const topic = topicCode(raw?.criteria);
     if (!topic || !ext(raw, EXT_SUB.owner)) return;
     const fs = parseFilters((raw._criteria?.extension || []).filter((e: any) => e.url === BP.filterCriteria).map((e: any) => e.valueString));
@@ -134,12 +334,15 @@ export function subscriptions(d: Deps) {
     return {
       id: raw.id, version: raw.meta?.versionId, raw, topic, filters: stripWild(fs),
       channel: ctype?.system === CS_CHANNEL_TYPE && ctype.code === "sse" ? "sse" : "rest-hook",
-      endpoint: raw.channel?.endpoint, headers: (raw.channel?.header || []).map(openHeader),
+      endpoint: raw.channel?.endpoint,
+      headers: resolvedHeaders ?? [],
       content: raw.channel?._payload?.extension?.find((e: any) => e.url === BP.payloadContent)?.valueCode ?? "id-only",
       heartbeat: ext(raw.channel, BP.heartbeatPeriod)?.valueUnsignedInt, timeout: ext(raw.channel, BP.timeout)?.valueUnsignedInt ?? 10,
       maxCount: ext(raw.channel, BP.maxCount)?.valuePositiveInt ?? 20,
       end: raw.end ? Date.parse(raw.end) : undefined, status: raw.status,
-      owner, client: ext(raw, EXT_SUB.client)?.valueString, token: ext(raw, EXT_SUB.token)?.valueReference?.reference?.replace("Basic/", ""),
+      owner,
+      client: ext(raw, EXT_SUB.client)?.valueString,
+      token: ext(raw, EXT_SUB.token)?.valueString ?? ext(raw, EXT_SUB.token)?.valueReference?.reference?.replace("Basic/", ""),
       count: 0, recent: [], streams: 0, failures: 0, queue: [], sending: false,
     };
   }
@@ -147,24 +350,20 @@ export function subscriptions(d: Deps) {
   /** Store a freshly parsed Subscription, carrying over what this process knows about the previous version. */
   const keep = (s: Sub, prev?: Sub) => {
     if (prev) {
+      unindexSub(prev);
       s.count = prev.count; s.recent = prev.recent; s.streams = prev.streams;
-      // A status change (e.g. re-activated after a suspension) starts delivery afresh.
       if (prev.status === s.status) { s.failures = prev.failures; s.retryAt = prev.retryAt; s.queue = prev.queue; }
     }
-    // A tab may vanish between its POST and its first stream. A successful
-    // PUT also gives a waiting client a fresh window to attach.
     if (s.memory && !s.streams && isTab(s.raw)) s.tabIdleSince = Date.now();
     subs.set(s.id, s);
+    indexSub(s);
     return s;
   };
 
   /** Kept in memory: an sse Subscription not made with an agent token (a browser tab). */
   const inMemory = (channel: Channel, p: LivePrincipal) => channel === "sse" && p.method !== "token";
 
-  /**
-   * Load every Subscription this proxy manages (owner extension) at boot. Tab Subscriptions that
-   * an older version stored in HAPI are deleted there (their tabs make new ones on reconnect).
-   */
+  /** Load every Subscription this proxy manages (owner extension) at boot. */
   async function load() {
     let url: string | undefined = `Subscription?_count=500`;
     let n = 0;
@@ -176,6 +375,9 @@ export function subscriptions(d: Deps) {
         const s = parse(e.resource);
         if (!s) continue;
         if (s.channel === "sse" && !s.token) { stale.push(s.id); continue; }
+        if (s.channel === "rest-hook" && s.owner) {
+          s.headers = await headerStore.get(s.id, s.owner);
+        }
         keep(s); n++;
       }
       url = r.json.link?.find((l: any) => l.relation === "next")?.url?.replace(/^.*?\/fhir\/?/, "");
@@ -201,12 +403,16 @@ export function subscriptions(d: Deps) {
     let url: URL;
     try { url = new URL(u ?? ""); } catch { return "a rest-hook Subscription needs channel.endpoint, an https:// URL"; }
     const host = url.hostname.replace(/^\[|\]$/g, "");
-    const loopback = host === "localhost" || host === "::1" || /^127\./.test(host);
-    if (url.protocol === "http:" && !(loopback && !d.production)) return `channel.endpoint must be https:// (got ${url.protocol}//)`;
-    if (url.protocol !== "https:" && url.protocol !== "http:") return "channel.endpoint must be https://";
-    if (d.production && (loopback || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.)/.test(host) || /^(fc|fd|fe80)/i.test(host) || host.endsWith(".local") || host.endsWith(".internal")))
-      return "channel.endpoint must be a public address";
+    const allowLoop = loopbackAllowed();
+    const isLoopHost = host === "localhost" || isLoopbackAddress(host);
+    if (url.protocol === "http:") {
+      if (!(allowLoop && isLoopHost)) return `channel.endpoint must be https:// (got ${url.protocol}//)`;
+    } else if (url.protocol !== "https:") {
+      return "channel.endpoint must be https://";
+    }
     if (url.username || url.password) return "channel.endpoint must not carry credentials; use channel.header";
+    if (host.endsWith(".local") || host.endsWith(".internal")) return "channel.endpoint must be a public address";
+    if (!allowLoop && isLoopHost) return "channel.endpoint must be a public address";
   }
 
   /** Where a reference lives (its space key), for scope checks. */
@@ -243,13 +449,13 @@ export function subscriptions(d: Deps) {
       };
       allowed = Boolean(key) && (await checks[topic]?.()) === true;
     } else if (s.kind === "draft") {
-      allowed = topic === "object-activity" && await only("focus", v=>v==="Composition/"+s.id)();
+      allowed = topic === "object-activity" && await only("focus", (v) => v === "Composition/" + s.id)();
     } else if (s.kind === "issue" || s.kind === "issues") {
       const ids = s.kind === "issues" ? s.ids : [s.id];
-      const isTask = (v: string) => ids.some(id => v === `Task/${id}`);
+      const isTask = (v: string) => ids.some((id) => v === `Task/${id}`);
       const checks: Record<string, () => Promise<boolean>> = {
         "object-activity": only("focus", isTask), "comment-posted": only("focus", isTask),
-        presence: only("subject", isTask), "doc-update": only("doc", (v) => ids.some(id => v.startsWith(`Task/${id}#`))),
+        presence: only("subject", isTask), "doc-update": only("doc", (v) => ids.some((id) => v.startsWith(`Task/${id}#`))),
       };
       allowed = (await checks[topic]?.()) === true;
     } else if (s.kind === "form") {
@@ -268,15 +474,20 @@ export function subscriptions(d: Deps) {
     return `The agent token's scope ${scope} allows Subscriptions only about ${what}; ${topic} with ${formatFilters(fs).join(" & ") || "no filters"} is outside it`;
   }
 
+  /** Redact secret values from headers stored on the public Subscription resource. */
+  const redactHeader = (h: string) => {
+    const i = h.indexOf(":");
+    return `${h.slice(0, i).trim()}: ${STORED_PLACEHOLDER}`;
+  };
+
   /**
-   * Check and stamp a Subscription write (throws Denied). Returns the resource to store, already
-   * activated (status active, or the requested status off), or nothing for a delete.
+   * Check and stamp a Subscription write (throws Denied). Returns the public resource to store
+   * and the plaintext secret headers to persist in owner-scoped `headerStore`.
    */
-  async function prepare(method: "POST" | "PUT", body: any, cur: Sub | undefined, p: LivePrincipal): Promise<any> {
+  async function prepareWithHeaders(method: "POST" | "PUT", body: any, cur: Sub | undefined, p: LivePrincipal): Promise<{ resource: any; headers: string[] }> {
     const deny = d.deny;
     if (body?.resourceType !== "Subscription") throw deny(400, `${method} Subscription needs a Subscription resource in the body`, "invalid");
     if (cur && !owns(cur, p)) throw deny(403, `Only the owner of Subscription/${cur.id} (${cur.owner ? `Practitioner/${cur.owner}` : "an anonymous visitor"}) can change it`);
-    // Owner: stamped by the proxy; a body naming someone else is a forgery.
     const claimed = ext(body, EXT_SUB.owner)?.valueReference;
     const me = p.practitioner ? `Practitioner/${p.practitioner}` : undefined;
     if (claimed && (claimed.reference ?? undefined) !== me && !(!me && !claimed.reference)) throw deny(403, `subscription-owner is stamped by the server; it would be ${me ?? "Anonymous"}, not ${claimed.reference ?? claimed.display}`);
@@ -303,17 +514,41 @@ export function subscriptions(d: Deps) {
     // Channel.
     const ctype = body.channel?._type?.extension?.find((e: any) => e.url === BP.channelType)?.valueCoding;
     const channel: Channel = ctype ? (ctype.system === CS_CHANNEL_TYPE && ctype.code === "sse" ? "sse" : (() => { throw deny(422, `The only custom channel is ${CS_CHANNEL_TYPE}|sse`, "invalid"); })()) : body.channel?.type === "rest-hook" ? "rest-hook" : (() => { throw deny(422, `channel.type must be rest-hook (or the custom sse channel: channel._type backport-channel-type ${CS_CHANNEL_TYPE}|sse)`, "invalid"); })();
+    let resolvedHeaders: string[] = [];
     if (channel === "rest-hook") {
-      const bad = checkEndpoint(body.channel?.endpoint) ?? (d.production ? await privateHostRefusal(new URL(body.channel.endpoint).hostname) : undefined);
+      const bad = checkEndpoint(body.channel?.endpoint);
       if (bad) throw deny(422, bad.startsWith("channel.endpoint") ? bad : `channel.endpoint must be a public address: ${bad}`, "invalid");
+      const endpointUrl = new URL(body.channel.endpoint);
+      const resolved = await resolvePublicAddress(endpointUrl.hostname, { allowLoopback: loopbackAllowed(), resolve: d.resolveHost });
+      if (resolved.refused) throw deny(422, `channel.endpoint must be a public address: ${resolved.refused}`, "invalid");
+
       const hs = body.channel?.header || [];
-      if (hs.length > 5 || hs.some((h: any) => typeof h !== "string" || h.length > 1000 || !/^[A-Za-z0-9-]+:\s?.+$/.test(h) || /[\r\n]/.test(h))) throw deny(422, "channel.header: at most 5 \"Name: value\" strings", "invalid");
-      // A sealed value (as stored, and as anyone can read it) is kept only on the Subscription it
-      // was sealed for, going to the same endpoint: copied anywhere else, the server would unseal it
-      // and send the secret to whoever chose that endpoint.
-      const sealed = hs.filter((h: string) => /^[^:]+:\s*enc1:/.test(h));
-      const keeps = cur && cur.endpoint === body.channel?.endpoint ? (cur.raw?.channel?.header || []) as string[] : [];
-      if (sealed.some((h: string) => !keeps.includes(h))) throw deny(422, "channel.header: an encrypted value (enc1:…) can only be kept on its own Subscription with the same endpoint; send the header's value in plain text", "invalid");
+      if (!Array.isArray(hs) || hs.length > 5 || hs.some((h: any) => typeof h !== "string" || h.length > 1000 || !/^[A-Za-z0-9-]+:\s?.+$/.test(h) || /[\r\n]/.test(h))) {
+        throw deny(422, 'channel.header: at most 5 "Name: value" strings', "invalid");
+      }
+      const sameEndpoint = Boolean(cur && cur.endpoint === body.channel?.endpoint);
+      const existingByName = new Map<string, string>();
+      if (sameEndpoint && cur) {
+        for (const eh of cur.headers) {
+          const i = eh.indexOf(":");
+          if (i > 0) existingByName.set(eh.slice(0, i).trim().toLowerCase(), eh);
+        }
+      }
+      for (const h of hs) {
+        const i = h.indexOf(":");
+        const name = h.slice(0, i).trim();
+        const value = h.slice(i + 1).trim();
+        if (isBlockedWebhookHeader(name)) {
+          throw deny(422, `channel.header: "${name}" is not allowed on webhook deliveries`, "invalid");
+        }
+        if (value === STORED_PLACEHOLDER) {
+          const prev = existingByName.get(name.toLowerCase());
+          if (!prev) throw deny(422, `channel.header: "${name}" placeholder can only be kept on the same Subscription and endpoint`, "invalid");
+          resolvedHeaders.push(prev);
+        } else {
+          resolvedHeaders.push(`${name}: ${value}`);
+        }
+      }
     }
     const content: Content = body.channel?._payload?.extension?.find((e: any) => e.url === BP.payloadContent)?.valueCode ?? "id-only";
     if (!["empty", "id-only", "full-resource"].includes(content)) throw deny(422, "backport-payload-content must be empty, id-only or full-resource", "invalid");
@@ -337,7 +572,6 @@ export function subscriptions(d: Deps) {
       if (why) throw deny(403, why);
     }
     if (!cur) {
-      // Reclaim abandoned tabs before applying the caps, even between sweeps.
       const client = p.practitioner ? undefined : clientHash(p.ip);
       let mine = 0, anonymous = 0;
       for (const s of subs.values()) {
@@ -351,11 +585,9 @@ export function subscriptions(d: Deps) {
       if (!p.practitioner && anonymous >= MAX_ANON_TOTAL) throw deny(429, `At most ${MAX_ANON_TOTAL} live Subscriptions without an account on this server; choose an account to get live updates`, "throttled");
     }
 
-    // The stored resource: the client's fields, normalized, with the server's stamps.
     const wanted = body.status === "off" ? "off" : "active";
     const filterExt = Object.keys(real).length
       ? Object.entries(real).map(([k, v]) => ({ url: BP.filterCriteria, valueString: `${resourceFor(def, k)}?${k}=${v.join(",")}` }))
-      // HAPI's validator wants at least one "Type?…" filter; `*` means any value.
       : [{ url: BP.filterCriteria, valueString: `${resourceFor(def, def.filters[0].name)}?${def.filters[0].name}=*` }];
     const out: any = {
       resourceType: "Subscription", ...(cur ? { id: cur.id } : {}),
@@ -365,7 +597,11 @@ export function subscriptions(d: Deps) {
       },
       extension: [
         { url: EXT_SUB.owner, valueReference: me ? { reference: me } : { display: "Anonymous" } },
-        ...(p.method === "token" && p.tokenId ? [{ url: EXT_SUB.token, valueReference: { reference: `Basic/${p.tokenId}` } }] : cur?.token ? [ext(cur.raw, EXT_SUB.token)] : []),
+        ...(p.method === "token" && p.tokenId
+          ? [d.headerStore ? { url: EXT_SUB.token, valueString: p.tokenId } : { url: EXT_SUB.token, valueReference: { reference: `Basic/${p.tokenId}` } }]
+          : cur?.token
+            ? [ext(cur.raw, EXT_SUB.token)]
+            : []),
         ...(!me ? [{ url: EXT_SUB.client, valueString: clientHash(p.ip) }] : []),
       ],
       status: wanted,
@@ -384,16 +620,19 @@ export function subscriptions(d: Deps) {
         endpoint: channel === "sse" ? streamUrl : body.channel.endpoint,
         payload: "application/fhir+json",
         _payload: { extension: [{ url: BP.payloadContent, valueCode: content }] },
-        ...(channel === "rest-hook" && body.channel?.header?.length ? { header: body.channel.header.map(sealHeader) } : {}),
+        // Public resource carries only redacted header names; secrets live in owner-scoped headerStore.
+        ...(channel === "rest-hook" && resolvedHeaders.length ? { header: resolvedHeaders.map(redactHeader) } : {}),
       },
     };
-    // rest-hook: a handshake before it is stored as active (on create, or when re-activated).
     if (channel === "rest-hook" && wanted === "active" && (!cur || cur.status !== "active" || cur.endpoint !== out.channel.endpoint)) {
-      const probe = parse({ ...out, id: cur?.id ?? "pending" })!;
+      const probe = parse({ ...out, id: cur?.id ?? "pending" }, resolvedHeaders)!;
       const why = await post(probe, notificationBundle({ base, subscription: cur?.id ?? "pending", topic: out.criteria, status: "requested", type: "handshake" }));
       if (why) throw deny(422, `The rest-hook handshake to ${out.channel.endpoint} failed (${why}); nothing was stored`, "invalid");
     }
-    return out;
+    return { resource: out, headers: resolvedHeaders };
+  }
+  async function prepare(method: "POST" | "PUT", body: any, cur: Sub | undefined, p: LivePrincipal): Promise<any> {
+    return (await prepareWithHeaders(method, body, cur, p)).resource;
   }
   const resourceFor = (def: (typeof TOPICS)[number], filter: string) =>
     def.filters.find((x) => x.name === filter)?.resource ?? def.triggers[0]?.resource ?? "Basic";
@@ -417,14 +656,13 @@ export function subscriptions(d: Deps) {
         const r = await hapi("DELETE", `Subscription/${cur!.id}`);
         if (!r.ok) return { status: r.status, body: r.json };
       }
+      if (cur!.owner) await headerStore.delete(cur!.id, cur!.owner).catch(() => {});
       forget(cur!.id);
       return { status: 200, body: outcome("informational", `Subscription/${cur!.id} deleted`, "information") };
     }
     if (method === "PUT" && body?.id !== id) throw d.deny(400, `Resource id ${body?.id ?? "(missing)"} does not match Subscription/${id}`, "invalid");
-    const out = await prepare(method as "POST" | "PUT", body, cur, p);
+    const { resource: out, headers: secretHeaders } = await prepareWithHeaders(method as "POST" | "PUT", body, cur, p);
     const channel: Channel = out.channel?._type ? "sse" : "rest-hook";
-    // A Subscription keeps the store it was made in; one changed from sse to rest-hook (or made by a
-    // token) is stored in HAPI, under the same id.
     const memory = cur ? cur.memory && channel === "sse" : inMemory(channel, p);
     let json: any;
     if (memory) {
@@ -434,7 +672,10 @@ export function subscriptions(d: Deps) {
       if (!r.ok) return { status: r.status, body: r.json };
       json = r.json;
     }
-    const s = parse(json);
+    if (channel === "rest-hook" && p.practitioner) {
+      await headerStore.set(json.id, p.practitioner, secretHeaders);
+    }
+    const s = parse(json, secretHeaders);
     if (s) { s.memory = memory; keep(s, cur); }
     if (s && cur) for (const fn of updaters) fn(s.id);
     return { status: cur ? 200 : 201, body: json, etag: `W/"${json.meta?.versionId}"`, location: `${base}/Subscription/${json.id}/_history/${json.meta?.versionId}` };
@@ -442,39 +683,84 @@ export function subscriptions(d: Deps) {
   async function fetchSub(id: string) {
     const r = await hapi("GET", `Subscription/${id}`);
     const s = r.ok ? parse(r.json) : undefined;
+    if (s && s.channel === "rest-hook" && s.owner) {
+      s.headers = await headerStore.get(s.id, s.owner);
+    }
     return s ? keep(s) : undefined;
   }
   function forget(id: string) {
     const s = subs.get(id);
+    if (s) unindexSub(s);
     subs.delete(id);
     if (s) for (const fn of closers) fn(id);
   }
   const closers = new Set<(id: string) => void>();
-  /** Told when a client changes a Subscription (PUT), e.g. new filters: presence replays for it. */
   const updaters = new Set<(id: string) => void>();
 
   /** Server-side status change (renewal, suspension, sweep). */
   async function setStored(s: Sub, patch: Record<string, any>) {
     if (s.memory) {
       if (subs.get(s.id) !== s) return;
-      const n = parse(memoryResource({ ...s.raw, ...patch }, s.id, Number(s.version ?? 0) + 1));
+      const n = parse(memoryResource({ ...s.raw, ...patch }, s.id, Number(s.version ?? 0) + 1), s.headers);
       if (n) { n.memory = true; keep(n, s); }
       return;
     }
     const cur = await hapi("GET", `Subscription/${s.id}`);
     if (!cur.ok) { if (cur.status === 404 || cur.status === 410) forget(s.id); return; }
     const r = await hapi("PUT", `Subscription/${s.id}`, { ...cur.json, ...patch });
-    if (r.ok) { const n = parse(r.json); if (n) keep(n, s); }
+    if (r.ok) { const n = parse(r.json, s.headers); if (n) keep(n, s); }
   }
 
-  // ---------- matching ----------
-  /** The Subscriptions an event goes to. */
+  // ---------- indexed O(matching) dispatch ----------
+  function filterValuesForEvent(e: BusEvent, filter: string): string[] {
+    if (e.kind === "change") {
+      const x = e.facts;
+      switch (filter) {
+        case "kind": return [x.kind];
+        case "space": return [x.space, x.prevSpace].filter(Boolean).map((v) => normVal("space", v!));
+        case "focus": return [`${x.type}/${x.id}`, ...x.about];
+        case "type": return x.issueType ? [x.issueType] : [];
+        case "assignee": return x.assignee ? [normVal("assignee", x.assignee)] : [];
+        case "owner": return x.owner ? [normVal("owner", x.owner)] : [];
+        case "status": return x.column ? [x.column] : [];
+        case "mentioned": return (x.mentioned || []).map((v) => normVal("mentioned", v));
+        case "form": return [x.form, x.formVersion].filter(Boolean) as string[];
+        case "track": return [x.track, x.trackKey].filter(Boolean).map((v) => normVal("track", v!));
+        case "event": return [x.event, x.eventKey].filter(Boolean).map((v) => normVal("event", v!));
+        default: return [];
+      }
+    }
+    const raw = e.attrs[filter];
+    if (raw == null) return [];
+    return (Array.isArray(raw) ? raw : [raw]).filter(Boolean).map((v) => normVal(filter, v));
+  }
+
+  /** The Subscriptions an event goes to, resolved via (topic, filterValue) index. */
   function matching(e: BusEvent): Sub[] {
+    const now = Date.now();
+    const candidateTopics = e.kind === "change" ? (CHANGE_TOPICS_BY_TYPE[e.facts.type] ?? []) : [e.topic];
+    if (!candidateTopics.length) return [];
+    const seen = new Set<Sub>();
     const out: Sub[] = [];
-    for (const s of subs.values()) {
-      if (s.status !== "active" && s.status !== "error") continue;
-      if (s.end && s.end < Date.now()) continue;
+    const consider = (s: Sub) => {
+      if (seen.has(s)) return;
+      seen.add(s);
+      if (s.status !== "active" && s.status !== "error") return;
+      if (s.end && s.end < now) return;
       if (accepts(s, e)) out.push(s);
+    };
+    for (const topic of candidateTopics) {
+      const b = topicIndex.get(topic);
+      if (!b) continue;
+      if (e.kind === "change" && !triggers(topic, e.facts)) continue;
+      for (const s of b.unfiltered) consider(s);
+      for (const [filter, valueMap] of b.byFilter) {
+        const vals = filterValuesForEvent(e, filter);
+        for (const v of vals) {
+          const set = valueMap.get(v);
+          if (set) for (const s of set) consider(s);
+        }
+      }
     }
     return out;
   }
@@ -500,8 +786,6 @@ export function subscriptions(d: Deps) {
     });
   }
 
-  // On every bus event: count it per Subscription, and queue it for rest-hooks. SSE connections
-  // listen on the bus themselves (stream.ts) and use `matching`.
   d.bus.listen((e) => {
     for (const s of matching(e)) {
       s.count++;
@@ -511,19 +795,28 @@ export function subscriptions(d: Deps) {
     }
   });
 
-  // ---------- rest-hook delivery ----------
+  // ---------- rest-hook delivery (IP-pinned, SSRF-hardened) ----------
   /** POST a bundle; undefined when the endpoint answered 2xx, else why not. */
   async function post(s: Sub, bundle: any): Promise<string | undefined> {
+    const endpointBad = checkEndpoint(s.endpoint);
+    if (endpointBad) return endpointBad;
+    const url = new URL(s.endpoint!);
     const headers: Record<string, string> = { "content-type": "application/fhir+json", "user-agent": "Stoke-subscriptions" };
-    for (const h of s.headers) { const i = h.indexOf(":"); headers[h.slice(0, i).trim()] = h.slice(i + 1).trim(); }
+    for (const h of s.headers) {
+      const i = h.indexOf(":");
+      if (i <= 0) continue;
+      const name = h.slice(0, i).trim();
+      if (isBlockedWebhookHeader(name)) continue;
+      headers[name] = h.slice(i + 1).trim();
+    }
     try {
-      // Again at each delivery: the name may resolve somewhere else by now.
-      const inside = d.production ? await privateHostRefusal(new URL(s.endpoint!).hostname) : undefined;
-      if (inside) return inside;
-      const r = await fetch(s.endpoint!, { method: "POST", headers, body: JSON.stringify(bundle), redirect: "manual", signal: AbortSignal.timeout(s.timeout * 1000) });
-      await r.arrayBuffer().catch(() => {});
-      return r.status >= 200 && r.status < 300 ? undefined : `HTTP ${r.status}`;
-    } catch (e: any) { return e?.name === "TimeoutError" ? `no answer in ${s.timeout} s` : String(e?.message ?? e); }
+      const resolved = await resolvePublicAddress(url.hostname, { allowLoopback: loopbackAllowed(), resolve: d.resolveHost });
+      if (resolved.refused !== undefined || !resolved.address) return resolved.refused ?? "host is not a public address";
+      const status = await postPinned(url, { address: resolved.address, family: resolved.family! }, headers, JSON.stringify(bundle), s.timeout * 1000);
+      return status >= 200 && status < 300 ? undefined : `HTTP ${status}`;
+    } catch (e: any) {
+      return e?.name === "TimeoutError" ? `no answer in ${s.timeout} s` : String(e?.message ?? e);
+    }
   }
   async function pump(s: Sub) {
     if (s.sending || !s.queue.length) return;
@@ -558,7 +851,6 @@ export function subscriptions(d: Deps) {
   }
 
   // ---------- renewal and the sweeper ----------
-  /** A stream attached to these Subscriptions: renew their end while connected. */
   function attached(s: Sub, on: boolean) {
     s.streams += on ? 1 : -1;
     if (s.memory && isTab(s.raw)) s.tabIdleSince = s.streams ? undefined : Date.now();
@@ -572,14 +864,16 @@ export function subscriptions(d: Deps) {
     const now = Date.now();
     for (const [k, binding] of bindings) if (binding.until <= now) bindings.delete(k);
     for (const s of [...subs.values()]) {
-      // A previous HAPI delete may have yielded while this entry changed.
       if (subs.get(s.id) !== s) continue;
       if (abandoned(s, now)) { forget(s.id); continue; }
       if (s.streams > 0) { renew(s); continue; }
       if (s.end && s.end < now) {
         if (s.memory) { forget(s.id); continue; }
         const r = await hapi("DELETE", `Subscription/${s.id}`).catch(() => undefined);
-        if (r?.ok || r?.status === 404 || r?.status === 410) forget(s.id);
+        if (r?.ok || r?.status === 404 || r?.status === 410) {
+          if (s.owner) await headerStore.delete(s.id, s.owner).catch(() => {});
+          forget(s.id);
+        }
       }
     }
   }
@@ -599,18 +893,23 @@ export function subscriptions(d: Deps) {
     return bundleFor(view as Sub, mine, "query-event", complete ? undefined : [`events before ${d.bus.oldestComplete + 1} are no longer available (the server keeps about 10 minutes); refetch instead`]);
   }
 
-  // ---------- binding tokens (for EventSource, which can't send headers) ----------
+  // ---------- binding tokens (bounded, single use) ----------
   const bindings = new Map<string, { subs: string[]; p: LivePrincipal; until: number }>();
   function bindingToken(ids: string[], p: LivePrincipal) {
+    const now = Date.now();
+    for (const [k, v] of bindings) if (v.until <= now) bindings.delete(k);
+    while (bindings.size >= MAX_BINDINGS) {
+      const oldest = bindings.keys().next().value;
+      if (oldest === undefined) break;
+      bindings.delete(oldest);
+    }
     const t = `jfb_${randomBytes(24).toString("base64url")}`;
-    // A freshly issued one-minute token must have time to bind.
     for (const id of ids) {
       const s = subs.get(id);
-      if (s?.tabIdleSince != null) s.tabIdleSince = Date.now();
+      if (s?.tabIdleSince != null) s.tabIdleSince = now;
     }
-    bindings.set(t, { subs: ids, p, until: Date.now() + 60_000 });
-    for (const [k, v] of bindings) if (v.until < Date.now()) bindings.delete(k);
-    return { token: t, expires: new Date(Date.now() + 60_000).toISOString() };
+    bindings.set(t, { subs: ids, p, until: now + 60_000 });
+    return { token: t, expires: new Date(now + 60_000).toISOString() };
   }
   /** Single use: the token is gone once redeemed. */
   function redeem(t: string) {
@@ -623,6 +922,7 @@ export function subscriptions(d: Deps) {
     load, write, prepare, parse, owns, matching, accepts, bundleFor, attached, sweep, start, stop, statusOf, events, bindingToken, redeem,
     get: (id: string) => subs.get(id), fetch: fetchSub, all: () => [...subs.values()], onClose: (fn: (id: string) => void) => { closers.add(fn); return () => { closers.delete(fn); }; },
     onUpdate: (fn: (id: string) => void) => { updaters.add(fn); return () => { updaters.delete(fn); }; }, clientHash,
+    bindingCount: () => bindings.size,
   };
 }
 export type Subscriptions = ReturnType<typeof subscriptions>;

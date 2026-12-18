@@ -7,7 +7,6 @@ create table public.appointment_listing (
   version integer not null,
   scope text not null,
   stamp timestamptz,
-  sealed boolean not null,
   body text not null,
   primary key(slot,key),
   foreign key(slot,key) references public.index_head(slot,key) on delete cascade,
@@ -22,19 +21,19 @@ grant select on public.appointment_listing to engine_reader;
 
 -- Keep the original revision bytes. Use the same normalized instant as
 -- Appointment?date, including for a replacement extraction generation.
--- Undated templates remain addressable. No envelope is decrypted here.
-create view public.appointment_rows as
+-- Undated templates remain addressable. Native PG RLS enforces scope visibility.
+create or replace view public.appointment_rows as
   select h.slot,h.key,h.version,v.scope,
     (select min(t.date_low) from public.indexed_term t
      where t.slot=h.slot and t.key=h.key and t.code='date') as stamp,
-    v.body::jsonb @> '{"extension":[{"url":"https://stoke.exe.xyz/fhir/StructureDefinition/calendar-private"}]}' as sealed,
     v.body
   from public.index_head h join public.revision v using(key,version)
-  where h.key >= 'Appointment/' and h.key < 'Appointment0' and v.body is not null;
+  where h.key >= 'Appointment/' and h.key < 'Appointment0' and v.body is not null
+    and v.body::jsonb @> '{"extension":[{"url":"https://stoke.exe.xyz/fhir/StructureDefinition/calendar-owner"}]}';
 
 -- Resource heads may be written before revisions or terms. Read their
 -- final state, including deletions and repeated writes, at commit.
-create function public.refresh_appointment_listing() returns trigger
+create or replace function public.refresh_appointment_listing() returns trigger
 language plpgsql security definer set search_path=pg_catalog,pg_temp as $$
 begin
   delete from public.appointment_listing where slot=new.slot and key=new.key;
@@ -49,5 +48,4 @@ create constraint trigger appointment_listing_change after insert or update on p
 
 insert into public.appointment_listing select * from public.appointment_rows order by slot,stamp,key;
 create index appointment_by_start on public.appointment_listing(slot,stamp) where stamp is not null;
-create index appointment_sealed on public.appointment_listing(slot,key) where sealed;
 analyze public.appointment_listing;

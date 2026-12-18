@@ -28,7 +28,7 @@ import type {
 test("published R4 definitions stay within the reviewed extraction baseline", () => {
   const digest = createHash("sha256").update(JSON.stringify(core.definitions)).digest("hex");
   expect(digest, "R4 promotion requires populated permission fixtures, migration verification and reader checks (metadata/README.md)")
-    .toBe("5f4e0894fbd7f83fb1902fa54b239f9be8cad650738d49b92cc54c7c7b85c202");
+    .toBe("0e8b1198639ade20276adc4120d19a4aa4382c09de6dc2ee044c926ff92b8d77");
 });
 
 type Entry = {
@@ -181,35 +181,35 @@ test("capability report separates engine capability, configuration and serving s
   });
   expect(inv.summary.assignments.total).toBe(1718);
   expect(inv.summary.assignments.byDisposition).toEqual({
-    installed: 174,
+    installed: 198,
     special: 3,
-    deferred: 1528,
+    deferred: 1504,
     blocked: 13,
   });
   expect(inv.summary.assignments.deferredRouting).toEqual({
-    directPathAccepted: 906,
-    outsideDirectSelector: 622,
+    directPathAccepted: 884,
+    outsideDirectSelector: 620,
     outsideDirectBreakdown: {
       composite: 70,
       "union-or-non-base-root": 352,
-      "complex-fhirpath": 122,
-      "non-direct-datatype": 78,
+      "complex-fhirpath": 121,
+      "non-direct-datatype": 77,
     },
   });
   expect(inv.summary.assignments.byCapability).toEqual({
-    demonstrated: 270,
-    candidate: 1435,
+    demonstrated: 293,
+    candidate: 1412,
     gap: 3,
     "source-definition": 10,
   });
   expect(inv.summary.assignments.byOmission).toEqual({
-    choice: 93,
-    unverified: 1435,
+    choice: 92,
+    unverified: 1412,
     blocked: 13,
   });
   expect(inv.summary.assignments.byServing).toEqual({
-    advertised: 177,
-    "not-advertised": 1541,
+    advertised: 201,
+    "not-advertised": 1517,
   });
   // Inherited concrete parameters are counted separately from declared assignments.
   expect(inv.summary.inherited).toEqual({
@@ -401,8 +401,8 @@ test.skipIf(!r4PackageDir)("generate.ts --check and --report reproduce exact cap
   expect(report.exitCode, report.stderr.toString()).toBe(0);
   const out = report.stdout.toString();
   expect(out).toContain("1397 total (1387 bound, 10 unbound listed separately, 37 multi-base definitions)");
-  expect(out).toContain("174 installed, 3 special, 1528 deferred (906 direct-path accepted + 622 outside direct selector), 13 blocked");
-  expect(out).toContain("270 demonstrated, 1435 unverified candidates, 3 implementation gaps, 10 source definition problems");
+  expect(out).toContain("198 installed, 3 special, 1504 deferred (884 direct-path accepted + 620 outside direct selector), 13 blocked");
+  expect(out).toContain("293 demonstrated, 1412 unverified candidates, 3 implementation gaps, 10 source definition problems");
   expect(out).toContain("Inherited concrete pairs (counted separately from declared assignments):** 1166");
-  expect(out).toContain("Default build advertised concrete searches:** 1373");
+  expect(out).toContain("Default build advertised concrete searches:** 1404");
 });

@@ -120,7 +120,7 @@ The [shared build](community-build.md) runs a [reversibility check](../scripts/c
 
 ### Replaying historical author corrections
 
-A private build optionally consumes the [approved decision export](../scripts/community-case-source.ts) at `inputs/source-decisions.json` alongside full current public Practitioner heads in `inputs/profile-practitioners.ndjson`. Use a trusted export from the same frozen review and profile snapshot. The offline importer has no connection to the case service. The export and private manifest are its trust boundary. Never substitute an edited list of proposals or hand-written decisions.
+A private build optionally consumes the approved decision export at `inputs/source-decisions.json` alongside full current public Practitioner heads in `inputs/profile-practitioners.ndjson`. Use a trusted export from the same frozen review and profile snapshot. The offline importer has no connection to the case service. The export and private manifest are its trust boundary. Never substitute an edited list of proposals or hand-written decisions.
 
 Run the usual Community build with a fresh run name. It fingerprints both inputs, checks each decision against the exact source key, resolved review version, original target, source names and handles, and the full versioned Practitioner digests on both sides. The build seals the decisions and the selected profile witnesses in `review/`. Its manifest pins those files together with `resolved.json` and `bindings.json`. Keep that packet and manifest together outside site output. A changed or incomplete packet stops replay.
 

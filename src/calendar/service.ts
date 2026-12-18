@@ -1,9 +1,11 @@
 import { SYS_SPACE_KEY } from "../model";
+import { isUserScope } from "../engine/access/policy";
+import { scanPages, ScanCountMismatch } from "../scan";
 import { onDay, rosterSpace, termsOf } from "../wiki/membership";
 import { administrators } from "../workflow/access";
 import { createStore, readAgenda, type AppointmentScan, type AgendaScan } from "./store";
 import { manage } from "./manage";
-import { fromAppointment, toAppointment } from "./model";
+import { callScope, fromAppointment, toAppointment } from "./model";
 import { matches } from "./filter";
 import { ical } from "./ical";
 import {
@@ -13,6 +15,7 @@ import {
   failure,
   personal,
   preferenceId,
+  preferenceScope,
   resolveToken,
   updatePreferences,
 } from "./preferences";
@@ -21,9 +24,19 @@ import type { Actor, Call, Owner, Preference } from "./types";
 type Dependencies = {
   scanAppointments?: AppointmentScan;
   scanAgenda?: AgendaScan;
+  /** Optional in-process FHIR fetcher (avoids loopback HTTP to upstream). */
+  fhirFetch?: (path: string, init?: RequestInit) => Promise<Response>;
+  /** Optional native PG scoped read (for user:<id> preferences and space/chair calls). */
+  readScoped?: (path: string, scope?: string) => Promise<any | null>;
+  /** Optional native PG scoped commit (writes preferences to user:<id> and calls to callScope(call)). */
+  commitScoped?: (
+    rows: { resource: any; version: string; scope: string }[],
+    actor: Actor,
+  ) => Promise<{ version: string; updated: string }[]>;
   upstream: string;
-  secret: string;
-  stable: boolean;
+  /** Legacy unused options kept optional for caller compatibility. */
+  secret?: string;
+  stable?: boolean;
   demo: boolean;
   principal: (req: Request) => Promise<Actor>;
   base: (req: Request) => string;
@@ -34,6 +47,7 @@ type Dependencies = {
   ) => any;
   wrote: (types: string[]) => void;
 };
+
 const headers = {
   "cache-control": "private, no-store",
   "referrer-policy": "no-referrer",
@@ -41,6 +55,7 @@ const headers = {
 };
 const json = (data: any, status = 200) =>
   Response.json(data, { status, headers });
+
 function file(rows: Call[], base: string, name: string) {
   return new Response(ical(rows, base, name), {
     headers: {
@@ -50,23 +65,33 @@ function file(rows: Call[], base: string, name: string) {
     },
   });
 }
+
 function check(status: number) {
   if (status === 409 || status === 412)
     throw failure(409, "Calendar changed. Refresh and try again.");
   if (!Number.isInteger(status) || status < 200 || status >= 300)
     throw failure(503, "Calendar storage unavailable. Try again.");
 }
+
 export function calendarService(d: Dependencies) {
-  const store = createStore(d.upstream, d.secret, d.scanAppointments);
+  const store = createStore(d.upstream, undefined, d.scanAppointments, d.fhirFetch);
+
   const read = async (path: string) => {
-    const r = await fetch(d.upstream + "/" + path, {
+    const init: RequestInit = {
       headers: { accept: "application/fhir+json", "cache-control": "no-cache" },
       redirect: "error",
-    });
+    };
+    const r = d.fhirFetch
+      ? await d.fhirFetch(path, init)
+      : await fetch(d.upstream.replace(/\/$/, "") + "/" + path, init);
     if (r.status === 404) return null;
     check(r.status);
     return (await r.json()) as any;
   };
+
+  const readInScope = (path: string, scope?: string) =>
+    d.readScoped ? d.readScoped(path, scope) : read(path);
+
   async function grants(actor: Actor, hosts: Owner[], groups?: any[]) {
     const who = actor.practitioner,
       scope = actor.agent?.scope;
@@ -75,12 +100,25 @@ export function calendarService(d: Dependencies) {
     let admin = false;
     if (who) {
       if (!groups) {
-        const list = await read("Group?member=Practitioner/" + who + "&_count=500");
-        groups = (list?.entry ?? []).map((e: any) => e.resource);
+        const readGroups = async () => {
+          const found: any[] = [];
+          for await (const page of scanPages(
+            "Group?member=Practitioner/" + encodeURIComponent(who) + "&_count=500",
+            async (path) => (await read(path)) ?? { resourceType: "Bundle", entry: [] },
+          )) {
+            found.push(...page);
+          }
+          return found;
+        };
+        try {
+          groups = await readGroups();
+        } catch (e) {
+          if (e instanceof ScanCountMismatch) groups = await readGroups();
+          else throw e;
+        }
       }
-      const today = new Intl.DateTimeFormat("sv-SE", {
-        timeZone: "America/New_York",
-      }).format(new Date());
+      // UTC ISO date avoids hardcoding America/New_York for membership term checks.
+      const today = new Date().toISOString().slice(0, 10);
       for (const g of groups ?? []) {
         if (d.demo && administrators(g).includes(who)) admin = true;
         if (rosterSpace(g)) {
@@ -122,7 +160,9 @@ export function calendarService(d: Dependencies) {
       (c.audience === "members" && memberOf.has(c.owner));
     return { owners, managing, visible };
   }
-  // Serialize local writes per service. HAPI enforces version checks across clients.
+
+  // Serialize management writes per service (multi-call series mutations).
+  // Preference saves use optimistic If-Match directly without taking this global lock.
   let last = Promise.resolve();
   async function serial<T>(work: () => Promise<T>) {
     const next = last.then(work);
@@ -132,10 +172,18 @@ export function calendarService(d: Dependencies) {
     );
     return next;
   }
+
   async function commit(
-    rows: { resource: any; version: string }[],
+    rows: { resource: any; version: string; scope: string }[],
     actor: Actor
   ) {
+    if (d.commitScoped) {
+      const res = await d.commitScoped(rows, actor);
+      if (rows.some((r) => !isUserScope(r.scope))) {
+        d.wrote(["Basic", "Appointment", "Provenance"]);
+      }
+      return res;
+    }
     const entries = rows.flatMap(({ resource, version }) => {
       const target = resource.resourceType + "/" + resource.id;
       return [
@@ -155,7 +203,7 @@ export function calendarService(d: Dependencies) {
         },
       ];
     });
-    const response = await fetch(d.upstream, {
+    const init: RequestInit = {
       method: "POST",
       redirect: "error",
       headers: {
@@ -168,7 +216,8 @@ export function calendarService(d: Dependencies) {
         type: "transaction",
         entry: entries,
       }),
-    });
+    };
+    const response = d.fhirFetch ? await d.fhirFetch("", init) : await fetch(d.upstream, init);
     check(response.status);
     const result = (await response.json()) as any;
     if (result.entry?.length !== entries.length)
@@ -187,32 +236,63 @@ export function calendarService(d: Dependencies) {
       return { version, updated: r.lastModified || new Date().toISOString() };
     });
   }
+
   async function getState(actor: Actor) {
     const who = actor.practitioner;
-    const resource = who && accountPreferences(actor) ? await read("Basic/" + preferenceId(who)) : null;
-    return decodePreferences(who ?? "", resource, d.secret);
+    const resource =
+      who && accountPreferences(actor)
+        ? await readInScope("Basic/" + preferenceId(who), preferenceScope(who))
+        : null;
+    return decodePreferences(who ?? "", resource);
   }
+
   async function agendaInputs(req: Request, from: number, to: number, id: string | null) {
     if (d.scanAgenda) {
       const [agenda, hosts, wgm] = await Promise.all([
-        readAgenda(d.scanAgenda, req, d.secret, from, to, id), store.owners(), store.wgm(),
+        readAgenda(d.scanAgenda, req, from, to, id),
+        store.owners(),
+        store.wgm(),
       ]);
       const auth = await grants(agenda.actor, hosts, agenda.groups);
-      const state = decodePreferences(agenda.actor.practitioner ?? "", agenda.preferences, d.secret);
+      const state = decodePreferences(agenda.actor.practitioner ?? "", agenda.preferences);
       return { calls: agenda.calls, auth, state, wgm };
     }
     const actor = await d.principal(req);
     const [calls, auth, state, wgm] = await Promise.all([
-      store.agenda(from, to, id, { skipSealed: !actor.practitioner }),
+      store.agenda(from, to, id, { publicOnly: !actor.practitioner, skipSealed: !actor.practitioner }),
       store.owners().then((o) => grants(actor, o)),
-      getState(actor), store.wgm(),
+      getState(actor),
+      store.wgm(),
     ]);
     return { calls, auth, state, wgm };
   }
+
+  /** Resolve only the calls needed to validate a preference `add` (never full-DB scan for non-add ops). */
+  async function callsForPreference(op: Preference, visible: (c: Call) => boolean): Promise<Call[]> {
+    if (op.action !== "add") return [];
+    if (op.kind === "date") {
+      if (typeof op.id !== "string" || !/^[a-zA-Z0-9.-]{1,64}$/.test(op.id)) return [];
+      const row = fromAppointment(await readInScope("Appointment/" + op.id));
+      return row && visible(row) ? [row] : [];
+    }
+    if (op.kind === "series") {
+      if (typeof op.id !== "string" || !/^[a-zA-Z0-9.-]{1,64}$/.test(op.id)) return [];
+      const template = fromAppointment(await readInScope("Appointment/" + op.id));
+      if (template && visible(template)) {
+        // Template exists and is visible; synthesize a dated sentinel if template itself is marked isTemplate
+        // so updatePreferences validates the series without scanning every Appointment.
+        return [{ ...template, isTemplate: false, series: template.id }];
+      }
+      return (await store.list()).filter(visible);
+    }
+    return [];
+  }
+
   async function handler(req: Request) {
     const url = new URL(req.url),
       path = url.pathname,
       base = d.base(req);
+
     if (path.startsWith("/calendar/feed/")) {
       const parts =
         /^\/calendar\/feed\/(cal-p-[a-f0-9]{48})\.([A-Za-z0-9_-]{43})\.ics$/.exec(
@@ -220,33 +300,29 @@ export function calendarService(d: Dependencies) {
         );
       const missing = failure(404, "Calendar feed unavailable");
       if (!parts || req.method !== "GET") throw missing;
-      const record = await read("Basic/" + parts[1]);
+      const record = await readInScope("Basic/" + parts[1]);
       const who = record?.subject?.reference?.split("/")[1];
       if (!who || preferenceId(who) !== parts[1]) throw missing;
-      const state = decodePreferences(who, record, d.secret),
+      const state = decodePreferences(who, record),
         view = resolveToken(state, parts[2]);
       if (!view) throw missing;
       const cutoff = Date.now() - 90 * 86400000;
-      return file(
-        (await store.list()).filter(
-          (c) =>
-            c.audience === "public" &&
-            Date.parse(c.start) >= cutoff &&
-            matches(c, view.filter, state)
-        ),
-        base,
-        view.name
+      // Date-windowed indexed feed lookup (never scans all Appointments across all years).
+      const rows = (await store.feed(cutoff)).filter((c) =>
+        matches(c, view.filter, state)
       );
+      return file(rows, base, view.name);
     }
+
     if (req.method === "GET") {
       const event = /^\/api\/calendar\/event\/([a-zA-Z0-9.-]{1,64})\.ics$/.exec(
         path
       );
       if (event) {
-        await d.principal(req);
+        // Public single-event .ics: never calls d.principal(req).
         const id = event[1];
         if (id === "." || id === "..") throw failure(404, "Public event unavailable");
-        const call = fromAppointment(await read("Appointment/" + id), d.secret);
+        const call = fromAppointment(await readInScope("Appointment/" + id, "public"));
         if (!call || call.id !== id || call.isTemplate || call.audience !== "public")
           throw failure(404, "Public event unavailable");
         return file([call], base, call.title);
@@ -260,19 +336,16 @@ export function calendarService(d: Dependencies) {
         throw failure(400, "Supply from and to within 100 days, or one id");
       if (id && !/^[a-zA-Z0-9.-]{1,64}$/.test(id)) throw failure(404, "Call unavailable");
       const { calls, auth, state, wgm } = await agendaInputs(req, from, to, id);
-      // The rule belongs to the template. Project it onto readable dates for
-      // the calendar without exposing any restricted template fields.
       const patterns = new Map(
         calls
           .filter((c) => c.isTemplate && auth.visible(c))
-          .map((c) => [c.id, c.rule && {...c.rule,anchor:c.start}])
+          .map((c) => [c.id, c.rule && { ...c.rule, anchor: c.start }])
       );
       const space = url.searchParams.get("space")?.trim().toUpperCase().split(",");
       const q = url.searchParams.get("q")?.trim();
       const owners = space
-        ? auth.owners.filter(o => o.space && space.includes(o.space.toUpperCase())).map(o => o.id)
+        ? auth.owners.filter((o) => o.space && space.includes(o.space.toUpperCase())).map((o) => o.id)
         : undefined;
-      // An empty owners array means unrestricted in the calendar filter.
       const rows = calls
         .filter((c) => {
           if (c.isTemplate) return false;
@@ -300,15 +373,11 @@ export function calendarService(d: Dependencies) {
         wgm,
       });
     }
+
     const actor = await d.principal(req);
     if (req.method !== "POST") throw failure(405, "Use GET or POST");
     const who = actor.practitioner;
     if (!who) throw failure(401, "Choose an account first");
-    if (!d.stable)
-      throw failure(
-        503,
-        "Configure a persistent SESSION_SECRET before saving calendar data."
-      );
     if (
       !/^application\/(fhir\+)?json(?:;|$)/i.test(
         req.headers.get("content-type") || ""
@@ -325,36 +394,38 @@ export function calendarService(d: Dependencies) {
     }
     if (!body || typeof body !== "object")
       throw failure(400, "Expected an object");
-    return serial(async () => {
-      const auth = await grants(actor, await store.owners());
-      const calls = (await store.list()).filter(auth.visible);
-      if (path === "/api/calendar/preferences") {
-        if (!accountPreferences(actor)) throw failure(403, "Account scope required");
-        const state = await getState(actor);
-        const token = updatePreferences(
-          who,
-          state,
-          body as Preference,
-          calls,
-          auth.owners
-        );
-        const resource = encodePreferences(who, state, d.secret);
-        const [updated] = await commit(
-          [{ resource, version: state.version }],
-          actor
-        );
-        state.version = updated.version;
-        return json({
-          personal: personal(state),
-          ...(token
-            ? {
-                url:
-                  base + "/calendar/feed/" + resource.id + "." + token + ".ics",
-              }
-            : {}),
-        });
-      }
-      if (path === "/api/calendar/manage") {
+
+    // Preference saves run lock-free (optimistic If-Match on user:<who> Basic), never holding serial().
+    if (path === "/api/calendar/preferences") {
+      if (!accountPreferences(actor)) throw failure(403, "Account scope required");
+      const [auth, state] = await Promise.all([
+        store.owners().then((o) => grants(actor, o)),
+        getState(actor),
+      ]);
+      const op = body as Preference;
+      const calls = await callsForPreference(op, auth.visible);
+      const token = updatePreferences(who, state, op, calls, auth.owners);
+      const resource = encodePreferences(who, state);
+      const [updated] = await commit(
+        [{ resource, version: state.version, scope: preferenceScope(who) }],
+        actor
+      );
+      state.version = updated.version;
+      return json({
+        personal: personal(state),
+        ...(token
+          ? {
+              url:
+                base + "/calendar/feed/" + resource.id + "." + token + ".ics",
+            }
+          : {}),
+      });
+    }
+
+    if (path === "/api/calendar/manage") {
+      return serial(async () => {
+        const auth = await grants(actor, await store.owners());
+        const calls = (await store.list()).filter(auth.visible);
         return json(
           await manage(
             body,
@@ -363,8 +434,9 @@ export function calendarService(d: Dependencies) {
             async (changes) => {
               const meta = await commit(
                 changes.map((c) => ({
-                  resource: toAppointment(c, d.secret),
+                  resource: toAppointment(c),
                   version: c.version,
+                  scope: callScope(c),
                 })),
                 actor
               );
@@ -375,10 +447,12 @@ export function calendarService(d: Dependencies) {
             await store.wgm()
           )
         );
-      }
-      throw failure(404, "Unknown calendar route");
-    });
+      });
+    }
+
+    throw failure(404, "Unknown calendar route");
   }
+
   return {
     warm: () => Promise.all([d.scanAppointments ? undefined : store.list(), store.owners()]).then(() => {}),
     handle: async (req: Request) => {

@@ -2,6 +2,7 @@
 // database and never obtain data from another FHIR server at request time.
 import { FHIR_BASE } from "../src/serverOrigin";
 import { SQL } from "bun";
+import { BinaryFiles } from "../src/engine/blobs";
 import { requireInlineBinaries } from "../src/engine/blobs/inline";
 import { initialize, seed } from "../src/engine/store";
 import { requireGeneration } from "../src/engine/generations";
@@ -74,11 +75,15 @@ if (process.argv[2] === "seed") {
     and to_regclass('public.discovery_typed_title_folded') is not null as ready`;
   if (!lookup.ready || !(await db`select public.fold_string('O’Brien  FHIR')='obrien fhir' as ready`)[0].ready)
     throw Error("Run src/engine/search/upgrade-fold-string.sql with psql before starting Stoke");
+  const objectsDir = process.env.STOKE_ENGINE_OBJECTS?.trim();
+  if (objectsDir && !objectsDir.startsWith("/"))
+    throw Error("STOKE_ENGINE_OBJECTS must be an absolute path");
+  const files = objectsDir ? new BinaryFiles(objectsDir) : undefined;
   await db.begin(async tx => {
     await requireGeneration(tx);
-    await requireInlineBinaries(tx);
+    if (!files) await requireInlineBinaries(tx);
   });
-  const { engine, backend } = startBridge(db, FHIR_BASE);
+  const { engine, backend } = startBridge(db, FHIR_BASE, files);
   process.env.FHIR_UPSTREAM = engine.base;
   const { stopApplication } = await import("../server");
   onTermination(async () => {

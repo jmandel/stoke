@@ -7,7 +7,6 @@ import { SQL } from "bun";
 import { isIdentityScope } from "../../src/community/account";
 import { eventPageOf, TRACK_EVENT, importSourceOf } from "../../src/connectathon/model";
 import { checkStoredReferences, persistProjections, projectRevision } from "../../src/engine/commit";
-import { upgradeCollections } from "../../src/engine/generations/collections";
 import { requireGeneration } from "../../src/engine/generations";
 import { collectionExtension, responseCollection } from "../../src/forms/collection";
 import { isArchivedForm } from "../../src/forms/archive";
@@ -15,7 +14,9 @@ import { NS } from "../../src/model";
 import { pageFormBlock, type PageFormBlock } from "../../src/wiki/pageForm";
 import { archiveRoot } from "../../src/wiki/archive";
 import { compositionToPage, sectionsToMarkdown, EXT_PAGE, withNarrative } from "../../src/wiki/model";
-import { documentCollection, archiveCollection, checkBlocks, readApproved, type ApprovedForms } from "./package";
+import { documentCollection, archiveCollection, checkBlocks, type ApprovedForms } from "./package";
+import { buildSiteForms } from "./prepare";
+import { assertSiteName } from "../../src/port/sitePolicy";
 
 import { dataOn, promoteDocument, sourceDocument } from "../../src/wiki/structured";
 import { histories, historicalPage, finishHistory, historyArchive, hasHistory } from "./history";
@@ -399,20 +400,13 @@ export function projectTrackPage(c: any, track?: { event: string; cancelled: boo
   return withNarrative(next);
 }
 
-export async function importForms(db: SQL, pkg: ApprovedForms, install = false, upgrade = false) {
+export async function importForms(db: SQL, pkg: ApprovedForms, install = false, _upgrade = false) {
   const plan = verify(pkg);
   const { pages, expected, retired, systems, approvedTargets, promotions } = plan;
   return db.begin(
     install ? "isolation level serializable" : "isolation level repeatable read read only",
     async (tx) => {
-      // A running R155 preview must see either the old generation and
-      // placements, or the complete new set. Failures roll back both.
-      if (upgrade) {
-        const plan = await upgradeCollections(tx, install);
-        if ("legacySubmissions" in plan && plan.legacySubmissions)
-          throw Error("Legacy submissions must be migrated first");
-      }
-      if (!upgrade || install) await requireGeneration(tx, install);
+      await requireGeneration(tx, install);
       await tx`set local row_security=off`;
       const updates = [];
       let promote = 0,
@@ -693,39 +687,50 @@ export async function importForms(db: SQL, pkg: ApprovedForms, install = false, 
 }
 
 if (import.meta.main) {
-  const [mode, ...extra] = process.argv.slice(2);
-  const site = mode?.endsWith("-preview") ? extra.shift() : undefined;
+  const args = process.argv.slice(2);
+  let mode: "--check" | "--install" | undefined;
+  let site: string | undefined;
+  let run: number | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--check" || arg === "--check-preview") mode = "--check";
+    else if (arg === "--install" || arg === "--install-preview") mode = "--install";
+    else if (arg === "--site") site = args[++i];
+    else if (arg === "--run") {
+      const value = args[++i];
+      assert(value && /^[1-9]\d*$/.test(value), "Invalid ConfiForms run number");
+      run = Number(value);
+    } else if (!site && (arg === "woodear" || arg === "stoke")) site = arg;
+    else throw Error("Usage: install.ts --site woodear|stoke [--check|--install] [--run N]");
+  }
   const url = new URL(process.env.STOKE_ENGINE_REHEARSAL!);
   const preview = process.env.STOKE_DEMO === "1";
   assert(
-    (preview
-      ? mode === "--check-preview" || mode === "--install-preview"
-      : mode === "--check" || mode === "--install") &&
+    mode &&
+      site &&
       url.hostname === "127.0.0.1" &&
       ["postgres:", "postgresql:"].includes(url.protocol) &&
       /^\/journey_[a-f0-9]{32}$/.test(url.pathname) &&
       !url.search &&
-      !url.hash &&
-      !extra.length,
-    "Expected an offline build or --check-preview/--install-preview followed by the site name",
+      !url.hash,
+    "Usage: install.ts --site woodear|stoke [--check|--install] [--run N] with STOKE_ENGINE_REHEARSAL",
   );
-  const pkg = readApproved(process.env.STOKE_CONFIFORMS!, process.env.STOKE_CONFIFORMS_SHA);
-  if (preview)
-    assert(
-      (site === "woodear" || site === "stoke") &&
-        pkg.site === site &&
-        pkg.pages.every((p) => p.replacement) &&
-        pkg.collections.every((c) => c.scope === "public") &&
-        (site !== "stoke" ||
-          pkg.resources.every(
-            ({ resource: r }) =>
-              r.resourceType !== "QuestionnaireResponse" || (!r.author && r.identifier.value === r.id),
-          )),
-      "Expected the matching site package with page placements and site redaction",
-    );
+  const targetSite = assertSiteName(site);
+  const pkg = buildSiteForms(targetSite, { run });
+  assert(
+    pkg.site === targetSite &&
+      pkg.pages.every((p) => p.replacement) &&
+      pkg.collections.every((c) => c.scope === "public") &&
+      (targetSite !== "stoke" ||
+        pkg.resources.every(
+          ({ resource: r }) =>
+            r.resourceType !== "QuestionnaireResponse" || (!r.author && r.identifier.value === r.id),
+        )),
+    "Expected valid site ConfiForms projection with site redaction",
+  );
   const db = new SQL(url.href, { max: 1, idleTimeout: 0 });
   try {
-    console.log(JSON.stringify(await importForms(db, pkg, mode.startsWith("--install"), preview)));
+    console.log(JSON.stringify(await importForms(db, pkg, mode === "--install", preview)));
   } finally {
     await db.close();
   }

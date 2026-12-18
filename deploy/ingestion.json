@@ -55,6 +55,19 @@
       "forms": {
         "answers": "displayed",
         "redact": "public-archive"
+      },
+      "whova": {
+        "slides": "include",
+        "slideBlobsMaxMeetings": 2,
+        "videos": "include",
+        "floormaps": "include",
+        "exhibitors": "include",
+        "virtualMeetingLinks": "strip",
+        "descriptionSecrets": "strip",
+        "attendeeRosters": "exclude",
+        "communications": "exclude",
+        "photos": "exclude",
+        "polls": "exclude"
       }
     },
     "woodear": {
@@ -68,6 +81,19 @@
       "forms": {
         "answers": "readable",
         "redact": "none"
+      },
+      "whova": {
+        "slides": "include",
+        "slideBlobsMaxMeetings": 2,
+        "videos": "include",
+        "floormaps": "include",
+        "exhibitors": "include",
+        "virtualMeetingLinks": "include",
+        "descriptionSecrets": "include",
+        "attendeeRosters": "include",
+        "communications": "include",
+        "photos": "include",
+        "polls": "include"
       }
     }
   },
@@ -79,12 +105,14 @@
     "jira": "jira/jira.db",
     "calls": "calls-public.json",
     "board": "directory/leadership",
-    "specifications": "jira/SPECS.json"
+    "specifications": "jira/SPECS.json",
+    "whova": "whova/whova.db"
   },
   "overlays": {
     "root": "reconciliation",
     "community": "community",
-    "forms": "confiforms"
+    "forms": "confiforms",
+    "whova": "whova"
   },
   "content": {
     "decisions": "reconciliation/content/decisions.json",

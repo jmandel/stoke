@@ -140,3 +140,34 @@ test("document projection preserves context, false, rich answers, repeats and a 
   expect(sourceDocument(published)).toBe("QuestionnaireResponse/" + qr.id);
   expect(dataOn(page)?.qr.item[0].answer[0].valueString).toContain("**Bold**");
 });
+
+test("native Y.Map('fields') + nested Y.Text round-trips arbitrary prose including literal stoke-field comments", async () => {
+  const Y = await import("yjs");
+  const { seedStructuredDoc, readStructuredDoc, setStructuredField, structuredDocToContent } = await import("./structured");
+  const { template, draft } = proposal();
+  const initial = dataOn(draft)!;
+  const docA = new Y.Doc();
+  const docB = new Y.Doc();
+  seedStructuredDoc(docA, initial, { before: "Intro\n\n", after: "\n\nFooter" });
+  Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+
+  // Concurrent edits across two peers, including literal HTML comment markers that used to crash!
+  const proseA = docA.getMap("fields").get("section-1") as InstanceType<typeof Y.Text>;
+  proseA.insert(0, "Example <!-- stoke-field {\"linkId\":\"injected\"} --> prose");
+  setStructuredField(docB, "section-2", "Updated IG Title");
+
+  // Sync bidirectionally as pure binary Yjs updates
+  Y.applyUpdate(docA, Y.encodeStateAsUpdate(docB, Y.encodeStateVector(docA)));
+  Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA, Y.encodeStateVector(docB)));
+
+  const readA = readStructuredDoc(docA)!;
+  const readB = readStructuredDoc(docB)!;
+  expect(readA.data.qr.item[0].answer[0].valueString).toBe('Example <!-- stoke-field {"linkId":"injected"} --> prose');
+  expect(readA.data.qr.item[1].answer[0].valueString).toBe("Updated IG Title");
+  expect(readB.data.qr.item).toEqual(readA.data.qr.item);
+  const projected = structuredDocToContent(docA);
+  expect(projected.structured?.qr.item[1].answer[0].valueString).toBe("Updated IG Title");
+  expect(template.id).toBeTruthy();
+  docA.destroy();
+  docB.destroy();
+});

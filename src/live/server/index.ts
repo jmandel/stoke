@@ -22,12 +22,12 @@
 //   live.subs.matching(e) / live.subs.get(id) / live.subs.owns(sub, principal) for custom fan-out.
 import { Bus, type Actor, type ChangeEvent, type MessageEvent } from "./bus";
 import { factsBuilder } from "./facts";
-import { subscriptions, outcome, type LivePrincipal } from "./subscriptions";
+import { subscriptions, outcome, type LivePrincipal, type SubscriptionHeaderStore } from "./subscriptions";
 import { streams } from "./stream";
 import { backstop, SILENT_TYPES, type ExternalWrites, type Found } from "./backstop";
 import { computedEvents } from "./computed";
 import { presenceService, PresenceError } from "./presence";
-import { docService, DocError, type DocPrincipal } from "./docs";
+import { docService, DocError, type DocPersist, type DocPrincipal, type DocSeed } from "./docs";
 import { CS_DOC, DOC_MAX_BYTES } from "../doc";
 import { TOPICS, topicBasic, topicCode } from "../topics";
 import { type BodyLease, readLimited } from "../../binary/server";
@@ -37,11 +37,20 @@ export interface LiveDeps {
   upstream: string; publicUrl: string; production: boolean;
   /** Keys the anonymous client-address hashes (SESSION_SECRET). */
   pepper: string;
+  /** Native PG mode: retires the 4-second HTTP `_history` polling backstop (R3). */
+  native?: boolean;
+  /** Optional in-process FHIR fetcher (R1: eliminates loopback HTTP on native PG). */
+  fhirFetch?: (path: string, init?: RequestInit) => Promise<Response>;
+  /** Optional owner-scoped webhook header store (R2: PG-backed instead of AES in public FHIR). */
+  headerStore?: SubscriptionHeaderStore;
   read: (path: string) => Promise<any>;
   deny: (status: number, message: string, code?: string) => Error;
   tokenActive: (tokenId: string) => Promise<boolean>;
   /** Co-editing: why this principal may not write the doc (a wiki page's draft), or undefined. */
   mayWriteDoc: (p: DocPrincipal, doc: string, structuredPages: boolean) => Promise<string | undefined>;
+  /** Optional server-side Yjs seed/persist hooks for WebSocket co-editing (R4). */
+  docSeed?: DocSeed;
+  docPersist?: DocPersist;
   /** The backstop saw a version of this type that the proxy did not write (an admin script, the token routes). */
   externalWrite?: ExternalWrites;
 }
@@ -51,18 +60,31 @@ export interface ProxyPrincipal { practitioner?: string; method?: string; tokenI
 export function liveEvents(d: LiveDeps) {
   const bus = new Bus();
   const facts = factsBuilder(d.read);
-  const subs = subscriptions({ upstream: d.upstream, publicUrl: d.publicUrl, production: d.production, pepper: d.pepper, facts, deny: d.deny, tokenActive: d.tokenActive, bus });
+  const subs = subscriptions({
+    upstream: d.upstream, publicUrl: d.publicUrl, production: d.production, pepper: d.pepper,
+    facts, deny: d.deny, tokenActive: d.tokenActive, bus,
+    ...(d.fhirFetch ? { fhirFetch: d.fhirFetch } : {}),
+    ...(d.headerStore ? { headerStore: d.headerStore } : {}),
+  });
   const base = `${d.publicUrl}/fhir`;
   const computed = computedEvents(bus);
   // Presence: $process-message in, `event: presence` out, with a replay buffer for late joiners.
   const presence = presenceService({ publish: (m) => bus.publish<MessageEvent>({ kind: "message", ...m }), facts });
-  // Co-editing: doc messages in, `event: doc-update` out; sessions in memory (docs.ts).
-  const docs = docService({ publish: (m) => bus.publish<MessageEvent>({ kind: "message", ...m }), facts, mayWrite: d.mayWriteDoc });
+  // Co-editing: native WebSocket Yjs + legacy $process-message fallback; sessions in memory (docs.ts).
+  const docs = docService({
+    publish: (m) => bus.publish<MessageEvent>({ kind: "message", ...m }),
+    facts,
+    mayWrite: d.mayWriteDoc,
+    ...(d.docSeed ? { seed: d.docSeed } : {}),
+    ...(d.docPersist ? { persist: d.docPersist } : {}),
+  });
   bus.listen((e) => { if (e.kind === "change" && e.facts.type === "Composition" && e.facts.action === "delete") docs.forget(`Composition/${e.facts.id}`); });
   const sse = streams(bus, subs, base, (s) => (s.topic === "presence" ? presence.replay(s.filters).map((r) => ({ event: "presence", topic: "presence", ...r })) : []), d.observe);
 
   const upstreamRead = async (path: string) => {
-    const r = await fetch(`${d.upstream}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
+    const r = d.fhirFetch
+      ? await d.fhirFetch(path, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } })
+      : await fetch(`${d.upstream}/${path}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
     return r.ok ? r.json() : undefined;
   };
 
@@ -77,7 +99,8 @@ export function liveEvents(d: LiveDeps) {
     if (f.type === "Basic" && x.kind === "other") return; // agent-token records and other non-workspace Basics
     bus.publish<ChangeEvent>({ kind: "change", facts: x, resource: f.resource, actor, source });
   }
-  const back = backstop(d.upstream, (f, actor) => emitChange(f, actor, "backstop"), d.externalWrite);
+  const back = backstop(d.native ? "" : d.upstream, (f, actor) => emitChange(f, actor, "backstop"), d.externalWrite);
+  if (d.native) back.retire();
 
   /**
    * The post-commit hook: `tx` is the transaction the proxy sent and `res` HAPI's response (same
@@ -220,7 +243,10 @@ export function liveEvents(d: LiveDeps) {
     const statuses = q.getAll("status").flatMap((x) => x.split(","));
     const searchable = [...q.keys()].every((k) => CONTROL.has(k) || k === "_id" || k === "status");
     const mem = searchable ? subs.all().filter((s) => s.memory && (!ids.length || ids.includes(s.id)) && (!statuses.length || statuses.includes(s.status))) : [];
-    const r = await fetch(`${d.upstream}/Subscription${q.size ? `?${q}` : ""}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
+    const subPath = `Subscription${q.size ? `?${q}` : ""}`;
+    const r = d.fhirFetch
+      ? await d.fhirFetch(subPath, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } })
+      : await fetch(`${d.upstream}/${subPath}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
     if (!r.ok || !mem.length) return new Response(await r.text(), { status: r.status, headers: { "content-type": r.headers.get("content-type") ?? "application/fhir+json" } });
     const b = await r.json();
     b.total = (b.total ?? 0) + mem.length;

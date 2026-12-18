@@ -480,7 +480,7 @@ The December 16 packet passed an independent read in an isolated container. It c
 
 ## R129 · Serving the committed copy
 
-The forced rollback checks that the whole placement transaction can run on the upgraded destination. It cannot show what users see after commit. The [serving check](../scripts/engine-placement-rehearsal.ts) uses a disposable database in the same isolated PostgreSQL cluster. Run it only after the [second comparison](engine-capacity.md#r129--full-catch-up-and-second-comparison) and the rollback check pass. Keep the numbered rehearsal database idle. Allow space for another full copy and index writes.
+The forced rollback checks that the whole placement transaction can run on the upgraded destination. It cannot show what users see after commit. The serving check uses a disposable database in the same isolated PostgreSQL cluster. Run it only after the [second comparison](engine-capacity.md#r129--full-catch-up-and-second-comparison) and the rollback check pass. Keep the numbered rehearsal database idle. Allow space for another full copy and index writes.
 
 Use the packaged application as `/app` with the check code under `check/`. Mount the compiled placement directory read-only at `/packet` and the verified re-export read-only at `/verified`. Share only the disconnected PostgreSQL container's network namespace. Provide writable scratch space for the temporary object store. Supply separately recorded SHA-256 digests and the canonical FHIR base.
 
@@ -490,7 +490,7 @@ bun --no-env-file check/engine-placement-rehearsal.ts \
   "$CANONICAL_FHIR_BASE" "$APPLICATION_SHA" "$UPGRADED_EXPORT_SHA"
 ```
 
-The check creates a fresh `journey_*` database from the numbered template, copies historical objects and commits the reviewed changes there. It checks counts, receipts, events and all index terms. The [HTTP comparison](../scripts/engine-placement-check.ts) derives expected queues from the proposal before starting the worker. It checks exact result IDs and totals, issue keys, historical versions and restricted homes through the packaged application. It follows the advertised pagination links on the isolated worker. The temporary object store ends with the container. Retain the database for diagnosis only.
+The check creates a fresh `journey_*` database from the numbered template, copies historical objects and commits the reviewed changes there. It checks counts, receipts, events and all index terms. The HTTP comparison derives expected queues from the proposal before starting the worker. It checks exact result IDs and totals, issue keys, historical versions and restricted homes through the packaged application. It follows the advertised pagination links on the isolated worker. The temporary object store ends with the container. Retain the database for diagnosis only.
 
 The small package test passed with six assigned issues across four pages, two units and one hidden home. A separate end-to-end fixture exercised the database copy, object verification, commit and served checks. The full R125 packet expects 54 homes, including 19 restricted homes, 53,973 assignments and 37 historical examples. It predates the additional Consent proposals. Record a separate run for any new packet.
 

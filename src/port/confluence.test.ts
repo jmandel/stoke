@@ -435,3 +435,20 @@ test("import literal checkbox cells as hand-editable Markdown", () => {
   expect(out).toContain("| [x] | [ ] Next<br>[x] Done<br>[x] Ready |");
   expect(out).toContain("Symbol ☑ here");
 });
+
+test("shortcutsFromExport tolerates malformed percent-escapes without throwing URIError", () => {
+  const links = shortcutsFromExport(
+    [
+      { title: "Bad Page", url: "/display/FHIR/100%+Complete%ZZ", position: 1 },
+      { title: "Bad Space", url: "/display/BAD%E0%A4%A/overview", position: 2 },
+    ],
+    {
+      page: (_id, title) => (title === "100% Complete%ZZ" ? "/s/FHIR/p/100" : undefined),
+      space: (key) => (key === "BAD%E0%A4%A" ? "BAD" : undefined),
+    },
+  );
+  expect(links).toEqual([
+    { title: "Bad Page", url: "/s/FHIR/p/100" },
+    { title: "Bad Space", url: "/s/BAD" },
+  ]);
+});

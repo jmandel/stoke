@@ -18,6 +18,8 @@ import { pageComposition } from "../src/wiki/model";
 import { importSourceExt } from "../src/connectathon/model";
 import { importJiraSearches } from "./engine-preview-links";
 import { importDirectory } from "./engine-preview-directory";
+import { buildSiteDirectory } from "./community-build";
+import { assertSiteName } from "../src/port/sitePolicy";
 import { installPreviewAdmin, operatorRoster } from "./engine-preview-admin";
 import { stage } from "../src/engine/access/stage";
 import { requireGeneration } from "../src/engine/generations";
@@ -104,7 +106,7 @@ try {
     assert.equal(actual.participants, plan.participants.size);
     await installPreviewAdmin(db, site);
     await installPreviewAdmin(db, site, false);
-    console.log("Community", await importDirectory(db, site, join(process.env.STOKE_PREVIEW_SITES ?? run!,site)));
+    console.log("Community", await importDirectory(db, site, buildSiteDirectory(assertSiteName(site), { run: run! })));
     console.log("Verified provisioned roles for a fresh capacity clone", actual);
   } else await provisionDecisions(db, "Practitioner/u-you", JSON.stringify(previewGrants(unit)), false);
 } finally {
@@ -145,7 +147,7 @@ try {
     }
     if (plan) {
       const directoryCheck = Bun.spawn(["node", "scripts/check-preview-community.cjs", site, build, base],
-        { stdout: "inherit", stderr: "inherit", env:{...process.env, STOKE_CHECK_PROFILES:join(process.env.STOKE_PREVIEW_SITES ?? run!, site, "profiles")} });
+        { stdout: "inherit", stderr: "inherit" });
       assert.equal(await directoryCheck.exited, 0);
       const adminCheck = Bun.spawn(["node", "scripts/check-preview-admin.cjs", base, build, ...adminFlag],
         { stdout: "inherit", stderr: "inherit" });

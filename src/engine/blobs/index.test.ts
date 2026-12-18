@@ -18,6 +18,7 @@ import { backupWorkspace, recoverWorkspace } from "../recovery";
 import { inlineBinaries, requireInlineBinaries } from "./inline";
 import { transaction } from "../commit";
 import { BinaryFiles, prepareBinaries } from "./index";
+import { nativeResponse } from "./delivery";
 import { digestUrl, pointer } from "./pointer";
 
 const url = process.env.ENGINE_TEST_DB;
@@ -267,7 +268,7 @@ describe("Immutable Binary files", () => {
       const previous = new Request(current.url + "/_history/1");
       const download = await engine.handle(previous, reader);
       expect(download.headers.get("content-disposition")).toBe("attachment");
-      expect(download.headers.get("cache-control")).toContain("no-store");
+      expect(download.headers.get("cache-control")).toBe("private, max-age=86400");
       expect(await download.text()).toBe("old bytes");
       const request = new Request(current, {
         headers: { "if-none-match": 'W/"2"' },
@@ -320,6 +321,18 @@ describe("Immutable Binary files", () => {
       const failed = await engine.handle(previous, reader);
       expect(failed.status).toBe(500);
       expect(await failed.text()).not.toContain(dir);
+      // Public-scope Binary emits immutable cache headers
+      await transaction(db, { actor: "test", scope: "public", files }, {
+        resourceType: "Bundle", type: "transaction",
+        entry: [{
+          request: { method: "PUT", url: "Binary/pub" },
+          resource: { ...binary("public bytes"), id: "pub" },
+        }],
+      });
+      const pubDown = await engine.handle(new Request(base + "/Binary/pub"), outsider);
+      expect(pubDown.status).toBe(200);
+      expect(pubDown.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+      expect(await pubDown.text()).toBe("public bytes");
     }
   );
   test.skipIf(!url)(
@@ -360,4 +373,135 @@ describe("Immutable Binary files", () => {
       );
     }
   );
+  test("stageBytes and readBytes stream >5 MiB PDFs and images without base64 round-trips", async () => {
+    const largePdf = Buffer.alloc(6 * 1024 * 1024 + 512, 0x20);
+    largePdf.write("%PDF-1.7\n%Whova slide deck\n", 0, "ascii");
+    const stagedPdf = await files.stageBytes(
+      { resourceType: "Binary", id: "slide-big", contentType: "application/pdf", meta: { versionId: "1" } },
+      largePdf
+    );
+    expect(stagedPdf.data).toBeUndefined();
+    expect(pointer(stagedPdf)).toMatch(/^[a-f0-9]{64}$/);
+    const raw = await files.readBytes(stagedPdf);
+    expect(raw).toEqual(largePdf);
+
+    // Valid >5 MiB PDF -> application/pdf + attachment, exact content-length, no base64 required on Binary
+    const pdfResp = nativeResponse(new Request(base + "/Binary/slide-big"), stagedPdf, raw)!;
+    expect(pdfResp.status).toBe(200);
+    expect(pdfResp.headers.get("content-type")).toBe("application/pdf");
+    expect(pdfResp.headers.get("content-disposition")).toBe("attachment");
+    expect(pdfResp.headers.get("content-length")).toBe(String(largePdf.length));
+    expect(pdfResp.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(Buffer.from(await pdfResp.arrayBuffer())).toEqual(largePdf);
+
+    // HEAD and 304 conditional reads
+    const headResp = nativeResponse(new Request(base + "/Binary/slide-big", { method: "HEAD" }), stagedPdf, raw)!;
+    expect(headResp.headers.get("content-length")).toBe(String(largePdf.length));
+    expect(await headResp.text()).toBe("");
+    const notMod = nativeResponse(
+      new Request(base + "/Binary/slide-big", { headers: { "if-none-match": 'W/"1"' } }),
+      stagedPdf,
+      raw
+    )!;
+    expect(notMod.status).toBe(304);
+
+    // Spoofed application/pdf without %PDF- magic bytes falls back to application/octet-stream
+    const spoofed = Buffer.from("<script>alert(1)</script>");
+    const spoofResp = nativeResponse(new Request(base + "/Binary/slide-big"), stagedPdf, spoofed)!;
+    expect(spoofResp.headers.get("content-type")).toBe("application/octet-stream");
+    expect(spoofResp.headers.get("content-disposition")).toBe("attachment");
+
+    // Valid PNG -> image/png + inline
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const stagedPng = await files.stageBytes(
+      { resourceType: "Binary", id: "photo-1", contentType: "image/png", meta: { versionId: "1" } },
+      png
+    );
+    const pngResp = nativeResponse(new Request(base + "/Binary/photo-1"), stagedPng, await files.readBytes(stagedPng))!;
+    expect(pngResp.headers.get("content-type")).toBe("image/png");
+    expect(pngResp.headers.get("content-disposition")).toBe("inline");
+
+    // Accept: application/fhir+json defers to FHIR JSON handler
+    expect(
+      nativeResponse(
+        new Request(base + "/Binary/slide-big", { headers: { accept: "application/fhir+json" } }),
+        stagedPdf,
+        raw
+      )
+    ).toBeUndefined();
+  });
+
+  test("Engine.handle enforces RLS before reading BinaryFiles and bypasses hydrate on native downloads", async () => {
+    const pdfBytes = Buffer.from("%PDF-1.7\nhello slides\n", "ascii");
+    const staged = await files.stageBytes(
+      { resourceType: "Binary", id: "slide-rls", contentType: "application/pdf", meta: { versionId: "3" } },
+      pdfBytes
+    );
+    let openNativeCalls = 0;
+    let readBytesCalls = 0;
+    let hydrateCalls = 0;
+    const spyFiles = Object.assign(Object.create(BinaryFiles.prototype), files, {
+      async openNative(b: any) {
+        openNativeCalls++;
+        return files.openNative(b);
+      },
+      async readBytes(b: any) {
+        readBytesCalls++;
+        return files.readBytes(b);
+      },
+      async hydrate(b: any) {
+        hydrateCalls++;
+        return files.hydrate(b);
+      },
+    }) as BinaryFiles;
+
+    const { SearchError } = await import("../query");
+    const stubEngine = new Engine({} as any, base, spyFiles);
+    (stubEngine as any).readRaw = async (access: any) => {
+      if (!access?.scopes?.includes("private")) throw new SearchError("Unavailable", 404);
+      return staged;
+    };
+
+    // Unauthorized caller fails RLS with 404 BEFORE touching BinaryFiles
+    const denied = await stubEngine.handle(new Request(base + "/Binary/slide-rls"), outsider);
+    expect(denied.status).toBe(404);
+    expect(openNativeCalls).toBe(0);
+    expect(readBytesCalls).toBe(0);
+    expect(hydrateCalls).toBe(0);
+
+    // Matching If-None-Match returns 304 BEFORE touching disk
+    const cached = await stubEngine.handle(
+      new Request(base + "/Binary/slide-rls", { headers: { "if-none-match": 'W/"3"' } }),
+      reader
+    );
+    expect(cached.status).toBe(304);
+    expect(openNativeCalls).toBe(0);
+    expect(readBytesCalls).toBe(0);
+    expect(hydrateCalls).toBe(0);
+
+    // Authorized native download streams via openNative (Bun.file) and NEVER calls readBytes or hydrate
+    const ok = await stubEngine.handle(new Request(base + "/Binary/slide-rls"), reader);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("content-type")).toBe("application/pdf");
+    expect(ok.headers.get("content-disposition")).toBe("attachment");
+    expect(ok.headers.get("cache-control")).toBe("private, max-age=86400");
+    expect(Buffer.from(await ok.arrayBuffer())).toEqual(pdfBytes);
+    expect(openNativeCalls).toBe(1);
+    expect(readBytesCalls).toBe(0);
+    expect(hydrateCalls).toBe(0);
+
+    // Authorized FHIR JSON read uses hydrate
+    const fhir = await stubEngine.handle(
+      new Request(base + "/Binary/slide-rls", { headers: { accept: "application/fhir+json" } }),
+      reader
+    );
+    expect(fhir.status).toBe(200);
+    expect((await fhir.json()).data).toBe(pdfBytes.toString("base64"));
+    expect(hydrateCalls).toBe(1);
+
+    // Offline engine without BinaryFiles returns 503 for pointer-backed Binary
+    const offline = new Engine({} as any, base);
+    (offline as any).readRaw = async () => staged;
+    expect((await offline.handle(new Request(base + "/Binary/slide-rls"), reader)).status).toBe(503);
+  });
 });

@@ -2,11 +2,11 @@
 import { describe, expect, test } from "bun:test";
 import { checkMapping, extractIssue, formIssueRoute, readMapping } from "./extract";
 import { buildItems, prefillState, responseFrom, stateFromResponse, validateState, answersByLinkId, type FillState } from "./model";
-import { feedbackSurvey, issueReport, testReport } from "./samples";
+import { feedbackSurvey, issueReport, testReport } from "./__fixtures__/samples";
 import { columnsFor, histogram, rowsFor, summarize, toCsv } from "./summary";
 import { checkForm, duplicateItem, moveItem, removeItem, renameLinkId } from "./tree";
 
-import { hasExpressions, SDC } from "./sdc";
+import { compiledCacheSize, evaluate, ExprError, hasExpressions, MAX_COMPILED_EXPRESSIONS, SDC, toAnswerValues, varsFor } from "./sdc";
 
 test("form issue extraction never infers a tracker from ordering or a scoped workspace", () => {
   const space = { id: "example", trackers: ["one"] };
@@ -176,5 +176,41 @@ describe("histogram", () => {
     const bins = histogram([1, 4, 7, 10], true);
     expect(bins.map((b: any) => b.label)).toEqual(["1–4", "5–8", "9–10"]);
     expect(bins.map((b: any) => b.count)).toEqual([2, 1, 1]);
+  });
+});
+
+describe("SDC correctness & bounded LRU", () => {
+  test("boolean coercion handles True/yes/1/False/no/0 cleanly and skips invalid values", () => {
+    expect(toAnswerValues("boolean", [true, "true", "True", "YES", "1", 1])).toEqual([
+      { valueBoolean: true },
+      { valueBoolean: true },
+      { valueBoolean: true },
+      { valueBoolean: true },
+      { valueBoolean: true },
+      { valueBoolean: true },
+    ]);
+    expect(toAnswerValues("boolean", [false, "false", "False", "no", "0", 0])).toEqual([
+      { valueBoolean: false },
+      { valueBoolean: false },
+      { valueBoolean: false },
+      { valueBoolean: false },
+      { valueBoolean: false },
+      { valueBoolean: false },
+    ]);
+    expect(toAnswerValues("boolean", ["maybe", 2])).toEqual([]);
+  });
+
+  test("varsFor propagates ExprError on broken variable expressions instead of silently swallowing", () => {
+    const brokenQ = {
+      extension: [{ url: SDC.variable, valueExpression: { name: "bad", language: "text/fhirpath", expression: "1 + * 2" } }],
+    };
+    expect(() => varsFor(brokenQ, {}, {})).toThrow(ExprError);
+  });
+
+  test("compiled expression cache is a bounded LRU (evicts 1 entry at capacity, never cliff-clears)", () => {
+    for (let i = 0; i < MAX_COMPILED_EXPRESSIONS + 25; i++) {
+      expect(evaluate(String(i), {}, {})).toEqual([i]);
+    }
+    expect(compiledCacheSize()).toBe(MAX_COMPILED_EXPRESSIONS);
   });
 });

@@ -124,6 +124,7 @@ describe.skipIf(!dsn)("native issue discovery", () => {
     expect(await search(path, limited)).toEqual(expected);
     const sql = await Bun.file(import.meta.dir + "/task-text.sql").text();
     await fixture.db.begin(async tx => { await tx.unsafe(sql).simple(); });
+    await fixture.db`update index_state set stamp=gen_random_uuid()`;
     expect(await search(path, limited)).toEqual(expected);
     expect(await search(path.replace("exchange+asynchronous","%22exchange+asynchronous%22"), limited)).toEqual(["b","c"]);
   });
@@ -132,6 +133,7 @@ describe.skipIf(!dsn)("native issue discovery", () => {
     // Reinstall on a populated projection to exercise the upgrade as well as backfill.
     const sql = await Bun.file(import.meta.dir + "/task-text.sql").text();
     await fixture.db.begin(async tx => { await tx.unsafe(sql).simple(); });
+    await fixture.db`update index_state set stamp=gen_random_uuid()`;
     const grant = { ...both, only: ["Task/permitted"] };
     const base = "https://stoke.exe.xyz/fhir/field/";
     const spec = base + "specification|us-exchange-routing";

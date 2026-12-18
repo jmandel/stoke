@@ -1,18 +1,21 @@
-// Private, offline review and selection. Rebuild in memory against exactly
-// one completed collector run and compare every input to that conversion.
+// Private, offline ConfiForms projection directly from SQLite in memory.
+// Never emits intermediate .zst bundles.
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { isIdentityScope } from "../../src/community/account";
 import { convertStorage } from "../../src/port/confluence";
 import { sha } from "../../src/port/confluenceAuthors";
 import type { ArchivedFormPage } from "../../src/port/confluenceForms";
+import { resolveIngestionPaths, type SiteName } from "../../src/port/sitePolicy";
 import type { PageFormBlock } from "../../src/wiki/pageForm";
 import { collectionExtension } from "../../src/forms/collection";
+import config from "../../deploy/ingestion.json";
+import { releasePages } from "../demo-release";
 import { documentCollection, archiveCollection, checkBlocks, type ApprovedForms, type Review } from "./package";
 import type { pageAnchors, FormDecision } from "./placement";
-import config from "../../deploy/ingestion.json";
+import { collectionId } from "./source";
 import { siteResource, formsPolicy, publicContext, scrub } from "./site";
 import { replay } from "./replay";
 
@@ -36,7 +39,57 @@ type Placement = {
   controls: ReturnType<typeof pageAnchors>;
 };
 
-export function inspect(dbPath: string, packet: string, run: number, decisions: Record<string, FormDecision> = {}) {
+export function parseDecisions(input: any): Record<string, FormDecision> {
+  assert(
+    input?.version === 1 && input.decisions && typeof input.decisions === "object" && !Array.isArray(input.decisions),
+    "Expected form decisions version 1",
+  );
+  const claimed = new Set<string>();
+  const validKey = (x: any) =>
+    Number.isSafeInteger(x?.page) &&
+    x.page > 0 &&
+    typeof x.name === "string" &&
+    x.name.trim() &&
+    !/attend/i.test(x.name);
+  for (const [key, d] of Object.entries<FormDecision>(input.decisions)) {
+    const mapped = d.source !== undefined || d.templateName !== undefined;
+    const choice = d.preferredEntry !== undefined || d.fingerprint !== undefined;
+    if (mapped) {
+      assert(typeof d.reviewer === "string" && d.reviewer.trim(), "Missing mapping reviewer " + key);
+      if (d.source !== undefined) {
+        assert(validKey(d.source), "Invalid current form key " + key);
+        const live = collectionId(String(d.source.page), d.source.name);
+        assert(!claimed.has(live) && !Object.hasOwn(input.decisions, live), "Conflicting form aliases " + key);
+        claimed.add(live);
+      }
+      if (d.templateName !== undefined)
+        assert(
+          typeof d.templateName === "string" && d.templateName.trim() && !/attend/i.test(d.templateName),
+          "Invalid template name " + key,
+        );
+    }
+    assert(
+      validKey(d) &&
+        key === collectionId(String(d.page), d.name) &&
+        typeof d.reason === "string" &&
+        d.reason.trim() &&
+        d.reason !== "review-again" &&
+        (mapped || choice) &&
+        (!choice ||
+          (/^[0-9a-f]{32}$/.test(d.fingerprint ?? "") &&
+            (d.preferredEntry === null || (typeof d.preferredEntry === "string" && d.preferredEntry.trim())))),
+      "Invalid presentation decision " + key,
+    );
+  }
+  return input.decisions;
+}
+
+export function inspect(
+  dbPath: string,
+  packet: string | null,
+  selectedRun?: number,
+  decisions: Record<string, FormDecision> = {},
+) {
   const files = new Map<string, string[]>();
   const report = replay(
     dbPath,
@@ -44,13 +97,14 @@ export function inspect(dbPath: string, packet: string, run: number, decisions: 
       if (!files.has(name)) files.set(name, []);
       files.get(name)!.push(data);
     },
-    run,
+    selectedRun,
     decisions,
   );
+  const run = report.run;
   const pins = [];
   for (const [name, lines] of files) {
     const digest = sha(lines.join(""));
-    assert(sha(readFileSync(join(packet, name))) === digest, "Changed ConfiForms file " + name);
+    if (packet) assert(sha(readFileSync(join(packet, name))) === digest, "Changed ConfiForms file " + name);
     pins.push([name, digest]);
   }
   const rows = <T>(name: string): T[] => (files.get(name + ".ndjson") ?? []).map((line) => JSON.parse(line));
@@ -269,7 +323,7 @@ export function inspect(dbPath: string, packet: string, run: number, decisions: 
   }
   // Scope is determined by the imported storage Composition. A cross-page
   // widget cannot grant access to answers from a missing or private space.
-  function forSite(site: "woodear" | "stoke", hosted: Set<number>, titles?: Map<number, string>) {
+  function forSite(site: SiteName, hosted: Set<number>, titles?: Map<number, string>) {
     const policy = formsPolicy(site);
     assert(config.content.forms.scope === "hosted-pages");
     const grants: Review["grants"] = [];
@@ -316,39 +370,56 @@ export function inspect(dbPath: string, packet: string, run: number, decisions: 
     assert(pkg.pages.length === pages.filter((p) => hosted.has(p.page)).length, "Incomplete page coverage");
     return pkg;
   }
-  return { summary, approve, forSite };
+  return { summary, approve, forSite, rows, run };
+}
+
+export type SiteFormsOptions = {
+  exportsRoot?: string;
+  overlayDir?: string;
+  formsDb?: string;
+  confluenceDb?: string;
+  decisionsPath?: string;
+  run?: number;
+};
+
+// Build a site's redacted ConfiForms projection directly from SQLite in memory.
+export function buildSiteForms(site: SiteName, opts: SiteFormsOptions = {}): ApprovedForms {
+  formsPolicy(site);
+  const defaults = resolveIngestionPaths();
+  const root = opts.exportsRoot ?? defaults.exportsRoot;
+  const overlay = opts.overlayDir ?? process.env.STOKE_FORMS_OVERLAY ?? defaults.overlays.forms;
+  const formsDb = opts.formsDb ?? join(root, config.exports.forms);
+  const confluenceDb = opts.confluenceDb ?? join(root, config.exports.confluence);
+  const decisionsPath = opts.decisionsPath ?? join(overlay, "decisions.json");
+  const decisions = existsSync(decisionsPath) ? parseDecisions(JSON.parse(readFileSync(decisionsPath, "utf8"))) : {};
+  const { forSite, rows } = inspect(formsDb, null, opts.run, decisions);
+  const hosts = new Map(releasePages(confluenceDb).map((p) => [Number(p.id), p.version_number]));
+  const placements = rows<Placement>("placements");
+  const hosted = new Set<number>();
+  const titles = new Map<number, string>();
+  const wiki = new Database(confluenceDb, { readonly: true });
+  try {
+    const title = wiki.query<{ title: string }, [number]>("select title from pages where id=?");
+    for (const p of placements) {
+      if (!hosts.has(p.page)) continue;
+      assert(hosts.get(p.page) === p.version, "Refresh mismatched wiki and form exports for page " + p.page);
+      hosted.add(p.page);
+      if (!titles.has(p.page)) titles.set(p.page, title.get(p.page)!.title);
+    }
+  } finally {
+    wiki.close();
+  }
+  assert(hosted.size, "No form placements match the hosted pages");
+  return forSite(site, hosted, titles);
 }
 
 if (import.meta.main) {
   process.umask(0o077);
-  const args = process.argv.slice(2);
-  const incremental = args.at(-1) === "--incremental";
-  if (incremental) args.pop();
-  const [db, packet, run, grants, out, ...extra] = args;
+  const [db, runArg, ...extra] = process.argv.slice(2);
   assert(
-    db && packet && /^[1-9]\d*$/.test(run) && !extra.length && !!grants === !!out,
-    "Usage: prepare.ts ARCHIVE_DB PRIVATE_PACKET RUN [GRANTS.json NEW_PRIVATE_PACKAGE.zst]",
+    db && !extra.length && (runArg === undefined || /^[1-9]\d*$/.test(runArg)),
+    "Usage: prepare.ts ARCHIVE_DB [RUN]",
   );
-  const { summary, approve } = inspect(db, packet, Number(run));
-  if (!grants) console.log(JSON.stringify(summary));
-  else {
-    const dir = realpathSync(dirname(out));
-    const repo = realpathSync(join(import.meta.dir, "../.."));
-    const stat = statSync(dir);
-    assert(
-      dir !== repo && !dir.startsWith(repo + sep) && stat.uid === process.getuid?.() && !(stat.mode & 0o077),
-      "Write approved forms to a private directory outside the checkout",
-    );
-    const pkg = approve(JSON.parse(readFileSync(grants, "utf8")), incremental);
-    const bytes = Bun.zstdCompressSync(Buffer.from(JSON.stringify(pkg)));
-    writeFileSync(out, bytes, { mode: 0o600, flag: "wx" });
-    console.log(
-      JSON.stringify({
-        sha256: sha(bytes),
-        pages: pkg.pages.length,
-        collections: pkg.collections.length,
-        resources: pkg.resources.length,
-      }),
-    );
-  }
+  const { summary } = inspect(db, null, runArg ? Number(runArg) : undefined);
+  console.log(JSON.stringify(summary));
 }

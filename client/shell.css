@@ -18,15 +18,15 @@
 .wordmark img{width:25px;height:25px}
 .wordmark{display:grid;place-items:center;min-height:44px;min-width:32px}
 .masthead nav[aria-label="Workspace"]{display:flex;gap:3px;height:100%}
-.masthead nav[aria-label="Workspace"] a{display:flex;align-items:center;position:relative;padding:0 9px;color:#c5ccdb;font-weight:500;letter-spacing:-.005em}
+.masthead nav[aria-label="Workspace"] a{display:flex;align-items:center;position:relative;padding:0 9px;color:#c5ccdb;font-weight:500;letter-spacing:-.005em;white-space:nowrap}
 .masthead nav[aria-label="Workspace"] a:hover,.masthead nav[aria-label="Workspace"] a[aria-current]{background:#ffffff0c;color:#fff}
 .masthead nav[aria-label="Workspace"] a[aria-current]::after{content:"";height:3px;background:#ff7048;position:absolute;bottom:0;left:11px;right:11px}
 .masthead button:hover,.utilities>a:hover{background:#ffffff1e}
-.masthead .create-trigger{background:#ff774e;color:#151e30;height:32px;padding:0 13px;border-radius:6px;font-weight:600;}
+.masthead .create-trigger{background:#ff774e;color:#151e30;height:32px;padding:0 13px;border-radius:6px;font-weight:600;white-space:nowrap}
 .masthead .create-trigger:hover{background:#ff936f}
 .utilities{display:flex;align-items:center;gap:9px;margin-left:6px}
 .utilities>a,.person-trigger{border-radius:5px;padding:6px;color:#e0e6f3}
-.demo{font:10px var(--mono);text-transform:uppercase;letter-spacing:.08em;color:#bdc6da;border:1px solid #ffffff26;padding:3px 6px;border-radius:4px}
+.demo{font:10px var(--mono);text-transform:uppercase;letter-spacing:.08em;color:#bdc6da;border:1px solid #ffffff26;padding:3px 6px;border-radius:4px;white-space:nowrap}
 .person-trigger{font-size:12px;white-space:nowrap}
 .nav-trigger{display:none}
 .surface{display:flex;align-items:flex-start}

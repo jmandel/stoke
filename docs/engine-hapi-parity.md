@@ -2,11 +2,11 @@
 
 **The [concurrent comparison](#concurrent-varied-searches) verified all 432 responses.** The serial comparison verified 1,344 responses. Native median latency was lower in all eight live-policy comparisons, ranging from 7.9 to 16.5 ms versus 27.2 to 39.3 ms through the HAPI adapter. See the [R7 repeat](#r7-repeat) for the scope of this comparison. Earlier measurements on the larger corpus favored unrestricted HAPI on owner includes before Stoke changed how it retrieves included resources.
 
-The [comparison driver](../scripts/engine-diff/parity.ts) measures the cost of returning the same first page to the same reader. Both databases receive identical FHIR R4 JSON. An independent calculation from the fixture checks the exact total, all 50 Task IDs in order, their statuses, descriptions, owners and security codes, and the set of included Practitioner IDs. A discrepancy fails the run.
+The comparison driver measures the cost of returning the same first page to the same reader. Both databases receive identical FHIR R4 JSON. An independent calculation from the fixture checks the exact total, all 50 Task IDs in order, their statuses, descriptions, owners and security codes, and the set of included Practitioner IDs. A discrepancy fails the run.
 
 ## What the HAPI comparison proves
 
-**Stoke computes the permissions on both paths.** In the policy trials, the [benchmark adapter](../scripts/engine-diff/parity.ts) resolves the test actor in Stoke’s own authority tables, finishes that transaction, then adds one `_security` filter to the Task request sent to HAPI. HAPI matches the supplied labels. The native reader resolves permissions and queries the resources in one PostgreSQL snapshot.
+**Stoke computes the permissions on both paths.** In the policy trials, the benchmark adapter resolves the test actor in Stoke’s own authority tables, finishes that transaction, then adds one `_security` filter to the Task request sent to HAPI. HAPI matches the supplied labels. The native reader resolves permissions and queries the resources in one PostgreSQL snapshot.
 
 The timings compare the cost of delivering equivalent results for these fixtures. They do **not** establish equivalent authorization implementations. For example, a private comment on a public Task would require a separate visibility check during both reverse matching and inclusion. The thread fixture deliberately gives the comment and Task identical visibility. No adapter timing here covers a general HAPI enforcement layer.
 
@@ -67,7 +67,7 @@ A separate local native comparison alternated the old and new handlers with a fr
 | HTA, open + owners | 81 | 6.1 | 4.8 |
 | Comments mentioning quorum + parent issues | 42 | 12.1 | 8.3 |
 
-The Alpha rows use the synthetic fixture above with live policy resolution, two warm-ups and 13 observations. The remaining rows use the imported corpus with a fixed public grant, one warm-up and seven observations. The tracker cases add `_include=Task:owner` to the [tracker benchmark](../scripts/engine-tracker-bench.ts) first page. The comment search uses `Communication?_sort=-sent,_id&_count=50&_content=quorum&_include=Communication:part-of`. A client that reads every page still incurs reference lookups across all matches.
+The Alpha rows use the synthetic fixture above with live policy resolution, two warm-ups and 13 observations. The remaining rows use the imported corpus with a fixed public grant, one warm-up and seven observations. The tracker cases add `_include=Task:owner` to the tracker benchmark first page. The comment search uses `Communication?_sort=-sent,_id&_count=50&_content=quorum&_include=Communication:part-of`. A client that reads every page still incurs reference lookups across all matches.
 
 ## Reproduction
 
@@ -77,7 +77,7 @@ Run from the repository root with Docker, OpenSSL, installed Stoke dependencies 
 bash scripts/engine-diff/bench.sh parity
 ```
 
-The [runner](../scripts/engine-diff/bench.sh) uses an internal Docker network without published ports, separate PostgreSQL 16 containers backed by memory, HAPI starter 9.0.0-1 and Bun 1.4.4. Each container has a one-CPU quota. HAPI uses a 768 MiB Java heap ceiling. Both databases run ANALYZE after loading. HAPI restarts before measurement. HAPI search reuse is disabled and Stoke starts each request with a fresh cursor store. Both retain warm database pools.
+The runner uses an internal Docker network without published ports, separate PostgreSQL 16 containers backed by memory, HAPI starter 9.0.0-1 and Bun 1.4.4. Each container has a one-CPU quota. HAPI uses a 768 MiB Java heap ceiling. Both databases run ANALYZE after loading. HAPI restarts before measurement. HAPI search reuse is disabled and Stoke starts each request with a fresh cursor store. Both retain warm database pools.
 
 Each request asks for full resources, newest authored date first, 50 matches and an accurate total. The driver rotates reader, query and endpoint order with one request in flight. It measures elapsed HTTP time through the final body byte, before parsing and validation. Four warm-up rotations precede 24 measured rotations. The JSON lines report nearest-rank median and p95 in milliseconds. The p95 is the second slowest of 24 observations.
 
@@ -115,7 +115,7 @@ Each container had a one-CPU quota. The HAPI path adds a forwarding hop from the
 
 ## R38 · Finding and including comments
 
-On December 15 the [live-policy driver](../scripts/engine-diff/parity.ts) loaded the same 8,073 resources into each engine. It added 4,043 Communications to the existing fixture. A Task had zero, one, two or seven comments from 24 public practitioners. Each comment had the same scope and security code as its single parent. The test selected among all 24 readers. The adapter applies HAPI's security predicate to the matching Tasks. A more restrictive child would require independent enforcement and falls outside this comparison.
+On December 15 the live-policy driver loaded the same 8,073 resources into each engine. It added 4,043 Communications to the existing fixture. A Task had zero, one, two or seven comments from 24 public practitioners. Each comment had the same scope and security code as its single parent. The test selected among all 24 readers. The adapter applies HAPI's security predicate to the matching Tasks. A more restrictive child would require independent enforcement and falls outside this comparison.
 
 Run `bash scripts/engine-diff/bench.sh parity --threads`. The harness uses disposable containers with a one-CPU limit each, PostgreSQL 16 and HAPI 9.0.0. It restarts HAPI after seeding, runs 24 warmup searches per engine, then runs two sets of 96 queries at six in flight. Each engine sees the same 216 unique searches. Each set varies date ranges, order, reader, requested includes and, on the reverse queries, sender. HAPI goes first in series 1 and last in series 2. All 432 responses passed independent checks of authorized totals, ordered Task IDs and selected fields, complete included IDs, comment parents, authors, text, status and security labels. Timings run through receipt of uncompressed bytes. The client also verifies responses before requesting more work.
 

@@ -1,7 +1,7 @@
 // A current inventory for independent review. This operation never produces
 // approval material or rebinds a credential, a claim or an attribution.
 import type { TransactionSQL } from "bun";
-import { resolveAccess } from "../access";
+import { isUserScope, resolveAccess } from "../access";
 import { SearchError } from "../query";
 import { isSubsetted, parseResource } from "../wire";
 import { employmentReferences } from "./contact";
@@ -65,7 +65,8 @@ async function account(tx: TransactionSQL, side: string, citation: Citation, con
   // Compare the policy results only. Never use either set to read work or
   // disclose a scope, grant, count or direction of the difference.
   const access = await resolveAccess(tx, { actor: practitioner, practitioner, epoch: "identity-impact" });
-  return { parameter, scopes: new Set(access.scopes), active: person.active };
+  // Each person has their own private user scope; that never makes two accounts differ.
+  return { parameter, scopes: new Set(access.scopes.filter(scope => !isUserScope(scope))), active: person.active };
 }
 
 export async function identityImpact(
