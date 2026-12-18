@@ -579,8 +579,12 @@ describe("DR & Zero-Downtime Online Migrations (Ephemeral PG16 55721 & 55722)", 
     );
     const migMs = Math.round(performance.now() - migStart);
 
-    // Continue traffic briefly after migration finishes to verify post-migration live serving.
-    await Bun.sleep(350);
+    // Continue traffic briefly after migration finishes to verify post-migration live serving
+    // (wait at least 350ms and ensure >=5 Task/$create writes complete even when the migration is very fast).
+    const postStart = performance.now();
+    while (performance.now() - postStart < 350 || (taskWriteCount < 5 && performance.now() - postStart < 3000)) {
+      await Bun.sleep(50);
+    }
     stopLoad = true;
     sseAbort.abort();
     await Promise.all([...readWorkers, ...taskWriteWorkers, ...commentWriteWorkers, ssePump]);
