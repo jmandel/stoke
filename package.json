@@ -11,6 +11,7 @@
   "scripts": {
     "ingest": "bun --no-env-file scripts/ingest.ts",
     "start": "bun server.ts",
+    "vendor:analytics": "bun scripts/vendor-analytics.ts",
     "check:docs": "bun test scripts/documentation.test.ts src/agent",
     "test:e2e": "bash scripts/test-e2e.sh",
     "test:rls": "bun test src/e2e/rls-matrix.test.ts",

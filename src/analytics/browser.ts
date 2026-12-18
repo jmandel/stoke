@@ -5,8 +5,14 @@
 import { gzip } from "node:zlib";
 import { promisify } from "node:util";
 import { resolve, join } from "node:path";
+import { stat } from "node:fs/promises";
 
 const gzipAsync = promisify(gzip);
+const REPO_ROOT = resolve(import.meta.dir, "../..");
+
+export const DUCKDB_EXTENSION_VERSION = "v1.4.3";
+export const DUCKDB_EXTENSION_BASE_URL = `https://extensions.duckdb.org/${DUCKDB_EXTENSION_VERSION}/wasm_mvp`;
+const DUCKDB_EXTENSION_SUBPATH_PREFIX = `${DUCKDB_EXTENSION_VERSION}/wasm_mvp/`;
 
 interface CachedAsset {
   raw: Uint8Array;
@@ -15,7 +21,7 @@ interface CachedAsset {
 
 const assets = new Map<string, Promise<CachedAsset | null>>();
 
-const EXTENSION_SHA256: Record<string, string> = {
+export const EXTENSION_SHA256: Record<string, string> = {
   "parquet.duckdb_extension.wasm": "0785c6c95d003eff4faa7b3b4b660f02c9c92f6d68d135ddf330d42e3a650600",
   "icu.duckdb_extension.wasm": "584a02fe3d1b008ea1517c49497e84b8b736c6195094da7badee97688e8847fd",
 };
@@ -37,17 +43,24 @@ const ALLOWED_NAMES = new Set([
 ]);
 
 function assetDirs(): string[] {
-  const dirs: string[] = [];
-  if (process.env.STOKE_ANALYTICS_ASSETS_DIR) dirs.push(resolve(process.env.STOKE_ANALYTICS_ASSETS_DIR));
-  dirs.push(resolve("dist/analytics"), resolve("public/analytics"));
-  return dirs;
+  if (process.env.STOKE_ANALYTICS_ASSETS_DIR) {
+    return [resolve(process.env.STOKE_ANALYTICS_ASSETS_DIR)];
+  }
+  return [
+    ...new Set([
+      resolve("dist/analytics"),
+      resolve("public/analytics"),
+      resolve(REPO_ROOT, "dist/analytics"),
+      resolve(REPO_ROOT, "public/analytics"),
+    ]),
+  ];
 }
 
 /** Build-time helper to prebuild `engine.js` and `plot.js` into `outDir` (never called on HTTP request paths). */
-export async function buildAnalyticsAssets(outDir = resolve("dist/analytics")): Promise<void> {
+export async function buildAnalyticsAssets(outDir = resolve(REPO_ROOT, "dist/analytics")): Promise<void> {
   for (const [name, spec] of Object.entries(PREBUILT_BUNDLES)) {
     const built = await Bun.build({
-      entrypoints: [spec.entrypoint],
+      entrypoints: [resolve(REPO_ROOT, spec.entrypoint)],
       target: "browser",
       format: spec.format,
       minify: true,
@@ -57,13 +70,42 @@ export async function buildAnalyticsAssets(outDir = resolve("dist/analytics")): 
     }
     await Bun.write(join(outDir, name), await built.outputs[0].arrayBuffer());
   }
+  clearAnalyticsAssetCache();
+}
+
+/** Ensure prebuilt `engine.js` and `plot.js` exist and are up-to-date at server startup (never called on HTTP request paths). */
+export async function ensureAnalyticsAssets(outDir = resolve(REPO_ROOT, "dist/analytics")): Promise<boolean> {
+  let stale = false;
+  for (const [name, spec] of Object.entries(PREBUILT_BUNDLES)) {
+    const outStat = await stat(join(outDir, name)).catch(() => null);
+    if (!outStat || outStat.size === 0) {
+      stale = true;
+      break;
+    }
+    const srcStat = await stat(resolve(REPO_ROOT, spec.entrypoint)).catch(() => null);
+    if (srcStat && srcStat.mtimeMs > outStat.mtimeMs) {
+      stale = true;
+      break;
+    }
+  }
+  if (!stale) return false;
+  await buildAnalyticsAssets(outDir);
+  return true;
 }
 
 async function readLocalAsset(name: string): Promise<CachedAsset | null> {
   if (Object.hasOwn(DUCKDB_DIST_FILES, name)) {
-    const file = Bun.file(resolve("node_modules/@duckdb/duckdb-wasm/dist", DUCKDB_DIST_FILES[name]));
-    if (!(await file.exists())) return null;
-    return { raw: new Uint8Array(await file.arrayBuffer()) };
+    const candidates = [
+      ...new Set([
+        resolve("node_modules/@duckdb/duckdb-wasm/dist", DUCKDB_DIST_FILES[name]),
+        resolve(REPO_ROOT, "node_modules/@duckdb/duckdb-wasm/dist", DUCKDB_DIST_FILES[name]),
+      ]),
+    ];
+    for (const candidate of candidates) {
+      const file = Bun.file(candidate);
+      if (await file.exists()) return { raw: new Uint8Array(await file.arrayBuffer()) };
+    }
+    return null;
   }
   for (const dir of assetDirs()) {
     const file = Bun.file(join(dir, name));
@@ -94,8 +136,16 @@ export async function browserEngine(req: Request) {
   const pathname = new URL(req.url).pathname;
   const prefix = "/analytics/engine-v1/";
   if (!pathname.startsWith(prefix)) return new Response(null, { status: 404 });
-  const name = pathname.slice(prefix.length);
-  if (!name || name.includes("/") || name.includes("\\") || name.includes("..") || name.includes("\0")) {
+  const rawPath = pathname.slice(prefix.length);
+  if (!rawPath || rawPath.includes("\\") || rawPath.includes("..") || rawPath.includes("\0") || rawPath.includes("%")) {
+    return new Response(null, { status: 404 });
+  }
+  let name = rawPath;
+  if (rawPath.startsWith(DUCKDB_EXTENSION_SUBPATH_PREFIX)) {
+    const candidate = rawPath.slice(DUCKDB_EXTENSION_SUBPATH_PREFIX.length);
+    if (!Object.hasOwn(EXTENSION_SHA256, candidate)) return new Response(null, { status: 404 });
+    name = candidate;
+  } else if (rawPath.includes("/")) {
     return new Response(null, { status: 404 });
   }
   if (name === "plot.html") {

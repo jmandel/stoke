@@ -62,14 +62,14 @@ export default function AgentHandoff({ target, close }: { target: AgentTarget; c
   }
   return (
     <dialog ref={dialog} onCancel={close} className={"dialog handoff" + (target.guidanceOnly ? " guidance" : "")} aria-label="Agent instructions">
-      <div className="flex">
+      <header>
         <SquareTerminal size={19} />
         <h2>Bring your agent</h2>
         <button className="icon-button push" onClick={close} aria-label="Close">
           <X />
         </button>
-      </div>
-      <div className="handoff-body">
+      </header>
+      <div className="dialog-body handoff-body">
         <p className="muted">Copy instructions for your own agent to work with {target.what}. Nothing is sent to an AI service.</p>
         {target.suggestions && (
           <div className="agent-tasks">
@@ -167,7 +167,7 @@ export default function AgentHandoff({ target, close }: { target: AgentTarget; c
           {preview && <pre>{build(scope ? "[token created when copied]" : undefined)}</pre>}
         </details>
       </div>
-      <div className="flex">
+      <footer>
         {error && (
           <p role="alert" style={{ flexBasis: "100%" }}>
             {error}
@@ -183,7 +183,7 @@ export default function AgentHandoff({ target, close }: { target: AgentTarget; c
           <Copy size={15} />
           {scope ? (me ? "Create token & copy" : "Choose account") : "Copy prompt"}
         </button>
-      </div>
+      </footer>
     </dialog>
   );
 }

@@ -46,13 +46,13 @@
 .cal-month .cal-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cal-month .cal-event time{font-size:11px;color:var(--subtle)}
 .cal-schedule .cal-event:hover{background:var(--soft);color:var(--accent)}
-.cal-panel{width:min(550px,calc(100vw - 20px));max-width:none;height:min(610px,92dvh);max-height:none;padding:0;border:1px solid var(--line);border-radius:13px;background:var(--paper);color:var(--ink);box-shadow:var(--elevation)}
+.cal-panel{width:min(550px,calc(100vw - 20px));max-width:none;height:min(610px,92dvh);max-height:min(92dvh,calc(100dvh - 24px));overflow:hidden;padding:0;border:1px solid var(--line);border-radius:13px;background:var(--paper);color:var(--ink);box-shadow:var(--elevation)}
 .cal-panel.cal-tall,.cal-panel.cal-detail{height:min(725px,92dvh)}
 .cal-panel::backdrop{background:#07122266}
 .cal-panel[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr)}
 .cal-panel>header,.cal-panel>footer{display:flex;align-items:center;gap:8px;padding:13px 20px;justify-content:space-between;border-bottom:1px solid var(--line)}
 .cal-panel>footer{justify-content:end;flex-wrap:wrap;border-top:1px solid var(--line);border-bottom:0}
-.cal-body{overflow:auto;overflow-anchor:none;scrollbar-gutter:stable;padding:20px;overflow-wrap:anywhere;font-size:13px}
+.cal-body{min-height:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-gutter:stable;padding:20px;overflow-wrap:anywhere;font-size:13px}
 .cal-topic{border-left:4px solid hsl(var(--cal-hue) 60% 48%);padding-left:12px}
 .cal-topic h2{font-size:22px;margin:4px 0}
 .cal-when{display:grid;gap:9px;grid-template-columns:18px 1fr;margin:18px 0}
@@ -81,7 +81,7 @@
 .cal-options-list button:hover{background:var(--wash)}
 .cal-options>.cal-actions{justify-content:space-between;margin:0}
 :is(.cal-form,.cal-filter-options) .cal-multiselect{max-width:none}
-:is(.cal-form,.cal-filter-options) .cal-options{position:relative;width:100%}
+.cal-form .cal-options{position:relative;width:100%}
 @container calendar (max-width:940px){
 .cal-month section{min-height:80px}
 .cal-month .cal-event,.cal-month .cal-more{display:none}
@@ -132,9 +132,17 @@ fieldset.cal-form{padding:0;border:0;min-width:0;margin:0}
 .cal-choice:has(input:checked){background:var(--soft)}
 .cal-choice input{margin:0;accent-color:var(--accent);width:17px;height:17px;flex:none;cursor:pointer}
 .cal-choices .cal-choice+.cal-choice{border-top:1px solid var(--line)}
-.cal-filter-options{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
-.cal-filter-options .cal-multiselect>.button{width:100%;justify-content:space-between;min-height:40px}
-.cal-panel.cal-filter-panel{height:min(460px,92dvh);width:min(390px,100vw - 20px)}
+.cal-filter-options{display:flex;flex-direction:column;gap:10px;flex:1 1 auto;min-height:0}
+.cal-filter-options .cal-multiselect>.button{width:100%;justify-content:space-between;min-height:40px;flex:none}
+.cal-panel.cal-filter-panel{height:min(460px,92dvh);width:min(390px,100vw - 20px);margin:6dvh auto auto}
+.cal-panel.cal-filter-panel:has(.cal-options){height:min(620px,92dvh)}
+.cal-filter-panel .cal-body{display:flex;flex-direction:column;scrollbar-gutter:auto}
+.cal-filter-options>*{flex:none}
+.cal-filter-options>small{max-height:36px;overflow-y:auto}
+.cal-filter-options>.cal-multiselect:has(>.cal-options){display:flex;flex-direction:column;flex:1 1 0;min-height:220px}
+.cal-filter-options .cal-options{position:relative;top:auto;width:100%;margin-top:5px;display:flex;flex-direction:column;flex:1 1 0;min-height:0;box-shadow:none}
+.cal-filter-options .cal-options>*{flex:none}
+.cal-filter-options .cal-options>.cal-options-list{flex:1 1 0;min-height:0;height:auto;overscroll-behavior:contain}
 .cal-direct{display:flex;align-items:center;gap:5px;font-size:12px;min-height:38px;color:var(--subtle);cursor:pointer}
 .cal-direct input{accent-color:var(--accent);margin:0}
 @container calendar (max-width:350px){.cal-direct{order:2;min-height:28px}.cal-filters:has(.cal-direct) .cal-meta{width:auto;margin-left:0;margin-right:auto}}

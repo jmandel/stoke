@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { browserEngine, clearAnalyticsAssetCache } from "./browser";
+import { browserEngine, clearAnalyticsAssetCache, ensureAnalyticsAssets } from "./browser";
 
 const dir = mkdtempSync(join(tmpdir(), "stoke-analytics-test-"));
 afterAll(() => {
@@ -41,4 +41,35 @@ test("browserEngine negotiates Accept-Encoding and never performs runtime intern
 
   // Unknown asset -> 404
   expect((await browserEngine(new Request("https://stoke.example/analytics/engine-v1/nope.js"))).status).toBe(404);
+
+  // DuckDB versioned extension subpath resolves cleanly (503 when missing, never 404 or internet fetch)
+  expect(
+    (await browserEngine(new Request("https://stoke.example/analytics/engine-v1/v1.4.3/wasm_mvp/parquet.duckdb_extension.wasm"))).status,
+  ).toBe(503);
+
+  // Non-extension files under versioned subpath or arbitrary subdirs stay 404
+  expect((await browserEngine(new Request("https://stoke.example/analytics/engine-v1/v1.4.3/wasm_mvp/engine.js"))).status).toBe(404);
+  expect((await browserEngine(new Request("https://stoke.example/analytics/engine-v1/sub/engine.js"))).status).toBe(404);
+  expect((await browserEngine(new Request("https://stoke.example/analytics/engine-v1/v1.4.3/wasm_mvp/../../etc/passwd"))).status).toBe(404);
+});
+
+test("vendored analytics assets and prebuilt bundles serve 200 OK via default assetDirs", async () => {
+  delete process.env.STOKE_ANALYTICS_ASSETS_DIR;
+  await ensureAnalyticsAssets();
+  clearAnalyticsAssetCache();
+
+  for (const path of [
+    "/analytics/engine-v1/engine.js?progress=2",
+    "/analytics/engine-v1/plot.js?params=2",
+    "/analytics/engine-v1/duckdb.wasm",
+    "/analytics/engine-v1/worker.js",
+    "/analytics/engine-v1/parquet.duckdb_extension.wasm",
+    "/analytics/engine-v1/icu.duckdb_extension.wasm",
+    "/analytics/engine-v1/v1.4.3/wasm_mvp/parquet.duckdb_extension.wasm",
+    "/analytics/engine-v1/v1.4.3/wasm_mvp/icu.duckdb_extension.wasm",
+  ]) {
+    const res = await browserEngine(new Request(`https://stoke.example${path}`));
+    expect(res.status, path).toBe(200);
+    expect((await res.arrayBuffer()).byteLength, path).toBeGreaterThan(0);
+  }
 });
