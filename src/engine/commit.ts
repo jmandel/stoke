@@ -9,6 +9,7 @@ import { indexedValues } from "./search/text";
 import { isSubsetted, parseResource, serializeResource, validateResource } from "./wire";
 import type { BinaryFiles } from "./blobs";
 import { binaryReceipt, collectBinaryPointers, prepareBinaries } from "./blobs";
+import { dehydrateDocumentReference, hasAttachmentPointer, hydrateDocumentReferences, storeAttachmentBlobs, type AttachmentBlob } from "./blobs/attachments";
 import { instanceAddress } from "./wire/address";
 import { localBasePrefix, stripLocalBase } from "./search/traversal";
 import { SearchError } from "./query";
@@ -30,6 +31,8 @@ export function projectRevision(
   });
   const resource = parseResource(body);
   if (!options?.validated) validateResource(resource);
+  const { resource: dehydrated, blobs, changed } = dehydrateDocumentReference(resource);
+  const storedBody = changed ? serializeResource(dehydrated) : body;
   const rows = indexedValues(resource).map(
     ({ code, value, system, occurrence }, ordinal) => ({
       key,
@@ -49,6 +52,8 @@ export function projectRevision(
       recorded: resource.meta.lastUpdated,
       scope: scope ?? null,
     },
+    storedBody,
+    blobs,
     rows,
   };
 }
@@ -97,15 +102,25 @@ export async function append(
   scope?: string,
   check?: RequiredCheck
 ) {
-  const { revision, rows } = projectRevision(r, version, scope);
+  const { revision, storedBody, blobs, rows } = projectRevision(r, version, scope);
   if (check !== undefined) await requireValid(check, revision.body);
-  await tx`insert into revision ${tx([revision])}`;
+  let revToInsert = revision;
+  if (blobs.length) {
+    const [hasBlobTable] = await tx`select to_regclass('public.attachment_blob') is not null as present`;
+    if (hasBlobTable?.present) {
+      await storeAttachmentBlobs(tx, blobs);
+      revToInsert = { ...revision, body: storedBody };
+    }
+  }
+  await tx`insert into revision ${tx([revToInsert])}`;
   await replaceTerms(tx, revision.key, rows);
 }
 type Projection = ReturnType<typeof projectRevision>;
 type Change = {
   kind: string;
   revision: Omit<Projection["revision"], "body"> & { body: string | null };
+  storedBody?: string | null;
+  blobs?: AttachmentBlob[];
   rows: Projection["rows"];
 };
 
@@ -118,7 +133,7 @@ async function patchBatchTerms(tx: TransactionSQL, changes: Change[], prior: Cha
   const existing: Projection["rows"] = await tx`select key,ordinal,code,value,system,scope,occurrence
     from term where key in ${tx(keys)}`;
   const kept = new Map<string, Set<number>>();
-  const remove: { key: string; ordinal: number }[] = [];
+  const remove: { key: string; code: string; ordinal: number }[] = [];
   for (const { key, ordinal, code, value, system, scope, occurrence } of existing) {
     const next = desired.get(key)?.[ordinal];
     if (next && next.ordinal === ordinal && next.code === code && next.value === value &&
@@ -126,11 +141,11 @@ async function patchBatchTerms(tx: TransactionSQL, changes: Change[], prior: Cha
       let ordinals = kept.get(key);
       if (!ordinals) kept.set(key, ordinals = new Set());
       ordinals.add(ordinal);
-    } else remove.push({ key, ordinal });
+    } else remove.push({ key, code, ordinal });
   }
   if (remove.length) await tx`delete from term t using
-    jsonb_to_recordset(${JSON.stringify(remove)}::text::jsonb) as d(key text,ordinal integer)
-    where t.key=d.key and t.ordinal=d.ordinal`;
+    jsonb_to_recordset(${JSON.stringify(remove)}::text::jsonb) as d(key text,code text,ordinal integer)
+    where t.key=d.key and t.code=d.code and t.ordinal=d.ordinal`;
   await insertTerms(tx, changes.flatMap(c =>
     c.rows.filter(row => !kept.get(row.key)?.has(row.ordinal))));
 }
@@ -155,7 +170,18 @@ export async function persistProjections(
       from jsonb_to_recordset(${JSON.stringify(updates)}::text::jsonb)
         as u(key text,version integer,deleted boolean) where r.key=u.key`;
   }
-  await tx`insert into revision ${tx(changes.map(c => c.revision))}`;
+  const allBlobs = changes.flatMap(c => c.blobs ?? []);
+  let useBlobs = false;
+  if (allBlobs.length) {
+    const [hasBlobTable] = await tx`select to_regclass('public.attachment_blob') is not null as present`;
+    if (hasBlobTable?.present) {
+      await storeAttachmentBlobs(tx, allBlobs);
+      useBlobs = true;
+    }
+  }
+  await tx`insert into revision ${tx(
+    changes.map(c => (useBlobs && c.blobs?.length ? { ...c.revision, body: c.storedBody ?? c.revision.body } : c.revision))
+  )}`;
   if (compareTerms && prior.length) return patchBatchTerms(tx, changes, prior);
   const remove: string[] = [];
   const insert: Projection["rows"] = [];
@@ -583,6 +609,9 @@ export async function executeCommand(
         const [stored] =
           await tx`select body from revision where key=${url} and version=${version}`;
         resource = parseResource(stored.body);
+        if (hasAttachmentPointer(stored.body)) {
+          [resource] = await hydrateDocumentReferences(tx, [resource]);
+        }
       } else {
         if (deleted) {
           pending.push({kind, revision:{key:url, version, scope, recorded:instant, body:null}, rows:[]});

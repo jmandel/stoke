@@ -14,6 +14,7 @@ import { workbenchPlan, orderUnion, facets } from "./workbench";
 import { parseCompartmentPath } from "./search/compartment";
 import type { BinaryFiles } from "./blobs";
 import { pointer } from "./blobs/pointer";
+import { hasAttachmentPointer, hydrateDocumentReferences, storeAttachmentBlobs } from "./blobs/attachments";
 import { nativeNotModified, nativeResponse } from "./blobs/delivery";
 import { capability } from "./capability";
 import { insertTerms, projectRevision } from "./commit";
@@ -307,11 +308,19 @@ export async function seed(
     const batch: ReturnType<typeof projectRevision>[] = [];
     let bytes = 0;
     let total = 0;
+    const [hasBlobTable] = await tx`select to_regclass('public.attachment_blob') is not null as present`;
+    const useBlobs = Boolean(hasBlobTable?.present);
     async function flush() {
       if (!batch.length) return;
       total += batch.length;
       await tx`insert into resource ${tx(heads)}`;
-      await tx`insert into revision ${tx(batch.map((b) => b.revision))}`;
+      if (useBlobs) {
+        const blobs = batch.flatMap((b) => b.blobs);
+        if (blobs.length) await storeAttachmentBlobs(tx, blobs);
+      }
+      await tx`insert into revision ${tx(
+        batch.map((b) => (useBlobs && b.blobs.length ? { ...b.revision, body: b.storedBody } : b.revision))
+      )}`;
       await insertTerms(
         tx,
         batch.flatMap((b) => b.rows)
@@ -487,27 +496,41 @@ export class Engine {
           url: withFormat(this.next(snapshot, { offset: offset + count, after: { at, key, version } }), format),
         });
       }
+      const parsedEntries = rows.map((v: any) => ({
+        fullUrl: this.base + "/" + v.key,
+        ...(v.body !== null ? { resource: parseRevision(v.body) } : {}),
+        request: { method: v.body === null ? "DELETE" : "PUT", url: v.key },
+        response: {
+          status:
+            v.body === null
+              ? "204 No Content"
+              : v.version === 1
+              ? "201 Created"
+              : "200 OK",
+          location: v.key + "/_history/" + v.version,
+          etag: 'W/"' + v.version + '"',
+          lastModified: v.recorded.toISOString(),
+        },
+      }));
+      const docRefIndices: number[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        if (hasAttachmentPointer(rows[i].body)) docRefIndices.push(i);
+      }
+      if (docRefIndices.length) {
+        const hydrated = await hydrateDocumentReferences(
+          tx,
+          docRefIndices.map((i) => parsedEntries[i].resource)
+        );
+        for (let j = 0; j < docRefIndices.length; j++) {
+          parsedEntries[docRefIndices[j]].resource = hydrated[j];
+        }
+      }
       return {
         resourceType: "Bundle",
         type: "history",
         total,
         link,
-        entry: rows.map((v: any) => ({
-          fullUrl: this.base + "/" + v.key,
-          ...(v.body !== null ? { resource: parseRevision(v.body) } : {}),
-          request: { method: v.body === null ? "DELETE" : "PUT", url: v.key },
-          response: {
-            status:
-              v.body === null
-                ? "204 No Content"
-                : v.version === 1
-                ? "201 Created"
-                : "200 OK",
-            location: v.key + "/_history/" + v.version,
-            etag: 'W/"' + v.version + '"',
-            lastModified: v.recorded.toISOString(),
-          },
-        })),
+        entry: parsedEntries,
       };
     });
     await this.hydrateEntries(page.entry);
@@ -550,9 +573,12 @@ export class Engine {
       }::int,r.current_version)`;
     if (!row) throw new SearchError("Unavailable", 404);
     if (row.body === null) throw new SearchError("Deleted", 410);
-    const body = parseRevision(row.body);
+    let body = parseRevision(row.body);
     if (type === "Binary") Object.defineProperty(body, resourceScope, { value: row.scope, enumerable: false });
     if (spec) projectResource(body, projection(spec)(body.resourceType)!, spec);
+    if (type === "DocumentReference" && hasAttachmentPointer(row.body)) {
+      [body] = await hydrateDocumentReferences(tx, [body]);
+    }
     return body;
   }
   async search(access: AccessSource, path: string) {
@@ -820,7 +846,7 @@ export class Engine {
             search: { mode: "match" },
           };
         }
-        const resource = verbatim && !key.startsWith("Binary/") ? body : parseRevision(body, encoding);
+        const resource = verbatim && !key.startsWith("Binary/") && !hasAttachmentPointer(body) ? body : parseRevision(body, encoding);
         const extension: {url: string; valueBoolean?: boolean; valueString?: string}[] = [];
         if (restricted?.has(key)) extension.push({url: restrictedResult, valueBoolean:true});
         // Use only authorized matches at the selected revision, before _elements
@@ -889,7 +915,7 @@ export class Engine {
             if (!r.body) continue;
             entry.push({
               fullUrl: this.base + "/" + r.key,
-              resource: verbatim && !r.key.startsWith("Binary/") ? r.body : parseRevision(r.body),
+              resource: verbatim && !r.key.startsWith("Binary/") && !hasAttachmentPointer(r.body) ? r.body : parseRevision(r.body),
               search: { mode: "include" },
             });
           }
@@ -927,6 +953,24 @@ export class Engine {
             if (Array.isArray(parsed.contained))
               retainContained(item.resource, parsed.contained, item.needed);
           }
+        }
+      }
+      // Hydrate any deduplicated DocumentReference attachment blobs in one batched query
+      // (after _elements/_summary projection so omitted content needs zero blob fetches).
+      const docRefIdx: number[] = [];
+      for (let i = 0; i < entry.length; i++) {
+        const e = entry[i];
+        if (!e.fullUrl?.includes("#") && typeof e.resource === "object" && e.resource?.resourceType === "DocumentReference") {
+          docRefIdx.push(i);
+        }
+      }
+      if (docRefIdx.length) {
+        const hydrated = await hydrateDocumentReferences(
+          tx,
+          docRefIdx.map((i) => entry[i].resource)
+        );
+        for (let j = 0; j < docRefIdx.length; j++) {
+          entry[docRefIdx[j]].resource = hydrated[j];
         }
       }
       if (wire && count && snapshot.warnings?.length) {

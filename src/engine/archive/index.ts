@@ -1,4 +1,6 @@
 import { requireInlineBinaries } from "../blobs/inline";
+import { dehydrateDocumentReference, storeAttachmentBlobs, type AttachmentBlob } from "../blobs/attachments";
+import { parseRevision, serializeResource } from "../wire";
 import { Dependencies, selectScopes } from "./selection";
 import type { Selection } from "./selection";
 // Offline maintenance by a trusted database owner. No caller-provided query,
@@ -135,6 +137,8 @@ async function analyzeNewTables(tx: TransactionSQL, pending: Set<string>) {
 // are complete for the range. No commit occurs before all checks succeed.
 async function restoreHeads(tx: TransactionSQL, directory: string, manifest: Manifest, progress?: RestoreProgress) {
   const [{ active }] = await tx`select active from index_state`;
+  const [hasBlobTable] = await tx`select to_regclass('public.attachment_blob') is not null as present`;
+  const useBlobs = Boolean(hasBlobTable?.present);
   const history = records(directory, "revision", manifest.files.revision);
   const pending = new Set(restoreTables);
   let heads = 0, last = "", flushed = 0;
@@ -153,12 +157,21 @@ async function restoreHeads(tx: TransactionSQL, directory: string, manifest: Man
       while (revisions.length && revisions[0].key <= last) {
         const end = revisions.findIndex(r => r.key > last);
         const page = revisions.splice(0, end < 0 ? revisions.length : end);
+        const pageBlobs: AttachmentBlob[] = [];
         for (const row of page) {
           const owner = current.get(row.key);
           if (!owner) throw Error("Missing revision owner or unordered revision archive");
           row.scope = owner.scope;
           if (row.version === owner.version) owner.body = row.body;
+          if (useBlobs && row.body !== null && row.key.startsWith("DocumentReference/")) {
+            const { resource, blobs, changed } = dehydrateDocumentReference(parseRevision(row.body));
+            if (changed) {
+              row.body = serializeResource(resource);
+              pageBlobs.push(...blobs);
+            }
+          }
         }
+        if (pageBlobs.length) await storeAttachmentBlobs(tx, pageBlobs);
         // Preserve the original FHIR JSON text and microsecond timestamps.
         await tx`insert into revision(key,scope,version,body,recorded)
           select key,scope,version,body,recorded
@@ -220,8 +233,12 @@ async function stockExactIndex(tx: TransactionSQL) {
       and not i.indisclustered and not i.indisreplident
       and c.reltablespace=0 and c.reloptions is null
       and pg_catalog.obj_description(c.oid,'pg_class') is null`;
-  return row?.definition ===
-    "CREATE INDEX exact_term ON public.indexed_term USING btree (slot, code, folded_digest, key)";
+  return (
+    row?.definition ===
+      "CREATE INDEX exact_term ON public.indexed_term USING btree (slot, code, folded_digest, split_part(key, '/'::text, 1)) WHERE (folded_digest IS NOT NULL)" ||
+    row?.definition ===
+      "CREATE INDEX exact_term ON public.indexed_term USING btree (slot, code, folded_digest, key)"
+  );
 }
 
 export async function restore(
@@ -264,7 +281,7 @@ export async function restore(
     // restoreHeads has drained the deferred triggers. DDL, data and the
     // independent projection check all roll back on any later failure.
     if (bulk) {
-      await tx`create index exact_term on public.indexed_term (slot,code,folded_digest,key)`;
+      await tx`create index exact_term on public.indexed_term (slot,code,folded_digest,(split_part(key,'/',1))) where folded_digest is not null`;
       if (!await stockExactIndex(tx)) throw Error("Exact term index differs after bulk build");
     }
     await tx`analyze resource, revision, index_head, indexed_term`;

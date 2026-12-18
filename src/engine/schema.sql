@@ -20,8 +20,27 @@ create table revision (
   written_by xid8 not null default pg_current_xact_id(),
   recorded timestamptz not null default transaction_timestamp(),
   primary key(key,version)
-);
+) with (toast_tuple_target = 128);
 alter table resource add foreign key (key,current_version) references revision(key,version) deferrable initially deferred;
+create table attachment_blob (
+  sha256 bytea primary key,
+  encoding smallint not null check (encoding in (0, 1)),
+  raw_size integer not null check (raw_size >= 0),
+  payload bytea not null
+);
+alter table attachment_blob alter column payload set storage external;
+revoke all on attachment_blob from public, engine_reader;
+create or replace function public.fetch_attachment_blobs(hashes text[])
+returns table(hex text, encoding smallint, payload bytea)
+language sql stable strict security definer
+set search_path=pg_catalog,pg_temp
+begin atomic
+  select encode(b.sha256, 'hex') as hex, b.encoding, b.payload
+  from public.attachment_blob b
+  where b.sha256 = any(array(select decode(h, 'hex') from unnest(hashes) as h));
+end;
+revoke all on function public.fetch_attachment_blobs(text[]) from public;
+grant execute on function public.fetch_attachment_blobs(text[]) to engine_reader;
 create table term (
   key text collate "C",
   scope text not null,
@@ -32,8 +51,15 @@ create table term (
   value text not null,
   system text,
   words tsvector generated always as (case when code in ('_text','_content') then to_tsvector('simple',value) end) stored,
-  folded_digest uuid generated always as (md5(lower(value))::uuid) stored,
-  primary key(key,ordinal)
+  folded_digest uuid generated always as (
+    case
+      when code in ('_text','_content','@whole','@outline','recorded','authored','authored-on','modified','sent','received','date','period','due','when','_lastUpdated')
+        or code like '@text:%'
+      then null
+      else md5(lower(value))::uuid
+    end
+  ) stored,
+  primary key(key,code,ordinal)
 );
 -- A composite FK makes the copied owner a database invariant, including
 -- on rebuild and restore. The usual batch insert supplies scope directly.
@@ -46,8 +72,7 @@ create trigger inherit_revision before insert on revision
   for each row when (new.scope is null) execute function inherit_owner();
 create trigger inherit_term before insert on term
   for each row when (new.scope is null) execute function inherit_owner();
-create index exact_term on term (code,folded_digest,key);
-create index owner_terms on term (key,code);
+create index exact_term on term (code,folded_digest,(split_part(key,'/',1))) where folded_digest is not null;
 create index resource_scope on resource(kind,scope);
 create index resource_scope_nonpublic on resource (scope, key) where scope <> 'public' and not deleted;
 alter table resource enable row level security;

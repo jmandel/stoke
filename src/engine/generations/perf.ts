@@ -162,16 +162,10 @@ export async function upgradePerf(tx: TransactionSQL, install = false): Promise<
         );
         await tx.unsafe(refreshFn).simple();
       }
-      const updated = await tx`with stamps as (
-          select slot, key, max(public.task_date_start(value)) as updated_at
-          from public.indexed_term
-          where code='_lastUpdated' and key>='Task/' and key<'Task0'
-          group by slot, key
-        )
-        update public.task_listing l
-        set updated_at = s.updated_at
-        from stamps s
-        where l.slot=s.slot and l.key=s.key and l.updated_at is null
+      const updated = await tx`update public.task_listing l
+        set updated_at = v.recorded
+        from public.revision v
+        where l.key = v.key and l.version = v.version and l.updated_at is null
         returning l.key`;
       report.backfilledUpdatedAt = updated.length;
       changed = true;

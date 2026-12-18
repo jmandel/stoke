@@ -45,6 +45,7 @@ export async function answerScopes(
   if (all.length) {
     const digests = all.map((v) => createHash("md5").update(v.toLowerCase()).digest("hex"));
     const authors = await tx`select distinct t.scope from term t where t.code='collection'
+ and t.folded_digest is not null
  and t.folded_digest=any(${tx.array(digests)}::uuid[])
  and t.value=any(${tx.array(all)}::text[]) and t.scope like 'answer-%' order by t.scope`;
     for (const row of authors) grants.add(row.scope);

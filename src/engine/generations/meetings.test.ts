@@ -151,7 +151,7 @@ describe("Generation 18/19 -> 20 Meetings & Engine upgrade", () => {
 
     // Verify slot-leading exact_term, current_reference backfill, and sealed column removed
     const [exact] = await db`select pg_get_indexdef(to_regclass('public.exact_term')) as def`;
-    expect(exact.def).toContain("(slot, code, folded_digest, key)");
+    expect(exact.def).toContain("(slot, code, folded_digest");
     const [curRef] = await db`select count(*)::int as n from public.current_reference where target=${"Basic/" + meeting.id}`;
     expect(curRef.n).toBeGreaterThanOrEqual(3);
     const [sealedCol] = await db`select exists(

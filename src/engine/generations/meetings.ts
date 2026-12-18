@@ -128,17 +128,13 @@ async function applyGeneration20SchemaUpgrades(tx: TransactionSQL) {
     await tx.unsafe(refSql).simple();
   }
 
-  // 4. Slot-leading exact_term & owner_terms + partial answer_term & practitioner_profile_redirect.
+  // 4. Slot-leading exact_term (partial, deduplicated) + partial answer_term & practitioner_profile_redirect.
   const [exactDef] = await tx`select pg_get_indexdef(to_regclass('public.exact_term')) as def`;
   if (exactDef?.def && !exactDef.def.includes("(slot,")) {
     await tx`drop index if exists public.exact_term`;
-    await tx`create index exact_term on public.indexed_term (slot,code,folded_digest,key)`;
+    await tx`create index exact_term on public.indexed_term (slot,code,folded_digest,(split_part(key,'/',1))) where folded_digest is not null`;
   }
-  const [ownerDef] = await tx`select pg_get_indexdef(to_regclass('public.owner_terms')) as def`;
-  if (ownerDef?.def && !ownerDef.def.includes("(slot,")) {
-    await tx`drop index if exists public.owner_terms`;
-    await tx`create index owner_terms on public.indexed_term (slot,key,code)`;
-  }
+  await tx`drop index if exists public.owner_terms`;
   await tx`create index if not exists answer_term on public.indexed_term (slot,code,folded_digest,scope) where scope like 'answer-%'`;
   await tx`analyze public.indexed_term`;
   await tx.unsafe(`

@@ -8,7 +8,7 @@ import type { FilterExtension } from "./search/filter-profile";
 import { actionState, repetition, scalarTypes, type Repetition } from "./metadata/composite";
 import type { Parameter } from "./metadata";
 import { containedCompositeStride, containedEnabled, parametersFor, usesOrdinaryCompositeTerms } from "./metadata";
-import { compareDate, rangeEnd, rangeStart, temporalCodes } from "./search/date";
+import { compareDate, compareLastUpdated, rangeEnd, rangeStart, temporalCodes } from "./search/date";
 import { compareNumber } from "./search/number";
 import { compareNear } from "./search/near";
 import { phoneticTokens } from "./search/phonetic";
@@ -237,7 +237,8 @@ function pathAncestors(v: string, bind: Bind, allowRelative: boolean) {
 function pathAbove(v: string, bind: Bind, allowRelative = false, alias = "t") {
   const ancestors = pathAncestors(v, bind, allowRelative);
   const list = bind(JSON.stringify(ancestors));
-  return `(${alias}.folded_digest=any(array(select md5(lower(a.val))::uuid from jsonb_array_elements_text(${list}::text::jsonb) as a(val)))
+  return `(${alias}.folded_digest is not null
+    and ${alias}.folded_digest=any(array(select md5(lower(a.val))::uuid from jsonb_array_elements_text(${list}::text::jsonb) as a(val)))
     and ${alias}.value=any(array(select a.val from jsonb_array_elements_text(${list}::text::jsonb) as a(val))))`;
 }
 
@@ -1215,9 +1216,11 @@ function filter(
     taskTags?: string;
     senderKeys?: boolean;
     contained?: ContainedScope;
+    versionColumn?: string;
   } = {}
 ): Predicate {
   const cs = options.contained;
+  const verCol = options.versionColumn ?? `${alias}.current_version`;
   const {local, candidates = (sql) => kind === "Task" && alias !== "r" ? `${alias}.key in (${sql})` : `${alias}.key = any(array(${sql}))`, referenceSets, intersectText} = options;
   if (value.includes("\0")) throw new SearchError("Invalid search value");
   if (code === "_list") {
@@ -1289,6 +1292,10 @@ function filter(
       throw new SearchError("Expected boolean");
     // Presence of a logical ID follows from the resource key itself.
     if (name === "_id") return value === "false" ? "true" : "false";
+    if (!cs && name === "_lastUpdated") {
+      const present = `exists(select from revision v where v.key=${alias}.key and v.version=${verCol} and (v.body::jsonb->'meta'->>'lastUpdated') is not null)`;
+      return value === "true" ? `not ${present}` : present;
+    }
     if (cs) {
       const field = bind(`@c:${cs.kind}:${name}`);
       const exists = `exists(select from term t where t.key=${cs.parentKey} and t.occurrence=${cs.occ} and t.code=${field}`;
@@ -1343,11 +1350,10 @@ function filter(
     const matched = `(${checks.join(" or ")})`;
     return mod === "not" ? `not ${matched}` : matched;
   }
-  // Exact typed _id lookups resolve directly against the primary key column (resource.key /
-  // task_listing.key) instead of probing indexed_term. System-wide _id searches and
-  // case-insensitive _filter _id comparisons still use exact_term.
-  if (!cs && name === "_id" && (mod === "" || mod === "not") && kinds.has(kind)) {
-    const keys: string[] = [];
+  // All _id lookups (typed and system-wide) resolve directly against the key column
+  // (resource.key / task_listing.key) without storing _id rows in indexed_term.
+  if (!cs && name === "_id" && (!mod || mod === "not")) {
+    const ids: string[] = [];
     const seen = new Set<string>();
     for (const parts of choices) {
       const [first, code, ...rest] = parts;
@@ -1355,17 +1361,29 @@ function filter(
       const literal = code ?? first;
       if ((code !== undefined && first !== "") || !/^[A-Za-z0-9.-]{1,64}$/.test(literal))
         throw new SearchError("Invalid logical ID");
-      const full = `${kind}/${literal}`;
-      if (!seen.has(full)) {
-        seen.add(full);
-        keys.push(full);
+      const target = kinds.has(kind) ? `${kind}/${literal}` : literal;
+      if (!seen.has(target)) {
+        seen.add(target);
+        ids.push(target);
       }
     }
-    if (keys.length === 1) return `${alias}.key${mod === "not" ? "<>" : "="}${bind(keys[0])}`;
-    if (keys.length <= 16) return `${alias}.key ${mod === "not" ? "not " : ""}in (${keys.map(bind).join(",")})`;
-    return `${alias}.key ${mod === "not" ? "<> all" : "= any"}(string_to_array(${bind(keys.join(","))},','))`;
+    const lhs = kinds.has(kind) ? `${alias}.key` : `split_part(${alias}.key,'/',2)`;
+    if (ids.length === 1) return `${lhs}${mod === "not" ? "<>" : "="}${bind(ids[0])}`;
+    if (ids.length <= 16) return `${lhs} ${mod === "not" ? "not " : ""}in (${ids.map(bind).join(",")})`;
+    return `${lhs} ${mod === "not" ? "<> all" : "= any"}(string_to_array(${bind(ids.join(","))},','))`;
   }
-  const kindRange = !cs && kinds.has(kind) ? ` and t.key>'${kind}/' and t.key<'${kind}0'` : "";
+  // Resource._lastUpdated resolves directly against revision (v.recorded coarse bound +
+  // exact meta.lastUpdated string) without storing 2.2M+ _lastUpdated rows in indexed_term.
+  if (!cs && name === "_lastUpdated") {
+    const checks = choices.map((parts) => {
+      if (parts.length !== 1) throw new SearchError("Invalid date");
+      const sql = compareLastUpdated(parts[0], bind, false, bind.now, "v");
+      if (!sql) throw new SearchError("Invalid date");
+      return sql;
+    });
+    return `exists(select from revision v where v.key=${alias}.key and v.version=${verCol} and (${checks.join(" or ")}))`;
+  }
+  const kindRange = !cs && kinds.has(kind) ? ` and t.key>'${kind}/' and t.key<'${kind}0' and split_part(t.key,'/',1)='${kind}'` : "";
   const termScope = cs ? `t.key=${cs.parentKey} and t.occurrence=${cs.occ}` : `t.key=${alias}.key${kindRange}`;
   if (mod === "text") {
     const textField = bind(cs ? `@c:${cs.kind}:@text:${name}` : "@text:" + name);
@@ -1656,6 +1674,12 @@ function booleanFilter(kind: string, input: string, bind: Bind, listing: boolean
     // Keep that operation distinct from precision-sensitive _filter eq.
     if (op === "within" && (p.type === "date" || p.type === "number")) {
       grouped = false;
+      if (path === "_lastUpdated") {
+        const verCol = listing && alias === "r" ? "r.version" : `${alias}.current_version`;
+        const sql = compareLastUpdated("eq" + value, bind, false, bind.now, "v");
+        if (!sql) throw new SearchError("Invalid date comparison");
+        return `exists(select from revision v where v.key=${alias}.key and v.version=${verCol} and (${sql}))`;
+      }
       const field = bind(path);
       const check = predicate(resource, p, "", ["eq" + value], field, bind);
       return `exists(select from term t where t.key=${alias}.key and t.code=${field} and (${check}))`;
@@ -1694,8 +1718,34 @@ function booleanFilter(kind: string, input: string, bind: Bind, listing: boolean
         path + ":missing",
         value.toLowerCase() === "true" ? "false" : "true",
         bind,
-        alias
+        alias,
+        { versionColumn: listing && alias === "r" ? "r.version" : undefined }
       );
+    // _id resolves directly against split_part(key, '/', 2) without indexed_term rows.
+    if (path === "_id" && token) {
+      const expr = token(`split_part(${alias}.key,'/',2)`, "''");
+      return op === "ne" ? `not (${expr})` : expr;
+    }
+    // _lastUpdated resolves directly against revision without indexed_term rows.
+    if (path === "_lastUpdated") {
+      const verCol = listing && alias === "r" ? "r.version" : `${alias}.current_version`;
+      if (["eq", "ne", "sa", "eb", "po", "ap", "co"].includes(op)) {
+        const valueExpr = `(v.body::jsonb->'meta'->>'lastUpdated')`;
+        const sql =
+          op === "ne"
+            ? compareDate("ne" + value, "'_lastUpdated'", bind, false, true, bind.now, "v", valueExpr)
+            : compareLastUpdated(op + value, bind, true, bind.now, "v");
+        if (!sql) throw new SearchError("Invalid date comparison");
+        const check = op === "ne" ? `${valueExpr} is not null and not (${sql})` : sql;
+        return `exists(select from revision v where v.key=${alias}.key and v.version=${verCol} and (${check}))`;
+      }
+      if (["gt", "ge", "lt", "le"].includes(op)) {
+        const sql = compareLastUpdated(op + value, bind, false, bind.now, "v");
+        if (!sql) throw new SearchError("Invalid date comparison");
+        return `exists(select from revision v where v.key=${alias}.key and v.version=${verCol} and (${sql}))`;
+      }
+      throw new SearchError("Unsupported _filter comparison");
+    }
     // A filter literal is already decoded. Keep the trigram lookup as
     // a membership check in mixed expressions. A set-returning function
     // hides its cardinality from the planner. Unioning a broad posting
@@ -2080,6 +2130,20 @@ export function plan(
               containedOrder.push(
                 `${containedType === "contained" ? "m.child_id" : "m.key"} ${desc ? "desc" : "asc"} nulls last`
               );
+            } else if (field === "_lastUpdated" && !countOnly) {
+              const contCode = bind(`@c:${kind}:_lastUpdated`);
+              contSortCodes.push(contCode);
+              const expression = sortExpression(kind, p, desc, bind, false);
+              if (containedMode === "both") {
+                const standTs = `(select v.recorded from revision v where v.key=m.key and v.version=m.version)`;
+                containedOrder.push(
+                  `(case when m.contained is null then ${standTs} else ${desc ? "max" : "min"}(${expression}) filter (where s.code=${contCode}) end) ${desc ? "desc" : "asc"} nulls last`
+                );
+              } else {
+                containedOrder.push(
+                  `${desc ? "max" : "min"}(${expression}) filter (where s.code=${contCode}) ${desc ? "desc" : "asc"} nulls last`
+                );
+              }
             } else if (!countOnly) {
               const standCode = containedMode === "both" ? bind(field) : undefined;
               const contCode = bind(`@c:${kind}:${field}`);
@@ -2136,9 +2200,9 @@ export function plan(
     const baseMatches = arms.length === 1 ? arms[0] : arms.map((a) => `(${a})`).join(" union all ");
     const sortJoin = !contSortCodes.length
       ? ""
-      : containedMode === "both"
+      : containedMode === "both" && standSortCodes.length
       ? `left join term s on s.key=m.key and ((m.contained is null and s.code in (${standSortCodes.join(",")})) or (m.contained is not null and s.occurrence=m.contained and s.code in (${contSortCodes.join(",")})))`
-      : `left join term s on s.key=m.key and s.occurrence=m.contained and s.code in (${contSortCodes.join(",")})`;
+      : `left join term s on s.key=m.key and m.contained is not null and s.occurrence=m.contained and s.code in (${contSortCodes.join(",")})`;
     let sql: string;
     if (containedType === "contained") {
       containedOrder.push("m.key", "m.contained nulls first");
@@ -2316,6 +2380,7 @@ export function plan(
         return "true";
       },
       referenceSets: scopedTitles ? referenceSets : undefined, intersectText, taskTags,
+      versionColumn: listing ? "r.version" : undefined,
     });
   }
   const instantRange: string[] = [];
@@ -2367,7 +2432,9 @@ export function plan(
           const { field, param: p, desc } = parseSortItem(parameters, item, order.length);
           let key = "r.key";
           if (listing && !countOnly) key = listingSort(field, desc, options?.taskUpdated)!;
-          else if (field !== "_id" && !countOnly) {
+          else if (field === "_lastUpdated" && !countOnly) {
+            key = `(select v.recorded from revision v where v.key=r.key and v.version=r.current_version)`;
+          } else if (field !== "_id" && !countOnly) {
             // One join regardless of sort depth. Aggregate after filtering the
             // candidate IDs, using each repeated field's own extremum.
             // Date-ordered title previews can read the projected stamp
@@ -2539,7 +2606,7 @@ export function plan(
             return "(" + choices.map(([word]) => listingComparison("summary", "co", word, bind)).join(" or ") + ")";
           }
         }
-        return project(name, v)?.condition ?? filter(kind, name, v, bind);
+        return project(name, v)?.condition ?? filter(kind, name, v, bind, "r", { versionColumn: listing ? "r.version" : undefined });
       }));
     });
     clauses.push(conditionFor("r", combine("r", "or", predicates)));
