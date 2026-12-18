@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { useMore } from "./search/useMore";
 import { Avatar } from "./Avatar";
-import { recentPaths } from "./Home";
+import { recentPaths } from "./trail";
 import { Link, useChrome, useWorkspace } from "./workspace";
 import { transientRead, useSnapshot } from "./useData";
 import { pageRoute } from "../src/wiki/urls";

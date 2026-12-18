@@ -1,6 +1,5 @@
 // Top-level lazy-loaded entry point for Stoke Meetings (/meetings and /meetings/:eventId/*).
 
-import "./meetings.css";
 import React from "react";
 import { useWorkspace } from "../workspace";
 import { parseMeetingsRoute } from "./helpers";

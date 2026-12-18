@@ -32,8 +32,10 @@ export async function gzipped(req: Request, res: Response): Promise<Response> {
   if (
     !acceptsGzip(req) ||
     res.headers.has("content-encoding") ||
+    res.headers.has("content-range") ||
     !res.body ||
     res.status === 204 ||
+    res.status === 206 ||
     res.status === 304
   ) {
     return res;

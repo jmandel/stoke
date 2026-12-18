@@ -13,20 +13,23 @@
 // Fanout is indexed by subscription id via a single bus listener + `subs.matching(e)`, so each
 // bus event touches only matching streams instead of scanning every open connection.
 import type { Bus, BusEvent } from "./bus";
-import type { LivePrincipal, Sub, Subscriptions } from "./subscriptions";
+import type { Content, LivePrincipal, Sub, Subscriptions } from "./subscriptions";
 import { notificationBundle } from "../notification";
-import { topicUrl } from "../topics";
+import { BP, topicUrl } from "../topics";
 import { notePush } from "../../opsMetrics";
 
 export const MAX_PER_STREAM = 5;
 /**
- * Bytes waiting for slow clients: one stream may hold MAX_QUEUED (two of the largest events: a
- * 2 MB resource to each of 5 Subscriptions), all streams together MAX_QUEUED_ALL. Past either, the
- * stream that is behind is closed instead of the server holding its frames.
+ * Bytes waiting for slow clients: one stream may hold MAX_QUEUED, all streams together
+ * MAX_QUEUED_ALL. Past either, the most-backlogged stream is closed instead of the server
+ * holding its frames.
  */
-export const MAX_QUEUED = 24_000_000;
-export const MAX_QUEUED_ALL = 200_000_000;
+export const MAX_QUEUED = 2_000_000;
+export const MAX_QUEUED_ALL = 32_000_000;
 const KEEPALIVE_MS = 15_000;
+const TICKER_MS = 1_000;
+const enc = new TextEncoder();
+const KEEPALIVE_BYTES = enc.encode(": keepalive\n\n");
 
 type Refuse = (status: number, code: string, text: string) => Response;
 
@@ -35,20 +38,193 @@ export type Replay = (s: Sub) => { event: string; topic: string; attrs: any; act
 
 export type Observe = (person: string, send: (event: string, data: object) => void) => () => void;
 
+export interface StreamOptions {
+  maxQueued?: number;
+  maxQueuedAll?: number;
+  keepaliveMs?: number;
+  tickMs?: number;
+  now?: () => number;
+  /** Optional instrumentation hook invoked once per shared payload serialization. */
+  onSerialize?: (key: string) => void;
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  let len = 0;
+  for (const p of parts) len += p.byteLength;
+  const out = new Uint8Array(len);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Pre-serializes the event-invariant portions of an SSE frame ONCE per BusEvent + content-mode,
+ * avoiding O(N_streams) notificationBundle / JSON.stringify / TextEncoder.encode during spikes.
+ */
+export interface PreparedEvent {
+  kind: BusEvent["kind"];
+  frameForMessage?: (subIds: string[]) => Uint8Array;
+  frameForNotification?: (sub: Sub, includeId: boolean) => Uint8Array;
+}
+
+export function prepareEventPayload(
+  e: BusEvent,
+  base: string,
+  onSerialize?: (key: string) => void,
+): PreparedEvent {
+  if (e.kind === "message") {
+    onSerialize?.(`message:${e.event}`);
+    const prefixBytes = enc.encode(
+      `${e.seq != null ? `id: ${e.seq}\n` : ""}event: ${e.event}\ndata: {"topic":${JSON.stringify(e.topic)},"subscriptions":`,
+    );
+    const suffixBytes = enc.encode(
+      `,"attrs":${JSON.stringify(e.attrs)}${e.actor !== undefined ? `,"actor":${JSON.stringify(e.actor)}` : ""},"data":${JSON.stringify(e.data)}}\n\n`,
+    );
+    return {
+      kind: "message",
+      frameForMessage: (subIds: string[]) => concatBytes([prefixBytes, enc.encode(JSON.stringify(subIds)), suffixBytes]),
+    };
+  }
+
+  // Change or computed event -> fhir-notification Bundle (R4 Backport).
+  const timestamp = new Date().toISOString();
+  const bundleId = crypto.randomUUID();
+  const statusId = crypto.randomUUID();
+  const focus =
+    e.kind === "change"
+      ? `${e.facts.type}/${e.facts.id}${e.facts.version ? `/_history/${e.facts.version}` : ""}`
+      : e.focus;
+  const method =
+    e.kind === "change"
+      ? e.facts.action === "delete"
+        ? "DELETE"
+        : e.facts.action === "create"
+          ? "POST"
+          : "PUT"
+      : undefined;
+  const additional = e.kind === "change" ? e.facts.about.slice(0, 5) : undefined;
+  const resource = e.kind === "change" ? e.resource : undefined;
+
+  const notifEvent = {
+    name: "notification-event",
+    part: [
+      { name: "event-number", valueString: String(e.seq) },
+      { name: "timestamp", valueInstant: e.at },
+      ...(focus ? [{ name: "focus", valueReference: { reference: focus.startsWith("http") ? focus : `${base}/${focus}` } }] : []),
+      ...(additional || []).map((a) => ({ name: "additional-context", valueReference: { reference: a.startsWith("http") ? a : `${base}/${a}` } })),
+    ],
+  };
+
+  const headNoIdStr =
+    `event: fhir-notification\ndata: {"resourceType":"Bundle","id":${JSON.stringify(bundleId)},"meta":{"profile":[${JSON.stringify(BP.notificationProfile)}]},"type":"history","timestamp":${JSON.stringify(timestamp)},"entry":[{"fullUrl":${JSON.stringify(`urn:uuid:${statusId}`)},"resource":{"resourceType":"Parameters","id":${JSON.stringify(statusId)},"meta":{"profile":[${JSON.stringify(BP.statusProfile)}]},"parameter":[{"name":"subscription","valueReference":{"reference":`;
+  const headNoIdBytes = enc.encode(headNoIdStr);
+  const headWithIdBytes = enc.encode(`id: ${e.seq}\n${headNoIdStr}`);
+  const notifEventBytes = enc.encode(`${JSON.stringify(notifEvent)}]},"request":{"method":"GET","url":`);
+
+  const tailsByContent = new Map<Content, Uint8Array>();
+  function tailFor(content: Content): Uint8Array {
+    let cached = tailsByContent.get(content);
+    if (cached) return cached;
+    onSerialize?.(`fhir-notification:${content}`);
+    let extraEntry = "";
+    if (content !== "empty" && focus) {
+      const plain = focus.replace(/\/_history\/.*$/, "");
+      const entryObj: any = {
+        fullUrl: `${base}/${plain}`,
+        ...(content === "full-resource" && resource ? { resource } : {}),
+        request: { method: method ?? "PUT", url: plain },
+        response: { status: method === "DELETE" ? "204" : method === "POST" ? "201" : "200" },
+      };
+      extraEntry = `,${JSON.stringify(entryObj)}`;
+    }
+    cached = enc.encode(`},"response":{"status":"200"}}${extraEntry}]}\n\n`);
+    tailsByContent.set(content, cached);
+    return cached;
+  }
+
+  return {
+    kind: e.kind,
+    frameForNotification: (sub: Sub, includeId: boolean) => {
+      const subMidBytes = enc.encode(
+        `${JSON.stringify(`${base}/Subscription/${sub.id}`)}}},{"name":"topic","valueCanonical":${JSON.stringify(topicUrl(sub.topic))}},{"name":"status","valueCode":${JSON.stringify(sub.status)}},{"name":"type","valueCode":"event-notification"},{"name":"events-since-subscription-start","valueString":${JSON.stringify(String(sub.count))}},`,
+      );
+      const subUrlBytes = enc.encode(JSON.stringify(`${base}/Subscription/${sub.id}/$status`));
+      return concatBytes([
+        includeId ? headWithIdBytes : headNoIdBytes,
+        subMidBytes,
+        notifEventBytes,
+        subUrlBytes,
+        tailFor(sub.content),
+      ]);
+    },
+  };
+}
+
 interface StreamHandle {
   ids: string[];
   close: () => void;
   queued: () => number;
-  deliverMatching: (e: BusEvent, matching: Sub[]) => void;
+  deliverMatching: (e: BusEvent, matching: Sub[], prepared?: PreparedEvent) => void;
   onEnded: (id: string) => void;
   onUpdated: (id: string) => void;
+  tick: (t: number) => void;
 }
 
-export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Replay, observe?: Observe) {
+export function streams(
+  bus: Bus,
+  subs: Subscriptions,
+  base: string,
+  replay?: Replay,
+  observe?: Observe,
+  opts?: StreamOptions,
+) {
+  const maxQueued = opts?.maxQueued ?? MAX_QUEUED;
+  const maxQueuedAll = opts?.maxQueuedAll ?? MAX_QUEUED_ALL;
+  const keepaliveMs = opts?.keepaliveMs ?? KEEPALIVE_MS;
+  const tickMs = opts?.tickMs ?? TICKER_MS;
+  const now = opts?.now ?? Date.now;
+  const onSerialize = opts?.onSerialize;
+
   const open = new Set<StreamHandle>();
   /** subId -> open streams listening to that subscription (O(matching) fanout). */
   const bySub = new Map<string, Set<StreamHandle>>();
   const queuedAll = () => { let n = 0; for (const o of open) n += o.queued(); return n; };
+
+  // Single shared server-level ticker wheel replacing 2 setInterval timers per stream.
+  let ticker: ReturnType<typeof setInterval> | undefined;
+  function ensureTicker() {
+    if (ticker) return;
+    ticker = setInterval(() => {
+      const t = now();
+      for (const h of [...open]) h.tick(t);
+    }, tickMs);
+    (ticker as any).unref?.();
+  }
+  function maybeStopTicker() {
+    if (!open.size && ticker) {
+      clearInterval(ticker);
+      ticker = undefined;
+    }
+  }
+
+  function enforceGlobalBackpressure() {
+    while (queuedAll() > maxQueuedAll) {
+      let worst: StreamHandle | undefined;
+      let worstQueued = 0;
+      for (const o of open) {
+        const q = o.queued();
+        if (q > worstQueued) {
+          worstQueued = q;
+          worst = o;
+        }
+      }
+      if (!worst || worstQueued <= 0) break;
+      worst.close();
+    }
+  }
 
   function attachSub(id: string, h: StreamHandle) {
     let set = bySub.get(id);
@@ -62,7 +238,8 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
     if (!set.size) bySub.delete(id);
   }
 
-  // One shared bus listener routes each event via subs.matching(e) -> bySub in O(matching).
+  // One shared bus listener routes each event via subs.matching(e) -> bySub in O(matching),
+  // pre-serializing the event's shared payload once across all matching streams.
   const unlistenBus = bus.listen((e) => {
     if (!open.size) return;
     const matched = subs.matching(e);
@@ -77,7 +254,9 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
         list.push(s);
       }
     }
-    for (const [h, list] of perStream) h.deliverMatching(e, list);
+    if (!perStream.size) return;
+    const prepared = prepareEventPayload(e, base, onSerialize);
+    for (const [h, list] of perStream) h.deliverMatching(e, list, prepared);
   });
 
   // One shared close/update dispatcher indexed by subId.
@@ -116,25 +295,48 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
     const lastRaw = req.headers.get("last-event-id") ?? url.searchParams.get("lastEventId");
     const last = lastRaw != null && /^\d+$/.test(lastRaw) ? Number(lastRaw) : undefined;
 
-    const enc = new TextEncoder();
     let ctl!: ReadableStreamDefaultController<Uint8Array>;
     let closed = false;
-    const timers: ReturnType<typeof setInterval>[] = [];
     let unobserve = () => {};
+    let hbMs = Math.min(...mine.map((s) => s.heartbeat ?? 30)) * 1000;
+    let nextHeartbeatAt = now() + hbMs;
+    let nextKeepaliveAt = now() + keepaliveMs;
+
+    const queued = () => (closed ? 0 : Math.max(0, -(ctl?.desiredSize ?? 0)));
+    const enqueueBytes = (bytes: Uint8Array) => {
+      if (closed) return;
+      try { ctl.enqueue(bytes); } catch { close(); return; }
+      // A client that doesn't read would make the server hold every frame: drop it instead. It
+      // reconnects with Last-Event-ID and is replayed what it missed (or told of the gap).
+      if (queued() > maxQueued) { close(); return; }
+      enforceGlobalBackpressure();
+    };
     const send = (event: string, data: any, id?: number) => {
       if (closed) return;
       notePush(event);
-      try { ctl.enqueue(enc.encode(`${id != null ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); } catch { close(); }
-      // A client that doesn't read would make the server hold every frame: drop it instead. It
-      // reconnects with Last-Event-ID and is replayed what it missed (or told of the gap).
-      const behind = queued();
-      if (behind > MAX_QUEUED || (behind > 1_000_000 && queuedAll() > MAX_QUEUED_ALL)) close();
+      enqueueBytes(enc.encode(`${id != null ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
     };
     const current = () => ids.map((id) => subs.get(id)).filter(Boolean) as Sub[];
-    const deliverMatching = (e: BusEvent, to: Sub[]) => {
+    const deliverMatching = (e: BusEvent, to: Sub[], prepared?: PreparedEvent) => {
       if (closed || !to.length) return;
-      if (e.kind === "message") { send(e.event, { topic: e.topic, subscriptions: to.map((s) => s.id), attrs: e.attrs, actor: e.actor, data: e.data }, e.seq); return; }
-      to.forEach((s, k) => send("fhir-notification", subs.bundleFor(s, [e]), k === to.length - 1 ? e.seq : undefined));
+      if (e.kind === "message") {
+        notePush(e.event);
+        if (prepared?.frameForMessage) {
+          enqueueBytes(prepared.frameForMessage(to.map((s) => s.id)));
+        } else {
+          enqueueBytes(
+            enc.encode(
+              `${e.seq != null ? `id: ${e.seq}\n` : ""}event: ${e.event}\ndata: ${JSON.stringify({ topic: e.topic, subscriptions: to.map((s) => s.id), attrs: e.attrs, actor: e.actor, data: e.data })}\n\n`,
+            ),
+          );
+        }
+        return;
+      }
+      const prep = prepared ?? prepareEventPayload(e, base, onSerialize);
+      for (let k = 0; k < to.length && !closed; k++) {
+        notePush("fhir-notification");
+        enqueueBytes(prep.frameForNotification!(to[k], k === to.length - 1));
+      }
     };
     /** Every frame for one event during Last-Event-ID replay. */
     const deliver = (e: BusEvent) => {
@@ -157,26 +359,40 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
       const s = subs.get(id);
       if (s) sendReplay(s);
     };
+    const tick = (t: number) => {
+      if (closed) return;
+      if (t >= nextHeartbeatAt) {
+        nextHeartbeatAt = t + hbMs;
+        for (const s of current()) {
+          if (closed) return;
+          send("heartbeat", notificationBundle({ base, subscription: s.id, topic: topicUrl(s.topic), status: s.status, type: "heartbeat", eventsSinceStart: s.count }));
+        }
+      }
+      if (!closed && t >= nextKeepaliveAt) {
+        nextKeepaliveAt = t + keepaliveMs;
+        enqueueBytes(KEEPALIVE_BYTES);
+      }
+    };
     function close() {
       if (closed) return;
       closed = true;
       req.signal?.removeEventListener("abort", close);
-      timers.forEach(clearInterval);
       unobserve();
       for (const id of ids) detachSub(id, handleRef);
       for (const s of current()) subs.attached(s, false);
       open.delete(handleRef);
+      maybeStopTicker();
       try { ctl.close(); } catch {}
     }
-    const queued = () => (closed ? 0 : Math.max(0, -(ctl?.desiredSize ?? 0)));
-    const handleRef: StreamHandle = { ids, close, queued, deliverMatching, onEnded, onUpdated };
+    const handleRef: StreamHandle = { ids, close, queued, deliverMatching, onEnded, onUpdated, tick };
 
     const body = new ReadableStream<Uint8Array>({
       start(c) {
         ctl = c;
         open.add(handleRef);
         for (const s of mine) subs.attached(s, true);
-        ctl.enqueue(enc.encode(`retry: 2000\n: Stoke stream for ${ids.join(",")}\n\n`));
+        enqueueBytes(enc.encode(`retry: 2000\n: Stoke stream for ${ids.join(",")}\n\n`));
+        if (closed) return;
         // The handshake's id (on a fresh connection) is the latest event number, so even a client
         // that sees no event before a disconnect resumes exactly (or is told about a gap).
         mine.forEach((s, k) => send("fhir-notification", notificationBundle({ base, subscription: s.id, topic: topicUrl(s.topic), status: s.status, type: "handshake", eventsSinceStart: s.count }), last == null && k === mine.length - 1 ? bus.latest : undefined));
@@ -191,9 +407,11 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
         // Presence and other current-state topics: what is true now, then live messages.
         mine.forEach(sendReplay);
         if (closed) return;
-        const hb = Math.min(...mine.map((s) => s.heartbeat ?? 30)) * 1000;
-        timers.push(setInterval(() => { for (const s of current()) send("heartbeat", notificationBundle({ base, subscription: s.id, topic: topicUrl(s.topic), status: s.status, type: "heartbeat", eventsSinceStart: s.count })); }, hb));
-        timers.push(setInterval(() => { if (!closed) try { ctl.enqueue(enc.encode(": keepalive\n\n")); } catch { close(); } }, KEEPALIVE_MS));
+        const t = now();
+        hbMs = Math.min(...mine.map((s) => s.heartbeat ?? 30)) * 1000;
+        nextHeartbeatAt = t + hbMs;
+        nextKeepaliveAt = t + keepaliveMs;
+        ensureTicker();
         // Security #12: subscribe both picked and GitHub sessions to access-invalidation events.
         if (observe && (who.method === "picked" || who.method === "github") && who.practitioner) {
           unobserve = observe(who.practitioner, send);
@@ -216,8 +434,10 @@ export function streams(bus: Bus, subs: Subscriptions, base: string, replay?: Re
   return {
     handle,
     count: () => open.size,
+    tickerActive: () => ticker !== undefined,
     closeAll: () => {
       [...open].forEach((o) => o.close());
+      maybeStopTicker();
       unlistenBus();
       unlistenClose();
       unlistenUpdate();

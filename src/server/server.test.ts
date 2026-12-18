@@ -767,4 +767,77 @@ describe("Security #8, R1, R3, & Bugs: fromHapi, fhirBaseRoute, searchFromHapi, 
     expect(committedScopes).toEqual(["user:alice"]);
     expect(wroteCalls).toEqual([]);
   });
+
+  test("Pack 4: gzipped compresses text/calendar (.ics) and /api/calendar/* JSON while preserving 206 Partial Content", async () => {
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      ...Array.from({ length: 40 }, (_, i) => `BEGIN:VEVENT\r\nUID:evt-${i}@hl7.org\r\nSUMMARY:HL7 Work Group Call #${i}\r\nEND:VEVENT`),
+      "END:VCALENDAR",
+    ].join("\r\n");
+    const icsRes = await gzipped(
+      new Request("https://stoke.exe.xyz/calendar/feed/public.ics", { headers: { "accept-encoding": "gzip" } }),
+      new Response(ics, { headers: { "content-type": "text/calendar; charset=utf-8" } }),
+    );
+    expect(icsRes.headers.get("content-encoding")).toBe("gzip");
+    expect(icsRes.headers.get("vary")?.toLowerCase()).toContain("accept-encoding");
+    const inflatedIcs = new TextDecoder().decode(await decompressGzip(new Uint8Array(await icsRes.arrayBuffer())));
+    expect(inflatedIcs).toBe(ics);
+
+    const apiJson = JSON.stringify({ meetings: Array.from({ length: 40 }, (_, i) => ({ id: i, title: `Session ${i}` })) });
+    const apiRes = await gzipped(
+      new Request("https://stoke.exe.xyz/api/calendar/preferences", { headers: { "accept-encoding": "gzip" } }),
+      new Response(apiJson, { headers: { "content-type": "application/json" } }),
+    );
+    expect(apiRes.headers.get("content-encoding")).toBe("gzip");
+
+    // 206 Partial Content must NEVER be altered by gzipped()
+    const partial = await gzipped(
+      new Request("https://stoke.exe.xyz/fhir/Binary/b1", { headers: { "accept-encoding": "gzip" } }),
+      new Response("x".repeat(2048), {
+        status: 206,
+        headers: { "content-type": "text/plain", "content-range": "bytes 0-2047/4096" },
+      }),
+    );
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get("content-encoding")).toBeNull();
+    expect(partial.headers.get("content-range")).toBe("bytes 0-2047/4096");
+  });
+
+  test("Pack 4: cold shell bundle excludes yjs, agent/prompts, Issues.tsx, eliminates duplicate meetings.css, and emits modulepreload for /meetings & /people", async () => {
+    const entry = new URL("../../index.html", import.meta.url).pathname;
+    const built = await Bun.build({
+      metafile: true,
+      entrypoints: [entry],
+      minify: true,
+      splitting: true,
+      publicPath: "/",
+      target: "browser",
+      define: { "process.env.NODE_ENV": '"production"' },
+    });
+    expect(built.success).toBe(true);
+    const mf = built.metafile!;
+    const shellJs = Object.entries(mf.outputs).find(([k, v]) => k.endsWith(".js") && v.entryPoint === "index.html");
+    expect(shellJs).toBeDefined();
+    const shellInputs = Object.keys(shellJs![1].inputs);
+    expect(shellInputs.some((i) => /(?:^|\/)yjs(?:\.|\/)/.test(i))).toBe(false);
+    expect(shellInputs.some((i) => i.endsWith("src/agent/prompts.ts"))).toBe(false);
+    expect(shellInputs.some((i) => i.endsWith("client/issues/Issues.tsx"))).toBe(false);
+    // Cold shell JS stays well trimmed (< 600 kB raw vs 832 kB baseline)
+    expect(shellJs![1].bytes).toBeLessThan(600_000);
+
+    // meetings.css must appear in at most 1 CSS output (no duplicate CSS chunk)
+    const cssWithMeetings = Object.entries(mf.outputs).filter(
+      ([k, v]) => k.endsWith(".css") && Object.keys(v.inputs).some((i) => i.endsWith("client/meetings/meetings.css")),
+    );
+    expect(cssWithMeetings.length).toBe(1);
+
+    // appBundle emits modulepreload Link headers for /meetings, /meetings/:id, /people, /community, /issues
+    const { appBundle } = await import("../appBundle");
+    const bundle = await appBundle(entry);
+    for (const p of ["/meetings", "/meetings/septw-202609", "/people", "/community", "/issues", "/calendar"]) {
+      const r = bundle.index(new Request(`https://stoke.exe.xyz${p}`));
+      expect(r.headers.get("link")).toContain("rel=modulepreload");
+    }
+  }, 15000);
 });

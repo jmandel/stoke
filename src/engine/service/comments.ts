@@ -5,7 +5,7 @@ import type { SQL, TransactionSQL } from "bun";
 import { setVia } from "../../agent/model";
 import { issueAgent, type IssueWriter } from "./issueWriter";
 import { provenanceAgents } from "../../agent/server";
-import { addInvolved, commentPeople, taskTrackerId } from "../../model";
+import { addInvolved, commentPeople, involvedOf, taskTrackerId } from "../../model";
 import { operationCoding } from "../../provenance";
 import { executeCommand } from "../commit";
 import { SearchError } from "../query";
@@ -20,6 +20,11 @@ const unavailable = () => new SearchError("Unavailable", 404);
 const invalid = () =>
   new SearchError("Expected a text comment on one issue", 422);
 const practitioner = /^Practitioner\/[A-Za-z0-9.-]{1,64}$/;
+
+function needsInvolvedUpdate(task: any, people: string[]): boolean {
+  const have = new Set(involvedOf(task));
+  return people.some((id) => /^[A-Za-z0-9.-]{1,64}$/.test(id) && !have.has(id));
+}
 
 export async function issueComment(
   db: SQL,
@@ -86,7 +91,12 @@ export async function issueComment(
   )
     throw invalid();
 
-  async function issue(tx: TransactionSQL, lock: boolean) {
+  const candidatePeople = commentPeople({
+    sender: { reference: ctx.actor },
+    recipient: input.recipient,
+  });
+
+  async function issue(tx: TransactionSQL, lock: "none" | "share" | "update") {
     const access = await ctx.access(tx);
     if (access.only || !access.scopes.length) throw unavailable();
     const [row] =
@@ -94,19 +104,23 @@ export async function issueComment(
         where r.key=${parent} and not r.deleted and r.scope<>'authority' and r.scope in ${tx(
         access.scopes
       )}
-        ${lock ? tx`for update of r` : tx``}`;
+        ${lock === "update" ? tx`for update of r` : lock === "share" ? tx`for share of r` : tx``}`;
     if (!row) throw unavailable();
     const task = parseResource(row.body);
     if (!taskTrackerId(task)) throw unavailable();
     return { scope: row.scope, task };
   }
-  const { scope, initial } = await db.begin(
+  const { scope, initial, task: preflightTask } = await db.begin(
     "isolation level repeatable read read only",
     async (tx) => {
       const initial = await issueAgent(tx, ctx);
-      return { ...await issue(tx, false), initial };
+      return { ...(await issue(tx, "none")), initial };
     }
   );
+  // Predict whether this comment will add a new participant to the parent Task so
+  // concurrent comments by already-involved users take FOR SHARE (no serialization
+  // and no FOR SHARE -> FOR UPDATE upgrade deadlock).
+  let wantUpdateLock = needsInvolvedUpdate(preflightTask, candidatePeople);
   const result = await executeCommand(
     db,
     {
@@ -121,8 +135,14 @@ export async function issueComment(
     JSON.stringify([path, match, raw]),
     async (tx) => {
       const agent = await issueAgent(tx, ctx, initial);
-      const current = await issue(tx, true);
+      let current = await issue(tx, wantUpdateLock ? "update" : "share");
       if (current.scope !== scope) throw unavailable();
+      if (!wantUpdateLock && needsInvolvedUpdate(current.task, candidatePeople)) {
+        // Rare race: involved list changed between pre-flight and lock acquisition.
+        wantUpdateLock = true;
+        current = await issue(tx, "update");
+        if (current.scope !== scope) throw unavailable();
+      }
       let previous: any;
       if (!create) {
         const [row] =

@@ -55,6 +55,14 @@ export function scopedGet(path: string) {
  * Connects directly to PostgreSQL in-process (no loopback HTTP bridge, no
  * disposable `journey_*` / `127.0.0.1` / `STOKE_DEMO` production guard).
  */
+/**
+ * Dedicated scheduling-lock pool cap. Raised from 4 -> 16 so concurrent writers
+ * on unrelated issues/ballots never queue behind a 4-connection lock pool while
+ * keeping total connections (db=10 + locks=16 + listen<=2 = 28) well below PG's
+ * default max_connections=100.
+ */
+export const LOCKS_POOL_MAX = 16;
+
 export async function nativeEngine(dsn: string, _legacyUpstream?: string) {
   let url: URL;
   try {
@@ -66,7 +74,7 @@ export async function nativeEngine(dsn: string, _legacyUpstream?: string) {
     throw Error("Expected a postgres:// DSN for the native engine");
   }
   const db = new SQL(dsn, { max: requestPoolSize(process.env.STOKE_ENGINE_POOL_SIZE) });
-  const locks = new SQL(dsn, { max: 4, idleTimeout: 30 });
+  const locks = new SQL(dsn, { max: LOCKS_POOL_MAX, idleTimeout: 30 });
   const coordinateBallot = <T>(job: () => Promise<T>) => admitBallot(locks, db, job);
   const coordinate = <T>(keys: Set<string>, job: () => Promise<T>) => admitWrite(locks, keys, job);
   const mixed = process.env.STOKE_ENGINE_MIXED === "1";

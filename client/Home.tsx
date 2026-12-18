@@ -1,45 +1,18 @@
 import {pageUrl} from "../src/wiki/urls";
-import React,{useEffect} from "react";
+import React from "react";
 import {useSnapshot} from "./useData";
 import {ReadFailure} from "./ReadFailure";
 import {CalendarDays,ArrowUpRight,ChevronRight,FilePenLine,History,Bookmark,Globe2,FileText,Inbox,Star,PanelsTopLeft,ClipboardCheck,SquareTerminal} from "lucide-react";
 import {activeViews, namedPath, filterSearch} from "../src/views";
 import { replaceFilters } from "./useListFilters";
-import { recentViewKey } from "./filterParams";
 import {EXT_PAGE} from "../src/wiki/model";
 import {useWorkspace,Link,layer} from "./workspace";
 import {read,all,boundedSearch} from "./api";
 import {SpaceMark} from "./SpaceMark";
 import {IssueRows} from "./issues/Issues";
 import {AgentButton} from "./Agent";
-import {aboutTarget} from "../src/agent/targets";
-
-type Item={title:string;href:string;detail:string;address?:string;at?:string;space?:string};
-export function visits(me:string):Item[]{
-  try{return JSON.parse(sessionStorage.getItem("recent."+me)||"[]")}catch{return []}
-}
-export function recentPaths(me:string,before?:number){
-  return visits(me).filter(x=>!before || !x.at || Date.parse(x.at)<before).map(x=>x.href.split("?")[0].replace(/\/edit$/,""));
-}
-export function useTrail(){
-  const href=useWorkspace(s=>s.href), path=useWorkspace(s=>s.path), me=useWorkspace(s=>s.me), spaces=useWorkspace(s=>s.spaces);
-  useEffect(()=>{
-    if(!/^\/(s|t|pages|browse|forms|issues)\//.test(path)||path.endsWith("/new"))return;
-    const record=()=>{
-      const heading=document.querySelector("main h1")?.textContent?.trim();
-      const name=spaces.find(x=>"/s/"+x.key===path)?.name||heading;
-      if(!name||name==="Loading…"||href!==useWorkspace.getState().href)return false;
-      const detail=path.startsWith("/browse/")?path.slice(8):path.startsWith("/pages/")?"Page":path.startsWith("/s/")?"Space":"Issues";
-      const current = recentViewKey(href);
-      const list=[{title:name,href,space:useWorkspace.getState().activeSpace,address:location.pathname+location.search,detail,at:new Date().toISOString()},...visits(me).filter(x=>recentViewKey(x.href)!==current)].slice(0,15);
-      try{sessionStorage.setItem("recent."+me,JSON.stringify(list))}catch{}
-      return true;
-    };
-    const observer=new MutationObserver(()=>{if(record())observer.disconnect()});
-    const timer=setTimeout(()=>{if(!record())observer.observe(document.querySelector("main")!,{childList:true,subtree:true})},350);
-    return ()=>{observer.disconnect();clearTimeout(timer)};
-  },[href,me,spaces]);
-}
+import { visits, recentPaths, useTrail, type TrailItem as Item } from "./trail";
+export { visits, recentPaths, useTrail };
 const day=(date?:string)=>date?new Date(date).toLocaleDateString("en",{month:"short",day:"numeric"}):"";
 function Journal({title,items,icon,read}:{title:string;items:Item[];icon:React.ReactNode;read?:{error?:string;retry:()=>void}}){
   if(read?.error)return <section className="journal"><ReadFailure retry={read.retry}>Couldn’t load {title.toLowerCase()}.</ReadFailure></section>;
@@ -82,7 +55,7 @@ export function Home(){
   return <article className="landing home">
     <header className="heading"><div><div className="eyebrow">{Intl.DateTimeFormat("en-US",{weekday:"long",month:"long",day:"numeric"}).format(new Date())}</div>
       <h1>{account?"My work":"HL7 workspace"}</h1></div>
-      <div className="push flex">{me&&<Link className="button small quiet" to="/inbox?view=mentions"><Inbox size={15}/> Mentions</Link>}<AgentButton target={aboutTarget()}/></div>
+      <div className="push flex">{me&&<Link className="button small quiet" to="/inbox?view=mentions"><Inbox size={15}/> Mentions</Link>}<AgentButton target={() => import("../src/agent/targets").then((m) => m.aboutTarget())}/></div>
     </header>
     <div className="home-grid">
       <div>

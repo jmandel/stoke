@@ -143,7 +143,7 @@ test("document projection preserves context, false, rich answers, repeats and a 
 
 test("native Y.Map('fields') + nested Y.Text round-trips arbitrary prose including literal stoke-field comments", async () => {
   const Y = await import("yjs");
-  const { seedStructuredDoc, readStructuredDoc, setStructuredField, structuredDocToContent } = await import("./structured");
+  const { seedStructuredDoc, readStructuredDoc, setStructuredField, structuredDocToContent } = await import("./structuredDoc");
   const { template, draft } = proposal();
   const initial = dataOn(draft)!;
   const docA = new Y.Doc();

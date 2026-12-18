@@ -5,13 +5,15 @@ import { usePageTools, type EditorMode } from "./PageTools";
 import { type CoSession } from "../../src/wiki/coedit";
 import {
   fieldRanges,
-  hasStructuredDoc,
   parseStructured,
   proseField,
-  readStructuredDoc,
   readableDocument,
-  readableStructuredDoc,
 } from "../../src/wiki/structured";
+import {
+  hasStructuredDoc,
+  readStructuredDoc,
+  readableStructuredDoc,
+} from "../../src/wiki/structuredDoc";
 import { isProposalSource } from "../../src/wiki/igProposal";
 import {
   type Answer,
