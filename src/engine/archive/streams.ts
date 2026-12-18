@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { archiveLines } from "./lines";
 import { pointer } from "../blobs/pointer";
+import { hasAttachmentPointer, hydrateDocumentReferences } from "../blobs/attachments";
+import { parseRevision, serializeResource } from "../wire";
 import { checkBody } from "../generations/project";
 
 export const format = "stoke-engine-v1";
@@ -39,6 +41,21 @@ export async function* batches(tx: TransactionSQL, source: keyof typeof queries)
   for (;;) {
     const rows: any[] = await tx.unsafe("fetch forward 64 from " + cursor);
     if (!rows.length) break;
+    if (source === "revision" || source === "heads") {
+      const idx: number[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        if (hasAttachmentPointer(rows[i].body)) idx.push(i);
+      }
+      if (idx.length) {
+        const hydrated = await hydrateDocumentReferences(
+          tx,
+          idx.map((i) => parseRevision(rows[i].body))
+        );
+        for (let j = 0; j < idx.length; j++) {
+          rows[idx[j]] = { ...rows[idx[j]], body: serializeResource(hydrated[j]) };
+        }
+      }
+    }
     yield rows;
   }
   await tx.unsafe("close " + cursor);

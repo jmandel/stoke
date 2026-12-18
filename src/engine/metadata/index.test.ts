@@ -267,9 +267,10 @@ test("complex presence exceptions and system-only tokens emit reserved @present 
   expect(systemTokenTerms(exceptions)).toEqual([
     { code: "@system", type: "token", value: "identifier", system: "urn:only-system" },
   ]);
-  // Preserve the entire generation 8 prefix including exception ordinals.
+  // Preserve the entire generation 8 prefix (excluding _id/_lastUpdated which
+  // resolve directly from resource.key and revision.recorded) including exception ordinals.
   expect(indexedValues(exceptions)).toEqual([
-    ...extract(exceptions),
+    ...extract(exceptions).filter((t) => t.code !== "_id" && t.code !== "_lastUpdated"),
     ...presenceTerms(exceptions),
     ...systemTokenTerms(exceptions),
     { code: "@text:code", type: "string", value: "Unstructured" },

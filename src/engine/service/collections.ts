@@ -151,6 +151,7 @@ export async function collectionInfo(tx: TransactionSQL, access: Access, match: 
   const refDigests = refs.map((v) => createHash("md5").update(v.toLowerCase()).digest("hex"));
   const rows =
     await tx`select v.body from (select distinct t.key from term t where t.code='@form-placement'
+ and t.folded_digest is not null
  and t.folded_digest=any(${tx.array(refDigests)}::uuid[]) and t.scope in ${tx(access.scopes)}
  and t.value=any(${tx.array(refs)}::text[])) p join resource r using(key)
  join revision v on v.key=r.key and v.version=r.current_version

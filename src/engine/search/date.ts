@@ -112,7 +112,8 @@ export function compareDate(
   indexed: boolean | "instant" | "interval" = false,
   expression = false,
   now?: Date,
-  alias = "t"
+  alias = "t",
+  valueExpr?: string
 ) {
   const match = date.exec(value);
   if (!match) return;
@@ -131,12 +132,13 @@ export function compareDate(
     const q = bind(raw) + "::text";
     const norm = (expr: string) => `regexp_replace(${expr},'[+-]00:00$','Z')`;
     const target = norm(q);
+    if (valueExpr) return `(${norm(valueExpr)}=${target})`;
     return `(case when strpos(${alias}.value,'/')>0
       then ${norm(`split_part(${alias}.value,'/',1)`)}=${target} and ${norm(`split_part(${alias}.value,'/',2)`)}=${target}
       else ${norm(`${alias}.value`)}=${target} end)`;
   }
   // CASE keeps casts away from unrelated rows regardless of SQL predicate order.
-  const t = `(case when ${alias}.code=${field} then ${alias}.value end)`;
+  const t = valueExpr ?? `(case when ${alias}.code=${field} then ${alias}.value end)`;
   const low = indexed ? `${alias}.date_low` : rangeStart(t);
   const high = indexed ? `${alias}.date_high` : rangeEnd(t);
   const after = (boundary: string) => {
@@ -181,4 +183,33 @@ export function compareDate(
         q
       )} and ${high} <= ${end(q)})`;
   }
+}
+
+// Compare Resource._lastUpdated directly against revision (v.recorded + exact
+// meta.lastUpdated string) without storing 2.2M+ _lastUpdated rows in indexed_term.
+// Coarse bounds on v.recorded are a sound superset (any FHIR instant spans <= 1s)
+// so PostgreSQL can leverage revision indexes while exact compareDate preserves
+// full R4 sub-second precision, timezone offsets, and _filter lexical eq/ne.
+export function compareLastUpdated(
+  value: string,
+  bind: (v: string) => string,
+  expression = false,
+  now?: Date,
+  alias = "v"
+) {
+  const match = date.exec(value);
+  if (!match) return;
+  const [, prefix, raw] = match;
+  const valueExpr = `(${alias}.body::jsonb->'meta'->>'lastUpdated')`;
+  const exact = compareDate(value, "'_lastUpdated'", bind, false, expression, now, alias, valueExpr);
+  if (!exact) return;
+  const q = bind(raw) + "::text";
+  let coarse = "";
+  if (prefix === "ge") coarse = `${alias}.recorded > ${start(q)} - interval '1 second' and `;
+  else if (prefix === "gt" || prefix === "sa") coarse = `${alias}.recorded > ${end(q)} - interval '1 second' and `;
+  else if (prefix === "le" || prefix === "lt" || prefix === "eb") coarse = `${alias}.recorded < ${end(q)} + interval '1 microsecond' and `;
+  else if ((!prefix || prefix === "eq") && !expression) {
+    coarse = `${alias}.recorded >= ${start(q)} - interval '1 second' and ${alias}.recorded < ${end(q)} + interval '1 microsecond' and `;
+  }
+  return `(${valueExpr} is not null and ${coarse}${exact})`;
 }

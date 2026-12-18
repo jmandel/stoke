@@ -14,9 +14,9 @@ create table if not exists public.current_reference (
   target text collate "C" not null,
   source_key text collate "C" not null,
   source_scope text not null,
-  primary key (target, source_key),
   foreign key (source_key, source_scope) references public.resource(key, scope) on update cascade on delete cascade
 );
+create index if not exists current_reference_target on public.current_reference (target);
 create index if not exists current_reference_source on public.current_reference (source_key);
 revoke all on public.current_reference from public, engine_reader;
 
@@ -29,6 +29,7 @@ begin atomic
        lateral (select elem #>> '{}' as ref) r
   where jsonb_typeof(elem) = 'string'
     and r.ref is not null
+    and left(r.ref, 1) <> '#'
     and strpos(r.ref, '/_history/') = 0;
 end;
 revoke all on function public.extract_current_references(text) from public;
@@ -48,8 +49,7 @@ begin
   if not head_deleted and new.body is not null then
     insert into public.current_reference(target, source_key, source_scope)
     select target, new.key, head_scope
-    from public.extract_current_references(new.body) as target
-    on conflict do nothing;
+    from public.extract_current_references(new.body) as target;
   end if;
   return null;
 end $$;
@@ -75,8 +75,7 @@ begin
       if rev_body is not null then
         insert into public.current_reference(target, source_key, source_scope)
         select target, new.key, new.scope
-        from public.extract_current_references(rev_body) as target
-        on conflict do nothing;
+        from public.extract_current_references(rev_body) as target;
       end if;
     end if;
   end if;
@@ -93,6 +92,5 @@ select ref, r.key, r.scope
 from public.resource r
 join public.revision v on v.key = r.key and v.version = r.current_version
 cross join lateral public.extract_current_references(v.body) as ref
-where not r.deleted and v.body is not null
-on conflict do nothing;
+where not r.deleted and v.body is not null;
 analyze public.current_reference;

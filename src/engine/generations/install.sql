@@ -48,12 +48,11 @@ alter table indexed_term add column slot uuid;
 update indexed_term set slot=(select active from index_state);
 alter table indexed_term alter column slot set not null;
 alter table indexed_term drop constraint term_pkey;
-alter table indexed_term add primary key(slot,key,ordinal);
+alter table indexed_term add primary key(slot,key,code,ordinal);
 alter table indexed_term add foreign key(slot,key) references index_head(slot,key) on delete cascade;
 drop index if exists exact_term;
 drop index if exists owner_terms;
-create index exact_term on indexed_term (slot,code,folded_digest,key);
-create index owner_terms on indexed_term (slot,key,code);
+create index exact_term on indexed_term (slot,code,folded_digest,(split_part(key,'/',1))) where folded_digest is not null;
 create index answer_term on indexed_term (slot,code,folded_digest,scope) where scope like 'answer-%';
 
 -- The writer pins the slot once per transaction. Its default cannot insert

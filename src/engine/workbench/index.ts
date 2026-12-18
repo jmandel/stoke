@@ -112,19 +112,33 @@ export async function orderUnion(
   if (hits.length < 2) return;
   const { cmp } = sortPlan(sort);
   const codes = sort.split(",").map((s) => sortKeys.get(s.replace(/^-/, ""))!);
-  const terms = await tx`select distinct on (key,code) key,code,value from term
-    where key in (select jsonb_array_elements_text(${JSON.stringify(
-      hits.map((h) => h.key)
-    )}::text::jsonb))
-      and code in (select jsonb_array_elements_text(${JSON.stringify(
-        codes
-      )}::text::jsonb))
-    order by key,code,ordinal`;
+  const termCodes = codes.filter((c) => c !== "_lastUpdated");
   const values = new Map<string, Map<string, string>>();
-  for (const t of terms) {
-    let row = values.get(t.key);
-    if (!row) values.set(t.key, (row = new Map()));
-    row.set(t.code, t.value);
+  if (termCodes.length) {
+    const terms = await tx`select distinct on (key,code) key,code,value from term
+      where key in (select jsonb_array_elements_text(${JSON.stringify(
+        hits.map((h) => h.key)
+      )}::text::jsonb))
+        and code in (select jsonb_array_elements_text(${JSON.stringify(
+          termCodes
+        )}::text::jsonb))
+      order by key,code,ordinal`;
+    for (const t of terms) {
+      let row = values.get(t.key);
+      if (!row) values.set(t.key, (row = new Map()));
+      row.set(t.code, t.value);
+    }
+  }
+  if (codes.includes("_lastUpdated")) {
+    const updated = await tx`select v.key, v.body::jsonb->'meta'->>'lastUpdated' as val
+      from jsonb_to_recordset(${JSON.stringify(hits)}::text::jsonb) as h(key text, version integer)
+      join revision v on v.key = (h.key collate "C") and v.version = h.version`;
+    for (const u of updated as Array<{ key: string; val: string | null }>) {
+      if (u.val === null) continue;
+      let row = values.get(u.key);
+      if (!row) values.set(u.key, (row = new Map()));
+      row.set("_lastUpdated", u.val);
+    }
   }
   const lean = hits.map((hit) => {
     const row = values.get(hit.key);
