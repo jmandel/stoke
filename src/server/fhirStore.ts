@@ -132,7 +132,12 @@ export function nativeFhirStore(db: SQL, engine: Engine, base: string): FhirStor
     try {
       if (method === "POST" && !cleanPath) {
         const text = typeof init?.body === "string" ? init.body : await new Response(init?.body).text();
-        const input = parseResource(text);
+        let input: any;
+        try {
+          input = parseResource(text);
+        } catch (e) {
+          throw new SearchError((e as Error).message, 400);
+        }
         const key = hdrs.get("x-stoke-comment-operation");
         const digest = hdrs.get("x-stoke-comment-digest");
         return executeTransaction(input, {
@@ -142,7 +147,12 @@ export function nativeFhirStore(db: SQL, engine: Engine, base: string): FhirStor
       }
       if (method === "PUT" || method === "DELETE" || (method === "POST" && !cleanPath.endsWith("/_search") && !cleanPath.includes("/$"))) {
         const text = init?.body ? (typeof init.body === "string" ? init.body : await new Response(init.body).text()) : "";
-        const input = text ? parseResource(text) : undefined;
+        let input: any;
+        try {
+          input = text ? parseResource(text) : undefined;
+        } catch (e) {
+          throw new SearchError((e as Error).message, 400);
+        }
         return executeSingleWrite(method as "POST" | "PUT" | "DELETE", cleanPath, input, {
           ifMatch: hdrs.get("if-match") ?? undefined,
           ifNoneMatch: hdrs.get("if-none-match") ?? undefined,

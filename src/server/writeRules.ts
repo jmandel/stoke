@@ -132,7 +132,9 @@ const STATUS_NEXT: Record<string, string[]> = {
 
 /** New accounts: keep only a display name and an optional GitHub login (for the avatar). */
 export function sanitizePractitioner(body: any) {
-  const name = String(body?.name?.[0]?.text ?? "").trim().slice(0, 80);
+  const rawName = String(body?.name?.[0]?.text ?? "");
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(rawName)) return;
+  const name = rawName.trim().slice(0, 80);
   const login = String(
     body?.extension?.find((e: any) => e.url === EXT.githubLogin)?.valueString ?? "",
   )

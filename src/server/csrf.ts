@@ -120,6 +120,35 @@ export function safeDecodeURIComponent(value: string): string | undefined {
   }
 }
 
+/**
+ * Iterative O(N) check for JSON container nesting depth (`{` / `[` outside string literals).
+ * Prevents deeply nested JSON payloads from exhausting call stacks in JSON.parse, structuredClone,
+ * or recursive validators/patchers.
+ */
+export function jsonNestingExceeds(text: string, maxDepth = 96): boolean {
+  let depth = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (inString) {
+      if (c === 92 /* \ */) {
+        i++;
+      } else if (c === 34 /* " */) {
+        inString = false;
+      }
+      continue;
+    }
+    if (c === 34 /* " */) {
+      inString = true;
+    } else if (c === 123 /* { */ || c === 91 /* [ */) {
+      if (++depth > maxDepth) return true;
+    } else if (c === 125 /* } */ || c === 93 /* ] */) {
+      if (depth > 0) depth--;
+    }
+  }
+  return false;
+}
+
 export function isLoopbackAddress(addr: string | undefined): boolean {
   return !!addr && /^(127\.|::1$|::ffff:127\.)/.test(addr);
 }

@@ -91,7 +91,13 @@ export function clearAnalyticsAssetCache(): void {
 }
 
 export async function browserEngine(req: Request) {
-  const name = new URL(req.url).pathname.split("/").pop() ?? "";
+  const pathname = new URL(req.url).pathname;
+  const prefix = "/analytics/engine-v1/";
+  if (!pathname.startsWith(prefix)) return new Response(null, { status: 404 });
+  const name = pathname.slice(prefix.length);
+  if (!name || name.includes("/") || name.includes("\\") || name.includes("..") || name.includes("\0")) {
+    return new Response(null, { status: 404 });
+  }
   if (name === "plot.html") {
     return new Response(
       `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;font:13px system-ui}body{padding:2px}#plot{min-width:0}svg{display:block}#tip{position:fixed;max-width:260px;pointer-events:none;z-index:3;padding:8px 11px;background:#172039;color:white;border-radius:6px;white-space:pre-line;overflow-wrap:anywhere}select{max-width:100%;min-height:36px;font:inherit;color:inherit;background:inherit;border:1px solid #8793ab;border-radius:5px;padding:4px 7px}option{color:CanvasText;background:Canvas}form{display:flex;flex-wrap:wrap;gap:10px;margin:8px}</style></head><body><div id="plot"></div><div id="tip" hidden></div><script src="/analytics/engine-v1/plot.js?params=2"></script></body></html>`,

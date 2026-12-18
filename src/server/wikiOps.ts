@@ -163,6 +163,9 @@ export function createWikiOps(d: WikiOpsDeps) {
       throw new Denied(400, "Invalid change summary encoding", "invalid");
     }
     if (summary.length > 240) throw new Denied(422, "Change summary exceeds 240 characters", "invalid");
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(summary)) {
+      throw new Denied(400, "Change summary contains invalid control characters", "invalid");
+    }
     const draft = await d.read(`Composition/${draftIdOf(pageId)}`);
     if (!draft) {
       throw new Denied(409, `Composition/${pageId} has no draft to publish (write Composition/${draftIdOf(pageId)} first)`, "conflict");

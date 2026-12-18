@@ -110,7 +110,7 @@ function criteria(value: any): Filter {
     } else if (key === "mine" || key === "hideCancelled") {
       if (typeof val !== "boolean") throw failure(400, "Invalid filter option");
       result[key] = val;
-    } else if (key === "q" && typeof val === "string" && val.length <= 200)
+    } else if (key === "q" && typeof val === "string" && val.length <= 200 && !/[\x00-\x1f\x7f]/.test(val))
       result.q = val.trim();
     else throw failure(400, "Unsupported calendar filter");
   }
@@ -169,6 +169,7 @@ export function updatePreferences(
       typeof op.name !== "string" ||
       !op.name.trim() ||
       op.name.length > 80 ||
+      /[\x00-\x1f\x7f]/.test(op.name) ||
       state.views.length >= 100
     )
       throw failure(

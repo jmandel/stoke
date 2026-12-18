@@ -416,8 +416,16 @@ export function Cycles() {
                           {s.scope} · {s.group}
                         </div>
                         <div className="pc-strip">
-                          <a href={s.packageUrl}>Package</a>
-                          <a href={s.trackerUrl}>Tracker</a>
+                          {/^https?:\/\//i.test(s.packageUrl || "") ? (
+                            <a href={s.packageUrl} target="_blank" rel="noopener noreferrer">Package</a>
+                          ) : (
+                            <span>Package</span>
+                          )}
+                          {/^https?:\/\//i.test(s.trackerUrl || "") ? (
+                            <a href={s.trackerUrl} target="_blank" rel="noopener noreferrer">Tracker</a>
+                          ) : (
+                            <span>Tracker</span>
+                          )}
                           {!selected && s.code}
                         </div>
                       </>

@@ -507,7 +507,13 @@ export async function executeCommand(
     const alreadyValidated = Boolean(isPrevalidated?.());
     if (!alreadyValidated) {
       for (const m of items) {
-        if (m.method !== "DELETE") validateResource(m.e.resource);
+        if (m.method !== "DELETE") {
+          try {
+            validateResource(m.e.resource);
+          } catch (e) {
+            throw new SearchError((e as Error).message, 422);
+          }
+        }
       }
     }
     if (dependencies) {

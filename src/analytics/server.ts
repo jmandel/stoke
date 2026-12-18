@@ -4,6 +4,7 @@ import { chartExamples } from "./presets";
 import { reportLibrary, savedSql } from "./library";
 import { selectOnly } from "./query";
 import { AnalyticsError, query } from "./query";
+import { jsonNestingExceeds } from "../server/csrf";
 import { resolve } from "node:path";
 
 export const analyticsRoot = process.env.STOKE_ANALYTICS_DIR && resolve(process.env.STOKE_ANALYTICS_DIR);
@@ -36,6 +37,7 @@ async function body(req: Request) {
       text += b;
       if (text.length > 32000) invalid("Request too large.", 413);
     }
+  if (jsonNestingExceeds(text)) invalid("JSON nesting limit exceeded.");
   try {
     return JSON.parse(text);
   } catch {
