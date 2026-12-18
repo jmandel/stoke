@@ -37,7 +37,7 @@ import type { NativeEngine } from "../engine/proxy";
 import type { Live } from "../live/server";
 import type { workflowServer } from "../workflow/server";
 import { Denied, outcome, type Auth, type Principal } from "./auth";
-import { allowedOriginsFor, checkCsrf, checkJsonContentType, safeDecodeURIComponent } from "./csrf";
+import { allowedOriginsFor, checkCsrf, checkJsonContentType, jsonNestingExceeds, safeDecodeURIComponent } from "./csrf";
 import { GZIP_MIN, acceptsGzip, compressGzip, decompressGzip } from "./compression";
 import type { FhirStore } from "./fhirStore";
 import { sanitizePractitioner, type WritePipeline } from "./writeRules";
@@ -140,7 +140,10 @@ export function createFhirRouter(d: FhirRouteDeps) {
     const out = new Headers();
     const targetBase = `${d.publicBase()}/fhir`;
     const needRewrite = d.store.base !== targetBase;
-    headers.forEach((v, k) => out.set(k, needRewrite ? v.replace(d.store.base, targetBase) : v));
+    headers.forEach((v, k) => {
+      if (/[\r\n\0]/.test(k) || /[\r\n\0]/.test(v)) return;
+      out.set(k, needRewrite ? v.replace(d.store.base, targetBase) : v);
+    });
     out.set("access-control-allow-origin", "*");
     out.set("access-control-expose-headers", "etag, location, content-location, last-modified");
     out.set("x-content-type-options", "nosniff");
@@ -456,6 +459,9 @@ export function createFhirRouter(d: FhirRouteDeps) {
           }
           const payload = await readLimited(req, MAX_BODY, lease);
           if ("refused" in payload) return refuse(413, "too-costly", "Request body too large");
+          if (jsonNestingExceeds(payload.text)) {
+            return refuse(400, "structure", "JSON nesting limit exceeded");
+          }
           let json;
           try {
             json = JSON.parse(payload.text);
@@ -709,6 +715,9 @@ export function createFhirRouter(d: FhirRouteDeps) {
         return refuse(413, "too-costly", `Request bodies are limited to ${max} bytes`);
       }
       const text = payload.text;
+      if (text && jsonNestingExceeds(text)) {
+        return fhirResponse(outcome("structure", "JSON nesting limit exceeded"), 400, new Headers({ "content-type": "application/fhir+json" }));
+      }
       let json: any;
       try {
         json = text ? JSON.parse(text) : undefined;

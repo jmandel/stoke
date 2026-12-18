@@ -2,7 +2,7 @@
 // formatting, filtering, grouping, URL safety, thread building, and floormap pins.
 // Zero React, DOM, or network dependencies.
 
-import { escapeIcsText, fold, formatIcsUtc } from "../../src/calendar/ical";
+import { escapeIcsText, fold, formatIcsUtc, sanitizeIcsUri } from "../../src/calendar/ical";
 import {
   meetingId as buildMeetingId,
   sessionId as buildSessionId,
@@ -1092,21 +1092,22 @@ function icsEvent(
   const start = icsUtc(session.start);
   const end = icsUtc(sessionEndIso(session)!);
   if (!start || !end) return undefined;
-  const desc = [meetingTitle, url, session.descriptionMarkdown ? normalizeProse(session.descriptionMarkdown).replace(/ {2}\n/g, "\n") : ""]
+  const safeUrl = sanitizeIcsUri(url);
+  const desc = [meetingTitle, safeUrl, session.descriptionMarkdown ? normalizeProse(session.descriptionMarkdown).replace(/ {2}\n/g, "\n") : ""]
     .filter(Boolean)
     .join("\n\n")
     .slice(0, 4000);
   return [
     "BEGIN:VEVENT",
     // Same UID for the single-session and My agenda exports, so re-importing updates instead of duplicating.
-    `UID:${session.id}@stoke-meetings`,
+    `UID:${icsEscape(session.id)}@stoke-meetings`,
     `DTSTAMP:${stamp ?? start}`,
     `DTSTART:${start}`,
     `DTEND:${end}`,
     `SUMMARY:${icsEscape(session.title)}`,
     ...(location ? [`LOCATION:${icsEscape(location)}`] : []),
     ...(desc ? [`DESCRIPTION:${icsEscape(desc)}`] : []),
-    ...(url ? [`URL:${url}`] : []),
+    ...(safeUrl ? [`URL:${safeUrl}`] : []),
     ...(session.status === "cancelled" ? ["STATUS:CANCELLED"] : []),
     "END:VEVENT",
   ];

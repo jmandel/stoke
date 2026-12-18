@@ -394,7 +394,9 @@ export function agentAuth(d: Deps) {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       return err(400, "Request body must be a JSON object");
     }
-    const label = String(body.label ?? DEFAULT_LABEL).trim().slice(0, 60) || DEFAULT_LABEL;
+    const rawLabel = body.label == null ? DEFAULT_LABEL : String(body.label);
+    if (/[\x00-\x1f\x7f]/.test(rawLabel)) return err(400, "Token label cannot contain control characters");
+    const label = rawLabel.trim().slice(0, 60) || DEFAULT_LABEL;
     const scope = parseScope(String(body.scope ?? ""));
     if (!scope) return err(400, "scope must be draft:<page id>, form:<Questionnaire url>, issue:<Task id>, issues:<comma-separated Task ids>, space:<Group id> or account");
     if (d.store) {

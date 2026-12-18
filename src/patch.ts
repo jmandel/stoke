@@ -33,14 +33,33 @@ export type Patch = { format: "json-patch"; ops: JsonPatchOp[] } | { format: "fh
 
 export const JSON_PATCH_TYPE = "application/json-patch+json";
 
+const MAX_PATCH_DEPTH = 96;
+const MAX_JSON_PATCH_OPS = 256;
+const MAX_PATCH_NODES = 50_000;
+const MAX_FHIRPATH_LENGTH = 2048;
+const MAX_FHIRPATH_TOKENS = 256;
+const MAX_FHIRPATH_DEPTH = 32;
+const MAX_EVAL_STEPS = 10_000;
+
+function countNodes(v: unknown, budget: { remaining: number }, depth = 0): void {
+  if (depth > MAX_PATCH_DEPTH) throw new PatchError("Patch value exceeds maximum nesting depth", undefined, 400);
+  if (--budget.remaining < 0) throw new PatchError("Patch exceeds maximum document complexity", undefined, 413);
+  if (Array.isArray(v)) {
+    for (const item of v) countNodes(item, budget, depth + 1);
+  } else if (v && typeof v === "object") {
+    for (const val of Object.values(v)) countNodes(val, budget, depth + 1);
+  }
+}
+
 /** Structural equality, ignoring key order. */
-export function deepEqual(a: any, b: any): boolean {
+export function deepEqual(a: any, b: any, depth = 0): boolean {
+  if (depth > MAX_PATCH_DEPTH) throw new PatchError("Patch value exceeds maximum nesting depth", undefined, 400);
   if (a === b) return true;
   if (typeof a !== typeof b || a === null || b === null || typeof a !== "object") return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;
-  if (Array.isArray(a)) return a.length === b.length && a.every((x, k) => deepEqual(x, b[k]));
+  if (Array.isArray(a)) return a.length === b.length && a.every((x, k) => deepEqual(x, b[k], depth + 1));
   const ka = Object.keys(a), kb = Object.keys(b);
-  return ka.length === kb.length && ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k]));
+  return ka.length === kb.length && ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k], depth + 1));
 }
 
 const clone = <T>(x: T): T => (x === undefined ? x : JSON.parse(JSON.stringify(x)));
@@ -48,12 +67,13 @@ const show = (v: unknown) => (v === undefined ? "nothing" : JSON.stringify(v)?.s
 
 /** Drop empty arrays and objects (FHIR JSON never has them), e.g. after removing the last extension. */
 const empty = (p: any) => p === undefined || (Array.isArray(p) && !p.length) || (p && typeof p === "object" && !Array.isArray(p) && !Object.keys(p).length);
-export function prune(x: any): any {
-  if (Array.isArray(x)) return x.map(prune).filter((v) => !empty(v));
+export function prune(x: any, depth = 0): any {
+  if (depth > MAX_PATCH_DEPTH) throw new PatchError("Patch value exceeds maximum nesting depth", undefined, 400);
+  if (Array.isArray(x)) return x.map((v) => prune(v, depth + 1)).filter((v) => !empty(v));
   if (x && typeof x === "object") {
     const out: any = {};
     for (const [k, v] of Object.entries(x)) {
-      const p = prune(v);
+      const p = prune(v, depth + 1);
       if (!empty(p)) out[k] = p;
     }
     return out;
@@ -129,7 +149,10 @@ function removeAt(doc: any, path: string): any {
 /** Apply an RFC 6902 JSON Patch to a copy of `doc`. Throws PatchConflict on a failed test, PatchError otherwise. */
 export function applyJsonPatch(doc: any, ops: JsonPatchOp[]): any {
   if (!Array.isArray(ops)) throw new PatchError("A JSON Patch is an array of operations", undefined, 400);
+  if (ops.length > MAX_JSON_PATCH_OPS) throw new PatchError(`A JSON Patch is limited to ${MAX_JSON_PATCH_OPS} operations`, undefined, 413);
   const out = clone(doc);
+  const budget = { remaining: MAX_PATCH_NODES };
+  countNodes(out, budget);
   for (const [k, o] of ops.entries()) {
     if (!o || typeof o !== "object") throw new PatchError(`Operation ${k} is not an object`, undefined, 400);
     const path = (o as any).path;
@@ -139,10 +162,11 @@ export function applyJsonPatch(doc: any, ops: JsonPatchOp[]): any {
         if (!deepEqual(actual, o.value)) throw new PatchConflict(`test failed at ${path}: expected ${show(o.value)}, found ${show(actual)}`, path, o.value, actual);
         break;
       }
-      case "add": if (!("value" in o)) throw new PatchError(`Operation ${k} (add) needs a value`, path, 400); addAt(out, path, clone(o.value)); break;
+      case "add": if (!("value" in o)) throw new PatchError(`Operation ${k} (add) needs a value`, path, 400); countNodes(o.value, budget); addAt(out, path, clone(o.value)); break;
       case "remove": removeAt(out, path); break;
       case "replace": {
         if (!("value" in o)) throw new PatchError(`Operation ${k} (replace) needs a value`, path, 400);
+        countNodes(o.value, budget);
         const { parent, key } = locate(out, path);
         if (Array.isArray(parent)) parent[arrayIndex(parent, key, path, false)] = clone(o.value);
         else if (Object.prototype.hasOwnProperty.call(parent, key)) parent[key] = clone(o.value);
@@ -152,9 +176,16 @@ export function applyJsonPatch(doc: any, ops: JsonPatchOp[]): any {
       case "move": case "copy": {
         const from = (o as any).from;
         if (o.op === "move" && (path === from || path.startsWith(from + "/"))) throw new PatchError(`Cannot move ${from} into itself`, path);
-        const v = o.op === "move" ? removeAt(out, from) : clone(getAt(out, from));
-        if (v === undefined) throw new PatchError(`${from}: there is nothing to ${o.op}`, from);
-        addAt(out, path, v);
+        if (o.op === "copy") {
+          const srcVal = getAt(out, from);
+          if (srcVal === undefined) throw new PatchError(`${from}: there is nothing to copy`, from);
+          countNodes(srcVal, budget);
+          addAt(out, path, clone(srcVal));
+        } else {
+          const v = removeAt(out, from);
+          if (v === undefined) throw new PatchError(`${from}: there is nothing to move`, from);
+          addAt(out, path, v);
+        }
         break;
       }
       default: throw new PatchError(`Unknown JSON Patch operation ${(o as any).op}`, path, 400);
@@ -179,23 +210,28 @@ type Ast =
 
 const FUNCTIONS = new Set(["where", "extension", "first", "last", "exists", "empty", "not"]);
 
+const TOKEN_RE = /(\$this|[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?)/y;
+
 function tokenize(src: string): string[] {
+  if (src.length > MAX_FHIRPATH_LENGTH) throw new PatchError(`FHIRPath exceeds ${MAX_FHIRPATH_LENGTH} characters`, undefined, 400);
   const out: string[] = [];
   let i = 0;
   while (i < src.length) {
+    if (out.length >= MAX_FHIRPATH_TOKENS) throw new PatchError(`FHIRPath exceeds ${MAX_FHIRPATH_TOKENS} tokens`, undefined, 400);
     const c = src[i];
     if (/\s/.test(c)) { i++; continue; }
     if (c === "'") {
       let j = i + 1, s = "";
-      while (j < src.length && src[j] !== "'") { if (src[j] === "\\") { s += src[j + 1]; j += 2; } else s += src[j++]; }
-      if (j >= src.length) throw new PatchError(`Unterminated string in ${src}`, src);
+      while (j < src.length && src[j] !== "'") { if (src[j] === "\\") { if (j + 1 >= src.length) break; s += src[j + 1]; j += 2; } else s += src[j++]; }
+      if (j >= src.length) throw new PatchError(`Unterminated string in ${src}`, src, 400);
       out.push("'" + s); i = j + 1; continue;
     }
-    if (c === "`") { const j = src.indexOf("`", i + 1); if (j < 0) throw new PatchError(`Unterminated \` in ${src}`, src); out.push("#" + src.slice(i + 1, j)); i = j + 1; continue; }
+    if (c === "`") { const j = src.indexOf("`", i + 1); if (j < 0) throw new PatchError(`Unterminated \` in ${src}`, src, 400); out.push("#" + src.slice(i + 1, j)); i = j + 1; continue; }
     if (src.startsWith("!=", i)) { out.push("!="); i += 2; continue; }
     if ("().,[]=".includes(c)) { out.push(c); i++; continue; }
-    const m = /^(\$this|[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?)/.exec(src.slice(i));
-    if (!m) throw new PatchError(`FHIRPath Patch supports a subset of FHIRPath; can't read "${src.slice(i, i + 12)}" in ${src}`, src);
+    TOKEN_RE.lastIndex = i;
+    const m = TOKEN_RE.exec(src);
+    if (!m) throw new PatchError(`FHIRPath Patch supports a subset of FHIRPath; can't read "${src.slice(i, i + 12)}" in ${src}`, src, 400);
     out.push(m[1]); i += m[1].length;
   }
   return out;
@@ -206,23 +242,26 @@ export function parseFhirPath(src: string): Ast {
   const toks = tokenize(src);
   let p = 0;
   const peek = () => toks[p];
-  const eat = (t?: string) => { const x = toks[p++]; if (t && x !== t) throw new PatchError(`Expected ${t} in ${src}`, src); if (x === undefined) throw new PatchError(`Unexpected end of ${src}`, src); return x; };
+  const eat = (t?: string) => { const x = toks[p++]; if (t && x !== t) throw new PatchError(`Expected ${t} in ${src}`, src, 400); if (x === undefined) throw new PatchError(`Unexpected end of ${src}`, src, 400); return x; };
   const isIdent = (t?: string) => !!t && /^[A-Za-z_]/.test(t) && !["and", "or", "true", "false"].includes(t);
-  function orE(): Ast { let l = andE(); while (peek() === "or") { p++; l = { t: "bin", op: "or", l, r: andE() }; } return l; }
-  function andE(): Ast { let l = eqE(); while (peek() === "and") { p++; l = { t: "bin", op: "and", l, r: eqE() }; } return l; }
-  function eqE(): Ast { const l = path(); if (peek() === "=" || peek() === "!=") { const op = eat() as "=" | "!="; return { t: "bin", op, l, r: path() }; } return l; }
-  function call(of: Ast, name: string): Ast {
-    if (!FUNCTIONS.has(name)) throw new PatchError(`FHIRPath function ${name}() is not supported here (supported: ${[...FUNCTIONS].join(", ")})`, src);
+  const checkDepth = (d: number) => { if (d > MAX_FHIRPATH_DEPTH) throw new PatchError(`FHIRPath nesting exceeds depth ${MAX_FHIRPATH_DEPTH}`, src, 400); };
+  function orE(d: number): Ast { checkDepth(d); let l = andE(d); while (peek() === "or") { p++; l = { t: "bin", op: "or", l, r: andE(d) }; } return l; }
+  function andE(d: number): Ast { checkDepth(d); let l = eqE(d); while (peek() === "and") { p++; l = { t: "bin", op: "and", l, r: eqE(d) }; } return l; }
+  function eqE(d: number): Ast { checkDepth(d); const l = path(d); if (peek() === "=" || peek() === "!=") { const op = eat() as "=" | "!="; return { t: "bin", op, l, r: path(d) }; } return l; }
+  function call(of: Ast, name: string, d: number): Ast {
+    checkDepth(d + 1);
+    if (!FUNCTIONS.has(name)) throw new PatchError(`FHIRPath function ${name}() is not supported here (supported: ${[...FUNCTIONS].join(", ")})`, src, 400);
     eat("(");
     const args: Ast[] = [];
-    if (peek() !== ")") { args.push(orE()); while (peek() === ",") { p++; args.push(orE()); } }
+    if (peek() !== ")") { args.push(orE(d + 1)); while (peek() === ",") { p++; args.push(orE(d + 1)); } }
     eat(")");
     return { t: "fn", of, name, args };
   }
-  function primary(): Ast {
+  function primary(d: number): Ast {
+    checkDepth(d);
     const t = peek();
-    if (t === undefined) throw new PatchError(`Unexpected end of ${src}`, src);
-    if (t === "(") { p++; const e = orE(); eat(")"); return e; }
+    if (t === undefined) throw new PatchError(`Unexpected end of ${src}`, src, 400);
+    if (t === "(") { p++; const e = orE(d + 1); eat(")"); return e; }
     if (t.startsWith("'")) { p++; return { t: "lit", v: t.slice(1) }; }
     if (/^\d/.test(t)) { p++; return { t: "lit", v: Number(t) }; }
     if (t === "true" || t === "false") { p++; return { t: "lit", v: t === "true" }; }
@@ -230,31 +269,31 @@ export function parseFhirPath(src: string): Ast {
     const name = safeKey(t.startsWith("#") ? t.slice(1) : t, src);
     if (isIdent(t) || t.startsWith("#")) {
       p++;
-      if (peek() === "(") return call({ t: "this" }, name);
+      if (peek() === "(") return call({ t: "this" }, name, d);
       return { t: "root", name };
     }
-    throw new PatchError(`Unexpected "${t}" in ${src}`, src);
+    throw new PatchError(`Unexpected "${t}" in ${src}`, src, 400);
   }
-  function path(): Ast {
-    let e = primary();
+  function path(d: number): Ast {
+    let e = primary(d);
     for (;;) {
       if (peek() === ".") {
         p++;
         const t = eat();
         const name = safeKey(t.startsWith("#") ? t.slice(1) : t, src);
-        if (!isIdent(t) && !t.startsWith("#")) throw new PatchError(`Expected a name after . in ${src}`, src);
-        e = peek() === "(" ? call(e, name) : { t: "member", of: e, name };
+        if (!isIdent(t) && !t.startsWith("#")) throw new PatchError(`Expected a name after . in ${src}`, src, 400);
+        e = peek() === "(" ? call(e, name, d) : { t: "member", of: e, name };
       } else if (peek() === "[") {
         p++;
         const n = eat();
-        if (!/^\d+$/.test(n)) throw new PatchError(`Only number indexers are supported (${src})`, src);
+        if (!/^\d+$/.test(n)) throw new PatchError(`Only number indexers are supported (${src})`, src, 400);
         eat("]");
         e = { t: "index", of: e, i: Number(n) };
       } else return e;
     }
   }
-  const ast = orE();
-  if (p !== toks.length) throw new PatchError(`Unexpected "${toks[p]}" in ${src}`, src);
+  const ast = orE(0);
+  if (p !== toks.length) throw new PatchError(`Unexpected "${toks[p]}" in ${src}`, src, 400);
   return ast;
 }
 
@@ -276,7 +315,8 @@ function children(n: Node, name: string): Node[] {
 const truthy = (c: Node[]) => c.length === 1 && c[0].value === true;
 const boolNode = (b: boolean | undefined): Node[] => (b === undefined ? [] : [{ value: b }]);
 
-function evaluate(ast: Ast, ctx: Node[], root: Node): Node[] {
+function evaluate(ast: Ast, ctx: Node[], root: Node, steps = { remaining: MAX_EVAL_STEPS }): Node[] {
+  if (--steps.remaining < 0) throw new PatchError("FHIRPath evaluation exceeds complexity budget", undefined, 422);
   switch (ast.t) {
     case "lit": return [{ value: ast.v }];
     case "this": return ctx;
@@ -284,26 +324,26 @@ function evaluate(ast: Ast, ctx: Node[], root: Node): Node[] {
       // The resource type names the root; any other name is a member of the context.
       if (ast.name === root.value?.resourceType && ctx.length === 1 && ctx[0] === root) return [root];
       return ctx.flatMap((n) => children(n, ast.name));
-    case "member": return evaluate(ast.of, ctx, root).flatMap((n) => children(n, ast.name));
-    case "index": { const c = evaluate(ast.of, ctx, root); return c[ast.i] ? [c[ast.i]] : []; }
+    case "member": return evaluate(ast.of, ctx, root, steps).flatMap((n) => children(n, ast.name));
+    case "index": { const c = evaluate(ast.of, ctx, root, steps); return c[ast.i] ? [c[ast.i]] : []; }
     case "bin": {
       if (ast.op === "and" || ast.op === "or") {
-        const l = evaluate(ast.l, ctx, root), r = evaluate(ast.r, ctx, root);
+        const l = evaluate(ast.l, ctx, root, steps), r = evaluate(ast.r, ctx, root, steps);
         const lb = l.length ? truthy(l) : undefined, rb = r.length ? truthy(r) : undefined;
         if (ast.op === "and") return boolNode(lb === false || rb === false ? false : lb === undefined || rb === undefined ? undefined : true);
         return boolNode(lb === true || rb === true ? true : lb === undefined || rb === undefined ? undefined : false);
       }
-      const l = evaluate(ast.l, ctx, root), r = evaluate(ast.r, ctx, root);
+      const l = evaluate(ast.l, ctx, root, steps), r = evaluate(ast.r, ctx, root, steps);
       if (!l.length || !r.length) return [];
       const eq = l.length === r.length && l.every((x, k) => deepEqual(x.value, r[k].value));
       return boolNode(ast.op === "=" ? eq : !eq);
     }
     case "fn": {
-      const input = evaluate(ast.of, ctx, root);
+      const input = evaluate(ast.of, ctx, root, steps);
       switch (ast.name) {
         case "where": {
           if (ast.args.length !== 1) throw new PatchError("where() takes one argument");
-          return input.filter((n) => truthy(evaluate(ast.args[0], [n], root)));
+          return input.filter((n) => truthy(evaluate(ast.args[0], [n], root, steps)));
         }
         case "extension": {
           const a = ast.args[0];
@@ -344,19 +384,21 @@ const REPEATING = new Set([
 const SINGLE_BY_TYPE: Record<string, Set<string>> = { Task: new Set(["code"]), Basic: new Set(["code"]), Group: new Set(["code", "name"]), Questionnaire: new Set(["name"]), Practitioner: new Set([]) };
 
 /** The value of a FHIRPath Patch `value` parameter: value[x] (with its type) or an element built from parts. */
-function partValue(p: any): { value: any; type?: string } | undefined {
+function partValue(p: any, depth = 0): { value: any; type?: string } | undefined {
+  if (depth > MAX_PATCH_DEPTH) throw new PatchError("Patch parameter exceeds maximum nesting depth", undefined, 400);
   if (!p) return;
   const k = Object.keys(p).find((x) => /^value[A-Z]/.test(x));
   if (k) return { value: clone(p[k]), type: k.slice(5) };
-  if (Array.isArray(p.part)) return { value: partsToElement(p.part) };
+  if (Array.isArray(p.part)) return { value: partsToElement(p.part, depth + 1) };
 }
-function partsToElement(parts: any[]): any {
+function partsToElement(parts: any[], depth = 0): any {
+  if (depth > MAX_PATCH_DEPTH) throw new PatchError("Patch parameter exceeds maximum nesting depth", undefined, 400);
   const out: any = {};
   const counts = new Map<string, number>();
   for (const q of parts) counts.set(q.name, (counts.get(q.name) ?? 0) + 1);
   for (const q of parts) {
     safeKey(q.name);
-    const v = partValue(q)?.value;
+    const v = partValue(q, depth + 1)?.value;
     if (v === undefined) continue;
     if (REPEATING.has(q.name) || (counts.get(q.name) ?? 0) > 1) (out[q.name] ??= []).push(v);
     else out[q.name] = v;

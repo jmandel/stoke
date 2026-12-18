@@ -84,10 +84,16 @@ export interface EphemeralPg {
  * Boot a disposable PostgreSQL 16 Docker container (`1280m` RAM) on `127.0.0.1:<port>`,
  * create `engine_reader` role, and guarantee `docker rm -fv` cleanup in `stop()` and on exit.
  */
-export async function startEphemeralPg(preferredPort: number, label = "stoke-e2e"): Promise<EphemeralPg> {
+export async function startEphemeralPg(
+  preferredPort: number,
+  label = "stoke-e2e",
+  opts: { memory?: string; sharedBuffers?: string } = {},
+): Promise<EphemeralPg> {
   registerSafetyCleanup();
   const password = randomBytes(20).toString("hex");
   const containerName = `${label}-${preferredPort}-${randomBytes(4).toString("hex")}`;
+  const memory = opts.memory ?? "1280m";
+  const sharedBuffers = opts.sharedBuffers ?? "256MB";
 
   // Try preferred port first; fall back to ephemeral Docker port if preferred port is occupied.
   let run = Bun.spawnSync(
@@ -97,14 +103,14 @@ export async function startEphemeralPg(preferredPort: number, label = "stoke-e2e
       "-d",
       "--name",
       containerName,
-      "--memory=1280m",
+      `--memory=${memory}`,
       "-p",
       `127.0.0.1:${preferredPort}:5432`,
       "-e",
       `POSTGRES_PASSWORD=${password}`,
       "postgres:16-alpine",
       "-c",
-      "shared_buffers=256MB",
+      `shared_buffers=${sharedBuffers}`,
       "-c",
       "max_connections=100",
     ],
@@ -121,14 +127,14 @@ export async function startEphemeralPg(preferredPort: number, label = "stoke-e2e
         "-d",
         "--name",
         containerName,
-        "--memory=1280m",
+        `--memory=${memory}`,
         "-p",
         "127.0.0.1::5432",
         "-e",
         `POSTGRES_PASSWORD=${password}`,
         "postgres:16-alpine",
         "-c",
-        "shared_buffers=256MB",
+        `shared_buffers=${sharedBuffers}`,
         "-c",
         "max_connections=100",
       ],

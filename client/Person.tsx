@@ -289,7 +289,7 @@ export function Person({ id, user }: { id: string; user?: User }) {
                   <small>
                     {listed && "Directory listing"}
                     {listed && source && " · "}
-                    {source ? (
+                    {source && /^https?:\/\//i.test(source) ? (
                       <a href={source} target="_blank" rel="noopener noreferrer">
                         HL7 roster <ArrowUpRight size={13} />
                       </a>
@@ -302,7 +302,7 @@ export function Person({ id, user }: { id: string; user?: User }) {
               );
             })}
           </div>
-          {details?.appointment && (
+          {details?.appointment && /^https?:\/\//i.test(details.appointment) && (
             <a href={details.appointment} target="_blank" rel="noopener noreferrer">
               Appointment announcement <ArrowUpRight size={14} />
             </a>
@@ -318,7 +318,7 @@ export function Person({ id, user }: { id: string; user?: User }) {
               <div key={i} className="pp-role" data-state={state}>
                 <strong>{unit}</strong>
                 <small>{state && <b>{state}</b>}{dates}</small>
-                {source && <small><a href={source} target="_blank" rel="noopener noreferrer">
+                {source && /^https?:\/\//i.test(source) && <small><a href={source} target="_blank" rel="noopener noreferrer">
                   HL7 roster <ArrowUpRight size={13} />
                 </a></small>}
               </div>

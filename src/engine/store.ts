@@ -420,6 +420,13 @@ export class Engine {
       if (!snapshot) {
         const since = params.get("_since"),
           limit = params.get("_count") ?? "100";
+        const validSince = (s: string) => {
+          if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.test(s)) {
+            return false;
+          }
+          const d = new Date(s.slice(0, 10) + "T00:00:00Z");
+          return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === s.slice(0, 10);
+        };
         if (
           [...params.keys()].some(
             (k) =>
@@ -427,9 +434,7 @@ export class Engine {
           ) ||
           !/^[1-9]\d{0,3}$/.test(limit) ||
           Number(limit) > 1000 ||
-          (since !== null &&
-            (!/^\d{4}-\d{2}-\d{2}T/.test(since) ||
-              !Number.isFinite(Date.parse(since))))
+          (since !== null && !validSince(since))
         )
           throw new SearchError("Unsupported history controls");
         // Revisions are append-only. Save the visibility boundary of the

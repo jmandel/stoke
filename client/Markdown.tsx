@@ -73,11 +73,29 @@ export function Markdown({ text, className = "", recipients, wiki = false }: { t
   const html = useMemo(() => {
     const result = DOMPurify.sanitize(marked.parse(text || "", { async: false, gfm: true }) as string, {
       USE_PROFILES: { html: true },
-      FORBID_TAGS: ["style", "form", "iframe", "button", "object", "video", "source", "audio", "picture"],
-      FORBID_ATTR: ["style", "srcset", "autofocus"],
+      FORBID_TAGS: [
+        "style", "form", "iframe", "button", "object", "embed", "applet",
+        "video", "source", "audio", "picture",
+        "textarea", "select", "option", "optgroup", "fieldset", "legend", "datalist", "output",
+        "template", "noscript", "dialog", "marquee", "base", "meta", "link", "svg", "math",
+      ],
+      FORBID_ATTR: ["style", "srcset", "autofocus", "formaction", "xlink:href"],
       RETURN_DOM_FRAGMENT: true,
     });
     if (!result) return "";
+    // Only allow disabled GFM task-list checkboxes; strip all other <input> elements (prevents form/credential spoofing).
+    for (const input of result.querySelectorAll("input")) {
+      const isTaskCheckbox = input.getAttribute("type")?.toLowerCase() === "checkbox" && input.hasAttribute("disabled");
+      if (!isTaskCheckbox) {
+        input.remove();
+        continue;
+      }
+      const checked = input.hasAttribute("checked");
+      for (const attr of Array.from(input.attributes)) input.removeAttribute(attr.name);
+      input.setAttribute("type", "checkbox");
+      input.setAttribute("disabled", "");
+      if (checked) input.setAttribute("checked", "");
+    }
     // Horizontal panning belongs to the grid, never to nearby paragraphs.
     for (const table of result.querySelectorAll("table")) {
       if (wiki) for (const cell of table.querySelectorAll("th,td")) {
@@ -101,6 +119,15 @@ export function Markdown({ text, className = "", recipients, wiki = false }: { t
       }
     }
     for (const a of result.querySelectorAll("a")) {
+      const rawHref = a.getAttribute("href");
+      if (rawHref !== null) {
+        const trimmed = rawHref.trim();
+        const isLocal = trimmed.startsWith("#") || /^\/(?![/\\])/.test(trimmed);
+        const proto = a.protocol.toLowerCase();
+        if (!isLocal && proto !== "http:" && proto !== "https:" && proto !== "mailto:") {
+          a.removeAttribute("href");
+        }
+      }
       if (/^\/fhir\/Binary\/[\w.-]+$/.test(a.getAttribute("href") || "")) a.download = "";
       if (isLegacyWiki(a.href)) {
         const cite = document.createElement("span");
@@ -137,7 +164,7 @@ export function Markdown({ text, className = "", recipients, wiki = false }: { t
       const nodes: Text[] = [];
       while (walker.nextNode()) nodes.push(walker.currentNode as Text);
       for (const node of nodes) {
-        if (node.parentElement?.closest("code,pre,a") || !node.data.includes("@")) continue;
+        if (node.parentElement?.closest("code,pre,a,textarea,title,noscript,template,style,script") || !node.data.includes("@")) continue;
         const fragment = document.createDocumentFragment();
         let pos = 0;
         for (const match of node.data.matchAll(handlePattern)) {

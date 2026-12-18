@@ -1,4 +1,5 @@
 import { instanceAddress } from "../wire/address";
+import { jsonNestingExceeds } from "../../server/csrf";
 import { parseProjection } from "./projection";
 import { SearchError } from "./traversal";
 
@@ -12,6 +13,7 @@ export async function batchReads(req: Request): Promise<BatchRead[]> {
     throw new SearchError("Expected a FHIR JSON batch", 415);
   const text = await req.text();
   if (Buffer.byteLength(text) > 65536) throw new SearchError("Batch is too large", 413);
+  if (jsonNestingExceeds(text)) throw new SearchError("JSON nesting limit exceeded", 400);
   let bundle;
   try {
     bundle = JSON.parse(text);

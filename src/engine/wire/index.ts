@@ -121,7 +121,7 @@ function primitive(type: string, obj: any, key: string, path: string) {
     if (type !== "decimal" && lexical && (Number(lexical) < -2147483648 || Number(lexical) > 2147483647))
       throw Error(path + " exceeds the R4 integer range");
   } else if (typeof v === "string") {
-    if (!v.isWellFormed()) throw Error(path + " invalid Unicode");
+    if (!v.isWellFormed() || v.includes("\0")) throw Error(path + " invalid Unicode");
     lexical = v;
     if (type === "base64Binary") {
       lexical = v.replace(/\s/g, "");

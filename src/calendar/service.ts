@@ -1,4 +1,5 @@
 import { SYS_SPACE_KEY } from "../model";
+import { jsonNestingExceeds } from "../server/csrf";
 import { isUserScope } from "../engine/access/policy";
 import { scanPages, ScanCountMismatch } from "../scan";
 import { onDay, rosterSpace, termsOf } from "../wiki/membership";
@@ -386,6 +387,7 @@ export function calendarService(d: Dependencies) {
       throw failure(415, "Use JSON");
     const raw = await req.text();
     if (raw.length > 128000) throw failure(413, "Request too large");
+    if (jsonNestingExceeds(raw)) throw failure(400, "JSON nesting limit exceeded");
     let body: any;
     try {
       body = JSON.parse(raw);

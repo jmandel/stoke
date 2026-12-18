@@ -45,9 +45,78 @@ export class ExprError extends Error { constructor(message: string, public expre
 
 /** Bounded LRU cache for compiled FHIRPath expressions (avoids 2,000-entry cliff-clear thrashing). */
 export const MAX_COMPILED_EXPRESSIONS = 2000;
+export const MAX_EXPRESSION_LENGTH = 2048;
+export const MAX_EXPRESSION_DEPTH = 32;
+const MAX_VARS_COUNT = 64;
+const MAX_VARS_BYTES = 262_144;
+const UNSAFE_VAR_NAMES = new Set(["__proto__", "constructor", "prototype"]);
 const compiled = new Map<string, any>();
 
+/**
+ * Validate an untrusted SDC FHIRPath expression before compiling/evaluating it:
+ * - Bounded length and parenthesis/bracket nesting depth (prevents parser CPU/stack exhaustion)
+ * - No NUL bytes
+ * - Blocks JS-RegExp FHIRPath functions (`matches`, `matchesFull`, `replaceMatches`) outside string
+ *   literals to prevent catastrophic-backtracking ReDoS on the server event loop.
+ */
+function checkSafeExpression(expression: string): void {
+  if (typeof expression !== "string" || !expression.trim()) {
+    throw new ExprError("Empty FHIRPath expression", String(expression ?? ""));
+  }
+  if (expression.length > MAX_EXPRESSION_LENGTH) {
+    throw new ExprError(`FHIRPath expression exceeds ${MAX_EXPRESSION_LENGTH} characters`, expression.slice(0, 120));
+  }
+  if (expression.includes("\0")) {
+    throw new ExprError("FHIRPath expression contains NUL byte", expression.slice(0, 120));
+  }
+  // Scan outside single-quoted literals / backtick identifiers / comments to check nesting & blocked functions.
+  let depth = 0;
+  let stripped = "";
+  for (let i = 0; i < expression.length; i++) {
+    const ch = expression[i];
+    if (ch === "'") {
+      stripped += " ";
+      while (++i < expression.length && expression[i] !== "'") {
+        if (expression[i] === "\\") i++;
+      }
+      continue;
+    }
+    if (ch === "`") {
+      stripped += " ";
+      while (++i < expression.length && expression[i] !== "`") {
+        if (expression[i] === "\\") i++;
+      }
+      continue;
+    }
+    if (ch === "/" && expression[i + 1] === "/") {
+      while (i < expression.length && expression[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && expression[i + 1] === "*") {
+      i += 2;
+      while (i < expression.length && !(expression[i] === "*" && expression[i + 1] === "/")) i++;
+      i++;
+      continue;
+    }
+    if (ch === "(" || ch === "[") {
+      if (++depth > MAX_EXPRESSION_DEPTH) {
+        throw new ExprError(`FHIRPath expression exceeds nesting depth ${MAX_EXPRESSION_DEPTH}`, expression.slice(0, 120));
+      }
+    } else if (ch === ")" || ch === "]") {
+      if (depth > 0) depth--;
+    }
+    stripped += ch;
+  }
+  if (/\b(?:matches|matchesFull|replaceMatches)\s*\(/i.test(stripped)) {
+    throw new ExprError(
+      "FHIRPath regex functions (matches, matchesFull, replaceMatches) are not permitted in SDC expressions",
+      expression.slice(0, 120),
+    );
+  }
+}
+
 function compile(expression: string) {
+  checkSafeExpression(expression);
   let f = compiled.get(expression);
   if (f) {
     // Refresh recency in O(1).
@@ -90,12 +159,25 @@ export function evaluate(expression: string, resource: any, vars: Record<string,
  * than being silently coerced to `[]` (callers may handle or surface them explicitly).
  */
 export function varsFor(q: any, qr: any, ctx: LaunchContext, chain: any[] = []): Record<string, any> {
-  const vars: Record<string, any> = { resource: qr, questionnaire: q, ...ctx };
+  const vars: Record<string, any> = Object.assign(Object.create(null), { resource: qr, questionnaire: q, ...ctx });
+  let count = 0;
+  let totalBytes = 0;
   for (const holder of [q, ...chain]) {
     for (const e of (holder?.extension || []).filter((x: any) => x.url === SDC.variable)) {
       const v = e.valueExpression;
       if (!v?.name || !v.expression || (v.language && v.language !== "text/fhirpath")) continue;
-      vars[v.name] = evaluate(v.expression, qr, vars);
+      if (UNSAFE_VAR_NAMES.has(v.name) || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(v.name)) {
+        throw new ExprError(`Invalid SDC variable name "${v.name}"`, v.expression);
+      }
+      if (++count > MAX_VARS_COUNT) {
+        throw new ExprError(`Too many SDC variables (limit ${MAX_VARS_COUNT})`, v.expression);
+      }
+      const val = evaluate(v.expression, qr, vars);
+      totalBytes += JSON.stringify(val).length;
+      if (totalBytes > MAX_VARS_BYTES) {
+        throw new ExprError("SDC variable evaluation exceeded memory budget", v.expression);
+      }
+      vars[v.name] = val;
     }
   }
   return vars;
