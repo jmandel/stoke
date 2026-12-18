@@ -14,6 +14,7 @@
     "check:docs": "bun test scripts/documentation.test.ts src/agent",
     "test:e2e": "bash scripts/test-e2e.sh",
     "bench:mixed": "bun scripts/bench-mixed-load.ts",
+    "bench:wgm": "bun scripts/bench-mixed-load.ts --scenario wgm-surge --slow-sse 10 --slow-pdf 4 --soak",
     "typecheck": "tsc --noEmit -p ."
   },
   "devDependencies": {

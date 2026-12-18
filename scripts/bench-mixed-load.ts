@@ -50,6 +50,7 @@
 import { SQL } from "bun";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { readdirSync } from "node:fs";
 import * as Y from "yjs";
 import * as encoding from "lib0/encoding";
 import { initialize, seed } from "../src/engine/store";
@@ -103,14 +104,36 @@ import { presenceBundle } from "../src/live/presence";
 import { BP, CS_CHANNEL_TYPE, topicUrl } from "../src/live/topics";
 import { wikiSeed } from "./engine-wiki";
 import { operatorRoster, previewAdmin } from "./engine-preview-admin";
+import {
+  createWgmSurgeOverlay,
+  linearSlopeMBPerMin,
+  startPgContentionSampler,
+  startSlowClients,
+  type PgContentionSummary,
+  type SlowClientHandle,
+  type SlowClientStats,
+  type WgmSurgeHandle,
+  type WgmSurgeStats,
+} from "./bench-wgm-stress";
+
+interface ServerMemSample {
+  t: number;
+  rssMB: number;
+  heapUsedMB: number;
+  heapTotalMB: number;
+  openFds: number;
+  activeTimers: number;
+  jscObjects: number;
+}
 
 // ---------------------------------------------------------------------------
 // Internal server child mode (--internal-serve)
 // Runs server.ts in an isolated Bun process with native event-loop lag + RSS IPC.
 // ---------------------------------------------------------------------------
 if (process.argv.includes("--internal-serve")) {
+  const jsc: any = require("bun:jsc");
   const lagSamples: number[] = [];
-  const memSamples: { t: number; rssMB: number; heapUsedMB: number; heapTotalMB: number }[] = [];
+  const memSamples: ServerMemSample[] = [];
   const intervalMs = 20;
   let expected = performance.now() + intervalMs;
   const lagTimer = setInterval(() => {
@@ -121,14 +144,36 @@ if (process.argv.includes("--internal-serve")) {
   }, intervalMs);
   (lagTimer as any).unref?.();
 
-  const sampleMem = () => {
+  const readMemPoint = (): ServerMemSample => {
     const m = process.memoryUsage();
-    memSamples.push({
+    let openFds = 0;
+    try {
+      openFds = readdirSync("/proc/self/fd").length;
+    } catch {
+      openFds = 0;
+    }
+    let activeTimers = 0;
+    let jscObjects = 0;
+    try {
+      const h = jsc.heapStats();
+      jscObjects = Number(h?.objectCount ?? 0);
+      activeTimers = Number(h?.objectTypeCounts?.Timeout ?? 0);
+    } catch {
+      // ignore if unavailable
+    }
+    return {
       t: Date.now(),
       rssMB: +(m.rss / 2 ** 20).toFixed(2),
       heapUsedMB: +(m.heapUsed / 2 ** 20).toFixed(2),
       heapTotalMB: +(m.heapTotal / 2 ** 20).toFixed(2),
-    });
+      openFds,
+      activeTimers,
+      jscObjects,
+    };
+  };
+
+  const sampleMem = () => {
+    memSamples.push(readMemPoint());
   };
   sampleMem();
   const memTimer = setInterval(sampleMem, 500);
@@ -142,6 +187,8 @@ if (process.argv.includes("--internal-serve")) {
       memSamples.length = 0;
       sampleMem();
       process.send?.({ type: "reset-ack" });
+    } else if (msg?.type === "probe") {
+      process.send?.({ type: "probe", sample: readMemPoint() });
     } else if (msg?.type === "snapshot") {
       sampleMem();
       process.send?.({
@@ -149,6 +196,13 @@ if (process.argv.includes("--internal-serve")) {
         lagSamples: lagSamples.slice(),
         memSamples: memSamples.slice(),
       });
+    } else if (msg?.type === "gc-and-snapshot") {
+      try {
+        Bun.gc(true);
+      } catch {
+        // ignore
+      }
+      process.send?.({ type: "gc-snapshot", sample: readMemPoint() });
     } else if (msg?.type === "stop") {
       clearInterval(lagTimer);
       clearInterval(memTimer);
@@ -171,17 +225,26 @@ if (process.argv.includes("--internal-serve")) {
 // Types & CLI Parsing
 // ---------------------------------------------------------------------------
 type Scale = "small" | "medium" | "large";
+type Scenario = "mixed" | "wgm-surge";
 
 interface Config {
   dsn?: string;
   noSeed: boolean;
   pgPort: number;
   container?: string;
+  scenario: Scenario;
   durationSec: number;
   warmupSec: number;
   concurrency: number;
   sseClients: number;
   wsClients: number;
+  slowSseClients: number;
+  slowPdfClients: number;
+  slowRateKbps: number;
+  soak: boolean;
+  hotCommenters: number;
+  agendaPollWriters: number;
+  surgeRooms?: number;
   scale: Scale;
   jsonOut?: string;
 }
@@ -190,11 +253,18 @@ function parseArgs(argv: string[]): Config {
   const cfg: Config = {
     noSeed: false,
     pgPort: 55498,
+    scenario: "mixed",
     durationSec: 30,
     warmupSec: 3,
     concurrency: 1,
     sseClients: 56,
     wsClients: 6,
+    slowSseClients: 0,
+    slowPdfClients: 0,
+    slowRateKbps: 16,
+    soak: false,
+    hotCommenters: 36,
+    agendaPollWriters: 100,
     scale: "medium",
   };
   let warmupExplicit = false;
@@ -209,13 +279,24 @@ function parseArgs(argv: string[]): Config {
     else if (a === "--no-seed") cfg.noSeed = true;
     else if (a === "--pg-port") cfg.pgPort = Number(next());
     else if (a === "--container") cfg.container = next();
-    else if (a === "--duration") cfg.durationSec = Number(next());
+    else if (a === "--scenario") {
+      const sc = next();
+      if (sc === "mixed" || sc === "wgm-surge") cfg.scenario = sc;
+      else throw new Error(`Invalid --scenario: ${sc} (expected mixed | wgm-surge)`);
+    } else if (a === "--duration") cfg.durationSec = Number(next());
     else if (a === "--warmup") {
       cfg.warmupSec = Number(next());
       warmupExplicit = true;
     } else if (a === "--concurrency") cfg.concurrency = Number(next());
     else if (a === "--sse") cfg.sseClients = Number(next());
     else if (a === "--ws") cfg.wsClients = Number(next());
+    else if (a === "--slow-sse") cfg.slowSseClients = Number(next());
+    else if (a === "--slow-pdf") cfg.slowPdfClients = Number(next());
+    else if (a === "--slow-rate-kbps") cfg.slowRateKbps = Number(next());
+    else if (a === "--soak") cfg.soak = true;
+    else if (a === "--hot-commenters") cfg.hotCommenters = Number(next());
+    else if (a === "--agenda-poll-writers") cfg.agendaPollWriters = Number(next());
+    else if (a === "--surge-rooms") cfg.surgeRooms = Number(next());
     else if (a === "--scale") {
       const s = next();
       if (s === "s" || s === "small") cfg.scale = "small";
@@ -225,24 +306,40 @@ function parseArgs(argv: string[]): Config {
     } else if (a === "--json") cfg.jsonOut = next();
     else if (a === "--help" || a === "-h") {
       console.log(`Usage: bun scripts/bench-mixed-load.ts [options]
-  --dsn <pg-url>       Existing PG16 DSN (otherwise auto-spawns 1280m PG16 container)
-  --no-seed            Skip seeding; discover targets from existing DB
-  --pg-port <port>     Port for auto-spawned PG16 container (default 55498)
-  --container <name>   Docker container name for RSS sampling with external --dsn
-  --duration <sec>     Steady-state measurement duration (default 30)
-  --warmup <sec>       Warmup duration (default 3, or 2 if duration<=10)
-  --concurrency <n>    Concurrency multiplier (default 1)
-  --sse <n>            Concurrent /fhir/$stream SSE clients (default 56)
-  --ws <n>             Concurrent /ws/doc/* Yjs WebSocket editors (default 6)
-  --scale <s|m|l>      Corpus size: small | medium | large (default medium)
-  --json <path>        Write JSON report to file ("-" for stdout JSON)`);
+  --dsn <pg-url>              Existing PG16 DSN (otherwise auto-spawns 1280m PG16 container)
+  --no-seed                   Skip seeding; auto-discover targets from existing DB/Woodear snapshot
+  --pg-port <port>            Port for auto-spawned PG16 container (default 55498)
+  --container <name>          Docker container name for RSS & PG log sampling with external --dsn
+  --scenario <mixed|wgm-surge> Workload scenario (default mixed)
+  --duration <sec>            Steady-state measurement duration (default 30)
+  --warmup <sec>              Warmup duration (default 3, or 2 if duration<=10)
+  --concurrency <n>           Concurrency multiplier (default 1)
+  --sse <n>                   Concurrent /fhir/$stream SSE clients (default 56)
+  --ws <n>                    Concurrent /ws/doc/* Yjs WebSocket editors (default 6)
+  --slow-sse <n>              Throttled/paused slow-LTE /fhir/$stream SSE clients (default 0)
+  --slow-pdf <n>              Throttled slow-LTE Binary PDF download clients (default 0)
+  --slow-rate-kbps <n>        Target throttle rate for slow-LTE clients in KB/s (default 16)
+  --soak                      Enable strict post-drain zero-leak assertions & 5s soak telemetry
+  --hot-commenters <n>        WGM surge: concurrent commenters on single hot Task (default 36)
+  --agenda-poll-writers <n>   WGM surge: concurrent My Agenda + Poll votes burst (default 100)
+  --surge-rooms <n>           WGM surge: rapid /ws/doc/* room opens per wave (default 20/40)
+  --scale <s|m|l>             Corpus size: small | medium | large (default medium)
+  --json <path>               Write JSON report to file ("-" for stdout JSON)`);
       process.exit(0);
     } else {
       throw new Error(`Unknown argument: ${a}`);
     }
   }
   if (!warmupExplicit && cfg.durationSec <= 10) cfg.warmupSec = 2;
-  if (!(cfg.durationSec > 0) || !(cfg.concurrency >= 1) || !(cfg.sseClients >= 0) || !(cfg.wsClients >= 0)) {
+  if (
+    !(cfg.durationSec > 0) ||
+    !(cfg.concurrency >= 1) ||
+    !(cfg.sseClients >= 0) ||
+    !(cfg.wsClients >= 0) ||
+    !(cfg.slowSseClients >= 0) ||
+    !(cfg.slowPdfClients >= 0) ||
+    !(cfg.slowRateKbps > 0)
+  ) {
     throw new Error("Invalid numeric benchmark configuration");
   }
   return cfg;
@@ -374,6 +471,12 @@ async function startDisposablePg16(port: number): Promise<PgContainer> {
       "max_connections=100",
       "-c",
       "random_page_cost=1.1",
+      "-c",
+      "log_line_prefix=%m [%p] %e ",
+      "-c",
+      "log_lock_waits=on",
+      "-c",
+      "deadlock_timeout=50ms",
     ],
     { stdio: "pipe" },
   );
@@ -439,20 +542,26 @@ async function sampleContainerRssMB(containerName: string): Promise<number | und
 // ---------------------------------------------------------------------------
 interface BenchTargets {
   actors: string[];
+  burstActors: string[];
   taskIds: string[];
+  hotTaskId?: string;
   restrictedTaskId?: string;
   meetingIds: string[];
   sessionIdsByMeeting: Record<string, string[]>;
+  outlineSpaceIds: string[];
   wikiReadIds: string[];
   wikiRestEditIds: string[];
   wikiWsDocIds: string[];
   binaryIds: string[];
+  pdfBinaryIds: { id: string; contentType: string; approxBytes: number }[];
   calendarCallIds: string[];
   calendarFromIso: string;
   calendarToIso: string;
   spaceUpdateIds: string[];
   profileIds: string[];
   collectionId: string;
+  livePollCanonical?: string;
+  livePollLinkId?: string;
   seededCounts: Record<string, number>;
 }
 
@@ -460,20 +569,37 @@ interface BenchTargets {
 const VALID_PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
+function makeSyntheticPdfB64(approxBytes: number, label: string): { b64: string; byteLength: number } {
+  const header = `%PDF-1.4\n% Stoke WGM Benchmark PDF (${label})\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n`;
+  const footer = `\n%%EOF\n`;
+  const padLen = Math.max(1024, approxBytes - header.length - footer.length);
+  const buf = Buffer.alloc(header.length + padLen + footer.length);
+  buf.write(header, 0, "ascii");
+  // Fill with repeatable non-trivial PDF comment stream bytes so gzip doesn't collapse to 0
+  const chunk = randomBytes(Math.min(16_384, padLen));
+  for (let off = 0; off < padLen; off += chunk.length) {
+    chunk.copy(buf, header.length + off, 0, Math.min(chunk.length, padLen - off));
+  }
+  buf.write(footer, header.length + padLen, "ascii");
+  return { b64: buf.toString("base64"), byteLength: buf.length };
+}
+
 async function seedCorpus(db: SQL, scale: Scale): Promise<BenchTargets> {
   const mult = scale === "small" ? 0.35 : scale === "large" ? 2.5 : 1;
   const nTasks = Math.round(2200 * mult);
   const nRestrictedTasks = Math.round(250 * mult);
   const nComments = Math.round(400 * mult);
-  const nWikiPages = Math.round(90 * mult);
+  const nWikiPages = Math.max(40, Math.round(90 * mult));
   const nCollections = Math.round(24 * mult);
   const nMeetings = Math.max(4, Math.round(8 * mult));
   const nSessionsPerMeeting = Math.max(20, Math.round(40 * mult));
   const nPollsPerMeeting = Math.max(10, Math.round(20 * mult));
   const nAffilsPerMeeting = Math.max(6, Math.round(12 * mult));
   const nCalendarCalls = Math.round(480 * mult);
-  const nPeople = Math.round(260 * mult);
+  const nPeople = Math.max(80, Math.round(260 * mult));
   const nBinaries = Math.max(12, Math.round(24 * mult));
+  const nLargePdfs = 4;
+  const pdfTargetBytes = scale === "small" ? 384 * 1024 : 1536 * 1024;
 
   const t0 = performance.now();
   await initialize(db);
@@ -737,7 +863,7 @@ async function seedCorpus(db: SQL, scale: Scale): Promise<BenchTargets> {
       }),
     );
     if (i <= 4) wikiRestEditIds.push(id);
-    else if (i <= 10) wikiWsDocIds.push(id);
+    else if (i <= Math.min(nWikiPages - 6, 36)) wikiWsDocIds.push(id);
     else wikiReadIds.push(id);
   }
 
@@ -752,6 +878,18 @@ async function seedCorpus(db: SQL, scale: Scale): Promise<BenchTargets> {
     item: [{ linkId: "feedback", type: "string", required: true, text: "Feedback" }],
   };
   add("public", formQ);
+  // Active live meeting poll Questionnaire (non-workflow, non-wgm- prefix) for WGM surge poll voting
+  const livePollQ = {
+    resourceType: "Questionnaire",
+    id: "bench-live-poll-1",
+    status: "active",
+    title: "Live WGM Session Poll",
+    url: `${NS}/Questionnaire/bench-live-poll-1`,
+    version: "1",
+    item: [{ linkId: "vote", type: "string", required: true, text: "Which FHIR release do you target?" }],
+  };
+  add("public", livePollQ);
+  const livePollCanonical = `${livePollQ.url}|${livePollQ.version}`;
   const collectionId = "fc-bench-1";
   for (let i = 1; i <= nCollections; i++) {
     const cid = `fc-bench-${i}`;
@@ -932,6 +1070,21 @@ async function seedCorpus(db: SQL, scale: Scale): Promise<BenchTargets> {
     });
   }
 
+  // Large PDF Binary blobs for --slow-pdf backpressure stress
+  const pdfBinaryIds: { id: string; contentType: string; approxBytes: number }[] = [];
+  for (let p = 1; p <= nLargePdfs; p++) {
+    const id = `bench-pdf-${p}`;
+    const pdf = makeSyntheticPdfB64(pdfTargetBytes, id);
+    pdfBinaryIds.push({ id, contentType: "application/pdf", approxBytes: pdf.byteLength });
+    add("public", {
+      resourceType: "Binary",
+      id,
+      contentType: "application/pdf",
+      securityContext: { reference: `Basic/${meetingIds[p % meetingIds.length]}` },
+      data: pdf.b64,
+    });
+  }
+
   // Conference Calls (Appointment with calendar-owner extension -> populates appointment_listing!)
   const nowMs = Date.now();
   const calWindowStart = nowMs - 7 * 86400_000;
@@ -967,75 +1120,276 @@ async function seedCorpus(db: SQL, scale: Scale): Promise<BenchTargets> {
       .join(", ")})`,
   );
 
+  const burstActors = [
+    ...benchActors,
+    ...profileIds.filter((id) => !benchActors.includes(id)).slice(0, 52),
+  ];
+
   return {
     actors: benchActors,
+    burstActors,
     taskIds,
+    hotTaskId: taskIds[1] ?? taskIds[0],
     restrictedTaskId,
     meetingIds,
     sessionIdsByMeeting,
+    outlineSpaceIds: ["community", ...spaceUpdateIds],
     wikiReadIds,
     wikiRestEditIds,
     wikiWsDocIds,
     binaryIds,
+    pdfBinaryIds,
     calendarCallIds,
     calendarFromIso: new Date(calWindowStart).toISOString(),
     calendarToIso: new Date(calWindowEnd).toISOString(),
     spaceUpdateIds,
     profileIds,
     collectionId,
+    livePollCanonical,
+    livePollLinkId: "vote",
     seededCounts: counts,
   };
 }
 
 async function discoverCorpus(db: SQL): Promise<BenchTargets> {
-  const pick = async (kind: string, limit: number, scope = "public") => {
-    const rows = await db<{ key: string }[]>`
-      select key from resource where kind=${kind} and scope=${scope} and not deleted order by key limit ${limit}
-    `;
-    return rows.map((r) => r.key.split("/")[1]);
-  };
-  const actors = (await pick("Practitioner", 8)).filter(Boolean);
-  const taskIds = await pick("Task", 50);
-  const meetingRows = await db<{ key: string }[]>`
-    select r.key from resource r join revision v on v.key=r.key and v.version=r.current_version
-    where r.kind='Basic' and r.scope='public' and not r.deleted
-      and v.body like '%"code":"meeting"%' limit 10
+  const t0 = performance.now();
+
+  // 1. Practitioners (actors + burstActors, filtering out profile redirects)
+  const personRows = await db<{ key: string; body: string }[]>`
+    with sample as (
+      select key, current_version from resource
+      where kind='Practitioner' and scope='public' and not deleted
+      order by key limit 96
+    )
+    select s.key, v.body from sample s
+    join revision v on v.key=s.key and v.version=s.current_version
   `;
+  const cleanPeople = personRows
+    .filter((r) => r.body && !r.body.includes("profile-destination"))
+    .map((r) => r.key.split("/")[1])
+    .filter(Boolean);
+  const actors = cleanPeople.length ? cleanPeople.slice(0, 8) : ["drew", "sam"];
+  const burstActors = cleanPeople.length ? cleanPeople.slice(0, 60) : actors;
+
+  // 2. Tasks (for searches, comments, and single hotTaskId for WGM comment storm)
+  const taskRows = await db<{ key: string }[]>`
+    select key from resource
+    where kind='Task' and scope='public' and not deleted
+    order by key limit 100
+  `;
+  const taskIds = taskRows.map((r) => r.key.split("/")[1]);
+  const hotTaskId = taskIds[0];
+
+  // 3. Meetings: prefer real Whova meetings (Basic/whova-ev-*) via PK range scan, fallback to term lookup
+  let meetingRows = await db<{ key: string }[]>`
+    select key from resource
+    where key >= 'Basic/whova-ev-' and key < 'Basic/whova-ev.' and scope='public' and not deleted
+    order by key desc limit 20
+  `;
+  if (!meetingRows.length) {
+    meetingRows = await db<{ key: string }[]>`
+      with sample as (
+        select key, current_version from resource
+        where kind='Basic' and scope='public' and not deleted
+        order by key limit 200
+      )
+      select s.key from sample s
+      join revision v on v.key=s.key and v.version=s.current_version
+      where v.body like '%"code":"meeting"%' limit 12
+    `;
+  }
   const meetingIds = meetingRows.map((r) => r.key.split("/")[1]);
   const sessionIdsByMeeting: Record<string, string[]> = {};
-  for (const mId of meetingIds) {
+  for (const mId of meetingIds.slice(0, 12)) {
     const sRows = await db<{ key: string }[]>`
       select distinct t.key from term t
       where t.code='supporting-info' and t.folded_digest=md5(lower(${"Basic/" + mId}))::uuid
-        and t.value=${"Basic/" + mId} and t.key>='Appointment/' and t.key<'Appointment0' limit 20
+        and t.value=${"Basic/" + mId} and t.key>='Appointment/' and t.key<'Appointment0' limit 40
     `;
     sessionIdsByMeeting[mId] = sRows.map((r) => r.key.split("/")[1]);
   }
-  const wikiIds = await pick("Composition", 20);
-  const binaryIds = await pick("Binary", 20);
-  const spaceIds = await pick("Group", 10);
-  const dirRows = await db<{ key: string }[]>`
-    select key from resource where kind='Practitioner' and scope=${directoryScope} and not deleted limit 20
+
+  // 4. Spaces (Group/cf-* first via PK range scan, plus other public space Groups with space-key)
+  const cfSpaceRows = await db<{ key: string; body: string }[]>`
+    with sample as (
+      select key, current_version from resource
+      where key >= 'Group/cf-' and key < 'Group/cf.' and scope='public' and not deleted
+      order by key limit 24
+    )
+    select s.key, v.body from sample s
+    join revision v on v.key=s.key and v.version=s.current_version
   `;
-  const calRows = await db<{ key: string }[]>`
-    select key from public.appointment_listing where scope='public' and stamp is not null order by stamp desc limit 20
+  const otherSpaceRows = await db<{ key: string; body: string }[]>`
+    with sample as (
+      select key, current_version from resource
+      where kind='Group' and scope='public' and not deleted
+      order by key limit 40
+    )
+    select s.key, v.body from sample s
+    join revision v on v.key=s.key and v.version=s.current_version
   `;
-  const nowMs = Date.now();
+  const validSpaces: string[] = [];
+  const seenSpaces = new Set<string>();
+  for (const r of [...cfSpaceRows, ...otherSpaceRows]) {
+    const id = r.key.split("/")[1];
+    if (!id || seenSpaces.has(id) || id === "issue-administrators" || id.startsWith("roster-")) continue;
+    if (r.body?.includes("space-key")) {
+      seenSpaces.add(id);
+      validSpaces.push(id);
+    }
+  }
+  const outlineSpaceIds = validSpaces.length ? validSpaces.slice(0, 16) : ["community"];
+  const spaceUpdateIds = validSpaces.slice(0, 4);
+
+  // 5. Wiki Compositions (exclude -draft; verify wiki-page so $render and /ws/doc/* succeed)
+  const compRows = await db<{ key: string; body: string }[]>`
+    with sample as (
+      select key, current_version from resource
+      where kind='Composition' and scope='public' and not deleted and key not like '%-draft'
+      order by key limit 240
+    )
+    select s.key, v.body from sample s
+    join revision v on v.key=s.key and v.version=s.current_version
+    where v.body like '%"wiki-page"%'
+    limit 120
+  `;
+  const wikiIds = compRows.map((r) => r.key.split("/")[1]);
+
+  // 6. Binaries: small/general binaries + real multi-MB PDFs (bounded scan ordered by size desc)
+  const binRows = await db<{ key: string }[]>`
+    select key from resource
+    where kind='Binary' and scope='public' and not deleted
+    order by key limit 24
+  `;
+  const binaryIds = binRows.map((r) => r.key.split("/")[1]);
+
+  const pdfRows = await db<{ key: string; body_bytes: number; head: string }[]>`
+    with sample as (
+      select key, current_version from resource
+      where kind='Binary' and scope='public' and not deleted
+      limit 4000
+    )
+    select s.key, octet_length(v.body)::int as body_bytes, left(v.body, 320) as head
+    from sample s
+    join revision v on v.key=s.key and v.version=s.current_version
+    where v.body like '%"application/pdf"%' or octet_length(v.body) > 131072
+    order by octet_length(v.body) desc
+    limit 16
+  `;
+  const pdfBinaryIds = pdfRows.map((r) => {
+    const ctMatch = /"contentType"\s*:\s*"([^"]+)"/.exec(r.head ?? "");
+    const sizeMatch = /"valueInteger"\s*:\s*(\d+)/.exec(r.head ?? "");
+    const approxBytes = sizeMatch ? Number(sizeMatch[1]) : Math.round((Number(r.body_bytes) * 3) / 4);
+    return {
+      id: r.key.split("/")[1],
+      contentType: ctMatch?.[1] ?? "application/pdf",
+      approxBytes,
+    };
+  });
+
+  // 7. Identity-directory profiles (check both Practitioner and PractitionerRole in directoryScope)
+  const dirPersonRows = await db<{ key: string }[]>`
+    select key from resource
+    where kind='Practitioner' and scope=${directoryScope} and not deleted
+    limit 30
+  `;
+  const profileSet = new Set<string>(dirPersonRows.map((r) => r.key.split("/")[1]).filter(Boolean));
+  if (profileSet.size < 20) {
+    const roleRows = await db<{ body: string }[]>`
+      with sample as (
+        select key, current_version from resource
+        where kind='PractitionerRole' and scope=${directoryScope} and not deleted
+        limit 40
+      )
+      select v.body from sample s
+      join revision v on v.key=s.key and v.version=s.current_version
+    `;
+    for (const r of roleRows) {
+      const m = /"reference"\s*:\s*"Practitioner\/([A-Za-z0-9.-]+)"/.exec(r.body ?? "");
+      if (m?.[1]) profileSet.add(m[1]);
+    }
+  }
+  const profileIds = [...profileSet];
+
+  // 8. Calendar appointments & time window centered around latest discovered stamp
+  const calRows = await db<{ key: string; stamp: string }[]>`
+    select key, stamp::text as stamp from public.appointment_listing
+    where scope='public' and stamp is not null
+    order by stamp desc limit 20
+  `;
+  const anchorMs = calRows[0]?.stamp && Number.isFinite(Date.parse(calRows[0].stamp))
+    ? Date.parse(calRows[0].stamp)
+    : Date.now();
+  const calendarFromIso = new Date(anchorMs - 21 * 86400_000).toISOString();
+  const calendarToIso = new Date(anchorMs + 14 * 86400_000).toISOString();
+
+  // 9. Private collection (for EXPLAIN answerScopes audit) + active live poll Questionnaire
+  const colRows = await db<{ key: string }[]>`
+    select key from resource
+    where key >= 'Basic/fc-' and key < 'Basic/fc.' and scope='public' and not deleted
+    limit 1
+  `;
+  const collectionId = colRows[0]?.key.split("/")[1] ?? "fc-bench-1";
+
+  let livePollCanonical: string | undefined;
+  let livePollLinkId: string | undefined;
+  const qRows = await db<{ key: string; body: string }[]>`
+    with sample as (
+      select key, current_version from resource
+      where kind='Questionnaire' and scope='public' and not deleted
+        and key not like 'Questionnaire/wgm-%'
+        and key not like 'Questionnaire/whova-poll-%'
+      limit 60
+    )
+    select s.key, v.body from sample s
+    join revision v on v.key=s.key and v.version=s.current_version
+    where v.body like '%"status":"active"%'
+    limit 20
+  `;
+  for (const row of qRows) {
+    try {
+      const q = JSON.parse(row.body);
+      const exts: any[] = q.extension ?? [];
+      if (exts.some((e) => String(e?.url ?? "").includes("workflow") || String(e?.url ?? "").includes("form-role"))) {
+        continue;
+      }
+      const strItem = (q.item ?? []).find((it: any) => it?.type === "string" && typeof it.linkId === "string");
+      if (q.url && strItem) {
+        livePollCanonical = q.version ? `${q.url}|${q.version}` : q.url;
+        livePollLinkId = strItem.linkId;
+        break;
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+
+  const discoverMs = Math.round(performance.now() - t0);
+  console.error(
+    `[discover] Auto-discovered corpus in ${discoverMs}ms: meetings=${meetingIds.length}, spaces=${outlineSpaceIds.length}, tasks=${taskIds.length}, wikiPages=${wikiIds.length}, actors=${burstActors.length}, profiles=${profileIds.length}, binaries=${binaryIds.length}, pdfs=${pdfBinaryIds.length} (max=${Math.round((pdfBinaryIds[0]?.approxBytes ?? 0) / 1024)}KB), livePoll=${livePollCanonical ? "yes" : "none"}`,
+  );
+
   return {
-    actors: actors.length ? actors : ["drew", "sam"],
+    actors,
+    burstActors,
     taskIds,
+    hotTaskId,
     meetingIds,
     sessionIdsByMeeting,
-    wikiReadIds: wikiIds.slice(4),
+    outlineSpaceIds,
+    wikiReadIds: wikiIds.slice(Math.min(4, wikiIds.length)),
     wikiRestEditIds: wikiIds.slice(0, 2),
-    wikiWsDocIds: wikiIds.slice(2, 4),
+    wikiWsDocIds: wikiIds.slice(2),
     binaryIds,
+    pdfBinaryIds,
     calendarCallIds: calRows.map((r) => r.key.split("/")[1]),
-    calendarFromIso: new Date(nowMs - 7 * 86400_000).toISOString(),
-    calendarToIso: new Date(nowMs + 28 * 86400_000).toISOString(),
-    spaceUpdateIds: spaceIds.slice(0, 2),
-    profileIds: dirRows.map((r) => r.key.split("/")[1]),
-    collectionId: "fc-bench-1",
+    calendarFromIso,
+    calendarToIso,
+    spaceUpdateIds,
+    profileIds,
+    collectionId,
+    livePollCanonical,
+    livePollLinkId,
     seededCounts: {},
   };
 }
@@ -1254,10 +1608,12 @@ interface ServerProcess {
   port: number;
   baseUrl: string;
   resetTelemetry: () => Promise<void>;
+  probeTelemetry: () => Promise<ServerMemSample | undefined>;
   snapshotTelemetry: () => Promise<{
     lagSamples: number[];
-    memSamples: { t: number; rssMB: number; heapUsedMB: number; heapTotalMB: number }[];
+    memSamples: ServerMemSample[];
   }>;
+  gcSnapshot: () => Promise<ServerMemSample | undefined>;
   stop: () => Promise<void>;
   stderrLines: string[];
 }
@@ -1273,7 +1629,9 @@ async function startServerChild(dsn: string): Promise<ServerProcess> {
     readyResolve = r;
   });
   let resetResolve: (() => void) | undefined;
+  let probeResolve: ((v: any) => void) | undefined;
   let snapResolve: ((v: any) => void) | undefined;
+  let gcSnapResolve: ((v: any) => void) | undefined;
   let stopResolve: (() => void) | undefined;
 
   const proc = Bun.spawn([process.execPath, "--no-env-file", import.meta.filename, "--internal-serve"], {
@@ -1299,7 +1657,9 @@ async function startServerChild(dsn: string): Promise<ServerProcess> {
     ipc(msg: any) {
       if (msg?.type === "ready") readyResolve();
       else if (msg?.type === "reset-ack") resetResolve?.();
+      else if (msg?.type === "probe") probeResolve?.(msg.sample);
       else if (msg?.type === "snapshot") snapResolve?.(msg);
+      else if (msg?.type === "gc-snapshot") gcSnapResolve?.(msg.sample);
       else if (msg?.type === "stopped") stopResolve?.();
     },
   });
@@ -1360,12 +1720,26 @@ async function startServerChild(dsn: string): Promise<ServerProcess> {
       proc.send({ type: "reset-samples" });
       await Promise.race([p, Bun.sleep(5_000)]);
     },
+    async probeTelemetry() {
+      const p = new Promise<ServerMemSample | undefined>((r) => {
+        probeResolve = r;
+      });
+      proc.send({ type: "probe" });
+      return Promise.race([p, Bun.sleep(2_000).then(() => undefined)]);
+    },
     async snapshotTelemetry() {
       const p = new Promise<any>((r) => {
         snapResolve = r;
       });
       proc.send({ type: "snapshot" });
       return Promise.race([p, Bun.sleep(5_000).then(() => ({ lagSamples: [], memSamples: [] }))]);
+    },
+    async gcSnapshot() {
+      const p = new Promise<ServerMemSample | undefined>((r) => {
+        gcSnapResolve = r;
+      });
+      proc.send({ type: "gc-and-snapshot" });
+      return Promise.race([p, Bun.sleep(5_000).then(() => undefined)]);
     },
     async stop() {
       const p = new Promise<void>((r) => {
@@ -1651,7 +2025,7 @@ async function startWsCoeditPool(
     closed: boolean;
   }[] = [];
 
-  let connected = 0;
+  const openSockets = new Set<WebSocket>();
   let updatesSent = 0;
   let awarenessSent = 0;
   let peerFramesReceived = 0;
@@ -1696,7 +2070,7 @@ async function startWsCoeditPool(
       }, 10_000);
 
       ws.onopen = () => {
-        connected++;
+        openSockets.add(ws);
       };
 
       ws.onmessage = (ev) => {
@@ -1736,10 +2110,8 @@ async function startWsCoeditPool(
       };
 
       ws.onclose = () => {
-        if (!entry.closed) {
-          entry.closed = true;
-          connected = Math.max(0, connected - 1);
-        }
+        entry.closed = true;
+        openSockets.delete(ws);
       };
     });
   });
@@ -1792,7 +2164,7 @@ async function startWsCoeditPool(
   }
 
   return {
-    activeCount: () => connected,
+    activeCount: () => openSockets.size,
     resetCounters() {
       counting = true;
       updatesSent = 0;
@@ -1804,7 +2176,7 @@ async function startWsCoeditPool(
     stats() {
       return {
         configured: count,
-        connected,
+        connected: openSockets.size,
         updatesSent,
         awarenessSent,
         peerFramesReceived,
@@ -1824,7 +2196,11 @@ async function startWsCoeditPool(
         }
         c.ydoc.destroy();
       }
-      await Bun.sleep(250);
+      // Wait up to 1s for WebSocket close handshakes to complete cleanly
+      const deadline = Date.now() + 1_000;
+      while (openSockets.size > 0 && Date.now() < deadline) {
+        await Bun.sleep(50);
+      }
     },
   };
 }
@@ -1939,9 +2315,60 @@ async function runMixedWorkload(
   const agendaVersions = new Map<string, string>();
   const agendaToggle = new Map<string, boolean>();
 
-  // 2. Open 50+ live SSE fanout streams AND live WebSocket Yjs co-editing sessions
+  // If wgm-surge is running on a discovered snapshot without an active non-workflow poll Questionnaire,
+  // create one disposable active poll Questionnaire so the live Meeting Poll voting burst executes cleanly.
+  if (cfg.scenario === "wgm-surge" && !targets.livePollCanonical) {
+    const pollUrl = `${NS}/Questionnaire/bench-live-poll-${randomBytes(4).toString("hex")}`;
+    const qRes = await fetch(`${baseUrl}/fhir/Questionnaire`, {
+      method: "POST",
+      headers: {
+        accept: "application/fhir+json",
+        "content-type": "application/fhir+json",
+        "x-stoke-acting-as": actors[0],
+        origin: baseUrl,
+        "sec-fetch-site": "same-origin",
+      },
+      body: JSON.stringify({
+        resourceType: "Questionnaire",
+        status: "active",
+        title: "Disposable WGM Surge Live Poll",
+        url: pollUrl,
+        version: "1",
+        item: [{ linkId: "vote", type: "string", required: true, text: "Vote" }],
+      }),
+    });
+    if (qRes.ok) {
+      targets.livePollCanonical = `${pollUrl}|1`;
+      targets.livePollLinkId = "vote";
+    } else {
+      console.error(`[setup] Could not create disposable live poll Questionnaire: HTTP ${qRes.status}`);
+    }
+  }
+
+  // 2. Open 50+ live SSE fanout streams, live WebSocket Yjs co-editing sessions, and optional slow-LTE clients
   const ssePool = await startSseFanout(baseUrl, cfg.sseClients, actors);
   const wsPool = await startWsCoeditPool(baseUrl, cfg.wsClients, targets.wikiWsDocIds, actors, metrics);
+  const slowPool: SlowClientHandle | undefined =
+    cfg.slowSseClients > 0 || cfg.slowPdfClients > 0
+      ? await startSlowClients(
+          baseUrl,
+          cfg.slowSseClients,
+          cfg.slowPdfClients,
+          targets.burstActors.length ? targets.burstActors : actors,
+          targets.pdfBinaryIds,
+          targets.binaryIds,
+          cfg.slowRateKbps,
+        )
+      : undefined;
+  const surgeOverlay: WgmSurgeHandle | undefined =
+    cfg.scenario === "wgm-surge"
+      ? createWgmSurgeOverlay(baseUrl, targets, metrics, {
+          hotCommenters: cfg.hotCommenters,
+          agendaPollWriters: cfg.agendaPollWriters,
+          surgeRooms: cfg.surgeRooms ?? (cfg.scale === "small" ? 20 : 40),
+          concurrency: cfg.concurrency,
+        })
+      : undefined;
 
   // 3. Worker loop helper
   let running = true;
@@ -2137,7 +2564,10 @@ async function runMixedWorkload(
         headers: { accept: "application/fhir+json" },
       });
     } else if (mod === 2) {
-      await timedFetch(metrics, "read.spaces_wiki", `${baseUrl}/fhir/Group/community/$outline`, {
+      const spId = targets.outlineSpaceIds.length
+        ? targets.outlineSpaceIds[(w + i) % targets.outlineSpaceIds.length]
+        : "community";
+      await timedFetch(metrics, "read.spaces_wiki", `${baseUrl}/fhir/Group/${encodeURIComponent(spId)}/$outline`, {
         headers: { accept: "application/json" },
       });
     } else if (mod === 3 && targets.wikiReadIds.length) {
@@ -2499,12 +2929,10 @@ async function runMixedWorkload(
           }
           const etag = getRes.headers.get("etag");
           const g: any = await getRes.json();
-          const extraMember = actors[(i % (actors.length - 2)) + 2];
-          g.member = [
-            { entity: { reference: "Practitioner/drew" } },
-            { entity: { reference: "Practitioner/sam" } },
-            ...(i % 2 === 0 ? [{ entity: { reference: `Practitioner/${extraMember}` } }] : []),
-          ];
+          const extraMember = actors[(i % Math.max(1, actors.length - 2)) + Math.min(2, actors.length - 1)];
+          const baseMembers = [actors[0], actors[1 % actors.length]].filter(Boolean);
+          const memberRefs = Array.from(new Set([...baseMembers, ...(i % 2 === 0 && extraMember ? [extraMember] : [])]));
+          g.member = memberRefs.map((m) => ({ entity: { reference: `Practitioner/${m}` } }));
           const putRes = await fetch(`${baseUrl}/fhir/Group/${spaceId}`, {
             method: "PUT",
             headers: {
@@ -2641,7 +3069,9 @@ async function runMixedWorkload(
   );
 
   // 4. Warmup phase
-  console.error(`[run] Warmup for ${cfg.warmupSec}s (${cfg.sseClients} SSE streams, ${cfg.wsClients} WS Yjs editors, concurrency=${C}x)...`);
+  console.error(
+    `[run] Warmup for ${cfg.warmupSec}s (scenario=${cfg.scenario}, ${cfg.sseClients} SSE, ${cfg.wsClients} WS, ${cfg.slowSseClients} slow-SSE, ${cfg.slowPdfClients} slow-PDF, concurrency=${C}x)...`,
+  );
   await Bun.sleep(cfg.warmupSec * 1000);
 
   // 5. Reset counters & start steady-state telemetry sampling
@@ -2649,37 +3079,98 @@ async function runMixedWorkload(
   await server.resetTelemetry();
   ssePool.resetCounters();
   wsPool.resetCounters();
+  slowPool?.resetCounters();
   metrics.measuring = true;
+  const steadyStartIso = new Date().toISOString();
   const steadyStart = performance.now();
+  const contentionSampler = startPgContentionSampler(db);
+  surgeOverlay?.beginMeasurement();
+
+  interface SoakSample {
+    elapsedSec: number;
+    bunRssMB: number;
+    bunHeapUsedMB: number;
+    bunOpenFds: number;
+    bunActiveTimers: number;
+    sseStreams: number;
+    wsSockets: number;
+    pgRssMB: number | null;
+    pgActiveConns: number;
+    pgIdleInTxConns: number;
+    pgTotalConns: number;
+    pgDeadlocks: number;
+    pgWaitingLocks: number;
+  }
 
   let lockWaitSamples = 0;
   let maxWaitingLocks = 0;
   let peakPgRssMB = 0;
+  let peakPgActiveConns = 0;
+  let peakPgIdleInTxConns = 0;
   const opsMidSnapshots: any[] = [];
+  const soakTimeline: SoakSample[] = [];
 
-  const monitorTimer = setInterval(async () => {
+  const captureSoakSample = async () => {
     try {
-      const [locks] = await db<{ waiting: number }[]>`
-        select count(*)::int as waiting from pg_locks where not granted
-      `;
+      const [[locks], [connRow], [dlRow], probe, opsRes, pgRss] = await Promise.all([
+        db<{ waiting: number }[]>`select count(*)::int as waiting from pg_locks where not granted`,
+        db<{ active: number; idle_in_tx: number; total: number }[]>`
+          select
+            count(*) filter (where state = 'active' and pid <> pg_backend_pid())::int as active,
+            count(*) filter (where state in ('idle in transaction', 'idle in transaction (aborted)'))::int as idle_in_tx,
+            count(*) filter (where pid <> pg_backend_pid())::int as total
+          from pg_stat_activity
+          where datname = current_database()
+        `,
+        db<{ deadlocks: number }[]>`
+          select coalesce(deadlocks, 0)::bigint as deadlocks from pg_stat_database where datname = current_database()
+        `,
+        server.probeTelemetry(),
+        fetch(`${baseUrl}/ops/stats`).then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined),
+        containerName ? sampleContainerRssMB(containerName) : Promise.resolve(undefined),
+      ]);
       const w = Number(locks?.waiting ?? 0);
       if (w > 0) lockWaitSamples++;
       if (w > maxWaitingLocks) maxWaitingLocks = w;
-      if (containerName) {
-        const rss = await sampleContainerRssMB(containerName);
-        if (rss && rss > peakPgRssMB) peakPgRssMB = rss;
-      }
-      const opsRes = await fetch(`${baseUrl}/ops/stats`).catch(() => undefined);
-      if (opsRes?.ok) opsMidSnapshots.push(await opsRes.json());
+      const activeConns = Number(connRow?.active ?? 0);
+      const idleInTxConns = Number(connRow?.idle_in_tx ?? 0);
+      const totalConns = Number(connRow?.total ?? 0);
+      if (activeConns > peakPgActiveConns) peakPgActiveConns = activeConns;
+      if (idleInTxConns > peakPgIdleInTxConns) peakPgIdleInTxConns = idleInTxConns;
+      if (pgRss && pgRss > peakPgRssMB) peakPgRssMB = pgRss;
+      if (opsRes) opsMidSnapshots.push(opsRes);
+
+      soakTimeline.push({
+        elapsedSec: +((performance.now() - steadyStart) / 1000).toFixed(1),
+        bunRssMB: probe?.rssMB ?? opsRes?.memoryMB?.rss ?? 0,
+        bunHeapUsedMB: probe?.heapUsedMB ?? opsRes?.memoryMB?.heapUsed ?? 0,
+        bunOpenFds: probe?.openFds ?? 0,
+        bunActiveTimers: probe?.activeTimers ?? 0,
+        sseStreams: Number(opsRes?.live?.streams ?? ssePool.activeCount() + (slowPool?.activeSseCount() ?? 0)),
+        wsSockets: wsPool.activeCount() + (surgeOverlay?.activeWsCount() ?? 0),
+        pgRssMB: pgRss ?? null,
+        pgActiveConns: activeConns,
+        pgIdleInTxConns: idleInTxConns,
+        pgTotalConns: totalConns,
+        pgDeadlocks: Math.max(0, Number(dlRow?.deadlocks ?? 0) - pgBefore.deadlocks),
+        pgWaitingLocks: w,
+      });
     } catch {
       // ignore transient monitor errors
     }
-  }, 2000);
+  };
 
-  console.error(`[run] Steady-state measurement for ${cfg.durationSec}s...`);
+  void captureSoakSample();
+  const monitorTimer = setInterval(() => {
+    void captureSoakSample();
+  }, 5_000);
+
+  console.error(`[run] Steady-state measurement for ${cfg.durationSec}s (sampling every 5s)...`);
   await Bun.sleep(cfg.durationSec * 1000);
 
   // 6. End steady-state measurement
+  surgeOverlay?.endMeasurement();
+  await captureSoakSample();
   const actualDurationSec = (performance.now() - steadyStart) / 1000;
   metrics.measuring = false;
   clearInterval(monitorTimer);
@@ -2688,17 +3179,23 @@ async function runMixedWorkload(
   const opsEnd: any = await (await fetch(`${baseUrl}/ops/stats?routes`)).json();
   const sseStats = ssePool.stats();
   const wsStats = wsPool.stats();
+  const slowStats: SlowClientStats | undefined = slowPool?.stats(actualDurationSec);
 
   if (containerName) {
     const rss = await sampleContainerRssMB(containerName);
     if (rss && rss > peakPgRssMB) peakPgRssMB = rss;
   }
 
-  // Stop workers & live pools cleanly
+  // Stop surge overlay, workers, live pools & slow-LTE clients cleanly
   running = false;
+  const surgeStats: WgmSurgeStats | undefined = surgeOverlay ? await surgeOverlay.stopAndDrain() : undefined;
   await Promise.allSettled(workerPromises);
-  await wsPool.closeAll();
-  await ssePool.closeAll();
+  await Promise.allSettled([
+    wsPool.closeAll(),
+    ssePool.closeAll(),
+    slowPool ? slowPool.closeAll() : Promise.resolve(),
+  ]);
+  const contention: PgContentionSummary = await contentionSampler.stop(steadyStartIso, containerName);
 
   // Revoke minted tokens
   await Promise.allSettled(
@@ -2717,15 +3214,54 @@ async function runMixedWorkload(
     ),
   );
 
+  // Post-drain zero-leak verification (wait briefly for sockets, streams & PG txs to settle)
+  await Bun.sleep(1_500);
+  const [postDrainOps, postDrainGc, [postDrainPg]] = await Promise.all([
+    fetch(`${baseUrl}/ops/stats`).then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined),
+    server.gcSnapshot(),
+    db<{ active: number; idle_in_tx: number; total: number }[]>`
+      select
+        count(*) filter (where state = 'active' and pid <> pg_backend_pid())::int as active,
+        count(*) filter (where state in ('idle in transaction', 'idle in transaction (aborted)'))::int as idle_in_tx,
+        count(*) filter (where pid <> pg_backend_pid())::int as total
+      from pg_stat_activity
+      where datname = current_database()
+    `.catch(() => [{ active: 0, idle_in_tx: 0, total: 0 }]),
+  ]);
+
+  const sseStreamsAfterDrain = Number(postDrainOps?.live?.streams ?? 0);
+  const wsSocketsAfterDrain = wsPool.activeCount() + (surgeOverlay?.activeWsCount() ?? 0);
+  const pgActiveAfterDrain = Number(postDrainPg?.active ?? 0);
+  const pgIdleInTxAfterDrain = Number(postDrainPg?.idle_in_tx ?? 0);
+  const drainFailures: string[] = [];
+  if (sseStreamsAfterDrain > 0) drainFailures.push(`leaked SSE streams after drain: ${sseStreamsAfterDrain}`);
+  if (wsSocketsAfterDrain > 0) drainFailures.push(`leaked WS sockets after drain: ${wsSocketsAfterDrain}`);
+  if (pgIdleInTxAfterDrain > 0) drainFailures.push(`leaked PG idle-in-transaction conns after drain: ${pgIdleInTxAfterDrain}`);
+  if (pgActiveAfterDrain > 0) drainFailures.push(`stuck PG active queries after drain: ${pgActiveAfterDrain}`);
+  const drainCheck = {
+    passed: drainFailures.length === 0,
+    failures: drainFailures,
+    sseStreamsAfterDrain,
+    wsSocketsAfterDrain,
+    pgActiveAfterDrain,
+    pgIdleInTxAfterDrain,
+    pgTotalAfterDrain: Number(postDrainPg?.total ?? 0),
+    bunRssAfterDrainMB: postDrainGc?.rssMB ?? null,
+    bunHeapAfterDrainMB: postDrainGc?.heapUsedMB ?? null,
+    bunOpenFdsAfterDrain: postDrainGc?.openFds ?? null,
+    bunActiveTimersAfterDrain: postDrainGc?.activeTimers ?? null,
+  };
+
   // Compute PG deltas & cache hit ratio
   const blksHit = Math.max(0, pgAfter.blksHit - pgBefore.blksHit);
   const blksRead = Math.max(0, pgAfter.blksRead - pgBefore.blksRead);
   const cacheHitRatioPct = blksHit + blksRead > 0 ? +((blksHit / (blksHit + blksRead)) * 100).toFixed(3) : 100;
 
-  // Count 40001 serialization errors in server stderr (if any logged)
-  const serialization40001 = server.stderrLines.filter((l) => l.includes("40001")).length;
+  // Count 40001 serialization errors in server stderr (plus authoritative PG log count when available)
+  const serialization40001ServerLogs = server.stderrLines.filter((l) => l.includes("40001")).length;
+  const serialization40001Total = contention.pgLog40001Retries ?? serialization40001ServerLogs;
 
-  // Bun memory trajectory & leak check
+  // Bun memory trajectory & OLS growth slope (MB/min)
   const mems = serverTelemetry.memSamples;
   const peakBunRssMB = mems.length ? Math.max(...mems.map((m) => m.rssMB)) : opsEnd?.memoryMB?.rss ?? 0;
   const peakBunHeapUsedMB = mems.length ? Math.max(...mems.map((m) => m.heapUsedMB)) : opsEnd?.memoryMB?.heapUsed ?? 0;
@@ -2733,12 +3269,21 @@ async function runMixedWorkload(
   const endHeapMB = mems[mems.length - 1]?.heapUsedMB ?? 0;
   const startRssMB = mems[0]?.rssMB ?? 0;
   const endRssMB = mems[mems.length - 1]?.rssMB ?? 0;
+  const heapGrowthSlopeMBPerMin = linearSlopeMBPerMin(mems.map((m) => ({ t: m.t, valueMB: m.heapUsedMB })));
+  const rssGrowthSlopeMBPerMin = linearSlopeMBPerMin(mems.map((m) => ({ t: m.t, valueMB: m.rssMB })));
+  const peakOpenFds = mems.length ? Math.max(...mems.map((m) => m.openFds)) : 0;
+  const peakActiveTimers = mems.length ? Math.max(...mems.map((m) => m.activeTimers)) : 0;
 
   const opsSummary = metrics.summarize(actualDurationSec);
   const totalOps = Object.values(opsSummary).reduce((a, b) => a + b.count, 0);
-  const totalErrors = Object.values(opsSummary).reduce((a, b) => a + b.errors, 0) + sseStats.errors + wsStats.errors;
+  const totalErrors =
+    Object.values(opsSummary).reduce((a, b) => a + b.errors, 0) +
+    sseStats.errors +
+    wsStats.errors +
+    (slowStats ? slowStats.sse.clientErrors + slowStats.pdf.errors : 0);
 
   return {
+    scenario: cfg.scenario,
     durationSec: +actualDurationSec.toFixed(2),
     totalOps,
     totalRps: +(totalOps / actualDurationSec).toFixed(2),
@@ -2750,6 +3295,8 @@ async function runMixedWorkload(
       eventsPerSec: +(sseStats.eventsReceived / actualDurationSec).toFixed(2),
     },
     wsCoedit: wsStats,
+    ...(surgeStats ? { wgmSurge: surgeStats } : {}),
+    ...(slowStats ? { slowClients: slowStats } : {}),
     postgres: {
       container: containerName ?? null,
       peakRssMB: peakPgRssMB || null,
@@ -2762,24 +3309,40 @@ async function runMixedWorkload(
       conflicts: Math.max(0, pgAfter.conflicts - pgBefore.conflicts),
       tempFiles: Math.max(0, pgAfter.tempFiles - pgBefore.tempFiles),
       tempBytes: Math.max(0, pgAfter.tempBytes - pgBefore.tempBytes),
+      peakActiveConns: peakPgActiveConns,
+      peakIdleInTxConns: peakPgIdleInTxConns,
       lockWaitSamples,
-      maxWaitingLocks,
-      serialization40001Logs: serialization40001,
+      maxWaitingLocks: Math.max(maxWaitingLocks, contention.maxConcurrentLockWaiters),
+      serialization40001Logs: serialization40001ServerLogs,
+      serialization40001Retries: serialization40001Total,
+      contention,
     },
     bunServer: {
       peakRssMB: +peakBunRssMB.toFixed(2),
       startRssMB: +startRssMB.toFixed(2),
       endRssMB: +endRssMB.toFixed(2),
       rssDeltaMB: +(endRssMB - startRssMB).toFixed(2),
+      rssGrowthSlopeMBPerMin,
       peakHeapUsedMB: +peakBunHeapUsedMB.toFixed(2),
       startHeapUsedMB: +startHeapMB.toFixed(2),
       endHeapUsedMB: +endHeapMB.toFixed(2),
       heapDeltaMB: +(endHeapMB - startHeapMB).toFixed(2),
+      heapGrowthSlopeMBPerMin,
+      peakOpenFds,
+      peakActiveTimers,
       eventLoopLagMs: pctStats(serverTelemetry.lagSamples),
       readCache: opsEnd?.readCache,
       livePeakStreams: Math.max(sseStats.connected, ...opsMidSnapshots.map((s) => s?.live?.streams ?? 0)),
       liveEnd: opsEnd?.live,
       ssePushesTotal: opsEnd?.ssePushes,
+    },
+    soak: {
+      intervalSec: 5,
+      sampleCount: soakTimeline.length,
+      heapGrowthSlopeMBPerMin,
+      rssGrowthSlopeMBPerMin,
+      timeline: soakTimeline,
+      drainCheck,
     },
   };
 }
@@ -2788,11 +3351,12 @@ async function runMixedWorkload(
 // Console Table Formatter
 // ---------------------------------------------------------------------------
 function printReport(report: any) {
+  const modeLabel = report.config?.scenario === "wgm-surge" ? "WGM-SURGE + MIXED-LOAD" : "MIXED-LOAD";
   console.log("\n===============================================================================");
-  console.log("  STOKE MIXED-LOAD BENCHMARK REPORT (Zero-Loopback Native PG16 1280m)");
+  console.log(`  STOKE ${modeLabel} BENCHMARK REPORT (Zero-Loopback Native PG16 1280m)`);
   console.log("===============================================================================");
   console.log(
-    `Duration: ${report.workload.durationSec}s | Total Ops: ${report.workload.totalOps} (${report.workload.totalRps} req/s) | Errors: ${report.workload.totalErrors} (${report.workload.errorRatePct}%)`,
+    `Scenario: ${report.config?.scenario ?? "mixed"} | Duration: ${report.workload.durationSec}s | Total Ops: ${report.workload.totalOps} (${report.workload.totalRps} req/s) | Errors: ${report.workload.totalErrors} (${report.workload.errorRatePct}%)`,
   );
 
   console.log("\n--- Per-Operation Latency & Throughput ---");
@@ -2818,14 +3382,54 @@ function printReport(report: any) {
     `\n--- Live Bun WebSocket Yjs Co-Editing (/ws/doc/*) ---\n  Sockets: ${ws.connected}/${ws.configured} active | Yjs updates sent: ${ws.updatesSent} | Awareness sent: ${ws.awarenessSent} | Peer frames rx: ${ws.peerFramesReceived} | Checkpoints rx: ${ws.checkpointsReceived} | Errors: ${ws.errors}`,
   );
 
+  if (report.workload.wgmSurge) {
+    const sg = report.workload.wgmSurge;
+    const rb = sg.wsRoomBurst;
+    const hc = sg.hotCommentStorm;
+    const ap = sg.agendaPollBurst;
+    console.log("\n--- WGM Surge Stress (Changeover Herd, Room Ramp, Hot-Task Storm, Agenda/Polls) ---");
+    console.log(`  Changeover herd waves: ${sg.changeoverWaves}`);
+    console.log(
+      `  WS Room Burst (/ws/doc/*): waves=${rb.waves} opened=${rb.opened}/${rb.attempted} (distinct=${rb.distinctDocsOpened}) 503(MAX_DOCS)=${rb.rejected503} 429=${rb.rateLimited429} err=${rb.otherErrors} | open p50=${rb.openLatencyMs.p50}ms p95=${rb.openLatencyMs.p95}ms p99=${rb.openLatencyMs.p99}ms`,
+    );
+    console.log(
+      `  Hot-Task Comment Storm (Task/${hc.targetTaskId ?? "none"}): ${hc.commenters} commenters x ${hc.waves} waves | ok=${hc.succeeded}/${hc.attempted} err=${hc.errors} (409/412=${hc.conflict409Or412}, 429=${hc.rateLimited429}) | p50=${hc.latencyMs.p50}ms p95=${hc.latencyMs.p95}ms p99=${hc.latencyMs.p99}ms max=${hc.latencyMs.max}ms`,
+    );
+    console.log(
+      `  My Agenda Burst (user:<id>): ok=${ap.agendaSucceeded}/${ap.agendaAttempted} err=${ap.agendaErrors} | p50=${ap.agendaLatencyMs.p50}ms p95=${ap.agendaLatencyMs.p95}ms p99=${ap.agendaLatencyMs.p99}ms`,
+    );
+    console.log(
+      `  Live Poll Voting (QuestionnaireResponse): ok=${ap.pollSucceeded}/${ap.pollAttempted} err=${ap.pollErrors} | p50=${ap.pollLatencyMs.p50}ms p95=${ap.pollLatencyMs.p95}ms p99=${ap.pollLatencyMs.p99}ms`,
+    );
+  }
+
+  if (report.workload.slowClients) {
+    const sc = report.workload.slowClients;
+    console.log("\n--- Slow-LTE Client Backpressure Stress ---");
+    console.log(
+      `  Slow SSE: connected=${sc.sse.connected}/${sc.sse.configured} (paused=${sc.sse.pausedClients}, throttled@${sc.sse.targetRateKbps}KB/s=${sc.sse.throttledClients}) | rx=${(sc.sse.bytesReceived / 1024).toFixed(1)}KB | shedByServer=${sc.sse.shedByServer} | activeAtEnd=${sc.sse.activeAtEnd} | clientErr=${sc.sse.clientErrors}`,
+    );
+    console.log(
+      `  Slow PDF: clients=${sc.pdf.configured} (targets=${sc.pdf.targetPdfCount}, max~${Math.round(sc.pdf.targetApproxBytes / 1024)}KB) | started=${sc.pdf.requestsStarted} completed=${sc.pdf.completed} | rx=${(sc.pdf.bytesReceived / 1024).toFixed(1)}KB (${sc.pdf.effectiveRateKbps} KB/s agg) | shed/reset=${sc.pdf.shedOrResetByServer} | err=${sc.pdf.errors}`,
+    );
+  }
+
   const pg = report.workload.postgres;
+  const ct = pg.contention;
+  const evSummary = ct?.waitEventCounts && Object.keys(ct.waitEventCounts).length
+    ? Object.entries(ct.waitEventCounts)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(", ")
+    : "none";
   console.log(
-    `\n--- PG16 1280m Health ---\n  Peak RSS: ${pg.peakRssMB ?? "n/a"} MiB | Cache hit ratio: ${pg.cacheHitRatioPct}% (hit=${pg.blksHit}, read=${pg.blksRead})\n  Commits: ${pg.xactCommit} | Rollbacks: ${pg.xactRollback} | Deadlocks: ${pg.deadlocks} | Conflicts: ${pg.conflicts} | Lock waits: ${pg.lockWaitSamples} samples (max ${pg.maxWaitingLocks}) | 40001 logs: ${pg.serialization40001Logs} | Temp files: ${pg.tempFiles}`,
+    `\n--- PG16 1280m Health & Contention ---\n  Peak RSS: ${pg.peakRssMB ?? "n/a"} MiB | Cache hit ratio: ${pg.cacheHitRatioPct}% (hit=${pg.blksHit}, read=${pg.blksRead}) | Peak conns: active=${pg.peakActiveConns} idle_in_tx=${pg.peakIdleInTxConns}\n  Commits: ${pg.xactCommit} | Rollbacks: ${pg.xactRollback} | Deadlocks: ${pg.deadlocks} | Conflicts: ${pg.conflicts} | 40001 retries: ${pg.serialization40001Retries} (pgLog=${ct?.pgLog40001Retries ?? "n/a"}, srvLog=${pg.serialization40001Logs}) | Temp files: ${pg.tempFiles}\n  Lock Waits: observed=${ct?.lockWaitObservations ?? 0} (max=${pg.maxWaitingLocks}, events=[${evSummary}]) | observedWait p50=${ct?.observedLockWaitMs?.p50 ?? 0}ms p95=${ct?.observedLockWaitMs?.p95 ?? 0}ms p99=${ct?.observedLockWaitMs?.p99 ?? 0}ms${ct?.pgLogLockWaitCount != null ? ` | pgLogLockWaits=${ct.pgLogLockWaitCount} (p95=${ct.pgLogLockWaitMs?.p95 ?? 0}ms p99=${ct.pgLogLockWaitMs?.p99 ?? 0}ms max=${ct.pgLogLockWaitMs?.max ?? 0}ms)` : ""}`,
   );
 
   const bun = report.workload.bunServer;
+  const soak = report.workload.soak;
+  const dc = soak?.drainCheck;
   console.log(
-    `\n--- Bun Server Health ---\n  RSS: start=${bun.startRssMB}MB end=${bun.endRssMB}MB peak=${bun.peakRssMB}MB (Δ=${bun.rssDeltaMB >= 0 ? "+" : ""}${bun.rssDeltaMB}MB)\n  HeapUsed: start=${bun.startHeapUsedMB}MB end=${bun.endHeapUsedMB}MB peak=${bun.peakHeapUsedMB}MB (Δ=${bun.heapDeltaMB >= 0 ? "+" : ""}${bun.heapDeltaMB}MB)\n  Event-Loop Lag: p50=${bun.eventLoopLagMs.p50}ms p95=${bun.eventLoopLagMs.p95}ms p99=${bun.eventLoopLagMs.p99}ms max=${bun.eventLoopLagMs.max}ms | Peak SSE: ${bun.livePeakStreams}`,
+    `\n--- Bun Server Health & Soak/Leak Telemetry ---\n  RSS: start=${bun.startRssMB}MB end=${bun.endRssMB}MB peak=${bun.peakRssMB}MB (Δ=${bun.rssDeltaMB >= 0 ? "+" : ""}${bun.rssDeltaMB}MB, slope=${bun.rssGrowthSlopeMBPerMin >= 0 ? "+" : ""}${bun.rssGrowthSlopeMBPerMin} MB/min)\n  HeapUsed: start=${bun.startHeapUsedMB}MB end=${bun.endHeapUsedMB}MB peak=${bun.peakHeapUsedMB}MB (Δ=${bun.heapDeltaMB >= 0 ? "+" : ""}${bun.heapDeltaMB}MB, slope=${bun.heapGrowthSlopeMBPerMin >= 0 ? "+" : ""}${bun.heapGrowthSlopeMBPerMin} MB/min)\n  Peak Handles: openFds=${bun.peakOpenFds} activeTimers=${bun.peakActiveTimers} | Event-Loop Lag: p50=${bun.eventLoopLagMs.p50}ms p95=${bun.eventLoopLagMs.p95}ms p99=${bun.eventLoopLagMs.p99}ms max=${bun.eventLoopLagMs.max}ms | Peak SSE: ${bun.livePeakStreams}\n  Post-Drain Check: ${dc?.passed ? "✓ PASS (0 leaked streams/sockets/idle-in-tx)" : `✗ FAIL (${dc?.failures?.join("; ")})`} | post-GC RSS=${dc?.bunRssAfterDrainMB ?? "n/a"}MB Heap=${dc?.bunHeapAfterDrainMB ?? "n/a"}MB FDs=${dc?.bunOpenFdsAfterDrain ?? "n/a"} Timers=${dc?.bunActiveTimersAfterDrain ?? "n/a"}`,
   );
 
   console.log("\n--- 8 Critical Hot Queries: EXPLAIN (ANALYZE, BUFFERS) ---");
@@ -2898,11 +3502,19 @@ async function main() {
     const report = {
       timestamp: new Date().toISOString(),
       config: {
+        scenario: cfg.scenario,
         durationSec: cfg.durationSec,
         warmupSec: cfg.warmupSec,
         concurrency: cfg.concurrency,
         sseClients: cfg.sseClients,
         wsClients: cfg.wsClients,
+        slowSseClients: cfg.slowSseClients,
+        slowPdfClients: cfg.slowPdfClients,
+        slowRateKbps: cfg.slowRateKbps,
+        soak: cfg.soak,
+        hotCommenters: cfg.hotCommenters,
+        agendaPollWriters: cfg.agendaPollWriters,
+        surgeRooms: cfg.surgeRooms ?? (cfg.scale === "small" ? 20 : 40),
         scale: cfg.scale,
         seeded: !cfg.noSeed,
       },
@@ -2921,7 +3533,7 @@ async function main() {
       }
     }
 
-    if (workload.totalErrors > 0) {
+    if (workload.totalErrors > 0 || ((cfg.soak || cfg.scenario === "wgm-surge") && !workload.soak.drainCheck.passed)) {
       process.exitCode = 1;
     }
   } finally {
