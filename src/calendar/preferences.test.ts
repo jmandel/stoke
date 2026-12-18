@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import {
+  accountPreferences,
   decodePreferences,
   encodePreferences,
   personal,
@@ -144,4 +145,12 @@ test("templates cannot become events or selected dates, even in an unfiltered fe
   );
   expect(restored.series).toEqual(["hl7-series-5"]);
   expect(restored.dates).toEqual(["hl7-call-5"]);
+});
+
+test("accountPreferences denies agent tokens (including account-scoped) to match restrictAgentAccess", () => {
+  expect(accountPreferences({ practitioner: "alice" })).toBe(true);
+  expect(accountPreferences({})).toBe(false);
+  expect(accountPreferences({ practitioner: "alice", agent: { scope: { kind: "account" } } })).toBe(false);
+  expect(accountPreferences({ practitioner: "alice", agent: { scope: { kind: "space", id: "cf-oo" } } })).toBe(false);
+  expect(accountPreferences({ practitioner: "alice", agent: { scope: { kind: "issue", id: "FHIR-1" } } })).toBe(false);
 });

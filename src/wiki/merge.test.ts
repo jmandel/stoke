@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { IDLE_MS, MAX_MS, MIN_GAP_MS, applyEdits, checkpointDue, leaderOf, merge3, threeWay } from "./merge";
-import { applyToText, seedDoc } from "./coedit";
+import { applyToText, mergeStructuredFields, seedDoc, snapshotStructuredFields } from "./coedit";
+import { richFieldUrl, type StructuredData } from "./structured";
 
 describe("threeWay", () => {
   test("theirs only: ours becomes theirs", () => {
@@ -107,4 +108,50 @@ test("offline recovery keeps a shared paste once, including adjacent independent
   const restored = shared.replace("Scribe","Backup scribe");
   expect(merge3(base, shared + " report", restored)).toBe(restored + " report");
   expect(merge3("a b","a X b","a b X ")).toBe("a X b X ");
+});
+
+test("mergeStructuredFields preserves unsaved prose and scalar edits across server lineage reset", () => {
+  const makeData = (summary: string, status: string): StructuredData => ({
+    form: "wg-minutes",
+    qr: {
+      resourceType: "QuestionnaireResponse",
+      id: "page-answers",
+      status: "in-progress",
+      questionnaire: "http://example.org/Questionnaire/wg-minutes",
+      item: [
+        {
+          linkId: "summary",
+          text: "Summary",
+          extension: [{ url: richFieldUrl, valueBoolean: true }],
+          answer: [{ valueString: summary }],
+        },
+        {
+          linkId: "status",
+          text: "Status",
+          answer: [{ valueString: status }],
+        },
+      ],
+    },
+  });
+
+  const baseDoc = new Y.Doc();
+  Y.applyUpdate(baseDoc, seedDoc("Minutes", "", "lin-1", makeData("Line 1\nLine 2", "draft")));
+  const baseSnap = snapshotStructuredFields(baseDoc)!;
+
+  // Local browser edited summary line 1 and status while server crashed
+  const localDoc = new Y.Doc();
+  Y.applyUpdate(localDoc, Y.encodeStateAsUpdate(baseDoc));
+  (localDoc.getMap("fields").get("summary") as Y.Text).insert(6, " LOCAL");
+  localDoc.getMap("fields").set("status", [{ valueString: "reviewed" }]);
+  const localSnap = snapshotStructuredFields(localDoc)!;
+
+  // Fresh server lineage already has peer's edit on line 2
+  const serverDoc = new Y.Doc();
+  Y.applyUpdate(serverDoc, seedDoc("Minutes", "", "lin-2", makeData("Line 1\nLine 2 PEER", "draft")));
+  const serverSnap = snapshotStructuredFields(serverDoc)!;
+
+  const changed = mergeStructuredFields(serverDoc, baseSnap, serverSnap, localSnap);
+  expect(changed).toBe(true);
+  expect((serverDoc.getMap("fields").get("summary") as Y.Text).toString()).toBe("Line 1 LOCAL\nLine 2 PEER");
+  expect(serverDoc.getMap("fields").get("status")).toEqual([{ valueString: "reviewed" }]);
 });

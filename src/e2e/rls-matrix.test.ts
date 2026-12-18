@@ -1195,12 +1195,27 @@ describe("Suite A: Exhaustive Adversarial RLS & Authorization Matrix Fuzzer", ()
       expect([401, 403]).toContain(wPref.status);
     }
 
-    // Cross-user calendar preference isolation: alice & dave's account token NEVER see bob's preferences!
-    for (const actor of ["alice", "dave", "tokDaveAccount"] as ActorKey[]) {
+    // Cross-user & account-agent-token calendar preference isolation:
+    // alice, dave, tokDaveAccount, AND Bob's own tokBobAccount NEVER read bob's user:bob preferences
+    // and agent tokens CANNOT mutate /api/calendar/preferences or inherit demo admin calendar:* access!
+    for (const actor of ["alice", "dave", "tokDaveAccount", "tokBobAccount"] as ActorKey[]) {
       const r = await req(actor, qs);
       expect(r.status).toBe(200);
       const j = await r.json();
       expect(j.personal?.dates ?? []).toEqual([]);
+      if (actor === "tokDaveAccount") {
+        const ids = (j.calls ?? []).map((c: any) => c.id);
+        expect(ids).not.toContain("cal-rls-mem");
+        expect(ids).not.toContain("cal-rls-chr");
+      }
+    }
+    for (const actor of ["tokBobAccount", "tokDaveAccount"] as ActorKey[]) {
+      const wPref = await req(actor, "/api/calendar/preferences", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: { action: "add", kind: "date", id: "cal-rls-pub", version: "" },
+      });
+      expect(wPref.status).toBe(403);
     }
 
     // Even Bob's own `account` token CANNOT read Bob's user:bob calendar Basic record via /fhir/Basic!

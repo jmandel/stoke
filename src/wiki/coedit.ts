@@ -66,6 +66,84 @@ export function applyToText(t: Y.Text, edits: Edit[]) {
   }
 }
 
+export type FieldSnapshot = Map<string, { prose: boolean; value: string | any[] }>;
+
+/** Snapshot a structured Y.Doc's fields for 3-way merge across server lineage resets. */
+export function snapshotStructuredFields(ydoc?: Y.Doc): FieldSnapshot | undefined {
+  if (!ydoc) return undefined;
+  const meta = ydoc.getMap("structured");
+  const fieldSpecs = meta.get("fieldSpecs");
+  if (typeof meta.get("form") !== "string" || !Array.isArray(fieldSpecs)) return undefined;
+  const fieldsMap = ydoc.getMap("fields");
+  const snap: FieldSnapshot = new Map();
+  for (const f of fieldSpecs as { linkId: string; prose?: boolean }[]) {
+    const raw = fieldsMap.get(f.linkId);
+    if (f.prose) {
+      const str = raw instanceof Y.Text ? raw.toString() : typeof raw === "string" ? raw : "";
+      snap.set(f.linkId, { prose: true, value: str });
+    } else {
+      snap.set(f.linkId, { prose: false, value: Array.isArray(raw) ? structuredClone(raw) : [] });
+    }
+  }
+  return snap;
+}
+
+export function structuredFieldsDiffer(a?: FieldSnapshot, b?: FieldSnapshot): boolean {
+  if (!a && !b) return false;
+  if (!a || !b || a.size !== b.size) return true;
+  for (const [k, va] of a) {
+    const vb = b.get(k);
+    if (!vb || va.prose !== vb.prose) return true;
+    if (va.prose) {
+      if (va.value !== vb.value) return true;
+    } else if (JSON.stringify(va.value) !== JSON.stringify(vb.value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 3-way merge unsaved local structured-field edits onto a freshly seeded server Y.Doc. */
+export function mergeStructuredFields(
+  ydoc: Y.Doc,
+  base: FieldSnapshot | undefined,
+  server: FieldSnapshot,
+  local: FieldSnapshot,
+): boolean {
+  const fieldsMap = ydoc.getMap("fields");
+  let changed = false;
+  for (const [linkId, localEntry] of local) {
+    const baseEntry = base?.get(linkId);
+    const serverEntry = server.get(linkId);
+    if (localEntry.prose) {
+      const bStr = typeof baseEntry?.value === "string" ? baseEntry.value : "";
+      const sStr = typeof serverEntry?.value === "string" ? serverEntry.value : "";
+      const lStr = typeof localEntry.value === "string" ? localEntry.value : "";
+      const edits = threeWay(bStr, sStr, lStr);
+      if (!edits.length) continue;
+      const existing = fieldsMap.get(linkId);
+      if (existing instanceof Y.Text) {
+        applyToText(existing, edits);
+      } else {
+        const yt = new Y.Text();
+        const merged = applyEdits(sStr, edits);
+        if (merged) yt.insert(0, merged);
+        fieldsMap.set(linkId, yt);
+      }
+      changed = true;
+    } else {
+      const bJson = JSON.stringify(baseEntry?.value ?? []);
+      const sJson = JSON.stringify(serverEntry?.value ?? []);
+      const lJson = JSON.stringify(localEntry.value ?? []);
+      if (lJson !== bJson && lJson !== sJson) {
+        fieldsMap.set(linkId, structuredClone(localEntry.value));
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
 const randomId = () => {
   const a = new Uint8Array(12);
   crypto.getRandomValues(a);
@@ -125,6 +203,7 @@ export class CoSession {
   private tickTimer?: ReturnType<typeof setInterval>;
   private localAt = 0;
   private saved!: { title: string; text: string };
+  private savedFields?: FieldSnapshot;
   private closed = false;
   private publishedHash = "";
   private normMemo = { key: "", hash: "" };
@@ -174,6 +253,7 @@ export class CoSession {
     );
     this.makeDoc(seedDoc(from.title, initialText, this.lineage, structured, surrounding));
     this.saved = this.synced = { title: from.title, text: initialText };
+    this.savedFields = snapshotStructuredFields(this.ydoc);
 
     this.offs.push(watchObject(`Composition/${this.pageId}`));
     this.offs.push(onNotice((n) => {
@@ -271,6 +351,7 @@ export class CoSession {
           this.base = { ref: m.base };
           this.baseHash = m.hash ?? this.currentHash();
           this.saved = { title: this.title, text: this.text.toString() };
+          this.savedFields = snapshotStructuredFields(this.ydoc);
           this.counts.checkpoints++;
           this.set({ saveError: undefined, dirty: this.isDirty() });
           if (!this.isDirty()) this.clearCopy();
@@ -290,12 +371,53 @@ export class CoSession {
         } else if (frame.subtag === WS_SYNC_STEP2) {
           if (this.expectFreshState) {
             this.expectFreshState = false;
+            // Capture any unsaved local edits (since last durable checkpoint) BEFORE replacing ydoc
+            // on a new server lineage (e.g. after a server crash/restart) so zero keystrokes are lost.
+            const hadDoc = Boolean(this.ydoc);
+            const localTitle = hadDoc ? this.title : "";
+            const localText = hadDoc ? this.text.toString() : "";
+            const localFields = hadDoc ? snapshotStructuredFields(this.ydoc) : undefined;
+            const baseTitle = this.saved?.title ?? "";
+            const baseText = this.saved?.text ?? "";
+            const baseFields = this.savedFields;
+            const hasLocalEdits =
+              hadDoc &&
+              (this.pending.length > 0 ||
+                localTitle !== baseTitle ||
+                localText !== baseText ||
+                structuredFieldsDiffer(baseFields, localFields));
+
             this.pending = [];
             this.makeDoc(frame.payload);
-            this.saved = this.synced = { title: this.title, text: this.text.toString() };
+            const serverTitle = this.title;
+            const serverText = this.text.toString();
+            const serverFields = snapshotStructuredFields(this.ydoc);
+            this.saved = this.synced = { title: serverTitle, text: serverText };
+            this.savedFields = serverFields;
             if (!this.baseHash) this.baseHash = this.currentHash();
+
+            if (hasLocalEdits) {
+              let merged = false;
+              const retitle = localTitle !== baseTitle && serverTitle === baseTitle && localTitle !== serverTitle;
+              const textEdits = !serverFields && !localFields ? threeWay(baseText, serverText, localText) : [];
+              this.ydoc.transact(() => {
+                if (retitle) {
+                  this.meta.set("title", localTitle);
+                  merged = true;
+                }
+                if (serverFields && localFields) {
+                  if (mergeStructuredFields(this.ydoc, baseFields, serverFields, localFields)) merged = true;
+                } else if (textEdits.length) {
+                  applyToText(this.text, textEdits);
+                  merged = true;
+                }
+              }, "reconnect-merge");
+              if (merged) this.counts.merges++;
+            }
+
             this.joined = true;
-            this.set({ online: true, editors: this.welcomeEditors, error: undefined });
+            this.flush();
+            this.set({ online: true, editors: this.welcomeEditors, dirty: this.isDirty(), error: undefined });
             this.sendAwareness(true);
             this.joinedOnce();
           } else {
@@ -318,7 +440,8 @@ export class CoSession {
       if (this.ws !== sock) return;
       this.ws = undefined;
       this.joined = false;
-      this.set({ online: false });
+      this.clearRemoteAwareness();
+      this.set({ online: false, editors: 1 });
       if (!this.closed) {
         const delay = Math.min(15_000, 500 * 2 ** this.reconnectAttempts++);
         this.reconnectTimer = setTimeout(() => this.connectSocket(), delay);
@@ -432,8 +555,19 @@ export class CoSession {
     this.sendAwarenessTimer = setTimeout(emit, AWARENESS_MS);
   }
 
+  private clearRemoteAwareness() {
+    if (!this.awareness || !this.ydoc) return;
+    const remote = [...this.awareness.getStates().keys()].filter((id) => id !== this.ydoc.clientID);
+    this.heard.clear();
+    if (remote.length) removeAwarenessStates(this.awareness, remote, "offline");
+  }
+
   private updateEditorCount() {
     if (!this.awareness || !this.ydoc) return;
+    if (!this.joined) {
+      this.set({ editors: 1 });
+      return;
+    }
     const people = new Set([this.me.id]);
     for (const [id, s] of this.awareness.getStates()) {
       if (id === this.ydoc.clientID || !s?.editor) continue;
@@ -476,7 +610,10 @@ export class CoSession {
       published: this.page.status !== "preliminary" && !dirty && !changed,
       online: this.joined && this.ws?.readyState === WebSocket.OPEN,
     });
-    if (!dirty) this.saved = { title: this.title, text: this.text.toString() };
+    if (!dirty) {
+      this.saved = { title: this.title, text: this.text.toString() };
+      this.savedFields = snapshotStructuredFields(this.ydoc);
+    }
     this.writeCopy(dirty, now);
   }
 
@@ -510,6 +647,7 @@ export class CoSession {
             this.base = { ref: refOf(d), draft: d, title, text };
             this.baseHash = hash;
             this.saved = { title, text };
+            this.savedFields = snapshotStructuredFields(this.ydoc);
             this.set({ saveError: undefined });
             if (!this.isDirty()) this.clearCopy();
             return;

@@ -120,7 +120,7 @@ export function calendarService(d: Dependencies) {
       // UTC ISO date avoids hardcoding America/New_York for membership term checks.
       const today = new Date().toISOString().slice(0, 10);
       for (const g of groups ?? []) {
-        if (d.demo && administrators(g).includes(who)) admin = true;
+        if (d.demo && !actor.agent && administrators(g).includes(who)) admin = true;
         if (rosterSpace(g)) {
           const term = onDay(termsOf(g), today).find((t) => t.person === who);
           if (term) memberships.add(rosterSpace(g)!);

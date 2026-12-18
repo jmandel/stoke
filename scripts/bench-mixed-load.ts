@@ -50,7 +50,7 @@
 import { SQL } from "bun";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import * as Y from "yjs";
 import * as encoding from "lib0/encoding";
 import { initialize, seed } from "../src/engine/store";
@@ -62,6 +62,7 @@ import { decisionFixtures } from "../src/engine/decisions";
 import {
   EXT,
   NS,
+  SYS_SPACE_KEY,
   basicToTracker,
   issueToTask,
   joinTracker,
@@ -1235,7 +1236,7 @@ async function discoverCorpus(db: SQL): Promise<BenchTargets> {
   for (const r of [...cfSpaceRows, ...otherSpaceRows]) {
     const id = r.key.split("/")[1];
     if (!id || seenSpaces.has(id) || id === "issue-administrators" || id.startsWith("roster-")) continue;
-    if (r.body?.includes("space-key")) {
+    if (r.body?.includes(SYS_SPACE_KEY) || r.body?.includes("space-key")) {
       seenSpaces.add(id);
       validSpaces.push(id);
     }
@@ -1243,16 +1244,17 @@ async function discoverCorpus(db: SQL): Promise<BenchTargets> {
   const outlineSpaceIds = validSpaces.length ? validSpaces.slice(0, 16) : ["community"];
   const spaceUpdateIds = validSpaces.slice(0, 4);
 
-  // 5. Wiki Compositions (exclude -draft; verify wiki-page so $render and /ws/doc/* succeed)
+  // 5. Wiki Compositions (exclude -draft and structured QuestionnaireResponse pages so REST & /ws/doc/* edits succeed)
   const compRows = await db<{ key: string; body: string }[]>`
     with sample as (
       select key, current_version from resource
       where kind='Composition' and scope='public' and not deleted and key not like '%-draft'
-      order by key limit 240
+      order by key limit 400
     )
     select s.key, v.body from sample s
     join revision v on v.key=s.key and v.version=s.current_version
     where v.body like '%"wiki-page"%'
+      and v.body not like '%"QuestionnaireResponse"%'
     limit 120
   `;
   const wikiIds = compRows.map((r) => r.key.split("/")[1]);
@@ -1271,23 +1273,39 @@ async function discoverCorpus(db: SQL): Promise<BenchTargets> {
       where kind='Binary' and scope='public' and not deleted
       limit 4000
     )
-    select s.key, octet_length(v.body)::int as body_bytes, left(v.body, 320) as head
+    select s.key, octet_length(v.body)::int as body_bytes, left(v.body, 512) as head
     from sample s
     join revision v on v.key=s.key and v.version=s.current_version
     where v.body like '%"application/pdf"%' or octet_length(v.body) > 131072
     order by octet_length(v.body) desc
-    limit 16
+    limit 64
   `;
-  const pdfBinaryIds = pdfRows.map((r) => {
-    const ctMatch = /"contentType"\s*:\s*"([^"]+)"/.exec(r.head ?? "");
-    const sizeMatch = /"valueInteger"\s*:\s*(\d+)/.exec(r.head ?? "");
-    const approxBytes = sizeMatch ? Number(sizeMatch[1]) : Math.round((Number(r.body_bytes) * 3) / 4);
-    return {
-      id: r.key.split("/")[1],
-      contentType: ctMatch?.[1] ?? "application/pdf",
-      approxBytes,
-    };
-  });
+  const objectsDir = process.env.STOKE_ENGINE_OBJECTS;
+  const pdfBinaryIds = pdfRows
+    .map((r) => {
+      const ctMatch = /"contentType"\s*:\s*"([^"]+)"/.exec(r.head ?? "");
+      const sizeMatch = /"valueInteger"\s*:\s*(\d+)/.exec(r.head ?? "");
+      const shaMatch = /"engine-binary-sha256"[^}]*"valueString"\s*:\s*"([0-9a-f]{64})"/.exec(r.head ?? "");
+      let approxBytes = sizeMatch ? Number(sizeMatch[1]) : Math.round((Number(r.body_bytes) * 3) / 4);
+      if (shaMatch && objectsDir) {
+        const sha = shaMatch[1];
+        for (const p of [`${objectsDir}/${sha.slice(0, 2)}/${sha}`, `${objectsDir}/${sha}`]) {
+          try {
+            approxBytes = statSync(p).size;
+            break;
+          } catch {
+            // try next layout
+          }
+        }
+      }
+      return {
+        id: r.key.split("/")[1],
+        contentType: ctMatch?.[1] ?? "application/pdf",
+        approxBytes,
+      };
+    })
+    .sort((a, b) => b.approxBytes - a.approxBytes)
+    .slice(0, 16);
 
   // 7. Identity-directory profiles (check both Practitioner and PractitionerRole in directoryScope)
   const dirPersonRows = await db<{ key: string }[]>`
@@ -1341,6 +1359,10 @@ async function discoverCorpus(db: SQL): Promise<BenchTargets> {
       where kind='Questionnaire' and scope='public' and not deleted
         and key not like 'Questionnaire/wgm-%'
         and key not like 'Questionnaire/whova-poll-%'
+        and key not like 'Questionnaire/ballot-%'
+        and key not like 'Questionnaire/wf-%'
+        and key not like 'Questionnaire/stoke-attendance-%'
+        and key not like '%-participation'
       limit 60
     )
     select s.key, v.body from sample s
@@ -2281,6 +2303,36 @@ async function runMixedWorkload(
       createFormQ = p.parameter?.find((x: any) => x.name === "questionnaire")?.resource;
     } else {
       console.error(`[setup] Task/$populate returned HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    }
+  }
+
+  // Ensure a live poll Questionnaire exists on disposable clones for wgm-surge poll_vote_burst
+  if (cfg.scenario === "wgm-surge" && !targets.livePollCanonical) {
+    const pollId = "bench-live-poll-1";
+    const pollUrl = `${NS}/Questionnaire/${pollId}`;
+    const r = await fetch(`${baseUrl}/fhir/Questionnaire/${pollId}`, {
+      method: "PUT",
+      headers: {
+        "content-type": "application/fhir+json",
+        "x-stoke-acting-as": actors[0],
+        origin: baseUrl,
+        "sec-fetch-site": "same-origin",
+      },
+      body: JSON.stringify({
+        resourceType: "Questionnaire",
+        id: pollId,
+        status: "active",
+        title: "Live WGM Session Poll",
+        url: pollUrl,
+        version: "1",
+        item: [{ linkId: "vote", type: "string", required: true, text: "Which FHIR release do you target?" }],
+      }),
+    });
+    if (r.ok) {
+      targets.livePollCanonical = `${pollUrl}|1`;
+      targets.livePollLinkId = "vote";
+    } else {
+      console.error(`[setup] Live poll Questionnaire create returned HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
     }
   }
 

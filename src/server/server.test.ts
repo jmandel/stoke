@@ -70,6 +70,20 @@ describe("Security #1 & R6: unified auth (createAuth)", () => {
 
     const badReq = new Request("https://stoke.exe.xyz/fhir/Task", { headers: { cookie: cookieVal + "tamper" } });
     expect(auth.browserClaim(badReq)).toBeUndefined();
+
+    // Deactivated GitHub practitioner MUST be rejected with 401 by auth.principal()
+    let active = true;
+    const deactAuth = makeAuth({
+      githubEnabled: true,
+      demoMode: false,
+      lookup: async () => active,
+    });
+    const ghCookie = deactAuth.makeCookie({ githubId: 43, login: "bob", practitioner: "gh-bob", name: "Bob" }).split(";")[0];
+    const ghReq = new Request("https://stoke.exe.xyz/fhir/$stream", { headers: { cookie: ghCookie } });
+    expect(await deactAuth.principal(ghReq)).toEqual({ practitioner: "gh-bob", method: "github" });
+    active = false;
+    deactAuth.invalidatePractitioner("gh-bob");
+    await expect(deactAuth.principal(ghReq)).rejects.toMatchObject({ status: 401 });
   });
 
   test("clearCookie emits full HttpOnly; Secure; SameSite=Lax; Max-Age=0 attributes", () => {

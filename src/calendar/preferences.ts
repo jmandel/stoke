@@ -7,7 +7,7 @@ export const failure = (status: number, message: string) =>
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 
 export function accountPreferences(actor: Actor) {
-  return !!actor.practitioner && (!actor.agent || actor.agent.scope.kind === "account");
+  return !!actor.practitioner && !actor.agent;
 }
 export const preferenceId = (who: string) =>
   "cal-p-" + digest(who).slice(0, 48);

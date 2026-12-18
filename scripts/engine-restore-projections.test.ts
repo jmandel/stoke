@@ -13,6 +13,7 @@ function fixture(id: string) {
       section: [{text: { status: "generated", div: '<div xmlns="http://www.w3.org/1999/xhtml">minutes</div>' }}] },
     { resourceType: "Communication", status: "completed", sent: date, payload: [{contentString: "agenda"}] },
     { resourceType: "Appointment", status: "booked", start: date, end: "2026-12-01T17:30:00Z",
+      extension: [{ url: "https://stoke.exe.xyz/fhir/StructureDefinition/calendar-owner", valueString: "1" }],
       participant: [{actor: {reference: "Practitioner/a"}, status: "accepted"}] },
     { resourceType: "Task", status: "requested", intent: "order", description: "review agenda" },
   ].map(r => ({ resource: { ...r, id, meta: { lastUpdated: date } }, scope: id === "before" ? "restricted" : "public" }));

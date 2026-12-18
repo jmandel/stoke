@@ -78,7 +78,7 @@ export async function calendarAccess(
   for (const row of groupRows) {
     const g = parseRevision(row.body);
     groups.push(g);
-    if (demo && administrators(g).includes(who)) admin = true;
+    if (demo && !actor.agent && administrators(g).includes(who)) admin = true;
     const roster = rosterSpace(g);
     if (roster) {
       const allowed = !agentScope || agentScope.kind === "account" || (agentScope.kind === "space" && agentScope.id === roster);
@@ -95,7 +95,7 @@ export async function calendarAccess(
       if (allowed) scopes.add("calendar:members:" + g.id);
     }
   }
-  if (admin && (!agentScope || agentScope.kind === "account")) {
+  if (admin && !actor.agent) {
     const calScopes = await tx`select distinct scope from resource where kind='Appointment' and not deleted and scope like 'calendar:%'`;
     for (const r of calScopes) scopes.add(r.scope);
   }

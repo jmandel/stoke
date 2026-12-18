@@ -219,10 +219,13 @@ export function createAuth(cfg: AuthConfig) {
     return { practitioner: claim.id, method: claim.method };
   }
 
-  /** Verified principal (checks knownPractitioner for picked/import claims). */
+  /** Verified principal (checks knownPractitioner for picked/import/github claims). */
   async function principal(req: Request): Promise<Principal> {
     const actor = await principalClaim(req);
-    if (actor.practitioner && (actor.method === "picked" || actor.method === "import")) {
+    if (
+      actor.practitioner &&
+      (actor.method === "picked" || actor.method === "import" || actor.method === "github")
+    ) {
       await knownPractitioner(actor.practitioner, actor.method === "import");
     }
     return actor;
