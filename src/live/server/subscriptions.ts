@@ -17,6 +17,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { SQL } from "bun";
+import { withLockTimeoutRetry } from "../../engine/generations/online";
 import { parseScope } from "../../agent/model";
 import { BP, BROWSER_TAB_TAG, CS_CHANNEL_TYPE, EXT_SUB, TOPICS, attrsAccept, filtersAccept, formatFilters, parseFilters, topicCode, topicDef, topicUrl, triggers, type Filters } from "../topics";
 import { notificationBundle, statusParameters, type NotifiedEvent } from "../notification";
@@ -87,15 +88,17 @@ export interface SubscriptionHeaderStore {
 /** Owner-scoped PostgreSQL storage for rest-hook webhook headers (zero SESSION_SECRET encryption). */
 export function pgSubscriptionHeaderStore(db: SQL): SubscriptionHeaderStore {
   let ensured: Promise<void> | undefined;
-  const ensure = () => (ensured ??= db`
-    create table if not exists public.subscription_headers (
-      sub_id text not null,
-      owner text not null,
-      headers jsonb not null default '[]'::jsonb,
-      updated_at timestamptz not null default now(),
-      primary key (sub_id, owner)
-    )
-  `.then(() => {}, (e) => { ensured = undefined; throw e; }));
+  const ensure = () => (ensured ??= withLockTimeoutRetry(db, async (tx) => {
+    await tx`
+      create table if not exists public.subscription_headers (
+        sub_id text not null,
+        owner text not null,
+        headers jsonb not null default '[]'::jsonb,
+        updated_at timestamptz not null default now(),
+        primary key (sub_id, owner)
+      )
+    `;
+  }).then(() => {}, (e) => { ensured = undefined; throw e; }));
   return {
     async get(subId: string, owner: string) {
       await ensure();

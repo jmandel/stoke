@@ -2,6 +2,7 @@
 // representation, 30 s JS cache, `revokedHere` race Set, and async If-Match `lastUsed` PUT loop
 // with one indexed `public.agent_tokens` table.
 import type { SQL } from "bun";
+import { createIndexConcurrently, withLockTimeoutRetry } from "../engine/generations/online";
 import { tokenState, type Scope, type TokenRecord } from "./model";
 
 export interface AgentTokenStore {
@@ -48,48 +49,51 @@ export function rowToTokenRecord(row: AgentTokenRow): TokenRecord {
 }
 
 export async function ensureAgentTokensTable(db: SQL): Promise<void> {
-  await db`
-    create table if not exists public.agent_tokens (
-      id text primary key,
-      device text not null unique,
-      owner text not null,
-      label text not null,
-      scope text not null,
-      secret_hash text not null,
-      created_at timestamptz not null default now(),
-      expires_at timestamptz not null,
-      last_used_at timestamptz,
-      revoked_at timestamptz
-    )
-  `;
-  await db`
-    create index if not exists agent_tokens_owner_idx
-    on public.agent_tokens (owner, created_at desc)
-  `;
-  // Grant read access to runtime roles (both static engine_* and randomized withRuntimeRoles workflow/writer roles).
-  await db.unsafe(`
-    do $$
-    declare role_name text;
-    begin
-      for role_name in
-        select distinct r.rolname
-        from pg_roles r
-        where r.rolname in ('engine_workflow', 'engine_writer', 'engine_reader')
-           or r.rolname in (
-             select unnest(p.roles)::text
-             from pg_policies p
-             where p.schemaname = 'public' and p.tablename = 'receipt' and p.policyname = 'workflow_receipts'
-           )
-           or r.rolname in (
-             select g.grantee::text
-             from information_schema.role_table_grants g
-             where g.table_schema = 'public' and g.table_name = 'receipt' and g.privilege_type = 'SELECT'
-           )
-      loop
-        execute format('grant select, update (last_used_at) on public.agent_tokens to %I', role_name);
-      end loop;
-    end $$
-  `);
+  await withLockTimeoutRetry(db, async (tx) => {
+    await tx`
+      create table if not exists public.agent_tokens (
+        id text primary key,
+        device text not null unique,
+        owner text not null,
+        label text not null,
+        scope text not null,
+        secret_hash text not null,
+        created_at timestamptz not null default now(),
+        expires_at timestamptz not null,
+        last_used_at timestamptz,
+        revoked_at timestamptz
+      )
+    `;
+    // Grant read access to runtime roles (both static engine_* and randomized withRuntimeRoles workflow/writer roles).
+    await tx.unsafe(`
+      do $$
+      declare role_name text;
+      begin
+        for role_name in
+          select distinct r.rolname
+          from pg_roles r
+          where r.rolname in ('engine_workflow', 'engine_writer', 'engine_reader')
+             or r.rolname in (
+               select unnest(p.roles)::text
+               from pg_policies p
+               where p.schemaname = 'public' and p.tablename = 'receipt' and p.policyname = 'workflow_receipts'
+             )
+             or r.rolname in (
+               select g.grantee::text
+               from information_schema.role_table_grants g
+               where g.table_schema = 'public' and g.table_name = 'receipt' and g.privilege_type = 'SELECT'
+             )
+        loop
+          execute format('grant select, update (last_used_at) on public.agent_tokens to %I', role_name);
+        end loop;
+      end $$
+    `);
+  });
+  await createIndexConcurrently(db, {
+    name: "agent_tokens_owner_idx",
+    createSql: `create index concurrently if not exists agent_tokens_owner_idx
+      on public.agent_tokens (owner, created_at desc)`,
+  });
 }
 
 export function pgAgentTokenStore(

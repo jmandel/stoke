@@ -1,6 +1,6 @@
 // Experiment for a new, offline database only. Never publish a candidate
 // until the rebuild AND independent comparisons have succeeded.
-import type { TransactionSQL } from "bun";
+import type { SQL, TransactionSQL } from "bun";
 import assert from "node:assert/strict";
 
 const triggers = [
@@ -141,4 +141,158 @@ export async function deferCoreForeignKeys(tx: TransactionSQL) {
     }
     assert.deepEqual(await foreignKeys(load), keys);
   };
+}
+
+export interface ProjectionVerificationReport {
+  ok: boolean;
+  activeSlot: string | null;
+  triggersChecked: number;
+  disabledTriggers: string[];
+  totalIndexes: number;
+  invalidIndexes: string[];
+  unvalidatedForeignKeys: string[];
+  counts: {
+    resources: number;
+    activeHeads: number;
+    taskHeads: number;
+    taskListings: number;
+    compositionResources: number;
+    compositionHeaders: number;
+    compositionHeads: number;
+    compositionListings: number;
+    appointmentListings: number;
+    textListings: number;
+    taskCountDeltaRows: number;
+  };
+  errors: string[];
+}
+
+/**
+ * Post-restore projection, trigger, FK, and index integrity check (read-only).
+ * Verifies that after a `pg_restore` or projection rebuild:
+ *  - Every projection trigger is enabled (`tgenabled = 'O'`)
+ *  - Every index in `public` is valid and ready (`indisvalid AND indisready`)
+ *  - Every foreign key constraint in `public` is validated (`convalidated = true`)
+ *  - Projection row counts match `resource` / `index_head` for the active generation.
+ */
+export async function verifyRestoredProjections(db: SQL): Promise<ProjectionVerificationReport> {
+  return db.begin("isolation level repeatable read read only", async (tx) => {
+    await tx`set local row_security=off`;
+    const errors: string[] = [];
+
+    const [state] = await tx`select active::text as active from public.index_state`;
+    const activeSlot = state?.active ? String(state.active) : null;
+    if (!activeSlot) errors.push("Missing active generation in public.index_state");
+
+    const requiredTriggers = [
+      ...triggers,
+      ["index_head", "task_listing_update"],
+      ["task_listing_batch", "task_listing_flush"],
+      ["task_listing", "count_new"],
+      ["task_listing", "count_old"],
+      ["task_listing", "count_edit"],
+      ["revision", "owner_task_revision"],
+      ["resource", "owner_task_resource"],
+    ] as const;
+
+    const disabledTriggers: string[] = [];
+    for (const [table, name] of requiredTriggers) {
+      const [row] = await tx`
+        select t.tgenabled
+        from pg_catalog.pg_trigger t
+        join pg_catalog.pg_class c on c.oid = t.tgrelid
+        join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'public' and c.relname = ${table} and t.tgname = ${name}
+      `;
+      if (!row) {
+        disabledTriggers.push(`${table}.${name} (missing)`);
+      } else if (row.tgenabled !== "O") {
+        disabledTriggers.push(`${table}.${name} (tgenabled=${row.tgenabled})`);
+      }
+    }
+    if (disabledTriggers.length) {
+      errors.push(`Projection triggers not enabled: ${disabledTriggers.join(", ")}`);
+    }
+
+    const indexRows = await tx`
+      select c.relname as name, i.indisvalid as valid, i.indisready as ready
+      from pg_catalog.pg_index i
+      join pg_catalog.pg_class c on c.oid = i.indexrelid
+      join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public'
+      order by c.relname
+    `;
+    const invalidIndexes = (indexRows as { name: string; valid: boolean; ready: boolean }[])
+      .filter((r) => !r.valid || !r.ready)
+      .map((r) => r.name);
+    if (invalidIndexes.length) {
+      errors.push(`Invalid or unready indexes present: ${invalidIndexes.join(", ")}`);
+    }
+
+    const fkRows = await tx`
+      select t.relname || '.' || c.conname as name
+      from pg_catalog.pg_constraint c
+      join pg_catalog.pg_class t on t.oid = c.conrelid
+      join pg_catalog.pg_namespace n on n.oid = t.relnamespace
+      where n.nspname = 'public' and c.contype = 'f' and not c.convalidated
+      order by 1
+    `;
+    const unvalidatedForeignKeys = (fkRows as { name: string }[]).map((r) => r.name);
+    if (unvalidatedForeignKeys.length) {
+      errors.push(`Unvalidated foreign keys present: ${unvalidatedForeignKeys.join(", ")}`);
+    }
+
+    const [c] = await tx`
+      select
+        (select count(*)::bigint from public.resource) as resources,
+        (select count(*)::bigint from public.index_head where slot = ${activeSlot}::uuid) as active_heads,
+        (select count(*)::bigint from public.index_head where slot = ${activeSlot}::uuid and key like 'Task/%') as task_heads,
+        (select count(*)::bigint from public.task_listing where slot = ${activeSlot}::uuid) as task_listings,
+        (select count(*)::bigint from public.resource where kind = 'Composition') as composition_resources,
+        (select count(*)::bigint from public.composition_header) as composition_headers,
+        (select count(*)::bigint from public.index_head where slot = ${activeSlot}::uuid and key like 'Composition/%') as composition_heads,
+        (select count(*)::bigint from public.composition_listing where slot = ${activeSlot}::uuid) as composition_listings,
+        (select count(*)::bigint from public.appointment_listing where slot = ${activeSlot}::uuid) as appointment_listings,
+        (select count(*)::bigint from public.text_listing where slot = ${activeSlot}::uuid) as text_listings,
+        (select count(*)::bigint from public.task_count_delta where slot = ${activeSlot}::uuid) as task_count_delta_rows
+    `;
+    const counts = {
+      resources: Number(c.resources),
+      activeHeads: Number(c.active_heads),
+      taskHeads: Number(c.task_heads),
+      taskListings: Number(c.task_listings),
+      compositionResources: Number(c.composition_resources),
+      compositionHeaders: Number(c.composition_headers),
+      compositionHeads: Number(c.composition_heads),
+      compositionListings: Number(c.composition_listings),
+      appointmentListings: Number(c.appointment_listings),
+      textListings: Number(c.text_listings),
+      taskCountDeltaRows: Number(c.task_count_delta_rows),
+    };
+
+    if (counts.resources !== counts.activeHeads) {
+      errors.push(`resource count (${counts.resources}) !== active index_head count (${counts.activeHeads})`);
+    }
+    if (counts.taskHeads !== counts.taskListings) {
+      errors.push(`Task index_head count (${counts.taskHeads}) !== task_listing count (${counts.taskListings})`);
+    }
+    if (counts.compositionResources !== counts.compositionHeaders) {
+      errors.push(`Composition resource count (${counts.compositionResources}) !== composition_header count (${counts.compositionHeaders})`);
+    }
+    if (counts.compositionHeads !== counts.compositionListings) {
+      errors.push(`Composition index_head count (${counts.compositionHeads}) !== composition_listing count (${counts.compositionListings})`);
+    }
+
+    return {
+      ok: errors.length === 0,
+      activeSlot,
+      triggersChecked: requiredTriggers.length,
+      disabledTriggers,
+      totalIndexes: indexRows.length,
+      invalidIndexes,
+      unvalidatedForeignKeys,
+      counts,
+      errors,
+    };
+  });
 }
