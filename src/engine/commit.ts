@@ -13,7 +13,12 @@ import { instanceAddress } from "./wire/address";
 import { localBasePrefix, stripLocalBase } from "./search/traversal";
 import { SearchError } from "./query";
 
-export function projectRevision(r: any, version: number, scope?: string) {
+export function projectRevision(
+  r: any,
+  version: number,
+  scope?: string,
+  options?: { validated?: boolean }
+) {
   const key = r.resourceType + "/" + r.id;
   const body = serializeResource({
     ...r,
@@ -24,7 +29,7 @@ export function projectRevision(r: any, version: number, scope?: string) {
     },
   });
   const resource = parseResource(body);
-  validateResource(resource);
+  if (!options?.validated) validateResource(resource);
   const rows = indexedValues(resource).map(
     ({ code, value, system, occurrence }, ordinal) => ({
       key,
@@ -385,6 +390,24 @@ export async function transaction(db: SQL, writer: Writer, source: any) {
   if (hasBinary) await writer.files!.bind(db);
   const staged = await prepareBinaries(raw, writer.files);
   const stagedHashes = hasBinary ? collectBinaryPointers(staged) : [];
+  // Pure CPU validation BEFORE opening a PG transaction or taking write_gate/FOR UPDATE locks
+  // (skipped when writer.key is set so idempotency receipt/conflict checks still run first).
+  let prevalidated = false;
+  if (!writer.key) {
+    const pre = parseResource(staged);
+    if (
+      pre.resourceType !== "Bundle" ||
+      pre.type !== "transaction" ||
+      !Array.isArray(pre.entry) ||
+      !pre.entry.length
+    )
+      throw new SearchError("Expected a transaction Bundle");
+    const preItems = pre.entry.map(mutation);
+    for (const item of preItems) {
+      if (item.method !== "DELETE") validateResource(item.e.resource);
+    }
+    prevalidated = true;
+  }
   return executeCommand(
     db,
     writer,
@@ -395,12 +418,15 @@ export async function transaction(db: SQL, writer: Writer, source: any) {
         await writer.files!.protect(tx);
         for (const hash of stagedHashes) {
           if (!(await writer.files!.has(hash))) {
+            prevalidated = false;
             return parseResource(await prepareBinaries(raw, writer.files));
           }
         }
       }
       return parseResource(staged);
-    }
+    },
+    undefined,
+    () => prevalidated
   );
 }
 
@@ -423,6 +449,8 @@ async function maybeFoldTaskCounts(db: SQL) {
   }
 }
 
+const RETRY_ADVISORY_NS = 188494;
+
 // Run the trusted command handler again after a serialization conflict. Always
 // recheck visibility before returning a receipt. Only new work needs to pass
 // the original state's preconditions and construct another mutation Bundle.
@@ -432,7 +460,8 @@ export async function executeCommand(
   command: string,
   raw: string,
   authorize: (tx: TransactionSQL) => Promise<() => any>,
-  onReplay?: () => void
+  onReplay?: () => void,
+  isPrevalidated?: () => boolean
 ) {
   const { scope, actor, device, key, dependencies } = writer;
   if (!actor || !scope) throw new SearchError("Missing write authority", 403);
@@ -441,182 +470,217 @@ export async function executeCommand(
   const prefix = isIdentityScope(scope) ? scope + ":" : "";
   const operation = key && !writer.preview ? prefix + hash([command, scope, actor, device, key]) : null;
   const digest = hash([raw]);
+  // Track the specific contested target/conditional/parent keys across retries so
+  // attempt >= 4 serializes ONLY the contested keys/scope via PG advisory locks,
+  // never escalating write_gate to SHARE ROW EXCLUSIVE across unrelated scopes.
+  const retryLockKeys = new Set<string>();
+  if (writer.collectionParent?.key) retryLockKeys.add(writer.collectionParent.key);
+
+  const runAttempt = async (tx: TransactionSQL, shouldFoldRef: { value: boolean }) => {
+    // Enter before the first query takes the transaction snapshot.
+    // Always use ROW EXCLUSIVE on write_gate so unrelated scopes/keys never freeze
+    // each other; anti-livelock serialization on attempt >= 4 is scoped per-key/scope
+    // via session advisory locks acquired before BEGIN.
+    await tx`lock table write_gate in row exclusive mode`;
+    await requireGeneration(tx, true);
+    const prepare = await authorize(tx);
+    if (operation) {
+      const [previous] =
+        await tx`select digest,response from receipt where operation=${operation}`;
+      if (previous) {
+        if (previous.digest !== digest)
+          throw new SearchError("Request key already used", 409);
+        onReplay?.();
+        return parseResource(previous.response);
+      }
+    }
+    const bundle = await prepare();
+    if (
+      bundle.resourceType !== "Bundle" ||
+      bundle.type !== "transaction" ||
+      !Array.isArray(bundle.entry) ||
+      !bundle.entry.length
+    )
+      throw new SearchError("Expected a transaction Bundle");
+    const items: Mutation[] = bundle.entry.map(mutation);
+    // Validate pure FHIR resource shapes BEFORE acquiring FOR UPDATE row locks.
+    const alreadyValidated = Boolean(isPrevalidated?.());
+    if (!alreadyValidated) {
+      for (const m of items) {
+        if (m.method !== "DELETE") validateResource(m.e.resource);
+      }
+    }
+    if (dependencies) {
+      for (const [id, v] of Object.entries(dependencies).sort()) {
+        const [checked] =
+          await tx`select 1 from resource where key=${id} and scope in ('public',${scope}) and current_version::text=${v} and not deleted for share`;
+        if (!checked)
+          throw new SearchError("Authority or definition changed", 412);
+      }
+    }
+    for (const m of items) {
+      if (m.method !== "POST") retryLockKeys.add(m.url);
+      if (m.identifier) {
+        retryLockKeys.add(`cond:${scope}:${m.kind}:${m.identifier[0]}|${m.identifier[1]}`);
+        const existing = await conditionalTarget(
+          tx,
+          scope,
+          m.kind,
+          m.identifier
+        );
+        if (existing) {
+          m.skip = true;
+          m.url = existing;
+          retryLockKeys.add(existing);
+        }
+      }
+    }
+    // Conditional creates may resolve to existing keys. Lock the final
+    // heads in database order across workers before checking any version.
+    const heads = new Map<string, {scope:string; current_version:number; deleted:boolean}>();
+    // FHIR keys are ASCII. Match JS ordering inside each chunk even on
+    // databases whose default collation folds punctuation or case.
+    const keys = items.map(m => m.url).sort();
+    for (let i = 0; i < keys.length; i += 1024) {
+      const rows = await tx`select key,scope,current_version,deleted from resource
+        where key in ${tx(keys.slice(i, i + 1024))} order by key collate "C" for update`;
+      for (const row of rows) heads.set(row.key, row);
+    }
+    for (const m of items) {
+      const row = heads.get(m.url);
+      if (row && row.scope !== scope)
+        throw new SearchError("Resource unavailable", 404);
+      const { ifMatch, ifNoneMatch } = m.e.request;
+      m.existing = !!row && !row.deleted;
+      if (
+        (ifMatch &&
+          (!row || row.deleted || ifMatch !== `W/"${row.current_version}"`)) ||
+        (ifNoneMatch && m.existing)
+      )
+        throw new SearchError("Version precondition failed", 412);
+      if (m.method === "DELETE" && !m.existing)
+        throw new SearchError("Resource unavailable", 404);
+      m.version = (row?.current_version ?? 0) + (m.skip ? 0 : 1);
+    }
+    writer.bindEvidence?.(items);
+    const refs = resolveGraph(items, writer.base);
+    const [clock] = await tx`select clock_timestamp() as now`;
+    const instant = clock.now.toISOString();
+    const entry = [];
+    const pending: Change[] = [];
+    let bytes = 0;
+    const canSkipRevalidate = !writer.bindEvidence;
+    for (const { url, kind, method, e, version, existing, skip } of items) {
+      const deleted = method === "DELETE";
+      let resource;
+      if (skip) {
+        const [stored] =
+          await tx`select body from revision where key=${url} and version=${version}`;
+        resource = parseResource(stored.body);
+      } else {
+        if (deleted) {
+          pending.push({kind, revision:{key:url, version, scope, recorded:instant, body:null}, rows:[]});
+        } else {
+          resource = e.resource;
+          if (existing && isSubsetted(resource))
+            throw new SearchError("Cannot replace a resource with a SUBSETTED representation. Read the full version before editing.", 422);
+          resource.id = url.split("/")[1];
+          resource.meta = {...resource.meta, versionId:String(version), lastUpdated:instant};
+          const projected = projectRevision(resource, version, scope, { validated: canSkipRevalidate });
+          // Page source must not disclose private response references.
+          if (kind === "Composition") for (const t of projected.rows)
+            if (t.code === "@form-placement") refs.add(t.value);
+          if (writer.requiredCheck !== undefined)
+            await requireValid(writer.requiredCheck, projected.revision.body);
+          bytes += Buffer.byteLength(projected.revision.body);
+          pending.push({kind, ...projected});
+        }
+        if (pending.length >= 256 || bytes >= 4 * 1024 * 1024) {
+          await persist(tx, pending);
+          pending.length = bytes = 0;
+        }
+      }
+      entry.push({
+        resource: binaryReceipt(resource),
+        response: {
+          status: deleted
+            ? "204 No Content"
+            : existing
+            ? "200 OK"
+            : "201 Created",
+          location: url + "/_history/" + version,
+          etag: `W/"${version}"`,
+          lastModified: resource?.meta?.lastUpdated ?? instant,
+        },
+      });
+    }
+    if (pending.length) await persist(tx, pending);
+    // Same-Bundle creates and updates were invisible during resolution.
+    // Reject ambiguous identities regardless of entry order, including
+    // an unconditional write that also supplies a conditional identifier.
+    for (const m of items) {
+      if (
+        m.identifier &&
+        (await conditionalTarget(tx, scope, m.kind, m.identifier)) !== m.url
+      )
+        throw new SearchError(
+          "Conditional identifier does not select its resource",
+          412
+        );
+    }
+    const deleted = items.filter((m) => m.method === "DELETE").map((m) => m.url);
+    const prefix = localBasePrefix(writer.base);
+    if (prefix) deleted.push(...deleted.map(key => prefix + key));
+    await checkReferences(tx, refs, scope, deleted, device, writer.collectionParent);
+    if (writer.preview) {
+      await tx`set constraints all immediate`;
+      throw previewDone;
+    }
+    // PostgreSQL releases the wake-up only when the write commits.
+    if ((scope !== "public" || items.some(m => m.kind === "Practitioner")) && items.some(m=>!m.skip))
+      await tx`select pg_notify(${refreshChannel},${scopeTag(scope)})`;
+    const response = {
+      resourceType: "Bundle",
+      type: "transaction-response",
+      entry,
+    };
+    if (operation)
+      await tx`insert into receipt(operation,digest,response) values (${operation},${digest},${serializeResource(
+        response
+      )})`;
+    const out = parseResource(serializeResource(response));
+    if (items.some((m) => !m.skip && m.kind === "Task")) shouldFoldRef.value = true;
+    return out;
+  };
+
   // PostgreSQL serializable isolation guards conditional creation and incoming
   // reference predicates. Rebuild all local identities after a serialization retry.
   for (let attempt = 0; ; attempt++) {
     if (attempt > 0) await Bun.sleep(Math.min(120, (5 + Math.random() * 15) * 1.5 ** (attempt - 1)));
-    let shouldFold = false;
+    const shouldFold = { value: false };
     try {
-      const result = await db.begin("isolation level serializable", async (tx) => {
-        // Enter before the first query takes the transaction snapshot.
-        // Concurrent writers share admission via ROW EXCLUSIVE; if a multi-resource
-        // writer has been starved by SSI retries (attempt >= 4), escalate only that
-        // attempt to SHARE ROW EXCLUSIVE (readers remain unblocked) to prevent livelock.
-        if (attempt >= 4) {
-          await tx`lock table write_gate in share row exclusive mode`;
-        } else {
-          await tx`lock table write_gate in row exclusive mode`;
+      let result: any;
+      if (attempt >= 4 && typeof db.reserve === "function") {
+        // Scoped anti-livelock serialization on the SAME pooled connection before
+        // BEGIN ISOLATION LEVEL SERIALIZABLE so the snapshot is taken after the
+        // previous contested writer commits, without freezing unrelated scopes/keys.
+        const lockKeys = retryLockKeys.size ? [...retryLockKeys] : [`scope:${scope}`];
+        const conn = await db.reserve();
+        try {
+          await conn`select pg_advisory_lock(${RETRY_ADVISORY_NS}, k) from (
+            select distinct hashtext(key) as k
+            from unnest(${conn.array(lockKeys)}::text[]) as item(key)
+            order by k
+          ) ordered`;
+          result = await conn.begin("isolation level serializable", (tx) => runAttempt(tx, shouldFold));
+        } finally {
+          await conn`select pg_advisory_unlock_all()`.catch(() => {});
+          conn.release();
         }
-        await requireGeneration(tx, true);
-        const prepare = await authorize(tx);
-        if (operation) {
-          const [previous] =
-            await tx`select digest,response from receipt where operation=${operation}`;
-          if (previous) {
-            if (previous.digest !== digest)
-              throw new SearchError("Request key already used", 409);
-            onReplay?.();
-            return parseResource(previous.response);
-          }
-        }
-        const bundle = await prepare();
-        if (
-          bundle.resourceType !== "Bundle" ||
-          bundle.type !== "transaction" ||
-          !Array.isArray(bundle.entry) ||
-          !bundle.entry.length
-        )
-          throw new SearchError("Expected a transaction Bundle");
-        const items: Mutation[] = bundle.entry.map(mutation);
-        if (dependencies) {
-          for (const [id, v] of Object.entries(dependencies).sort()) {
-            const [checked] =
-              await tx`select 1 from resource where key=${id} and scope in ('public',${scope}) and current_version::text=${v} and not deleted for share`;
-            if (!checked)
-              throw new SearchError("Authority or definition changed", 412);
-          }
-        }
-        for (const m of items) {
-          if (m.identifier) {
-            const existing = await conditionalTarget(
-              tx,
-              scope,
-              m.kind,
-              m.identifier
-            );
-            if (existing) {
-              m.skip = true;
-              m.url = existing;
-            }
-          }
-        }
-        // Conditional creates may resolve to existing keys. Lock the final
-        // heads in database order across workers before checking any version.
-        const heads = new Map<string, {scope:string; current_version:number; deleted:boolean}>();
-        // FHIR keys are ASCII. Match JS ordering inside each chunk even on
-        // databases whose default collation folds punctuation or case.
-        const keys = items.map(m => m.url).sort();
-        for (let i = 0; i < keys.length; i += 1024) {
-          const rows = await tx`select key,scope,current_version,deleted from resource
-            where key in ${tx(keys.slice(i, i + 1024))} order by key collate "C" for update`;
-          for (const row of rows) heads.set(row.key, row);
-        }
-        for (const m of items) {
-          const row = heads.get(m.url);
-          if (row && row.scope !== scope)
-            throw new SearchError("Resource unavailable", 404);
-          const { ifMatch, ifNoneMatch } = m.e.request;
-          m.existing = !!row && !row.deleted;
-          if (
-            (ifMatch &&
-              (!row || row.deleted || ifMatch !== `W/"${row.current_version}"`)) ||
-            (ifNoneMatch && m.existing)
-          )
-            throw new SearchError("Version precondition failed", 412);
-          if (m.method === "DELETE" && !m.existing)
-            throw new SearchError("Resource unavailable", 404);
-          m.version = (row?.current_version ?? 0) + (m.skip ? 0 : 1);
-        }
-        writer.bindEvidence?.(items);
-        const refs = resolveGraph(items, writer.base);
-        const [clock] = await tx`select clock_timestamp() as now`;
-        const instant = clock.now.toISOString();
-        const entry = [];
-        const pending: Change[] = [];
-        let bytes = 0;
-        for (const { url, kind, method, e, version, existing, skip } of items) {
-          const deleted = method === "DELETE";
-          let resource;
-          if (skip) {
-            const [stored] =
-              await tx`select body from revision where key=${url} and version=${version}`;
-            resource = parseResource(stored.body);
-          } else {
-            if (deleted) {
-              pending.push({kind, revision:{key:url, version, scope, recorded:instant, body:null}, rows:[]});
-            } else {
-              resource = e.resource;
-              if (existing && isSubsetted(resource))
-                throw new SearchError("Cannot replace a resource with a SUBSETTED representation. Read the full version before editing.", 422);
-              resource.id = url.split("/")[1];
-              resource.meta = {...resource.meta, versionId:String(version), lastUpdated:instant};
-              const projected = projectRevision(resource, version, scope);
-              // Page source must not disclose private response references.
-              if (kind === "Composition") for (const t of projected.rows)
-                if (t.code === "@form-placement") refs.add(t.value);
-              if (writer.requiredCheck !== undefined)
-                await requireValid(writer.requiredCheck, projected.revision.body);
-              bytes += Buffer.byteLength(projected.revision.body);
-              pending.push({kind, ...projected});
-            }
-            if (pending.length >= 256 || bytes >= 4 * 1024 * 1024) {
-              await persist(tx, pending);
-              pending.length = bytes = 0;
-            }
-          }
-          entry.push({
-            resource: binaryReceipt(resource),
-            response: {
-              status: deleted
-                ? "204 No Content"
-                : existing
-                ? "200 OK"
-                : "201 Created",
-              location: url + "/_history/" + version,
-              etag: `W/"${version}"`,
-              lastModified: resource?.meta?.lastUpdated ?? instant,
-            },
-          });
-        }
-        if (pending.length) await persist(tx, pending);
-        // Same-Bundle creates and updates were invisible during resolution.
-        // Reject ambiguous identities regardless of entry order, including
-        // an unconditional write that also supplies a conditional identifier.
-        for (const m of items) {
-          if (
-            m.identifier &&
-            (await conditionalTarget(tx, scope, m.kind, m.identifier)) !== m.url
-          )
-            throw new SearchError(
-              "Conditional identifier does not select its resource",
-              412
-            );
-        }
-        const deleted = items.filter((m) => m.method === "DELETE").map((m) => m.url);
-        const prefix = localBasePrefix(writer.base);
-        if (prefix) deleted.push(...deleted.map(key => prefix + key));
-        await checkReferences(tx, refs, scope, deleted, device,writer.collectionParent);
-        if (writer.preview) {
-          await tx`set constraints all immediate`;
-          throw previewDone;
-        }
-        // PostgreSQL releases the wake-up only when the write commits.
-        if ((scope !== "public" || items.some(m => m.kind === "Practitioner")) && items.some(m=>!m.skip))
-          await tx`select pg_notify(${refreshChannel},${scopeTag(scope)})`;
-        const response = {
-          resourceType: "Bundle",
-          type: "transaction-response",
-          entry,
-        };
-        if (operation)
-          await tx`insert into receipt(operation,digest,response) values (${operation},${digest},${serializeResource(
-            response
-          )})`;
-        const out = parseResource(serializeResource(response));
-        if (items.some((m) => !m.skip && m.kind === "Task")) shouldFold = true;
-        return out;
-      });
-      if (shouldFold) await maybeFoldTaskCounts(db);
+      } else {
+        result = await db.begin("isolation level serializable", (tx) => runAttempt(tx, shouldFold));
+      }
+      if (shouldFold.value) await maybeFoldTaskCounts(db);
       return result;
     } catch (e: any) {
       if (e === previewDone) return {

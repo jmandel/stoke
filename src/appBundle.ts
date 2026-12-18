@@ -94,8 +94,12 @@ export async function appBundle(entry: string) {
     const path = pageRoute(new URL(req.url).pathname);
     const module = path.startsWith("/pages/") ? "wiki/Wiki"
       : path.startsWith("/browse/") || path === "/issues/new" ? "issues/work"
+      : /^\/(?:issues|t)(?:\/|$)/.test(path) || /^\/s\/[^/]+\/issues\/?$/.test(path) ? "issues/Issues"
       : /^\/(?:forms|responses)(?:\/|$)/.test(path) ? "forms/Forms"
-      : /^\/(?:s\/[^/]+\/)?calendar\/?$/.test(path) ? "calendar/Calendar" : "";
+      : /^\/(?:s\/[^/]+\/)?calendar\/?$/.test(path) ? "calendar/Calendar"
+      : /^\/meetings(?:\/|$)/.test(path) ? "meetings/Meetings"
+      : /^\/(?:community|directory|people)\/?$/.test(path) ? "Directory"
+      : path === "/" ? "Home" : "";
     const link = module && links.get("client/"+module+".tsx");
     return serve(req, idx, link ? new Headers({link}) : undefined);
   }, ready };

@@ -13,6 +13,7 @@ import { calendarService } from "./src/calendar/service";
 import { agentAuth, pgAgentTokenStore } from "./src/agent/server";
 import { basicToToken, isTokenBasic, tokenState } from "./src/agent/model";
 import { liveEvents } from "./src/live/server";
+import { DOC_MAX_BYTES } from "./src/live/doc";
 import { pgSubscriptionHeaderStore } from "./src/live/server/subscriptions";
 import { llmsFull, llmsShort } from "./src/agent/llms";
 import { workflowServer } from "./src/workflow/server";
@@ -481,7 +482,7 @@ const server = Bun.serve({
   port: PORT,
   ...(demoMode && { hostname: process.env.STOKE_DEMO_BIND || "127.0.0.1" }),
   development: DEV,
-  websocket: docWs.handlers,
+  websocket: { ...docWs.handlers, maxPayloadLength: DOC_MAX_BYTES + 4096 },
   routes: {
     ...shellRoutes,
     "/ws/doc/*": (req, srv) => docWsRoute(req, srv),
@@ -502,8 +503,8 @@ const server = Bun.serve({
     "/auth/agent-tokens/*": requests.admit(adminRoutes.tokenRoute),
     "/api/admin/spaces": requests.admit(adminRoutes.adminSpaces),
     "/api/calendar": requests.admit(async (req: Request) => gzipped(req, await calendar.handle(req))),
-    "/api/calendar/*": requests.admit(calendar.handle),
-    "/calendar/feed/*": requests.admit(calendar.handle),
+    "/api/calendar/*": requests.admit(async (req: Request) => gzipped(req, await calendar.handle(req))),
+    "/calendar/feed/*": requests.admit(async (req: Request) => gzipped(req, await calendar.handle(req))),
     "/reference": reference,
     "/reference/*": reference,
     "/llms.txt": async (req) =>

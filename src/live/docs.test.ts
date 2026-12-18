@@ -254,4 +254,217 @@ describe("native Bun WebSocket /ws/doc + server-side debounced persistence", () 
       srv.stop(true);
     }
   });
+
+  test("persist failure schedules exponential-backoff retry and sweep() never destroys a dirty room", async () => {
+    const { decodeWsFrame, encodeWsSync, WS_SYNC_UPDATE, WS_SYNC_STEP2 } = await import("./doc");
+    let fakeNow = 1_000_000;
+    let attempts = 0;
+    const saved: string[] = [];
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async () => ({ name: [{ text: "Alice" }] }) } as any,
+      mayWrite: async () => undefined,
+      seed: async () => ({ title: "Notes", markdown: "Start", base: "Composition/p1/_history/1" }),
+      persist: async (_doc, snap) => {
+        attempts++;
+        if (attempts <= 2) throw new Error(`PG blip #${attempts}`);
+        saved.push(snap.markdown);
+        return { base: "Composition/p1-draft/_history/2", hash: "h-2" };
+      },
+      saveIdleMs: 15,
+      saveMaxMs: 50,
+      retryBaseMs: 25,
+      retryMaxMs: 100,
+      now: () => fakeNow,
+    });
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        return svc.ws.upgrade(req, server, { practitioner: "alice", method: "picked" });
+      },
+      websocket: svc.ws.handlers,
+    });
+    try {
+      const ydoc = new Y.Doc();
+      const ws = await new Promise<WebSocket>((resolve, reject) => {
+        const s = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}`);
+        s.binaryType = "arraybuffer";
+        s.onmessage = (ev) => {
+          const f = decodeWsFrame(ev.data as ArrayBuffer);
+          if (f?.kind === "sync" && f.subtag === WS_SYNC_STEP2) {
+            Y.applyUpdate(ydoc, f.payload, "remote");
+            resolve(s);
+          }
+        };
+        s.onerror = reject;
+      });
+      let upd!: Uint8Array;
+      ydoc.once("update", (u) => { upd = u; });
+      ydoc.getText("markdown").insert(5, " + unsaved");
+      ws.send(encodeWsSync(WS_SYNC_UPDATE, upd));
+      await new Promise((r) => setTimeout(r, 10));
+      // Close last editor immediately: triggers flushPersist which fails on attempts 1 & 2.
+      ws.close();
+      for (let i = 0; i < 40 && attempts < 1; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(attempts).toBeGreaterThanOrEqual(1);
+      expect(svc.session(DOC)?.dirty).toBe(true);
+
+      // Advance clock far past SESSION_IDLE_MS (90s) and call sweep(): dirty room MUST survive!
+      fakeNow += 300_000;
+      svc.sweep();
+      expect(svc.session(DOC)).toBeDefined();
+      expect(svc.session(DOC)?.text).toBe("Start + unsaved");
+
+      // Wait for exponential-backoff retries to reach attempt 3 and succeed.
+      for (let i = 0; i < 60 && saved.length === 0; i++) await new Promise((r) => setTimeout(r, 15));
+      expect(attempts).toBe(3);
+      expect(saved).toEqual(["Start + unsaved"]);
+      expect(svc.session(DOC)?.dirty).toBe(false);
+
+      // Now that the room is clean and idle past SESSION_IDLE_MS, sweep() reclaims it.
+      fakeNow += 300_000;
+      svc.sweep();
+      expect(svc.session(DOC)).toBeUndefined();
+      ydoc.destroy();
+    } finally {
+      svc.stop();
+      srv.stop(true);
+    }
+  });
+
+  test("LRU-evicts oldest idle 0-socket non-dirty room at maxDocs before rejecting with 503", async () => {
+    const { decodeWsFrame, encodeWsSync, WS_SYNC_UPDATE, WS_SYNC_STEP2 } = await import("./doc");
+    let fakeNow = 10_000;
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async () => ({ name: [{ text: "Alice" }] }) } as any,
+      mayWrite: async () => undefined,
+      seed: async (doc) => ({ title: doc, markdown: "x", base: `${doc}/_history/1` }),
+      persist: async () => { throw new Error("offline"); },
+      saveIdleMs: 5_000,
+      retryBaseMs: 60_000,
+      maxDocs: 3,
+      now: () => fakeNow,
+    });
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        return svc.ws.upgrade(req, server, { practitioner: "alice", method: "picked" });
+      },
+      websocket: svc.ws.handlers,
+    });
+    const openWs = (id: string) =>
+      new Promise<{ ws: WebSocket; ydoc: Y.Doc }>((resolve, reject) => {
+        const ydoc = new Y.Doc();
+        const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(`Composition/${id}-draft`)}`);
+        ws.binaryType = "arraybuffer";
+        ws.onmessage = (ev) => {
+          const f = decodeWsFrame(ev.data as ArrayBuffer);
+          if (f?.kind === "sync" && f.subtag === WS_SYNC_STEP2) {
+            Y.applyUpdate(ydoc, f.payload, "remote");
+            resolve({ ws, ydoc });
+          }
+        };
+        ws.onerror = reject;
+      });
+    const sockets: WebSocket[] = [];
+    const docs: Y.Doc[] = [];
+    try {
+      // Open p1 (t=10s), p2 (t=20s), p3 (t=30s). Close p1 & p2 so both are idle (< SESSION_IDLE_MS).
+      const d1 = await openWs("p1"); docs.push(d1.ydoc);
+      d1.ws.close();
+      await new Promise((r) => setTimeout(r, 20));
+
+      fakeNow = 20_000;
+      const d2 = await openWs("p2"); docs.push(d2.ydoc);
+      d2.ws.close();
+      await new Promise((r) => setTimeout(r, 20));
+
+      fakeNow = 30_000;
+      const d3 = await openWs("p3"); sockets.push(d3.ws); docs.push(d3.ydoc);
+      expect(svc.count()).toBe(3);
+
+      // Opening p4 must LRU-evict oldest idle p1 (not 503), preserving p2 and active p3.
+      fakeNow = 40_000;
+      const d4 = await openWs("p4"); sockets.push(d4.ws); docs.push(d4.ydoc);
+      expect(svc.count()).toBe(3);
+      expect(svc.session("Composition/p1-draft")).toBeUndefined();
+      expect(svc.session("Composition/p2-draft")).toBeDefined();
+      expect(svc.session("Composition/p3-draft")).toBeDefined();
+      expect(svc.session("Composition/p4-draft")).toBeDefined();
+
+      // Re-open p2, dirty it, and close -> persist fails so p2 stays dirty.
+      const d2b = await openWs("p2"); docs.push(d2b.ydoc);
+      let upd!: Uint8Array;
+      d2b.ydoc.once("update", (u) => { upd = u; });
+      d2b.ydoc.getText("markdown").insert(1, "!");
+      d2b.ws.send(encodeWsSync(WS_SYNC_UPDATE, upd));
+      await new Promise((r) => setTimeout(r, 15));
+      d2b.ws.close();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(svc.session("Composition/p2-draft")?.dirty).toBe(true);
+
+      // Now p2 is dirty, p3 & p4 have open sockets -> no evictable room -> p5 gets 503!
+      const res503 = await fetch(`http://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent("Composition/p5-draft")}`);
+      expect(res503.status).toBe(503);
+      expect(svc.session("Composition/p2-draft")).toBeDefined();
+    } finally {
+      sockets.forEach((s) => s.close());
+      docs.forEach((d) => d.destroy());
+      svc.stop();
+      srv.stop(true);
+    }
+  });
+
+  test("WS DoS hardening sets maxPayloadLength and closes sockets on repeated malformed/oversized frames", async () => {
+    const { DOC_MAX_BYTES } = await import("./doc");
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async () => ({ name: [{ text: "Alice" }] }) } as any,
+      mayWrite: async () => undefined,
+      seed: async () => ({ title: "Notes", markdown: "Hello", base: "Composition/p1/_history/1" }),
+      maxWsViolations: 3,
+    });
+    expect(svc.ws.handlers.maxPayloadLength).toBe(DOC_MAX_BYTES + 4096);
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        return svc.ws.upgrade(req, server, { practitioner: "alice", method: "picked" });
+      },
+      websocket: svc.ws.handlers,
+    });
+    try {
+      // 1) Repeated malformed frames close with 1008 (Policy Violation)
+      const malformedClosed = await new Promise<number>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}`);
+        ws.binaryType = "arraybuffer";
+        ws.onopen = () => {
+          ws.send(new Uint8Array([0xff, 0x01]));
+          ws.send(new Uint8Array([0xff, 0x02]));
+          ws.send(new Uint8Array([0xff, 0x03]));
+        };
+        ws.onclose = (ev) => resolve(ev.code);
+        ws.onerror = reject;
+      });
+      expect(malformedClosed).toBe(1008);
+
+      // 2) Repeated oversized frames (> DOC_MAX_BYTES, <= maxPayloadLength) close with 1009 (Message Too Big)
+      const oversizedClosed = await new Promise<number>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}`);
+        ws.binaryType = "arraybuffer";
+        const tooBig = "x".repeat(DOC_MAX_BYTES + 100);
+        ws.onopen = () => {
+          ws.send(tooBig);
+          ws.send(tooBig);
+          ws.send(tooBig);
+        };
+        ws.onclose = (ev) => resolve(ev.code);
+        ws.onerror = reject;
+      });
+      expect(oversizedClosed).toBe(1009);
+    } finally {
+      svc.stop();
+      srv.stop(true);
+    }
+  });
 });

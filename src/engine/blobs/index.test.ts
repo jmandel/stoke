@@ -504,4 +504,97 @@ describe("Immutable Binary files", () => {
     (offline as any).readRaw = async () => staged;
     expect((await offline.handle(new Request(base + "/Binary/slide-rls"), reader)).status).toBe(503);
   });
+
+  test("nativeResponse supports RFC 9110 Range / 206 Partial Content / 416 / Accept-Ranges on both stream and Buffer", async () => {
+    const pdfBytes = Buffer.from("%PDF-1.7\n0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\n%%EOF\n", "ascii");
+    const staged = await files.stageBytes(
+      { resourceType: "Binary", id: "slide-range", contentType: "application/pdf", meta: { versionId: "4" } },
+      pdfBytes
+    );
+    const stream = (await files.openNative(staged))!;
+    const size = pdfBytes.length;
+
+    for (const source of [stream, pdfBytes] as const) {
+      // Full 200 advertises Accept-Ranges: bytes
+      const full = nativeResponse(new Request(base + "/Binary/slide-range"), staged, source)!;
+      expect(full.status).toBe(200);
+      expect(full.headers.get("accept-ranges")).toBe("bytes");
+      expect(full.headers.get("content-length")).toBe(String(size));
+
+      // Explicit byte range: bytes=0-8
+      const r1 = nativeResponse(
+        new Request(base + "/Binary/slide-range", { headers: { range: "bytes=0-8" } }),
+        staged,
+        source
+      )!;
+      expect(r1.status).toBe(206);
+      expect(r1.headers.get("accept-ranges")).toBe("bytes");
+      expect(r1.headers.get("content-range")).toBe(`bytes 0-8/${size}`);
+      expect(r1.headers.get("content-length")).toBe("9");
+      expect(r1.headers.get("content-type")).toBe("application/pdf");
+      expect(await r1.text()).toBe("%PDF-1.7\n");
+
+      // Open-ended range: bytes=45-
+      const r2 = nativeResponse(
+        new Request(base + "/Binary/slide-range", { headers: { range: "bytes=45-" } }),
+        staged,
+        source
+      )!;
+      expect(r2.status).toBe(206);
+      expect(r2.headers.get("content-range")).toBe(`bytes 45-${size - 1}/${size}`);
+      expect(r2.headers.get("content-length")).toBe(String(size - 45));
+      expect(Buffer.from(await r2.arrayBuffer())).toEqual(pdfBytes.subarray(45));
+
+      // Suffix range: bytes=-6
+      const r3 = nativeResponse(
+        new Request(base + "/Binary/slide-range", { headers: { range: "bytes=-6" } }),
+        staged,
+        source
+      )!;
+      expect(r3.status).toBe(206);
+      expect(r3.headers.get("content-range")).toBe(`bytes ${size - 6}-${size - 1}/${size}`);
+      expect(r3.headers.get("content-length")).toBe("6");
+      expect(await r3.text()).toBe("%%EOF\n");
+
+      // If-Range matching ETag returns 206; mismatched ETag ignores Range and returns 200
+      const ifMatchOk = nativeResponse(
+        new Request(base + "/Binary/slide-range", { headers: { range: "bytes=0-4", "if-range": 'W/"4"' } }),
+        staged,
+        source
+      )!;
+      expect(ifMatchOk.status).toBe(206);
+      expect(await ifMatchOk.text()).toBe("%PDF-");
+
+      const ifMatchStale = nativeResponse(
+        new Request(base + "/Binary/slide-range", { headers: { range: "bytes=0-4", "if-range": 'W/"99"' } }),
+        staged,
+        source
+      )!;
+      expect(ifMatchStale.status).toBe(200);
+      expect(Buffer.from(await ifMatchStale.arrayBuffer())).toEqual(pdfBytes);
+
+      // Unsatisfiable ranges -> 416 Range Not Satisfiable with Content-Range: bytes */<size>
+      for (const bad of [`bytes=${size}-`, `bytes=${size + 50}-${size + 100}`, "bytes=20-10", "bytes=-0"]) {
+        const r416 = nativeResponse(
+          new Request(base + "/Binary/slide-range", { headers: { range: bad } }),
+          staged,
+          source
+        )!;
+        expect(r416.status).toBe(416);
+        expect(r416.headers.get("accept-ranges")).toBe("bytes");
+        expect(r416.headers.get("content-range")).toBe(`bytes */${size}`);
+        expect(r416.headers.get("content-length")).toBe("0");
+      }
+    }
+
+    // Empty 0-byte Binary with Range -> 416 bytes */0
+    const emptyBin = { resourceType: "Binary", id: "empty", contentType: "application/octet-stream", meta: { versionId: "1" } };
+    const empty416 = nativeResponse(
+      new Request(base + "/Binary/empty", { headers: { range: "bytes=0-0" } }),
+      emptyBin,
+      Buffer.alloc(0)
+    )!;
+    expect(empty416.status).toBe(416);
+    expect(empty416.headers.get("content-range")).toBe("bytes */0");
+  });
 });

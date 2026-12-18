@@ -1,7 +1,8 @@
 import { StructuredCanvas } from "./StructuredCanvas";
 import { editorModes, type EditorMode } from "./PageTools";
 import { formSave } from "./FormHistory";
-import { hasStructuredDoc, readableDocument, readableStructuredDoc, restoreAnswers } from "../../src/wiki/structured";
+import { readableDocument, restoreAnswers } from "../../src/wiki/structured";
+import { hasStructuredDoc, readableStructuredDoc } from "../../src/wiki/structuredDoc";
 import { threeWay } from "../../src/wiki/merge";
 import { applyToText } from "../../src/wiki/coedit";
 import {usePageAddress} from "./usePageAddress";

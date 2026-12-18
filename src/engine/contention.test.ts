@@ -155,3 +155,108 @@ test.skipIf(!process.env.ENGINE_TEST_DB)(
     }
   }
 );
+
+test.skipIf(!process.env.ENGINE_TEST_DB)(
+  "locks pool supports >4 concurrent unrelated writers and attempt>=4 retry never freezes unrelated scopes",
+  async () => {
+    const { admitWrite } = await import("./writeAdmission");
+    const { LOCKS_POOL_MAX } = await import("./proxy");
+    const { executeCommand } = await import("./commit");
+    expect(LOCKS_POOL_MAX).toBeGreaterThanOrEqual(16);
+
+    // 1) Verify >4 (8) concurrent unrelated writers enter admitWrite simultaneously on LOCKS_POOL_MAX.
+    const url = new URL(process.env.ENGINE_TEST_DB!);
+    const admin = new SQL(url.href);
+    const name = "locks_" + crypto.randomUUID().replaceAll("-", "");
+    await admin.unsafe("create database " + name);
+    await admin.close();
+    url.pathname = "/" + name;
+    const locks = new SQL(url.href, { max: LOCKS_POOL_MAX, idleTimeout: 30 });
+    const db = new SQL(url.href, { max: 10 });
+    try {
+      await initialize(db);
+      const total = 8;
+      let arrived = 0;
+      const allEntered = Promise.withResolvers<void>();
+      const releaseAll = Promise.withResolvers<void>();
+      const jobs = Array.from({ length: total }, (_, i) =>
+        admitWrite(locks, new Set([`unrelated-key-${i}`]), async () => {
+          arrived++;
+          if (arrived === total) allEntered.resolve();
+          await releaseAll.promise;
+          return i;
+        }),
+      );
+      await Promise.race([
+        allEntered.promise,
+        Bun.sleep(3000).then(() => { throw Error(`Only ${arrived}/${total} concurrent writers entered admitWrite`); }),
+      ]);
+      releaseAll.resolve();
+      expect(await Promise.all(jobs)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+
+      // 2) Verify an attempt>=4 writer does NOT lock write_gate in SHARE ROW EXCLUSIVE mode
+      //    so unrelated scopes (e.g. user:alice My Agenda) and unrelated public keys commit
+      //    concurrently while the attempt>=4 writer is inside its SERIALIZABLE transaction.
+      let attemptCount = 0;
+      const inAttempt5 = Promise.withResolvers<void>();
+      const finishAttempt5 = Promise.withResolvers<void>();
+      const hotWriter = executeCommand(
+        db,
+        { actor: "Practitioner/hot", scope: "public" },
+        "transaction",
+        '{"hot":1}',
+        async () => {
+          attemptCount++;
+          if (attemptCount <= 4) {
+            const err: any = new Error("simulated serialization failure");
+            err.errno = "40001";
+            throw err;
+          }
+          inAttempt5.resolve();
+          await finishAttempt5.promise;
+          return () => ({
+            resourceType: "Bundle",
+            type: "transaction",
+            entry: [{
+              request: { method: "PUT", url: "Basic/hot-1" },
+              resource: { resourceType: "Basic", id: "hot-1", code: { text: "hot" } },
+            }],
+          });
+        },
+      );
+      await inAttempt5.promise;
+      // While hotWriter is parked inside attempt >= 4's SERIALIZABLE transaction,
+      // unrelated user:alice and public Basic/other-1 writes must commit immediately (zero DB-wide freeze!).
+      const [userRes, otherPubRes] = await Promise.race([
+        Promise.all([
+          transaction(db, { actor: "Practitioner/alice", scope: "user:alice" }, {
+            resourceType: "Bundle",
+            type: "transaction",
+            entry: [{
+              request: { method: "PUT", url: "Basic/my-agenda-alice" },
+              resource: { resourceType: "Basic", id: "my-agenda-alice", code: { text: "agenda" } },
+            }],
+          }),
+          transaction(db, { actor: "Practitioner/bob", scope: "public" }, {
+            resourceType: "Bundle",
+            type: "transaction",
+            entry: [{
+              request: { method: "PUT", url: "Basic/other-wiki" },
+              resource: { resourceType: "Basic", id: "other-wiki", code: { text: "wiki" } },
+            }],
+          }),
+        ]),
+        Bun.sleep(3000).then(() => { throw Error("Unrelated writers were frozen by attempt>=4 write_gate lock!"); }),
+      ]);
+      expect(userRes.entry[0].response.status).toBe("201 Created");
+      expect(otherPubRes.entry[0].response.status).toBe("201 Created");
+      finishAttempt5.resolve();
+      const hotRes = await hotWriter;
+      expect(hotRes.entry[0].response.status).toBe("201 Created");
+      expect(attemptCount).toBe(5);
+    } finally {
+      await Promise.all([locks.close(), db.close()]);
+    }
+  },
+  20000
+);

@@ -17,6 +17,43 @@ function cacheControlFor(scope?: string) {
     : "private, max-age=86400";
 }
 
+// RFC 9110 §14.1.2 single byte-range parser ("bytes=start-end", "bytes=start-", "bytes=-suffix").
+// Returns:
+//   - "ignore": non-bytes unit, multiple ranges, or unparseable syntax -> serve full 200
+//   - "unsatisfiable": valid bytes range with no bytes in [0, size) -> 416 Range Not Satisfiable
+//   - { start, end }: inclusive byte offsets -> 206 Partial Content
+function parseByteRange(
+  header: string,
+  size: number,
+): "ignore" | "unsatisfiable" | { start: number; end: number } {
+  const m = /^bytes=(.+)$/i.exec(header.trim());
+  if (!m) return "ignore";
+  const spec = m[1].trim();
+  // Multi-range requests (comma-separated) fall back to 200 per RFC 9110 §14.2.
+  if (!spec || spec.includes(",")) return "ignore";
+  const parts = /^(\d*)-(\d*)$/.exec(spec);
+  if (!parts) return "ignore";
+  const [, rawStart, rawEnd] = parts;
+  if (!rawStart && !rawEnd) return "ignore";
+  if (size <= 0) return "unsatisfiable";
+  if (!rawStart) {
+    // Suffix byte range: last N bytes ("bytes=-500").
+    const suffix = Number(rawEnd);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return "unsatisfiable";
+    const start = Math.max(0, size - suffix);
+    return { start, end: size - 1 };
+  }
+  const start = Number(rawStart);
+  if (!Number.isSafeInteger(start) || start < 0) return "ignore";
+  if (start >= size) return "unsatisfiable";
+  if (!rawEnd) {
+    return { start, end: size - 1 };
+  }
+  const end = Number(rawEnd);
+  if (!Number.isSafeInteger(end) || end < start) return "unsatisfiable";
+  return { start, end: Math.min(end, size - 1) };
+}
+
 // Fast conditional check BEFORE reading disk: returns 304 if If-None-Match
 // matches the authorized Binary's version ETag.
 export function nativeNotModified(
@@ -31,6 +68,7 @@ export function nativeNotModified(
   return new Response(null, {
     status: 304,
     headers: {
+      "accept-ranges": "bytes",
       "x-content-type-options": "nosniff",
       "cache-control": cacheControlFor(options?.scope),
       vary: "Accept",
@@ -52,11 +90,12 @@ export function nativeResponse(
   if (requestsFhirJson(request.headers.get("accept"))) return;
   let head: Uint8Array;
   let size: number;
-  let body: BodyInit;
+  let streamFile: NativeBinaryStream["file"] | undefined;
+  let rawBytes: Buffer | undefined;
   if (isStream(content)) {
     head = content.head;
     size = content.size;
-    body = content.file;
+    streamFile = content.file;
   } else {
     const bytes =
       content !== undefined
@@ -69,16 +108,16 @@ export function nativeResponse(
     if (!bytes) throw new SearchError("Unavailable", 404);
     head = bytes;
     size = bytes.length;
-    body = bytes as BodyInit;
+    rawBytes = bytes;
   }
   const image =
     isImageType(binary.contentType) && sniffImage(head) === binary.contentType;
   const pdf = binary.contentType === "application/pdf" && isPdfBytes(head);
   const etag = 'W/"' + binary.meta.versionId + '"';
-  const headers = {
+  const baseHeaders: Record<string, string> = {
     "content-type": image ? binary.contentType : pdf ? "application/pdf" : "application/octet-stream",
     "content-disposition": image ? "inline" : "attachment",
-    "content-length": String(size),
+    "accept-ranges": "bytes",
     "x-content-type-options": "nosniff",
     "content-security-policy":
       "default-src 'none'; img-src 'self' data:; sandbox",
@@ -86,7 +125,45 @@ export function nativeResponse(
     vary: "Accept",
     etag,
   };
-  if (request.headers.get("if-none-match") === etag)
-    return new Response(null, { status: 304, headers });
-  return new Response(request.method === "HEAD" ? null : body, { headers });
+  if (request.headers.get("if-none-match") === etag) {
+    return new Response(null, { status: 304, headers: { ...baseHeaders, "content-length": String(size) } });
+  }
+  const rangeHeader = request.headers.get("range");
+  const ifRange = request.headers.get("if-range")?.trim();
+  const rangeAllowed =
+    request.method === "GET" &&
+    !!rangeHeader &&
+    (!ifRange || ifRange === etag);
+  if (rangeAllowed) {
+    const parsed = parseByteRange(rangeHeader, size);
+    if (parsed === "unsatisfiable") {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          ...baseHeaders,
+          "content-range": `bytes */${size}`,
+          "content-length": "0",
+        },
+      });
+    }
+    if (parsed !== "ignore") {
+      const { start, end } = parsed;
+      const sliceLen = end - start + 1;
+      const sliceBody: BodyInit = streamFile
+        ? streamFile.slice(start, end + 1)
+        : (rawBytes!.subarray(start, end + 1) as BodyInit);
+      return new Response(sliceBody, {
+        status: 206,
+        headers: {
+          ...baseHeaders,
+          "content-range": `bytes ${start}-${end}/${size}`,
+          "content-length": String(sliceLen),
+        },
+      });
+    }
+  }
+  const fullBody: BodyInit = streamFile ?? (rawBytes! as BodyInit);
+  return new Response(request.method === "HEAD" ? null : fullBody, {
+    headers: { ...baseHeaders, "content-length": String(size) },
+  });
 }

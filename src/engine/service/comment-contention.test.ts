@@ -257,3 +257,65 @@ for (const mode of ["public", "restricted"] as const) {
     20000
   );
 }
+
+pg(
+  "concurrent comments by already-involved users take FOR SHARE without FOR UPDATE serialization",
+  async () => {
+    await withRuntimeRoles(async (owner, _read, write) => {
+      await setup(owner, "public");
+      const server = endpoint(write);
+      try {
+        // First comment from each user adds them to Task.involved (v1 -> v2 -> v3).
+        expect((await post(server.url, tasks[0], 0)()).status).toBe(201);
+        expect((await post(server.url, tasks[0], 1)()).status).toBe(201);
+        const beforeTask = await (await fetch(new URL("/fhir/" + tasks[0], server.url))).json();
+        expect(beforeTask.meta.versionId).toBe("3");
+        expect(involvedOf(beforeTask).sort()).toEqual([...readers].sort());
+
+        // Hold FOR SHARE on parent Task in a separate transaction:
+        //   - FOR SHARE is COMPATIBLE with FOR SHARE (concurrent already-involved commenters succeed immediately!)
+        //   - FOR SHARE CONFLICTS with FOR UPDATE (would deadlock/timeout if comments took FOR UPDATE!)
+        const results = await owner.begin(async (tx) => {
+          await tx`select key from resource where key=${tasks[0]} for share`;
+          const comment = (actor: number, seq: number) =>
+            fetch(new URL("/fhir/Communication", server.url), {
+              method: "POST",
+              headers: {
+                "x-stoke-acting-as": readers[actor],
+                "content-type": "application/fhir+json",
+                "idempotency-key": `hot-${actor}-${seq}`,
+              },
+              body: JSON.stringify({
+                resourceType: "Communication",
+                status: "completed",
+                partOf: [{ reference: tasks[0] }],
+                payload: [{ contentString: `Concurrent hot comment ${actor}-${seq}` }],
+              }),
+            }).then(async (r) => ({ status: r.status, body: await r.json() }));
+
+          return Promise.race([
+            Promise.all([
+              comment(0, 1),
+              comment(1, 1),
+              comment(0, 2),
+              comment(1, 2),
+              comment(0, 3),
+              comment(1, 3),
+            ]),
+            Bun.sleep(4000).then(() => {
+              throw Error("Already-involved concurrent commenters blocked behind FOR SHARE (took FOR UPDATE!)");
+            }),
+          ]);
+        });
+        expect(results.map((r) => r.status)).toEqual([201, 201, 201, 201, 201, 201]);
+
+        // Parent Task version must remain unchanged ("3") since no new participants were added.
+        const afterTask = await (await fetch(new URL("/fhir/" + tasks[0], server.url))).json();
+        expect(afterTask.meta.versionId).toBe("3");
+      } finally {
+        server.stop(true);
+      }
+    }, 8);
+  },
+  20000
+);

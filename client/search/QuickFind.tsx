@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { Avatar } from "../Avatar";
 import { SpaceMark } from "../SpaceMark";
-import { visits, recentPaths } from "../Home";
+import { visits, recentPaths } from "../trail";
 import { go, Link, useWorkspace } from "../workspace";
 import {
   findPath,

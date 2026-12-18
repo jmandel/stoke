@@ -11,13 +11,15 @@ import {createRoot} from "react-dom/client";
 import {ChevronDown,FlaskConical,Plus,PanelLeft,Search,Menu,Inbox,SquareTerminal,UserRound,X,Check,Ellipsis,CircleAlert} from "lucide-react";
 import {Link,useChrome,useWorkspace,layer,identify,go,notify} from "./workspace";
 import {AreaMenu,SpaceNav,SpaceMenu,SpaceTree,SpaceLanding,Spaces} from "./Spaces";
-import {Home,useTrail} from "./Home";
+import { useTrail } from "./trail";
 import {Palette} from "./Palette";
 import {QuickFind,focusFind} from "./search/QuickFind";
-import Issues from "./issues/Issues";
 import logo from "../src/logo.svg";
 
 import {screen} from "./screen";
+
+const Home = screen(() => import("./Home").then(m => m.Home));
+const Issues = screen<{ scope?: string }>(() => import("./issues/Issues").then(m => m.default));
 
 const Calendar = screen(() => import("./calendar/Calendar").then(m => m.default));
 const Meetings = screen(() => import("./meetings/Meetings").then(m => m.default));

@@ -1,4 +1,3 @@
-import * as Y from "yjs";
 import { hashText } from "../live/doc";
 import { igTemplate, proposalDraft } from "./igProposal";
 // Structured pages use one existing wiki session, one conditional checkpoint and one
@@ -23,6 +22,7 @@ const responseUrl = url("structured-response"),
   formUrl = url("structured-questionnaire"),
   sourceUrl = url("structured-source"),
   richUrl = url("structured-prose");
+export const richFieldUrl = richUrl;
 const extension = (c: any, url: string) => c?.extension?.find((e: any) => e.url === url)?.valueReference?.reference;
 // Also works on a projected Composition without fetching its answers.
 export const pageQuestionnaire = (c: any): string | undefined => extension(c, formUrl)?.replace(/^Questionnaire\//, "");
@@ -315,6 +315,7 @@ export function restoreAnswers(prior: Page, draft: { title: string; markdown: st
 // Arbitrary prose (including literal "<!-- stoke-field ... -->" strings) round-trips losslessly
 // without regex parsing or delimiter collisions.
 
+export type StructuredField = Field;
 export function structuredSurrounding(p: Pick<Page, "sections"> & { raw?: any }): { before: string; after: string } {
   const text = sectionsToMarkdown(p.sections);
   const d = dataOn(p.raw);
@@ -322,127 +323,13 @@ export function structuredSurrounding(p: Pick<Page, "sections"> & { raw?: any })
   return boundaries(text);
 }
 
-/** Populate a Y.Doc with native Y.Map("fields") + nested Y.Text entries for a structured page. */
-export function seedStructuredDoc(
-  ydoc: Y.Doc,
-  data: StructuredData,
-  surrounding: { before?: string; after?: string } = {},
-): void {
-  ydoc.transact(() => {
-    const meta = ydoc.getMap("structured");
-    const fieldsMap = ydoc.getMap("fields");
-    const fieldSpecs: Field[] = [];
-    for (const i of data.qr.item ?? []) {
-      const f: Field = {
-        linkId: i.linkId,
-        text: i.text ?? i.linkId,
-        prose: Boolean(i.extension?.some((e: any) => e.url === richUrl)),
-      };
-      fieldSpecs.push(f);
-      if (f.prose) {
-        const ytext = new Y.Text();
-        const initial = i.answer?.[0]?.valueString ?? "";
-        if (initial) ytext.insert(0, initial);
-        fieldsMap.set(f.linkId, ytext);
-      } else {
-        fieldsMap.set(f.linkId, structuredClone(i.answer ?? []));
-      }
-    }
-    meta.set("form", data.form);
-    meta.set("canonical", data.qr.questionnaire);
-    if (data.schema) meta.set("schema", structuredClone(data.schema));
-    else meta.delete("schema");
-    meta.set("before", surrounding.before ?? "");
-    meta.set("after", surrounding.after ?? "");
-    meta.set("fieldSpecs", fieldSpecs);
-  });
-}
-
-export function hasStructuredDoc(ydoc: Y.Doc): boolean {
-  const meta = ydoc.getMap("structured");
-  return typeof meta.get("form") === "string" && Array.isArray(meta.get("fieldSpecs"));
-}
-
-/** Update a single field inside Y.Map("fields") (preserving nested Y.Text for prose fields). */
-export function setStructuredField(ydoc: Y.Doc, linkId: string, value: string | any[]): void {
-  const fieldsMap = ydoc.getMap("fields");
-  ydoc.transact(() => {
-    const existing = fieldsMap.get(linkId);
-    if (existing instanceof Y.Text && typeof value === "string") {
-      if (existing.length) existing.delete(0, existing.length);
-      if (value) existing.insert(0, value);
-    } else if (typeof value === "string") {
-      const ytext = new Y.Text();
-      if (value) ytext.insert(0, value);
-      fieldsMap.set(linkId, ytext);
-    } else {
-      fieldsMap.set(linkId, structuredClone(value));
-    }
-  });
-}
-
-/** Read StructuredData directly from Y.Map("structured") + Y.Map("fields") without regex/HTML markers. */
-export function readStructuredDoc(
-  ydoc: Y.Doc,
-): { data: StructuredData; before: string; after: string } | undefined {
-  const meta = ydoc.getMap("structured");
-  const form = meta.get("form");
-  const canonical = meta.get("canonical");
-  const fieldSpecs = meta.get("fieldSpecs");
-  if (typeof form !== "string" || typeof canonical !== "string" || !Array.isArray(fieldSpecs)) {
-    return undefined;
-  }
-  const fieldsMap = ydoc.getMap("fields");
-  const items = (fieldSpecs as Field[]).map((f) => {
-    const raw = fieldsMap.get(f.linkId);
-    if (f.prose) {
-      const str = raw instanceof Y.Text ? raw.toString() : typeof raw === "string" ? raw : "";
-      return makeItem(f, str ? [{ valueString: str }] : []);
-    }
-    const ans = Array.isArray(raw) ? structuredClone(raw) : [];
-    return makeItem(f, ans);
-  });
-  const schema = meta.get("schema");
-  const data: StructuredData = {
-    form,
-    ...(schema ? { schema: structuredClone(schema) } : {}),
-    qr: {
-      resourceType: "QuestionnaireResponse",
-      id: "page-answers",
-      status: "in-progress",
-      questionnaire: canonical,
-      item: items,
-    },
-  };
-  return {
-    data,
-    before: typeof meta.get("before") === "string" ? (meta.get("before") as string) : "",
-    after: typeof meta.get("after") === "string" ? (meta.get("after") as string) : "",
-  };
-}
-
-/** Project a Y.Doc (either native Y.Map("fields") structured or freeform markdown) into Composition sections + StructuredData. */
-export function structuredDocToContent(ydoc: Y.Doc): { sections: Section[]; structured: StructuredData | null } {
-  const native = readStructuredDoc(ydoc);
-  if (native) {
-    return {
-      sections: markdownToSections(native.before + show(native.data) + native.after),
-      structured: native.data,
-    };
-  }
-  return structuredContent(ydoc.getText("markdown").toString());
-}
+export const makeStructuredItem = makeItem;
+export const readingMarkdown = reading;
+export const showStructured = show;
 
 /** Build Composition sections for a StructuredData snapshot without HTML-comment field smuggling. */
 export function structuredToSections(data: StructuredData, before = "", after = ""): Section[] {
   return markdownToSections(before + show(data) + after);
-}
-
-/** Render readable preview/diff markdown directly from native Y.Map("fields") without touching markerText. */
-export function readableStructuredDoc(ydoc: Y.Doc): string | undefined {
-  const native = readStructuredDoc(ydoc);
-  if (!native) return undefined;
-  return native.before + reading(native.data) + native.after;
 }
 
 /** Deterministic content hash shared across client (coedit.ts), WS room (docs.ts), and server persistence (wikiOps.ts). */

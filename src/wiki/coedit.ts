@@ -19,9 +19,11 @@ import { EXT_PAGE, compositionToPage, draftIdOf, markdownToSections, type Page }
 import { applyEdits, threeWay, type Edit } from "./merge";
 import { activeSlots, holdSlot, recoveryCopies, type SavedCopy } from "./recovery";
 import {
-  dataOn, docHash, editorMarkdown as toText, readStructuredDoc, readableStructuredDoc, seedStructuredDoc,
-  structuredDocToContent, structuredSurrounding, type StructuredData,
+  dataOn, docHash, editorMarkdown as toText, structuredSurrounding, type StructuredData,
 } from "./structured";
+import {
+  readStructuredDoc, readableStructuredDoc, seedStructuredDoc, structuredDocToContent,
+} from "./structuredDoc";
 
 const BATCH_MS = 50;
 const AWARENESS_MS = 200;
