@@ -267,23 +267,31 @@ export class CoSession {
         this.writeCopy(true, Date.now());
       }
     };
+    const onBeforeUnload = () => {
+      // Flush pending Yjs updates over the live WS BEFORE page teardown begins (beats BATCH_MS debounce).
+      if (!this.closed && !this.discarded) this.flush();
+      persistLocal();
+    };
     const visibility = () => { if (document.hidden) persistLocal(); };
     const onHide = (event: PageTransitionEvent) => {
       if (!event.persisted) return void this.leave(true);
+      if (!this.closed && !this.discarded) this.flush();
       this.joined = false;
       this.closeSocket();
       persistLocal();
     };
     document.addEventListener("visibilitychange", visibility);
     this.offs.push(() => document.removeEventListener("visibilitychange", visibility));
+    window.addEventListener("beforeunload", onBeforeUnload);
+    this.offs.push(() => window.removeEventListener("beforeunload", onBeforeUnload));
     window.addEventListener("pagehide", onHide);
     this.offs.push(() => window.removeEventListener("pagehide", onHide));
 
     this.tickTimer = setInterval(() => this.tick(), TICK_MS);
     this.offs.push(holdSlot(this.copyKey));
-    void this.readCopies();
     this.connectSocket();
     await Promise.race([this.whenJoined, new Promise((r) => setTimeout(r, JOIN_WAIT_MS))]);
+    void this.readCopies();
     this.set({ ready: true });
   }
 
@@ -350,11 +358,14 @@ export class CoSession {
         } else if (m.type === "checkpoint") {
           this.base = { ref: m.base };
           this.baseHash = m.hash ?? this.currentHash();
-          this.saved = { title: this.title, text: this.text.toString() };
-          this.savedFields = snapshotStructuredFields(this.ydoc);
           this.counts.checkpoints++;
-          this.set({ saveError: undefined, dirty: this.isDirty() });
-          if (!this.isDirty()) this.clearCopy();
+          const dirty = this.isDirty();
+          if (!dirty) {
+            this.saved = { title: this.title, text: this.text.toString() };
+            this.savedFields = snapshotStructuredFields(this.ydoc);
+            this.clearCopy();
+          }
+          this.set({ saveError: undefined, dirty });
         } else if (m.type === "editors") {
           this.set({ editors: Math.max(1, m.editors) });
         } else if (m.type === "error") {
@@ -501,9 +512,11 @@ export class CoSession {
     clearTimeout(this.sendAwarenessTimer);
     clearInterval(this.tickTimer);
     clearTimeout(this.refreshTimer);
-    if (this.ydoc && this.isDirty() && !this.discarded) {
-      this.localAt = 0;
-      this.writeCopy(true, Date.now());
+    if (this.ydoc && !this.discarded) {
+      if (this.isDirty()) {
+        this.localAt = 0;
+        this.writeCopy(true, Date.now());
+      }
       if (this.ws?.readyState === WebSocket.OPEN && this.pending.length) {
         try {
           this.ws.send(encodeWsSync(WS_SYNC_UPDATE, Y.mergeUpdates(this.pending)));
@@ -802,7 +815,8 @@ export class CoSession {
     const active = await activeSlots(this.copyKey);
     if (this.closed) return;
     try {
-      this.copies = recoveryCopies(localStorage, this.copyPrefix, active, this.saved);
+      const current = this.ydoc ? { title: this.title, text: this.text.toString() } : this.saved;
+      this.copies = recoveryCopies(localStorage, this.copyPrefix, active, current);
       this.updateCopies();
     } catch {}
   }

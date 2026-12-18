@@ -22,6 +22,7 @@ import {
   type DocCode,
 } from "../doc";
 import { SESSION_RE } from "../presence";
+import { threeWay } from "../../wiki/merge";
 import { docHash, type StructuredData } from "../../wiki/structured";
 import { readStructuredDoc, seedStructuredDoc } from "../../wiki/structuredDoc";
 import type { Actor, MessageEvent } from "./bus";
@@ -77,7 +78,7 @@ export type DocPersist = (doc: string, snap: {
   actor: DocPrincipal;
 }) => Promise<{ base: string; hash: string } | undefined>;
 
-interface Editor { who: string; expires: number; seen: number; awareness?: Uint8Array; clientId?: number; clock?: number }
+interface Editor { who: string; expires: number; seen: number; awareness?: Uint8Array; clientId?: number; clock?: number; ws?: ServerWebSocket<DocWsData> }
 interface Session {
   doc: string;
   lineage: string;
@@ -158,10 +159,30 @@ export function docService(d: Deps) {
     sessions.delete(doc);
   }
 
+  function uniqueEditors(s: Session, t = now()): number {
+    const people = new Set<string>();
+    for (const e of s.editors.values()) {
+      if (e.expires > t) people.add(e.who);
+    }
+    return people.size;
+  }
+
   function sweep() {
     const t = now();
     for (const [doc, s] of sessions) {
-      for (const [k, e] of s.editors) if (e.expires <= t) s.editors.delete(k);
+      let evicted = false;
+      for (const [k, e] of s.editors) {
+        if (e.expires <= t) {
+          s.editors.delete(k);
+          evicted = true;
+          if (e.clientId !== undefined && s.sockets.size > 0) {
+            broadcastWs(s, encodeWsAwareness(removeAwarenessBytes(e.clientId, e.clock ?? 0)));
+          }
+        }
+      }
+      if (evicted && s.sockets.size > 0) {
+        broadcastWs(s, encodeWsMeta({ type: "editors", editors: uniqueEditors(s, t) }));
+      }
       // Never sweep a room that has unpersisted edits (s.dirty) or an in-flight save.
       if (!s.editors.size && !s.sockets.size && !s.saving && !s.dirty && t - s.active >= SESSION_IDLE_MS) {
         destroySession(doc, s);
@@ -540,11 +561,16 @@ export function docService(d: Deps) {
       const s = sessions.get(doc);
       if (!s) { ws.close(1011, "Session unavailable"); return; }
       const t = now();
+      const prev = s.editors.get(session);
+      if (prev?.clientId !== undefined) {
+        // Evict stale awareness cursor from an earlier socket sharing the same session id.
+        broadcastWs(s, encodeWsAwareness(removeAwarenessBytes(prev.clientId, prev.clock ?? 0)), ws);
+      }
       s.sockets.add(ws);
-      s.editors.set(session, { who: principal.practitioner!, expires: t + EDITOR_TTL_MS, seen: t });
+      s.editors.set(session, { who: principal.practitioner!, expires: t + EDITOR_TTL_MS, seen: t, ws });
       s.active = t;
       // Welcome metadata + full Yjs state + server state vector (so reconnecting peers push offline diffs) + active cursors.
-      const uniquePeople = new Set([...s.editors.values()].map((e) => e.who)).size;
+      const uniquePeople = uniqueEditors(s, t);
       ws.send(encodeWsMeta({ type: "welcome", lineage: s.lineage, base: s.base, hash: s.hash, editors: uniquePeople }));
       ws.send(encodeWsSync(WS_SYNC_STEP2, Y.encodeStateAsUpdate(s.ydoc)));
       ws.send(encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(s.ydoc)));
@@ -582,10 +608,15 @@ export function docService(d: Deps) {
         return;
       }
       const t = now();
-      const ed = s.editors.get(session) ?? { who: principal.practitioner!, expires: 0, seen: 0 };
-      ed.expires = t + EDITOR_TTL_MS;
-      ed.seen = t;
-      s.editors.set(session, ed);
+      const existingEd = s.editors.get(session);
+      const ownsSession = !existingEd?.ws || existingEd.ws === ws;
+      const ed = existingEd ?? { who: principal.practitioner!, expires: 0, seen: 0, ws };
+      if (ownsSession) {
+        ed.expires = t + EDITOR_TTL_MS;
+        ed.seen = t;
+        ed.ws = ws;
+        s.editors.set(session, ed);
+      }
       s.active = t;
 
       if (frame.kind === "sync") {
@@ -619,13 +650,20 @@ export function docService(d: Deps) {
         try {
           const stampedName = principal.method === "token" && principal.agent ? `${whoName} via agent (${principal.agent.label})` : whoName;
           const a = stampAwareness(frame.payload, stampedName, principal.practitioner!);
-          if (a.left) s.editors.delete(session);
-          else {
+          if (!ownsSession) return;
+          if (a.left) {
+            s.editors.delete(session);
+            broadcastWs(s, encodeWsAwareness(a.bytes), ws);
+            broadcastWs(s, encodeWsMeta({ type: "editors", editors: uniqueEditors(s, t) }), ws);
+          } else {
+            if (ed.clientId !== undefined && ed.clientId !== a.client) {
+              broadcastWs(s, encodeWsAwareness(removeAwarenessBytes(ed.clientId, ed.clock ?? 0)), ws);
+            }
             ed.awareness = a.bytes;
             ed.clientId = a.client;
             ed.clock = a.clock;
+            broadcastWs(s, encodeWsAwareness(a.bytes), ws);
           }
-          broadcastWs(s, encodeWsAwareness(a.bytes), ws);
         } catch (e: any) {
           const status = e?.status ?? 422;
           recordViolation(ws, status, e?.message ?? "Invalid awareness update", status === 413 ? 1009 : 1008);
@@ -639,14 +677,19 @@ export function docService(d: Deps) {
       if (!s) return;
       const prev = s.editors.get(session);
       s.sockets.delete(ws);
-      s.editors.delete(session);
+      // Only remove editor state if this closing socket still owns the session; a stale half-open
+      // socket closing after a fresh reconnect must never evict the live reconnected peer.
+      const ownsSession = !prev?.ws || prev.ws === ws;
+      if (ownsSession) s.editors.delete(session);
       s.active = now();
-      const uniquePeople = new Set([...s.editors.values()].map((e) => e.who)).size;
+      const uniquePeople = uniqueEditors(s);
       if (s.sockets.size > 0) {
-        if (prev?.clientId !== undefined) {
-          broadcastWs(s, encodeWsAwareness(removeAwarenessBytes(prev.clientId, prev.clock ?? 0)));
+        if (ownsSession) {
+          if (prev?.clientId !== undefined) {
+            broadcastWs(s, encodeWsAwareness(removeAwarenessBytes(prev.clientId, prev.clock ?? 0)));
+          }
+          broadcastWs(s, encodeWsMeta({ type: "editors", editors: uniquePeople }));
         }
-        broadcastWs(s, encodeWsMeta({ type: "editors", editors: uniquePeople }));
       } else if (s.dirty && d.persist) {
         // Last editor closed: flush debounced changes immediately on the server (no browser keepalive PUT!).
         void flushPersist(s);
@@ -823,10 +866,48 @@ export function docService(d: Deps) {
     if (s && !s.editors.size && !s.sockets.size) destroySession(doc, s);
   };
 
+  /**
+   * Apply a server-side markdown transform (e.g. $rename link/property rewrite) into an active
+   * live co-editing Y.Doc via minimal 3-way diff, broadcast the Yjs update to all connected peers,
+   * and schedule persistence so concurrent typing is preserved and never overwrites the transform.
+   */
+  function transformLiveMarkdown(
+    doc: string,
+    transform: (md: string) => string,
+    actor: DocPrincipal,
+  ): boolean {
+    const s = sessions.get(doc);
+    if (!s) return false;
+    if (readStructuredDoc(s.ydoc)) return false;
+    const body = s.ydoc.getText("markdown");
+    const before = body.toString();
+    const after = transform(before);
+    if (after === before) return false;
+    const edits = threeWay(before, before, after);
+    if (!edits.length) return false;
+    let update: Uint8Array | undefined;
+    s.ydoc.once("update", (u: Uint8Array) => { update = u; });
+    s.ydoc.transact(() => {
+      for (const e of edits) {
+        if (e.to > e.from) body.delete(e.from, e.to - e.from);
+        if (e.insert) body.insert(e.from, e.insert);
+      }
+    }, "server-transform");
+    if (update && update.length > 2) {
+      s.approx += update.length;
+      s.active = now();
+      if (actor.practitioner) contribute(doc, actor.practitioner);
+      broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, update));
+      schedulePersist(s, actor);
+      return true;
+    }
+    return false;
+  }
+
   const timer = setInterval(sweep, 5_000);
   (timer as any).unref?.();
   return {
-    process, liveDraft, contributorsOf, forget, sweep,
+    process, liveDraft, transformLiveMarkdown, contributorsOf, forget, sweep,
     ws: { upgrade: wsUpgrade, handlers: wsHandlers },
     /** The page was published from the doc: contributors count again from here. */
     published: (doc: string) => { contributors.delete(doc); },

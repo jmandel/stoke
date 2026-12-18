@@ -467,4 +467,227 @@ describe("native Bun WebSocket /ws/doc + server-side debounced persistence", () 
       srv.stop(true);
     }
   });
+
+  test("overlapping same-session reconnect never lets stale socket close clobber live peer or leak ghost awareness", async () => {
+    const { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } = await import("y-protocols/awareness");
+    const { decodeWsFrame, encodeWsAwareness, WS_SYNC_STEP2 } = await import("./doc");
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async (r: string) => ({ name: [{ text: r.replace("Practitioner/", "") }] }) } as any,
+      mayWrite: async () => undefined,
+      seed: async () => ({ title: "Storm", markdown: "Hello", base: "Composition/p1/_history/1" }),
+    });
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        const who = new URL(req.url).searchParams.get("who") ?? "alice";
+        return svc.ws.upgrade(req, server, { practitioner: who, method: "picked" });
+      },
+      websocket: svc.ws.handlers,
+    });
+    const sockets: WebSocket[] = [];
+    const docs: Y.Doc[] = [];
+    try {
+      const obsDoc = new Y.Doc(); docs.push(obsDoc);
+      const obsAw = new Awareness(obsDoc);
+      const editorCounts: number[] = [];
+      const obsWs = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}?who=alice&session=obs-sess-01`);
+      obsWs.binaryType = "arraybuffer";
+      sockets.push(obsWs);
+      await new Promise<void>((resolve, reject) => {
+        obsWs.onmessage = (ev) => {
+          const f = decodeWsFrame(ev.data as ArrayBuffer);
+          if (f?.kind === "sync" && f.subtag === WS_SYNC_STEP2) {
+            Y.applyUpdate(obsDoc, f.payload, "remote");
+            resolve();
+          } else if (f?.kind === "awareness") {
+            applyAwarenessUpdate(obsAw, f.payload, "remote");
+          } else if (f?.kind === "meta" && (f.meta.type === "editors" || f.meta.type === "welcome")) {
+            editorCounts.push(f.meta.editors);
+          }
+        };
+        obsWs.onerror = reject;
+      });
+      const mkPeer = async (session: string, clientVal: number) => {
+        const d = new Y.Doc();
+        d.clientID = clientVal;
+        docs.push(d);
+        const aw = new Awareness(d);
+        aw.setLocalState({ editor: true, session, user: { name: "Bob" } });
+        const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}?who=bob&session=${session}`);
+        ws.binaryType = "arraybuffer";
+        sockets.push(ws);
+        await new Promise<void>((resolve, reject) => {
+          ws.onopen = () => {
+            ws.send(encodeWsAwareness(encodeAwarenessUpdate(aw, [d.clientID])));
+            resolve();
+          };
+          ws.onerror = reject;
+        });
+        return { ws, d, aw };
+      };
+
+      const p1 = await mkPeer("shared-sess-01", 88101);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(obsAw.getStates().has(88101)).toBe(true);
+
+      // Reconnect p2 with the exact same session id BEFORE p1 closes
+      const p2 = await mkPeer("shared-sess-01", 88102);
+      await new Promise((r) => setTimeout(r, 30));
+      // Old clientId 88101 MUST be evicted immediately when p2 takes over shared-sess-01!
+      expect(obsAw.getStates().has(88101)).toBe(false);
+      expect(obsAw.getStates().has(88102)).toBe(true);
+
+      // Closing stale p1 must NOT remove live p2's awareness or drop editor count to 1!
+      p1.ws.close();
+      await new Promise((r) => setTimeout(r, 40));
+      expect(obsAw.getStates().has(88102)).toBe(true);
+      expect(editorCounts[editorCounts.length - 1]).toBe(2);
+
+      // Closing live p2 removes 88102 and drops editor count cleanly to 1
+      p2.ws.close();
+      await new Promise((r) => setTimeout(r, 40));
+      expect(obsAw.getStates().has(88102)).toBe(false);
+      expect(editorCounts[editorCounts.length - 1]).toBe(1);
+    } finally {
+      sockets.forEach((s) => s.close());
+      docs.forEach((d) => d.destroy());
+      svc.stop();
+      srv.stop(true);
+    }
+  });
+
+  test("sweep() broadcasts awareness removal and updated editor count when an editor TTL expires", async () => {
+    const { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } = await import("y-protocols/awareness");
+    const { decodeWsFrame, encodeWsAwareness, WS_SYNC_STEP2 } = await import("./doc");
+    let fakeNow = 10_000;
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async (r: string) => ({ name: [{ text: r.replace("Practitioner/", "") }] }) } as any,
+      mayWrite: async () => undefined,
+      seed: async () => ({ title: "TTL", markdown: "Hello", base: "Composition/p1/_history/1" }),
+      now: () => fakeNow,
+    });
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        const who = new URL(req.url).searchParams.get("who") ?? "alice";
+        return svc.ws.upgrade(req, server, { practitioner: who, method: "picked" });
+      },
+      websocket: svc.ws.handlers,
+    });
+    const sockets: WebSocket[] = [];
+    const docs: Y.Doc[] = [];
+    try {
+      const obsDoc = new Y.Doc(); docs.push(obsDoc);
+      const obsAw = new Awareness(obsDoc);
+      let latestEditors = 0;
+      const obsWs = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}?who=alice&session=ttl-obs-01`);
+      obsWs.binaryType = "arraybuffer";
+      sockets.push(obsWs);
+      await new Promise<void>((resolve, reject) => {
+        obsWs.onmessage = (ev) => {
+          const f = decodeWsFrame(ev.data as ArrayBuffer);
+          if (f?.kind === "sync" && f.subtag === WS_SYNC_STEP2) resolve();
+          else if (f?.kind === "awareness") applyAwarenessUpdate(obsAw, f.payload, "remote");
+          else if (f?.kind === "meta" && (f.meta.type === "editors" || f.meta.type === "welcome")) latestEditors = f.meta.editors;
+        };
+        obsWs.onerror = reject;
+      });
+
+      const ghostDoc = new Y.Doc(); ghostDoc.clientID = 99201; docs.push(ghostDoc);
+      const ghostAw = new Awareness(ghostDoc);
+      ghostAw.setLocalState({ editor: true, session: "ttl-ghost-01", user: { name: "Ghost" } });
+      const ghostWs = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}?who=bob&session=ttl-ghost-01`);
+      ghostWs.binaryType = "arraybuffer";
+      sockets.push(ghostWs);
+      await new Promise<void>((resolve, reject) => {
+        ghostWs.onopen = () => {
+          ghostWs.send(encodeWsAwareness(encodeAwarenessUpdate(ghostAw, [99201])));
+          resolve();
+        };
+        ghostWs.onerror = reject;
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(obsAw.getStates().has(99201)).toBe(true);
+      expect(latestEditors).toBe(2);
+
+      // Keep alice alive past bob's EDITOR_TTL_MS, then sweep()
+      fakeNow += 30_000;
+      const aliceAw = new Awareness(obsDoc);
+      aliceAw.setLocalState({ editor: true, session: "ttl-obs-01", user: { name: "Alice" } });
+      obsWs.send(encodeWsAwareness(encodeAwarenessUpdate(aliceAw, [obsDoc.clientID])));
+      await new Promise((r) => setTimeout(r, 20));
+      fakeNow += 20_000; // bob expired (>45s), alice fresh (20s)
+      svc.sweep();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(obsAw.getStates().has(99201)).toBe(false);
+      expect(latestEditors).toBe(1);
+    } finally {
+      sockets.forEach((s) => s.close());
+      docs.forEach((d) => d.destroy());
+      svc.stop();
+      srv.stop(true);
+    }
+  });
+
+  test("transformLiveMarkdown broadcasts minimal Yjs diff and schedules persist without clobbering concurrent typing", async () => {
+    const { decodeWsFrame, encodeWsSync, WS_SYNC_STEP2, WS_SYNC_UPDATE } = await import("./doc");
+    const saved: string[] = [];
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async () => ({ name: [{ text: "Alice" }] }) } as any,
+      mayWrite: async () => undefined,
+      seed: async () => ({ title: "Ref", markdown: "See [[Old Title]] and notes.", base: "Composition/p1/_history/1" }),
+      persist: async (_doc, snap) => {
+        saved.push(snap.markdown);
+        return { base: `Composition/p1-draft/_history/${saved.length + 1}`, hash: "h" };
+      },
+      saveIdleMs: 30,
+    });
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        return svc.ws.upgrade(req, server, { practitioner: "alice", method: "picked" });
+      },
+      websocket: svc.ws.handlers,
+    });
+    const clientDoc = new Y.Doc();
+    let ws!: WebSocket;
+    try {
+      ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}?session=xform-sess-01`);
+      ws.binaryType = "arraybuffer";
+      await new Promise<void>((resolve, reject) => {
+        ws.onmessage = (ev) => {
+          const f = decodeWsFrame(ev.data as ArrayBuffer);
+          if (f?.kind === "sync" && (f.subtag === WS_SYNC_STEP2 || f.subtag === WS_SYNC_UPDATE)) {
+            Y.applyUpdate(clientDoc, f.payload, "remote");
+            if (f.subtag === WS_SYNC_STEP2) resolve();
+          }
+        };
+        ws.onerror = reject;
+      });
+      // Client types concurrently right as server runs transformLiveMarkdown
+      let upd!: Uint8Array;
+      clientDoc.once("update", (u) => { upd = u; });
+      const txt = clientDoc.getText("markdown");
+      txt.insert(txt.length, " CLIENT_TYPING");
+      ws.send(encodeWsSync(WS_SYNC_UPDATE, upd));
+
+      const changed = svc.transformLiveMarkdown(
+        DOC,
+        (md) => md.replace("[[Old Title]]", "[[New Title]]"),
+        { practitioner: "carol", method: "picked" },
+      );
+      expect(changed).toBe(true);
+      await new Promise((r) => setTimeout(r, 80));
+      expect(clientDoc.getText("markdown").toString()).toBe("See [[New Title]] and notes. CLIENT_TYPING");
+      expect(saved[saved.length - 1]).toBe("See [[New Title]] and notes. CLIENT_TYPING");
+    } finally {
+      ws?.close();
+      clientDoc.destroy();
+      svc.stop();
+      srv.stop(true);
+    }
+  });
 });
