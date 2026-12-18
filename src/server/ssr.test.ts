@@ -103,6 +103,9 @@ describe("createPublicSsr", () => {
       new Request("http://127.0.0.1:8000/meetings", {
         headers: { accept: "text/html", authorization: "Bearer tok" },
       }),
+      new Request("http://127.0.0.1:8000/meetings", {
+        headers: { accept: "text/html", "x-stoke-acting-as": "Practitioner/alice" },
+      }),
       new Request("http://127.0.0.1:8000/meetings?q=foo", { headers: { accept: "text/html" } }),
       new Request("http://127.0.0.1:8000/meetings", { headers: { accept: "application/json" } }),
     ]) {
@@ -139,5 +142,17 @@ describe("createPublicSsr", () => {
     ssr.invalidate();
     const cal2 = await (await ssr.handle(new Request("http://127.0.0.1:8000/calendar", { headers: { accept: "text/html" } }), fallback)).text();
     expect(cal2).toContain("Call v2");
+  });
+
+  test("does not expand String.replace $-patterns in untrusted SSR content", async () => {
+    const ssr = makeSsr({
+      calendarHandle: async () =>
+        Response.json({ calls: [{ id: "c1", title: "Budget $& $` $' $$ Review", ownerName: "FHIR-I" }] }),
+    });
+    const res = await ssr.handle(new Request("http://127.0.0.1:8000/calendar", { headers: { accept: "text/html" } }), fallback);
+    const html = await res.text();
+    expect(html).toContain("Budget $&amp; $` $&#39; $$ Review");
+    expect(html.match(/<head>/g)?.length).toBe(1);
+    expect(html.match(/<!doctype html>/gi)?.length).toBe(1);
   });
 });

@@ -336,9 +336,15 @@ export function createPublicSsr(deps: SsrDeps) {
     if (req.method !== "GET" && req.method !== "HEAD") return fallback(req);
     const accept = req.headers.get("accept") ?? "";
     if (accept && !accept.includes("text/html") && !accept.includes("*/*")) return fallback(req);
-    // Strictly public-only SSR: never run on authenticated cookie/bearer sessions.
+    // Strictly public-only SSR: never run on authenticated cookie/bearer/acting-as sessions.
     const cookie = req.headers.get("cookie") ?? "";
-    if (cookie.includes("stoke_session=") || req.headers.has("authorization")) return fallback(req);
+    if (
+      cookie.includes("stoke_session=") ||
+      req.headers.has("authorization") ||
+      req.headers.has("x-stoke-acting-as")
+    ) {
+      return fallback(req);
+    }
 
     const url = new URL(req.url);
     if (url.search) return fallback(req);
@@ -362,9 +368,11 @@ export function createPublicSsr(deps: SsrDeps) {
       const info = deps.htmlFor(path);
       let html = info.html;
       if (rendered.prefetchUrl) {
-        html = html.replace("<head>", `<head><meta name="stoke-prefetch" content="${esc(rendered.prefetchUrl)}">`);
+        const prefetchTag = `<head><meta name="stoke-prefetch" content="${esc(rendered.prefetchUrl)}">`;
+        html = html.replace("<head>", () => prefetchTag);
       }
-      html = html.replace('<div id="root"></div>', `<div id="root" data-ssr="1">${rendered.body}</div>`);
+      const rootTag = `<div id="root" data-ssr="1">${rendered.body}</div>`;
+      html = html.replace('<div id="root"></div>', () => rootTag);
       const raw = new TextEncoder().encode(html) as Uint8Array<ArrayBuffer>;
       const file: File = {
         type: "text/html;charset=utf-8",
