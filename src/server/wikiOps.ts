@@ -439,69 +439,74 @@ export function createWikiOps(d: WikiOpsDeps) {
       const g = await d.readCached(destination);
       if (!g?.identifier?.some((i: any) => i.system === SYS_SPACE_KEY)) throw new Denied(422, "Choose a space.", "invalid");
     }
-    const rows: OutlineRow[] = JSON.parse(await d.outlineJson(target));
-    const snapshot = new Map(rows.map((r) => [r.id, r]));
-    let plan: Placement[];
-    try {
-      plan = placements(transfer ? [...rows, outlineRow(current)!] : rows, id, refId(parent, "Composition"), last ? "" : refId(before, "Composition"));
-    } catch (e) {
-      throw new Denied(422, (e as Error).message, "invalid");
-    }
-    const children = transfer ? await descendants(id, d.read) : new Map<string, string>();
-    for (const [child, par] of children) plan.push({ id: child, parent: par });
-    const writes: Write[] = [];
-    for (let i = 0; i < plan.length; i += 20) {
-      const batch = plan.slice(i, i + 20);
-      const ids = batch.flatMap((r) => [r.id, draftIdOf(r.id)]);
-      const result = await d.read("Composition?_id=" + ids.join(",") + "&_count=" + ids.length);
-      if (!result || result.link?.some((l: any) => l.relation === "next")) {
-        throw new Denied(409, "Could not load every affected page. Try again.", "conflict");
+    const buildMoveWrites = async () => {
+      const rows: OutlineRow[] = JSON.parse(await d.outlineJson(target));
+      const snapshot = new Map(rows.map((r) => [r.id, r]));
+      let plan: Placement[];
+      try {
+        plan = placements(transfer ? [...rows, outlineRow(current)!] : rows, id, refId(parent, "Composition"), last ? "" : refId(before, "Composition"));
+      } catch (e) {
+        throw new Denied(422, (e as Error).message, "invalid");
       }
-      const found = new Map<string, any>((result.entry || []).map((e: any) => [e.resource.id, e.resource]));
-      for (const loc of batch) {
-        const page = found.get(loc.id);
-        const child = children.has(loc.id);
-        const moving = transfer && (loc.id === id || child);
-        const expected = moving ? current.subject.reference : "Group/" + target;
-        const prior = loc.id === id ? outlineRow(current) : snapshot.get(loc.id);
-        const actual = outlineRow(page);
-        if (
-          !page ||
-          page.subject?.reference !== expected ||
-          isDraft(page) ||
-          (child
-            ? compositionToPage(page).parent !== loc.parent
-            : !actual || !prior || actual.parent !== prior.parent || actual.order !== prior.order || actual.title !== prior.title) ||
-          (loc.id === id && page.meta.versionId !== current.meta.versionId)
-        ) {
-          throw new Denied(409, "The tree changed. Reload the page and try again.", "conflict");
+      const children = transfer ? await descendants(id, d.read) : new Map<string, string>();
+      for (const [child, par] of children) plan.push({ id: child, parent: par });
+      const writes: Write[] = [];
+      for (let i = 0; i < plan.length; i += 20) {
+        const batch = plan.slice(i, i + 20);
+        const ids = batch.flatMap((r) => [r.id, draftIdOf(r.id)]);
+        const result = await d.read("Composition?_id=" + ids.join(",") + "&_count=" + ids.length);
+        if (!result || result.link?.some((l: any) => l.relation === "next")) {
+          throw new Denied(409, "Could not load every affected page. Try again.", "conflict");
         }
-        if (child) loc.order = compositionToPage(page).order;
-        for (const r of [page, found.get(draftIdOf(loc.id))]) {
-          if (!r) continue;
-          if (r !== page && (compositionToPage(r).draftOf !== loc.id || r.subject?.reference !== expected)) {
-            throw new Denied(409, "Draft identity conflict", "conflict");
+        const found = new Map<string, any>((result.entry || []).map((e: any) => [e.resource.id, e.resource]));
+        for (const loc of batch) {
+          const page = found.get(loc.id);
+          const child = children.has(loc.id);
+          const moving = transfer && (loc.id === id || child);
+          const expected = moving ? current.subject.reference : "Group/" + target;
+          const prior = loc.id === id ? outlineRow(current) : snapshot.get(loc.id);
+          const actual = outlineRow(page);
+          if (
+            !page ||
+            page.subject?.reference !== expected ||
+            isDraft(page) ||
+            (child
+              ? compositionToPage(page).parent !== loc.parent
+              : !actual || !prior || actual.parent !== prior.parent || actual.order !== prior.order || actual.title !== prior.title) ||
+            (loc.id === id && page.meta.versionId !== current.meta.versionId)
+          ) {
+            throw new Denied(409, "The tree changed. Reload the page and try again.", "conflict");
           }
-          const { meta, ...data } = r;
-          const resource = placed(data, loc);
-          if (moving) resource.subject = { reference: destination };
-          writes.push({
-            method: "PUT",
-            type: "Composition",
-            id: r.id,
-            resource,
-            ifMatch: `W/"${meta.versionId}"`,
-            placing: true,
-            transferring: moving,
-            editing: moving
-              ? `Move branch Composition/${id} from Group/${group} to ${destination} under ${parent || "space root"}`
-              : loc.id === id
-                ? `Move under ${parent || "space root"}${before ? " before " + before : last ? " at end" : ""}`
-                : "Keep sibling order while placing Composition/" + id,
-          });
+          if (child) loc.order = compositionToPage(page).order;
+          for (const r of [page, found.get(draftIdOf(loc.id))]) {
+            if (!r) continue;
+            if (r !== page && (compositionToPage(r).draftOf !== loc.id || r.subject?.reference !== expected)) {
+              throw new Denied(409, "Draft identity conflict", "conflict");
+            }
+            const { meta, ...data } = r;
+            const resource = placed(data, loc);
+            if (moving) resource.subject = { reference: destination };
+            writes.push({
+              method: "PUT",
+              type: "Composition",
+              id: r.id,
+              resource,
+              ifMatch: `W/"${meta.versionId}"`,
+              placing: true,
+              transferring: moving,
+              editing: moving
+                ? `Move branch Composition/${id} from Group/${group} to ${destination} under ${parent || "space root"}`
+                : loc.id === id
+                  ? `Move under ${parent || "space root"}${before ? " before " + before : last ? " at end" : ""}`
+                  : "Keep sibling order while placing Composition/" + id,
+            });
+          }
         }
       }
-    }
+      return { rows, writes };
+    };
+
+    const { rows, writes } = await buildMoveWrites();
     if (transfer) {
       const summary = transferSummary(writes.filter((w) => w.transferring).map((w) => w.resource), rows);
       const fingerprint = d.sign(
@@ -540,7 +545,16 @@ export function createWikiOps(d: WikiOpsDeps) {
         throw new Denied(409, "Review the latest branch and destination before moving.", "conflict");
       }
     }
-    const res = await d.getPipeline().send(writes, p, false);
+    let res = await d.getPipeline().send(writes, p, false);
+    // Within-space $move only takes If-Match for the published page; if a concurrent co-edit
+    // autosave bumped a draft's versionId mid-move, retry once while the published page still matches.
+    if (!res.ok && !transfer && (res.status === 409 || res.status === 412)) {
+      const latestPage = await d.read("Composition/" + id);
+      if (latestPage && match === `W/"${latestPage.meta?.versionId}"`) {
+        const retried = await buildMoveWrites();
+        res = await d.getPipeline().send(retried.writes, p, false);
+      }
+    }
     if (!res.ok) return res;
     return d.fhirResponse(await d.read("Composition/" + id), 200, new Headers({ "content-type": "application/fhir+json" }));
   }
@@ -608,38 +622,55 @@ export function createWikiOps(d: WikiOpsDeps) {
     let edit: (md: string) => string;
     let what: string;
     const search = async (q: string) => ((await d.read(q))?.entry || []).map((e: any) => e.resource);
+    const loadTargets = async (): Promise<any[]> => {
+      if (prop && to) {
+        const pages = await search(`Composition?from-template:below=${encodeURIComponent(`Composition/${id}/_history/`)}&_count=500`);
+        const drafts = pages.length ? await search(`Composition?_id=${pages.map((x: any) => draftIdOf(x.id)).join(",")}&_count=500`) : [];
+        const tplDraft = await d.read(`Composition/${draftIdOf(id)}`);
+        return [c, ...(tplDraft ? [tplDraft] : []), ...pages, ...drafts];
+      }
+      const refs = await search(`Composition?link-target=Composition/${id}&_count=500`);
+      return refs.filter((x: any) => x.id !== id);
+    };
     if (prop && to) {
       if (pageTypeOf(c) !== "wiki-template") {
         throw new Denied(422, "Renaming a property is done on the template that declares it", "invalid");
       }
-      const pages = await search(`Composition?from-template:below=${encodeURIComponent(`Composition/${id}/_history/`)}&_count=500`);
-      const drafts = pages.length ? await search(`Composition?_id=${pages.map((x: any) => draftIdOf(x.id)).join(",")}&_count=500`) : [];
-      const tplDraft = await d.read(`Composition/${draftIdOf(id)}`);
-      targets = [c, ...(tplDraft ? [tplDraft] : []), ...pages, ...drafts];
       edit = (md) => renamePropLabel(md, prop, to);
       what = `rename property ${prop} to ${to}`;
     } else if (title) {
-      const refs = await search(`Composition?link-target=Composition/${id}&_count=500`);
-      targets = refs.filter((x: any) => x.id !== id);
       edit = (md) => renameRefs(md, title, c.title);
       what = `rewrite references to “${title}” as “${c.title}”`;
     } else {
       throw new Denied(400, "$rename takes property and to (on a template), or title (the page's old title)", "invalid");
     }
-    const writes: Write[] = [];
-    targets = [...new Map(targets.map((t) => [t.id, t])).values()];
-    for (const t of targets) {
-      const next = editAllSections(t.section || [], edit);
-      if (JSON.stringify(next) === JSON.stringify(t.section || [])) continue;
-      const { meta: _m, ...rest } = t;
-      writes.push({ method: "PUT", type: "Composition", id: t.id, resource: { ...rest, section: next }, ifMatch: `W/"${t.meta.versionId}"`, editing: what });
-    }
-    if (writes.length) {
+
+    let changedCount = 0;
+    let liveDraftDocs = new Set<string>();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      targets = [...new Map((await loadTargets()).map((t) => [t.id, t])).values()];
+      liveDraftDocs = new Set(targets.map((t) => `Composition/${isDraft(t) ? t.id : draftIdOf(t.id)}`));
+      const writes: Write[] = [];
+      for (const t of targets) {
+        const next = editAllSections(t.section || [], edit);
+        if (JSON.stringify(next) === JSON.stringify(t.section || [])) continue;
+        const { meta: _m, ...rest } = t;
+        writes.push({ method: "PUT", type: "Composition", id: t.id, resource: { ...rest, section: next }, ifMatch: `W/"${t.meta.versionId}"`, editing: what });
+      }
+      changedCount = writes.length;
+      if (!writes.length) break;
       const res = await d.getPipeline().send(writes, p, false);
-      if (!res.ok) return res;
+      if (res.ok) break;
+      if ((res.status === 409 || res.status === 412) && attempt < 2) continue;
+      return res;
+    }
+    // Propagate the rename transform into any active live WebSocket co-editing rooms via minimal
+    // Yjs diff so connected editors see the update live without losing typing or clobbering PG.
+    for (const draftDoc of liveDraftDocs) {
+      d.getLive().docs.transformLiveMarkdown(draftDoc, edit, p);
     }
     return d.fhirResponse(
-      { resourceType: "Parameters", parameter: [{ name: "changed", valueInteger: writes.length }] },
+      { resourceType: "Parameters", parameter: [{ name: "changed", valueInteger: changedCount }] },
       200,
       new Headers({ "content-type": "application/fhir+json" }),
     );

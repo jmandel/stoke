@@ -189,7 +189,7 @@ function Control({
       const encoded = JSON.stringify(next);
       keep(undefined);
       acquired.current = encoded;
-      if (encoded === expected) return;
+      if (encoded === raw) return;
       session.ydoc.transact(() => {
         session.fields.set(f.linkId, structuredClone(next));
       });

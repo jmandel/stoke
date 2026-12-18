@@ -15,6 +15,7 @@
     "test:e2e": "bash scripts/test-e2e.sh",
     "test:rls": "bun test src/e2e/rls-matrix.test.ts",
     "test:chaos": "bun test src/e2e/chaos-coedit.test.ts",
+    "test:coedit-fuzz": "bun test src/e2e/coedit-lifecycle-fuzz.test.ts",
     "test:perf-budget": "bun test src/e2e/perf-budget.test.ts",
     "test:surfaces": "bun test src/e2e/ballot-oauth-reimport.test.ts",
     "test:sec-fuzz": "bun test src/e2e/sec-fuzz.test.ts",

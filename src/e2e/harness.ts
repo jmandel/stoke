@@ -81,7 +81,7 @@ export interface EphemeralPg {
 }
 
 /**
- * Boot a disposable PostgreSQL 16 Docker container (`1280m` RAM) on `127.0.0.1:<port>`,
+ * Boot a disposable PostgreSQL 16 Docker container on `127.0.0.1:<port>`,
  * create `engine_reader` role, and guarantee `docker rm -fv` cleanup in `stop()` and on exit.
  */
 export async function startEphemeralPg(
@@ -93,7 +93,7 @@ export async function startEphemeralPg(
   const password = randomBytes(20).toString("hex");
   const containerName = `${label}-${preferredPort}-${randomBytes(4).toString("hex")}`;
   const memory = opts.memory ?? "1280m";
-  const sharedBuffers = opts.sharedBuffers ?? "256MB";
+  const sharedBuffers = opts.sharedBuffers ?? (memory === "512m" ? "128MB" : "256MB");
 
   // Try preferred port first; fall back to ephemeral Docker port if preferred port is occupied.
   let run = Bun.spawnSync(
