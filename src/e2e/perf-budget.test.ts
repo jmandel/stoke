@@ -4,6 +4,8 @@
 // across /meetings, /meetings/:id, /calendar, /people, and /s/:key (/spaces),
 // measuring cold gzipped/brotli JS/CSS transfer bytes, FCP, LCP, INP, duplicate assets, and reload 304 caching.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { brotliCompressSync, constants } from "node:zlib";
+import { browserFhirpathPlugin } from "../forms/browserFhirpathPlugin";
 import { directoryScope } from "../community/account";
 import { contact as dirContact, source as dirSource } from "../community/directoryRead";
 import { toAppointment } from "../calendar/model";
@@ -57,8 +59,12 @@ describe("Suite C: Playwright Real Browser Web Vitals & Mobile 4G Perf Budget", 
   const recordedMetrics: RouteMetrics[] = [];
 
   beforeAll(async () => {
-    pg = await startEphemeralPg(PG_PORT, "stoke-perf");
-    fresh = await createFreshDb(pg.dsn, "perf");
+    if (process.env.ENGINE_TEST_DB) {
+      fresh = await createFreshDb(process.env.ENGINE_TEST_DB, "perf");
+    } else {
+      pg = await startEphemeralPg(PG_PORT, "stoke-perf");
+      fresh = await createFreshDb(pg.dsn, "perf");
+    }
     const baseFixture = await decisionFixtures();
 
     const today = new Date().toISOString().slice(0, 10);
@@ -372,11 +378,11 @@ describe("Suite C: Playwright Real Browser Web Vitals & Mobile 4G Perf Budget", 
     expect(m.reloadImmutableHeadersOk).toBe(true);
     expect(m.reloadHtmlStatus).toBe(304);
     expect(m.coldJsBytes).toBeGreaterThan(0);
-    expect(m.coldJsBytes).toBeLessThan(650_000); // gzip/br mobile JS budget (<650 KB)
-    expect(m.coldCssBytes).toBeLessThan(120_000);
-    expect(m.fcpMs ?? 0).toBeLessThan(6_000);
-    expect(m.lcpMs ?? 0).toBeLessThan(8_000);
-    if (m.inpMs !== null) expect(m.inpMs).toBeLessThan(600);
+    expect(m.coldJsBytes).toBeLessThan(220_000); // gzip/br mobile JS budget (<220 KB, down from 650 KB)
+    expect(m.coldCssBytes).toBeLessThan(30_000); // route-split CSS with external woff2 (<30 KB, down from 120 KB)
+    expect(m.fcpMs ?? 0).toBeLessThan(1_200);
+    expect(m.lcpMs ?? 0).toBeLessThan(1_400);
+    if (m.inpMs !== null) expect(m.inpMs).toBeLessThan(250);
   }, 60_000);
 
   test("2. /meetings/:id — agenda load, My Agenda toggle & search INP, zero duplicate assets, 304 reload", async () => {
@@ -400,10 +406,11 @@ describe("Suite C: Playwright Real Browser Web Vitals & Mobile 4G Perf Budget", 
     expect(m.duplicateStaticUrls).toEqual([]);
     expect(m.reloadImmutableHeadersOk).toBe(true);
     expect(m.reloadHtmlStatus).toBe(304);
-    expect(m.coldJsBytes).toBeLessThan(650_000);
-    expect(m.fcpMs ?? 0).toBeLessThan(6_000);
-    expect(m.lcpMs ?? 0).toBeLessThan(8_000);
-    if (m.inpMs !== null) expect(m.inpMs).toBeLessThan(600);
+    expect(m.coldJsBytes).toBeLessThan(220_000);
+    expect(m.coldCssBytes).toBeLessThan(30_000);
+    expect(m.fcpMs ?? 0).toBeLessThan(1_200);
+    expect(m.lcpMs ?? 0).toBeLessThan(1_400);
+    if (m.inpMs !== null) expect(m.inpMs).toBeLessThan(250);
   }, 60_000);
 
   test("3. /calendar — cold mobile 4G load, search filter INP, zero duplicate assets, 304 reload", async () => {
@@ -424,10 +431,11 @@ describe("Suite C: Playwright Real Browser Web Vitals & Mobile 4G Perf Budget", 
     expect(m.duplicateStaticUrls).toEqual([]);
     expect(m.reloadImmutableHeadersOk).toBe(true);
     expect(m.reloadHtmlStatus).toBe(304);
-    expect(m.coldJsBytes).toBeLessThan(650_000);
-    expect(m.fcpMs ?? 0).toBeLessThan(6_000);
-    expect(m.lcpMs ?? 0).toBeLessThan(8_000);
-    if (m.inpMs !== null) expect(m.inpMs).toBeLessThan(600);
+    expect(m.coldJsBytes).toBeLessThan(220_000);
+    expect(m.coldCssBytes).toBeLessThan(30_000);
+    expect(m.fcpMs ?? 0).toBeLessThan(1_200);
+    expect(m.lcpMs ?? 0).toBeLessThan(1_400);
+    if (m.inpMs !== null) expect(m.inpMs).toBeLessThan(250);
   }, 60_000);
 
   test("4. /people — cold mobile 4G load, directory search INP, zero duplicate assets, 304 reload", async () => {
@@ -448,10 +456,11 @@ describe("Suite C: Playwright Real Browser Web Vitals & Mobile 4G Perf Budget", 
     expect(m.duplicateStaticUrls).toEqual([]);
     expect(m.reloadImmutableHeadersOk).toBe(true);
     expect(m.reloadHtmlStatus).toBe(304);
-    expect(m.coldJsBytes).toBeLessThan(650_000);
-    expect(m.fcpMs ?? 0).toBeLessThan(6_000);
-    expect(m.lcpMs ?? 0).toBeLessThan(8_000);
-    if (m.inpMs !== null) expect(m.inpMs).toBeLessThan(600);
+    expect(m.coldJsBytes).toBeLessThan(220_000);
+    expect(m.coldCssBytes).toBeLessThan(30_000);
+    expect(m.fcpMs ?? 0).toBeLessThan(1_200);
+    expect(m.lcpMs ?? 0).toBeLessThan(1_400);
+    if (m.inpMs !== null) expect(m.inpMs).toBeLessThan(250);
   }, 60_000);
 
   test("5. /s/FHIRI (space landing) — cold mobile 4G load, zero duplicate assets, 304 reload", async () => {
@@ -470,9 +479,50 @@ describe("Suite C: Playwright Real Browser Web Vitals & Mobile 4G Perf Budget", 
     expect(m.duplicateStaticUrls).toEqual([]);
     expect(m.reloadImmutableHeadersOk).toBe(true);
     expect(m.reloadHtmlStatus).toBe(304);
-    expect(m.coldJsBytes).toBeLessThan(650_000);
-    expect(m.fcpMs ?? 0).toBeLessThan(6_000);
-    expect(m.lcpMs ?? 0).toBeLessThan(8_000);
-    if (m.inpMs !== null) expect(m.inpMs).toBeLessThan(600);
+    expect(m.coldJsBytes).toBeLessThan(500_000); // includes SPA navigation to Wiki page
+    expect(m.coldCssBytes).toBeLessThan(30_000);
+    expect(m.fcpMs ?? 0).toBeLessThan(1_200);
+    expect(m.lcpMs ?? 0).toBeLessThan(1_400);
+    if (m.inpMs !== null) expect(m.inpMs).toBeLessThan(250);
   }, 60_000);
+
+  test("6. Production bundle budgets — slim Forms/FHIRPath chunk, trimmed shell JS, zero base64 fonts in CSS", async () => {
+    const entry = new URL("../../index.html", import.meta.url).pathname;
+    const out = await Bun.build({
+      metafile: true,
+      entrypoints: [entry],
+      minify: true,
+      splitting: true,
+      publicPath: "/",
+      target: "browser",
+      plugins: [browserFhirpathPlugin()],
+      define: { "process.env.NODE_ENV": '"production"' },
+    });
+    expect(out.success).toBe(true);
+    const mf = out.metafile!;
+
+    const fpEntry = Object.entries(mf.outputs).find(([, v]) => v.entryPoint === "src/forms/compiler.runtime.ts");
+    expect(fpEntry).toBeDefined();
+    const fpOut = out.outputs.find((o) => o.path === fpEntry![0])!;
+    const fpRaw = new Uint8Array(await fpOut.arrayBuffer());
+    const fpGz = Bun.gzipSync(fpRaw, { level: 9 });
+    const fpBr = brotliCompressSync(fpRaw, { params: { [constants.BROTLI_PARAM_QUALITY]: 8 } });
+    console.log(
+      `Forms/FHIRPath chunk (${fpEntry![0]}): ${fpRaw.length} B raw | ${fpGz.length} B gz | ${fpBr.length} B br`,
+    );
+    expect(fpRaw.length).toBeLessThan(520_000); // down from 1,219 KB raw
+    expect(fpGz.length).toBeLessThan(130_000); // down from 232 KB gz
+    expect(fpBr.length).toBeLessThan(120_000); // down from 210 KB br
+
+    const shellJs = Object.entries(mf.outputs).find(([k, v]) => k.endsWith(".js") && v.entryPoint === "index.html");
+    expect(shellJs).toBeDefined();
+    expect(shellJs![1].bytes).toBeLessThan(400_000); // down from 513 KB raw
+
+    for (const o of out.outputs) {
+      if (o.path.endsWith(".css")) {
+        const css = await o.text();
+        expect(css).not.toContain("data:font/woff2");
+      }
+    }
+  }, 20_000);
 });

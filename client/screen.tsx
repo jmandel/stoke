@@ -15,21 +15,31 @@ function Unavailable() {
 export function screen<P extends object>(load: () => Promise<React.ComponentType<P>>, pending: React.ReactNode = <PageLoading/>) {
   let loaded: React.ComponentType<P> | undefined;
   let loading: Promise<React.ComponentType<P>> | undefined;
-  return function Screen(props:P) {
+  const start = () => {
+    loading ??= load()
+      .then((component) => {
+        loaded = component;
+        return component;
+      })
+      .catch((error) => {
+        console.error("Could not load screen", error);
+        loaded = Unavailable;
+        return Unavailable;
+      });
+    return loading;
+  };
+  function Screen(props:P) {
     const [Component, set] = useState(() => loaded);
     useEffect(() => {
       if (Component) return;
       let active = true;
-      loading ??= load().catch(error => {
-        console.error("Could not load screen", error);
-        return Unavailable;
-      });
-      void loading.then(component => {
-        loaded = component;
+      void start().then(component => {
         if (active) set(() => component);
       });
       return () => { active = false; };
     }, [Component]);
     return Component ? <Component {...props}/> : pending;
-  };
+  }
+  Screen.preload = () => start();
+  return Screen;
 }

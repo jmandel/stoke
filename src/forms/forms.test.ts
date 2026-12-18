@@ -213,4 +213,56 @@ describe("SDC correctness & bounded LRU", () => {
     }
     expect(compiledCacheSize()).toBe(MAX_COMPILED_EXPRESSIONS);
   });
+
+  test("slim browser FHIRPath build cuts chunk >55% while preserving SDC, on-demand UCUM & full R4", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { browserFhirpathPlugin } = await import("./browserFhirpathPlugin");
+
+    const dir = mkdtempSync(join(tmpdir(), "stoke-fp-slim-"));
+    try {
+      const built = await Bun.build({
+        metafile: true,
+        entrypoints: [join(import.meta.dir, "compiler.browser.ts")],
+        outdir: dir,
+        minify: true,
+        splitting: true,
+        target: "browser",
+        plugins: [browserFhirpathPlugin()],
+      });
+      expect(built.success).toBe(true);
+      const runtimeEntry = Object.entries(built.metafile!.outputs).find(([, v]) =>
+        v.entryPoint?.endsWith("compiler.runtime.ts"),
+      );
+      expect(runtimeEntry).toBeDefined();
+      expect(runtimeEntry![1].bytes).toBeLessThan(520_000);
+
+      const mod = await import(join(dir, "compiler.browser.js"));
+      await mod.prepareCompiler();
+      expect(
+        mod.compileExpression("item.where(linkId='a').answer.valueString")({
+          resourceType: "QuestionnaireResponse",
+          item: [{ linkId: "a", answer: [{ valueString: "ok" }] }],
+        }),
+      ).toEqual(["ok"]);
+      expect(mod.compileExpression("%issue.status")({}, { issue: { resourceType: "Task", status: "requested" } })).toEqual([
+        "requested",
+      ]);
+
+      // On-demand UCUM & non-Stoke clinical R4 resource loading
+      await mod.prepareCompiler({
+        extension: [
+          { url: SDC.variable, valueExpression: { name: "u", language: "text/fhirpath", expression: "1 'kg' = 1000 'g'" } },
+          { url: SDC.variable, valueExpression: { name: "m", language: "text/fhirpath", expression: "MedicationRequest.status" } },
+        ],
+      });
+      expect(mod.compileExpression("1 'kg' = 1000 'g'")({})).toEqual([true]);
+      expect(
+        mod.compileExpression("MedicationRequest.status")({ resourceType: "MedicationRequest", status: "active" }),
+      ).toEqual(["active"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

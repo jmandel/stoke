@@ -121,24 +121,25 @@ export async function fetchMeetingEvent(
     }
   };
 
-  try {
-    const bundle = await read<any>(
-      `Basic?_id=${encodeURIComponent(resourceId)}&_include=Basic:subject&_count=1`,
-      signal,
-    );
-    extractBundle((bundle?.entry ?? []).map((e: any) => e?.resource).filter(Boolean));
-  } catch (e) {
-    if (!isNotFoundError(e)) throw e;
+  // Query by resource id and by Whova event identifier in parallel so non-`whova-ev-*`
+  // meeting IDs (e.g. `whova-m-perf1`) never pay a sequential fallback round-trip.
+  const code = encodeURIComponent(`${CS_KIND}|${MEETING_BASIC_CODE}`);
+  const ident = encodeURIComponent(`${SYS_WHOVA_EVENT}|${eventParam}`);
+  const [byIdRes, byIdentRes] = await Promise.all([
+    read<any>(`Basic?_id=${encodeURIComponent(resourceId)}&_include=Basic:subject&_count=1`, signal).catch((e) => {
+      if (isNotFoundError(e)) return null;
+      throw e;
+    }),
+    all<any>(`Basic?code=${code}&identifier=${ident}&_include=Basic:subject&_count=10`, signal).catch((e) => {
+      if (isNotFoundError(e)) return [] as any[];
+      throw e;
+    }),
+  ]);
+  if (byIdRes) {
+    extractBundle((byIdRes?.entry ?? []).map((e: any) => e?.resource).filter(Boolean));
   }
-
-  if (!meeting) {
-    const code = encodeURIComponent(`${CS_KIND}|${MEETING_BASIC_CODE}`);
-    const ident = encodeURIComponent(`${SYS_WHOVA_EVENT}|${eventParam}`);
-    const resources = await all<any>(
-      `Basic?code=${code}&identifier=${ident}&_include=Basic:subject&_count=10`,
-      signal,
-    );
-    extractBundle(resources);
+  if (!meeting && byIdentRes.length) {
+    extractBundle(byIdentRes);
   }
 
   if (!meeting) return null;

@@ -7,7 +7,7 @@
 import React, { useMemo, useState } from "react";
 import { ChevronRight, Lock } from "lucide-react";
 import { useStaticData } from "../useData";
-import { Markdown } from "../Markdown";
+import { LazyMarkdown } from "./LazyMarkdown";
 import { ReadFailure } from "../ReadFailure";
 import type { MeetingEvent, MeetingTopic } from "../../src/meetings/model";
 import { fetchCommunityTopics, fetchMeetingPolls, fetchTopicMessages } from "./api";
@@ -102,7 +102,7 @@ export function CommunityView({ meeting }: { meeting: MeetingEvent }) {
                   </button>
                   {open && (
                     <div className="mtg-topic-body">
-                      {topic.description && <Markdown text={normalizeProse(topic.description)} className="mtg-prose muted" />}
+                      {topic.description && <LazyMarkdown text={normalizeProse(topic.description)} className="mtg-prose muted" />}
                       <TopicMessages topic={topic} meeting={meeting} />
                     </div>
                   )}

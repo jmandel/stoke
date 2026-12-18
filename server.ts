@@ -20,7 +20,7 @@ import { workflowServer } from "./src/workflow/server";
 import { depsOf, readCache, type CacheWrite } from "./src/readCache";
 import { binaryProxy, uploadLimits, uploadLimitsFromEnv } from "./src/binary/server";
 import { startSweeper } from "./src/binary/sweep";
-import { appBundle, accountResponses } from "./src/appBundle";
+import { appBundle, accountResponses, fontAssets } from "./src/appBundle";
 import { routeKey, serverTiming, track, type ReqClass } from "./src/opsMetrics";
 import { accountHandles, pageStamper } from "./src/blocks/stamp";
 import { warmWorkspace } from "./src/warmWorkspace";
@@ -35,6 +35,7 @@ import { createWikiOps } from "./src/server/wikiOps";
 import { createFhirRouter, handleRefreshNotification, SCOPED_SEARCH_POST, SEARCH_POST } from "./src/server/fhirRoute";
 import { createAdminRoutes } from "./src/server/adminRoutes";
 import { createOpsHandler } from "./src/server/ops";
+import { createPublicSsr } from "./src/server/ssr";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -125,8 +126,10 @@ const COMMUNITY_INVALIDATE_TYPES = new Set([
   "List",
 ]);
 let invalidateCommunity = () => {};
+let invalidateSsr = () => {};
 
 function updateViews(changes: CacheWrite[]) {
+  invalidateSsr();
   const written: any[] = [];
   const deleted: string[] = [];
   let communityDirty = false;
@@ -291,10 +294,10 @@ liveRef = liveEvents({
 if (native) {
   await native.onRefresh((tag) => {
     handleRefreshNotification(tag, {
-      clearCache: () => cache.clear(),
+      clearCache: () => { cache.clear(); invalidateSsr(); },
       invalidateDirectory: router.invalidateDirectory,
       invalidatePractitioner: () => auth.invalidatePractitioner(),
-      invalidateCommunity: () => invalidateCommunity(),
+      invalidateCommunity: () => { invalidateCommunity(); invalidateSsr(); },
     });
   });
 }
@@ -436,7 +439,12 @@ const countedStatic = (fn: (req: Request) => Response | Promise<Response>, key: 
 
 const shellRoutes = shell
   ? Object.fromEntries(Object.entries(shell.routes).map(([p, fn]) => [p, countedStatic(fn, `GET ${p.replace(/-[a-z0-9]+\./, "-*.")}`)]))
-  : {};
+  : Object.fromEntries(
+      fontAssets().map(({ path, filePath }) => [
+        path,
+        () => new Response(Bun.file(filePath), { headers: { "content-type": "font/woff2", "cache-control": "public, max-age=31536000, immutable" } }),
+      ]),
+    );
 
 const calendar = calendarService({
   scanAgenda: sharedReads
@@ -462,7 +470,7 @@ const calendar = calendarService({
   principal: auth.principal,
   base: requestBase,
   provenance: (target, activity, p) => pipelineRef.provenance(target, activity, p as Principal),
-  wrote: (types) => cache.wrote(types),
+  wrote: (types) => { cache.wrote(types); invalidateSsr(); },
 });
 
 const memberDirectory =
@@ -470,6 +478,27 @@ const memberDirectory =
     ? communityReader(native.sharedReads.db, auth.principal, new URL(tailnet || PUBLIC_URL).origin, Boolean(tailHost))
     : Object.assign(async (_req: Request) => new Response(null, { status: 404 }), { invalidate: () => {} });
 invalidateCommunity = memberDirectory.invalidate;
+
+const publicSsr = shell
+  ? createPublicSsr({
+      htmlFor: shell.htmlFor,
+      logoPath: shell.logoPath,
+      publicOrigin: PUBLIC_URL,
+      publicFhirJson: async (path) => {
+        const res = await router.proxy(
+          new Request(`${PUBLIC_URL}/fhir/${path}`, { headers: { accept: "application/fhir+json" } }),
+        );
+        if (!res.ok) return undefined;
+        return res.json().catch(() => undefined);
+      },
+      calendarHandle: calendar.handle,
+      communityReader: memberDirectory,
+    })
+  : undefined;
+if (publicSsr) invalidateSsr = publicSsr.invalidate;
+const serveHtml = shell
+  ? (req: Request) => (publicSsr ? publicSsr.handle(req, shell.index) : shell.index(req))
+  : undefined;
 
 const views = analyticsRoot && process.env.STOKE_COUNT_VIEWS === "1" ? viewEndpoint(analyticsRoot, store.base) : undefined;
 
@@ -529,7 +558,7 @@ const server = Bun.serve({
         headers: { "content-type": "text/plain; charset=utf-8" },
       }),
     "/ops/stats": opsStats,
-    "/*": shell ? countedStatic(shell.index, "GET / (index.html)") : index,
+    "/*": serveHtml ? countedStatic(serveHtml, "GET / (index.html)") : index,
   },
 });
 

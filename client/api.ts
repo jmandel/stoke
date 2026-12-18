@@ -39,12 +39,24 @@ async function send(method:string,path:string,body?:unknown,headers:Record<strin
   if(url.origin!==location.origin) throw new Error("Only local workspace requests are supported");
   const user=actingAsId();
   const form=body instanceof URLSearchParams;
-  const r=await workspaceFetch(url,{method,signal,redirect:"error",headers:{
-    accept:path.startsWith("/auth/")?"application/json":"application/fhir+json",
-    ...(user?{"x-stoke-acting-as":user}:{}),
-    ...(body!=null?{"content-type":form?"application/x-www-form-urlencoded":path.startsWith("/auth/")?"application/json":"application/fhir+json"}:{}),
-    ...headers,
-  },body:body==null?undefined:form?body.toString():JSON.stringify(body)}, fetch, onRetry);
+  let r: Response | undefined;
+  const prefetches = method === "GET" && body == null && Object.keys(headers).length === 0
+    ? ((globalThis as any).__stokePrefetch as Map<string, Promise<Response | null>> | undefined)
+    : undefined;
+  const prefetchKey = prefetches ? `${user}\0${url.pathname}${url.search}` : "";
+  if (prefetches && prefetches.has(prefetchKey)) {
+    const p = prefetches.get(prefetchKey)!;
+    prefetches.delete(prefetchKey);
+    r = (await p) ?? undefined;
+  }
+  if (!r) {
+    r=await workspaceFetch(url,{method,signal,redirect:"error",headers:{
+      accept:path.startsWith("/auth/")?"application/json":"application/fhir+json",
+      ...(user?{"x-stoke-acting-as":user}:{}),
+      ...(body!=null?{"content-type":form?"application/x-www-form-urlencoded":path.startsWith("/auth/")?"application/json":"application/fhir+json"}:{}),
+      ...headers,
+    },body:body==null?undefined:form?body.toString():JSON.stringify(body)}, fetch, onRetry);
+  }
   if (r.headers.has("x-stoke-engine")) trackerIntake = r.headers.get("x-stoke-tracker-intake") === "1";
   if (r.headers.get("x-stoke-scoped")==="1") scopedWorkspace=true;
   if (r.ok && url.pathname === "/fhir/Practitioner/$directory") {
