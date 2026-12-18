@@ -26,7 +26,7 @@
 .folio-form-notice svg {margin-top:2px}
 .folio-form .iq-form label {margin-bottom:0}
 .folio-form .iq-form .iq-check {display:flex;align-items:center;gap:7px}
-.folio-form .iq-form>.iq-actions {bottom:-24px;padding-bottom:15px}
+.folio-form .iq-form>.iq-actions {bottom:calc(-1*var(--pop));padding-bottom:15px}
 .folio-form-saved textarea {margin-top:14px;width:100%}
 .folio-form [role=alert] {margin:14px 0}
 @media(max-width:540px){
@@ -34,7 +34,6 @@
   .folio-form-list button>small {grid-column:2}
   .folio-form-list button>svg:last-child {grid-column:3;grid-row:1/3}
   .folio-form .folio-filter input {font-size:16px}
-  .folio-form .iq-form>.iq-actions {bottom:-16px}
 }
 .folio-form-modes {
   display: flex;

@@ -1056,55 +1056,57 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
-          {savedOrder
-            .filter((v) => (v.q + " " + v.title).toLowerCase().includes(filter.toLowerCase()))
-            .map((v) => {
-              const key = "filter:" + v.id,
-                path = namedPath(v.id);
-              return (
-                <section className="iq-saved" key={v.id}>
-                  <div className="iq-line">
-                    <Link to={path} onClick={close}>
-                      {v.title}
-                    </Link>
-                    <small>{d.users.get(v.owner)?.name || v.owner}</small>
-                    <span className="iq-spacer" />
-                    <button
-                      className="icon-button"
-                      onClick={() => {
-                        if (!me) close();
-                        pin(key);
-                      }}
-                      title={pins.includes(key) ? "Unpin" : "Pin"}
-                    >
-                      {pins.includes(key) ? <PinOff /> : <Pin />}
-                    </button>
-                    <button className="icon-button" title="Copy link" onClick={() => copy(path)}>
-                      <Copy />
-                    </button>
-                    {v.owner === me && (
+          <div className="iq-list">
+            {savedOrder
+              .filter((v) => (v.q + " " + v.title).toLowerCase().includes(filter.toLowerCase()))
+              .map((v) => {
+                const key = "filter:" + v.id,
+                  path = namedPath(v.id);
+                return (
+                  <section className="iq-saved" key={v.id}>
+                    <div className="iq-line">
+                      <Link to={path} onClick={close}>
+                        {v.title}
+                      </Link>
+                      <small>{d.users.get(v.owner)?.name || v.owner}</small>
+                      <span className="iq-spacer" />
                       <button
                         className="icon-button"
-                        title="Retire shared view"
-                        onClick={async () => {
-                          if (confirm("Retire “" + v.title + "” for everyone? Links and pages following it will show a retirement notice."))
-                            try {
-                              await write("PUT", "Basic/" + v.id, retireView(v), { "If-Match": 'W/"' + v.version + '"' });
-                              if (currentView?.id === v.id) go("/issues");
-                              d.refresh();
-                            } catch (e: any) {
-                              notify(e.message, "error");
-                            }
+                        onClick={() => {
+                          if (!me) close();
+                          pin(key);
                         }}
+                        title={pins.includes(key) ? "Unpin" : "Pin"}
                       >
-                        <Archive />
+                        {pins.includes(key) ? <PinOff /> : <Pin />}
                       </button>
-                    )}
-                  </div>
-                  <code>{v.q}</code>
-                </section>
-              );
-            })}
+                      <button className="icon-button" title="Copy link" onClick={() => copy(path)}>
+                        <Copy />
+                      </button>
+                      {v.owner === me && (
+                        <button
+                          className="icon-button"
+                          title="Retire shared view"
+                          onClick={async () => {
+                            if (confirm("Retire “" + v.title + "” for everyone? Links and pages following it will show a retirement notice."))
+                              try {
+                                await write("PUT", "Basic/" + v.id, retireView(v), { "If-Match": 'W/"' + v.version + '"' });
+                                if (currentView?.id === v.id) go("/issues");
+                                d.refresh();
+                              } catch (e: any) {
+                                notify(e.message, "error");
+                              }
+                          }}
+                        >
+                          <Archive />
+                        </button>
+                      )}
+                    </div>
+                    <code>{v.q}</code>
+                  </section>
+                );
+              })}
+          </div>
         </Sheet>
       )}
     </div>

@@ -221,7 +221,7 @@
   .folio-pop:has(.wgm-days),
   .folio-pop:has([name="schedule"]) {
     margin-top: 1dvh;
-    padding: 12px;
+    --pop: 12px;
     width: 98vw;
     max-height: 96dvh;
   }

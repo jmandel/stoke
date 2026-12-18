@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import index from "./index.html";
 import { communityReader } from "./src/engine/service/directory";
 import { reference } from "./src/conformance/reference";
-import { browserEngine } from "./src/analytics/browser";
+import { browserEngine, ensureAnalyticsAssets } from "./src/analytics/browser";
 import { requestDrain, onTermination } from "./src/serverDrain";
 import { viewEndpoint } from "./src/analytics/counts";
 import { analytics, analyticsRoot } from "./src/analytics/server";
@@ -331,7 +331,10 @@ const accounts = accountResponses({
 });
 
 const DEV = !tailnet && process.env.NODE_ENV !== "production";
-const shell = DEV ? undefined : await appBundle(`${import.meta.dir}/index.html`);
+const [shell] = await Promise.all([
+  DEV ? undefined : appBundle(`${import.meta.dir}/index.html`),
+  ensureAnalyticsAssets(),
+]);
 const requests = requestDrain();
 
 // Security #11: gate X-Forwarded-For trust behind STOKE_TRUST_PROXY=1.

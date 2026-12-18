@@ -53,24 +53,32 @@ code,pre,kbd,.mono{font-family:var(--mono);letter-spacing:-.018em}
 .avatar{display:inline-grid;place-items:center;background:#e0e6ff;color:#383f8d;border-radius:50%;width:29px;height:29px;font-size:11px;font-weight:650}
 .modal-backdrop,.palette::backdrop,.handoff::backdrop{background:#0e172857}
 .modal-backdrop{position:fixed;inset:0;z-index:150;display:grid;place-items:center;padding:12px}
-.dialog,.palette{background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:13px;box-shadow:var(--elevation);width:min(560px,95vw);max-height:90dvh;overflow:auto;padding:24px}
-.palette{margin:10vh auto 0;padding:0;max-height:80dvh}
-.palette-content{padding:15px;display:grid;gap:12px}
+.dialog,.palette{background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:13px;box-shadow:var(--elevation);width:min(560px,95vw);max-height:min(90dvh,calc(100dvh - 24px));overflow:hidden;padding:0}
+.dialog{--pad:24px}
+.dialog:is([open],:not(dialog)){display:flex;flex-direction:column}
+.dialog>*{flex:none}
+.dialog>:is(header,footer){display:flex;align-items:center;gap:9px;padding:13px var(--pad)}
+.dialog>header{border-bottom:1px solid var(--line)}
+.dialog>footer{flex-wrap:wrap;border-top:1px solid var(--line)}
+.dialog>.dialog-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-gutter:stable;padding:16px var(--pad)}
+.palette{margin:10dvh auto 0;max-height:80dvh}
+.palette[open]{display:flex;flex-direction:column}
+.palette-content{padding:15px;display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0}
+.palette-content>*{flex:none}
 .palette header{display:flex;align-items:center;padding-left:6px}
-.palette-list{max-height:52dvh;overflow:auto}
+.palette-content>.palette-list{flex:0 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .palette-choices{display:grid;gap:2px}
 .palette-option{padding:10px;justify-content:start;text-align:left;font-size:13px;gap:12px;border-radius:6px}
+.palette-option:focus-visible{outline-offset:-2px}
 .palette-option svg{width:17px;height:17px;color:var(--muted)}
 .palette-option small{margin-left:auto;font:11px var(--mono);white-space:nowrap}
 .palette-option[data-active=true],.palette-option:hover{background:var(--soft);color:var(--accent)}
-.handoff[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:16px;height:min(730px,90dvh);overflow:hidden}
-.handoff.guidance[open]{height:auto;max-height:90dvh}
-.handoff-body{overflow-anchor:none;display:flex;flex-direction:column;gap:14px;overflow:auto;scrollbar-gutter:stable;padding:4px}
+.handoff{height:min(730px,90dvh)}
+.handoff.guidance{height:auto}
+.handoff-body{display:flex;flex-direction:column;gap:14px}
 .handoff-body label{min-width:0}
-.handoff>.flex:last-child{border-top:1px solid var(--line);padding-top:14px;flex-wrap:wrap}
-@media(max-width:580px){.handoff[open]{padding:12px}.handoff>.flex:last-child a[target]{display:none}}
-.palette:has(.find-field) .palette-list{height:min(52dvh,420px);align-content:start;scrollbar-gutter:stable}
-.palette:has(.find-field) .palette-content{grid-template-columns:minmax(0,1fr)}
+@media(max-width:580px){.dialog{--pad:14px}.handoff>footer a[target]{display:none}}
+.palette:has(.find-field) .palette-list{height:min(52dvh,420px);scrollbar-gutter:stable}
 .palette-list .palette-option{min-width:0}
 .palette-list .palette-option>span:not(.avatar){white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .handoff label{display:grid;gap:5px;font-size:13px;font-weight:550}

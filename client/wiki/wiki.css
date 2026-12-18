@@ -168,13 +168,18 @@
 .folio-choices button {flex:1;flex-direction:column;align-items:flex-start;padding:16px;border:1px solid var(--line);gap:20px;font-size:13px;min-width:110px}
 .folio-choices button svg.lucide {width:21px;height:21px}
 .folio-choices button:hover {border-color:var(--accent)}
-.folio-pop {width:min(615px,94vw);margin:5dvh auto 0;scrollbar-gutter:stable;max-height:90dvh;padding:24px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:12px;box-shadow:0 24px 70px #09142729;animation:folio-enter .15s ease-out}
+.folio-pop {--pop:24px;width:min(615px,94vw);margin:5dvh auto 0;scrollbar-gutter:stable;max-height:min(90dvh,calc(100dvh - 24px));padding:var(--pop);scroll-padding-block:64px 76px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:12px;box-shadow:0 24px 70px #09142729;animation:folio-enter .15s ease-out}
 .folio-pop::backdrop {background:#101c364c}
 .folio-pop label, .folio-new label {display:block;font:540 13px/1.5 var(--sans);min-width:0}
 .folio-pop label {margin-bottom:14px}
 .folio-pop label .input, .folio-new label .input {display:block;margin-top:6px;width:100%;font-weight:400}
 .folio-pop textarea, .folio-new textarea {resize:vertical}
 .folio-pop footer, .folio-new footer {justify-content:flex-end;margin-top:20px;gap:12px}
+.folio-pop>header {position:sticky;top:calc(-1*var(--pop));z-index:2;flex:none;background:var(--paper);margin:calc(-1*var(--pop)) calc(-1*var(--pop)) 16px;padding:13px var(--pop);border-bottom:1px solid var(--line)}
+.folio-pop>footer,.folio-pop>form>footer:not(.iq-actions) {position:sticky;bottom:calc(-1*var(--pop));z-index:2;flex:none;background:var(--paper);margin:20px calc(-1*var(--pop)) calc(-1*var(--pop));padding:12px var(--pop);border-top:1px solid var(--line)}
+.folio-pop[open]:has(>.redline) {display:flex;flex-direction:column}
+.folio-pop:has(>.redline)>* {flex:none}
+.folio-pop:has(>.redline)>.redline {flex:0 1 auto;min-height:96px;max-height:none}
 .folio-pop .folio-filter {display:flex;align-items:center;gap:9px;background:var(--wash);padding:10px}
 .folio-filter input {flex:1;background:none;border:none;outline:none;color:inherit}
 .folio-palette {display:grid;grid-template-columns:repeat(auto-fit,minmax(153px,1fr));gap:5px}
@@ -339,7 +344,7 @@
 .roll-mark{display:inline-flex;align-items:center;gap:4px;font-size:13px;color:var(--muted)}
 .roll-mark[data-mark=present]{color:var(--accent);font-weight:600}
 @container (min-width:550px){.roll-note{flex:1;min-width:0}.roll-mark{min-width:90px}}
-.folio-pop:has(.roll-edit){height:min(760px,90dvh);display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;padding:18px}
+.folio-pop[open]:has(.roll-edit){height:min(760px,90dvh);display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;--pop:18px}
 .folio-pop:has(.roll-edit) form,.roll-edit{display:flex;flex-direction:column;flex:1;min-height:0}
 .roll-edit .roll-total{border-radius:6px}
 .roll-scroll{overflow:auto;min-height:0;overscroll-behavior:contain;padding:0 4px 9px}
@@ -356,7 +361,7 @@
 .roll-add button{height:36px}
 .roll-details{background:var(--wash);padding:12px;border-radius:6px;margin-bottom:12px}
 @media (max-width:500px){
- .folio-pop:has(.roll-edit){padding:12px;width:98vw;margin-top:1dvh;height:96dvh;max-height:96dvh}
+ .folio-pop[open]:has(.roll-edit){--pop:12px;width:98vw;margin-top:1dvh;height:96dvh;max-height:96dvh}
  .roll-line,.roll-add{gap:6px}
  .roll-line select,.roll-add select{width:98px;padding:7px 3px}
  .roll-add input{padding:7px}
@@ -412,7 +417,7 @@
 .creation-parent {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:14px;overflow-wrap:anywhere}
 .creation-picker {max-height:160px;overflow-y:auto;margin-bottom:14px}
 @media(max-width:580px){
- .folio-pop{padding:16px;max-width:96vw}
+ .folio-pop{--pop:16px;max-width:96vw}
  .folio-pop:has(.organize){scrollbar-gutter:auto}
  .organize .folio-choices button{min-width:0;padding:10px 6px;gap:6px;align-items:center;font-size:12px}
  .organize-body p{margin:0}
@@ -514,8 +519,9 @@
 }
 .folio-pop .folio-example {font:14px/1.5 var(--mono);height:clamp(105px,35dvh,320px);tab-size:2}
 @media (max-height:560px) {
-  .folio-pop:has(.folio-example) {margin-top:2dvh;max-height:96dvh;padding:12px}
-  .folio-pop:has(.folio-example) :is(header,label) {margin-bottom:6px}
+  .folio-pop:has(.folio-example) {margin-top:2dvh;max-height:96dvh;--pop:12px}
+  .folio-pop:has(.folio-example) header {margin-bottom:6px;padding-block:8px}
+  .folio-pop:has(.folio-example) label {margin-bottom:6px}
   .folio-pop:has(.folio-example) footer {margin-top:6px}
   .folio-pop .folio-example {height:clamp(90px,29dvh,200px)}
 }

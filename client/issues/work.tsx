@@ -1760,7 +1760,7 @@ function BulkEditor({ items, close, finish }: BulkProps) {
     mode === "assignee" ? person?.name || "Unassigned" : mode === "priority" ? PRIORITIES.find((p) => p.id === value)?.name : value;
   if (move && review) return <BatchTransition items={items} move={move} tracker={t} close={() => inspect(false)} finish={finish} />;
   return (
-    <Sheet className="iq-form-sheet" title={"Review " + items.length + " issues"} close={() => !busy && close()} width={580}>
+    <Sheet className="iq-filter-sheet" title={"Review " + items.length + " issues"} close={() => !busy && close()} width={580}>
       <div className="iq-editor">
         {review ? (
           <p>
