@@ -617,8 +617,9 @@ export class Engine {
         // Only reverse and iterative traversals need a snapshot-wide graph.
         const graph = query.includes.some(r => r.reverse || r.iterate);
         offset = query.offset;
+        const basePrefix = localBasePrefix(this.base) ?? "";
         const breakdown = work?.facetSource
-          ? await facets(tx, work.facetSource, work.fields)
+          ? await facets(tx, work.facetSource, work.fields, basePrefix)
           : undefined;
         if (query.countKeys) {
           const { total, extensions } = breakdown ?? {
@@ -714,7 +715,6 @@ export class Engine {
         if (effectiveParams.has("_stoke-excerpt"))
           snapshot.excerpt = effectiveParams.get("_text") ?? effectiveParams.get("issue-discovery") ?? undefined;
         if (breakdown) snapshot.facets = breakdown.extensions;
-        const basePrefix = localBasePrefix(this.base) ?? "";
         if (wire && ignoredParams.length)
           snapshot.warnings = ["Ignored unsupported search parameter(s): " + ignoredParams.join(", ")];
         if (wire && query.count && query.chainHops.length && await hasHistoricalChainFallback(tx, query.chainHops, basePrefix)) {

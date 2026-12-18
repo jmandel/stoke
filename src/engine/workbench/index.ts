@@ -180,7 +180,8 @@ export type Facet = ReturnType<typeof extension>;
 export async function facets(
   tx: TransactionSQL,
   source: { keys: string; values: string[]; listing?: string; counts?: string },
-  fields: string[]
+  fields: string[],
+  basePrefix = ""
 ): Promise<{ total: number; extensions: Facet[] }> {
   const { keys, values, listing } = source;
   // Listing columns preserve distinct status codings, including an empty
@@ -199,6 +200,7 @@ export async function facets(
     `totals as (select ${grouped ? "coalesce(sum(n),0)" : "count(*)"} as n from hits)`,
   ];
   const results = ["select null::text as code,null::text as system,null::text as value,n::text as size from totals"];
+  const extraParams: string[] = [];
   for (const code of compact) {
     const status = code === "status";
     const source = grouped ? "hits" :
@@ -212,20 +214,35 @@ export async function facets(
       group by 2,3`);
   }
   if (general.length) {
-    const params = general.map((_, i) => "$" + (values.length + i + 1) + "::text");
+    const params = general.map((code) => "$" + (values.length + extraParams.push(code)) + "::text");
+    const hasRef = general.some((code) => dimensions.get(code) === "reference");
+    const baseSlot = hasRef && basePrefix ? "$" + (values.length + extraParams.push(basePrefix)) + "::text" : undefined;
+    const baseLen = basePrefix.length + 1;
+    // Strip exact local server base URL and versioned /_history/<v> suffix on reference
+    // values so relative, absolute local, and pinned references resolve to their logical
+    // target key and match reference search & _include semantics.
+    const refLocal = baseSlot
+      ? `case when starts_with(value,${baseSlot}) then substring(value from ${baseLen}) else value end`
+      : "value";
+    const refLogical = `split_part(${refLocal},'/_history/',1) collate "C"`;
     parts.push(`fields(code,ref) as (values ${params.map((param,i) =>
       `(${param},${dimensions.get(general[i]) === "reference"})`).join(",")})`);
     // Expose code and Task key bounds to the planner. Joining hits inside
     // each arm permits point probes for a narrow filter or one index scan
     // per field for broad counts. Both arms read the same RLS-filtered view.
     parts.push(`selected as materialized (${taskTerms(params, true)})`);
+    parts.push(`normalized as (
+      select key,code,system,ref,
+        case when ref then ${refLogical} else value end as value
+      from selected join fields using(code)
+    )`);
     // Check each distinct target once under the same grant. A hidden or
     // deleted target contributes only to the missing bucket.
     parts.push(`targets as materialized (
-      select value from (select distinct value from selected join fields using(code) where ref) refs
+      select value from (select distinct value from normalized where ref) refs
       where exists(select from resource target where target.key=refs.value and not target.deleted)
     )`, `matched as (
-      select key,code,system,value from selected join fields using(code)
+      select key,code,system,value from normalized
       where not ref or value in (select value from targets)
     )`);
     // One grouping yields both per-value and per-field distinct counts.
@@ -243,7 +260,7 @@ export async function facets(
     order by code nulls first,system,value limit 10002`;
   const [summary, ...rows] = await tx.unsafe<
     Array<Omit<Bucket, "n"> & { size: string }>
-  >(sql, [...values, ...general]);
+  >(sql, [...values, ...extraParams]);
   const total = Number(summary.size);
   if (total > 2147483647)
     throw new SearchError("Total exceeds FHIR integer range", 422);
