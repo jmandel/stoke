@@ -1,4 +1,4 @@
-import type { TransactionSQL } from "bun";
+import type { SQL, TransactionSQL } from "bun";
 import { collectionReferenceUrl, responseCollection } from "../../forms/collection";
 import { isPageSubmission } from "../../forms/model";
 import {
@@ -13,7 +13,14 @@ import {
 import { formPlacements } from "../search/text";
 import { parseRevision } from "../wire";
 import { reprojectKinds } from "./project";
-import { upgradePerf } from "./perf";
+import { upgradePerf, upgradePerfOnline, type OnlinePerfUpgradeOptions } from "./perf";
+import {
+  createIndexConcurrently,
+  DEFAULT_LOCK_TIMEOUT_MS,
+  dropIndexConcurrently,
+  withLockTimeoutRetry,
+  type LockRetryOptions,
+} from "./online";
 
 // Generation 20 adds Meetings poll/affiliation SearchParameters
 // (Questionnaire.meeting, Questionnaire.poll-subject, OrganizationAffiliation.meeting),
@@ -130,7 +137,12 @@ async function applyGeneration20SchemaUpgrades(tx: TransactionSQL) {
 
   // 4. Slot-leading exact_term (partial, deduplicated) + partial answer_term & practitioner_profile_redirect.
   const [exactDef] = await tx`select pg_get_indexdef(to_regclass('public.exact_term')) as def`;
-  if (exactDef?.def && !exactDef.def.includes("(slot,")) {
+  if (
+    exactDef?.def &&
+    (!exactDef.def.includes("(slot,") ||
+      !exactDef.def.includes("WHERE (folded_digest IS NOT NULL)") ||
+      !exactDef.def.includes("split_part(key"))
+  ) {
     await tx`drop index if exists public.exact_term`;
     await tx`create index exact_term on public.indexed_term (slot,code,folded_digest,(split_part(key,'/',1))) where folded_digest is not null`;
   }
@@ -152,9 +164,12 @@ async function applyGeneration20SchemaUpgrades(tx: TransactionSQL) {
   `).simple();
 }
 
-export async function upgradeMeetings(tx: TransactionSQL, install = false) {
+export async function upgradeMeetings(tx: TransactionSQL, install = false, skipPerf = false) {
   await tx`set local row_security=off`;
-  if (install) await tx`lock table write_gate in share mode`;
+  if (install) {
+    await tx.unsafe(`set local lock_timeout = '${DEFAULT_LOCK_TIMEOUT_MS}ms'`);
+    await tx`lock table write_gate in share mode`;
+  }
   const [state] = await tx`select active,building,definition from index_state join index_build on slot=active
     ${install ? tx`for update` : tx``}`;
   if (state?.building) throw Error("An index build is already running");
@@ -355,7 +370,104 @@ export async function upgradeMeetings(tx: TransactionSQL, install = false) {
   }
 
   await tx`update index_build set definition=${generation} where slot=${state.active}`;
-  await upgradePerf(tx, true);
+  if (!skipPerf) await upgradePerf(tx, true);
   await tx`update index_state set stamp=gen_random_uuid()`;
   return { ...plan, changed: true, prunedAppointmentListings };
+}
+
+/**
+ * Prepare Gen-20 indexes outside any transaction using `CREATE INDEX CONCURRENTLY`
+ * and `DROP INDEX CONCURRENTLY` (including zero-downtime build-swap-drop for
+ * slimmed slot-leading partial `exact_term` and unified `indexed_term_pkey`),
+ * so online clusters never take long-held `SHARE` or `ACCESS EXCLUSIVE` locks
+ * during index rebuilds and never resurrect redundant `owner_terms`.
+ */
+export async function upgradeMeetingsIndexesOnline(db: SQL, opts: LockRetryOptions = {}) {
+  const [hasDelta] = await db`select to_regclass('public.task_count_delta') is not null as present`;
+  if (hasDelta?.present) {
+    await createIndexConcurrently(
+      db,
+      {
+        name: "task_count_delta_slot_scope",
+        createSql: `create index concurrently if not exists task_count_delta_slot_scope
+          on public.task_count_delta (slot, scope)`,
+      },
+      opts,
+    );
+  }
+  const [hasIndexedTerm] = await db`select to_regclass('public.indexed_term') is not null as present`;
+  if (hasIndexedTerm?.present) {
+    // Ensure unified PK (slot, key, code, ordinal) is in place before dropping redundant owner_terms.
+    const [pkDef] = await db`select pg_get_indexdef(to_regclass('public.indexed_term_pkey')) as def`;
+    if (pkDef?.def && !pkDef.def.includes("(slot, key, code, ordinal)")) {
+      await createIndexConcurrently(
+        db,
+        {
+          name: "indexed_term_pkey_slim",
+          createSql: `create unique index concurrently if not exists indexed_term_pkey_slim
+            on public.indexed_term (slot, key, code, ordinal)`,
+        },
+        opts,
+      );
+      await withLockTimeoutRetry(
+        db,
+        async (tx) => {
+          await tx`set local row_security=off`;
+          await tx`alter table public.indexed_term drop constraint if exists indexed_term_pkey`;
+          await tx`alter table public.indexed_term add constraint indexed_term_pkey primary key using index indexed_term_pkey_slim`;
+        },
+        opts,
+      );
+    }
+    await dropIndexConcurrently(db, "owner_terms", opts);
+    await createIndexConcurrently(
+      db,
+      {
+        name: "exact_term",
+        createSql: `create index concurrently if not exists exact_term
+          on public.indexed_term (slot, code, folded_digest, (split_part(key, '/', 1)))
+          where folded_digest is not null`,
+        matches: (def) =>
+          def.includes("(slot,") &&
+          def.includes("WHERE (folded_digest IS NOT NULL)") &&
+          def.includes("split_part(key"),
+      },
+      opts,
+    );
+    await createIndexConcurrently(
+      db,
+      {
+        name: "answer_term",
+        createSql: `create index concurrently if not exists answer_term
+          on public.indexed_term (slot, code, folded_digest, scope) where scope like 'answer-%'`,
+      },
+      opts,
+    );
+  }
+  await createIndexConcurrently(
+    db,
+    {
+      name: "practitioner_profile_redirect",
+      createSql: `create index concurrently if not exists practitioner_profile_redirect
+        on public.revision (key, version)
+        where key >= 'Practitioner/' and key < 'Practitioner0' and scope = 'public'
+          and position('https://stoke.exe.xyz/fhir/StructureDefinition/profile-destination' in body) > 0`,
+    },
+    opts,
+  );
+  await dropIndexConcurrently(db, "appointment_sealed", opts);
+}
+
+/**
+ * Online-hardened Gen 15..19 -> 20 transition: builds/replaces heavy indexes
+ * concurrently outside any transaction, applies schema & reprojection changes
+ * with `lock_timeout` retry protection, then completes with `upgradePerfOnline`.
+ */
+export async function upgradeMeetingsOnline(db: SQL, opts: OnlinePerfUpgradeOptions = {}) {
+  const dry = await db.begin("isolation level repeatable read read only", (tx) => upgradeMeetings(tx, false));
+  if (dry.source === generation) return dry;
+  await upgradeMeetingsIndexesOnline(db, opts);
+  const applied = await withLockTimeoutRetry(db, (tx) => upgradeMeetings(tx, true, true), opts);
+  await upgradePerfOnline(db, opts);
+  return applied;
 }

@@ -2,7 +2,7 @@
 // SQL-native resource_owner_task RLS, current_reference B-tree, and WG appointment_rows isolation.
 import assert from "node:assert/strict";
 import { SQL } from "bun";
-import { upgradeMeetings } from "../src/engine/generations/meetings";
+import { upgradeMeetings, upgradeMeetingsOnline } from "../src/engine/generations/meetings";
 
 const [mode, ...extra] = process.argv.slice(2);
 const dsn = process.env.STOKE_ENGINE_DSN || process.env.STOKE_ENGINE_REHEARSAL;
@@ -19,11 +19,11 @@ assert(
     (mode === "--check" || mode === "--install"),
   "Expected isolated preview and --check or --install",
 );
-const db = new SQL(url.href, { max: 1 });
+const db = new SQL(url.href, { max: 2, idleTimeout: 0 });
 try {
   const result =
     mode === "--install"
-      ? await db.begin((tx) => upgradeMeetings(tx, true))
+      ? await upgradeMeetingsOnline(db)
       : await db.begin("isolation level repeatable read read only", (tx) => upgradeMeetings(tx, false));
   console.log(JSON.stringify(result));
 } finally {

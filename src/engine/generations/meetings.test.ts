@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { defaultGeneration18, defaultGeneration19, defaultGeneration20, generation } from "../metadata";
 import { Engine, initialize } from "../store";
 import { transaction } from "../commit";
-import { upgradeMeetings, meetingsGeneration } from "./meetings";
+import { upgradeMeetings, upgradeMeetingsOnline, meetingsGeneration } from "./meetings";
 import {
   affiliationId,
   meetingId,
@@ -198,5 +198,41 @@ describe("Generation 18/19 -> 20 Meetings & Engine upgrade", () => {
     const engine = new Engine(db, "http://localhost/fhir");
     const found = await engine.search({ actor: "anonymous", epoch: "1", scopes: ["public"] }, "Organization?type=meeting-sponsor");
     expect(found.total).toBe(1);
+  });
+
+  test.skipIf(!url)("upgradeMeetingsOnline upgrades legacy indexes to slim schema without resurrecting owner_terms", async () => {
+    const db = await fresh();
+    const writer = { actor: "tester", scope: "public" };
+    const org = toMeetingOrganization({ id: organizationId("SlimOnline"), name: "SlimOnline", kind: "sponsor" });
+    await transaction(db, writer, {
+      resourceType: "Bundle",
+      type: "transaction",
+      entry: [{ request: { method: "PUT", url: `Organization/${org.id}` }, resource: org }],
+    });
+    // Simulate legacy gen-19 indexes: old exact_term, old PK (slot, key, ordinal), and redundant owner_terms.
+    await db.begin(async (tx) => {
+      await tx`set local row_security=off`;
+      const [st] = await tx`select active from index_state`;
+      await tx`update index_build set definition=${defaultGeneration19} where slot=${st.active}`;
+      await tx`alter table public.indexed_term drop constraint indexed_term_pkey`;
+      await tx`alter table public.indexed_term add primary key (slot, key, ordinal)`;
+      await tx`create index owner_terms on public.indexed_term (slot, key, code)`;
+      await tx`drop index if exists public.exact_term`;
+      await tx`create index exact_term on public.indexed_term (slot, code, folded_digest, key)`;
+    });
+
+    const applied = await upgradeMeetingsOnline(db);
+    expect(applied.changed).toBe(true);
+    expect(applied.target).toBe(defaultGeneration20);
+
+    const [ownerTerms] = await db`select to_regclass('public.owner_terms') is not null as present`;
+    expect(ownerTerms.present).toBe(false);
+
+    const [pk] = await db`select pg_get_indexdef(to_regclass('public.indexed_term_pkey')) as def`;
+    expect(pk.def).toContain("(slot, key, code, ordinal)");
+
+    const [exact] = await db`select pg_get_indexdef(to_regclass('public.exact_term')) as def`;
+    expect(exact.def).toContain("split_part(key");
+    expect(exact.def).toContain("WHERE (folded_digest IS NOT NULL)");
   });
 });
