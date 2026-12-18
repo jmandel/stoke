@@ -493,4 +493,41 @@ describe.skipIf(!url)("Native Task workbench", () => {
     expect(refreshed.total).toBe(3);
     expect(buckets(refreshed)).toContainEqual(["tracker", "Basic/two", 1]);
   });
+  test("reference facets normalize local base URLs and versioned /_history suffixes", async () => {
+    const absRefTask = {
+      resourceType: "Task",
+      id: "facet-abs",
+      status: "requested",
+      intent: "order",
+      owner: { reference: base + "/Practitioner/p" },
+      extension: [{ url: EXT.issueTracker, valueReference: { reference: base + "/Basic/one/_history/1" } }],
+    };
+    const verRefTask = {
+      resourceType: "Task",
+      id: "facet-ver",
+      status: "requested",
+      intent: "order",
+      owner: { reference: "Practitioner/p/_history/1" },
+      extension: [{ url: EXT.issueTracker, valueReference: { reference: "Basic/one/_history/1" } }],
+    };
+    const hiddenAbsTask = {
+      resourceType: "Task",
+      id: "facet-hidden-abs",
+      status: "requested",
+      intent: "order",
+      owner: { reference: base + "/Practitioner/hidden" },
+      extension: [{ url: EXT.issueTracker, valueReference: { reference: "Basic/secret/_history/1" } }],
+    };
+    await seed(db, pack("public", absRefTask, verRefTask, hiddenAbsTask));
+    const res = await engine.search(
+      publicOnly,
+      "Task?_id=facet-abs,facet-ver,facet-hidden-abs&_facet=owner,tracker&_summary=count"
+    );
+    expect(res.total).toBe(3);
+    const vals = buckets(res);
+    expect(vals).toContainEqual(["owner", "Practitioner/p", 2]);
+    expect(vals).toContainEqual(["owner", "missing", 1]);
+    expect(vals).toContainEqual(["tracker", "Basic/one", 2]);
+    expect(vals).toContainEqual(["tracker", "missing", 1]);
+  });
 });

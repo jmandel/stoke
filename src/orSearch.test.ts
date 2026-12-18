@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CHUNK, EXT_TOTAL_AT_LEAST, MAX_WINDOW, orSearch } from "./orSearch";
+import { CHUNK, EXT_TOTAL_AT_LEAST, MAX_WINDOW, orSearch, sortPlan } from "./orSearch";
 
 /** A fake HAPI over `n` Tasks: owner=a matches ids [a0, a1), requester=b matches [b0, b1); _lastUpdated descends with the id number. */
 function fakeHapi(n: number, a: [number, number], b: [number, number]) {
@@ -120,4 +120,37 @@ test("scoped full text follows HAPI pages, ignores candidate counts and orders t
   expect(result.bundle.entry.map((e:any)=>e.resource.id)).toEqual(["t4","t1"]);
   expect(calls[0]).not.toContain("_offset");
   expect(calls[1]).toBe("?_getpages=local-id&_getpagesoffset=2");
+});
+
+test("sortPlan orders timezone-offset dates by UTC instant and sorts missing fields NULLS LAST", () => {
+  const rows = [
+    { id: "tz-earlier", lastModified: "2026-01-01T00:30:00+02:00", description: "beta" }, // 2025-12-31T22:30:00Z
+    { id: "utc-later", lastModified: "2025-12-31T23:30:00Z", description: "alpha" }, // 2025-12-31T23:30:00Z
+    { id: "missing", description: undefined },
+    { id: "partial", lastModified: "2025", description: "gamma" }, // 2025-01-01T00:00:00Z
+  ];
+  expect([...rows].sort(sortPlan("-modified").cmp).map((r) => r.id)).toEqual([
+    "utc-later",
+    "tz-earlier",
+    "partial",
+    "missing",
+  ]);
+  expect([...rows].sort(sortPlan("modified").cmp).map((r) => r.id)).toEqual([
+    "partial",
+    "tz-earlier",
+    "utc-later",
+    "missing",
+  ]);
+  expect([...rows].sort(sortPlan("summary").cmp).map((r) => r.id)).toEqual([
+    "utc-later",
+    "tz-earlier",
+    "partial",
+    "missing",
+  ]);
+  expect([...rows].sort(sortPlan("-summary").cmp).map((r) => r.id)).toEqual([
+    "partial",
+    "tz-earlier",
+    "utc-later",
+    "missing",
+  ]);
 });

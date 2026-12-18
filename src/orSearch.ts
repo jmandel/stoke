@@ -30,24 +30,60 @@ const STATUS = [
   "rejected",
   "entered-in-error",
 ];
-/** For each sort parameter: the elements that carry it, and its comparable value. */
-const KEYS: Record<string, { el: string; key: (t: any) => string | number }> = {
-  _lastUpdated: { el: "", key: (t) => t.meta?.lastUpdated ?? "" },
-  modified: { el: "lastModified", key: (t) => t.lastModified ?? "" },
-  "authored-on": { el: "authoredOn", key: (t) => t.authoredOn ?? "" },
+const DATE_SORT_RE =
+  /^((?!0000)\d{4})(?:-(0[1-9]|1[0-2])(?:-(\d{2})(?:T([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.(\d+))?)?(Z|([+-])((?:0\d|1[0-3]):[0-5]\d|14:00))?)?)?)?$/;
+
+/** Parse a FHIR date/dateTime/instant to UTC microseconds for exact cross-timezone sorting (null if absent). */
+function sortInstant(raw: unknown): bigint | null {
+  if (typeof raw !== "string" || !raw) return null;
+  const m = DATE_SORT_RE.exec(raw);
+  if (!m) return null;
+  const d = new Date(0);
+  d.setUTCFullYear(Number(m[1]), (m[2] ? Number(m[2]) : 1) - 1, m[3] ? Number(m[3]) : 1);
+  d.setUTCHours(m[4] ? Number(m[4]) : 0, m[5] ? Number(m[5]) : 0, m[6] ? Number(m[6]) : 0, 0);
+  let utcSec = BigInt(d.getTime()) / 1000n;
+  if (m[8] && m[8] !== "Z" && m[10]) {
+    const [oh, om] = m[10].split(":").map(Number);
+    utcSec -= BigInt(oh * 3600 + om * 60) * (m[9] === "+" ? 1n : -1n);
+  }
+  let micro = 0n;
+  const frac = m[7];
+  if (frac) {
+    if (frac.length <= 6) micro = BigInt(frac.padEnd(6, "0"));
+    else {
+      const head = BigInt(frac.slice(0, 6));
+      const tail = frac.slice(6);
+      const first = tail[0];
+      const restNonZero = /[1-9]/.test(tail.slice(1));
+      micro = first > "5" || (first === "5" && (restNonZero || head % 2n === 1n)) ? head + 1n : head;
+    }
+  }
+  return utcSec * 1_000_000n + micro;
+}
+
+/** For each sort parameter: the elements that carry it, and its comparable value (null sorts last). */
+const KEYS: Record<string, { el: string; key: (t: any) => string | number | bigint | null }> = {
+  _lastUpdated: { el: "", key: (t) => sortInstant(t.meta?.lastUpdated) },
+  modified: { el: "lastModified", key: (t) => sortInstant(t.lastModified) },
+  "authored-on": { el: "authoredOn", key: (t) => sortInstant(t.authoredOn) },
   "priority-order": { el: "priority", key: (t) => PRIORITY.indexOf(t.priority ?? "routine") + 1 || 4 },
   "status-order": { el: "status", key: (t) => STATUS.indexOf(t.status) },
   identifier: {
     el: "identifier",
     key: (t) => {
-      const k = String(t.identifier?.[0]?.value ?? "");
+      const raw = t.identifier?.[0]?.value;
+      if (raw === undefined || raw === null || raw === "") return null;
+      const k = String(raw);
       const m = /^(.*-)(\d+)$/.exec(k);
       return m ? `${m[1]}${m[2].padStart(10, "0")}` : k;
     },
   },
-  summary: { el: "description", key: (t) => String(t.description ?? "").toLowerCase() },
-  code: { el: "code", key: (t) => t.code?.coding?.[0]?.code ?? "" },
-  due: { el: "restriction", key: (t) => t.restriction?.period?.end ?? "" },
+  summary: {
+    el: "description",
+    key: (t) => (typeof t.description === "string" && t.description ? t.description.toLowerCase() : null),
+  },
+  code: { el: "code", key: (t) => t.code?.coding?.[0]?.code ?? null },
+  due: { el: "restriction", key: (t) => sortInstant(t.restriction?.period?.end) },
 };
 /** "-_lastUpdated,priority-order" -> a comparator over lean Tasks, and the elements it needs. */
 export function sortPlan(sort: string) {
@@ -59,9 +95,14 @@ export function sortPlan(sort: string) {
     for (const p of parts) {
       const x = p.k.key(a),
         y = p.k.key(b);
+      if (x === null && y === null) continue;
+      if (x === null) return 1; // NULLS LAST in both ascending and descending order
+      if (y === null) return -1;
       if (x !== y) return (x < y ? -1 : 1) * (p.desc ? -1 : 1);
     }
-    return String(a.id).localeCompare(String(b.id));
+    const ai = String(a.id),
+      bi = String(b.id);
+    return ai < bi ? -1 : ai > bi ? 1 : 0;
   };
   return { cmp, elements: [...new Set(["id", ...parts.map((p) => p.k.el).filter(Boolean)])].join(",") };
 }
