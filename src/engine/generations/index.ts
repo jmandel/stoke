@@ -3,6 +3,7 @@ import { temporalDDL, termDatesFunctionDDL } from "../search/temporal";
 import type { SQL, TransactionSQL } from "bun";
 import { generation, preCatalogGeneration, preCollectionGeneration, preCommunityGeneration } from "../metadata";
 import { projectPage } from "./project";
+import { foldAndAnalyze } from "./perf";
 import { SearchError } from "../query";
 
 export async function installGenerations(db: SQL) {
@@ -33,7 +34,13 @@ export async function installGenerations(db: SQL) {
     await tx.unsafe(fold).simple();
     await tx.unsafe(temporalDDL).simple();
     await tx.unsafe(listing + "\n" + taskTerms).simple();
-    await tx`insert into task_listing select * from task_terms`;
+    await tx`insert into task_listing (
+      slot,key,version,trackers,statuses,modified,scope,deleted,business_status,
+      summary,priority_rank,status_rank,created_at,due_at,code_min,code_max,
+      identifier_min,identifier_max,workgroups,specifications,spaces,updated_at
+    ) select slot,key,version,trackers,statuses,modified,scope,deleted,business_status,
+      summary,priority_rank,status_rank,created_at,due_at,code_min,code_max,
+      identifier_min,identifier_max,workgroups,specifications,spaces,updated_at from task_terms`;
     await tx.unsafe(discovery).simple();
     await tx.unsafe(batches).simple();
     await tx.unsafe(counts).simple();
@@ -240,6 +247,7 @@ async function switchIndex(db: SQL, rollback: boolean, { batchSize = 64, onBatch
         (select count(*) from index_head where slot=${slot}) as heads`;
       if (counts.resources !== counts.heads) throw Error("Missing index heads");
       await tx`update index_state set previous=active,active=building,building=null,job=null,stamp=gen_random_uuid()`;
+      await foldAndAnalyze(tx);
       return { generation, heads: Number(counts.heads), terms };
     });
   } catch (error) {

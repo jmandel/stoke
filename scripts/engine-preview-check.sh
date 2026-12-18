@@ -46,7 +46,7 @@ fi
 [[ $# == 0 || ( $# == 1 && ( "$1" == --transfer || "$1" == --parallel ) ) ]] || { echo "Unexpected arguments" >&2; exit 1; }
 export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 id=$(docker run -d --memory=900m -p 127.0.0.1::5432 -e POSTGRES_PASSWORD \
-  --tmpfs /var/lib/postgresql/data postgres:16-alpine)
+  --tmpfs /var/lib/postgresql/data postgres:16-alpine -c effective_cache_size=900MB -c random_page_cost=1.1 -c jit=off)
 trap 'docker rm -fv "$id" >/dev/null' EXIT
 for i in {1..60}; do
   if docker exec "$id" pg_isready -qh 127.0.0.1 -U postgres; then break; fi

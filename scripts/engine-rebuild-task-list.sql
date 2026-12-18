@@ -24,7 +24,13 @@ drop index if exists public.discovery_typed_title_folded;
 \ir ../src/engine/search/fold-string.sql
 \ir ../src/engine/search/task-list.sql
 \ir ../src/engine/search/task-terms-view.sql
-insert into task_listing select * from task_terms;
+insert into task_listing (
+  slot,key,version,trackers,statuses,modified,scope,deleted,business_status,
+  summary,priority_rank,status_rank,created_at,due_at,code_min,code_max,
+  identifier_min,identifier_max,workgroups,specifications,spaces,updated_at
+) select slot,key,version,trackers,statuses,modified,scope,deleted,business_status,
+  summary,priority_rank,status_rank,created_at,due_at,code_min,code_max,
+  identifier_min,identifier_max,workgroups,specifications,spaces,updated_at from task_terms;
 \ir ../src/engine/search/task-discovery.sql
 \ir ../src/engine/search/task-batches.sql
 \ir ../src/engine/search/task-counts.sql

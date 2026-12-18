@@ -10,6 +10,7 @@ create table task_listing (
   created_at timestamptz, due_at timestamptz,
   code_min text, code_max text, identifier_min text, identifier_max text,
   workgroups text[], specifications text[], spaces text[] not null,
+  updated_at timestamptz,
   -- NULL means absent. Keep repeats and oversized values outside the
   -- B-tree key and recheck them against the array via the empty bucket.
   workgroup text generated always as (case when workgroups is null then null
@@ -43,3 +44,7 @@ where not deleted and not (statuses && array['completed','cancelled']::text[]);
 create index task_open_all on task_listing(slot,modified desc nulls last,key)
 include(scope,version,priority_rank,status_rank,created_at,due_at)
 where not deleted and not (statuses && array['completed','cancelled']::text[]);
+create index if not exists task_all_modified on task_listing(slot,modified desc nulls last,key)
+  include(scope,version) where not deleted;
+create index if not exists task_all_updated on task_listing(slot,updated_at desc nulls last,key)
+  include(scope,version) where not deleted;

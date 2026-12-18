@@ -9,8 +9,8 @@ image=postgres:16-alpine
 if [[ "${1:-}" == --passages ]]; then
   image=pgvector/pgvector@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
 fi
-pg_options=()
-if [[ "${1:-}" == --restore-bench ]]; then pg_options=(-c shared_buffers=32MB); fi
+pg_options=(-c effective_cache_size=900MB -c random_page_cost=1.1 -c jit=off)
+if [[ "${1:-}" == --restore-bench ]]; then pg_options+=(-c shared_buffers=32MB); fi
 id=$(docker run -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD --tmpfs /var/lib/postgresql/data "$image" "${pg_options[@]}")
 trap 'docker rm -fv "$id" >/dev/null' EXIT
 for i in {1..60}; do

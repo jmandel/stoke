@@ -7,7 +7,7 @@
 //  - Bug fixes: guarded decodeURIComponent() (400 instead of 500 URIError)
 import { unitHomePath } from "../community/unitHome";
 import { membershipPath } from "../community/membership";
-import { contactPath, reviewPath } from "../community/account";
+import { contactPath, directoryScope, reviewPath } from "../community/account";
 import { describeStoke, stokeOperation } from "../conformance/operations";
 import { analytics, analyticsRoot, describeAnalytics } from "../analytics/server";
 import { restarting, type requestDrain } from "../serverDrain";
@@ -46,11 +46,12 @@ import { scopeTag } from "../engine/events/refresh";
 
 const PUBLIC_REFRESH_TAG = scopeTag("public");
 const AUTHORITY_REFRESH_TAG = scopeTag("authority");
+const DIRECTORY_REFRESH_TAG = scopeTag(directoryScope);
 
 /**
- * Route PG LISTEN/NOTIFY (`stoke_refresh`) tags to global public caches.
- * Private scopes (`user:<id>`, `calendar:<id>`, committee/answer/identity scopes)
- * can never affect public-scope `readCache`, `$directory`, or `knownPractitioner`.
+ * Route PG LISTEN/NOTIFY (`stoke_refresh`) tags to global public and community caches.
+ * Private scopes (`user:<id>`, `calendar:<id>`, committee/answer scopes)
+ * can never affect public-scope `readCache`, `$directory`, `$community`, or `knownPractitioner`.
  */
 export function handleRefreshNotification(
   tag: string,
@@ -58,13 +59,19 @@ export function handleRefreshNotification(
     clearCache: () => void;
     invalidateDirectory: () => void;
     invalidatePractitioner: () => void;
+    invalidateCommunity?: () => void;
   },
-): "all" | "cache" | "ignored" {
+): "all" | "cache" | "community" | "ignored" {
   if (tag === "reconnect" || tag === PUBLIC_REFRESH_TAG) {
     actions.clearCache();
     actions.invalidateDirectory();
     actions.invalidatePractitioner();
+    actions.invalidateCommunity?.();
     return "all";
+  }
+  if (tag === DIRECTORY_REFRESH_TAG) {
+    actions.invalidateCommunity?.();
+    return "community";
   }
   if (tag === AUTHORITY_REFRESH_TAG) {
     actions.clearCache();
@@ -602,7 +609,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
         try {
           const json = await scoped.outlineJson(outlineOp[1], p.practitioner && "Practitioner/" + p.practitioner);
           const etag = 'W/"' + new Bun.CryptoHasher("sha256").update(json).digest("hex") + '"';
-          const headers = { "cache-control": "private, no-store", "content-type": "application/json", etag };
+          const headers = { "cache-control": "private, no-cache", "content-type": "application/json", etag };
           if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
           return new Response(json, { headers });
         } catch (e) {

@@ -1,7 +1,7 @@
 import { parseSubsumptionRef, parseValueSetRef, subsumptionKey, terminologySource, TerminologyBudget, type CodeMember, type ResolvedTerminology, type SubsumptionRequest, type TerminologyRequest } from "./search/terminology";
 import { parseProjection } from "./search/projection";
 import { presentException, systemTokenExists, taskTerms } from "./search/task-terms";
-import { hasTrigram, listingComparison, listingPredicate, listingSort, listingToken, summaryListing } from "./search/task-list";
+import { hasTrigram, listingComparison, listingPredicate, listingSort, listingToken, summaryHits, summaryListing } from "./search/task-list";
 import { parseFilter } from "./filter-parser";
 import type { Expr } from "./filter-parser";
 import type { FilterExtension } from "./search/filter-profile";
@@ -20,7 +20,7 @@ import r4 from "./wire/r4.json";
 import { disallowsTokenSystem, expressionTypes, hasNarrative, addIncludes, isCanonical, isCanonicalDefinition, isCanonicalReference, isIdentifierToken, supportsTokenText, localBasePrefix, localReference, stripLocalBase, SearchError, TraversalBudget, type IncludeRule } from "./search/traversal";
 export { SearchError } from "./search/traversal";
 const kinds = new Set<string>(r4.resources);
-export type SearchIndexes = { terminology?: ResolvedTerminology; collectTerminology?: boolean; base?: string; now?: Date; foldedStrings?: boolean; datedText?: boolean; textMonths?: boolean; taskText?: boolean; taskTextTags?: boolean; textReferences?: boolean; indexedPageTitles?: boolean; pageReferences?: boolean; referenceEdges?: boolean; communicationLinks?: boolean; taskOrders?: boolean; taskTextOrders?: boolean; taskSpaces?: boolean };
+export type SearchIndexes = { terminology?: ResolvedTerminology; collectTerminology?: boolean; base?: string; now?: Date; foldedStrings?: boolean; datedText?: boolean; textMonths?: boolean; taskText?: boolean; taskTextTags?: boolean; textReferences?: boolean; indexedPageTitles?: boolean; pageReferences?: boolean; referenceEdges?: boolean; communicationLinks?: boolean; taskOrders?: boolean; taskTextOrders?: boolean; taskSpaces?: boolean; taskUpdated?: boolean };
 export type ChainHop = { source: string; code: string; target: string };
 export type BareReferenceGroup = { targets: readonly string[]; ids: string[] };
 export const maxBareReferenceProbes = 4096;
@@ -40,7 +40,7 @@ type ContainedScope = {
   occ: string;
   childId: string;
 };
-type Bind = ((v: string) => string) & { terminology?: ResolvedTerminology; terminologyRequests?: TerminologyTracker; base?: string; now?: Date; baseSlot?: () => string; foldedStrings?: boolean; taskSpaces?: boolean; budget: TraversalBudget; noSpend?: boolean; ancestorBytes?: number; chainHops?: Map<string, ChainHop>; bareReferences?: BareReferenceTracker; datedText?: boolean; taskText?: boolean; textReferences?: boolean; referenceEdges?: boolean; communicationLinks?: boolean };
+type Bind = ((v: string) => string) & { terminology?: ResolvedTerminology; terminologyRequests?: TerminologyTracker; base?: string; now?: Date; baseSlot?: () => string; foldedStrings?: boolean; taskSpaces?: boolean; taskUpdated?: boolean; budget: TraversalBudget; noSpend?: boolean; ancestorBytes?: number; chainHops?: Map<string, ChainHop>; bareReferences?: BareReferenceTracker; datedText?: boolean; taskText?: boolean; textReferences?: boolean; referenceEdges?: boolean; communicationLinks?: boolean };
 
 function fold(expr: string, bind: Pick<Bind, "foldedStrings">) {
   return bind.foldedStrings ? `public.fold_string(${expr})` : `lower(${expr})`;
@@ -1343,6 +1343,28 @@ function filter(
     const matched = `(${checks.join(" or ")})`;
     return mod === "not" ? `not ${matched}` : matched;
   }
+  // Exact typed _id lookups resolve directly against the primary key column (resource.key /
+  // task_listing.key) instead of probing indexed_term. System-wide _id searches and
+  // case-insensitive _filter _id comparisons still use exact_term.
+  if (!cs && name === "_id" && (mod === "" || mod === "not") && kinds.has(kind)) {
+    const keys: string[] = [];
+    const seen = new Set<string>();
+    for (const parts of choices) {
+      const [first, code, ...rest] = parts;
+      if (rest.length || (!first && !code)) throw new SearchError("Invalid token");
+      const literal = code ?? first;
+      if ((code !== undefined && first !== "") || !/^[A-Za-z0-9.-]{1,64}$/.test(literal))
+        throw new SearchError("Invalid logical ID");
+      const full = `${kind}/${literal}`;
+      if (!seen.has(full)) {
+        seen.add(full);
+        keys.push(full);
+      }
+    }
+    if (keys.length === 1) return `${alias}.key${mod === "not" ? "<>" : "="}${bind(keys[0])}`;
+    if (keys.length <= 16) return `${alias}.key ${mod === "not" ? "not " : ""}in (${keys.map(bind).join(",")})`;
+    return `${alias}.key ${mod === "not" ? "<> all" : "= any"}(string_to_array(${bind(keys.join(","))},','))`;
+  }
   const kindRange = !cs && kinds.has(kind) ? ` and t.key>'${kind}/' and t.key<'${kind}0'` : "";
   const termScope = cs ? `t.key=${cs.parentKey} and t.occurrence=${cs.occ}` : `t.key=${alias}.key${kindRange}`;
   if (mod === "text") {
@@ -2001,6 +2023,7 @@ export function plan(
     chainHops,
     bareReferences,
     taskSpaces: options?.taskSpaces,
+    taskUpdated: options?.taskUpdated,
     datedText: options?.datedText,
     taskText: options?.taskText,
     textReferences: options?.textReferences,
@@ -2180,7 +2203,7 @@ export function plan(
   const candidateSet = !!bindTaskTags || intersectText || Array.from(params.keys()).some(code =>
     code === "_filter" || code === "_list" || code.includes(".") || code.startsWith("_has:"));
   const sort = params.get("_sort") ?? "";
-  const compactOrder = sort.split(",").every(item => listingSort(item.replace(/^-/, ""), item.startsWith("-")));
+  const compactOrder = sort.split(",").every(item => listingSort(item.replace(/^-/, ""), item.startsWith("-"), options?.taskUpdated));
   // A substring with no complete trigram can visit every GIN entry.
   // Prefer the smaller visible issue listing for that bounded scan.
   const summaryTerms = params.getAll("summary:contains");
@@ -2200,7 +2223,7 @@ export function plan(
   // searches. Validate specialized predicates with the normal term compiler.
   let grouped = scopeCounts && listing;
   const project = (name: string, value: string) => {
-    const predicate = listing ? listingPredicate(name, value, bind, alternatives, bind.taskSpaces, base) : undefined;
+    const predicate = listing ? listingPredicate(name, value, bind, alternatives, bind.taskSpaces, base, bind.taskUpdated) : undefined;
     // Reuse the exact predicate only when every referenced dimension
     // survives aggregation. Other conditions must still see individual keys.
     if (!predicate || (!/^(tracker|field|status|business-status)(:not)?$/.test(name) && name !== "status:missing"))
@@ -2343,7 +2366,7 @@ export function plan(
         for (const item of value.split(",")) {
           const { field, param: p, desc } = parseSortItem(parameters, item, order.length);
           let key = "r.key";
-          if (listing && !countOnly) key = listingSort(field, desc)!;
+          if (listing && !countOnly) key = listingSort(field, desc, options?.taskUpdated)!;
           else if (field !== "_id" && !countOnly) {
             // One join regardless of sort depth. Aggregate after filtering the
             // candidate IDs, using each repeated field's own extremum.
@@ -2420,7 +2443,6 @@ export function plan(
     }
   }
   let relation = listing ? "task_listing" : "resource";
-  if (summaries?.length) relation = summaryListing(summaries, bind, bind.foldedStrings);
   let orderedTitle: string | undefined;
   let pageTitle: string | undefined;
   let pageKeys: string | undefined;
@@ -2547,8 +2569,10 @@ export function plan(
   // A completely grouped predicate is row-local too. Its exact count
   // can be fetched independently if the prefix supplies the full page.
   const groupedWindow = grouped && bounded && indexedDate && params.has("_filter");
-  if ((recentOrder || groupedWindow) && listing && !orderedIndex && relation === "task_listing" &&
-      !sets.length && offset + count <= prefixSize) {
+  const unfilteredListingOrder =
+    listing && !partition && !sets.length && !branches && !summaries?.length && !rootKeys.length && clauses.length === 2;
+  if ((recentOrder || groupedWindow) && listing && !orderedIndex && !unfilteredListingOrder && relation === "task_listing" &&
+      !summaries?.length && !sets.length && offset + count <= prefixSize) {
     // Probe the same ordered date prefix for compact Task queries. Bind
     // filters to listing rows, so a miss can use that same relation for
     // the complete order without regrouping generic terms.
@@ -2614,6 +2638,21 @@ export function plan(
   const sorting = sortCodes.length
     ? `left join term s on s.key=r.key and s.code in (${sortCodes.join(",")})`
     : "";
+  const slimSummary = Boolean(
+    listing &&
+    !countOnly &&
+    summaries?.length &&
+    summaries.every((g) => g.length === 1) &&
+    summaries.some((g) => hasTrigram(g[0])) &&
+    clauses.length === 2 &&
+    !sets.length &&
+    !branches &&
+    !rootKeys.length &&
+    !partition &&
+    !sortCodes.length &&
+    (sort === "" || /^-?(modified|_id)(,-?(modified|_id))*$/.test(sort)),
+  );
+  if (summaries?.length && !slimSummary) relation = summaryListing(summaries, bind, bind.foldedStrings);
   const columns = listing ? "r.key,r.version" : "r.key,r.current_version as version";
   const from = (conditions: string[]) => `from ${relation} r ${sorting} where ${conditions.join(" and ")} ${sorting ? "group by r.key" : ""}`;
   const split = partition?.arms.map(arm => from(clauses.map((c,i) => i === partition!.index ? arm : c)));
@@ -2625,10 +2664,11 @@ export function plan(
   const primary = sort.replace(/,_id$/, "");
   const textOrder = options?.taskTextOrders && (primary === "summary" || primary === "identifier");
   const orderedColumn = primary === "-modified" ? "r.modified"
+    : primary === "-_lastUpdated" && options?.taskUpdated && unfilteredListingOrder ? "r.updated_at"
     : split && grouped && !params.get("tracker")?.includes(",") &&
       (textOrder || (options?.taskOrders && ["priority-order", "status-order", "-authored-on", "due"].includes(primary)))
-    ? listingSort(primary.replace(/^-/, ""), primary.startsWith("-")) : undefined;
-  const seek = pageTotal && orderedIndex && covered && !!orderedColumn;
+    ? listingSort(primary.replace(/^-/, ""), primary.startsWith("-"), options?.taskUpdated) : undefined;
+  const seek = pageTotal && covered && !!orderedColumn && (orderedIndex || unfilteredListingOrder);
   const counts = grouped && (countOnly || seek || (leading && pageTotal))
     ? "from task_counts r where " + clauses.join(" and ")
     : undefined;
@@ -2641,10 +2681,13 @@ export function plan(
     : from(clauses);
   const totalColumn = pageTotal ? ",count(*) over() as total" : "";
   const limit = bounded ? ` limit ${count} offset ${offset}` : "";
+  const slimSource = slimSummary
+    ? `from ${summaryHits(summaries!.map(([word]) => word), bind, bind.foldedStrings)} r`
+    : undefined;
   // An ordered index can stop at the page boundary. Count independently
   // in the same snapshot, reusing the compiled filters and bindings. Split
   // at most one disjoint OR to bound the number of ordered scans.
-  let sql = `select ${columns}${totalColumn} ${source} order by ${order.join(",")}${limit}`;
+  let sql = `select ${columns}${totalColumn} ${slimSource ?? source} order by ${order.join(",")}${limit}`;
   // When the recent prefix missed, put visible text candidates in date
   // order before probing the rest of the filters. A lateral lookup keeps
   // those probes lazy. The left join preserves missing dates, and grouping
@@ -2788,7 +2831,7 @@ export function plan(
     listingSource: listing ? source : undefined,
     counts, groupedTotal,
     countKeys: countOnly ? `select r.key ${source}` : undefined,
-    overflowCount: pageTotal && offset ? groupedTotal ?? `select count(*) as total from (select ${columns} ${source}) matches` : undefined,
+    overflowCount: pageTotal && offset ? groupedTotal ?? `select count(*) as total from (select ${columns} ${slimSource ?? source}) matches` : undefined,
     containedType: undefined as "container" | "contained" | undefined,
     sql,
     values,

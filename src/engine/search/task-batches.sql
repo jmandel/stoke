@@ -36,12 +36,20 @@ create or replace function public.refresh_task_listing() returns trigger languag
 set plan_cache_mode = force_generic_plan
 set search_path = pg_catalog,pg_temp as $$
 begin
-  insert into public.task_listing
-    select t.* from unnest(new.keys) as b(key)
+  insert into public.task_listing (
+    slot,key,version,trackers,statuses,modified,scope,deleted,business_status,
+    summary,priority_rank,status_rank,created_at,due_at,code_min,code_max,
+    identifier_min,identifier_max,workgroups,specifications,spaces,updated_at
+  )
+    select t.slot,t.key,t.version,t.trackers,t.statuses,t.modified,t.scope,t.deleted,t.business_status,
+      t.summary,t.priority_rank,t.status_rank,t.created_at,t.due_at,t.code_min,t.code_max,
+      t.identifier_min,t.identifier_max,t.workgroups,t.specifications,t.spaces,t.updated_at
+    from unnest(new.keys) as b(key)
     cross join lateral (select * from public.task_terms l
       where l.slot=new.slot and l.key=b.key collate "C" offset 0) t
     on conflict(slot,key) do update set version=excluded.version,
       trackers=excluded.trackers,spaces=excluded.spaces,statuses=excluded.statuses,modified=excluded.modified,
+      updated_at=excluded.updated_at,
       deleted=excluded.deleted,business_status=excluded.business_status,summary=excluded.summary,
       priority_rank=excluded.priority_rank,status_rank=excluded.status_rank,
       created_at=excluded.created_at,due_at=excluded.due_at,

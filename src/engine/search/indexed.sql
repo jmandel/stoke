@@ -157,15 +157,3 @@ begin atomic
 end;
 revoke all on function public.title_keys(text,text) from public;
 grant execute on function public.title_keys(text,text) to engine_reader;
-
--- Cover facet values without fetching whole term pages for large Task sets.
--- Bound the combined size of variable-width attributes even for arbitrary
--- codes, scopes and reference URLs. The overflow arm reads exact heap values.
-create index if not exists task_facet_values on public.indexed_term(slot,code,key) include(scope,system,value)
-  where key >= 'Task/' and key < 'Task0' and code not in ('_text','_content','summary')
-    and octet_length(value)+octet_length(coalesce(system,''))+
-      octet_length(scope)+octet_length(code)+octet_length(key) <= 1800;
-create index if not exists task_facet_overflow on public.indexed_term(slot,code,key)
-  where key >= 'Task/' and key < 'Task0' and code not in ('_text','_content','summary')
-    and octet_length(value)+octet_length(coalesce(system,''))+
-      octet_length(scope)+octet_length(code)+octet_length(key) > 1800;

@@ -27,6 +27,7 @@ import { Cursors, type Position } from "./search/cursors";
 import { createHash, randomUUID } from "node:crypto";
 import { extract } from "./metadata";
 import { installGenerations, requireGeneration } from "./generations";
+import { foldAndAnalyze } from "./generations/perf";
 import { normalizeSearchParamsWithHandling, plan, SearchError, type BareReferenceGroup, type ChainHop, type SearchIndexes } from "./query";
 export type Access = {
   managed?: string[];
@@ -219,6 +220,8 @@ export function scopedRead<T>(
       to_regclass('public.composition_header') is not null as page_headers,
       exists(select from pg_attribute where attrelid=to_regclass('public.task_listing')
         and attname='spaces' and not attisdropped) as task_spaces,
+      exists(select from pg_attribute where attrelid=to_regclass('public.task_listing')
+        and attname='updated_at' and not attisdropped) as task_updated,
       to_regclass('public.task_text_terms') is not null as task_text,
       to_regprocedure('public.task_text_tag(text,text,text)') is not null as task_text_tags,
       to_regclass('public.task_open_summary') is not null as task_text_orders,
@@ -239,6 +242,7 @@ export function scopedRead<T>(
       taskOrders: state.task_orders,
       taskTextOrders: state.task_text_orders,
       taskSpaces: state.task_spaces,
+      taskUpdated: state.task_updated,
       referenceEdges: state.reference_edges,
       communicationLinks: state.communication_links,
     };
@@ -332,7 +336,7 @@ export async function seed(
       if (batch.length >= batchSize || bytes >= 4 * 1024 * 1024) await flush();
     }
     await flush();
-    if (total >= 64) await tx`analyze resource, indexed_term`;
+    if (total >= 64) await foldAndAnalyze(tx);
   });
 }
 export class Engine {

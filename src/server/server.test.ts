@@ -596,33 +596,45 @@ describe("Security #8, R1, R3, & Bugs: fromHapi, fhirBaseRoute, searchFromHapi, 
     expect(dirLoads).toBe(1);
     expect(practLookups).toBe(1);
 
+    let communityInvalidations = 0;
     const actions = {
       clearCache: () => cache.clear(),
       invalidateDirectory: router.invalidateDirectory,
       invalidatePractitioner: () => auth.invalidatePractitioner(),
+      invalidateCommunity: () => { communityInvalidations++; },
     };
 
-    // Private user:<id> (My Agenda / Calendar prefs) and private scopes must NOT clear global public caches
+    // Private user:<id> (My Agenda / Calendar prefs) and private scopes must NOT clear global public or community caches
     expect(handleRefreshNotification(scopeTag("user:alice"), actions)).toBe("ignored");
     expect(handleRefreshNotification(scopeTag("calendar:g-fhir-i"), actions)).toBe("ignored");
     expect(handleRefreshNotification(scopeTag("committee"), actions)).toBe("ignored");
+    expect(communityInvalidations).toBe(0);
     expect(cache.peek("Task/t1")).toBeDefined();
     await router.directoryJson();
     await auth.knownPractitioner("alice");
     expect(dirLoads).toBe(1);
     expect(practLookups).toBe(1);
 
-    // Authority scope clears readCache without blowing away public $directory / knownPractitioner
+    // identity-directory scope invalidates ONLY $community without churning readCache or $directory
+    expect(handleRefreshNotification(scopeTag("identity-directory"), actions)).toBe("community");
+    expect(communityInvalidations).toBe(1);
+    expect(cache.peek("Task/t1")).toBeDefined();
+    await router.directoryJson();
+    expect(dirLoads).toBe(1);
+
+    // Authority scope clears readCache without blowing away public $directory / knownPractitioner / $community
     expect(handleRefreshNotification(scopeTag("authority"), actions)).toBe("cache");
+    expect(communityInvalidations).toBe(1);
     expect(cache.peek("Task/t1")).toBeUndefined();
     await router.directoryJson();
     await auth.knownPractitioner("alice");
     expect(dirLoads).toBe(1);
     expect(practLookups).toBe(1);
 
-    // Public Practitioner write or PG reconnect invalidates all three
+    // Public Practitioner write or PG reconnect invalidates all caches including $community
     cache.put("Task/t1", [{ type: "Task", id: "t1" }], { status: 200, headers: [], body: '{"id":"t1"}' });
     expect(handleRefreshNotification(scopeTag("public"), actions)).toBe("all");
+    expect(communityInvalidations).toBe(2);
     expect(cache.peek("Task/t1")).toBeUndefined();
     await router.directoryJson();
     await auth.knownPractitioner("alice");
@@ -631,11 +643,81 @@ describe("Security #8, R1, R3, & Bugs: fromHapi, fhirBaseRoute, searchFromHapi, 
 
     cache.put("Task/t1", [{ type: "Task", id: "t1" }], { status: 200, headers: [], body: '{"id":"t1"}' });
     expect(handleRefreshNotification("reconnect", actions)).toBe("all");
+    expect(communityInvalidations).toBe(3);
     expect(cache.peek("Task/t1")).toBeUndefined();
     await router.directoryJson();
     await auth.knownPractitioner("alice");
     expect(dirLoads).toBe(3);
     expect(practLookups).toBe(3);
+  });
+
+  test("Group/:id/$outline returns private, no-cache with ETag and 304 Not Modified on If-None-Match", async () => {
+    const auth = createAuth({
+      secret: "test-secret-0123456789abcdef",
+      githubEnabled: false,
+      demoMode: true,
+      fromBearer: async () => undefined,
+      lookupPractitioner: async () => true,
+    });
+    const cache = readCache({ maxBytes: 1024 * 1024, warm: false });
+    const fakeStore = {
+      native: true,
+      base: "https://stoke.exe.xyz/fhir",
+      fetch: async () => new Response("{}", { status: 200 }),
+      read: async () => null,
+      transaction: async () => new Response("{}", { status: 200 }),
+      put: async () => new Response("{}", { status: 200 }),
+      post: async () => new Response("{}", { status: 200 }),
+      expunge: async () => new Response(null, { status: 204 }),
+    };
+    const outlinePayload = JSON.stringify([{ id: "p1", title: "Home" }]);
+    const router = createFhirRouter({
+      store: fakeStore,
+      native: {
+        scopedGet: () => false,
+        service: {
+          outlineJson: async () => outlinePayload,
+        },
+        SearchError: class extends Error { status = 400; },
+      } as any,
+      auth,
+      cache,
+      cacheOn: true,
+      publicBase: () => "https://stoke.exe.xyz",
+      publicUrl: "https://stoke.exe.xyz",
+      extraOrigins: [],
+      ballotDemo: true,
+      accounts: (_req, body) => new Response(body, { status: 200 }),
+      outlineJson: async () => outlinePayload,
+      read: async () => null,
+      readCached: async () => null,
+      primeCurrent: () => {},
+      updateViews: () => {},
+      pipeline: {} as any,
+      wikiOps: {} as any,
+      workflows: {} as any,
+      live: {} as any,
+      binary: {} as any,
+      uploads: {} as any,
+      clientIp: () => "127.0.0.1",
+      requests: { admit: (fn: any) => fn, close: async () => {} } as any,
+      serveIndex: () => new Response("<html></html>"),
+    });
+    const first = await router.proxy(new Request("https://stoke.exe.xyz/fhir/Group/cf-oo/$outline"));
+    expect(first.status).toBe(200);
+    expect(first.headers.get("cache-control")).toBe("private, no-cache");
+    const etag = first.headers.get("etag");
+    expect(etag).toMatch(/^W\/"[a-f0-9]{64}"$/);
+    expect(await first.text()).toBe(outlinePayload);
+
+    const second = await router.proxy(
+      new Request("https://stoke.exe.xyz/fhir/Group/cf-oo/$outline", {
+        headers: { "if-none-match": etag! },
+      }),
+    );
+    expect(second.status).toBe(304);
+    expect(second.headers.get("cache-control")).toBe("private, no-cache");
+    expect(second.headers.get("etag")).toBe(etag);
   });
 
   test("calendar preference saves in user:<id> scope do not invalidate global public readCache", async () => {

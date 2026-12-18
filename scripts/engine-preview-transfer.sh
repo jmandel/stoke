@@ -190,7 +190,7 @@ unpack)
     trap - EXIT
     pg=$(docker run -d --name "$volume" -p "127.0.0.1:$port:5432" \
       --memory=1280m --memory-swap=1280m --shm-size=128m --mount "$mount" \
-      "$image" -c shared_buffers=256MB)
+      "$image" -c shared_buffers=256MB -c effective_cache_size=900MB -c random_page_cost=1.1 -c jit=off)
     trap 'docker stop --timeout 60 "$pg" >/dev/null' EXIT
     for i in {1..60}; do
       if docker exec "$pg" pg_isready -qh 127.0.0.1 -U postgres; then break; fi

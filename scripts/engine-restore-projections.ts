@@ -87,13 +87,21 @@ export async function deferProjections(tx: TransactionSQL) {
     mark("appointments");
     await load`insert into public.composition_listing select * from public.composition_terms`;
     mark("compositions");
-    await load`insert into public.task_listing select * from public.task_terms`;
+    await load`insert into public.task_listing (
+      slot,key,version,trackers,statuses,modified,scope,deleted,business_status,
+      summary,priority_rank,status_rank,created_at,due_at,code_min,code_max,
+      identifier_min,identifier_max,workgroups,specifications,spaces,updated_at
+    ) select slot,key,version,trackers,statuses,modified,scope,deleted,business_status,
+      summary,priority_rank,status_rank,created_at,due_at,code_min,code_max,
+      identifier_min,identifier_max,workgroups,specifications,spaces,updated_at from public.task_terms`;
     mark("tasks");
     await load`insert into public.text_listing select * from public.text_terms`;
     mark("text");
     for (const { definition } of indexes) await load.unsafe(definition);
     assert.deepEqual(await projectionIndexes(load), indexes);
     mark("indexes");
+    const [hasFold] = await load`select to_regprocedure('public.fold_task_counts()') is not null as present`;
+    if (hasFold?.present) await load`select public.fold_task_counts()`;
     await load`analyze public.composition_header,public.appointment_listing,public.composition_listing,
       public.task_listing,public.text_listing,public.task_count_delta`;
     mark("analyze");

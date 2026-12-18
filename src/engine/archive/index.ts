@@ -9,6 +9,7 @@ import { open, mkdir, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { generation } from "../metadata";
 import { requireGeneration, rebuildGeneration } from "../generations";
+import { foldAndAnalyze } from "../generations/perf";
 import { projectPage } from "../generations/project";
 
 import {
@@ -285,6 +286,7 @@ export async function restore(
     }
     await checkHeads(tx);
     const index = await project(tx, progress);
+    await foldAndAnalyze(tx);
     return { manifest, index };
   });
 }

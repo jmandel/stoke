@@ -3,10 +3,11 @@ import { stripLocalBase } from "./traversal";
 
 // Repeated token fields use their own extremum for each direction.
 // Return only fixed SQL identifiers. Unknown sorts use the term compiler.
-export function listingSort(field: string, desc: boolean) {
+export function listingSort(field: string, desc: boolean, taskUpdated = false) {
   switch (field) {
     case "_id": return "r.key";
     case "modified": return "r.modified";
+    case "_lastUpdated": return taskUpdated ? "r.updated_at" : undefined;
     case "authored-on": return "r.created_at";
     case "due": return "r.due_at";
     case "priority-order": return "r.priority_rank";
@@ -26,7 +27,7 @@ type ListingPredicate = {
   partitions?: string[];
 };
 
-export function listingPredicate(name: string, value: string, bind: (s: string) => string, alternatives: (s:string) => string[][], taskSpaces = false, base?: string): ListingPredicate | undefined {
+export function listingPredicate(name: string, value: string, bind: (s: string) => string, alternatives: (s:string) => string[][], taskSpaces = false, base?: string, taskUpdated = false): ListingPredicate | undefined {
   if (taskSpaces && (name === "space" || name === "space:not")) {
     const refs = value.split(",").map(ref => stripLocalBase(ref, base) ?? ref);
     if (refs.every(ref => spaceRef.test(ref))) {
@@ -45,15 +46,15 @@ export function listingPredicate(name: string, value: string, bind: (s: string) 
     return;
   }
   if (name.endsWith(":missing") && (value === "true" || value === "false")) {
-    const condition = listingPresence(name.slice(0, -8), value === "false", bind);
+    const condition = listingPresence(name.slice(0, -8), value === "false", bind, taskUpdated);
     return condition ? {condition} : undefined;
   }
   return listingMatch(name, value, bind, alternatives, base);
 }
 
 const complexListingFields = new Set(["tracker", "business-status", "code", "identifier"]);
-function listingPresence(field: string, present: boolean, bind: (s: string) => string) {
-  const column = listingSort(field, false);
+function listingPresence(field: string, present: boolean, bind: (s: string) => string, taskUpdated = false) {
+  const column = listingSort(field, false, taskUpdated);
   const missing = field === "tracker" ? "cardinality(r.trackers)=0" :
     field === "status" ? "cardinality(r.statuses)=0" :
     field === "business-status" ? "cardinality(r.business_status)=0" :
@@ -127,9 +128,9 @@ function listingTrackers(values: string[], bind: (s:string) => string, base?: st
 // Never let SQL NULL escape a leaf into its enclosing Boolean expression.
 export function listingComparison(
   path: string, op: string, value: string,
-  bind: ((s: string) => string) & { taskSpaces?: boolean; base?: string; foldedStrings?: boolean }
+  bind: ((s: string) => string) & { taskSpaces?: boolean; taskUpdated?: boolean; base?: string; foldedStrings?: boolean }
 ) {
-  const { taskSpaces, base, foldedStrings } = bind;
+  const { taskSpaces, taskUpdated, base, foldedStrings } = bind;
   if (taskSpaces && path === "space" && op === "re") {
     const ref = stripLocalBase(value, base) ?? value;
     if (spaceRef.test(ref)) {
@@ -140,7 +141,7 @@ export function listingComparison(
     }
   }
   if (op === "pr" && /^(true|false)$/i.test(value))
-    return listingPresence(path, value.toLowerCase() === "true", bind);
+    return listingPresence(path, value.toLowerCase() === "true", bind, taskUpdated);
   if (path === "tracker" && op === "re") {
     const ref = stripLocalBase(value, base) ?? value;
     if (trackerRef.test(ref)) {
@@ -215,4 +216,28 @@ export function summaryListing(groups: string[][], bind: (s: string) => string, 
     union all
     select * from task_listing where (select count(*) from sample) > ${threshold}
       and ${matches(first)}${rest})`;
+}
+
+// Fast path for summary:contains queries that only project (key, version, modified):
+// title_hits('summary', ...) already validates slot, not-deleted, RLS visibility,
+// and every conjunctive word, so reusing (hit_key, version, modified) directly avoids
+// re-probing task_listing_pkey once per matching Task.
+export function summaryHits(words: string[], bind: (s: string) => string, foldedStrings = false) {
+  const unique = [...new Set(words)].sort(
+    (a, b) => Number(hasTrigram(b)) - Number(hasTrigram(a)) || b.length - a.length || (a < b ? -1 : a > b ? 1 : 0),
+  );
+  const [first, ...rest] = unique.map(bind);
+  const fold = (slot: string) => (foldedStrings ? `public.fold_string(${slot})` : `lower(${slot})`);
+  const matches = [first, ...rest].map((slot) => `strpos(summary,${fold(slot)})>0`).join(" and ");
+  const threshold = 4096;
+  const remaining = rest.length ? `array[${rest.join(",")}]::text[]` : `'{}'::text[]`;
+  return `(with sample as materialized (
+      select hit_key collate "C" as key, version, modified
+      from public.title_hits('summary',${first},${threshold + 1},${remaining},'Task')
+    )
+    select key, version, modified from sample where (select count(*) from sample) <= ${threshold}
+    union all
+    select key, version, modified from task_listing
+    where (select count(*) from sample) > ${threshold}
+      and slot=(select active from index_state) and not deleted and ${matches})`;
 }

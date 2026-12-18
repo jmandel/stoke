@@ -49,6 +49,7 @@ create trigger inherit_term before insert on term
 create index exact_term on term (code,folded_digest,key);
 create index owner_terms on term (key,code);
 create index resource_scope on resource(kind,scope);
+create index resource_scope_nonpublic on resource (scope, key) where scope <> 'public' and not deleted;
 alter table resource enable row level security;
 alter table revision enable row level security;
 alter table term enable row level security;
@@ -63,8 +64,6 @@ create table resource_owner_task (
   live boolean not null default true,
   foreign key (key, scope) references resource(key, scope) on update cascade on delete cascade
 );
-create index resource_owner_task_owner on resource_owner_task (scope, owner_task, key)
-  where owner_task is not null and live;
 revoke all on resource_owner_task from public, engine_reader;
 
 create or replace function extract_owner_task(row_key text, body text) returns text

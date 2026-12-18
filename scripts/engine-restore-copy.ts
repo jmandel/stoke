@@ -13,6 +13,7 @@ import { restore, verifyIndex } from "../src/engine/archive";
 import { projectPage } from "../src/engine/generations/project";
 import { deferCoreForeignKeys, deferProjections } from "./engine-restore-projections";
 import { requireGeneration } from "../src/engine/generations";
+import { foldAndAnalyze } from "../src/engine/generations/perf";
 import { generation } from "../src/engine/metadata";
 import { parseResource } from "../src/engine/wire";
 import { indexedValues } from "../src/engine/search/text";
@@ -280,7 +281,7 @@ export async function loadCleanArchive(
   const createIndex = async () => {
     await db.begin(async (tx) => {
       await tx`set local synchronous_commit=on`;
-      await tx`create index exact_term on indexed_term (code,folded_digest,key)`;
+      await tx`create index exact_term on indexed_term (slot,code,folded_digest,key)`;
     });
     return Math.round(performance.now() - built);
   };
@@ -295,6 +296,7 @@ export async function loadCleanArchive(
   assert(counts.heads === index.heads && counts.projected === index.heads && counts.terms === index.terms);
   assert.equal(index.heads, manifest.files.resource.rows);
   assert.equal(counts.versions, manifest.files.revision.rows);
+  await foldAndAnalyze(db);
   const done = performance.now();
   return {
     manifest,

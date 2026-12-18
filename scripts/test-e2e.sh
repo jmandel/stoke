@@ -10,7 +10,7 @@ fi
 
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 export POSTGRES_PASSWORD
-id=$(docker run -d --memory=1280m -p 127.0.0.1::5432 -e POSTGRES_PASSWORD postgres:16-alpine -c shared_buffers=256MB -c max_connections=100)
+id=$(docker run -d --memory=1280m -p 127.0.0.1::5432 -e POSTGRES_PASSWORD postgres:16-alpine -c shared_buffers=256MB -c effective_cache_size=900MB -c random_page_cost=1.1 -c jit=off -c max_connections=100)
 trap 'docker rm -fv "$id" >/dev/null 2>&1 || true' EXIT
 
 for _ in {1..60}; do

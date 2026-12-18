@@ -365,7 +365,7 @@ async function startDisposablePg16(port: number): Promise<PgContainer> {
       "-c",
       "shared_buffers=256MB",
       "-c",
-      "effective_cache_size=1GB",
+      "effective_cache_size=900MB",
       "-c",
       "work_mem=8MB",
       "-c",
@@ -374,6 +374,8 @@ async function startDisposablePg16(port: number): Promise<PgContainer> {
       "max_connections=100",
       "-c",
       "random_page_cost=1.1",
+      "-c",
+      "jit=off",
     ],
     { stdio: "pipe" },
   );

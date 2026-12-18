@@ -18,9 +18,10 @@ create or replace view public.task_terms as
     max(t.value) filter(where t.code='identifier') as identifier_max,
     array_agg(t.value) filter(where t.system='https://stoke.exe.xyz/fhir/field/workgroup' and t.code='field') as workgroups,
     array_agg(t.value) filter(where t.system='https://stoke.exe.xyz/fhir/field/specification' and t.code='field') as specifications,
-    coalesce(array_agg(split_part(t.value,'/_history/',1)) filter(where t.code='space'),'{}') as spaces
+    coalesce(array_agg(split_part(t.value,'/_history/',1)) filter(where t.code='space'),'{}') as spaces,
+    max(public.task_date_start(t.value)) filter(where t.code='_lastUpdated') as updated_at
   from index_head h join resource r on r.key=h.key
-  left join indexed_term t on h.slot=t.slot and h.key=t.key and (t.code in ('tracker','space','status','modified','business-status','summary',
+  left join indexed_term t on h.slot=t.slot and h.key=t.key and (t.code in ('tracker','space','status','modified','_lastUpdated','business-status','summary',
     'priority-order','status-order','authored-on','due','code','identifier')
     or (t.code='@system' and t.value='business-status')
     or (t.code='field' and t.system in

@@ -1,13 +1,10 @@
-// Match the partial indexes in indexed.sql. Both arms use the same visible
-// active terms. The uncommon oversized entries need a heap value recheck.
+// Read visible active Task terms directly through owner_terms / exact_term
+// without maintaining a 1+ GB duplicate covering index on indexed_term.
 // fields contains SQL bind markers supplied by the compiler, never user text.
 export function taskTerms(fields: string[], joinHits = false) {
-  return ["<=", ">"].map(op => `
-    select t.key,t.code,t.system,t.value from ${joinHits ? "hits join term t using(key)" : "term t"}
+  return `select t.key,t.code,t.system,t.value from ${joinHits ? "hits join term t using(key)" : "term t"}
     where t.code in (${fields.join(",")}) and t.key >= 'Task/' and t.key < 'Task0'
-      and t.code not in ('_text','_content','summary')
-      and octet_length(t.value)+octet_length(coalesce(t.system,''))+
-        octet_length(t.scope)+octet_length(t.code)+octet_length(t.key) ${op} 1800`).join(" union all ");
+      and t.code not in ('_text','_content','summary')`;
 }
 
 // Both ordinary search and the Task listing consult the same authorized presence terms.

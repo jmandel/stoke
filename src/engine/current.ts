@@ -40,6 +40,12 @@ export async function scanAppointments(db: SQL, access: AccessSource, ...[visit,
   await scopedRead(db, access, tx => appointmentWindow(tx, visit, window));
 }
 
+// Snapshot-scoped carrier for public Groups resolved by calendarAccess() so scanAgenda()
+// does not execute the identical Group?member=Practitioner/<id> scan a second time.
+// Symbol properties are ignored by JSON.stringify(access) when setting engine.access.
+const calendarGroups = Symbol("calendarGroups");
+type CalendarAccessResult = Access & { [calendarGroups]?: any[] };
+
 /**
  * Resolve native PG RLS scopes for a calendar reader inside the snapshot transaction
  * (before `scopedRead` switches to `engine_reader`):
@@ -59,7 +65,7 @@ export async function calendarAccess(
   const scopes = new Set<string>(["public"]);
   if (accountPreferences(actor)) scopes.add(userScope(who));
   const groupRows = await tx`
-    select v.body from term t
+    select distinct r.key, v.body from term t
     join resource r on r.key=t.key
     join revision v on v.key=r.key and v.version=r.current_version
     where t.code='member' and t.key>='Group/' and t.key<'Group0'
@@ -67,9 +73,11 @@ export async function calendarAccess(
       and r.kind='Group' and r.scope='public' and not r.deleted`;
   const today = new Date().toISOString().slice(0, 10);
   const agentScope = actor.agent?.scope;
+  const groups: any[] = [];
   let admin = false;
   for (const row of groupRows) {
     const g = parseRevision(row.body);
+    groups.push(g);
     if (demo && administrators(g).includes(who)) admin = true;
     const roster = rosterSpace(g);
     if (roster) {
@@ -91,7 +99,9 @@ export async function calendarAccess(
     const calScopes = await tx`select distinct scope from resource where kind='Appointment' and not deleted and scope like 'calendar:%'`;
     for (const r of calScopes) scopes.add(r.scope);
   }
-  return { actor: person, epoch: "1", scopes: [...scopes] };
+  const grant: CalendarAccessResult = { actor: person, epoch: "1", scopes: [...scopes] };
+  grant[calendarGroups] = groups;
+  return grant;
 }
 
 // Account status, membership, user-scoped preferences, and visible calls come
@@ -99,7 +109,7 @@ export async function calendarAccess(
 export async function scanAgenda(
   db: SQL, access: AccessSource, actor: Actor, visit: Parameters<AgendaScan>[1], window: Parameters<AgendaScan>[2]
 ) {
-  return scopedRead(db, access, async tx => {
+  return scopedRead(db, access, async (tx, grant) => {
     const who = actor.practitioner;
     const groups: any[] = [];
     let preferences = null;
@@ -111,23 +121,40 @@ export async function scanAgenda(
       const prefs = accountPreferences(actor);
       const prefKey = "Basic/" + preferenceId(who);
       const personalScope = userScope(who);
-      const rows = await tx`with keys as (
-          select key from term where code='member' and key>='Group/' and key<'Group0'
-            and folded_digest=md5(lower(${person}))::uuid and value=${person}
-          union select ${prefKey}::text where ${prefs}
-        )
-        select r.kind,r.scope,v.body from keys k join resource r using(key)
-          join revision v on v.key=r.key and v.version=r.current_version
-        where not r.deleted
-          and ((r.kind='Group' and r.scope='public')
-            or (r.kind='Basic' and r.key=${prefKey} and r.scope in (${personalScope},'public')))`;
-      for (const row of rows) {
-        if (row.kind === "Group") groups.push(parseRevision(row.body));
-        else if (row.kind === "Basic" && prefs) {
-          // Prefer user:<id> RLS-scoped preferences over any legacy public row.
-          if (!prefFromUserScope || row.scope === personalScope) {
-            preferences = parseRevision(row.body);
-            prefFromUserScope = row.scope === personalScope;
+      const prefetched = grant.actor === person ? (grant as CalendarAccessResult)[calendarGroups] : undefined;
+      if (prefetched) {
+        groups.push(...prefetched);
+        if (prefs) {
+          const rows = await tx`select r.scope, v.body from resource r
+            join revision v on v.key=r.key and v.version=r.current_version
+            where r.key=${prefKey} and r.kind='Basic' and not r.deleted
+              and r.scope in (${personalScope},'public')`;
+          for (const row of rows) {
+            if (!prefFromUserScope || row.scope === personalScope) {
+              preferences = parseRevision(row.body);
+              prefFromUserScope = row.scope === personalScope;
+            }
+          }
+        }
+      } else {
+        const rows = await tx`with keys as (
+            select key from term where code='member' and key>='Group/' and key<'Group0'
+              and folded_digest=md5(lower(${person}))::uuid and value=${person}
+            union select ${prefKey}::text where ${prefs}
+          )
+          select r.kind,r.scope,v.body from keys k join resource r using(key)
+            join revision v on v.key=r.key and v.version=r.current_version
+          where not r.deleted
+            and ((r.kind='Group' and r.scope='public')
+              or (r.kind='Basic' and r.key=${prefKey} and r.scope in (${personalScope},'public')))`;
+        for (const row of rows) {
+          if (row.kind === "Group") groups.push(parseRevision(row.body));
+          else if (row.kind === "Basic" && prefs) {
+            // Prefer user:<id> RLS-scoped preferences over any legacy public row.
+            if (!prefFromUserScope || row.scope === personalScope) {
+              preferences = parseRevision(row.body);
+              prefFromUserScope = row.scope === personalScope;
+            }
           }
         }
       }

@@ -13,6 +13,7 @@ import {
 import { formPlacements } from "../search/text";
 import { parseRevision } from "../wire";
 import { reprojectKinds } from "./project";
+import { upgradePerf } from "./perf";
 
 // Generation 20 adds Meetings poll/affiliation SearchParameters
 // (Questionnaire.meeting, Questionnaire.poll-subject, OrganizationAffiliation.meeting),
@@ -358,6 +359,7 @@ export async function upgradeMeetings(tx: TransactionSQL, install = false) {
   }
 
   await tx`update index_build set definition=${generation} where slot=${state.active}`;
+  await upgradePerf(tx, true);
   await tx`update index_state set stamp=gen_random_uuid()`;
   return { ...plan, changed: true, prunedAppointmentListings };
 }

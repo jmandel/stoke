@@ -115,10 +115,22 @@ const stampPage = pageStamper(
   },
 );
 
+const COMMUNITY_INVALIDATE_TYPES = new Set([
+  "Practitioner",
+  "PractitionerRole",
+  "Organization",
+  "OrganizationAffiliation",
+  "Group",
+  "List",
+]);
+let invalidateCommunity = () => {};
+
 function updateViews(changes: CacheWrite[]) {
   const written: any[] = [];
   const deleted: string[] = [];
+  let communityDirty = false;
   for (const { type, id, after } of changes) {
+    if (COMMUNITY_INVALIDATE_TYPES.has(type)) communityDirty = true;
     if (type === "Practitioner") {
       router.invalidateDirectory();
       auth.invalidatePractitioner(id);
@@ -128,6 +140,7 @@ function updateViews(changes: CacheWrite[]) {
     else if (after.resourceType === "Composition") written.push({ ...after, id });
     else readCached("Composition/" + id, true).then((r) => { if (r) outline.committed([r], []); }, () => {});
   }
+  if (communityDirty) invalidateCommunity();
   if (written.length || deleted.length) outline.committed(written, deleted);
 }
 
@@ -280,6 +293,7 @@ if (native) {
       clearCache: () => cache.clear(),
       invalidateDirectory: router.invalidateDirectory,
       invalidatePractitioner: () => auth.invalidatePractitioner(),
+      invalidateCommunity: () => invalidateCommunity(),
     });
   });
 }
@@ -453,7 +467,8 @@ const calendar = calendarService({
 const memberDirectory =
   communityEnabled && native
     ? communityReader(native.sharedReads.db, auth.principal, new URL(tailnet || PUBLIC_URL).origin, Boolean(tailHost))
-    : async (_req: Request) => new Response(null, { status: 404 });
+    : Object.assign(async (_req: Request) => new Response(null, { status: 404 }), { invalidate: () => {} });
+invalidateCommunity = memberDirectory.invalidate;
 
 const views = analyticsRoot && process.env.STOKE_COUNT_VIEWS === "1" ? viewEndpoint(analyticsRoot, store.base) : undefined;
 
