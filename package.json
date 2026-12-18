@@ -19,6 +19,7 @@
     "test:surfaces": "bun test src/e2e/ballot-oauth-reimport.test.ts",
     "test:deep": "bun test src/e2e/rls-matrix.test.ts src/e2e/chaos-coedit.test.ts src/e2e/perf-budget.test.ts src/e2e/ballot-oauth-reimport.test.ts",
     "bench:mixed": "bun scripts/bench-mixed-load.ts",
+    "bench:wgm": "bun scripts/bench-mixed-load.ts --scenario wgm-surge --slow-sse 10 --slow-pdf 4 --soak",
     "typecheck": "tsc --noEmit -p ."
   },
   "devDependencies": {
