@@ -1,6 +1,4 @@
 /* The workspace palette and shared control metrics. All assets ship locally. */
-@font-face{font-family:Inter;src:url('../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');font-weight:100 900;font-display:swap}
-@font-face{font-family:Plex;src:url('../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2') format('woff2');font-weight:400 600;font-display:swap}
 :root{
  --sans:Inter,system-ui,sans-serif; --mono:Plex,ui-monospace,monospace;
  --ink:#182034;--muted:#667087;--line:#e1e5ed;--paper:#fff;--wash:#f6f7fb;--accent:#414ec2;--flame:#fa522c;

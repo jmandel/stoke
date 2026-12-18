@@ -5,13 +5,13 @@
 // above the session itself. Announcements load after the community probe and
 // never hold up the agenda.
 
-import React, { useMemo } from "react";
+import React, { lazy, Suspense, useMemo } from "react";
 import { ArrowLeft, ChevronRight, FileText } from "lucide-react";
 import { Link } from "../workspace";
 import { peekDataCache, useStaticData } from "../useData";
 import { PageLoading } from "../PageLoading";
 import { ReadFailure } from "../ReadFailure";
-import { Markdown } from "../Markdown";
+import { LazyMarkdown } from "./LazyMarkdown";
 import {
   fetchAnnouncements,
   fetchMeetingAgenda,
@@ -36,14 +36,16 @@ import {
 } from "./helpers";
 import { MeetingBinaryImage } from "./components";
 import { AgendaView } from "./AgendaView";
-import { SessionView } from "./SessionView";
-import { RosterView } from "./PeopleViews";
-import { MaterialsView } from "./MaterialsView";
-import { CommunityView } from "./CommunityView";
-import { OrganizerUpdates } from "./AnnouncementViews";
 import { matchAnnouncements } from "./announcements";
-import { PhotosView } from "./PhotosView";
-import { ExhibitorsView, VenueView } from "./VenueExhibitorsViews";
+
+const SessionView = lazy(() => import("./SessionView").then((m) => ({ default: m.SessionView })));
+const RosterView = lazy(() => import("./PeopleViews").then((m) => ({ default: m.RosterView })));
+const MaterialsView = lazy(() => import("./MaterialsView").then((m) => ({ default: m.MaterialsView })));
+const CommunityView = lazy(() => import("./CommunityView").then((m) => ({ default: m.CommunityView })));
+const OrganizerUpdates = lazy(() => import("./AnnouncementViews").then((m) => ({ default: m.OrganizerUpdates })));
+const PhotosView = lazy(() => import("./PhotosView").then((m) => ({ default: m.PhotosView })));
+const ExhibitorsView = lazy(() => import("./VenueExhibitorsViews").then((m) => ({ default: m.ExhibitorsView })));
+const VenueView = lazy(() => import("./VenueExhibitorsViews").then((m) => ({ default: m.VenueView })));
 
 export function EventShell({
   eventParam,
@@ -148,13 +150,15 @@ export function EventShell({
           <ChevronRight size={13} aria-hidden="true" />
           <Link to={meetingUrl(meeting.eventId)}>{meeting.title}</Link>
         </nav>
-        <SessionView
-          meeting={meeting}
-          venue={venue}
-          sessionParam={sessionParam}
-          sessions={sessions}
-          announcements={announcements}
-        />
+        <Suspense fallback={<PageLoading />}>
+          <SessionView
+            meeting={meeting}
+            venue={venue}
+            sessionParam={sessionParam}
+            sessions={sessions}
+            announcements={announcements}
+          />
+        </Suspense>
       </article>
     );
   }
@@ -208,7 +212,7 @@ export function EventShell({
         <details className="mtg-about">
           <summary>About this meeting</summary>
           <div className="mtg-about-body">
-            {meeting.aboutMarkdown && <Markdown text={normalizeProse(meeting.aboutMarkdown)} className="mtg-prose" />}
+            {meeting.aboutMarkdown && <LazyMarkdown text={normalizeProse(meeting.aboutMarkdown)} className="mtg-prose" />}
             <p className="mtg-about-links">
               <Link to={meetingUrl(meeting.eventId, "exhibitors")}>Exhibitors &amp; sponsors</Link>
               {(meeting.relatedPageIds ?? []).map((pid) => (
@@ -219,7 +223,11 @@ export function EventShell({
             </p>
           </div>
         </details>
-        <OrganizerUpdates list={announcements} meeting={meeting} sessionsById={sessionsById} />
+        {announcements.length > 0 && (
+          <Suspense fallback={null}>
+            <OrganizerUpdates list={announcements} meeting={meeting} sessionsById={sessionsById} />
+          </Suspense>
+        )}
       </header>
 
       <nav className="tabs mtg-subnav" aria-label="Meeting sections">
@@ -243,31 +251,35 @@ export function EventShell({
             retry={agendaRes.retry}
             announcements={announcements}
           />
-        ) : section === "people" ? (
-          <RosterView
-            key={`${activeTab}:${meeting.eventId}`}
-            meeting={meeting}
-            kind={activeTab === "attendees" ? "attendees" : "speakers"}
-            hasAttendees={Boolean(features?.hasAttendees)}
-            sessions={sessions}
-          />
-        ) : section === "materials" ? (
-          <MaterialsView
-            meeting={meeting}
-            materials={materialsRes.data}
-            sessions={sessions}
-            loading={!materialsRes.data && !materialsRes.error}
-            error={materialsRes.error}
-            retry={materialsRes.retry}
-          />
-        ) : section === "discussion" ? (
-          <CommunityView meeting={meeting} />
-        ) : section === "photos" ? (
-          <PhotosView meeting={meeting} />
-        ) : section === "about" ? (
-          <ExhibitorsView meeting={meeting} />
         ) : (
-          <VenueView meeting={meeting} venue={venue} materials={materialsRes.data} sessions={sessions} roomsById={roomsById} />
+          <Suspense fallback={<PageLoading />}>
+            {section === "people" ? (
+              <RosterView
+                key={`${activeTab}:${meeting.eventId}`}
+                meeting={meeting}
+                kind={activeTab === "attendees" ? "attendees" : "speakers"}
+                hasAttendees={Boolean(features?.hasAttendees)}
+                sessions={sessions}
+              />
+            ) : section === "materials" ? (
+              <MaterialsView
+                meeting={meeting}
+                materials={materialsRes.data}
+                sessions={sessions}
+                loading={!materialsRes.data && !materialsRes.error}
+                error={materialsRes.error}
+                retry={materialsRes.retry}
+              />
+            ) : section === "discussion" ? (
+              <CommunityView meeting={meeting} />
+            ) : section === "photos" ? (
+              <PhotosView meeting={meeting} />
+            ) : section === "about" ? (
+              <ExhibitorsView meeting={meeting} />
+            ) : (
+              <VenueView meeting={meeting} venue={venue} materials={materialsRes.data} sessions={sessions} roomsById={roomsById} />
+            )}
+          </Suspense>
         )}
       </div>
     </article>

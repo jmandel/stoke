@@ -1,7 +1,4 @@
 @import "./search/quick.css";
-@import "./spaceAdmin.css";
-@import "./contactAdmin.css";
-@import "./calendar/calendar.css";
 .public-header{position:sticky;top:0;z-index:60}
 .public-header>.masthead{position:relative}
 .simulation-notice{position:relative;display:flex;justify-content:center;align-items:baseline;gap:6px;padding:7px 42px;background:#ffebce;color:#5b3412;font-size:12px;line-height:1.45}

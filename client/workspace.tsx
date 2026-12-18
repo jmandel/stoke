@@ -5,9 +5,36 @@ import { create } from "zustand";
 import { read,write,ApiError,scopedWorkspace,githubEnabled,signedPractitioner } from "./api";
 import { type Space, type User, type Tracker, type FieldSet, type Workflow } from "../src/model";
 import { setActingAs, actingAsId } from "../src/fhir";
-import { setLiveEnabled,setLiveIdentity } from "../src/live/client";
-import { setPresenceIdentity } from "../src/live/presenceClient";
 import { preferenceId, pinsOf, pinResource } from "../src/preferenceModel";
+
+/** Ensure route-specific CSS is loaded during SPA navigation when production serves route-split styles. */
+function ensureRouteCss(path: string) {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  const map = (globalThis as any).__stokeCss as Record<string, string> | undefined;
+  if (!map) return;
+  const key = /^\/meetings(?:\/|$)/.test(path)
+    ? "meetings"
+    : /^\/(?:s\/[^/]+\/)?calendar\/?$/.test(path)
+      ? "calendar"
+      : /^\/(?:community|directory|people)\/?$/.test(path)
+        ? "directory"
+        : /^\/(?:s|pages)\//.test(path)
+          ? "space"
+          : /^\/(?:issues|t|browse)(?:\/|$)/.test(path) || /^\/s\/[^/]+\/issues\/?$/.test(path)
+            ? "issues"
+            : /^\/(?:forms|responses)(?:\/|$)/.test(path)
+              ? "forms"
+              : "full";
+  const href = map[key] || map.full;
+  if (!href) return;
+  if (document.querySelector(`link[rel="stylesheet"][href="${href}"]`)) return;
+  // If full stylesheet is already present, every route style is already covered.
+  if (map.full && document.querySelector(`link[rel="stylesheet"][href="${map.full}"]`)) return;
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = href;
+  document.head.appendChild(link);
+}
 
 type Layer="account"|"create"|"profile"|"navigation"|"spaces"|"help";
 interface State{
@@ -104,7 +131,12 @@ export function selectUser(me:string) {
   activate(me);
 }
 function activate(me:string) {
-  layer(); setLiveIdentity(me);setLiveEnabled(true);setPresenceIdentity(me,true);
+  layer();
+  void Promise.all([import("../src/live/client"), import("../src/live/presenceClient")]).then(([live, pres]) => {
+    live.setLiveIdentity(me);
+    live.setLiveEnabled(true);
+    pres.setPresenceIdentity(me, true);
+  });
   awaiting.splice(0).forEach(r=>r.done(me));
   if(me) void loadPins(me);
 }
@@ -135,6 +167,7 @@ export function notify(message:string,kind:"success"|"error"="success"){
 }
 function sync(){
   const next=route();
+  ensureRouteCss(next.path);
   const previous=useWorkspace.getState().path;
   const currentKey=next.path.match(/^\/s\/([^/]+)/)?.[1];
   dismiss();

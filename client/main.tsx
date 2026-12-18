@@ -10,13 +10,21 @@ import React,{useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {ChevronDown,FlaskConical,Plus,PanelLeft,Search,Menu,Inbox,SquareTerminal,UserRound,X,Check,Ellipsis,CircleAlert} from "lucide-react";
 import {Link,useChrome,useWorkspace,layer,identify,go,notify} from "./workspace";
-import {AreaMenu,SpaceNav,SpaceMenu,SpaceTree,SpaceLanding,Spaces} from "./Spaces";
 import { useTrail } from "./trail";
-import {Palette} from "./Palette";
 import {QuickFind,focusFind} from "./search/QuickFind";
 import logo from "../src/logo.svg";
 
 import {screen} from "./screen";
+import type { Space } from "../src/model";
+
+const loadSpacesMod = () => import("./Spaces");
+const AreaMenu = screen<{ space: Space }>(() => loadSpacesMod().then(m => m.AreaMenu), null);
+const SpaceNav = screen<{ space: Space }>(() => loadSpacesMod().then(m => m.SpaceNav), null);
+const SpaceMenu = screen(() => loadSpacesMod().then(m => m.SpaceMenu), null);
+const SpaceTree = screen<{ space: Space }>(() => loadSpacesMod().then(m => m.SpaceTree), null);
+const SpaceLanding = screen<{ space: Space }>(() => loadSpacesMod().then(m => m.SpaceLanding));
+const Spaces = screen(() => loadSpacesMod().then(m => m.Spaces));
+const Palette = screen(() => import("./Palette").then(m => m.Palette), null);
 
 const Home = screen(() => import("./Home").then(m => m.Home));
 const Issues = screen<{ scope?: string }>(() => import("./issues/Issues").then(m => m.default));
@@ -119,7 +127,7 @@ function App(){
   const hasRail=!narrow&&inSpace;
 
 
-  useEffect(()=>{void useWorkspace.getState().reload()},[]);
+  useEffect(()=>{if(useWorkspace.getState().loading)void useWorkspace.getState().reload()},[]);
   useEffect(()=>{
     const key=(e:KeyboardEvent)=>{
       if(e.defaultPrevented)return;
@@ -161,4 +169,6 @@ function Overlays(){
   </>;
 }
 markExternalLinks(document.body);
-createRoot(document.getElementById("root")!).render(<><App/><Trail/><Overlays/></>);
+const rootEl = document.getElementById("root")!;
+delete rootEl.dataset.ssr;
+createRoot(rootEl).render(<><App/><Trail/><Overlays/></>);

@@ -9,7 +9,7 @@ import React, { useEffect, useRef } from "react";
 import { ArrowUpRight, CalendarPlus, Copy } from "lucide-react";
 import { Link, notify } from "../workspace";
 import { useStaticData } from "../useData";
-import { Markdown } from "../Markdown";
+import { LazyMarkdown } from "./LazyMarkdown";
 import { ReadFailure } from "../ReadFailure";
 import type { MeetingEvent, MeetingSession, VenueLocation } from "../../src/meetings/model";
 import { fetchSessionDetail } from "./api";
@@ -218,7 +218,7 @@ export function SessionView({
       {session.descriptionMarkdown && (
         <section className="mtg-session-section">
           <h2>About this session</h2>
-          <Markdown text={normalizeProse(session.descriptionMarkdown)} className="mtg-prose" />
+          <LazyMarkdown text={normalizeProse(session.descriptionMarkdown)} className="mtg-prose" />
         </section>
       )}
 

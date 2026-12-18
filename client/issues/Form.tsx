@@ -1,9 +1,8 @@
 import { prepareCompiler } from "#sdc-compiler";
-import { lazy, Suspense } from "react";
 import {useFeedbackOptions} from "./feedback";
 import { MotionEvidence } from "./MotionEvidence";
 import { taskToIssue } from "../../src/model";
-import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { EXT } from "../../src/model";
 import { targetOf } from "../../src/workflow/engine";
 import { Plus, X } from "lucide-react";
@@ -107,17 +106,24 @@ export interface FormProps {
   onCancel?: () => void;
 }
 
-const ReadyForm = lazy(async () => {
-  try {
-    await prepareCompiler();
-    return {default: LoadedForm};
-  } catch {
-    return {default: () => <p role="alert">Could not load the form. Check your connection and reload this page.</p>};
-  }
-});
+function PreparedForm(props: FormProps) {
+  const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    prepareCompiler(props.questionnaire).then(
+      () => { if (alive) setReady(true); },
+      () => { if (alive) setFailed(true); },
+    );
+    return () => { alive = false; };
+  }, [props.questionnaire]);
+  if (failed) return <p role="alert">Could not load the form. Check your connection and reload this page.</p>;
+  if (!ready) return <p role="status">Loading form…</p>;
+  return <LoadedForm {...props} />;
+}
 export function Form(props: FormProps) {
   if (!hasExpressions(props.questionnaire)) return <LoadedForm {...props}/>;
-  return <Suspense fallback={<p role="status">Loading form…</p>}><ReadyForm {...props}/></Suspense>;
+  return <PreparedForm {...props}/>;
 }
 
 // Older versioned Questionnaires and responses retain the original label.

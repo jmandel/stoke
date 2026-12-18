@@ -1,0 +1,395 @@
+// Strictly-public Server-Side First-Paint (SSR) for high-traffic landing routes:
+// /meetings, /meetings/:id, /calendar, /people (/community, /directory), and /s/:key.
+//
+// Security & RLS invariants:
+// - ONLY runs for unauthenticated browser HTML requests (no session cookie / Authorization header).
+// - Reads strictly through public-scoped store queries (never leaks private/restricted resources).
+// - All dynamic text is HTML-escaped; zero raw HTML interpolation.
+// - Strong content-hashed ETag + Cache-Control: no-cache + Vary: Accept-Encoding, Cookie
+//   so conditional GETs return 304 Not Modified and cache invalidates on workspace writes.
+
+import { brotliCompress, constants } from "node:zlib";
+import { promisify } from "node:util";
+import { serveFile, type File, type HtmlShellInfo } from "../appBundle";
+import { CS_KIND, SYS_SPACE_KEY, groupToSpace } from "../model";
+import {
+  fromMeetingBasic,
+  fromSessionAppointment,
+  fromVenueLocation,
+  MEETING_BASIC_CODE,
+  SYS_WHOVA_EVENT,
+  type MeetingEvent,
+  type VenueLocation,
+} from "../meetings/model";
+import { pageRoute } from "../wiki/urls";
+
+const brotli = promisify(brotliCompress);
+
+const MAX_SSR_CACHE = 32;
+
+function esc(s: string | undefined | null): string {
+  if (!s) return "";
+  return s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function renderMasthead(logoPath: string, active: string, spaceKey?: string): string {
+  const navItems: [string, string, string][] = [
+    ["Home", "/", "home"],
+    ["Issues", "/issues", "issues"],
+    ["Conference Calls", "/calendar", "calendar"],
+    ["Meetings", "/meetings", "meetings"],
+    ["Ballots", "/ballots", "ballots"],
+    ["Community", "/community", "community"],
+    ["Forms", "/forms", "forms"],
+    ["Inbox", "/inbox", "inbox"],
+    ["Analytics", "/analytics", "analytics"],
+  ];
+  const navHtml = navItems
+    .map(
+      ([label, href, id]) =>
+        `<a href="${href}"${id === active ? ' aria-current="page"' : ""}>${label}</a>`,
+    )
+    .join("");
+  return (
+    `<header class="masthead">` +
+    `<button class="nav-trigger" aria-label="Navigation"></button>` +
+    `<a href="/" class="wordmark" aria-label="Stoke home">${logoPath ? `<img src="${esc(logoPath)}" width="31" height="31" alt="">` : ""}</a>` +
+    `<button class="space-trigger" title="Switch space" aria-haspopup="dialog"><span>${esc(spaceKey || "Spaces")}</span><span>${esc(spaceKey || "Spaces")}</span></button>` +
+    `<nav aria-label="Workspace">${navHtml}</nav>` +
+    `<div class="mast-search" data-active="false"><div class="quick-field" role="search" aria-label="Stoke"><div aria-hidden="true" class="location"><span>Search Stoke</span></div><div class="scope-field"><div class="scope-text"><input id="global-find" type="text" role="combobox" aria-label="Search Stoke" aria-expanded="false" placeholder="Search…" autocomplete="off"></div></div></div></div>` +
+    `<button class="create-trigger" aria-label="Create"><span>Create</span></button>` +
+    `<div class="utilities"><span class="demo">Demo · PG</span><a href="/agents" title="Agent access" aria-label="Agent access"></a><button class="person-trigger" aria-label="Choose account"><span>Choose account</span></button></div>` +
+    `</header>`
+  );
+}
+
+function wrapPage(logoPath: string, active: string, mainHtml: string, spaceKey?: string): string {
+  return `${renderMasthead(logoPath, active, spaceKey)}<div class="surface"><main>${mainHtml}</main></div>`;
+}
+
+function fmtShortDate(startDate?: string, endDate?: string): string {
+  if (!startDate) return "";
+  if (!endDate || endDate === startDate) return startDate;
+  return `${startDate} – ${endDate}`;
+}
+
+export interface SsrDeps {
+  htmlFor: (pathname: string) => HtmlShellInfo;
+  logoPath: string;
+  /** Strictly anonymous/public-scoped FHIR GET (goes through full RLS enforcement). */
+  publicFhirJson: (path: string) => Promise<any>;
+  calendarHandle: (req: Request) => Promise<Response>;
+  communityReader: (req: Request) => Promise<Response>;
+  publicOrigin: string;
+}
+
+interface SsrRenderResult {
+  body: string;
+  prefetchUrl?: string;
+}
+
+const AGENDA_ELEMENTS =
+  "id,identifier,status,serviceCategory,serviceType,appointmentType,description,supportingInformation,start,end,minutesDuration,participant,extension";
+
+interface CacheSlot {
+  file: File;
+  linkHeader?: string;
+}
+
+export function createPublicSsr(deps: SsrDeps) {
+  const cache = new Map<string, CacheSlot>();
+
+  const invalidate = () => {
+    cache.clear();
+  };
+
+  async function renderMeetingsList(): Promise<SsrRenderResult | undefined> {
+    const code = encodeURIComponent(`${CS_KIND}|${MEETING_BASIC_CODE}`);
+    const bundle = await deps.publicFhirJson(`Basic?code=${code}&_sort=-meeting-date&_include=Basic:subject&_count=100`);
+    const entries = (bundle?.entry ?? []).map((e: any) => e?.resource).filter(Boolean);
+    const venues = new Map<string, VenueLocation>();
+    const meetings: MeetingEvent[] = [];
+    for (const r of entries) {
+      if (r.resourceType === "Location") {
+        const v = fromVenueLocation(r);
+        if (v) venues.set(v.id, v);
+      } else if (r.resourceType === "Basic") {
+        const m = fromMeetingBasic(r);
+        if (m) meetings.push(m);
+      }
+    }
+    if (!meetings.length) return undefined;
+    const today = new Date().toISOString().slice(0, 10);
+    const featured =
+      meetings.find((m) => m.startDate && m.endDate && m.startDate <= today && m.endDate >= today) ??
+      meetings.find((m) => m.startDate && m.startDate > today) ??
+      meetings[0];
+    const phase =
+      featured.startDate && featured.endDate && featured.startDate <= today && featured.endDate >= today
+        ? "live"
+        : featured.startDate && featured.startDate > today
+          ? "upcoming"
+          : "past";
+    const label = phase === "live" ? "Happening now" : phase === "upcoming" ? "Up next" : "Most recent";
+    const featuredHtml =
+      `<a href="/meetings/${encodeURIComponent(featured.eventId)}" class="mtg-featured is-${phase}">` +
+      `<span class="mtg-featured-label">${label}</span>` +
+      `<span class="mtg-featured-title">${esc(featured.title)}</span>` +
+      `<span class="mtg-featured-meta"><span>${esc(fmtShortDate(featured.startDate, featured.endDate))}</span></span>` +
+      `</a>`;
+    const rowsHtml = meetings
+      .slice(0, 12)
+      .map(
+        (m) =>
+          `<a class="mtg-er" href="/meetings/${encodeURIComponent(m.eventId)}">` +
+          `<span class="mtg-er-title">${esc(m.title)}</span>` +
+          `<span class="mtg-er-meta">${esc(fmtShortDate(m.startDate, m.endDate))}</span>` +
+          `</a>`,
+      )
+      .join("");
+    return {
+      body: wrapPage(
+        deps.logoPath,
+        "meetings",
+        `<article class="landing mtg-archive">` +
+          `<header class="mtg-archive-head">` +
+          `<div class="eyebrow">HL7 Working Group Meetings, Connectathons &amp; DevDays</div>` +
+          `<h1>Meetings</h1>` +
+          featuredHtml +
+          `</header>` +
+          `<div class="mtg-archive-list">${rowsHtml}</div>` +
+          `</article>`,
+      ),
+    };
+  }
+
+  async function renderMeetingDetail(eventParam: string): Promise<SsrRenderResult | undefined> {
+    const rid = eventParam.startsWith("whova-") ? eventParam : `whova-ev-${eventParam}`;
+    const code = encodeURIComponent(`${CS_KIND}|${MEETING_BASIC_CODE}`);
+    const ident = encodeURIComponent(`${SYS_WHOVA_EVENT}|${eventParam}`);
+    const [byId, byIdent] = await Promise.all([
+      deps.publicFhirJson(`Basic?_id=${encodeURIComponent(rid)}&_include=Basic:subject&_count=1`).catch(() => undefined),
+      deps
+        .publicFhirJson(`Basic?code=${code}&identifier=${ident}&_include=Basic:subject&_count=10`)
+        .catch(() => undefined),
+    ]);
+    let meeting: MeetingEvent | null = null;
+    for (const bundle of [byId, byIdent]) {
+      for (const e of bundle?.entry ?? []) {
+        if (!meeting && e?.resource?.resourceType === "Basic") meeting = fromMeetingBasic(e.resource);
+      }
+    }
+    if (!meeting) return undefined;
+    const apptBundle = await deps
+      .publicFhirJson(
+        `Appointment?supporting-info=${encodeURIComponent(`Basic/${meeting.id}`)}&_sort=date&_count=20`,
+      )
+      .catch(() => undefined);
+    const sessions = (apptBundle?.entry ?? [])
+      .map((e: any) => (e?.resource?.resourceType === "Appointment" ? fromSessionAppointment(e.resource) : null))
+      .filter((s: any): s is NonNullable<typeof s> => Boolean(s));
+    const sessionsHtml = sessions
+      .slice(0, 12)
+      .map(
+        (s: any) =>
+          `<div class="mtg-session-row"><span class="mtg-session-title">${esc(s.title)}</span></div>`,
+      )
+      .join("");
+    const kindLabel = meeting.kind === "connectathon" ? "Connectathon" : meeting.kind === "devdays" ? "DevDays" : "WGM";
+    return {
+      body: wrapPage(
+        deps.logoPath,
+        "meetings",
+        `<article class="page-frame mtg-event">` +
+          `<header class="mtg-event-head">` +
+          `<div class="mtg-event-eyebrow eyebrow"><a href="/meetings">Meetings</a><span aria-hidden="true">/</span><span>${kindLabel}</span></div>` +
+          `<div class="mtg-event-titlebar"><h1>${esc(meeting.title)}</h1></div>` +
+          `<p class="mtg-event-dateline"><span>${esc(fmtShortDate(meeting.startDate, meeting.endDate))}</span></p>` +
+          `</header>` +
+          `<div class="mtg-event-body">${sessionsHtml}</div>` +
+          `</article>`,
+      ),
+      prefetchUrl: `/fhir/Appointment?supporting-info=${encodeURIComponent(`Basic/${meeting.id}`)}&_sort=date&_include=Appointment:location&_elements=${AGENDA_ELEMENTS}&_count=200`,
+    };
+  }
+
+  async function renderCalendar(): Promise<SsrRenderResult | undefined> {
+    const now = new Date();
+    const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const to = new Date(from.getTime() + 14 * 86_400_000);
+    const url = `${deps.publicOrigin}/api/calendar?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`;
+    const res = await deps.calendarHandle(new Request(url, { headers: { accept: "application/json" } })).catch(() => undefined);
+    if (!res?.ok) return undefined;
+    const data = (await res.json().catch(() => undefined)) as { calls?: { id: string; title: string; ownerName?: string }[] } | undefined;
+    const calls = (data?.calls ?? []).slice(0, 15);
+    const callsHtml = calls
+      .map(
+        (c) =>
+          `<div class="cal-item"><span class="cal-title">${esc(c.title)}</span>${c.ownerName ? `<span class="muted">${esc(c.ownerName)}</span>` : ""}</div>`,
+      )
+      .join("");
+    return {
+      body: wrapPage(
+        deps.logoPath,
+        "calendar",
+        `<div class="cal-page">` +
+          `<header class="cal-top"><h1>Calendar</h1></header>` +
+          `<div class="cal-list">${callsHtml}</div>` +
+          `</div>`,
+      ),
+    };
+  }
+
+  async function renderPeople(): Promise<SsrRenderResult | undefined> {
+    const res = await deps
+      .communityReader(new Request(`${deps.publicOrigin}/fhir/Practitioner/$community`, { headers: { accept: "application/fhir+json" } }))
+      .catch(() => undefined);
+    let names: string[] = [];
+    if (res?.ok) {
+      const bundle = (await res.json().catch(() => undefined)) as { entry?: { resource?: any }[] } | undefined;
+      for (const e of bundle?.entry ?? []) {
+        const r = e?.resource;
+        if (r?.resourceType === "Practitioner") {
+          const n = r.name?.[0]?.text || [r.name?.[0]?.given?.join(" "), r.name?.[0]?.family].filter(Boolean).join(" ");
+          if (n) names.push(n);
+        }
+      }
+    }
+    if (!names.length) {
+      const bundle = await deps.publicFhirJson("Practitioner?active=true&_count=30").catch(() => undefined);
+      for (const e of bundle?.entry ?? []) {
+        const r = e?.resource;
+        const n = r?.name?.[0]?.text || [r?.name?.[0]?.given?.join(" "), r?.name?.[0]?.family].filter(Boolean).join(" ");
+        if (n) names.push(n);
+      }
+    }
+    const rowsHtml = names
+      .slice(0, 20)
+      .map((n) => `<div class="md-row"><span class="md-name">${esc(n)}</span></div>`)
+      .join("");
+    return {
+      body: wrapPage(
+        deps.logoPath,
+        "community",
+        `<article class="member-dir page-frame community">` +
+          `<h1>Community</h1>` +
+          `<div class="md-list">${rowsHtml}</div>` +
+          `</article>`,
+      ),
+    };
+  }
+
+  async function renderSpace(spaceKey: string): Promise<SsrRenderResult | undefined> {
+    const idParam = encodeURIComponent(`${SYS_SPACE_KEY}|${spaceKey}`);
+    const bundle = await deps.publicFhirJson(`Group?identifier=${idParam}&_count=5`).catch(() => undefined);
+    const entry = (bundle?.entry ?? []).find((e: any) => e?.resource?.resourceType === "Group");
+    const group = entry?.resource;
+    if (!group) return undefined;
+    const space = groupToSpace(group);
+    const parsed = await deps.publicFhirJson(`Group/${encodeURIComponent(space.id)}/$outline`).catch(() => undefined);
+    let pages: { id: string; title: string }[] = [];
+    if (parsed) {
+      const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.pages) ? parsed.pages : [];
+      pages = rows
+        .filter((r: any) => r?.id && r?.title)
+        .slice(0, 20)
+        .map((r: any) => ({ id: String(r.id), title: String(r.title) }));
+    }
+    const rowsHtml = pages
+      .map(
+        (p) =>
+          `<li><div class="directory-row"><span></span><a href="/pages/${encodeURIComponent(p.id)}"><span>${esc(p.title)}</span></a></div></li>`,
+      )
+      .join("");
+    return {
+      body: wrapPage(
+        deps.logoPath,
+        "",
+        `<article class="space-hub page-index">` +
+          `<div class="flex"><a href="/spaces">Spaces</a><span>/</span><a href="/s/${encodeURIComponent(space.key)}">${esc(space.name)}</a></div>` +
+          `<div class="heading"><h1>Pages</h1></div>` +
+          `<nav aria-label="Page hierarchy" class="directory-tree"><ul>${rowsHtml}</ul></nav>` +
+          `</article>`,
+        space.key,
+      ),
+      prefetchUrl: `/fhir/Group/${encodeURIComponent(space.id)}/$outline`,
+    };
+  }
+
+  async function renderBodyForPath(path: string): Promise<SsrRenderResult | undefined> {
+    if (path === "/meetings" || path === "/meetings/") return renderMeetingsList();
+    const mtgMatch = path.match(/^\/meetings\/([^/]+)\/?$/);
+    if (mtgMatch) return renderMeetingDetail(decodeURIComponent(mtgMatch[1]));
+    if (path === "/calendar" || path === "/calendar/") return renderCalendar();
+    if (path === "/people" || path === "/community" || path === "/directory") return renderPeople();
+    const spaceMatch = path.match(/^\/s\/([^/]+)(?:\/pages)?\/?$/);
+    if (spaceMatch) return renderSpace(decodeURIComponent(spaceMatch[1]));
+    return undefined;
+  }
+
+  async function handle(req: Request, fallback: (req: Request) => Response | Promise<Response>): Promise<Response> {
+    if (req.method !== "GET" && req.method !== "HEAD") return fallback(req);
+    const accept = req.headers.get("accept") ?? "";
+    if (accept && !accept.includes("text/html") && !accept.includes("*/*")) return fallback(req);
+    // Strictly public-only SSR: never run on authenticated cookie/bearer sessions.
+    const cookie = req.headers.get("cookie") ?? "";
+    if (cookie.includes("stoke_session=") || req.headers.has("authorization")) return fallback(req);
+
+    const url = new URL(req.url);
+    if (url.search) return fallback(req);
+    const path = pageRoute(url.pathname);
+    const isSsrRoute =
+      path === "/meetings" ||
+      path === "/meetings/" ||
+      /^\/meetings\/[^/]+\/?$/.test(path) ||
+      path === "/calendar" ||
+      path === "/calendar/" ||
+      path === "/people" ||
+      path === "/community" ||
+      path === "/directory" ||
+      /^\/s\/[^/]+(?:\/pages)?\/?$/.test(path);
+    if (!isSsrRoute) return fallback(req);
+
+    let slot = cache.get(path);
+    if (!slot) {
+      const rendered = await renderBodyForPath(path).catch(() => undefined);
+      if (!rendered) return fallback(req);
+      const info = deps.htmlFor(path);
+      let html = info.html;
+      if (rendered.prefetchUrl) {
+        html = html.replace("<head>", `<head><meta name="stoke-prefetch" content="${esc(rendered.prefetchUrl)}">`);
+      }
+      html = html.replace('<div id="root"></div>', `<div id="root" data-ssr="1">${rendered.body}</div>`);
+      const raw = new TextEncoder().encode(html) as Uint8Array<ArrayBuffer>;
+      const file: File = {
+        type: "text/html;charset=utf-8",
+        raw,
+        gz: Bun.gzipSync(raw, { level: 9 }),
+        etag: `"${Bun.hash(raw).toString(36)}"`,
+        immutable: false,
+      };
+      // Pre-compute Brotli so cold mobile 4G receives Brotli-compressed HTML.
+      file.br = new Uint8Array(
+        await brotli(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 6, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }),
+      );
+      slot = { file, linkHeader: info.linkHeader };
+      if (cache.size >= MAX_SSR_CACHE) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      cache.set(path, slot);
+    }
+
+    const headers = new Headers();
+    headers.set("vary", "Cookie");
+    if (slot.linkHeader) headers.set("link", slot.linkHeader);
+    return serveFile(req, slot.file, headers);
+  }
+
+  return { handle, invalidate };
+}

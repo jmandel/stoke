@@ -20,7 +20,7 @@ import {
 import { Link } from "../workspace";
 import { scopedWorkspace } from "../api";
 import { downloadBinary } from "../scopedMedia";
-import { Markdown } from "../Markdown";
+import { LazyMarkdown } from "./LazyMarkdown";
 import { actingAsId, workspaceFetch } from "../../src/fhir";
 import { isImageType } from "../../src/binary/model";
 import type { MeetingCommunication, MeetingPoll } from "../../src/meetings/model";
@@ -483,7 +483,7 @@ function MessageEntry({
             <span className="mtg-pill mtg-pill-accent">Speaker replied</span>
           )}
         </header>
-        <Markdown text={normalizeProse(message.body)} className="mtg-msg-prose mtg-prose" />
+        <LazyMarkdown text={normalizeProse(message.body)} className="mtg-msg-prose mtg-prose" />
         {isQa && message.qaStats && (typeof message.qaStats.votes === "number" || typeof message.qaStats.replies === "number") && (
           <footer className="mtg-msg-foot">
             {typeof message.qaStats.votes === "number" && (

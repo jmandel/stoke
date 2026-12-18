@@ -6,7 +6,7 @@ import React, { useMemo, useState } from "react";
 import { Lock, Search, X } from "lucide-react";
 import { Link } from "../workspace";
 import { useStaticData } from "../useData";
-import { Markdown } from "../Markdown";
+import { LazyMarkdown } from "./LazyMarkdown";
 import { ReadFailure } from "../ReadFailure";
 import type { MeetingEvent, MeetingRosterPerson, MeetingSession } from "../../src/meetings/model";
 import { fetchMeetingRoster } from "./api";
@@ -205,7 +205,7 @@ function PersonRow({
         {person.bio && (
           <details className="mtg-person-bio">
             <summary>Bio</summary>
-            <Markdown text={normalizeProse(person.bio)} className="mtg-prose" />
+            <LazyMarkdown text={normalizeProse(person.bio)} className="mtg-prose" />
           </details>
         )}
       </div>
