@@ -33,12 +33,6 @@ export function meetingDate(title: string) {
   return !Number.isNaN(+date) && date.toISOString().startsWith(day) ? day : undefined;
 }
 
-/** Preserve prose and fixed order. Only recognized issue URLs become keys. */
-export function agendaReferences(lines: string) {
-  return lines.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
-    .map((s) => "- " + (issueKey(s) && !/\s/.test(s) ? issueKey(s) : s)).join("\n");
-}
-
 export const issueAgenda = "```issues\nin this space\ntracker = FHIR AND done = false\nORDER BY updated DESC\nshow key, summary, status, assignee\n```";
 export const openActions = "```actions\nin this space\ndone = false\nshow item, owner, due, page\n```";
 

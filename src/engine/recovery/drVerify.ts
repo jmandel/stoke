@@ -1,7 +1,7 @@
 import { SQL, type TransactionSQL } from "bun";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { foldAndAnalyzeOnline } from "../generations/perf";
 import { verifyRestoredProjections, type ProjectionVerificationReport } from "../../../scripts/engine-restore-projections";
 
@@ -836,15 +836,5 @@ export async function runVerify(opts: {
     };
   } finally {
     await Promise.all([srcDb.close().catch(() => {}), dstDb.close().catch(() => {})]);
-  }
-}
-
-export function sanitizeDsn(dsn: string): string {
-  try {
-    const u = new URL(dsn);
-    if (u.password) u.password = "***";
-    return u.href;
-  } catch {
-    return basename(dsn);
   }
 }

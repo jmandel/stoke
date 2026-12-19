@@ -14,7 +14,6 @@ export function feedbackPrefill(query: URLSearchParams): PrefillValues {
 }
 
 export const optionSystem=(field:string)=>NS+"/sid/jira-"+field;
-export const familySet="jira-FHIR";
 export const familySetFor=(trackerKey?:string)=>"jira-"+(trackerKey||"FHIR").toUpperCase();
 export interface FeedbackOption { system:string; code:string; display:string; inactive?:boolean }
 export interface FeedbackSet {id:string;expansion:{contains:FeedbackOption[]}}

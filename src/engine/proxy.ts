@@ -63,7 +63,7 @@ export function scopedGet(path: string) {
  */
 export const LOCKS_POOL_MAX = 16;
 
-export async function nativeEngine(dsn: string, _legacyUpstream?: string) {
+export async function nativeEngine(dsn: string) {
   let url: URL;
   try {
     url = new URL(dsn);
@@ -385,6 +385,3 @@ export async function nativeEngine(dsn: string, _legacyUpstream?: string) {
 }
 
 export type NativeEngine = Awaited<ReturnType<typeof nativeEngine>>;
-
-/** @deprecated Use `nativeEngine` directly. Kept as an alias for compatibility. */
-export const rehearsalEngine = nativeEngine;

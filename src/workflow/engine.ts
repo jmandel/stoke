@@ -359,10 +359,6 @@ export function applyTransition(x: TransitionInput): TransitionResult {
   return { issue, errors: [], changes, state, status: 200, resolved: Boolean(t.resolution || (ex.setResolution && issue.resolution)), ...(waived.length ? { waived } : {}) };
 }
 
-/** The resolution and Coding helpers the proxy uses to write a record. */
-export const resolutionCoding = (tr: Tracker, code: string) => ({ system: CS_RESOLUTION, code, display: tr.resolutions.find((r) => r.code === code)?.name ?? code });
-export const typeCoding = (tr: Tracker, code: string) => ({ system: CS_ISSUE_TYPE, code, display: tr.types.find((t) => t.code === code)?.name ?? code });
-
 /** One line for Provenance and History: "Resolve by Lloyd: Persuasive with Modification". */
 export function transitionSummary(tr: Tracker, t: Transition, r: Pick<TransitionResult, "issue" | "resolved" | "waived">, who: string) {
   const res = r.resolved && r.issue.resolution ? tr.resolutions.find((x) => x.code === r.issue.resolution)?.name : undefined;

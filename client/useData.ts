@@ -83,10 +83,6 @@ export class DataLruCache {
 
 const dataCache = new DataLruCache();
 
-export function clearDataCache() {
-  dataCache.clear();
-}
-
 export function peekDataCache<T>(id: string, me?: string): T | undefined {
   if (!id) return undefined;
   const viewer = me ?? useWorkspace.getState().me;

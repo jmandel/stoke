@@ -160,9 +160,3 @@ export function setVia(r: any, agent?: { device: string; label: string }) {
 }
 /** Resource types that carry the agent-via stamp. */
 export const VIA_TYPES = new Set(["Task", "Communication", "QuestionnaireResponse"]);
-
-/** The agent in a Provenance written for a token: the performer Device and its label. */
-export function provenanceAgent(p: any): { device: string; label: string } | undefined {
-  const a = (p?.agent || []).find((x: any) => x.who?.reference?.startsWith("Device/"));
-  return a ? { device: a.who.reference.slice(7), label: a.who.display ?? a.who.reference } : undefined;
-}

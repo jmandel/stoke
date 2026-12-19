@@ -9,11 +9,9 @@ import { narrativeOf, paragraphs } from "../narrative";
 
 export const CS_APPOINTMENT_TYPE = `${NS}/CodeSystem/appointment-type`;
 export const CS_MEETING_KIND = `${NS}/CodeSystem/meeting-kind`;
-export const CS_MEETING_MODE = `${NS}/CodeSystem/meeting-mode`;
 export const CS_MEETING_PARTICIPANT = `${NS}/CodeSystem/meeting-participant`;
 export const CS_MEETING_MATERIAL = `${NS}/CodeSystem/meeting-material`;
 export const CS_MEETING_COMMUNICATION = `${NS}/CodeSystem/meeting-communication`;
-export const CS_MEETING_TOPIC_TYPE = `${NS}/CodeSystem/meeting-topic-type`;
 export const CS_MEETING_ORG_TYPE = `${NS}/CodeSystem/meeting-organization-type`;
 export const CS_MEETING_LIST = `${NS}/CodeSystem/meeting-list`;
 export const CS_LOCATION_PHYSICAL_TYPE = "http://terminology.hl7.org/CodeSystem/location-physical-type";
@@ -26,7 +24,6 @@ export const SYS_WHOVA_TRACK = "https://whova.com/track";
 export const SYS_WHOVA_PROFILE = "https://whova.com/profile";
 export const SYS_WHOVA_DOCUMENT = "https://whova.com/document";
 export const SYS_WHOVA_TOPIC = "https://whova.com/topic";
-export const SYS_WHOVA_QA = "https://whova.com/qa";
 export const SYS_WHOVA_POLL = "https://whova.com/poll";
 
 export const MEETING_APPOINTMENT_CODE = "meeting-session";

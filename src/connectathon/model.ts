@@ -36,13 +36,6 @@ export const CAT_EXT_GROUP = {
 
 // ---------- Group kinds ----------
 export const spaceKindOf = (g: any): SpaceKind | undefined => g?.code?.coding?.find((c: any) => c.system === CS_SPACE_KIND)?.code;
-/** Group id of the event a track Group belongs to. */
-export const eventOfTrack = (g: any) =>
-  (g?.extension || []).find((e: any) => e.url === CAT_EXT_GROUP.partOfEvent)?.valueReference?.reference?.replace(/^Group\//, "") as string | undefined;
-export const spaceKindCode = (kind: SpaceKind) => ({ coding: [{ system: CS_SPACE_KIND, code: kind, display: kind === "event" ? "Connectathon event" : "Connectathon track" }] });
-export const leadMember = (practitionerId: string) => ({
-  extension: [{ url: CAT_EXT_GROUP.memberRole, valueCode: "lead" }], entity: { reference: `Practitioner/${practitionerId}` },
-});
 
 // ---------- import source ----------
 export interface ImportSource { url?: string; pageId?: string; title?: string; lastEditedBy?: string; lastEdited?: string; imported: string; note?: string }
@@ -168,4 +161,3 @@ export function splitFirstSentence(text?: string): [string, string] {
   if (end < 0) end = nl >= 0 ? nl : t.length;
   return [t.slice(0, end).trim(), t.slice(end).trim()];
 }
-export const firstSentence = (text?: string) => splitFirstSentence(text)[0];

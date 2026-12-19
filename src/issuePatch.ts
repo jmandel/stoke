@@ -126,7 +126,6 @@ export function setChanges(seen: Issue, next: Issue): SetChange {
     removeLinks: seen.links.filter((l) => !next.links.some((x) => sameLink(x, l))),
   };
 }
-export const hasSetChanges = (c: SetChange) => Boolean(c.addLabels.length || c.removeLabels.length || c.addLinks.length || c.removeLinks.length || Object.keys(c.fields ?? {}).length);
 const fieldPath = (key: string) => `Task.extension.where(url = ${fpString(EXT.issueField)} and extension.where(url = 'key').value = ${fpString(key)})`;
 
 /**

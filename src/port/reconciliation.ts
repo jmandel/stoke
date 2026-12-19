@@ -127,11 +127,6 @@ function hasPreparedSharedAffiliation(
   return false;
 }
 
-export function hasSharedAffiliation(sourceContexts: readonly string[], targetContexts?: readonly string[]): boolean {
-  if (!sourceContexts.length || !targetContexts?.length) return false;
-  return hasPreparedSharedAffiliation(prepareContexts(sourceContexts), prepareContexts(targetContexts));
-}
-
 // Only for comparing display variants of an already reviewed contact.
 // This must never select a destination or resolve a new source key.
 export function sameRosterName(a: string, b: string) {

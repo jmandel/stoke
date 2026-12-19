@@ -42,7 +42,6 @@ const repeats = new Map<string, Repetition>([
 export function repetition(kind: string) {
   return repeats.get(kind);
 }
-export const repeatKinds = [...repeats.keys()];
 
 // The pinned R4 package uses singleton casts on repeating components and
 // spells the dateTime type with an uppercase D in some relative paths.

@@ -51,7 +51,6 @@ const presenceWatch = new Map<string, number>();
 const presenceListeners = new Set<(frame: any) => void>();
 const docWatch = new Map<string, number>();
 const docListeners = new Set<(frame: any) => void>();
-const docReady = new Set<() => void>();
 const kinds = new Map<string, number>();
 type SlotName = "space" | "object" | "presence" | "doc" | "kind";
 const SLOTS: SlotName[] = ["space", "object", "presence", "doc", "kind"];
@@ -109,10 +108,6 @@ export function onPresenceFrame(fn: (frame: any) => void) { presenceListeners.ad
 export function watchDoc(doc: string) { bump(docWatch, doc, 1); return () => bump(docWatch, doc, -1); }
 /** `event: doc-update` frames ({topic, attrs, actor, data: the doc message Bundle}). */
 export function onDocFrame(fn: (frame: any) => void) { docListeners.add(fn); return () => { docListeners.delete(fn); }; }
-/** Called whenever the stream (re)attaches the doc Subscription: from then on no doc frame is missed. */
-export function onDocReady(fn: () => void) { docReady.add(fn); return () => { docReady.delete(fn); }; }
-/** Whether the doc Subscription is on the live stream now. */
-export const docLive = () => status === "live" && Boolean(slots.doc.id) && connIds.split(",").includes(slots.doc.id!);
 
 function schedule() {
   if (!enabled || suspended) return;
@@ -283,7 +278,6 @@ function handle(event: string, data: string) {
     const n = readNotification(d);
     if (n.type === "handshake") {
       failures = 0; setStatus("live");
-      if (n.subscription && n.subscription === slots.doc.id) for (const fn of docReady) { try { fn(); } catch (e) { console.error(e); } }
       return;
     }
     if (n.type !== "event-notification") return;

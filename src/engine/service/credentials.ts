@@ -5,9 +5,8 @@ import { basicToToken, isTokenBasic, parseScope, SYS_AGENT_TOKEN, tokenState, ty
 import { ensureAgentTokensTable, rowToTokenRecord } from "../../agent/pgStore";
 import { draftIdOf, EXT_PAGE, isDraft, isPageResource, pageTypeOf } from "../../wiki/model";
 import { authorityScope } from "../access";
-import { executeCommand, transaction } from "../commit";
 import { SearchError } from "../query";
-import { isSubsetted, parseResource, serializeResource } from "../wire";
+import { isSubsetted, parseResource } from "../wire";
 
 export const broadScope = (s: string): s is "all-issues" | "account" => s === "all-issues" || s === "account";
 const denied = () => new SearchError("Credential unavailable", 401);
@@ -106,21 +105,6 @@ export async function createNativeCredential(db: SQL, actor: string, record: Tok
       returning id, device, owner, label, scope, secret_hash, created_at, expires_at, last_used_at, revoked_at
     `;
     return rowToTokenRecord(row);
-  });
-}
-
-// Legacy FHIR Basic/Device registration (retained for backward compatibility).
-export async function registerCredential(db: SQL, actor: string, entry: any[]) {
-  const bundle = { resourceType: "Bundle", type: "transaction", entry };
-  const writer = { actor, scope: authorityScope };
-  const basic = entry.find(e => isTokenBasic(e.resource))?.resource;
-  const record = basic && basicToToken(basic);
-  const scope = record && parseScope(record.scope);
-  if (!record || record.revoked || scope?.kind !== "draft") return transaction(db, writer, bundle);
-  const raw = serializeResource(bundle);
-  return executeCommand(db, writer, "issue-draft-credential", raw, async tx => {
-    if (!await draftTarget(tx, actor, scope.id, true)) throw denied();
-    return async () => parseResource(raw);
   });
 }
 

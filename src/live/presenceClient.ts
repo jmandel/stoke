@@ -75,11 +75,6 @@ export function usePeople(f: { subject?: string; space?: string }): Person[] {
   useSyncExternalStore((fn) => (subs.add(fn), () => subs.delete(fn)), () => version);
   return f.subject || f.space ? people(f) : [];
 }
-/** People (other than you) editing this section of the subject now: for the "save anyway?" warning. */
-export function othersEditing(subject: string, section: string): Person[] {
-  return people({ subject }).filter((p) => p.state === "editing" && p.section === section);
-}
-
 // ---------- what this tab says ----------
 /** level: 0 for a space page, 1 for an object shown in it (an issue opened over the board wins). */
 interface Here { n: number; level: number; subject: string; space?: string }

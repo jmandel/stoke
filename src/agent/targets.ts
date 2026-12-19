@@ -7,7 +7,7 @@ import { reassignmentPrompt } from "./reassignment";
 import { communitySearchTarget } from "./intake";
 import { nativeScopeSummary, parseScope } from "./model";
 import { EXT_FORM, formTitle, spaceOf, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
-import { aboutPrompt, consolePrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePrompt, searchPrompt, spaceIssueScope, spacePrompt, responseSkeleton, type FormPromptInput, type IssuePromptInput, type PagePromptInput, type PromptContext, type SpacePromptInput } from "./prompts";
+import { aboutPrompt, curlFor, formPrompt, issuePrompt, pagePrompt, responsePrompt, searchPrompt, spaceIssueScope, spacePrompt, responseSkeleton, type FormPromptInput, type IssuePromptInput, type PagePromptInput, type PromptContext, type SpacePromptInput } from "./prompts";
 import { sectionUrl, type LlmsSection } from "./llms-sections";
 
 export interface AgentTarget {
@@ -185,18 +185,6 @@ export function searchTarget(x: { query: string; compiled: Compiled; total?: num
     prompt: (c) => searchPrompt(c, x),
     curl: (o) => curlFor("GET", `${F(o)}/${first}`),
     section: "query",
-  };
-}
-
-/** The FHIR page's current request. */
-export function consoleTarget(x: { path: string; resourceType?: string; total?: number }): AgentTarget {
-  return {
-    what: "FHIR request", readPath: x.path,
-    title: "FHIR",
-    scopes: [],
-    prompt: (c) => consolePrompt(c, x),
-    curl: (o) => curlFor("GET", `${F(o)}/${x.path}`),
-    section: "overview",
   };
 }
 

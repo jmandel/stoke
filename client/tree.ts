@@ -39,10 +39,6 @@ useWorkspace.subscribe((current, previous) => {
   trees.setState({}, true);
 });
 
-// Only search an outline the viewer already loaded for this workspace revision.
-export function currentOutline(id: string) {
-  return fetched.get(id)?.revision === useWorkspace.getState().revision ? trees.getState()[id] : undefined;
-}
 export function seedTree(id: string, rows: Row[], rev?: number): Tree {
   const revision = rev ?? useWorkspace.getState().revision;
   const tree = buildTree(rows);

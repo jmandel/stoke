@@ -37,7 +37,6 @@ export const MAX_TRANSCLUSIONS = 20;
  * one issues use (type, target), with `text` = the reference as written ("Antitrust statement#Scope",
  * a template's or form's name), so a renamed page or form still resolves by id.
  */
-export const LINK_TYPES_PAGE = { transcludes: "transcludes", links: "links to", names: "names" } as const;
 export const EXT_MENTION = `${NS}/StructureDefinition/page-mention`;
 
 export interface Embed {
@@ -129,8 +128,6 @@ export function countSpec(col: string): CountSpec | undefined {
   const problem = end < 0 ? "count( is not closed" : rest && !label ? `Write the column name as “as Name” (got “${rest}”)` : !w?.[2] ? "Write count(<kind> where <query>), e.g. count(responses where space = row.space)" : undefined;
   return { kind: (w?.[1] ?? inner.split(/\s/)[0] ?? "").toLowerCase(), where: w?.[2]?.trim() ?? "", ...(label ? { label } : {}), ...(problem ? { problem } : {}) };
 }
-/** The list kinds a list's count columns read (the list refreshes when they change). */
-export const countKindsOf = (e: Embed): EmbedKind[] => (e.show ?? []).flatMap((n) => { const c = countSpec(n); return c && isEmbedKind(c.kind) ? [c.kind] : []; });
 
 /** The body of a live list: its query lines, ORDER BY and show line. */
 export function parseEmbedBody(body: string, bodyFrom = 0): Pick<Embed, "query" | "follow" | "order" | "show" | "showSpans" | "limit"> {
@@ -309,7 +306,3 @@ export function renameRefs(md: string, from: string, to: string): string {
   const esc = from.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return md.replace(new RegExp(`(!?\\[\\[)\\s*${esc}\\s*(#[^\\]\\n]*)?\\]\\]`, "gi"), (_m, open, sec) => `${open}${to}${sec ?? ""}]]`);
 }
-
-// ---------- GitHub alerts, ISO dates ----------
-/** `> [!NOTE]` … : the five GitHub alert kinds in two looks (plain, warning). */
-export const ALERT_LOOK: Record<string, "note" | "warning"> = { NOTE: "note", TIP: "note", IMPORTANT: "note", WARNING: "warning", CAUTION: "warning" };

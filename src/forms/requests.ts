@@ -30,8 +30,6 @@ export const SDC_TEMP = "http://hl7.org/fhir/uv/sdc/CodeSystem/temp";
 export const isFillForm = (t: any) => Boolean(t?.code?.coding?.some((c: any) => c.system === CS_ISSUE_TYPE && c.code === FILL_FORM));
 /** The canonical (url|version) of the form a request asks for. */
 export const requestedForm = (t: any) => t?.input?.find((i: any) => i.valueCanonical)?.valueCanonical as string | undefined;
-/** The responses that answered a request ("QuestionnaireResponse/<id>"). */
-export const requestResponses = (t: any) => (t?.output || []).map((o: any) => o.valueReference?.reference).filter(Boolean) as string[];
 
 export const requestInput = (canonical: string) => [
   { type: { coding: [{ system: SDC_TEMP, code: "questionnaire", display: "Questionnaire" }], text: "Form to fill in" }, valueCanonical: canonical },

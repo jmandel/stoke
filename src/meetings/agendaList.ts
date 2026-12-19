@@ -61,5 +61,3 @@ export function fromMyAgendaList(
     ...(r.meta?.versionId ? { version: String(r.meta.versionId) } : {}),
   };
 }
-
-export const validAgendaId = (id: string) => ID.test(id);

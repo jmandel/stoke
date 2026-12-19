@@ -496,27 +496,26 @@ export function workflowServer(d: WfDeps) {
   // for a different set of required answers, or mutate the source Questionnaire.
   async function creationForm(t: Transition, tr: Tracker) {
     const q = await formOf(t);
-    return d.communityCreate ? withoutRouting(q, t, tr, "create") : q;
+    return d.communityCreate ? withoutRouting(q, t, tr) : q;
   }
   // Never accept legacy routing fields. For first assignment actionForm
   // adds a reference constrained by both protected policies.
-  function withoutRouting(q: Questionnaire, t: Transition, tr: Tracker, action: "create" | "triage"): Questionnaire {
+  function withoutRouting(q: Questionnaire, t: Transition, tr: Tracker): Questionnaire {
     const [url, version] = t.form.split("|");
     if (!q.version?.trim() || q.version.includes("|") || (version && version !== q.version) ||
         q.url !== url || q.implicitRules || q._implicitRules || q.modifierExtension ||
         q.useContext?.some(c => c.valueReference?.reference?.startsWith("Group/")) ||
         !q.extension?.some(e => e.url === EXT_FORM.workflow && e.valueReference?.reference === "Basic/" + tr.workflow))
       throw d.deny(422, "This workflow needs a versioned form", "invalid");
-    const routing = (key: string) => ["workgroup", "responsibleunit"].includes(fieldKey(key));
     const questions = (items: QItem[]): QItem[] => items.flatMap(item => {
       const target = targetOf(item.definition);
-      if (routing(item.linkId) || (target?.kind === "field" && routing(target.key)) ||
+      if (isLegacyRoutingField(item.linkId) || (target?.kind === "field" && isLegacyRoutingField(target.key)) ||
           (target?.kind === "core" && target.path === "Task.owner")) return [];
       return [{ ...item, ...(item.item && { item: questions(item.item) }) }];
     });
     const { id, meta, text, ...source } = q;
     return {
-      ...source, url: communityFormUrl(t.form, tr.id, action), item: questions(q.item ?? []),
+      ...source, url: communityFormUrl(t.form, tr.id, "create"), item: questions(q.item ?? []),
       extension: q.extension.filter(e => !(e.url === SDC.launchContext &&
         e.extension?.some((p: any) => p.url === "name" && p.valueCoding?.code === "space"))),
     };

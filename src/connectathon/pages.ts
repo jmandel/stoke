@@ -30,12 +30,6 @@ export function dayText(iso?: string) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? "");
   return m ? `${MONTHS[Number(m[2]) - 1]} ${Number(m[3])}, ${m[1]}` : iso ?? "";
 }
-/** "Dec 9, 2026" -> "2026-12-09". */
-export function dayIso(text: string) {
-  const m = /\b([A-Z][a-z]{2})[a-z]*\.? (\d{1,2}), (\d{4})\b/.exec(text);
-  const n = m ? MONTHS.indexOf(m[1]) : -1;
-  return m && n >= 0 ? `${m[3]}-${String(n + 1).padStart(2, "0")}-${m[2].padStart(2, "0")}` : undefined;
-}
 /** "12:00 PM ET" out of a kickoff time as written ("Wednesday, 12/9, at 12:00 PM ET (part of …)"). */
 export function kickoffTime(time?: string) {
   if (!time) return "";

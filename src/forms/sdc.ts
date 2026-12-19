@@ -21,8 +21,6 @@ export const SDC = {
   answerExpression: `${SDC_BASE}/sdc-questionnaire-answerExpression`,
   variable: "http://hl7.org/fhir/StructureDefinition/variable",
 };
-/** The launch context codes SDC defines that Stoke supplies. */
-export const LAUNCH_CONTEXT_SYSTEM = "http://hl7.org/fhir/uv/sdc/CodeSystem/launchContext";
 
 export type ExprKind = "initialExpression" | "calculatedExpression" | "enableWhenExpression" | "answerExpression";
 /** What expressions can see, besides %resource: the launch context (issue, user, space) and anything else by name. */

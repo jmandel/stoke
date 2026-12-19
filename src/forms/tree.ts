@@ -34,29 +34,6 @@ export function moveItem(q: Questionnaire, linkId: string, delta: number): Quest
   at.list.splice(to, 0, it);
   return c;
 }
-/** Move an item so it sits just before `beforeId` (same or another list), or at the end of `intoGroup`'s items. */
-export function moveTo(q: Questionnaire, linkId: string, target: { beforeId?: string; intoGroup?: string | null }): Questionnaire {
-  if (target.beforeId === linkId) return q;
-  const c = cloneQ(q);
-  const at = locate(c.item || [], linkId);
-  if (!at) return q;
-  // Can't move a section into itself.
-  let inside = false;
-  walkItems([at.list[at.index]], (i) => { if (i.linkId === target.beforeId || i.linkId === target.intoGroup) inside = true; });
-  if (inside) return q;
-  const [it] = at.list.splice(at.index, 1);
-  if (target.beforeId) {
-    const dest = locate(c.item || [], target.beforeId)!;
-    dest.list.splice(dest.index, 0, it);
-  } else if (target.intoGroup) {
-    const g = locate(c.item || [], target.intoGroup)!;
-    const grp = g.list[g.index];
-    grp.item = [...(grp.item || []), it];
-  } else {
-    c.item = [...(c.item || []), it];
-  }
-  return c;
-}
 
 /** Remove an item; conditions that pointed at it (or its children) are dropped too. Returns how many. */
 export function removeItem(q: Questionnaire, linkId: string): { q: Questionnaire; droppedConditions: number } {
