@@ -303,6 +303,7 @@ liveRef = liveEvents({
   observe: native?.observe,
   native: Boolean(native),
   fhirFetch: store.fetch,
+  subscriptionFetch: native?.subscriptionFetch,
   headerStore: pgHeaderStore,
   docSeed: wikiOps.docSeed,
   docPersist: wikiOps.docPersist,

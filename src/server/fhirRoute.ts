@@ -513,6 +513,15 @@ export function createFhirRouter(d: FhirRouteDeps) {
 
     const isLivePath =
       /^Subscription(?:Topic)?(?:\/|$|\?)/.test(operationPath) || operationPath === "$process-message";
+    if (
+      !d.native &&
+      req.method === "GET" &&
+      (url.searchParams.getAll("_type").some((t) => t.split(",").includes("Subscription")) ||
+        operationPath === "_history" ||
+        operationPath.startsWith("Subscription/_history"))
+    ) {
+      return refuse(403, "forbidden", "Subscription resources are private");
+    }
     if (scoped && req.headers.has("authorization") && !isLivePath) {
       if (req.method === "POST") {
         const payload = await readLimited(req, MAX_BODY, lease);

@@ -2,7 +2,7 @@ import { editIssue } from "../community/issueEdit";
 import { installedSourceRepairs } from "../community/sourceRepair";
 import { installedNavigation } from "../community/profileNavigation";
 import { isIdentityScope } from "../community/account";
-import { isUserScope } from "./access/policy";
+import { isUserScope, subscriptionScope } from "./access/policy";
 import { identityBindings } from "./service/contact";
 import { FHIR_BASE } from "../serverOrigin";
 import { reassign } from "../community/reassignment";
@@ -85,6 +85,14 @@ export async function nativeEngine(dsn: string) {
   const files = objectsDir ? new BinaryFiles(objectsDir) : undefined;
   const engine = new Engine(db, FHIR_BASE, files);
   const store = nativeFhirStore(db, engine, FHIR_BASE);
+  const subscriptionStore = nativeFhirStore(db, engine, FHIR_BASE, subscriptionScope);
+  const [legacySub] = await db`select exists(select 1 from resource where kind = 'Subscription' and scope <> ${subscriptionScope}) as found`;
+  if (legacySub?.found) {
+    await Promise.allSettled([locks.close(), db.close()]);
+    throw Error(
+      `Legacy Subscription rows exist outside ${subscriptionScope} scope. Run src/engine/access/subscription-scope.sql before starting.`,
+    );
+  }
 
   const githubEnabled = Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET);
   const secret = process.env.SESSION_SECRET ?? "";
@@ -139,7 +147,7 @@ export async function nativeEngine(dsn: string) {
     const scope = mixed
       ? (await db`select scope from resource where key=${task} and kind='Task' and not deleted`)[0]?.scope
       : "public";
-    if (!scope || scope === "authority" || isIdentityScope(scope) || isUserScope(scope) || (agent && scope !== "public")) {
+    if (!scope || scope === "authority" || scope === subscriptionScope || isIdentityScope(scope) || isUserScope(scope) || (agent && scope !== "public")) {
       throw new SearchError("Unavailable", 404);
     }
     const res = await transition(
@@ -358,6 +366,7 @@ export async function nativeEngine(dsn: string) {
     db,
     engine,
     store,
+    subscriptionFetch: subscriptionStore.fetch,
     files,
     mixed,
     saveAgentDraft,

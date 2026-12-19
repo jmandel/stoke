@@ -3,6 +3,7 @@ import { NS } from "../../model";
 import { rosterSpace, termsOf } from "../../wiki/membership";
 
 export const authorityScope = "authority";
+export const subscriptionScope = "system:subscription";
 export const membershipGroup = "Group/verified-hl7-members";
 const policySystem = NS + "/CodeSystem/engine-policy";
 export const adminRoster = "Group/stoke-space-admins";
@@ -78,6 +79,7 @@ export function policyOf(fact: Fact) {
     !scope ||
     scope === "public" ||
     scope === authorityScope ||
+    scope === subscriptionScope ||
     isIdentityScope(scope) ||
     isUserScope(scope) ||
     !/^(Group|Basic)\/[A-Za-z0-9.-]{1,64}$/.test(root)

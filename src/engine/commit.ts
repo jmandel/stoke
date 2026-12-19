@@ -1,4 +1,5 @@
 import { isIdentityScope } from "../community/account";
+import { subscriptionScope } from "./access/policy";
 import { refreshChannel, scopeTag } from "./events/refresh";
 import { requireValid, type RequiredCheck } from "./validation";
 import { requireGeneration } from "./generations";
@@ -529,6 +530,11 @@ export async function executeCommand(
     )
       throw new SearchError("Expected a transaction Bundle");
     const items: Mutation[] = bundle.entry.map(mutation);
+    for (const m of items) {
+      if ((m.kind === "Subscription") !== (scope === subscriptionScope)) {
+        throw new SearchError("Subscription scope mismatch", 403);
+      }
+    }
     // Validate pure FHIR resource shapes BEFORE acquiring FOR UPDATE row locks.
     const alreadyValidated = Boolean(isPrevalidated?.());
     if (!alreadyValidated) {
@@ -677,7 +683,7 @@ export async function executeCommand(
       throw previewDone;
     }
     // PostgreSQL releases the wake-up only when the write commits.
-    if ((scope !== "public" || items.some(m => m.kind === "Practitioner")) && items.some(m=>!m.skip))
+    if (scope !== subscriptionScope && (scope !== "public" || items.some(m => m.kind === "Practitioner")) && items.some(m=>!m.skip))
       await tx`select pg_notify(${refreshChannel},${scopeTag(scope)})`;
     const response = {
       resourceType: "Bundle",

@@ -41,6 +41,8 @@ export interface LiveDeps {
   native?: boolean;
   /** Optional in-process FHIR fetcher (R1: eliminates loopback HTTP on native PG). */
   fhirFetch?: (path: string, init?: RequestInit) => Promise<Response>;
+  /** Optional scoped FHIR fetcher for Subscription storage (`system:subscription` on native PG). */
+  subscriptionFetch?: (path: string, init?: RequestInit) => Promise<Response>;
   /** Optional owner-scoped webhook header store (R2: PG-backed instead of AES in public FHIR). */
   headerStore?: SubscriptionHeaderStore;
   read: (path: string) => Promise<any>;
@@ -64,7 +66,7 @@ export function liveEvents(d: LiveDeps) {
   const subs = subscriptions({
     upstream: d.upstream, publicUrl: d.publicUrl, production: d.production, pepper: d.pepper,
     facts, deny: d.deny, tokenActive: d.tokenActive, bus,
-    ...(d.fhirFetch ? { fhirFetch: d.fhirFetch } : {}),
+    ...(d.subscriptionFetch ?? d.fhirFetch ? { fhirFetch: d.subscriptionFetch ?? d.fhirFetch } : {}),
     ...(d.headerStore ? { headerStore: d.headerStore } : {}),
   });
   const base = `${d.publicUrl}/fhir`;

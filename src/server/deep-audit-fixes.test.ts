@@ -10,6 +10,7 @@ import { atIngress, currentClient } from "./ingress";
 import { createWikiOps } from "./wikiOps";
 import { createWritePipeline } from "./writeRules";
 import { agentAuth } from "../agent/server";
+import { policyOf, subscriptionScope } from "../engine/access/policy";
 import { plan as planSearch } from "../engine/query";
 import { batchReads } from "../engine/search/batch";
 import { CS_KIND, SYS_FIELD_SET_KEY, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY } from "../model";
@@ -882,11 +883,23 @@ describe("LOW-3: DuckDB /analytics/query anonymous concurrency & rate-limit guar
 });
 
 describe("Round 2 Security Audit Fixes (R2-HIGH-1..2, R2-MED-1..7, R2-LOW-1..2,4)", () => {
-  test("R2-HIGH-1: system search ALWAYS excludes Subscription (even with _type=Subscription)", () => {
+  test("R2-HIGH-1: system:subscription scope is ungrantable by any read policy (PG16 RLS isolates all Subscription queries)", () => {
+    const policy = {
+      key: "Basic/sub-policy",
+      version: 1,
+      body: {
+        resourceType: "Basic",
+        code: { coding: [{ system: "https://stoke.exe.xyz/fhir/CodeSystem/engine-policy", code: "read" }] },
+        subject: { reference: "Group/s1" },
+        extension: [
+          { url: "https://stoke.exe.xyz/fhir/StructureDefinition/read-policy-scope", valueString: subscriptionScope },
+        ],
+      },
+    };
+    expect(policyOf(policy)).toBeUndefined();
+    // System searches rely on allow-list RLS rather than a query-level denylist.
     const q1 = planSearch("Resource", new URLSearchParams("_type=Subscription"));
-    expect(q1.sql).toContain("r.kind<>'Subscription'");
-    const q2 = planSearch("Resource", new URLSearchParams("_count=10"));
-    expect(q2.sql).toContain("r.kind<>'Subscription'");
+    expect(q1.sql).not.toContain("r.kind<>'Subscription'");
   });
 
   test("R2-HIGH-2 & R2-MED-7: blocks non-draft -draft IDs, verifies draft-of on $publish and $expunge", async () => {
@@ -1248,7 +1261,20 @@ describe("Round 2 Security Audit Fixes (R2-HIGH-1..2, R2-MED-1..7, R2-LOW-1..2,4
   });
 
   test("Review fixes: batch Subscription rejection, awareness room-cap bypass, spaceHome 429 non-caching, beforeVersion:1 no-op, filter key squatting, and multi-ext form-workflow", async () => {
-    // 1. batchReads rejects Subscription entries (blocks broad agent token batch leak)
+    // 1. Batch Subscription reads are isolated by PG16 RLS (system:subscription scope, verified in subscription-scope.test.ts);
+    //    batchReads still parses them without a scattered denylist while Binary remains rejected.
+    const subBatch = await batchReads(
+      new Request("https://stoke.example/fhir", {
+        method: "POST",
+        headers: { "content-type": "application/fhir+json" },
+        body: JSON.stringify({
+          resourceType: "Bundle",
+          type: "batch",
+          entry: [{ request: { method: "GET", url: "Subscription?_count=10" } }],
+        }),
+      }),
+    );
+    expect(subBatch).toHaveLength(1);
     await expect(
       batchReads(
         new Request("https://stoke.example/fhir", {
@@ -1257,24 +1283,11 @@ describe("Round 2 Security Audit Fixes (R2-HIGH-1..2, R2-MED-1..7, R2-LOW-1..2,4
           body: JSON.stringify({
             resourceType: "Bundle",
             type: "batch",
-            entry: [{ request: { method: "GET", url: "Subscription?_count=10" } }],
+            entry: [{ request: { method: "GET", url: "Binary/bin-1" } }],
           }),
         }),
       ),
-    ).rejects.toThrow(/Subscription/);
-    await expect(
-      batchReads(
-        new Request("https://stoke.example/fhir", {
-          method: "POST",
-          headers: { "content-type": "application/fhir+json" },
-          body: JSON.stringify({
-            resourceType: "Bundle",
-            type: "batch",
-            entry: [{ request: { method: "GET", url: "Subscription/sub-1" } }],
-          }),
-        }),
-      ),
-    ).rejects.toThrow(/Subscription/);
+    ).rejects.toThrow(/Binary/);
 
     // 2. Awareness leave + re-enter CANNOT bypass maxRoomsPerUser
     const { Awareness, encodeAwarenessUpdate, removeAwarenessStates } = await import("y-protocols/awareness");

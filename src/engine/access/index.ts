@@ -5,7 +5,7 @@ import type { Access } from "../store";
 import { parseRevision } from "../wire";
 import { adminRoster,directMember,evidence, isUserScope, person, policyOf, userScope } from "./policy";
 import type { Fact } from "./policy";
-export { authorityScope, membershipGroup, policyResource, userScope, isUserScope, userScopePrefix } from "./policy";
+export { authorityScope, subscriptionScope, membershipGroup, policyResource, userScope, isUserScope, userScopePrefix } from "./policy";
 
 // Supplied by a trusted session adapter after verifying the credential and
 // any delegation. Neither HTTP parameters nor the FHIR profile identify a user.

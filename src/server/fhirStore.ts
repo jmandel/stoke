@@ -33,7 +33,6 @@ export interface FhirStore {
 }
 
 const FHIR_JSON_HEADERS = { "content-type": "application/fhir+json" };
-const PUBLIC_ACCESS = { actor: "public", epoch: "1", scopes: ["public"] };
 
 function errorResponse(err: unknown): Response {
   const status = err instanceof SearchError ? err.status : 500;
@@ -56,15 +55,16 @@ function errorResponse(err: unknown): Response {
  * In-process native PostgreSQL FhirStore.
  * Eliminates the loopback HTTP hop (`engine-bridge.ts`) completely.
  */
-export function nativeFhirStore(db: SQL, engine: Engine, base: string): FhirStore {
+export function nativeFhirStore(db: SQL, engine: Engine, base: string, scope = "public"): FhirStore {
   const normalizedBase = base.replace(/\/$/, "");
+  const access = { actor: scope, epoch: "1", scopes: [scope] };
 
   async function executeTransaction(
     input: any,
     opts?: TransactionOpts,
   ): Promise<Response> {
     try {
-      const writer = { actor: "synthetic-proxy", scope: "public", base: normalizedBase };
+      const writer = { actor: "synthetic-proxy", scope, base: normalizedBase };
       let replayed = false;
       const comment =
         opts?.commentReceipt && input?.entry?.[0]?.request?.url === "Communication"
@@ -94,7 +94,7 @@ export function nativeFhirStore(db: SQL, engine: Engine, base: string): FhirStor
     try {
       const result = await transaction(
         db,
-        { actor: "synthetic-proxy", scope: "public", base: normalizedBase },
+        { actor: "synthetic-proxy", scope, base: normalizedBase },
         {
           resourceType: "Bundle",
           type: "transaction",
@@ -164,7 +164,7 @@ export function nativeFhirStore(db: SQL, engine: Engine, base: string): FhirStor
       }
       return await engine.handle(
         new Request(targetUrl.href, { method, headers: hdrs, body: init?.body, signal: init?.signal }),
-        PUBLIC_ACCESS,
+        access,
       );
     } catch (err) {
       return errorResponse(err);
