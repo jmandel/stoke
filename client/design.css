@@ -1,6 +1,6 @@
 /* The workspace palette and shared control metrics. All assets ship locally. */
 :root{
- --sans:Inter,system-ui,sans-serif; --mono:Plex,ui-monospace,monospace;
+ --sans:Inter,InterFallback,system-ui,sans-serif; --mono:Plex,ui-monospace,monospace;
  --ink:#182034;--muted:#667087;--line:#e1e5ed;--paper:#fff;--wash:#f6f7fb;--accent:#414ec2;--flame:#fa522c;
  --navy:#171f32;--soft:#e9ecff;--subtle:#465169;--strong:#cdd3de;--nav-height:52px;--topbar:var(--nav-height);--elevation:0 14px 55px #11193021,0 2px 8px #1119300e;
  font:400 14px/1.5 var(--sans);letter-spacing:-.012em;background:var(--paper);color:var(--ink);font-optical-sizing:auto;-webkit-font-smoothing:antialiased;
@@ -17,6 +17,7 @@ p{margin-block:.6em}
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline;text-underline-offset:3px}
 button,input,textarea,select{font:inherit;color:inherit;letter-spacing:inherit}
+::placeholder{color:var(--muted);opacity:1}
 button{border:0;cursor:pointer;background:none;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:6px}
 button:disabled{opacity:.48;cursor:default}
 svg{flex:none;vertical-align:middle}

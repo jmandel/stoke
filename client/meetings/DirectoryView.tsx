@@ -8,6 +8,8 @@ import { Link, go, useWorkspace } from "../workspace";
 import { useStaticData } from "../useData";
 import { PageLoading } from "../PageLoading";
 import { ReadFailure } from "../ReadFailure";
+import { PageHeader } from "../ui/PageHeader";
+import { SegmentedControl } from "../ui/SegmentedControl";
 import type { MeetingKind } from "../../src/meetings/model";
 import { fetchMeetingCounts, fetchMeetingsDirectory, type MeetingCounts } from "./api";
 import {
@@ -17,6 +19,7 @@ import {
   formatDateRange,
   groupMeetingsByYear,
   meetingKindLabel,
+  meetingKinds,
   meetingModeLabel,
   meetingPlaceLabel,
   meetingUrl,
@@ -73,10 +76,8 @@ export function DirectoryView() {
   if (error) {
     return (
       <article className="landing mtg-archive">
-        <header className="mtg-archive-head">
-          <h1>Meetings</h1>
-        </header>
-        <ReadFailure retry={retry}>Couldn’t load meetings ({error}).</ReadFailure>
+        <PageHeader title="Events" eyebrow="HL7 Working Group Meetings, Connectathons & DevDays" />
+        <ReadFailure retry={retry}>Couldn’t load events ({error}).</ReadFailure>
       </article>
     );
   }
@@ -87,11 +88,12 @@ export function DirectoryView() {
 
   return (
     <article className="landing mtg-archive">
-      <header className="mtg-archive-head">
-        <div className="eyebrow">HL7 Working Group Meetings, Connectathons &amp; DevDays</div>
-        <h1>Meetings</h1>
-        {featured && <FeaturedLine entry={featured.entry} phase={featured.phase} />}
-      </header>
+      <PageHeader
+        eyebrow="HL7 Working Group Meetings, Connectathons & DevDays"
+        title="Events"
+        description="Schedules, tracks, slides, and recordings from HL7 conferences and Connectathons."
+      />
+      {featured && <FeaturedLine entry={featured.entry} phase={featured.phase} />}
 
       <EventsList
         entries={data}
@@ -160,14 +162,25 @@ function EventsList({
   );
   const kindCounts = useMemo(() => {
     const out: Record<MeetingKind | "all", number> = { all: entries.length, wgm: 0, connectathon: 0, devdays: 0, other: 0 };
-    for (const e of entries) out[e.meeting.kind] += 1;
+    for (const e of entries) {
+      for (const k of meetingKinds(e.meeting)) out[k] += 1;
+    }
     return out;
   }, [entries]);
   const filtered = useMemo(() => filterMeetings(entries, { kind, query }), [entries, kind, query]);
   const byYear = useMemo(() => groupMeetingsByYear(filtered), [filtered]);
+  const kindOptions = useMemo(
+    () =>
+      KIND_FILTERS.filter((f) => f.id === "all" || kindCounts[f.id] > 0).map((f) => ({
+        id: f.id,
+        label: f.label,
+        count: kindCounts[f.id],
+      })),
+    [kindCounts],
+  );
 
   return (
-    <section className="mtg-events" aria-label="Meetings">
+    <section className="mtg-events" aria-label="Events">
       <div className="mtg-events-bar">
         <label className="find-field mtg-archive-field">
           <Search size={15} aria-hidden="true" />
@@ -175,8 +188,8 @@ function EventsList({
             type="search"
             value={query}
             onChange={(e) => onQuery(e.target.value)}
-            placeholder="Filter meetings by title, city, or year…"
-            aria-label="Filter meetings"
+            placeholder="Filter events by title, city, or year…"
+            aria-label="Filter events"
           />
           {query && (
             <button type="button" className="icon-button" aria-label="Clear filter" onClick={() => onQuery("")}>
@@ -184,15 +197,7 @@ function EventsList({
             </button>
           )}
         </label>
-        <div className="mtg-seg" role="group" aria-label="Meeting type">
-          {KIND_FILTERS.map((f) =>
-            f.id === "all" || kindCounts[f.id] ? (
-              <button key={f.id} type="button" aria-pressed={kind === f.id} onClick={() => onKind(f.id)}>
-                {f.label} <small className="mono">{kindCounts[f.id]}</small>
-              </button>
-            ) : null,
-          )}
-        </div>
+        <SegmentedControl ariaLabel="Event type" value={kind} options={kindOptions} onChange={onKind} />
         {filtered.length !== entries.length && (
           <span className="muted">
             {filtered.length} of {entries.length}
@@ -244,7 +249,12 @@ function EventRow({ entry, counts }: { entry: MeetingDirectoryEntry; counts?: Me
         <span className="mtg-er-main">
           <span className="mtg-er-title">{meeting.title}</span>
           <span className="mtg-er-kind">
-            <span className={`mtg-kind-mark mtg-kind-${meeting.kind}`}>{meetingKindLabel(meeting.kind)}</span>
+            {meetingKinds(meeting).map((k, idx) => (
+              <React.Fragment key={k}>
+                {idx > 0 && " · "}
+                <span className={`mtg-kind-mark mtg-kind-${k}`}>{meetingKindLabel(k)}</span>
+              </React.Fragment>
+            ))}
             {meeting.mode === "hybrid" && <> · {meetingModeLabel(meeting.mode)}</>}
             {place && <span className="mtg-er-place-inline"> · {place}</span>}
           </span>

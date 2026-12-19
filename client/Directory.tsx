@@ -2,7 +2,9 @@ import { contactQuery } from "./filterParams";
 import { AgentButton } from "./Agent";
 import { communityTarget } from "./../src/agent/community";
 import React, { useState, useEffect } from "react";
-import { go, layer, useWorkspace } from "./workspace";
+import { Link, go, layer, useWorkspace } from "./workspace";
+import { PageHeader } from "./ui/PageHeader";
+import { Tabs } from "./ui/Tabs";
 import { ListingContacts } from "./ProfileContacts";
 import { directoryData } from "../src/community/directoryRead";
 
@@ -95,7 +97,7 @@ function DirectoryView({ me }: { me: string }) {
     narrow.addEventListener("change", update);
     return () => narrow.removeEventListener("change", update);
   }, []);
-  const [data, set] = useState<Screen>("opening");
+  const [data, set] = useState<Screen>(() => (me ? "opening" : "denied"));
   const users = useWorkspace((s) => s.users);
   const demoPicker = useWorkspace(s => s.demoPicker);
   const href = useWorkspace((s) => s.href);
@@ -137,7 +139,12 @@ function DirectoryView({ me }: { me: string }) {
     if (contactQuery(text) || (!text && visit?.text)) rememberCommunity({ text });
   }
   useEffect(() => {
+    if (!me) {
+      set("denied");
+      return;
+    }
     const controller = new AbortController();
+    set("opening");
     loadCommunity(controller.signal).then(value => { if (!controller.signal.aborted) set(value); });
     return () => controller.abort();
   }, [me]);
@@ -233,10 +240,28 @@ function DirectoryView({ me }: { me: string }) {
   };
   if (typeof data === "string") return (
     <article className="member-dir page-frame community">
-      <h1>Community</h1>
+      <PageHeader
+        title="Community"
+        description="HL7 participants, member organizations, and work group leadership."
+      />
       {data === "opening" ? <p role="status">Opening directory…</p> :
-        data === "denied" && !me && demoPicker ? (
-          <button className="button" onClick={() => layer("account")}>Choose an account to view Community</button>
+        data === "denied" && !me ? (
+          <section className="community-gate">
+            <h2>Sign in to view the Community directory</h2>
+            <p className="muted">
+              The directory lists HL7 members, organizational affiliations, and work group leadership with contact details, so an account is required to browse it.
+            </p>
+            <div className="community-gate-actions">
+              {demoPicker && (
+                <button className="button primary" onClick={() => layer("account")}>
+                  Choose account
+                </button>
+              )}
+              <Link className="button" to="/spaces">
+                Browse public spaces &amp; co-chairs
+              </Link>
+            </div>
+          </section>
         ) : (
           <div role="alert" className="community-access">
             {data === "denied" ? "This account doesn’t have directory access."
@@ -262,20 +287,19 @@ function DirectoryView({ me }: { me: string }) {
   );
   return (
     <article className="member-dir page-frame community">
-      <div className="md-line">
-        <h1>Community</h1>
-        <span className="push">
-          <AgentButton target={communityTarget("membership")} />
-        </span>
-      </div>
-      <nav aria-label="Community" className="pp-tabs">
+      <PageHeader
+        title="Community"
+        description="HL7 participants, member organizations, and work group leadership."
+        actions={<AgentButton target={communityTarget("membership")} />}
+      />
+      <Tabs ariaLabel="Community">
         <button aria-pressed={!org} onClick={() => change({}, false)}>
           People
         </button>
         <button aria-pressed={org} onClick={() => change({}, true)}>
           Organizations
         </button>
-      </nav>
+      </Tabs>
       <div className="md-line community-search">
         <input
           className="input"

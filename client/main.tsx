@@ -41,7 +41,7 @@ const SpaceTree = screen<{ space: Space }>(() => loadWikiForms().then(m => m.Spa
 const SpaceLanding = screen<{ space: Space }>(() => loadWikiForms().then(m => m.SpaceLanding));
 const Spaces = screen(() => loadWikiForms().then(m => m.Spaces));
 const Wiki = screen(() => loadWikiForms().then(m => m.Wiki));
-const Forms = screen(() => loadWikiForms().then(m => m.Forms));
+const Forms = screen<{ spaceKey?: string }>(() => loadWikiForms().then(m => m.Forms));
 const Auxiliary = screen(() => loadWikiForms().then(m => m.Auxiliary));
 const IdentityAdmin = screen(() => loadWikiForms().then(m => m.IdentityAdmin));
 const ContactAdmin = screen(() => loadWikiForms().then(m => m.ContactAdmin));
@@ -91,6 +91,78 @@ function isBallotPage({path, href}:{path:string;href:string}){
   return query.has("cycle") || query.has("round");
 }
 
+const PRIMARY_NAV = [
+  ["Home", "/", "home"],
+  ["Issues", "/issues", "issues t browse"],
+  ["Calls", "/calendar", "calendar"],
+  ["Events", "/meetings", "meetings"],
+  ["Ballots", "/ballots", "ballots"],
+] as const;
+
+const MORE_NAV = [
+  ["Community", "/community", "community directory people", "People, organizations & leadership"],
+  ["Forms & requests", "/forms", "forms responses", "Structured pages, collections & templates"],
+  ["Inbox", "/inbox", "inbox", "Mentions & assigned items"],
+  ["Analytics", "/analytics", "analytics", "Charts & workspace metrics"],
+  ["Spaces directory", "/spaces", "spaces", "All work group & project spaces"],
+] as const;
+
+function MoreNavMenu({ selected }: { selected: string }) {
+  const [open, setOpen] = useState(false);
+  const ref = React.useRef<HTMLDivElement>(null);
+  const path = useWorkspace(s => s.path);
+  const active = MORE_NAV.some(([, , parts]) => parts.split(" ").includes(selected));
+
+  useEffect(() => { setOpen(false); }, [path]);
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div className="nav-more" ref={ref}>
+      <button
+        type="button"
+        className="nav-more-trigger"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-current={active ? "page" : undefined}
+        onClick={() => setOpen(v => !v)}
+      >
+        <span>More</span>
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="nav-more-panel" role="menu" aria-label="More workspace areas">
+          {MORE_NAV.map(([label, to, parts, detail]) => (
+            <Link
+              key={to}
+              to={to}
+              role="menuitem"
+              aria-current={parts.split(" ").includes(selected) ? "page" : undefined}
+              onClick={() => setOpen(false)}
+            >
+              <span>{label}</span>
+              <small>{detail}</small>
+            </Link>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Masthead({compact}:{compact:boolean}){
   const path=useWorkspace(s=>s.path), user=useWorkspace(s=>s.users.get(s.me));
   const current=useWorkspace(s=>s.spaces.find(x=>x.key===s.activeSpace));
@@ -101,8 +173,11 @@ function Masthead({compact}:{compact:boolean}){
     <Link to="/" className="wordmark" aria-label="Stoke home"><img src={logo} width="31" height="31" alt=""/></Link>
     <button className="space-trigger" title="Switch space" aria-haspopup="dialog" onClick={()=>layer("spaces")}>{current&&<SpaceMark code={current.key}/>}<span>{current?.name||"Spaces"}</span><span>{current?.key||"Spaces"}</span><ChevronDown size={15}/></button>
     {compact&&current&&<AreaMenu space={current}/>}
-    <nav aria-label="Workspace">{([["Home","/","home"],["Issues","/issues","issues t browse"],["Conference Calls","/calendar","calendar"],["Meetings","/meetings","meetings"],["Ballots","/ballots","ballots"],["Community","/community","community directory people"],["Forms","/forms","forms responses"],["Inbox","/inbox","inbox"],["Analytics","/analytics","analytics"]] as const).map(([label,path,parts])=>
-      <Link key={path} to={path} aria-current={parts.split(" ").includes(selected)?"page":undefined}>{label}</Link>)}</nav>
+    <nav aria-label="Workspace">
+      {PRIMARY_NAV.map(([label,to,parts])=>
+        <Link key={to} to={to} aria-current={parts.split(" ").includes(selected)?"page":undefined}>{label}</Link>)}
+      <MoreNavMenu selected={selected}/>
+    </nav>
     <QuickFind/>
     <button className="create-trigger" aria-label="Create" onClick={()=>layer("create")}><Plus size={17}/><span>Create</span></button>
     <div className="utilities">
@@ -137,6 +212,26 @@ function App(){
   const overlay = useChrome(s => s.layer);
 
   useEffect(() => {
+    if (isGuide) return;
+    const trackerKey = path.match(/^\/t\/([^/]+)/)?.[1];
+    const browseKey = path.match(/^\/browse\/([^/]+)/)?.[1];
+    const fallback =
+      path === "/" ? "Home"
+      : trackerKey ? `${useWorkspace.getState().trackers.find(t => t.key === trackerKey)?.name || trackerKey} · Issues`
+      : browseKey ? browseKey
+      : /^\/issues(\/|$)/.test(path) ? "Issues"
+      : path === "/inbox" ? "Inbox"
+      : path === "/reviews" ? "Reviews"
+      : /^\/analytics(\/|$)/.test(path) ? "Analytics"
+      : path === "/find" ? "Search"
+      : path === "/agents" ? "Agent access"
+      : path === "/spaces" ? "Spaces"
+      : isSpace && space ? space.name
+      : undefined;
+    if (fallback) document.title = `${fallback} · Stoke`;
+  }, [path, isGuide, isSpace, space]);
+
+  useEffect(() => {
     const st = useWorkspace.getState();
     // Skip shell bootstrap on static /guide until the user navigates away or opens an overlay.
     if (isGuide && !overlay) return;
@@ -151,6 +246,7 @@ function App(){
       /^\/s\/[^/]+\/issues\/?$/.test(path) ||
       overlay === "account" || overlay === "create" || overlay === "profile";
     const needsTrackers =
+      path === "/" ||
       /^\/(issues|t|browse|ballots|reviews|find|admin\/spaces)(\/|$)/.test(path) ||
       /^\/s\/[^/]+\/issues\/?$/.test(path) ||
       /^\/forms\/(new|[^/]+\/edit)/.test(path) ||
@@ -173,14 +269,17 @@ function App(){
     document.addEventListener("keydown",key);return ()=>document.removeEventListener("keydown",key);
   },[hasRail]);
   const ballots=useWorkspace(isBallotPage);
+  const isSpaceForms = isSpace && !!space && (path === "/s/" + space.key + "/forms" || path === "/s/" + space.key + "/forms/");
   const content=isGuide?<Guide/>:failure?<div className="empty"><p>{failure}</p><button className="button" onClick={()=>useWorkspace.getState().reload()}>Try again</button></div>:loading?<PageLoading/>
-    :(path==="/community"||path==="/directory"||path==="/people")?<Directory/>:ballots?<Ballots key={me}/>: (path==="/calendar"||path==="/calendar/"||calendarSpace)?<Calendar key={me+":"+calendarSpace} space={calendarSpace}/>:/^\/meetings(\/|$)/.test(path)?<Meetings key={me}/>:(path==="/analytics"||path==="/analytics/definitions")?<Analytics/>:path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/admin/identity"?<IdentityAdmin key={me}/>:path==="/admin/work-contacts"?<ContactAdmin key={me}/>:path==="/admin/spaces"?<SpaceAdmin key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space&&path==="/s/"+space.key+"/issues"?<Issues key={me+":"+space.key} scope={space.key}/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
+    :(path==="/community"||path==="/directory"||path==="/people")?<Directory/>:ballots?<Ballots key={me}/>: (path==="/calendar"||path==="/calendar/"||calendarSpace)?<Calendar key={me+":"+calendarSpace} space={calendarSpace}/>:/^\/meetings(\/|$)/.test(path)?<Meetings key={me}/>:(path==="/analytics"||path==="/analytics/definitions")?<Analytics/>:path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/admin/identity"?<IdentityAdmin key={me}/>:path==="/admin/work-contacts"?<ContactAdmin key={me}/>:path==="/admin/spaces"?<SpaceAdmin key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space&&path==="/s/"+space.key+"/issues"?<Issues key={me+":"+space.key} scope={space.key}/>:isSpaceForms?<Forms key={me+":"+space.key} spaceKey={space.key}/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
     :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/inbox"?<WorkInbox key={me} me={me}/>:path==="/reviews"?<Reviews key={me}/>:<Auxiliary key={path+me}/>;
   return <>
     {publicSimulation?<PublicHeader compact={narrow&&inSpace}/>:<Masthead compact={narrow&&inSpace}/>}
     <div className="surface">
       {hasRail&&<aside className={"rail"+(collapsed?" mini":"")} style={{width:collapsed?40:width}}>
-        <button className="icon-button collapse" aria-label={collapsed?"Show page tree":"Hide page tree"} title="Toggle page tree  [" onClick={toggleRail}><PanelLeft size={16}/></button>
+        <div className="rail-bar">
+          <button className="icon-button collapse" aria-label={collapsed?"Show page tree":"Hide page tree"} title="Toggle page tree  [" onClick={toggleRail}><PanelLeft size={16}/></button>
+        </div>
         {collapsed&&<SpaceNav space={space}/>}
         {!collapsed&&<><SpaceTree key={space.id} space={space}/><div className="grip" role="separator" tabIndex={0} aria-label="Resize navigation" aria-orientation="vertical" aria-valuenow={width} aria-valuemin={216} aria-valuemax={460}
           onPointerDown={e=>{e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId)}} onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))resizeRail(e.clientX)}} onLostPointerCapture={saveRailWidth}
@@ -206,6 +305,7 @@ const hadSsr = rootEl.dataset.ssr === "1";
 function preloadSsrRoute(pathname: string): Promise<unknown> | undefined {
   if (/^\/meetings(\/|$)/.test(pathname)) return Meetings.preload();
   if (/^\/(forms|responses)(\/|$)/.test(pathname)) return Forms.preload();
+  if (/^\/s\/[^/]+\/forms\/?$/.test(pathname)) return Forms.preload();
   if (/^\/s\/[^/]+\/issues\/?$/.test(pathname)) return Issues.preload();
   if (/^\/s\/[^/]+/.test(pathname)) return SpaceLanding.preload();
   if (/^\/pages\/[^/]+/.test(pathname)) return Wiki.preload();

@@ -5,6 +5,8 @@ import { TemplateDocuments } from "./Documents";
 import { useState } from "react";
 import { ArrowRight, CalendarDays, ClipboardList, FileText, Files, Plus } from "lucide-react";
 import { Link, useWorkspace } from "../workspace";
+import { PageHeader } from "../ui/PageHeader";
+import { Tabs } from "../ui/Tabs";
 import { useData } from "../useData";
 import { Wait } from "../process/common";
 import { useListFilters, replaceFilters } from "../useListFilters";
@@ -95,13 +97,14 @@ const contains = (text: string, ...values: unknown[]) => {
 
 const statusOrder = { open: 0, scheduled: 1, closed: 2, archived: 3 };
 
-export function FormDirectory() {
-  const { params, text, search } = useListFilters("forms"),
+export function FormDirectory({ spaceKey }: { spaceKey?: string } = {}) {
+  const { params, text, search } = useListFilters(spaceKey ? `forms:${spaceKey}` : "forms"),
     spaces = useWorkspace((s) => s.spaces),
     me = useWorkspace((s) => s.me);
   const home = params.get("home") || "",
-    key = params.get("space") || "",
+    key = spaceKey || params.get("space") || "",
     space = spaces.find((s) => s.key === key);
+  const basePath = spaceKey ? `/s/${spaceKey}/forms` : "/forms";
   const templates = params.get("tab") === "templates" || params.get("mine") === "1";
   const status = params.get("status") || "",
     sort = params.get("sort") || "",
@@ -201,18 +204,31 @@ export function FormDirectory() {
       });
   const total = templates ? qs?.length : rows?.length;
   const tab = (name: string) =>
-    filterPath("/forms", { tab: name, home: name === "pages" || pages ? "" : home, space: key });
+    filterPath(basePath, { tab: name, home: name === "pages" || pages ? "" : home, space: spaceKey ? "" : key });
   if (home && !params.has("tab") && !page.data) return <Wait error={page.error} />;
   return (
     <>
-      <div className="fm-line">
-        <h1>Forms</h1>
-        <Link className="button primary" to={newLink}>
-          <Plus size={16} />
-          {pages ? "New page" : templates ? "New template" : "New collection"}
-        </Link>
-      </div>
-      <nav className="fm-tabs" aria-label="Forms">
+      <PageHeader
+        breadcrumb={
+          spaceKey && space ? (
+            <>
+              <Link to={"/s/" + space.key}>{space.name}</Link>
+              <span>/</span>
+              <span>Forms &amp; requests</span>
+            </>
+          ) : undefined
+        }
+        title={spaceKey ? "Forms & requests" : "Forms & requests"}
+        documentTitle={spaceKey && space ? `Forms · ${space.name} · Stoke` : "Forms & requests · Stoke"}
+        description="Structured request pages, response collections, and reusable form templates."
+        actions={
+          <Link className="button primary" to={newLink}>
+            <Plus size={16} />
+            {pages ? "New structured page" : templates ? "New template" : "New collection"}
+          </Link>
+        }
+      />
+      <Tabs ariaLabel="Forms">
         <Link aria-current={pages ? "page" : undefined} to={tab("pages")}>
           Structured pages
         </Link>
@@ -222,9 +238,9 @@ export function FormDirectory() {
         <Link aria-current={templates ? "page" : undefined} to={tab("templates")}>
           Templates
         </Link>
-      </nav>
+      </Tabs>
       {pages ? (
-        <StructuredPages initial={legacyTemplate} />
+        <StructuredPages initial={legacyTemplate} spaceKey={spaceKey} />
       ) : (
         <>
           {home && (
@@ -271,6 +287,7 @@ export function FormDirectory() {
                   ))}
               </select>
             )}
+            {!spaceKey && (
             <select
               className="input"
               aria-label="Space"
@@ -291,6 +308,7 @@ export function FormDirectory() {
                 </option>
               ))}
             </select>
+            )}
             <select
               className="input"
               aria-label="Status"

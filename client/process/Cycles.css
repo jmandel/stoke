@@ -1,12 +1,15 @@
 .cycle-row {
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 0.95fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 0.95fr);
   align-items: start;
   gap: 12px;
   padding: 12px 0;
   border-top: 1px solid var(--line);
   font-size: 13px;
   line-height: 1.55;
+}
+.cycle-row.has-select {
+  grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 0.95fr);
 }
 .cycle-row strong {
   font-size: 14px;
@@ -42,10 +45,13 @@
 }
 @media (max-width: 760px) {
   .cycle-row {
-    grid-template-columns: 20px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
   }
-  .cycle-row > div:nth-child(n + 3) {
+  .cycle-row.has-select {
+    grid-template-columns: 20px minmax(0, 1fr);
+  }
+  .cycle-row.has-select > div:nth-child(n + 3) {
     grid-column: 2;
   }
   .cycle-fields {
@@ -55,7 +61,7 @@
 .cycle-bulk,.cycle-demo,.cycle-other {display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0;font-size:14px}
 .cycle-demo {background:var(--wash);padding:10px 14px;border-radius:8px;justify-content:space-between}
 .cycle-bulk strong,.cycle-other {font-size:15px;font-weight:600}
-.cycle-row:not(.cycle-detail) > div:first-child {display:flex;align-items:center;height:22px}
+.cycle-row.has-select > div:first-child {display:flex;align-items:center;height:22px}
 .cycle-row > div > strong:first-child {display:block;line-height:22px}
 .cycle-row .pc-strip {margin-bottom:0}
 .cycle-bulk label {display:flex;align-items:center;gap:15px;margin-right:auto;min-height:36px;cursor:pointer}

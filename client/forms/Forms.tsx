@@ -54,28 +54,30 @@ const path = (q: Questionnaire) => "/forms/" + q.id;
 const response = (x: QuestionnaireResponse) => "/responses/" + x.id;
 const valid = (id: string) => /^[a-zA-Z0-9.-]{1,64}$/.test(id) && id !== "." && id !== "..";
 const workflow = (q: Questionnaire) => q.extension?.some((e) => e.url === EXT_FORM.workflow);
-export default function Forms() {
+export default function Forms({ spaceKey }: { spaceKey?: string } = {}) {
   // Directory filters are client-side. Only a change of form, identity or
   // launch context should reset an editor or repeat its FHIR reads.
   const context = useWorkspace(s => formRouteKey(s.href));
   const me = useWorkspace((s) => s.me);
+  const isDirectory = context === "/forms" || /^\/s\/[^/]+\/forms$/.test(context);
   return (
-    <article className={context==="/forms"||context.startsWith("/forms/collections/")?"fm fc-area":"fm"}>
+    <article className={isDirectory || context.startsWith("/forms/collections/") ? "fm fc-area" : "fm"}>
       <Suspense fallback={<Wait />}>
-        <Route key={me + "|" + context} context={context} />
+        <Route key={me + "|" + context} context={context} spaceKey={spaceKey} />
       </Suspense>
     </article>
   );
 }
-function Route({ context }: { context: string }) {
+function Route({ context, spaceKey }: { context: string; spaceKey?: string }) {
   const spaces = useWorkspace(s=>s.spaces);
   const route = useWorkspace((s) => s.path),
     href = useWorkspace((s) => s.href),
     me = useWorkspace((s) => s.me);
   const [, kind, id, mode] = route.split("/");
+  const isSpaceForms = !!spaceKey;
   const params = new URL(href, location.origin).searchParams;
   const request = params.get("request");
-  const { data, error } = useData(id && id !== "new" && id !== "collections" ? context : "", async (signal) => {
+  const { data, error } = useData(!isSpaceForms && id && id !== "new" && id !== "collections" ? context : "", async (signal) => {
     if (!valid(id) || (request && !valid(request))) throw Error("Invalid identifier");
     const qr =
       kind === "responses" ? await read<QuestionnaireResponse>("QuestionnaireResponse/" + id, signal) : undefined;
@@ -102,7 +104,7 @@ function Route({ context }: { context: string }) {
     }
     return { q, list, qr };
   });
-  if (!id) return <FormDirectory />;
+  if (isSpaceForms || !id) return <FormDirectory spaceKey={spaceKey} />;
   if (id === "collections" && kind === "forms") {
     if (mode === "new") return me ? <NewCollection params={params}/> : <SignIn/>;
     return valid(mode) ? <CollectionDetail id={mode} params={params} /> : <p>Collection unavailable</p>;

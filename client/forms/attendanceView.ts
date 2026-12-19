@@ -5,6 +5,7 @@ import { filterPath } from "../filterParams";
 // the editor and its reads stable while changing only its attendance view.
 export function formRouteKey(href: string) {
   if (/^\/forms\/collections\/[^/?]+/.test(href)) return href.split("?")[0];
+  if (/^\/s\/[^/]+\/forms\/?(?:\?|$)/.test(href)) return href.split("?")[0].replace(/\/$/, "");
   if (/^\/forms\/?(?:\?|$)/.test(href)) return "/forms";
   if (/^\/forms\/[^/?]+\?/.test(href)) href = filterPath(href, { q: "" });
   if (/^\/(?:forms\/wgm-|responses\/)/.test(href))

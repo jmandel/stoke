@@ -17,6 +17,8 @@ import {useTree,loadTree,type Tree,type Row} from "./tree";
 import {consumeSsrSpaceHome,loadSpaceHome} from "./spaceHome";
 import {SpaceMark} from "./SpaceMark";
 import {AgentButton} from "./Agent";
+import {PageHeader} from "./ui/PageHeader";
+import {Tabs} from "./ui/Tabs";
 import {useHere} from "../src/live/presenceClient";
 
 
@@ -38,14 +40,14 @@ export function Pin({id,label,onError}:{id:string;label:string;onError?:(message
 const areas=[
   {label:"Pages",slug:"pages",Icon:FileText},
   {label:"Issues",slug:"issues",Icon:ListChecks},
-  {label:"Calendar",slug:"calendar",Icon:CalendarDays},
+  {label:"Calls",slug:"calendar",Icon:CalendarDays},
   {label:"Forms",slug:"forms",Icon:ClipboardList},
 ];
-const areaFor=(path:string)=>areas.find(a=>path.endsWith("/"+a.slug))??areas[0];
+const areaFor=(path:string)=>areas.find(a=>path.endsWith("/"+a.slug)||path.endsWith("/"+a.slug+"/"))??areas[0];
 export function SpaceNav({space}:{space:Space}){
   const current=useWorkspace(s=>areaFor(s.path));
   return <nav className="space-nav" aria-label={space.name+" navigation"}>
-    {areas.map(({label,slug,Icon})=><Link key={slug} to={slug==="forms"?"/forms?space="+encodeURIComponent(space.key):"/s/"+space.key+"/"+slug}
+    {areas.map(({label,slug,Icon})=><Link key={slug} to={"/s/"+space.key+"/"+slug}
       title={label+" in "+space.name} aria-label={label+" in "+space.key}
       aria-current={current.slug===slug?"page":undefined}>
       <Icon size={16} aria-hidden="true"/><span>{label}</span>
@@ -146,9 +148,13 @@ export function Spaces(){
   const starred=params.get("pinned")==="1";
   const list=spaces.filter(x=>(!starred||pins.includes("space:"+x.id))&&(x.name+" "+x.key).toLowerCase().includes(q.toLowerCase()));
   return <article className="landing">
-    <div className="heading"><h1>Spaces</h1>{admin.spaces&&<Link className="button small" to="/admin/spaces">Manage spaces</Link>}<div className="find-field"><Search size={15}/><input type="search" placeholder="Filter spaces" value={q} onChange={e=>search(e.target.value)}/></div></div>
+    <PageHeader
+      title="Spaces"
+      description="Work group and project sites with pages, issues, calls, and forms."
+      actions={<>{admin.spaces&&<Link className="button small" to="/admin/spaces">Manage spaces</Link>}<div className="find-field"><Search size={15}/><input type="search" placeholder="Filter spaces" value={q} onChange={e=>search(e.target.value)}/></div></>}
+    />
     {admin.error&&<ReadFailure retry={admin.retry}>Couldn’t check space management access.</ReadFailure>}
-    <div className="tabs"><button aria-pressed={!starred} onClick={()=>replaceFilters({pinned:""})}>All spaces</button><button aria-pressed={starred} onClick={()=>replaceFilters({pinned:"1"})}>Pinned</button></div>
+    <Tabs ariaLabel="Spaces"><button aria-pressed={!starred} onClick={()=>replaceFilters({pinned:""})}>All spaces</button><button aria-pressed={starred} onClick={()=>replaceFilters({pinned:"1"})}>Pinned</button></Tabs>
     <div className="space-row eyebrow"><span>Name</span><span>Key</span></div>
     {list.map(s=><SpaceRow key={s.id} space={s}/>)}
     {!list.length&&<p className="muted">{starred?"Star a space to pin it to Home.":"No matching spaces."}</p>}
@@ -363,12 +369,14 @@ function PageDirectory({space,tree,templates}:{space:Space;tree:Tree;templates:b
  const home=tree.home?base:base+"/pages";
  const add="/pages/new?space="+space.key+(templates?"&type=wiki-template":tree.home?"&parent="+tree.home.id:"");
  return <article className="space-hub page-index">
-  <div className="flex"><Link to="/spaces">Spaces</Link><ChevronRight size={14}/><Link to={home}>{space.name}</Link><Pin id={"space:"+space.id} label={space.name}/></div>
-  <div className="heading"><h1>{templates?"Templates":"Pages"}</h1>
-   {space.restricted?<span className="push flex muted"><LockKeyhole size={14}/>Read-only</span>:
-   <div className="push flex"><Members space={space.id}/><AgentButton target={() => import("../src/agent/targets").then((m) => m.spaceTarget({group:space.raw ?? {resourceType:"Group",id:space.id,name:space.name},name:space.name,key:space.key,state:[tree.byId.size+" published pages"]}))}/>
-    <Link className="button primary" to={add}><Plus size={15}/>{templates?"New template":"New page"}</Link></div>}
-  </div>
+  <PageHeader
+    breadcrumb={<><Link to="/spaces">Spaces</Link><ChevronRight size={14}/><Link to={home}>{space.name}</Link><Pin id={"space:"+space.id} label={space.name}/></>}
+    title={templates?"Templates":"Pages"}
+    documentTitle={`${templates?"Templates":"Pages"} · ${space.name} · Stoke`}
+    actions={space.restricted?<span className="flex muted"><LockKeyhole size={14}/>Read-only</span>:
+      <><Members space={space.id}/><AgentButton target={() => import("../src/agent/targets").then((m) => m.spaceTarget({group:space.raw ?? {resourceType:"Group",id:space.id,name:space.name},name:space.name,key:space.key,state:[tree.byId.size+" published pages"]}))}/>
+      <Link className="button primary" to={add}><Plus size={15}/>{templates?"New template":"New page"}</Link></>}
+  />
   {!templates&&!tree.home&&space.homeUnit&&<AssignedIssues space={space}/>}
   <div className="flex page-browse">
    <DirectorySearch templates={templates} initial={query} apply={value=>search(value,{page:""})}/>

@@ -7,10 +7,12 @@
     <meta name="description" content="A workspace that lives in FHIR." />
     <link rel="icon" type="image/svg+xml" href="./src/logo.svg" />
     <style>
-      @font-face{font-family:Inter;src:url('/fonts/inter-latin-wght-normal.woff2') format('woff2');font-weight:100 900;font-display:optional}
+      @font-face{font-family:Inter;src:url('/fonts/inter-latin-wght-normal.woff2') format('woff2');font-weight:100 900;font-display:swap}
+      @font-face{font-family:InterFallback;src:local('Arial');size-adjust:107%;ascent-override:90%;descent-override:22%;line-gap-override:0%}
       @font-face{font-family:Plex;src:url('/fonts/ibm-plex-mono-latin-500-normal.woff2') format('woff2');font-weight:400 600;font-display:optional}
     </style>
     <link rel="stylesheet" href="./client/design.css" />
+    <link rel="stylesheet" href="./client/ui/ui.css" />
     <link rel="stylesheet" href="./client/shell.css" />
     <link rel="stylesheet" href="./client/spaceAdmin.css" />
     <link rel="stylesheet" href="./client/contactAdmin.css" />
@@ -32,6 +34,16 @@
     <link rel="stylesheet" href="./client/meetings/meetings.css" />
     <link rel="stylesheet" href="./client/guide.css" />
     <script>
+      // Preload Inter without triggering Bun's static HTML bundler on the runtime /fonts route.
+      (function () {
+        var l = document.createElement("link");
+        l.rel = "preload";
+        l.as = "font";
+        l.type = "font/woff2";
+        l.href = "/fonts/inter-latin-wght-normal.woff2";
+        l.crossOrigin = "anonymous";
+        document.head.appendChild(l);
+      })();
       // Theme before first paint: stoke.theme is "light", "dark" or "system" (the default, which follows the OS).
       (function () {
         var m = window.matchMedia("(prefers-color-scheme: dark)");
