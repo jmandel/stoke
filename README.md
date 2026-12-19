@@ -2,7 +2,7 @@
 
 Stoke is a local demonstration of an HL7 workspace built with React, Zustand, Bun and FHIR R4. The native engine stores FHIR resources in PostgreSQL. HAPI remains available as a reference backend. Spaces contain trees of wiki pages. Trackers manage issues across spaces. Forms appear where a workflow, template or sign-up calls for one.
 
-[Delivery and open work](docs/stoke-delivery.md) · [Product plan](docs/product-plan.md) · [Architecture and trust boundaries](docs/workspace-architecture.md) · [Analytics and Parquet exports](docs/analytics.md) · [Activity data sources](docs/analytics-history.md)
+[User guide](docs/USER_GUIDE.md) · [Delivery and open work](docs/stoke-delivery.md) · [Product plan](docs/product-plan.md) · [Architecture and trust boundaries](docs/workspace-architecture.md) · [Analytics and Parquet exports](docs/analytics.md) · [Activity data sources](docs/analytics-history.md)
 
 ## Run the workspace
 

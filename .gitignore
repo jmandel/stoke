@@ -2,7 +2,7 @@ node_modules
 dist/
 *.log
 *.png
-!docs/*.png
+!docs/**/*.png
 .claude/
 data/connectathon/
 .scratch-*/
