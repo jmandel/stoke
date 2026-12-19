@@ -1,4 +1,3 @@
-import { SYS_SPACE_KEY } from "../model";
 import { jsonNestingExceeds } from "../server/csrf";
 import { readLimited } from "../binary/server";
 import { isUserScope } from "../engine/access/policy";
@@ -125,20 +124,13 @@ export function calendarService(d: Dependencies) {
       const today = new Date().toISOString().slice(0, 10);
       for (const g of groups ?? []) {
         if (d.demo && !actor.agent && administrators(g).includes(who)) admin = true;
-        if (rosterSpace(g)) {
+        const roster = rosterSpace(g);
+        if (roster) {
           const term = onDay(termsOf(g), today).find((t) => t.person === who);
-          if (term) memberships.add(rosterSpace(g)!);
+          if (term) memberships.add(roster);
           if (term?.role === "cochair" || term?.role === "chair")
-            chairs.add(rosterSpace(g)!);
-        } else if (
-          g.active !== false &&
-          g.identifier?.some((i: any) => i.system === SYS_SPACE_KEY) &&
-          g.member?.some(
-            (m: any) =>
-              !m.inactive && m.entity?.reference === "Practitioner/" + who
-          )
-        )
-          memberships.add(g.id);
+            chairs.add(roster);
+        }
       }
     }
     const memberOf = new Set<string>();

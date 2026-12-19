@@ -6,7 +6,14 @@ import { createOpsHandler } from "./ops";
 import { createFhirRouter } from "./fhirRoute";
 import { createWritePipeline } from "./writeRules";
 import { calendarService } from "../calendar/service";
-import { checkCsrf } from "./csrf";
+import { toAppointment } from "../calendar/model";
+import { checkCsrf, hasSessionCookie } from "./csrf";
+import { SYS_SPACE_KEY } from "../model";
+import { rosterFor } from "../wiki/membership";
+import { calendarAccess } from "../engine/current";
+import { executeCommand } from "../engine/commit";
+import { generation } from "../engine/metadata";
+import { AnalyticsError, createWorkerGuard } from "../analytics/query";
 import { readStructuredDoc } from "../wiki/structuredDoc";
 import { docService } from "../live/server/docs";
 import { factsBuilder } from "../live/server/facts";
@@ -474,5 +481,390 @@ describe("MEDIUM-7 & MEDIUM-9: Deactivated agent token owner & SSE anonymous per
       sse.closeAll();
       subs.stop();
     }
+  });
+});
+
+describe("MEDIUM-5: Calendar members-only calls require active roster-* membership (never public Group.member)", () => {
+  test("calendarAccess() and calendarService.grants() ignore public space Group.member and authorize solely from active roster-* terms", async () => {
+    const spaceId = "cf-fhiri";
+    const spaceGroup = {
+      resourceType: "Group",
+      id: spaceId,
+      active: true,
+      actual: true,
+      type: "practitioner",
+      name: "FHIR Infrastructure",
+      identifier: [{ system: SYS_SPACE_KEY, value: "FHIRI" }],
+      member: [
+        { entity: { reference: "Practitioner/self-joiner" } },
+        { entity: { reference: "Practitioner/roster-member" } },
+      ],
+    };
+    const rosterGroup = rosterFor(spaceId, [
+      { person: "roster-member", role: "member", start: "2020-01-01" },
+      { person: "roster-chair", role: "cochair", start: "2020-01-01" },
+      { person: "expired-member", role: "member", start: "2020-01-01", end: "2020-12-31" },
+    ]);
+
+    // 1. Native PG calendarAccess() scope resolution
+    const runCalendarAccess = async (who: string) => {
+      const person = `Practitioner/${who}`;
+      const matched = [spaceGroup, rosterGroup].filter((g) =>
+        (g.member || []).some((m: any) => m.entity?.reference === person),
+      );
+      const tx = (async () =>
+        matched.map((g) => ({ key: `Group/${g.id}`, body: JSON.stringify(g) }))) as any;
+      return calendarAccess(tx, { practitioner: who, method: "github" }, false);
+    };
+
+    const selfJoinAccess = await runCalendarAccess("self-joiner");
+    expect(selfJoinAccess.scopes).not.toContain(`calendar:members:${spaceId}`);
+    expect(selfJoinAccess.scopes).not.toContain(`calendar:chairs:${spaceId}`);
+
+    const expiredAccess = await runCalendarAccess("expired-member");
+    expect(expiredAccess.scopes).not.toContain(`calendar:members:${spaceId}`);
+
+    const memberAccess = await runCalendarAccess("roster-member");
+    expect(memberAccess.scopes).toContain(`calendar:members:${spaceId}`);
+    expect(memberAccess.scopes).not.toContain(`calendar:chairs:${spaceId}`);
+
+    const chairAccess = await runCalendarAccess("roster-chair");
+    expect(chairAccess.scopes).toContain(`calendar:members:${spaceId}`);
+    expect(chairAccess.scopes).toContain(`calendar:chairs:${spaceId}`);
+
+    // 2. calendarService HTTP agenda visibility check
+    const start = "2026-10-27T15:00:00Z";
+    const mkCall = (id: string, audience: "public" | "members" | "chairs") =>
+      toAppointment({
+        id,
+        version: "1",
+        owner: spaceId,
+        ownerName: "FHIR Infrastructure",
+        space: "FHIRI",
+        title: `${audience} call`,
+        start,
+        minutes: 60,
+        cancelled: false,
+        audience,
+      });
+    const allCalls = [
+      mkCall("c-pub", "public"),
+      mkCall("c-mem", "members"),
+      mkCall("c-chr", "chairs"),
+    ];
+    const queryIdsFor = async (who: string) => {
+      const person = `Practitioner/${who}`;
+      const groups = [spaceGroup, rosterGroup].filter((g) =>
+        (g.member || []).some((m: any) => m.entity?.reference === person),
+      );
+      const cal = calendarService({
+        upstream: "http://127.0.0.1/fhir",
+        demo: false,
+        principal: async () => ({ practitioner: who, method: "github" }),
+        base: () => "https://stoke.example",
+        provenance: () => ({}),
+        wrote: () => {},
+        fhirFetch: async (path) => {
+          if (path.startsWith("Group?")) {
+            const list = path.includes("member=") ? groups : [spaceGroup, rosterGroup];
+            return Response.json({
+              resourceType: "Bundle",
+              total: list.length,
+              entry: list.map((resource) => ({ resource })),
+            });
+          }
+          if (path.startsWith("Basic?")) {
+            return Response.json({ resourceType: "Bundle", total: 0, entry: [] });
+          }
+          return Response.json({ resourceType: "Bundle", total: 0, entry: [] });
+        },
+        scanAgenda: async (_req, visit) => {
+          for (const c of allCalls) visit(c);
+          return { actor: { practitioner: who, method: "github" }, groups, preferences: null };
+        },
+      });
+      const res = await cal.handle(
+        new Request("https://stoke.example/api/calendar?from=2026-10-27T00:00:00Z&to=2026-10-28T00:00:00Z"),
+      );
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      return body.calls.map((c: any) => c.id);
+    };
+
+    // Public Group.member without roster-* term CANNOT see members-only calls
+    expect(await queryIdsFor("self-joiner")).toEqual(["c-pub"]);
+    // Expired roster-* term CANNOT see members-only calls
+    expect(await queryIdsFor("expired-member")).toEqual(["c-pub"]);
+    // Active roster-* member CAN see members-only calls (not chairs-only)
+    expect(await queryIdsFor("roster-member")).toEqual(["c-pub", "c-mem"]);
+    // Active roster-* cochair CAN see all calls
+    expect(await queryIdsFor("roster-chair")).toEqual(["c-pub", "c-mem", "c-chr"]);
+  });
+});
+
+describe("LOW-1: PUT/DELETE with If-Match hides restricted-scope resource existence", () => {
+  test("returns uniform 412 for nonexistent vs out-of-scope resources when If-Match is supplied", async () => {
+    const dbRows = new Map<string, { key: string; scope: string; current_version: number; deleted: boolean }>([
+      ["Task/secret-task", { key: "Task/secret-task", scope: "space-secret", current_version: 1, deleted: false }],
+    ]);
+
+    const makeMockDb = () => {
+      const tx: any = (strings: TemplateStringsArray | any[], ...vals: any[]) => {
+        if (!Array.isArray(strings) || !("raw" in strings)) return strings;
+        const sqlText = strings.join("?");
+        if (sqlText.includes("select key,scope,current_version,deleted from resource")) {
+          const wanted = vals[0] as string[];
+          return Promise.resolve(wanted.flatMap((k) => (dbRows.has(k) ? [dbRows.get(k)!] : [])));
+        }
+        return Promise.resolve([]);
+      };
+      tx.unsafe = () => ({
+        simple: async () => [[], [{ stamp: "1", definition: generation }]],
+      });
+      return {
+        begin: async (_iso: string, fn: (t: any) => Promise<any>) => fn(tx),
+      } as any;
+    };
+
+    const runMutation = async (method: "PUT" | "DELETE", url: string, ifMatch?: string) => {
+      const db = makeMockDb();
+      const entry =
+        method === "PUT"
+          ? {
+              request: { method: "PUT", url, ...(ifMatch ? { ifMatch } : {}) },
+              resource: { resourceType: "Task", id: url.split("/")[1], status: "requested", intent: "order" },
+            }
+          : { request: { method: "DELETE", url, ...(ifMatch ? { ifMatch } : {}) } };
+      try {
+        await executeCommand(
+          db,
+          { scope: "public", actor: "Practitioner/alice", base: "https://stoke.example/fhir" },
+          "test",
+          "{}",
+          async () => () => ({ resourceType: "Bundle", type: "transaction", entry: [entry] }),
+          undefined,
+          () => true,
+        );
+        return { status: 200, message: "" };
+      } catch (e: any) {
+        return { status: e.status, message: e.message };
+      }
+    };
+
+    // PUT with If-Match: nonexistent ID vs restricted-scope ID (matching or non-matching version) MUST be identical 412!
+    const missingPut = await runMutation("PUT", "Task/does-not-exist", 'W/"1"');
+    const secretPutSameVer = await runMutation("PUT", "Task/secret-task", 'W/"1"');
+    const secretPutOtherVer = await runMutation("PUT", "Task/secret-task", 'W/"99"');
+    expect(missingPut).toEqual({ status: 412, message: "Version precondition failed" });
+    expect(secretPutSameVer).toEqual(missingPut);
+    expect(secretPutOtherVer).toEqual(missingPut);
+
+    // DELETE with If-Match: nonexistent vs restricted-scope MUST also be identical 412!
+    const missingDelIfMatch = await runMutation("DELETE", "Task/does-not-exist", 'W/"1"');
+    const secretDelIfMatch = await runMutation("DELETE", "Task/secret-task", 'W/"1"');
+    expect(missingDelIfMatch).toEqual({ status: 412, message: "Version precondition failed" });
+    expect(secretDelIfMatch).toEqual(missingDelIfMatch);
+
+    // DELETE without If-Match: nonexistent vs restricted-scope MUST be identical 404!
+    const missingDel = await runMutation("DELETE", "Task/does-not-exist");
+    const secretDel = await runMutation("DELETE", "Task/secret-task");
+    expect(missingDel).toEqual({ status: 404, message: "Resource unavailable" });
+    expect(secretDel).toEqual(missingDel);
+
+    // PUT without If-Match against out-of-scope resource returns 404 (cannot overwrite another scope's key)
+    const secretPutNoIfMatch = await runMutation("PUT", "Task/secret-task");
+    expect(secretPutNoIfMatch).toEqual({ status: 404, message: "Resource unavailable" });
+  });
+});
+
+describe("LOW-2: __Host- session cookies and server-side revocation on logout", () => {
+  test("emits __Host-stoke_session with Secure on HTTPS, plain stoke_session on HTTP dev, and enforces CSRF on both", async () => {
+    const httpsAuth = createAuth({
+      secret: "cookie-secret-0123456789abcdef",
+      githubEnabled: true,
+      demoMode: false,
+      cookieSecure: true,
+      fromBearer: async () => undefined,
+      lookupPractitioner: async () => true,
+    });
+    const httpsCookie = httpsAuth.makeCookie({
+      githubId: 7,
+      login: "alice",
+      practitioner: "gh-alice",
+      name: "Alice",
+    });
+    expect(httpsCookie).toMatch(/^__Host-stoke_session=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000$/);
+    expect(httpsCookie).not.toContain("Domain=");
+    expect(httpsAuth.makeStateCookie("abc123")).toBe(
+      "__Host-stoke_state=abc123; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600",
+    );
+
+    const httpAuth = createAuth({
+      secret: "cookie-secret-0123456789abcdef",
+      githubEnabled: true,
+      demoMode: false,
+      cookieSecure: false,
+      fromBearer: async () => undefined,
+      lookupPractitioner: async () => true,
+    });
+    const httpCookie = httpAuth.makeCookie({
+      githubId: 7,
+      login: "alice",
+      practitioner: "gh-alice",
+      name: "Alice",
+    });
+    expect(httpCookie).toMatch(/^stoke_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000$/);
+    expect(httpCookie).not.toContain("Secure");
+
+    // Transition: HTTPS auth accepts BOTH __Host-stoke_session and legacy stoke_session
+    const hostPair = httpsCookie.split(";")[0];
+    const legacyPair = httpCookie.split(";")[0];
+    expect(await httpsAuth.principal(new Request("https://stoke.example/fhir/Task", { headers: { cookie: hostPair } }))).toEqual({
+      practitioner: "gh-alice",
+      method: "github",
+    });
+    expect(await httpsAuth.principal(new Request("https://stoke.example/fhir/Task", { headers: { cookie: legacyPair } }))).toEqual({
+      practitioner: "gh-alice",
+      method: "github",
+    });
+
+    // CSRF detection MUST recognize __Host-stoke_session=
+    const hostPostNoOrigin = new Request("https://stoke.example/fhir/Task", {
+      method: "POST",
+      headers: { cookie: hostPair },
+    });
+    expect(hasSessionCookie(hostPostNoOrigin)).toBe(true);
+    expect(checkCsrf(hostPostNoOrigin, new Set(["https://stoke.example"]))).toBeDefined();
+  });
+
+  test("POST /auth/logout immediately revokes the session cookie server-side", async () => {
+    const auth = createAuth({
+      secret: "logout-secret-0123456789abcdef",
+      githubEnabled: true,
+      demoMode: false,
+      cookieSecure: true,
+      fromBearer: async () => undefined,
+      lookupPractitioner: async () => true,
+    });
+    const routes = createAdminRoutes({
+      auth,
+      store: {} as any,
+      cache: readCache({ maxBytes: 1_000_000, warm: false }),
+      githubEnabled: true,
+      publicUrl: "https://stoke.example",
+      extraOrigins: [],
+      agentRoute: async () => new Response("ok"),
+      invalidateDirectory: () => {},
+    });
+
+    const cookie1 = auth.makeCookie({ githubId: 10, login: "alice", practitioner: "gh-alice", name: "Alice" }).split(";")[0];
+    const cookie2 = auth.makeCookie({ githubId: 10, login: "alice", practitioner: "gh-alice", name: "Alice" }).split(";")[0];
+
+    // Both cookies initially authenticate
+    expect(await auth.principal(new Request("https://stoke.example/fhir/Task", { headers: { cookie: cookie1 } }))).toEqual({
+      practitioner: "gh-alice",
+      method: "github",
+    });
+    expect(await auth.principal(new Request("https://stoke.example/fhir/Task", { headers: { cookie: cookie2 } }))).toEqual({
+      practitioner: "gh-alice",
+      method: "github",
+    });
+
+    // Log out session 1
+    const logoutRes = routes.authLogout(
+      new Request("https://stoke.example/auth/logout", {
+        method: "POST",
+        headers: {
+          cookie: cookie1,
+          origin: "https://stoke.example",
+          "sec-fetch-site": "same-origin",
+        },
+      }),
+    );
+    expect(logoutRes.status).toBe(204);
+    expect(logoutRes.headers.getSetCookie()).toEqual([
+      "__Host-stoke_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
+      "stoke_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
+    ]);
+
+    // Replaying revoked cookie1 is immediately rejected!
+    expect(auth.session(new Request("https://stoke.example/fhir/Task", { headers: { cookie: cookie1 } }))).toBeUndefined();
+    expect(await auth.principal(new Request("https://stoke.example/fhir/Task", { headers: { cookie: cookie1 } }))).toEqual({});
+
+    // Independent session cookie2 remains valid until revoked
+    expect(await auth.principal(new Request("https://stoke.example/fhir/Task", { headers: { cookie: cookie2 } }))).toEqual({
+      practitioner: "gh-alice",
+      method: "github",
+    });
+
+    // Per-user revocation immediately invalidates all remaining sessions for gh-alice
+    auth.revokeUserSessions("gh-alice");
+    expect(await auth.principal(new Request("https://stoke.example/fhir/Task", { headers: { cookie: cookie2 } }))).toEqual({});
+  });
+});
+
+describe("LOW-3: DuckDB /analytics/query anonymous concurrency & rate-limit guard", () => {
+  test("caps concurrent anonymous workers at 1 while reserving remaining slots for authenticated users", () => {
+    let now = 1_000_000;
+    const guard = createWorkerGuard({ maxTotal: 3, maxAnon: 1, ratePerSec: 1, burst: 3, now: () => now });
+
+    // Anonymous #1 takes the 1 anonymous slot
+    const relAnon1 = guard.acquire({ authenticated: false, clientIp: "203.0.113.1" });
+    expect(guard.stats()).toEqual({ active: 1, activeAnon: 1 });
+
+    // Anonymous #2 is immediately rejected with 429 + Retry-After
+    try {
+      guard.acquire({ authenticated: false, clientIp: "203.0.113.2" });
+      expect.unreachable("second concurrent anonymous query should be rejected");
+    } catch (e: any) {
+      expect(e).toBeInstanceOf(AnalyticsError);
+      expect(e.status).toBe(429);
+      expect(e.retryAfter).toBeGreaterThanOrEqual(1);
+    }
+
+    // Authenticated users #1 and #2 STILL succeed concurrently (2 reserved slots!)
+    const relAuth1 = guard.acquire({ authenticated: true, clientIp: "203.0.113.1" });
+    const relAuth2 = guard.acquire({ authenticated: true, clientIp: "203.0.113.1" });
+    expect(guard.stats()).toEqual({ active: 3, activeAnon: 1 });
+
+    // Authenticated #3 hits global maxTotal=3 cap -> 429 + Retry-After
+    try {
+      guard.acquire({ authenticated: true });
+      expect.unreachable("4th total worker should be rejected");
+    } catch (e: any) {
+      expect(e).toBeInstanceOf(AnalyticsError);
+      expect(e.status).toBe(429);
+      expect(e.retryAfter).toBeGreaterThanOrEqual(1);
+    }
+
+    relAnon1();
+    relAuth1();
+    relAuth2();
+    expect(guard.stats()).toEqual({ active: 0, activeAnon: 0 });
+
+    // Per-IP anonymous rate limit: burst=3 (1 already used by 203.0.113.1 above -> 2 left)
+    guard.acquire({ authenticated: false, clientIp: "203.0.113.1" })();
+    guard.acquire({ authenticated: false, clientIp: "203.0.113.1" })();
+    try {
+      guard.acquire({ authenticated: false, clientIp: "203.0.113.1" });
+      expect.unreachable("4th anonymous query in same second from same IP should be rate-limited");
+    } catch (e: any) {
+      expect(e).toBeInstanceOf(AnalyticsError);
+      expect(e.status).toBe(429);
+      expect(e.retryAfter).toBeGreaterThanOrEqual(1);
+    }
+
+    // Authenticated caller from the SAME rate-limited IP still succeeds
+    const relAuthSameIp = guard.acquire({ authenticated: true, clientIp: "203.0.113.1" });
+    relAuthSameIp();
+
+    // Anonymous caller from a DIFFERENT IP still succeeds
+    const relOtherIp = guard.acquire({ authenticated: false, clientIp: "198.51.100.9" });
+    relOtherIp();
+
+    // After token refill, original IP can query again
+    now += 2000;
+    const relRefilled = guard.acquire({ authenticated: false, clientIp: "203.0.113.1" });
+    relRefilled();
   });
 });

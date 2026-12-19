@@ -573,7 +573,10 @@ export function createFhirRouter(d: FhirRouteDeps) {
     const op = req.method === "GET" && stokeOperation(url.pathname, process.env.STOKE_DEMO === "1");
     if (op) return fhirResponse(op, 200, new Headers({ "content-type": "application/fhir+json" }));
     if (/^\/fhir\/(?:\$sql-(?:run|export)$|(?:ViewDefinition|Library)\/analytics-)/.test(url.pathname)) {
-      return analytics(req, d.publicBase(), analyticsRoot, d.read);
+      return analytics(req, d.publicBase(), analyticsRoot, d.read, {
+        clientIp: d.clientIp(req),
+        authenticated: Boolean(p.practitioner),
+      });
     }
 
     const participantRequest = (request: Request) => {

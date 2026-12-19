@@ -224,9 +224,10 @@ describe("Security #3: CSRF, Content-Type, and POST-only /auth/logout", () => {
       }),
     );
     expect(okRes.status).toBe(204);
-    expect(okRes.headers.get("set-cookie")).toBe(
+    expect(okRes.headers.getSetCookie()).toEqual([
+      "__Host-stoke_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
       "stoke_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
-    );
+    ]);
   });
 
   test("/auth/agent-tokens returns 400 on malformed % escape and 415 on text/plain", async () => {

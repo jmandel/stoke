@@ -187,6 +187,10 @@ const auth = createAuth({
   secret: SECRET,
   githubEnabled,
   demoMode,
+  cookieSecure:
+    process.env.STOKE_COOKIE_SECURE !== undefined
+      ? process.env.STOKE_COOKIE_SECURE !== "0"
+      : PUBLIC_URL.startsWith("https:"),
   importSecret: process.env.STOKE_IMPORT_SECRET,
   fromBearer: (req) => agentsRef.fromBearer(req),
   lookupPractitioner: async (id, historical) => {
@@ -368,7 +372,7 @@ const [shell] = await Promise.all([
 const requests = requestDrain();
 
 // Security #11: gate X-Forwarded-For trust behind STOKE_TRUST_PROXY=1.
-const socketAddress = (req: Request) => server?.requestIP(req)?.address;
+const socketAddress = (req: Request): string | undefined => server?.requestIP(req)?.address;
 const clientIp = (req: Request) => resolveClientIp(req, socketAddress(req));
 
 // R1: Serve shell.index directly instead of loopback fetch("http://127.0.0.1:PORT/").
@@ -600,7 +604,11 @@ const server = Bun.serve({
     "/analytics/definitions": shell ? countedStatic(shell.index, "GET /analytics/definitions") : index,
     "/analytics/engine-v1/*": browserEngine,
     "/analytics/view": views ? requests.admit(views.handle) : () => new Response(null, { status: 204 }),
-    "/analytics/*": (req) => analytics(req, requestBase(req)),
+    "/analytics/*": (req) =>
+      analytics(req, requestBase(req), analyticsRoot, undefined, {
+        clientIp: clientIp(req),
+        authenticated: async () => Boolean((await auth.principal(req).catch(() => ({} as Principal))).practitioner),
+      }),
     "/fhir": counted(async (req) => gzipped(req, await router.fhirBaseRoute(req))),
     "/fhir/$stream": (req, srv) => track("live", "GET $stream", () => router.streamRoute(req, srv)),
     "/fhir/Practitioner/$profile": counted(async (req) => gzipped(req, await memberDirectory(req))),

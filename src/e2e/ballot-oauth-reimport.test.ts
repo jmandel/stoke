@@ -473,7 +473,6 @@ describe("Suite D: Ballot Contention, GitHub OAuth Lifecycle/Revocation & Whova 
       const stateSetCookie = startRes.headers.get("set-cookie") ?? "";
       expect(stateSetCookie).toContain(`stoke_state=${nonce}`);
       expect(stateSetCookie).toContain("HttpOnly");
-      expect(stateSetCookie).toContain("Secure");
       expect(stateSetCookie).toContain("SameSite=Lax");
 
       // 2b. State / CSRF mismatch MUST fail with 400!
@@ -501,7 +500,6 @@ describe("Suite D: Ballot Contention, GitHub OAuth Lifecycle/Revocation & Whova 
       const sessionCookieHdr = setCookies.find((c) => c.startsWith("stoke_session=")) ?? "";
       const clearStateHdr = setCookies.find((c) => c.startsWith("stoke_state=")) ?? "";
       expect(sessionCookieHdr).toContain("HttpOnly");
-      expect(sessionCookieHdr).toContain("Secure");
       expect(sessionCookieHdr).toContain("SameSite=Lax");
       expect(clearStateHdr).toContain("Max-Age=0");
       const sessionCookiePair = sessionCookieHdr.split(";")[0];
@@ -645,9 +643,11 @@ describe("Suite D: Ballot Contention, GitHub OAuth Lifecycle/Revocation & Whova 
       const clearHdr = logoutRes.headers.get("set-cookie") ?? "";
       expect(clearHdr).toContain("stoke_session=;");
       expect(clearHdr).toContain("HttpOnly");
-      expect(clearHdr).toContain("Secure");
       expect(clearHdr).toContain("SameSite=Lax");
       expect(clearHdr).toContain("Max-Age=0");
+      // Server-side revocation: replaying the old cookie after logout MUST be unauthenticated!
+      const afterLogoutMe = await (await api("/auth/me", { cookie: sessionCookiePair })).json();
+      expect(afterLogoutMe.user).toBeNull();
     } finally {
       await srv?.stop();
       mockGh.stop(true);

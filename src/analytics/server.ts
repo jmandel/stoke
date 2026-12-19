@@ -96,11 +96,17 @@ export async function publication(input: any, root = analyticsRoot) {
     name: "Report_" + token,
   };
 }
+export interface AnalyticsRequestOptions {
+  clientIp?: string;
+  authenticated?: boolean | (() => Promise<boolean>);
+}
+
 export async function analytics(
   req: Request,
   origin: string,
   root = analyticsRoot,
-  read?: (path: string) => Promise<any>
+  read?: (path: string) => Promise<any>,
+  opts?: AnalyticsRequestOptions,
 ): Promise<Response> {
   const url = new URL(req.url),
     path = url.pathname,
@@ -315,7 +321,11 @@ export async function analytics(
           ? "application/x-ndjson"
           : "application/json"
     );
-    const runQuery = () => query(base + "/tables.db", sql, limit, format);
+    const runQuery = async () => {
+      const authenticated =
+        typeof opts?.authenticated === "function" ? await opts.authenticated() : Boolean(opts?.authenticated);
+      return query(base + "/tables.db", sql, limit, format, { authenticated, clientIp: opts?.clientIp });
+    };
     if (!known || limit !== 100 || format !== "json") return new Response(await runQuery(), { headers });
     const key = base + ":" + sql;
     let result = previews.get(key);
@@ -332,8 +342,11 @@ export async function analytics(
     }
     return new Response(await result, { headers });
   } catch (e) {
-    const { message, status } =
+    const err =
       e instanceof AnalyticsError ? e : new AnalyticsError("The analytics snapshot is unavailable.", 503);
+    const { message, status } = err;
+    const errHeaders: Record<string, string> = { "content-type": custom ? "application/json" : mime };
+    if (err.retryAfter !== undefined) errHeaders["retry-after"] = String(err.retryAfter);
     return Response.json(
       custom
         ? { error: message }
@@ -341,7 +354,7 @@ export async function analytics(
             resourceType: "OperationOutcome",
             issue: [{ severity: "error", code: status === 503 ? "transient" : "invalid", diagnostics: message }],
           },
-      { status, headers: { "content-type": custom ? "application/json" : mime } }
+      { status, headers: errHeaders }
     );
   }
 }

@@ -6,7 +6,7 @@ const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 export function hasSessionCookie(req: Request): boolean {
   const cookie = req.headers.get("cookie");
-  return !!cookie && /(?:^|;\s*)stoke_session=/.test(cookie);
+  return !!cookie && /(?:^|;\s*)(?:__Host-)?stoke_session=/.test(cookie);
 }
 
 /**

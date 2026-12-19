@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { reportLibrary, savedSql } from "./library";
-import { selectOnly } from "./query";
+import { AnalyticsError, createWorkerGuard, selectOnly } from "./query";
 import { eligible } from "./project";
 import { analytics, describeAnalytics } from "./server";
 
@@ -90,4 +90,51 @@ test("Analytics capabilities and named exports use one snapshot", async () => {
   const res = await get("/fhir/$sql-run?subject=reopens&_limit=1");
   expect(res.ok).toBe(true);
   expect(await res.json()).toHaveLength(1);
+});
+
+test("Analytics worker guard emits Retry-After on 429 and reserves slots for authenticated callers", async () => {
+  const guard = createWorkerGuard({ maxTotal: 3, maxAnon: 1, ratePerSec: 1, burst: 2 });
+  const r1 = guard.acquire({ authenticated: false, clientIp: "198.51.100.10" });
+  expect(() => guard.acquire({ authenticated: false, clientIp: "198.51.100.11" })).toThrow(AnalyticsError);
+  const r2 = guard.acquire({ authenticated: true, clientIp: "198.51.100.10" });
+  const r3 = guard.acquire({ authenticated: true, clientIp: "198.51.100.10" });
+  expect(guard.stats()).toEqual({ active: 3, activeAnon: 1 });
+  r1();
+  r2();
+  r3();
+
+  // Verify HTTP analytics() propagates Retry-After header from AnalyticsError(429, retryAfter)
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "stoke-analytics-429-"));
+  try {
+    const gen = "1700000000000-abcdef12";
+    writeFileSync(join(dir, "current"), gen);
+    mkdirSync(join(dir, gen));
+    writeFileSync(
+      join(dir, gen, "catalog.json"),
+      JSON.stringify({ snapshot: "2026-01-01T00:00:00Z", generation: gen, views: [], reports: [] }),
+    );
+    const res = await analytics(
+      new Request("https://stoke.example/analytics/query", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sql: "SELECT 1" }),
+      }),
+      "https://stoke.example",
+      dir,
+      undefined,
+      {
+        authenticated: async () => {
+          throw new AnalyticsError("Anonymous analytics worker is busy.", 429, 3);
+        },
+      },
+    );
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBe("3");
+    expect(await res.json()).toEqual({ error: "Anonymous analytics worker is busy." });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -30,7 +30,7 @@ export function createAdminRoutes(d: AdminRoutesDeps) {
   async function authMe(req: Request): Promise<Response> {
     const { signed, actor, method } = d.auth.stewardClaim(req);
     const steward = await d.native?.service?.stewardAccess(req, actor, method, signed?.githubId);
-    const user = signed ? { ...signed, githubId: undefined } : null;
+    const user = signed ? { ...signed, githubId: undefined, sid: undefined } : null;
     return Response.json(
       {
         githubEnabled: d.githubEnabled,
@@ -57,7 +57,7 @@ export function createAdminRoutes(d: AdminRoutesDeps) {
       status: 302,
       headers: {
         location: u.toString(),
-        "set-cookie": `stoke_state=${nonce}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`,
+        "set-cookie": d.auth.makeStateCookie(nonce),
       },
     });
   }
@@ -66,7 +66,7 @@ export function createAdminRoutes(d: AdminRoutesDeps) {
     const url = new URL(req.url);
     const state = url.searchParams.get("state") ?? "";
     const [nonce, ret] = state.split("|");
-    if (!nonce || d.auth.readCookie(req, "stoke_state") !== nonce) {
+    if (!nonce || d.auth.readStateCookie(req) !== nonce) {
       return new Response("Login expired, please try again", { status: 400 });
     }
     const tok = await fetch("https://github.com/login/oauth/access_token", {
@@ -155,7 +155,10 @@ export function createAdminRoutes(d: AdminRoutesDeps) {
     };
     const headers = new Headers({ location: localPath(ret) });
     headers.append("set-cookie", d.auth.makeCookie(s));
-    headers.append("set-cookie", d.auth.clearCookie("stoke_state"));
+    headers.append("set-cookie", d.auth.clearCookie(d.auth.stateCookieName));
+    if (d.auth.stateCookieName !== "stoke_state" && d.auth.readCookie(req, "stoke_state") !== undefined) {
+      headers.append("set-cookie", d.auth.clearCookie("stoke_state"));
+    }
     return new Response(null, { status: 302, headers });
   }
 
@@ -171,13 +174,13 @@ export function createAdminRoutes(d: AdminRoutesDeps) {
     if (csrfErr) {
       return Response.json({ error: csrfErr }, { status: 403, headers: { "cache-control": "no-store" } });
     }
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "set-cookie": d.auth.clearCookie("stoke_session"),
-        "cache-control": "private, no-store",
-      },
-    });
+    d.auth.revokeSession(req);
+    const headers = new Headers({ "cache-control": "private, no-store" });
+    headers.append("set-cookie", d.auth.clearCookie(d.auth.sessionCookieName));
+    if (d.auth.sessionCookieName !== "stoke_session") {
+      headers.append("set-cookie", d.auth.clearCookie("stoke_session"));
+    }
+    return new Response(null, { status: 204, headers });
   }
 
   /**

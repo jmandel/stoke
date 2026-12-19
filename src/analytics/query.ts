@@ -1,11 +1,85 @@
+import { createSearchRateLimiter } from "../server/rateLimit";
+
 // Every query, including named reports, runs in a disposable Linux namespace.
 // No shell, production credentials, network, source database or writable mounts.
 export class AnalyticsError extends Error {
-  constructor(message: string, readonly status = 400) {
+  constructor(message: string, readonly status = 400, readonly retryAfter?: number) {
     super(message);
   }
 }
-let active = 0;
+
+export interface QueryOptions {
+  /** Whether the caller is an authenticated user (bypasses anonymous concurrency & IP rate caps). */
+  authenticated?: boolean;
+  /** Client IP for per-IP anonymous rate limiting. */
+  clientIp?: string;
+}
+
+export interface WorkerGuardOptions {
+  maxTotal?: number;
+  maxAnon?: number;
+  ratePerSec?: number;
+  burst?: number;
+  now?: () => number;
+}
+
+/**
+ * Concurrency & rate guard for DuckDB analytics workers.
+ * Caps anonymous concurrency (`maxAnon`, default 1) below `maxTotal` (default 3)
+ * and applies a per-IP token bucket to anonymous queries so signed-in users always
+ * retain DuckDB worker capacity.
+ */
+export function createWorkerGuard(opts: WorkerGuardOptions = {}) {
+  const maxTotal = opts.maxTotal ?? 3;
+  const maxAnon = opts.maxAnon ?? 1;
+  const limiter = createSearchRateLimiter({
+    ratePerSec: opts.ratePerSec ?? Number(process.env.STOKE_ANALYTICS_ANON_RATE_PER_SEC ?? 0.5),
+    burst: opts.burst ?? Number(process.env.STOKE_ANALYTICS_ANON_BURST ?? 10),
+    bypassLoopback: false,
+    now: opts.now,
+  });
+  let active = 0;
+  let activeAnon = 0;
+
+  function acquire(qOpts: QueryOptions = {}): () => void {
+    const isAnon = !qOpts.authenticated;
+    if (isAnon) {
+      if (activeAnon >= maxAnon) {
+        throw new AnalyticsError("Anonymous analytics worker is busy. Sign in or try again shortly.", 429, 2);
+      }
+      if (qOpts.clientIp !== undefined) {
+        const verdict = limiter.check(qOpts.clientIp);
+        if (!verdict.allowed) {
+          throw new AnalyticsError(
+            "Analytics query rate limit exceeded. Sign in or try again shortly.",
+            429,
+            verdict.retryAfterSec ?? 2,
+          );
+        }
+      }
+    }
+    if (active >= maxTotal) {
+      throw new AnalyticsError("The analytics workers are busy. Try again shortly.", 429, 2);
+    }
+    active++;
+    if (isAnon) activeAnon++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      active--;
+      if (isAnon) activeAnon--;
+    };
+  }
+
+  return {
+    acquire,
+    stats: () => ({ active, activeAnon }),
+    resetRateLimits: () => limiter.clear(),
+  };
+}
+
+const defaultGuard = createWorkerGuard();
 export function selectOnly(input: unknown, limit: number) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000)
     throw new AnalyticsError("Choose between 1 and 1,000 rows.");
@@ -16,12 +90,17 @@ export function selectOnly(input: unknown, limit: number) {
     throw new AnalyticsError("Run one SELECT or WITH query at a time.");
   return "SELECT * FROM (\n" + sql + "\n) AS result LIMIT " + limit;
 }
-export async function query(file: string, input: unknown, limit = 100, format = "json") {
+export async function query(
+  file: string,
+  input: unknown,
+  limit = 100,
+  format = "json",
+  opts: QueryOptions = {},
+) {
   const sql = selectOnly(input, limit);
   const binary = Bun.which("duckdb");
   if (!binary) throw new AnalyticsError("DuckDB is unavailable.", 503);
-  if (active >= 3) throw new AnalyticsError("The analytics workers are busy. Try again shortly.", 429);
-  active++;
+  const release = defaultGuard.acquire(opts);
   try {
     const p = Bun.spawn(
       [
@@ -101,6 +180,6 @@ export async function query(file: string, input: unknown, limit = 100, format = 
       clearTimeout(timer);
     }
   } finally {
-    active--;
+    release();
   }
 }

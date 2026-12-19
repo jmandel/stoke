@@ -1,6 +1,6 @@
 // Unified identity, session cookie, principal resolution, and TTL-cached practitioner lookup.
 // Consolidates Security #1 (!githubEnabled && STOKE_DEMO === "1" guard everywhere) and R6.
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { formatScope } from "../agent/model";
 import type { Agent } from "../agent/server";
 
@@ -10,6 +10,10 @@ export interface Session {
   practitioner: string;
   name: string;
   avatar?: string;
+  /** Unique session identifier for server-side revocation on logout. */
+  sid?: string;
+  /** Issued-at epoch ms for per-user session revocation. */
+  iat?: number;
 }
 
 export type AuthMethod = "picked" | "github" | "token" | "import";
@@ -63,24 +67,89 @@ export interface AuthConfig {
   lookupPractitioner: (id: string, historical: boolean) => Promise<boolean>;
   /** TTL for knownPractitioner cache (default: 60s). */
   practitionerCacheTtlMs?: number;
+  /** Whether cookies emit Secure + __Host- prefix (defaults to STOKE_COOKIE_SECURE env or true). */
+  cookieSecure?: boolean;
 }
+
+const SESSION_TTL_MS = 30 * 864e5;
+const MAX_REVOKED = 50_000;
 
 export function createAuth(cfg: AuthConfig) {
   const ttlMs = cfg.practitionerCacheTtlMs ?? 60_000;
+  const cookieSecure =
+    cfg.cookieSecure ??
+    (process.env.STOKE_COOKIE_SECURE !== undefined
+      ? process.env.STOKE_COOKIE_SECURE !== "0"
+      : true);
+  const sessionCookieName = cookieSecure ? "__Host-stoke_session" : "stoke_session";
+  const stateCookieName = cookieSecure ? "__Host-stoke_state" : "stoke_state";
   // Security #1: demo picker (`X-Stoke-Acting-As`) is ONLY allowed when GitHub OAuth is disabled
   // AND STOKE_DEMO=1. Never active when GitHub OAuth is configured or in non-demo production.
   const pickerAllowed = !cfg.githubEnabled && cfg.demoMode;
 
   const sign = (v: string) => createHmac("sha256", cfg.secret).update(v).digest("base64url");
 
+  // Bounded TTL-pruned in-memory session revocation stores.
+  const revokedSids = new Map<string, number>();
+  const revokedUsers = new Map<string, number>();
+
+  function pruneMap(map: Map<string, number>, isExpired: (val: number) => boolean) {
+    if (map.size < MAX_REVOKED) return;
+    for (const [k, v] of map) {
+      if (isExpired(v)) map.delete(k);
+    }
+    while (map.size >= MAX_REVOKED) {
+      map.delete(map.keys().next().value!);
+    }
+  }
+
+  function isSessionRevoked(s: { sid?: unknown; practitioner?: unknown; iat?: unknown }, now: number): boolean {
+    if (typeof s.sid === "string" && s.sid) {
+      const exp = revokedSids.get(s.sid);
+      if (exp !== undefined) {
+        if (exp > now) return true;
+        revokedSids.delete(s.sid);
+      }
+    }
+    if (typeof s.practitioner === "string" && s.practitioner) {
+      const cut = revokedUsers.get(s.practitioner);
+      if (cut !== undefined) {
+        if (now - cut > SESSION_TTL_MS) {
+          revokedUsers.delete(s.practitioner);
+        } else if (!Number.isFinite(s.iat) || (s.iat as number) <= cut) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function revokeUserSessions(practitioner: string) {
+    const now = Date.now();
+    pruneMap(revokedUsers, (cut) => now - cut > SESSION_TTL_MS);
+    revokedUsers.delete(practitioner);
+    revokedUsers.set(practitioner, now);
+  }
+
   function makeCookie(s: Session): string {
-    const v = Buffer.from(JSON.stringify({ ...s, exp: Date.now() + 30 * 864e5 })).toString("base64url");
-    return `stoke_session=${v}.${sign(v)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${30 * 86400}`;
+    const now = Date.now();
+    const sid = s.sid || randomBytes(16).toString("base64url");
+    const iat = s.iat ?? now;
+    const exp = now + SESSION_TTL_MS;
+    const v = Buffer.from(JSON.stringify({ ...s, sid, iat, exp })).toString("base64url");
+    const secureAttr = cookieSecure ? " Secure;" : "";
+    return `${sessionCookieName}=${v}.${sign(v)}; Path=/; HttpOnly;${secureAttr} SameSite=Lax; Max-Age=${30 * 86400}`;
+  }
+
+  function makeStateCookie(nonce: string): string {
+    const secureAttr = cookieSecure ? " Secure;" : "";
+    return `${stateCookieName}=${nonce}; Path=/; HttpOnly;${secureAttr} SameSite=Lax; Max-Age=600`;
   }
 
   /** Full clearing attributes (Security #3) for session and OAuth state cookies. */
-  function clearCookie(name = "stoke_session"): string {
-    return `${name}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+  function clearCookie(name = sessionCookieName): string {
+    const secureAttr = cookieSecure || name.startsWith("__Host-") ? " Secure;" : "";
+    return `${name}=; Path=/; HttpOnly;${secureAttr} SameSite=Lax; Max-Age=0`;
   }
 
   function readCookie(req: Request, name: string): string | undefined {
@@ -91,8 +160,12 @@ export function createAuth(cfg: AuthConfig) {
       ?.slice(name.length + 1);
   }
 
-  function session(req: Request): Session | undefined {
-    const raw = readCookie(req, "stoke_session");
+  function readStateCookie(req: Request): string | undefined {
+    return readCookie(req, "__Host-stoke_state") ?? readCookie(req, "stoke_state");
+  }
+
+  function decodeSession(req: Request): (Session & { exp: number }) | undefined {
+    const raw = readCookie(req, "__Host-stoke_session") ?? readCookie(req, "stoke_session");
     if (!raw) return;
     const [v, mac] = raw.split(".");
     if (!v || !mac) return;
@@ -104,8 +177,29 @@ export function createAuth(cfg: AuthConfig) {
     } catch {
       return;
     }
-    if (!Number.isFinite(s?.exp) || s.exp <= Date.now()) return;
+    const now = Date.now();
+    if (!Number.isFinite(s?.exp) || s.exp <= now) return;
+    if (isSessionRevoked(s, now)) return;
     return s;
+  }
+
+  function session(req: Request): Session | undefined {
+    return decodeSession(req);
+  }
+
+  /** Immediately revoke the signed session carried by `req` on logout. */
+  function revokeSession(req: Request): boolean {
+    const s = decodeSession(req);
+    if (!s) return false;
+    const now = Date.now();
+    if (typeof s.sid === "string" && s.sid) {
+      pruneMap(revokedSids, (exp) => exp <= now);
+      revokedSids.delete(s.sid);
+      revokedSids.set(s.sid, Math.min(s.exp, now + SESSION_TTL_MS));
+    } else if (typeof s.practitioner === "string" && s.practitioner) {
+      revokeUserSessions(s.practitioner);
+    }
+    return true;
   }
 
   // Short-TTL bounded cache for knownPractitioner() (R3).
@@ -240,11 +334,18 @@ export function createAuth(cfg: AuthConfig) {
 
   return {
     pickerAllowed,
+    cookieSecure,
+    sessionCookieName,
+    stateCookieName,
     sign,
     makeCookie,
+    makeStateCookie,
     clearCookie,
     readCookie,
+    readStateCookie,
     session,
+    revokeSession,
+    revokeUserSessions,
     browserClaim,
     stewardClaim,
     principalClaim,

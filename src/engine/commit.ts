@@ -580,15 +580,20 @@ export async function executeCommand(
     }
     for (const m of items) {
       const row = heads.get(m.url);
-      if (row && row.scope !== scope)
-        throw new SearchError("Resource unavailable", 404);
+      const hidden = !!row && row.scope !== scope;
       const { ifMatch, ifNoneMatch } = m.e.request;
-      m.existing = !!row && !row.deleted;
+      // Treat out-of-scope resources identically to missing ones for If-Match
+      // so PUT/DELETE with If-Match cannot distinguish nonexistent IDs (412)
+      // from IDs that exist in another restricted scope (404).
       if (
-        (ifMatch &&
-          (!row || row.deleted || ifMatch !== `W/"${row.current_version}"`)) ||
-        (ifNoneMatch && m.existing)
+        ifMatch &&
+        (hidden || !row || row.deleted || ifMatch !== `W/"${row.current_version}"`)
       )
+        throw new SearchError("Version precondition failed", 412);
+      if (hidden)
+        throw new SearchError("Resource unavailable", 404);
+      m.existing = !!row && !row.deleted;
+      if (ifNoneMatch && m.existing)
         throw new SearchError("Version precondition failed", 412);
       if (m.method === "DELETE" && !m.existing)
         throw new SearchError("Resource unavailable", 404);

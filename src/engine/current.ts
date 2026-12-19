@@ -8,7 +8,6 @@ import { publicPractitioner } from "./account";
 import { userScope } from "./access/policy";
 import { accountPreferences, failure, preferenceId } from "../calendar/preferences";
 import type { Actor } from "../calendar/types";
-import { SYS_SPACE_KEY } from "../model";
 import { onDay, rosterSpace, termsOf } from "../wiki/membership";
 import { administrators } from "../workflow/access";
 
@@ -86,13 +85,6 @@ export async function calendarAccess(
       const term = onDay(termsOf(g), today).find((t) => t.person === who);
       if (term) scopes.add("calendar:members:" + roster);
       if (term?.role === "cochair" || term?.role === "chair") scopes.add("calendar:chairs:" + roster);
-    } else if (
-      g.active !== false &&
-      g.identifier?.some((i: any) => i.system === SYS_SPACE_KEY) &&
-      g.member?.some((m: any) => !m.inactive && m.entity?.reference === person)
-    ) {
-      const allowed = !agentScope || agentScope.kind === "account" || (agentScope.kind === "space" && agentScope.id === g.id);
-      if (allowed) scopes.add("calendar:members:" + g.id);
     }
   }
   if (admin && !actor.agent) {
