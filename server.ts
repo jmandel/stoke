@@ -29,6 +29,7 @@ import { outlineService } from "./src/wiki/outlineServer";
 import { PUBLIC_URL } from "./src/serverOrigin";
 import { createAuth, Denied, type Principal } from "./src/server/auth";
 import { allowedOriginsFor, checkCsrf, clientIp as resolveClientIp } from "./src/server/csrf";
+import { asInternal, atIngress } from "./src/server/ingress";
 import { gzipped } from "./src/server/compression";
 import { httpFhirStore } from "./src/server/fhirStore";
 import { createWritePipeline, type Write } from "./src/server/writeRules";
@@ -528,8 +529,7 @@ invalidateCommunity = memberDirectory.invalidate;
 
 const shellService = createShellService({
   publicOrigin: PUBLIC_URL,
-  fhirProxy: (req, ip) => router.proxy(req, ip),
-  clientIp,
+  fhirProxy: (req) => router.proxy(req),
   directoryJson: () => router.directoryJson(),
   features: capabilityFeatures,
   principal: (req) => auth.principal(req),
@@ -538,14 +538,13 @@ invalidateShell = shellService.invalidate;
 
 const meetingsIndex = createMeetingsIndexService({
   publicOrigin: PUBLIC_URL,
-  fhirProxy: (req) => router.proxy(req, "127.0.0.1"),
+  fhirProxy: (req) => asInternal(() => router.proxy(req)),
 });
 invalidateMeetingsIndex = meetingsIndex.invalidate;
 
 const spaceHome = createSpaceHomeService({
   publicOrigin: PUBLIC_URL,
-  fhirProxy: (req, ip) => router.proxy(req, ip),
-  clientIp,
+  fhirProxy: (req) => router.proxy(req),
 });
 invalidateSpaceHome = spaceHome.invalidate;
 
@@ -555,9 +554,8 @@ const publicSsr = shell
       logoPath: shell.logoPath,
       publicOrigin: PUBLIC_URL,
       publicFhirJson: async (path) => {
-        const res = await router.proxy(
-          new Request(`${PUBLIC_URL}/fhir/${path}`, { headers: { accept: "application/fhir+json" } }),
-          "127.0.0.1",
+        const res = await asInternal(() =>
+          router.proxy(new Request(`${PUBLIC_URL}/fhir/${path}`, { headers: { accept: "application/fhir+json" } })),
         );
         if (!res.ok) return undefined;
         return res.json().catch(() => undefined);
@@ -633,9 +631,13 @@ const server = Bun.serve({
     "/auth/logout": requests.admit((req) => Promise.resolve(adminRoutes.authLogout(req))),
     "/auth/agent-tokens": requests.admit(adminRoutes.tokenRoute),
     "/auth/agent-tokens/*": requests.admit(adminRoutes.tokenRoute),
-    "/api/shell": requests.admit((req: Request) => track("read", "GET /api/shell", async () => gzipped(req, await shellService.handle(req)))),
+    "/api/shell": requests.admit((req: Request) =>
+      atIngress(req, clientIp, () => track("read", "GET /api/shell", async () => gzipped(req, await shellService.handle(req)))),
+    ),
     "/api/meetings": requests.admit((req: Request) => track("read", "GET /api/meetings", async () => gzipped(req, await meetingsIndex.handle(req)))),
-    "/api/space/:key/home": requests.admit((req: Request) => track("read", "GET /api/space/:key/home", async () => gzipped(req, await spaceHome.handle(req)))),
+    "/api/space/:key/home": requests.admit((req: Request) =>
+      atIngress(req, clientIp, () => track("read", "GET /api/space/:key/home", async () => gzipped(req, await spaceHome.handle(req)))),
+    ),
     "/api/admin/spaces": requests.admit(adminRoutes.adminSpaces),
     "/api/calendar": requests.admit(async (req: Request) => gzipped(req, await calendar.handle(req))),
     "/api/calendar/*": requests.admit(async (req: Request) => gzipped(req, await calendar.handle(req))),

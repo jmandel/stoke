@@ -6,6 +6,7 @@ import { createOpsHandler } from "./ops";
 import { createFhirRouter } from "./fhirRoute";
 import { nativeFhirStore } from "./fhirStore";
 import { createSpaceHomeService } from "./spaceHome";
+import { atIngress, currentClient } from "./ingress";
 import { createWikiOps } from "./wikiOps";
 import { createWritePipeline } from "./writeRules";
 import { agentAuth } from "../agent/server";
@@ -1044,35 +1045,35 @@ describe("Round 2 Security Audit Fixes (R2-HIGH-1..2, R2-MED-1..7, R2-LOW-1..2,4
       expect(r2.status).toBe(429);
 
       // R2-MED-1: POST /fhir batch Bundle charges searchRateLimit (different IP with burst=3, batch has 2 _content searches -> cost=4 -> 429)
-      const batchRes = await router.proxy(
-        new Request("https://stoke.example/fhir", {
-          method: "POST",
-          headers: { "content-type": "application/fhir+json" },
-          body: JSON.stringify({
-            resourceType: "Bundle",
-            type: "batch",
-            entry: [
-              { request: { method: "GET", url: "Task?_content=one" } },
-              { request: { method: "GET", url: "Task?_content=two" } },
-            ],
-          }),
+      const batchReq = new Request("https://stoke.example/fhir", {
+        method: "POST",
+        headers: { "content-type": "application/fhir+json" },
+        body: JSON.stringify({
+          resourceType: "Bundle",
+          type: "batch",
+          entry: [
+            { request: { method: "GET", url: "Task?_content=one" } },
+            { request: { method: "GET", url: "Task?_content=two" } },
+          ],
         }),
-        "198.51.100.88",
-      );
+      });
+      const batchRes = await atIngress(batchReq, () => "198.51.100.88", () => router.proxy(batchReq));
       expect(batchRes.status).toBe(429);
 
-      // R2-MED-3: spaceHome forwards outer caller clientIp to fhirProxy instead of undefined ("unknown")
-      const seenIps: (string | undefined)[] = [];
+      // R2-MED-3: spaceHome inherits outer caller IP + forwarded flag via ingress AsyncLocalStorage
+      const seenClients: Array<{ ip?: string; forwarded: boolean } | undefined> = [];
       const spaceHome = createSpaceHomeService({
         publicOrigin: "https://stoke.example",
-        clientIp: () => "198.51.100.42",
-        fhirProxy: async (_req, ip) => {
-          seenIps.push(ip);
+        fhirProxy: async () => {
+          seenClients.push(currentClient());
           return Response.json({ resourceType: "Bundle", entry: [] });
         },
       });
-      await spaceHome.handle(new Request("https://stoke.example/api/space/NOPE/home"));
-      expect(seenIps).toEqual(["198.51.100.42"]);
+      const shReq = new Request("https://stoke.example/api/space/NOPE/home", {
+        headers: { "x-forwarded-for": "198.51.100.42" },
+      });
+      await atIngress(shReq, () => "198.51.100.42", () => spaceHome.handle(shReq));
+      expect(seenClients).toEqual([{ ip: "198.51.100.42", forwarded: true }]);
     } finally {
       if (origRate === undefined) delete process.env.STOKE_SEARCH_RATE_PER_SEC;
       else process.env.STOKE_SEARCH_RATE_PER_SEC = origRate;
@@ -1315,7 +1316,6 @@ describe("Round 2 Security Audit Fixes (R2-HIGH-1..2, R2-MED-1..7, R2-LOW-1..2,4
     let failNext = true;
     const sh = createSpaceHomeService({
       publicOrigin: "https://stoke.example",
-      clientIp: () => "198.51.100.77",
       fhirProxy: async (req) => {
         if (failNext && req.url.includes("Communication?")) {
           return new Response("Too Many Requests", { status: 429, headers: { "retry-after": "5" } });

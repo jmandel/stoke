@@ -6,6 +6,7 @@
 //  - Security #8: removes text/html from fromHapi passthrough allowlist
 //  - Bug fixes: guarded decodeURIComponent() (400 instead of 500 URIError)
 import { unitHomePath } from "../community/unitHome";
+import { atIngress, currentClient } from "./ingress";
 import { membershipPath } from "../community/membership";
 import { contactPath, directoryScope, reviewPath } from "../community/account";
 import { describeStoke, stokeOperation } from "../conformance/operations";
@@ -325,31 +326,34 @@ export function createFhirRouter(d: FhirRouteDeps) {
     const params = new URLSearchParams(url.search);
     for (const [k, v] of new URLSearchParams(read.text)) params.append(k, v);
     const headers = new Headers();
-    for (const h of ["accept", "accept-encoding", "cache-control", "prefer", "authorization", "x-stoke-acting-as", "x-stoke-time", "cookie", "x-forwarded-for"]) {
+    for (const h of ["accept", "accept-encoding", "cache-control", "prefer", "authorization", "x-stoke-acting-as", "x-stoke-time", "cookie"]) {
       const v = req.headers.get(h);
       if (v !== null) headers.set(h, v);
     }
     const path = url.pathname.slice(0, -"/_search".length);
-    const originalIp = d.clientIp(req);
-    return proxyRequest(new Request(`${url.origin}${path}?${params}`, { method: "GET", headers, signal: req.signal }), undefined, originalIp);
+    return proxyRequest(new Request(`${url.origin}${path}?${params}`, { method: "GET", headers, signal: req.signal }));
   }
 
-  async function proxy(req: Request, ipOverride?: string): Promise<Response> {
-    if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return proxyRequest(req, undefined, ipOverride);
-    const lease = bodies.lease();
-    try {
-      if (req.method === "POST") {
-        const path = new URL(req.url).pathname;
-        if (SEARCH_POST.test(path) || (d.native?.service && SCOPED_SEARCH_POST.test(path))) return await searchByPost(req, lease);
+  function proxy(req: Request): Promise<Response> {
+    return atIngress(req, d.clientIp, async () => {
+      if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return proxyRequest(req);
+      const lease = bodies.lease();
+      try {
+        if (req.method === "POST") {
+          const path = new URL(req.url).pathname;
+          if (SEARCH_POST.test(path) || (d.native?.service && SCOPED_SEARCH_POST.test(path))) return await searchByPost(req, lease);
+        }
+        return await proxyRequest(req, lease);
+      } finally {
+        lease.release();
       }
-      return await proxyRequest(req, lease, ipOverride);
-    } finally {
-      lease.release();
-    }
+    });
   }
 
-  async function proxyRequest(req: Request, lease?: BodyLease, ipOverride?: string): Promise<Response> {
-    const reqIp = ipOverride ?? d.clientIp(req);
+  async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> {
+    const client = currentClient();
+    const reqIp = client?.ip;
+    const hasForwardingHeaders = client?.forwarded ?? false;
     if (req.method === "OPTIONS") {
       return new Response(null, {
         status: 204,
@@ -367,6 +371,11 @@ export function createFhirRouter(d: FhirRouteDeps) {
     const path = url.pathname.replace(/^\/fhir\/?/, "") + url.search;
     const refuse = (status: number, code: string, text: string, errPath?: string) =>
       fhirResponse(outcome(code, text, errPath), status, new Headers({ "content-type": "application/fhir+json" }));
+    const throttled = (message: string, retryAfterSec?: number): Response => {
+      const r = refuse(429, "throttled", message);
+      if (retryAfterSec !== undefined) r.headers.set("retry-after", String(retryAfterSec));
+      return r;
+    };
     if (url.pathname.includes("//")) {
       return refuse(400, "invalid", "Malformed path");
     }
@@ -514,8 +523,6 @@ export function createFhirRouter(d: FhirRouteDeps) {
     }
 
     const binaryRead = (req.method === "GET" || req.method === "HEAD") && /^\/fhir\/Binary(?:\/|$)/.test(url.pathname);
-    const hasForwardingHeaders =
-      req.headers.has("x-forwarded-for") || req.headers.has("forwarded") || req.headers.has("x-real-ip");
     const checkAnonGetSearchRate = (): Response | undefined => {
       if (req.method !== "GET" || binaryRead) return undefined;
       const isExpensiveSearch =
@@ -526,12 +533,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
       if (!isExpensiveSearch) return undefined;
       const cost = /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
       const verdict = searchRateLimit.check(reqIp, cost, { hasForwardingHeaders });
-      if (!verdict.allowed) {
-        const r = refuse(429, "throttled", "Too many search requests; please retry shortly.");
-        if (verdict.retryAfterSec !== undefined) r.headers.set("retry-after", String(verdict.retryAfterSec));
-        return r;
-      }
-      return undefined;
+      return verdict.allowed ? undefined : throttled("Too many search requests; please retry shortly.", verdict.retryAfterSec);
     };
     let p: Principal;
     try {
@@ -601,7 +603,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
     if (op) return fhirResponse(op, 200, new Headers({ "content-type": "application/fhir+json" }));
     if (/^\/fhir\/(?:\$sql-(?:run|export)$|(?:ViewDefinition|Library)\/analytics-)/.test(url.pathname)) {
       return analytics(req, d.publicBase(), analyticsRoot, d.read, {
-        clientIp: d.clientIp(req),
+        clientIp: reqIp,
         authenticated: Boolean(p.practitioner),
       });
     }
@@ -797,11 +799,9 @@ export function createFhirRouter(d: FhirRouteDeps) {
       let admitted: UploadAdmission | undefined;
       const declared = Number(req.headers.get("content-length") ?? 0);
       if (upload) {
-        admitted = d.uploads.admit(p.tokenId ?? p.practitioner!, d.clientIp(req), declared);
+        admitted = d.uploads.admit(p.tokenId ?? p.practitioner!, reqIp, declared);
         if ("refused" in admitted) {
-          const r = refuse(429, "throttled", admitted.refused.message);
-          r.headers.set("retry-after", String(admitted.refused.retryAfter));
-          return r;
+          return throttled(admitted.refused.message, admitted.refused.retryAfter);
         }
       }
       const max = upload ? MAX_IMAGE_BODY : MAX_BODY;
@@ -898,9 +898,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
               if (verdict.exceedsBurst) {
                 return refuse(429, "too-costly", "Batch search cost exceeds rate-limit burst; split into smaller requests.");
               }
-              const r = refuse(429, "throttled", "Too many search requests; please retry shortly.");
-              if (verdict.retryAfterSec !== undefined) r.headers.set("retry-after", String(verdict.retryAfterSec));
-              return r;
+              return throttled("Too many search requests; please retry shortly.", verdict.retryAfterSec);
             }
           }
         }
@@ -1033,9 +1031,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
         }
         const verdict = practitionerRateLimit.check(reqIp, 1);
         if (!verdict.allowed) {
-          const r = refuse(429, "throttled", "Too many account creation requests; please retry shortly.");
-          r.headers.set("retry-after", String(verdict.retryAfterSec ?? 1));
-          return r;
+          return throttled("Too many account creation requests; please retry shortly.", verdict.retryAfterSec ?? 1);
         }
         const sanitized = sanitizePractitioner(json);
         if (!sanitized) return Response.json(outcome("invalid", "A new account needs a name"), { status: 400 });

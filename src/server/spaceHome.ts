@@ -13,6 +13,7 @@
 
 import { brotliCompress, constants } from "node:zlib";
 import { promisify } from "node:util";
+import { asInternal } from "./ingress";
 import { serveFile, type File } from "../appBundle";
 import { SYS_SPACE_KEY, groupToSpace } from "../model";
 import { restrictedResult } from "../spaceAdmin";
@@ -41,9 +42,7 @@ export interface SpaceHomePayload {
 export interface SpaceHomeDeps {
   publicOrigin: string;
   /** Execute a FHIR GET through the full router (with the caller's auth/acting-as headers). */
-  fhirProxy: (req: Request, clientIp?: string) => Promise<Response>;
-  /** Resolve the outer caller's IP so internal fhirProxy calls don't share an "unknown" bucket. */
-  clientIp?: (req: Request) => string | undefined;
+  fhirProxy: (req: Request) => Promise<Response>;
 }
 
 function isAnonymousRequest(req: Request): boolean {
@@ -74,10 +73,9 @@ async function fhirJson(
   path: string,
   origin: string,
   headers: Headers,
-  fhirProxy: (req: Request, clientIp?: string) => Promise<Response>,
-  ip?: string,
+  fhirProxy: (req: Request) => Promise<Response>,
 ): Promise<any | undefined> {
-  const res = await fhirProxy(new Request(`${origin}/fhir/${path}`, { headers }), ip);
+  const res = await fhirProxy(new Request(`${origin}/fhir/${path}`, { headers }));
   if (res.status === 429 || res.status >= 500) {
     throw new UpstreamStatusError(res.status, res.headers.get("retry-after"));
   }
@@ -109,16 +107,10 @@ export function createSpaceHomeService(deps: SpaceHomeDeps) {
     spaceKey: string,
     headers: Headers,
     anonymous: boolean,
-    ip?: string,
   ): Promise<SpaceHomePayload | undefined> {
+    const get = (path: string) => fhirJson(path, deps.publicOrigin, headers, deps.fhirProxy);
     const idParam = encodeURIComponent(`${SYS_SPACE_KEY}|${spaceKey}`);
-    const groupBundle = await fhirJson(
-      `Group?identifier=${idParam}&_count=5`,
-      deps.publicOrigin,
-      headers,
-      deps.fhirProxy,
-      ip,
-    );
+    const groupBundle = await get(`Group?identifier=${idParam}&_count=5`);
     const groupEntry = Array.isArray(groupBundle?.entry)
       ? groupBundle.entry.find((e: any) => e?.resource?.resourceType === "Group" && e.search?.mode !== "outcome")
       : undefined;
@@ -129,13 +121,7 @@ export function createSpaceHomeService(deps: SpaceHomeDeps) {
       groupEntry.search?.extension?.some((e: any) => e.url === restrictedResult && e.valueBoolean === true),
     );
 
-    const parsedOutline = await fhirJson(
-      `Group/${encodeURIComponent(space.id)}/$outline`,
-      deps.publicOrigin,
-      headers,
-      deps.fhirProxy,
-      ip,
-    );
+    const parsedOutline = await get(`Group/${encodeURIComponent(space.id)}/$outline`);
     const outline: any[] = Array.isArray(parsedOutline)
       ? parsedOutline
       : Array.isArray(parsedOutline?.pages)
@@ -159,45 +145,15 @@ export function createSpaceHomeService(deps: SpaceHomeDeps) {
     const validHomeUnit = space.homeUnit && /^[a-zA-Z0-9.-]{1,64}$/.test(space.homeUnit) ? space.homeUnit : undefined;
 
     const [composition, commBundle, collBundle, attBundle, issuesBundle, draftBundle] = await Promise.all([
-      fhirJson(ref, deps.publicOrigin, headers, deps.fhirProxy, ip),
-      fhirJson(
-        `Communication?part-of=${encodeURIComponent(ref)}&_sort=-sent&_count=100`,
-        deps.publicOrigin,
-        headers,
-        deps.fhirProxy,
-        ip,
-      ),
-      fhirJson(
-        `Basic?code=form-collection&collection-home=${encodeURIComponent(ref)}&_elements=identifier&_count=100`,
-        deps.publicOrigin,
-        headers,
-        deps.fhirProxy,
-        ip,
-      ),
-      fhirJson(
-        `DocumentReference?related=${encodeURIComponent(ref)}&status=current&_count=100`,
-        deps.publicOrigin,
-        headers,
-        deps.fhirProxy,
-        ip,
-      ),
+      get(ref),
+      get(`Communication?part-of=${encodeURIComponent(ref)}&_sort=-sent&_count=100`),
+      get(`Basic?code=form-collection&collection-home=${encodeURIComponent(ref)}&_elements=identifier&_count=100`),
+      get(`DocumentReference?related=${encodeURIComponent(ref)}&status=current&_count=100`),
       validHomeUnit
-        ? fhirJson(
-            `Task?responsible-unit=Organization/${encodeURIComponent(validHomeUnit)}&_sort=-modified&_count=5`,
-            deps.publicOrigin,
-            headers,
-            deps.fhirProxy,
-            ip,
-          )
+        ? get(`Task?responsible-unit=Organization/${encodeURIComponent(validHomeUnit)}&_sort=-modified&_count=5`)
         : Promise.resolve(undefined),
       !anonymous && !space.restricted
-        ? fhirJson(
-            `Composition?_id=${encodeURIComponent(draftIdOf(homeId))}`,
-            deps.publicOrigin,
-            headers,
-            deps.fhirProxy,
-            ip,
-          )
+        ? get(`Composition?_id=${encodeURIComponent(draftIdOf(homeId))}`)
         : Promise.resolve(undefined),
     ]);
 
@@ -218,8 +174,8 @@ export function createSpaceHomeService(deps: SpaceHomeDeps) {
     };
   }
 
-  async function buildAnon(spaceKey: string, ip?: string): Promise<{ file: File; payload: SpaceHomePayload } | undefined> {
-    const payload = await loadPayload(spaceKey, new Headers({ accept: "application/fhir+json" }), true, ip);
+  async function buildAnon(spaceKey: string): Promise<{ file: File; payload: SpaceHomePayload } | undefined> {
+    const payload = await loadPayload(spaceKey, new Headers({ accept: "application/fhir+json" }), true);
     if (!payload) return undefined;
     const raw = new TextEncoder().encode(JSON.stringify(payload)) as Uint8Array<ArrayBuffer>;
     const hash = new Bun.CryptoHasher("sha256").update(raw).digest("hex").slice(0, 24);
@@ -236,7 +192,7 @@ export function createSpaceHomeService(deps: SpaceHomeDeps) {
     return { file, payload };
   }
 
-  async function getAnonSlot(spaceKey: string, ip?: string): Promise<{ file: File; payload: SpaceHomePayload } | undefined> {
+  async function getAnonSlot(spaceKey: string): Promise<{ file: File; payload: SpaceHomePayload } | undefined> {
     const hit = anonCache.get(spaceKey);
     if (hit) {
       // Refresh LRU order.
@@ -247,7 +203,7 @@ export function createSpaceHomeService(deps: SpaceHomeDeps) {
     let inflight = anonInflight.get(spaceKey);
     if (!inflight) {
       const myGen = gen;
-      inflight = buildAnon(spaceKey, ip)
+      inflight = buildAnon(spaceKey)
         .then((slot) => {
           if (myGen === gen && slot && !slot.payload.restricted) {
             if (anonCache.size >= MAX_CACHE) {
@@ -267,7 +223,7 @@ export function createSpaceHomeService(deps: SpaceHomeDeps) {
   }
 
   async function getPublicData(spaceKey: string): Promise<SpaceHomePayload | undefined> {
-    const slot = await getAnonSlot(spaceKey, "127.0.0.1");
+    const slot = await asInternal(() => getAnonSlot(spaceKey));
     return slot?.payload;
   }
 
@@ -288,11 +244,10 @@ export function createSpaceHomeService(deps: SpaceHomeDeps) {
       return new Response("Bad Request", { status: 400 });
     }
 
-    const ip = deps.clientIp?.(req);
     const anon = isAnonymousRequest(req);
     try {
       if (anon) {
-        const slot = await getAnonSlot(spaceKey, ip);
+        const slot = await getAnonSlot(spaceKey);
         if (!slot) {
           return new Response("Not Found", {
             status: 404,
@@ -308,7 +263,7 @@ export function createSpaceHomeService(deps: SpaceHomeDeps) {
         return serveFile(req, slot.file, headers);
       }
 
-      const payload = await loadPayload(spaceKey, forwardAuthHeaders(req), false, ip);
+      const payload = await loadPayload(spaceKey, forwardAuthHeaders(req), false);
       if (!payload) {
         return new Response("Not Found", {
           status: 404,
