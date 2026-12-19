@@ -45,20 +45,44 @@ export function ballotHeaders() {
   return { "x-stoke-ballot-owner": owner };
 }
 
-export function admitBallot<T>(locks: SQL, db: SQL, job: () => Promise<T>) {
-  return scheduled(locks, new Set(["ballot-commands"]), async tx => {
+export const BALLOT_GLOBAL_SCOPE = "ballot-commands";
+
+export function ballotLockScope(ballotId?: string, action?: string): string {
+  // Org voting-seat designations, cycle operations, enrollment (register/leave), and close
+  // check cross-ballot / org-seat invariants and MUST hold the global org/cycle lock.
+  if (!ballotId || !action || action === "register" || action === "leave" || action === "close") {
+    return BALLOT_GLOBAL_SCOPE;
+  }
+  return `ballot:${ballotId}`;
+}
+
+export function admitBallot<T>(locks: SQL, db: SQL, job: () => Promise<T>, scope = BALLOT_GLOBAL_SCOPE) {
+  const lockScope = scope || BALLOT_GLOBAL_SCOPE;
+  return scheduled(locks, new Set([lockScope]), async tx => {
     // Wait out any commit already past the owner check when its scheduler
     // disconnected. This autocommit statement releases the lock before reads.
-    await db`select pg_advisory_xact_lock(188493, 1)`;
+    if (lockScope === BALLOT_GLOBAL_SCOPE) {
+      await db`select pg_advisory_xact_lock(188493, 1)`;
+    } else {
+      await db`select pg_advisory_xact_lock(188493, hashtext(${lockScope}))`;
+    }
     const [row] = await tx`select pg_current_xact_id()::text as owner`;
-    return ballotOwner.run(row.owner, job);
+    const token = lockScope === BALLOT_GLOBAL_SCOPE ? row.owner : `${row.owner}|${lockScope}`;
+    return ballotOwner.run(token, job);
   });
 }
 
 export async function guardBallotCommit(tx: TransactionSQL, owner: string) {
   // Hold through commit. If a scheduler vanished before this check, its
   // obsolete roster must never authorize another write, even on a retry.
-  await tx`select pg_advisory_xact_lock(188493, 1)`;
-  const [row] = await tx`select pg_xact_status(${owner}::xid8) = 'in progress' as live`;
+  const sep = owner.indexOf("|");
+  const xid = sep < 0 ? owner : owner.slice(0, sep);
+  const lockScope = sep < 0 ? BALLOT_GLOBAL_SCOPE : owner.slice(sep + 1);
+  if (lockScope === BALLOT_GLOBAL_SCOPE) {
+    await tx`select pg_advisory_xact_lock(188493, 1)`;
+  } else {
+    await tx`select pg_advisory_xact_lock(188493, hashtext(${lockScope}))`;
+  }
+  const [row] = await tx`select pg_xact_status(${xid}::xid8) = 'in progress' as live`;
   if (!row.live) throw new SearchError("Ballot changed. Reload the current position.", 409);
 }

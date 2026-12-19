@@ -201,5 +201,26 @@ function Overlays(){
 }
 markExternalLinks(document.body);
 const rootEl = document.getElementById("root")!;
-delete rootEl.dataset.ssr;
-createRoot(rootEl).render(<><App/><Trail/><Overlays/></>);
+const hadSsr = rootEl.dataset.ssr === "1";
+
+function preloadSsrRoute(pathname: string): Promise<unknown> | undefined {
+  if (/^\/meetings(\/|$)/.test(pathname)) return Meetings.preload();
+  if (/^\/(forms|responses)(\/|$)/.test(pathname)) return Forms.preload();
+  if (/^\/s\/[^/]+\/issues\/?$/.test(pathname)) return Issues.preload();
+  if (/^\/s\/[^/]+/.test(pathname)) return SpaceLanding.preload();
+  if (/^\/pages\/[^/]+/.test(pathname)) return Wiki.preload();
+  if (/^\/(issues|t|browse|ballots|inbox|reviews)(\/|$)/.test(pathname)) return loadIssues();
+  return undefined;
+}
+
+function mountApp() {
+  delete rootEl.dataset.ssr;
+  createRoot(rootEl).render(<><App/><Trail/><Overlays/></>);
+}
+
+const ssrPreload = hadSsr ? preloadSsrRoute(location.pathname) : undefined;
+if (ssrPreload) {
+  void ssrPreload.catch(() => {}).then(mountApp);
+} else {
+  mountApp();
+}

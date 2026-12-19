@@ -23,6 +23,8 @@ import {
   type VenueLocation,
 } from "../meetings/model";
 import { pageRoute, pageUrl } from "../wiki/urls";
+import { compositionToPage, isPageResource } from "../wiki/model";
+import { compositionMarkdown } from "../blocks/stamp";
 import { formTitle } from "../forms/model";
 import type { SpaceHomePayload } from "./spaceHome";
 
@@ -99,6 +101,10 @@ export interface SsrDeps {
   logoPath: string;
   /** Strictly anonymous/public-scoped FHIR GET (goes through full RLS enforcement). */
   publicFhirJson: (path: string) => Promise<any>;
+  /** Strictly anonymous/public shell payload (embedded in window.__stokeSsr.shell to eliminate post-HTML /api/shell waterfall). */
+  publicShellData?: () => Promise<{ spaces: unknown[]; trackers: unknown[]; features?: Record<string, string> } | undefined>;
+  /** Strictly anonymous/public wiki page render check (calls wikiOps.renderPage(id, false, {}) under public RLS). */
+  renderPublicPage?: (pageId: string) => Promise<Response>;
   /** Optional pre-compacted public meetings directory + counts. */
   meetingsIndexData?: () => Promise<{ entries: Array<{ meeting: MeetingEvent; venue?: VenueLocation }>; counts: Record<string, { sessions: number; slides: number; videos: number }> } | undefined>;
   /** Optional batched public space-home payload (outline + home Composition + comments + collections + attachments + assigned issues). */
@@ -117,16 +123,54 @@ interface SsrRenderResult {
 const AGENDA_ELEMENTS =
   "id,identifier,status,serviceCategory,serviceType,appointmentType,description,supportingInformation,start,end,minutesDuration,participant,extension";
 
+type SsrRouteKind = "meetings" | "calendar" | "people" | "forms" | "space" | "page";
+
+const ROUTE_DEPS: Record<SsrRouteKind, ReadonlySet<string>> = {
+  meetings: new Set(["Basic", "Location", "Appointment"]),
+  calendar: new Set(["Basic", "Appointment", "Schedule", "Slot"]),
+  people: new Set(["Practitioner", "PractitionerRole", "Organization", "OrganizationAffiliation", "Group", "List"]),
+  forms: new Set(["Composition", "Questionnaire", "Basic"]),
+  space: new Set(["Group", "Composition", "Communication", "Task", "DocumentReference", "Basic"]),
+  page: new Set(["Composition", "Group", "Task", "Communication", "Basic"]),
+};
+
+// Shell metadata (spaces + trackers) is embedded on every SSR route, so Group/Basic changes invalidate all slots.
+const SHELL_DEPS = new Set(["Group", "Basic"]);
+
 interface CacheSlot {
   file: File;
+  kind: SsrRouteKind;
   linkHeader?: string;
 }
 
 export function createPublicSsr(deps: SsrDeps) {
   const cache = new Map<string, CacheSlot>();
 
-  const invalidate = () => {
-    cache.clear();
+  const invalidate = (types?: Iterable<string>) => {
+    if (!types) {
+      cache.clear();
+      return;
+    }
+    const changed = new Set<string>();
+    for (const t of types) {
+      if (t) changed.add(t);
+    }
+    if (!changed.size) return;
+    for (const t of changed) {
+      if (SHELL_DEPS.has(t)) {
+        cache.clear();
+        return;
+      }
+    }
+    for (const [key, slot] of cache) {
+      const depsForKind = ROUTE_DEPS[slot.kind];
+      for (const t of changed) {
+        if (depsForKind.has(t)) {
+          cache.delete(key);
+          break;
+        }
+      }
+    }
   };
 
   async function renderMeetingsList(): Promise<SsrRenderResult | undefined> {
@@ -446,6 +490,48 @@ export function createPublicSsr(deps: SsrDeps) {
     };
   }
 
+  async function renderWikiPage(pageId: string): Promise<SsrRenderResult | undefined> {
+    if (pageId === "new" || !/^[A-Za-z0-9.-]{1,64}$/.test(pageId)) return undefined;
+    // Strictly anonymous/public RLS check: if the page is in a restricted space or missing, returns undefined.
+    const [comp, renderedRes] = await Promise.all([
+      deps.publicFhirJson(`Composition/${encodeURIComponent(pageId)}`).catch(() => undefined),
+      deps.renderPublicPage ? deps.renderPublicPage(pageId).catch(() => undefined) : Promise.resolve(undefined),
+    ]);
+    if (!comp || !isPageResource(comp)) return undefined;
+    if (deps.renderPublicPage && (!renderedRes || !renderedRes.ok)) return undefined;
+    const page = compositionToPage(comp);
+    const md = compositionMarkdown(comp) || "";
+    const paragraphs = md
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .slice(0, 12)
+      .map((p) => `<p>${esc(p.slice(0, 500))}</p>`)
+      .join("");
+    return {
+      body: wrapPage(
+        deps.logoPath,
+        "",
+        `<article class="page-frame wiki-page">` +
+          `<header class="page-head"><h1>${esc(page.title || comp.title || "Untitled")}</h1></header>` +
+          `<div class="wiki-body">${paragraphs}</div>` +
+          `</article>`,
+      ),
+      prefetchUrl: `/fhir/Composition/${encodeURIComponent(pageId)}`,
+    };
+  }
+
+  function classifySsrRoute(path: string): SsrRouteKind | undefined {
+    if (path === "/meetings" || path === "/meetings/" || /^\/meetings\/[^/]+\/?$/.test(path)) return "meetings";
+    if (path === "/calendar" || path === "/calendar/") return "calendar";
+    if (path === "/people" || path === "/community" || path === "/directory") return "people";
+    if (path === "/forms" || path === "/forms/") return "forms";
+    if (/^\/s\/[^/]+(?:\/pages)?\/?$/.test(path)) return "space";
+    const pageMatch = path.match(/^\/pages\/([^/]+)\/?$/);
+    if (pageMatch && pageMatch[1] !== "new" && /^[A-Za-z0-9.-]{1,64}$/.test(decodeURIComponent(pageMatch[1]))) return "page";
+    return undefined;
+  }
+
   async function renderBodyForPath(path: string): Promise<SsrRenderResult | undefined> {
     if (path === "/meetings" || path === "/meetings/") return renderMeetingsList();
     const mtgMatch = path.match(/^\/meetings\/([^/]+)\/?$/);
@@ -455,6 +541,8 @@ export function createPublicSsr(deps: SsrDeps) {
     if (path === "/forms" || path === "/forms/") return renderForms();
     const spaceMatch = path.match(/^\/s\/([^/]+)(?:\/pages)?\/?$/);
     if (spaceMatch) return renderSpace(decodeURIComponent(spaceMatch[1]));
+    const pageMatch = path.match(/^\/pages\/([^/]+)\/?$/);
+    if (pageMatch) return renderWikiPage(decodeURIComponent(pageMatch[1]));
     return undefined;
   }
 
@@ -475,29 +563,25 @@ export function createPublicSsr(deps: SsrDeps) {
     const url = new URL(req.url);
     if (url.search) return fallback(req);
     const path = pageRoute(url.pathname);
-    const isSsrRoute =
-      path === "/meetings" ||
-      path === "/meetings/" ||
-      /^\/meetings\/[^/]+\/?$/.test(path) ||
-      path === "/calendar" ||
-      path === "/calendar/" ||
-      path === "/people" ||
-      path === "/community" ||
-      path === "/directory" ||
-      path === "/forms" ||
-      path === "/forms/" ||
-      /^\/s\/[^/]+(?:\/pages)?\/?$/.test(path);
-    if (!isSsrRoute) return fallback(req);
+    const kind = classifySsrRoute(path);
+    if (!kind) return fallback(req);
 
     let slot = cache.get(path);
     if (!slot) {
-      const rendered = await renderBodyForPath(path).catch(() => undefined);
+      const [rendered, shellData] = await Promise.all([
+        renderBodyForPath(path).catch(() => undefined),
+        deps.publicShellData?.().catch(() => undefined),
+      ]);
       if (!rendered) return fallback(req);
       const info = deps.htmlFor(path);
       let html = info.html;
       let headInject = "";
-      if (rendered.bootData) {
-        headInject += `<script>window.__stokeSsr=${safeJsonScript(rendered.bootData)};</script>`;
+      const mergedBootData =
+        rendered.bootData || shellData
+          ? { ...(rendered.bootData ?? {}), ...(shellData ? { shell: shellData } : {}) }
+          : undefined;
+      if (mergedBootData) {
+        headInject += `<script>window.__stokeSsr=${safeJsonScript(mergedBootData)};</script>`;
       }
       if (rendered.prefetchUrl) {
         headInject += `<meta name="stoke-prefetch" content="${esc(rendered.prefetchUrl)}">`;
@@ -520,7 +604,7 @@ export function createPublicSsr(deps: SsrDeps) {
       file.br = new Uint8Array(
         await brotli(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 6, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }),
       );
-      slot = { file, linkHeader: info.linkHeader };
+      slot = { file, kind, linkHeader: info.linkHeader };
       if (cache.size >= MAX_SSR_CACHE) {
         const oldest = cache.keys().next().value;
         if (oldest !== undefined) cache.delete(oldest);
@@ -529,7 +613,8 @@ export function createPublicSsr(deps: SsrDeps) {
     }
 
     const headers = new Headers();
-    headers.set("vary", "Cookie");
+    headers.set("cache-control", "public, max-age=0, s-maxage=30, stale-while-revalidate=300");
+    headers.set("vary", "Cookie, Authorization, X-Stoke-Acting-As");
     if (slot.linkHeader) headers.set("link", slot.linkHeader);
     return serveFile(req, slot.file, headers);
   }

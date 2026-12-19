@@ -130,21 +130,29 @@ const COMMUNITY_INVALIDATE_TYPES = new Set([
   "List",
 ]);
 let invalidateCommunity = () => {};
-let invalidateSsr = () => {};
+let invalidateSsr: (types?: Iterable<string>) => void = () => {};
 let invalidateShell = () => {};
 let invalidateMeetingsIndex = () => {};
 let invalidateSpaceHome = () => {};
 
+const SHELL_INVALIDATE_TYPES = new Set(["Group", "Basic"]);
+const MEETINGS_INVALIDATE_TYPES = new Set(["Basic", "Location", "Appointment"]);
+const SPACE_HOME_INVALIDATE_TYPES = new Set(["Group", "Composition", "Communication", "Task", "DocumentReference", "Basic"]);
+
 function updateViews(changes: CacheWrite[]) {
-  invalidateSsr();
-  invalidateShell();
-  invalidateMeetingsIndex();
-  invalidateSpaceHome();
+  const changedTypes = new Set<string>();
   const written: any[] = [];
   const deleted: string[] = [];
   let communityDirty = false;
+  let shellDirty = false;
+  let meetingsDirty = false;
+  let spaceHomeDirty = false;
   for (const { type, id, after } of changes) {
+    changedTypes.add(type);
     if (COMMUNITY_INVALIDATE_TYPES.has(type)) communityDirty = true;
+    if (SHELL_INVALIDATE_TYPES.has(type)) shellDirty = true;
+    if (MEETINGS_INVALIDATE_TYPES.has(type)) meetingsDirty = true;
+    if (SPACE_HOME_INVALIDATE_TYPES.has(type)) spaceHomeDirty = true;
     if (type === "Practitioner") {
       router.invalidateDirectory();
       auth.invalidatePractitioner(id);
@@ -154,6 +162,10 @@ function updateViews(changes: CacheWrite[]) {
     else if (after.resourceType === "Composition") written.push({ ...after, id });
     else readCached("Composition/" + id, true).then((r) => { if (r) outline.committed([r], []); }, () => {});
   }
+  if (changedTypes.size) invalidateSsr(changedTypes);
+  if (shellDirty) invalidateShell();
+  if (meetingsDirty) invalidateMeetingsIndex();
+  if (spaceHomeDirty) invalidateSpaceHome();
   if (communityDirty) invalidateCommunity();
   if (written.length || deleted.length) outline.committed(written, deleted);
 }
@@ -526,6 +538,8 @@ const publicSsr = shell
         if (!res.ok) return undefined;
         return res.json().catch(() => undefined);
       },
+      publicShellData: () => shellService.getPublicData(),
+      renderPublicPage: (pageId) => wikiOps.renderPage(pageId, false, {}),
       meetingsIndexData: () => meetingsIndex.getPublicData(),
       spaceHomeData: (key) => spaceHome.getPublicData(key),
       calendarHandle: calendar.handle,
@@ -604,6 +618,36 @@ const server = Bun.serve({
     "/help/": (req) => guide.serveHelpRedirect(req),
     "/api/guide": countedStatic((req) => guide.serveApi(req), "GET /api/guide"),
     "/guide-shots/*": countedStatic((req) => guide.serveShot(req), "GET /guide-shots/*"),
+    "/robots.txt": () =>
+      new Response(
+        [
+          "User-agent: *",
+          "Disallow: /fhir/",
+          "Disallow: /api/",
+          "Disallow: /ws/",
+          "Disallow: /auth/",
+          "Disallow: /find",
+          "Disallow: /analytics/engine-v1/",
+          "Allow: /",
+          "Allow: /meetings",
+          "Allow: /calendar",
+          "Allow: /community",
+          "Allow: /forms",
+          "Allow: /spaces",
+          "Allow: /s/",
+          "Allow: /pages/",
+          "Allow: /guide",
+          "Allow: /llms.txt",
+          "Allow: /llms-full.txt",
+          "",
+        ].join("\n"),
+        {
+          headers: {
+            "content-type": "text/plain; charset=utf-8",
+            "cache-control": "public, max-age=3600",
+          },
+        },
+      ),
     "/llms.txt": async (req) =>
       new Response(await llmsShort(llmsContext(req)), { headers: { "content-type": "text/plain; charset=utf-8" } }),
     "/llms-full.txt": async (req) =>
@@ -635,13 +679,14 @@ if (!native && process.env.STOKE_BINARY_SWEEP !== "off") startSweeper({ upstream
 
 export async function stopApplication() {
   const admitted = requests.close();
-  const stopped = server.stop(false);
   liveRef.streams.closeAll();
+  // Flush all dirty Yjs rooms & close doc WebSockets with 1012 before stopping the HTTP server and PG pools.
+  await liveRef.docs.stop();
+  const stopped = server.stop(false);
   await started;
   liveRef.subs.stop();
   liveRef.backstop.stop();
   await Promise.all([admitted, stopped]);
-  liveRef.docs.stop();
   liveRef.presence.stop();
   await views?.stop();
   await native?.close();

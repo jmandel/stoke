@@ -75,7 +75,7 @@ export async function nativeEngine(dsn: string, _legacyUpstream?: string) {
   }
   const db = new SQL(dsn, { max: requestPoolSize(process.env.STOKE_ENGINE_POOL_SIZE) });
   const locks = new SQL(dsn, { max: LOCKS_POOL_MAX, idleTimeout: 30 });
-  const coordinateBallot = <T>(job: () => Promise<T>) => admitBallot(locks, db, job);
+  const coordinateBallot = <T>(job: () => Promise<T>, scope?: string) => admitBallot(locks, db, job, scope);
   const coordinate = <T>(keys: Set<string>, job: () => Promise<T>) => admitWrite(locks, keys, job);
   const mixed = process.env.STOKE_ENGINE_MIXED === "1";
   const objectsDir = process.env.STOKE_ENGINE_OBJECTS?.trim();

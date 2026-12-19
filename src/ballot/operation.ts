@@ -17,7 +17,7 @@ type Write = { type: string; id: string; method: "PUT"; resource: any; ballot: t
 export type IO = {
   read: (path: string) => Promise<any>;
   send: (writes: Write[]) => Promise<Response>;
-  coordinate?: <T>(job: () => Promise<T>) => Promise<T>;
+  coordinate?: <T>(job: () => Promise<T>, scope?: string) => Promise<T>;
 };
 export const put = (resource: any, current?: any): Write => ({
   type: resource.resourceType,
@@ -28,20 +28,32 @@ export const put = (resource: any, current?: any): Write => ({
   ...(current ? { ifMatch: 'W/"' + current.meta.versionId + '"' } : {}),
 });
 
-// Keep only one local contender in the native scheduling pool. The shared
-// key spans rounds because seat designations, followers and duplicate issue
-// checks depend on other ballots. Acquire before reading the roster and hold
-// through the FHIR transaction. A standalone upstream has only the local queue.
-let tail = Promise.resolve();
+// Keep only one local contender per lock scope in the native scheduling pool.
+// Org seat designations, cycles, register/leave, and close share the global
+// "ballot-commands" scope; independent ballot votes/phase transitions partition
+// by "ballot:<id>" so unrelated ballots do not block each other.
+const tails = new Map<string, Promise<void>>();
 export function ballotCommand(id: string, user: string, params: any, io: IO) {
-  return serialize(() => perform(id, user, params, io), io.coordinate);
+  const action = Array.isArray(params?.parameter)
+    ? params.parameter.find((p: any) => p?.name === "action")?.valueCode
+    : undefined;
+  const scope =
+    action && action !== "register" && action !== "leave" && action !== "close"
+      ? `ballot:${id}`
+      : "ballot-commands";
+  return serialize(() => perform(id, user, params, io), io.coordinate, scope);
 }
-export function serialize<T>(action: () => Promise<T>, coordinate?: IO["coordinate"]) {
-  const pending = tail.then(() => coordinate ? coordinate(action) : action());
-  tail = pending.then(
+export function serialize<T>(action: () => Promise<T>, coordinate?: IO["coordinate"], scope = "ballot-commands") {
+  const prev = tails.get(scope) ?? Promise.resolve();
+  const pending = prev.then(() => (coordinate ? coordinate(action, scope) : action()));
+  const next = pending.then(
     () => {},
     () => {},
   );
+  tails.set(scope, next);
+  next.finally(() => {
+    if (tails.get(scope) === next) tails.delete(scope);
+  });
   return pending;
 }
 async function perform(id: string, user: string, params: any, { read, send }: IO) {

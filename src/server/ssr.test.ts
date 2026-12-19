@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { brotliDecompressSync } from "node:zlib";
 import { createPublicSsr } from "./ssr";
 import { toMeetingBasic } from "../meetings/model";
+import { CS_WIKI, EXT_PAGE } from "../wiki/model";
 
 const BASE_HTML =
   '<!doctype html><html><head><title>Stoke</title></head><body><div id="root"></div></body></html>';
@@ -83,8 +84,10 @@ describe("createPublicSsr", () => {
     const res = await ssr.handle(req, fallback);
     expect(res.status).toBe(200);
     expect(res.headers.get("content-encoding")).toBe("br");
-    expect(res.headers.get("cache-control")).toBe("no-cache");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=30, stale-while-revalidate=300");
     expect(res.headers.get("vary")).toContain("Cookie");
+    expect(res.headers.get("vary")).toContain("Authorization");
+    expect(res.headers.get("vary")).toContain("X-Stoke-Acting-As");
     expect(res.headers.get("vary")).toContain("Accept-Encoding");
     expect(res.headers.get("link")).toContain("rel=modulepreload");
     const html = new TextDecoder().decode(brotliDecompressSync(new Uint8Array(await res.arrayBuffer())));
@@ -183,5 +186,100 @@ describe("createPublicSsr", () => {
     expect(html).toContain("Budget $&amp; $` $&#39; $$ Review");
     expect(html.match(/<head>/g)?.length).toBe(1);
     expect(html.match(/<!doctype html>/gi)?.length).toBe(1);
+  });
+
+  test("embeds anonymous public shell in window.__stokeSsr.shell and supports /pages/:id with restricted-space RLS skip", async () => {
+    const publicComp = {
+      resourceType: "Composition",
+      id: "pg-public-1",
+      status: "final",
+      type: { coding: [{ system: CS_WIKI, code: "wiki-page" }] },
+      title: "Public <b>Wiki</b> Page",
+      subject: { reference: "Group/space-1" },
+      section: [
+        {
+          extension: [{ url: EXT_PAGE.markdown, valueMarkdown: "Hello from public wiki." }],
+        },
+      ],
+    };
+    const ssr = makeSsr({
+      publicShellData: async () => ({
+        spaces: [{ id: "space-1", key: "FHIRI", name: "FHIR-I" }],
+        trackers: [],
+        features: { "x-stoke-engine": "native-postgres" },
+      }),
+      publicFhirJson: async (path) => {
+        if (path === "Composition/pg-public-1") return publicComp;
+        return undefined; // restricted or missing page
+      },
+      renderPublicPage: async (pageId) => {
+        if (pageId === "pg-public-1") return Response.json({ resourceType: "Parameters", parameter: [] });
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    // Public /pages/:id renders SSR + embedded shell
+    const pubRes = await ssr.handle(
+      new Request("http://127.0.0.1:8000/pages/pg-public-1", { headers: { accept: "text/html" } }),
+      fallback,
+    );
+    const pubHtml = await pubRes.text();
+    expect(pubHtml).toContain('data-ssr="1"');
+    expect(pubHtml).toContain("Public &lt;b&gt;Wiki&lt;/b&gt; Page");
+    expect(pubHtml).toContain("Hello from public wiki.");
+    expect(pubHtml).toContain('"shell":{"spaces":[{"id":"space-1"');
+
+    // Restricted /pages/:id skips SSR and returns SPA fallback
+    const privRes = await ssr.handle(
+      new Request("http://127.0.0.1:8000/pages/pg-restricted-1", { headers: { accept: "text/html" } }),
+      fallback,
+    );
+    expect(privRes.headers.get("x-fallback")).toBe("1");
+
+    // Authenticated request on public page bypasses SSR (never leaks/caches)
+    const authRes = await ssr.handle(
+      new Request("http://127.0.0.1:8000/pages/pg-public-1", {
+        headers: { accept: "text/html", cookie: "stoke_session=secret" },
+      }),
+      fallback,
+    );
+    expect(authRes.headers.get("x-fallback")).toBe("1");
+  });
+
+  test("scopes SSR cache invalidation by resource type instead of wiping unrelated slots", async () => {
+    let calCalls = 0;
+    let pplCalls = 0;
+    const ssr = makeSsr({
+      calendarHandle: async () => {
+        calCalls++;
+        return Response.json({ calls: [{ id: "c1", title: `Cal v${calCalls}` }] });
+      },
+      communityReader: async () => {
+        pplCalls++;
+        return Response.json({
+          resourceType: "Bundle",
+          entry: [{ resource: { resourceType: "Practitioner", id: "p1", name: [{ text: `Person v${pplCalls}` }] } }],
+        });
+      },
+    });
+
+    await ssr.handle(new Request("http://127.0.0.1:8000/calendar", { headers: { accept: "text/html" } }), fallback);
+    await ssr.handle(new Request("http://127.0.0.1:8000/people", { headers: { accept: "text/html" } }), fallback);
+    expect(calCalls).toBe(1);
+    expect(pplCalls).toBe(1);
+
+    // Practitioner write invalidates /people ONLY, NOT /calendar.
+    ssr.invalidate(["Practitioner"]);
+    await ssr.handle(new Request("http://127.0.0.1:8000/calendar", { headers: { accept: "text/html" } }), fallback);
+    await ssr.handle(new Request("http://127.0.0.1:8000/people", { headers: { accept: "text/html" } }), fallback);
+    expect(calCalls).toBe(1);
+    expect(pplCalls).toBe(2);
+
+    // Task write leaves both /calendar and /people intact.
+    ssr.invalidate(["Task"]);
+    await ssr.handle(new Request("http://127.0.0.1:8000/calendar", { headers: { accept: "text/html" } }), fallback);
+    await ssr.handle(new Request("http://127.0.0.1:8000/people", { headers: { accept: "text/html" } }), fallback);
+    expect(calCalls).toBe(1);
+    expect(pplCalls).toBe(2);
   });
 });

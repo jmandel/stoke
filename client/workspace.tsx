@@ -87,7 +87,18 @@ const initialMe = (() => {
   try { return localStorage.getItem("stoke.person") || ""; } catch { return ""; }
 })();
 const initialCached = readCachedShell(initialMe);
-if (initialCached?.caps) restoreCapabilities(initialCached.caps);
+const initialSsrShell = (() => {
+  if (initialMe || signedPractitioner) return undefined;
+  const ssr = (globalThis as any).__stokeSsr?.shell as
+    | { spaces?: Space[]; trackers?: Tracker[]; features?: Record<string, string> }
+    | undefined;
+  if (!ssr || !Array.isArray(ssr.spaces)) return undefined;
+  return ssr;
+})();
+const initialBoot = initialCached ?? (initialSsrShell
+  ? { spaces: initialSsrShell.spaces!, trackers: initialSsrShell.trackers ?? [], caps: initialSsrShell.features }
+  : undefined);
+if (initialBoot?.caps) restoreCapabilities(initialBoot.caps);
 if (initialMe && /^[a-zA-Z0-9.-]{1,64}$/.test(initialMe)) setActingAs(initialMe);
 
 let usersInflight: Promise<Map<string, User>> | undefined;
@@ -98,14 +109,14 @@ export const useWorkspace=create<State>((set,get)=>({
   signedIn:!!signedPractitioner, githubEnabled, demoPicker:!signedPractitioner,
   ...route(),
   me: signedPractitioner || initialMe,
-  spaces: initialCached?.spaces ?? [],
+  spaces: initialBoot?.spaces ?? [],
   users: initialCached?.me ? new Map([[initialCached.me.id, initialCached.me]]) : new Map(),
-  trackers: initialCached?.trackers ?? [],
+  trackers: initialBoot?.trackers ?? [],
   workflows:[], fieldSets:[],
   usersLoaded: false,
   trackersLoaded: false,
   activeSpace:location.pathname.match(/^\/(?:s|spaces)\/([^/]+)/)?.[1] ?? "",focusSpace:activeSpace=>{if(get().activeSpace!==activeSpace)set({activeSpace})},pins:[],
-  loading: !initialCached,
+  loading: !initialBoot,
   failure:"",revision:0, refresh:()=>set(s=>({revision:s.revision+1})),
   async ensureUsers(){
     if (get().usersLoaded) return get().users;

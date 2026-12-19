@@ -125,8 +125,8 @@ function compactSpace(space: Space): Space {
 }
 
 export function createShellService(deps: ShellServiceDeps) {
-  let anonCache: { file: File } | undefined;
-  let anonInflight: Promise<File> | undefined;
+  let anonCache: { file: File; payload: ShellBootstrap } | undefined;
+  let anonInflight: Promise<{ file: File; payload: ShellBootstrap }> | undefined;
 
   const invalidate = () => {
     anonCache = undefined;
@@ -173,7 +173,7 @@ export function createShellService(deps: ShellServiceDeps) {
     return { spaces, trackers, ...(me ? { me } : {}) };
   }
 
-  async function buildAnonFile(): Promise<File> {
+  async function buildAnonFile(): Promise<{ file: File; payload: ShellBootstrap }> {
     const syntheticReq = new Request(`${deps.publicOrigin}/api/shell`, { headers: { accept: "application/json" } });
     const payload = await buildPayload(syntheticReq);
     const raw = new TextEncoder().encode(JSON.stringify(payload)) as Uint8Array<ArrayBuffer>;
@@ -192,7 +192,26 @@ export function createShellService(deps: ShellServiceDeps) {
     file.br = new Uint8Array(
       await brotli(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 6, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }),
     );
-    return file;
+    return { file, payload };
+  }
+
+  async function ensureAnonCache(): Promise<{ file: File; payload: ShellBootstrap }> {
+    if (anonCache) return anonCache;
+    anonInflight ??= buildAnonFile().finally(() => {
+      anonInflight = undefined;
+    });
+    const built = await anonInflight;
+    anonCache = built;
+    return built;
+  }
+
+  async function getPublicData(): Promise<{ spaces: Space[]; trackers: Tracker[]; features: Record<string, string> } | undefined> {
+    try {
+      const { payload } = await ensureAnonCache();
+      return { spaces: payload.spaces, trackers: payload.trackers, features: deps.features };
+    } catch {
+      return undefined;
+    }
   }
 
   async function handle(req: Request): Promise<Response> {
@@ -202,16 +221,10 @@ export function createShellService(deps: ShellServiceDeps) {
 
     if (isAnonymousRequest(req)) {
       try {
-        if (!anonCache) {
-          anonInflight ??= buildAnonFile().finally(() => {
-            anonInflight = undefined;
-          });
-          const file = await anonInflight;
-          anonCache = { file };
-        }
+        const { file } = await ensureAnonCache();
         return serveFile(
           req,
-          anonCache.file,
+          file,
           new Headers({
             ...deps.features,
             "cache-control": "public, max-age=60, stale-while-revalidate=300",
@@ -257,5 +270,5 @@ export function createShellService(deps: ShellServiceDeps) {
     }
   }
 
-  return { handle, invalidate };
+  return { handle, invalidate, getPublicData };
 }

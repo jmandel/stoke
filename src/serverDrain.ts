@@ -32,7 +32,7 @@ export function restarting() {
 
 export function onTermination(shutdown: () => Promise<void>) {
   let started = false;
-  process.on("SIGTERM", () => {
+  const trigger = () => {
     if (started) return;
     started = true;
     void shutdown().then(() => {
@@ -42,5 +42,7 @@ export function onTermination(shutdown: () => Promise<void>) {
       console.error("Stoke request drain failed");
       process.exit(1);
     });
-  });
+  };
+  process.on("SIGTERM", trigger);
+  process.on("SIGINT", trigger);
 }

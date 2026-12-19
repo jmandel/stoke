@@ -545,6 +545,25 @@ export class Engine {
     if (path.endsWith("/_history")) return this.history(access, path);
     return this.hydrate(await this.readRaw(access, path));
   }
+  /**
+   * Verbatim single-resource read bypassing JSON.parse + JSON.stringify for unprojected
+   * non-Binary, non-DocumentReference instances. Preserves exact W/"<version>" ETag and RLS.
+   */
+  async readVerbatim(access: AccessSource, path: string): Promise<{ body: string; version: number } | undefined> {
+    if (path.includes("?")) return undefined;
+    const parts = instanceAddress.exec(path);
+    if (!parts) return undefined;
+    const [, key, version] = parts;
+    const type = key.split("/")[0];
+    if (type === "Binary" || type === "DocumentReference") return undefined;
+    return scopedRead(this.db, access, async (tx) => {
+      const [row] = await tx`select v.body, v.version from revision v join resource r using(key)
+        where v.key=${key} and v.version=coalesce(${version ?? null}::int, r.current_version)`;
+      if (!row) throw new SearchError("Unavailable", 404);
+      if (row.body === null) throw new SearchError("Deleted", 410);
+      return { body: row.body as string, version: Number(row.version) };
+    });
+  }
   private async readInTx(tx: TransactionSQL, path: string, pageHeaders: boolean) {
     const split = path.indexOf("?");
     const route = split < 0 ? path : path.slice(0, split);
@@ -1146,6 +1165,19 @@ export class Engine {
           const stream = isPointer ? await this.files!.openNative(raw) : undefined;
           const native = nativeResponse(request, raw, stream, { scope });
           if (native) return native;
+        }
+      }
+      if (path !== "metadata" && !history && !binaryInstance && !url.search) {
+        const verbatim = await this.readVerbatim(access, path);
+        if (verbatim) {
+          const response = new Response(
+            request.method === "HEAD" ? null : verbatim.body,
+            { headers }
+          );
+          if (verbatim.version) {
+            response.headers.set("etag", 'W/"' + verbatim.version + '"');
+          }
+          return response;
         }
       }
       const body =

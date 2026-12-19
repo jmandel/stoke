@@ -132,6 +132,7 @@ export function docService(d: Deps) {
   const allowed = new Map<string, number>();
   const buckets = new Map<string, { tokens: number; at: number }>();
   const wsViolations = new WeakMap<ServerWebSocket<DocWsData>, number>();
+  let stopping = false;
 
   function take(key: string): boolean {
     const t = now();
@@ -414,7 +415,7 @@ export function docService(d: Deps) {
         broadcastWs(s, encodeWsMeta({ type: "error", message: String(e?.message ?? "Save failed") }));
       } finally {
         s.saving = undefined;
-        if (sessions.get(s.doc) === s) {
+        if (!stopping && sessions.get(s.doc) === s) {
           if (failed) {
             const backoff = Math.min(retryMaxMs, retryBaseMs * 2 ** (s.retryAttempts - 1));
             if (s.saveTimer) clearTimeout(s.saveTimer);
@@ -915,8 +916,42 @@ export function docService(d: Deps) {
     count: () => sessions.size,
     bucketCount: () => buckets.size,
     contributorDocCount: () => contributors.size,
-    stop: () => {
+    stop: async (timeoutMs = 5_000): Promise<void> => {
+      stopping = true;
       clearInterval(timer);
+      const pending = [...sessions];
+      // Close all active WebSockets with 1012 (Service Restart) and cancel debounce timers
+      // so no new edits arrive while dirty rooms are flushing to persistence.
+      const flushes: Promise<void>[] = [];
+      for (const [, s] of pending) {
+        if (s.saveTimer) {
+          clearTimeout(s.saveTimer);
+          s.saveTimer = undefined;
+        }
+        for (const ws of [...s.sockets]) {
+          try { ws.close(1012, "Service Restart"); } catch {}
+        }
+        s.sockets.clear();
+        if (s.dirty && d.persist && s.lastActor) {
+          flushes.push(flushPersist(s));
+        } else if (s.saving) {
+          flushes.push(s.saving);
+        }
+      }
+      if (flushes.length) {
+        let timerHandle: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            Promise.allSettled(flushes).then(() => {}),
+            new Promise<void>((resolve) => {
+              timerHandle = setTimeout(resolve, timeoutMs);
+              (timerHandle as any).unref?.();
+            }),
+          ]);
+        } finally {
+          if (timerHandle) clearTimeout(timerHandle);
+        }
+      }
       for (const [doc, s] of [...sessions]) destroySession(doc, s);
     },
   };

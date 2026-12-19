@@ -40,6 +40,7 @@ import type { workflowServer } from "../workflow/server";
 import { Denied, outcome, type Auth, type Principal } from "./auth";
 import { allowedOriginsFor, checkCsrf, checkJsonContentType, jsonNestingExceeds, safeDecodeURIComponent } from "./csrf";
 import { GZIP_MIN, acceptsGzip, compressGzip, decompressGzip } from "./compression";
+import { createSearchRateLimiter, type RateLimitVerdict } from "./rateLimit";
 import type { FhirStore } from "./fhirStore";
 import { sanitizePractitioner, type WritePipeline } from "./writeRules";
 import type { WikiOps } from "./wikiOps";
@@ -119,11 +120,13 @@ export interface FhirRouteDeps {
   clientIp: (req: Request) => string | undefined;
   requests: ReturnType<typeof requestDrain>;
   serveIndex: (req: Request) => Response | Promise<Response>;
+  searchRateLimiter?: { check: (ip: string | undefined, cost?: number) => RateLimitVerdict };
 }
 
 export function createFhirRouter(d: FhirRouteDeps) {
   const bodies = bodyBudget(Number(process.env.STOKE_BODY_BUDGET ?? 64_000_000));
   const runSearch = searchConcurrency();
+  const searchRateLimit = d.searchRateLimiter ?? createSearchRateLimiter();
   const searchStats = {
     unstored: 0,
     retried: 0,
@@ -504,6 +507,18 @@ export function createFhirRouter(d: FhirRouteDeps) {
           !cookie.includes("stoke_session=") &&
           !req.headers.has("authorization") &&
           !req.headers.has("x-stoke-acting-as");
+        if (isAnonPublic) {
+          const isExpensiveSearch = Boolean(url.search) || /\/\$/.test(url.pathname);
+          if (isExpensiveSearch) {
+            const cost = /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
+            const verdict = searchRateLimit.check(d.clientIp(req), cost);
+            if (!verdict.allowed) {
+              const r = refuse(429, "throttled", "Too many search requests; please retry shortly.");
+              r.headers.set("retry-after", String(verdict.retryAfterSec ?? 1));
+              return r;
+            }
+          }
+        }
         if (isAnonPublic && d.cacheOn && !/no-store/i.test(req.headers.get("cache-control") ?? "")) {
           const deps = depsOf(path) ?? (["*"] as const);
           const cacheKey = `public-scoped\n${url.pathname}${url.search}\n${req.headers.get("accept") ?? ""}`;
@@ -515,7 +530,9 @@ export function createFhirRouter(d: FhirRouteDeps) {
               const etag = 'W/"' + new Bun.CryptoHasher("sha256").update(body).digest("hex").slice(0, 24) + '"';
               hdrs.push(["etag", etag]);
             }
-            return { status: res.status, headers: hdrs, body };
+            return body.length >= GZIP_MIN
+              ? { status: res.status, headers: hdrs, gz: await compressGzip(body), transient: hasContinuation(body) }
+              : { status: res.status, headers: hdrs, body, transient: hasContinuation(body) };
           });
           const outHeaders = new Headers(value.headers);
           if (value.status === 200) {
@@ -528,7 +545,11 @@ export function createFhirRouter(d: FhirRouteDeps) {
           } else {
             outHeaders.set("cache-control", "private, no-store");
           }
-          return new Response(value.body ?? "", { status: value.status, headers: outHeaders });
+          if (value.gz && acceptsGzip(req)) {
+            outHeaders.set("content-encoding", "gzip");
+            return new Response(value.gz as Uint8Array<ArrayBuffer>, { status: value.status, headers: outHeaders });
+          }
+          return new Response(value.body ?? (value.gz ? await decompressGzip(value.gz) : ""), { status: value.status, headers: outHeaders });
         }
         return scoped.handle(req, claim && "Practitioner/" + claim.id, claim?.method);
       }
