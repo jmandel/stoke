@@ -21,7 +21,7 @@ TMP_DUMP="" TMP_GLOBALS=""
 
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "[pg-backup] $*"; }
-run_root() { [[ "$(id -u)" -eq 0 ]] && "$@" || sudo "$@"; }
+run_root() { if [[ "$(id -u)" -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
 cleanup_tmps() { rm -f "${TMP_DUMP:-}" "${TMP_GLOBALS:-}"; TMP_DUMP="" TMP_GLOBALS=""; }
 
 avail_mb() {
@@ -50,18 +50,29 @@ rotate_backups() {
     mapfile -t ws < <(find "$weekly" -maxdepth 1 -type f -name "${PG_DB}-*.dump" | sort -r)
     for (( i=KEEP_WEEKLY; i<${#ws[@]}; i++ )); do rm -f "${ws[$i]}" "${ws[$i]}.sha256"; done
   fi
-  # Emergency prune oldest weekly then oldest daily (never pruning newest daily set) if low on space
+}
+
+pre_prune_for_space() {
+  local daily="$1" weekly="$2"
+  rotate_backups "$daily" "$weekly"
+  # Pre-dump only: if still low on space, prune oldest weekly then oldest daily (always retaining newest daily set).
   if [[ "$(avail_mb "$BACKUP_DIR")" -lt "$MIN_FREE_MB" ]]; then
-    for w in $(find "$weekly" -maxdepth 1 -type f -name "${PG_DB}-*.dump" 2>/dev/null | sort); do
-      rm -f "$w" "${w}.sha256"
-      [[ "$(avail_mb "$BACKUP_DIR")" -ge "$MIN_FREE_MB" ]] && return 0
-    done
-    mapfile -t ds < <(find "$daily" -maxdepth 1 -type f -name "${PG_DB}-*.dump" 2>/dev/null | sort)
-    for (( i=0; i<${#ds[@]}-1; i++ )); do
-      prune_set "${ds[$i]}"
-      [[ "$(avail_mb "$BACKUP_DIR")" -ge "$MIN_FREE_MB" ]] && return 0
-    done
+    if [[ -d "$weekly" ]]; then
+      mapfile -t ws < <(find "$weekly" -maxdepth 1 -type f -name "${PG_DB}-*.dump" | sort)
+      for w in "${ws[@]}"; do
+        rm -f "$w" "${w}.sha256"
+        if [[ "$(avail_mb "$BACKUP_DIR")" -ge "$MIN_FREE_MB" ]]; then return 0; fi
+      done
+    fi
+    if [[ -d "$daily" ]]; then
+      mapfile -t ds < <(find "$daily" -maxdepth 1 -type f -name "${PG_DB}-*.dump" | sort)
+      for (( i=0; i<${#ds[@]}-1; i++ )); do
+        prune_set "${ds[$i]}"
+        if [[ "$(avail_mb "$BACKUP_DIR")" -ge "$MIN_FREE_MB" ]]; then return 0; fi
+      done
+    fi
   fi
+  return 0
 }
 
 cmd_verify() {
@@ -97,7 +108,7 @@ cmd_run() {
 
   docker inspect -f '{{.State.Running}}' "$PG_CONTAINER" 2>/dev/null | grep -qx true || die "Container ${PG_CONTAINER} not running"
   mkdir -p "$daily" "$weekly"
-  rotate_backups "$daily" "$weekly"
+  pre_prune_for_space "$daily" "$weekly"
   local free; free="$(avail_mb "$BACKUP_DIR")"
   [[ "$free" -ge "$MIN_FREE_MB" ]] || die "Low disk space: ${free} MB < ${MIN_FREE_MB} MB"
 

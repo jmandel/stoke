@@ -63,10 +63,11 @@ export interface ProxyPrincipal { practitioner?: string; method?: string; tokenI
 export function liveEvents(d: LiveDeps) {
   const bus = new Bus();
   const facts = factsBuilder(d.read);
+  const subFetch = d.subscriptionFetch ?? d.fhirFetch;
   const subs = subscriptions({
     upstream: d.upstream, publicUrl: d.publicUrl, production: d.production, pepper: d.pepper,
     facts, deny: d.deny, tokenActive: d.tokenActive, bus,
-    ...(d.subscriptionFetch ?? d.fhirFetch ? { fhirFetch: d.subscriptionFetch ?? d.fhirFetch } : {}),
+    ...(subFetch ? { fhirFetch: subFetch } : {}),
     ...(d.headerStore ? { headerStore: d.headerStore } : {}),
   });
   const base = `${d.publicUrl}/fhir`;
@@ -240,10 +241,10 @@ export function liveEvents(d: LiveDeps) {
         if (m[2] && m[2] !== raw.meta?.versionId) return refuse(404, "not-found", `Subscription/${s!.id} has no version ${m[2]} (it is held in memory, which keeps only the current version)`);
         return json(raw, 200, etag);
       }
-      // Owned stored Subscription: serve from upstream/store.
+      // Owned stored Subscription: serve from subscription-scoped store/upstream.
       const subPath = `${pathname}${q.size ? `?${q}` : ""}`;
-      const r = d.fhirFetch
-        ? await d.fhirFetch(subPath, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } })
+      const r = subFetch
+        ? await subFetch(subPath, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } })
         : await fetch(`${d.upstream}/${subPath}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
       return new Response(await r.text(), { status: r.status, headers: { "content-type": r.headers.get("content-type") ?? "application/fhir+json", "cache-control": "private, no-store" } });
     }

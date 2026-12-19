@@ -6,6 +6,8 @@ import { transaction } from "../commit";
 import { nativeEngine } from "../proxy";
 import { Engine, initialize, seed } from "../store";
 import { nativeFhirStore } from "../../server/fhirStore";
+import { liveEvents } from "../../live/server";
+import { EXT_SUB, topicUrl } from "../../live/topics";
 import { authorityScope, issueAccess, resolveAccess, subscriptionScope } from "./index";
 import { adminRoster } from "./policy";
 
@@ -152,6 +154,72 @@ describe.skipIf(!url)("Subscription system:subscription storage invariant (PG16)
       );
       expect(filterRes.status).toBe(200);
       expect(((await filterRes.json()) as any).entry ?? []).toHaveLength(0);
+    }
+  });
+
+  test("liveEvents.route allows owner GET Subscription/<id> and /_history on native PG while blocking others", async () => {
+    const pubStore = nativeFhirStore(db, engine, BASE, "public");
+    const subStore = nativeFhirStore(db, engine, BASE, subscriptionScope);
+    // Persist a stored rest-hook Subscription owned by alice in system:subscription
+    const storedSub = {
+      resourceType: "Subscription",
+      id: "sub-owner-read-1",
+      status: "active",
+      reason: "owner read regression",
+      criteria: topicUrl("issue-changed"),
+      extension: [
+        { url: EXT_SUB.owner, valueReference: { reference: "Practitioner/alice" } },
+      ],
+      channel: {
+        type: "rest-hook",
+        endpoint: "https://example.org/webhook",
+        payload: "application/fhir+json",
+      },
+    };
+    const putRes = await subStore.put("Subscription/sub-owner-read-1", storedSub);
+    expect(putRes.status).toBe(201);
+
+    const live = liveEvents({
+      upstream: BASE,
+      publicUrl: "http://127.0.0.1:8000",
+      production: false,
+      pepper: "test-pepper-0123456789",
+      native: true,
+      fhirFetch: pubStore.fetch,
+      subscriptionFetch: subStore.fetch,
+      read: (p) => pubStore.read(p),
+      deny: (status, message) => Object.assign(new Error(message), { status }),
+      tokenActive: async () => true,
+      mayWriteDoc: async () => undefined,
+    });
+    await live.start();
+    try {
+      const alice = { practitioner: "alice", method: "github" };
+      const bob = { practitioner: "bob", method: "github" };
+
+      // Owner reads their own stored Subscription/<id> and /_history via live.route -> 200!
+      const ownerGet = await live.route(new Request(`${BASE}/Subscription/sub-owner-read-1`), "Subscription/sub-owner-read-1", alice);
+      expect(ownerGet?.status).toBe(200);
+      expect(((await ownerGet!.json()) as any).id).toBe("sub-owner-read-1");
+
+      const ownerHist = await live.route(
+        new Request(`${BASE}/Subscription/sub-owner-read-1/_history`),
+        "Subscription/sub-owner-read-1/_history",
+        alice,
+      );
+      expect(ownerHist?.status).toBe(200);
+      expect((((await ownerHist!.json()) as any).entry ?? []).length).toBeGreaterThanOrEqual(1);
+
+      // Non-owner and anonymous are denied via live.route AND see 404 via public store
+      const bobGet = await live.route(new Request(`${BASE}/Subscription/sub-owner-read-1`), "Subscription/sub-owner-read-1", bob);
+      expect(bobGet?.status).toBe(403);
+      const anonGet = await live.route(new Request(`${BASE}/Subscription/sub-owner-read-1`), "Subscription/sub-owner-read-1", {});
+      expect(anonGet?.status).toBe(403);
+      expect((await pubStore.fetch("Subscription/sub-owner-read-1")).status).toBe(404);
+    } finally {
+      live.backstop.stop();
+      live.subs.stop();
+      await live.docs.stop();
     }
   });
 

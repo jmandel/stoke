@@ -67,6 +67,7 @@ bash scripts/ops/pg-backup.sh pull-sync stoke-fhir-me.exe.xyz /var/backups/stoke
 
 > [!NOTE]
 > The `13 GB` database compresses to ~`2–3 GB` in custom format (`-Z 6`). On a `40G` VM, set `STOKE_KEEP_DAILY=3` and `STOKE_KEEP_WEEKLY=1` until off-host `pull-sync` is active. Daily dumps provide ~24h RPO; if `< 60s` WAL-G PITR is adopted later, recover the reference script from git history (`18b5f16`).
+> When restoring an older archive that contains legacy `public`-scoped `Subscription` rows, run [`src/engine/access/subscription-scope.sql`](../src/engine/access/subscription-scope.sql) before starting Stoke (startup fails closed until all `Subscription` rows live in `system:subscription`).
 
 ---
 

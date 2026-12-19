@@ -10,7 +10,7 @@ MEMORY_MAX="1200M" MEMORY_HIGH="1024M" TIMEOUT_STOP="15"
 MODE="dry-run" DO_RESTART=0
 
 die() { echo "error: $*" >&2; exit 1; }
-run_root() { [[ "$(id -u)" -eq 0 ]] && "$@" || sudo "$@"; }
+run_root() { if [[ "$(id -u)" -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

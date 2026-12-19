@@ -74,13 +74,20 @@ flock -w 30 9 || { echo "error: another deploy is in progress" >&2; exit 1; }
 healthcheck() {
   local deadline=$((SECONDS + timeout))
   while (( SECONDS < deadline )); do
-    if curl -fsS "http://127.0.0.1:${port}/healthz" 2>/dev/null | grep -q '"ok":true' \
-       && [[ "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/" 2>/dev/null)" == "200" ]]; then
+    if curl -fsS --max-time 3 "http://127.0.0.1:${port}/healthz" 2>/dev/null | grep -q '"ok":true' \
+       && [[ "$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/" 2>/dev/null)" == "200" ]]; then
       return 0
     fi
     sleep 1
   done
   return 1
+}
+
+set_build_id() {
+  local file="$1" id="$2" tmp="${file}.tmp.$$"
+  { grep -v '^STOKE_BUILD_ID=' "$file" || true; printf 'STOKE_BUILD_ID=%s\n' "$id"; } > "$tmp"
+  install -m 0600 "$tmp" "$file"
+  rm -f "$tmp"
 }
 
 rm -rf "${root}/app.next" && mkdir -p "${root}/app.next"
@@ -90,27 +97,29 @@ tar -xf "$tar_file" -C "${root}/app.next"
 
 env_file="${root}/engine.env"
 env_bak="${root}/engine.env.prev"
+prev_build_id=""
 if [[ -f "$env_file" ]]; then
   install -m 0600 "$env_file" "$env_bak"
-  if grep -q '^STOKE_BUILD_ID=' "$env_file"; then
-    sed -i "s/^STOKE_BUILD_ID=.*/STOKE_BUILD_ID=${build_id}/" "$env_file"
-  else
-    printf 'STOKE_BUILD_ID=%s\n' "$build_id" >> "$env_file"
-  fi
-  chmod 0600 "$env_file"
+  prev_build_id="$(sed -n 's/^STOKE_BUILD_ID=//p' "$env_file" | tail -n 1)"
+  set_build_id "$env_file" "$build_id"
 fi
 
 rm -rf "${root}/app-prev"
 [[ -d "${root}/app" ]] && mv "${root}/app" "${root}/app-prev"
 mv "${root}/app.next" "${root}/app"
 
-sudo systemctl restart "$unit"
-if ! healthcheck; then
-  echo "[engine-release] Healthcheck failed; rolling back to app-prev..." >&2
+if ! sudo systemctl restart "$unit" || ! healthcheck; then
+  echo "[engine-release] Deploy healthcheck failed; rolling back to app-prev..." >&2
   rm -rf "${root}/app"
   [[ -d "${root}/app-prev" ]] && mv "${root}/app-prev" "${root}/app"
-  [[ -f "$env_bak" ]] && install -m 0600 "$env_bak" "$env_file"
-  sudo systemctl restart "$unit" || true
+  if [[ -f "$env_file" && -n "$prev_build_id" ]]; then
+    set_build_id "$env_file" "$prev_build_id"
+  elif [[ -f "$env_bak" ]]; then
+    install -m 0600 "$env_bak" "$env_file"
+  fi
+  if ! sudo systemctl restart "$unit" || ! healthcheck; then
+    echo "[engine-release] CRITICAL: rollback healthcheck ALSO failed on ${unit}!" >&2
+  fi
   exit 1
 fi
 echo "[engine-release] Deployed build_id=${build_id} cleanly on ${unit}"
@@ -135,15 +144,24 @@ root="$1" unit="$2" port="$3" timeout="$4"
 exec 9>"${root}/.deploy.lock"
 flock -w 30 9 || { echo "error: another deploy is in progress" >&2; exit 1; }
 [[ -d "${root}/app-prev" ]] || { echo "error: no app-prev directory to roll back to" >&2; exit 1; }
+rm -rf "${root}/app.failed"
 mv "${root}/app" "${root}/app.failed"
 mv "${root}/app-prev" "${root}/app"
 mv "${root}/app.failed" "${root}/app-prev"
-[[ -f "${root}/engine.env.prev" ]] && install -m 0600 "${root}/engine.env.prev" "${root}/engine.env"
+if [[ -f "${root}/engine.env" && -f "${root}/engine.env.prev" ]]; then
+  prev_id="$(sed -n 's/^STOKE_BUILD_ID=//p' "${root}/engine.env.prev" | tail -n 1)"
+  if [[ -n "$prev_id" ]]; then
+    tmp="${root}/engine.env.tmp.$$"
+    { grep -v '^STOKE_BUILD_ID=' "${root}/engine.env" || true; printf 'STOKE_BUILD_ID=%s\n' "$prev_id"; } > "$tmp"
+    install -m 0600 "$tmp" "${root}/engine.env"
+    rm -f "$tmp"
+  fi
+fi
 sudo systemctl restart "$unit"
 deadline=$((SECONDS + timeout))
 while (( SECONDS < deadline )); do
-  if curl -fsS "http://127.0.0.1:${port}/healthz" 2>/dev/null | grep -q '"ok":true' \
-     && [[ "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/" 2>/dev/null)" == "200" ]]; then
+  if curl -fsS --max-time 3 "http://127.0.0.1:${port}/healthz" 2>/dev/null | grep -q '"ok":true' \
+     && [[ "$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/" 2>/dev/null)" == "200" ]]; then
     echo "[engine-release] Rollback healthy on ${unit}"
     exit 0
   fi

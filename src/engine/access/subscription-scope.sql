@@ -26,5 +26,17 @@ update public.indexed_term t
    and r.kind = 'Subscription'
    and t.scope <> 'system:subscription';
 
+do $$
+begin
+  if to_regclass('public.current_reference') is not null then
+    update public.current_reference cr
+       set source_scope = 'system:subscription'
+      from public.resource r
+     where cr.source_key = r.key
+       and r.kind = 'Subscription'
+       and cr.source_scope <> 'system:subscription';
+  end if;
+end $$;
+
 set constraints public.revision_key_scope_fkey, public.term_key_scope_fkey immediate;
 commit;
