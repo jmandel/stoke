@@ -36,6 +36,8 @@ import { createFhirRouter, handleRefreshNotification, SCOPED_SEARCH_POST, SEARCH
 import { createAdminRoutes } from "./src/server/adminRoutes";
 import { createOpsHandler } from "./src/server/ops";
 import { createPublicSsr, wrapSsrPage } from "./src/server/ssr";
+import { createShellService } from "./src/server/shell";
+import { createMeetingsIndexService } from "./src/server/meetingsIndex";
 import { createGuideService } from "./src/guide";
 
 const PORT = Number(process.env.PORT ?? 8000);
@@ -128,9 +130,13 @@ const COMMUNITY_INVALIDATE_TYPES = new Set([
 ]);
 let invalidateCommunity = () => {};
 let invalidateSsr = () => {};
+let invalidateShell = () => {};
+let invalidateMeetingsIndex = () => {};
 
 function updateViews(changes: CacheWrite[]) {
   invalidateSsr();
+  invalidateShell();
+  invalidateMeetingsIndex();
   const written: any[] = [];
   const deleted: string[] = [];
   let communityDirty = false;
@@ -295,10 +301,10 @@ liveRef = liveEvents({
 if (native) {
   await native.onRefresh((tag) => {
     handleRefreshNotification(tag, {
-      clearCache: () => { cache.clear(); invalidateSsr(); },
+      clearCache: () => { cache.clear(); invalidateSsr(); invalidateShell(); invalidateMeetingsIndex(); },
       invalidateDirectory: router.invalidateDirectory,
       invalidatePractitioner: () => auth.invalidatePractitioner(),
-      invalidateCommunity: () => { invalidateCommunity(); invalidateSsr(); },
+      invalidateCommunity: () => { invalidateCommunity(); invalidateSsr(); invalidateShell(); invalidateMeetingsIndex(); },
     });
   });
 }
@@ -310,7 +316,7 @@ const communityEnabled =
   ballotDemo &&
   (await native.sharedReads.db`select exists (select from resource where scope='identity-directory' and not deleted) as installed`)[0].installed;
 
-const accounts = accountResponses({
+const capabilityFeatures: Record<string, string> = {
   ...(communityEnabled ? { "x-stoke-profiles": "1" } : {}),
   ...(ballotDemo ? { "x-stoke-ballots": "demo" } : {}),
   ...(githubEnabled ? { "x-stoke-github": "1" } : {}),
@@ -329,7 +335,8 @@ const accounts = accountResponses({
       }
     : {}),
   ...(native ? { "x-stoke-task-facets": "1", "x-stoke-issue-filter": "1", "x-stoke-bounded-search": "3" } : {}),
-});
+};
+const accounts = accountResponses(capabilityFeatures);
 
 const DEV = !tailnet && process.env.NODE_ENV !== "production";
 const [shell] = await Promise.all([
@@ -483,6 +490,21 @@ const memberDirectory =
     : Object.assign(async (_req: Request) => new Response(null, { status: 404 }), { invalidate: () => {} });
 invalidateCommunity = memberDirectory.invalidate;
 
+const shellService = createShellService({
+  publicOrigin: PUBLIC_URL,
+  fhirProxy: (req) => router.proxy(req),
+  directoryJson: () => router.directoryJson(),
+  features: capabilityFeatures,
+  principal: (req) => auth.principal(req),
+});
+invalidateShell = shellService.invalidate;
+
+const meetingsIndex = createMeetingsIndexService({
+  publicOrigin: PUBLIC_URL,
+  fhirProxy: (req) => router.proxy(req),
+});
+invalidateMeetingsIndex = meetingsIndex.invalidate;
+
 const publicSsr = shell
   ? createPublicSsr({
       htmlFor: shell.htmlFor,
@@ -495,6 +517,7 @@ const publicSsr = shell
         if (!res.ok) return undefined;
         return res.json().catch(() => undefined);
       },
+      meetingsIndexData: () => meetingsIndex.getPublicData(),
       calendarHandle: calendar.handle,
       communityReader: memberDirectory,
     })
@@ -556,6 +579,8 @@ const server = Bun.serve({
     "/auth/logout": requests.admit((req) => Promise.resolve(adminRoutes.authLogout(req))),
     "/auth/agent-tokens": requests.admit(adminRoutes.tokenRoute),
     "/auth/agent-tokens/*": requests.admit(adminRoutes.tokenRoute),
+    "/api/shell": requests.admit((req: Request) => track("read", "GET /api/shell", async () => gzipped(req, await shellService.handle(req)))),
+    "/api/meetings": requests.admit((req: Request) => track("read", "GET /api/meetings", async () => gzipped(req, await meetingsIndex.handle(req)))),
     "/api/admin/spaces": requests.admit(adminRoutes.adminSpaces),
     "/api/calendar": requests.admit(async (req: Request) => gzipped(req, await calendar.handle(req))),
     "/api/calendar/*": requests.admit(async (req: Request) => gzipped(req, await calendar.handle(req))),

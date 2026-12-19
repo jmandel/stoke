@@ -719,9 +719,10 @@ describe("Security #8, R1, R3, & Bugs: fromHapi, fhirBaseRoute, searchFromHapi, 
     });
     const first = await router.proxy(new Request("https://stoke.exe.xyz/fhir/Group/cf-oo/$outline"));
     expect(first.status).toBe(200);
-    expect(first.headers.get("cache-control")).toBe("private, no-cache");
+    expect(first.headers.get("cache-control")).toBe("public, max-age=30, stale-while-revalidate=120");
+    expect(first.headers.get("vary")).toContain("Cookie");
     const etag = first.headers.get("etag");
-    expect(etag).toMatch(/^W\/"[a-f0-9]{64}"$/);
+    expect(etag).toMatch(/^W\/"[a-f0-9]{24}"$/);
     expect(await first.text()).toBe(outlinePayload);
 
     const second = await router.proxy(
@@ -730,8 +731,16 @@ describe("Security #8, R1, R3, & Bugs: fromHapi, fhirBaseRoute, searchFromHapi, 
       }),
     );
     expect(second.status).toBe(304);
-    expect(second.headers.get("cache-control")).toBe("private, no-cache");
+    expect(second.headers.get("cache-control")).toBe("public, max-age=30, stale-while-revalidate=120");
     expect(second.headers.get("etag")).toBe(etag);
+
+    const authed = await router.proxy(
+      new Request("https://stoke.exe.xyz/fhir/Group/cf-oo/$outline", {
+        headers: { "x-stoke-acting-as": "alice" },
+      }),
+    );
+    expect(authed.status).toBe(200);
+    expect(authed.headers.get("cache-control")).toBe("private, no-cache");
   });
 
   test("calendar preference saves in user:<id> scope do not invalidate global public readCache", async () => {

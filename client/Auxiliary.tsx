@@ -2,7 +2,6 @@ import React, { useState, useEffect } from "react";
 import { Link, identify, notify, useWorkspace } from "./workspace";
 import { request, scopedWorkspace } from "./api";
 import { AgentButton } from "./Agent";
-import { aboutTarget } from "../src/agent/targets";
 import { nativeScopeSummary, scopeSummary, type TokenRecord, type TokenState } from "../src/agent/model";
 import { KeyRound, BookOpen, SquareTerminal } from "lucide-react";
 import { Person } from "./Person";
@@ -68,7 +67,7 @@ function Tokens() {
       <div className="eyebrow">Workspace tools</div>
       <div className="heading">
         <h1>Agent access</h1>
-        <AgentButton target={aboutTarget()} />
+        <AgentButton target={() => import("../src/agent/targets").then((m) => m.aboutTarget())} />
       </div>
       <p>
         Open <strong>Agent</strong> on a page, an issue or a search to describe a task and choose what your agent can

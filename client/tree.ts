@@ -50,6 +50,15 @@ export function loadTree(id: string, force = false) {
   const underway = loading.get(id);
   if (!force && underway?.revision === revision) return underway.promise;
   if (loaded && !force && cached?.revision === revision && Date.now() - cached.at < 15_000) return Promise.resolve(loaded);
+  const ssr = !force && !me ? (globalThis as any).__stokeSsr : undefined;
+  if (ssr?.spaceOutline && ssr.spaceOutline.id === id && Array.isArray(ssr.spaceOutline.rows)) {
+    const rows = ssr.spaceOutline.rows as Row[];
+    delete ssr.spaceOutline;
+    const tree = buildTree(rows);
+    fetched.set(id, { at: Date.now(), revision });
+    trees.setState({ [id]: tree });
+    return Promise.resolve(tree);
+  }
   const current = () => loading.get(id)?.promise === promise && useWorkspace.getState().me === me;
   const promise: Promise<Tree> = revalidate<Row[]>("Group/" + id + "/$outline", loaded && cached?.tag)
     .then(result => {

@@ -84,11 +84,22 @@ function fmtShortDate(startDate?: string, endDate?: string): string {
   return `${startDate} – ${endDate}`;
 }
 
+function safeJsonScript(data: unknown): string {
+  return JSON.stringify(data)
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
 export interface SsrDeps {
   htmlFor: (pathname: string) => HtmlShellInfo;
   logoPath: string;
   /** Strictly anonymous/public-scoped FHIR GET (goes through full RLS enforcement). */
   publicFhirJson: (path: string) => Promise<any>;
+  /** Optional pre-compacted public meetings directory + counts. */
+  meetingsIndexData?: () => Promise<{ entries: Array<{ meeting: MeetingEvent; venue?: VenueLocation }>; counts: Record<string, { sessions: number; slides: number; videos: number }> } | undefined>;
   calendarHandle: (req: Request) => Promise<Response>;
   communityReader: (req: Request) => Promise<Response>;
   publicOrigin: string;
@@ -97,6 +108,7 @@ export interface SsrDeps {
 interface SsrRenderResult {
   body: string;
   prefetchUrl?: string;
+  bootData?: Record<string, unknown>;
 }
 
 const AGENDA_ELEMENTS =
@@ -115,18 +127,32 @@ export function createPublicSsr(deps: SsrDeps) {
   };
 
   async function renderMeetingsList(): Promise<SsrRenderResult | undefined> {
-    const code = encodeURIComponent(`${CS_KIND}|${MEETING_BASIC_CODE}`);
-    const bundle = await deps.publicFhirJson(`Basic?code=${code}&_sort=-meeting-date&_include=Basic:subject&_count=100`);
-    const entries = (bundle?.entry ?? []).map((e: any) => e?.resource).filter(Boolean);
-    const venues = new Map<string, VenueLocation>();
-    const meetings: MeetingEvent[] = [];
-    for (const r of entries) {
-      if (r.resourceType === "Location") {
-        const v = fromVenueLocation(r);
-        if (v) venues.set(v.id, v);
-      } else if (r.resourceType === "Basic") {
-        const m = fromMeetingBasic(r);
-        if (m) meetings.push(m);
+    let entriesData = await deps.meetingsIndexData?.();
+    let meetings: MeetingEvent[] = [];
+    if (entriesData?.entries?.length) {
+      meetings = entriesData.entries.map((e) => e.meeting);
+    } else {
+      const code = encodeURIComponent(`${CS_KIND}|${MEETING_BASIC_CODE}`);
+      const bundle = await deps.publicFhirJson(`Basic?code=${code}&_sort=-meeting-date&_include=Basic:subject&_count=100`);
+      const entries = (bundle?.entry ?? []).map((e: any) => e?.resource).filter(Boolean);
+      const venues = new Map<string, VenueLocation>();
+      for (const r of entries) {
+        if (r.resourceType === "Location") {
+          const v = fromVenueLocation(r);
+          if (v) venues.set(v.id, v);
+        } else if (r.resourceType === "Basic") {
+          const m = fromMeetingBasic(r);
+          if (m) meetings.push({ ...m, aboutMarkdown: undefined, tracks: [] });
+        }
+      }
+      if (meetings.length) {
+        entriesData = {
+          entries: meetings.map((meeting) => ({
+            meeting,
+            venue: meeting.venueLocationId ? venues.get(meeting.venueLocationId) : undefined,
+          })),
+          counts: {},
+        };
       }
     }
     if (!meetings.length) return undefined;
@@ -171,6 +197,7 @@ export function createPublicSsr(deps: SsrDeps) {
           `<div class="mtg-archive-list">${rowsHtml}</div>` +
           `</article>`,
       ),
+      bootData: entriesData ? { meetings: entriesData } : undefined,
     };
   }
 
@@ -178,22 +205,29 @@ export function createPublicSsr(deps: SsrDeps) {
     const rid = eventParam.startsWith("whova-ev-") ? eventParam : meetingId(eventParam);
     const code = encodeURIComponent(`${CS_KIND}|${MEETING_BASIC_CODE}`);
     const ident = encodeURIComponent(`${SYS_WHOVA_EVENT}|${eventParam}`);
-    const [byId, byIdent] = await Promise.all([
-      deps.publicFhirJson(`Basic?_id=${encodeURIComponent(rid)}&_include=Basic:subject&_count=1`).catch(() => undefined),
-      deps
-        .publicFhirJson(`Basic?code=${code}&identifier=${ident}&_include=Basic:subject&_count=10`)
-        .catch(() => undefined),
-    ]);
     let meeting: MeetingEvent | null = null;
-    for (const bundle of [byId, byIdent]) {
+    let venue: VenueLocation | undefined;
+    const extract = (bundle: any) => {
       for (const e of bundle?.entry ?? []) {
         if (!meeting && e?.resource?.resourceType === "Basic") meeting = fromMeetingBasic(e.resource);
+        if (!venue && e?.resource?.resourceType === "Location") venue = fromVenueLocation(e.resource) ?? undefined;
       }
+    };
+    const byId = await deps
+      .publicFhirJson(`Basic?_id=${encodeURIComponent(rid)}&_include=Basic:subject&_count=1`)
+      .catch(() => undefined);
+    extract(byId);
+    if (!meeting) {
+      const byIdent = await deps
+        .publicFhirJson(`Basic?code=${code}&identifier=${ident}&_include=Basic:subject&_count=10`)
+        .catch(() => undefined);
+      extract(byIdent);
     }
     if (!meeting) return undefined;
+    const found: MeetingEvent = meeting;
     const apptBundle = await deps
       .publicFhirJson(
-        `Appointment?supporting-info=${encodeURIComponent(`Basic/${meeting.id}`)}&_sort=date&_count=20`,
+        `Appointment?supporting-info=${encodeURIComponent(`Basic/${found.id}`)}&_sort=date&_count=20`,
       )
       .catch(() => undefined);
     const sessions = (apptBundle?.entry ?? [])
@@ -206,7 +240,7 @@ export function createPublicSsr(deps: SsrDeps) {
           `<div class="mtg-session-row"><span class="mtg-session-title">${esc(s.title)}</span></div>`,
       )
       .join("");
-    const kindLabel = meeting.kind === "connectathon" ? "Connectathon" : meeting.kind === "devdays" ? "DevDays" : "WGM";
+    const kindLabel = found.kind === "connectathon" ? "Connectathon" : found.kind === "devdays" ? "DevDays" : "WGM";
     return {
       body: wrapPage(
         deps.logoPath,
@@ -214,13 +248,14 @@ export function createPublicSsr(deps: SsrDeps) {
         `<article class="page-frame mtg-event">` +
           `<header class="mtg-event-head">` +
           `<div class="mtg-event-eyebrow eyebrow"><a href="/meetings">Meetings</a><span aria-hidden="true">/</span><span>${kindLabel}</span></div>` +
-          `<div class="mtg-event-titlebar"><h1>${esc(meeting.title)}</h1></div>` +
-          `<p class="mtg-event-dateline"><span>${esc(fmtShortDate(meeting.startDate, meeting.endDate))}</span></p>` +
+          `<div class="mtg-event-titlebar"><h1>${esc(found.title)}</h1></div>` +
+          `<p class="mtg-event-dateline"><span>${esc(fmtShortDate(found.startDate, found.endDate))}</span></p>` +
           `</header>` +
           `<div class="mtg-event-body">${sessionsHtml}</div>` +
           `</article>`,
       ),
-      prefetchUrl: `/fhir/Appointment?supporting-info=${encodeURIComponent(`Basic/${meeting.id}`)}&_sort=date&_include=Appointment:location&_elements=${AGENDA_ELEMENTS}&_count=200`,
+      prefetchUrl: `/fhir/Appointment?supporting-info=${encodeURIComponent(`Basic/${found.id}`)}&_sort=date&_include=Appointment:location&_elements=${AGENDA_ELEMENTS}&_count=200`,
+      bootData: { meetingEvent: { param: eventParam, entry: { meeting: found, venue } } },
     };
   }
 
@@ -299,8 +334,12 @@ export function createPublicSsr(deps: SsrDeps) {
     const space = groupToSpace(group);
     const parsed = await deps.publicFhirJson(`Group/${encodeURIComponent(space.id)}/$outline`).catch(() => undefined);
     let pages: { id: string; title: string }[] = [];
+    let rawRows: any[] | undefined;
+    let homeId: string | undefined;
     if (parsed) {
       const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.pages) ? parsed.pages : [];
+      if (Array.isArray(parsed)) rawRows = parsed;
+      homeId = rows.find((r: any) => r?.home && r?.id)?.id;
       pages = rows
         .filter((r: any) => r?.id && r?.title)
         .slice(0, 20)
@@ -323,7 +362,10 @@ export function createPublicSsr(deps: SsrDeps) {
           `</article>`,
         space.key,
       ),
-      prefetchUrl: `/fhir/Group/${encodeURIComponent(space.id)}/$outline`,
+      prefetchUrl: homeId
+        ? `/fhir/Composition/${encodeURIComponent(homeId)}`
+        : `/fhir/Group/${encodeURIComponent(space.id)}/$outline`,
+      bootData: rawRows ? { spaceOutline: { id: space.id, rows: rawRows } } : undefined,
     };
   }
 
@@ -368,7 +410,7 @@ export function createPublicSsr(deps: SsrDeps) {
           `<div class="fc-list">${rowsHtml}</div>` +
           `</article>`,
       ),
-      prefetchUrl: "/fhir/Composition/$structured-pages",
+      bootData: { structuredPages: data },
     };
   }
 
@@ -421,9 +463,16 @@ export function createPublicSsr(deps: SsrDeps) {
       if (!rendered) return fallback(req);
       const info = deps.htmlFor(path);
       let html = info.html;
+      let headInject = "";
+      if (rendered.bootData) {
+        headInject += `<script>window.__stokeSsr=${safeJsonScript(rendered.bootData)};</script>`;
+      }
       if (rendered.prefetchUrl) {
-        const prefetchTag = `<head><meta name="stoke-prefetch" content="${esc(rendered.prefetchUrl)}">`;
-        html = html.replace("<head>", () => prefetchTag);
+        headInject += `<meta name="stoke-prefetch" content="${esc(rendered.prefetchUrl)}">`;
+      }
+      if (headInject) {
+        const headTag = `<head>${headInject}`;
+        html = html.replace("<head>", () => headTag);
       }
       const rootTag = `<div id="root" data-ssr="1">${rendered.body}</div>`;
       html = html.replace('<div id="root"></div>', () => rootTag);

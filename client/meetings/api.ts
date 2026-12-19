@@ -1,7 +1,7 @@
 // Pure /fhir R4 data loaders for Stoke Meetings (/meetings).
 // Reuses Stoke's client/api.ts (read, all, ApiError) and src/meetings/model.ts parsers.
 
-import { all, ApiError, read } from "../api";
+import { all, ApiError, read, request } from "../api";
 import { CS_KIND } from "../../src/model";
 import {
   attendeesListId,
@@ -76,11 +76,39 @@ export function parseClientMaterial(r: any): ClientMaterial | null {
   };
 }
 
+let cachedMeetingCounts: Record<string, MeetingCounts> | undefined;
+
 /**
  * 1. Meetings Directory (/meetings)
- * GET /fhir/Basic?code=https://stoke.exe.xyz/fhir/CodeSystem/kind|meeting&_sort=-meeting-date&_include=Basic:subject&_count=100
+ * Hydrates from SSR boot data when available, otherwise fetches compact /api/meetings (~8 KB)
+ * with fallback to FHIR Basic?code=meeting.
  */
 export async function fetchMeetingsDirectory(signal?: AbortSignal): Promise<MeetingDirectoryEntry[]> {
+  const ssr = (globalThis as any).__stokeSsr;
+  if (ssr?.meetings?.entries && Array.isArray(ssr.meetings.entries)) {
+    const { entries, counts } = ssr.meetings;
+    delete ssr.meetings;
+    if (counts && typeof counts === "object") cachedMeetingCounts = counts;
+    return entries as MeetingDirectoryEntry[];
+  }
+  try {
+    const data = await request<{ entries?: MeetingDirectoryEntry[]; counts?: Record<string, MeetingCounts> }>(
+      "GET",
+      "/api/meetings",
+      undefined,
+      {},
+      signal,
+    );
+    if (data && Array.isArray(data.entries)) {
+      if (data.counts && typeof data.counts === "object") cachedMeetingCounts = data.counts;
+      return data.entries;
+    }
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    if (!(e instanceof ApiError) || ![404, 405, 501].includes(e.status)) {
+      // Fallback to FHIR search if /api/meetings is unavailable (e.g. unit test mocks).
+    }
+  }
   const code = encodeURIComponent(`${CS_KIND}|${MEETING_BASIC_CODE}`);
   const resources = await all<any>(
     `Basic?code=${code}&_sort=-meeting-date&_include=Basic:subject&_count=100`,
@@ -110,6 +138,12 @@ export async function fetchMeetingEvent(
   eventParam: string,
   signal?: AbortSignal,
 ): Promise<MeetingDirectoryEntry | null> {
+  const ssr = (globalThis as any).__stokeSsr;
+  if (ssr?.meetingEvent && ssr.meetingEvent.param === eventParam && ssr.meetingEvent.entry) {
+    const entry = ssr.meetingEvent.entry as MeetingDirectoryEntry;
+    delete ssr.meetingEvent;
+    return entry;
+  }
   const resourceId = resolveMeetingResourceId(eventParam);
   let meeting: MeetingEvent | null = null;
   let venue: VenueLocation | undefined;
@@ -121,25 +155,21 @@ export async function fetchMeetingEvent(
     }
   };
 
-  // Query by resource id and by Whova event identifier in parallel so non-`whova-ev-*`
-  // meeting IDs (e.g. `whova-m-perf1`) never pay a sequential fallback round-trip.
-  const code = encodeURIComponent(`${CS_KIND}|${MEETING_BASIC_CODE}`);
-  const ident = encodeURIComponent(`${SYS_WHOVA_EVENT}|${eventParam}`);
-  const [byIdRes, byIdentRes] = await Promise.all([
-    read<any>(`Basic?_id=${encodeURIComponent(resourceId)}&_include=Basic:subject&_count=1`, signal).catch((e) => {
-      if (isNotFoundError(e)) return null;
-      throw e;
-    }),
-    all<any>(`Basic?code=${code}&identifier=${ident}&_include=Basic:subject&_count=10`, signal).catch((e) => {
-      if (isNotFoundError(e)) return [] as any[];
-      throw e;
-    }),
-  ]);
+  const byIdRes = await read<any>(`Basic?_id=${encodeURIComponent(resourceId)}&_include=Basic:subject&_count=1`, signal).catch((e) => {
+    if (isNotFoundError(e)) return null;
+    throw e;
+  });
   if (byIdRes) {
     extractBundle((byIdRes?.entry ?? []).map((e: any) => e?.resource).filter(Boolean));
   }
-  if (!meeting && byIdentRes.length) {
-    extractBundle(byIdentRes);
+  if (!meeting) {
+    const code = encodeURIComponent(`${CS_KIND}|${MEETING_BASIC_CODE}`);
+    const ident = encodeURIComponent(`${SYS_WHOVA_EVENT}|${eventParam}`);
+    const byIdentRes = await all<any>(`Basic?code=${code}&identifier=${ident}&_include=Basic:subject&_count=10`, signal).catch((e) => {
+      if (isNotFoundError(e)) return [] as any[];
+      throw e;
+    });
+    if (byIdentRes.length) extractBundle(byIdentRes);
   }
 
   if (!meeting) return null;
@@ -576,6 +606,17 @@ async function countOf(path: string, signal?: AbortSignal): Promise<number | und
 export async function fetchMeetingCounts(meetingIds: string[], signal?: AbortSignal): Promise<Map<string, MeetingCounts>> {
   const out = new Map<string, MeetingCounts>();
   if (!meetingIds.length) return out;
+  if (cachedMeetingCounts) {
+    let matched = 0;
+    for (const id of meetingIds) {
+      const entry = cachedMeetingCounts[id];
+      if (entry) {
+        out.set(id, entry);
+        matched++;
+      }
+    }
+    if (matched > 0) return out;
+  }
   try {
     const res = await read<{ counts?: Record<string, MeetingCounts> }>("Basic/$meeting-counts", signal);
     if (res && typeof res.counts === "object" && res.counts !== null) {

@@ -36,6 +36,7 @@ export interface RouteMeasurement {
   readyMs: number;
   doneMs: number;
   totalReqs: number;
+  jsCssReqs: number;
   apiReqs: number;
   totalRawKB: number;
   apiRawKB: number;
@@ -47,6 +48,15 @@ export interface RouteMeasurement {
   consoleErrors: string[];
   spinners: number;
   extractedLink?: string | null;
+}
+
+export interface SpaNavMeasurement {
+  label: string;
+  clickToReadyMs: number;
+  doneMs: number;
+  apiReqs: number;
+  jsCssReqs: number;
+  apiRawKB: number;
 }
 
 function parseArg(flag: string, fallback?: string): string | undefined {
@@ -204,6 +214,7 @@ async function measureRoute(
   if (!sharedContext) await ctx.close();
 
   const doc = finished.find((r) => r.type === "document");
+  const jsCssReqs = finished.filter((r) => r.type === "script" || r.type === "stylesheet");
   const apiReqs = finished.filter((r) => !r.isSse && (r.url.includes("/fhir/") || r.url.includes("/api/")));
   apiReqs.sort((a, b) => b.dur - a.dur);
   const slowest = apiReqs[0];
@@ -226,6 +237,7 @@ async function measureRoute(
     readyMs,
     doneMs,
     totalReqs: finished.length,
+    jsCssReqs: jsCssReqs.length,
     apiReqs: apiReqs.length,
     totalRawKB: Math.round(totalRaw / 1024),
     apiRawKB: Math.round(apiRaw / 1024),
@@ -242,7 +254,83 @@ async function measureRoute(
 
 function formatLine(r: RouteMeasurement): string {
   const tag = r.mode === "cold" ? "COLD" : "WARM";
-  return `[${tag}] ${r.name.padEnd(40)} TTFB=${String(r.ttfbMs).padStart(4)}ms DCL=${String(r.dclMs).padStart(4)}ms Ready=${String(r.readyMs).padStart(5)}ms Done=${String(r.doneMs).padStart(5)}ms Reqs=${String(r.totalReqs).padStart(2)}(api:${String(r.apiReqs).padStart(2)}) ApiKB=${String(r.apiRawKB).padStart(5)}KB(wire:${String(r.apiWireKB).padStart(4)}KB) Slow=${String(r.slowestDurMs).padStart(4)}ms(${r.slowestRawKB}KB) err=${r.httpErrors.length}/${r.consoleErrors.length} | ${r.slowestUrl}`;
+  return `[${tag}] ${r.name.padEnd(40)} TTFB=${String(r.ttfbMs).padStart(4)}ms DCL=${String(r.dclMs).padStart(4)}ms Ready=${String(r.readyMs).padStart(5)}ms Done=${String(r.doneMs).padStart(5)}ms Reqs=${String(r.totalReqs).padStart(2)}(js:${String(r.jsCssReqs).padStart(2)},api:${String(r.apiReqs).padStart(2)}) ApiKB=${String(r.apiRawKB).padStart(5)}KB(wire:${String(r.apiWireKB).padStart(4)}KB) Slow=${String(r.slowestDurMs).padStart(4)}ms(${r.slowestRawKB}KB) err=${r.httpErrors.length}/${r.consoleErrors.length} | ${r.slowestUrl}`;
+}
+
+async function measureSpaClicks(browser: any, base: string): Promise<SpaNavMeasurement[]> {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const out: SpaNavMeasurement[] = [];
+  await page.goto(base + "/", { waitUntil: "networkidle", timeout: 25_000 }).catch(() => {});
+  await page.waitForSelector("header.masthead nav a", { timeout: 15_000 }).catch(() => {});
+
+  const clicks: Array<{ label: string; selector: string; ready: string }> = [
+    { label: "Nav -> Meetings", selector: 'header.masthead nav a[href="/meetings"]', ready: ".mtg-er, .mtg-featured" },
+    { label: "Nav -> Forms", selector: 'header.masthead nav a[href="/forms"]', ready: ".fc-page, .fc-entry" },
+    { label: "Nav -> Calendar", selector: 'header.masthead nav a[href="/calendar"]', ready: ".cal-item, .cal-day, .cal-grid, main h1" },
+    { label: "Nav -> Issues", selector: 'header.masthead nav a[href="/issues"]', ready: 'table tbody tr, .issue-row, .iq-row, main a[href^="/browse/"]' },
+    { label: "Nav -> Spaces", selector: "header.masthead .space-trigger", ready: '[role="dialog"] a[href^="/s/"], .space-menu a[href^="/s/"], a[href="/spaces"]' },
+  ];
+
+  for (const step of clicks) {
+    let apiReqs = 0;
+    let jsCssReqs = 0;
+    let apiRawBytes = 0;
+    let inFlight = 0;
+    const onReq = (req: any) => {
+      const url: string = req.url();
+      if (url.includes("/$stream") || url.includes("/ws/")) return;
+      inFlight++;
+    };
+    const onFail = (req: any) => {
+      const url: string = req.url();
+      if (url.includes("/$stream") || url.includes("/ws/")) return;
+      inFlight = Math.max(0, inFlight - 1);
+    };
+    const onRes = async (res: any) => {
+      const url: string = res.request().url();
+      const type: string = res.request().resourceType();
+      if (url.includes("/$stream") || url.includes("/ws/")) return;
+      if (type === "script" || type === "stylesheet") jsCssReqs++;
+      if (url.includes("/fhir/") || url.includes("/api/")) {
+        apiReqs++;
+        try {
+          apiRawBytes += (await res.body()).length;
+        } catch {
+          // ignore
+        }
+      }
+      inFlight = Math.max(0, inFlight - 1);
+    };
+    page.on("request", onReq);
+    page.on("requestfailed", onFail);
+    page.on("response", onRes);
+
+    const t0 = Date.now();
+    await page.locator(step.selector).first().click({ timeout: 10_000 }).catch(() => {});
+    await page.waitForSelector(step.ready, { timeout: 15_000 }).catch(() => {});
+    const clickToReadyMs = Date.now() - t0;
+    let quietStart = Date.now();
+    while (Date.now() - t0 < 10_000) {
+      if (inFlight === 0) {
+        if (Date.now() - quietStart >= 250) break;
+      } else {
+        quietStart = Date.now();
+      }
+      await page.waitForTimeout(30);
+    }
+    const doneMs = Math.max(clickToReadyMs, Date.now() - t0 - 250);
+    page.off("request", onReq);
+    page.off("requestfailed", onFail);
+    page.off("response", onRes);
+
+    if (step.label === "Nav -> Spaces") {
+      await page.keyboard.press("Escape").catch(() => {});
+    }
+    out.push({ label: step.label, clickToReadyMs, doneMs, apiReqs, jsCssReqs, apiRawKB: Math.round(apiRawBytes / 1024) });
+  }
+  await ctx.close();
+  return out;
 }
 
 async function main() {
@@ -353,6 +441,14 @@ async function main() {
         console.log(formatLine(m));
       }
       await warmCtx.close();
+
+      console.log(`\n=== SPA CLICK NAVIGATION AUDIT: ${BASE} ===`);
+      const spaNav = await measureSpaClicks(browser, BASE);
+      for (const s of spaNav) {
+        console.log(
+          `[SPA ] ${s.label.padEnd(40)} Ready=${String(s.clickToReadyMs).padStart(4)}ms Done=${String(s.doneMs).padStart(4)}ms JS/CSS=${String(s.jsCssReqs).padStart(2)} API=${String(s.apiReqs).padStart(2)} (${String(s.apiRawKB).padStart(4)}KB)`,
+        );
+      }
     }
   } finally {
     await browser.close();

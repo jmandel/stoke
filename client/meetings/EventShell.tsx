@@ -38,14 +38,13 @@ import { MeetingBinaryImage } from "./components";
 import { AgendaView } from "./AgendaView";
 import { matchAnnouncements } from "./announcements";
 
-const SessionView = lazy(() => import("./SessionView").then((m) => ({ default: m.SessionView })));
-const RosterView = lazy(() => import("./PeopleViews").then((m) => ({ default: m.RosterView })));
-const MaterialsView = lazy(() => import("./MaterialsView").then((m) => ({ default: m.MaterialsView })));
-const CommunityView = lazy(() => import("./CommunityView").then((m) => ({ default: m.CommunityView })));
-const OrganizerUpdates = lazy(() => import("./AnnouncementViews").then((m) => ({ default: m.OrganizerUpdates })));
-const PhotosView = lazy(() => import("./PhotosView").then((m) => ({ default: m.PhotosView })));
-const ExhibitorsView = lazy(() => import("./VenueExhibitorsViews").then((m) => ({ default: m.ExhibitorsView })));
-const VenueView = lazy(() => import("./VenueExhibitorsViews").then((m) => ({ default: m.VenueView })));
+import { SessionView } from "./SessionView";
+import { RosterView } from "./PeopleViews";
+import { MaterialsView } from "./MaterialsView";
+import { CommunityView } from "./CommunityView";
+import { OrganizerUpdates } from "./AnnouncementViews";
+import { PhotosView } from "./PhotosView";
+import { ExhibitorsView, VenueView } from "./VenueExhibitorsViews";
 
 export function EventShell({
   eventParam,

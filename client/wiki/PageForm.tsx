@@ -15,7 +15,7 @@ import { type Collection, isSharedDocument } from "../../src/forms/collection";
 import { isPageQuestionnaire } from "../../src/forms/pageEligibility";
 import { Overlay } from "./Overlay";
 
-const Answer = lazy(async () => ({ default: (await import("../forms/Answer")).Answer }));
+import { Answer } from "../forms/Answer";
 
 // Capture one version on open. Background refreshes must never advance the
 // response ETag underneath the editor or silently replace a collaborator's work.

@@ -59,10 +59,40 @@ async function send(method:string,path:string,body?:unknown,headers:Record<strin
   }
   if (r.headers.has("x-stoke-engine")) trackerIntake = r.headers.get("x-stoke-tracker-intake") === "1";
   if (r.headers.get("x-stoke-scoped")==="1") scopedWorkspace=true;
-  if (r.ok && url.pathname === "/fhir/Practitioner/$directory") {
+  if (r.ok && (url.pathname === "/fhir/Practitioner/$directory" || url.pathname === "/api/shell")) {
     applyDirectoryHeaders(r.headers);
   }
   return r;
+}
+
+export function snapshotCapabilities(): Record<string, string> {
+  return {
+    "x-stoke-github": githubEnabled ? "1" : "",
+    "x-stoke-signed-practitioner": signedPractitioner,
+    "x-stoke-ballots": demoBallots ? "demo" : "",
+    "x-stoke-profile-roles": recordedProfileRoles ? "1" : "",
+    "x-stoke-profiles": leaderProfiles ? "1" : "",
+    "x-stoke-engine": searchEngine,
+    "x-stoke-issue-filter": nativeIssueFilter ? "1" : "",
+    "x-stoke-task-facets": taskFacets ? "1" : "",
+    "x-stoke-issue-discovery": issueDiscovery ? "1" : "",
+    "x-stoke-payload-text": payloadText ? "1" : "",
+    "x-stoke-typed-elements": typedElements ? "1" : "",
+    "x-stoke-excerpts": serverExcerpts ? "1" : "",
+    "x-stoke-cursor-excerpts": cursorExcerpts ? "1" : "",
+    "x-stoke-bounded-search": previewOffsets ? "3" : windowedSearch ? "2" : boundedSearch ? "1" : "",
+    "x-stoke-scoped": scopedWorkspace ? "1" : "",
+    "x-stoke-tracker-intake": trackerIntake ? "1" : "",
+  };
+}
+
+export function restoreCapabilities(caps?: Record<string, string>) {
+  if (!caps) return;
+  const h = new Headers();
+  for (const [k, v] of Object.entries(caps)) if (v) h.set(k, v);
+  if (h.has("x-stoke-engine")) trackerIntake = h.get("x-stoke-tracker-intake") === "1";
+  if (h.get("x-stoke-scoped") === "1") scopedWorkspace = true;
+  applyDirectoryHeaders(h);
 }
 
 // The browser and the native workload driver compile queries from the same

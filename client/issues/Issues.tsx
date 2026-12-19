@@ -51,12 +51,9 @@ import { statusCounts, statusOptions, type StatusRow } from "./statusCounts";
 import { inSpace, spaceFilter, compile, csv, revisionTable, defaultFields, field, join, names, noResponsibleGroup, openQuery, parts, requestPath, scoped, triagePath, triageQuery, viewPath } from "./query";
 import { listingPath } from "./listing";
 import { Columns, Filters, Sheet } from "./tools";
-const WorkflowMap = screen(() => import("./work").then(m => m.WorkflowMap));
-const WorkflowEdit = screen(() => import("./WorkflowEdit").then(m => m.WorkflowEdit));
-const BallotActions = screen(() => import("../process/Ballots").then(m => m.BallotActions), null);
-const Detail = screen(() => import("./work").then(m => m.Detail));
-const CreateIssue = screen(() => import("./work").then(m => m.CreateIssue));
-const Bulk = screen(() => import("./work").then(m => m.Bulk), null);
+import { WorkflowMap, Detail, CreateIssue, Bulk } from "./work";
+import { WorkflowEdit } from "./WorkflowEdit";
+import { BallotActions } from "../process/Ballots";
 
 const pageSizes = [25,50,100,200,500];
 const pageSizeKey = "stoke.issuePageSize";

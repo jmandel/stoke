@@ -1,3 +1,4 @@
+import { loadReviewForm } from "./identityReview";
 import { request, scopedWorkspace, searchEngine } from "./api";
 import { useSnapshot } from "./useData";
 import { useWorkspace } from "./workspace";
@@ -25,7 +26,6 @@ export function useContactAccess(open = true) {
 // provisioned the steward roster without installing case definitions.
 export function useReviewForm(steward: boolean | undefined) {
   const result = useSnapshot(steward ? "identity-review-form" : "", async signal => {
-    const { loadReviewForm } = await import("./identityReview");
     return loadReviewForm(signal);
   });
   return steward === false || result.error ? null : result.data;

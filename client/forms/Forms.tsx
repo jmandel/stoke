@@ -40,12 +40,11 @@ import { canEditResponse } from "../../src/forms/responsePolicy";
 import { isArchivedForm } from "../../src/forms/archive";
 import { formRoleOf } from "../../src/connectathon/questionnaires";
 
-const NewCollection = lazy(() => import("./CollectionSetup").then((m) => ({ default: m.NewCollection })));
-const CollectionDetail = lazy(() => import("./CollectionDetail").then((m) => ({ default: m.CollectionDetail })));
-const ResponsePlacements = lazy(() => import("./CollectionDetail").then((m) => ({ default: m.ResponsePlacements })));
-const Week = lazy(() => import("./Week").then((m) => ({ default: m.Week })));
-const Answer = lazy(() => import("./Answer").then((m) => ({ default: m.Answer })));
-const Builder = lazy(() => import("./Builder").then((m) => ({ default: m.Builder })));
+import { NewCollection } from "./CollectionSetup";
+import { CollectionDetail, ResponsePlacements } from "./CollectionDetail";
+import { Week } from "./Week";
+import { Answer } from "./Answer";
+import { Builder } from "./Builder";
 
 const versions = async (url: string, signal: AbortSignal) =>
   (await all<Questionnaire>("Questionnaire?url=" + encodeURIComponent(url), signal)).sort(

@@ -496,6 +496,40 @@ export function createFhirRouter(d: FhirRouteDeps) {
       if (scoped && (binaryRead || (req.method === "GET" && (scopedGet(url.pathname) || collectionOperation.test(operationPath) || formsDirectoryOperation.test(operationPath))))) {
         if (req.headers.get("x-stoke-time")) return refuse(403, "forbidden", "X-Stoke-Time requires the import credential");
         const claim = d.auth.browserClaim(req);
+        const cookie = req.headers.get("cookie") ?? "";
+        const isAnonPublic =
+          req.method === "GET" &&
+          !binaryRead &&
+          !claim &&
+          !cookie.includes("stoke_session=") &&
+          !req.headers.has("authorization") &&
+          !req.headers.has("x-stoke-acting-as");
+        if (isAnonPublic && d.cacheOn && !/no-store/i.test(req.headers.get("cache-control") ?? "")) {
+          const deps = depsOf(path) ?? (["*"] as const);
+          const cacheKey = `public-scoped\n${url.pathname}${url.search}\n${req.headers.get("accept") ?? ""}`;
+          const { value } = await d.cache.get(cacheKey, deps, async () => {
+            const res = await scoped.handle(req, undefined, undefined);
+            const body = await res.text();
+            const hdrs = [...res.headers].filter(([k]) => !["cache-control", "content-encoding", "content-length"].includes(k.toLowerCase()));
+            if (res.status === 200) {
+              const etag = 'W/"' + new Bun.CryptoHasher("sha256").update(body).digest("hex").slice(0, 24) + '"';
+              hdrs.push(["etag", etag]);
+            }
+            return { status: res.status, headers: hdrs, body };
+          });
+          const outHeaders = new Headers(value.headers);
+          if (value.status === 200) {
+            outHeaders.set("cache-control", "public, max-age=15, stale-while-revalidate=60");
+            outHeaders.set("vary", "Cookie, Authorization, X-Stoke-Acting-As, Accept-Encoding");
+            const etag = outHeaders.get("etag");
+            if (etag && req.headers.get("if-none-match") === etag) {
+              return new Response(null, { status: 304, headers: outHeaders });
+            }
+          } else {
+            outHeaders.set("cache-control", "private, no-store");
+          }
+          return new Response(value.body ?? "", { status: value.status, headers: outHeaders });
+        }
         return scoped.handle(req, claim && "Practitioner/" + claim.id, claim?.method);
       }
       p = await d.auth.principal(req);
@@ -615,8 +649,14 @@ export function createFhirRouter(d: FhirRouteDeps) {
       if (scoped) {
         try {
           const json = await scoped.outlineJson(outlineOp[1], p.practitioner && "Practitioner/" + p.practitioner);
-          const etag = 'W/"' + new Bun.CryptoHasher("sha256").update(json).digest("hex") + '"';
-          const headers = { "cache-control": "private, no-cache", "content-type": "application/json", etag };
+          const etag = 'W/"' + new Bun.CryptoHasher("sha256").update(json).digest("hex").slice(0, 24) + '"';
+          const isAnon = !p.practitioner && !(req.headers.get("cookie") ?? "").includes("stoke_session=") && !req.headers.has("authorization") && !req.headers.has("x-stoke-acting-as");
+          const headers = {
+            "cache-control": isAnon ? "public, max-age=30, stale-while-revalidate=120" : "private, no-cache",
+            vary: "Cookie, Authorization, X-Stoke-Acting-As, Accept-Encoding",
+            "content-type": "application/json",
+            etag,
+          };
           if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
           return new Response(json, { headers });
         } catch (e) {

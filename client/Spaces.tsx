@@ -358,7 +358,7 @@ function PageDirectory({space,tree,templates}:{space:Space;tree:Tree;templates:b
   <div className="flex"><Link to="/spaces">Spaces</Link><ChevronRight size={14}/><Link to={home}>{space.name}</Link><Pin id={"space:"+space.id} label={space.name}/></div>
   <div className="heading"><h1>{templates?"Templates":"Pages"}</h1>
    {space.restricted?<span className="push flex muted"><LockKeyhole size={14}/>Read-only</span>:
-   <div className="push flex"><Members space={space.id}/><AgentButton target={() => import("../src/agent/targets").then((m) => m.spaceTarget({group:space.raw,name:space.name,key:space.key,state:[tree.byId.size+" published pages"]}))}/>
+   <div className="push flex"><Members space={space.id}/><AgentButton target={() => import("../src/agent/targets").then((m) => m.spaceTarget({group:space.raw ?? {resourceType:"Group",id:space.id,name:space.name},name:space.name,key:space.key,state:[tree.byId.size+" published pages"]}))}/>
     <Link className="button primary" to={add}><Plus size={15}/>{templates?"New template":"New page"}</Link></div>}
   </div>
   {!templates&&!tree.home&&space.homeUnit&&<AssignedIssues space={space}/>}

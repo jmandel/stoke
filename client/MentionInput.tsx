@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type RefObject, type TextareaHTMLAttributes } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject, type TextareaHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { Avatar } from "./Avatar";
 import { useWorkspace } from "./workspace";
@@ -11,6 +11,9 @@ type Props = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "onChange" | "val
 };
 export function MentionInput({ value, change, inputRef, onKeyDown, ...props }: Props) {
   const users = useWorkspace((s) => s.users);
+  useEffect(() => {
+    if (!useWorkspace.getState().usersLoaded) void useWorkspace.getState().ensureUsers();
+  }, []);
   const people = useMemo(() => peopleIndex(users), [users]);
   const local = useRef<HTMLTextAreaElement>(null),
     input = inputRef ?? local;

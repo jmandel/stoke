@@ -41,6 +41,12 @@ export const pagesQuery =
   "Composition?structured-questionnaire:missing=false&type=wiki-page&status=final,amended&category:not=archived&_count=500&_sort=_id&_total=none&_elements=title,subject,date,attester,extension";
 
 export async function loadStructuredPagesDirectory(signal: AbortSignal): Promise<StructuredPagesDirectory> {
+  const ssr = (globalThis as any).__stokeSsr;
+  if (ssr?.structuredPages && Array.isArray(ssr.structuredPages.pages)) {
+    const data = ssr.structuredPages as StructuredPagesDirectory;
+    delete ssr.structuredPages;
+    return data;
+  }
   try {
     return await read<StructuredPagesDirectory>("Composition/$structured-pages", signal);
   } catch (e) {

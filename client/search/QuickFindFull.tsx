@@ -118,6 +118,9 @@ function HeaderSearch({ me, initial, near, autoFocus }: { me: string; initial: s
     input.current?.focus({ preventScroll: true });
   }
   const searching = open && !!parsed.text && !parsed.invalid;
+  useEffect(() => {
+    if (open && !useWorkspace.getState().usersLoaded) void useWorkspace.getState().ensureUsers();
+  }, [open]);
   const body = fullText && (mode === "pages" || mode === "issues");
   const all = findPath({ q: query, mode, near: current, body });
   const matches = result?.query === all ? result : undefined;

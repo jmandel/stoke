@@ -110,9 +110,10 @@ async function buildCssGroup(rootDir: string, relPaths: string[], rewriteFonts: 
   return new TextEncoder().encode(parts.join("\n"));
 }
 
-// Inline boot prefetcher (~700 bytes): starts workspaceCatalog + route primary data fetches
-// as soon as HTML arrives (t=155ms), in parallel with JS/CSS download, eliminating post-JS waterfalls.
-const BOOT_PREFETCH_SCRIPT = `<script>(function(){try{var p=location.pathname,s=location.search,u=localStorage.getItem("stoke.person")||"";if(u&&!/^[a-zA-Z0-9.-]{1,64}$/.test(u))u="";var m=window.__stokePrefetch=new Map();var h={"accept":"application/fhir+json"};if(u)h["x-stoke-acting-as"]=u;var go=function(url){var k=u+"\\0"+url;if(!m.has(k))m.set(k,fetch(url,{headers:h,credentials:"same-origin"}).catch(function(){return null}));};var pm=document.querySelector('meta[name="stoke-prefetch"]');if(pm&&pm.content)go(pm.content);go("/fhir/Group?identifier="+encodeURIComponent("https://stoke.exe.xyz/fhir/sid/project-key|,https://stoke.exe.xyz/fhir/identifier/roster-for|,https://stoke.exe.xyz/fhir/identifier/issue-access|")+"&_count=200");go("/fhir/Basic?code="+encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/kind|tracker,https://stoke.exe.xyz/fhir/CodeSystem/kind|workflow,https://stoke.exe.xyz/fhir/CodeSystem/kind|field-set")+"&_count=500");go("/fhir/Practitioner/$directory");if(p==="/meetings"||p==="/meetings/"){go("/fhir/Basic?code="+encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/kind|meeting")+"&_sort=-meeting-date&_include=Basic:subject&_count=100");go("/fhir/Basic/$meeting-counts");}else if(/^\\/meetings\\/([^/]+)/.test(p)){var id=decodeURIComponent(p.match(/^\\/meetings\\/([^/]+)/)[1]);var slug=id.trim().toLowerCase().replace(/[^a-z0-9.-]+/g,"-").replace(/^-+|-+$/g,"");var rid=id.indexOf("whova-ev-")===0?id:"whova-ev-"+slug;if(/^[A-Za-z0-9.-]{1,64}$/.test(rid))go("/fhir/Basic?_id="+encodeURIComponent(rid)+"&_include=Basic:subject&_count=1");go("/fhir/Basic?code="+encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/kind|meeting")+"&identifier="+encodeURIComponent("https://whova.com/event|"+id)+"&_include=Basic:subject&_count=10");}else if((p==="/calendar"||p==="/calendar/")&&!s){var d=new Date(),y=d.getFullYear(),mo=d.getMonth(),da=d.getDate();var f=new Date(y,mo,da),t=new Date(y,mo,da+14);go("/api/calendar?from="+encodeURIComponent(f.toISOString())+"&to="+encodeURIComponent(t.toISOString()));}else if(u&&(p==="/people"||p==="/community"||p==="/directory")){go("/fhir/Practitioner/$community");}else if(p==="/forms"||p==="/forms/"){var qp=new URLSearchParams(s),tb=qp.get("tab"),hm=qp.get("home")||"",sp=qp.get("space")||"";if(tb==="templates"||qp.get("mine")==="1"){go("/fhir/Basic/$form-collections?"+(sp||hm?(hm?"home="+encodeURIComponent(hm)+"&":"")+"templates=all":"templates=only"));}else if(tb==="collections"||(!tb&&(qp.has("status")||qp.has("sort")||qp.has("q")))){go("/fhir/Basic/$form-collections?"+(hm?"home="+encodeURIComponent(hm)+"&":"")+"templates=collections");}else if(tb==="pages"||(!tb&&!hm)){go("/fhir/Composition/$structured-pages");}}}catch(e){}})();</script>`;
+// Inline boot prefetcher: starts lightweight /api/shell (~3 KB) + active route primary data fetches
+// as soon as HTML arrives, in parallel with JS/CSS download, eliminating post-JS waterfalls.
+// Skips ALL API prefetches on /guide and skips global 390 KB Group/Tracker/$directory fetches.
+const BOOT_PREFETCH_SCRIPT = `<script>(function(){try{var p=location.pathname,s=location.search;if(p==="/guide"||p==="/guide/"||p==="/help"||p==="/help/")return;var u=localStorage.getItem("stoke.person")||"";if(u&&!/^[a-zA-Z0-9.-]{1,64}$/.test(u))u="";var m=window.__stokePrefetch=new Map();var h={"accept":"application/fhir+json"};if(u)h["x-stoke-acting-as"]=u;var go=function(url){var k=u+"\\0"+url;if(!m.has(k))m.set(k,fetch(url,{headers:h,credentials:"same-origin"}).catch(function(){return null}));};go("/api/shell");var pm=document.querySelector('meta[name="stoke-prefetch"]');if(pm&&pm.content)go(pm.content);var ssr=window.__stokeSsr||{};if(/^\\/(issues|t|browse|ballots|reviews)(\\/|$)/.test(p)||/^\\/s\\/[^/]+\\/issues\\/?$/.test(p)){go("/fhir/Basic?code="+encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/kind|tracker,https://stoke.exe.xyz/fhir/CodeSystem/kind|workflow,https://stoke.exe.xyz/fhir/CodeSystem/kind|field-set")+"&_count=500");go("/fhir/Practitioner/$directory");}else if(p==="/people"||p==="/community"||p==="/directory"){go("/fhir/Practitioner/$directory");if(u)go("/fhir/Practitioner/$community");}else if((p==="/meetings"||p==="/meetings/")&&!ssr.meetings){go("/api/meetings");}else if(/^\\/meetings\\/([^/]+)/.test(p)&&!ssr.meetingEvent){var id=decodeURIComponent(p.match(/^\\/meetings\\/([^/]+)/)[1]);var slug=id.trim().toLowerCase().replace(/[^a-z0-9.-]+/g,"-").replace(/^-+|-+$/g,"");var rid=id.indexOf("whova-ev-")===0?id:"whova-ev-"+slug;if(/^[A-Za-z0-9.-]{1,64}$/.test(rid))go("/fhir/Basic?_id="+encodeURIComponent(rid)+"&_include=Basic:subject&_count=1");}else if((p==="/calendar"||p==="/calendar/")&&!s&&!ssr.calendar){var d=new Date(),y=d.getFullYear(),mo=d.getMonth(),da=d.getDate();var f=new Date(y,mo,da),t=new Date(y,mo,da+14);go("/api/calendar?from="+encodeURIComponent(f.toISOString())+"&to="+encodeURIComponent(t.toISOString()));}else if(p==="/forms"||p==="/forms/"){var qp=new URLSearchParams(s),tb=qp.get("tab"),hm=qp.get("home")||"",sp=qp.get("space")||"";if(tb==="templates"||qp.get("mine")==="1"){go("/fhir/Basic/$form-collections?"+(sp||hm?(hm?"home="+encodeURIComponent(hm)+"&":"")+"templates=all":"templates=only"));}else if(tb==="collections"||(!tb&&(qp.has("status")||qp.has("sort")||qp.has("q")))){go("/fhir/Basic/$form-collections?"+(hm?"home="+encodeURIComponent(hm)+"&":"")+"templates=collections");}else if((tb==="pages"||(!tb&&!hm))&&!ssr.structuredPages){go("/fhir/Composition/$structured-pages");}}}catch(e){}})();</script>`;
 
 export type RouteStyleKey = "meetings" | "calendar" | "directory" | "space" | "issues" | "forms" | "guide" | "full";
 
@@ -250,21 +251,23 @@ export async function appBundle(entry: string) {
     ),
   );
   const links = moduleLinks(out.metafile!.outputs);
+  const entryJsPath = Object.entries(out.metafile!.outputs)
+    .find(([p, o]) => p.endsWith(".js") && o.entryPoint?.endsWith(".html"))?.[0]
+    ?.replace(/^\.?\/?/, "/");
 
   const linkForPath = (path: string): string => {
-    const modules: string[] = [];
-    if (path.startsWith("/pages/")) modules.push("wiki/Wiki");
-    else if (path.startsWith("/browse/") || path === "/issues/new") modules.push("issues/work");
-    else if (/^\/(?:issues|t)(?:\/|$)/.test(path) || /^\/s\/[^/]+\/issues\/?$/.test(path)) modules.push("issues/Issues");
-    else if (/^\/(?:forms|responses)(?:\/|$)/.test(path)) modules.push("forms/Forms");
-    else if (/^\/(?:s\/[^/]+\/)?calendar\/?$/.test(path)) modules.push("calendar/Calendar");
-    else if (path === "/meetings" || path === "/meetings/") modules.push("meetings/Meetings", "meetings/DirectoryView");
-    else if (/^\/meetings\//.test(path)) modules.push("meetings/Meetings", "meetings/EventShell");
-    else if (/^\/(?:community|directory|people)\/?$/.test(path)) modules.push("Directory");
-    else if (/^\/(?:guide|help)\/?$/.test(path)) modules.push("Guide");
-    else if (/^\/s\/[^/]+/.test(path)) modules.push("Spaces");
-    else if (path === "/") modules.push("Home");
     const urls = new Set<string>();
+    if (entryJsPath) urls.add(entryJsPath);
+    const modules: string[] = [];
+    if (path === "/" || /^\/(?:issues|t|browse|ballots|inbox|reviews)(?:\/|$)/.test(path) || /^\/s\/[^/]+\/issues\/?$/.test(path)) {
+      modules.push("routes/IssuesBundle");
+    } else if (/^\/meetings(?:\/|$)/.test(path)) {
+      modules.push("routes/MeetingsBundle");
+    } else if (/^\/(?:s|pages|forms|responses|spaces|admin)(?:\/|$)/.test(path)) {
+      modules.push("routes/WikiFormsBundle");
+    } else if (path === "/analytics" || path === "/analytics/definitions") {
+      modules.push("Analytics");
+    }
     for (const mod of modules) {
       for (const u of links.get("client/" + mod + ".tsx") ?? []) urls.add(u);
     }

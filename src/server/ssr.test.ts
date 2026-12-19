@@ -156,8 +156,8 @@ describe("createPublicSsr", () => {
     const formsHtml = await formsRes.text();
     expect(formsHtml).toContain('data-ssr="1"');
     expect(formsHtml).toContain("PSS &lt;img src=x&gt; Alpha");
+    expect(formsHtml).toContain("window.__stokeSsr=");
     expect(formsHtml).toContain("Project Scope Statement");
-    expect(formsHtml).toContain("/fhir/Composition/$structured-pages");
   });
 
   test("normalizes underscored Whova meeting event slugs in /meetings/:id SSR lookup", async () => {

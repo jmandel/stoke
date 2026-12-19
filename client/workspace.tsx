@@ -1,10 +1,11 @@
-import { workspaceCatalog } from "./workspaceCatalog";
 import {pageRoute} from "../src/wiki/urls";
 import React from "react";
 import { create } from "zustand";
-import { read,write,ApiError,scopedWorkspace,githubEnabled,signedPractitioner } from "./api";
-import { type Space, type User, type Tracker, type FieldSet, type Workflow } from "../src/model";
+import { all, read, request, write, ApiError, scopedWorkspace, githubEnabled, signedPractitioner, snapshotCapabilities, restoreCapabilities } from "./api";
+import { TRACKERS_QUERY, joinTrackers, type Space, type User, type Tracker, type FieldSet, type Workflow } from "../src/model";
 import { setActingAs, actingAsId } from "../src/fhir";
+import { setLiveEnabled, setLiveIdentity } from "../src/live/client";
+import { setPresenceIdentity } from "../src/live/presenceClient";
 import { preferenceId, pinsOf, pinResource } from "../src/preferenceModel";
 
 /** Ensure route-specific CSS is loaded during SPA navigation when production serves route-split styles. */
@@ -42,7 +43,9 @@ type Layer="account"|"create"|"profile"|"navigation"|"spaces"|"help";
 interface State{
   signedIn:boolean; githubEnabled:boolean; demoPicker:boolean;
   me:string; path:string; href:string; spaces:Space[]; trackers:Tracker[]; workflows:Workflow[]; fieldSets:FieldSet[]; users:Map<string,User>;
+  usersLoaded:boolean; trackersLoaded:boolean;
   loading:boolean; failure:string; revision:number; refresh:()=>void; reload:()=>Promise<void>;
+  ensureUsers:()=>Promise<Map<string,User>>; ensureTrackers:()=>Promise<void>;
   activeSpace:string; focusSpace:(key:string)=>void;
 
   pins:string[];
@@ -51,45 +54,142 @@ const route=()=>{
   const path=pageRoute(location.pathname);
   return {path,href:path+location.search};
 };
+
+interface CachedShell {
+  ts: number;
+  spaces: Space[];
+  trackers: Tracker[];
+  me?: User;
+  caps?: Record<string, string>;
+}
+const SHELL_CACHE_TTL = 5 * 60 * 1000;
+const shellCacheKey = (actor: string) => `stoke.shell.v1:${actor}`;
+function readCachedShell(actor: string): CachedShell | undefined {
+  try {
+    const raw = sessionStorage.getItem(shellCacheKey(actor));
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as CachedShell;
+    if (!parsed || !Array.isArray(parsed.spaces) || Date.now() - parsed.ts > SHELL_CACHE_TTL) return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+function writeCachedShell(actor: string, data: CachedShell) {
+  try {
+    sessionStorage.setItem(shellCacheKey(actor), JSON.stringify(data));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+const initialMe = (() => {
+  try { return localStorage.getItem("stoke.person") || ""; } catch { return ""; }
+})();
+const initialCached = readCachedShell(initialMe);
+if (initialCached?.caps) restoreCapabilities(initialCached.caps);
+if (initialMe && /^[a-zA-Z0-9.-]{1,64}$/.test(initialMe)) setActingAs(initialMe);
+
+let usersInflight: Promise<Map<string, User>> | undefined;
+let trackersInflight: Promise<void> | undefined;
+let reloadInflight: Promise<void> | undefined;
+
 export const useWorkspace=create<State>((set,get)=>({
-  signedIn:false, githubEnabled:false, demoPicker:true,
-  ...route(), me:localStorage.getItem("stoke.person")||"", spaces:[],users:new Map(),trackers:[],workflows:[],fieldSets:[],
+  signedIn:!!signedPractitioner, githubEnabled, demoPicker:!signedPractitioner,
+  ...route(),
+  me: signedPractitioner || initialMe,
+  spaces: initialCached?.spaces ?? [],
+  users: initialCached?.me ? new Map([[initialCached.me.id, initialCached.me]]) : new Map(),
+  trackers: initialCached?.trackers ?? [],
+  workflows:[], fieldSets:[],
+  usersLoaded: false,
+  trackersLoaded: false,
   activeSpace:location.pathname.match(/^\/(?:s|spaces)\/([^/]+)/)?.[1] ?? "",focusSpace:activeSpace=>{if(get().activeSpace!==activeSpace)set({activeSpace})},pins:[],
-  loading:true,failure:"",revision:0, refresh:()=>set(s=>({revision:s.revision+1})),
-  async reload(){
-    // Scope all three boot reads to the saved identity from the first request.
-    // The server validates this claim, including on a conditional GET.
-    const restoring = get().loading && !actingAsId() && get().me;
-    if(restoring && /^[a-zA-Z0-9.-]{1,64}$/.test(restoring))setActingAs(restoring);
-    try {
-      const catalog = await workspaceCatalog(read, location.origin);
-      const {users} = catalog;
-      // The server resolves the signed account ahead of any saved picker
-      // selection. All catalog reads use that same browser session.
-      const signedIn = !!signedPractitioner;
-      const me = signedPractitioner || (users.has(get().me) ? get().me : "");
-      if (signedIn || !me) localStorage.removeItem("stoke.person");
-      if (scopedWorkspace && !signedIn && me && actingAsId() !== me) {
-        setActingAs(me);
-        return get().reload();
-      }
-      if (!get().loading && (signedIn !== get().signedIn || me !== get().me)) {
-        location.reload();
-        return;
-      }
-      setActingAs(signedIn ? "" : me);
-      set({...catalog,me,signedIn,githubEnabled,demoPicker:!signedIn,loading:false,failure:""});
-      activate(me);
-    } catch(e:any){
-      if(restoring && get().me===restoring && e instanceof ApiError && e.status===401){
-        // The chosen account no longer exists. Retry anonymously once.
-        setActingAs("");
-        set({me:""});
-        localStorage.removeItem("stoke.person");
-        return get().reload();
-      }
-      set({loading:false,failure:e.message});
+  loading: !initialCached,
+  failure:"",revision:0, refresh:()=>set(s=>({revision:s.revision+1})),
+  async ensureUsers(){
+    if (get().usersLoaded) return get().users;
+    if (!usersInflight) {
+      usersInflight = (read<User[]>("Practitioner/$directory"))
+        .then((people) => {
+          const users = new Map(people.map((u) => [u.id, u]));
+          set({ users, usersLoaded: true });
+          return users;
+        })
+        .catch(() => get().users)
+        .finally(() => { usersInflight = undefined; });
     }
+    return usersInflight;
+  },
+  async ensureTrackers(){
+    if (get().trackersLoaded) return;
+    if (!trackersInflight) {
+      trackersInflight = all(TRACKERS_QUERY)
+        .then((definitions) => {
+          const joined = joinTrackers(definitions);
+          set({ ...joined, trackersLoaded: true });
+        })
+        .catch(() => {})
+        .finally(() => { trackersInflight = undefined; });
+    }
+    return trackersInflight;
+  },
+  async reload(){
+    if (reloadInflight) return reloadInflight;
+    reloadInflight = (async () => {
+      const restoring = get().loading && !actingAsId() && get().me;
+      if(restoring && /^[a-zA-Z0-9.-]{1,64}$/.test(restoring))setActingAs(restoring);
+      try {
+        const boot = await request<{ spaces: Space[]; trackers: Tracker[]; me?: User }>("GET", "/api/shell");
+        const signedIn = !!signedPractitioner;
+        const me = signedPractitioner || (boot.me?.id === get().me ? get().me : "");
+        if (signedIn || !me) localStorage.removeItem("stoke.person");
+        if (scopedWorkspace && !signedIn && me && actingAsId() !== me) {
+          setActingAs(me);
+          reloadInflight = undefined;
+          return get().reload();
+        }
+        if (!get().loading && initialCached === undefined && (signedIn !== get().signedIn || me !== get().me)) {
+          location.reload();
+          return;
+        }
+        setActingAs(signedIn ? "" : me);
+        const nextUsers = new Map(get().users);
+        if (boot.me) nextUsers.set(boot.me.id, boot.me);
+        const nextTrackers = get().trackersLoaded ? get().trackers : boot.trackers;
+        set({
+          spaces: boot.spaces,
+          trackers: nextTrackers,
+          users: nextUsers,
+          me,
+          signedIn,
+          githubEnabled,
+          demoPicker: !signedIn,
+          loading: false,
+          failure: "",
+        });
+        writeCachedShell(signedIn ? "" : me, {
+          ts: Date.now(),
+          spaces: boot.spaces,
+          trackers: boot.trackers,
+          me: boot.me,
+          caps: snapshotCapabilities(),
+        });
+        activate(me);
+      } catch(e:any){
+        if(restoring && get().me===restoring && e instanceof ApiError && e.status===401){
+          setActingAs("");
+          set({me:""});
+          localStorage.removeItem("stoke.person");
+          reloadInflight = undefined;
+          return get().reload();
+        }
+        set({loading:false,failure:e.message});
+      } finally {
+        reloadInflight = undefined;
+      }
+    })();
+    return reloadInflight;
   }
 }));
 export const useChrome=create<{layer?:Layer;notice?:{message:string;kind:string}}>(()=>({}));
@@ -134,11 +234,9 @@ export function selectUser(me:string) {
 }
 function activate(me:string) {
   layer();
-  void Promise.all([import("../src/live/client"), import("../src/live/presenceClient")]).then(([live, pres]) => {
-    live.setLiveIdentity(me);
-    live.setLiveEnabled(true);
-    pres.setPresenceIdentity(me, true);
-  });
+  setLiveIdentity(me);
+  setLiveEnabled(true);
+  setPresenceIdentity(me, true);
   awaiting.splice(0).forEach(r=>r.done(me));
   if(me) void loadPins(me);
 }

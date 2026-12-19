@@ -16,34 +16,38 @@ import logo from "../src/logo.svg";
 
 import {screen} from "./screen";
 import type { Space } from "../src/model";
+import {Palette} from "./Palette";
+import Calendar from "./calendar/Calendar";
+import {Directory} from "./Directory";
+import {Find} from "./Find";
+import {Guide} from "./Guide";
 
-const loadSpacesMod = () => import("./Spaces");
-const AreaMenu = screen<{ space: Space }>(() => loadSpacesMod().then(m => m.AreaMenu), null);
-const SpaceNav = screen<{ space: Space }>(() => loadSpacesMod().then(m => m.SpaceNav), null);
-const SpaceMenu = screen(() => loadSpacesMod().then(m => m.SpaceMenu), null);
-const SpaceTree = screen<{ space: Space }>(() => loadSpacesMod().then(m => m.SpaceTree), null);
-const SpaceLanding = screen<{ space: Space }>(() => loadSpacesMod().then(m => m.SpaceLanding));
-const Spaces = screen(() => loadSpacesMod().then(m => m.Spaces));
-const Palette = screen(() => import("./Palette").then(m => m.Palette), null);
+// Coarse route-level bundles (4 total) so every route loads at most 2–3 JS files in 1 wave
+// while keeping the cold shell (<550 KB raw) lean and excluding yjs, agent prompts, and Issues.
+const loadIssues = () => import("./routes/IssuesBundle");
+const Home = screen(() => loadIssues().then(m => m.Home));
+const Issues = screen<{ scope?: string }>(() => loadIssues().then(m => m.Issues));
+const Ballots = screen(() => loadIssues().then(m => m.Ballots));
+const WorkInbox = screen<{ me: string }>(() => loadIssues().then(m => m.WorkInbox));
+const Reviews = screen(() => loadIssues().then(m => m.Reviews));
 
-const Home = screen(() => import("./Home").then(m => m.Home));
-const Issues = screen<{ scope?: string }>(() => import("./issues/Issues").then(m => m.default));
+const Meetings = screen(() => import("./routes/MeetingsBundle").then(m => m.Meetings));
 
-const Calendar = screen(() => import("./calendar/Calendar").then(m => m.default));
-const Meetings = screen(() => import("./meetings/Meetings").then(m => m.default));
-const Wiki = screen(() => import("./wiki/Wiki").then(m => m.default));
-const Forms = screen(() => import("./forms/Forms").then(m => m.default));
-const Ballots = screen(() => import("./process/Ballots").then(m => m.Ballots));
-const WorkInbox = screen(() => import("./WorkInbox").then(m => m.WorkInbox));
-const Reviews = screen(() => import("./process/Reviews").then(m => m.default));
-const Auxiliary = screen(() => import("./Auxiliary").then(m => m.Auxiliary));
-const IdentityAdmin = screen(() => import("./IdentityAdmin").then(m => m.default));
-const ContactAdmin = screen(() => import("./ContactAdmin").then(m => m.default));
-const SpaceAdmin = screen(() => import("./SpaceAdmin").then(m => m.default));
-const Directory = screen(() => import("./Directory").then(m => m.Directory));
-const Find = screen(() => import("./Find").then(m => m.Find));
+const loadWikiForms = () => import("./routes/WikiFormsBundle");
+const AreaMenu = screen<{ space: Space }>(() => loadWikiForms().then(m => m.AreaMenu), null);
+const SpaceNav = screen<{ space: Space }>(() => loadWikiForms().then(m => m.SpaceNav), null);
+const SpaceMenu = screen(() => loadWikiForms().then(m => m.SpaceMenu), null);
+const SpaceTree = screen<{ space: Space }>(() => loadWikiForms().then(m => m.SpaceTree), null);
+const SpaceLanding = screen<{ space: Space }>(() => loadWikiForms().then(m => m.SpaceLanding));
+const Spaces = screen(() => loadWikiForms().then(m => m.Spaces));
+const Wiki = screen(() => loadWikiForms().then(m => m.Wiki));
+const Forms = screen(() => loadWikiForms().then(m => m.Forms));
+const Auxiliary = screen(() => loadWikiForms().then(m => m.Auxiliary));
+const IdentityAdmin = screen(() => loadWikiForms().then(m => m.IdentityAdmin));
+const ContactAdmin = screen(() => loadWikiForms().then(m => m.ContactAdmin));
+const SpaceAdmin = screen(() => loadWikiForms().then(m => m.SpaceAdmin));
+
 const Analytics = screen(() => import("./Analytics").then(m => m.default));
-const Guide = screen(() => import("./Guide").then(m => m.Guide));
 
 const publicSimulation = location.hostname === simulationHost;
 
@@ -129,7 +133,32 @@ function App(){
   const hasRail=!narrow&&inSpace;
 
 
-  useEffect(()=>{if(useWorkspace.getState().loading)void useWorkspace.getState().reload()},[]);
+  const isGuide = path === "/guide" || path === "/guide/" || path === "/help" || path === "/help/";
+  const overlay = useChrome(s => s.layer);
+
+  useEffect(() => {
+    const st = useWorkspace.getState();
+    // Skip shell bootstrap on static /guide until the user navigates away or opens an overlay.
+    if (isGuide && !overlay) return;
+    if (st.loading || st.spaces.length === 0) void st.reload();
+  }, [isGuide, overlay]);
+
+  useEffect(() => {
+    const st = useWorkspace.getState();
+    const needsUsers =
+      path === "/community" || path === "/directory" || path === "/people" ||
+      /^\/(issues|t|browse|ballots|inbox|reviews|find|admin|person|pages)(\/|$)/.test(path) ||
+      /^\/s\/[^/]+\/issues\/?$/.test(path) ||
+      overlay === "account" || overlay === "create" || overlay === "profile";
+    const needsTrackers =
+      /^\/(issues|t|browse|ballots|reviews|find|admin\/spaces)(\/|$)/.test(path) ||
+      /^\/s\/[^/]+\/issues\/?$/.test(path) ||
+      /^\/forms\/(new|[^/]+\/edit)/.test(path) ||
+      /^\/pages\//.test(path) ||
+      overlay === "create";
+    if (needsUsers && !st.usersLoaded) void st.ensureUsers();
+    if (needsTrackers && !st.trackersLoaded) void st.ensureTrackers();
+  }, [path, overlay]);
   useEffect(()=>{
     const key=(e:KeyboardEvent)=>{
       if(e.defaultPrevented)return;
@@ -144,9 +173,9 @@ function App(){
     document.addEventListener("keydown",key);return ()=>document.removeEventListener("keydown",key);
   },[hasRail]);
   const ballots=useWorkspace(isBallotPage);
-  const content=failure?<div className="empty"><p>{failure}</p><button className="button" onClick={()=>useWorkspace.getState().reload()}>Try again</button></div>:loading?<PageLoading/>
+  const content=isGuide?<Guide/>:failure?<div className="empty"><p>{failure}</p><button className="button" onClick={()=>useWorkspace.getState().reload()}>Try again</button></div>:loading?<PageLoading/>
     :(path==="/community"||path==="/directory"||path==="/people")?<Directory/>:ballots?<Ballots key={me}/>: (path==="/calendar"||path==="/calendar/"||calendarSpace)?<Calendar key={me+":"+calendarSpace} space={calendarSpace}/>:/^\/meetings(\/|$)/.test(path)?<Meetings key={me}/>:(path==="/analytics"||path==="/analytics/definitions")?<Analytics/>:path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/admin/identity"?<IdentityAdmin key={me}/>:path==="/admin/work-contacts"?<ContactAdmin key={me}/>:path==="/admin/spaces"?<SpaceAdmin key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space&&path==="/s/"+space.key+"/issues"?<Issues key={me+":"+space.key} scope={space.key}/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
-    :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/inbox"?<WorkInbox key={me} me={me}/>:path==="/reviews"?<Reviews key={me}/>:(path==="/guide"||path==="/guide/"||path==="/help"||path==="/help/")?<Guide/>:<Auxiliary key={path+me}/>;
+    :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/inbox"?<WorkInbox key={me} me={me}/>:path==="/reviews"?<Reviews key={me}/>:<Auxiliary key={path+me}/>;
   return <>
     {publicSimulation?<PublicHeader compact={narrow&&inSpace}/>:<Masthead compact={narrow&&inSpace}/>}
     <div className="surface">
@@ -159,7 +188,7 @@ function App(){
       </aside>}
       <main>{content}</main>
     </div>
-    {!loading && <SiteFooter/>}
+    {(!loading || isGuide) && <SiteFooter/>}
   </>;
 }
 function Trail(){useTrail();return null}
