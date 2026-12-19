@@ -38,6 +38,7 @@ import { createOpsHandler } from "./src/server/ops";
 import { createPublicSsr, wrapSsrPage } from "./src/server/ssr";
 import { createShellService } from "./src/server/shell";
 import { createMeetingsIndexService } from "./src/server/meetingsIndex";
+import { createSpaceHomeService } from "./src/server/spaceHome";
 import { createGuideService } from "./src/guide";
 
 const PORT = Number(process.env.PORT ?? 8000);
@@ -132,11 +133,13 @@ let invalidateCommunity = () => {};
 let invalidateSsr = () => {};
 let invalidateShell = () => {};
 let invalidateMeetingsIndex = () => {};
+let invalidateSpaceHome = () => {};
 
 function updateViews(changes: CacheWrite[]) {
   invalidateSsr();
   invalidateShell();
   invalidateMeetingsIndex();
+  invalidateSpaceHome();
   const written: any[] = [];
   const deleted: string[] = [];
   let communityDirty = false;
@@ -301,10 +304,10 @@ liveRef = liveEvents({
 if (native) {
   await native.onRefresh((tag) => {
     handleRefreshNotification(tag, {
-      clearCache: () => { cache.clear(); invalidateSsr(); invalidateShell(); invalidateMeetingsIndex(); },
+      clearCache: () => { cache.clear(); invalidateSsr(); invalidateShell(); invalidateMeetingsIndex(); invalidateSpaceHome(); },
       invalidateDirectory: router.invalidateDirectory,
       invalidatePractitioner: () => auth.invalidatePractitioner(),
-      invalidateCommunity: () => { invalidateCommunity(); invalidateSsr(); invalidateShell(); invalidateMeetingsIndex(); },
+      invalidateCommunity: () => { invalidateCommunity(); invalidateSsr(); invalidateShell(); invalidateMeetingsIndex(); invalidateSpaceHome(); },
     });
   });
 }
@@ -481,7 +484,7 @@ const calendar = calendarService({
   principal: auth.principal,
   base: requestBase,
   provenance: (target, activity, p) => pipelineRef.provenance(target, activity, p as Principal),
-  wrote: (types) => { cache.wrote(types); invalidateSsr(); },
+  wrote: (types) => { cache.wrote(types); invalidateSsr(); invalidateSpaceHome(); },
 });
 
 const memberDirectory =
@@ -505,6 +508,12 @@ const meetingsIndex = createMeetingsIndexService({
 });
 invalidateMeetingsIndex = meetingsIndex.invalidate;
 
+const spaceHome = createSpaceHomeService({
+  publicOrigin: PUBLIC_URL,
+  fhirProxy: (req) => router.proxy(req),
+});
+invalidateSpaceHome = spaceHome.invalidate;
+
 const publicSsr = shell
   ? createPublicSsr({
       htmlFor: shell.htmlFor,
@@ -518,6 +527,7 @@ const publicSsr = shell
         return res.json().catch(() => undefined);
       },
       meetingsIndexData: () => meetingsIndex.getPublicData(),
+      spaceHomeData: (key) => spaceHome.getPublicData(key),
       calendarHandle: calendar.handle,
       communityReader: memberDirectory,
     })
@@ -581,6 +591,7 @@ const server = Bun.serve({
     "/auth/agent-tokens/*": requests.admit(adminRoutes.tokenRoute),
     "/api/shell": requests.admit((req: Request) => track("read", "GET /api/shell", async () => gzipped(req, await shellService.handle(req)))),
     "/api/meetings": requests.admit((req: Request) => track("read", "GET /api/meetings", async () => gzipped(req, await meetingsIndex.handle(req)))),
+    "/api/space/:key/home": requests.admit((req: Request) => track("read", "GET /api/space/:key/home", async () => gzipped(req, await spaceHome.handle(req)))),
     "/api/admin/spaces": requests.admit(adminRoutes.adminSpaces),
     "/api/calendar": requests.admit(async (req: Request) => gzipped(req, await calendar.handle(req))),
     "/api/calendar/*": requests.admit(async (req: Request) => gzipped(req, await calendar.handle(req))),

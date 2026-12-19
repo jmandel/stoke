@@ -6,6 +6,7 @@ import { onNotice, watchObject } from "../src/live/client";
 import { all, write } from "./api";
 import { identify, notify, useWorkspace } from "./workspace";
 import { Avatar } from "./Avatar";
+import { peekSpaceHomeAttachments } from "./spaceHome";
 
 interface FileRecord {
   id: string;
@@ -96,7 +97,13 @@ export function Attachments({ subject, insert, readOnly }: AttachmentProps) {
 function Files({ subject, insert, readOnly }: AttachmentProps) {
   const me = useWorkspace((s) => s.me);
   const chooser = useRef<HTMLInputElement>(null);
-  const [files, show] = useState<FileRecord[]>([]);
+  const [bootDocs] = useState(() => peekSpaceHomeAttachments(subject));
+  const [files, show] = useState<FileRecord[]>(() =>
+    bootDocs
+      ? bootDocs.flatMap((doc) => record(doc, subject)).sort((a, b) => (b.added || "").localeCompare(a.added || ""))
+      : [],
+  );
+  const bootSkipRef = useRef(Boolean(bootDocs));
   const [pending, uploading] = useState("");
   const [problem, fail] = useState("");
   const [revision, refresh] = useState(0);
@@ -116,6 +123,10 @@ function Files({ subject, insert, readOnly }: AttachmentProps) {
     };
   }, [subject,readOnly]);
   useEffect(() => {
+    if (bootSkipRef.current && revision === 0) {
+      bootSkipRef.current = false;
+      return;
+    }
     const ctrl = new AbortController();
     all("DocumentReference?related=" + encodeURIComponent(subject) + "&status=current&_count=100", ctrl.signal).then(
       (docs) => {

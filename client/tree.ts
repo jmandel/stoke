@@ -43,6 +43,13 @@ useWorkspace.subscribe((current, previous) => {
 export function currentOutline(id: string) {
   return fetched.get(id)?.revision === useWorkspace.getState().revision ? trees.getState()[id] : undefined;
 }
+export function seedTree(id: string, rows: Row[], rev?: number): Tree {
+  const revision = rev ?? useWorkspace.getState().revision;
+  const tree = buildTree(rows);
+  fetched.set(id, { at: Date.now(), revision });
+  trees.setState({ [id]: tree });
+  return tree;
+}
 export function loadTree(id: string, force = false) {
   const loaded = trees.getState()[id];
   const { revision, me } = useWorkspace.getState();
@@ -51,10 +58,15 @@ export function loadTree(id: string, force = false) {
   if (!force && underway?.revision === revision) return underway.promise;
   if (loaded && !force && cached?.revision === revision && Date.now() - cached.at < 15_000) return Promise.resolve(loaded);
   const ssr = !force && !me ? (globalThis as any).__stokeSsr : undefined;
-  if (ssr?.spaceOutline && ssr.spaceOutline.id === id && Array.isArray(ssr.spaceOutline.rows)) {
-    const rows = ssr.spaceOutline.rows as Row[];
+  const ssrOutline =
+    ssr?.spaceOutline?.id === id && Array.isArray(ssr.spaceOutline.rows)
+      ? (ssr.spaceOutline.rows as Row[])
+      : ssr?.spaceHome?.spaceId === id && Array.isArray(ssr.spaceHome.outline)
+        ? (ssr.spaceHome.outline as Row[])
+        : undefined;
+  if (ssrOutline) {
     delete ssr.spaceOutline;
-    const tree = buildTree(rows);
+    const tree = buildTree(ssrOutline);
     fetched.set(id, { at: Date.now(), revision });
     trees.setState({ [id]: tree });
     return Promise.resolve(tree);
@@ -80,9 +92,9 @@ export function loadTree(id: string, force = false) {
   loading.set(id, { revision, promise });
   return promise;
 }
-export function useTree(id?: string) {
+export function useTree(id?: string, autoFetch = true) {
   const revision = useWorkspace(s => s.revision);
   const tree = trees(s => s[id || ""]);
-  useEffect(() => { if (id) void loadTree(id).catch(() => {}); }, [revision,id]);
+  useEffect(() => { if (id && autoFetch) void loadTree(id).catch(() => {}); }, [revision, id, autoFetch]);
   return tree;
 }

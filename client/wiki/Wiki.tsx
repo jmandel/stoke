@@ -58,11 +58,16 @@ import { AgentButton } from "../Agent";
 import { Discussion, PageNotes } from "./Discussion";
 import { Document } from "./Document";
 import { NewPage } from "./NewPage";
+import { peekSpaceHomePage } from "../spaceHome";
 // An ordinary page can still manage a survey after its last embed was removed.
 function PageCollections({id, schedules}:{id:string; schedules:string[]}) {
-  const {data} = useData("page-collections:"+id, async signal =>
-    (await all("Basic?code=form-collection&collection-home=Composition/"+id+"&_elements=identifier&_count=100", signal))
-      .filter(record=>!isDocumentCollection(record)));
+  const {data} = useData("page-collections:"+id, async signal => {
+    const boot = peekSpaceHomePage(id);
+    const rows = boot && Array.isArray(boot.collections)
+      ? boot.collections
+      : await all("Basic?code=form-collection&collection-home=Composition/"+id+"&_elements=identifier&_count=100", signal);
+    return rows.filter(record=>!isDocumentCollection(record));
+  });
   const other = data?.filter(c => !schedules.includes(c.id));
   if(!other?.length) return null;
   return other.length===1
@@ -129,9 +134,15 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
   const current = useWorkspace((s) => s.me);
   const spaces = useWorkspace((s) => s.spaces);
   const revision = useWorkspace((s) => s.revision);
-  const [page, setPage] = useState<Page>();
-  const [draft, setDraft] = useState<Page>();
-  const [comments, setComments] = useState<Comment[]>([]);
+  const [boot] = useState(() => (!version ? peekSpaceHomePage(id) : undefined));
+  const [page, setPage] = useState<Page | undefined>(() =>
+    boot?.composition && isPageResource(boot.composition) ? compositionToPage(boot.composition) : undefined,
+  );
+  const [draft, setDraft] = useState<Page | undefined>(() =>
+    boot?.draft && isPageResource(boot.draft) ? compositionToPage(boot.draft) : undefined,
+  );
+  const [comments, setComments] = useState<Comment[]>(() => (boot?.comments ?? []).map(commToComment));
+  const bootConsumedRef = React.useRef(Boolean(boot?.composition && isPageResource(boot.composition)));
   const [error, fail] = useState("");
   const sheet=React.useRef<HTMLElement>(null);
   const initial=new URLSearchParams(location.search).get("comment") || location.hash.slice(1);
@@ -161,6 +172,17 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
     };
   }, [ref,readOnly]);
   useEffect(() => {
+    if (bootConsumedRef.current && !version && cycle === 0) {
+      bootConsumedRef.current = false;
+      if (
+        !new URLSearchParams(location.search).has("activity") &&
+        location.hash &&
+        comments.some((x) => x.id === location.hash.slice(1))
+      ) {
+        open("comments");
+      }
+      return;
+    }
     const c = new AbortController();
     const get = async () => {
       if (version && !/^[a-zA-Z0-9.-]+$/.test(version)) throw Error("Unknown page version.");

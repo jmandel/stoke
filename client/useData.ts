@@ -94,6 +94,18 @@ export function peekDataCache<T>(id: string, me?: string): T | undefined {
   return hit ? (hit.data as T) : undefined;
 }
 
+export function seedDataCache<T>(id: string, data: T, me?: string, rev?: number, refreshKey?: string) {
+  if (!id) return;
+  const state = useWorkspace.getState();
+  const viewer = me ?? state.me;
+  dataCache.set(JSON.stringify([id, viewer]), {
+    data,
+    fetchedAt: Date.now(),
+    rev: rev ?? state.revision,
+    refreshKey,
+  });
+}
+
 // A live detail may host unsent form inputs. Preserve the last successful
 // result for this exact identity and record on a failed background refresh.
 export function useLiveDetail<T>(id: string, fetch: (signal: AbortSignal) => Promise<T>) {

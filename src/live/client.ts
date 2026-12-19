@@ -118,7 +118,14 @@ function schedule() {
   if (!enabled || suspended) return;
   if (syncing) { syncing.dirty = true; return; }
   clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => { sync().catch(() => {}); }, 50);
+  // Defer anonymous read-only SSE subscription setup until after initial render so
+  // browsing public pages doesn't fire 3× POST /fhir/Subscription waterfalls at t=50ms.
+  // Signed-in users, active co-editing (docWatch), and already-connected streams sync immediately.
+  const delayMs =
+    typeof document !== "undefined" && !actingAs && !docWatch.size && !conn
+      ? 1200
+      : 50;
+  syncTimer = setTimeout(() => { sync().catch(() => {}); }, delayMs);
 }
 
 const TOPIC_OF: Record<SlotName, string> = { space: "space-activity", object: "object-activity", presence: "presence", doc: "doc-update", kind: "site-activity" };

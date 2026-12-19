@@ -24,6 +24,7 @@ import {
 } from "../meetings/model";
 import { pageRoute, pageUrl } from "../wiki/urls";
 import { formTitle } from "../forms/model";
+import type { SpaceHomePayload } from "./spaceHome";
 
 const brotli = promisify(brotliCompress);
 
@@ -100,6 +101,8 @@ export interface SsrDeps {
   publicFhirJson: (path: string) => Promise<any>;
   /** Optional pre-compacted public meetings directory + counts. */
   meetingsIndexData?: () => Promise<{ entries: Array<{ meeting: MeetingEvent; venue?: VenueLocation }>; counts: Record<string, { sessions: number; slides: number; videos: number }> } | undefined>;
+  /** Optional batched public space-home payload (outline + home Composition + comments + collections + attachments + assigned issues). */
+  spaceHomeData?: (spaceKey: string) => Promise<SpaceHomePayload | undefined>;
   calendarHandle: (req: Request) => Promise<Response>;
   communityReader: (req: Request) => Promise<Response>;
   publicOrigin: string;
@@ -326,46 +329,75 @@ export function createPublicSsr(deps: SsrDeps) {
   }
 
   async function renderSpace(spaceKey: string): Promise<SsrRenderResult | undefined> {
-    const idParam = encodeURIComponent(`${SYS_SPACE_KEY}|${spaceKey}`);
-    const bundle = await deps.publicFhirJson(`Group?identifier=${idParam}&_count=5`).catch(() => undefined);
-    const entry = (bundle?.entry ?? []).find((e: any) => e?.resource?.resourceType === "Group");
-    const group = entry?.resource;
-    if (!group) return undefined;
-    const space = groupToSpace(group);
-    const parsed = await deps.publicFhirJson(`Group/${encodeURIComponent(space.id)}/$outline`).catch(() => undefined);
-    let pages: { id: string; title: string }[] = [];
+    const batched = await deps.spaceHomeData?.(spaceKey).catch(() => undefined);
+    let spaceId: string;
+    let spaceKeyResolved: string;
+    let spaceName: string;
     let rawRows: any[] | undefined;
     let homeId: string | undefined;
-    if (parsed) {
-      const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.pages) ? parsed.pages : [];
-      if (Array.isArray(parsed)) rawRows = parsed;
-      homeId = rows.find((r: any) => r?.home && r?.id)?.id;
-      pages = rows
+    let pages: { id: string; title: string }[] = [];
+
+    if (batched) {
+      spaceId = batched.spaceId;
+      spaceKeyResolved = batched.spaceKey;
+      spaceName = batched.spaceName;
+      rawRows = batched.outline;
+      homeId = batched.homeId;
+      pages = batched.outline
         .filter((r: any) => r?.id && r?.title)
         .slice(0, 20)
         .map((r: any) => ({ id: String(r.id), title: String(r.title) }));
+    } else {
+      const idParam = encodeURIComponent(`${SYS_SPACE_KEY}|${spaceKey}`);
+      const bundle = await deps.publicFhirJson(`Group?identifier=${idParam}&_count=5`).catch(() => undefined);
+      const entry = (bundle?.entry ?? []).find((e: any) => e?.resource?.resourceType === "Group");
+      const group = entry?.resource;
+      if (!group) return undefined;
+      const space = groupToSpace(group);
+      spaceId = space.id;
+      spaceKeyResolved = space.key;
+      spaceName = space.name;
+      const parsed = await deps.publicFhirJson(`Group/${encodeURIComponent(space.id)}/$outline`).catch(() => undefined);
+      if (parsed) {
+        const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.pages) ? parsed.pages : [];
+        if (Array.isArray(parsed)) rawRows = parsed;
+        homeId = rows.find((r: any) => r?.home && r?.id)?.id;
+        pages = rows
+          .filter((r: any) => r?.id && r?.title)
+          .slice(0, 20)
+          .map((r: any) => ({ id: String(r.id), title: String(r.title) }));
+      }
     }
+
     const rowsHtml = pages
       .map(
         (p) =>
           `<li><div class="directory-row"><span></span><a href="/pages/${encodeURIComponent(p.id)}"><span>${esc(p.title)}</span></a></div></li>`,
       )
       .join("");
+    const bootData: Record<string, unknown> = {};
+    if (batched && !batched.restricted && batched.homeId) {
+      bootData.spaceHome = batched;
+    } else if (rawRows) {
+      bootData.spaceOutline = { id: spaceId, rows: rawRows };
+    }
     return {
       body: wrapPage(
         deps.logoPath,
         "",
         `<article class="space-hub page-index">` +
-          `<div class="flex"><a href="/spaces">Spaces</a><span>/</span><a href="/s/${encodeURIComponent(space.key)}">${esc(space.name)}</a></div>` +
-          `<div class="heading"><h1>Pages</h1></div>` +
+          `<div class="flex"><a href="/spaces">Spaces</a><span>/</span><a href="/s/${encodeURIComponent(spaceKeyResolved)}">${esc(spaceName)}</a></div>` +
+          `<div class="heading"><h1>${esc(batched?.composition?.title || "Pages")}</h1></div>` +
           `<nav aria-label="Page hierarchy" class="directory-tree"><ul>${rowsHtml}</ul></nav>` +
           `</article>`,
-        space.key,
+        spaceKeyResolved,
       ),
-      prefetchUrl: homeId
-        ? `/fhir/Composition/${encodeURIComponent(homeId)}`
-        : `/fhir/Group/${encodeURIComponent(space.id)}/$outline`,
-      bootData: rawRows ? { spaceOutline: { id: space.id, rows: rawRows } } : undefined,
+      prefetchUrl: batched?.composition
+        ? undefined
+        : homeId
+          ? `/fhir/Composition/${encodeURIComponent(homeId)}`
+          : `/fhir/Group/${encodeURIComponent(spaceId)}/$outline`,
+      bootData: Object.keys(bootData).length ? bootData : undefined,
     };
   }
 

@@ -14,6 +14,7 @@ import {ArrowUpRight,ClipboardList,CalendarDays,LockKeyhole,ChevronDown,ChevronR
 import {useWorkspace,Link,go,layer,pin} from "./workspace";
 import {isSafeShortcutUrl, type Space} from "../src/model";
 import {useTree,loadTree,type Tree,type Row} from "./tree";
+import {consumeSsrSpaceHome,loadSpaceHome} from "./spaceHome";
 import {SpaceMark} from "./SpaceMark";
 import {AgentButton} from "./Agent";
 import {useHere} from "../src/live/presenceClient";
@@ -286,29 +287,36 @@ export function SpaceTree({space}:{space:Space}){
 
 export function SpaceLanding({space}:{space:Space}){
  const path=useWorkspace(s=>s.path);
- const tree=useTree(space.id);
+ const root="/s/"+space.key;
+ const index=path===root+"/pages"||path===root+"/templates";
+ const isHomeRoute=path===root||path===root+"/";
+ // Synchronously hydrate anonymous SSR spaceHome (outline + home page + comments/collections/attachments/issues)
+ // before useTree triggers a redundant Group/$outline fetch.
+ if(isHomeRoute) consumeSsrSpaceHome(space.key);
+ const activeTree=useTree(space.id, !isHomeRoute);
  const [failed,fail]=useState(false);
  const [attempt,retry]=useState(0);
  useEffect(()=>{
-   if(tree)return;
+   if(activeTree)return;
    let disposed=false;
-   loadTree(space.id).catch(()=>{if(!disposed)fail(true)});
+   const loader = isHomeRoute
+     ? loadSpaceHome(space.key).then((t)=>t??loadTree(space.id))
+     : loadTree(space.id);
+   loader.catch(()=>{if(!disposed)fail(true)});
    return ()=>{disposed=true};
- },[tree,space.id,attempt]);
- const root="/s/"+space.key;
- const index=path===root+"/pages"||path===root+"/templates";
+ },[activeTree,space.id,space.key,isHomeRoute,attempt]);
  useEffect(()=>{
-   if(!tree||index)return;
-   if(path!==root&&path!==root+"/")return;
-   if(!tree.home){go(root+"/pages"+location.search+location.hash,true);return}
+   if(!activeTree||index)return;
+   if(!isHomeRoute)return;
+   if(!activeTree.home){go(root+"/pages"+location.search+location.hash,true);return}
    // Resolve the space alias without navigating away from its public URL.
-   const pagePath="/pages/"+tree.home.id;
+   const pagePath="/pages/"+activeTree.home.id;
    if(useWorkspace.getState().path===path)useWorkspace.setState({path:pagePath,href:pagePath+location.search});
- },[path,tree,index,root]);
- if(!tree&&failed)return <p className="empty" role="alert">Couldn’t load the pages in {space.key}. <button className="button" onClick={()=>{fail(false);retry(n=>n+1)}}>Retry</button></p>;
- if(!tree)return <PageLoading/>;
- if(!index)return path===root||path===root+"/"?<PageLoading/>:<p className="empty">Unknown space link. <Link to={root}>Open {space.key}</Link></p>;
- return <PageDirectory key={path} space={space} tree={tree} templates={path.endsWith("/templates")}/>;
+ },[path,activeTree,index,isHomeRoute,root]);
+ if(!activeTree&&failed)return <p className="empty" role="alert">Couldn’t load the pages in {space.key}. <button className="button" onClick={()=>{fail(false);retry(n=>n+1)}}>Retry</button></p>;
+ if(!activeTree)return <PageLoading/>;
+ if(!index)return isHomeRoute?<PageLoading/>:<p className="empty">Unknown space link. <Link to={root}>Open {space.key}</Link></p>;
+ return <PageDirectory key={path} space={space} tree={activeTree} templates={path.endsWith("/templates")}/>;
 }
 
 // Keep the large label selector, hierarchy and result list out of the input event.

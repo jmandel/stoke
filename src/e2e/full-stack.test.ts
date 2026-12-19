@@ -170,6 +170,14 @@ describe.skipIf(!dsn)("Stoke Full-Stack Integration Suite (PG16 + server.ts + 2-
       initialStructured.structured,
     );
 
+    const homePage = pageComposition({
+      id: "e2e-home",
+      title: "FHIRI Space Home",
+      space: "community",
+      author: "drew",
+      home: true,
+      sections: markdownToSections("Welcome to the FHIRI working group home page."),
+    });
     const freePage = pageComposition({
       id: "e2e-free",
       title: "E2E Free-Text Page",
@@ -260,6 +268,7 @@ describe.skipIf(!dsn)("Stoke Full-Stack Integration Suite (PG16 + server.ts + 2-
       // Wiki pages + structured questionnaire
       structuredQ,
       structuredPage,
+      homePage,
       freePage,
       parentPage,
       childPage,
@@ -1450,5 +1459,190 @@ describe.skipIf(!dsn)("Stoke Full-Stack Integration Suite (PG16 + server.ts + 2-
         await ghProc.exited;
       }
     }, 45_000);
+  });
+
+  // =========================================================================
+  // 9. FORMS, BALLOT DESKTOP, NATIVE GUIDE & BATCHED SPACE HOME (/s/:space)
+  // =========================================================================
+  describe("9. Forms, Ballot Desktop, Native Guide & Batched Space Home", () => {
+    test("Forms (/forms): $structured-pages, $form-collections, private answer-* RLS & browser render", async () => {
+      // 9a. $structured-pages returns seeded structured page + form metadata
+      const spRes = await api("/fhir/Composition/$structured-pages");
+      expect(spRes.status).toBe(200);
+      const spJson = await spRes.json();
+      expect(spJson.pages.some((p: any) => p.id === "e2e-structured")).toBe(true);
+      expect(spJson.forms.some((f: any) => f.id === "e2e-structured-q")).toBe(true);
+
+      // 9b. $form-collections enforces strict private answer-* RLS counts:
+      // - anonymous sees 0 private responses
+      // - sam sees only own response (count = 1)
+      // - drew (collection author) sees both sam's and carol's responses (count = 2)
+      const fcAnon = await (await api("/fhir/Basic/$form-collections?templates=all")).json();
+      const privAnon = fcAnon.collections.find((c: any) => c.id === "fc-priv-e2e");
+      expect(privAnon).toBeTruthy();
+      expect(privAnon.count).toBe(0);
+
+      const fcSam = await (await api("/fhir/Basic/$form-collections?templates=collections", { actor: "sam" })).json();
+      const privSam = fcSam.collections.find((c: any) => c.id === "fc-priv-e2e");
+      expect(privSam?.count).toBe(1);
+
+      const fcDrew = await (await api("/fhir/Basic/$form-collections?templates=collections", { actor: "drew" })).json();
+      const privDrew = fcDrew.collections.find((c: any) => c.id === "fc-priv-e2e");
+      expect(privDrew?.count).toBe(2);
+
+      // 9c. Playwright browser render of /forms (anonymous + zero console/HTTP errors)
+      const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, serviceWorkers: "block" });
+      const page = await ctx.newPage();
+      const consoleErrors: string[] = [];
+      const httpErrors: string[] = [];
+      page.on("console", (msg: any) => { if (msg.type() === "error") consoleErrors.push(msg.text()); });
+      page.on("pageerror", (err: Error) => consoleErrors.push(err.message));
+      page.on("response", (res: any) => { if (res.status() >= 400) httpErrors.push(`${res.status()} ${res.url()}`); });
+      try {
+        await page.goto(`${origin}/forms`, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page.waitForSelector("h1", { timeout: 15_000 });
+        await page.waitForFunction(() => document.body.textContent?.includes("Structured Brief"), { timeout: 15_000 });
+        expect(consoleErrors).toEqual([]);
+        expect(httpErrors).toEqual([]);
+      } finally {
+        await ctx.close();
+      }
+    }, 30_000);
+
+    test("Ballot Desktop (/ballots): renders cleanly with zero console or HTTP errors", async () => {
+      const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, serviceWorkers: "block" });
+      const page = await ctx.newPage();
+      const consoleErrors: string[] = [];
+      const httpErrors: string[] = [];
+      page.on("console", (msg: any) => { if (msg.type() === "error") consoleErrors.push(msg.text()); });
+      page.on("pageerror", (err: Error) => consoleErrors.push(err.message));
+      page.on("response", (res: any) => { if (res.status() >= 400) httpErrors.push(`${res.status()} ${res.url()}`); });
+      try {
+        await page.goto(`${origin}/ballots`, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page.waitForSelector("main h1", { timeout: 15_000 });
+        await page.waitForTimeout(300);
+        const heading = await page.locator("main h1").first().textContent();
+        expect(heading?.trim().length).toBeGreaterThan(0);
+        expect(consoleErrors).toEqual([]);
+        expect(httpErrors).toEqual([]);
+      } finally {
+        await ctx.close();
+      }
+    }, 25_000);
+
+    test("Native Guide (/guide & /help): 0 FHIR API calls, working /guide-shots/* images & path-traversal rejection", async () => {
+      // 9d. /help redirects to /guide
+      const helpRes = await fetch(`${origin}/help`, { redirect: "manual" });
+      expect([301, 302, 307, 308]).toContain(helpRes.status);
+      expect(helpRes.headers.get("location")).toContain("/guide");
+
+      // 9e. Path traversal rejected on /guide-shots/*
+      const trav1 = await fetch(`${origin}/guide-shots/..%2F..%2Fpackage.json`);
+      expect([400, 404]).toContain(trav1.status);
+      const trav2 = await fetch(`${origin}/guide-shots/%2e%2e%2fserver.ts`);
+      expect([400, 404]).toContain(trav2.status);
+
+      // 9f. Playwright render of /guide: 0 FHIR API calls, working screenshots, 0 errors
+      const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, serviceWorkers: "block" });
+      const page = await ctx.newPage();
+      const consoleErrors: string[] = [];
+      const httpErrors: string[] = [];
+      const fhirCalls: string[] = [];
+      page.on("console", (msg: any) => { if (msg.type() === "error") consoleErrors.push(msg.text()); });
+      page.on("pageerror", (err: Error) => consoleErrors.push(err.message));
+      page.on("request", (req: any) => {
+        if (req.url().includes("/fhir/")) fhirCalls.push(req.url());
+      });
+      page.on("response", (res: any) => { if (res.status() >= 400) httpErrors.push(`${res.status()} ${res.url()}`); });
+      try {
+        await page.goto(`${origin}/guide`, { waitUntil: "networkidle", timeout: 20_000 });
+        await page.waitForSelector(".ug-article, main h1", { timeout: 15_000 });
+        // Trigger lazy images by scrolling through the first few shots and verifying naturalWidth > 0
+        const imgStats = await page.evaluate(async () => {
+          const imgs = Array.from(document.querySelectorAll<HTMLImageElement>('img[src*="/guide-shots/"]'));
+          for (const img of imgs.slice(0, 6)) {
+            img.loading = "eager";
+            img.scrollIntoView();
+          }
+          await new Promise((r) => setTimeout(r, 400));
+          return imgs.slice(0, 6).map((img) => ({
+            src: img.getAttribute("src"),
+            complete: img.complete,
+            naturalWidth: img.naturalWidth,
+          }));
+        });
+        expect(imgStats.length).toBeGreaterThan(0);
+        for (const s of imgStats) {
+          expect(s.complete).toBe(true);
+          expect(s.naturalWidth).toBeGreaterThan(0);
+        }
+        expect(fhirCalls).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+        expect(httpErrors).toEqual([]);
+      } finally {
+        await ctx.close();
+      }
+    }, 30_000);
+
+    test("Space Home (/s/:space): batched /api/space/:key/home, SSR spaceHome boot, and restricted space RLS", async () => {
+      // Discover public space key for Group/community
+      const commGroup = await (await api("/fhir/Group/community")).json();
+      const pubKey = commGroup.identifier?.find((i: any) => i.value)?.value;
+      expect(pubKey).toBeTruthy();
+
+      // 9g. Anonymous GET /api/space/:key/home returns batched payload + public cache + Vary headers
+      const anonHome = await api(`/api/space/${encodeURIComponent(pubKey)}/home`);
+      expect(anonHome.status).toBe(200);
+      expect(anonHome.headers.get("cache-control")).toContain("public");
+      const vary = anonHome.headers.get("vary") ?? "";
+      expect(vary).toContain("Cookie");
+      expect(vary).toContain("Authorization");
+      expect(vary).toContain("X-Stoke-Acting-As");
+      expect(anonHome.headers.get("etag")).toBeTruthy();
+      const anonJson = await anonHome.json();
+      expect(anonJson.spaceKey).toBe(pubKey);
+      expect(Array.isArray(anonJson.outline)).toBe(true);
+
+      // 9h. Authenticated GET /api/space/:key/home returns private, no-store
+      const authHome = await api(`/api/space/${encodeURIComponent(pubKey)}/home`, { actor: "drew" });
+      expect(authHome.status).toBe(200);
+      expect(authHome.headers.get("cache-control")).toBe("private, no-store");
+
+      // 9i. Restricted space (PRIV / secret-wg) RLS isolation via /api/space/PRIV/home:
+      // - anonymous -> 404 (no existence leak)
+      // - non-member carol -> 404
+      // - member drew -> 200 with Cache-Control: private, no-store
+      const privAnon = await api("/api/space/PRIV/home");
+      expect(privAnon.status).toBe(404);
+      const privCarol = await api("/api/space/PRIV/home", { actor: "carol" });
+      expect(privCarol.status).toBe(404);
+      const privDrew = await api("/api/space/PRIV/home", { actor: "drew" });
+      expect(privDrew.status).toBe(200);
+      expect(privDrew.headers.get("cache-control")).toBe("private, no-store");
+      const privDrewJson = await privDrew.json();
+      expect(privDrewJson.spaceKey).toBe("PRIV");
+
+      // 9j. SSR HTML for /s/:pubKey embeds window.__stokeSsr with spaceHome & renders cleanly in Playwright
+      const ssrHtml = await (await fetch(`${origin}/s/${encodeURIComponent(pubKey)}`, { headers: { accept: "text/html" } })).text();
+      expect(ssrHtml).toContain("window.__stokeSsr=");
+      expect(ssrHtml).toContain('"spaceHome"');
+
+      const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, serviceWorkers: "block" });
+      const page = await ctx.newPage();
+      const consoleErrors: string[] = [];
+      const httpErrors: string[] = [];
+      page.on("console", (msg: any) => { if (msg.type() === "error") consoleErrors.push(msg.text()); });
+      page.on("pageerror", (err: Error) => consoleErrors.push(err.message));
+      page.on("response", (res: any) => { if (res.status() >= 400) httpErrors.push(`${res.status()} ${res.url()}`); });
+      try {
+        await page.goto(`${origin}/s/${encodeURIComponent(pubKey)}`, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page.waitForSelector("main h1", { timeout: 15_000 });
+        await page.waitForTimeout(300);
+        expect(consoleErrors).toEqual([]);
+        expect(httpErrors).toEqual([]);
+      } finally {
+        await ctx.close();
+      }
+    }, 30_000);
   });
 });
