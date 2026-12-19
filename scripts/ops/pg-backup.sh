@@ -1,0 +1,281 @@
+#!/usr/bin/env bash
+# Zero-external-dependency daily compressed PostgreSQL 16 backup + retention
+# rotation + optional Woodear / off-host pull-sync for Stoke (stoke.fhir.me).
+#
+# Runs pg_dump inside the existing `stoke-pg16` container (custom format, level 6),
+# verifies archive readability via `pg_restore --list`, records SHA-256 checksums,
+# and rotates old daily/weekly snapshots with a free-disk safety guard.
+#
+# Usage:
+#   scripts/ops/pg-backup.sh run [--dry-run] [--out-dir DIR] [--keep-daily 7] [--keep-weekly 4]
+#   scripts/ops/pg-backup.sh verify <dump-file>
+#   scripts/ops/pg-backup.sh install-timer [--dry-run] [--on-calendar "*-*-* 03:15:00 UTC"]
+#   scripts/ops/pg-backup.sh pull-sync <remote-host> <local-dest> [--include-objects] [--bwlimit 20000] [--dry-run]
+set -euo pipefail
+umask 077
+
+PG_CONTAINER="${STOKE_PG_CONTAINER:-stoke-pg16}"
+PG_USER="${STOKE_PG_USER:-postgres}"
+PG_DB="${STOKE_PG_DB:-stoke}"
+BACKUP_DIR="${STOKE_BACKUP_DIR:-/home/exedev/stoke/backups/pg}"
+OBJECTS_DIR="${STOKE_OBJECTS_DIR:-/home/exedev/stoke/objects}"
+KEEP_DAILY="${STOKE_KEEP_DAILY:-7}"
+KEEP_WEEKLY="${STOKE_KEEP_WEEKLY:-4}"
+MIN_FREE_MB="${STOKE_MIN_FREE_MB:-4096}"
+STOKE_USER="${STOKE_USER:-exedev}"
+
+die() { echo "error: $*" >&2; exit 1; }
+info() { echo "[pg-backup] $*"; }
+
+usage() {
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+run_root() {
+  if [[ "$(id -u)" -eq 0 ]]; then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
+
+check_free_space() {
+  local dir="$1"
+  local probe="$dir"
+  while [[ ! -d "$probe" && "$probe" != "/" ]]; do
+    probe="$(dirname "$probe")"
+  done
+  local avail_mb
+  avail_mb="$(df -Pm "$probe" | awk 'NR==2 {print $4}')"
+  if [[ -z "$avail_mb" || "$avail_mb" -lt "$MIN_FREE_MB" ]]; then
+    die "Insufficient disk space on ${probe}: ${avail_mb:-0} MB free < required ${MIN_FREE_MB} MB (override via STOKE_MIN_FREE_MB)"
+  fi
+  info "Disk space OK on ${probe}: ${avail_mb} MB free (threshold ${MIN_FREE_MB} MB)"
+}
+
+rotate_dir() {
+  local dir="$1"
+  local pattern="$2"
+  local keep="$3"
+  local dry_run="$4"
+  [[ -d "$dir" ]] || return 0
+  mapfile -t files < <(find "$dir" -maxdepth 1 -type f -name "$pattern" | sort -r)
+  local count="${#files[@]}"
+  if (( count <= keep )); then
+    return 0
+  fi
+  for (( i=keep; i<count; i++ )); do
+    local f="${files[$i]}"
+    if [[ "$dry_run" -eq 1 ]]; then
+      info "[dry-run] Would prune old backup: ${f}"
+    else
+      rm -f "$f" "${f}.sha256"
+      info "Pruned old backup: ${f}"
+    fi
+  done
+}
+
+cmd_verify() {
+  local dump_file="${1:-}"
+  [[ -f "$dump_file" ]] || die "Dump file not found: $dump_file"
+  if [[ -f "${dump_file}.sha256" ]]; then
+    (cd "$(dirname "$dump_file")" && sha256sum --check --quiet "$(basename "${dump_file}.sha256")")
+    info "SHA-256 verified: ${dump_file}"
+  fi
+  command -v docker >/dev/null 2>&1 || die "docker required to verify custom-format dump via ${PG_CONTAINER}"
+  local toc_lines
+  toc_lines="$(docker exec -i "$PG_CONTAINER" pg_restore --list < "$dump_file" | wc -l)"
+  [[ "$toc_lines" -gt 10 ]] || die "pg_restore --list returned unexpectedly few entries (${toc_lines})"
+  info "pg_restore --list verified (${toc_lines} TOC lines): ${dump_file}"
+}
+
+cmd_run() {
+  local dry_run=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run)     dry_run=1; shift ;;
+      --out-dir)     BACKUP_DIR="${2:-}"; shift 2 ;;
+      --keep-daily)  KEEP_DAILY="${2:-}"; shift 2 ;;
+      --keep-weekly) KEEP_WEEKLY="${2:-}"; shift 2 ;;
+      *)             die "Unknown run flag: $1" ;;
+    esac
+  done
+
+  [[ "$KEEP_DAILY" =~ ^[0-9]+$ && "$KEEP_DAILY" -ge 1 ]] || die "Invalid --keep-daily: $KEEP_DAILY"
+  [[ "$KEEP_WEEKLY" =~ ^[0-9]+$ ]] || die "Invalid --keep-weekly: $KEEP_WEEKLY"
+
+  local stamp dow daily_dir weekly_dir dump_file globals_file
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  dow="$(date -u +%u)" # 7 = Sunday
+  daily_dir="${BACKUP_DIR}/daily"
+  weekly_dir="${BACKUP_DIR}/weekly"
+  dump_file="${daily_dir}/${PG_DB}-${stamp}.dump"
+  globals_file="${daily_dir}/globals-${stamp}.sql.gz"
+
+  if [[ "$dry_run" -eq 1 ]]; then
+    info "[dry-run] Container=${PG_CONTAINER} DB=${PG_DB} User=${PG_USER}"
+    info "[dry-run] Would check >= ${MIN_FREE_MB} MB free in ${BACKUP_DIR}"
+    info "[dry-run] Would dump globals -> ${globals_file}"
+    info "[dry-run] Would run: docker exec ${PG_CONTAINER} pg_dump -U ${PG_USER} -d ${PG_DB} -Fc -Z 6 --no-owner > ${dump_file}.tmp"
+    info "[dry-run] Would verify via pg_restore --list + sha256sum"
+    [[ "$dow" == "7" && "$KEEP_WEEKLY" -gt 0 ]] && info "[dry-run] Sunday detected: would hard-link weekly copy into ${weekly_dir}"
+    info "[dry-run] Would retain ${KEEP_DAILY} daily + ${KEEP_WEEKLY} weekly backups"
+    return 0
+  fi
+
+  command -v docker >/dev/null 2>&1 || die "docker not found"
+  docker inspect -f '{{.State.Running}}' "$PG_CONTAINER" 2>/dev/null | grep -qx true \
+    || die "Container ${PG_CONTAINER} is not running"
+
+  mkdir -p "$daily_dir" "$weekly_dir"
+  check_free_space "$BACKUP_DIR"
+
+  local tmp_dump="${dump_file}.tmp.$$"
+  local tmp_globals="${globals_file}.tmp.$$"
+  trap 'rm -f "$tmp_dump" "$tmp_globals"' EXIT
+
+  info "Dumping cluster globals -> ${globals_file}..."
+  docker exec "$PG_CONTAINER" pg_dumpall -U "$PG_USER" --globals-only | gzip -6 > "$tmp_globals"
+  mv "$tmp_globals" "$globals_file"
+  (cd "$daily_dir" && sha256sum "$(basename "$globals_file")" > "$(basename "$globals_file").sha256")
+
+  info "Dumping database ${PG_DB} (custom format, compression=6) -> ${dump_file}..."
+  docker exec "$PG_CONTAINER" pg_dump -U "$PG_USER" -d "$PG_DB" --format=custom --compress=6 --no-owner > "$tmp_dump"
+
+  info "Verifying dump readability with pg_restore --list..."
+  local toc_lines
+  toc_lines="$(docker exec -i "$PG_CONTAINER" pg_restore --list < "$tmp_dump" | wc -l)"
+  [[ "$toc_lines" -gt 10 ]] || die "Dump verification failed (${toc_lines} TOC lines)"
+
+  mv "$tmp_dump" "$dump_file"
+  trap - EXIT
+  (cd "$daily_dir" && sha256sum "$(basename "$dump_file")" > "$(basename "$dump_file").sha256")
+
+  local dump_size
+  dump_size="$(du -h "$dump_file" | awk '{print $1}')"
+  info "Backup complete: ${dump_file} (${dump_size}, ${toc_lines} TOC lines)"
+
+  if [[ "$dow" == "7" && "$KEEP_WEEKLY" -gt 0 ]]; then
+    ln -f "$dump_file" "${weekly_dir}/$(basename "$dump_file")"
+    ln -f "${dump_file}.sha256" "${weekly_dir}/$(basename "$dump_file").sha256"
+    info "Linked weekly Sunday snapshot in ${weekly_dir}"
+  fi
+
+  rotate_dir "$daily_dir" "${PG_DB}-*.dump" "$KEEP_DAILY" 0
+  rotate_dir "$daily_dir" "globals-*.sql.gz" "$KEEP_DAILY" 0
+  if [[ "$KEEP_WEEKLY" -gt 0 ]]; then
+    rotate_dir "$weekly_dir" "${PG_DB}-*.dump" "$KEEP_WEEKLY" 0
+  fi
+}
+
+cmd_pull_sync() {
+  local remote_host="${1:-}"
+  local local_dest="${2:-}"
+  [[ -n "$remote_host" && -n "$local_dest" ]] || die "Usage: pg-backup.sh pull-sync <remote-host> <local-dest> [--include-objects] [--bwlimit 20000] [--dry-run]"
+  shift 2
+
+  local include_objects=0 bwlimit=20000 dry_run=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --include-objects) include_objects=1; shift ;;
+      --bwlimit)         bwlimit="${2:-}"; shift 2 ;;
+      --dry-run)         dry_run=1; shift ;;
+      *)                 die "Unknown pull-sync flag: $1" ;;
+    esac
+  done
+
+  command -v rsync >/dev/null 2>&1 || die "rsync is required for pull-sync"
+  local rsync_flags=(-aH --partial --delete-delay --bwlimit="$bwlimit")
+  [[ "$dry_run" -eq 1 ]] && rsync_flags+=(--dry-run --itemize-changes)
+
+  if [[ "$dry_run" -eq 1 ]]; then
+    info "[dry-run] Would sync ${remote_host}:${BACKUP_DIR}/ -> ${local_dest}/pg/"
+    [[ "$include_objects" -eq 1 ]] && info "[dry-run] Would sync ${remote_host}:${OBJECTS_DIR}/ -> ${local_dest}/objects/"
+    return 0
+  fi
+
+  mkdir -p "${local_dest}/pg"
+  info "Pulling PG backups from ${remote_host}:${BACKUP_DIR}/ -> ${local_dest}/pg/ (bwlimit=${bwlimit} KB/s)..."
+  rsync "${rsync_flags[@]}" "${remote_host}:${BACKUP_DIR}/" "${local_dest}/pg/"
+
+  if [[ "$include_objects" -eq 1 ]]; then
+    mkdir -p "${local_dest}/objects"
+    info "Pulling binary objects from ${remote_host}:${OBJECTS_DIR}/ -> ${local_dest}/objects/..."
+    rsync "${rsync_flags[@]}" "${remote_host}:${OBJECTS_DIR}/" "${local_dest}/objects/"
+  fi
+  info "Off-host pull-sync complete: ${local_dest}"
+}
+
+cmd_install_timer() {
+  local dry_run=0 on_calendar="*-*-* 03:15:00 UTC"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run)     dry_run=1; shift ;;
+      --on-calendar) on_calendar="${2:-}"; shift 2 ;;
+      *)             die "Unknown install-timer flag: $1" ;;
+    esac
+  done
+
+  local script_path
+  script_path="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+  local svc_path="/etc/systemd/system/stoke-pg-backup.service"
+  local tmr_path="/etc/systemd/system/stoke-pg-backup.timer"
+
+  local svc_content tmr_content
+  svc_content="[Unit]
+Description=Stoke PostgreSQL 16 daily compressed backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=${STOKE_USER}
+Group=${STOKE_USER}
+ExecStart=/usr/bin/env bash ${script_path} run
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+"
+  tmr_content="[Unit]
+Description=Daily timer for Stoke PostgreSQL 16 backup
+
+[Timer]
+OnCalendar=${on_calendar}
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"
+
+  if [[ "$dry_run" -eq 1 ]]; then
+    info "[dry-run] Would write ${svc_path}:"
+    printf '%s\n' "$svc_content"
+    info "[dry-run] Would write ${tmr_path}:"
+    printf '%s\n' "$tmr_content"
+    info "[dry-run] Would run: systemctl daemon-reload && systemctl enable --now stoke-pg-backup.timer"
+    return 0
+  fi
+
+  local tmp_svc tmp_tmr
+  tmp_svc="$(mktemp)"
+  tmp_tmr="$(mktemp)"
+  trap 'rm -f "$tmp_svc" "$tmp_tmr"' RETURN
+  printf '%s' "$svc_content" > "$tmp_svc"
+  printf '%s' "$tmr_content" > "$tmp_tmr"
+
+  run_root install -m 0644 "$tmp_svc" "$svc_path"
+  run_root install -m 0644 "$tmp_tmr" "$tmr_path"
+  run_root systemctl daemon-reload
+  run_root systemctl enable --now stoke-pg-backup.timer
+  info "Installed and enabled stoke-pg-backup.timer (${on_calendar})."
+}
+
+case "${1:-}" in
+  run)           shift; cmd_run "$@" ;;
+  verify)        shift; cmd_verify "$@" ;;
+  pull-sync)     shift; cmd_pull_sync "$@" ;;
+  install-timer) shift; cmd_install_timer "$@" ;;
+  -h|--help|"")  usage; exit 0 ;;
+  *)             die "Unknown command: $1 (expected run|verify|pull-sync|install-timer)" ;;
+esac
