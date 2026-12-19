@@ -1,0 +1,10 @@
+.iq-shared {
+  display: grid;
+  gap: 0.75rem;
+}
+.iq-shared > :is(h3, p) {
+  margin: 0;
+}
+.iq-batch .iq-line {
+  flex-wrap: wrap;
+}

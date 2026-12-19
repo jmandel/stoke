@@ -1,3 +1,4 @@
+import { activeFilterCount, initialQuery, navigatorLayout, trackerColumns } from "./trackerColumns";
 import { filingLink } from "./filing";
 import { isSearchMatch } from "../../src/scan";
 import { screen } from "../screen";
@@ -5,7 +6,7 @@ import { activeViews, filterSearch, namedPath, requireView, retireView, validVie
 import { useData } from "../useData";
 import { useShallow } from "zustand/react/shallow";
 import { useDirectory } from "./useDirectory";
-import { memo, useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -48,7 +49,7 @@ import { AgentButton } from "../Agent";
 import { go, Link, useWorkspace, notify, identify, pin } from "../workspace";
 import { ApiError, all, read, write, trackerCreateEnabled, taskFacets, boundedSearch, windowedSearch, nativeIssueFilter, scopedWorkspace } from "../api";
 import { statusCounts, statusOptions, type StatusRow } from "./statusCounts";
-import { inSpace, spaceFilter, compile, csv, revisionTable, defaultFields, field, join, names, noResponsibleGroup, openQuery, parts, requestPath, scoped, triagePath, triageQuery, viewPath } from "./query";
+import { inSpace, spaceFilter, compile, csv, revisionTable, field, join, names, noResponsibleGroup, openQuery, parts, requestPath, scoped, triagePath, triageQuery, viewPath } from "./query";
 import { listingPath } from "./listing";
 import { Columns, Filters, Sheet } from "./tools";
 import { WorkflowMap, Detail, CreateIssue, Bulk } from "./work";
@@ -61,7 +62,7 @@ function pageSize(params: URLSearchParams) {
   const requested = Number(params.get("rows") || localStorage.getItem(pageSizeKey));
   return pageSizes.includes(requested) ? requested : 50;
 }
-const pssColumns = ["key", "summary", "type", "status", "updated"];
+
 const dates = [
   new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }),
   new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" }),
@@ -314,7 +315,7 @@ export function Issues({scope}: {scope?:string} = {}) {
   if (path === "/issues/new") return <CreateIssue key={me + href} />;
   const tracker = path.startsWith("/t/") ? path.slice(3) : undefined;
   const space = view.data ? undefined : scope || params.get("space") || undefined;
-  let q = view.data?.q ?? params.get("q") ?? (scope ? "ORDER BY updated DESC" : openQuery);
+  let q = initialQuery(params, view.data?.q);
   try {
     q = group ? inSpace(q,spaceFilter(group)) : scoped(q, tracker, space);
   } catch {
@@ -333,6 +334,11 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
   const [panel, show] = useState(""),
     [narrow, collapse] = useState(false),
     [advanced, toggle] = useState(false);
+  const media = useMemo(() => matchMedia("(max-width: 640px)"), []);
+  const [mobile, setMobile] = useState(media.matches);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const layout = navigatorLayout(mobile, selecting);
   const [selected, select] = useState<Issue[]>([]),
     [anchor, setAnchor] = useState<number>();
   const [title, setTitle] = useState(""),
@@ -352,16 +358,6 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
     if (!busy && !error && data) stable.current = signature;
   }, [busy, error, data]);
   const table = useRef<HTMLDivElement>(null);
-  const labels = useMemo(
-    () => ({ ...names, ...Object.fromEntries([...queryFields(trackers)].map(([k, v]) => ["field:" + k, v.name])) }),
-    [trackers],
-  );
-  const rawColumns = currentView?.columns.join(",") ?? params.get("cols");
-  const defaults = tracker === "PSS" ? pssColumns : defaultFields;
-  const columns = useMemo(() => {
-    const chosen = [...new Set((rawColumns?.split(",") || []).map((k) => (labels[k] ? k : "field:" + k)).filter((k) => labels[k]))];
-    return chosen.length ? chosen : defaults;
-  }, [rawColumns, labels, defaults]);
   const rows = data?.rows || [];
   const total = data?.total || 0;
   const max = data?.approx && data.c.branches ? Math.min(1000, total) : total;
@@ -389,6 +385,17 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
   } catch {}
   const exact = (field: string) => clauses.terms.flatMap((n) => (n.kind === "clause" && n.field === field && n.op === "=" ? n.values : []))[0];
   const tr = trackers.find((t) => t.key === (tracker || exact("tracker"))?.toUpperCase());
+  const labels = useMemo(() => {
+    // Shared field keys can have different display names across trackers.
+    const fields = queryFields(tr ? [tr, ...trackers] : trackers);
+    return { ...names, ...Object.fromEntries([...fields].map(([key, field]) => ["field:" + key, field.name])) };
+  }, [trackers, tr]);
+  const rawColumns = currentView?.columns.join(",") ?? params.get("cols");
+  const defaults = useMemo(() => trackerColumns(tr), [tr]);
+  const columns = useMemo(() => {
+    const chosen = [...new Set((rawColumns?.split(",") || []).map((k) => (labels[k] ? k : "field:" + k)).filter((k) => labels[k]))];
+    return chosen.length ? chosen : defaults;
+  }, [rawColumns, labels, defaults]);
   const newIssue = trackerCreateEnabled() ? filingLink(trackers, tr?.key)
     : "/issues/new?" + new URLSearchParams({ tracker: tr?.key || "", space: scope || exact("space") || "" });
   const queues = nativeIssueFilter && !scope && !currentView && tr;
@@ -514,15 +521,29 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
     if (history.state?.issueList) history.back();
     else change({ selectedIssue: "" }, true);
   };
+  function exitSelection() {
+    setSelecting(false);
+    select([]);
+    setAnchor(undefined);
+  }
+  useEffect(() => {
+    function resize() {
+      setMobile(media.matches);
+      exitSelection();
+      show(current => current === "more" ? "" : current);
+    }
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, [media]);
   const mark = (i: Issue, n: number, range = false) => {
-    if (busy || error) return;
+    if (!layout.showCheckboxes || busy || error) return;
     const items = range && anchor != null ? rows.slice(Math.min(n, anchor), Math.max(n, anchor) + 1) : [i];
     select(selected.some((x) => x.id === i.id) ? selected.filter((x) => !items.includes(x)) : [...new Set([...selected, ...items])]);
     setAnchor(n);
   };
   useEffect(() => {
-    select([]);
-    setAnchor(undefined);
+    exitSelection();
+    setFiltersOpen(false);
     close();
     if (matchMedia("(max-width:980px)").matches) collapse(false);
     table.current?.scrollTo(0, 0);
@@ -632,15 +653,7 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
         .map((t) => (
           <Link key={t.id} to={"/t/" + t.key} aria-current={tr?.id === t.id ? "page" : undefined} title={t.name}>
             <b>{t.key}</b>
-            <span>
-              {{
-                FHIR: "Specification feedback",
-                HTA: "Terminology Authority",
-                SIA: "Imaging Access",
-                PSS: "Scope statements",
-                UP: "UTG proposals",
-              }[t.key] || t.name}
-            </span>
+            <span>{t.name}</span>
           </Link>
         ))}
       <p className="eyebrow">
@@ -658,8 +671,159 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
       {!saved.length && <small className="muted">Save your filters and columns for next time.</small>}
     </nav>
   );
+  const pageControl = (
+    <select aria-label="Issues per page" title="Issues per page" value={limit} disabled={busy || !!selected.length}
+      onChange={e => {
+        const size = Number(e.target.value);
+        localStorage.setItem(pageSizeKey, String(size));
+        const start = Math.floor(offset / size) * size;
+        close();
+        change({ rows: String(size), offset: start ? String(start) : "", selectedIssue: "" });
+      }}>
+      {pageSizes.map(size => <option key={size} value={size}>{size} rows</option>)}
+    </select>
+  );
+  const controls = {
+    navigation: (
+      <>
+        {(tracker === "BALLOT" || tracker === "BALDEF") && <Link className="iq-global" to="/ballots">Signup &amp; voting <ArrowUpRight/></Link>}
+        {scope && <Link className="iq-global" title="Open in Issues" to={viewPath(q, columns)}>Workbench <ArrowUpRight/></Link>}
+      </>
+    ),
+    workflow: (
+      tr && <button className="button quiet small" onClick={() => show("workflow")}>
+        <Workflow /> View workflow
+      </button>
+    ),
+    pin: (
+      tr && (
+        <button
+          className="icon-button"
+          aria-pressed={pins.includes("tracker:" + tr.key)}
+          title={pins.includes("tracker:" + tr.key) ? "Unpin tracker" : "Pin tracker"}
+          onClick={() => { close(); pin("tracker:" + tr.key); }}
+        >
+          <Pin />{mobile && (pins.includes("tracker:" + tr.key) ? "Unpin tracker" : "Pin tracker")}
+        </button>
+      )
+    ),
+    link: (
+      <button className="icon-button" title={currentView ? "Copy link to saved view" : "Copy search link"} onClick={() => {
+        close();
+        const path = currentView ? namedPath(currentView.id) : searchPath(editable);
+        copy(path + (accurate ? "&total=accurate" : ""));
+      }}>
+        <Link2 />{mobile && "Copy link"}
+      </button>
+    ),
+    save: (
+      <button
+        className="button quiet"
+        onClick={() => {
+          if (!me) {
+            close();
+            identify();
+            return;
+          }
+          editView(canUpdate ? source : undefined);
+          setTitle(source ? source.title + (canUpdate ? "" : " (copy)") : "");
+          show("save");
+        }}
+      >
+        <BookmarkPlus />
+        {canUpdate ? "Save changes" : source ? "Save a copy" : "Save view"}
+      </button>
+    ),
+    agent: (
+      data && <AgentButton disabled={busy || !!error} target={searchTarget({ query: q, compiled: data.c, total: data.approx ? undefined : total, community })} />
+    ),
+    status: (
+      <button className="button small quiet" disabled={busy || !!error} onClick={() => show("status")}>
+        <ChartNoAxesColumn />
+        By status
+      </button>
+    ),
+    refresh: (
+      <button className="icon-button" title="Refresh" disabled={busy || !!selected.length} onClick={() => { close(); d.refresh(); }}>
+        <RefreshCw />{mobile && "Refresh"}
+      </button>
+    ),
+    columns: (
+      <button className="button small quiet" onClick={() => show("columns")}>
+        <Columns3 />
+        Columns
+      </button>
+    ),
+    export: (
+      <button className="button small quiet" disabled={!rows.length || !!error} onClick={() => show("export")}>
+        <Download />
+        Export
+      </button>
+    ),
+    plan: (
+      <button className="icon-button" title="Inspect FHIR search" disabled={!data} onClick={() => show("plan")}>
+        <FileCode2 />{mobile && "Inspect FHIR search"}
+      </button>
+    ),
+    select: <button className="button" onClick={() => {
+      if (selecting) exitSelection();
+      else setSelecting(true);
+      close();
+    }}>{selecting ? "Exit Select mode" : "Select"}</button>,
+    pageSize: <label>Issues per page {pageControl}</label>,
+    count: (
+      capped && <div className="iq-line">
+        <small>Preview · up to 1,000 issues. Count all matches for complete paging and export.</small>
+        <button className="button small" disabled={busy||!!selected.length} onClick={() => { close(); change({total:"accurate",offset:""}); }}>
+          {busy&&accurate?"Counting matches…":"Count all matches"}
+        </button>
+      </div>
+    ),
+  };
+  const pagination = (
+    <div className="iq-tools">
+      <span role="status">
+        {retrying ? "Search busy. Retrying…" : data ? (
+          <>
+            <strong>
+              {data.approx ? "≥" : ""}
+              {total.toLocaleString()}
+            </strong>{" "}
+            {total === 1 ? "issue" : "issues"}
+          </>
+        ) : busy ? "Searching…" : null}
+      </span>
+      {!mobile && <>
+        {controls.status}{controls.refresh}
+        <span className="iq-spacer" />
+        {controls.columns}{controls.export}{controls.plan}
+      </>}
+      {(data || busy) && (
+        <div className="iq-page">
+          {!mobile && pageControl}
+          <span>{busy && !data ? "…" : rows.length ? (offset + 1)+"–"+(offset + rows.length) : "0"}</span>
+          <button
+            className="icon-button"
+            title="Previous page"
+            disabled={!offset || busy}
+            onClick={() => change({ offset: String(Math.max(0, offset - limit)), rows: String(limit), selectedIssue:"" })}
+          >
+            <ChevronLeft />
+          </button>
+          <button
+            className="icon-button"
+            title="Next page"
+            disabled={offset + rows.length >= max || busy}
+            onClick={() => change({ offset: String(offset + rows.length), rows: String(limit), selectedIssue:"" })}
+          >
+            <ChevronRight />
+          </button>
+        </div>
+      )}
+    </div>
+  );
   const list = (
-    <div className="iq-center">
+    <div className="iq-center" data-filters-open={filtersOpen} data-selection={layout.showCheckboxes}>
       {params.get("jiraSort") === "partial" && <small className="muted" style={{ padding: "8px var(--inset) 0" }}>
         This imported search keeps the Jira filters. Some Jira sort fields are unavailable, so the order may differ.
       </small>}
@@ -670,56 +834,36 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
         <div className="iq-heading">
           <h1>{header}</h1>
         </div>
-        {(tracker === "BALLOT" || tracker === "BALDEF") && <Link className="iq-global" to="/ballots">Signup &amp; voting <ArrowUpRight/></Link>}
-        {scope && <Link className="iq-global" title="Open in Issues" to={viewPath(q, columns)}>Workbench <ArrowUpRight/></Link>}
-        {tr && <button className="button quiet small" onClick={() => show("workflow")}>
-          <Workflow /> View workflow
-        </button>}
-        {tr && panel === "workflow" && <WorkflowMap key={tr.id} tracker={tr} close={() => show("")} />}
-        {tr && (
-          <button
-            className="icon-button"
-            aria-pressed={pins.includes("tracker:" + tr.key)}
-            title={pins.includes("tracker:" + tr.key) ? "Unpin tracker" : "Pin tracker"}
-            onClick={() => pin("tracker:" + tr.key)}
-          >
-            <Pin />
-          </button>
-        )}
-        <button className="icon-button" title={currentView ? "Copy link to saved view" : "Copy search link"} onClick={() => copy((currentView ? namedPath(currentView.id) : searchPath(editable)) + (accurate ? "&total=accurate" : ""))}>
-          <Link2 />
-        </button>
+        {!mobile && <>{controls.navigation}{controls.workflow}{controls.pin}{controls.link}</>}
         <div className="iq-head-actions">
-          <button
-            className="button quiet"
-            onClick={() => {
-              if (!me) {
-                identify();
-                return;
-              }
-              editView(canUpdate ? source : undefined);
-              setTitle(source ? source.title + (canUpdate ? "" : " (copy)") : "");
-              show("save");
-            }}
-          >
-            <BookmarkPlus />
-            {canUpdate ? "Save changes" : source ? "Save a copy" : "Save view"}
-          </button>
-          {data && <AgentButton disabled={busy || !!error} target={searchTarget({ query: q, compiled: data.c, total: data.approx ? undefined : total, community })} />}
+          {!mobile && <>{controls.save}{controls.agent}</>}
+          {mobile && <button className="button" aria-expanded={filtersOpen}
+            onClick={() => setFiltersOpen(v => !v)}>Filters ({activeFilterCount(clauses.terms, fixedField)})</button>}
           {newIssue && <Link className="button primary" to={newIssue}>
             <Plus />
             New issue
           </Link>}
+          {mobile && <button className="button" aria-haspopup="dialog" onClick={() => show("more")}>More</button>}
         </div>
       </header>
-
+      {tr && panel === "workflow" && <WorkflowMap key={tr.id} tracker={tr} close={() => show("")} />}
+      {mobile && panel === "more" && (
+        <Sheet title="More actions" className="iq-overflow" close={close}>
+          {layout.overflow.map(group => (
+            <div key={group[0]}>
+              {group.map(id => <Fragment key={id}>{controls[id]}</Fragment>)}
+            </div>
+          ))}
+        </Sheet>
+      )}
+      {mobile && selecting && <button className="button iq-exit" onClick={exitSelection}>Exit Select mode</button>}
       {queues && (
         <nav className="iq-queues" aria-label="Tracker queues">
           <Link to={"/t/" + tr.key} aria-current={q === scoped(openQuery, tr.key) ? "page" : undefined}>Open issues</Link>
           <Link to={triagePath(tr.key)} aria-current={withoutGroup ? "page" : undefined}>{noResponsibleGroup}</Link>
         </nav>
       )}
-      <Filters fixedField={fixedField} query={editable} key={q} rows={rows} run={run} advanced={advanced} toggle={switchMode} />
+      <Filters fixedField={fixedField} query={editable} key={q} rows={rows} run={run} advanced={advanced && (!mobile || filtersOpen)} toggle={switchMode} />
       {error && (
         <p role="alert">
           {error} {data ? "Showing your last successful search." : ""}{" "}
@@ -727,74 +871,8 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
         </p>
       )}
       {data?.warning && <p role="status">{data.warning}</p>}
-      <div className="iq-tools">
-        <span role="status">
-          {retrying ? "Search busy. Retrying…" : data ? (
-            <>
-              <strong>
-                {data.approx ? "≥" : ""}
-                {total.toLocaleString()}
-              </strong>{" "}
-              {total === 1 ? "issue" : "issues"}
-            </>
-          ) : busy ? "Searching…" : null}
-        </span>
-        <button className="button small quiet" disabled={busy || !!error} onClick={() => show("status")}>
-          <ChartNoAxesColumn />
-          By status
-        </button>
-        <button className="icon-button" title="Refresh" disabled={busy || !!selected.length} onClick={d.refresh}>
-          <RefreshCw />
-        </button>
-        <span className="iq-spacer" />
-        <button className="button small quiet" onClick={() => show("columns")}>
-          <Columns3 />
-          Columns
-        </button>
-        <button className="button small quiet" disabled={!rows.length || !!error} onClick={() => show("export")}>
-          <Download />
-          Export
-        </button>
-        <button className="icon-button" title="Inspect FHIR search" onClick={() => show("plan")}>
-          <FileCode2 />
-        </button>
-        {(data || busy) && (
-          <div className="iq-page">
-            <select aria-label="Issues per page" title="Issues per page" value={limit} disabled={busy || !!selected.length}
-              onChange={e=>{
-                const size=Number(e.target.value);
-                localStorage.setItem(pageSizeKey,String(size));
-                const start=Math.floor(offset/size)*size;
-                change({rows:String(size), offset:start?String(start):"", selectedIssue:""});
-              }}>
-              {pageSizes.map(size=><option key={size} value={size}>{size} rows</option>)}
-            </select>
-            <span>{busy && !data ? "…" : rows.length ? (offset + 1)+"–"+(offset + rows.length) : "0"}</span>
-            <button
-              className="icon-button"
-              title="Previous page"
-              disabled={!offset || busy}
-              onClick={() => change({ offset: String(Math.max(0, offset - limit)), rows: String(limit), selectedIssue:"" })}
-            >
-              <ChevronLeft />
-            </button>
-            <button
-              className="icon-button"
-              title="Next page"
-              disabled={offset + rows.length >= max || busy}
-              onClick={() => change({ offset: String(offset + rows.length), rows: String(limit), selectedIssue:"" })}
-            >
-              <ChevronRight />
-            </button>
-          </div>
-        )}
-      </div>
-      {capped && <div className="iq-line">
-        <small>Preview · up to 1,000 issues. Count all matches for complete paging and export.</small>
-        <button className="button small" disabled={busy||!!selected.length} onClick={()=>change({total:"accurate",offset:""})}>
-          {busy&&accurate?"Counting matches…":"Count all matches"}
-        </button>
-      </div>}
+      {!mobile && pagination}
+      {!mobile && controls.count}
       <div className="iq-scroll" ref={table} aria-busy={busy}>
         <table className="iq-table">
           <thead>
@@ -861,6 +939,7 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
           </div>
         )}
       </div>
+      {mobile && pagination}
       {selected.length ? (
         <div className="iq-picked">
           <b>{selected.length} selected</b>

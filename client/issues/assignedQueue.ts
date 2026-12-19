@@ -11,14 +11,17 @@ export function supportsAssignments(metadata: any): boolean {
   });
 }
 
-export function assignedPath(unit: string) {
+type AssignmentOptions = { includeClosed?: boolean };
+
+export function assignedPath(unit: string, { includeClosed = false }: AssignmentOptions = {}) {
   if (!/^[a-zA-Z0-9.-]{1,64}$/.test(unit)) throw Error("Invalid home unit");
-  return "Task?responsible-unit=Organization/" + unit + "&_sort=-modified&_count=5";
+  const status = includeClosed ? "" : "&status:not=completed,cancelled";
+  return "Task?responsible-unit=Organization/" + unit + status + "&_sort=-modified&_count=5";
 }
 
 // A server ignoring the new predicate must never populate the queue with
 // unrelated issues. Only full Tasks establish placement.
-export function assignedPage(bundle: any, unit: string) {
+export function assignedPage(bundle: any, unit: string, { includeClosed = false }: AssignmentOptions = {}) {
   if (bundle?.resourceType !== "Bundle" || bundle.type !== "searchset") throw Error("Expected issue search");
   const issues: Issue[] = [];
   for (const entry of bundle.entry ?? []) {
@@ -26,11 +29,21 @@ export function assignedPage(bundle: any, unit: string) {
     const issue = taskToIssue(entry.resource);
     if (entry.resource.resourceType !== "Task" || issue.placement?.responsibleUnit !== unit)
       throw Error("Unexpected issue assignment");
+    if (!includeClosed && (issue.done || !entry.resource.status))
+      throw Error("Expected an open issue");
     issues.push(issue);
   }
   const link = bundle.link?.find((l: any) => l.relation === "next");
   let next: string | undefined;
   if (link) {
+    // Space home can supply an all-status first page. Even if its rows happen
+    // to be open, its cursor would continue the wrong search.
+    const self = bundle.link.find((l: any) => l.relation === "self");
+    if (!includeClosed && self) {
+      const params = new URL(self.url, "https://workspace.invalid/fhir/").searchParams;
+      if (!params.has("_cursor") && params.get("status:not") !== "completed,cancelled")
+        throw Error("Expected an open issue search");
+    }
     // Replay the opaque cursor only against the workspace's own Task endpoint.
     const url = new URL(link.url, "https://workspace.invalid/fhir/");
     if (!issues.length || !url.pathname.endsWith("/Task") ||

@@ -622,17 +622,3 @@ export const issueSearchPath = (c: Compiled, offset = 0, count = 50, preview = f
   if (preview && !offset && count > 0) return path + "&_total=none&_maxresults=" + count;
   return path + "&_total=accurate" + (windowed && count > 0 ? "&_maxresults=" + count : "");
 };
-
-export const QUERY_EXAMPLES: { name: string; query: string }[] = [
-  { name: "My open issues", query: `assignee = currentUser() AND done = false ORDER BY priority` },
-  { name: "Open bugs, highest first", query: `type = Bug AND done = false ORDER BY priority, updated DESC` },
-  { name: "In flight", query: `status in ("In Progress", "In Review") ORDER BY updated DESC` },
-  { name: "Open and unassigned", query: `assignee is EMPTY AND done = false ORDER BY updated DESC` },
-  { name: "Open SMART Imaging decisions", query: `tracker = SIA AND type = Decision AND done = false ORDER BY key` },
-  { name: "SMART Imaging GitHub issues", query: `tracker = SIA AND labels = github` },
-  { name: "Proposals in review, or anything mentioning DICOMweb", query: `(tracker = SIA AND status = "In Review") OR text ~ "DICOMweb"` },
-  { name: "Mentions “accession”", query: `text ~ "accession" ORDER BY created DESC` },
-  { name: "Issues lloydbot commented on", query: `commenter = lloydbot ORDER BY updated DESC` },
-  { name: "Where I'm @-mentioned", query: `mentioned = currentUser() ORDER BY updated DESC` },
-  { name: "Created in the last 30 days", query: `created >= -30d ORDER BY created DESC` },
-];

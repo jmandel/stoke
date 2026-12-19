@@ -79,27 +79,36 @@ function Queue({ unit, homeKey }: { unit: string; homeKey: string }) {
     increment(x => x + 1);
   }
   const next = data?.next;
+  const counts = new Map<string, number>();
+  const rows = data?.issues.map(issue => {
+    const status = statusLabel(trackers.find(t => t.id === issue.tracker), issue)
+      || issue.raw?.businessStatus?.text || issue.raw?.status || "Open";
+    counts.set(status, (counts.get(status) ?? 0) + 1);
+    return { issue, status };
+  });
   return (
-    <section className="assigned-issues" aria-label="Assigned issues">
+    <section className="assigned-issues" aria-label="Open issues for this group">
       <div className="assigned-heading">
-        <h2><ListChecks aria-hidden size={17} /> Assigned issues</h2>
-        <Link to={"/s/" + encodeURIComponent(homeKey) + "/issues"}>View all assigned issues →</Link>
+        <h2><ListChecks aria-hidden size={17} /> Open issues for this group</h2>
+        <Link to={"/s/" + encodeURIComponent(homeKey) + "/issues"}>View all open issues →</Link>
       </div>
       {error ? (
         <p role="alert">Couldn’t load assigned issues. <button className="button small" onClick={restart}>Reload issues</button></p>
       ) : !data ? <p role="status">Loading assigned issues…</p> :
-        !data.issues.length ? <p role="status">No visible issues are assigned to this group.</p> :
-        <ul>{data.issues.map(issue => {
-          const status = statusLabel(trackers.find(t => t.id === issue.tracker), issue);
-          return <li key={issue.id}>
-            <Link to={"/browse/" + encodeURIComponent(issue.key)}
-              aria-label={[issue.key, issue.summary, status].join(", ")}>
-              <span className="mono">{issue.key}</span>
-              <span className="assigned-summary">{issue.summary}</span>
-              <span className="assigned-state">{status}</span>
-            </Link>
-          </li>;
-        })}</ul>}
+        !rows?.length ? <p role="status">No visible open issues are assigned to this group.</p> :
+        <>
+          <p className="muted">On this page · {[...counts].map(([status, count]) => status + " (" + count + ")").join(" · ")}</p>
+          <ul>{rows.map(({ issue, status }) => (
+            <li key={issue.id}>
+              <Link to={"/browse/" + encodeURIComponent(issue.key)}
+                aria-label={[issue.key, issue.summary, status].join(", ")}>
+                <span className="mono">{issue.key}</span>
+                <span className="assigned-summary">{issue.summary}</span>
+                <span className="assigned-state">{status}</span>
+              </Link>
+            </li>
+          ))}</ul>
+        </>}
       {(!first || next) && (
         <div className="assigned-pages">
           {changed && <button className="button small" onClick={restart}>Show latest</button>}
