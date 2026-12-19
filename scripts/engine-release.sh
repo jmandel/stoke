@@ -84,7 +84,8 @@ healthcheck() {
 }
 
 set_build_id() {
-  local file="$1" id="$2" tmp="${file}.tmp.$$"
+  local file="$1" id="$2"
+  local tmp="${file}.tmp.$$"
   { grep -v '^STOKE_BUILD_ID=' "$file" || true; printf 'STOKE_BUILD_ID=%s\n' "$id"; } > "$tmp"
   install -m 0600 "$tmp" "$file"
   rm -f "$tmp"
