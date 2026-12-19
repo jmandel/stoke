@@ -17,6 +17,8 @@ import {
   Clock3,
   Copy,
   Download,
+  FilePenLine,
+  FileText,
   Minus,
   Plus,
   Repeat2,
@@ -26,6 +28,12 @@ import {
   X,
 } from "lucide-react";
 import { go, identify, Link, notify, useWorkspace } from "../workspace";
+import { PageHeader } from "../ui/PageHeader";
+import { Tabs } from "../ui/Tabs";
+import { useTree } from "../tree";
+import { meetingsIn } from "../wiki/meetings";
+import { pageUrl } from "../../src/wiki/urls";
+import { seriesKey } from "../../src/wiki/minutes";
 import { request } from "../api";
 import type { Agenda, Call, Filter, Owner, Personal, Preference } from "../../src/calendar/types";
 import { matches } from "../../src/calendar/filter";
@@ -230,6 +238,57 @@ function Details({
   }
   const url = location.origin + link("/calendar", localDay(c), "agenda", {}, c.id);
   const editable = c.canManage && Date.parse(c.start) > Date.now();
+  const hostSpace = useWorkspace((s) => (c.space ? s.spaces.find((x) => x.key === c.space) : undefined));
+  const spaceTree = useTree(hostSpace?.id);
+  const callDay = localDay(c);
+  const eastDay = eastWall(new Date(c.start)).slice(0, 10);
+  const titleText = callTitle(c);
+  const { existingMinutes, startMinutesUrl } = useMemo(() => {
+    if (!hostSpace) return { existingMinutes: undefined, startMinutesUrl: undefined };
+    const idx = meetingsIn(spaceTree);
+    const wantedKey = seriesKey(titleText);
+    const sameDay: { id: string; title: string; series?: string; parent?: string; template?: string }[] = [];
+    if (idx) {
+      for (const entry of idx.byId.values()) {
+        if (entry.day === callDay || entry.day === eastDay) sameDay.push(entry);
+      }
+    }
+    if (!sameDay.length && spaceTree) {
+      const compactDay = callDay.replace(/-/g, "");
+      const compactEast = eastDay.replace(/-/g, "");
+      for (const row of spaceTree.latest) {
+        const isMin = row.meeting || row.labels?.includes("meeting-notes") || /\bminutes\b/i.test(row.title);
+        if (!isMin) continue;
+        if (
+          row.meeting?.day === callDay ||
+          row.meeting?.day === eastDay ||
+          row.title.includes(callDay) ||
+          row.title.includes(eastDay) ||
+          row.title.includes(compactDay) ||
+          row.title.includes(compactEast)
+        ) {
+          sameDay.push({ id: row.id, title: row.title, series: row.meeting?.series, parent: row.parent });
+        }
+      }
+    }
+    const existing =
+      sameDay.find((m) => m.series && seriesKey(m.series) === wantedKey) ||
+      sameDay.find((m) => m.title.toLowerCase().includes(titleText.toLowerCase())) ||
+      sameDay[0];
+    if (existing) return { existingMinutes: existing, startMinutesUrl: undefined };
+    if (hostSpace.restricted) return { existingMinutes: undefined, startMinutesUrl: undefined };
+    const priorSeries = idx?.bySeries.get(wantedKey)?.[0];
+    const qs = new URLSearchParams({
+      space: hostSpace.key,
+      minutes: "",
+      series: titleText,
+      day: callDay,
+      zone,
+      ...(priorSeries?.template ? { template: priorSeries.template } : {}),
+      ...(priorSeries?.parent ? { parent: priorSeries.parent } : {}),
+    });
+    return { existingMinutes: undefined, startMinutesUrl: "/pages/new?" + qs.toString() };
+  }, [hostSpace, spaceTree, callDay, eastDay, titleText]);
   return (
     <Panel
       title="Call details"
@@ -305,6 +364,17 @@ function Details({
             Join call <ArrowUpRight size={15} />
           </a>
         )}
+        {existingMinutes ? (
+          <Link className="button" to={pageUrl(existingMinutes)} onClick={close}>
+            <FileText size={15} />
+            Open minutes
+          </Link>
+        ) : startMinutesUrl ? (
+          <Link className="button" to={startMinutesUrl} onClick={close}>
+            <FilePenLine size={15} />
+            Start minutes
+          </Link>
+        ) : null}
         {c.source && (
           <a
             className="button"
@@ -702,29 +772,38 @@ export default function Calendar({ space }: { space?: string }) {
     space && !series.length && !query.series?.length && !query.ids?.length && !query.owners?.length;
   const knownScope = !space || !!hosts.length;
   const close = () => nav(date, view, query, "", true);
+  const spaceObj = space ? spaces.find((s) => s.key === space) : undefined;
   return (
-    <div className="cal-page">
-      {space && (
-        <div className="cal-context">
-          <Link to={"/s/" + space}>{spaces.find((s) => s.key === space)?.name || space}</Link>
-        </div>
-      )}
-      <header className="cal-top">
-        <h1>Calendar</h1>
-        <div className="cal-actions">
-          <button className="button quiet" onClick={openApps} disabled={loading || !knownScope}>
-            <Download size={15} />
-            Calendar apps
-          </button>
-          {canManage && (
-            <button className="button primary" onClick={schedule}>
-              <CalendarPlus size={16} />
-              Schedule call
+    <div className="cal-page page-frame">
+      <PageHeader
+        breadcrumb={
+          space ? (
+            <>
+              <Link to={"/s/" + space}>{spaceObj?.name || space}</Link>
+              <span>/</span>
+              <span>Calls</span>
+            </>
+          ) : undefined
+        }
+        title="Calls"
+        documentTitle={space ? `Calls · ${spaceObj?.name || space} · Stoke` : "Calls · Stoke"}
+        description="HL7 work group conference calls, agendas, and minutes."
+        actions={
+          <>
+            <button className="button quiet" onClick={openApps} disabled={loading || !knownScope}>
+              <Download size={15} />
+              Calendar apps
             </button>
-          )}
-        </div>
-      </header>
-      <nav className="cal-scope" aria-label="Calendar scope">
+            {canManage && (
+              <button className="button primary" onClick={schedule}>
+                <CalendarPlus size={16} />
+                Schedule call
+              </button>
+            )}
+          </>
+        }
+      />
+      <Tabs ariaLabel="Calls scope" className="cal-scope">
         {space && (
           <Link to={link(path, date, view, {})} aria-current="page">
             {space}
@@ -739,7 +818,7 @@ export default function Calendar({ space }: { space?: string }) {
         </button>
         {space && personal && knownScope && (
           <button
-            className="cal-space-action"
+            className="cal-space-action ui-tabs-tail"
             disabled={busy}
             onClick={async () => {
               if (!me) {
@@ -769,7 +848,7 @@ export default function Calendar({ space }: { space?: string }) {
               : "Add " + space + " calls to My calendar"}
           </button>
         )}
-      </nav>
+      </Tabs>
       <div className="cal-toolbar">
         <div className="cal-navigation">
           <button className="button" title="Today (T)" onClick={() => nav(today())}>

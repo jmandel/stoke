@@ -1,0 +1,172 @@
+/* Shared composable UI primitives: PageHeader, Tabs, SegmentedControl, and MoreMenu. */
+
+.ui-page-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 20px;
+}
+.ui-page-head.is-compact {
+  margin-bottom: 12px;
+}
+.ui-page-head-crumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.ui-page-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 18px;
+  flex-wrap: wrap;
+}
+.ui-page-head-titles {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+.ui-page-head-titles .eyebrow {
+  margin-bottom: 4px;
+}
+.ui-page-head-titles h1 {
+  margin: 0;
+  font-size: 28px;
+  line-height: 1.2;
+  letter-spacing: -0.04em;
+}
+.ui-page-head.is-compact .ui-page-head-titles h1 {
+  font-size: 24px;
+}
+.ui-page-head-desc {
+  margin: 6px 0 0;
+  color: var(--subtle);
+  font-size: 14px;
+  line-height: 1.45;
+  max-width: 68ch;
+}
+.ui-page-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+@media (max-width: 580px) {
+  .ui-page-head {
+    margin-bottom: 14px;
+  }
+  .ui-page-head-titles h1 {
+    font-size: 23px;
+  }
+  .ui-page-head-actions {
+    margin-left: 0;
+  }
+}
+
+/* Underline tabs for switching page content sections. */
+.ui-tabs {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 16px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ui-tabs::-webkit-scrollbar {
+  display: none;
+}
+.ui-tabs > a,
+.ui-tabs > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 0 10px;
+  margin-bottom: -1px;
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+  text-decoration: none;
+  flex: none;
+}
+.ui-tabs > a:hover,
+.ui-tabs > button:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+.ui-tabs > a[aria-current="page"],
+.ui-tabs > button[aria-current="page"],
+.ui-tabs > button[aria-pressed="true"] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 580;
+}
+.ui-tabs-tail {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 6px;
+  flex: none;
+}
+
+/* Segmented control for switching views or filters. */
+.ui-segments {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--wash);
+  gap: 2px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ui-segments::-webkit-scrollbar {
+  display: none;
+}
+.ui-segments > button,
+.ui-segments > a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--subtle);
+  white-space: nowrap;
+  text-decoration: none;
+  background: transparent;
+}
+.ui-segments > button:hover,
+.ui-segments > a:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+.ui-segments > button[aria-pressed="true"],
+.ui-segments > button[aria-current="page"],
+.ui-segments > a[aria-current="page"] {
+  background: var(--paper);
+  color: var(--accent);
+  font-weight: 580;
+  box-shadow: 0 1px 2px #0f172a12, 0 0 0 1px var(--line);
+}
+.ui-segments small {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.ui-segments > [aria-pressed="true"] small,
+.ui-segments > [aria-current="page"] small {
+  color: var(--accent);
+  opacity: 0.85;
+}

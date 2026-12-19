@@ -440,18 +440,29 @@ export function yearOfMeeting(m: MeetingEvent): string {
   return y && /^\d{4}$/.test(y) ? y : "Undated";
 }
 
+export function meetingKinds(m: MeetingEvent): MeetingKind[] {
+  const kinds: MeetingKind[] = [m.kind];
+  if (m.kind === "wgm" && /\bconnectathon\b/i.test(m.title)) {
+    kinds.push("connectathon");
+  } else if (m.kind === "connectathon" && /\bwgm\b|working group meeting/i.test(m.title)) {
+    kinds.push("wgm");
+  }
+  return kinds;
+}
+
 export function filterMeetings(
   entries: MeetingDirectoryEntry[],
   opts: { kind: MeetingKind | "all"; query: string },
 ): MeetingDirectoryEntry[] {
   const q = opts.query.trim().toLowerCase();
   return entries.filter(({ meeting, venue }) => {
-    if (opts.kind !== "all" && meeting.kind !== opts.kind) return false;
+    const kinds = meetingKinds(meeting);
+    if (opts.kind !== "all" && !kinds.includes(opts.kind)) return false;
     if (!q) return true;
     const haystack = [
       meeting.title,
       meeting.eventId,
-      meetingKindLabel(meeting.kind),
+      ...kinds.map(meetingKindLabel),
       meetingModeLabel(meeting.mode),
       venue?.name,
       venue?.city,
@@ -645,54 +656,6 @@ export function filterIndexedSessions(
     out.push(s);
   }
   return out;
-}
-
-export function filterSessions(
-  sessions: MeetingSession[],
-  opts: {
-    day?: string;
-    trackId?: string;
-    trackIds?: readonly string[];
-    hideLogistics?: boolean;
-    roomId?: string;
-    query?: string;
-    tz?: string;
-    roomsById?: Map<string, RoomLocation>;
-  },
-): MeetingSession[] {
-  const q = (opts.query ?? "").trim().toLowerCase();
-  const trackSet = opts.trackIds?.length ? new Set(opts.trackIds) : undefined;
-  return sessions.filter((s) => {
-    if (opts.day && opts.day !== "all") {
-      const d = dayKeyInZone(s.start, opts.tz) ?? "unscheduled";
-      if (d !== opts.day) return false;
-    }
-    if (opts.trackId && !s.tracks.some((t) => t.id === opts.trackId)) {
-      return false;
-    }
-    if (trackSet && !s.tracks.some((t) => trackSet.has(t.id))) {
-      return false;
-    }
-    if (opts.hideLogistics && isLogisticsSession(s)) {
-      return false;
-    }
-    if (opts.roomId && s.roomLocationId !== opts.roomId) {
-      return false;
-    }
-    if (!q) return true;
-    const roomName = s.roomLocationId ? opts.roomsById?.get(s.roomLocationId)?.name ?? s.roomDisplay : s.roomDisplay;
-    const haystack = [
-      s.title,
-      s.descriptionMarkdown,
-      roomName,
-      ...s.tracks.map((t) => t.name),
-      ...s.speakers.map((sp) => sp.name),
-    ]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase();
-    return haystack.includes(q);
-  });
 }
 
 // ---------- Threaded Communications ----------
@@ -1070,7 +1033,7 @@ export function nowAndNext(
   return { current: current.sort(compareSessions), next };
 }
 
-/** The most recent or upcoming entry for the directory's lead line. */
+/** The live or next upcoming entry for the directory's lead line (never duplicates a past row). */
 export function featuredMeeting(
   entries: MeetingDirectoryEntry[],
   now: Date = new Date(),
@@ -1082,8 +1045,7 @@ export function featuredMeeting(
     .filter((e) => meetingPhase(e.meeting, now) === "upcoming")
     .sort((a, b) => a.meeting.startDate!.localeCompare(b.meeting.startDate!));
   if (upcoming[0]) return { entry: upcoming[0], phase: "upcoming" };
-  const past = dated.sort((a, b) => b.meeting.startDate!.localeCompare(a.meeting.startDate!));
-  return past[0] ? { entry: past[0], phase: "past" } : undefined;
+  return undefined;
 }
 
 // ---------- iCalendar (.ics) ----------

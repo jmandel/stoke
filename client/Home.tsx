@@ -11,6 +11,8 @@ import {read,all,boundedSearch} from "./api";
 import {SpaceMark} from "./SpaceMark";
 import {IssueRows} from "./issues/Issues";
 import {AgentButton} from "./Agent";
+import {PageHeader} from "./ui/PageHeader";
+import {Tabs} from "./ui/Tabs";
 import { visits, recentPaths, useTrail, type TrailItem as Item } from "./trail";
 export { visits, recentPaths, useTrail };
 const day=(date?:string)=>date?new Date(date).toLocaleDateString("en",{month:"short",day:"numeric"}):"";
@@ -53,16 +55,19 @@ export function Home(){
     .filter(v=>v.owner===me||pins.includes("filter:"+v.id))
     .map(v=>({title:v.title,href:namedPath(v.id),detail:v.q}));
   return <article className="landing home">
-    <header className="heading"><div><div className="eyebrow">{Intl.DateTimeFormat("en-US",{weekday:"long",month:"long",day:"numeric"}).format(new Date())}</div>
-      <h1>{account?"My work":"HL7 workspace"}</h1></div>
-      <div className="push flex">{me&&<Link className="button small quiet" to="/inbox?view=mentions"><Inbox size={15}/> Mentions</Link>}<AgentButton target={() => import("../src/agent/targets").then((m) => m.aboutTarget())}/></div>
-    </header>
+    <PageHeader
+      eyebrow={Intl.DateTimeFormat("en-US",{weekday:"long",month:"long",day:"numeric"}).format(new Date())}
+      title={account?"My work":"HL7 workspace"}
+      documentTitle={account?"My work · Stoke":"Home · Stoke"}
+      description={!account?"Track HL7 specification issues, work group calls, events, ballots, and pages in one workspace.":undefined}
+      actions={<>{me&&<Link className="button small quiet" to="/inbox?view=mentions"><Inbox size={15}/> Mentions</Link>}<AgentButton target={() => import("../src/agent/targets").then((m) => m.aboutTarget())}/></>}
+    />
     <div className="home-grid">
       <div>
         {recent.length>0&&<Journal title="Pick up where you left off" items={recent.slice(0,4)} icon={<History size={16}/>}/>}
         <section className="pulse">
-          <div className="heading"><h2>Issues</h2><Link to="/issues" className="text-link">Open navigator <ArrowUpRight size={14}/></Link></div>
-          {me&&<div className="tabs">{Object.entries(views).map(([id,view])=><button key={id} onClick={()=>replaceFilters({issues:id})} aria-pressed={id===mode}>{view.label}</button>)}</div>}
+          <div className="heading"><h2>Issues</h2><Link to="/issues" className="text-link">Open issues <ArrowUpRight size={14}/></Link></div>
+          {me&&<Tabs ariaLabel="Issue activity">{Object.entries(views).map(([id,view])=><button key={id} onClick={()=>replaceFilters({issues:id})} aria-pressed={id===mode}>{view.label}</button>)}</Tabs>}
           <IssueRows query={views[mode].query} columns={["key","summary","status","updated"]} limit={8}/>
         </section>
         <Journal title="Recently published" read={pages} items={pages.data??[]} icon={<FileText size={16}/>}/>
@@ -75,7 +80,7 @@ export function Home(){
         </section>
         <Journal title="Saved searches" icon={<Bookmark size={15}/>} read={filters} items={saved}/>
         <section>
-          <div className="heading"><h2>{pinnedTrackers.length?"Pinned trackers":"Trackers"}</h2><Link className="text-link" to="/issues">All issues <ArrowUpRight size={14}/></Link></div>
+          <div className="heading"><h2>{pinnedTrackers.length?"Pinned trackers":"Trackers"}</h2></div>
           {(pinnedTrackers.length?pinnedTrackers:trackers).map(t=><Link className="home-tracker" to={"/t/"+t.key} key={t.id}><span className="mono">{t.key}</span><span>{t.name}</span></Link>)}
         </section>
       </aside>

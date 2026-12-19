@@ -5,6 +5,7 @@ import {dataOn} from "../../src/wiki/structured";
 import { replaceFilters } from "../useListFilters";
 import { readerKey } from "./readerFilters";
 import {PageLoading} from "../PageLoading";
+import { useDocumentTitle } from "../ui/PageHeader";
 import { FormHistory, formSave } from "./FormHistory";
 import { SourceHistory } from "./SourceHistory";
 import { sourcePageId } from "./history";
@@ -157,6 +158,7 @@ function ReadPage({ id, version, activity }: { id: string; version: string | nul
   const [copied, setCopied] = useState(false);
   const [cycle, setCycle] = useState(0);
   const space = spaces.find((s) => s.id === page?.space);
+  useDocumentTitle(page ? (space ? `${page.title} · ${space.name}` : page.title) : undefined);
   const readOnly = !space || !!space.restricted;
   const ref = "Composition/" + id;
   const url = page ? pageUrl(page) : "/pages/" + id;

@@ -78,7 +78,11 @@
 .community-filters select{width:auto;max-width:min(100%,235px);flex:1 1 174px;font-size:14px}
 .community-filters label{min-height:34px;cursor:pointer}
 .community-filters input{margin:0;accent-color:var(--accent);width:16px;height:16px}
-.community-access{background:var(--wash);padding:12px;margin-top:14px}
+.community-access{background:var(--wash);padding:12px;margin-top:14px;border-radius:8px}
+.community-gate{background:var(--wash);border:1px solid var(--line);border-radius:10px;padding:24px;max-width:600px;margin-top:8px}
+.community-gate h2{margin:0 0 8px;font-size:17px}
+.community-gate p{margin:0 0 18px;line-height:1.55}
+.community-gate-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .community-head,.community-person{
   display:grid;
   grid-template-columns:minmax(0,1.2fr) minmax(0,1.1fr) minmax(0,.88fr) minmax(0,1.65fr) 84px;

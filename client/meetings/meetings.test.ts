@@ -74,7 +74,6 @@ import {
   dayKeyInZone,
   filterMeetings,
   filterRoster,
-  filterSessions,
   formatBytes,
   formatDateRange,
   formatDayTab,
@@ -83,6 +82,7 @@ import {
   groupMaterials,
   groupMeetingsByYear,
   groupSessionsByDay,
+  meetingKinds,
   groupSessionsByTimeSlot,
   isLocalBinaryUrl,
   isSafeExternalUrl,
@@ -358,9 +358,10 @@ describe("agenda grouping, nesting, tracks & filtering", () => {
   });
 
   test("filters by track, room, and query", () => {
-    expect(filterSessions([s1, s2, s3], { trackId: "t2" }).map((s) => s.id)).toEqual([s3.id]);
-    expect(filterSessions([s1, s2, s3], { roomId: s1.roomLocationId }).map((s) => s.id)).toEqual([s1.id]);
-    expect(filterSessions([s1, s2, s3], { query: "mandel" }).map((s) => s.id)).toEqual([s3.id]);
+    const idx = buildSessionIndex([s1, s2, s3]);
+    expect(filterIndexedSessions(idx, { trackId: "t2" }).map((s) => s.id)).toEqual([s3.id]);
+    expect(filterIndexedSessions(idx, { roomId: s1.roomLocationId }).map((s) => s.id)).toEqual([s1.id]);
+    expect(filterIndexedSessions(idx, { query: "mandel" }).map((s) => s.id)).toEqual([s3.id]);
   });
 });
 
@@ -674,9 +675,10 @@ describe("logistics classification & track facets", () => {
     const a = wgmSession("1", "2026-09-21T13:00:00Z", "CDS");
     const b = wgmSession("2", "2026-09-21T13:00:00Z", "OO");
     const c = wgmSession("3", "2026-09-21T16:30:00Z", "Lunch");
-    expect(filterSessions([a, b, c], { trackIds: ["t-CDS", "t-OO"] }).map((s) => s.sessionId)).toEqual(["1", "2"]);
-    expect(filterSessions([a, b, c], { hideLogistics: true }).map((s) => s.sessionId)).toEqual(["1", "2"]);
-    expect(filterSessions([a, b, c], { trackIds: [] })).toHaveLength(3);
+    const idx = buildSessionIndex([a, b, c]);
+    expect(filterIndexedSessions(idx, { trackIds: ["t-CDS", "t-OO"] }).map((s) => s.sessionId)).toEqual(["1", "2"]);
+    expect(filterIndexedSessions(idx, { hideLogistics: true }).map((s) => s.sessionId)).toEqual(["1", "2"]);
+    expect(filterIndexedSessions(idx, { trackIds: [] })).toHaveLength(3);
   });
 });
 
@@ -734,14 +736,34 @@ describe("live phase and Now / Next", () => {
     expect(res.next.map((s) => s.sessionId).sort()).toEqual(["2", "3"]);
   });
 
-  test("features the live, else the next, else the latest meeting", () => {
+  test("features only live or upcoming meetings (no duplicate past row)", () => {
     const mk = (id: string, start: string, end: string): MeetingDirectoryEntry => ({
       meeting: { id, eventId: id, title: id, kind: "wgm", mode: "in-person", startDate: start, endDate: end, timezone: "UTC", tracks: [] },
     });
     const list = [mk("a", "2026-01-10", "2026-01-15"), mk("b", "2026-05-01", "2026-05-05"), mk("c", "2026-09-01", "2026-09-05")];
     expect(featuredMeeting(list, new Date("2026-05-03T12:00:00Z"))).toMatchObject({ phase: "live", entry: { meeting: { id: "b" } } });
     expect(featuredMeeting(list, new Date("2026-06-01T12:00:00Z"))).toMatchObject({ phase: "upcoming", entry: { meeting: { id: "c" } } });
-    expect(featuredMeeting(list, new Date("2026-12-17T12:00:00Z"))).toMatchObject({ phase: "past", entry: { meeting: { id: "c" } } });
+    expect(featuredMeeting(list, new Date("2026-12-17T12:00:00Z"))).toBeUndefined();
+  });
+
+  test("dual-kind WGM+Connectathon events match both filters", () => {
+    const entry: MeetingDirectoryEntry = {
+      meeting: {
+        id: "wgm-cat",
+        eventId: "wgm-cat",
+        title: "May 2026 HL7 WGM+ & FHIR Connectathon 42",
+        kind: "wgm",
+        mode: "in-person",
+        startDate: "2026-05-09",
+        endDate: "2026-05-15",
+        timezone: "UTC",
+        tracks: [],
+      },
+    };
+    expect(meetingKinds(entry.meeting)).toEqual(["wgm", "connectathon"]);
+    expect(filterMeetings([entry], { kind: "wgm", query: "" })).toHaveLength(1);
+    expect(filterMeetings([entry], { kind: "connectathon", query: "" })).toHaveLength(1);
+    expect(filterMeetings([entry], { kind: "devdays", query: "" })).toHaveLength(0);
   });
 });
 

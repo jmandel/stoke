@@ -10,11 +10,13 @@ import { loadStructuredPagesDirectory, templateFamilies } from "./pageDirectory"
 
 export function StructuredPages({
   initial,
+  spaceKey,
 }: {
   initial?: string;
+  spaceKey?: string;
 }) {
-  const { params, text, search } = useListFilters("structured-pages");
-  const key = params.get("space") || "",
+  const { params, text, search } = useListFilters(spaceKey ? `structured-pages:${spaceKey}` : "structured-pages");
+  const key = spaceKey || params.get("space") || "",
     requested = params.get("template") || initial || "",
     sort = params.get("sort") || "";
   const spaces = useWorkspace((s) => s.spaces);
@@ -76,6 +78,7 @@ export function StructuredPages({
               </option>
             ))}
         </select>
+        {!spaceKey && (
         <select
           className="input"
           aria-label="Space"
@@ -93,6 +96,7 @@ export function StructuredPages({
               </option>
             ))}
         </select>
+        )}
         <select
           className="input"
           aria-label="Sort by"

@@ -13,6 +13,8 @@ import type { BallotRole } from "../../src/ballot/authority";
 import { BallotDetail, ImportedFeedback, useRounds, type Round, type Row } from "./Ballots";
 import { OrganizationSeats } from "./OrganizationSeats";
 import { CycleEditor } from "./CyclesEditor";
+import { PageHeader } from "../ui/PageHeader";
+import { SegmentedControl } from "../ui/SegmentedControl";
 
 const base = "/ballots";
 const route = (cycle: string, round?: string) =>
@@ -240,18 +242,24 @@ export function Cycles() {
   const allSelected = eligible.every((r) => checked.includes(r.id));
   const demoVoter = useWorkspace((s) => s.demoPicker && s.users.get("sim-ballot-c"));
   const failed = error || list.error;
+  const showSelect = !selected && !!voters.length && eligible.length > 0;
   return (
-    <main className="pc-screen ballot-screen page-frame">
-      <div className="pc-top">
-        <h1>{selected?.title || "Ballots"}</h1>
-        <AgentButton target={communityTarget("ballots", {cycle: code, round: selected?.id})} />
-        {staff && (
-          <button className="button" onClick={() => edit("new")}>
-            Create cycle
-          </button>
-        )}
-      </div>
-      {!selected && <p className="muted">Sign up and vote here, or vote on individual issues during an open ballot.</p>}
+    <article className="pc-screen ballot-screen page-frame">
+      <PageHeader
+        title={selected?.title || "Ballots"}
+        documentTitle={selected ? `${selected.title} · Ballots · Stoke` : "Ballots · Stoke"}
+        description={!selected ? "Sign up and vote here, or vote on individual issues during an open ballot." : undefined}
+        actions={
+          <>
+            <AgentButton target={communityTarget("ballots", { cycle: code, round: selected?.id })} />
+            {staff && (
+              <button className="button" onClick={() => edit("new")}>
+                Create cycle
+              </button>
+            )}
+          </>
+        }
+      />
       {failed ? (
         <p role="alert">{failed}</p>
       ) : !data || !list.data ? (
@@ -296,14 +304,8 @@ export function Cycles() {
               </button>
             )}
           </div>
-          {cycle && !selected && (
-            <p>
-              {cycle.announcement}{" "}
-              <span className="muted">
-                {" "}
-                · {cycle.code} · {cycle.policy}
-              </span>
-            </p>
+          {cycle && !selected && cycle.announcement && (
+            <p className="muted">{cycle.announcement}</p>
           )}
           {!voters.length && demoVoter && (selected ? accepting(selected, now) : available.length > 0) && (
             <div className="cycle-demo">
@@ -316,18 +318,16 @@ export function Cycles() {
           {!selected && (
             <>
               <div className="pc-top">
-                <div className="pc-strip">
-                  {["All ballots", "My ballots", "Accepting signups"].map((f) => (
-                    <button
-                      key={f}
-                      className={"button small" + (filter === f ? " primary" : "")}
-                      aria-pressed={filter === f}
-                      onClick={() => go(cyclePath(undefined, f), true)}
-                    >
-                      {f}
-                    </button>
-                  ))}
-                </div>
+                <SegmentedControl
+                  ariaLabel="Filter ballots"
+                  value={filter}
+                  options={[
+                    { id: "All ballots", label: "All ballots" },
+                    { id: "My ballots", label: "My ballots" },
+                    { id: "Accepting signups", label: "Accepting signups" },
+                  ]}
+                  onChange={(f) => go(cyclePath(undefined, f), true)}
+                />
                 <input
                   type="search"
                   className="input"
@@ -392,9 +392,9 @@ export function Cycles() {
             return (
               <div key={r.id}>
                 {!selected && r === other[0] && <div className="cycle-other">Other ballots</div>}
-                <div className={selected ? "cycle-row cycle-detail" : "cycle-row"}>
-                  {!selected && <div>
-                    {!selected && canJoin && !m && !!voters.length && (
+                <div className={selected ? "cycle-row cycle-detail" : showSelect ? "cycle-row has-select" : "cycle-row"}>
+                  {showSelect && <div>
+                    {canJoin && !m && (
                       <input
                         aria-label={"Select " + r.title}
                         type="checkbox"
@@ -426,7 +426,6 @@ export function Cycles() {
                           ) : (
                             <span>Tracker</span>
                           )}
-                          {!selected && s.code}
                         </div>
                       </>
                     )}
@@ -511,6 +510,6 @@ export function Cycles() {
       )}
       <OrganizationSeats />
       <ImportedFeedback />
-    </main>
+    </article>
   );
 }
