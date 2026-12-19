@@ -48,6 +48,7 @@ function fixture(count: number, problem?: "truncate" | "wrong" | "no-count" | "s
     },
     readCached: async () => fs,
     practitionerName: async () => "Tester",
+    isAdmin: async (who) => who === "test",
     deny: (status, msg) => new Error(status + " " + msg),
     send: async (writes) => {
       transactions.push(writes);

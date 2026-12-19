@@ -445,9 +445,13 @@ describe("browser-tab Subscriptions are held in memory", () => {
     expect(store.size).toBe(before);
     expect(live.subs.get(made.id)?.memory).toBe(true);
     expect(made.meta.versionId).toBe("1");
-    // Read by id, and found by a search on status (merged with HAPI's answer).
-    expect((await (await route(live, "GET", `Subscription/${made.id}`, {}))!.json()).id).toBe(made.id);
-    const listed = await (await route(live, "GET", "Subscription?status=active&_elements=id", {}))!.json();
+    // SEC-5: Only the owner can read by id or list in search; unauthenticated and other principals are blocked/filtered.
+    expect((await route(live, "GET", `Subscription/${made.id}`, {}))!.status).toBe(403);
+    expect((await route(live, "GET", `Subscription/${made.id}`, other))!.status).toBe(403);
+    const anonListed = await (await route(live, "GET", "Subscription?status=active&_elements=id", {}))!.json();
+    expect(anonListed.total).toBe(0);
+    expect((await (await route(live, "GET", `Subscription/${made.id}`, you))!.json()).id).toBe(made.id);
+    const listed = await (await route(live, "GET", "Subscription?status=active&_elements=id", you))!.json();
     expect(listed.entry.some((e: any) => e.resource.id === made.id)).toBe(true);
     // Update (a new version, still in memory) under the same rules: only the owner.
     const u = await route(live, "PUT", `Subscription/${made.id}`, you, { ...sseSub("space=PCT"), id: made.id });
@@ -458,7 +462,7 @@ describe("browser-tab Subscriptions are held in memory", () => {
     expect((await route(live, "DELETE", `Subscription/${made.id}`, other))!.status).toBe(403);
     expect((await route(live, "DELETE", `Subscription/${made.id}`, you))!.status).toBe(200);
     expect(live.subs.get(made.id)).toBeUndefined();
-    expect((await route(live, "GET", `Subscription/${made.id}`, {})) ?? "to HAPI").toBe("to HAPI");
+    expect((await route(live, "GET", `Subscription/${made.id}`, you))!.status).toBe(404);
     expect(store.size).toBe(before);
   });
 

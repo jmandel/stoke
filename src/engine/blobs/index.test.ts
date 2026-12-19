@@ -268,7 +268,8 @@ describe("Immutable Binary files", () => {
       const previous = new Request(current.url + "/_history/1");
       const download = await engine.handle(previous, reader);
       expect(download.headers.get("content-disposition")).toBe("attachment");
-      expect(download.headers.get("cache-control")).toBe("private, max-age=86400");
+      expect(download.headers.get("cache-control")).toBe("private, no-store");
+      expect(download.headers.get("vary")).toBe("Accept, Cookie, Authorization");
       expect(await download.text()).toBe("old bytes");
       const request = new Request(current, {
         headers: { "if-none-match": 'W/"2"' },
@@ -484,7 +485,8 @@ describe("Immutable Binary files", () => {
     expect(ok.status).toBe(200);
     expect(ok.headers.get("content-type")).toBe("application/pdf");
     expect(ok.headers.get("content-disposition")).toBe("attachment");
-    expect(ok.headers.get("cache-control")).toBe("private, max-age=86400");
+    expect(ok.headers.get("cache-control")).toBe("private, no-store");
+    expect(ok.headers.get("vary")).toBe("Accept, Cookie, Authorization");
     expect(Buffer.from(await ok.arrayBuffer())).toEqual(pdfBytes);
     expect(openNativeCalls).toBe(1);
     expect(readBytesCalls).toBe(0);

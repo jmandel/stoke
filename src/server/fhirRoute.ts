@@ -121,12 +121,20 @@ export interface FhirRouteDeps {
   requests: ReturnType<typeof requestDrain>;
   serveIndex: (req: Request) => Response | Promise<Response>;
   searchRateLimiter?: { check: (ip: string | undefined, cost?: number) => RateLimitVerdict };
+  practitionerRateLimiter?: { check: (ip: string | undefined, cost?: number) => RateLimitVerdict };
 }
 
 export function createFhirRouter(d: FhirRouteDeps) {
-  const bodies = bodyBudget(Number(process.env.STOKE_BODY_BUDGET ?? 64_000_000));
+  const bodies = bodyBudget(Number(process.env.STOKE_BODY_BUDGET ?? 24_000_000));
   const runSearch = searchConcurrency();
   const searchRateLimit = d.searchRateLimiter ?? createSearchRateLimiter();
+  const practitionerRateLimit =
+    d.practitionerRateLimiter ??
+    createSearchRateLimiter({
+      ratePerSec: Number(process.env.STOKE_PRACTITIONER_RATE_PER_SEC ?? 0.2),
+      burst: Number(process.env.STOKE_PRACTITIONER_BURST ?? 10),
+      bypassLoopback: false,
+    });
   const searchStats = {
     unstored: 0,
     retried: 0,
@@ -315,7 +323,8 @@ export function createFhirRouter(d: FhirRouteDeps) {
       if (v !== null) headers.set(h, v);
     }
     const path = url.pathname.slice(0, -"/_search".length);
-    return proxyRequest(new Request(`${url.origin}${path}?${params}`, { method: "GET", headers, signal: req.signal }));
+    const originalIp = d.clientIp(req);
+    return proxyRequest(new Request(`${url.origin}${path}?${params}`, { method: "GET", headers, signal: req.signal }), undefined, originalIp);
   }
 
   async function proxy(req: Request): Promise<Response> {
@@ -332,7 +341,8 @@ export function createFhirRouter(d: FhirRouteDeps) {
     }
   }
 
-  async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> {
+  async function proxyRequest(req: Request, lease?: BodyLease, ipOverride?: string): Promise<Response> {
+    const reqIp = ipOverride ?? d.clientIp(req);
     if (req.method === "OPTIONS") {
       return new Response(null, {
         status: 204,
@@ -511,7 +521,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
           const isExpensiveSearch = Boolean(url.search) || /\/\$/.test(url.pathname);
           if (isExpensiveSearch) {
             const cost = /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
-            const verdict = searchRateLimit.check(d.clientIp(req), cost);
+            const verdict = searchRateLimit.check(reqIp, cost);
             if (!verdict.allowed) {
               const r = refuse(429, "throttled", "Too many search requests; please retry shortly.");
               r.headers.set("retry-after", String(verdict.retryAfterSec ?? 1));
@@ -729,7 +739,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
       }
     }
 
-    const liveResponse = await d.live.route(req, path, p, d.clientIp(req), lease);
+    const liveResponse = await d.live.route(req, path, p, reqIp, lease);
     if (liveResponse) return fhirResponse(await liveResponse.text(), liveResponse.status, liveResponse.headers);
 
     if (/\$binary-access/.test(path)) {
@@ -964,6 +974,15 @@ export function createFhirRouter(d: FhirRouteDeps) {
       if (req.method === "POST" && /^[A-Z][A-Za-z]+(\/[A-Za-z0-9.-]{1,64})?\/\$validate(\?|$)/.test(path)) {
         body = text;
       } else if (req.method === "POST" && path === "Practitioner") {
+        if (!d.auth.pickerAllowed) {
+          return refuse(403, "forbidden", "Account creation requires GitHub sign-in");
+        }
+        const verdict = practitionerRateLimit.check(reqIp, 1);
+        if (!verdict.allowed) {
+          const r = refuse(429, "throttled", "Too many account creation requests; please retry shortly.");
+          r.headers.set("retry-after", String(verdict.retryAfterSec ?? 1));
+          return r;
+        }
         const sanitized = sanitizePractitioner(json);
         if (!sanitized) return Response.json(outcome("invalid", "A new account needs a name"), { status: 400 });
         const r = await d.store.post("Practitioner", sanitized, headers);

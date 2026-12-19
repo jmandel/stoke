@@ -15,6 +15,7 @@ import { brotliCompress, constants } from "node:zlib";
 import { promisify } from "node:util";
 import { serveFile, type File } from "../appBundle";
 import { SYS_SPACE_KEY, groupToSpace } from "../model";
+import { restrictedResult } from "../spaceAdmin";
 import { draftIdOf } from "../wiki/model";
 
 const brotli = promisify(brotliCompress);
@@ -82,10 +83,12 @@ function bundleEntries(bundle: any): any[] {
 }
 
 export function createSpaceHomeService(deps: SpaceHomeDeps) {
+  let gen = 0;
   const anonCache = new Map<string, { file: File; payload: SpaceHomePayload }>();
   const anonInflight = new Map<string, Promise<{ file: File; payload: SpaceHomePayload } | undefined>>();
 
   const invalidate = () => {
+    gen += 1;
     anonCache.clear();
     anonInflight.clear();
   };
@@ -102,9 +105,15 @@ export function createSpaceHomeService(deps: SpaceHomeDeps) {
       headers,
       deps.fhirProxy,
     );
-    const group = bundleEntries(groupBundle).find((r) => r.resourceType === "Group");
+    const groupEntry = Array.isArray(groupBundle?.entry)
+      ? groupBundle.entry.find((e: any) => e?.resource?.resourceType === "Group" && e.search?.mode !== "outcome")
+      : undefined;
+    const group = groupEntry?.resource;
     if (!group) return undefined;
     const space = groupToSpace(group);
+    space.restricted = Boolean(
+      groupEntry.search?.extension?.some((e: any) => e.url === restrictedResult && e.valueBoolean === true),
+    );
 
     const parsedOutline = await fhirJson(
       `Group/${encodeURIComponent(space.id)}/$outline`,
@@ -217,9 +226,10 @@ export function createSpaceHomeService(deps: SpaceHomeDeps) {
     }
     let inflight = anonInflight.get(spaceKey);
     if (!inflight) {
+      const myGen = gen;
       inflight = buildAnon(spaceKey)
         .then((slot) => {
-          if (slot && !slot.payload.restricted) {
+          if (myGen === gen && slot && !slot.payload.restricted) {
             if (anonCache.size >= MAX_CACHE) {
               const oldest = anonCache.keys().next().value;
               if (oldest !== undefined) anonCache.delete(oldest);

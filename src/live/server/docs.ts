@@ -30,19 +30,22 @@ import type { factsBuilder } from "./facts";
 
 export const MAX_STATE = 2_000_000;
 export const MAX_DOCS = 300;
-export const MAX_TOTAL_STATE = 40_000_000;
+export const MAX_TOTAL_STATE = 12_000_000;
 export const MAX_BUCKETS = 10_000;
 export const MAX_CONTRIBUTOR_DOCS = 2_000;
 export const CONTRIBUTOR_TTL_MS = 24 * 60 * 60_000;
 export const EDITOR_TTL_MS = 45_000;
 export const SESSION_IDLE_MS = 90_000;
 export const DEFAULT_SAVE_IDLE_MS = 2_000;
-export const DEFAULT_SAVE_MAX_MS = 10_000;
+export const DEFAULT_SAVE_MAX_MS = 4_000;
 export const DEFAULT_RETRY_BASE_MS = 1_000;
 export const DEFAULT_RETRY_MAX_MS = 30_000;
+export const MAX_PERSIST_RETRIES = 3;
 export const MAX_WS_VIOLATIONS = 5;
 export const WS_MAX_PAYLOAD_BYTES = DOC_MAX_BYTES + 4096;
 const REPLAY_AWARENESS_MS = 12_000;
+const AUTH_REVERIFY_MS = 60_000;
+const NON_RETRYABLE_STATUSES = new Set([401, 403, 404, 422]);
 const MAX_AWARENESS = 4_000, MAX_SOURCE = 100, ALLOW_MS = 30_000;
 const textEncoder = new TextEncoder();
 
@@ -88,11 +91,14 @@ interface Session {
   hash?: string;
   editors: Map<string, Editor>;
   sockets: Set<ServerWebSocket<DocWsData>>;
+  knownSessions: Set<string>;
   active: number;
+  lastAuthCheck: number;
   dirty: boolean;
   dirtySince: number;
   dirtySeq: number;
   retryAttempts: number;
+  persistExhausted: boolean;
   lastActor?: DocPrincipal;
   saveTimer?: ReturnType<typeof setTimeout>;
   saving?: Promise<void>;
@@ -103,6 +109,8 @@ interface Deps {
   facts: ReturnType<typeof factsBuilder>;
   /** Why this principal may not write the doc's resource (undefined: it may). */
   mayWrite: (p: DocPrincipal, doc: string, structuredPages: boolean) => Promise<string | undefined>;
+  /** Optional check that a bearer/agent token is still active (not revoked/expired). */
+  tokenActive?: (tokenId: string) => Promise<boolean>;
   /** Optional server-side seeder for native WebSocket rooms. */
   seed?: DocSeed;
   /** Optional server-side debounced persistence for native WebSocket rooms. */
@@ -111,6 +119,7 @@ interface Deps {
   saveMaxMs?: number;
   retryBaseMs?: number;
   retryMaxMs?: number;
+  maxPersistRetries?: number;
   maxDocs?: number;
   maxWsViolations?: number;
   now?: () => number;
@@ -124,6 +133,7 @@ export function docService(d: Deps) {
   const saveMaxMs = d.saveMaxMs ?? DEFAULT_SAVE_MAX_MS;
   const retryBaseMs = d.retryBaseMs ?? DEFAULT_RETRY_BASE_MS;
   const retryMaxMs = d.retryMaxMs ?? DEFAULT_RETRY_MAX_MS;
+  const maxPersistRetries = d.maxPersistRetries ?? MAX_PERSIST_RETRIES;
   const maxDocs = d.maxDocs ?? MAX_DOCS;
   const maxWsViolations = d.maxWsViolations ?? MAX_WS_VIOLATIONS;
   const sessions = new Map<string, Session>();
@@ -184,14 +194,52 @@ export function docService(d: Deps) {
       if (evicted && s.sockets.size > 0) {
         broadcastWs(s, encodeWsMeta({ type: "editors", editors: uniqueEditors(s, t) }));
       }
-      // Never sweep a room that has unpersisted edits (s.dirty) or an in-flight save.
-      if (!s.editors.size && !s.sockets.size && !s.saving && !s.dirty && t - s.active >= SESSION_IDLE_MS) {
+      if (s.sockets.size > 0 && t - s.lastAuthCheck >= AUTH_REVERIFY_MS) {
+        s.lastAuthCheck = t;
+        void revalidateAuth(doc);
+      }
+      // Never sweep a room that has unpersisted edits (unless persist retries are exhausted) or an in-flight save.
+      if (!s.editors.size && !s.sockets.size && !s.saving && (!s.dirty || s.persistExhausted) && t - s.active >= SESSION_IDLE_MS) {
         destroySession(doc, s);
       }
     }
     for (const [k, until] of allowed) if (until <= t) allowed.delete(k);
     for (const [doc, rec] of contributors) {
       if (!sessions.has(doc) && t - rec.at >= CONTRIBUTOR_TTL_MS) contributors.delete(doc);
+    }
+  }
+
+  /** Re-verify write/token authorization for open WS connections (called on ACL/policy invalidation or periodic sweep). */
+  async function revalidateAuth(targetDoc?: string): Promise<void> {
+    if (!targetDoc) {
+      allowed.clear();
+    } else {
+      const needle = `|${targetDoc}|`;
+      for (const k of allowed.keys()) {
+        if (k.includes(needle)) allowed.delete(k);
+      }
+    }
+    const entries: [string, Session][] = targetDoc
+      ? (sessions.has(targetDoc) ? [[targetDoc, sessions.get(targetDoc)!]] : [])
+      : [...sessions.entries()];
+    const t = now();
+    for (const [doc, s] of entries) {
+      s.lastAuthCheck = t;
+      for (const ws of [...s.sockets]) {
+        const p = ws.data.principal;
+        let revoked = false;
+        if (p.tokenId && d.tokenActive) {
+          const active = await d.tokenActive(p.tokenId).catch(() => false);
+          if (!active) revoked = true;
+        }
+        if (!revoked) {
+          const why = await d.mayWrite(p, doc, true).catch(() => "Authorization check failed");
+          if (why) revoked = true;
+        }
+        if (revoked) {
+          try { ws.close(1008, "Authorization revoked"); } catch {}
+        }
+      }
     }
   }
 
@@ -202,7 +250,7 @@ export function docService(d: Deps) {
       let victimDoc: string | undefined;
       let victim: Session | undefined;
       for (const [doc, s] of sessions) {
-        if (s.sockets.size > 0 || s.editors.size > 0 || s.dirty || s.saving) continue;
+        if (s.sockets.size > 0 || s.editors.size > 0 || (s.dirty && !s.persistExhausted) || s.saving) continue;
         if (!victim || s.active < victim.active) {
           victimDoc = doc;
           victim = s;
@@ -402,6 +450,7 @@ export function docService(d: Deps) {
           actor,
         });
         s.retryAttempts = 0;
+        s.persistExhausted = false;
         if (res) {
           s.base = res.base;
           s.hash = res.hash || snapHash;
@@ -411,12 +460,38 @@ export function docService(d: Deps) {
         failed = true;
         s.dirty = true;
         s.dirtySince ||= now();
-        s.retryAttempts += 1;
+        const status = typeof e?.status === "number" ? e.status : undefined;
+        const nonRetryable = status !== undefined && NON_RETRYABLE_STATUSES.has(status);
+        if (nonRetryable) {
+          // If another connected socket has a different principal, fall back once before giving up.
+          let fallbackActor: DocPrincipal | undefined;
+          if (s.retryAttempts === 0) {
+            for (const ws of s.sockets) {
+              const p = ws.data.principal;
+              if (p.practitioner !== actor?.practitioner || p.tokenId !== actor?.tokenId) {
+                fallbackActor = p;
+                break;
+              }
+            }
+          }
+          if (fallbackActor) {
+            s.lastActor = fallbackActor;
+            s.retryAttempts += 1;
+          } else {
+            s.retryAttempts += 1;
+            s.persistExhausted = true;
+          }
+        } else {
+          s.retryAttempts += 1;
+          if (s.retryAttempts >= maxPersistRetries) {
+            s.persistExhausted = true;
+          }
+        }
         broadcastWs(s, encodeWsMeta({ type: "error", message: String(e?.message ?? "Save failed") }));
       } finally {
         s.saving = undefined;
         if (!stopping && sessions.get(s.doc) === s) {
-          if (failed) {
+          if (failed && !s.persistExhausted) {
             const backoff = Math.min(retryMaxMs, retryBaseMs * 2 ** (s.retryAttempts - 1));
             if (s.saveTimer) clearTimeout(s.saveTimer);
             s.saveTimer = setTimeout(() => {
@@ -424,7 +499,7 @@ export function docService(d: Deps) {
               if (sessions.get(s.doc) === s) void flushPersist(s);
             }, backoff);
             (s.saveTimer as any).unref?.();
-          } else if (s.dirty && !s.saveTimer && s.sockets.size === 0) {
+          } else if (!failed && s.dirty && !s.saveTimer && s.sockets.size === 0) {
             void flushPersist(s);
           }
         }
@@ -438,6 +513,8 @@ export function docService(d: Deps) {
     if (!d.persist) return;
     const t = now();
     s.dirty = true;
+    s.persistExhausted = false;
+    s.retryAttempts = 0;
     s.dirtySeq += 1;
     s.lastActor = actor;
     if (!s.dirtySince) s.dirtySince = t;
@@ -486,11 +563,14 @@ export function docService(d: Deps) {
         hash,
         editors: new Map(),
         sockets: new Set(),
+        knownSessions: new Set(),
         active: t,
+        lastAuthCheck: t,
         dirty: false,
         dirtySince: 0,
         dirtySeq: 0,
         retryAttempts: 0,
+        persistExhausted: false,
       };
       sessions.set(doc, s);
       return s;
@@ -570,10 +650,20 @@ export function docService(d: Deps) {
       s.sockets.add(ws);
       s.editors.set(session, { who: principal.practitioner!, expires: t + EDITOR_TTL_MS, seen: t, ws });
       s.active = t;
-      // Welcome metadata + full Yjs state + server state vector (so reconnecting peers push offline diffs) + active cursors.
+      // Welcome metadata + sync handshake + active cursors.
+      // Fresh sessions on this lineage receive initial state (WS_SYNC_STEP2) + server state vector;
+      // reconnecting sessions on the same lineage receive only WS_SYNC_STEP1 so they reply with
+      // their state vector and receive only the minimal diff (preventing full-state reconnect storms).
+      const reconnecting = s.knownSessions.has(session);
+      if (!reconnecting) {
+        if (s.knownSessions.size >= 5_000) s.knownSessions.clear();
+        s.knownSessions.add(session);
+      }
       const uniquePeople = uniqueEditors(s, t);
       ws.send(encodeWsMeta({ type: "welcome", lineage: s.lineage, base: s.base, hash: s.hash, editors: uniquePeople }));
-      ws.send(encodeWsSync(WS_SYNC_STEP2, Y.encodeStateAsUpdate(s.ydoc)));
+      if (!reconnecting) {
+        ws.send(encodeWsSync(WS_SYNC_STEP2, Y.encodeStateAsUpdate(s.ydoc)));
+      }
       ws.send(encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(s.ydoc)));
       for (const [k, e] of s.editors) {
         if (k !== session && e.awareness && t - e.seen < REPLAY_AWARENESS_MS) {
@@ -789,7 +879,7 @@ export function docService(d: Deps) {
     if (m.code === "join") {
       if (!s) {
         ensureSessionCapacity();
-        s = { doc: m.doc, lineage: m.lineage, ydoc: new Y.Doc(), approx: 0, base: m.base, editors: new Map(), sockets: new Set(), active: t, dirty: false, dirtySince: 0, dirtySeq: 0, retryAttempts: 0 };
+        s = { doc: m.doc, lineage: m.lineage, ydoc: new Y.Doc(), approx: 0, base: m.base, editors: new Map(), sockets: new Set(), knownSessions: new Set(), active: t, lastAuthCheck: t, dirty: false, dirtySince: 0, dirtySeq: 0, retryAttempts: 0, persistExhausted: false };
         apply(s, m.update!);
         sessions.set(m.doc, s);
         editor();
@@ -908,11 +998,11 @@ export function docService(d: Deps) {
   const timer = setInterval(sweep, 5_000);
   (timer as any).unref?.();
   return {
-    process, liveDraft, transformLiveMarkdown, contributorsOf, forget, sweep,
+    process, liveDraft, transformLiveMarkdown, contributorsOf, forget, sweep, revalidateAuth,
     ws: { upgrade: wsUpgrade, handlers: wsHandlers },
     /** The page was published from the doc: contributors count again from here. */
     published: (doc: string) => { contributors.delete(doc); },
-    session: (doc: string) => { const s = sessions.get(doc); return s && { lineage: s.lineage, base: s.base, editors: s.editors.size, dirty: s.dirty, retryAttempts: s.retryAttempts, text: s.ydoc.getText("markdown").toString() }; },
+    session: (doc: string) => { const s = sessions.get(doc); return s && { lineage: s.lineage, base: s.base, editors: s.editors.size, dirty: s.dirty, retryAttempts: s.retryAttempts, persistExhausted: s.persistExhausted, text: s.ydoc.getText("markdown").toString() }; },
     count: () => sessions.size,
     bucketCount: () => buckets.size,
     contributorDocCount: () => contributors.size,

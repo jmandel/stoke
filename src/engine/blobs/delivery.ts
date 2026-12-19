@@ -14,7 +14,11 @@ function isStream(value: unknown): value is NativeBinaryStream {
 function cacheControlFor(scope?: string) {
   return scope === "public"
     ? "public, max-age=31536000, immutable"
-    : "private, max-age=86400";
+    : "private, no-store";
+}
+
+function varyFor(scope?: string) {
+  return scope === "public" ? "Accept" : "Accept, Cookie, Authorization";
 }
 
 // RFC 9110 §14.1.2 single byte-range parser ("bytes=start-end", "bytes=start-", "bytes=-suffix").
@@ -71,7 +75,7 @@ export function nativeNotModified(
       "accept-ranges": "bytes",
       "x-content-type-options": "nosniff",
       "cache-control": cacheControlFor(options?.scope),
-      vary: "Accept",
+      vary: varyFor(options?.scope),
       etag,
     },
   });
@@ -122,7 +126,7 @@ export function nativeResponse(
     "content-security-policy":
       "default-src 'none'; img-src 'self' data:; sandbox",
     "cache-control": cacheControlFor(options?.scope),
-    vary: "Accept",
+    vary: varyFor(options?.scope),
     etag,
   };
   if (request.headers.get("if-none-match") === etag) {

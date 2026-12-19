@@ -24,8 +24,8 @@ export const MAX_PER_STREAM = 5;
  * MAX_QUEUED_ALL. Past either, the most-backlogged stream is closed instead of the server
  * holding its frames.
  */
-export const MAX_QUEUED = 2_000_000;
-export const MAX_QUEUED_ALL = 32_000_000;
+export const MAX_QUEUED = 512_000;
+export const MAX_QUEUED_ALL = 16_000_000;
 const KEEPALIVE_MS = 15_000;
 const TICKER_MS = 1_000;
 const enc = new TextEncoder();

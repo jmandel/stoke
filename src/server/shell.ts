@@ -125,10 +125,12 @@ function compactSpace(space: Space): Space {
 }
 
 export function createShellService(deps: ShellServiceDeps) {
+  let gen = 0;
   let anonCache: { file: File; payload: ShellBootstrap } | undefined;
   let anonInflight: Promise<{ file: File; payload: ShellBootstrap }> | undefined;
 
   const invalidate = () => {
+    gen += 1;
     anonCache = undefined;
     anonInflight = undefined;
   };
@@ -197,12 +199,17 @@ export function createShellService(deps: ShellServiceDeps) {
 
   async function ensureAnonCache(): Promise<{ file: File; payload: ShellBootstrap }> {
     if (anonCache) return anonCache;
-    anonInflight ??= buildAnonFile().finally(() => {
-      anonInflight = undefined;
-    });
-    const built = await anonInflight;
-    anonCache = built;
-    return built;
+    if (!anonInflight) {
+      const myGen = gen;
+      const inflight = buildAnonFile().finally(() => {
+        if (anonInflight === inflight) anonInflight = undefined;
+      });
+      anonInflight = inflight;
+      const built = await inflight;
+      if (myGen === gen) anonCache = built;
+      return built;
+    }
+    return anonInflight;
   }
 
   async function getPublicData(): Promise<{ spaces: Space[]; trackers: Tracker[]; features: Record<string, string> } | undefined> {

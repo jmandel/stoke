@@ -75,6 +75,7 @@ export function liveEvents(d: LiveDeps) {
     publish: (m) => bus.publish<MessageEvent>({ kind: "message", ...m }),
     facts,
     mayWrite: d.mayWriteDoc,
+    tokenActive: d.tokenActive,
     ...(d.docSeed ? { seed: d.docSeed } : {}),
     ...(d.docPersist ? { persist: d.docPersist } : {}),
   });
@@ -198,7 +199,7 @@ export function liveEvents(d: LiveDeps) {
         const mine = subs.all().filter((s) => subs.owns(s, who) && (!ids.length || ids.includes(s.id)) && (!statuses.length || statuses.includes(s.status)));
         return json({ resourceType: "Bundle", type: "searchset", total: mine.length, entry: mine.map((s) => ({ resource: subs.statusOf(s), search: { mode: "match" } })) });
       }
-      if (req.method === "GET" || req.method === "HEAD") return read(pathname, q);
+      if (req.method === "GET" || req.method === "HEAD") return read(pathname, q, who);
       if (req.method === "PATCH") return refuse(403, "forbidden", "Subscriptions are changed with PUT Subscription/<id> (the whole resource), not PATCH");
       // Writes: one Subscription at a time.
       m = /^Subscription(?:\/([A-Za-z0-9.-]{1,64}))?$/.exec(path);
@@ -219,42 +220,52 @@ export function liveEvents(d: LiveDeps) {
   }
 
   /**
-   * Reads of Subscriptions: browser tabs' are held in memory (subscriptions.ts), stored ones are in
-   * HAPI. A read by id is answered from memory when it is a tab's; a search (JSON) is HAPI's answer
-   * with the matching in-memory ones added on its first page (they match on _id and status; with any
-   * other search parameter only stored Subscriptions are searched). Undefined: HAPI answers alone.
+   * Reads of Subscriptions: enforces ownership (`subs.owns(s, who)`) on both single reads and
+   * searches so neither active browser-tab Subscriptions nor stored webhook Subscriptions leak
+   * across principals or to unauthenticated callers.
    */
-  async function read(pathname: string, q: URLSearchParams): Promise<Response | undefined> {
+  async function read(pathname: string, q: URLSearchParams, who: LivePrincipal): Promise<Response | undefined> {
     const m = /^Subscription\/([A-Za-z0-9.-]{1,64})(?:\/_history(?:\/([^/]+))?)?$/.exec(pathname);
     if (m) {
-      const s = subs.get(m[1]);
-      if (!s?.memory) return;
-      const raw = s.raw;
-      const etag = { etag: `W/"${raw.meta?.versionId}"` };
-      if (pathname.endsWith("/_history")) return json({ resourceType: "Bundle", type: "history", total: 1, entry: [{ fullUrl: `${base}/Subscription/${s.id}`, resource: raw, request: { method: raw.meta?.versionId === "1" ? "POST" : "PUT", url: `Subscription/${s.id}` }, response: { status: "200" } }] });
-      if (m[2] && m[2] !== raw.meta?.versionId) return refuse(404, "not-found", `Subscription/${s.id} has no version ${m[2]} (it is held in memory, which keeps only the current version)`);
-      return json(raw, 200, etag);
+      const { s, error } = mineOr403(m[1], who);
+      if (error) return error;
+      const raw = s!.raw;
+      if (s!.memory) {
+        const etag = { etag: `W/"${raw.meta?.versionId}"` };
+        if (pathname.endsWith("/_history")) return json({ resourceType: "Bundle", type: "history", total: 1, entry: [{ fullUrl: `${base}/Subscription/${s!.id}`, resource: raw, request: { method: raw.meta?.versionId === "1" ? "POST" : "PUT", url: `Subscription/${s!.id}` }, response: { status: "200" } }] });
+        if (m[2] && m[2] !== raw.meta?.versionId) return refuse(404, "not-found", `Subscription/${s!.id} has no version ${m[2]} (it is held in memory, which keeps only the current version)`);
+        return json(raw, 200, etag);
+      }
+      // Owned stored Subscription: serve from upstream/store.
+      const subPath = `${pathname}${q.size ? `?${q}` : ""}`;
+      const r = d.fhirFetch
+        ? await d.fhirFetch(subPath, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } })
+        : await fetch(`${d.upstream}/${subPath}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
+      return new Response(await r.text(), { status: r.status, headers: { "content-type": r.headers.get("content-type") ?? "application/fhir+json", "cache-control": "private, no-store" } });
     }
-    if (pathname !== "Subscription") return;
-    const format = q.get("_format");
-    if (format && !/json/.test(format)) return;
-    const CONTROL = new Set(["_count", "_elements", "_summary", "_sort", "_format", "_total", "_pretty"]);
-    const ids = q.getAll("_id").flatMap((x) => x.split(","));
-    const statuses = q.getAll("status").flatMap((x) => x.split(","));
-    const searchable = [...q.keys()].every((k) => CONTROL.has(k) || k === "_id" || k === "status");
-    const mem = searchable ? subs.all().filter((s) => s.memory && (!ids.length || ids.includes(s.id)) && (!statuses.length || statuses.includes(s.status))) : [];
-    const subPath = `Subscription${q.size ? `?${q}` : ""}`;
-    const r = d.fhirFetch
-      ? await d.fhirFetch(subPath, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } })
-      : await fetch(`${d.upstream}/${subPath}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
-    if (!r.ok || !mem.length) return new Response(await r.text(), { status: r.status, headers: { "content-type": r.headers.get("content-type") ?? "application/fhir+json" } });
-    const b = await r.json();
-    b.total = (b.total ?? 0) + mem.length;
+    if (pathname !== "Subscription") return refuse(403, "forbidden", "Address a single Subscription or search GET /fhir/Subscription");
+    const ids = q.getAll("_id").flatMap((x) => x.split(",")).filter(Boolean);
+    const statuses = q.getAll("status").flatMap((x) => x.split(",")).filter(Boolean);
+    const mine = subs.all().filter(
+      (s) =>
+        subs.owns(s, who) &&
+        (!ids.length || ids.includes(s.id)) &&
+        (!statuses.length || statuses.includes(s.status)),
+    );
+    const count = Math.max(0, Math.min(200, Number(q.get("_count") ?? 200) || 200));
+    const bundle: any = {
+      resourceType: "Bundle",
+      type: "searchset",
+      total: mine.length,
+    };
     if (q.get("_summary") !== "count") {
-      const room = Math.max(0, Number(q.get("_count") ?? 200) - (b.entry?.length ?? 0));
-      b.entry = [...(b.entry || []), ...mem.slice(0, room).map((s) => ({ fullUrl: `${base}/Subscription/${s.id}`, resource: s.raw, search: { mode: "match" } }))];
+      bundle.entry = mine.slice(0, count).map((s) => ({
+        fullUrl: `${base}/Subscription/${s.id}`,
+        resource: s.raw,
+        search: { mode: "match" },
+      }));
     }
-    return json(b);
+    return json(bundle, 200, { "cache-control": "private, no-store" });
   }
 
   /** GET /fhir/$stream */

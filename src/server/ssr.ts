@@ -26,11 +26,13 @@ import { pageRoute, pageUrl } from "../wiki/urls";
 import { compositionToPage, isPageResource } from "../wiki/model";
 import { compositionMarkdown } from "../blocks/stamp";
 import { formTitle } from "../forms/model";
+import { safeDecodeURIComponent } from "./csrf";
 import type { SpaceHomePayload } from "./spaceHome";
 
 const brotli = promisify(brotliCompress);
 
 const MAX_SSR_CACHE = 32;
+const MAX_SSR_CACHE_BYTES = 4_000_000;
 
 function esc(s: string | undefined | null): string {
   if (!s) return "";
@@ -139,16 +141,33 @@ const SHELL_DEPS = new Set(["Group", "Basic"]);
 
 interface CacheSlot {
   file: File;
+  bytes: number;
   kind: SsrRouteKind;
   linkHeader?: string;
 }
 
 export function createPublicSsr(deps: SsrDeps) {
+  let gen = 0;
+  let cacheBytes = 0;
   const cache = new Map<string, CacheSlot>();
+
+  const deleteSlot = (key: string) => {
+    const existing = cache.get(key);
+    if (existing) {
+      cacheBytes = Math.max(0, cacheBytes - existing.bytes);
+      cache.delete(key);
+    }
+  };
+
+  const clearCache = () => {
+    cache.clear();
+    cacheBytes = 0;
+  };
 
   const invalidate = (types?: Iterable<string>) => {
     if (!types) {
-      cache.clear();
+      gen += 1;
+      clearCache();
       return;
     }
     const changed = new Set<string>();
@@ -156,9 +175,10 @@ export function createPublicSsr(deps: SsrDeps) {
       if (t) changed.add(t);
     }
     if (!changed.size) return;
+    gen += 1;
     for (const t of changed) {
       if (SHELL_DEPS.has(t)) {
-        cache.clear();
+        clearCache();
         return;
       }
     }
@@ -166,7 +186,7 @@ export function createPublicSsr(deps: SsrDeps) {
       const depsForKind = ROUTE_DEPS[slot.kind];
       for (const t of changed) {
         if (depsForKind.has(t)) {
-          cache.delete(key);
+          deleteSlot(key);
           break;
         }
       }
@@ -522,27 +542,42 @@ export function createPublicSsr(deps: SsrDeps) {
   }
 
   function classifySsrRoute(path: string): SsrRouteKind | undefined {
-    if (path === "/meetings" || path === "/meetings/" || /^\/meetings\/[^/]+\/?$/.test(path)) return "meetings";
+    if (path === "/meetings" || path === "/meetings/") return "meetings";
+    const mtgMatch = path.match(/^\/meetings\/([^/]+)\/?$/);
+    if (mtgMatch) return safeDecodeURIComponent(mtgMatch[1]) ? "meetings" : undefined;
     if (path === "/calendar" || path === "/calendar/") return "calendar";
     if (path === "/people" || path === "/community" || path === "/directory") return "people";
     if (path === "/forms" || path === "/forms/") return "forms";
-    if (/^\/s\/[^/]+(?:\/pages)?\/?$/.test(path)) return "space";
+    const spaceMatch = path.match(/^\/s\/([^/]+)(?:\/pages)?\/?$/);
+    if (spaceMatch) return safeDecodeURIComponent(spaceMatch[1]) ? "space" : undefined;
     const pageMatch = path.match(/^\/pages\/([^/]+)\/?$/);
-    if (pageMatch && pageMatch[1] !== "new" && /^[A-Za-z0-9.-]{1,64}$/.test(decodeURIComponent(pageMatch[1]))) return "page";
+    if (pageMatch && pageMatch[1] !== "new") {
+      const decoded = safeDecodeURIComponent(pageMatch[1]);
+      if (decoded && /^[A-Za-z0-9.-]{1,64}$/.test(decoded)) return "page";
+    }
     return undefined;
   }
 
   async function renderBodyForPath(path: string): Promise<SsrRenderResult | undefined> {
     if (path === "/meetings" || path === "/meetings/") return renderMeetingsList();
     const mtgMatch = path.match(/^\/meetings\/([^/]+)\/?$/);
-    if (mtgMatch) return renderMeetingDetail(decodeURIComponent(mtgMatch[1]));
+    if (mtgMatch) {
+      const id = safeDecodeURIComponent(mtgMatch[1]);
+      return id ? renderMeetingDetail(id) : undefined;
+    }
     if (path === "/calendar" || path === "/calendar/") return renderCalendar();
     if (path === "/people" || path === "/community" || path === "/directory") return renderPeople();
     if (path === "/forms" || path === "/forms/") return renderForms();
     const spaceMatch = path.match(/^\/s\/([^/]+)(?:\/pages)?\/?$/);
-    if (spaceMatch) return renderSpace(decodeURIComponent(spaceMatch[1]));
+    if (spaceMatch) {
+      const key = safeDecodeURIComponent(spaceMatch[1]);
+      return key ? renderSpace(key) : undefined;
+    }
     const pageMatch = path.match(/^\/pages\/([^/]+)\/?$/);
-    if (pageMatch) return renderWikiPage(decodeURIComponent(pageMatch[1]));
+    if (pageMatch) {
+      const id = safeDecodeURIComponent(pageMatch[1]);
+      return id ? renderWikiPage(id) : undefined;
+    }
     return undefined;
   }
 
@@ -568,6 +603,7 @@ export function createPublicSsr(deps: SsrDeps) {
 
     let slot = cache.get(path);
     if (!slot) {
+      const myGen = gen;
       const [rendered, shellData] = await Promise.all([
         renderBodyForPath(path).catch(() => undefined),
         deps.publicShellData?.().catch(() => undefined),
@@ -604,12 +640,18 @@ export function createPublicSsr(deps: SsrDeps) {
       file.br = new Uint8Array(
         await brotli(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 6, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }),
       );
-      slot = { file, kind, linkHeader: info.linkHeader };
-      if (cache.size >= MAX_SSR_CACHE) {
-        const oldest = cache.keys().next().value;
-        if (oldest !== undefined) cache.delete(oldest);
+      const bytes = raw.byteLength + file.gz.byteLength + (file.br?.byteLength ?? 0);
+      slot = { file, bytes, kind, linkHeader: info.linkHeader };
+      if (myGen === gen && bytes <= MAX_SSR_CACHE_BYTES) {
+        deleteSlot(path);
+        while (cache.size >= MAX_SSR_CACHE || (cache.size > 0 && cacheBytes + bytes > MAX_SSR_CACHE_BYTES)) {
+          const oldest = cache.keys().next().value;
+          if (oldest === undefined) break;
+          deleteSlot(oldest);
+        }
+        cache.set(path, slot);
+        cacheBytes += bytes;
       }
-      cache.set(path, slot);
     }
 
     const headers = new Headers();

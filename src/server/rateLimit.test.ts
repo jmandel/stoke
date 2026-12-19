@@ -6,7 +6,9 @@ describe("createSearchRateLimiter", () => {
     expect(isLoopbackIp("127.0.0.1")).toBe(true);
     expect(isLoopbackIp("::1")).toBe(true);
     expect(isLoopbackIp("::ffff:127.0.0.1")).toBe(true);
-    expect(isLoopbackIp(undefined)).toBe(true);
+    // SEC-4: missing/undefined IP fails closed (bucketed under "unknown"), never bypassed as loopback.
+    expect(isLoopbackIp(undefined)).toBe(false);
+    expect(isLoopbackIp("")).toBe(false);
     expect(isLoopbackIp("203.0.113.5")).toBe(false);
 
     const limiter = createSearchRateLimiter({ ratePerSec: 1, burst: 1, bypassLoopback: true });

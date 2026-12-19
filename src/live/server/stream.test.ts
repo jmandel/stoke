@@ -136,8 +136,8 @@ describe("SSE stream surge hardening", () => {
   });
 
   test("enforces MAX_QUEUED_ALL on every enqueue even when every individual stream is under 1 MB", async () => {
-    expect(MAX_QUEUED).toBe(2_000_000);
-    expect(MAX_QUEUED_ALL).toBe(32_000_000);
+    expect(MAX_QUEUED).toBe(512_000);
+    expect(MAX_QUEUED_ALL).toBe(16_000_000);
 
     // 10 unread streams, each receiving 300 KB (< 1 MB loophole threshold!) -> 3 MB > 2 MB global cap.
     const { bus, subs, sse } = makeRig({ maxQueued: 2_000_000, maxQueuedAll: 2_000_000 });

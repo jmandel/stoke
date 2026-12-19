@@ -17,6 +17,7 @@ import { DOC_MAX_BYTES } from "./src/live/doc";
 import { pgSubscriptionHeaderStore } from "./src/live/server/subscriptions";
 import { llmsFull, llmsShort } from "./src/agent/llms";
 import { workflowServer } from "./src/workflow/server";
+import { adminGroup, administrators } from "./src/workflow/access";
 import { depsOf, readCache, type CacheWrite } from "./src/readCache";
 import { binaryProxy, uploadLimits, uploadLimitsFromEnv } from "./src/binary/server";
 import { startSweeper } from "./src/binary/sweep";
@@ -69,7 +70,7 @@ const demoMode = process.env.STOKE_DEMO === "1";
 
 const cacheOn = process.env.READ_CACHE_MB !== "0";
 const cache = readCache({
-  maxBytes: Number(process.env.READ_CACHE_MB ?? 64) * 2 ** 20,
+  maxBytes: Number(process.env.READ_CACHE_MB ?? 32) * 2 ** 20,
   warm: process.env.READ_CACHE_WARM !== "0",
 });
 
@@ -163,7 +164,10 @@ function updateViews(changes: CacheWrite[]) {
     else readCached("Composition/" + id, true).then((r) => { if (r) outline.committed([r], []); }, () => {});
   }
   if (changedTypes.size) invalidateSsr(changedTypes);
-  if (shellDirty) invalidateShell();
+  if (shellDirty) {
+    invalidateShell();
+    void liveRef?.docs.revalidateAuth();
+  }
   if (meetingsDirty) invalidateMeetingsIndex();
   if (spaceHomeDirty) invalidateSpaceHome();
   if (communityDirty) invalidateCommunity();
@@ -244,6 +248,9 @@ workflowsRef = workflowServer({
   practitionerName: pipelineRef.practitionerName,
   deny: (status, message, code, path) => new Denied(status, message, code, path),
   send: (writes, p, single) => pipelineRef.sendChecked(writes as Write[], p as Principal, single),
+  isAdmin: async (who) =>
+    (native ? await native.isOperator(who) : false) ||
+    administrators(await read("Group/" + adminGroup)).includes(who),
 });
 
 binaryRef = binaryProxy({
@@ -316,10 +323,10 @@ liveRef = liveEvents({
 if (native) {
   await native.onRefresh((tag) => {
     handleRefreshNotification(tag, {
-      clearCache: () => { cache.clear(); invalidateSsr(); invalidateShell(); invalidateMeetingsIndex(); invalidateSpaceHome(); },
+      clearCache: () => { cache.clear(); invalidateSsr(); invalidateShell(); invalidateMeetingsIndex(); invalidateSpaceHome(); void liveRef.docs.revalidateAuth(); },
       invalidateDirectory: router.invalidateDirectory,
       invalidatePractitioner: () => auth.invalidatePractitioner(),
-      invalidateCommunity: () => { invalidateCommunity(); invalidateSsr(); invalidateShell(); invalidateMeetingsIndex(); invalidateSpaceHome(); },
+      invalidateCommunity: () => { invalidateCommunity(); invalidateSsr(); invalidateShell(); invalidateMeetingsIndex(); invalidateSpaceHome(); void liveRef.docs.revalidateAuth(); },
     });
   });
 }

@@ -28,9 +28,9 @@ interface Bucket {
 const LOOPBACK_IPS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"]);
 
 export function isLoopbackIp(ip: string | undefined): boolean {
-  if (!ip) return true;
+  if (!ip) return false;
   const trimmed = ip.trim().toLowerCase();
-  return !trimmed || LOOPBACK_IPS.has(trimmed);
+  return Boolean(trimmed) && LOOPBACK_IPS.has(trimmed);
 }
 
 export function createSearchRateLimiter(opts: RateLimitOptions = {}) {

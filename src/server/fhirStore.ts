@@ -182,6 +182,46 @@ export function nativeFhirStore(db: SQL, engine: Engine, base: string): FhirStor
     transaction: executeTransaction,
     put: (path, resource, opts) => executeSingleWrite("PUT", path, resource, opts),
     post: (path, resource) => executeSingleWrite("POST", path, resource),
+    async expunge(path: string, params: any): Promise<Response> {
+      const m = /^Composition\/([A-Za-z0-9.-]+-draft)\/\$expunge$/.exec(path.replace(/^\/+/, ""));
+      const previousOnly = (params?.parameter || []).some(
+        (x: any) => x?.name === "expungePreviousVersions" && x.valueBoolean === true,
+      );
+      if (!m || !previousOnly) {
+        return Response.json(
+          { resourceType: "OperationOutcome", issue: [{ severity: "error", code: "not-supported", diagnostics: "Native $expunge only supports expungePreviousVersions on draft Compositions" }] },
+          { status: 400, headers: FHIR_JSON_HEADERS },
+        );
+      }
+      const rawLimit = Number((params?.parameter || []).find((x: any) => x?.name === "limit")?.valueInteger ?? 500);
+      const limit = Math.max(1, Math.min(5000, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 500));
+      const key = `Composition/${m[1]}`;
+      try {
+        const deleted = await db.begin(async (tx) => {
+          const head = await tx`select current_version from resource where key = ${key} for share`;
+          if (!head.length) return 0;
+          const cur = Number(head[0].current_version);
+          if (!(cur > 1)) return 0;
+          const victims = await tx`
+            select version from revision
+            where key = ${key} and version < ${cur}
+            order by version asc
+            limit ${limit}
+          `;
+          if (!victims.length) return 0;
+          const versions = victims.map((r: any) => Number(r.version));
+          await tx`delete from outbox where key = ${key} and version = any(${versions})`;
+          const res = await tx`delete from revision where key = ${key} and version = any(${versions}) returning version`;
+          return res.length;
+        });
+        return Response.json(
+          { resourceType: "Parameters", parameter: [{ name: "count", valueInteger: deleted }] },
+          { status: 200, headers: FHIR_JSON_HEADERS },
+        );
+      } catch (err) {
+        return errorResponse(err);
+      }
+    },
   };
 }
 

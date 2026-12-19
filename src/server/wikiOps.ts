@@ -197,7 +197,7 @@ export function createWikiOps(d: WikiOpsDeps) {
     );
     if (res.ok) {
       d.getLive().docs.published(`Composition/${draft.id}`);
-      if (!d.native && process.env.STOKE_KEEP_DRAFT_HISTORY !== "1") void pruneDraftHistory(draft);
+      if (process.env.STOKE_KEEP_DRAFT_HISTORY !== "1") void pruneDraftHistory(draft);
     }
     return res;
   }

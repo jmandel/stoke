@@ -23,7 +23,7 @@ import { createReceipt } from "./createReceipt";
 import { previousNote } from "./context";
 import { changedReview, hasReviewData, readReviewRequest, reviewIdentifier, reviewInputs, type ReviewRound } from "./review";
 import { EXT_FORM, responseFrom, buildItems, canonicalOf, populateState, versionNumber, type QItem, type QRItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
-import { authorityFor, chairAction, restriction } from "./access";
+import { adminGroup, administrators, authorityFor, chairAction, restriction } from "./access";
 import { applyTransition, checkGuard, normalizedItems, transitionSummary, allowedFrom, definitionItems, targetOf } from "./engine";
 
 export interface WfPrincipal { practitioner?: string; method?: string; agent?: { label: string; device?: string }; time?: string }
@@ -40,6 +40,8 @@ export interface WfDeps {
   /** Check and send writes as one transaction (server.ts send). */
   send(writes: any[], p: WfPrincipal, single: boolean): Promise<Response>;
   practitionerName(id: string): Promise<string>;
+  /** Optional workspace/issue administrator check (falls back to Group/stoke-issue-admins). */
+  isAdmin?: (who: string) => Promise<boolean>;
 }
 
 const kindOf = (b: any) => b?.code?.coding?.find((c: any) => c.system === CS_KIND)?.code as string | undefined;
@@ -793,8 +795,20 @@ export function workflowServer(d: WfDeps) {
     return out;
   }
 
+  async function requireAdmin(who: string | undefined, importer = false): Promise<void> {
+    if (importer) return;
+    if (!who) throw d.deny(401, "Choose an account before changing a workflow", "login");
+    const allowed = d.isAdmin
+      ? await d.isAdmin(who)
+      : administrators(await d.read("Group/" + adminGroup)).includes(who);
+    if (!allowed) {
+      throw d.deny(403, "Only workspace or issue administrators can manage workflows, field sets, and transition forms");
+    }
+  }
+
   /** Write rule for a workflow Basic. `mapping`: written by $update-workflow, which moves the issues. */
-  async function workflowRule(w: any, importer: boolean) {
+  async function workflowRule(w: any, importer: boolean, who?: string) {
+    if (who !== undefined) await requireAdmin(who, importer);
     const r = w.resource, cur = w.current;
     const old: Workflow | undefined = cur ? basicToWorkflow(cur) : undefined;
     if ((old?.source || (r && basicToWorkflow(r).source)) && !importer) throw d.deny(403, `${old?.name ?? "This workflow"} is mirrored from ${old?.source ?? basicToWorkflow(r).source} and maintained by its import; copy it to change it`);
@@ -846,7 +860,8 @@ export function workflowServer(d: WfDeps) {
   }
 
   /** Write rule for a field set Basic. */
-  async function fieldSetRule(w: any, importer: boolean) {
+  async function fieldSetRule(w: any, importer: boolean, who?: string) {
+    if (who !== undefined) await requireAdmin(who, importer);
     const r = w.resource, cur = w.current;
     const old: FieldSet | undefined = cur ? basicToFieldSet(cur) : undefined;
     if ((old?.source || (r && basicToFieldSet(r).source)) && !importer) throw d.deny(403, `${old?.name ?? "This field set"} is mirrored and maintained by its import; copy it to change it`);
@@ -883,11 +898,12 @@ export function workflowServer(d: WfDeps) {
     }
   }
 
-  /** Write rule for a transition form (a Questionnaire with form-workflow): the workflow's, so anyone who may change the workflow may change it. */
-  async function workflowFormRule(w: any, importer: boolean): Promise<boolean> {
+  /** Write rule for a transition form (a Questionnaire with form-workflow): requires workspace/issue administrator authority. */
+  async function workflowFormRule(w: any, importer: boolean, who?: string): Promise<boolean> {
     const q = w.resource ?? w.current;
     const ref = (w.current ?? w.resource)?.extension?.find((e: any) => e.url === EXT_FORM.workflow)?.valueReference?.reference;
     if (!ref) return false;
+    if (who !== undefined) await requireAdmin(who, importer);
     const wf = await workflowById(refId(ref, "Basic") ?? "");
     if (!wf) throw d.deny(422, `form-workflow must point at a workflow (got ${ref})`, "invalid");
     if (wf.source && !importer) throw d.deny(403, `The forms of ${wf.name} are mirrored and maintained by its import; copy the workflow to change them`);
@@ -900,6 +916,7 @@ export function workflowServer(d: WfDeps) {
   /** Change a workflow and move the issues of every tracker on it out of removed states, in one transaction. */
   async function updateWorkflow(id: string, body: any, p: WfPrincipal): Promise<Response> {
     if (!p.practitioner) throw d.deny(401, "Choose an account before changing a workflow", "login");
+    await requireAdmin(p.practitioner, false);
     const cur = await d.read(`Basic/${id}`);
     if (kindOf(cur) !== "workflow") throw d.deny(404, `Basic/${id} is not a workflow`, "not-found");
     const next = arg(body, "workflow");
