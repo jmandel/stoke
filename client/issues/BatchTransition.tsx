@@ -26,7 +26,6 @@ import { transition } from "./transition";
 import { useDirectory } from "./useDirectory";
 import { populateDecision, type DecisionForm } from "./workflowDecisions";
 import { Answers, WorkflowForm } from "./WorkflowForm";
-import "./batch.css";
 
 type Row = Progress & {
   issue: Issue;

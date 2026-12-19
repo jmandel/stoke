@@ -1,4 +1,5 @@
 @import "./WorkflowImpact.css";
+@import "./batch.css";
 /* The workbench is a scrollable register and an optional inspection pane. */
 .iq-desk {display:flex;min-width:0;height:calc(100dvh - var(--topbar));background:var(--paper);font-variant-numeric:tabular-nums}
 :is(.iq-desk,.iq-detail,.iq-form,.iq-sheet,.iq-embed) svg.lucide {width:16px;height:16px;flex:none;stroke-width:1.75}

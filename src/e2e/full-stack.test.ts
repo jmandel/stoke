@@ -1010,12 +1010,19 @@ describe.skipIf(!dsn)("Stoke Full-Stack Integration Suite (PG16 + server.ts + 2-
       const xssRes = await api("/fhir/Group/e2e-xss-space", { method: "PUT", actor: "drew", body: badSpace });
       expect(xssRes.status).toBe(422);
 
-      // Valid space member update on Group/community succeeds, then restore members so carol stays non-member for calendar test
-      const commGroup = await (await api("/fhir/Group/community", { actor: "drew" })).json();
+      // Space member update on Group/community: non-lead/non-admin is denied (403); admin succeeds (200), then restore members so carol stays non-member for calendar test
+      const commGroup = await (await api("/fhir/Group/community", { actor: "admin" })).json();
       const origMembers = commGroup.member ?? [];
-      const okRes = await api("/fhir/Group/community", {
+      const nonAdminRes = await api("/fhir/Group/community", {
         method: "PUT",
         actor: "drew",
+        headers: { "if-match": `W/"${commGroup.meta.versionId}"` },
+        body: { ...commGroup, member: [...origMembers, { entity: { reference: "Practitioner/carol" } }] },
+      });
+      expect(nonAdminRes.status).toBe(403);
+      const okRes = await api("/fhir/Group/community", {
+        method: "PUT",
+        actor: "admin",
         headers: { "if-match": `W/"${commGroup.meta.versionId}"` },
         body: { ...commGroup, member: [...origMembers, { entity: { reference: "Practitioner/carol" } }] },
       });
@@ -1023,7 +1030,7 @@ describe.skipIf(!dsn)("Stoke Full-Stack Integration Suite (PG16 + server.ts + 2-
       const updatedComm = await okRes.json();
       const restoreRes = await api("/fhir/Group/community", {
         method: "PUT",
-        actor: "drew",
+        actor: "admin",
         headers: { "if-match": `W/"${updatedComm.meta.versionId}"` },
         body: { ...updatedComm, member: origMembers },
       });

@@ -367,7 +367,7 @@ describe("Suite C: Playwright Real Browser Web Vitals & Mobile 4G Perf Budget", 
         await page.getByText("HL7 September 2026 Working Group Meeting", { exact: false }).first().waitFor();
       },
       async (page) => {
-        const input = page.locator('input[aria-label="Filter meetings"]');
+        const input = page.locator('input[aria-label="Filter events"]');
         await input.click();
         await input.fill("Connectathon");
         await page.getByText("HL7 FHIR Connectathon 41", { exact: false }).first().waitFor();
