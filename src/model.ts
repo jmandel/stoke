@@ -216,16 +216,6 @@ export const stateName = (tr: Pick<Workflow, "states"> | undefined, code: string
 export const resolutionName = (tr: Pick<Workflow, "resolutions"> | undefined, code?: string) => (code ? tr?.resolutions.find((r) => r.code === code)?.name ?? code : undefined);
 export const typeName = (tr: Pick<Workflow, "types"> | undefined, code: string) => tr?.types.find((t) => t.code === code)?.name ?? code;
 export const isDoneState = (tr: Pick<Workflow, "states"> | undefined, code: string) => stateOf(tr, code)?.category === "done";
-/** Board columns in workflow order: each column's name and the states shown in it. */
-export function boardColumns(tr: Pick<Workflow, "states">): { name: string; states: WorkflowState[] }[] {
-  const out: { name: string; states: WorkflowState[] }[] = [];
-  for (const s of tr.states) {
-    if (!s.column) continue;
-    const c = out.find((x) => x.name === s.column);
-    if (c) c.states.push(s); else out.push({ name: s.column, states: [s] });
-  }
-  return out;
-}
 /** The Create transitions (no from-states); the first is the default. */
 export const appliesToType = (t: Transition, type?: string) => type === undefined || !t.issueTypes?.length || t.issueTypes.includes(type);
 export const createTransitions = (wf: Pick<Workflow, "transitions">, type?: string) => wf.transitions.filter((t) => !t.from.length && appliesToType(t, type));
@@ -234,8 +224,6 @@ export const supportsState = (wf: Pick<Workflow, "transitions">, state: string, 
   !wf.transitions.some(t => t.issueTypes?.length) || wf.transitions.some(t => appliesToType(t,type) && (t.to === state || t.from.includes(state)));
 /** Where a new issue starts: the default Create transition's state. */
 export const startState = (wf: Pick<Workflow, "transitions" | "states">) => createTransitions(wf)[0]?.to ?? wf.states[0]?.code;
-/** The backlog state (a "new" state off the board), if the workflow has one. */
-export const backlogState = (tr: Pick<Workflow, "states">) => tr.states.find((s) => s.category === "new" && !s.column)?.code;
 /** The transitions the workflow offers from a state (Create excluded). */
 export const transitionsFrom = (wf: Pick<Workflow, "transitions">, state: string, type?: string) => wf.transitions.filter((t) => appliesToType(t,type) && (t.from.includes(state) || t.from.includes("*")));
 /** The status as people say it: the state's name, or for a done issue resolved otherwise than plainly ("Won't do"), the resolution. */

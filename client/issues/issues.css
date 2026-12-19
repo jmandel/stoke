@@ -715,3 +715,35 @@
  :is(.iq-filter-sheet,.iq-columns-sheet) .iq-sheet-body{padding-top:12px}
  .iq-round-form .iq-sheet-body>.iq-group-options{flex:none;overflow:visible}
 }
+
+@media (max-width:640px) {
+  .iq-desk .iq-center {--inset:12px}
+  .iq-center .iq-head {padding-block:6px 8px;gap:6px}
+  .iq-center .iq-heading h1 {margin:0;font-size:20px}
+  .iq-center .iq-head-actions {gap:6px}
+  .iq-center .iq-head-actions .button {padding-inline:7px;font-size:13px;gap:4px}
+  .iq-center .iq-head-actions .primary {flex:1}
+  .iq-desk :is(.iq-center,.iq-rail) :is(button,.button,select,.iq-queues a,.iq-rail a),
+  .iq-sheet:is(.iq-overflow,.iq-filter-sheet,.iq-columns-sheet) :is(button,select,a) {
+    min-height:44px;min-width:44px
+  }
+  .iq-center .iq-search {height:46px;min-width:0}
+  .iq-center .iq-search input {height:44px;font-size:16px}
+  .iq-center[data-filters-open=false] > .iq-queues,
+  .iq-center[data-filters-open=false] .iq-filter > .iq-chips,
+  .iq-center[data-filters-open=false] .iq-filter-head:has(.iq-search) > :not(.iq-search) {display:none}
+  .iq-center .iq-tools {display:flex;justify-content:space-between;flex-wrap:wrap}
+  .iq-center .iq-exit {margin:0 var(--inset) 8px}
+  .iq-center[data-selection=false] .iq-table tbody td:first-child {display:none}
+  .iq-center .iq-table input[type=checkbox] {min-width:44px;min-height:44px}
+  .iq-overflow .iq-sheet-body > div {display:grid;gap:4px}
+  .iq-overflow .iq-sheet-body > div + div {margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+  .iq-overflow .iq-spacer {display:none}
+  .iq-overflow .iq-sheet-body :is(button,a) {
+    display:flex;width:100%;height:auto;justify-content:flex-start;align-items:center;
+    gap:10px;padding:8px 12px;font-size:14px
+  }
+  .iq-overflow label {display:flex;justify-content:space-between;align-items:center;padding-inline:12px}
+  .iq-overflow select {width:auto}
+  .iq-overflow .iq-line {flex-wrap:wrap}
+}

@@ -23,8 +23,6 @@ function locate(items: QItem[], linkId: string, parent: QItem | null = null): { 
 }
 const cloneQ = (q: Questionnaire): Questionnaire => structuredClone(q);
 
-export function siblingsOf(q: Questionnaire, linkId: string) { return locate(q.item || [], linkId); }
-
 /** Move an item up (-1) or down (+1) among its siblings. */
 export function moveItem(q: Questionnaire, linkId: string, delta: number): Questionnaire {
   const c = cloneQ(q);
@@ -58,27 +56,6 @@ export function moveTo(q: Questionnaire, linkId: string, target: { beforeId?: st
     c.item = [...(c.item || []), it];
   }
   return c;
-}
-/** Into the section just above it (as its last item). */
-export function indentItem(q: Questionnaire, linkId: string): Questionnaire {
-  const at = locate(q.item || [], linkId);
-  const prev = at && at.index > 0 ? at.list[at.index - 1] : undefined;
-  return prev?.type === "group" ? moveTo(q, linkId, { intoGroup: prev.linkId }) : q;
-}
-/** Out of its section, to just after it. */
-export function outdentItem(q: Questionnaire, linkId: string): Questionnaire {
-  const at = locate(q.item || [], linkId);
-  if (!at?.parent) return q;
-  const c = cloneQ(q);
-  const here = locate(c.item || [], linkId)!;
-  const [it] = here.list.splice(here.index, 1);
-  const p = locate(c.item || [], at.parent.linkId)!;
-  p.list.splice(p.index + 1, 0, it);
-  return c;
-}
-export function canIndent(q: Questionnaire, linkId: string) {
-  const at = locate(q.item || [], linkId);
-  return Boolean(at && at.index > 0 && at.list[at.index - 1].type === "group");
 }
 
 /** Remove an item; conditions that pointed at it (or its children) are dropped too. Returns how many. */
