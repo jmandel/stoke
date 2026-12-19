@@ -19,7 +19,7 @@ interface RouteSpec {
   path: string;
   ready: string;
   actingAs?: string;
-  allow404Prefix?: string[];
+  allowStatusPrefix?: Array<{ status: number; prefix: string }>;
   maxApiReqs?: number;
   maxApiRawKB?: number;
   maxReadyMs?: number;
@@ -145,9 +145,10 @@ async function measureRoute(
     if (!rec) return;
     rec.status = res.status();
     const shortPath = rec.url.replace(base, "");
-    const allowed404 =
-      rec.status === 404 && (route.allow404Prefix ?? []).some((prefix) => shortPath.startsWith(prefix));
-    if (rec.status >= 400 && !allowed404) {
+    const allowedErr = (route.allowStatusPrefix ?? []).some(
+      (rule) => rec.status === rule.status && shortPath.startsWith(rule.prefix),
+    );
+    if (rec.status >= 400 && !allowedErr) {
       httpErrors.push(`${rec.status} ${shortPath}`);
     }
     const cl = Number(res.headers()["content-length"] || 0);
@@ -210,10 +211,10 @@ async function measureRoute(
   const apiRaw = apiReqs.reduce((s, r) => s + (r.rawBytes || 0), 0);
   const apiWire = apiReqs.reduce((s, r) => s + (r.wireBytes || 0), 0);
 
-  // Filter expected 404 console noise for first-time preference lookup when allow404Prefix matched.
+  const allowedStatuses = new Set((route.allowStatusPrefix ?? []).map((r) => r.status));
   const filteredConsoleErrors =
-    (route.allow404Prefix?.length ?? 0) > 0
-      ? consoleErrors.filter((m) => !m.includes("status of 404"))
+    allowedStatuses.size > 0
+      ? consoleErrors.filter((m) => ![...allowedStatuses].some((st) => m.includes(`status of ${st}`)))
       : consoleErrors;
 
   return {
@@ -257,8 +258,32 @@ async function main() {
     { name: "Meetings (/meetings)", path: "/meetings", ready: ".mtg-er, .mtg-featured", maxApiReqs: 10, screenshotName: "meetings" },
     { name: "Meeting Detail (/meetings/septw_202609)", path: "/meetings/septw_202609", ready: ".mtg-session-row, .mtg-event h1", maxApiReqs: 14 },
     { name: "Ballots (/ballots)", path: "/ballots", ready: "main h1", maxApiReqs: 10 },
-    { name: "Community (/community)", path: "/community", ready: ".md-row, .member-dir, main h1", maxApiReqs: 10 },
-    { name: "People (/people)", path: "/people", ready: ".md-row, .member-dir, main h1", maxApiReqs: 10 },
+    {
+      name: "Community (/community)",
+      path: "/community",
+      ready: ".md-row, .member-dir, main h1",
+      allowStatusPrefix: [{ status: 403, prefix: "/fhir/Practitioner/$community" }],
+      maxApiReqs: 10,
+    },
+    {
+      name: "People (/people)",
+      path: "/people",
+      ready: ".md-row, .member-dir, main h1",
+      allowStatusPrefix: [{ status: 403, prefix: "/fhir/Practitioner/$community" }],
+      maxApiReqs: 10,
+    },
+    ...(demoUser
+      ? [
+          {
+            name: `Community signed-in (${demoUser})`,
+            path: "/community",
+            ready: ".md-row",
+            actingAs: demoUser,
+            allowStatusPrefix: [{ status: 404, prefix: "/fhir/Basic/pref-" }],
+            maxApiReqs: 10,
+          },
+        ]
+      : []),
     { name: "Forms (/forms)", path: "/forms", ready: ".fc-page", maxApiReqs: 8, maxApiRawKB: 1000, screenshotName: "forms" },
     { name: "Forms Collections (/forms?tab=collections)", path: "/forms?tab=collections", ready: ".fc-entry", maxApiReqs: 8, maxApiRawKB: 1000, screenshotName: "forms-collections" },
     { name: "Forms Templates (/forms?tab=templates)", path: "/forms?tab=templates", ready: ".fc-entry", maxApiReqs: 8, maxApiRawKB: 1200, extractLink: ".fc-entry", screenshotName: "forms-templates" },
@@ -270,13 +295,13 @@ async function main() {
             path: "/inbox",
             ready: "main h1, .inbox-head",
             actingAs: demoUser,
-            allow404Prefix: ["/fhir/Basic/pref-"],
+            allowStatusPrefix: [{ status: 404, prefix: "/fhir/Basic/pref-" }],
             maxApiReqs: 12,
           },
         ]
       : []),
     { name: "Analytics (/analytics)", path: "/analytics", ready: "main h1", maxApiReqs: 10 },
-    { name: "Space (/s/FHIRI)", path: "/s/FHIRI", ready: ".directory-row, .space-hub", maxApiReqs: 15, maxApiRawKB: 1200, extractLink: ".directory-row a" },
+    { name: "Space (/s/FHIRI)", path: "/s/FHIRI", ready: "main h1, .space-hub, article", maxApiReqs: 15, maxApiRawKB: 1200, extractLink: 'a[href^="/p/"], a[href^="/pages/"]' },
     { name: "Guide (/guide)", path: "/guide", ready: "main h1", maxApiReqs: 8 },
   ];
 
