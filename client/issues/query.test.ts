@@ -107,6 +107,7 @@ test("Community disposition columns distinguish a suggestion from a formal decis
     const projected = { ...taskToIssue(raw), tracker: tracker.id, resolution: "persuasive" };
     for (const status of ["submitted", "triaged", "waiting-for-input"]) {
       const issue = { ...projected, status };
+      expect(field({ ...issue, raw: undefined }, "resolution", area)).toBe("Proposed · Persuasive");
       expect(field(issue, "resolution", area)).toBe("Proposed · Persuasive");
       expect(field({ ...issue, placement: {} }, "resolution", area)).toBe("Proposed · Persuasive");
     }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { COMMUNITY, CS_STATE, EXT, NS, SYS_ISSUE_KEY, taskToIssue } from "../../src/model";
+import { COMMUNITY, CS_ISSUE_TYPE, CS_STATE, EXT, NS, SYS_ISSUE_KEY, taskToIssue } from "../../src/model";
 import { ApiError } from "../api";
 import { editForm, loadEdit, resolveEdit, reviewEdit } from "./editIssue";
 
@@ -346,4 +346,20 @@ test("a changed account, permission, target or racing populate cannot rebase an 
     path === "Task/feedback" ? { ...next, description: "Remote update" } : reply();
   await expect(reviewEdit(form, mine, signal, racing, who)).rejects.toThrow("does not match");
   expect(mine.summary).toBe("Unsaved");
+});
+
+test("review flags a type that became unavailable without the stored type changing", async () => {
+  const choices = (codes: string[]) => ({
+    ...questionnaire,
+    item: [...questionnaire.item, {
+      linkId: "type", type: "choice", answerOption: codes.map(code => ({ valueCoding: { code } })),
+    }],
+  });
+  const original = editForm({ ...issue, type: "a" }, actor, reply(qr, choices(["a", "b"])));
+  const remote = { ...next, code: { coding: [{ system: CS_ISSUE_TYPE, code: "a" }] } };
+  const review = await reviewEdit(original, { ...original.initial, type: "b", summary: "Keep this" },
+    new AbortController().signal, latestReads(remote, choices(["a"])).get, who);
+  expect(review.conflicts).toEqual(["type"]);
+  expect(() => resolveEdit(review, "type", "mine")).toThrow();
+  expect(resolveEdit(review, "type", "latest").draft).toMatchObject({ type: "a", summary: "Keep this" });
 });

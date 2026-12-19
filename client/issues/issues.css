@@ -70,6 +70,8 @@
 .iq-key {font:500 12px var(--mono);color:var(--accent)}
 .iq-value.iq-summary {color:var(--ink);max-width:none;min-width:190px;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere;font-weight:475}
 .iq-table [data-col=summary] {width:100%}
+.iq-type-badge {display:inline-block;max-width:100%;padding:1px 6px;border:1px solid var(--line);border-radius:5px;background:var(--wash);color:var(--ink);font:550 12px/1.4 var(--sans);white-space:normal;overflow-wrap:anywhere}
+.iq-table .iq-type-badge {margin-bottom:3px}
 .iq-state {font:530 12px/1.35 var(--sans);gap:6px;color:var(--ink)}
 .iq-state svg.lucide {width:15px;height:15px;color:var(--accent);stroke-width:2.2}
 .iq-state.new svg {color:var(--muted)}

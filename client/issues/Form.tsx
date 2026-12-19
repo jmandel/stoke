@@ -1,7 +1,7 @@
 import { prepareCompiler } from "#sdc-compiler";
 import {useFeedbackOptions} from "./feedback";
 import { MotionEvidence } from "./MotionEvidence";
-import { taskToIssue } from "../../src/model";
+import { taskToIssue, type Tracker } from "../../src/model";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { EXT } from "../../src/model";
 import { targetOf } from "../../src/workflow/engine";
@@ -95,7 +95,8 @@ export interface FormProps {
   previousResponse?: QuestionnaireResponse;
   externalType?: boolean;
   feedback?: PrefillValues;
-  trackerKey?: string;
+  tracker?: Tracker;
+  specifications?: string[];
   context?: LaunchContext;
   recoverable?: boolean;
   review?: (resume: (context: LaunchContext) => void) => React.ReactNode;
@@ -163,7 +164,8 @@ function LoadedForm({
   previousResponse,
   externalType,
   feedback,
-  trackerKey,
+  tracker,
+  specifications,
   context = {},
   review,
   recoverable,
@@ -192,7 +194,12 @@ function LoadedForm({
     }
     return applyCalculated(q, feedback ? prefillState(q,feedback,initial) : initial, context);
   });
-  const suggestions=useFeedbackOptions(!!feedback,state.answers.specification,trackerKey);
+  // Triage edits the specification. Later forms can use it without asking again.
+  const choices = tracker && questions(q).filter(({ item }) => item.type === "open-choice");
+  const specAnswers = choices?.some(({ item }) => item.linkId === "specification")
+    ? state.answers.specification?.map(a => a.valueCoding?.code ?? answerText(a))
+    : specifications;
+  const suggestions = useFeedbackOptions(choices?.length ? tracker : undefined, specAnswers);
   const [checking, check] = useState(false),
     [busy, wait] = useState(false),
     [error, fail] = useState("");

@@ -325,7 +325,7 @@ export async function reviewEdit(
     if ((!remove && mine[field] === old) || value === old || value === form.initial[field]) continue;
     draft[field] = mine[field];
     if (remove) draft.clear[field as Optional] = true;
-    if (form.initial[field] !== old || (remove && !form.canClear(field as Optional))) conflicts.push(field);
+    if (form.initial[field] !== old || (field === "type" && !form.types.some(t => t.code === value)) || (remove && !form.canClear(field as Optional))) conflicts.push(field);
   }
   return { form, draft, conflicts };
 }
@@ -333,6 +333,7 @@ export async function reviewEdit(
 export function resolveEdit(state: EditReview, field: EditField, choice: "mine" | "latest"): EditReview {
   const { form, draft, conflicts } = state;
   if (!conflicts.includes(field)) throw invalid();
+  if (choice === "mine" && field === "type" && !form.types.some(t => t.code === draft.type)) throw invalid();
   if (choice === "mine" && cleared(draft, field) && !form.canClear(field as Optional)) throw invalid();
   const selected =
     choice === "mine" ? draft : { ...draft, [field]: form.initial[field], clear: { ...draft.clear } };

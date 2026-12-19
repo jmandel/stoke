@@ -1,4 +1,4 @@
-import { isDoneState, transitionsFrom, type Issue, type Tracker, type Transition, type Workflow } from "../model";
+import { appliesToType, isDoneState, transitionsFrom, type Issue, type Tracker, type Transition, type Workflow } from "../model";
 import counts from "./counts.json";
 
 /** A same-state transition on a non-done state that records a candidate resolution without closing the issue. */
@@ -15,13 +15,13 @@ export function isCorrectionTransition(wf: Pick<Workflow, "states">, m: Transiti
 // be outstanding, so Task.status and the derived done flag cannot decide this.
 export function dispositionHeading(
   t: Pick<Tracker, "key"> & Partial<Pick<Tracker, "workflowKey" | "states" | "transitions" | "resolutions">>,
-  i: Pick<Issue, "resolution" | "status">,
+  i: Pick<Issue, "resolution" | "status"> & Partial<Pick<Issue, "type">>,
 ) {
   if (!i.resolution) return;
   if (t.states?.length && t.transitions?.length) {
-    const proposals = t.transitions.filter((m) => isProposalTransition(t as Pick<Workflow, "states">, m));
+    const proposals = t.transitions.filter((m) => appliesToType(m, i.type) && isProposalTransition(t as Pick<Workflow, "states">, m));
     if (!proposals.length) return;
-    if (proposals.some((m) => m.from.includes(i.status))) return "Proposed disposition";
+    if (proposals.some((m) => m.to === i.status)) return "Proposed disposition";
     if (t.states.some((s) => s.code === i.status)) return "Disposition";
     return;
   }

@@ -247,8 +247,8 @@ export function checkGuard(t: Transition, issue: Pick<Issue, "resolution" | "fie
     return `${t.name} is not available for the current disposition`;
   if (g.notResolutions?.length && issue.resolution && g.notResolutions.includes(issue.resolution))
     return `${t.name} is not available for the current disposition`;
-  if (g.hasFields?.some((k) => !issue.fields[k]?.some((v) => v.trim())))
-    return `${t.name} requires required issue fields to be set first`;
+  const missing = g.hasFields?.filter((k) => !issue.fields[k]?.some((v) => v.trim()));
+  if (missing?.length) return `${t.name} requires a value for ${missing.join(", ")}`;
   if (g.emptyFields?.some((k) => issue.fields[k]?.some((v) => v.trim())))
     return `${t.name} is not available while existing decision fields are recorded`;
   if (g.hasLinks?.some((type) => !issue.links.some((l) => l.type === type)))

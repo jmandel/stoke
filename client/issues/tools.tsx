@@ -276,7 +276,7 @@ export const Filters = memo(function Filters({
   const context=cursor<0?"":suggest(draft,cursor,vocab,{fields:fieldsFor,values:()=>[]}).context;
   const activeField=edit?.field||(context.startsWith("value for ")?context.slice(10):"");
   const specs=filterCodes(source,"specification");
-  const options=useSearchChoices(activeField,specs,trackerKey);
+  const options=useSearchChoices(activeField, specs, d.trackers.find(t => t.key === trackerKey));
   const {data:labels}=useSnapshot(activeField==="labels"?"CodeSystem/label":"",signal=>read("CodeSystem/label",signal));
   const samples=useMemo(()=>{
     if(!fields.has(activeField))return [];

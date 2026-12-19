@@ -36,3 +36,13 @@ test("the group can settle a FHIR disposition before the implementation work is 
   expect(dispositionHeading(tracker, { status: "triaged", resolution: undefined })).toBeUndefined();
   expect(dispositionHeading({ key: "PSS" }, { ...issue, status: "triaged" })).toBeUndefined();
 });
+
+test("a proposal belongs to its own issue types and the state it edits in place", () => {
+  const { workflow } = FHIR_FEEDBACK;
+  const move = workflow.transitions.find(t => t.code === "propose")!;
+  const tracker = { ...workflow, transitions: [{ ...move, from: ["submitted", "triaged"], issueTypes: ["a"] }] };
+  const issue = { type: "a", status: "triaged", resolution: "persuasive" };
+  expect(dispositionHeading(tracker, issue)).toBe("Proposed disposition");
+  expect(dispositionHeading(tracker, { ...issue, type: "b" })).toBeUndefined();
+  expect(dispositionHeading(tracker, { ...issue, status: "submitted" })).toBe("Disposition");
+});

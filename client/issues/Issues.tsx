@@ -1163,7 +1163,12 @@ const IssueRow = memo(function IssueRow({
               <Cell i={i} k={k} d={directory} />
             </a>
           ) : (
-            <Cell i={i} k={k} d={directory} />
+            <>
+              {k === "summary" && i.type && !columns.includes("type") &&
+                (directory.trackers.find(t => t.id === i.tracker)?.types.length ?? 0) > 1 &&
+                <span className="iq-type-badge">{field(i, "type", directory)}</span>}
+              <Cell i={i} k={k} d={directory} />
+            </>
           )}
         </td>
       ))}

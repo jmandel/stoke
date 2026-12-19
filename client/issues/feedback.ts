@@ -1,6 +1,5 @@
 import { useMemo } from "react";
-import type { Answer } from "../../src/forms/model";
-import { answerText } from "../../src/forms/model";
+import type { Tracker } from "../../src/model";
 import type { FeedbackOption, FeedbackSet } from "../../src/workflow/feedback";
 import { familySetFor, optionSystem } from "../../src/workflow/feedback";
 import { read, all } from "../api";
@@ -8,16 +7,15 @@ import { useSnapshot } from "../useData";
 
 // Suggestions only. A missing catalogue or retired key cannot replace a
 // supplied value or prevent reporting feedback on an older publication.
-function useFamily(enabled: boolean, trackerKey?: string) {
-  const id = familySetFor(trackerKey);
-  const { data: family } = useSnapshot(enabled ? id : "", (signal) =>
+function useFamily(id?: string) {
+  const { data: family } = useSnapshot(id ? "ValueSet/" + id : "", (signal) =>
     read<FeedbackSet>("ValueSet/" + id, signal)
   );
   return family?.expansion?.contains ?? [];
 }
 
 function useDetails(ids: string[]) {
-  const { data } = useSnapshot(ids.join(","), async (signal) => {
+  const { data } = useSnapshot(ids.length ? "feedback-details/" + ids.join(",") : "", async (signal) => {
     const choices: FeedbackOption[] = [];
     for (let i = 0; i < ids.length; i += 40) {
       const path =
@@ -30,11 +28,18 @@ function useDetails(ids: string[]) {
   return data;
 }
 
+function catalogueId(tracker: Tracker | undefined, field: string) {
+  const id = tracker?.fields.find(f => f.key === field)?.valueSet?.replace("{tracker}", tracker.key);
+  return id && /^[A-Za-z0-9.-]{1,64}$/.test(id) && id !== "." && id !== ".." ? id : undefined;
+}
+
+const optionKey = (field: string) => field === "appliedforversion" ? "raisedinversion" : field;
+
 // A retired value can still be a useful search term.
-export function useSearchChoices(field: string, specs: Set<string>, trackerKey?: string) {
-  const key = field === "appliedforversion" ? "raisedinversion" : field;
+export function useSearchChoices(field: string, specs: Set<string>, tracker?: Tracker) {
+  const key = optionKey(field);
   const scoped = ["raisedinversion", "relatedpages", "relatedartifacts"].includes(key);
-  const family = useFamily(scoped || key === "specification", trackerKey);
+  const family = useFamily(tracker ? catalogueId(tracker, field) : scoped || key === "specification" ? familySetFor() : undefined);
   const ids = scoped
     ? family.filter((r) => !specs.size || specs.has(r.code.toLowerCase())).map((r) => "jira-" + r.code)
     : [];
@@ -47,14 +52,14 @@ export function useSearchChoices(field: string, specs: Set<string>, trackerKey?:
   }, [source, key]);
 }
 
-export function useFeedbackOptions(enabled: boolean, specs: Answer[] | undefined, trackerKey?: string) {
-  const names = new Set(specs?.map(answerText));
-  const available = useFamily(enabled, trackerKey);
+export function useFeedbackOptions(tracker: Tracker | undefined, specs: string[] | undefined) {
+  const names = new Set(specs);
+  const available = useFamily(catalogueId(tracker, "specification"));
   const loaded = useDetails(available.filter((r) => names.has(r.code)).map((r) => "jira-" + r.code));
   return (field: string, typed: string) => {
-    if (!enabled) return [];
+    if (!catalogueId(tracker, field)) return [];
     const list = field === "specification" ? available : loaded ?? [];
-    const system = optionSystem(field),
+    const system = optionSystem(optionKey(field)),
       query = typed.toLowerCase().trim();
     const found = new Map<string, string>();
     for (const x of list) {

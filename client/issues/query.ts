@@ -141,7 +141,7 @@ export function field(i: Issue, id: string, d: Directory) {
       return typeName(t, i.type);
     case "resolution": {
       const label = resolutionName(t, i.resolution) || "";
-      return t && (i.placement || listedUnit(i)) && dispositionHeading(t, i) === "Proposed disposition"
+      return t && dispositionHeading(t, i) === "Proposed disposition"
         ? "Proposed · " + label : label;
     }
     case "labels":
