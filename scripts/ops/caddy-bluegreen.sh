@@ -8,14 +8,16 @@
 #       1. Unpack release archive into inactive slot (/home/exedev/stoke/slots/<port>/app)
 #          and symlink shared node_modules.
 #       2. Start stoke-engine@<slot>.service.
-#       3. Healthcheck http://127.0.0.1:<slot>/ops/stats (HTTP 200 + JSON readCache)
+#       3. Healthcheck http://127.0.0.1:<slot>/healthz (HTTP 200 + {"ok":true})
 #          and http://127.0.0.1:<slot>/ (HTTP 200). On failure, stop candidate slot
 #          and abort with zero impact to live traffic.
-#       4. Atomically swap /etc/caddy/stoke-upstream.caddy and reload Caddy
-#          (zero dropped connections / 0 ms 502s).
-#       5. Verify http://127.0.0.1:8000/ops/stats through Caddy.
-#       6. Gracefully drain old slot (sleep --drain-sec, then SIGTERM via systemctl stop
-#          so stopApplication() flushes all dirty Yjs rooms via flushPersist()).
+#       4. Validate candidate Caddy config, then atomically swap
+#          /etc/caddy/stoke-upstream.caddy and reload Caddy (restoring on failure).
+#       5. Verify http://127.0.0.1:8000/healthz and / through Caddy.
+#       6. Toggle systemd enable/disable on stoke-engine@{8001,8002}.service so
+#          reboots keep the active slot, then gracefully drain old slot (sleep
+#          --drain-sec, then SIGTERM via systemctl stop so stopApplication()
+#          flushes all dirty Yjs rooms via flushPersist()).
 #   - Single-slot fallback:
 #       When Caddy is not installed or not configured with /etc/caddy/stoke-upstream.caddy,
 #       falls back cleanly to atomic directory swap (/home/exedev/stoke/app + app-prev)
@@ -39,7 +41,9 @@ GREEN_PORT="${STOKE_GREEN_PORT:-8002}"
 SINGLE_UNIT="${STOKE_SINGLE_UNIT:-stoke-engine-preview.service}"
 CADDYFILE="${STOKE_CADDYFILE:-/etc/caddy/Caddyfile}"
 UPSTREAM_CONF="${STOKE_UPSTREAM_CONF:-/etc/caddy/stoke-upstream.caddy}"
+TRUSTED_PROXIES="${STOKE_TRUSTED_PROXIES:-private_ranges}"
 STATE_FILE="${STOKE_ROOT}/active-slot"
+LOCK_FILE="${STOKE_LOCK_FILE:-${STOKE_ROOT}/.bluegreen.lock}"
 
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "[bluegreen] $*"; }
@@ -56,17 +60,30 @@ run_root() {
   fi
 }
 
+acquire_deploy_lock() {
+  command -v flock >/dev/null 2>&1 || die "flock is required to serialize deploy/rollback operations"
+  mkdir -p "$(dirname "$LOCK_FILE")"
+  exec 9>"$LOCK_FILE"
+  if ! flock -n 9; then
+    die "Another blue/green deploy or rollback is already in progress (lock: ${LOCK_FILE})"
+  fi
+}
+
 render_caddyfile() {
+  local upstream_path="${1:-$UPSTREAM_CONF}"
   cat <<EOF
 # Managed by scripts/ops/caddy-bluegreen.sh
 # Admin API stays loopback-only for atomic config reloads.
 {
 	admin 127.0.0.1:2019
 	auto_https off
+	servers {
+		trusted_proxies static ${TRUSTED_PROXIES}
+	}
 }
 
 :${PUBLIC_PORT} {
-	import ${UPSTREAM_CONF}
+	import ${upstream_path}
 }
 EOF
 }
@@ -131,15 +148,15 @@ healthcheck_port() {
   local port="$1"
   local timeout="${2:-30}"
   local deadline=$((SECONDS + timeout))
-  local stats_body root_code
+  local health_body root_code
 
   info "Healthchecking http://127.0.0.1:${port} (timeout ${timeout}s)..."
   while (( SECONDS < deadline )); do
-    if stats_body="$(curl -fsS --max-time 3 "http://127.0.0.1:${port}/ops/stats" 2>/dev/null)"; then
-      if [[ "$stats_body" == *'"readCache"'* ]]; then
+    if health_body="$(curl -fsS --max-time 3 "http://127.0.0.1:${port}/healthz" 2>/dev/null)"; then
+      if [[ "$health_body" == *'"ok":true'* || "$health_body" == *'"ok": true'* ]]; then
         root_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:${port}/" 2>/dev/null || echo 000)"
         if [[ "$root_code" == "200" ]]; then
-          info "Healthcheck passed on :${port} (/ops/stats=200 + readCache, /=200)."
+          info "Healthcheck passed on :${port} (/healthz=200, /=200)."
           return 0
         fi
       fi
@@ -148,6 +165,27 @@ healthcheck_port() {
   done
   echo "error: Healthcheck failed on :${port} after ${timeout}s" >&2
   return 1
+}
+
+write_slot_env() {
+  local slot="$1"
+  local build_id="${2:-}"
+  local slot_dir="${STOKE_ROOT}/slots/${slot}"
+  local slot_env="${slot_dir}/slot.env"
+  mkdir -p "$slot_dir"
+  local tmp
+  tmp="$(mktemp)"
+  chmod 0600 "$tmp"
+  {
+    printf '# Managed per-slot environment by scripts/ops/caddy-bluegreen.sh\n'
+    printf 'PORT=%s\n' "$slot"
+    printf 'STOKE_TRUST_PROXY=1\n'
+    if [[ -n "$build_id" ]]; then
+      printf 'STOKE_BUILD_ID=%s\n' "$build_id"
+    fi
+  } > "$tmp"
+  mv "$tmp" "$slot_env"
+  info "Wrote per-slot env ${slot_env} (PORT=${slot}, STOKE_TRUST_PROXY=1${build_id:+, STOKE_BUILD_ID=${build_id}})"
 }
 
 update_build_id() {
@@ -165,6 +203,15 @@ update_build_id() {
   fi
   mv "$tmp" "$env_file"
   info "Updated STOKE_BUILD_ID=${build_id} in ${env_file}"
+}
+
+set_enabled_slot() {
+  local active_slot="$1"
+  local inactive_slot
+  inactive_slot="$(other_slot "$active_slot")"
+  run_root systemctl enable "stoke-engine@${active_slot}.service" >/dev/null 2>&1 || true
+  run_root systemctl disable "stoke-engine@${inactive_slot}.service" >/dev/null 2>&1 || true
+  info "Updated boot enablement: enabled stoke-engine@${active_slot}.service, disabled stoke-engine@${inactive_slot}.service"
 }
 
 unpack_release_to() {
@@ -195,14 +242,42 @@ unpack_release_to() {
 
 switch_caddy_upstream() {
   local target_slot="$1"
-  local tmp
-  tmp="$(mktemp)"
-  render_upstream "$target_slot" > "$tmp"
-  run_root install -m 0644 "$tmp" "${UPSTREAM_CONF}.new"
-  rm -f "$tmp"
+  local tmp_up tmp_cf
+  tmp_up="$(mktemp)"
+  tmp_cf="$(mktemp)"
+  render_upstream "$target_slot" > "$tmp_up"
+  render_caddyfile "$tmp_up" > "$tmp_cf"
+
+  # Validate candidate config BEFORE touching live UPSTREAM_CONF.
+  if ! run_root caddy validate --config "$tmp_cf" --adapter caddyfile >/dev/null; then
+    rm -f "$tmp_up" "$tmp_cf"
+    echo "error: Caddy config validation failed for slot :${target_slot}; live config untouched." >&2
+    return 1
+  fi
+  rm -f "$tmp_cf"
+
+  local had_backup=0
+  if [[ -f "$UPSTREAM_CONF" ]]; then
+    run_root cp -a "$UPSTREAM_CONF" "${UPSTREAM_CONF}.bak"
+    had_backup=1
+  fi
+
+  run_root install -m 0644 "$tmp_up" "${UPSTREAM_CONF}.new"
+  rm -f "$tmp_up"
   run_root mv -f "${UPSTREAM_CONF}.new" "$UPSTREAM_CONF"
-  run_root caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null
-  run_root caddy reload --config "$CADDYFILE" --adapter caddyfile
+
+  if ! run_root caddy reload --config "$CADDYFILE" --adapter caddyfile; then
+    echo "error: Caddy reload failed for slot :${target_slot}; restoring previous ${UPSTREAM_CONF}." >&2
+    if [[ "$had_backup" -eq 1 ]]; then
+      run_root mv -f "${UPSTREAM_CONF}.bak" "$UPSTREAM_CONF"
+      run_root caddy reload --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 || true
+    fi
+    return 1
+  fi
+
+  if [[ "$had_backup" -eq 1 ]]; then
+    run_root rm -f "${UPSTREAM_CONF}.bak"
+  fi
   printf '%s\n' "$target_slot" > "$STATE_FILE"
   info "Atomically switched Caddy :${PUBLIC_PORT} -> 127.0.0.1:${target_slot}"
 }
@@ -234,15 +309,23 @@ cmd_init() {
   mkdir -p "${STOKE_ROOT}/slots/${BLUE_PORT}" "${STOKE_ROOT}/slots/${GREEN_PORT}"
   run_root mkdir -p "$(dirname "$CADDYFILE")" "$(dirname "$UPSTREAM_CONF")"
 
-  local tmp_cf tmp_up
+  local tmp_cf tmp_up tmp_validate_cf
   tmp_cf="$(mktemp)"
   tmp_up="$(mktemp)"
-  trap 'rm -f "$tmp_cf" "$tmp_up"' RETURN
+  tmp_validate_cf="$(mktemp)"
   render_caddyfile > "$tmp_cf"
   render_upstream "$initial_slot" > "$tmp_up"
+  render_caddyfile "$tmp_up" > "$tmp_validate_cf"
+
+  if ! run_root caddy validate --config "$tmp_validate_cf" --adapter caddyfile; then
+    rm -f "$tmp_cf" "$tmp_up" "$tmp_validate_cf"
+    die "Caddy config validation failed during init; live files untouched."
+  fi
+  rm -f "$tmp_validate_cf"
 
   run_root install -m 0644 "$tmp_cf" "$CADDYFILE"
   run_root install -m 0644 "$tmp_up" "$UPSTREAM_CONF"
+  rm -f "$tmp_cf" "$tmp_up"
   run_root caddy validate --config "$CADDYFILE" --adapter caddyfile
   printf '%s\n' "$initial_slot" > "$STATE_FILE"
 
@@ -263,17 +346,18 @@ cmd_status() {
     info "Mode: blue/green (Caddy active on :${PUBLIC_PORT})"
     info "Active slot: :${active:-unknown}"
     for port in "$BLUE_PORT" "$GREEN_PORT"; do
-      local unit_state http_code
+      local unit_state enabled_state http_code
       unit_state="$(systemctl is-active "stoke-engine@${port}.service" 2>/dev/null || echo inactive)"
-      http_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${port}/ops/stats" 2>/dev/null || echo down)"
-      info "  Slot :${port} -> systemd=${unit_state}, /ops/stats=${http_code}"
+      enabled_state="$(systemctl is-enabled "stoke-engine@${port}.service" 2>/dev/null || echo disabled)"
+      http_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${port}/healthz" 2>/dev/null || echo down)"
+      info "  Slot :${port} -> systemd=${unit_state} (${enabled_state}), /healthz=${http_code}"
     done
   else
     local unit_state http_code
     unit_state="$(systemctl is-active "$SINGLE_UNIT" 2>/dev/null || echo unknown)"
-    http_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${PUBLIC_PORT}/ops/stats" 2>/dev/null || echo down)"
+    http_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${PUBLIC_PORT}/healthz" 2>/dev/null || echo down)"
     info "Mode: single-slot fallback (${SINGLE_UNIT} on :${PUBLIC_PORT}; Caddy blue/green not active)"
-    info "  ${SINGLE_UNIT} -> systemd=${unit_state}, /ops/stats=${http_code}"
+    info "  ${SINGLE_UNIT} -> systemd=${unit_state}, /healthz=${http_code}"
   fi
 }
 
@@ -297,6 +381,10 @@ cmd_deploy() {
   [[ "$drain_sec" =~ ^[0-9]+$ ]] || die "Invalid --drain-sec: $drain_sec"
   [[ "$health_timeout" =~ ^[0-9]+$ ]] || die "Invalid --health-timeout: $health_timeout"
 
+  if [[ "$dry_run" -eq 0 ]]; then
+    acquire_deploy_lock
+  fi
+
   local mode="single-slot"
   if [[ "$force_single" -eq 0 ]] && is_caddy_bluegreen_ready; then
     mode="bluegreen"
@@ -309,21 +397,22 @@ cmd_deploy() {
     info "Blue/green deploy: active=:${active:-none} -> candidate=:${next} (source=${src})"
 
     if [[ "$dry_run" -eq 1 ]]; then
-      info "[dry-run] 1. Unpack ${src} -> ${STOKE_ROOT}/slots/${next}/app (+ symlink node_modules)"
-      [[ -n "$build_id" ]] && info "[dry-run] 2. Update STOKE_BUILD_ID=${build_id} in ${STOKE_ROOT}/engine.env"
+      info "[dry-run] 1. Acquire flock ${LOCK_FILE} and unpack ${src} -> ${STOKE_ROOT}/slots/${next}/app (+ symlink node_modules)"
+      info "[dry-run] 2. Write per-slot env ${STOKE_ROOT}/slots/${next}/slot.env (PORT=${next}, STOKE_TRUST_PROXY=1${build_id:+, STOKE_BUILD_ID=${build_id}})"
       info "[dry-run] 3. systemctl restart stoke-engine@${next}.service"
-      info "[dry-run] 4. Healthcheck http://127.0.0.1:${next}/ops/stats & / (timeout ${health_timeout}s)"
-      info "[dry-run] 5. Atomic swap ${UPSTREAM_CONF} -> 127.0.0.1:${next} + caddy validate + caddy reload"
-      info "[dry-run] 6. Verify http://127.0.0.1:${PUBLIC_PORT}/ops/stats via Caddy"
+      info "[dry-run] 4. Healthcheck http://127.0.0.1:${next}/healthz & / (timeout ${health_timeout}s)"
+      info "[dry-run] 5. Validate temp Caddyfile, atomically swap ${UPSTREAM_CONF} -> 127.0.0.1:${next} + caddy reload"
+      info "[dry-run] 6. Verify http://127.0.0.1:${PUBLIC_PORT}/healthz & / via Caddy"
+      info "[dry-run] 7. Enable stoke-engine@${next}.service & disable stoke-engine@${active:-other}.service"
       if [[ -n "$active" && "$active" != "$next" ]]; then
-        info "[dry-run] 7. Drain ${drain_sec}s, then systemctl stop stoke-engine@${active}.service (SIGTERM -> Yjs flushPersist)"
+        info "[dry-run] 8. Drain ${drain_sec}s, then systemctl stop stoke-engine@${active}.service (SIGTERM -> Yjs flushPersist)"
       fi
       return 0
     fi
 
     mkdir -p "${STOKE_ROOT}/slots/${next}"
     unpack_release_to "$src" "${STOKE_ROOT}/slots/${next}/app"
-    [[ -n "$build_id" ]] && update_build_id "$build_id"
+    write_slot_env "$next" "$build_id"
 
     info "Starting candidate slot stoke-engine@${next}.service..."
     run_root systemctl restart "stoke-engine@${next}.service"
@@ -334,13 +423,21 @@ cmd_deploy() {
       exit 1
     fi
 
-    switch_caddy_upstream "$next"
+    if ! switch_caddy_upstream "$next"; then
+      info "Aborting cutover: Caddy switch failed; stopping candidate slot :${next} (live traffic untouched on :${active})."
+      run_root systemctl stop "stoke-engine@${next}.service" || true
+      exit 1
+    fi
+
     if ! healthcheck_port "$PUBLIC_PORT" 10; then
       info "Public proxy check failed after switch! Rolling back Caddy to :${active}..."
       [[ -n "$active" ]] && switch_caddy_upstream "$active"
       run_root systemctl stop "stoke-engine@${next}.service" || true
       exit 1
     fi
+
+    set_enabled_slot "$next"
+    [[ -n "$build_id" ]] && update_build_id "$build_id"
 
     if [[ -n "$active" && "$active" != "$next" ]]; then
       info "Draining old slot :${active} for ${drain_sec}s before graceful SIGTERM..."
@@ -354,9 +451,9 @@ cmd_deploy() {
     if [[ "$dry_run" -eq 1 ]]; then
       info "[dry-run] 1. Unpack ${src} -> ${STOKE_ROOT}/app.next (+ symlink node_modules)"
       info "[dry-run] 2. Rotate ${STOKE_ROOT}/app -> ${STOKE_ROOT}/app-prev, move app.next -> app"
-      [[ -n "$build_id" ]] && info "[dry-run] 3. Update STOKE_BUILD_ID=${build_id} in ${STOKE_ROOT}/engine.env"
+      [[ -n "$build_id" ]] && info "[dry-run] 3. Update STOKE_BUILD_ID=${build_id} in ${STOKE_ROOT}/engine.env (restored on healthcheck failure)"
       info "[dry-run] 4. systemctl restart ${SINGLE_UNIT} (SIGTERM -> Yjs flushPersist)"
-      info "[dry-run] 5. Healthcheck http://127.0.0.1:${PUBLIC_PORT}/ops/stats & / (timeout ${health_timeout}s)"
+      info "[dry-run] 5. Healthcheck http://127.0.0.1:${PUBLIC_PORT}/healthz & / (timeout ${health_timeout}s)"
       return 0
     fi
 
@@ -364,11 +461,25 @@ cmd_deploy() {
     rm -rf "${STOKE_ROOT}/app-prev"
     [[ -d "${STOKE_ROOT}/app" ]] && mv "${STOKE_ROOT}/app" "${STOKE_ROOT}/app-prev"
     mv "${STOKE_ROOT}/app.next" "${STOKE_ROOT}/app"
-    [[ -n "$build_id" ]] && update_build_id "$build_id"
+
+    local env_backup=""
+    if [[ -n "$build_id" && -f "${STOKE_ROOT}/engine.env" ]]; then
+      env_backup="$(mktemp)"
+      chmod 0600 "$env_backup"
+      cp -a "${STOKE_ROOT}/engine.env" "$env_backup"
+      update_build_id "$build_id"
+    fi
 
     info "Restarting ${SINGLE_UNIT}..."
     run_root systemctl restart "$SINGLE_UNIT"
-    healthcheck_port "$PUBLIC_PORT" "$health_timeout"
+    if ! healthcheck_port "$PUBLIC_PORT" "$health_timeout"; then
+      if [[ -n "$env_backup" && -f "$env_backup" ]]; then
+        mv "$env_backup" "${STOKE_ROOT}/engine.env"
+        info "Restored previous ${STOKE_ROOT}/engine.env after failed healthcheck."
+      fi
+      exit 1
+    fi
+    [[ -n "$env_backup" ]] && rm -f "$env_backup"
     info "Single-slot deploy complete on :${PUBLIC_PORT}."
   fi
 }
@@ -384,6 +495,10 @@ cmd_rollback() {
     esac
   done
 
+  if [[ "$dry_run" -eq 0 ]]; then
+    acquire_deploy_lock
+  fi
+
   if is_caddy_bluegreen_ready; then
     local active prev
     active="$(current_slot)"
@@ -392,13 +507,26 @@ cmd_rollback() {
     [[ -f "${STOKE_ROOT}/slots/${prev}/app/server.ts" ]] || die "Previous slot :${prev} has no deployed app"
 
     if [[ "$dry_run" -eq 1 ]]; then
-      info "[dry-run] Would start stoke-engine@${prev}.service, healthcheck :${prev}, switch Caddy :${PUBLIC_PORT} -> :${prev}, drain ${drain_sec}s, and stop :${active}."
+      info "[dry-run] Would acquire flock ${LOCK_FILE}, start stoke-engine@${prev}.service, healthcheck :${prev}/healthz, validate & switch Caddy :${PUBLIC_PORT} -> :${prev}, verify :${PUBLIC_PORT}/healthz, toggle systemd enablement, drain ${drain_sec}s, and stop :${active}."
       return 0
     fi
 
     run_root systemctl restart "stoke-engine@${prev}.service"
-    healthcheck_port "$prev" "$health_timeout"
-    switch_caddy_upstream "$prev"
+    if ! healthcheck_port "$prev" "$health_timeout"; then
+      run_root systemctl stop "stoke-engine@${prev}.service" || true
+      die "Rollback target slot :${prev} failed healthcheck; keeping :${active} live."
+    fi
+    if ! switch_caddy_upstream "$prev"; then
+      run_root systemctl stop "stoke-engine@${prev}.service" || true
+      die "Caddy switch failed during rollback; keeping :${active} live."
+    fi
+    if ! healthcheck_port "$PUBLIC_PORT" 10; then
+      info "Public proxy check failed after rollback! Restoring Caddy to :${active}..."
+      switch_caddy_upstream "$active" || true
+      run_root systemctl stop "stoke-engine@${prev}.service" || true
+      exit 1
+    fi
+    set_enabled_slot "$prev"
     sleep "$drain_sec"
     run_root systemctl stop "stoke-engine@${active}.service" || true
     info "Rolled back Caddy :${PUBLIC_PORT} from :${active} -> :${prev}."

@@ -84,7 +84,7 @@ describe("doc sessions on the proxy", () => {
   });
 
   test("rejoining with an unchanged draft does not exhaust the shared state budget", async () => {
-    const s = docService({ publish: () => {}, facts: { cached: async () => undefined } as any, mayWrite: async () => undefined });
+    const s = docService({ publish: () => {}, facts: { cached: async () => undefined } as any, mayWrite: async () => undefined, maxRoomsPerUser: 30 });
     s.stop();
     const update = seedDoc("T", "x".repeat(300000), "lin-aaaaaaaa");
     const state = Y.encodeStateVectorFromUpdate(update);
@@ -98,7 +98,7 @@ describe("doc sessions on the proxy", () => {
 
   test("all docs' state together is capped, not just each doc's", async () => {
     // Each doc stays under its own 2 MB cap; together they would pass MAX_TOTAL_STATE.
-    const s = docService({ publish: () => {}, facts: { cached: async () => undefined } as any, mayWrite: async () => undefined });
+    const s = docService({ publish: () => {}, facts: { cached: async () => undefined } as any, mayWrite: async () => undefined, maxRoomsPerUser: 30 });
     s.stop();
     const chunk = "x".repeat(320_000); // under the 512 kB message cap once base64-encoded
     let refused = 0, docs = 0;

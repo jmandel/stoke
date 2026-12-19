@@ -13,6 +13,7 @@ import { draftIdOf, EXT_PAGE, isDraft, isPageResource } from "../wiki/model";
 //    `Sec-Fetch-Site: same-origin` (blocking same-site `*.exe.xyz` and cross-site attacks) and
 //    requires `application/json` / `application/fhir+json` `Content-Type` on token creation.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { readLimited } from "../binary/server";
 import { CS_KIND, SYS_SPACE_KEY, taskSpaceId } from "../model";
 import { spaceOf } from "../forms/model";
 import {
@@ -390,7 +391,16 @@ export function agentAuth(d: Deps) {
     if (!/^application\/(?:fhir\+)?json(?:\s*;|$)/i.test(ct)) {
       return err(415, "Content-Type must be application/json");
     }
-    const body: any = await req.json().catch(() => null);
+    const limited = await readLimited(req, 10_000);
+    if ("refused" in limited) {
+      return err(limited.refused === "busy" ? 503 : 413, "Request body too large");
+    }
+    let body: any = null;
+    try {
+      body = JSON.parse(limited.text);
+    } catch {
+      body = null;
+    }
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       return err(400, "Request body must be a JSON object");
     }

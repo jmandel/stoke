@@ -2314,7 +2314,7 @@ export function plan(
   const clauses = listing
     ? ["r.slot=(select active from index_state)", "not r.deleted"]
     : isSystem
-    ? ["not r.deleted"]
+    ? ["not r.deleted", "r.kind<>'Subscription'"]
     : [`r.kind=${bind(kind)}`, "not r.deleted"];
   if (options?.compartment) {
     budget.spend(1);

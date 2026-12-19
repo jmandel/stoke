@@ -118,12 +118,16 @@ export function createWikiOps(d: WikiOpsDeps) {
     const t0 = performance.now();
     let total = 0;
     try {
+      const publishedDraftVersion = Number(draft.meta?.versionId);
       for (let round = 0; round < 1000; round++) {
         const r = await d.store.expunge(`Composition/${draft.id}/$expunge`, {
           resourceType: "Parameters",
           parameter: [
             { name: "expungePreviousVersions", valueBoolean: true },
             { name: "limit", valueInteger: EXPUNGE_BATCH },
+            ...(Number.isInteger(publishedDraftVersion) && publishedDraftVersion > 1
+              ? [{ name: "beforeVersion", valueInteger: publishedDraftVersion }]
+              : []),
           ],
         });
         const out: any = await r.json().catch(() => undefined);
@@ -167,7 +171,8 @@ export function createWikiOps(d: WikiOpsDeps) {
       throw new Denied(400, "Change summary contains invalid control characters", "invalid");
     }
     const draft = await d.read(`Composition/${draftIdOf(pageId)}`);
-    if (!draft) {
+    const draftOfRef = (draft?.extension || []).find((e: any) => e.url === EXT_PAGE.draftOf)?.valueReference?.reference;
+    if (!draft || !isDraft(draft) || draftOfRef !== `Composition/${pageId}`) {
       throw new Denied(409, `Composition/${pageId} has no draft to publish (write Composition/${draftIdOf(pageId)} first)`, "conflict");
     }
     const v = ifMatch?.match(/^W\/"(.*)"$/)?.[1] ?? ifMatch;

@@ -163,6 +163,7 @@ export function createShellService(deps: ShellServiceDeps) {
 
     // Minimal tracker stubs (id, key, name, workflow/fieldSet refs) — full workflows/fields load lazily via ensureTrackers().
     const trackers = trackerBasics
+      .filter((b: any) => (b?.code?.coding || []).find((c: any) => c?.system === CS_KIND)?.code === "tracker")
       .map(basicToTracker)
       .map((t) => joinTracker(t, undefined, undefined));
 

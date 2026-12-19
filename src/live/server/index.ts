@@ -46,6 +46,7 @@ export interface LiveDeps {
   read: (path: string) => Promise<any>;
   deny: (status: number, message: string, code?: string) => Error;
   tokenActive: (tokenId: string) => Promise<boolean>;
+  practitionerActive?: (id: string) => Promise<boolean>;
   /** Co-editing: why this principal may not write the doc (a wiki page's draft), or undefined. */
   mayWriteDoc: (p: DocPrincipal, doc: string, structuredPages: boolean) => Promise<string | undefined>;
   /** Optional server-side Yjs seed/persist hooks for WebSocket co-editing (R4). */
@@ -76,6 +77,7 @@ export function liveEvents(d: LiveDeps) {
     facts,
     mayWrite: d.mayWriteDoc,
     tokenActive: d.tokenActive,
+    practitionerActive: d.practitionerActive,
     ...(d.docSeed ? { seed: d.docSeed } : {}),
     ...(d.docPersist ? { persist: d.docPersist } : {}),
   });

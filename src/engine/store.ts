@@ -420,7 +420,7 @@ export class Engine {
       const range = (since: string | null) => {
         const target = key ? tx`key=${key}` : type
           ? tx`key>=${type + "/"} and key<${type + "0"}`
-          : tx`true`;
+          : tx`not (key>='Subscription/' and key<'Subscription0')`;
         return since === null ? target : tx`${target} and recorded>=${since}::timestamptz`;
       };
       // A generic timestamp plan estimates one third of all revisions.

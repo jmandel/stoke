@@ -69,6 +69,12 @@ TimeoutStopSec=${TIMEOUT_STOP}
 KillSignal=SIGTERM
 KillMode=mixed
 LimitNOFILE=65536
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+InaccessiblePaths=-/var/run/docker.sock -/run/docker.sock
 EOF
 }
 
@@ -86,7 +92,9 @@ Type=simple
 User=${STOKE_USER}
 Group=${STOKE_GROUP}
 EnvironmentFile=${STOKE_ROOT}/engine.env
+EnvironmentFile=-${STOKE_ROOT}/slots/%i/slot.env
 Environment=PORT=%i
+Environment=STOKE_TRUST_PROXY=1
 WorkingDirectory=${STOKE_ROOT}/slots/%i/app
 ExecStart=${BUN_BIN} --no-env-file server.ts
 Restart=on-failure
@@ -98,10 +106,26 @@ KillSignal=SIGTERM
 KillMode=mixed
 LimitNOFILE=65536
 NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+InaccessiblePaths=-/var/run/docker.sock -/run/docker.sock
 
 [Install]
 WantedBy=multi-user.target
 EOF
+}
+
+check_engine_env_warnings() {
+  local env_file="${STOKE_ROOT}/engine.env"
+  [[ -r "$env_file" ]] || return 0
+  if grep -Eq '^[[:space:]]*PORT=' "$env_file"; then
+    info "WARNING: ${env_file} sets PORT=, which overrides Environment=PORT=%i in systemd slot units. Remove PORT= from ${env_file} before using blue/green slots."
+  fi
+  if grep -Eq '^[[:space:]]*STOKE_TRUST_PROXY=0([[:space:]]|$)' "$env_file"; then
+    info "WARNING: ${env_file} sets STOKE_TRUST_PROXY=0, which overrides Environment=STOKE_TRUST_PROXY=1 in systemd slot units."
+  fi
 }
 
 run_root() {
@@ -125,6 +149,7 @@ if [[ "$MODE" == "status" ]]; then
   else
     info "systemctl not available on this host"
   fi
+  check_engine_env_warnings
   exit 0
 fi
 
@@ -137,6 +162,7 @@ if [[ "$MODE" == "dry-run" ]]; then
     render_slot_template
   fi
   echo ""
+  check_engine_env_warnings
   info "[dry-run] Would run: systemctl daemon-reload"
   if [[ "$DO_RESTART" -eq 1 ]]; then
     info "[dry-run] Would run: systemctl restart ${UNIT}"
@@ -148,6 +174,7 @@ fi
 
 # --apply mode
 command -v systemctl >/dev/null 2>&1 || die "systemctl is required for --apply"
+check_engine_env_warnings
 
 tmp_dropin="$(mktemp)"
 trap 'rm -f "$tmp_dropin"' EXIT

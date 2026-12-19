@@ -116,6 +116,8 @@ interface Deps {
   seed?: DocSeed;
   /** Optional server-side debounced persistence for native WebSocket rooms. */
   persist?: DocPersist;
+  /** Verify whether a practitioner is still active (closes open WS on deactivation). */
+  practitionerActive?: (id: string) => Promise<boolean>;
   saveIdleMs?: number;
   saveMaxMs?: number;
   retryBaseMs?: number;
@@ -140,6 +142,7 @@ export function docService(d: Deps) {
   const maxDocs = d.maxDocs ?? MAX_DOCS;
   const maxWsViolations = d.maxWsViolations ?? MAX_WS_VIOLATIONS;
   const sessions = new Map<string, Session>();
+  const pendingUpgrades = new Map<string, Set<string>>();
   const seeding = new Map<string, Promise<Session>>();
   const contributors = new Map<string, { set: Set<string>; at: number }>();
   const allowed = new Map<string, number>();
@@ -212,6 +215,37 @@ export function docService(d: Deps) {
     }
   }
 
+  function countUserRooms(practitioner: string, excludeDoc: string): number {
+    const t = now();
+    const docsSet = new Set<string>();
+    for (const [roomDoc, room] of sessions) {
+      if (roomDoc === excludeDoc) continue;
+      let present = false;
+      for (const ws of room.sockets) {
+        if (ws.data.principal.practitioner === practitioner) {
+          present = true;
+          break;
+        }
+      }
+      if (!present) {
+        for (const ed of room.editors.values()) {
+          if (ed.who === practitioner && ed.expires > t) {
+            present = true;
+            break;
+          }
+        }
+      }
+      if (present) docsSet.add(roomDoc);
+    }
+    const inflight = pendingUpgrades.get(practitioner);
+    if (inflight) {
+      for (const roomDoc of inflight) {
+        if (roomDoc !== excludeDoc) docsSet.add(roomDoc);
+      }
+    }
+    return docsSet.size;
+  }
+
   /** Re-verify write/token authorization for open WS connections (called on ACL/policy invalidation or periodic sweep). */
   async function revalidateAuth(targetDoc?: string): Promise<void> {
     if (!targetDoc) {
@@ -231,7 +265,11 @@ export function docService(d: Deps) {
       for (const ws of [...s.sockets]) {
         const p = ws.data.principal;
         let revoked = false;
-        if (p.tokenId && d.tokenActive) {
+        if (p.practitioner && d.practitionerActive) {
+          const active = await d.practitionerActive(p.practitioner).catch(() => false);
+          if (!active) revoked = true;
+        }
+        if (!revoked && p.tokenId && d.tokenActive) {
           const active = await d.tokenActive(p.tokenId).catch(() => false);
           if (!active) revoked = true;
         }
@@ -606,42 +644,46 @@ export function docService(d: Deps) {
     if (!take(key)) {
       return Response.json({ error: "Rate limit exceeded" }, { status: 429 });
     }
-    const ak = `${key}|${doc}|true`;
-    if (!((allowed.get(ak) ?? 0) > now())) {
-      const why = await d.mayWrite(p, doc, true);
-      if (why) return Response.json({ error: why }, { status: 403 });
-      allowed.set(ak, now() + ALLOW_MS);
-    }
-    // Cap distinct active editing rooms per account so one user cannot exhaust all MAX_DOCS slots.
-    let userRooms = 0;
-    for (const [roomDoc, room] of sessions) {
-      if (roomDoc === doc) continue;
-      for (const ws of room.sockets) {
-        if (ws.data.principal.practitioner === p.practitioner) {
-          userRooms += 1;
-          break;
-        }
-      }
-    }
-    if (userRooms >= maxRoomsPerUser) {
+    // Enforce per-account room cap BEFORE any await (counting sockets, editors, and in-flight upgrades).
+    if (countUserRooms(p.practitioner, doc) >= maxRoomsPerUser) {
       return Response.json({ error: "Too many concurrent editing rooms for one account" }, { status: 429 });
     }
-    try {
-      await getOrSeedSession(doc);
-    } catch (e: any) {
-      return Response.json({ error: e?.message ?? "Unable to open doc session" }, { status: e?.status ?? 503 });
+    let inflight = pendingUpgrades.get(p.practitioner);
+    if (!inflight) {
+      inflight = new Set();
+      pendingUpgrades.set(p.practitioner, inflight);
     }
-    const whoName = await nameOf(p.practitioner);
-    const session = url.searchParams.get("session");
-    const data: DocWsData = {
-      kind: "doc",
-      doc,
-      session: session && SESSION_RE.test(session) ? session : randomUUID().replace(/-/g, "").slice(0, 16),
-      principal: p,
-      whoName,
-    };
-    if ((server as Server<DocWsData>).upgrade(req, { data })) return undefined;
-    return Response.json({ error: "WebSocket upgrade failed" }, { status: 400 });
+    const reserved = !inflight.has(doc);
+    if (reserved) inflight.add(doc);
+    try {
+      const ak = `${key}|${doc}|true`;
+      if (!((allowed.get(ak) ?? 0) > now())) {
+        const why = await d.mayWrite(p, doc, true);
+        if (why) return Response.json({ error: why }, { status: 403 });
+        allowed.set(ak, now() + ALLOW_MS);
+      }
+      try {
+        await getOrSeedSession(doc);
+      } catch (e: any) {
+        return Response.json({ error: e?.message ?? "Unable to open doc session" }, { status: e?.status ?? 503 });
+      }
+      const whoName = await nameOf(p.practitioner);
+      const session = url.searchParams.get("session");
+      const data: DocWsData = {
+        kind: "doc",
+        doc,
+        session: session && SESSION_RE.test(session) ? session : randomUUID().replace(/-/g, "").slice(0, 16),
+        principal: p,
+        whoName,
+      };
+      if ((server as Server<DocWsData>).upgrade(req, { data })) return undefined;
+      return Response.json({ error: "WebSocket upgrade failed" }, { status: 400 });
+    } finally {
+      if (reserved) {
+        inflight.delete(doc);
+        if (!inflight.size) pendingUpgrades.delete(p.practitioner);
+      }
+    }
   }
 
   function recordViolation(ws: ServerWebSocket<DocWsData>, status: number, message: string, closeCode: 1008 | 1009) {
@@ -895,6 +937,9 @@ export function docService(d: Deps) {
     const contributed = () => contribute(m.doc, who);
 
     if (m.code === "join") {
+      if (countUserRooms(who, m.doc) >= maxRoomsPerUser) {
+        throw new DocError(429, "Too many concurrent editing rooms for one account", "throttled");
+      }
       if (!s) {
         ensureSessionCapacity();
         s = { doc: m.doc, lineage: m.lineage, ydoc: new Y.Doc(), approx: 0, base: m.base, editors: new Map(), sockets: new Set(), knownSessions: new Set(), active: t, lastAuthCheck: t, dirty: false, dirtySince: 0, dirtySeq: 0, retryAttempts: 0, persistExhausted: false };

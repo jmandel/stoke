@@ -16,6 +16,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 DEFAULT_HOST="${STOKE_DEPLOY_HOST:-stoke-fhir-me.exe.xyz}"
+DEPLOY_TMP_TAR=""
+
+cleanup_deploy_tmp() {
+  if [[ -n "${DEPLOY_TMP_TAR:-}" ]]; then
+    rm -f "$DEPLOY_TMP_TAR"
+    DEPLOY_TMP_TAR=""
+  fi
+}
 
 emit_archive() {
   local files=(
@@ -54,18 +62,17 @@ cmd_deploy() {
     esac
   done
 
-  local tmp_tar
-  tmp_tar="$(mktemp /tmp/stoke-release.XXXXXX.tar)"
-  trap 'rm -f "$tmp_tar"' RETURN
+  DEPLOY_TMP_TAR="$(mktemp /tmp/stoke-release.XXXXXX.tar)"
+  trap cleanup_deploy_tmp EXIT
 
-  emit_archive > "$tmp_tar"
+  emit_archive > "$DEPLOY_TMP_TAR"
   local full_sha
-  full_sha="$(sha256sum "$tmp_tar" | awk '{print $1}')"
+  full_sha="$(sha256sum "$DEPLOY_TMP_TAR" | awk '{print $1}')"
   if [[ -z "$build_id" ]]; then
     build_id="${full_sha:0:16}"
   fi
   local tar_size
-  tar_size="$(du -h "$tmp_tar" | awk '{print $1}')"
+  tar_size="$(du -h "$DEPLOY_TMP_TAR" | awk '{print $1}')"
 
   echo "[engine-release] Archive built: build_id=${build_id} sha256=${full_sha} size=${tar_size}"
 
@@ -78,17 +85,24 @@ cmd_deploy() {
     echo "[engine-release] [dry-run] Would upload archive to /tmp/stoke-release-${build_id}.tar and run:"
     echo "[engine-release] [dry-run]   bash scripts/ops/caddy-bluegreen.sh deploy /tmp/stoke-release-${build_id}.tar ${remote_args[*]}"
     echo "[engine-release] [dry-run] Local bluegreen dry-run preview:"
-    bash scripts/ops/caddy-bluegreen.sh deploy "$tmp_tar" "${remote_args[@]}"
+    bash scripts/ops/caddy-bluegreen.sh deploy "$DEPLOY_TMP_TAR" "${remote_args[@]}"
+    cleanup_deploy_tmp
+    trap - EXIT
     return 0
   fi
 
   local remote_tar="/tmp/stoke-release-${build_id}.tar"
   local remote_bg="/tmp/stoke-caddy-bluegreen-${build_id}.sh"
   echo "[engine-release] Uploading release archive and blue/green runner to ${host}..."
-  scp -q "$tmp_tar" "${host}:${remote_tar}"
+  scp -q "$DEPLOY_TMP_TAR" "${host}:${remote_tar}"
   scp -q scripts/ops/caddy-bluegreen.sh "${host}:${remote_bg}"
 
-  ssh "$host" "bash $(printf '%q' "$remote_bg") deploy $(printf '%q' "$remote_tar") $(printf '%q ' "${remote_args[@]}") && rm -f $(printf '%q' "$remote_tar") $(printf '%q' "$remote_bg")"
+  local q_tar q_bg
+  q_tar="$(printf '%q' "$remote_tar")"
+  q_bg="$(printf '%q' "$remote_bg")"
+  ssh "$host" "trap 'rm -f ${q_tar} ${q_bg}' EXIT; bash ${q_bg} deploy ${q_tar} $(printf '%q ' "${remote_args[@]}")"
+  cleanup_deploy_tmp
+  trap - EXIT
 }
 
 cmd_rollback() {

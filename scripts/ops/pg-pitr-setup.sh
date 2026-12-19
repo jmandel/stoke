@@ -13,6 +13,17 @@
 #   WALG_COMPRESSION_METHOD=zstd
 #   WALG_RETAIN_FULL=14
 #   WALG_ARCHIVE_TIMEOUT=60
+#   STOKE_WALG_SHA256       Required SHA-256 hex digest when downloading WAL-G tarball
+#   STOKE_WALG_URL          Optional override URL for a musl/static wal-g tarball
+#   STOKE_PG_UID=70         UID of postgres user inside PG container (70 on Alpine, 999 on Debian)
+#   STOKE_PG_GID=70         GID of postgres user inside PG container
+#
+# Note on libc compatibility:
+#   postgres:16-alpine uses musl libc, while upstream wal-g-pg-ubuntu-22.04-* releases
+#   are dynamically linked against glibc. Use a musl/static wal-g binary (pre-installed at
+#   STOKE_WALG_BIN or via STOKE_WALG_URL + STOKE_WALG_SHA256) or switch STOKE_PG_IMAGE
+#   to postgres:16-bookworm (with STOKE_PG_UID=999 STOKE_PG_GID=999). `install` verifies
+#   `wal-g --version` inside STOKE_PG_IMAGE before enabling archive_mode=on.
 #
 # Usage:
 #   scripts/ops/pg-pitr-setup.sh check [--env-file /etc/stoke/wal-g.env]
@@ -26,18 +37,27 @@ PG_CONTAINER="${STOKE_PG_CONTAINER:-stoke-pg16}"
 PG_IMAGE="${STOKE_PG_IMAGE:-postgres:16-alpine}"
 PG_DB="${STOKE_PG_DB:-stoke}"
 PG_USER="${STOKE_PG_USER:-postgres}"
+PG_UID="${STOKE_PG_UID:-70}"
+PG_GID="${STOKE_PG_GID:-70}"
 WALG_ENV_FILE="${STOKE_WALG_ENV:-/etc/stoke/wal-g.env}"
 WALG_BIN_HOST="${STOKE_WALG_BIN:-/usr/local/lib/stoke/wal-g}"
 WALG_VERSION="${STOKE_WALG_VERSION:-v3.0.5}"
+WALG_URL="${STOKE_WALG_URL:-}"
+WALG_SHA256="${STOKE_WALG_SHA256:-}"
 WALG_RETAIN_FULL="${WALG_RETAIN_FULL:-14}"
 WALG_ARCHIVE_TIMEOUT="${WALG_ARCHIVE_TIMEOUT:-60}"
 STOKE_USER="${STOKE_USER:-exedev}"
+
+# Script-level cleanup state (safe under `set -u` in EXIT traps)
+INSTALL_TMP_DIR=""
+RESTORE_TEST_CONTAINER=""
+RESTORE_TEST_TMP_DATA=""
 
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "[pg-pitr] $*"; }
 
 usage() {
-  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 run_root() {
@@ -48,14 +68,49 @@ run_root() {
   fi
 }
 
+cleanup_install_tmp() {
+  if [[ -n "${INSTALL_TMP_DIR:-}" && -d "$INSTALL_TMP_DIR" ]]; then
+    rm -rf "$INSTALL_TMP_DIR"
+    INSTALL_TMP_DIR=""
+  fi
+}
+
+cleanup_restore_test() {
+  if [[ -n "${RESTORE_TEST_CONTAINER:-}" ]]; then
+    docker rm -f "$RESTORE_TEST_CONTAINER" >/dev/null 2>&1 || true
+    RESTORE_TEST_CONTAINER=""
+  fi
+  if [[ -n "${RESTORE_TEST_TMP_DATA:-}" && -d "$RESTORE_TEST_TMP_DATA" ]]; then
+    if ! rm -rf "$RESTORE_TEST_TMP_DATA" 2>/dev/null; then
+      # Files created inside the container are owned by postgres (uid 70); clear via container.
+      docker run --rm -v "${RESTORE_TEST_TMP_DATA}:/cleanup" --entrypoint sh "$PG_IMAGE" \
+        -c 'rm -rf /cleanup/* /cleanup/.[!.]* /cleanup/..?*' >/dev/null 2>&1 || true
+      rm -rf "$RESTORE_TEST_TMP_DATA" 2>/dev/null || true
+    fi
+    RESTORE_TEST_TMP_DATA=""
+  fi
+}
+
 load_env_if_present() {
   local f="$1"
-  if [[ -f "$f" ]]; then
+  if [[ -f "$f" && -r "$f" ]]; then
     set -a
     # shellcheck disable=SC1090
     source "$f"
     set +a
   fi
+}
+
+verify_walg_in_image() {
+  local bin_path="$1"
+  info "Verifying WAL-G binary compatibility inside ${PG_IMAGE}..."
+  local ver
+  if ! ver="$(docker run --rm --entrypoint /usr/local/bin/wal-g \
+      -v "${bin_path}:/usr/local/bin/wal-g:ro" \
+      "$PG_IMAGE" --version 2>&1)"; then
+    die "WAL-G binary (${bin_path}) failed to execute inside ${PG_IMAGE} (likely glibc vs Alpine musl mismatch). Output: ${ver}. Provide a static/musl wal-g binary or use STOKE_PG_IMAGE=postgres:16-bookworm."
+  fi
+  info "WAL-G verified inside ${PG_IMAGE}: ${ver}"
 }
 
 require_r2_vars() {
@@ -72,7 +127,7 @@ require_r2_vars() {
 
 render_walg_env() {
   cat <<EOF
-# Managed by scripts/ops/pg-pitr-setup.sh (mode 0600)
+# Managed by scripts/ops/pg-pitr-setup.sh (owned by ${PG_UID}:${PG_GID}, mode 0400)
 WALG_S3_PREFIX=${WALG_S3_PREFIX:-s3://stoke-pg-pitr/prod}
 AWS_ENDPOINT=${AWS_ENDPOINT:-https://<account-id>.r2.cloudflarestorage.com}
 AWS_REGION=${AWS_REGION:-auto}
@@ -95,23 +150,70 @@ cmd_check() {
   done
 
   load_env_if_present "$WALG_ENV_FILE"
-  info "Env file: ${WALG_ENV_FILE} ($( [[ -f "$WALG_ENV_FILE" ]] && echo present || echo absent ))"
+  info "Env file: ${WALG_ENV_FILE} ($( [[ -f "$WALG_ENV_FILE" ]] && echo present || echo absent ), readable_on_host=$( [[ -r "$WALG_ENV_FILE" ]] && echo yes || echo no ))"
   info "WAL-G host binary: ${WALG_BIN_HOST} ($( [[ -x "$WALG_BIN_HOST" ]] && echo present || echo absent ))"
 
-  local missing=()
-  for v in WALG_S3_PREFIX AWS_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
-    if [[ -n "${!v:-}" ]]; then
-      info "  ${v}=set"
-    else
-      info "  ${v}=MISSING"
-      missing+=("$v")
-    fi
-  done
-
+  local pg_running=0
   if command -v docker >/dev/null 2>&1 && docker inspect -f '{{.State.Running}}' "$PG_CONTAINER" 2>/dev/null | grep -qx true; then
+    pg_running=1
+  fi
+
+  local missing=()
+  if [[ -f "$WALG_ENV_FILE" && ! -r "$WALG_ENV_FILE" && "$pg_running" -eq 1 ]]; then
+    info "Checking R2 credentials inside ${PG_CONTAINER} as postgres (host file is mode 0400 for uid ${PG_UID}):"
+    local container_status
+    container_status="$(docker exec -u postgres "$PG_CONTAINER" sh -c '
+      if [ ! -r /etc/stoke/wal-g.env ]; then
+        echo "UNREADABLE"
+        exit 0
+      fi
+      set -a; . /etc/stoke/wal-g.env; set +a
+      for v in WALG_S3_PREFIX AWS_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+        eval "val=\${$v:-}"
+        if [ -n "$val" ]; then
+          echo "$v=set"
+        else
+          echo "$v=MISSING"
+        fi
+      done
+    ' 2>/dev/null || echo "UNREADABLE")"
+    if [[ "$container_status" == "UNREADABLE" ]]; then
+      info "  /etc/stoke/wal-g.env is NOT mounted or NOT readable by postgres inside ${PG_CONTAINER}"
+      missing=(WALG_S3_PREFIX AWS_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY)
+    else
+      while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        info "  ${line}"
+        if [[ "$line" == *=MISSING ]]; then
+          missing+=("${line%%=*}")
+        fi
+      done <<< "$container_status"
+    fi
+  else
+    for v in WALG_S3_PREFIX AWS_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+      if [[ -n "${!v:-}" ]]; then
+        info "  ${v}=set"
+      else
+        info "  ${v}=MISSING"
+        missing+=("$v")
+      fi
+    done
+  fi
+
+  if [[ "$pg_running" -eq 1 ]]; then
     info "Container ${PG_CONTAINER} WAL settings:"
     docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc \
-      "SELECT '  ' || name || '=' || setting FROM pg_settings WHERE name IN ('wal_level','archive_mode','archive_command','archive_timeout','max_wal_senders') ORDER BY name;"
+      "SELECT '  ' || name || '=' || setting || CASE WHEN pending_restart THEN ' (pending_restart)' ELSE '' END FROM pg_settings WHERE name IN ('wal_level','archive_mode','archive_command','archive_timeout','max_wal_senders') ORDER BY name;"
+    if docker exec "$PG_CONTAINER" test -x /usr/local/bin/wal-g 2>/dev/null; then
+      local cver
+      if cver="$(docker exec -u postgres "$PG_CONTAINER" /usr/local/bin/wal-g --version 2>&1)"; then
+        info "Container WAL-G: ${cver}"
+      else
+        info "Container WAL-G: FAILED to execute (${cver})"
+      fi
+    else
+      info "Container WAL-G: not mounted at /usr/local/bin/wal-g"
+    fi
   else
     info "Container ${PG_CONTAINER} not running on this host."
   fi
@@ -141,9 +243,10 @@ cmd_install() {
   script_path="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 
   if [[ "$dry_run" -eq 1 ]]; then
-    info "[dry-run] 1. Download wal-g-pg (${WALG_VERSION}, linux-amd64) -> ${WALG_BIN_HOST}"
-    info "[dry-run] 2. Write ${WALG_ENV_FILE} (mode 0600, R2 endpoint + bucket + zstd compression)"
-    info "[dry-run] 3. Configure PostgreSQL archive settings in ${PG_CONTAINER}:"
+    info "[dry-run] 1. Verify/download wal-g-pg (${WALG_VERSION}) with SHA-256 verification (STOKE_WALG_SHA256) -> ${WALG_BIN_HOST}"
+    info "[dry-run]    Verify \`wal-g --version\` executes inside ${PG_IMAGE} (catches glibc vs Alpine musl mismatch)."
+    info "[dry-run] 2. Create $(dirname "$WALG_ENV_FILE") (mode 0755) and write ${WALG_ENV_FILE} (owner ${PG_UID}:${PG_GID}, mode 0400)"
+    info "[dry-run] 3. Configure PostgreSQL archive settings in ${PG_CONTAINER} via \`docker exec -i\` + verify pg_file_settings:"
     info "             ALTER SYSTEM SET wal_level = 'replica';"
     info "             ALTER SYSTEM SET archive_mode = 'on';"
     info "             ALTER SYSTEM SET archive_timeout = '${WALG_ARCHIVE_TIMEOUT}s';"
@@ -153,57 +256,92 @@ cmd_install() {
     info "             -v ${WALG_ENV_FILE}:/etc/stoke/wal-g.env:ro"
     info "[dry-run]    (One planned PG container restart is required to activate archive_mode=on.)"
     info "[dry-run] 5. Install stoke-pg-pitr-basebackup.timer (daily 02:30 UTC -> base-backup + retain FULL ${WALG_RETAIN_FULL})."
-    info "[dry-run] Pass --apply with R2 env vars exported to perform installation."
+    info "[dry-run] Pass --apply with R2 env vars (and STOKE_WALG_SHA256 if downloading) to perform installation."
     return 0
   fi
 
   require_r2_vars
   command -v docker >/dev/null 2>&1 || die "docker not found"
   command -v curl >/dev/null 2>&1 || die "curl not found"
+  command -v sha256sum >/dev/null 2>&1 || die "sha256sum not found"
 
   # 1. Install wal-g-pg binary on host (mounted read-only into PG container)
   if [[ ! -x "$WALG_BIN_HOST" ]]; then
-    local arch asset url tmp_dir
-    arch="$(uname -m)"
-    case "$arch" in
-      x86_64|amd64) asset="wal-g-pg-ubuntu-22.04-amd64.tar.gz" ;;
-      aarch64|arm64) asset="wal-g-pg-ubuntu-22.04-aarch64.tar.gz" ;;
-      *) die "Unsupported architecture for wal-g release: $arch" ;;
-    esac
-    url="https://github.com/wal-g/wal-g/releases/download/${WALG_VERSION}/${asset}"
-    tmp_dir="$(mktemp -d)"
-    trap 'rm -rf "$tmp_dir"' RETURN
+    [[ -n "$WALG_SHA256" ]] || die "Refusing unverified download: set STOKE_WALG_SHA256=<expected-tarball-sha256> (or pre-install a verified musl/static wal-g binary at ${WALG_BIN_HOST})."
+    [[ "$WALG_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || die "Invalid STOKE_WALG_SHA256 format (expected 64 hex chars): ${WALG_SHA256}"
+
+    local arch asset url
+    if [[ -n "$WALG_URL" ]]; then
+      url="$WALG_URL"
+    else
+      arch="$(uname -m)"
+      case "$arch" in
+        x86_64|amd64) asset="wal-g-pg-ubuntu-22.04-amd64.tar.gz" ;;
+        aarch64|arm64) asset="wal-g-pg-ubuntu-22.04-aarch64.tar.gz" ;;
+        *) die "Unsupported architecture for wal-g release: $arch" ;;
+      esac
+      if [[ "$PG_IMAGE" == *alpine* ]]; then
+        info "Warning: ${PG_IMAGE} uses musl libc; upstream ${asset} is glibc-linked and may fail inside Alpine unless STOKE_WALG_URL points to a musl/static build or STOKE_PG_IMAGE is Debian-based."
+      fi
+      url="https://github.com/wal-g/wal-g/releases/download/${WALG_VERSION}/${asset}"
+    fi
+
+    INSTALL_TMP_DIR="$(mktemp -d)"
+    trap cleanup_install_tmp EXIT
     info "Downloading ${url}..."
-    curl -fsSL "$url" -o "${tmp_dir}/walg.tar.gz"
-    tar -xzf "${tmp_dir}/walg.tar.gz" -C "$tmp_dir"
+    curl -fsSL "$url" -o "${INSTALL_TMP_DIR}/walg.tar.gz"
+
+    info "Verifying SHA-256 digest of downloaded WAL-G archive..."
+    if ! printf '%s  %s\n' "$WALG_SHA256" "${INSTALL_TMP_DIR}/walg.tar.gz" | sha256sum --check --status; then
+      local actual_sha
+      actual_sha="$(sha256sum "${INSTALL_TMP_DIR}/walg.tar.gz" | awk '{print $1}')"
+      die "SHA-256 mismatch for ${url}: expected ${WALG_SHA256}, got ${actual_sha}"
+    fi
+    info "SHA-256 verified."
+
+    tar -xzf "${INSTALL_TMP_DIR}/walg.tar.gz" -C "$INSTALL_TMP_DIR"
     local extracted
-    extracted="$(find "$tmp_dir" -maxdepth 2 -type f -name 'wal-g-pg-*' | head -n1)"
+    extracted="$(find "$INSTALL_TMP_DIR" -maxdepth 2 -type f \( -name 'wal-g-pg-*' -o -name 'wal-g' \) | head -n1)"
     [[ -n "$extracted" ]] || die "Could not locate extracted wal-g binary"
-    run_root mkdir -p "$(dirname "$WALG_BIN_HOST")"
+    chmod 0755 "$extracted"
+
+    # Verify the binary actually executes inside PG_IMAGE (catches glibc-on-musl) BEFORE installing.
+    verify_walg_in_image "$extracted"
+
+    run_root install -d -m 0755 "$(dirname "$WALG_BIN_HOST")"
     run_root install -m 0755 "$extracted" "$WALG_BIN_HOST"
-    info "Installed ${WALG_BIN_HOST} ($("${WALG_BIN_HOST}" --version 2>&1 || true))"
+    cleanup_install_tmp
+    trap - EXIT
+    info "Installed ${WALG_BIN_HOST}"
   else
     info "WAL-G binary already present: ${WALG_BIN_HOST}"
+    verify_walg_in_image "$WALG_BIN_HOST"
   fi
 
-  # 2. Write /etc/stoke/wal-g.env (0600, owned by postgres uid 70 in alpine or readable by PG container)
+  # 2. Write /etc/stoke/wal-g.env (dir 0755, file owned by postgres uid:gid mode 0400)
   local tmp_env
   tmp_env="$(mktemp)"
   render_walg_env > "$tmp_env"
-  run_root mkdir -p "$(dirname "$WALG_ENV_FILE")"
-  run_root install -m 0640 "$tmp_env" "$WALG_ENV_FILE"
+  run_root install -d -m 0755 "$(dirname "$WALG_ENV_FILE")"
+  run_root install -o "$PG_UID" -g "$PG_GID" -m 0400 "$tmp_env" "$WALG_ENV_FILE"
   rm -f "$tmp_env"
-  info "Wrote ${WALG_ENV_FILE}"
+  info "Wrote ${WALG_ENV_FILE} (owner ${PG_UID}:${PG_GID}, mode 0400)"
 
   # 3. Configure PostgreSQL ALTER SYSTEM (takes effect on next PG restart)
   if docker inspect -f '{{.State.Running}}' "$PG_CONTAINER" 2>/dev/null | grep -qx true; then
-    docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 <<SQL
+    docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 <<SQL
 ALTER SYSTEM SET wal_level = 'replica';
 ALTER SYSTEM SET archive_mode = 'on';
 ALTER SYSTEM SET archive_timeout = '${WALG_ARCHIVE_TIMEOUT}s';
 ALTER SYSTEM SET archive_command = \$walg\$${archive_cmd}\$walg\$;
 SQL
-    info "Updated postgresql.auto.conf via ALTER SYSTEM."
+    local configured_count
+    configured_count="$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc \
+      "SELECT count(*) FROM pg_file_settings WHERE sourcefile LIKE '%postgresql.auto.conf' AND error IS NULL AND name IN ('wal_level','archive_mode','archive_timeout','archive_command');")"
+    [[ "$configured_count" == "4" ]] || die "ALTER SYSTEM verification failed: expected 4 valid entries in pg_file_settings, found ${configured_count:-0}"
+    info "Verified 4/4 ALTER SYSTEM settings in postgresql.auto.conf via pg_file_settings:"
+    docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc \
+      "SELECT '  ' || name || '=' || setting || CASE WHEN pending_restart THEN ' (pending_restart)' ELSE '' END FROM pg_settings WHERE name IN ('wal_level','archive_mode','archive_timeout','archive_command') ORDER BY name;"
   else
     info "Warning: ${PG_CONTAINER} is not running; skipped ALTER SYSTEM."
   fi
@@ -247,7 +385,7 @@ EOF
 
   info "WAL-G PITR configured. Next step (during planned maintenance window):"
   info "  Recreate ${PG_CONTAINER} with -v ${WALG_BIN_HOST}:/usr/local/bin/wal-g:ro -v ${WALG_ENV_FILE}:/etc/stoke/wal-g.env:ro"
-  info "  Then run: bash ${script_path} base-backup"
+  info "  Then verify container-side WAL-G and run: bash ${script_path} base-backup"
 }
 
 cmd_base_backup() {
@@ -260,16 +398,28 @@ cmd_base_backup() {
     esac
   done
 
-  load_env_if_present "$WALG_ENV_FILE"
   if [[ "$dry_run" -eq 1 ]]; then
+    info "[dry-run] Would validate /etc/stoke/wal-g.env inside ${PG_CONTAINER} as postgres"
     info "[dry-run] Would run inside ${PG_CONTAINER}: wal-g backup-push \$PGDATA"
     info "[dry-run] Would run inside ${PG_CONTAINER}: wal-g delete retain FULL ${WALG_RETAIN_FULL} --confirm"
     return 0
   fi
 
-  require_r2_vars
   command -v docker >/dev/null 2>&1 || die "docker not found"
-  info "Pushing WAL-G base backup from ${PG_CONTAINER} to ${WALG_S3_PREFIX}..."
+  docker inspect -f '{{.State.Running}}' "$PG_CONTAINER" 2>/dev/null | grep -qx true \
+    || die "Container ${PG_CONTAINER} is not running"
+
+  # Validate credentials inside the container as postgres (host exedev does not need read access to wal-g.env).
+  docker exec -u postgres "$PG_CONTAINER" sh -ec '
+    test -r /etc/stoke/wal-g.env || { echo "error: /etc/stoke/wal-g.env is not readable by postgres inside container" >&2; exit 1; }
+    set -a; . /etc/stoke/wal-g.env; set +a
+    for v in WALG_S3_PREFIX AWS_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+      eval "val=\${$v:-}"
+      test -n "$val" || { echo "error: missing $v in /etc/stoke/wal-g.env" >&2; exit 1; }
+    done
+  '
+
+  info "Pushing WAL-G base backup from ${PG_CONTAINER}..."
   docker exec -u postgres "$PG_CONTAINER" sh -ec \
     'set -a; . /etc/stoke/wal-g.env; set +a; /usr/local/bin/wal-g backup-push "$PGDATA"'
   info "Pruning old backups (retaining FULL ${WALG_RETAIN_FULL})..."
@@ -289,59 +439,63 @@ cmd_restore_test() {
     esac
   done
 
-  load_env_if_present "$WALG_ENV_FILE"
+  if [[ -n "$target_time" ]]; then
+    # Strict ISO-8601 / PostgreSQL timestamp validation (prevents config injection in postgresql.auto.conf).
+    [[ "$target_time" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}([[:space:]T][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}(:?[0-9]{2})?|[[:space:]]+[A-Za-z_/+0-9-]+)?)?$ ]] \
+      || die "Invalid --target-time format: ${target_time} (expected ISO/PostgreSQL timestamp, e.g. '2026-01-15 12:34:56+00')"
+  fi
+
   local test_name="stoke-pitr-restore-test-$$"
 
   if [[ "$dry_run" -eq 1 ]]; then
     info "[dry-run] Quarterly throwaway-container PITR restore test:"
     info "[dry-run]   1. Create ephemeral temp PGDATA dir + container ${test_name} (${PG_IMAGE})"
-    info "[dry-run]   2. Run wal-g backup-fetch \$PGDATA LATEST from ${WALG_S3_PREFIX:-<WALG_S3_PREFIX>}"
+    info "[dry-run]   2. Run wal-g backup-fetch \$PGDATA LATEST using ${WALG_ENV_FILE} inside container"
     info "[dry-run]   3. Write recovery.signal + restore_command='wal-g wal-fetch \"%f\" \"%p\"'"
-    [[ -n "$target_time" ]] && info "[dry-run]      with recovery_target_time='${target_time}'"
+    [[ -n "$target_time" ]] && info "[dry-run]      with recovery_target_time='${target_time}' (inside container before chown)"
     info "[dry-run]   4. Boot throwaway PG (socket-only, no published ports), wait for pg_is_in_recovery()=false"
     info "[dry-run]   5. Query resource/revision counts & latest revision timestamp"
     info "[dry-run]   6. Destroy throwaway container and temp PGDATA dir (live ${PG_CONTAINER} untouched)"
     return 0
   fi
 
-  require_r2_vars
   command -v docker >/dev/null 2>&1 || die "docker not found"
   [[ -x "$WALG_BIN_HOST" ]] || die "WAL-G binary not found at ${WALG_BIN_HOST}"
   [[ -f "$WALG_ENV_FILE" ]] || die "WAL-G env file not found at ${WALG_ENV_FILE}"
 
-  local tmp_data
-  tmp_data="$(mktemp -d /tmp/stoke-pitr-test.XXXXXX)"
-  cleanup() {
-    docker rm -f "$test_name" >/dev/null 2>&1 || true
-    rm -rf "$tmp_data"
-  }
-  trap cleanup EXIT
+  RESTORE_TEST_CONTAINER="$test_name"
+  RESTORE_TEST_TMP_DATA="$(mktemp -d /tmp/stoke-pitr-test.XXXXXX)"
+  trap cleanup_restore_test EXIT
 
-  info "Fetching latest WAL-G base backup into throwaway dir ${tmp_data}..."
+  info "Fetching latest WAL-G base backup into throwaway dir ${RESTORE_TEST_TMP_DATA}..."
   docker run --rm \
-    -v "${tmp_data}:/var/lib/postgresql/data" \
+    -e "TARGET_TIME=${target_time}" \
+    -v "${RESTORE_TEST_TMP_DATA}:/var/lib/postgresql/data" \
     -v "${WALG_BIN_HOST}:/usr/local/bin/wal-g:ro" \
     -v "${WALG_ENV_FILE}:/etc/stoke/wal-g.env:ro" \
     --entrypoint sh "$PG_IMAGE" -ec '
       set -a; . /etc/stoke/wal-g.env; set +a
+      for v in WALG_S3_PREFIX AWS_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+        eval "val=\${$v:-}"
+        test -n "$val" || { echo "error: missing $v in /etc/stoke/wal-g.env" >&2; exit 1; }
+      done
       /usr/local/bin/wal-g backup-fetch /var/lib/postgresql/data LATEST
       touch /var/lib/postgresql/data/recovery.signal
       cat >> /var/lib/postgresql/data/postgresql.auto.conf <<CONF
 restore_command = '\''sh -c "set -a; . /etc/stoke/wal-g.env; set +a; /usr/local/bin/wal-g wal-fetch %f %p"'\''
 recovery_target_action = '\''promote'\''
 CONF
+      if [ -n "${TARGET_TIME:-}" ]; then
+        printf "recovery_target_time = '\''%s'\''\n" "$TARGET_TIME" >> /var/lib/postgresql/data/postgresql.auto.conf
+      fi
       chown -R postgres:postgres /var/lib/postgresql/data
       chmod 700 /var/lib/postgresql/data
     '
 
-  if [[ -n "$target_time" ]]; then
-    printf "recovery_target_time = '%s'\n" "$target_time" >> "${tmp_data}/postgresql.auto.conf"
-  fi
-
-  info "Starting throwaway PG16 container ${test_name} (listen_addresses='' socket-only)..."
-  docker run -d --name "$test_name" \
+  info "Starting throwaway PG16 container ${RESTORE_TEST_CONTAINER} (listen_addresses='' socket-only)..."
+  docker run -d --name "$RESTORE_TEST_CONTAINER" \
     --memory=1024m \
-    -v "${tmp_data}:/var/lib/postgresql/data" \
+    -v "${RESTORE_TEST_TMP_DATA}:/var/lib/postgresql/data" \
     -v "${WALG_BIN_HOST}:/usr/local/bin/wal-g:ro" \
     -v "${WALG_ENV_FILE}:/etc/stoke/wal-g.env:ro" \
     "$PG_IMAGE" -c listen_addresses= -c archive_mode=off >/dev/null
@@ -349,11 +503,11 @@ CONF
   info "Waiting for WAL replay & promotion..."
   local recovered=0
   for _ in $(seq 1 300); do
-    if [[ "$(docker inspect -f '{{.State.Running}}' "$test_name" 2>/dev/null || echo false)" != "true" ]]; then
-      docker logs --tail 40 "$test_name" >&2 || true
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$RESTORE_TEST_CONTAINER" 2>/dev/null || echo false)" != "true" ]]; then
+      docker logs --tail 40 "$RESTORE_TEST_CONTAINER" >&2 || true
       die "Throwaway PG container exited during recovery"
     fi
-    if docker exec "$test_name" psql -U "$PG_USER" -d "$PG_DB" -tAc "SELECT NOT pg_is_in_recovery()" 2>/dev/null | grep -qx t; then
+    if docker exec "$RESTORE_TEST_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc "SELECT NOT pg_is_in_recovery()" 2>/dev/null | grep -qx t; then
       recovered=1
       break
     fi
@@ -362,7 +516,7 @@ CONF
   [[ "$recovered" -eq 1 ]] || die "Timed out waiting for PITR promotion"
 
   info "PITR promotion succeeded! Running integrity queries..."
-  docker exec "$test_name" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 -c "
+  docker exec "$RESTORE_TEST_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 -c "
     SELECT current_database() AS db,
            (SELECT count(*) FROM resource) AS resources,
            (SELECT count(*) FROM revision) AS revisions,
@@ -370,6 +524,8 @@ CONF
            now() AS verified_at;
   "
   info "PASS: Quarterly PITR restore test completed cleanly (tearing down throwaway container)."
+  cleanup_restore_test
+  trap - EXIT
 }
 
 case "${1:-}" in

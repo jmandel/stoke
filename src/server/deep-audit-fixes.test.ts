@@ -4,7 +4,14 @@ import { createAdminRoutes } from "./adminRoutes";
 import { createAuth, Denied } from "./auth";
 import { createOpsHandler } from "./ops";
 import { createFhirRouter } from "./fhirRoute";
+import { nativeFhirStore } from "./fhirStore";
+import { createSpaceHomeService } from "./spaceHome";
+import { createWikiOps } from "./wikiOps";
 import { createWritePipeline } from "./writeRules";
+import { agentAuth } from "../agent/server";
+import { plan as planSearch } from "../engine/query";
+import { CS_KIND, SYS_TRACKER_KEY } from "../model";
+import { EXT_FORM } from "../forms/model";
 import { calendarService } from "../calendar/service";
 import { toAppointment } from "../calendar/model";
 import { checkCsrf, hasSessionCookie } from "./csrf";
@@ -16,6 +23,7 @@ import { generation } from "../engine/metadata";
 import { AnalyticsError, createWorkerGuard } from "../analytics/query";
 import { readStructuredDoc } from "../wiki/structuredDoc";
 import { docService } from "../live/server/docs";
+import { docBundle } from "../live/doc";
 import { factsBuilder } from "../live/server/facts";
 import { Bus } from "../live/server/bus";
 import { subscriptions } from "../live/server/subscriptions";
@@ -866,5 +874,380 @@ describe("LOW-3: DuckDB /analytics/query anonymous concurrency & rate-limit guar
     now += 2000;
     const relRefilled = guard.acquire({ authenticated: false, clientIp: "203.0.113.1" });
     relRefilled();
+  });
+});
+
+describe("Round 2 Security Audit Fixes (R2-HIGH-1..2, R2-MED-1..7, R2-LOW-1..2,4)", () => {
+  test("R2-HIGH-1: system search ALWAYS excludes Subscription (even with _type=Subscription)", () => {
+    const q1 = planSearch("Resource", new URLSearchParams("_type=Subscription"));
+    expect(q1.sql).toContain("r.kind<>'Subscription'");
+    const q2 = planSearch("Resource", new URLSearchParams("_count=10"));
+    expect(q2.sql).toContain("r.kind<>'Subscription'");
+  });
+
+  test("R2-HIGH-2 & R2-MED-7: blocks non-draft -draft IDs, verifies draft-of on $publish and $expunge", async () => {
+    // 1. RULES.Composition rejects creating non-draft Composition with -draft ID
+    const pipe = createWritePipeline({
+      store: { native: true, base: "http://127.0.0.1/fhir", fetch: async () => new Response("", { status: 404 }), read: async () => undefined, transaction: async () => Response.json({}), put: async () => Response.json({}), post: async () => Response.json({}) },
+      cache: readCache({ maxBytes: 1_000_000, warm: false }),
+      read: async (p) => (p === "Group/s1" ? { resourceType: "Group", id: "s1", identifier: [{ system: SYS_SPACE_KEY, value: "S1" }] } : undefined),
+      readCached: async (p) => (p === "Group/s1" ? { resourceType: "Group", id: "s1", identifier: [{ system: SYS_SPACE_KEY, value: "S1" }] } : undefined),
+      primeCurrent: () => {},
+      updateViews: () => {},
+      fhirResponse: (b, s) => Response.json(b, { status: s }),
+      inTree: (fn) => fn(),
+      stampPage: async (r) => r,
+      getAgents: () => ({ guard: () => {}, checkScope: () => undefined, provenanceAgents: () => [] }) as any,
+      getWorkflows: () => ({}) as any,
+      getLive: () => ({ route: async () => undefined, committed: () => {}, docs: { published: () => {} } }) as any,
+      getBinary: () => ({}) as any,
+    });
+    await expect(
+      pipe.write(
+        new Request("https://stoke.example/fhir/Composition/foo-draft", { method: "PUT", headers: { "content-type": "application/fhir+json" } }),
+        "Composition/foo-draft",
+        {
+          resourceType: "Composition",
+          id: "foo-draft",
+          status: "final",
+          type: { coding: [{ system: "https://stoke.exe.xyz/fhir/CodeSystem/wiki", code: "wiki-page" }] },
+          subject: { reference: "Group/s1" },
+          date: "2026-01-01T00:00:00Z",
+          author: [{ reference: "Practitioner/alice" }],
+          title: "Not a real draft",
+        },
+        { practitioner: "alice", method: "github" },
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+
+    // 2. publish() rejects when Composition/<id>-draft lacks EXT_PAGE.draftOf pointing to Composition/<id>
+    const wiki = createWikiOps({
+      store: { native: true, base: "http://127.0.0.1/fhir", fetch: async () => new Response("", { status: 404 }), read: async () => undefined, transaction: async () => Response.json({}), put: async () => Response.json({}), post: async () => Response.json({}) },
+      cache: readCache({ maxBytes: 1_000_000, warm: false }),
+      cacheOn: false,
+      read: async (p) => {
+        if (p === "Composition/foo") {
+          return {
+            resourceType: "Composition",
+            id: "foo",
+            meta: { versionId: "1" },
+            status: "final",
+            type: { coding: [{ system: "https://stoke.exe.xyz/fhir/CodeSystem/wiki", code: "wiki-page" }] },
+            subject: { reference: "Group/s1" },
+            title: "Foo",
+          };
+        }
+        if (p === "Composition/foo-draft") {
+          // Ordinary page with -draft suffix (NO draft-of extension!)
+          return {
+            resourceType: "Composition",
+            id: "foo-draft",
+            meta: { versionId: "3" },
+            status: "final",
+            type: { coding: [{ system: "https://stoke.exe.xyz/fhir/CodeSystem/wiki", code: "wiki-page" }] },
+            subject: { reference: "Group/s1" },
+            title: "Hijacked Published Page",
+          };
+        }
+        return undefined;
+      },
+      readCached: async () => undefined,
+      outlineJson: async () => "[]",
+      stampPage: async (r) => r,
+      sign: (v) => v,
+      publicBase: () => "https://stoke.example/fhir",
+      fhirResponse: (b, s) => Response.json(b, { status: s }),
+      getPipeline: () => pipe,
+      getAgents: () => ({}) as any,
+      getLive: () => ({ docs: { published: () => {} } }) as any,
+    });
+    await expect(wiki.publish("foo", undefined, { practitioner: "alice", method: "github" }, new Headers())).rejects.toMatchObject({
+      status: 409,
+    });
+
+    // 3. nativeFhirStore.expunge() returns 403 if target head revision is NOT a real draft
+    const mockDb = {
+      begin: async (fn: (tx: any) => Promise<any>) =>
+        fn(async () => [{ current_version: 5, body: JSON.stringify({ resourceType: "Composition", id: "foo-draft", status: "final" }) }]),
+    } as any;
+    const store = nativeFhirStore(mockDb, {} as any, "https://stoke.example/fhir");
+    const expRes = await store.expunge!("Composition/foo-draft/$expunge", {
+      resourceType: "Parameters",
+      parameter: [{ name: "expungePreviousVersions", valueBoolean: true }],
+    });
+    expect(expRes.status).toBe(403);
+  });
+
+  test("R2-MED-1, R2-MED-2, R2-MED-3, R2-LOW-4: batch rate limit, junk header rate limit, spaceHome IP forwarding, and // rejection", async () => {
+    const auth = createAuth({
+      secret: "r2-rl-secret-0123456789abcdef",
+      githubEnabled: true,
+      demoMode: false,
+      fromBearer: async () => undefined,
+      lookupPractitioner: async () => true,
+    });
+    const origRate = process.env.STOKE_SEARCH_RATE_PER_SEC;
+    const origBurst = process.env.STOKE_SEARCH_BURST;
+    process.env.STOKE_SEARCH_RATE_PER_SEC = "0.1";
+    process.env.STOKE_SEARCH_BURST = "3";
+    try {
+      const router = createFhirRouter({
+        store: {
+          native: true,
+          base: "http://127.0.0.1/fhir",
+          fetch: async () => Response.json({ resourceType: "Bundle", entry: [] }),
+          read: async () => undefined,
+          transaction: async () => Response.json({}),
+          put: async () => Response.json({}),
+          post: async () => Response.json({}),
+        },
+        native: {
+          scopedGet: () => true,
+          service: {
+            handle: async () => Response.json({ resourceType: "Bundle", type: "searchset", entry: [] }),
+          },
+        } as any,
+        auth,
+        cache: readCache({ maxBytes: 1_000_000, warm: false }),
+        cacheOn: false,
+        publicBase: () => "https://stoke.example/fhir",
+        publicUrl: "https://stoke.example",
+        extraOrigins: [],
+        ballotDemo: false,
+        accounts: {
+          features: {},
+          forUser: () => new Response("ok"),
+        } as any,
+        outlineJson: async () => "[]",
+        read: async () => undefined,
+        readCached: async () => undefined,
+        primeCurrent: () => {},
+        updateViews: () => {},
+        pipeline: {} as any,
+        wikiOps: {} as any,
+        workflows: {} as any,
+        live: { route: async () => undefined } as any,
+        binary: { serve: async () => undefined } as any,
+        uploads: {} as any,
+        clientIp: () => "203.0.113.55",
+        requests: { admit: (fn: any) => fn } as any,
+        serveIndex: async () => new Response("ok"),
+      });
+
+      // R2-LOW-4: double-slash path rejected with 400
+      const dbl = await router.proxy(new Request("https://stoke.example/fhir//Task?status=requested"));
+      expect(dbl.status).toBe(400);
+
+      // R2-MED-2: junk stoke_session cookie does NOT bypass searchRateLimit (burst=3, cost=2 for _content -> 2nd hits 429)
+      const r1 = await router.proxy(
+        new Request("https://stoke.example/fhir/Task?_content=abc", { headers: { cookie: "stoke_session=junk" } }),
+      );
+      expect(r1.status).toBe(200);
+      const r2 = await router.proxy(
+        new Request("https://stoke.example/fhir/Task?_content=def", { headers: { cookie: "stoke_session=junk" } }),
+      );
+      expect(r2.status).toBe(429);
+
+      // R2-MED-1: POST /fhir batch Bundle charges searchRateLimit (different IP with burst=3, batch has 2 _content searches -> cost=4 -> 429)
+      const batchRes = await router.proxy(
+        new Request("https://stoke.example/fhir", {
+          method: "POST",
+          headers: { "content-type": "application/fhir+json" },
+          body: JSON.stringify({
+            resourceType: "Bundle",
+            type: "batch",
+            entry: [
+              { request: { method: "GET", url: "Task?_content=one" } },
+              { request: { method: "GET", url: "Task?_content=two" } },
+            ],
+          }),
+        }),
+        "198.51.100.88",
+      );
+      expect(batchRes.status).toBe(429);
+
+      // R2-MED-3: spaceHome forwards outer caller clientIp to fhirProxy instead of undefined ("unknown")
+      const seenIps: (string | undefined)[] = [];
+      const spaceHome = createSpaceHomeService({
+        publicOrigin: "https://stoke.example",
+        clientIp: () => "198.51.100.42",
+        fhirProxy: async (_req, ip) => {
+          seenIps.push(ip);
+          return Response.json({ resourceType: "Bundle", entry: [] });
+        },
+      });
+      await spaceHome.handle(new Request("https://stoke.example/api/space/NOPE/home"));
+      expect(seenIps).toEqual(["198.51.100.42"]);
+    } finally {
+      if (origRate === undefined) delete process.env.STOKE_SEARCH_RATE_PER_SEC;
+      else process.env.STOKE_SEARCH_RATE_PER_SEC = origRate;
+      if (origBurst === undefined) delete process.env.STOKE_SEARCH_BURST;
+      else process.env.STOKE_SEARCH_BURST = origBurst;
+    }
+  });
+
+  test("R2-MED-4 & R2-LOW-1: blocks dual CS_KIND Basic and incoming form-workflow on Questionnaire updates", async () => {
+    const wf = workflowServer({
+      read: async () => undefined,
+      readCached: async () => undefined,
+      practitionerName: async () => "Alice",
+      deny: (s, m, c) => new Denied(s, m, c),
+      send: async () => Response.json({}),
+      isAdmin: async () => false,
+    });
+
+    // R2-LOW-1: non-admin updating an ordinary Questionnaire to add EXT_FORM.workflow MUST be rejected (403)
+    await expect(
+      wf.workflowFormRule(
+        {
+          method: "PUT",
+          current: { resourceType: "Questionnaire", id: "q1", url: "https://stoke.example/Questionnaire/q1", status: "active" },
+          resource: {
+            resourceType: "Questionnaire",
+            id: "q1",
+            url: "https://stoke.example/Questionnaire/q1",
+            status: "active",
+            extension: [{ url: EXT_FORM.workflow, valueReference: { reference: "Basic/wf-1" } }],
+          },
+        },
+        false,
+        "alice",
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // R2-MED-4: RULES.Basic rejects dual CS_KIND codings ([filter, tracker]) and tracker identifiers on filter
+    const pipe = createWritePipeline({
+      store: { native: true, base: "http://127.0.0.1/fhir", fetch: async () => new Response("", { status: 404 }), read: async () => undefined, transaction: async () => Response.json({}), put: async () => Response.json({}), post: async () => Response.json({}) },
+      cache: readCache({ maxBytes: 1_000_000, warm: false }),
+      read: async () => undefined,
+      readCached: async () => undefined,
+      primeCurrent: () => {},
+      updateViews: () => {},
+      fhirResponse: (b, s) => Response.json(b, { status: s }),
+      inTree: (fn) => fn(),
+      stampPage: async (r) => r,
+      getAgents: () => ({ guard: () => {}, checkScope: () => undefined, provenanceAgents: () => [] }) as any,
+      getWorkflows: () => wf,
+      getLive: () => ({ route: async () => undefined, committed: () => {}, docs: { published: () => {} } }) as any,
+      getBinary: () => ({}) as any,
+    });
+    await expect(
+      pipe.write(
+        new Request("https://stoke.example/fhir/Basic", { method: "POST", headers: { "content-type": "application/fhir+json" } }),
+        "Basic",
+        {
+          resourceType: "Basic",
+          code: { coding: [{ system: CS_KIND, code: "filter" }, { system: CS_KIND, code: "tracker" }] },
+        },
+        { practitioner: "alice", method: "github" },
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+
+    await expect(
+      pipe.write(
+        new Request("https://stoke.example/fhir/Basic", { method: "POST", headers: { "content-type": "application/fhir+json" } }),
+        "Basic",
+        {
+          resourceType: "Basic",
+          code: { coding: [{ system: CS_KIND, code: "filter" }] },
+          identifier: [{ system: SYS_TRACKER_KEY, value: "FAKE" }],
+        },
+        { practitioner: "alice", method: "github" },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  test("R2-MED-5 & R2-MED-6: revalidateAuth closes WS on Practitioner deactivation, and $process-message join enforces maxRoomsPerUser", async () => {
+    let active = true;
+    const docs = docService({
+      publish: () => {},
+      facts: factsBuilder(async () => undefined),
+      mayWrite: async () => undefined,
+      practitionerActive: async () => active,
+      seed: async () => ({ title: "Doc", markdown: "", base: "1" }),
+      maxRoomsPerUser: 2,
+    });
+
+    // R2-MED-5: open WS closes with 1008 when practitionerActive becomes false
+    const srv = Bun.serve<any>({
+      port: 0,
+      async fetch(req, server) {
+        return (await docs.ws.upgrade(req, server, { practitioner: "alice", method: "github" })) ?? new Response("ok");
+      },
+      websocket: docs.ws.handlers,
+    });
+    try {
+      const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent("Composition/d1-draft")}`);
+      const closed = new Promise<number>((resolve) => ws.addEventListener("close", (e) => resolve(e.code)));
+      await new Promise<void>((resolve, reject) => {
+        ws.addEventListener("open", () => resolve());
+        ws.addEventListener("error", () => reject(new Error("ws open failed")));
+      });
+      active = false;
+      await docs.revalidateAuth();
+      expect(await closed).toBe(1008);
+    } finally {
+      docs.stop();
+      srv.stop(true);
+    }
+
+    // R2-MED-6: $process-message join enforces maxRoomsPerUser
+    const docs2 = docService({
+      publish: () => {},
+      facts: factsBuilder(async () => undefined),
+      mayWrite: async () => undefined,
+      maxRoomsPerUser: 2,
+    });
+    const emptyUpdate = Y.encodeStateAsUpdate(new Y.Doc());
+    const join = (docId: string) =>
+      docs2.process(
+        JSON.stringify(
+          docBundle({
+            code: "join",
+            doc: `Composition/${docId}-draft`,
+            session: "tab-aaaaaaaa",
+            lineage: "lin-aaaaaaaa",
+            update: emptyUpdate,
+          }),
+        ),
+        { practitioner: "alice", method: "github" },
+      );
+    try {
+      await join("doc-a");
+      await join("doc-b");
+      await expect(join("doc-c")).rejects.toMatchObject({ status: 429 });
+    } finally {
+      docs2.stop();
+    }
+  });
+
+  test("R2-LOW-2: POST /auth/agent-tokens rejects oversized chunked body (> 10 KB) with 413", async () => {
+    const agents = agentAuth({
+      upstream: "http://127.0.0.1/fhir",
+      pepper: "test-pepper-0123456789abcdef",
+      read: async () => undefined,
+      resolveForm: async () => undefined,
+      practitionerName: async () => "Alice",
+      deny: (s, m, c) => new Denied(s, m, c),
+    });
+    const bigStream = new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(JSON.stringify({ label: "x".repeat(12_000), scope: "account" })));
+        c.close();
+      },
+    });
+    const res = await agents.route(
+      new Request("https://stoke.example/auth/agent-tokens", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://stoke.example",
+          "sec-fetch-site": "same-origin",
+        },
+        body: bigStream,
+      }),
+      "alice",
+    );
+    expect(res.status).toBe(413);
   });
 });

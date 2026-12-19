@@ -9,7 +9,7 @@
 # Usage:
 #   scripts/ops/pg-backup.sh run [--dry-run] [--out-dir DIR] [--keep-daily 7] [--keep-weekly 4]
 #   scripts/ops/pg-backup.sh verify <dump-file>
-#   scripts/ops/pg-backup.sh install-timer [--dry-run] [--on-calendar "*-*-* 03:15:00 UTC"]
+#   scripts/ops/pg-backup.sh install-timer [--dry-run] [--on-calendar "*-*-* 03:15:00 UTC"] [--keep-daily 7] [--keep-weekly 4]
 #   scripts/ops/pg-backup.sh pull-sync <remote-host> <local-dest> [--include-objects] [--bwlimit 20000] [--dry-run]
 set -euo pipefail
 umask 077
@@ -23,6 +23,10 @@ KEEP_DAILY="${STOKE_KEEP_DAILY:-7}"
 KEEP_WEEKLY="${STOKE_KEEP_WEEKLY:-4}"
 MIN_FREE_MB="${STOKE_MIN_FREE_MB:-4096}"
 STOKE_USER="${STOKE_USER:-exedev}"
+
+# Script-level temp file cleanup state (safe under `set -u` in EXIT traps)
+BACKUP_TMP_DUMP=""
+BACKUP_TMP_GLOBALS=""
 
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "[pg-backup] $*"; }
@@ -39,6 +43,22 @@ run_root() {
   fi
 }
 
+cleanup_backup_tmps() {
+  [[ -n "${BACKUP_TMP_DUMP:-}" ]] && rm -f "$BACKUP_TMP_DUMP"
+  [[ -n "${BACKUP_TMP_GLOBALS:-}" ]] && rm -f "$BACKUP_TMP_GLOBALS"
+  BACKUP_TMP_DUMP=""
+  BACKUP_TMP_GLOBALS=""
+}
+
+avail_mb_for() {
+  local dir="$1"
+  local probe="$dir"
+  while [[ ! -d "$probe" && "$probe" != "/" ]]; do
+    probe="$(dirname "$probe")"
+  done
+  df -Pm "$probe" | awk 'NR==2 {print $4}'
+}
+
 check_free_space() {
   local dir="$1"
   local probe="$dir"
@@ -46,11 +66,60 @@ check_free_space() {
     probe="$(dirname "$probe")"
   done
   local avail_mb
-  avail_mb="$(df -Pm "$probe" | awk 'NR==2 {print $4}')"
+  avail_mb="$(avail_mb_for "$probe")"
   if [[ -z "$avail_mb" || "$avail_mb" -lt "$MIN_FREE_MB" ]]; then
     die "Insufficient disk space on ${probe}: ${avail_mb:-0} MB free < required ${MIN_FREE_MB} MB (override via STOKE_MIN_FREE_MB)"
   fi
   info "Disk space OK on ${probe}: ${avail_mb} MB free (threshold ${MIN_FREE_MB} MB)"
+}
+
+# Prune old backups before the free-space check so low disk space cannot
+# permanently deadlock backups. Always retains at least the newest daily dump.
+pre_prune_for_space() {
+  local daily_dir="$1"
+  local weekly_dir="$2"
+
+  # 1. Enforce configured retention first (leaving at least 1 newest daily dump).
+  rotate_dir "$daily_dir" "${PG_DB}-*.dump" "$KEEP_DAILY" 0
+  rotate_dir "$daily_dir" "globals-*.sql.gz" "$KEEP_DAILY" 0
+  if [[ "$KEEP_WEEKLY" -gt 0 ]]; then
+    rotate_dir "$weekly_dir" "${PG_DB}-*.dump" "$KEEP_WEEKLY" 0
+  fi
+
+  # 2. If still below MIN_FREE_MB, prune oldest weekly then oldest daily dumps
+  #    while strictly retaining at least 1 newest daily dump + globals.
+  local avail_mb
+  avail_mb="$(avail_mb_for "$BACKUP_DIR")"
+  if [[ -n "$avail_mb" && "$avail_mb" -lt "$MIN_FREE_MB" ]]; then
+    info "Low disk space (${avail_mb} MB < ${MIN_FREE_MB} MB); pruning oldest backups before dump (always retaining newest daily dump)..."
+    if [[ -d "$weekly_dir" ]]; then
+      mapfile -t weekly_files < <(find "$weekly_dir" -maxdepth 1 -type f -name "${PG_DB}-*.dump" | sort)
+      for wf in "${weekly_files[@]}"; do
+        rm -f "$wf" "${wf}.sha256"
+        info "Emergency-pruned old weekly backup: ${wf}"
+        avail_mb="$(avail_mb_for "$BACKUP_DIR")"
+        [[ -n "$avail_mb" && "$avail_mb" -ge "$MIN_FREE_MB" ]] && return 0
+      done
+    fi
+    if [[ -d "$daily_dir" ]]; then
+      mapfile -t daily_files < <(find "$daily_dir" -maxdepth 1 -type f -name "${PG_DB}-*.dump" | sort)
+      local dcount="${#daily_files[@]}"
+      # Keep index (dcount - 1) — the newest verified daily dump.
+      for (( i=0; i < dcount - 1; i++ )); do
+        local df_old="${daily_files[$i]}"
+        rm -f "$df_old" "${df_old}.sha256"
+        info "Emergency-pruned old daily backup: ${df_old}"
+        avail_mb="$(avail_mb_for "$BACKUP_DIR")"
+        [[ -n "$avail_mb" && "$avail_mb" -ge "$MIN_FREE_MB" ]] && break
+      done
+      mapfile -t global_files < <(find "$daily_dir" -maxdepth 1 -type f -name "globals-*.sql.gz" | sort)
+      local gcount="${#global_files[@]}"
+      for (( i=0; i < gcount - 1; i++ )); do
+        local gf_old="${global_files[$i]}"
+        rm -f "$gf_old" "${gf_old}.sha256"
+      done
+    fi
+  fi
 }
 
 rotate_dir() {
@@ -114,7 +183,7 @@ cmd_run() {
 
   if [[ "$dry_run" -eq 1 ]]; then
     info "[dry-run] Container=${PG_CONTAINER} DB=${PG_DB} User=${PG_USER}"
-    info "[dry-run] Would check >= ${MIN_FREE_MB} MB free in ${BACKUP_DIR}"
+    info "[dry-run] Would pre-prune old dumps (always retaining newest verified dump) before checking >= ${MIN_FREE_MB} MB free in ${BACKUP_DIR}"
     info "[dry-run] Would dump globals -> ${globals_file}"
     info "[dry-run] Would run: docker exec ${PG_CONTAINER} pg_dump -U ${PG_USER} -d ${PG_DB} -Fc -Z 6 --no-owner > ${dump_file}.tmp"
     info "[dry-run] Would verify via pg_restore --list + sha256sum"
@@ -128,26 +197,29 @@ cmd_run() {
     || die "Container ${PG_CONTAINER} is not running"
 
   mkdir -p "$daily_dir" "$weekly_dir"
+  pre_prune_for_space "$daily_dir" "$weekly_dir"
   check_free_space "$BACKUP_DIR"
 
-  local tmp_dump="${dump_file}.tmp.$$"
-  local tmp_globals="${globals_file}.tmp.$$"
-  trap 'rm -f "$tmp_dump" "$tmp_globals"' EXIT
+  BACKUP_TMP_DUMP="${dump_file}.tmp.$$"
+  BACKUP_TMP_GLOBALS="${globals_file}.tmp.$$"
+  trap cleanup_backup_tmps EXIT
 
   info "Dumping cluster globals -> ${globals_file}..."
-  docker exec "$PG_CONTAINER" pg_dumpall -U "$PG_USER" --globals-only | gzip -6 > "$tmp_globals"
-  mv "$tmp_globals" "$globals_file"
+  docker exec "$PG_CONTAINER" pg_dumpall -U "$PG_USER" --globals-only | gzip -6 > "$BACKUP_TMP_GLOBALS"
+  mv "$BACKUP_TMP_GLOBALS" "$globals_file"
+  BACKUP_TMP_GLOBALS=""
   (cd "$daily_dir" && sha256sum "$(basename "$globals_file")" > "$(basename "$globals_file").sha256")
 
   info "Dumping database ${PG_DB} (custom format, compression=6) -> ${dump_file}..."
-  docker exec "$PG_CONTAINER" pg_dump -U "$PG_USER" -d "$PG_DB" --format=custom --compress=6 --no-owner > "$tmp_dump"
+  docker exec "$PG_CONTAINER" pg_dump -U "$PG_USER" -d "$PG_DB" --format=custom --compress=6 --no-owner > "$BACKUP_TMP_DUMP"
 
   info "Verifying dump readability with pg_restore --list..."
   local toc_lines
-  toc_lines="$(docker exec -i "$PG_CONTAINER" pg_restore --list < "$tmp_dump" | wc -l)"
+  toc_lines="$(docker exec -i "$PG_CONTAINER" pg_restore --list < "$BACKUP_TMP_DUMP" | wc -l)"
   [[ "$toc_lines" -gt 10 ]] || die "Dump verification failed (${toc_lines} TOC lines)"
 
-  mv "$tmp_dump" "$dump_file"
+  mv "$BACKUP_TMP_DUMP" "$dump_file"
+  BACKUP_TMP_DUMP=""
   trap - EXIT
   (cd "$daily_dir" && sha256sum "$(basename "$dump_file")" > "$(basename "$dump_file").sha256")
 
@@ -185,7 +257,9 @@ cmd_pull_sync() {
   done
 
   command -v rsync >/dev/null 2>&1 || die "rsync is required for pull-sync"
-  local rsync_flags=(-aH --partial --delete-delay --bwlimit="$bwlimit")
+  # Intentionally omit --delete/--delete-delay so a compromised production host
+  # cannot wipe off-host backups; manage off-host retention independently.
+  local rsync_flags=(-aH --partial --bwlimit="$bwlimit")
   [[ "$dry_run" -eq 1 ]] && rsync_flags+=(--dry-run --itemize-changes)
 
   if [[ "$dry_run" -eq 1 ]]; then
@@ -212,9 +286,14 @@ cmd_install_timer() {
     case "$1" in
       --dry-run)     dry_run=1; shift ;;
       --on-calendar) on_calendar="${2:-}"; shift 2 ;;
+      --keep-daily)  KEEP_DAILY="${2:-}"; shift 2 ;;
+      --keep-weekly) KEEP_WEEKLY="${2:-}"; shift 2 ;;
       *)             die "Unknown install-timer flag: $1" ;;
     esac
   done
+
+  [[ "$KEEP_DAILY" =~ ^[0-9]+$ && "$KEEP_DAILY" -ge 1 ]] || die "Invalid --keep-daily: $KEEP_DAILY"
+  [[ "$KEEP_WEEKLY" =~ ^[0-9]+$ ]] || die "Invalid --keep-weekly: $KEEP_WEEKLY"
 
   local script_path
   script_path="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
@@ -231,6 +310,10 @@ Requires=docker.service
 Type=oneshot
 User=${STOKE_USER}
 Group=${STOKE_USER}
+Environment=STOKE_KEEP_DAILY=${KEEP_DAILY}
+Environment=STOKE_KEEP_WEEKLY=${KEEP_WEEKLY}
+Environment=STOKE_MIN_FREE_MB=${MIN_FREE_MB}
+Environment=STOKE_BACKUP_DIR=${BACKUP_DIR}
 ExecStart=/usr/bin/env bash ${script_path} run
 Nice=10
 IOSchedulingClass=best-effort
@@ -260,15 +343,15 @@ WantedBy=timers.target
   local tmp_svc tmp_tmr
   tmp_svc="$(mktemp)"
   tmp_tmr="$(mktemp)"
-  trap 'rm -f "$tmp_svc" "$tmp_tmr"' RETURN
   printf '%s' "$svc_content" > "$tmp_svc"
   printf '%s' "$tmr_content" > "$tmp_tmr"
 
   run_root install -m 0644 "$tmp_svc" "$svc_path"
   run_root install -m 0644 "$tmp_tmr" "$tmr_path"
+  rm -f "$tmp_svc" "$tmp_tmr"
   run_root systemctl daemon-reload
   run_root systemctl enable --now stoke-pg-backup.timer
-  info "Installed and enabled stoke-pg-backup.timer (${on_calendar})."
+  info "Installed and enabled stoke-pg-backup.timer (${on_calendar}, keep_daily=${KEEP_DAILY}, keep_weekly=${KEEP_WEEKLY})."
 }
 
 case "${1:-}" in

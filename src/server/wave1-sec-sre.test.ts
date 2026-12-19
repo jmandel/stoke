@@ -746,7 +746,7 @@ describe("SEC-7 & Wave 4 SRE: Binary Vary/Cache-Control, Yjs WS revocation/retri
       sections: [],
     });
     page.meta = { versionId: "1", lastUpdated: "2026-01-01T00:00:00Z" };
-    const draft = draftComposition(page, { title: "Page", sections: [] }, "alice");
+    const draft = draftComposition(page, { title: "Page", sections: [] });
     draft.id = "pg-1-draft";
     draft.meta = { versionId: "10" };
     const ops = createWikiOps({

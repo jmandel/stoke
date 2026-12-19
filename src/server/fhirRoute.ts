@@ -293,6 +293,13 @@ export function createFhirRouter(d: FhirRouteDeps) {
 
   async function searchByPost(req: Request, lease?: BodyLease): Promise<Response> {
     const url = new URL(req.url);
+    if (url.pathname.includes("//")) {
+      return fhirResponse(
+        outcome("invalid", "Malformed path"),
+        400,
+        new Headers({ "content-type": "application/fhir+json" }),
+      );
+    }
     if (req.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/x-www-form-urlencoded") {
       return fhirResponse(
         outcome("not-supported", "POST _search takes a form body (application/x-www-form-urlencoded)"),
@@ -327,15 +334,15 @@ export function createFhirRouter(d: FhirRouteDeps) {
     return proxyRequest(new Request(`${url.origin}${path}?${params}`, { method: "GET", headers, signal: req.signal }), undefined, originalIp);
   }
 
-  async function proxy(req: Request): Promise<Response> {
-    if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return proxyRequest(req);
+  async function proxy(req: Request, ipOverride?: string): Promise<Response> {
+    if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return proxyRequest(req, undefined, ipOverride);
     const lease = bodies.lease();
     try {
       if (req.method === "POST") {
         const path = new URL(req.url).pathname;
         if (SEARCH_POST.test(path) || (d.native?.service && SCOPED_SEARCH_POST.test(path))) return await searchByPost(req, lease);
       }
-      return await proxyRequest(req, lease);
+      return await proxyRequest(req, lease, ipOverride);
     } finally {
       lease.release();
     }
@@ -360,6 +367,9 @@ export function createFhirRouter(d: FhirRouteDeps) {
     const path = url.pathname.replace(/^\/fhir\/?/, "") + url.search;
     const refuse = (status: number, code: string, text: string, errPath?: string) =>
       fhirResponse(outcome(code, text, errPath), status, new Headers({ "content-type": "application/fhir+json" }));
+    if (url.pathname.includes("//")) {
+      return refuse(400, "invalid", "Malformed path");
+    }
     const pageOp = /^Composition\/([A-Za-z0-9.-]{1,64})\/\$(render|tick|rename|move|archive|restore)(?:\?(.*))?$/.exec(path);
 
     // Guard decodeURIComponent() against malformed `%` escapes in both path and query (400 instead of 500 URIError).
@@ -517,7 +527,9 @@ export function createFhirRouter(d: FhirRouteDeps) {
           !cookie.includes("stoke_session=") &&
           !req.headers.has("authorization") &&
           !req.headers.has("x-stoke-acting-as");
-        if (isAnonPublic) {
+        // Rate-limit ALL unauthenticated GET searches (!claim), regardless of junk
+        // stoke_session / X-Stoke-Acting-As headers that fail verification.
+        if (req.method === "GET" && !binaryRead && !claim) {
           const isExpensiveSearch = Boolean(url.search) || /\/\$/.test(url.pathname);
           if (isExpensiveSearch) {
             const cost = /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
@@ -853,6 +865,25 @@ export function createFhirRouter(d: FhirRouteDeps) {
           json.entry.some((entry: any) => typeof entry?.request?.url !== "string" || !scopedGet("/fhir/" + entry.request.url.split("?", 1)[0]))
         ) {
           return refuse(400, "not-supported", "Use standalone requests for routes outside the native reader");
+        }
+        if (!p.practitioner && Array.isArray(json.entry)) {
+          let totalCost = 0;
+          for (const entry of json.entry) {
+            const u = typeof entry?.request?.url === "string" ? entry.request.url : "";
+            const qIdx = u.indexOf("?");
+            const qs = qIdx >= 0 ? u.slice(qIdx) : "";
+            if (qs || /\/\$/.test(u)) {
+              totalCost += /(?:^|[?&])(?:_content|_text|_filter)=/i.test(qs) ? 2 : 1;
+            }
+          }
+          if (totalCost > 0) {
+            const verdict = searchRateLimit.check(reqIp, totalCost);
+            if (!verdict.allowed) {
+              const r = refuse(429, "throttled", "Too many search requests; please retry shortly.");
+              r.headers.set("retry-after", String(verdict.retryAfterSec ?? 1));
+              return r;
+            }
+          }
         }
         return scoped.handle(
           new Request(req.url, { method: "POST", headers: req.headers, body: text, signal: req.signal }),

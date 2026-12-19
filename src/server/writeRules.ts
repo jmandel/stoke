@@ -683,6 +683,11 @@ export function createWritePipeline(d: WritePipelineDeps) {
       }
       const r = w.resource;
       const cur = w.current;
+      const kindCodings = (x: any) =>
+        (x?.code?.coding || []).filter((c: any) => c?.system === CS_KIND && typeof c.code === "string");
+      if (r && kindCodings(r).length !== 1) {
+        throw new Denied(422, `Basic resource must have exactly one ${CS_KIND} coding`, "invalid");
+      }
       const kinds = new Set([r, cur].filter(Boolean).map(kindOf));
       if (kinds.has("workspace-preferences")) {
         if (
@@ -747,6 +752,15 @@ export function createWritePipeline(d: WritePipelineDeps) {
       }
       if (kinds.has("filter")) {
         if (kinds.size > 1) throw new Denied(403, "A saved filter cannot become another kind of Basic");
+        if (
+          r &&
+          ((r.identifier || []).some((i: any) => i?.system === SYS_TRACKER_KEY) ||
+            (r.extension || []).some((e: any) =>
+              [EXT.trackerWorkflow, EXT.trackerFieldSet, EXT.trackerCounter, EXT.trackerSource].includes(e?.url),
+            ))
+        ) {
+          throw new Denied(403, "A saved filter cannot carry tracker identifiers or extensions");
+        }
         const author = refId(cur?.author?.reference, "Practitioner");
         if (cur && author !== who) {
           throw new Denied(403, `Only the owner of a saved filter can change it (it belongs to ${author ?? "nobody"})`);
@@ -992,6 +1006,9 @@ export function createWritePipeline(d: WritePipelineDeps) {
           `A published page changes only by publishing its draft: PUT Composition/${draftIdOf(cur.id)} (draft-of Composition/${cur.id}), then POST Composition/${cur.id}/$publish`,
         );
       } else if (!cur) {
+        if (w.id && /-draft$/i.test(w.id)) {
+          throw new Denied(422, "Only draft Compositions (with a draft-of extension) may use a -draft ID", "invalid");
+        }
         if (r.status !== "final" && !(r.status === "preliminary" && !r.section?.length)) {
           throw new Denied(422, "A new page must be final or a title-only preliminary page", "invalid");
         }

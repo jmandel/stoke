@@ -195,27 +195,63 @@ export function nativeFhirStore(db: SQL, engine: Engine, base: string): FhirStor
       }
       const rawLimit = Number((params?.parameter || []).find((x: any) => x?.name === "limit")?.valueInteger ?? 500);
       const limit = Math.max(1, Math.min(5000, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 500));
+      const rawBefore = (params?.parameter || []).find((x: any) => x?.name === "beforeVersion")?.valueInteger;
+      const beforeVersion =
+        rawBefore !== undefined && Number.isInteger(Number(rawBefore)) && Number(rawBefore) > 1
+          ? Number(rawBefore)
+          : undefined;
       const key = `Composition/${m[1]}`;
       try {
-        const deleted = await db.begin(async (tx) => {
-          const head = await tx`select current_version from resource where key = ${key} for share`;
-          if (!head.length) return 0;
+        const result = await db.begin(async (tx) => {
+          const head = await tx`
+            select r.current_version, v.body
+            from resource r
+            join revision v on v.key = r.key and v.version = r.current_version
+            where r.key = ${key} and not r.deleted
+            for share of r
+          `;
+          if (!head.length) return { status: 200, count: 0 };
+          let headResource: any;
+          try {
+            headResource = head[0].body ? JSON.parse(head[0].body) : null;
+          } catch {
+            headResource = null;
+          }
+          const isRealDraft = (headResource?.extension || []).some(
+            (e: any) => e?.url === "https://stoke.exe.xyz/fhir/StructureDefinition/draft-of" && e?.valueReference?.reference,
+          );
+          if (!isRealDraft) {
+            return { status: 403, count: 0 };
+          }
           const cur = Number(head[0].current_version);
-          if (!(cur > 1)) return 0;
+          const ceiling = beforeVersion !== undefined ? Math.min(cur, beforeVersion) : cur;
+          if (!(ceiling > 1)) return { status: 200, count: 0 };
           const victims = await tx`
-            select version from revision
-            where key = ${key} and version < ${cur}
-            order by version asc
+            select v.version from revision v
+            where v.key = ${key} and v.version < ${ceiling}
+              and not exists (
+                select 1 from term t
+                where t.code = 'target'
+                  and t.key >= 'Provenance/' and t.key < 'Provenance0'
+                  and t.value = ${key + "/_history/"} || v.version::text
+              )
+            order by v.version asc
             limit ${limit}
           `;
-          if (!victims.length) return 0;
+          if (!victims.length) return { status: 200, count: 0 };
           const versions = victims.map((r: any) => Number(r.version));
           await tx`delete from outbox where key = ${key} and version = any(${versions})`;
           const res = await tx`delete from revision where key = ${key} and version = any(${versions}) returning version`;
-          return res.length;
+          return { status: 200, count: res.length };
         });
+        if (result.status === 403) {
+          return Response.json(
+            { resourceType: "OperationOutcome", issue: [{ severity: "error", code: "forbidden", diagnostics: "Target Composition is not a draft" }] },
+            { status: 403, headers: FHIR_JSON_HEADERS },
+          );
+        }
         return Response.json(
-          { resourceType: "Parameters", parameter: [{ name: "count", valueInteger: deleted }] },
+          { resourceType: "Parameters", parameter: [{ name: "count", valueInteger: result.count }] },
           { status: 200, headers: FHIR_JSON_HEADERS },
         );
       } catch (err) {

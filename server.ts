@@ -157,6 +157,7 @@ function updateViews(changes: CacheWrite[]) {
     if (type === "Practitioner") {
       router.invalidateDirectory();
       auth.invalidatePractitioner(id);
+      void liveRef?.docs.revalidateAuth();
     }
     if (type !== "Composition" || !id) continue;
     if (!after) deleted.push(id);
@@ -318,6 +319,14 @@ liveRef = liveEvents({
     const b = await read(`Basic/${id}`);
     return Boolean(b && isTokenBasic(b) && tokenState(basicToToken(b)) === "active");
   },
+  practitionerActive: async (id) => {
+    try {
+      await auth.knownPractitioner(id);
+      return true;
+    } catch {
+      return false;
+    }
+  },
   mayWriteDoc: (p, doc, structuredPages) => wikiOps.mayWriteDoc(p as Principal, doc, structuredPages),
   externalWrite: native ? undefined : (writes) => externalWrites(writes),
 });
@@ -329,7 +338,7 @@ if (native) {
     handleRefreshNotification(tag, {
       clearCache: () => { cache.clear(); invalidateSsr(); invalidateShell(); invalidateMeetingsIndex(); invalidateSpaceHome(); void liveRef.docs.revalidateAuth(); },
       invalidateDirectory: router.invalidateDirectory,
-      invalidatePractitioner: () => auth.invalidatePractitioner(),
+      invalidatePractitioner: () => { auth.invalidatePractitioner(); void liveRef.docs.revalidateAuth(); },
       invalidateCommunity: () => { invalidateCommunity(); invalidateSsr(); invalidateShell(); invalidateMeetingsIndex(); invalidateSpaceHome(); void liveRef.docs.revalidateAuth(); },
     });
   });
@@ -519,7 +528,7 @@ invalidateCommunity = memberDirectory.invalidate;
 
 const shellService = createShellService({
   publicOrigin: PUBLIC_URL,
-  fhirProxy: (req) => router.proxy(req),
+  fhirProxy: (req) => router.proxy(req, "127.0.0.1"),
   directoryJson: () => router.directoryJson(),
   features: capabilityFeatures,
   principal: (req) => auth.principal(req),
@@ -528,13 +537,14 @@ invalidateShell = shellService.invalidate;
 
 const meetingsIndex = createMeetingsIndexService({
   publicOrigin: PUBLIC_URL,
-  fhirProxy: (req) => router.proxy(req),
+  fhirProxy: (req) => router.proxy(req, "127.0.0.1"),
 });
 invalidateMeetingsIndex = meetingsIndex.invalidate;
 
 const spaceHome = createSpaceHomeService({
   publicOrigin: PUBLIC_URL,
-  fhirProxy: (req) => router.proxy(req),
+  fhirProxy: (req, ip) => router.proxy(req, ip),
+  clientIp,
 });
 invalidateSpaceHome = spaceHome.invalidate;
 
@@ -546,6 +556,7 @@ const publicSsr = shell
       publicFhirJson: async (path) => {
         const res = await router.proxy(
           new Request(`${PUBLIC_URL}/fhir/${path}`, { headers: { accept: "application/fhir+json" } }),
+          "127.0.0.1",
         );
         if (!res.ok) return undefined;
         return res.json().catch(() => undefined);
@@ -600,6 +611,7 @@ const server = Bun.serve({
   websocket: { ...docWs.handlers, maxPayloadLength: DOC_MAX_BYTES + 4096 },
   routes: {
     ...shellRoutes,
+    "/healthz": () => Response.json({ ok: true }, { headers: { "cache-control": "no-store" } }),
     "/ws/doc/*": (req, srv) => docWsRoute(req, srv),
     "/analytics/definitions": shell ? countedStatic(shell.index, "GET /analytics/definitions") : index,
     "/analytics/engine-v1/*": browserEngine,

@@ -778,7 +778,10 @@ export function workflowServer(d: WfDeps) {
     try { return await scanAll(path, d.read); }
     catch { throw d.deny(503, "Could not verify the complete set of affected records. Retry the workflow change.", "incomplete"); }
   }
-  const allTrackers = async () => (await checkedScan(`Basic?code=${encodeURIComponent(`${CS_KIND}|tracker`)}&_count=500`)).map(basicToTracker);
+  const allTrackers = async () =>
+    (await checkedScan(`Basic?code=${encodeURIComponent(`${CS_KIND}|tracker`)}&_count=500`))
+      .filter((b: any) => kindOf(b) === "tracker")
+      .map(basicToTracker);
   const stateQuery = (trackerId: string, state: string) =>
     `Task?tracker=Basic/${trackerId}&business-status=${encodeURIComponent(`${CS_STATE}|${state}`)}`;
   async function countIn(trackerId: string, state: string): Promise<number> {
@@ -901,13 +904,17 @@ export function workflowServer(d: WfDeps) {
   /** Write rule for a transition form (a Questionnaire with form-workflow): requires workspace/issue administrator authority. */
   async function workflowFormRule(w: any, importer: boolean, who?: string): Promise<boolean> {
     const q = w.resource ?? w.current;
-    const ref = (w.current ?? w.resource)?.extension?.find((e: any) => e.url === EXT_FORM.workflow)?.valueReference?.reference;
-    if (!ref) return false;
+    const curRef = w.current?.extension?.find((e: any) => e.url === EXT_FORM.workflow)?.valueReference?.reference;
+    const nextRef = w.resource?.extension?.find((e: any) => e.url === EXT_FORM.workflow)?.valueReference?.reference;
+    const refs = [...new Set([curRef, nextRef].filter((x): x is string => typeof x === "string" && x.length > 0))];
+    if (!refs.length) return false;
     if (who !== undefined) await requireAdmin(who, importer);
-    const wf = await workflowById(refId(ref, "Basic") ?? "");
-    if (!wf) throw d.deny(422, `form-workflow must point at a workflow (got ${ref})`, "invalid");
-    if (wf.source && !importer) throw d.deny(403, `The forms of ${wf.name} are mirrored and maintained by its import; copy the workflow to change them`);
-    if (w.method === "DELETE" && wf.transitions.some((t) => t.form?.split("|")[0] === q.url)) throw d.deny(409, `${q.title ?? q.url} is the form of a transition of ${wf.name}; it can't be deleted`, "conflict");
+    for (const ref of refs) {
+      const wf = await workflowById(refId(ref, "Basic") ?? "");
+      if (!wf) throw d.deny(422, `form-workflow must point at a workflow (got ${ref})`, "invalid");
+      if (wf.source && !importer) throw d.deny(403, `The forms of ${wf.name} are mirrored and maintained by its import; copy the workflow to change them`);
+      if (w.method === "DELETE" && wf.transitions.some((t) => t.form?.split("|")[0] === q.url)) throw d.deny(409, `${q.title ?? q.url} is the form of a transition of ${wf.name}; it can't be deleted`, "conflict");
+    }
     if (w.resource && w.current && w.resource.url !== w.current.url) throw d.deny(403, `A form's url cannot change (${w.current.url}); save a new version instead`);
     return true;
   }
