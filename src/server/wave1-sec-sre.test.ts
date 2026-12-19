@@ -736,7 +736,7 @@ describe("SEC-7 & Wave 4 SRE: Binary Vary/Cache-Control, Yjs WS revocation/retri
     }
   });
 
-  test("Wave 4 SRE: wikiOps.publish runs pruneDraftHistory on native PG", async () => {
+  test("Wave 4 SRE: wikiOps.publish never expunges draft history on native PG (even with STOKE_PRUNE_DRAFT_HISTORY=1)", async () => {
     const expungeCalls: string[] = [];
     const page = pageComposition({
       id: "pg-1",
@@ -784,7 +784,7 @@ describe("SEC-7 & Wave 4 SRE: Binary Vary/Cache-Control, Yjs WS revocation/retri
       const res = await ops.publish("pg-1", undefined, { practitioner: "alice" }, new Headers());
       expect(res.status).toBe(200);
       await Bun.sleep(10);
-      expect(expungeCalls).toEqual(["Composition/pg-1-draft/$expunge"]);
+      expect(expungeCalls).toEqual([]);
     } finally {
       if (origPrune === undefined) delete process.env.STOKE_PRUNE_DRAFT_HISTORY;
       else process.env.STOKE_PRUNE_DRAFT_HISTORY = origPrune;

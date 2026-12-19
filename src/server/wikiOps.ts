@@ -201,11 +201,8 @@ export function createWikiOps(d: WikiOpsDeps) {
     );
     if (res.ok) {
       d.getLive().docs.published(`Composition/${draft.id}`);
-      // On native PG, revisions are append-only for incremental archive advance() unless explicitly opted in.
-      const shouldPrune = d.native
-        ? process.env.STOKE_PRUNE_DRAFT_HISTORY === "1" && process.env.STOKE_KEEP_DRAFT_HISTORY !== "1"
-        : process.env.STOKE_KEEP_DRAFT_HISTORY !== "1";
-      if (shouldPrune) void pruneDraftHistory(draft);
+      // Native PG revisions are strictly append-only (required for incremental archive advance()); only prune on legacy HAPI.
+      if (!d.native && process.env.STOKE_KEEP_DRAFT_HISTORY !== "1") void pruneDraftHistory(draft);
     }
     return res;
   }

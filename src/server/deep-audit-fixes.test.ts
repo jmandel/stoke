@@ -968,17 +968,9 @@ describe("Round 2 Security Audit Fixes (R2-HIGH-1..2, R2-MED-1..7, R2-LOW-1..2,4
       status: 409,
     });
 
-    // 3. nativeFhirStore.expunge() returns 403 if target head revision is NOT a real draft
-    const mockDb = {
-      begin: async (fn: (tx: any) => Promise<any>) =>
-        fn(async () => [{ current_version: 5, body: JSON.stringify({ resourceType: "Composition", id: "foo-draft", status: "final" }) }]),
-    } as any;
-    const store = nativeFhirStore(mockDb, {} as any, "https://stoke.example/fhir");
-    const expRes = await store.expunge!("Composition/foo-draft/$expunge", {
-      resourceType: "Parameters",
-      parameter: [{ name: "expungePreviousVersions", valueBoolean: true }],
-    });
-    expect(expRes.status).toBe(403);
+    // 3. nativeFhirStore does not expose online $expunge (append-only revisions)
+    const store = nativeFhirStore({} as any, {} as any, "https://stoke.example/fhir");
+    expect(store.expunge).toBeUndefined();
   });
 
   test("R2-MED-1, R2-MED-2, R2-MED-3, R2-LOW-4: batch rate limit, junk header rate limit, spaceHome IP forwarding, and // rejection", async () => {
@@ -1356,18 +1348,9 @@ describe("Round 2 Security Audit Fixes (R2-HIGH-1..2, R2-MED-1..7, R2-LOW-1..2,4
     const recoveredBody = await recovered.json();
     expect(recoveredBody.comments).toHaveLength(1);
 
-    // 4. nativeFhirStore.expunge treats beforeVersion: 1 as explicit no-op (never falls back to current head)
-    let dbTouched = false;
-    const store = nativeFhirStore({ begin: async () => { dbTouched = true; return { status: 200, count: 0 }; } } as any, {} as any, "https://stoke.example/fhir");
-    const noopRes = await store.expunge!("Composition/foo-draft/$expunge", {
-      resourceType: "Parameters",
-      parameter: [
-        { name: "expungePreviousVersions", valueBoolean: true },
-        { name: "beforeVersion", valueInteger: 1 },
-      ],
-    });
-    expect(noopRes.status).toBe(200);
-    expect(dbTouched).toBe(false);
+    // 4. nativeFhirStore does not expose online $expunge (no online revision deletion path)
+    const store = nativeFhirStore({} as any, {} as any, "https://stoke.example/fhir");
+    expect(store.expunge).toBeUndefined();
 
     // 5. Filter Basics reject SYS_WORKFLOW_KEY and SYS_FIELD_SET_KEY identifiers, and workflowFormRule inspects ALL form-workflow extensions
     const wf = workflowServer({
