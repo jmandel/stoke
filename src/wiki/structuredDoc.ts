@@ -84,19 +84,28 @@ export function readStructuredDoc(
     return undefined;
   }
   const fieldsMap = ydoc.getMap("fields");
-  const items = (fieldSpecs as StructuredField[]).map((f) => {
-    const raw = fieldsMap.get(f.linkId);
-    if (f.prose) {
-      const str = raw instanceof Y.Text ? raw.toString() : typeof raw === "string" ? raw : "";
-      return makeStructuredItem(f, str ? [{ valueString: str }] : []);
-    }
-    const ans = Array.isArray(raw) ? structuredClone(raw) : [];
-    return makeStructuredItem(f, ans);
-  });
+  const items = (fieldSpecs as unknown[])
+    .filter((f): f is StructuredField => Boolean(f && typeof f === "object" && typeof (f as any).linkId === "string" && (f as any).linkId.length > 0))
+    .map((f) => {
+      const raw = fieldsMap.get(f.linkId);
+      if (f.prose) {
+        const str = raw instanceof Y.Text ? raw.toString() : typeof raw === "string" ? raw : "";
+        return makeStructuredItem(f, str ? [{ valueString: str }] : []);
+      }
+      let ans: any[] = [];
+      if (Array.isArray(raw)) {
+        try { ans = structuredClone(raw); } catch { ans = []; }
+      }
+      return makeStructuredItem(f, ans);
+    });
   const schema = meta.get("schema");
+  let clonedSchema: any;
+  if (schema !== undefined) {
+    try { clonedSchema = structuredClone(schema); } catch { clonedSchema = undefined; }
+  }
   const data: StructuredData = {
     form,
-    ...(schema ? { schema: structuredClone(schema) } : {}),
+    ...(clonedSchema ? { schema: clonedSchema } : {}),
     qr: {
       resourceType: "QuestionnaireResponse",
       id: "page-answers",

@@ -291,7 +291,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
     return fhirResponse(await r.text(), r.status, out);
   }
 
-  async function searchByPost(req: Request): Promise<Response> {
+  async function searchByPost(req: Request, lease?: BodyLease): Promise<Response> {
     const url = new URL(req.url);
     if (req.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/x-www-form-urlencoded") {
       return fhirResponse(
@@ -300,15 +300,15 @@ export function createFhirRouter(d: FhirRouteDeps) {
         new Headers({ "content-type": "application/fhir+json" }),
       );
     }
-    if (Number(req.headers.get("content-length") ?? 0) > MAX_SEARCH_BODY) {
-      return fhirResponse(
-        outcome("too-costly", `A search body is limited to ${MAX_SEARCH_BODY} bytes`),
-        413,
-        new Headers({ "content-type": "application/fhir+json" }),
-      );
-    }
-    const text = await req.text();
-    if (text.length > MAX_SEARCH_BODY) {
+    const read = await readLimited(req, MAX_SEARCH_BODY, lease);
+    if ("refused" in read) {
+      if (read.refused === "busy") {
+        return fhirResponse(
+          outcome("transient", "The server is busy receiving other large requests; retry in a few seconds"),
+          503,
+          new Headers({ "content-type": "application/fhir+json", "retry-after": "2" }),
+        );
+      }
       return fhirResponse(
         outcome("too-costly", `A search body is limited to ${MAX_SEARCH_BODY} bytes`),
         413,
@@ -316,7 +316,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
       );
     }
     const params = new URLSearchParams(url.search);
-    for (const [k, v] of new URLSearchParams(text)) params.append(k, v);
+    for (const [k, v] of new URLSearchParams(read.text)) params.append(k, v);
     const headers = new Headers();
     for (const h of ["accept", "accept-encoding", "cache-control", "prefer", "authorization", "x-stoke-acting-as", "x-stoke-time", "cookie", "x-forwarded-for"]) {
       const v = req.headers.get(h);
@@ -329,12 +329,12 @@ export function createFhirRouter(d: FhirRouteDeps) {
 
   async function proxy(req: Request): Promise<Response> {
     if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return proxyRequest(req);
-    if (req.method === "POST") {
-      const path = new URL(req.url).pathname;
-      if (SEARCH_POST.test(path) || (d.native?.service && SCOPED_SEARCH_POST.test(path))) return searchByPost(req);
-    }
     const lease = bodies.lease();
     try {
+      if (req.method === "POST") {
+        const path = new URL(req.url).pathname;
+        if (SEARCH_POST.test(path) || (d.native?.service && SCOPED_SEARCH_POST.test(path))) return await searchByPost(req, lease);
+      }
       return await proxyRequest(req, lease);
     } finally {
       lease.release();
@@ -531,7 +531,8 @@ export function createFhirRouter(d: FhirRouteDeps) {
         }
         if (isAnonPublic && d.cacheOn && !/no-store/i.test(req.headers.get("cache-control") ?? "")) {
           const deps = depsOf(path) ?? (["*"] as const);
-          const cacheKey = `public-scoped\n${url.pathname}${url.search}\n${req.headers.get("accept") ?? ""}`;
+          const prefer = (req.headers.get("prefer") ?? "").trim().toLowerCase();
+          const cacheKey = `public-scoped\n${url.pathname}${url.search}\n${req.headers.get("accept") ?? ""}\n${prefer}`;
           const { value } = await d.cache.get(cacheKey, deps, async () => {
             const res = await scoped.handle(req, undefined, undefined);
             const body = await res.text();
@@ -547,7 +548,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
           const outHeaders = new Headers(value.headers);
           if (value.status === 200) {
             outHeaders.set("cache-control", "public, max-age=15, stale-while-revalidate=60");
-            outHeaders.set("vary", "Cookie, Authorization, X-Stoke-Acting-As, Accept-Encoding");
+            outHeaders.set("vary", "Cookie, Authorization, X-Stoke-Acting-As, Accept-Encoding, Prefer");
             const etag = outHeaders.get("etag");
             if (etag && req.headers.get("if-none-match") === etag) {
               return new Response(null, { status: 304, headers: outHeaders });

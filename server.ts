@@ -28,7 +28,7 @@ import { warmWorkspace } from "./src/warmWorkspace";
 import { outlineService } from "./src/wiki/outlineServer";
 import { PUBLIC_URL } from "./src/serverOrigin";
 import { createAuth, Denied, type Principal } from "./src/server/auth";
-import { allowedOriginsFor, clientIp as resolveClientIp } from "./src/server/csrf";
+import { allowedOriginsFor, checkCsrf, clientIp as resolveClientIp } from "./src/server/csrf";
 import { gzipped } from "./src/server/compression";
 import { httpFhirStore } from "./src/server/fhirStore";
 import { createWritePipeline, type Write } from "./src/server/writeRules";
@@ -504,6 +504,7 @@ const calendar = calendarService({
   base: requestBase,
   provenance: (target, activity, p) => pipelineRef.provenance(target, activity, p as Principal),
   wrote: (types) => { cache.wrote(types); invalidateSsr(); invalidateSpaceHome(); },
+  checkCsrf: (req) => checkCsrf(req, allowedOriginsFor(req, [PUBLIC_URL, ...extraOrigins])),
 });
 
 const memberDirectory =
@@ -590,6 +591,7 @@ async function docWsRoute(req: Request, srv: Bun.Server<any>): Promise<Response 
 const server = Bun.serve({
   port: PORT,
   ...(demoMode && { hostname: process.env.STOKE_DEMO_BIND || "127.0.0.1" }),
+  maxRequestBodySize: Number(process.env.STOKE_MAX_REQUEST_BYTES ?? 24_000_000),
   development: DEV,
   websocket: { ...docWs.handlers, maxPayloadLength: DOC_MAX_BYTES + 4096 },
   routes: {

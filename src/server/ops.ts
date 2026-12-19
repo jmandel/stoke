@@ -14,15 +14,22 @@ export interface OpsDeps {
   isOperator: (practitionerId: string) => Promise<boolean>;
   socketAddress: (req: Request) => string | undefined;
   isProduction?: () => boolean;
+  trustProxy?: () => boolean;
 }
 
 export function createOpsHandler(d: OpsDeps) {
   const isProd = d.isProduction ?? (() => process.env.NODE_ENV === "production");
+  const isTrustProxy = d.trustProxy ?? (() => process.env.STOKE_TRUST_PROXY === "1");
 
   return async function opsStats(req: Request): Promise<Response> {
-    // Direct socket loopback check (intentionally ignores X-Forwarded-For).
+    // Direct socket loopback check: NEVER trust loopback when reverse-proxy headers
+    // are present or STOKE_TRUST_PROXY=1 (prevents bypass behind Caddy/nginx/Tailscale).
+    const hasProxyHeader =
+      req.headers.has("x-forwarded-for") ||
+      req.headers.has("forwarded") ||
+      req.headers.has("x-real-ip");
     const directAddr = d.socketAddress(req);
-    let authorized = isLoopbackAddress(directAddr);
+    let authorized = !hasProxyHeader && !isTrustProxy() && isLoopbackAddress(directAddr);
 
     if (!authorized) {
       try {

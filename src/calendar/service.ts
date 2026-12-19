@@ -1,5 +1,6 @@
 import { SYS_SPACE_KEY } from "../model";
 import { jsonNestingExceeds } from "../server/csrf";
+import { readLimited } from "../binary/server";
 import { isUserScope } from "../engine/access/policy";
 import { scanPages, ScanCountMismatch } from "../scan";
 import { onDay, rosterSpace, termsOf } from "../wiki/membership";
@@ -47,6 +48,8 @@ type Dependencies = {
     actor: Actor
   ) => any;
   wrote: (types: string[]) => void;
+  /** Optional CSRF check for mutating requests (returns error message if rejected). */
+  checkCsrf?: (req: Request) => string | undefined;
 };
 
 const headers = {
@@ -377,6 +380,10 @@ export function calendarService(d: Dependencies) {
 
     const actor = await d.principal(req);
     if (req.method !== "POST") throw failure(405, "Use GET or POST");
+    if (d.checkCsrf) {
+      const csrfErr = d.checkCsrf(req);
+      if (csrfErr) throw failure(403, csrfErr);
+    }
     const who = actor.practitioner;
     if (!who) throw failure(401, "Choose an account first");
     if (
@@ -385,8 +392,11 @@ export function calendarService(d: Dependencies) {
       )
     )
       throw failure(415, "Use JSON");
-    const raw = await req.text();
-    if (raw.length > 128000) throw failure(413, "Request too large");
+    const limited = await readLimited(req, 128000);
+    if ("refused" in limited) {
+      throw failure(limited.refused === "busy" ? 503 : 413, "Request too large");
+    }
+    const raw = limited.text;
     if (jsonNestingExceeds(raw)) throw failure(400, "JSON nesting limit exceeded");
     let body: any;
     try {

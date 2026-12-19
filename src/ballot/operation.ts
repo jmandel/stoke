@@ -29,19 +29,12 @@ export const put = (resource: any, current?: any): Write => ({
 });
 
 // Keep only one local contender per lock scope in the native scheduling pool.
-// Org seat designations, cycles, register/leave, and close share the global
-// "ballot-commands" scope; independent ballot votes/phase transitions partition
-// by "ballot:<id>" so unrelated ballots do not block each other.
+// All ballot mutations (votes, follows, register/leave, close, open, final,
+// org seat designations, and cycles) share the "ballot-commands" scope so
+// cross-round duplicate-vote checks and seat-revocation guards never race.
 const tails = new Map<string, Promise<void>>();
 export function ballotCommand(id: string, user: string, params: any, io: IO) {
-  const action = Array.isArray(params?.parameter)
-    ? params.parameter.find((p: any) => p?.name === "action")?.valueCode
-    : undefined;
-  const scope =
-    action && action !== "register" && action !== "leave" && action !== "close"
-      ? `ballot:${id}`
-      : "ballot-commands";
-  return serialize(() => perform(id, user, params, io), io.coordinate, scope);
+  return serialize(() => perform(id, user, params, io), io.coordinate, "ballot-commands");
 }
 export function serialize<T>(action: () => Promise<T>, coordinate?: IO["coordinate"], scope = "ballot-commands") {
   const prev = tails.get(scope) ?? Promise.resolve();

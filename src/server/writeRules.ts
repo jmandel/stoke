@@ -1491,7 +1491,11 @@ export function createWritePipeline(d: WritePipelineDeps) {
         if (!w.ifMatch && cur) throw new Denied(409, "The ballot record already exists", "conflict");
         return;
       }
-      if ((w.type === "Basic" && w.id?.startsWith("ballot-cycle-")) || protectedBallot(cur) || protectedBallot(w.resource)) {
+      const reservedBallotId =
+        (w.type === "Basic" && w.id?.startsWith("ballot-")) ||
+        (w.type === "Questionnaire" && w.id?.startsWith("ballot-")) ||
+        (w.type === "QuestionnaireResponse" && (w.id?.startsWith("ballot-") || w.id?.endsWith("-close")));
+      if (reservedBallotId || protectedBallot(cur) || protectedBallot(w.resource)) {
         throw new Denied(403, "Ballot changes require the ballot operation");
       }
     }

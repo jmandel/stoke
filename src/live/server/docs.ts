@@ -41,6 +41,7 @@ export const DEFAULT_SAVE_MAX_MS = 4_000;
 export const DEFAULT_RETRY_BASE_MS = 1_000;
 export const DEFAULT_RETRY_MAX_MS = 30_000;
 export const MAX_PERSIST_RETRIES = 3;
+export const MAX_ROOMS_PER_USER = 20;
 export const MAX_WS_VIOLATIONS = 5;
 export const WS_MAX_PAYLOAD_BYTES = DOC_MAX_BYTES + 4096;
 const REPLAY_AWARENESS_MS = 12_000;
@@ -120,6 +121,7 @@ interface Deps {
   retryBaseMs?: number;
   retryMaxMs?: number;
   maxPersistRetries?: number;
+  maxRoomsPerUser?: number;
   maxDocs?: number;
   maxWsViolations?: number;
   now?: () => number;
@@ -134,6 +136,7 @@ export function docService(d: Deps) {
   const retryBaseMs = d.retryBaseMs ?? DEFAULT_RETRY_BASE_MS;
   const retryMaxMs = d.retryMaxMs ?? DEFAULT_RETRY_MAX_MS;
   const maxPersistRetries = d.maxPersistRetries ?? MAX_PERSIST_RETRIES;
+  const maxRoomsPerUser = d.maxRoomsPerUser ?? MAX_ROOMS_PER_USER;
   const maxDocs = d.maxDocs ?? MAX_DOCS;
   const maxWsViolations = d.maxWsViolations ?? MAX_WS_VIOLATIONS;
   const sessions = new Map<string, Session>();
@@ -428,16 +431,17 @@ export function docService(d: Deps) {
     }
     if (s.saveTimer) { clearTimeout(s.saveTimer); s.saveTimer = undefined; }
     const actor = s.lastActor;
-    const title = String(s.ydoc.getMap("meta").get("title") ?? "");
-    const markdown = s.ydoc.getText("markdown").toString();
-    const structuredRead = readStructuredDoc(s.ydoc);
-    const structured = structuredRead?.data ?? null;
-    const snapHash = docHash(title, markdown, structuredRead);
     s.dirty = false;
     s.dirtySince = 0;
     let failed = false;
     const run = (async () => {
       try {
+        const rawTitle = s.ydoc.getMap("meta").get("title");
+        const title = typeof rawTitle === "string" ? rawTitle : "";
+        const markdown = s.ydoc.getText("markdown").toString();
+        const structuredRead = readStructuredDoc(s.ydoc);
+        const structured = structuredRead?.data ?? null;
+        const snapHash = docHash(title, markdown, structuredRead);
         const res = await d.persist!(s.doc, {
           title,
           markdown,
@@ -496,11 +500,11 @@ export function docService(d: Deps) {
             if (s.saveTimer) clearTimeout(s.saveTimer);
             s.saveTimer = setTimeout(() => {
               s.saveTimer = undefined;
-              if (sessions.get(s.doc) === s) void flushPersist(s);
+              if (sessions.get(s.doc) === s) void flushPersist(s).catch(() => {});
             }, backoff);
             (s.saveTimer as any).unref?.();
           } else if (!failed && s.dirty && !s.saveTimer && s.sockets.size === 0) {
-            void flushPersist(s);
+            void flushPersist(s).catch(() => {});
           }
         }
       }
@@ -523,7 +527,7 @@ export function docService(d: Deps) {
     const delay = elapsed >= saveMaxMs ? 0 : Math.min(saveIdleMs, saveMaxMs - elapsed);
     s.saveTimer = setTimeout(() => {
       s.saveTimer = undefined;
-      if (sessions.get(s.doc) === s) void flushPersist(s);
+      if (sessions.get(s.doc) === s) void flushPersist(s).catch(() => {});
     }, delay);
     (s.saveTimer as any).unref?.();
   }
@@ -607,6 +611,20 @@ export function docService(d: Deps) {
       const why = await d.mayWrite(p, doc, true);
       if (why) return Response.json({ error: why }, { status: 403 });
       allowed.set(ak, now() + ALLOW_MS);
+    }
+    // Cap distinct active editing rooms per account so one user cannot exhaust all MAX_DOCS slots.
+    let userRooms = 0;
+    for (const [roomDoc, room] of sessions) {
+      if (roomDoc === doc) continue;
+      for (const ws of room.sockets) {
+        if (ws.data.principal.practitioner === p.practitioner) {
+          userRooms += 1;
+          break;
+        }
+      }
+    }
+    if (userRooms >= maxRoomsPerUser) {
+      return Response.json({ error: "Too many concurrent editing rooms for one account" }, { status: 429 });
     }
     try {
       await getOrSeedSession(doc);
@@ -783,7 +801,7 @@ export function docService(d: Deps) {
         }
       } else if (s.dirty && d.persist) {
         // Last editor closed: flush debounced changes immediately on the server (no browser keepalive PUT!).
-        void flushPersist(s);
+        void flushPersist(s).catch(() => {});
       }
     },
   };

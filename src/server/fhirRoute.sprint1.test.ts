@@ -79,7 +79,7 @@ describe("public-scoped pre-gzipped cache & search rate limiter", () => {
     );
     expect(r1.status).toBe(200);
     expect(r1.headers.get("content-encoding")).toBe("gzip");
-    expect(r1.headers.get("vary")).toBe("Cookie, Authorization, X-Stoke-Acting-As, Accept-Encoding");
+    expect(r1.headers.get("vary")).toBe("Cookie, Authorization, X-Stoke-Acting-As, Accept-Encoding, Prefer");
     const etag = r1.headers.get("etag")!;
     expect(etag).toMatch(/^W\/"[0-9a-f]{24}"$/);
     expect(gunzipSync(new Uint8Array(await r1.arrayBuffer())).toString()).toBe(bigPayload);

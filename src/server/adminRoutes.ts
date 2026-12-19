@@ -101,9 +101,11 @@ export function createAdminRoutes(d: AdminRoutesDeps) {
       throw e;
     }
     const id = bound ?? fallback;
+    const GITHUB_ID_SYSTEM = "https://github.com/id";
     if (!bound) {
       // Existing profiles are maintained by Community. A login must not
-      // rename, reactivate or replace an imported person's identifiers.
+      // rename, reactivate or replace an imported person's identifiers, nor
+      // allow a recycled GitHub username to take over an existing Practitioner.
       const current = await d.store.fetch(`Practitioner/${id}`, {
         headers: { accept: "application/fhir+json" },
       });
@@ -113,7 +115,10 @@ export function createAdminRoutes(d: AdminRoutesDeps) {
           id,
           active: true,
           extension: [{ url: EXT.githubLogin, valueString: gh.login }],
-          identifier: [{ system: "https://github.com", value: gh.login }],
+          identifier: [
+            { system: "https://github.com", value: gh.login },
+            { system: GITHUB_ID_SYSTEM, value: String(gh.id) },
+          ],
           name: [{ text: gh.name || gh.login }],
           photo: [{ contentType: "image/png", url: `https://avatars.githubusercontent.com/${gh.login}?s=96` }],
         };
@@ -124,10 +129,21 @@ export function createAdminRoutes(d: AdminRoutesDeps) {
         d.cache.wrote(["Practitioner"]);
         d.auth.invalidatePractitioner(id);
         d.invalidateDirectory();
-      } else if (!current.ok || (await current.json()).active === false) {
+      } else if (!current.ok) {
         return new Response("The Stoke account is unavailable.", {
-          status: current.status === 410 || current.ok ? 403 : 503,
+          status: current.status === 410 ? 403 : 503,
         });
+      } else {
+        const existing = await current.json();
+        if (existing?.active === false) {
+          return new Response("The Stoke account is unavailable.", { status: 403 });
+        }
+        const storedIds = (existing?.identifier || [])
+          .filter((i: any) => i?.system === GITHUB_ID_SYSTEM && typeof i.value === "string")
+          .map((i: any) => i.value);
+        if (storedIds.length !== 1 || storedIds[0] !== String(gh.id)) {
+          return new Response("This GitHub account needs review by a Stoke administrator.", { status: 403 });
+        }
       }
     }
     const s: Session = {

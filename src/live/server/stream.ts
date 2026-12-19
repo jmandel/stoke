@@ -26,6 +26,9 @@ export const MAX_PER_STREAM = 5;
  */
 export const MAX_QUEUED = 512_000;
 export const MAX_QUEUED_ALL = 16_000_000;
+export const MAX_STREAMS_PER_ANON_IP = 16;
+export const MAX_STREAMS_PER_OWNER = 64;
+export const MAX_STREAMS_GLOBAL = 2_000;
 const KEEPALIVE_MS = 15_000;
 const TICKER_MS = 1_000;
 const enc = new TextEncoder();
@@ -41,6 +44,9 @@ export type Observe = (person: string, send: (event: string, data: object) => vo
 export interface StreamOptions {
   maxQueued?: number;
   maxQueuedAll?: number;
+  maxStreamsPerAnonIp?: number;
+  maxStreamsPerOwner?: number;
+  maxStreamsGlobal?: number;
   keepaliveMs?: number;
   tickMs?: number;
   now?: () => number;
@@ -183,15 +189,20 @@ export function streams(
 ) {
   const maxQueued = opts?.maxQueued ?? MAX_QUEUED;
   const maxQueuedAll = opts?.maxQueuedAll ?? MAX_QUEUED_ALL;
+  const maxStreamsPerAnonIp = opts?.maxStreamsPerAnonIp ?? MAX_STREAMS_PER_ANON_IP;
+  const maxStreamsPerOwner = opts?.maxStreamsPerOwner ?? MAX_STREAMS_PER_OWNER;
+  const maxStreamsGlobal = opts?.maxStreamsGlobal ?? MAX_STREAMS_GLOBAL;
   const keepaliveMs = opts?.keepaliveMs ?? KEEPALIVE_MS;
   const tickMs = opts?.tickMs ?? TICKER_MS;
   const now = opts?.now ?? Date.now;
   const onSerialize = opts?.onSerialize;
 
   const open = new Set<StreamHandle>();
+  const perAnonIp = new Map<string, number>();
+  const perOwner = new Map<string, number>();
   /** subId -> open streams listening to that subscription (O(matching) fanout). */
   const bySub = new Map<string, Set<StreamHandle>>();
-  const queuedAll = () => { let n = 0; for (const o of open) n += o.queued(); return n; };
+  let totalQueuedBytes = 0;
 
   // Single shared server-level ticker wheel replacing 2 setInterval timers per stream.
   let ticker: ReturnType<typeof setInterval> | undefined;
@@ -211,17 +222,21 @@ export function streams(
   }
 
   function enforceGlobalBackpressure() {
-    while (queuedAll() > maxQueuedAll) {
+    // O(1) fast path: only scan open streams when totalQueuedBytes exceeds maxQueuedAll.
+    while (totalQueuedBytes > maxQueuedAll) {
       let worst: StreamHandle | undefined;
       let worstQueued = 0;
+      let actualTotal = 0;
       for (const o of open) {
         const q = o.queued();
+        actualTotal += q;
         if (q > worstQueued) {
           worstQueued = q;
           worst = o;
         }
       }
-      if (!worst || worstQueued <= 0) break;
+      totalQueuedBytes = actualTotal;
+      if (totalQueuedBytes <= maxQueuedAll || !worst || worstQueued <= 0) break;
       worst.close();
     }
   }
@@ -285,6 +300,17 @@ export function streams(
     }
     if (!ids.length) return refuse(400, "required", "Name the Subscriptions to stream: /fhir/$stream?subscription=<id>,<id> (create them with POST /fhir/Subscription, channel sse)");
     if (ids.length > MAX_PER_STREAM) return refuse(400, "too-costly", `At most ${MAX_PER_STREAM} Subscriptions per stream`);
+    if (open.size >= maxStreamsGlobal) {
+      return refuse(429, "throttled", "Too many concurrent live streams on this server; retry shortly");
+    }
+    const ownerKey = who.practitioner;
+    const anonIpKey = !ownerKey ? (who.ip ?? "unknown") : undefined;
+    if (ownerKey && (perOwner.get(ownerKey) ?? 0) >= maxStreamsPerOwner) {
+      return refuse(429, "throttled", "Too many concurrent live streams for this account");
+    }
+    if (anonIpKey && (perAnonIp.get(anonIpKey) ?? 0) >= maxStreamsPerAnonIp) {
+      return refuse(429, "throttled", "Too many concurrent anonymous live streams from this address");
+    }
     const mine: Sub[] = [];
     for (const id of ids) {
       const s = subs.get(id);
@@ -302,13 +328,20 @@ export function streams(
     let nextHeartbeatAt = now() + hbMs;
     let nextKeepaliveAt = now() + keepaliveMs;
 
+    let lastQueued = 0;
     const queued = () => (closed ? 0 : Math.max(0, -(ctl?.desiredSize ?? 0)));
+    const syncQueued = () => {
+      const q = queued();
+      totalQueuedBytes = Math.max(0, totalQueuedBytes + (q - lastQueued));
+      lastQueued = q;
+      return q;
+    };
     const enqueueBytes = (bytes: Uint8Array) => {
       if (closed) return;
       try { ctl.enqueue(bytes); } catch { close(); return; }
       // A client that doesn't read would make the server hold every frame: drop it instead. It
       // reconnects with Last-Event-ID and is replayed what it missed (or told of the gap).
-      if (queued() > maxQueued) { close(); return; }
+      if (syncQueued() > maxQueued) { close(); return; }
       enforceGlobalBackpressure();
     };
     const send = (event: string, data: any, id?: number) => {
@@ -376,11 +409,20 @@ export function streams(
     function close() {
       if (closed) return;
       closed = true;
+      syncQueued();
       req.signal?.removeEventListener("abort", close);
       unobserve();
       for (const id of ids) detachSub(id, handleRef);
       for (const s of current()) subs.attached(s, false);
-      open.delete(handleRef);
+      if (open.delete(handleRef)) {
+        if (ownerKey) {
+          const n = (perOwner.get(ownerKey) ?? 1) - 1;
+          if (n <= 0) perOwner.delete(ownerKey); else perOwner.set(ownerKey, n);
+        } else if (anonIpKey) {
+          const n = (perAnonIp.get(anonIpKey) ?? 1) - 1;
+          if (n <= 0) perAnonIp.delete(anonIpKey); else perAnonIp.set(anonIpKey, n);
+        }
+      }
       maybeStopTicker();
       try { ctl.close(); } catch {}
     }
@@ -390,6 +432,8 @@ export function streams(
       start(c) {
         ctl = c;
         open.add(handleRef);
+        if (ownerKey) perOwner.set(ownerKey, (perOwner.get(ownerKey) ?? 0) + 1);
+        else if (anonIpKey) perAnonIp.set(anonIpKey, (perAnonIp.get(anonIpKey) ?? 0) + 1);
         for (const s of mine) subs.attached(s, true);
         enqueueBytes(enc.encode(`retry: 2000\n: Stoke stream for ${ids.join(",")}\n\n`));
         if (closed) return;
@@ -419,6 +463,7 @@ export function streams(
         }
         onOpen?.();
       },
+      pull() { syncQueued(); },
       cancel() { close(); },
     }, new ByteLengthQueuingStrategy({ highWaterMark: 64_000 }));
     if (req.signal?.aborted) close();
