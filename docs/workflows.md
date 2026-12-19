@@ -35,7 +35,7 @@ Do not put credentials or confidential text in URLs. Opening the link creates no
 
 ### Choose options
 
-When installed, GET `/fhir/ValueSet/jira-FHIR` for specifications, then GET `/fhir/ValueSet/jira-FHIR-core` for the selected specification (replace `FHIR-core` with its key). In `expansion.contains`, use `display` for people and `code` for the answer. The system ends in `jira-raisedinversion`, `jira-relatedpages` or `jira-relatedartifacts`. Skip inactive suggestions. These lists apply to a specification across versions. Manual entry remains available.
+When installed, GET `/fhir/ValueSet/jira-FHIR` (or `/fhir/ValueSet/jira-CDA` for CDA) for specifications, then GET `/fhir/ValueSet/jira-FHIR-core` for the selected specification (replace `FHIR-core` with its key). In `expansion.contains`, use `display` for people and `code` for the answer. The system ends in `jira-raisedinversion`, `jira-relatedpages` or `jira-relatedartifacts`. Skip inactive suggestions. These lists apply to a specification across versions. Manual entry remains available.
 
 ### Submit through the API or an agent
 
@@ -99,26 +99,33 @@ In the December 2026 Jira export, 18,949 of 31,742 FHIR changes from Submitted t
 
 By default, a verified current chair or co-chair of that group can perform the action. For a particular action the tracker can instead allow a current chair or co-chair of any eligible group. For example, a tracker could let any eligible chair triage feedback and reserve resolution for the responsible group. Another option lets the current individual assignee answer a request for input. A transfer changes which group is responsible and invalidates earlier previews. The service checks appointments, policy and issue version again at save. See [policy setup](../src/engine/service/README.md#rehearse-decision-policies).
 
-| Transition | Starting state | Effect |
-| --- | --- | --- |
-| `triage` | Submitted | Accept for discussion. For first assignment choose one offered Organization. The individual assignee stays unchanged. |
-| `request-input` | Submitted or Triaged | Record a question and move to Waiting for Input. |
-| `provide-input` | Waiting for Input | Record the answer and return to Triaged. The policy can opt in the current individual assignee. |
-| `back-to-submitted` | Waiting for Input | Return to Submitted without recording an answer. |
-| `propose-submitted` | Submitted | Suggest a disposition without accepting the issue for discussion. |
-| `propose` | Triaged | Suggest or edit a disposition while discussion continues. |
-| `propose-waiting` | Waiting for Input | Suggest a disposition while leaving the question open. |
-| `resolve-change` | Submitted or Triaged | Record a disposition requiring changes. The Task remains in progress. |
-| `resolve-no-change` | Submitted, Triaged or Waiting for Input | Record a disposition and end the execution period. |
-| `defer` | Triaged | Close as Considered for Future Use. Capture the group’s rationale and any vote. |
-| `withdraw` | Submitted, Triaged or Waiting for Input | Record a confirmed withdrawal as Retracted. A reason is required. |
-| `duplicate` | Submitted, Triaged or Waiting for Input | Close as Duplicate and link to the public original. |
-| `duplicate-resolution` | Duplicate | Correct a different cancellation reason to Duplicate while retaining the public original. |
-| `published-resolution` | Published | Correct the disposition within the three change-required outcomes, preserving the applied versions and completion time. |
-| `reopen` | Either resolved state, Deferred or Duplicate | Explain the reason, preserve the previous decision in history, clear current resolution and vote, then return to Triaged. |
-| `apply` | Resolved – Change Required | Record the specification versions containing the change, mark the issue Applied and end the execution period. |
-| `unapply` | Applied | **Back to change required** resumes work and clears the end date. The decision, vote and target versions remain. Confirm the versions again on Apply. |
-| `publish` | Applied | Record release of the applied versions, preserving the vote and original completion date. |
+| Transition | Issue types | Starting state | Effect |
+| --- | --- | --- | --- |
+| `triage` | All | Submitted | Accept for discussion and optionally reclassify issue type. For first assignment choose one offered Organization. The individual assignee stays unchanged. |
+| `request-input` | All | Submitted or Triaged | Record a question and move to Waiting for Input. |
+| `provide-input` | All | Waiting for Input | Record the answer and return to Triaged. The policy can opt in the current individual assignee. |
+| `back-to-submitted` | All | Waiting for Input | Return to Submitted without recording an answer. |
+| `propose-submitted` | All | Submitted | Suggest a disposition without accepting the issue for discussion. |
+| `propose` | All | Triaged | Suggest or edit a disposition while discussion continues. |
+| `propose-waiting` | All | Waiting for Input | Suggest a disposition while leaving the question open. |
+| `resolve-change` | Change Request | Triaged | Record a voted disposition requiring changes (`Persuasive`, `Persuasive with Modification`, `Not Persuasive with Modification`). The Task remains in progress. |
+| `resolve-no-change` | Change Request | Submitted, Triaged or Waiting for Input | Record a voted no-change disposition (`Not Persuasive`, `Considered for Future Use`) and end the execution period. |
+| `defer` | Change Request | Triaged | Close as Considered for Future Use with a vote. |
+| `auto-approve` | Technical Correction | Submitted | Approve a technical correction directly from Submitted without a vote. |
+| `will-fix` | Technical Correction | Triaged | Approve a triaged technical correction without a vote. |
+| `reject-fix` | Technical Correction | Submitted, Triaged or Waiting for Input | Close a technical correction without a change (no vote required). |
+| `defer-fix` | Technical Correction | Triaged | Defer a technical correction as Considered for Future Use (no vote required). |
+| `answer-question` | Question | Submitted, Triaged or Waiting for Input | Close as `Considered - Question answered` with a required resolution description (no vote required; cannot proceed to Applied/Published). |
+| `acknowledge-comment` | Comment | Submitted, Triaged or Waiting for Input | Close as `Considered - No action required` (no vote required; cannot proceed to Applied/Published). |
+| `withdraw` | All | Submitted, Triaged or Waiting for Input | Record a confirmed withdrawal as Retracted. A reason is required. |
+| `duplicate` | All | Submitted, Triaged or Waiting for Input | Close as Duplicate and link to the public original. |
+| `duplicate-resolution` | All | Duplicate | Correct a different cancellation reason to Duplicate while retaining the public original. |
+| `published-resolution` | Change Request, Technical Correction | Published | Correct the disposition within the three change-required outcomes, preserving the applied versions and completion time. |
+| `reopen` | All | Either resolved state, Deferred or Duplicate | Explain the reason, preserve the previous decision in history, clear current resolution and vote, then return to Triaged. |
+| `apply` | Change Request, Technical Correction | Resolved – Change Required | Record the specification versions containing the change, mark the issue Applied and end the execution period. |
+| `unapply` | Change Request, Technical Correction | Applied | **Back to change required** resumes work and clears the end date. The decision, vote and target versions remain. Confirm the versions again on Apply. |
+| `publish` | Change Request, Technical Correction | Applied | Record release of the applied versions, preserving the vote and original completion date. |
+| `not-published` | Change Request, Technical Correction | Published | Return a published change to Applied when it was not included in the release, preserving the completion date. |
 
 **Propose disposition** and **Edit proposal** save suggestions for review. Stoke keeps the Task open in the same state. A later resolution can start with compatible proposed answers and must record its vote separately. A final no-change decision removes the proposed implementation details from the current version. History retains the original answers.
 
@@ -132,11 +139,11 @@ A replacement disposition needs a new resolution request and separate vote. In *
 
 **Correct disposition** records a documented correction. Give the reason and evidence. The original rationale and vote stay on their original revision in **History**. The correction carries no vote. Stoke disallows changing the terminal state through a correction. Duplicate correction is available only for imported cancellation mismatches with one existing link to a public original. Record a withdrawal only after confirming the submitter’s request. The scoped service requires explicit chair policy for that action too.
 
-All 19 named feedback transitions have scoped implementations, including creation. The state and outcome limits above deliberately narrow several paths that are available for replaying exports. Each action still requires provisioning. The separate [Edit action](#edit-community-issue-details) covers text, labels, priority and individual assignment. Existing space-based rules below apply only to issues that still carry `issue-space`.
+All 26 named feedback transitions have scoped implementations, including creation. The state and outcome limits above deliberately narrow several paths that are available for replaying exports. Each action still requires provisioning. The separate [Edit action](#edit-community-issue-details) covers summary, description, issue type, labels, priority and individual assignment. Existing space-based rules below apply only to issues that still carry `issue-space`.
 
 #### Edit Community issue details
 
-Open **Edit** on a current issue to change the summary, description, priority, labels or individual assignee. The server offers the form to a named editor or an eligible current chair under a protected `edit-issue` policy. A policy can explicitly allow any eligible chair to edit an issue before a responsible group is assigned. A chair of the assigned group needs a current appointment. Changing the assignee has no effect on group responsibility.
+Open **Edit** on a current issue to change the summary, description, issue type, priority, labels or individual assignee. The server offers the form to a named editor or an eligible current chair under a protected `edit-issue` policy. A policy can explicitly allow any eligible chair to edit an issue before a responsible group is assigned. A chair of the assigned group needs a current appointment. Changing the assignee has no effect on group responsibility.
 
 Agents use `GET Task/{id}/$populate?transition=edit-issue`, then the usual `$validate-transition` and `$transition` operations. Send only changed answers, the Task ETag and a fresh idempotency key for each save. To clear a field, use the corresponding boolean question. Clearing a description is unavailable when the first note has additional metadata or another note would take its place. A save records the changes and actor in QuestionnaireResponse and Provenance while keeping the workflow state, visibility and issue key. Reuse the exact request and key if the acknowledgement is lost.
 
@@ -257,7 +264,19 @@ The [FHIR workflow template](../src/workflow/hl7.ts) defines the transitions, re
 
 ## Imported issues
 
-The default Jira import covers FHIR, HTA, UP and PSS. Request CDA, BALDEF and BALLOT explicitly for a private workspace. CDA and FHIR share the published specification feedback graph. Stoke uses its existing disposition forms and co-chair rules for both. The diagram preserves the distinct Jira actions and screens even where Stoke groups several actions into one form. A PSS approval can have a separate Task linked to the proposal through `partOf`. Check each child's own state and history.
+Each mirrored HL7 Jira project uses its own workflow and composable custom field set (`src/workflow/hl7.ts`, `src/workflow/jira-ballots.ts`):
+
+| Tracker | Workflow | Field set | Issue types & workflow rules |
+| --- | --- | --- | --- |
+| `FHIR`, `CDA` | `fhir-feedback` | `fields-hl7-jira` (`SPEC_FEEDBACK_FIELDS`, 24 spec fields including `preapplied` & `outstandingnegatives`) | `Change Request` (voted), `Technical Correction` (vote-free `auto-approve`/`will-fix`/`reject-fix`/`defer-fix`), `Question` (`answer-question`), `Comment` (`acknowledge-comment`). In real HL7 Jira, `V2` and `OTHER` also share `HL7-SPEC` (not currently mirrored). |
+| `UP` | `utg-proposal` | `fields-utg` (`workgroup`, `proposaltype`, `osgvoterrequirementmet`) | `Change Request` (`Consensus Review`, `Tabled`, `Meeting Needed`) vs. `Pro Forma` (`QC Review`). |
+| `PSS` | `pss` | `fields-pss` (`workgroup`) | `Project Scope Statement`, `Project Proposal`, `PSS Approval`, `Normative Notification`, each with type-scoped transitions. |
+| `HTA` | `hta` | `fields-hta` (`workgroup`) | `Bug` and `New Feature` (`Submitted → In Progress → Ready for Review → Complete`) vs. `Task` (full 10-state graph). |
+| `BALDEF` | `baldef` | `fields-baldef` (ballot definition fields + `relatedartifacts`, `relatedpages`) | `Ballot Definition` (4 states from `jira-diagrams.json`). |
+| `BALLOT` | `ballot` | `fields-ballot` (submission/vote fields + `reconciled`, `specification`) | `Ballot Submission` (resolution restricted to `Done`) and `Ballot Vote` (full disposition list). |
+| `FMG` (native) | `fmg` | `fields-fmg` | `IG proposal` and `Publication request`. |
+
+The default Jira import covers FHIR, HTA, UP and PSS. Request CDA, BALDEF and BALLOT explicitly for a private workspace. CDA and FHIR share the published specification feedback workflow and per-family `ValueSet/jira-FHIR` / `ValueSet/jira-CDA` reporting catalogs. A PSS approval can have a separate Task linked to the proposal through `partOf`. Check each child's own state and history.
 
 Both import modes use [the replay plan](../src/workflow/replay.ts). Replay submits each step through the proxy with import credentials. Bulk mode writes directly to HAPI and stores a single Task version alongside historical transition responses, comments and Provenance. To reconstruct an imported decision sequence, use those records. Counting Task versions alone can miss decisions.
 
@@ -268,12 +287,10 @@ For questions about voting, distinguish work group decisions on specification is
 Run the community collector’s `jira:workflows` command for FHIR, CDA, BALDEF and BALLOT. Run `jira:download` for each required issue project. Keep the private database outside the web root. From Stoke, point `DB` at the community database and `HAPI` at a local FHIR base.
 
 ```sh
-bun scripts/jira-diagrams.ts "$DB"
 bun test src/workflow/jira-ballots.test.ts src/port/jiraExport.test.ts
-bun scripts/check-jira-diagrams.ts "$DB" CDA BALDEF BALLOT
 bun scripts/migrate-workflows.ts "$HAPI" --template=baldef
 bun scripts/migrate-workflows.ts "$HAPI" --template=ballot
 bun scripts/mirror-jira.ts "$HAPI" --db "$DB" --projects CDA,BALDEF,BALLOT --mode bulk --dry-run
 ```
 
-Install the shared specification feedback workflow first on a new server. Review the dry-run differences before repeating the final command without `--dry-run`. Import the feedback trackers and definitions first or in the same run so ballot references can resolve. A matching final state does not guarantee every historical action was identifiable. To compare persisted Tasks with the source, use `STOKE_CHECK_FHIR="$HAPI" bun scripts/check-jira-diagrams.ts "$DB" CDA BALDEF BALLOT`. It checks keys, issue types, statuses, resolutions, mapped fields, submission parents and matched definition references. It skips the converted resolution description when comparing persisted markup. The release scope is separate from the local tracker list.
+Install the shared specification feedback workflow first on a new server. Review the dry-run differences before repeating the final command without `--dry-run`. Import the feedback trackers and definitions first or in the same run so ballot references can resolve. A matching final state does not guarantee every historical action was identifiable. The release scope is separate from the local tracker list.

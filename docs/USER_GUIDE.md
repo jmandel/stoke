@@ -255,12 +255,19 @@ Every tracker follows its official HL7 state machine—click **View workflow** i
 
 ```mermaid
 flowchart LR
-  Submitted["Submitted"] -->|"Triage"| Triaged["Triaged"]
-  Triaged -->|"Propose disposition"| Proposed["Proposed Disposition"]
-  Proposed -->|"Vote / Resolve"| Resolved["Resolved (Change Required / No Change)"]
-  Resolved -->|"Apply"| Applied["Applied"]
+  Submitted["Submitted"] -->|"Triage"| Triaged["Triaged (optional proposed disposition)"]
+  Triaged -->|"Resolve / Vote"| ResolvedChange["Resolved - change required"]
+  Triaged -->|"Resolve / Answer / Acknowledge"| ResolvedNoChange["Resolved - No Change"]
+  ResolvedChange -->|"Apply"| Applied["Applied"]
   Applied -->|"Publish"| Published["Published"]
 ```
+
+In `FHIR` and `CDA` specification feedback, a **Proposed disposition** is not a separate Jira status—it is a candidate disposition recorded while the issue stays `Submitted`, `Triaged`, or `Waiting for Input`. Available transitions and voting rules follow the issue type (which can be reclassified on **Triage** or **Edit**):
+
+- **Change Request:** Requires a formal vote to resolve (`Resolve: change required`, `Resolve: no change`, `Defer`), then proceeds through `Apply` and `Publish` when changes are required.
+- **Technical Correction:** Vote-free path (`Auto-approve` directly from `Submitted`, or `Will fix`, `Reject fix`, `Defer fix` from `Triaged`), sharing `Apply` and `Publish`.
+- **Question:** Vote-free `Answer question` → `Resolved - No Change` (`Considered - Question answered`, resolution description required); never enters `Applied` or `Published`.
+- **Comment:** Vote-free `Acknowledge comment` → `Resolved - No Change` (`Considered - No action required`); never enters `Applied` or `Published`.
 
 - When your account has permission (such as a Work Group Co-Chair for issues assigned to your group), permitted transition buttons appear right on the issue—opening a guided form pre-populated for that transition (for example, **Triage**, **Propose disposition** / **Edit proposal**, **Correct disposition**, or **Apply**).
 - **Ballots (`/ballots`):** Open **Ballots** in the top navigation to explore ballot cycles, sign up, designate representatives, submit or follow ballot votes, and look up imported `BALLOT-*` feedback issues.

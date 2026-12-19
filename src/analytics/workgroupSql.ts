@@ -50,7 +50,7 @@ export function reportSQL(kind: Dashboard, snapshot: string, group: string, spec
  UNION ALL
  SELECT i.id, try_cast(t.authored AS TIMESTAMP),
     CASE WHEN t.to_state IN ${open} THEN 'Returned'
-         WHEN t.action IN ('resolve-change','resolve-no-change') THEN 'Decided'
+         WHEN t.action IN ('resolve-change','resolve-no-change','auto-approve','will-fix','reject-fix','answer-question','acknowledge-comment') THEN 'Decided'
          ELSE 'Other exit' END, t.action
  FROM transitions t JOIN cohort i ON t.issue='Task/'||i.id
  WHERE t.from_state IS NOT NULL AND t.to_state IS NOT NULL

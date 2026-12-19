@@ -43,11 +43,12 @@ export const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").r
 export const taskIdOf = (key: string) => `jira-${key.toLowerCase()}`;
 const hash = (s: string) => createHash("sha1").update(s).digest("hex");
 
-/** The HL7 custom fields: Jira document property -> field key (src/workflow/hl7.ts HL7_FIELDS). */
+/** The HL7 custom fields: Jira document property -> field key (src/workflow/hl7.ts). */
 export const FIELD_PROPS: [string, string][] = [
   ["work_group", "workgroup"], ["specification", "specification"], ["raised_in_version", "raisedinversion"], ["applied_for_version", "appliedforversion"],
   ["related_artifacts", "relatedartifacts"], ["related_pages", "relatedpages"], ["related_sections", "relatedsections"], ["related_url", "relatedurl"],
   ["scheduling", "scheduling"], ["in_person_requested_by", "requestinperson"],
+  ["pre_applied", "preapplied"], ["outstanding_negatives", "outstandingnegatives"],
   ["selected_ballot", "selectedballot"], ["grouping", "grouping"], ["change_category", "changecategory"], ["change_impact", "changeimpact"],
   ["resolution_description", "resolutiondescription"], ["resolution_vote", "resolutionvote"], ["vote_date", "votedate"], ["proposal_type", "proposaltype"],
   ["osg_voter_requirement_met", "osgvoterrequirementmet"],
@@ -57,6 +58,7 @@ const FIELD_NAMES: Record<string, string> = {
   "work group": "workgroup", specification: "specification", "raised in version": "raisedinversion", "applied for version": "appliedforversion",
   "related artifact(s)": "relatedartifacts", "related page(s)": "relatedpages", "related section(s)": "relatedsections", "related url": "relatedurl",
   scheduling: "scheduling", "request in-person": "requestinperson",
+  "pre applied": "preapplied", "outstanding negatives": "outstandingnegatives",
   "selected ballot": "selectedballot", grouping: "grouping", "change category": "changecategory", "change impact": "changeimpact",
   "resolution description": "resolutiondescription", "resolution vote": "resolutionvote", "vote date": "votedate", "proposal type": "proposaltype",
   "osgvoter requirement met": "osgvoterrequirementmet",
@@ -257,7 +259,11 @@ export interface Step {
 export interface Plan { facts: Facts; steps: Step[]; problems: string[] }
 
 /** Transition preference when several fit (FHIR: Triage first, then the resolving steps). */
-const ORDER = ["triage", "resolve-change", "resolve-no-change", "propose", "apply", "publish", "defer", "duplicate", "withdraw", "request-input", "provide-input", "reopen"];
+const ORDER = [
+  "triage", "resolve-change", "will-fix", "auto-approve", "resolve-no-change", "reject-fix",
+  "answer-question", "acknowledge-comment", "propose", "apply", "publish", "not-published",
+  "defer", "defer-fix", "duplicate", "withdraw", "request-input", "provide-input", "reopen",
+];
 const rank = (t: Transition) => { const k = ORDER.indexOf(t.code); return k < 0 ? ORDER.length : k; };
 /** The resolution item of a form, if it has one: its choices. */
 function resolutionChoices(q: Questionnaire): { required: boolean; codes: string[] } | undefined {
@@ -286,17 +292,25 @@ export class Planner {
   /** `current`: the forms as the server has them now (their latest version), which the responses must answer; else the template's. */
   constructor(readonly template: Template, trackerId: string, trackerKey: string, current?: Map<string, Questionnaire>) {
     this.tracker = joinTracker({ id: trackerId, key: trackerKey, name: trackerKey, counter: 0, workflow: template.workflow.id, fieldSet: template.fieldSet.id }, template.workflow, template.fieldSet);
-    // Preserve recorded Jira moves that predate the current specification workflow.
-    // Never publish these extra edges or invent a motion to reopen for a direct move.
+    // Preserve recorded Jira moves that predate the current workflows or came from
+    // mid-lifecycle issue-type changes (e.g. Question -> Change Request, Pro Forma <-> Change Request).
+    // Never publish these extra edges or relax live type constraints.
     if (template.workflow.key === "fhir-feedback") {
       const extra: Record<string, string[]> = {
-        "resolve-change": ["waiting-for-input", "resolved-no-change", "duplicate", "deferred"],
+        "resolve-change": ["submitted", "waiting-for-input", "resolved-no-change", "duplicate", "deferred"],
         defer: ["submitted", "waiting-for-input", "resolved-change-required", "applied"],
         duplicate: ["resolved-change-required", "resolved-no-change", "applied", "deferred"],
+        apply: ["published"],
         unapply: ["published", "resolved-no-change", "deferred", "duplicate"],
         reopen: ["applied", "published"],
       };
-      this.tracker.transitions = this.tracker.transitions.map(t => extra[t.code] ? { ...t, from: [...t.from, ...extra[t.code]] } : t);
+      this.tracker.transitions = this.tracker.transitions.map(t => ({
+        ...t,
+        ...(extra[t.code] ? { from: [...t.from, ...extra[t.code]] } : {}),
+        issueTypes: undefined,
+      }));
+    } else if (template.workflow.key === "utg-proposal" || template.workflow.key === "hta") {
+      this.tracker.transitions = this.tracker.transitions.map(t => ({ ...t, issueTypes: undefined }));
     }
     this.forms = new Map(template.workflow.transitions.map((t) => [t.code, current?.get(t.form) ?? template.forms.find((q) => q.url === t.form)!]));
   }

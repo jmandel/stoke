@@ -2,15 +2,16 @@ import { useMemo } from "react";
 import type { Answer } from "../../src/forms/model";
 import { answerText } from "../../src/forms/model";
 import type { FeedbackOption, FeedbackSet } from "../../src/workflow/feedback";
-import { familySet, optionSystem } from "../../src/workflow/feedback";
+import { familySetFor, optionSystem } from "../../src/workflow/feedback";
 import { read, all } from "../api";
 import { useSnapshot } from "../useData";
 
 // Suggestions only. A missing catalogue or retired key cannot replace a
 // supplied value or prevent reporting feedback on an older publication.
-function useFamily(enabled: boolean) {
-  const { data: family } = useSnapshot(enabled ? familySet : "", (signal) =>
-    read<FeedbackSet>("ValueSet/" + familySet, signal)
+function useFamily(enabled: boolean, trackerKey?: string) {
+  const id = familySetFor(trackerKey);
+  const { data: family } = useSnapshot(enabled ? id : "", (signal) =>
+    read<FeedbackSet>("ValueSet/" + id, signal)
   );
   return family?.expansion?.contains ?? [];
 }
@@ -30,10 +31,10 @@ function useDetails(ids: string[]) {
 }
 
 // A retired value can still be a useful search term.
-export function useSearchChoices(field: string, specs: Set<string>) {
+export function useSearchChoices(field: string, specs: Set<string>, trackerKey?: string) {
   const key = field === "appliedforversion" ? "raisedinversion" : field;
   const scoped = ["raisedinversion", "relatedpages", "relatedartifacts"].includes(key);
-  const family = useFamily(scoped || key === "specification");
+  const family = useFamily(scoped || key === "specification", trackerKey);
   const ids = scoped
     ? family.filter((r) => !specs.size || specs.has(r.code.toLowerCase())).map((r) => "jira-" + r.code)
     : [];
@@ -46,9 +47,9 @@ export function useSearchChoices(field: string, specs: Set<string>) {
   }, [source, key]);
 }
 
-export function useFeedbackOptions(enabled: boolean, specs: Answer[] | undefined) {
+export function useFeedbackOptions(enabled: boolean, specs: Answer[] | undefined, trackerKey?: string) {
   const names = new Set(specs?.map(answerText));
-  const available = useFamily(enabled);
+  const available = useFamily(enabled, trackerKey);
   const loaded = useDetails(available.filter((r) => names.has(r.code)).map((r) => "jira-" + r.code));
   return (field: string, typed: string) => {
     if (!enabled) return [];

@@ -95,6 +95,7 @@ export interface FormProps {
   previousResponse?: QuestionnaireResponse;
   externalType?: boolean;
   feedback?: PrefillValues;
+  trackerKey?: string;
   context?: LaunchContext;
   recoverable?: boolean;
   review?: (resume: (context: LaunchContext) => void) => React.ReactNode;
@@ -162,6 +163,7 @@ function LoadedForm({
   previousResponse,
   externalType,
   feedback,
+  trackerKey,
   context = {},
   review,
   recoverable,
@@ -190,7 +192,7 @@ function LoadedForm({
     }
     return applyCalculated(q, feedback ? prefillState(q,feedback,initial) : initial, context);
   });
-  const suggestions=useFeedbackOptions(!!feedback,state.answers.specification);
+  const suggestions=useFeedbackOptions(!!feedback,state.answers.specification,trackerKey);
   const [checking, check] = useState(false),
     [busy, wait] = useState(false),
     [error, fail] = useState("");

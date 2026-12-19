@@ -73,6 +73,7 @@ export function supportedDecision(tr: Tracker, t: Transition, code: string) {
   return tr.workflowKey === "fhir-feedback" && t.code === code && !!approved && t.to === approved.to &&
     t.from.every(state => approved.from.includes(state)) && tr.transitions.filter(move => move.code === code).length === 1 &&
     t.form === formUrl(tr.workflowKey, code) && t.resolution === approved.resolution &&
+    JSON.stringify(t.issueTypes ?? []) === JSON.stringify(approved.issueTypes ?? []) &&
     JSON.stringify(t.clears ?? []) === JSON.stringify(approved.clears ?? []);
 }
 
@@ -114,17 +115,19 @@ export function workflowServer(d: WfDeps) {
     if (!approved) throw d.deny(422, "Unsupported Community form", "invalid");
     const fields = new Set<string>();
     let resolution = false;
+    let type = false;
     for (const { target } of definitionItems(approved)) {
       if (target.kind === "field" && target.key !== "workgroup") fields.add(target.key);
       if (target.kind === "core" && target.path === "Task.statusReason") resolution = true;
+      if (target.kind === "core" && target.path === "Task.code") type = true;
     }
-    return { approved, fields, resolution };
+    return { approved, fields, resolution, type };
   }
   async function actionForm(t: Transition, tr: Tracker, community: boolean, choices?: UnitChoice[]) {
     const source = await formOf(t);
     if (!community) return source;
     const q = t.code === "triage" ? withoutRouting(source, t, tr, "triage") : source;
-    const { approved, fields, resolution } = decisionTargets(t);
+    const { approved, fields, resolution, type } = decisionTargets(t);
     const note = (form: Questionnaire) => form.item?.find(item => item.linkId === "note");
     if (isProposal(t.code)) {
       // Help text can change. Revised forms must still collect a candidate
@@ -152,6 +155,7 @@ export function workflowServer(d: WfDeps) {
         definitionItems(q).some(({ target }) =>
           target.kind === "field" ? !fields.has(target.key) :
           target.path === "Task.extension:issueLink" ? t.code !== "duplicate" :
+          target.path === "Task.code" ? !(type && t.code === "triage") :
           !resolution || target.path !== "Task.statusReason"))
       throw d.deny(422, "This form is unavailable for a Community action", "invalid");
     if (isDecision(t.code) && (isException(t.code) || isCorrection(t.code))) {
@@ -247,13 +251,14 @@ export function workflowServer(d: WfDeps) {
             VOTE_FIELDS.some(key => issue.fields[key]?.length))
           throw d.deny(409, "Propose a disposition only on an open issue without a vote", "business-rule");
       }
-      if (code === "apply" || code === "publish" || code === "unapply") {
+      if (code === "apply" || code === "publish" || code === "unapply" || code === "not-published") {
         const issue = taskToIssue(task);
         const reasons = task.statusReason?.coding?.filter((c: any) => c.system === CS_RESOLUTION);
         const states = task.businessStatus?.coding?.filter((c: any) => c.system === CS_STATE);
         if (!scopedAction(code, issue.status) || states?.length !== 1 || reasons?.length !== 1 ||
             !changeDisposition(issue.resolution) ||
             (code === "apply" ? task.status !== "in-progress" || issue.resolved :
+              code === "not-published" ? issue.status !== "published" || task.status !== "completed" || !issue.resolved :
               issue.status !== "applied" || task.status !== "completed" || !issue.resolved) ||
             (code === "publish" && !issue.fields.appliedforversion?.some(v => v.trim())))
           throw d.deny(409, "This action requires a recorded change decision in the appropriate state", "business-rule");
@@ -268,7 +273,8 @@ export function workflowServer(d: WfDeps) {
     const { approved, fields, resolution } = decisionTargets(t);
     const reopening = t.code === "reopen";
     const correction = isCorrection(t.code);
-    const setReason = resolution || t.code === "withdraw";
+    const setReason = resolution || Boolean(t.resolution);
+    const noChangeResolution = ["resolve-no-change", "reject-fix", "answer-question", "acknowledge-comment"].includes(t.code);
     if ((correction || isException(t.code)) && !compatibleOutcome(t.code, after.resolution))
       throw d.deny(422, "This disposition requires a different workflow action", "invalid");
     if (correction && before.resolution === after.resolution)
@@ -290,10 +296,10 @@ export function workflowServer(d: WfDeps) {
     const values = Object.fromEntries(Object.entries(after.fields).filter(([key]) => changed.has(key)));
     // Prior suggestions and votes stay attached to their historical version.
     // A correction cannot present that vote as support for a new disposition.
-    if ((t.code === "resolve-no-change" && before.resolution) || isException(t.code) || correction) {
+    if ((noChangeResolution && before.resolution) || isException(t.code) || correction) {
       for (const key of ["changecategory", "changeimpact"]) changed.add(key);
       if (t.code !== "published-resolution") changed.add("appliedforversion");
-      if (t.code !== "defer" && t.code !== "resolve-no-change") changed.add("resolutiondescription");
+      if (t.code !== "defer" && t.code !== "defer-fix" && !noChangeResolution) changed.add("resolutiondescription");
       if (correction) for (const key of VOTE_FIELDS) changed.add(key);
     }
     const links = t.code === "duplicate" ? after.links.filter(l => l.type === "duplicates") : [];
@@ -313,6 +319,7 @@ export function workflowServer(d: WfDeps) {
     const next = {
       ...task,
       status: decision.status,
+      ...(t.code === "triage" && decision.code && { code: decision.code }),
       ...(closed && !before.done && { executionPeriod: { ...task.executionPeriod, end: after.resolved } }),
       businessStatus: isProposal(t.code) || correction ? task.businessStatus : decision.businessStatus,
       ...(setReason && { statusReason: decision.statusReason }),
@@ -761,11 +768,15 @@ export function workflowServer(d: WfDeps) {
     if(String(arg(body,"previousOnly"))==="true")return json({resourceType:"Parameters",parameter:await prior()},200);
     const [q,ctx,context]=await Promise.all([d.communityCreate ? creationForm(t, tr) : actionForm(t, tr, community, choices),launchContext(task,p.practitioner,space),prior()]);
     const state = populateState(q, ctx);
-    if (community && t.code === "defer" && taskToIssue(task).resolution !== "considered-for-future-use")
+    const existingRes = taskId ? taskToIssue(task).resolution : undefined;
+    if (community && (t.code === "defer" || t.code === "defer-fix") && existingRes !== "considered-for-future-use")
+      delete state.answers.resolutiondescription;
+    if (community && t.resolution && existingRes && existingRes !== t.resolution)
       delete state.answers.resolutiondescription;
     // A proposal's rationale belongs to its disposition. The opposite
     // resolution form must not suggest it as the group's explanation.
-    if (community && task.statusReason && (t.code === "resolve-change" || t.code === "resolve-no-change") &&
+    if (community && task.statusReason &&
+        ["resolve-change", "resolve-no-change", "auto-approve", "will-fix", "reject-fix"].includes(t.code) &&
         !state.answers.resolution?.length) {
       delete state.answers.resolutiondescription;
       delete state.answers["resolutiondescription-required"];

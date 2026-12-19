@@ -2,7 +2,7 @@
 // import and the Jira mirror use them):
 //  - Basic: Backlog, To Do, In Progress, In Review, Done; for Stoke's own trackers (GitHub imports).
 //  - Connectathon track: To do, In progress, Done; decisions are closed with Decide, which records the outcome.
-//  - FHIR specification feedback: HL7 Jira's FHIR workflow (fhirFeedback.ts).
+//  - FHIR specification feedback: HL7 Jira's FHIR workflow (hl7.ts).
 // Each is a Workflow plus one Questionnaire per transition (src/workflow/forms.ts).
 
 import { type FieldSet, type TrackerResolution, type TrackerType, type Transition, type Workflow, type WorkflowState } from "../model";

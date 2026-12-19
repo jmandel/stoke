@@ -2,7 +2,7 @@
 // builds the next Task, retaining source extensions, placement and history.
 import type { TransactionSQL } from "bun";
 import { isDeepStrictEqual as same } from "node:util";
-import { COMMUNITY, CS_LABEL, EXT, NS, PRIORITIES, taskToIssue } from "../model";
+import { COMMUNITY, CS_ISSUE_TYPE, CS_LABEL, EXT, NS, PRIORITIES, supportsState, taskToIssue, type Workflow } from "../model";
 import { stampNarrative } from "../narrative";
 import { person } from "../engine/access/policy";
 import { SearchError } from "../engine/query";
@@ -20,14 +20,16 @@ const stringAnswer = (valueString: string) => ({ valueString });
 
 export async function populateEdit(tx: TransactionSQL, task: any, scope: string, actor?: string, delegated = false) {
   if (!actor) throw new SearchError("Choose an account before editing", 401);
-  await issueContext(tx, task, scope, false);
+  const context = await issueContext(tx, task, scope, false);
   const [{ now }] = await tx`select clock_timestamp() as now`;
   await authorizeEdit(tx, actor, task, now, false, delegated);
   const issue = taskToIssue(task);
+  const pickableTypes = context.types.filter(t => t.code === issue.type || (t.pickable && supportsState(context, issue.status, t.code)));
   const items = [
     { linkId: "summary", text: "Summary", type: "string" },
     { linkId: "description", text: "Description", type: "text" },
     ...(canClear(task) ? [{ linkId: "clear-description", text: "Clear description", type: "boolean" }] : []),
+    ...(pickableTypes.length ? [{ linkId: "type", text: "Type", type: "choice", answerOption: pickableTypes.map(t => ({ valueCoding: { code: t.code, display: t.name } })) }] : []),
     { linkId: "priority", text: "Priority", type: "choice", answerOption: PRIORITIES.map(p => choice(p.id)) },
     { linkId: "assignee", text: "Assignee", type: "reference" },
     { linkId: "clear-assignee", text: "Unassign", type: "boolean" },
@@ -37,6 +39,7 @@ export async function populateEdit(tx: TransactionSQL, task: any, scope: string,
   const answers = [
     answer("summary", { valueString: issue.summary }),
     ...(issue.description ? [answer("description", { valueString: issue.description })] : []),
+    ...(pickableTypes.length && issue.type ? [answer("type", choice(issue.type))] : []),
     answer("priority", choice(issue.priority)),
     ...(task.owner?.reference ? [answer("assignee", { valueReference: { reference: task.owner.reference } })] : []),
     ...(issue.labels.length ? [answer("labels", ...issue.labels.map(stringAnswer))] : []),
@@ -56,12 +59,13 @@ function text(value: any) {
 
 // Never copy actor, workflow state, display strings or nested extensions from
 // the request into the recorded amendment.
-export function applyIssueEdit(current: any, qr: any) {
+export function applyIssueEdit(current: any, qr: any, workflow?: Pick<Workflow, "types" | "transitions">) {
   try { validateResource(qr); } catch { throw new SearchError("Invalid edit response", 422); }
   requireAnswer(Array.isArray(qr.item) && qr.item.length && same(qr, {
     resourceType: "QuestionnaireResponse", questionnaire: form + "|" + COMMUNITY.version,
     status: "completed", subject: { reference: "Task/" + current.id }, item: qr.item,
   }));
+  const before = taskToIssue(current);
   const next = { ...current };
   const fields = new Set<string>();
   const accepted = [];
@@ -90,6 +94,18 @@ export function applyIssueEdit(current: any, qr: any) {
         delete next.note;
         accepted.push(item);
         break;
+      case "type": {
+        const code = v?.valueCoding?.code;
+        const found = workflow?.types.find(t => t.pickable && t.code === code);
+        requireAnswer(!!found && same(v, choice(code)), "Choose a valid issue type for this tracker");
+        if (found.code !== before.type) {
+          requireAnswer(supportsState(workflow!, before.status, found.code),
+            `Type ${found.name} does not support the current state ${before.status}`);
+        }
+        next.code = { coding: [{ system: CS_ISSUE_TYPE, code: found.code, display: found.name }] };
+        accepted.push(item);
+        break;
+      }
       case "priority": {
         const code = v?.valueCoding?.code;
         requireAnswer(PRIORITIES.some(p => p.id === code) && same(v, choice(code)));
@@ -121,9 +137,10 @@ export function applyIssueEdit(current: any, qr: any) {
       default: throw new SearchError("Unknown edit field", 422);
     }
   }
-  const before = taskToIssue(current), after = taskToIssue(next);
+  const after = taskToIssue(next);
   requireAnswer(before.summary !== after.summary || before.description !== after.description ||
-    before.priority !== after.priority || before.assignee !== after.assignee || !same(before.labels, after.labels),
+    before.type !== after.type || before.priority !== after.priority ||
+    before.assignee !== after.assignee || !same(before.labels, after.labels),
     "No issue changes");
   if (before.summary !== after.summary || before.description !== after.description) stampNarrative(next);
   return { next, accepted };
@@ -132,7 +149,7 @@ export function applyIssueEdit(current: any, qr: any) {
 export async function editWrites(tx: TransactionSQL, current: any, scope: string, actor: string, qr: any, now: Date, delegated = false) {
   const context = await issueContext(tx, current, scope, true);
   await authorizeEdit(tx, actor, current, now, true, delegated);
-  const { next, accepted } = applyIssueEdit(current, qr);
+  const { next, accepted } = applyIssueEdit(current, qr, context);
   if (next.owner && next.owner !== current.owner) {
     const [row] = await tx`select v.body from resource r join revision v on v.key=r.key and v.version=r.current_version
       where r.key=${next.owner.reference} and r.scope='public' and r.kind='Practitioner' and not r.deleted for share of r`;

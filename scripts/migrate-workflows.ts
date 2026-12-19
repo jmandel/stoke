@@ -112,8 +112,16 @@ for (const b of selected || FIELDS_ONLY ? [] : trackers) {
   const rec = basicToTracker(b);
   const key = rec.key;
   const source = ext(b, EXT.trackerSource)?.valueUrl as string | undefined;
-  // A tracker already on a shared workflow keeps it (a native tracker on the FHIR workflow, one made in the app).
+  // A tracker already on a shared workflow keeps it, except mirrored trackers
+  // whose template switched workflow or field set (e.g. UP/HTA/PSS splitting off HL7_FIELDS).
   if (rec.workflow) {
+    const mirrored = source ? MIRRORS[key] : undefined;
+    if (mirrored && (rec.workflow !== mirrored.workflow.id || rec.fieldSet !== mirrored.fieldSet.id)) {
+      const next = trackerToBasic({ ...rec, workflow: mirrored.workflow.id, fieldSet: mirrored.fieldSet.id });
+      if (!same(next, b)) writes.push({ resource: next, current: b, why: `tracker ${key}: workflow ${mirrored.workflow.name}, field set ${mirrored.fieldSet.name}` });
+      plans.push({ tracker: next, template: mirrored, fieldSet: mirrored.fieldSet, old: { states: [], resolutions: [] } });
+      continue;
+    }
     const wfB = basicsNow.get(rec.workflow), fsB = basicsNow.get(rec.fieldSet);
     if (wfB && fsB) { plans.push({ tracker: b, template: { workflow: basicToWorkflow(wfB), forms: [], fieldSet: basicToFieldSet(fsB) }, fieldSet: basicToFieldSet(fsB), old: { states: [], resolutions: [] } }); continue; }
     const t = templates.find((x) => x.workflow.id === rec.workflow);

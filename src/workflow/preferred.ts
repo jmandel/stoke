@@ -24,18 +24,24 @@ export function dispositionHeading(t: Pick<Tracker, "key"> & { workflowKey?: str
 // decision from its frequency. These codes match the FHIR disposition forms.
 export function proposedAction(t: Tracker, i: Issue): Transition | undefined {
   if (dispositionHeading(t, i) !== "Proposed disposition") return;
-  const byDisposition: Record<string, string> = {
-    persuasive: "resolve-change",
-    "persuasive-with-modification": "resolve-change",
-    "not-persuasive-with-modification": "resolve-change",
-    "not-persuasive": "resolve-no-change",
-    "considered-question-answered": "resolve-no-change",
-    "considered-no-action-required": "resolve-no-change",
-    "considered-for-future-use": "defer",
-    duplicate: "duplicate",
-    retracted: "withdraw",
+  const moves = transitionsFrom(t, i.status, i.type);
+  const byDisposition: Record<string, string[]> = {
+    persuasive: ["resolve-change", "will-fix", "auto-approve"],
+    "persuasive-with-modification": ["resolve-change", "will-fix", "auto-approve"],
+    "not-persuasive-with-modification": ["resolve-change", "will-fix", "auto-approve"],
+    "not-persuasive": ["resolve-no-change", "reject-fix"],
+    "considered-question-answered": ["answer-question", "resolve-no-change"],
+    "considered-no-action-required": ["acknowledge-comment", "resolve-no-change"],
+    "considered-for-future-use": ["defer", "defer-fix"],
+    duplicate: ["duplicate"],
+    retracted: ["withdraw"],
   };
-  return transitionsFrom(t, i.status, i.type).find((m) => m.code === byDisposition[i.resolution!]);
+  const candidates = byDisposition[i.resolution!] ?? [];
+  for (const code of candidates) {
+    const match = moves.find((m) => m.code === code);
+    if (match) return match;
+  }
+  return undefined;
 }
 
 // Changelogs measure movement between states. A form that edits in place
@@ -67,7 +73,7 @@ export function preferredActions(t: Tracker, i: Issue): Transition[] {
     if (i.status === "triaged") return moves.filter(m => m.code === "propose");
     if (i.status === "waiting-for-input") return moves.filter(m => m.code === "provide-input");
   }
-  const key = t.key + "/" + i.status;
+  const key = (t.workflowKey === "fhir-feedback" ? "FHIR" : t.key) + "/" + i.status;
   const observed: Record<string, Record<string, number>> = counts;
   const row = observed[key + "/" + i.resolution] ?? observed[key];
   if (!row) return [];
@@ -77,6 +83,6 @@ export function preferredActions(t: Tracker, i: Issue): Transition[] {
   const procedural = new Set(["triage", "provide-input", "apply", "publish", "request-input"]);
   return moves.filter(
     (m) =>
-      t.key === "FHIR" && procedural.has(m.code) && (row[m.to] || 0) > Math.max(30, sum / 2) && moves.filter((x) => x.to === m.to).length === 1,
+      t.workflowKey === "fhir-feedback" && procedural.has(m.code) && (row[m.to] || 0) > Math.max(30, sum / 2) && moves.filter((x) => x.to === m.to).length === 1,
   );
 }

@@ -1,6 +1,6 @@
 // Building transition forms: Questionnaires with SDC launch context, pre-population, conditions,
 // choices and definition-based extraction, written compactly for the shipped templates (templates.ts)
-// and the Jira mirror's workflow (fhirFeedback.ts).
+// and the Jira mirror's workflows (hl7.ts).
 
 import type { DecisionCode } from "../community/decisions";
 import { EXT, NS, type FieldDef, type Workflow } from "../model";

@@ -153,7 +153,7 @@ test("no-change uses its own form and closes the execution period without changi
   const submit = (questionnaireResponse: any) =>
     wf.transition(task.id, { transition, questionnaireResponse }, person, 'W/"1"');
   await expect(submit(answer)).rejects.toMatchObject({ status: 422 });
-  for (const [resolution, status] of [["not-persuasive", "cancelled"], ["considered-question-answered", "completed"]]) {
+  for (const [resolution, status] of [["not-persuasive", "cancelled"], ["considered-for-future-use", "cancelled"]]) {
     const response = responseFrom(q, {
       resolution,
       ...(resolution === "not-persuasive" && { "resolutiondescription-required": "Already specified" }),

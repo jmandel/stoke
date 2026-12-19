@@ -9,6 +9,7 @@ const code = "edit-issue";
 const kinds = {
   summary: "string",
   description: "text",
+  type: "choice",
   assignee: "reference",
   priority: "choice",
   labels: "string",
@@ -21,12 +22,14 @@ const validId = (id: string) =>
 const invalid = () => Error("The edit form does not match this issue.");
 const priorityCode = (value: string) => PRIORITIES.some((p) => p.id === value);
 type Optional = "description" | "assignee" | "labels";
-const editable = ["summary", "description", "assignee", "priority", "labels"] as const;
+const editable = ["summary", "description", "type", "assignee", "priority", "labels"] as const;
 export type EditField = typeof editable[number];
 type Get = (path: string, signal: AbortSignal) => Promise<unknown>;
+export type EditTypeOption = { code: string; name: string };
 export type EditDraft = {
   summary: string;
   description: string;
+  type: string;
   priority: string;
   assignee: string;
   labels: string;
@@ -74,6 +77,7 @@ export function editForm(issue: Issue, actor: string, params: any) {
     throw invalid();
 
   const fields = new Set<string>();
+  let types: EditTypeOption[] = [];
   for (const item of q.item) {
     if (
       !Object.hasOwn(kinds, item.linkId) ||
@@ -83,14 +87,20 @@ export function editForm(issue: Issue, actor: string, params: any) {
       item.modifierExtension
     )
       throw invalid();
+    if (item.linkId === "type") {
+      types = (item.answerOption ?? [])
+        .map((o: any) => ({ code: o.valueCoding?.code, name: o.valueCoding?.display || o.valueCoding?.code }))
+        .filter((o: EditTypeOption) => typeof o.code === "string" && o.code.length > 0);
+    }
     fields.add(item.linkId);
   }
-  for (const field of Object.keys(kinds)) if (field !== "clear-description" && !fields.has(field)) throw invalid();
+  for (const field of Object.keys(kinds)) if (field !== "clear-description" && field !== "type" && !fields.has(field)) throw invalid();
   // An unanswered question never clears a field. Only explicit clear controls
   // below can remove a value that was present when the form opened.
   const initial: EditDraft = {
     summary: issue.summary,
     description: issue.description,
+    type: issue.type,
     priority: issue.priority,
     assignee: issue.assignee ?? "",
     labels: issue.labels.join("\n"),
@@ -107,6 +117,9 @@ export function editForm(issue: Issue, actor: string, params: any) {
       const id = /^Practitioner\/([A-Za-z0-9.-]{1,64})$/.exec(a.valueReference?.reference)?.[1];
       if (!id || !validId(id)) throw invalid();
       initial.assignee = id;
+    } else if (linkId === "type") {
+      if (typeof a.valueCoding?.code !== "string" || !a.valueCoding.code) throw invalid();
+      initial.type = a.valueCoding.code;
     } else if (linkId === "priority") {
       if (!priorityCode(a.valueCoding?.code)) throw invalid();
       initial.priority = a.valueCoding.code;
@@ -128,6 +141,7 @@ export function editForm(issue: Issue, actor: string, params: any) {
   if (
     initial.summary !== issue.summary ||
     initial.description !== issue.description ||
+    initial.type !== issue.type ||
     initial.priority !== issue.priority ||
     initial.assignee !== (issue.assignee ?? "") ||
     initial.labels !== issue.labels.join("\n")
@@ -140,13 +154,14 @@ export function editForm(issue: Issue, actor: string, params: any) {
   return {
     issue,
     actor,
+    types,
     initial,
     canClear,
     begin(draft: EditDraft) {
       const items: QRItem[] = [];
       for (const field of editable) {
         const value = draft[field];
-        if (field !== "summary" && field !== "priority" && draft.clear[field]) {
+        if (field !== "summary" && field !== "type" && field !== "priority" && draft.clear[field]) {
           if (!canClear(field)) throw invalid();
           items.push({ linkId: "clear-" + field, answer: [{ valueBoolean: true }] });
           continue;
@@ -169,6 +184,10 @@ export function editForm(issue: Issue, actor: string, params: any) {
             break;
           case "description":
             items.push({ linkId: field, answer: [{ valueString: value }] });
+            break;
+          case "type":
+            if (!types.some((t) => t.code === value)) throw Error("Choose an issue type.");
+            items.push({ linkId: field, answer: [{ valueCoding: { code: value } }] });
             break;
           case "assignee":
             if (!validId(value)) throw Error("Select a person from the directory.");
@@ -226,6 +245,9 @@ export function editForm(issue: Issue, actor: string, params: any) {
             case "assignee":
               if (raw.owner?.reference !== a.valueReference.reference) return;
               break;
+            case "type":
+              if (next.type !== a.valueCoding.code) return;
+              break;
             case "priority":
               if (raw.priority !== a.valueCoding.code) return;
               break;
@@ -252,7 +274,7 @@ export function editForm(issue: Issue, actor: string, params: any) {
 export type EditReview = { form: EditForm; draft: EditDraft; conflicts: EditField[] };
 
 export function cleared(draft: EditDraft, field: EditField) {
-  return field !== "priority" && field !== "summary" && draft.clear[field];
+  return field !== "priority" && field !== "summary" && field !== "type" && draft.clear[field];
 }
 
 // Use the same comparison as submission. The presence of a clear control
@@ -314,6 +336,6 @@ export function resolveEdit(state: EditReview, field: EditField, choice: "mine" 
   if (choice === "mine" && cleared(draft, field) && !form.canClear(field as Optional)) throw invalid();
   const selected =
     choice === "mine" ? draft : { ...draft, [field]: form.initial[field], clear: { ...draft.clear } };
-  if (choice === "latest" && field !== "summary" && field !== "priority") delete selected.clear[field];
+  if (choice === "latest" && field !== "summary" && field !== "type" && field !== "priority") delete selected.clear[field];
   return { form, draft: selected, conflicts: conflicts.filter((key) => key !== field) };
 }

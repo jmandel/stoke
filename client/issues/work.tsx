@@ -323,7 +323,8 @@ function WorkflowForm({
         ) : undefined}
         questionnaire={value.q}
         externalType={!!creation}
-        feedback={!issue && !move && tracker.key==="FHIR" ? feedbackPrefill(launch) : undefined}
+        feedback={!issue && !move && tracker.workflowKey === "fhir-feedback" ? feedbackPrefill(launch) : undefined}
+        trackerKey={tracker.key}
         response={staged && staged.questionnaire === value.qr.questionnaire ? staged : value.qr}
         previousResponse={value.previousResponse}
         context={{ issue: issue?.raw || draft, user: value.person, space: space?.raw }}
@@ -545,7 +546,8 @@ function TrackerCreateIssue() {
               extension: [{url: EXT.issueTracker, valueReference: {reference: "Basic/" + tracker.id}}],
               ...(issueType && { code: {coding: [{system: CS_ISSUE_TYPE, code: issueType}]} }),
             } }}
-            externalType={!!issueType} feedback={tracker.key === "FHIR" ? feedbackPrefill(query) : undefined}
+            externalType={!!issueType} feedback={tracker.workflowKey === "fhir-feedback" ? feedbackPrefill(query) : undefined}
+            trackerKey={tracker.key}
             submitLabel="Create issue" onCancel={() => go("/issues")}
             onSubmit={qr => submit(beginCreate(tracker, issueType, qr))}
             review={retry ? () => <div>
@@ -1157,6 +1159,7 @@ function IssueEditSheet({ form: opened, current, done, close }: {
   }
   function display(value: EditDraft, field: EditField) {
     if (cleared(value,field)) return field === "assignee" ? "Unassign" : "Clear " + field;
+    if (field === "type") return form.types.find(t => t.code === value.type)?.name || value.type;
     if (field === "priority") return PRIORITIES.find(p => p.id === value.priority)?.name || value.priority;
     if (field === "assignee" && users.has(value.assignee)) return users.get(value.assignee)?.name + " · " + value.assignee;
     return value[field] || "Empty";
@@ -1208,7 +1211,7 @@ function IssueEditSheet({ form: opened, current, done, close }: {
                 : "Your edits are here alongside the latest changes. Nothing has been saved yet."}
             </p>
             {conflicts.map(field => {
-              const label = field === "labels" ? "Labels" : FIELD_LABEL[field];
+              const label = field === "labels" ? "Labels" : field === "type" ? "Type" : FIELD_LABEL[field];
               const blocked = field === "description" && draft.clear.description && !form.canClear(field);
               return <fieldset key={field} aria-label={label + " conflict"}>
                 <legend><strong>{label}</strong></legend>
@@ -1257,6 +1260,12 @@ function IssueEditSheet({ form: opened, current, done, close }: {
               {users.has(who) && !draft.clear.assignee && <small>{users.get(who)?.name}</small>}
               {clear("assignee","Unassign")}
             </div>
+            {form.types.length > 0 && <label>
+              Type
+              <select className="input" value={draft.type} onChange={e => patch({type:e.target.value})}>
+                {form.types.map(t => <option key={t.code} value={t.code}>{t.name}</option>)}
+              </select>
+            </label>}
             <label>
               Priority
               <select className="input" value={draft.priority} onChange={e => patch({priority:e.target.value})}>

@@ -4,9 +4,13 @@ import { resolve } from "node:path";
 import config from "../deploy/ingestion.json";
 import { demoBase } from "./demo-target";
 import { NS } from "../src/model";
-import { familySet, optionSystem, type FeedbackOption } from "../src/workflow/feedback";
+import { familySetFor, optionSystem, type FeedbackOption } from "../src/workflow/feedback";
 
 const source="https://hl7.github.io/JIRA-Spec-Artifacts/SPECS.json";
+const FAMILIES: [string, string][] = [
+  ["FHIR", "FHIR specifications"],
+  ["CDA", "CDA specifications"],
+];
 type Option={key:string;name:string;deprecated?:boolean};
 type Spec=Option & {version:Option[];page:Option[];artifact?:Option[]};
 const options=(field:string,rows:Option[]):FeedbackOption[]=>rows.map(r=>{
@@ -14,16 +18,29 @@ const options=(field:string,rows:Option[]):FeedbackOption[]=>rows.map(r=>{
   return {system:optionSystem(field),code:r.key,display:r.name,...(r.deprecated?{inactive:true}:{})};
 });
 export function feedbackSets(input:Spec[],timestamp:string) {
-  const specs=input.filter(r=>r.key.startsWith("FHIR-"));
-  if (!specs.length || new Set(specs.map(r=>r.key)).size!==specs.length) throw Error("Invalid FHIR specification list");
   function set(id:string,title:string,contains:FeedbackOption[]) {
     if(!/^[A-Za-z0-9.-]{1,64}$/.test(id)) throw Error("Invalid ValueSet id");
     return {resourceType:"ValueSet",id,url:NS+"/ValueSet/"+id,title,status:"active",meta:{source},
       expansion:{timestamp,total:contains.length,contains}};
   }
-  return [...specs.map(s=>set("jira-"+s.key,s.name,[
-    ...options("raisedinversion",s.version),...options("relatedpages",s.page),...options("relatedartifacts",s.artifact??[]),
-  ])),set(familySet,"FHIR specifications",options("specification",specs))];
+  const out: ReturnType<typeof set>[] = [];
+  for (const [family, title] of FAMILIES) {
+    const specs = input.filter(r => r.key.startsWith(family + "-"));
+    if (!specs.length) {
+      if (family === "FHIR") throw Error("Invalid FHIR specification list");
+      continue;
+    }
+    if (new Set(specs.map(r => r.key)).size !== specs.length) throw Error(`Invalid ${family} specification list`);
+    out.push(
+      ...specs.map(s => set("jira-" + s.key, s.name, [
+        ...options("raisedinversion", s.version),
+        ...options("relatedpages", s.page),
+        ...options("relatedartifacts", s.artifact ?? []),
+      ])),
+      set(familySetFor(family), title, options("specification", specs)),
+    );
+  }
+  return out;
 }
 
 export async function loadFeedbackSets(file?:string) {

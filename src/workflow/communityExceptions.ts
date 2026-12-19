@@ -14,7 +14,8 @@ export const changeDisposition = (code: string | undefined) =>
 
 export function compatibleOutcome(code: string, resolution: string | undefined) {
   switch (code) {
-    case "defer": return resolution === "considered-for-future-use";
+    case "defer":
+    case "defer-fix": return resolution === "considered-for-future-use";
     case "withdraw": return resolution === "retracted";
     case "duplicate":
     case "duplicate-resolution": return resolution === "duplicate";

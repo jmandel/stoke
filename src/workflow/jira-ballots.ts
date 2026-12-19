@@ -33,6 +33,14 @@ const definition = [
   ["11609", "abstain", "Voters - Abstain"],
   ["11806", "orgparticipation", "Organizational Participation"],
 ];
+const baldefExtra = [
+  ["", "relatedartifacts", "Related Artifact(s)"],
+  ["", "relatedpages", "Related Page(s)"],
+];
+const ballotShared = [
+  ["11810", "reconciled", "Reconciled"],
+  ["11302", "specification", "Specification"],
+];
 const submission = [
   ["10601", "organization", "Organization"],
   ["11805", "orgcategory", "Organization Category"],
@@ -43,7 +51,8 @@ const vote = [
   ["10521", "itemvote", "Vote - Item"],
   ["11604", "ballotcategory", "Ballot Category"],
 ];
-export const ballotFields = [...definition, ...submission, ...vote];
+// Deduplicated Jira customfield id -> field key list for replay.ts.
+export const ballotFields = [...new Map([...definition, ...submission, ...vote].map((f) => [f[0], f])).values()];
 const resolutions: TrackerResolution[] = [
   ...FHIR_RESOLUTIONS,
   ...["Done", "Cannot Reproduce", "Declined"].map((name) => ({
@@ -52,6 +61,7 @@ const resolutions: TrackerResolution[] = [
     taskStatus: "completed" as const,
   })),
 ];
+const submissionResolutions = resolutions.filter((r) => r.code === "done");
 const counts = ["eligible", "affirmative", "negative", "abstain"];
 function template(project: "BALDEF" | "BALLOT"): Template {
   const isDef = project === "BALDEF";
@@ -66,14 +76,14 @@ function template(project: "BALDEF" | "BALLOT"): Template {
     key: f[1],
     name: f[2],
     type: counts.includes(f[1]) ? "number" : "text",
-    multiple: ["productfamily", "specification"].includes(f[1]),
+    multiple: ["productfamily", "specification", "relatedartifacts", "relatedpages"].includes(f[1]),
   });
   const fieldSet: FieldSet = {
     id: "fields-" + key,
     key,
     name: wf.name,
     source,
-    fields: (isDef ? definition : [...submission, ...vote]).map(field),
+    fields: (isDef ? [...definition, ...baldefExtra] : [...submission, ...vote, ...ballotShared]).map(field),
   };
   const states = new Map<string, WorkflowState>();
   const transitions: Transition[] = [];
@@ -145,7 +155,7 @@ function template(project: "BALDEF" | "BALLOT"): Template {
         items.push(
           item("resolution", "Resolution", "choice", {
             fills: "Task.statusReason",
-            options: resolutions.map((r) => ({
+            options: (type === "ballot-submission" ? submissionResolutions : resolutions).map((r) => ({
               code: r.code,
               display: r.name,
             })),

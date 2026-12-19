@@ -11,11 +11,12 @@ test("only explicit report context can seed the form",()=>{
   expect(feedbackPrefill(new URLSearchParams())).toEqual({});
 });
 
-test("catalogue keeps Jira keys and inactive records without assuming version membership",()=>{
+test("catalogue keeps Jira keys and inactive records across FHIR and CDA without assuming version membership",()=>{
   const spec={key:"FHIR-core",name:"Core",version:[{key:"R5",name:"R5"}],page:[{key:"FHIR-core-search",name:"Search"}],artifact:[{key:"FHIR-core-old",name:"Old",deprecated:true}]};
-  const sets=feedbackSets([spec,{...spec,key:"CDA-other"}],"2026-01-01T00:00:00Z");
-  expect(sets.map(s=>s.id)).toEqual(["jira-FHIR-core","jira-FHIR"]);
+  const sets=feedbackSets([spec,{...spec,key:"CDA-ccda",name:"C-CDA"},{...spec,key:"V2-base",name:"V2"}],"2026-01-01T00:00:00Z");
+  expect(sets.map(s=>s.id)).toEqual(["jira-FHIR-core","jira-FHIR","jira-CDA-ccda","jira-CDA"]);
   expect(sets[0].expansion.contains[2]).toEqual({system:optionSystem("relatedartifacts"),code:"FHIR-core-old",display:"Old",inactive:true});
+  expect(sets[3].expansion.contains).toEqual([{system:optionSystem("specification"),code:"CDA-ccda",display:"C-CDA"}]);
   expect(()=>feedbackSets([spec,spec],"")).toThrow();
 });
 

@@ -59,9 +59,15 @@ For specification feedback workflow actions, read the complete Task and ETag aga
 - GET ${url}/$populate?transition=propose-submitted suggests or updates a disposition while staying Submitted.
 - GET ${url}/$populate?transition=propose suggests or updates a disposition while staying Triaged.
 - GET ${url}/$populate?transition=propose-waiting suggests or updates a disposition while staying Waiting for Input.
-- GET ${url}/$populate?transition=resolve-change is for a decision requiring changes. The Task remains in progress.
-- GET ${url}/$populate?transition=resolve-no-change closes the Task as completed or cancelled based on the disposition.
-- GET ${url}/$populate?transition=defer records Considered for Future Use on a Triaged issue. Record any vote from the minutes.
+- GET ${url}/$populate?transition=resolve-change is for a Change Request decision requiring changes (with vote). The Task remains in progress.
+- GET ${url}/$populate?transition=resolve-no-change closes a Change Request as cancelled based on the voted disposition.
+- GET ${url}/$populate?transition=defer records Considered for Future Use on a Triaged Change Request. Record any vote from the minutes.
+- GET ${url}/$populate?transition=auto-approve approves a Submitted Technical Correction without a vote.
+- GET ${url}/$populate?transition=will-fix approves a Triaged Technical Correction without a vote.
+- GET ${url}/$populate?transition=reject-fix closes a Technical Correction without a change (no vote required).
+- GET ${url}/$populate?transition=defer-fix defers a Triaged Technical Correction without a vote.
+- GET ${url}/$populate?transition=answer-question closes a Question as Considered - Question answered with a required resolution description (no vote required).
+- GET ${url}/$populate?transition=acknowledge-comment closes a Comment as Considered - No action required (no vote required).
 - GET ${url}/$populate?transition=withdraw records the submitter’s confirmed withdrawal as Retracted. Explain the evidence in note. Being the reporter alone grants no workflow authority.
 - GET ${url}/$populate?transition=duplicate closes an open issue as Duplicate. For duplicateof supply one valueReference containing only reference "Task/<id>" of the public original. Stop if the target is private, missing or itself a duplicate. Reopening removes the duplicate link from the current version.
 - GET ${url}/$populate?transition=duplicate-resolution corrects a cancelled duplicate with a different recorded cancellation reason to Duplicate. The public original must still be available.
@@ -70,6 +76,7 @@ For specification feedback workflow actions, read the complete Task and ETag aga
 - GET ${url}/$populate?transition=apply records which specification versions contain the approved change, starting from Resolved – Change Required. Confirm all appliedforversion answers.
 - GET ${url}/$populate?transition=unapply returns an Applied issue to work in progress, preserving its disposition, vote and target versions.
 - GET ${url}/$populate?transition=publish records release of an Applied issue. Keep every read-only version unchanged. This operation records a release within Stoke and does not publish files.
+- GET ${url}/$populate?transition=not-published returns a Published issue to Applied when it was not included in the release, preserving its completion date.
 
 For either correction use a fresh note explaining the error and evidence. Never submit a replacement vote through a correction. The prior vote and rationale stay in history, separate from the corrected outcome. Keep the exact projected questionnaire URL, version and read-only values returned for each action.
 

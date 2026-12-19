@@ -98,7 +98,7 @@ GROUP BY p.id,p.title,s.space_key ORDER BY comments DESC`,
       "Median calendar days from creation to the first recorded change or no-change decision. Excludes unresolved issues and inverted dates. Grouped by year opened.",
     sql: `WITH decisions AS (
   SELECT issue, min(try_cast(authored AS TIMESTAMPTZ)) AS decision
-  FROM transitions WHERE action IN ('resolve-change', 'resolve-no-change')
+  FROM transitions WHERE action IN ('resolve-change', 'resolve-no-change', 'auto-approve', 'will-fix', 'reject-fix', 'answer-question', 'acknowledge-comment')
   GROUP BY issue
 ), elapsed AS (
   SELECT left(i.created,4) AS opened, date_diff('day',try_cast(i.created AS TIMESTAMPTZ),d.decision) AS days

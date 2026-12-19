@@ -56,7 +56,7 @@ export async function issueContext(tx: TransactionSQL, current: any, scope: stri
   }
   if (!expected || expected !== current.status)
     throw new SearchError("Issue workflow unavailable", 422);
-  return { workflow, state: states[0].code };
+  return { workflow, state: states[0].code, types: model.types, transitions: model.transitions };
 }
 
 export function issueForm(current: any, form: string, title: string, item: any[], answers: any[] = []) {

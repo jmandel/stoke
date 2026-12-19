@@ -3,7 +3,7 @@ import {EXT} from "../model";
 // History is ordered most recent first. Never reach across a completed
 // decision, reopening, or a different workflow for proposal context.
 export function previousNote(rows:any[],workflow:string,action:string){
-  const reviewing=workflow==="workflow-fhir-feedback"&&/^(propose|resolve-|defer|duplicate$|withdraw)/.test(action);
+  const reviewing=workflow==="workflow-fhir-feedback"&&/^(propose|resolve-|defer|auto-approve$|will-fix$|reject-fix$|answer-question$|acknowledge-comment$|duplicate$|withdraw)/.test(action);
   for(const qr of rows){
     if(qr.status!=="completed")continue;
     const record=qr.extension?.find((e:any)=>e.url===EXT.transitionRecord);
