@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import config from "../deploy/preview-trackers.json";
 import { decisionPolicy, editPolicy, reassignmentPolicy } from "../src/community/authority";
-import { decisions } from "../src/community/decisions";
+import { FHIR_FEEDBACK_ACTIONS as decisions } from "../src/workflow/hl7";
 
 const mode = (value: string) => {
   assert(value === "any-eligible-chair" || value === "assigned-unit");

@@ -3,7 +3,7 @@ import { approvedPolicies, simulationPolicies } from "./engine-preview-policies"
 import { parseDecisions } from "./engine-decision-provision";
 import { protectedPolicy, routesUnassigned, policyFor } from "../src/community/authority";
 import { protectedIntake } from "../src/community/intake";
-import { decisions } from "../src/community/decisions";
+import { FHIR_FEEDBACK_ACTIONS as decisions } from "../src/workflow/hl7";
 
 const unit = (id: string, ...trackers: string[]) => ({
   id, name: id, kind: "workgroup", routes: trackers.map(tracker => ({ tracker, code: id })),

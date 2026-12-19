@@ -142,12 +142,24 @@ export type Role = (typeof ROLES)[number];
  * (Task.statusReason), or kept. `clears`: what the transition empties ("resolution", or custom field
  * keys), as Jira's Reopen clears the disposition and the vote.
  */
+export interface TransitionGuard {
+  resolutions?: string[];
+  notResolutions?: string[];
+  hasFields?: string[];
+  emptyFields?: string[];
+  hasLinks?: IssueLink["type"][];
+  emptyLinks?: IssueLink["type"][];
+  resolutionChanged?: boolean;
+}
 /** Optional issueTypes restricts applicability independent of the actor's role. */
-export interface Transition { issueTypes?: string[]; code: string; name: string; from: string[]; to: string; who: Role; form: string; resolution?: string; clears?: string[] }
-export const FIELD_TYPES = ["text", "markdown", "choice", "date", "number", "link"] as const;
+export interface Transition {
+  issueTypes?: string[]; code: string; name: string; from: string[]; to: string; who: Role; form: string;
+  resolution?: string; resolutions?: string[]; clears?: string[]; when?: TransitionGuard;
+}
+export const FIELD_TYPES = ["text", "markdown", "choice", "date", "number", "link", "issue"] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
 /** A custom field: `key` is its name in queries (`workgroup`), `name` its label ("Work Group"). */
-export interface FieldDef { key: string; name: string; type: FieldType; multiple: boolean; options?: string[] }
+export interface FieldDef { key: string; name: string; type: FieldType; multiple: boolean; options?: string[]; valueSet?: string }
 
 export interface Workflow {
   id: string; versionId?: string;
@@ -485,6 +497,37 @@ const statesOf = (b: any): WorkflowState[] => exts(b, EXT.workflowState).map((e:
 }));
 const parts = (e: any, url: string) => (e.extension || []).filter((x: any) => x.url === url);
 
+function guardOf(e: any): TransitionGuard | undefined {
+  const w = part(e, "when");
+  if (!w) return undefined;
+  const g: TransitionGuard = {};
+  const list = (u: string) => parts(w, u).map((x: any) => x.valueCode).filter(Boolean);
+  const resolutions = list("resolutions"), notResolutions = list("notResolutions");
+  const hasFields = list("hasFields"), emptyFields = list("emptyFields");
+  const hasLinks = list("hasLinks") as IssueLink["type"][], emptyLinks = list("emptyLinks") as IssueLink["type"][];
+  if (resolutions.length) g.resolutions = resolutions;
+  if (notResolutions.length) g.notResolutions = notResolutions;
+  if (hasFields.length) g.hasFields = hasFields;
+  if (emptyFields.length) g.emptyFields = emptyFields;
+  if (hasLinks.length) g.hasLinks = hasLinks;
+  if (emptyLinks.length) g.emptyLinks = emptyLinks;
+  if (part(w, "resolutionChanged")?.valueBoolean === true) g.resolutionChanged = true;
+  return Object.keys(g).length ? g : undefined;
+}
+function guardExt(g?: TransitionGuard) {
+  if (!g) return [];
+  const ex = [
+    ...(g.resolutions ?? []).map((c) => ({ url: "resolutions", valueCode: c })),
+    ...(g.notResolutions ?? []).map((c) => ({ url: "notResolutions", valueCode: c })),
+    ...(g.hasFields ?? []).map((c) => ({ url: "hasFields", valueCode: c })),
+    ...(g.emptyFields ?? []).map((c) => ({ url: "emptyFields", valueCode: c })),
+    ...(g.hasLinks ?? []).map((c) => ({ url: "hasLinks", valueCode: c })),
+    ...(g.emptyLinks ?? []).map((c) => ({ url: "emptyLinks", valueCode: c })),
+    ...(g.resolutionChanged ? [{ url: "resolutionChanged", valueBoolean: true }] : []),
+  ];
+  return ex.length ? [{ url: "when", extension: ex }] : [];
+}
+
 export function basicToWorkflow(b: any): Workflow {
   return {
     id: b.id, versionId: b.meta?.versionId,
@@ -494,12 +537,18 @@ export function basicToWorkflow(b: any): Workflow {
     states: statesOf(b),
     resolutions: exts(b, EXT.workflowResolution).map((e: any) => ({ code: part(e, "code")?.valueCode, name: part(e, "name")?.valueString, taskStatus: part(e, "taskStatus")?.valueCode })),
     types: exts(b, EXT.workflowType).map((e: any) => ({ code: part(e, "code")?.valueCode, name: part(e, "name")?.valueString, pickable: part(e, "pickable")?.valueBoolean !== false })),
-    transitions: exts(b, EXT.workflowTransition).map((e: any) => ({
-      code: part(e, "code")?.valueCode, name: part(e, "name")?.valueString, from: parts(e, "from").map((x: any) => x.valueCode), to: part(e, "to")?.valueCode,
-      who: part(e, "who")?.valueCode ?? "anyone", form: part(e, "form")?.valueCanonical, ...(part(e, "resolution") ? { resolution: part(e, "resolution").valueCode } : {}),
-      ...(parts(e, "issueType").length ? { issueTypes: parts(e,"issueType").map((x:any)=>x.valueCode) } : {}),
-      ...(parts(e, "clears").length ? { clears: parts(e, "clears").map((x: any) => x.valueCode) } : {}),
-    })),
+    transitions: exts(b, EXT.workflowTransition).map((e: any) => {
+      const when = guardOf(e);
+      return {
+        code: part(e, "code")?.valueCode, name: part(e, "name")?.valueString, from: parts(e, "from").map((x: any) => x.valueCode), to: part(e, "to")?.valueCode,
+        who: part(e, "who")?.valueCode ?? "anyone", form: part(e, "form")?.valueCanonical,
+        ...(part(e, "resolution") ? { resolution: part(e, "resolution").valueCode } : {}),
+        ...(parts(e, "resolutions").length ? { resolutions: parts(e, "resolutions").map((x: any) => x.valueCode) } : {}),
+        ...(parts(e, "issueType").length ? { issueTypes: parts(e,"issueType").map((x:any)=>x.valueCode) } : {}),
+        ...(parts(e, "clears").length ? { clears: parts(e, "clears").map((x: any) => x.valueCode) } : {}),
+        ...(when ? { when } : {}),
+      };
+    }),
     ...(ext(b, EXT.workflowPage)?.valueBoolean && { requiresPage: true }),
     locked: exts(b, EXT.workflowLocked).map((e: any) => e.valueCode),
     source: ext(b, EXT.workflowSource)?.valueUrl,
@@ -526,9 +575,12 @@ export function workflowToBasic(w: Workflow): any {
       ...w.types.map((x) => ({ url: EXT.workflowType, extension: [{ url: "code", valueCode: x.code }, { url: "name", valueString: x.name }, ...(x.pickable ? [] : [{ url: "pickable", valueBoolean: false }])] })),
       ...w.transitions.map((t) => ({ url: EXT.workflowTransition, extension: [
         { url: "code", valueCode: t.code }, { url: "name", valueString: t.name }, ...t.from.map((f) => ({ url: "from", valueCode: f })), { url: "to", valueCode: t.to },
-        { url: "who", valueCode: t.who }, { url: "form", valueCanonical: t.form }, ...(t.resolution ? [{ url: "resolution", valueCode: t.resolution }] : []),
+        { url: "who", valueCode: t.who }, { url: "form", valueCanonical: t.form },
+        ...(t.resolution ? [{ url: "resolution", valueCode: t.resolution }] : []),
+        ...(t.resolutions ?? []).map((c) => ({ url: "resolutions", valueCode: c })),
         ...(t.issueTypes ?? []).map((c) => ({ url: "issueType", valueCode: c })),
         ...(t.clears ?? []).map((c) => ({ url: "clears", valueCode: c })),
+        ...guardExt(t.when),
       ] })),
       ...(w.requiresPage ? [{url: EXT.workflowPage, valueBoolean: true}] : []),
       ...w.locked.map((k) => ({ url: EXT.workflowLocked, valueCode: k })),
@@ -540,6 +592,7 @@ export function workflowToBasic(w: Workflow): any {
 const fieldsOf = (b: any): FieldDef[] => exts(b, EXT.fieldSetField).map((e: any) => ({
   key: part(e, "key")?.valueCode, name: part(e, "name")?.valueString, type: part(e, "type")?.valueCode, multiple: part(e, "multiple")?.valueBoolean === true,
   ...(parts(e, "option").length ? { options: parts(e, "option").map((x: any) => x.valueString) } : {}),
+  ...(part(e, "valueSet") ? { valueSet: part(e, "valueSet").valueString } : {}),
 }));
 export function basicToFieldSet(b: any): FieldSet {
   return {
@@ -564,6 +617,7 @@ export function fieldSetToBasic(f: FieldSet): any {
       ...f.fields.map((x) => ({ url: EXT.fieldSetField, extension: [
         { url: "key", valueCode: x.key }, { url: "name", valueString: x.name }, { url: "type", valueCode: x.type }, ...(x.multiple ? [{ url: "multiple", valueBoolean: true }] : []),
         ...(x.options ?? []).map((o) => ({ url: "option", valueString: o })),
+        ...(x.valueSet ? [{ url: "valueSet", valueString: x.valueSet }] : []),
       ] })),
       ...(f.source ? [{ url: EXT.fieldSetSource, valueUrl: f.source }] : []),
     ],

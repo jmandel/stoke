@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { decisions } from "../community/decisions";
+import { FHIR_FEEDBACK_ACTIONS as decisions } from "../workflow/hl7";
 import { validateResource } from "../engine/wire";
 import { COMMUNITY, EXT, SYS_ISSUE_KEY } from "../model";
 import { llmsFull, llmsShort } from "./llms";

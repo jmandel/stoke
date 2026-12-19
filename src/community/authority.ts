@@ -1,6 +1,6 @@
 // Draft community authorization. Only the trusted host supplies actor and
 // clock and separately checks read access, delegation and workflow state.
-import { isDecision, type DecisionCode } from "./decisions";
+import { isTransitionAction, type DecisionCode } from "./decisions";
 import type { TransactionSQL } from "bun";
 import { isDeepStrictEqual as same } from "node:util";
 import { CS_KIND, NS } from "../model";
@@ -145,7 +145,7 @@ function understood(r: any) {
 
 type Action = "reassign" | "edit-issue" | DecisionCode;
 function policyFields(action: Action) {
-  const decision = isDecision(action);
+  const decision = isTransitionAction(action);
   const edit = action === "edit-issue";
   return edit ? [editEnabled, editEligible, editMode, editorUrl, directEditor]
     : decision ? [decisionEnabled, decisionEligible, decisionMode, decisionEditor]
@@ -154,12 +154,12 @@ function policyFields(action: Action) {
 
 export function policyCandidates(basics: any[], action: Action) {
   const fields = policyFields(action);
-  const decision = isDecision(action);
+  const decision = isTransitionAction(action);
   return basics.filter((b) => {
     // Decision policies use the same eligibility extensions. Ignore
     // only a distinctly coded sibling. Ambiguous policies still fail closed.
     const code = b.code?.coding?.[0]?.code;
-    if (decision && isDecision(code) && code !== action &&
+    if (decision && isTransitionAction(code) && code !== action &&
         same(b.code, { coding: [{ system: policySystem, code }] })) return false;
     return b.code?.coding?.some((c: any) => c.system === policySystem && c.code === action) ||
       b.extension?.some((x: any) => fields.includes(x.url));
@@ -167,7 +167,7 @@ export function policyCandidates(basics: any[], action: Action) {
 }
 
 export function protectedPolicy(basics: any[], tracker: string, action: Action, provisioning = false) {
-  const decision = isDecision(action);
+  const decision = isTransitionAction(action);
   const edit = action === "edit-issue";
   const [enabled, units, modeField] = policyFields(action);
   const candidates = policyCandidates(basics, action);
@@ -424,7 +424,7 @@ export async function authorizeDecision(
   delegated = false
 ): Promise<void | UnitChoice[]> {
   try {
-    allow(isDecision(transition) && typeof write === "boolean");
+    allow(isTransitionAction(transition) && typeof write === "boolean");
     const context = await factsFor(tx, actor, task, now, write);
     const { source, tracker, policies } = context;
     const policy = protectedPolicy(policies, tracker, transition);
@@ -531,7 +531,7 @@ export async function checkTrackerPolicyReplacement(tx: TransactionSQL, actor: s
   const action = body?.code?.coding?.[0]?.code;
   allow(person.test(actor) && typeof tracker === "string" && /^Basic\/[A-Za-z0-9.-]{1,64}$/.test(tracker));
   allow(body?.resourceType === "Basic" && typeof body.id === "string" && /^[A-Za-z0-9.-]{1,64}$/.test(body.id));
-  allow(action === "create-issue" || action === "edit-issue" || action === "reassign" || isDecision(action));
+  allow(action === "create-issue" || action === "edit-issue" || action === "reassign" || isTransitionAction(action));
   allow(Object.keys(body).every(k => ["resourceType", "id", "code", "subject", "extension"].includes(k)));
   validateResource(body);
   const [root] = await tx`select scope from resource where key=${tracker} and not deleted for share`;

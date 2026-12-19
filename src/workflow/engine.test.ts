@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { issueToTask, joinTracker, taskToIssue, type Issue } from "../model";
-import { buildItems, populateState, responseFrom, type QuestionnaireResponse } from "../forms/model";
-import { applyTransition, checkResponse } from "./engine";
+import { basicToWorkflow, issueToTask, joinTracker, taskToIssue, workflowToBasic, type Issue } from "../model";
+import { buildItems, populateState, responseFrom, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
+import { applyTransition, checkResponse, fieldDefinition, issueDefinition } from "./engine";
 import { BASIC, CONNECTATHON } from "./templates";
 
 const tr = joinTracker({ id: "tracker-sia", key: "SIA", name: "SIA", counter: 3, workflow: CONNECTATHON.workflow.id, fieldSet: CONNECTATHON.fieldSet.id }, CONNECTATHON.workflow, CONNECTATHON.fieldSet);
@@ -88,5 +88,61 @@ describe("transition", () => {
     const r = applyTransition({ tracker: btr, transition: BASIC.workflow.transitions[0], q, qr: responseFrom(q, { summary: "Crash on save", type: "bug", priority: "asap" }), draft: { space: "s1" }, ctx: {}, who: "anne", now: NOW });
     expect(r.errors).toEqual([]);
     expect(r.issue).toMatchObject({ summary: "Crash on save", type: "bug", priority: "asap", status: "todo", space: "s1", reporter: "anne" });
+  });
+  test("pure Transition.when guards, resolutions, link clearing, readOnly and Basic round-trip", () => {
+    const wfDef = {
+      id: "wf-g", key: "g", name: "G", locked: [],
+      states: [
+        { code: "open", name: "Open", category: "indeterminate" as const, taskStatus: "in-progress" },
+        { code: "done", name: "Done", category: "done" as const, taskStatus: "completed" },
+      ],
+      resolutions: [
+        { code: "a", name: "A", taskStatus: "completed" as const },
+        { code: "b", name: "B", taskStatus: "cancelled" as const },
+      ],
+      types: [{ code: "task", name: "Task", pickable: true }],
+      transitions: [
+        { code: "create", name: "Create", from: [] as string[], to: "open", who: "anyone" as const, form: "https://example.org/q/create" },
+        {
+          code: "close", name: "Close", from: ["open"], to: "done", who: "members" as const, form: "https://example.org/q/close",
+          resolutions: ["a"],
+          clears: ["link:duplicates"],
+          when: { hasFields: ["ver"], emptyFields: ["blocker"], emptyLinks: ["blocks" as const], resolutionChanged: true },
+        },
+      ],
+    };
+    const roundTripped = basicToWorkflow(workflowToBasic(wfDef));
+    expect(roundTripped.transitions[1].resolutions).toEqual(["a"]);
+    expect(roundTripped.transitions[1].when).toEqual(wfDef.transitions[1].when);
+    const gtr = joinTracker(
+      { id: "tr-g", key: "G", name: "G", counter: 0, workflow: "wf-g", fieldSet: "fs-g" },
+      roundTripped,
+      { id: "fs-g", key: "g", name: "G", fields: [{ key: "ver", name: "Version", type: "text", multiple: false }, { key: "blocker", name: "Blocker", type: "text", multiple: false }] },
+    );
+    const close = gtr.transitions[1];
+    const q: Questionnaire = {
+      resourceType: "Questionnaire", url: close.form, version: "1", status: "active", title: "Close",
+      item: [
+        { linkId: "resolution", text: "Resolution", type: "choice", required: true, definition: issueDefinition("Task.statusReason"), answerOption: [{ valueCoding: { code: "a", display: "A" } }, { valueCoding: { code: "b", display: "B" } }] },
+        { linkId: "ver", text: "Version", type: "string", readOnly: true, definition: fieldDefinition("ver"), extension: [{ url: "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-initialExpression", valueExpression: { language: "text/fhirpath", expression: "%issue.extension.where(url='https://stoke.exe.xyz/fhir/StructureDefinition/issue-field' and extension.where(url='key' and valueCode='ver').exists()).extension.where(url='value').value" } }] },
+      ],
+    };
+    const item: Issue = {
+      id: "1", key: "G-1", tracker: gtr.id, space: "s", summary: "s", description: "", type: "task", status: "open",
+      done: false, priority: "routine", labels: [], fields: {}, links: [{ type: "duplicates", target: "2" }],
+      created: NOW, updated: NOW,
+    };
+    expect(applyTransition({ tracker: gtr, transition: close, q, qr: responseFrom(q, { resolution: "a" }), issue: item, ctx: { issue: issueToTask(item, gtr) }, now: NOW }).status).toBe(409);
+    const withBlocker = { ...item, fields: { ver: ["1.0"], blocker: ["x"] } };
+    expect(applyTransition({ tracker: gtr, transition: close, q, qr: responseFrom(q, { resolution: "a", ver: "1.0" }), issue: withBlocker, ctx: { issue: issueToTask(withBlocker, gtr) }, now: NOW }).status).toBe(409);
+    const ready = { ...item, fields: { ver: ["1.0"] } };
+    expect(applyTransition({ tracker: gtr, transition: close, q, qr: responseFrom(q, { resolution: "b", ver: "1.0" }), issue: ready, ctx: { issue: issueToTask(ready, gtr) }, now: NOW }).status).toBe(422);
+    const sameRes = { ...ready, resolution: "a" };
+    expect(applyTransition({ tracker: gtr, transition: close, q, qr: responseFrom(q, { resolution: "a", ver: "1.0" }), issue: sameRes, ctx: { issue: issueToTask(sameRes, gtr) }, now: NOW }).status).toBe(422);
+    expect(applyTransition({ tracker: gtr, transition: close, q, qr: responseFrom(q, { resolution: "a", ver: "2.0" }), issue: ready, ctx: { issue: issueToTask(ready, gtr) }, now: NOW }).status).toBe(422);
+    const ok = applyTransition({ tracker: gtr, transition: close, q, qr: responseFrom(q, { resolution: "a", ver: "1.0" }), issue: ready, ctx: { issue: issueToTask(ready, gtr) }, now: NOW });
+    expect(ok.errors).toEqual([]);
+    expect(ok.issue.done).toBe(true);
+    expect(ok.issue.links).toEqual([]);
   });
 });

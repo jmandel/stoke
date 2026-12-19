@@ -75,7 +75,7 @@ function template(project: "BALDEF" | "BALLOT"): Template {
   const field = (f: string[]): FieldDef => ({
     key: f[1],
     name: f[2],
-    type: counts.includes(f[1]) ? "number" : "text",
+    type: counts.includes(f[1]) ? "number" : f[1] === "votesameas" ? "issue" : "text",
     multiple: ["productfamily", "specification", "relatedartifacts", "relatedpages"].includes(f[1]),
   });
   const fieldSet: FieldSet = {

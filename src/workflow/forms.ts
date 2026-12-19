@@ -2,7 +2,6 @@
 // choices and definition-based extraction, written compactly for the shipped templates (templates.ts)
 // and the Jira mirror's workflows (hl7.ts).
 
-import type { DecisionCode } from "../community/decisions";
 import { EXT, NS, type FieldDef, type Workflow } from "../model";
 import { EXT_FORM, type QItem, type Questionnaire } from "../forms/model";
 import { SDC, fieldExpression } from "../forms/sdc";
@@ -15,7 +14,7 @@ export const formId = (workflowKey: string, code: string) => `wf-${workflowKey}-
 
 // The tracker key can be reused and multiple trackers can share a workflow.
 // Bind the projected form to the selected Basic while retaining the source version.
-export const communityFormUrl = (form: string, trackerId: string, action: "create" | DecisionCode) =>
+export const communityFormUrl = (form: string, trackerId: string, action: string) =>
   `${form.split("|")[0]}/tracker/${trackerId}/community-${action}`;
 
 /** The launch context every transition form declares: the issue (Task), who fills it in, the issue's space. */

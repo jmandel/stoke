@@ -1,10 +1,31 @@
-import { transitionsFrom, type Issue, type Tracker, type Transition } from "../model";
+import { isDoneState, transitionsFrom, type Issue, type Tracker, type Transition, type Workflow } from "../model";
 import counts from "./counts.json";
+
+/** A same-state transition on a non-done state that records a candidate resolution without closing the issue. */
+export function isProposalTransition(wf: Pick<Workflow, "states">, m: Transition) {
+  return m.from.length > 0 && m.from.includes(m.to) && !isDoneState(wf, m.to) && Boolean(m.resolution || m.resolutions?.length);
+}
+
+/** A same-state transition on a done state that corrects the recorded disposition. */
+export function isCorrectionTransition(wf: Pick<Workflow, "states">, m: Transition) {
+  return m.from.length > 0 && m.from.includes(m.to) && isDoneState(wf, m.to) && Boolean(m.when?.resolutionChanged);
+}
 
 // The vote settles a disposition. Implementation and publication can still
 // be outstanding, so Task.status and the derived done flag cannot decide this.
-export function dispositionHeading(t: Pick<Tracker, "key"> & { workflowKey?: string }, i: Pick<Issue, "resolution" | "status">) {
-  if ((t.workflowKey ? t.workflowKey !== "fhir-feedback" : t.key !== "FHIR") || !i.resolution) return;
+export function dispositionHeading(
+  t: Pick<Tracker, "key"> & Partial<Pick<Tracker, "workflowKey" | "states" | "transitions" | "resolutions">>,
+  i: Pick<Issue, "resolution" | "status">,
+) {
+  if (!i.resolution) return;
+  if (t.states?.length && t.transitions?.length) {
+    const proposals = t.transitions.filter((m) => isProposalTransition(t as Pick<Workflow, "states">, m));
+    if (!proposals.length) return;
+    if (proposals.some((m) => m.from.includes(i.status))) return "Proposed disposition";
+    if (t.states.some((s) => s.code === i.status)) return "Disposition";
+    return;
+  }
+  if (t.workflowKey ? t.workflowKey !== "fhir-feedback" : t.key !== "FHIR") return;
   switch (i.status) {
     case "submitted":
     case "triaged":
@@ -21,27 +42,17 @@ export function dispositionHeading(t: Pick<Tracker, "key"> & { workflowKey?: str
 }
 
 // Only when there is an explicit proposal. Never infer the substance of a
-// decision from its frequency. These codes match the FHIR disposition forms.
+// decision from its frequency. Match against the workflow's own transitions,
+// preferring an exact fixed resolution or the narrowest allowed resolution set.
 export function proposedAction(t: Tracker, i: Issue): Transition | undefined {
-  if (dispositionHeading(t, i) !== "Proposed disposition") return;
-  const moves = transitionsFrom(t, i.status, i.type);
-  const byDisposition: Record<string, string[]> = {
-    persuasive: ["resolve-change", "will-fix", "auto-approve"],
-    "persuasive-with-modification": ["resolve-change", "will-fix", "auto-approve"],
-    "not-persuasive-with-modification": ["resolve-change", "will-fix", "auto-approve"],
-    "not-persuasive": ["resolve-no-change", "reject-fix"],
-    "considered-question-answered": ["answer-question", "resolve-no-change"],
-    "considered-no-action-required": ["acknowledge-comment", "resolve-no-change"],
-    "considered-for-future-use": ["defer", "defer-fix"],
-    duplicate: ["duplicate"],
-    retracted: ["withdraw"],
-  };
-  const candidates = byDisposition[i.resolution!] ?? [];
-  for (const code of candidates) {
-    const match = moves.find((m) => m.code === code);
-    if (match) return match;
-  }
-  return undefined;
+  if (dispositionHeading(t, i) !== "Proposed disposition" || !i.resolution) return;
+  const moves = transitionsFrom(t, i.status, i.type).filter((m) => m.to !== i.status);
+  const exact = moves.find((m) => m.resolution === i.resolution);
+  if (exact) return exact;
+  const matches = moves
+    .filter((m) => m.resolutions?.includes(i.resolution!))
+    .sort((a, b) => (a.resolutions!.length - b.resolutions!.length));
+  return matches[0];
 }
 
 // Changelogs measure movement between states. A form that edits in place

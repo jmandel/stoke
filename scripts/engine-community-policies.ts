@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { basicToTracker } from "../src/model";
 import { type Review } from "../src/port/communityOrganizations";
 import { authorizeDecision, decisionPolicy, verifiedChair } from "../src/community/authority";
-import { decisions } from "../src/community/decisions";
+import { FHIR_FEEDBACK_ACTIONS as decisions } from "../src/workflow/hl7";
 import { withRuntimeRoles } from "../src/engine/roles/fixture";
 import { seed } from "../src/engine/store";
 import { parseResource } from "../src/engine/wire";

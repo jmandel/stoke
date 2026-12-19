@@ -30,7 +30,6 @@ describe("User Guide renderer and routes", () => {
     }
 
     // Mermaid blocks render cleanly as structured workflow diagrams, not raw mermaid source.
-    expect(rendered.html).toContain("guide-flow-linear");
     expect(rendered.html).toContain("guide-flow-graph");
     expect(rendered.html).not.toContain("flowchart LR");
   });

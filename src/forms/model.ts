@@ -303,7 +303,7 @@ export function enabledPath(q: Questionnaire, key: string, s: FillState, seen = 
   return true;
 }
 
-const filled = (a: Answer) => { const v = valueOf(a); return v != null && v !== "" && !(typeof v === "number" && Number.isNaN(v)); };
+const filled = (a: Answer) => { const v = valueOf(a); return v != null && (typeof v === "string" ? v.trim() !== "" : true) && !(typeof v === "number" && Number.isNaN(v)); };
 
 /** Turn the fill state into QuestionnaireResponse items. Hidden questions and empty answers are left out. */
 export function buildItems(q: Questionnaire, s: FillState, env?: FillEnv, all = false): QRItem[] {

@@ -1,5 +1,5 @@
 // Shared workflow templates for imported HL7 Jira trackers. See docs/workflows.md.
-import { type FieldDef, type FieldSet, type TrackerResolution, type TrackerType, type Transition, type WorkflowState } from "../model";
+import { type FieldDef, type FieldSet, type TrackerResolution, type TrackerType, type Transition, type TransitionGuard, type WorkflowState } from "../model";
 import { answer, fieldItem, item, noteItem, issueField, formUrl, transitionForm } from "./forms";
 import type { Template } from "./templates";
 import { WORK_GROUPS } from "../workgroups";
@@ -9,7 +9,8 @@ const JIRA = "https://jira.hl7.org";
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "none";
 
 // ---------- composable HL7 Jira custom field sets ----------
-const f = (key: string, name: string, type: FieldDef["type"], multiple = false, options?: string[]): FieldDef => ({ key, name, type, multiple, ...(options ? { options } : {}) });
+const f = (key: string, name: string, type: FieldDef["type"], multiple = false, options?: string[], valueSet?: string): FieldDef =>
+  ({ key, name, type, multiple, ...(options ? { options } : {}), ...(valueSet ? { valueSet } : {}) });
 const WORKGROUP_FIELD = f("workgroup", "Work Group", "choice", false, Object.values(WORK_GROUPS).sort());
 const PROPOSAL_TYPE_FIELD = f("proposaltype", "Proposal Type", "choice");
 const OSG_VOTER_FIELD = f("osgvoterrequirementmet", "OSGVoter Requirement Met", "choice", false, ["Yes", "No"]);
@@ -19,14 +20,14 @@ export const SPEC_FEEDBACK_FIELDS: FieldSet = {
   description: "HL7 Jira's custom fields for specification feedback (Work Group, Specification, artifacts, disposition, vote, pre-applied, outstanding negatives), shared by FHIR, CDA and any tracker on the specification feedback workflow. The vote is structured (mover, seconder, for, against, abstain, date); Resolution Vote keeps Jira's text form (\"Mover / Seconder: 10-0-1\").",
   fields: [
     WORKGROUP_FIELD,
-    f("specification", "Specification", "choice", true),
-    f("raisedinversion", "Raised in Version", "choice", true),
-    f("appliedforversion", "Applied for Version", "choice", true),
-    f("relatedartifacts", "Related Artifact(s)", "choice", true),
-    f("relatedpages", "Related Page(s)", "choice", true),
+    f("specification", "Specification", "choice", true, undefined, "jira-{tracker}"),
+    f("raisedinversion", "Raised in Version", "choice", true, undefined, "jira-{tracker}"),
+    f("appliedforversion", "Applied for Version", "choice", true, undefined, "jira-{tracker}"),
+    f("relatedartifacts", "Related Artifact(s)", "choice", true, undefined, "jira-{tracker}"),
+    f("relatedpages", "Related Page(s)", "choice", true, undefined, "jira-{tracker}"),
     f("relatedsections", "Related Section(s)", "text"),
     f("relatedurl", "Related URL", "link"),
-    f("selectedballot", "Selected Ballot", "choice", true),
+    f("selectedballot", "Selected Ballot", "issue", true),
     f("grouping", "Grouping", "choice", true),
     f("scheduling", "Scheduling", "choice", true),
     f("requestinperson", "Request in-person", "choice", true),
@@ -134,13 +135,19 @@ const voteItems = (reopening = false) => [
   ].map(question => reopening ? { ...question, definition: undefined } : question),
 }));
 const changeChosen = `${answer("resolution")}.where(code in ${inList(CHANGE)}).exists()`;
+const resMatches = (codes: string[]) =>
+  codes.length === 1
+    ? `%issue.statusReason.coding.where(code = '${codes[0]}').exists()`
+    : `%issue.statusReason.coding.where(code in ${inList(codes)}).exists()`;
+const descInitial = (codes?: string[]) =>
+  codes ? `iif(${resMatches(codes)} or %issue.statusReason.exists().not(), ${issueField("resolutiondescription")}, {})` : issueField("resolutiondescription");
 /** The disposition: Resolution, its description (required for the Not Persuasive kinds), category, impact, version. */
-const dispositionItems = (codes: string[], withChange: boolean) => [
-  item("resolution", "Resolution", "choice", { required: true, fills: "Task.statusReason", options: options(codes), initial: `%issue.statusReason.coding.where(code in ${inList(codes)}).code` }),
+const dispositionItems = (codes: string[], withChange: boolean, filterDesc = true) => [
+  item("resolution", "Resolution", "choice", { required: true, fills: "Task.statusReason", options: options(codes), initial: codes.length === 1 ? `%issue.statusReason.coding.where(code = '${codes[0]}').code` : `%issue.statusReason.coding.where(code in ${inList(codes)}).code` }),
   // R4 SDC has no conditional "required": two items fill the description, one required for the Not Persuasive kinds.
-  item("resolutiondescription-required", "Resolution Description", "text", { required: true, fills: "field:resolutiondescription", initial: issueField("resolutiondescription"),
+  item("resolutiondescription-required", "Resolution Description", "text", { required: true, fills: "field:resolutiondescription", initial: descInitial(filterDesc ? codes : undefined),
     enableWhen: `${answer("resolution")}.where(code in ${inList(NOT_PERSUASIVE)}).exists()`, help: "Required for Not Persuasive dispositions: why, for the submitter." }),
-  item("resolutiondescription", "Resolution Description", "text", { fills: "field:resolutiondescription", initial: issueField("resolutiondescription"),
+  item("resolutiondescription", "Resolution Description", "text", { fills: "field:resolutiondescription", initial: descInitial(filterDesc ? codes : undefined),
     enableWhen: `${answer("resolution")}.where(code in ${inList(NOT_PERSUASIVE)}).exists().not()` }),
   ...(withChange ? [fieldItem(F.changecategory, { enableWhen: changeChosen }), fieldItem(F.changeimpact, { enableWhen: changeChosen }), fieldItem(F.appliedforversion, { enableWhen: changeChosen })] : []),
 ];
@@ -150,13 +157,14 @@ const OPEN = ["submitted", "triaged", "waiting-for-input"];
 const RESOLVED = ["resolved-change-required", "resolved-no-change", "deferred", "duplicate"];
 const CR = "change-request", TC = "technical-correction", QUESTION = "question", COMMENT = "comment";
 const NO_CHANGE_CR = ["not-persuasive", "considered-for-future-use"];
+const ALL_RES = FHIR_RESOLUTIONS.map((r) => r.code);
+const NO_CHANGE_CLEARS = ["changecategory", "changeimpact", "appliedforversion"];
 const wf = { id: "workflow-fhir-feedback", key: FHIR_KEY, name: "FHIR specification feedback" };
-const T = (code: string, name: string, from: string[], to: string, who: "anyone" | "members" | "leads", items: any[], more: { resolution?: string; clears?: string[]; issueTypes?: string[]; title?: string; description?: string } = {}) =>
+const T = (code: string, name: string, from: string[], to: string, who: "anyone" | "members" | "leads", items: any[], more: { resolution?: string; resolutions?: string[]; clears?: string[]; issueTypes?: string[]; when?: TransitionGuard; title?: string; description?: string } = {}) =>
   ({ code, name, from, to, who, form: formUrl(FHIR_KEY, code), items, ...more });
 const deferItems = (withVote: boolean) => [
-  // Jira's data: Deferred is Considered for Future Use (369), sometimes Not Persuasive (23) or Retracted (2).
-  item("resolution", "Resolution", "choice", { required: true, fills: "Task.statusReason", options: options(["considered-for-future-use", "not-persuasive", "retracted"]), initial: "'considered-for-future-use'" }),
-  item("resolutiondescription", "Resolution Description", "text", { fills: "field:resolutiondescription", initial: issueField("resolutiondescription") }),
+  item("resolution", "Resolution", "choice", { required: true, readOnly: true, fills: "Task.statusReason", options: options(["considered-for-future-use"]), initial: "'considered-for-future-use'" }),
+  item("resolutiondescription", "Resolution Description", "text", { fills: "field:resolutiondescription", initial: descInitial(["considered-for-future-use"]) }),
   ...(withVote ? voteItems() : []),
   noteItem(),
 ];
@@ -174,68 +182,70 @@ const fhirTransitions = [
   T("provide-input", "Provide requested information", ["waiting-for-input"], "triaged", "anyone", [item("note", "The information", "text", { required: true })]),
   // 210 issues went from Waiting for Input back to Submitted.
   T("back-to-submitted", "Back to Submitted", ["waiting-for-input"], "submitted", "anyone", [noteItem()]),
-  // Any disposition may be proposed, Duplicate and Retracted included (105 and 78 issues were so marked while Triaged).
-  T("propose", "Propose disposition", OPEN, "triaged", "anyone", [...dispositionItems(FHIR_RESOLUTIONS.map((r) => r.code), true), noteItem()],
-    { description: "Candidate resolution information without resolving or voting, for the work group to review." }),
-  // Jira's histories: a disposition proposed while still Submitted (482 + 235 + 62 …) or Waiting for Input, without moving it.
-  T("propose-submitted", "Propose disposition", ["submitted"], "submitted", "anyone", [...dispositionItems(FHIR_RESOLUTIONS.map((r) => r.code), true), noteItem()],
-    { title: "Propose disposition (stays Submitted)" }),
-  T("propose-waiting", "Propose disposition", ["waiting-for-input"], "waiting-for-input", "anyone", [...dispositionItems(FHIR_RESOLUTIONS.map((r) => r.code), true), noteItem()],
-    { title: "Propose disposition (stays Waiting for Input)" }),
+  // Any disposition may be proposed while open without changing state or recording a vote.
+  T("propose", "Propose disposition", ["triaged"], "triaged", "anyone", [...dispositionItems(ALL_RES, true, false), noteItem()],
+    { resolutions: ALL_RES, when: { emptyFields: VOTE_FIELDS }, description: "Candidate resolution information without resolving or voting, for the work group to review." }),
+  T("propose-submitted", "Propose disposition", ["submitted"], "submitted", "anyone", [...dispositionItems(ALL_RES, true, false), noteItem()],
+    { resolutions: ALL_RES, when: { emptyFields: VOTE_FIELDS }, title: "Propose disposition (stays Submitted)" }),
+  T("propose-waiting", "Propose disposition", ["waiting-for-input"], "waiting-for-input", "anyone", [...dispositionItems(ALL_RES, true, false), noteItem()],
+    { resolutions: ALL_RES, when: { emptyFields: VOTE_FIELDS }, title: "Propose disposition (stays Waiting for Input)" }),
   // --- Change Request (voted dispositions) ---
   T("resolve-change", "Resolve: change required", ["triaged"], "resolved-change-required", "members", [...dispositionItems(CHANGE, true), ...voteItems(), noteItem()],
-    { issueTypes: [CR], title: "Resolve (change required)", description: "Persuasive, Persuasive with Modification or Not Persuasive with Modification, as voted." }),
+    { issueTypes: [CR], resolutions: CHANGE, title: "Resolve (change required)", description: "Persuasive, Persuasive with Modification or Not Persuasive with Modification, as voted." }),
   T("resolve-no-change", "Resolve: no change", OPEN, "resolved-no-change", "members", [...dispositionItems(NO_CHANGE_CR, false), ...voteItems(), noteItem()],
-    { issueTypes: [CR], title: "Resolve (no change)" }),
+    { issueTypes: [CR], resolutions: NO_CHANGE_CR, clears: NO_CHANGE_CLEARS, title: "Resolve (no change)" }),
   T("defer", "Defer", ["triaged"], "deferred", "members", deferItems(true),
-    { issueTypes: [CR], description: "Considered for future use (FMG re-dispositions unapplied changes this way after a publication)." }),
+    { issueTypes: [CR], resolutions: ["considered-for-future-use"], when: { emptyFields: VOTE_FIELDS }, clears: NO_CHANGE_CLEARS, description: "Considered for future use (FMG re-dispositions unapplied changes this way after a publication)." }),
   // --- Technical Correction (vote-free) ---
   T("auto-approve", "Auto-approve", ["submitted"], "resolved-change-required", "members", [...dispositionItems(CHANGE, true), noteItem()],
-    { issueTypes: [TC], title: "Auto-approve technical correction", description: "Approve a technical correction directly from Submitted without a formal vote." }),
+    { issueTypes: [TC], resolutions: CHANGE, title: "Auto-approve technical correction", description: "Approve a technical correction directly from Submitted without a formal vote." }),
   T("will-fix", "Will fix", ["triaged"], "resolved-change-required", "members", [...dispositionItems(CHANGE, true), noteItem()],
-    { issueTypes: [TC], title: "Will fix (technical correction)", description: "Approve a triaged technical correction without a formal vote." }),
+    { issueTypes: [TC], resolutions: CHANGE, title: "Will fix (technical correction)", description: "Approve a triaged technical correction without a formal vote." }),
   T("reject-fix", "Reject fix", OPEN, "resolved-no-change", "members", [...dispositionItems(NO_CHANGE_CR, false), noteItem()],
-    { issueTypes: [TC], title: "Reject technical correction", description: "Close a technical correction without a change (no vote required)." }),
+    { issueTypes: [TC], resolutions: NO_CHANGE_CR, clears: NO_CHANGE_CLEARS, title: "Reject technical correction", description: "Close a technical correction without a change (no vote required)." }),
   T("defer-fix", "Defer fix", ["triaged"], "deferred", "members", deferItems(false),
-    { issueTypes: [TC], title: "Defer technical correction", description: "Defer a technical correction for future use (no vote required)." }),
+    { issueTypes: [TC], resolutions: ["considered-for-future-use"], when: { emptyFields: VOTE_FIELDS }, clears: NO_CHANGE_CLEARS, title: "Defer technical correction", description: "Defer a technical correction for future use (no vote required)." }),
   // --- Question & Comment (vote-free, no change / no apply / no publish) ---
   T("answer-question", "Answer question", OPEN, "resolved-no-change", "members", [
-    item("resolutiondescription", "Resolution Description", "text", { required: true, fills: "field:resolutiondescription", initial: issueField("resolutiondescription"), help: "Answer the submitter’s question." }),
+    item("resolutiondescription", "Resolution Description", "text", { required: true, fills: "field:resolutiondescription", initial: descInitial(["considered-question-answered"]), help: "Answer the submitter’s question." }),
     noteItem(),
-  ], { issueTypes: [QUESTION], resolution: "considered-question-answered", title: "Answer question", description: "Close a question as Considered - Question answered (no vote required)." }),
+  ], { issueTypes: [QUESTION], resolution: "considered-question-answered", clears: NO_CHANGE_CLEARS, title: "Answer question", description: "Close a question as Considered - Question answered (no vote required)." }),
   T("acknowledge-comment", "Acknowledge comment", OPEN, "resolved-no-change", "members", [
-    item("resolutiondescription", "Resolution Description", "text", { fills: "field:resolutiondescription", initial: issueField("resolutiondescription") }),
+    item("resolutiondescription", "Resolution Description", "text", { fills: "field:resolutiondescription", initial: descInitial(["considered-no-action-required"]) }),
     noteItem(),
-  ], { issueTypes: [COMMENT], resolution: "considered-no-action-required", title: "Acknowledge comment", description: "Close a comment as Considered - No action required (no vote required)." }),
+  ], { issueTypes: [COMMENT], resolution: "considered-no-action-required", clears: NO_CHANGE_CLEARS, title: "Acknowledge comment", description: "Close a comment as Considered - No action required (no vote required)." }),
   // --- Shared exceptions & administrative steps ---
   T("duplicate", "Duplicate", OPEN, "duplicate", "anyone", [
     item("duplicateof", "Duplicate of", "reference", { required: true, fills: "Task.extension:issueLink", linkType: "duplicates", help: "The issue key, e.g. FHIR-12345." }),
-    // Jira keeps an earlier disposition on a duplicate; a fresh one is resolved Duplicate.
-    item("resolution", "Resolution", "choice", { fills: "Task.statusReason", options: options(FHIR_RESOLUTIONS.map((r) => r.code)), initial: "%issue.statusReason.coding.code | 'duplicate'" }),
+    item("resolution", "Resolution", "choice", { required: true, readOnly: true, fills: "Task.statusReason", options: options(["duplicate"]), initial: "'duplicate'" }),
     noteItem(),
-  ]),
+  ], { resolutions: ["duplicate"], when: { emptyFields: VOTE_FIELDS, emptyLinks: ["duplicates"] }, clears: [...NO_CHANGE_CLEARS, "resolutiondescription"] }),
   // A duplicate's or a published issue's disposition corrected without reopening (Jira: 280 duplicates, 82 published).
   T("duplicate-resolution", "Change resolution", ["duplicate"], "duplicate", "members", [
-    item("resolution", "Resolution", "choice", { fills: "Task.statusReason", options: options(FHIR_RESOLUTIONS.map((r) => r.code)), initial: "%issue.statusReason.coding.code" }), noteItem(),
-  ]),
+    item("resolution", "Disposition", "choice", { required: true, readOnly: true, fills: "Task.statusReason", options: options(["duplicate"]), initial: "'duplicate'" }),
+    item("note", "Reason for correction", "text", { required: true }),
+  ], { resolutions: ["duplicate"], when: { notResolutions: ["duplicate"], hasLinks: ["duplicates"], resolutionChanged: true }, clears: [...NO_CHANGE_CLEARS, "resolutiondescription", ...VOTE_FIELDS] }),
   T("published-resolution", "Change resolution", ["published"], "published", "members", [
-    item("resolution", "Resolution", "choice", { required: true, fills: "Task.statusReason", options: options(FHIR_RESOLUTIONS.map((r) => r.code)), initial: "%issue.statusReason.coding.code" }), noteItem(),
-  ], { issueTypes: [CR, TC] }),
-  T("withdraw", "Withdraw", OPEN, "resolved-no-change", "anyone", [item("note", "Why withdraw?", "text")], { resolution: "retracted", description: "The submitter retracts the issue (Resolved - No Change, Retracted)." }),
+    item("resolution", "Corrected disposition", "choice", { required: true, fills: "Task.statusReason", options: options(CHANGE) }),
+    item("note", "Reason for correction", "text", { required: true }),
+  ], { issueTypes: [CR, TC], resolutions: CHANGE, when: { resolutions: CHANGE, hasFields: ["appliedforversion"], resolutionChanged: true }, clears: ["changecategory", "changeimpact", "resolutiondescription", ...VOTE_FIELDS] }),
+  T("withdraw", "Withdraw", OPEN, "resolved-no-change", "anyone", [item("note", "Why withdraw?", "text", { required: true })],
+    { resolution: "retracted", when: { emptyFields: VOTE_FIELDS }, clears: [...NO_CHANGE_CLEARS, "resolutiondescription"], description: "The submitter retracts the issue (Resolved - No Change, Retracted)." }),
   // --- Change implementation & publication (Change Request & Technical Correction only) ---
-  // Applied straight from Triaged (1,612: a disposition proposed, then applied).
-  T("apply", "Apply", ["resolved-change-required", "triaged"], "applied", "anyone", [
+  T("apply", "Apply", ["resolved-change-required"], "applied", "anyone", [
     fieldItem(F.appliedforversion, { required: true }), item("note", "Where (commit, page)", "text"),
-  ], { issueTypes: [CR, TC], description: "The approved change is made in the specification source." }),
-  T("publish", "Publish", ["applied"], "published", "members", [fieldItem(F.appliedforversion, { readOnly: true }), noteItem()], { issueTypes: [CR, TC] }),
+  ], { issueTypes: [CR, TC], when: { resolutions: CHANGE }, description: "The approved change is made in the specification source." }),
+  T("publish", "Publish", ["applied"], "published", "members", [fieldItem(F.appliedforversion, { readOnly: true }), noteItem()],
+    { issueTypes: [CR, TC], when: { resolutions: CHANGE, hasFields: ["appliedforversion"] } }),
   T("not-published", "Not published", ["published"], "applied", "members", [fieldItem(F.appliedforversion), item("note", "Why was this not published?", "text")],
-    { issueTypes: [CR, TC], description: "Return a published change to Applied when it was not included in the release." }),
-  T("unapply", "Back to change required", ["applied"], "resolved-change-required", "members", [item("note", "What is still to do?", "text")], { issueTypes: [CR, TC] }),
+    { issueTypes: [CR, TC], when: { resolutions: CHANGE }, description: "Return a published change to Applied when it was not included in the release." }),
+  T("unapply", "Back to change required", ["applied"], "resolved-change-required", "members", [item("note", "What is still to do?", "text")],
+    { issueTypes: [CR, TC], when: { resolutions: CHANGE } }),
   T("reopen", "Reopen", RESOLVED, "triaged", "members", [
     item("note", "Why reopen?", "text", { required: true, help: "Follow the group’s decision-making practices for notice, quorum and approval." }),
     // Keep the opening motion in this response, separate from either disposition on the Task.
     ...voteItems(true),
-  ], { clears: ["resolution", "resolutiondescription", "changecategory", "changeimpact", "appliedforversion", ...VOTE_FIELDS],
+  ], { clears: ["resolution", "resolutiondescription", "changecategory", "changeimpact", "appliedforversion", ...VOTE_FIELDS, "link:duplicates"],
     description: "Return to Triaged. The previous decision stays in history. Record any new disposition in a separate vote." }),
 ];
 export const FHIR_FEEDBACK: Template = {
@@ -249,6 +259,7 @@ export const FHIR_FEEDBACK: Template = {
   forms: fhirTransitions.map((t) => transitionForm(wf, t.code, t.title ?? t.name, t.items, t.description)),
   fieldSet: SPEC_FEEDBACK_FIELDS,
 };
+export const FHIR_FEEDBACK_ACTIONS = FHIR_FEEDBACK.workflow.transitions.filter((t) => t.from.length > 0).map((t) => t.code);
 
 // ---------- HTA, UTG (UP) and PSS: the graphs HL7 Jira's change histories show ----------
 // Mined from the December 2026 export (jira/export-history.ts: every issue's changelog): each move

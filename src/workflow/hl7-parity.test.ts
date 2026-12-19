@@ -13,7 +13,7 @@ import {
 import { BALDEF, BALLOT, ballotFields } from "./jira-ballots";
 import { preferredActions, proposedAction } from "./preferred";
 import { factsOf, Planner, planIssue } from "./replay";
-import { supportedDecision, workflowServer } from "./server";
+import { supportedTransition, workflowServer } from "./server";
 
 const NOW = "2027-01-12T10:00:00Z";
 const mkTracker = (key: string, tpl: typeof FHIR_FEEDBACK): Tracker =>
@@ -327,11 +327,12 @@ describe("Community edit-issue & decisions type-safety", () => {
     expect(() => applyIssueEdit(appliedTask, qr("question"), FHIR_FEEDBACK.workflow)).toThrow("does not support the current state");
   });
 
-  test("supportedDecision checks issueTypes; Community triage updates Task.code & answer-question writes statusReason", async () => {
+  test("supportedTransition checks structural validity; Community triage updates Task.code & answer-question writes statusReason", async () => {
     const tr = mkTracker("FHIR", FHIR_FEEDBACK);
     const rc = tOf(FHIR_FEEDBACK, "resolve-change");
-    expect(supportedDecision(tr, rc, "resolve-change")).toBe(true);
-    expect(supportedDecision(tr, { ...rc, issueTypes: undefined }, "resolve-change")).toBe(false);
+    expect(supportedTransition(tr, rc)).toBe(true);
+    expect(supportedTransition(tr, { ...rc, from: [] })).toBe(false);
+    expect(supportedTransition(tr, { ...rc, to: "nonexistent" })).toBe(false);
 
     const basicTracker = trackerToBasic({ id: "tracker-fhir", key: "FHIR", name: "FHIR", counter: 1, workflow: FHIR_FEEDBACK.workflow.id, fieldSet: FHIR_FEEDBACK.fieldSet.id });
     const basicWf = workflowToBasic(FHIR_FEEDBACK.workflow);

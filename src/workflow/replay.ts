@@ -297,10 +297,11 @@ export class Planner {
     // Never publish these extra edges or relax live type constraints.
     if (template.workflow.key === "fhir-feedback") {
       const extra: Record<string, string[]> = {
+        propose: ["submitted", "waiting-for-input"],
         "resolve-change": ["submitted", "waiting-for-input", "resolved-no-change", "duplicate", "deferred"],
         defer: ["submitted", "waiting-for-input", "resolved-change-required", "applied"],
         duplicate: ["resolved-change-required", "resolved-no-change", "applied", "deferred"],
-        apply: ["published"],
+        apply: ["triaged", "published"],
         unapply: ["published", "resolved-no-change", "deferred", "duplicate"],
         reopen: ["applied", "published"],
       };
@@ -308,11 +309,27 @@ export class Planner {
         ...t,
         ...(extra[t.code] ? { from: [...t.from, ...extra[t.code]] } : {}),
         issueTypes: undefined,
+        when: undefined,
+        resolutions: undefined,
       }));
     } else if (template.workflow.key === "utg-proposal" || template.workflow.key === "hta") {
       this.tracker.transitions = this.tracker.transitions.map(t => ({ ...t, issueTypes: undefined }));
     }
-    this.forms = new Map(template.workflow.transitions.map((t) => [t.code, current?.get(t.form) ?? template.forms.find((q) => q.url === t.form)!]));
+    const allResOpts = template.workflow.resolutions.map(r => ({ valueCoding: { code: r.code, display: r.name } }));
+    const deferResOpts = allResOpts.filter(o => ["considered-for-future-use", "not-persuasive", "retracted"].includes(o.valueCoding.code));
+    const relaxedRes: Record<string, typeof allResOpts> = {
+      defer: deferResOpts, "defer-fix": deferResOpts,
+      duplicate: allResOpts, "duplicate-resolution": allResOpts, "published-resolution": allResOpts,
+    };
+    this.forms = new Map(template.workflow.transitions.map((t) => {
+      const base = current?.get(t.form) ?? template.forms.find((q) => q.url === t.form)!;
+      const opts = template.workflow.key === "fhir-feedback" ? relaxedRes[t.code] : undefined;
+      if (!opts) return [t.code, base];
+      return [t.code, {
+        ...base,
+        item: base.item?.map(i => i.linkId === "resolution" ? { ...i, readOnly: undefined, answerOption: opts } : i),
+      }];
+    }));
   }
   form(t: Transition) { return this.forms.get(t.code)!; }
   create(type?: string) {

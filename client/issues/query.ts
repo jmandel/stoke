@@ -173,7 +173,7 @@ export function csv(issues: Issue[], columns: string[], d: Directory, labels: Re
 }
 
 export const ballotQuery = (key: string) =>
-  "tracker = FHIR AND selectedballot = " + JSON.stringify(key) + " ORDER BY updated DESC";
+  "selectedballot = " + JSON.stringify(key) + " ORDER BY updated DESC";
 export const ballotFields = ["key", "summary", "status", "responsible", "field:specification", "updated"];
 
 // Preserve the workbench selection as ordinary page content. The revision URL

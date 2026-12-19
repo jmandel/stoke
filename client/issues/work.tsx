@@ -1,4 +1,4 @@
-import { isCorrection } from "../../src/community/decisions";
+import { isCorrectionTransition, isProposalTransition } from "../../src/workflow/preferred";
 import { DispositionEvidence, dispositionKeys } from "./Disposition";
 import { commToComment, resolutionName, votePerson } from "../../src/model";
 import { PersonLink } from "./PersonLink";
@@ -100,7 +100,10 @@ async function duplicateByKey(key: string) {
   return { reference: "Task/" + resource.id };
 }
 function isProposal(t: Tracker, m: Transition) {
-  return t.workflowKey === "fhir-feedback" && /^propose(?:-|$)/.test(m.code);
+  return isProposalTransition(t, m);
+}
+function isCorrectionMove(t: Tracker, m: Transition) {
+  return isCorrectionTransition(t, m);
 }
 type DecisionForm = { q: Questionnaire; qr: QuestionnaireResponse; previousResponse?: QuestionnaireResponse };
 
@@ -128,7 +131,7 @@ function TriageAccess({ tracker }: { tracker: string }) {
 
 type DecisionAccess = DecisionForm | "denied" | "unavailable" | "failed";
 function decisionLabel(tracker: Tracker, issue: Issue, move: Transition) {
-  return isCorrection(move.code) ? "Correct disposition" :
+  return isCorrectionMove(tracker, move) ? "Correct disposition" :
     isProposal(tracker, move) && issue.resolution && move.to === issue.status ? "Edit proposal" : move.name;
 }
 
@@ -241,7 +244,9 @@ function WorkflowForm({
   if (error) return <p role="alert">{error}</p>;
   if (!value) return <div className="spinner" />;
   const feedback = tracker.workflowKey === "fhir-feedback";
+  const hasValueSet = tracker.fields.some((f) => !!f.valueSet);
   const proposal = move && isProposal(tracker, move);
+  const correction = move && isCorrectionMove(tracker, move);
   const launch = new URLSearchParams(location.search);
   const draft = { resourceType: "Task", status: "draft", intent: "order" };
   return (
@@ -250,7 +255,7 @@ function WorkflowForm({
       {move && issue && !conflict && (
         <div className="iq-flow">
           <State i={issue} />
-          {!(decision && (proposal || isCorrection(move.code))) && <><ArrowRight />{stateName(tracker, move.to)}</>}
+          {!(decision && (proposal || correction)) && <><ArrowRight />{stateName(tracker, move.to)}</>}
           {issue.placement?.responsibleUnit && <small>{groupHistory(issue, spaces)}</small>}
           {space && <small>{requiredRole(tracker.key,issue.status,move)}</small>}
         </div>
@@ -285,7 +290,7 @@ function WorkflowForm({
       {!conflict && feedback && move?.code === "duplicate" && (
         <p className="iq-proposal-note">Close this issue as Duplicate. Link to the original public issue so everyone who can read this issue can follow the link.</p>
       )}
-      {!conflict && feedback && move && isCorrection(move.code) && (
+      {!conflict && correction && (
         <p className="iq-proposal-note">Correct the recorded disposition of <strong>{resolutionName(tracker, issue?.resolution)}</strong>. The original rationale and vote stay in History. This correction records no new vote.</p>
       )}
       {!conflict && feedback && move?.code === "apply" && (
@@ -309,7 +314,7 @@ function WorkflowForm({
               ? "The responsible group changed. Copy your answers before closing and check with the new group."
               : decision && move.code === "provide-input" && conflict.assignee !== issue.assignee
               ? "The individual assignee changed. Copy your answer and check who should respond."
-              : decision && isCorrection(move.code) && conflict.resolution !== issue.resolution
+              : decision && correction && conflict.resolution !== issue.resolution
               ? "The recorded disposition changed. Copy your explanation and review the latest record."
               : conflict.space !== issue.space || (decision && conflict.status !== issue.status) || !transitionsFrom(tracker, conflict.status, conflict.type).some(t=>t.code===move.code)
               ? "This action is no longer available. Check the latest issue before continuing."
@@ -323,7 +328,7 @@ function WorkflowForm({
         ) : undefined}
         questionnaire={value.q}
         externalType={!!creation}
-        feedback={!issue && !move && tracker.workflowKey === "fhir-feedback" ? feedbackPrefill(launch) : undefined}
+        feedback={!issue && !move && hasValueSet ? feedbackPrefill(launch) : undefined}
         trackerKey={tracker.key}
         response={staged && staged.questionnaire === value.qr.questionnaire ? staged : value.qr}
         previousResponse={value.previousResponse}
@@ -332,7 +337,7 @@ function WorkflowForm({
         submitLabel={
           stage
             ? "Stage " + issue?.key
-            : decision && move && isCorrection(move.code) ? "Save correction"
+            : decision && correction ? "Save correction"
             : proposal
               ? "Save proposal"
               : feedback && move?.code.startsWith("resolve-")
@@ -546,7 +551,7 @@ function TrackerCreateIssue() {
               extension: [{url: EXT.issueTracker, valueReference: {reference: "Basic/" + tracker.id}}],
               ...(issueType && { code: {coding: [{system: CS_ISSUE_TYPE, code: issueType}]} }),
             } }}
-            externalType={!!issueType} feedback={tracker.workflowKey === "fhir-feedback" ? feedbackPrefill(query) : undefined}
+            externalType={!!issueType} feedback={tracker.fields.some((f) => !!f.valueSet) ? feedbackPrefill(query) : undefined}
             trackerKey={tracker.key}
             submitLabel="Create issue" onCancel={() => go("/issues")}
             onSubmit={qr => submit(beginCreate(tracker, issueType, qr))}
@@ -840,7 +845,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
                 </div>):["votemover","voteseconder"].includes(f.key)?i.fields[f.key].map((value,n)=>{
                   const id=votePerson(i.raw,f.key,value);
                   return <div key={n}><PersonLink id={id} display={value}/></div>
-                }):["selectedballot","votesameas"].includes(f.key)?i.fields[f.key].map((value,n)=><div key={n}>{/^BALLOT-\d+$/.test(value)?<Link to={"/browse/"+value+"?tab=ballot"}>{value}</Link>:value}</div>):["specification","relatedartifacts","organization","orgcategory","raisedinversion","relatedpages","ballotcycle","ballotproduct"].includes(f.key) ?
+                }):f.type==="issue"?i.fields[f.key].map((value,n)=><div key={n}>{/^[A-Z][A-Z0-9]*-\d+$/.test(value)?<Link to={"/browse/"+value+(/^BALLOT-\d+$/.test(value)?"?tab=ballot":"")}>{value}</Link>:value}</div>):["specification","relatedartifacts","organization","orgcategory","raisedinversion","relatedpages","ballotcycle","ballotproduct"].includes(f.key) ?
                   i.fields[f.key].map((value,n)=><div key={n}><Link title={"Find issues for "+value} to={viewPath("tracker = "+tr.key+" AND "+f.key+" = "+JSON.stringify(value)+" ORDER BY updated DESC",["key","summary","status","resolution","updated"])}>{value}</Link></div>)
                   : i.fields[f.key].map(value=>isLegacyWiki(value) ? value+" (defunct wiki)" : value).join(", ")}</dd>
               </div>

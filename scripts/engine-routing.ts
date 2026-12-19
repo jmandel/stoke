@@ -1,5 +1,5 @@
 // Synthetic rehearsal only. The two chairs have no membership in either home.
-import { decisions } from "../src/community/decisions";
+import { FHIR_FEEDBACK_ACTIONS as decisions } from "../src/workflow/hl7";
 import { decisionPolicy, reassignmentPolicy, verifiedChair } from "../src/community/authority";
 import { pageComposition } from "../src/wiki/model";
 import { authorityScope, policyResource } from "../src/engine/access";

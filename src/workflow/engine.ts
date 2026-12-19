@@ -19,10 +19,10 @@ import {
   appliesToType, CS_ISSUE_TYPE, CS_RESOLUTION, NS, PRIORITIES, PROFILE_ISSUE, fieldSystem, fieldToken, stateOf, type FieldDef, type Issue, type IssueLink, type Priority, type Tracker, type Transition,
 } from "../model";
 import {
-  answerText, applyCalculated, buildItems, fillEnv, findItem, isEnabled, isQuestion, stateFromResponse, valueOf, validateState, walkItems,
+  answerText, applyCalculated, buildItems, fillEnv, findItem, isEnabled, isQuestion, populateState, sameAnswer, stateFromResponse, valueOf, validateState, walkItems,
   type Answer, type FillError, type FillState, type QItem, type Questionnaire, type QuestionnaireResponse,
 } from "../forms/model";
-import type { LaunchContext } from "../forms/sdc";
+import { itemExpression, type LaunchContext } from "../forms/sdc";
 
 export const issueDefinition = (path: string) => `${PROFILE_ISSUE}#${path}`;
 export const fieldDefinition = (key: string) => fieldSystem(key);
@@ -239,6 +239,35 @@ export interface TransitionResult { issue: Issue; errors: FillError[]; changes: 
 /** Where a transition may start: its from-states ("*": any state). */
 export const allowedFrom = (t: Transition, state: string, type?: string) => appliesToType(t,type) && (t.from.includes(state) || t.from.includes("*"));
 
+/** Pure state-machine precondition check on a transition's `when` guard. Returns an error message when unsatisfied. */
+export function checkGuard(t: Transition, issue: Pick<Issue, "resolution" | "fields" | "links">): string | undefined {
+  const g = t.when;
+  if (!g) return undefined;
+  if (g.resolutions?.length && (!issue.resolution || !g.resolutions.includes(issue.resolution)))
+    return `${t.name} is not available for the current disposition`;
+  if (g.notResolutions?.length && issue.resolution && g.notResolutions.includes(issue.resolution))
+    return `${t.name} is not available for the current disposition`;
+  if (g.hasFields?.some((k) => !issue.fields[k]?.some((v) => v.trim())))
+    return `${t.name} requires required issue fields to be set first`;
+  if (g.emptyFields?.some((k) => issue.fields[k]?.some((v) => v.trim())))
+    return `${t.name} is not available while existing decision fields are recorded`;
+  if (g.hasLinks?.some((type) => !issue.links.some((l) => l.type === type)))
+    return `${t.name} requires an existing ${g.hasLinks.join(", ")} link`;
+  if (g.emptyLinks?.some((type) => issue.links.some((l) => l.type === type)))
+    return `${t.name} is not available while an existing ${g.emptyLinks.join(", ")} link is present`;
+  return undefined;
+}
+
+function sameAnswerList(a: Answer[], b: Answer[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((x, i) => {
+    const y = b[i];
+    if (sameAnswer(x, y)) return true;
+    const vx = valueOf(x), vy = valueOf(y);
+    return vx != null && vy != null && String(vx).trim() === String(vy).trim();
+  });
+}
+
 /** Make a transition: the issue it leaves, with its errors (status 409 when not allowed from here, 422 for answers). */
 export function applyTransition(x: TransitionInput): TransitionResult {
   const { tracker: tr, transition: t } = x;
@@ -252,6 +281,10 @@ export function applyTransition(x: TransitionInput): TransitionResult {
     const here = tr.transitions.filter((o) => o.from.length && allowedFrom(o, x.issue!.status, x.issue!.type)).map((o) => o.name);
     return fail(409, `${t.name} is not available from ${stateOf(tr, x.issue!.status)?.name ?? x.issue!.status} (it starts from ${from}); from here: ${here.join(", ") || "no transitions"}`);
   }
+  if (!create && !x.waiveRequired) {
+    const blocked = checkGuard(t, x.issue!);
+    if (blocked) return fail(409, blocked);
+  }
   const to = stateOf(tr, t.to);
   if (!to) return fail(422, `Workflow ${tr.workflowName} has no state ${t.to} (transition ${t.code})`);
   const base: Issue = x.issue ?? {
@@ -262,12 +295,32 @@ export function applyTransition(x: TransitionInput): TransitionResult {
   const { state } = checked;
   const isRequired = (e: FillError) => /” is required$/.test(e.message) || /^Answer at least one question in/.test(e.message);
   const waived = x.waiveRequired ? checked.errors.filter(isRequired).map((e) => e.label) : [];
-  const errors = x.waiveRequired ? checked.errors.filter((e) => !isRequired(e)) : checked.errors;
+  const errors = x.waiveRequired ? checked.errors.filter((e) => !isRequired(e)) : [...checked.errors];
+  // Enforce readOnly on enabled, non-calculated items against their populated initial values.
+  if (!x.waiveRequired) {
+    const env = fillEnv(x.q, state, x.ctx);
+    let initial: FillState | undefined;
+    walkItems(x.q.item, (i) => {
+      if (!isQuestion(i) || !i.readOnly || itemExpression(i, "calculatedExpression")) return;
+      const key = keyOfItem(x.q, i.linkId);
+      if (!isEnabled(x.q, i, key, state, new Set(), env)) return;
+      initial ??= populateState(x.q, x.ctx);
+      const got = (state.answers[key] || []).filter((a) => valueOf(a) != null && valueOf(a) !== "");
+      const exp = (initial.answers[key] || []).filter((a) => valueOf(a) != null && valueOf(a) !== "");
+      if (!sameAnswerList(got, exp)) {
+        errors.push({ key, linkId: i.linkId, label: i.text ?? i.linkId, message: `“${i.text ?? i.linkId}” is read-only and cannot be changed` });
+      }
+    });
+  }
   if (errors.length) return { issue: base, errors, changes: [], state, status: 422 };
   const ex = extractInto(base, x.q, state, x.ctx, tr);
   if (ex.errors.length) return { issue: base, errors: ex.errors, changes: [], state, status: 422 };
   const issue = ex.issue;
   if (!appliesToType(t,issue.type)) return fail(422, `${t.name} cannot produce type ${issue.type}. Expected ${t.issueTypes?.join(" or ")}.`);
+  if (!x.waiveRequired && t.resolutions?.length && (!issue.resolution || !t.resolutions.includes(issue.resolution)))
+    return fail(422, `${t.name} does not allow resolution ${issue.resolution ?? "(none)"}`);
+  if (!create && !x.waiveRequired && t.when?.resolutionChanged && issue.resolution === x.issue!.resolution)
+    return fail(422, "Choose a different disposition for this correction");
   if (tr.workflowKey === "fmg") {
     const violation = publicationConstraint(issue, t.code, Date.parse(x.now));
     if (violation) return fail(violation.status, violation.message);
@@ -280,6 +333,13 @@ export function applyTransition(x: TransitionInput): TransitionResult {
     if (c === "resolution") {
       if (issue.resolution) changes.push({ label: "Resolution", from: tr.resolutions.find((r) => r.code === issue.resolution)?.name ?? issue.resolution, to: "(none)" });
       issue.resolution = undefined;
+    } else if (c.startsWith("link:")) {
+      const linkType = c.slice(5);
+      const removed = issue.links.filter((l) => l.type === linkType);
+      if (removed.length) {
+        changes.push({ label: `Links (${linkType})`, from: show(removed.map((l) => l.target)), to: "(none)" });
+        issue.links = issue.links.filter((l) => l.type !== linkType);
+      }
     } else if (issue.fields[c]?.length) {
       changes.push({ label: tr.fields.find((f) => f.key === c)?.name ?? c, from: show(issue.fields[c]), to: "(none)" });
       delete issue.fields[c];

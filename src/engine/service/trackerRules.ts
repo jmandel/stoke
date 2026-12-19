@@ -1,28 +1,28 @@
 // Projection of a single repeatable-read snapshot. No raw authority resources
 // leave this operation. A rule alone cannot grant read access to its tracker.
 import type { TransactionSQL } from "bun";
-import { decisions, scopedAction, type DecisionCode } from "../../community/decisions";
+import { isTransitionAction, type DecisionCode } from "../../community/decisions";
 import {
   active, currentOffices, firstDestinations, policyCandidates, policyFor,
   protectedPolicy, routesUnassigned,
 } from "../../community/authority";
 import { intakeCandidates, protectedIntake } from "../../community/intake";
 import type { TrackerRef, TrackerReview, TrackerRule, TrackerRules } from "../../community/trackerRules";
-import { CS_KIND, joinTrackers, practitionerToUser, stateName, type Tracker } from "../../model";
-import { standaloneCreate, supportedDecision } from "../../workflow/server";
+import { CS_KIND, NS, joinTrackers, practitionerToUser, stateName, type Tracker } from "../../model";
+import { standaloneCreate, supportedTransition } from "../../workflow/server";
 import { authorityScope } from "../access/policy";
 import { SearchError } from "../query";
 import { parseRevision } from "../wire";
 
 type Action = "create-issue" | "edit-issue" | "reassign" | DecisionCode;
-const actions: Action[] = ["create-issue", "edit-issue", "reassign", ...decisions];
+const policySystem = NS + "/CodeSystem/engine-policy";
 
 function readRule(tr: Tracker, action: Action, policies: any[], endpoint: (key: string) => TrackerRef): TrackerRule {
   const tracker = "Basic/" + tr.id;
   const transition = tr.transitions.find(t => t.code === action);
   let label = transition?.name ?? action;
   if (transition && tr.transitions.some(t => t !== transition && t.name === label)) {
-    const sources = transition.from.filter(s => scopedAction(action, s)).map(s => stateName(tr, s));
+    const sources = transition.from.map(s => stateName(tr, s));
     if (sources.length) label += " · " + sources.join(", ");
   }
   const rule: TrackerRule = {
@@ -30,7 +30,7 @@ function readRule(tr: Tracker, action: Action, policies: any[], endpoint: (key: 
     label: action === "create-issue" ? "File an issue" : action === "edit-issue" ? "Edit an issue" :
       action === "reassign" ? "Change responsible group" : label,
     supported: action === "create-issue" ? tr.transitions.some(t => standaloneCreate(tr, t)) :
-      action === "edit-issue" || action === "reassign" || !!(transition && supportedDecision(tr, transition, action)),
+      action === "edit-issue" || action === "reassign" || !!(transition && supportedTransition(tr, transition)),
     state: "missing", allowAssignee: false, signedIn: false, triage: false, directOnly: false, groups: [], people: [],
   };
   // As on writes, pinned subjects compete on filing and editing only.
@@ -95,7 +95,20 @@ export async function trackerRules(tx: TransactionSQL, scopes: string[], intakeE
   const groups = new Set<string>();
   const reviews: TrackerReview[] = trackers.map(tr => {
     const reference = "Basic/" + tr.id;
-    const rules = actions.map(action => readRule(tr, action, policies.get(reference) ?? [], endpoint))
+    const trPolicies = policies.get(reference) ?? [];
+    const orphanActions = trPolicies.flatMap((p: any) =>
+      (p.code?.coding ?? [])
+        .filter((c: any) => c.system === policySystem && isTransitionAction(c.code))
+        .map((c: any) => c.code as string)
+    );
+    const actions: Action[] = [
+      ...new Set<Action>([
+        "create-issue", "edit-issue", "reassign",
+        ...tr.transitions.filter(t => t.from.length > 0).map(t => t.code),
+        ...orphanActions,
+      ]),
+    ];
+    const rules = actions.map(action => readRule(tr, action, trPolicies, endpoint))
       .filter(r => r.supported || r.state !== "missing");
     for (const rule of rules) for (const group of rule.groups) groups.add(group.reference);
     return { reference, name: tr.name, key: tr.key, rules, firstAssignment: [], firstChairs: [], firstNamed: [] };

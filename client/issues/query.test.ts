@@ -113,3 +113,8 @@ test("Community disposition columns distinguish a suggestion from a formal decis
     expect(field({ ...projected, status: "resolved-change-required" }, "resolution", area)).toBe("Persuasive");
   }
 });
+
+test("ballotQuery is tracker-agnostic so CDA and other spec trackers work too", async () => {
+  const { ballotQuery } = await import("./query");
+  expect(ballotQuery("BALLOT-123")).toBe('selectedballot = "BALLOT-123" ORDER BY updated DESC');
+});
