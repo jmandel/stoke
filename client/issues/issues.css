@@ -156,7 +156,16 @@
 .iq-detail>header a:first-child {color:var(--subtle)}
 .iq-detail h1 {font-size:clamp(23px,2vw,31px);line-height:1.25;margin:12px 0 20px;letter-spacing:-.04em}
 .iq-flow {border-block:1px solid var(--line);padding:11px 0;margin-bottom:20px;font-size:13px}
-.iq-flow>.iq-state {font-size:13px}
+.iq-flow .iq-state {font-size:13px}
+.iq-detail>.iq-flow {gap:8px 12px;padding-block:8px 12px;margin-bottom:14px}
+.iq-workflow-state,.iq-metadata {display:flex;align-items:center;gap:6px 14px;min-width:0}
+.iq-workflow-state .iq-state {min-width:0;white-space:normal}
+.iq-workflow-state .button {flex:none}
+.iq-metadata {flex-basis:100%;flex-wrap:wrap;align-items:baseline}
+.iq-metadata:empty,.iq-proposal-buttons:empty {display:none}
+.iq-proposal[data-disposition]>small {margin-top:8px}
+.iq-story>.iq-option small {display:flex;align-items:center;gap:5px;white-space:nowrap}
+.iq-story>.iq-option[aria-expanded=true] small svg {transform:rotate(180deg)}
 .iq-flow>svg {color:var(--muted)}
 .iq-flow:not(.iq-choices)>.iq-primary-moves>.button:first-of-type {background:var(--soft);color:var(--accent);border-color:transparent;box-shadow:none}
 .iq-flow:not(.iq-choices)>.iq-primary-moves>.button:first-of-type:hover {border-color:var(--accent)}
@@ -184,8 +193,8 @@
 .iq-byline time {color:var(--muted);font-size:12px}
 .iq-mini {padding:14px 26px 48px}
 .iq-mini .iq-body {display:block}
-.iq-mini .iq-facts {border:none;padding:12px}
-.iq-mini .iq-story>.iq-option {margin-bottom:16px;background:var(--wash)}
+.iq-mini .iq-facts {border:none;padding:0 11px 14px;margin-top:0}
+.iq-mini .iq-story>.iq-option {min-height:44px;margin-bottom:16px;background:var(--wash)}
 .iq-mini h1 {font-size:24px}
 .iq-desk .iq-rail-toggle {display:none}
 .iq-desk.iq-narrow .iq-rail-toggle {display:inline-flex}
@@ -259,7 +268,26 @@
  .iq-facts {margin-top:18px;padding:0;border:0}
  .iq-mini,.iq-create {padding:15px 18px}
  .iq-fields {grid-template-columns:1fr}
- .iq-preview-bar {gap:3px;padding:7px}
+ .iq-preview-bar {gap:2px;padding:3px 8px}
+ .iq-preview-bar .icon-button {width:40px;height:44px;flex:none}
+ .iq-preview-bar .button {min-height:44px;padding-inline:6px}
+ .iq-preview-bar small {text-align:right}
+ .iq-preview {border-left:0}
+ .iq-detail>h1 {margin:6px 0 14px}
+ .iq-mini {padding-top:8px}
+ .iq-detail>.iq-flow {padding-block:3px 13px;gap:4px 10px}
+ .iq-workflow-state {flex-basis:100%;justify-content:space-between}
+ .iq-workflow-state .button {padding-inline:6px}
+ .iq-detail :is(.iq-flow,.iq-proposal-buttons,.shared-files,.iq-composer) .button,
+ .iq-flow .iq-moves button {min-height:44px}
+ /* Extend the tab hit area into the gap without enlarging the selected background. */
+ .iq-note-tabs {padding-block:6px}
+ .iq-note-tabs .button {position:relative}
+ .iq-note-tabs .button::after {content:"";position:absolute;inset:-6px 0}
+ .iq-story>h3 {margin-bottom:8px}
+ .iq-metadata .iq-responsible a {padding-block:6px;margin-block:-3px}
+ .iq-story>.shared-files {margin-block:20px 10px;padding-top:6px}
+ .iq-composer textarea.input {display:block;margin-top:6px;font-size:16px}
  .iq-compact {gap:6px}
  .iq-compact .iq-summary {min-width:100%;order:1}
 }
@@ -306,7 +334,6 @@
 .iq-moves button:focus-visible,.iq-moves button:not(:disabled):hover {background:var(--soft);color:var(--accent);outline:0}
 .iq-moves button:disabled {opacity:.7}
 .iq-moves button:last-child {border-top:1px solid var(--line);color:var(--accent)}
-.iq-map-button {margin-left:auto}
 .iq-states {display:flex;flex-wrap:wrap;gap:6px;margin:16px 0}
 .iq-states button {border-radius:5px;padding:6px 9px;background:var(--wash);font-size:12px;font-weight:530}
 .iq-states button b {font-size:10px}
@@ -491,13 +518,6 @@
  .iq-detail>header.iq-line>a{padding-inline:3px}
  .iq-detail>header.iq-line :is(.icon-button,button.button){min-width:40px;width:40px;height:44px;flex:none;padding:0;gap:0;font-size:0;background:transparent;border:none;box-shadow:none;color:var(--subtle)}
  .iq-detail>header.iq-line>.iq-spacer{min-width:0}
- .iq-detail>.iq-flow{gap:4px;padding-block:5px}
- .iq-detail>.iq-flow>.iq-state{order:-3;flex:1}
- .iq-detail>.iq-flow>.iq-map-button{order:-2}
- .iq-detail>.iq-flow>svg{display:none}
- .iq-detail>.iq-flow::before{content:"";order:-1;flex-basis:100%;height:0}
- .iq-flow>.iq-move-anchor{margin-left:auto}
- .iq-flow :is(.button,.iq-moves button){min-height:40px}
  .iq-head-actions .agent-launch{box-shadow:none;border:0;background:transparent}
 }
 
@@ -511,8 +531,8 @@
 .iq-mention small{display:block;color:var(--muted);font-size:12px}
 .iq-mention p{margin:3px 0 0;color:var(--ink);font-size:13px;line-height:1.55}
 .iq-mention mark{background:var(--soft);color:var(--accent);font-weight:600}
-@container (max-width:380px){
-  .iq-note-tabs .button{padding-inline:8px;min-height:40px}
+@container (max-width:220px){
+  .iq-note-tabs .button{padding-inline:8px}
   .iq-note-tabs .button svg{display:none}
 }
 .iq-ballot-votes {margin-block:12px;font-size:13px;scroll-margin-top:72px;line-height:1.5}
@@ -600,20 +620,15 @@
   .iq-activity .iq-state {justify-self:end}
 }
 
-.iq-placement {gap:10px 14px}
 .iq-triage-access {display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;color:var(--muted);font-size:14px}
-.iq-responsible {display:flex;align-items:center;flex-wrap:wrap;gap:3px 8px;min-width:0;min-height:28px}
-.iq-responsible :is(a,strong) {font-weight:560}
+.iq-responsible {display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;min-width:0}
+.iq-responsible :is(a,strong) {font-weight:560;min-width:0}
 .iq-responsible svg.lucide {width:14px;height:14px}
-.iq-placement>.iq-state {padding-right:14px;border-right:1px solid var(--line)}
 .iq-change-group {flex:1 0 100%;min-width:0;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:flex-end;padding:12px;background:var(--wash);border-radius:8px}
 .iq-change-group label {display:grid;gap:4px;flex:1 1 240px;max-width:420px;min-width:0;font-weight:550}
 .iq-change-group select {width:100%;font-weight:400;text-overflow:ellipsis}
 .iq-change-group :is(small,[role=alert]) {flex-basis:100%}
-.iq-mini .iq-placement>.iq-state {flex-basis:100%;border-right:none}
 @media(max-width:640px){
-  .iq-placement>.iq-state {border-right:none}
-  .iq-placement .iq-responsible {flex:1 1 160px;min-height:40px;align-items:start;flex-direction:column}
   .iq-change-group select {min-height:40px;font-size:16px}
 }
 

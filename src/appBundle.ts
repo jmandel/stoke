@@ -121,8 +121,8 @@ export function routeStyleKey(path: string): RouteStyleKey {
   if (/^\/meetings(?:\/|$)/.test(path)) return "meetings";
   if (/^\/(?:s\/[^/]+\/)?calendar\/?$/.test(path)) return "calendar";
   if (/^\/(?:community|directory|people)\/?$/.test(path)) return "directory";
-  if (/^\/(?:s|pages)\//.test(path)) return "space";
   if (/^\/(?:issues|t|browse)(?:\/|$)/.test(path) || /^\/s\/[^/]+\/issues\/?$/.test(path)) return "issues";
+  if (/^\/(?:s|pages)\//.test(path)) return "space";
   if (/^\/(?:forms|responses)(?:\/|$)/.test(path)) return "forms";
   if (/^\/(?:guide|help)\/?$/.test(path)) return "guide";
   return "full";

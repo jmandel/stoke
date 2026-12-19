@@ -19,10 +19,10 @@ function ensureRouteCss(path: string) {
       ? "calendar"
       : /^\/(?:community|directory|people)\/?$/.test(path)
         ? "directory"
-        : /^\/(?:s|pages)\//.test(path)
-          ? "space"
-          : /^\/(?:issues|t|browse)(?:\/|$)/.test(path) || /^\/s\/[^/]+\/issues\/?$/.test(path)
-            ? "issues"
+        : /^\/(?:issues|t|browse)(?:\/|$)/.test(path) || /^\/s\/[^/]+\/issues\/?$/.test(path)
+          ? "issues"
+          : /^\/(?:s|pages)\//.test(path)
+            ? "space"
             : /^\/(?:forms|responses)(?:\/|$)/.test(path)
               ? "forms"
               : /^\/(?:guide|help)\/?$/.test(path)

@@ -927,9 +927,8 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
             <>
               <button className="iq-option" aria-expanded={info} onClick={() => details(!info)}>
                 <UserRound />
-                {i.placement && !i.assignee ? "No individual assignee" : user(d, i.assignee)}
-                <small>{info ? "Hide details" : "Show details"}</small>
-                <ChevronDown />
+                <span className="iq-spacer">{i.placement && !i.assignee ? "No individual assignee" : user(d, i.assignee)}</span>
+                <small>{info ? "Hide details" : "Show details"} <ChevronDown /></small>
               </button>
               {info && facts}
             </>
@@ -2181,12 +2180,15 @@ function WorkflowBar({ issue: i, tracker: t, space, ready, done, openForm }: Flo
   }
   return (
     <>
-      <div className={"iq-flow" + (top.length > 1 ? " iq-choices" : "") + (i.placement ? " iq-placement" : "")}
+      <div className={"iq-flow" + (top.length > 1 ? " iq-choices" : "")}
         aria-busy={!!me && !!moves.length && access?.size !== moves.length}>
-        {i.type && t.types.length > 1 && <span className="iq-type-badge">{typeName(t, i.type)}</span>}
-        <State i={i} label={dispositionHeading(t,i) ? stateName(t,i.status) : undefined} />
-        {i.placement && <ResponsibleGroup issue={i} done={done} />}
-        {!!top.length && <ArrowRight />}
+        <div className="iq-workflow-state">
+          <State i={i} label={dispositionHeading(t,i) ? stateName(t,i.status) : undefined} />
+          <button className="button quiet small" onClick={view}>
+            <Workflow />
+            View workflow
+          </button>
+        </div>
         {!!top.length && (
           <span className="iq-primary-moves">
             {top.map((m) => (
@@ -2270,10 +2272,10 @@ function WorkflowBar({ issue: i, tracker: t, space, ready, done, openForm }: Flo
             )}
           </div>
         )}
-        <button className="button quiet small iq-map-button" onClick={view}>
-          <Workflow />
-          View workflow
-        </button>
+        <div className="iq-metadata">
+          {i.type && t.types.length > 1 && <span className="iq-type-badge">{typeName(t, i.type)}</span>}
+          {i.placement && <ResponsibleGroup issue={i} done={done} />}
+        </div>
         {map && <WorkflowMap issue={i} tracker={t} actions={actions} close={() => inspect(false)} />}
       </div>
       {access?.get("triage") === "denied" && <TriageAccess tracker={t.key} />}
