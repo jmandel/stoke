@@ -24,7 +24,9 @@ function ensureRouteCss(path: string) {
             ? "issues"
             : /^\/(?:forms|responses)(?:\/|$)/.test(path)
               ? "forms"
-              : "full";
+              : /^\/(?:guide|help)\/?$/.test(path)
+                ? "guide"
+                : "full";
   const href = map[key] || map.full;
   if (!href) return;
   if (document.querySelector(`link[rel="stylesheet"][href="${href}"]`)) return;

@@ -12,12 +12,14 @@ import { Link, go, useWorkspace } from "../workspace";
 import { ReadFailure } from "../ReadFailure";
 import type { MeetingEvent, MeetingSession, RoomLocation } from "../../src/meetings/model";
 import {
+  agendaRowTracks,
   agendaUrl,
   buildAgendaIcs,
   buildSessionIndex,
   buildTrackOptions,
   collectTracks,
   dayKeyInZone,
+  defaultAgendaDay,
   detectQuarterSlots,
   filterIndexedSessions,
   formatClock,
@@ -66,6 +68,7 @@ export function AgendaView({
 }) {
   const my = useMyAgenda(meeting.id);
   const listRef = useRef<HTMLDivElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ id: string; start: string; top: number } | null>(null);
   const href = useWorkspace((s) => s.href);
   const params = useMemo(() => parseAgendaParams(new URL(href, location.origin).search), [href]);
@@ -100,12 +103,20 @@ export function AgendaView({
   const live = meetingPhase(meeting) === "live";
   const todayKey = live ? dayKeyInZone(new Date().toISOString(), tz) : undefined;
 
-  const activeDay = useMemo(() => {
-    if (params.day === "all") return "all";
-    if (params.day && days.some((d) => d.day === params.day)) return params.day;
-    if (todayKey && days.some((d) => d.day === todayKey)) return todayKey;
-    return days[0]?.day ?? "all";
-  }, [days, params.day, todayKey]);
+  const activeDay = useMemo(
+    () => defaultAgendaDay(meeting, days, params.day),
+    [meeting, days, params.day],
+  );
+
+  useEffect(() => {
+    const strip = stripRef.current;
+    const selected = strip?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!strip || !selected) return;
+    const left = selected.offsetLeft;
+    const right = left + selected.offsetWidth;
+    if (left < strip.scrollLeft) strip.scrollLeft = left;
+    else if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth;
+  }, [activeDay, days.length]);
 
   const trackGroups = useMemo(() => buildTrackOptions(collectTracks(meeting, all), all), [meeting, all]);
   const trackNames = useMemo(() => {
@@ -236,6 +247,10 @@ export function AgendaView({
 
   const hasFilter = Boolean(params.tracks.length || params.room || query.trim());
   const contentCount = filtered.filter((s) => !isLogisticsSession(s)).length;
+  const showsNewEnd = (prev: MeetingSession, s: MeetingSession) =>
+    !isQuietRow(s, badgesBySession) &&
+    Boolean(s.end) &&
+    s.end !== (isQuietRow(prev, badgesBySession) ? undefined : prev.end);
 
   return (
     <div className="mtg-agenda">
@@ -247,7 +262,7 @@ export function AgendaView({
         />
       )}
 
-      <div className="mtg-day-strip" role="tablist" aria-label="Agenda days">
+      <div className="mtg-day-strip" ref={stripRef} role="tablist" aria-label="Agenda days">
         {days.map((d) => {
           const label = d.day === "unscheduled" ? { weekday: "", monthDay: "Unscheduled" } : formatDayTab(d.day);
           return (
@@ -255,7 +270,7 @@ export function AgendaView({
               key={d.day}
               type="button"
               role="tab"
-              aria-selected={activeDay === d.day}
+              aria-selected={activeDay === d.day || (days.length === 1 && activeDay === "all")}
               onClick={() => update({ day: d.day })}
             >
               <span className="mtg-ds-wk">{label.weekday}</span>
@@ -439,7 +454,8 @@ export function AgendaView({
                         subSessions={children}
                         room={roomName(session)}
                         tz={tz}
-                        showTime={i === 0}
+                        showTime={i === 0 || showsNewEnd(slot.items[i - 1].session, session)}
+                        trackColor={(id) => trackNames.get(id)?.color}
                         badges={badgesBySession.get(session.id)}
                         quiet={isQuietRow(session, badgesBySession)}
                         planned={plannedSet.has(session.id)}
@@ -517,6 +533,7 @@ function AgendaRow({
   room,
   tz,
   showTime,
+  trackColor,
   badges,
   quiet,
   planned,
@@ -530,6 +547,7 @@ function AgendaRow({
   room?: string;
   tz?: string;
   showTime: boolean;
+  trackColor?: (id: string) => string | undefined;
   badges?: Badges;
   quiet: boolean;
   planned: boolean;
@@ -537,11 +555,14 @@ function AgendaRow({
   overlapsWith: string[];
   updates?: Announcement[];
 }) {
-  const contentTracks = session.tracks.filter((t) => !isLogisticsName(t.name));
+  const contentTracks = quiet ? [] : agendaRowTracks(session);
   const track = primaryTrack(contentTracks);
   const others = contentTracks.filter((t) => t !== track);
+  const clean = (n: string) => n.replace(/^[\s\-–·]+/, "");
   const cancelled = session.status === "cancelled";
   const hasSub = session.speakers.length > 0 || badges?.slides || badges?.videos || (session.virtualEndpoints?.length ?? 0) > 0;
+  const hasDetails =
+    (!quiet && hasSub) || (planned && overlapsWith.length > 0) || Boolean(updates?.length) || subSessions.length > 0;
 
   return (
     <div
@@ -562,64 +583,74 @@ function AgendaRow({
           </>
         ) : null}
       </span>
-      <span className="mtg-arow-track">
-        {!quiet && track && <TrackRule name={track.name.replace(/^[\s\-–·]+/, "")} />}
-        {!quiet && others.length > 0 && (
-          <small className="mtg-arow-more" title={others.map((t) => t.name).join(", ")}>
-            +{others.slice(0, 2).map((t) => t.name.replace(/^[\s\-–·]+/, "")).join(", ")}
-            {others.length > 2 && ` +${others.length - 2}`}
-          </small>
-        )}
-      </span>
-      <div className="mtg-arow-main">
+      <div className="mtg-arow-head">
         <Link to={sessionUrl(eventId, session)} className="mtg-arow-title">
           {session.title}
         </Link>
         {cancelled && <span className="mtg-flag">Cancelled</span>}
-        {!quiet && hasSub ? (
-          <div className="mtg-arow-sub">
-            {session.speakers.length > 0 && <SpeakerList speakers={session.speakers} limit={4} />}
-            {badges?.slides ? (
-              <span className="mtg-arow-badge">
-                <Presentation size={12} aria-hidden="true" /> {badges.slides === 1 ? "Slides" : `${badges.slides} decks`}
-              </span>
-            ) : null}
-            {badges?.videos ? (
-              <span className="mtg-arow-badge">
-                <Film size={12} aria-hidden="true" /> {badges.videos === 1 ? "Video" : `${badges.videos} videos`}
-              </span>
-            ) : null}
-            {(session.virtualEndpoints?.length ?? 0) > 0 && (
-              <span className="mtg-arow-badge">
-                <Video size={12} aria-hidden="true" /> Online
-              </span>
-            )}
-          </div>
-        ) : null}
-        {planned && overlapsWith.length > 0 && (
-          <div className="mtg-arow-overlap" title={overlapsWith.join("\n")}>
-            Overlaps {overlapsWith[0]}
-            {overlapsWith.length > 1 && ` and ${overlapsWith.length - 1} more`}
-          </div>
-        )}
-        {updates?.map((u) => (
-          <div key={u.id} className={`mtg-arow-update is-${u.kind}`}>
-            <Megaphone size={12} aria-hidden="true" />
-            <Link to={sessionUrl(eventId, session) + "#organizer-updates"}>Organizer update: {u.subject}</Link>
-          </div>
-        ))}
-        {subSessions.length > 0 && (
-          <ol className="mtg-arow-children">
-            {subSessions.map((sub) => (
-              <li key={sub.id}>
-                <span className="mtg-arow-child-time">{formatClock(sub.start, tz)}</span>
-                <Link to={sessionUrl(eventId, sub)}>{sub.title}</Link>
-              </li>
-            ))}
-          </ol>
-        )}
       </div>
-      <span className="mtg-arow-room">{room}</span>
+      {(track || room) && (
+        <div className="mtg-arow-meta">
+          {track && (
+            <span className="mtg-arow-track">
+              <TrackRule name={clean(track.name)} color={trackColor?.(track.id)} />
+              {others.length > 0 && (
+                <small className="mtg-arow-more" title={others.map((t) => clean(t.name)).join(", ")}>
+                  +{others.slice(0, 2).map((t) => clean(t.name)).join(", ")}
+                  {others.length > 2 && ` +${others.length - 2}`}
+                </small>
+              )}
+            </span>
+          )}
+          {room && <span className="mtg-arow-room">{room}</span>}
+        </div>
+      )}
+      {hasDetails && (
+        <div className="mtg-arow-details">
+          {!quiet && hasSub ? (
+            <div className="mtg-arow-sub">
+              {session.speakers.length > 0 && <SpeakerList speakers={session.speakers} limit={4} />}
+              {badges?.slides ? (
+                <span className="mtg-arow-badge">
+                  <Presentation size={12} aria-hidden="true" /> {badges.slides === 1 ? "Slides" : `${badges.slides} decks`}
+                </span>
+              ) : null}
+              {badges?.videos ? (
+                <span className="mtg-arow-badge">
+                  <Film size={12} aria-hidden="true" /> {badges.videos === 1 ? "Video" : `${badges.videos} videos`}
+                </span>
+              ) : null}
+              {(session.virtualEndpoints?.length ?? 0) > 0 && (
+                <span className="mtg-arow-badge">
+                  <Video size={12} aria-hidden="true" /> Online
+                </span>
+              )}
+            </div>
+          ) : null}
+          {planned && overlapsWith.length > 0 && (
+            <div className="mtg-arow-overlap" title={overlapsWith.join("\n")}>
+              Overlaps {overlapsWith[0]}
+              {overlapsWith.length > 1 && ` and ${overlapsWith.length - 1} more`}
+            </div>
+          )}
+          {updates?.map((u) => (
+            <div key={u.id} className={`mtg-arow-update is-${u.kind}`}>
+              <Megaphone size={12} aria-hidden="true" />
+              <Link to={sessionUrl(eventId, session) + "#organizer-updates"}>Organizer update: {u.subject}</Link>
+            </div>
+          ))}
+          {subSessions.length > 0 && (
+            <ol className="mtg-arow-children">
+              {subSessions.map((sub) => (
+                <li key={sub.id}>
+                  <span className="mtg-arow-child-time">{formatClock(sub.start, tz)}</span>
+                  <Link to={sessionUrl(eventId, sub)}>{sub.title}</Link>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
     </div>
   );
 }

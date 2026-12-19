@@ -44,6 +44,7 @@ export const SiteFooter = React.memo(function SiteFooter() {
       </div>
       <div>
         <h2>Project</h2>
+        <Link to="/guide">User guide</Link>
         <Outside title="Stoke manifesto" external={repo + "/blob/main/docs/stoke-manifesto.md"}/>
         <Outside {...projectLinks[0]}/>
         <Outside title="Open issues" external={repo + "/issues"}/>

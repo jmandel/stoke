@@ -35,7 +35,8 @@ import { createWikiOps } from "./src/server/wikiOps";
 import { createFhirRouter, handleRefreshNotification, SCOPED_SEARCH_POST, SEARCH_POST } from "./src/server/fhirRoute";
 import { createAdminRoutes } from "./src/server/adminRoutes";
 import { createOpsHandler } from "./src/server/ops";
-import { createPublicSsr } from "./src/server/ssr";
+import { createPublicSsr, wrapSsrPage } from "./src/server/ssr";
+import { createGuideService } from "./src/guide";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const UPSTREAM = process.env.FHIR_UPSTREAM ?? "http://localhost:8080/fhir";
@@ -504,6 +505,13 @@ const serveHtml = shell
   : undefined;
 
 const views = analyticsRoot && process.env.STOKE_COUNT_VIEWS === "1" ? viewEndpoint(analyticsRoot, store.base) : undefined;
+const guide = createGuideService({ rootDir: import.meta.dir });
+const serveGuidePage = shell
+  ? countedStatic(
+      (req) => guide.serveHtml(req, shell.htmlFor, (mainHtml) => wrapSsrPage(shell.logoPath, "guide", mainHtml)),
+      "GET /guide",
+    )
+  : index;
 
 // R4: Native Bun WebSocket Yjs co-editing endpoint (/ws/doc/*) exposed by src/live/server/docs.ts.
 const docWs = liveRef.docs.ws;
@@ -554,6 +562,12 @@ const server = Bun.serve({
     "/calendar/feed/*": requests.admit(async (req: Request) => gzipped(req, await calendar.handle(req))),
     "/reference": reference,
     "/reference/*": reference,
+    "/guide": serveGuidePage,
+    "/guide/": serveGuidePage,
+    "/help": (req) => guide.serveHelpRedirect(req),
+    "/help/": (req) => guide.serveHelpRedirect(req),
+    "/api/guide": countedStatic((req) => guide.serveApi(req), "GET /api/guide"),
+    "/guide-shots/*": countedStatic((req) => guide.serveShot(req), "GET /guide-shots/*"),
     "/llms.txt": async (req) =>
       new Response(await llmsShort(llmsContext(req)), { headers: { "content-type": "text/plain; charset=utf-8" } }),
     "/llms-full.txt": async (req) =>

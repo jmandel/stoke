@@ -31,11 +31,13 @@ import {
   parseClientMaterial,
 } from "./api";
 import {
+  agendaRowTracks,
   agendaUrl,
   archiveUrl,
   buildAgendaIcs,
   buildSessionIcs,
   buildSessionIndex,
+  defaultAgendaDay,
   filterIndexedSessions,
   findOverlaps,
   buildTrackOptions,
@@ -1128,5 +1130,66 @@ describe("Perf & Correctness: server-side poll/affiliation queries, personMeetin
     expect(lines.every((l) => new TextEncoder().encode(l).length <= 75)).toBe(true);
     expect(folded.replace(/\r\n /g, "")).toBe(longLine);
     expect(elapsed).toBeLessThan(200);
+  });
+});
+
+describe("defaultAgendaDay & agendaRowTracks", () => {
+  const meeting = {
+    startDate: "2026-09-19",
+    endDate: "2026-09-25",
+    timezone: "America/New_York",
+  };
+  const days = [
+    { day: "2026-09-19" },
+    { day: "2026-09-20" },
+    { day: "2026-09-21" },
+    { day: "2026-09-22" },
+    { day: "2026-09-23" },
+  ];
+
+  test("defaults to 'all' for future meetings that haven't started yet", () => {
+    const before = new Date("2026-09-10T15:00:00Z");
+    expect(defaultAgendaDay(meeting, days, undefined, before)).toBe("all");
+  });
+
+  test("defaults to today's day key when the meeting is active today", () => {
+    // 2026-09-21T16:00:00Z is 2026-09-21 12:00 PM EDT
+    const during = new Date("2026-09-21T16:00:00Z");
+    expect(defaultAgendaDay(meeting, days, undefined, during)).toBe("2026-09-21");
+
+    // Timezone edge: 2026-09-22T02:00:00Z is still 2026-09-21 10:00 PM EDT
+    const lateEveningEdt = new Date("2026-09-22T02:00:00Z");
+    expect(defaultAgendaDay(meeting, days, undefined, lateEveningEdt)).toBe("2026-09-21");
+
+    // Live meeting on a date that has no scheduled sessions falls back to "all"
+    const gapDay = new Date("2026-09-24T16:00:00Z");
+    expect(defaultAgendaDay(meeting, days, undefined, gapDay)).toBe("all");
+  });
+
+  test("defaults to 'all' for past meetings that are already over", () => {
+    const after = new Date("2026-10-05T15:00:00Z");
+    expect(defaultAgendaDay(meeting, days, undefined, after)).toBe("all");
+  });
+
+  test("honors explicit requestedDay ('all' or valid day key)", () => {
+    const during = new Date("2026-09-21T16:00:00Z");
+    expect(defaultAgendaDay(meeting, days, "all", during)).toBe("all");
+    expect(defaultAgendaDay(meeting, days, "2026-09-22", during)).toBe("2026-09-22");
+    expect(defaultAgendaDay(meeting, days, "2026-09-99", during)).toBe("2026-09-21");
+  });
+
+  test("agendaRowTracks suppresses logistics and tracks duplicating the session title", () => {
+    expect(
+      agendaRowTracks({ title: "FCPCC", tracks: [{ id: "1", name: "FCPCC" }] }),
+    ).toEqual([]);
+    expect(
+      agendaRowTracks({ title: "FHIR-I", tracks: [{ id: "1", name: "- FHIR-I" }, { id: "2", name: "Meals & Breaks" }] }),
+    ).toEqual([]);
+    expect(
+      agendaRowTracks({ title: "CDS Hooks", tracks: [{ id: "1", name: "CDS" }, { id: "2", name: "FHIR-I" }] }),
+    ).toEqual([
+      { id: "1", name: "CDS" },
+      { id: "2", name: "FHIR-I" },
+    ]);
   });
 });

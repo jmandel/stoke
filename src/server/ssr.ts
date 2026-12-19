@@ -63,13 +63,17 @@ function renderMasthead(logoPath: string, active: string, spaceKey?: string): st
     `<nav aria-label="Workspace">${navHtml}</nav>` +
     `<div class="mast-search" data-active="false"><div class="quick-field" role="search" aria-label="Stoke"><div aria-hidden="true" class="location"><span>Search Stoke</span></div><div class="scope-field"><div class="scope-text"><input id="global-find" type="text" role="combobox" aria-label="Search Stoke" aria-expanded="false" placeholder="Search…" autocomplete="off"></div></div></div></div>` +
     `<button class="create-trigger" aria-label="Create"><span>Create</span></button>` +
-    `<div class="utilities"><span class="demo">Demo · PG</span><a href="/agents" title="Agent access" aria-label="Agent access"></a><button class="person-trigger" aria-label="Choose account"><span>Choose account</span></button></div>` +
+    `<div class="utilities"><span class="demo">Demo · PG</span><a href="/agents" title="Agent access" aria-label="Agent access"></a><a href="/guide" class="help-trigger" title="User guide &amp; help" aria-label="User guide &amp; help"${active === "guide" ? ' aria-current="page"' : ""}></a><button class="person-trigger" aria-label="Choose account"><span>Choose account</span></button></div>` +
     `</header>`
   );
 }
 
-function wrapPage(logoPath: string, active: string, mainHtml: string, spaceKey?: string): string {
+export function wrapSsrPage(logoPath: string, active: string, mainHtml: string, spaceKey?: string): string {
   return `${renderMasthead(logoPath, active, spaceKey)}<div class="surface"><main>${mainHtml}</main></div>`;
+}
+
+function wrapPage(logoPath: string, active: string, mainHtml: string, spaceKey?: string): string {
+  return wrapSsrPage(logoPath, active, mainHtml, spaceKey);
 }
 
 function fmtShortDate(startDate?: string, endDate?: string): string {

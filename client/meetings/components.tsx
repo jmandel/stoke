@@ -521,7 +521,7 @@ export function PickButton({
       type="button"
       className={`mtg-pick${planned ? " is-planned" : ""}${label ? " has-label" : ""}`}
       aria-pressed={planned}
-      aria-label={label ? undefined : planned ? `Remove “${title}” from my agenda` : `Add “${title}” to my agenda`}
+      aria-label={label ? undefined : `My agenda: ${title}`}
       title={planned ? "On my agenda. Select to remove." : "Add to my agenda"}
       onClick={(e) => {
         e.preventDefault();

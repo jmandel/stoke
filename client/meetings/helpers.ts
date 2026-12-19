@@ -933,6 +933,14 @@ export function primaryTrack<T extends { name: string }>(tracks: readonly T[]): 
     tracks[0];
 }
 
+const labelKey = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/** Tracks worth showing beside a title: no logistics, nothing that duplicates the title. */
+export function agendaRowTracks<T extends { name: string }>(s: { title: string; tracks: readonly T[] }): T[] {
+  const title = labelKey(s.title);
+  return s.tracks.filter((t) => !isLogisticsName(t.name) && labelKey(t.name) !== title);
+}
+
 export function safeHexColor(raw?: string): string | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
@@ -1020,6 +1028,27 @@ export function meetingPhase(
   if (today < start) return "upcoming";
   if (today > end) return "past";
   return "live";
+}
+
+/**
+ * Default agenda day selection:
+ * - Honor an explicit requestedDay ("all" or a valid day key).
+ * - When the meeting is happening today (in its timezone) and today is one of the days, select today.
+ * - When the meeting hasn't started yet (upcoming) or is already over (past), default to "all".
+ */
+export function defaultAgendaDay(
+  meeting: Pick<MeetingEvent, "startDate" | "endDate" | "timezone">,
+  days: readonly { day: string }[],
+  requestedDay?: string,
+  now: Date = new Date(),
+): string {
+  if (requestedDay === "all") return "all";
+  if (requestedDay && days.some((d) => d.day === requestedDay)) return requestedDay;
+  if (meetingPhase(meeting, now) === "live") {
+    const todayKey = dayKeyInZone(now.toISOString(), meeting.timezone);
+    if (todayKey && days.some((d) => d.day === todayKey)) return todayKey;
+  }
+  return "all";
 }
 
 export function nowAndNext(

@@ -18,7 +18,7 @@
 .masthead nav[aria-label="Workspace"] a{display:flex;align-items:center;position:relative;padding:0 9px;color:#c5ccdb;font-weight:500;letter-spacing:-.005em;white-space:nowrap}
 .masthead nav[aria-label="Workspace"] a:hover,.masthead nav[aria-label="Workspace"] a[aria-current]{background:#ffffff0c;color:#fff}
 .masthead nav[aria-label="Workspace"] a[aria-current]::after{content:"";height:3px;background:#ff7048;position:absolute;bottom:0;left:11px;right:11px}
-.masthead button:hover,.utilities>a:hover{background:#ffffff1e}
+.masthead button:hover,.utilities>a:hover,.utilities>a[aria-current]{background:#ffffff1e;color:#fff}
 .masthead .create-trigger{background:#ff774e;color:#151e30;height:32px;padding:0 13px;border-radius:6px;font-weight:600;white-space:nowrap}
 .masthead .create-trigger:hover{background:#ff936f}
 .utilities{display:flex;align-items:center;gap:9px;margin-left:6px}
@@ -89,7 +89,8 @@
  .home-grid{grid-template-columns:minmax(0,1fr)}.home-grid>aside{border:none;padding:0}
 }
 @media(max-width:580px){
- .masthead{gap:6px}.demo{padding:2px 4px;letter-spacing:0}.create-trigger>span,.utilities>a{display:none}
+ .masthead{gap:6px}.demo{padding:2px 4px;letter-spacing:0}.create-trigger>span,.utilities>a:not(.help-trigger){display:none}
+ .masthead:has(.area-trigger) .utilities>a.help-trigger{display:none}
  .masthead .create-trigger{padding:0;width:38px;height:38px}.utilities{margin:0}
  .landing,.space-hub{padding:22px 16px 50px}
  h1{font-size:23px}.heading{gap:8px}
@@ -151,6 +152,7 @@ nav.tabs a[aria-current=page]{color:var(--accent);border-bottom-color:var(--acce
 @media(max-width:360px){
  .masthead{padding:0 7px;gap:4px}
  .masthead .utilities{gap:4px}
+ .masthead .utilities>a.help-trigger{display:none}
  .masthead .person-trigger{padding:4px}
 }
 .page-index .page-browse .find-field{flex:1 1 200px;min-width:0}

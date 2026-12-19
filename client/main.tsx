@@ -8,7 +8,7 @@ import {simulationHost, simulationNotice} from "../src/simulation";
 import {Avatar,avatarInitials} from "./Avatar";
 import React,{useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
-import {ChevronDown,FlaskConical,Plus,PanelLeft,Search,Menu,Inbox,SquareTerminal,UserRound,X,Check,Ellipsis,CircleAlert} from "lucide-react";
+import {ChevronDown,FlaskConical,Plus,PanelLeft,Search,Menu,Inbox,SquareTerminal,UserRound,X,Check,Ellipsis,CircleAlert,HelpCircle} from "lucide-react";
 import {Link,useChrome,useWorkspace,layer,identify,go,notify} from "./workspace";
 import { useTrail } from "./trail";
 import {QuickFind,focusFind} from "./search/QuickFind";
@@ -43,6 +43,7 @@ const SpaceAdmin = screen(() => import("./SpaceAdmin").then(m => m.default));
 const Directory = screen(() => import("./Directory").then(m => m.Directory));
 const Find = screen(() => import("./Find").then(m => m.Find));
 const Analytics = screen(() => import("./Analytics").then(m => m.default));
+const Guide = screen(() => import("./Guide").then(m => m.Guide));
 
 const publicSimulation = location.hostname === simulationHost;
 
@@ -102,7 +103,8 @@ function Masthead({compact}:{compact:boolean}){
     <button className="create-trigger" aria-label="Create" onClick={()=>layer("create")}><Plus size={17}/><span>Create</span></button>
     <div className="utilities">
       {!publicSimulation&&<span className="demo" title="Local sandbox · all changes stay here">Demo{searchEngine === "native-postgres" ? " · PG" : searchEngine === "upstream" ? " · External" : ""}</span>}
-      <Link to="/agents" title="Agent access" aria-label="Agent access"><SquareTerminal size={18}/></Link>
+      <Link to="/agents" title="Agent access" aria-label="Agent access" aria-current={selected === "agents" ? "page" : undefined}><SquareTerminal size={18}/></Link>
+      <Link to="/guide" className="help-trigger" title="User guide & help" aria-label="User guide & help" aria-current={selected === "guide" || selected === "help" ? "page" : undefined}><HelpCircle size={18}/></Link>
       <button className="person-trigger" onClick={()=>layer(user?"profile":"account")} aria-label={user?initials+" · "+user.name+" · Account":"Choose account"}>
         {user?<Avatar user={user}/>:<><UserRound size={16}/><span>Choose account</span></>}
       </button>
@@ -144,7 +146,7 @@ function App(){
   const ballots=useWorkspace(isBallotPage);
   const content=failure?<div className="empty"><p>{failure}</p><button className="button" onClick={()=>useWorkspace.getState().reload()}>Try again</button></div>:loading?<PageLoading/>
     :(path==="/community"||path==="/directory"||path==="/people")?<Directory/>:ballots?<Ballots key={me}/>: (path==="/calendar"||path==="/calendar/"||calendarSpace)?<Calendar key={me+":"+calendarSpace} space={calendarSpace}/>:/^\/meetings(\/|$)/.test(path)?<Meetings key={me}/>:(path==="/analytics"||path==="/analytics/definitions")?<Analytics/>:path==="/find"?<Find key={me}/>:path==="/"?<Home key={me}/>:path==="/admin/identity"?<IdentityAdmin key={me}/>:path==="/admin/work-contacts"?<ContactAdmin key={me}/>:path==="/admin/spaces"?<SpaceAdmin key={me}/>:path==="/spaces"?<Spaces/>:isSpace&&space&&path==="/s/"+space.key+"/issues"?<Issues key={me+":"+space.key} scope={space.key}/>:isSpace&&space?<SpaceLanding key={space.id} space={space}/>:isWiki?<Wiki/>:/^\/(forms|responses)(\/|$)/.test(path)?<Forms/>
-    :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/inbox"?<WorkInbox key={me} me={me}/>:path==="/reviews"?<Reviews key={me}/>:<Auxiliary key={path+me}/>;
+    :/^\/(issues|t|browse)(\/|$)/.test(path)?<Issues key={me}/>:path==="/inbox"?<WorkInbox key={me} me={me}/>:path==="/reviews"?<Reviews key={me}/>:(path==="/guide"||path==="/guide/"||path==="/help"||path==="/help/")?<Guide/>:<Auxiliary key={path+me}/>;
   return <>
     {publicSimulation?<PublicHeader compact={narrow&&inSpace}/>:<Masthead compact={narrow&&inSpace}/>}
     <div className="surface">

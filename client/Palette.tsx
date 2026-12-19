@@ -10,7 +10,7 @@ import {simulationHost, simulationNotice} from "../src/simulation";
 import {localPath} from "../src/localPath";
 import {Avatar} from "./Avatar";
 import React,{useState,useRef} from "react";
-import {House,Vote,ChartNoAxesCombined,Inbox,Search,Plus,ArrowUpRight,LogIn,LogOut,FilePenLine,X,SquareTerminal,UserRound,KeyRound,CalendarDays,Presentation,FileText,ListChecks,HelpCircle,Moon,Sun} from "lucide-react";
+import {House,Vote,ChartNoAxesCombined,Inbox,Search,Plus,ArrowUpRight,LogIn,LogOut,FilePenLine,X,SquareTerminal,UserRound,KeyRound,CalendarDays,Presentation,FileText,ListChecks,HelpCircle,BookOpen,Moon,Sun} from "lucide-react";
 import {useChrome,useWorkspace,go,layer,selectUser,signOut,dismiss,identify,prepareAccount} from "./workspace";
 import {directory} from "./discovery";
 import type {User} from "../src/model";
@@ -92,6 +92,7 @@ export function Palette(){
       ...(login?[login]:[]),
       ...(canPick?[{title:user?"Switch account":"Choose account",icon:<UserRound/>,run:()=>layer("account")}]:[]),
       item("Agent access","/agents",undefined,<KeyRound/>),
+      item("User guide","/guide",undefined,<BookOpen/>),
       {title:theme==="dark"?"Light appearance":"Dark appearance",icon:theme==="dark"?<Sun/>:<Moon/>,run:()=>{const next=theme==="dark"?"light":"dark";localStorage.setItem("stoke.theme",next);document.documentElement.dataset.theme=next;dismiss()}},
       {title:"Keyboard shortcuts",icon:<HelpCircle/>,run:()=>layer("help")},
       ...(signedIn||(canPick&&me)?[{title:"Sign out",icon:<LogOut/>,run:()=>signedIn?signOut():selectUser("")}]:[]),
@@ -101,6 +102,7 @@ export function Palette(){
       ...(steward?.identity?[item("Private work contacts","/admin/work-contacts","Identity stewards",<UserRound/>)]:[]),
       ...(steward?.cases?[item("Identity reviews","/admin/identity","Identity stewards",<UserRound/>)]:[]),
     ]:mode==="help"?[
+      item("User guide","/guide","Full illustrated guide",<BookOpen/>),
       {title:"Find anything",detail:"Ctrl / ⌘ K",run:()=>{dismiss();requestAnimationFrame(focusFind)}},{title:"Create",detail:"C",run:()=>layer("create")},
       {title:"Toggle page tree",detail:"[",run:()=>{toggleRail();dismiss()}},
       {title:"Agent guide",external:"/llms.txt",icon:<SquareTerminal/>},item("Agent access","/agents",undefined,<KeyRound/>), ...projectLinks
@@ -114,6 +116,7 @@ export function Palette(){
       item("Forms","/forms","Structured pages, collections and templates",<FilePenLine/>),
       item("Inbox","/inbox",undefined,<Inbox/>),
       item("Analytics","/analytics",undefined,<ChartNoAxesCombined/>),
+      item("User guide","/guide","Help and workflows",<BookOpen/>),
       item("Agent access","/agents",undefined,<KeyRound/>),
       ...projectLinks
     ];

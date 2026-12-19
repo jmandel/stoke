@@ -53,6 +53,7 @@ Instead of bouncing across five separate HL7 tools, Stoke connects them into one
 | **Search Stoke** | `/find` (`Ctrl+K` / `⌘K`) | Global search across pages, issues, spaces, and people |
 | **+ Create** | Shortcut `C` | Quick-create an **Issue**, **Page**, **Meeting minutes**, **Form template**, or **Form collection** |
 | **Terminal icon** | `/agents` | Manage personal **Agent access** tokens and read `/llms.txt` |
+| **Help icon (`?`)** | `/guide` (or `/help`) | Open this illustrated **Stoke User Guide** |
 | **Choose account** / Avatar | Account menu | Switch demo persona, sign in with GitHub, open **My profile**, toggle **Dark / Light appearance**, or view **Keyboard shortcuts** |
 
 ### Trying Stoke Live vs. Signing In
@@ -421,6 +422,7 @@ curl -s -H "Authorization: Bearer $STOKE_TOKEN" \
 | `/inbox` | Personal Inbox (*My work*, *Requests*, *Mentions*) |
 | `/analytics` | Activity & FHIR issue dashboards |
 | `/agents` | Personal Agent access tokens |
+| `/guide` (or `/help`) | Illustrated Stoke User Guide |
 | `/llms.txt` & `/llms-full.txt` | Machine- and human-readable agent/API guides |
 
 ### Mobile & Foldable Device Tips

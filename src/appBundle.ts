@@ -91,6 +91,7 @@ const ROUTE_CSS_GROUPS: Record<string, string[]> = {
   space: ["client/wiki/wiki.css"],
   issues: ["client/issues/issues.css"],
   forms: ["client/forms/forms.css", "client/forms/week.css"],
+  guide: ["client/guide.css"],
 };
 
 async function buildCssGroup(rootDir: string, relPaths: string[], rewriteFonts: (css: string) => string): Promise<Uint8Array> {
@@ -113,7 +114,7 @@ async function buildCssGroup(rootDir: string, relPaths: string[], rewriteFonts: 
 // as soon as HTML arrives (t=155ms), in parallel with JS/CSS download, eliminating post-JS waterfalls.
 const BOOT_PREFETCH_SCRIPT = `<script>(function(){try{var p=location.pathname,s=location.search,u=localStorage.getItem("stoke.person")||"";if(u&&!/^[a-zA-Z0-9.-]{1,64}$/.test(u))u="";var m=window.__stokePrefetch=new Map();var h={"accept":"application/fhir+json"};if(u)h["x-stoke-acting-as"]=u;var go=function(url){m.set(u+"\\0"+url,fetch(url,{headers:h,credentials:"same-origin"}).catch(function(){return null}));};var pm=document.querySelector('meta[name="stoke-prefetch"]');if(pm&&pm.content)go(pm.content);go("/fhir/Group?identifier="+encodeURIComponent("https://stoke.exe.xyz/fhir/sid/project-key|,https://stoke.exe.xyz/fhir/identifier/roster-for|,https://stoke.exe.xyz/fhir/identifier/issue-access|")+"&_count=200");go("/fhir/Basic?code="+encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/kind|tracker,https://stoke.exe.xyz/fhir/CodeSystem/kind|workflow,https://stoke.exe.xyz/fhir/CodeSystem/kind|field-set")+"&_count=500");go("/fhir/Practitioner/$directory");if(p==="/meetings"||p==="/meetings/"){go("/fhir/Basic?code="+encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/kind|meeting")+"&_sort=-meeting-date&_include=Basic:subject&_count=100");}else if(/^\\/meetings\\/([^/]+)/.test(p)){var id=decodeURIComponent(p.match(/^\\/meetings\\/([^/]+)/)[1]);var rid=id.indexOf("whova-")===0?id:"whova-ev-"+id;go("/fhir/Basic?_id="+encodeURIComponent(rid)+"&_include=Basic:subject&_count=1");go("/fhir/Basic?code="+encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/kind|meeting")+"&identifier="+encodeURIComponent("https://whova.com/event|"+id)+"&_include=Basic:subject&_count=10");}else if((p==="/calendar"||p==="/calendar/")&&!s){var d=new Date(),y=d.getFullYear(),mo=d.getMonth(),da=d.getDate();var f=new Date(y,mo,da),t=new Date(y,mo,da+14);go("/api/calendar?from="+encodeURIComponent(f.toISOString())+"&to="+encodeURIComponent(t.toISOString()));}else if(p==="/people"||p==="/community"||p==="/directory"){go("/fhir/Practitioner/$community");}}catch(e){}})();</script>`;
 
-export type RouteStyleKey = "meetings" | "calendar" | "directory" | "space" | "issues" | "forms" | "full";
+export type RouteStyleKey = "meetings" | "calendar" | "directory" | "space" | "issues" | "forms" | "guide" | "full";
 
 export function routeStyleKey(path: string): RouteStyleKey {
   if (/^\/meetings(?:\/|$)/.test(path)) return "meetings";
@@ -122,6 +123,7 @@ export function routeStyleKey(path: string): RouteStyleKey {
   if (/^\/(?:s|pages)\//.test(path)) return "space";
   if (/^\/(?:issues|t|browse)(?:\/|$)/.test(path) || /^\/s\/[^/]+\/issues\/?$/.test(path)) return "issues";
   if (/^\/(?:forms|responses)(?:\/|$)/.test(path)) return "forms";
+  if (/^\/(?:guide|help)\/?$/.test(path)) return "guide";
   return "full";
 }
 
@@ -224,7 +226,7 @@ export async function appBundle(entry: string) {
     ? new RegExp(`<link rel="stylesheet"[^>]*href="${fullCssPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*>`)
     : null;
   const htmlVariants = new Map<RouteStyleKey, { html: string; file: File }>();
-  for (const key of ["meetings", "calendar", "directory", "space", "issues", "forms", "full"] as RouteStyleKey[]) {
+  for (const key of ["meetings", "calendar", "directory", "space", "issues", "forms", "guide", "full"] as RouteStyleKey[]) {
     let html = rawIndexHtml;
     if (fullCssTagRe && coreCssPath) {
       const replacement =
@@ -259,6 +261,7 @@ export async function appBundle(entry: string) {
     else if (path === "/meetings" || path === "/meetings/") modules.push("meetings/Meetings", "meetings/DirectoryView");
     else if (/^\/meetings\//.test(path)) modules.push("meetings/Meetings", "meetings/EventShell");
     else if (/^\/(?:community|directory|people)\/?$/.test(path)) modules.push("Directory");
+    else if (/^\/(?:guide|help)\/?$/.test(path)) modules.push("Guide");
     else if (/^\/s\/[^/]+/.test(path)) modules.push("Spaces");
     else if (path === "/") modules.push("Home");
     const urls = new Set<string>();
