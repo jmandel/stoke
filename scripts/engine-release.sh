@@ -1,29 +1,22 @@
 #!/usr/bin/env bash
-# Emit the same reproducible runtime archive for native previews (default / `pack`),
-# or orchestrate zero-downtime blue/green deployment (`deploy` / `rollback` / `status`)
-# via scripts/ops/caddy-bluegreen.sh (with single-slot fallback when Caddy is not active).
-#
-# Source may include work in progress. No database, environment, snapshots, offline
-# site installers, or test data are included in the runtime archive.
+# Emit the reproducible runtime archive for native previews (default / `pack`),
+# or run single-slot atomic deploy / rollback / status on the target host.
 #
 # Usage:
 #   scripts/engine-release.sh                     # emit deterministic tar archive on stdout
 #   scripts/engine-release.sh pack                # same as no-arg
-#   scripts/engine-release.sh deploy [HOST] [--dry-run] [--build-id ID] [--drain-sec 5] [--health-timeout 30] [--force-single-slot]
-#   scripts/engine-release.sh rollback [HOST] [--dry-run] [--drain-sec 5]
+#   scripts/engine-release.sh deploy [HOST] [--dry-run] [--build-id ID] [--health-timeout 30]
+#   scripts/engine-release.sh rollback [HOST] [--dry-run] [--health-timeout 30]
 #   scripts/engine-release.sh status [HOST]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 DEFAULT_HOST="${STOKE_DEPLOY_HOST:-stoke-fhir-me.exe.xyz}"
+UNIT="${STOKE_UNIT:-stoke-engine-preview.service}"
+STOKE_ROOT="${STOKE_ROOT:-/home/exedev/stoke}"
+PORT="${STOKE_PORT:-8000}"
 DEPLOY_TMP_TAR=""
-
-cleanup_deploy_tmp() {
-  if [[ -n "${DEPLOY_TMP_TAR:-}" ]]; then
-    rm -f "$DEPLOY_TMP_TAR"
-    DEPLOY_TMP_TAR=""
-  fi
-}
+cleanup_tmp() { [[ -n "${DEPLOY_TMP_TAR:-}" ]] && rm -f "$DEPLOY_TMP_TAR"; DEPLOY_TMP_TAR=""; }
 
 emit_archive() {
   local files=(
@@ -44,93 +37,125 @@ emit_archive() {
 }
 
 cmd_deploy() {
-  local host="$DEFAULT_HOST"
-  local dry_run=0 build_id="" drain_sec=5 health_timeout=30 force_single=0
-
-  if [[ $# -gt 0 && "$1" != --* ]]; then
-    host="$1"
-    shift
-  fi
+  local host="$DEFAULT_HOST" dry_run=0 build_id="" health_timeout=30
+  [[ $# -gt 0 && "$1" != --* ]] && { host="$1"; shift; }
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --dry-run)           dry_run=1; shift ;;
-      --build-id)          build_id="${2:-}"; shift 2 ;;
-      --drain-sec)         drain_sec="${2:-}"; shift 2 ;;
-      --health-timeout)    health_timeout="${2:-}"; shift 2 ;;
-      --force-single-slot) force_single=1; shift ;;
-      *)                   echo "error: unknown deploy flag: $1" >&2; exit 1 ;;
+      --dry-run)        dry_run=1; shift ;;
+      --build-id)       build_id="${2:-}"; shift 2 ;;
+      --health-timeout) health_timeout="${2:-}"; shift 2 ;;
+      *)                echo "error: unknown deploy flag: $1" >&2; exit 1 ;;
     esac
   done
 
   DEPLOY_TMP_TAR="$(mktemp /tmp/stoke-release.XXXXXX.tar)"
-  trap cleanup_deploy_tmp EXIT
-
+  trap cleanup_tmp EXIT
   emit_archive > "$DEPLOY_TMP_TAR"
-  local full_sha
+  local full_sha tar_size
   full_sha="$(sha256sum "$DEPLOY_TMP_TAR" | awk '{print $1}')"
-  if [[ -z "$build_id" ]]; then
-    build_id="${full_sha:0:16}"
-  fi
-  local tar_size
+  [[ -z "$build_id" ]] && build_id="${full_sha:0:16}"
   tar_size="$(du -h "$DEPLOY_TMP_TAR" | awk '{print $1}')"
-
   echo "[engine-release] Archive built: build_id=${build_id} sha256=${full_sha} size=${tar_size}"
 
-  local remote_args=(--build-id "$build_id" --drain-sec "$drain_sec" --health-timeout "$health_timeout")
-  [[ "$force_single" -eq 1 ]] && remote_args+=(--force-single-slot)
-  [[ "$dry_run" -eq 1 ]] && remote_args+=(--dry-run)
-
   if [[ "$dry_run" -eq 1 ]]; then
-    echo "[engine-release] [dry-run] Target host: ${host}"
-    echo "[engine-release] [dry-run] Would upload archive to /tmp/stoke-release-${build_id}.tar and run:"
-    echo "[engine-release] [dry-run]   bash scripts/ops/caddy-bluegreen.sh deploy /tmp/stoke-release-${build_id}.tar ${remote_args[*]}"
-    echo "[engine-release] [dry-run] Local bluegreen dry-run preview:"
-    bash scripts/ops/caddy-bluegreen.sh deploy "$DEPLOY_TMP_TAR" "${remote_args[@]}"
-    cleanup_deploy_tmp
-    trap - EXIT
-    return 0
+    echo "[engine-release] [dry-run] Would deploy build_id=${build_id} to ${host}:${STOKE_ROOT}/app (${UNIT}, timeout=${health_timeout}s)"
+    cleanup_tmp; trap - EXIT; return 0
   fi
 
   local remote_tar="/tmp/stoke-release-${build_id}.tar"
-  local remote_bg="/tmp/stoke-caddy-bluegreen-${build_id}.sh"
-  echo "[engine-release] Uploading release archive and blue/green runner to ${host}..."
   scp -q "$DEPLOY_TMP_TAR" "${host}:${remote_tar}"
-  scp -q scripts/ops/caddy-bluegreen.sh "${host}:${remote_bg}"
+  ssh "$host" bash -s -- "$remote_tar" "$build_id" "$STOKE_ROOT" "$UNIT" "$PORT" "$health_timeout" <<'REMOTE'
+set -euo pipefail
+tar_file="$1" build_id="$2" root="$3" unit="$4" port="$5" timeout="$6"
+trap 'rm -f "$tar_file"' EXIT
+exec 9>"${root}/.deploy.lock"
+flock -w 30 9 || { echo "error: another deploy is in progress" >&2; exit 1; }
 
-  local q_tar q_bg
-  q_tar="$(printf '%q' "$remote_tar")"
-  q_bg="$(printf '%q' "$remote_bg")"
-  ssh "$host" "trap 'rm -f ${q_tar} ${q_bg}' EXIT; bash ${q_bg} deploy ${q_tar} $(printf '%q ' "${remote_args[@]}")"
-  cleanup_deploy_tmp
-  trap - EXIT
+healthcheck() {
+  local deadline=$((SECONDS + timeout))
+  while (( SECONDS < deadline )); do
+    if curl -fsS "http://127.0.0.1:${port}/healthz" 2>/dev/null | grep -q '"ok":true' \
+       && [[ "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/" 2>/dev/null)" == "200" ]]; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+rm -rf "${root}/app.next" && mkdir -p "${root}/app.next"
+tar -xf "$tar_file" -C "${root}/app.next"
+[[ -f "${root}/app.next/server.ts" ]] || { echo "error: archive missing server.ts" >&2; rm -rf "${root}/app.next"; exit 1; }
+[[ -d "${root}/node_modules" ]] && ln -sfn "${root}/node_modules" "${root}/app.next/node_modules"
+
+env_file="${root}/engine.env"
+env_bak="${root}/engine.env.prev"
+if [[ -f "$env_file" ]]; then
+  install -m 0600 "$env_file" "$env_bak"
+  if grep -q '^STOKE_BUILD_ID=' "$env_file"; then
+    sed -i "s/^STOKE_BUILD_ID=.*/STOKE_BUILD_ID=${build_id}/" "$env_file"
+  else
+    printf 'STOKE_BUILD_ID=%s\n' "$build_id" >> "$env_file"
+  fi
+  chmod 0600 "$env_file"
+fi
+
+rm -rf "${root}/app-prev"
+[[ -d "${root}/app" ]] && mv "${root}/app" "${root}/app-prev"
+mv "${root}/app.next" "${root}/app"
+
+sudo systemctl restart "$unit"
+if ! healthcheck; then
+  echo "[engine-release] Healthcheck failed; rolling back to app-prev..." >&2
+  rm -rf "${root}/app"
+  [[ -d "${root}/app-prev" ]] && mv "${root}/app-prev" "${root}/app"
+  [[ -f "$env_bak" ]] && install -m 0600 "$env_bak" "$env_file"
+  sudo systemctl restart "$unit" || true
+  exit 1
+fi
+echo "[engine-release] Deployed build_id=${build_id} cleanly on ${unit}"
+REMOTE
+  cleanup_tmp; trap - EXIT
 }
 
 cmd_rollback() {
-  local host="$DEFAULT_HOST"
-  local dry_run=0 drain_sec=5
-  if [[ $# -gt 0 && "$1" != --* ]]; then
-    host="$1"
-    shift
-  fi
+  local host="$DEFAULT_HOST" dry_run=0 health_timeout=30
+  [[ $# -gt 0 && "$1" != --* ]] && { host="$1"; shift; }
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --dry-run)   dry_run=1; shift ;;
-      --drain-sec) drain_sec="${2:-}"; shift 2 ;;
-      *)           echo "error: unknown rollback flag: $1" >&2; exit 1 ;;
+      --dry-run)        dry_run=1; shift ;;
+      --health-timeout) health_timeout="${2:-}"; shift 2 ;;
+      *)                echo "error: unknown rollback flag: $1" >&2; exit 1 ;;
     esac
   done
-  local remote_args=(--drain-sec "$drain_sec")
-  [[ "$dry_run" -eq 1 ]] && remote_args+=(--dry-run)
-  if [[ "$dry_run" -eq 1 ]]; then
-    echo "[engine-release] [dry-run] Would run rollback on ${host}: caddy-bluegreen.sh rollback ${remote_args[*]}"
-    return 0
+  [[ "$dry_run" -eq 1 ]] && { echo "[engine-release] [dry-run] Would swap ${STOKE_ROOT}/app <-> app-prev on ${host} and restart ${UNIT}"; return 0; }
+  ssh "$host" bash -s -- "$STOKE_ROOT" "$UNIT" "$PORT" "$health_timeout" <<'REMOTE'
+set -euo pipefail
+root="$1" unit="$2" port="$3" timeout="$4"
+exec 9>"${root}/.deploy.lock"
+flock -w 30 9 || { echo "error: another deploy is in progress" >&2; exit 1; }
+[[ -d "${root}/app-prev" ]] || { echo "error: no app-prev directory to roll back to" >&2; exit 1; }
+mv "${root}/app" "${root}/app.failed"
+mv "${root}/app-prev" "${root}/app"
+mv "${root}/app.failed" "${root}/app-prev"
+[[ -f "${root}/engine.env.prev" ]] && install -m 0600 "${root}/engine.env.prev" "${root}/engine.env"
+sudo systemctl restart "$unit"
+deadline=$((SECONDS + timeout))
+while (( SECONDS < deadline )); do
+  if curl -fsS "http://127.0.0.1:${port}/healthz" 2>/dev/null | grep -q '"ok":true' \
+     && [[ "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/" 2>/dev/null)" == "200" ]]; then
+    echo "[engine-release] Rollback healthy on ${unit}"
+    exit 0
   fi
-  ssh "$host" "bash -s -- rollback $(printf '%q ' "${remote_args[@]}")" < scripts/ops/caddy-bluegreen.sh
+  sleep 1
+done
+echo "error: rollback healthcheck failed" >&2; exit 1
+REMOTE
 }
 
 cmd_status() {
   local host="${1:-$DEFAULT_HOST}"
-  ssh "$host" "bash -s -- status" < scripts/ops/caddy-bluegreen.sh
+  ssh "$host" "systemctl is-active ${UNIT}; grep '^STOKE_BUILD_ID=' ${STOKE_ROOT}/engine.env 2>/dev/null || true; curl -fsS http://127.0.0.1:${PORT}/healthz && echo ''"
 }
 
 case "${1:-pack}" in
@@ -138,6 +163,6 @@ case "${1:-pack}" in
   deploy)   shift; cmd_deploy "$@" ;;
   rollback) shift; cmd_rollback "$@" ;;
   status)   shift; cmd_status "$@" ;;
-  -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' ;;
   *)        echo "error: unknown subcommand '$1' (expected pack|deploy|rollback|status)" >&2; exit 1 ;;
 esac
