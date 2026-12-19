@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight, ListChecks } from "lucide-react";
 import { useEffect, useState } from "react";
 import { onNotice, watchKind } from "../../src/live/client";
 import { statusLabel, type Space } from "../../src/model";
-import { read } from "../api";
+import { read, searchEngine } from "../api";
 import { useData, useSnapshot } from "../useData";
 import { Link, useWorkspace } from "../workspace";
 import { assignedPage, assignedPath, supportsAssignments } from "./assignedQueue";
@@ -14,8 +14,12 @@ export function AssignedIssues({ space }: { space: Space }) {
   const unit = space.homeUnit;
   const home = officialHome(spaces, unit);
   const [attempt, retry] = useState(0);
-  const { data: supported, error } = useSnapshot(home?.id === space.id ? "metadata/" + attempt : "",
-    async signal => supportsAssignments(await read("metadata", signal)));
+  const nativeSupported = searchEngine === "native-postgres";
+  const { data: probed, error } = useSnapshot(
+    home?.id === space.id && !nativeSupported ? "metadata/" + attempt : "",
+    async signal => supportsAssignments(await read("metadata", signal)),
+  );
+  const supported = home?.id === space.id && (nativeSupported || !!probed);
   if (error) return (
     <p className="assigned-issues" role="alert">
       Couldn’t check for assigned issues.{" "}

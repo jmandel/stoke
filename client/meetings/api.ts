@@ -575,6 +575,20 @@ async function countOf(path: string, signal?: AbortSignal): Promise<number | und
 
 export async function fetchMeetingCounts(meetingIds: string[], signal?: AbortSignal): Promise<Map<string, MeetingCounts>> {
   const out = new Map<string, MeetingCounts>();
+  if (!meetingIds.length) return out;
+  try {
+    const res = await read<{ counts?: Record<string, MeetingCounts> }>("Basic/$meeting-counts", signal);
+    if (res && typeof res.counts === "object" && res.counts !== null) {
+      for (const id of meetingIds) {
+        const entry = res.counts[id];
+        if (entry) out.set(id, entry);
+      }
+      return out;
+    }
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    if (!(e instanceof ApiError) || ![404, 405, 501].includes(e.status)) throw e;
+  }
   const queue = [...meetingIds];
   const typeToken = (code: string) => encodeURIComponent(`${CS_MEETING_MATERIAL}|${code}`);
   const worker = async () => {

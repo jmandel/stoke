@@ -5,7 +5,6 @@ import { TemplateDocuments } from "./Documents";
 import { useState } from "react";
 import { ArrowRight, CalendarDays, ClipboardList, FileText, Files, Plus } from "lucide-react";
 import { Link, useWorkspace } from "../workspace";
-import { all } from "../api";
 import { useData } from "../useData";
 import { Wait } from "../process/common";
 import { useListFilters, replaceFilters } from "../useListFilters";
@@ -16,7 +15,14 @@ import { isPageQuestionnaire } from "../../src/forms/pageEligibility";
 import { isArchivedForm } from "../../src/forms/archive";
 import { canonicalOf, EXT_FORM, formTitle, ownerOf, spaceOf, type Questionnaire } from "../../src/forms/model";
 import { isSharedDocument } from "../../src/forms/collection";
-import { type CollectionRow, collectionPath, historyPath, directoryCollections, loadHome } from "./collections";
+import {
+  type CollectionRow,
+  collectionPath,
+  historyPath,
+  directoryCollections,
+  loadFormsDirectory,
+  loadHome,
+} from "./collections";
 import { periodLabel } from "./CollectionSetup";
 import { pageUrl } from "../../src/wiki/urls";
 
@@ -107,18 +113,25 @@ export function FormDirectory() {
     (params.get("tab") === "pages" ||
       !!legacyTemplate ||
       (!params.has("tab") && !home && !params.has("status") && !params.has("sort") && !params.has("q")));
-  const { data: collections, error } = useData(
-    pages || (home && !params.has("tab") && !page.data) ? "" : "collections:" + home,
-    (signal) => directoryCollections(signal, home || undefined),
+  const needCollections = !pages && (!templates || !!(key || home));
+  const templatesMode: "collections" | "all" | "only" = templates
+    ? key || home
+      ? "all"
+      : "only"
+    : "collections";
+  const dirKey =
+    pages || (home && !params.has("tab") && !page.data)
+      ? ""
+      : `forms-dir:${templatesMode}:${needCollections ? home : ""}`;
+  const { data: dirData, error: dirError } = useData(dirKey, (signal) =>
+    loadFormsDirectory(signal, {
+      home: needCollections ? home || undefined : undefined,
+      templates: templatesMode,
+    }),
   );
-  const { data: forms, error: formError } = useData(pages ? "page-catalogue" : "catalogue", (signal) =>
-    all<Questionnaire>(
-      pages
-        ? "Questionnaire?_has:Composition:structured-questionnaire:status=final,amended&_elements=url,title,name&_count=500&_sort=_id"
-        : "Questionnaire?_count=200&_sort=_id&_elements=url,meta,identifier,name,title,publisher,extension,status,version,useContext,date",
-      signal,
-    ),
-  );
+  const collections = dirData?.collections;
+  const forms = dirData?.forms;
+  const ready = templates ? !!forms && (!needCollections || !!collections) : !!forms && !!collections;
   const scoped = collections?.filter((c) => !key || c.space === space?.id);
   const names = new Map(forms?.map((q) => [canonicalOf(q), q]));
   const used = new Set(scoped?.map((c) => c.canonical));
@@ -211,7 +224,7 @@ export function FormDirectory() {
         </Link>
       </nav>
       {pages ? (
-        <StructuredPages forms={forms} error={formError} initial={legacyTemplate} />
+        <StructuredPages initial={legacyTemplate} />
       ) : (
         <>
           {home && (
@@ -316,7 +329,7 @@ export function FormDirectory() {
           </div>
           <div className="fm-line">
             <span className="muted">
-              {total !== undefined && forms && collections
+              {total !== undefined && ready
                 ? `${total} ${templates ? "template" : "collection"}${total === 1 ? "" : "s"}`
                 : null}
             </span>
@@ -350,8 +363,8 @@ export function FormDirectory() {
               plan to meet.
             </p>
           )}
-          {!collections || !forms ? (
-            <Wait error={error || formError} />
+          {!ready ? (
+            <Wait error={dirError} />
           ) : !total ? (
             <section className="fc-empty">
               {templates ? <ClipboardList /> : <Files />}

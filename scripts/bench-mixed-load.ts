@@ -2664,6 +2664,49 @@ async function runMixedWorkload(
     }
   });
 
+  // R9. Forms (/forms SSR + $structured-pages + $form-collections), Meetings $meeting-counts,
+  //     Ballots ($cycles), Analytics (Library), and signed-in Inbox reads
+  spawn(1 * C, async (w, i) => {
+    const actor = actors[(w + i) % actors.length];
+    const mod = i % 7;
+    if (mod === 0) {
+      await timedFetch(metrics, "read.forms_shell", `${baseUrl}/forms`, { headers: { accept: "text/html" } });
+    } else if (mod === 1) {
+      await timedFetch(metrics, "read.forms_structured_pages", `${baseUrl}/fhir/Composition/$structured-pages`, {
+        headers: { accept: "application/fhir+json" },
+      });
+    } else if (mod === 2) {
+      await timedFetch(
+        metrics,
+        "read.forms_collections",
+        `${baseUrl}/fhir/Basic/$form-collections?templates=collections`,
+        { headers: { accept: "application/fhir+json", "x-stoke-acting-as": actor } },
+      );
+    } else if (mod === 3) {
+      await timedFetch(metrics, "read.meetings_counts", `${baseUrl}/fhir/Basic/$meeting-counts`, {
+        headers: { accept: "application/fhir+json" },
+      });
+    } else if (mod === 4) {
+      await timedFetch(metrics, "read.ballots", `${baseUrl}/fhir/Basic/$cycles`, {
+        headers: { accept: "application/fhir+json" },
+      });
+    } else if (mod === 5) {
+      await timedFetch(
+        metrics,
+        "read.analytics",
+        `${baseUrl}/fhir/Library?_profile=${encodeURIComponent("http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery")}&_count=100`,
+        { headers: { accept: "application/fhir+json" } },
+      );
+    } else {
+      await timedFetch(
+        metrics,
+        "read.inbox",
+        `${baseUrl}/fhir/Task?owner=${encodeURIComponent(`Practitioner/${actor}`)}&status:not=completed,cancelled&_sort=-modified,_id&_count=20`,
+        { headers: { accept: "application/fhir+json", "x-stoke-acting-as": actor } },
+      );
+    }
+  });
+
   // --- WRITERS ---
 
   // W1. Concurrent Task $create

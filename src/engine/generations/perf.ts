@@ -36,6 +36,8 @@ const DEAD_INDEXES = [
 
 const MANAGED_INDEXES = [
   "outline_by_space",
+  "structured_pages_term",
+  "collection_response_term",
   "resource_scope_nonpublic",
   "task_all_modified",
   "task_all_updated",
@@ -98,6 +100,8 @@ export async function foldAndAnalyzeOnline(db: SQL, opts: LockRetryOptions = {})
 export type PerfUpgradeReport = {
   changed: boolean;
   needsOutlineCovering: boolean;
+  needsStructuredPagesTerm: boolean;
+  needsCollectionResponseTerm: boolean;
   needsResourceScopeNonpublic: boolean;
   needsTaskAllModified: boolean;
   needsTaskUpdatedColumn: boolean;
@@ -157,6 +161,8 @@ async function inspectPerfState(tx: SQL | TransactionSQL) {
   const needsOutlineCovering =
     Boolean(hasIndexedTerm) &&
     (!outline || !outline.valid || !outline.ready || !outline.def.includes("INCLUDE (scope, value)"));
+  const needsStructuredPagesTerm = Boolean(hasIndexedTerm) && !isValidIndex("structured_pages_term");
+  const needsCollectionResponseTerm = Boolean(hasIndexedTerm) && !isValidIndex("collection_response_term");
 
   const needsResourceScopeNonpublic = !isValidIndex("resource_scope_nonpublic");
 
@@ -200,6 +206,8 @@ async function inspectPerfState(tx: SQL | TransactionSQL) {
   return {
     hasTaskListing: Boolean(hasTaskListing.present),
     needsOutlineCovering,
+    needsStructuredPagesTerm,
+    needsCollectionResponseTerm,
     needsResourceScopeNonpublic,
     needsTaskAllModified,
     needsTaskUpdatedColumn,
@@ -222,6 +230,8 @@ export async function checkPerfUpgrade(db: SQL): Promise<PerfUpgradeReport> {
     return {
       changed: false,
       needsOutlineCovering: st.needsOutlineCovering,
+      needsStructuredPagesTerm: st.needsStructuredPagesTerm,
+      needsCollectionResponseTerm: st.needsCollectionResponseTerm,
       needsResourceScopeNonpublic: st.needsResourceScopeNonpublic,
       needsTaskAllModified: st.needsTaskAllModified,
       needsTaskUpdatedColumn: st.needsTaskUpdatedColumn,
@@ -415,6 +425,32 @@ export async function upgradePerfOnline(
     if (res.created || res.replaced || res.droppedInvalid) changed = true;
   }
 
+  if (initial.needsStructuredPagesTerm) {
+    const res = await createIndexConcurrently(
+      db,
+      {
+        name: "structured_pages_term",
+        createSql: `create index concurrently if not exists structured_pages_term on public.indexed_term(slot,key)
+          include(scope,value) where code='structured-questionnaire'`,
+      },
+      retryOpts,
+    );
+    if (res.created || res.droppedInvalid) changed = true;
+  }
+
+  if (initial.needsCollectionResponseTerm) {
+    const res = await createIndexConcurrently(
+      db,
+      {
+        name: "collection_response_term",
+        createSql: `create index concurrently if not exists collection_response_term on public.indexed_term(slot,value,key)
+          include(scope) where code='collection'`,
+      },
+      retryOpts,
+    );
+    if (res.created || res.droppedInvalid) changed = true;
+  }
+
   if (initial.needsResourceScopeNonpublic) {
     const res = await createIndexConcurrently(
       db,
@@ -480,6 +516,8 @@ export async function upgradePerfOnline(
   return {
     changed,
     needsOutlineCovering: initial.needsOutlineCovering,
+    needsStructuredPagesTerm: initial.needsStructuredPagesTerm,
+    needsCollectionResponseTerm: initial.needsCollectionResponseTerm,
     needsResourceScopeNonpublic: initial.needsResourceScopeNonpublic,
     needsTaskAllModified: initial.needsTaskAllModified,
     needsTaskUpdatedColumn: initial.needsTaskUpdatedColumn,
@@ -513,6 +551,8 @@ export async function upgradePerf(tx: TransactionSQL, install = false): Promise<
   const report: PerfUpgradeReport = {
     changed: false,
     needsOutlineCovering: st.needsOutlineCovering,
+    needsStructuredPagesTerm: st.needsStructuredPagesTerm,
+    needsCollectionResponseTerm: st.needsCollectionResponseTerm,
     needsResourceScopeNonpublic: st.needsResourceScopeNonpublic,
     needsTaskAllModified: st.needsTaskAllModified,
     needsTaskUpdatedColumn: st.needsTaskUpdatedColumn,
@@ -535,6 +575,17 @@ export async function upgradePerf(tx: TransactionSQL, install = false): Promise<
   if (st.needsOutlineCovering) {
     await tx`drop index if exists public.outline_by_space`;
     await tx.unsafe(await Bun.file(import.meta.dir + "/../search/outline.sql").text()).simple();
+    changed = true;
+  }
+
+  if (st.needsStructuredPagesTerm || st.needsCollectionResponseTerm) {
+    if (st.invalidIndexesPresent.includes("structured_pages_term")) {
+      await tx`drop index if exists public.structured_pages_term`;
+    }
+    if (st.invalidIndexesPresent.includes("collection_response_term")) {
+      await tx`drop index if exists public.collection_response_term`;
+    }
+    await tx.unsafe(await Bun.file(import.meta.dir + "/../search/forms.sql").text()).simple();
     changed = true;
   }
 

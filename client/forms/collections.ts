@@ -1,6 +1,6 @@
 import { scheduleOn } from "../../src/connectathon/schedule";
 import { pageTemplateId } from "./pageDirectory";
-import { all, read, write } from "../api";
+import { ApiError, all, read, write } from "../api";
 import {
   collectionOf,
   isSharedDocument,
@@ -186,6 +186,36 @@ export async function directoryCollections(signal: AbortSignal, home?: string, c
   }
   for (const row of rows) if (row.event) row.eventTitle = titles.get(row.event);
   return rows;
+}
+
+const QUESTIONNAIRE_CATALOGUE_QUERY =
+  "Questionnaire?_count=200&_sort=_id&_elements=url,meta,identifier,name,title,publisher,extension,status,version,useContext,date";
+
+export interface FormsDirectoryPayload {
+  collections?: CollectionRow[];
+  forms?: Questionnaire[];
+}
+
+export async function loadFormsDirectory(
+  signal: AbortSignal,
+  opts: { home?: string; templates: "collections" | "all" | "only" },
+): Promise<FormsDirectoryPayload> {
+  const params = new URLSearchParams();
+  if (opts.home) params.set("home", opts.home);
+  params.set("templates", opts.templates);
+  try {
+    return await read<FormsDirectoryPayload>("Basic/$form-collections?" + params, signal);
+  } catch (e) {
+    if (!(e instanceof ApiError) || ![404, 405, 501].includes(e.status)) throw e;
+  }
+  if (opts.templates === "only") {
+    return { forms: await all<Questionnaire>(QUESTIONNAIRE_CATALOGUE_QUERY, signal) };
+  }
+  const [collections, forms] = await Promise.all([
+    directoryCollections(signal, opts.home || undefined),
+    all<Questionnaire>(QUESTIONNAIRE_CATALOGUE_QUERY, signal),
+  ]);
+  return { collections, forms };
 }
 
 export async function saveCollection(c: Collection, raw?: any) {

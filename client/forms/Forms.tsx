@@ -3,25 +3,19 @@ import {supportsDocument} from "../../src/wiki/structured";
 import { sourcePage } from "./Documents";
 import { archiveValue } from "./archiveValue";
 import { FormDirectory, TemplateCollections } from "./FormDirectory";
-import { NewCollection } from "./CollectionSetup";
-import { CollectionDetail,ResponsePlacements } from "./CollectionDetail";
 import { Questions } from "./Questions";
 import {returnPage,collectionPath,loadCollection,loadActions,loadHome} from "./collections";
 import {isSharedDocument,responseCollection} from "../../src/forms/collection";
 import {isPageQuestionnaire} from "../../src/forms/pageEligibility";
 import {pageUrl} from "../../src/wiki/urls";
-import {Week} from "./Week";
 import { formRouteKey } from "./attendanceView";
-import {protectedBallot} from "../../src/ballot/model";
 import { match } from "./context";
-import { useEffect, useState, useMemo, memo } from "react";
+import { Suspense, lazy, useEffect, useState, useMemo, memo } from "react";
 import { ArrowLeft, Copy, Download, FileText, Settings2 } from "lucide-react";
 import { Link, go, identify, notify, useWorkspace } from "../workspace";
 import { all, read, write } from "../api";
 import { AgentButton } from "../Agent";
 import { formTarget, responseTarget } from "../../src/agent/targets";
-import { Answer } from "./Answer";
-export {Answer};
 import {useData} from "../useData";
 import { ReadFailure } from "../ReadFailure";
 import { Wait, date } from "../process/common";
@@ -42,10 +36,16 @@ import {
 import { columnsFor, rowsFor, summarize, cellText, columnTitle, toCsv } from "../../src/forms/summary";
 import { requestedForm, isFillForm } from "../../src/forms/requests";
 import { taskToIssue } from "../../src/model";
-import { Builder } from "./Builder";
 import { canEditResponse } from "../../src/forms/responsePolicy";
 import { isArchivedForm } from "../../src/forms/archive";
 import { formRoleOf } from "../../src/connectathon/questionnaires";
+
+const NewCollection = lazy(() => import("./CollectionSetup").then((m) => ({ default: m.NewCollection })));
+const CollectionDetail = lazy(() => import("./CollectionDetail").then((m) => ({ default: m.CollectionDetail })));
+const ResponsePlacements = lazy(() => import("./CollectionDetail").then((m) => ({ default: m.ResponsePlacements })));
+const Week = lazy(() => import("./Week").then((m) => ({ default: m.Week })));
+const Answer = lazy(() => import("./Answer").then((m) => ({ default: m.Answer })));
+const Builder = lazy(() => import("./Builder").then((m) => ({ default: m.Builder })));
 
 const versions = async (url: string, signal: AbortSignal) =>
   (await all<Questionnaire>("Questionnaire?url=" + encodeURIComponent(url), signal)).sort(
@@ -62,7 +62,9 @@ export default function Forms() {
   const me = useWorkspace((s) => s.me);
   return (
     <article className={context==="/forms"||context.startsWith("/forms/collections/")?"fm fc-area":"fm"}>
-      <Route key={me + "|" + context} context={context} />
+      <Suspense fallback={<Wait />}>
+        <Route key={me + "|" + context} context={context} />
+      </Suspense>
     </article>
   );
 }

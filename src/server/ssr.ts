@@ -17,11 +17,13 @@ import {
   fromSessionAppointment,
   fromVenueLocation,
   MEETING_BASIC_CODE,
+  meetingId,
   SYS_WHOVA_EVENT,
   type MeetingEvent,
   type VenueLocation,
 } from "../meetings/model";
-import { pageRoute } from "../wiki/urls";
+import { pageRoute, pageUrl } from "../wiki/urls";
+import { formTitle } from "../forms/model";
 
 const brotli = promisify(brotliCompress);
 
@@ -173,7 +175,7 @@ export function createPublicSsr(deps: SsrDeps) {
   }
 
   async function renderMeetingDetail(eventParam: string): Promise<SsrRenderResult | undefined> {
-    const rid = eventParam.startsWith("whova-") ? eventParam : `whova-ev-${eventParam}`;
+    const rid = eventParam.startsWith("whova-ev-") ? eventParam : meetingId(eventParam);
     const code = encodeURIComponent(`${CS_KIND}|${MEETING_BASIC_CODE}`);
     const ident = encodeURIComponent(`${SYS_WHOVA_EVENT}|${eventParam}`);
     const [byId, byIdent] = await Promise.all([
@@ -325,12 +327,58 @@ export function createPublicSsr(deps: SsrDeps) {
     };
   }
 
+  async function renderForms(): Promise<SsrRenderResult | undefined> {
+    const data = await deps.publicFhirJson("Composition/$structured-pages").catch(() => undefined);
+    if (!data || !Array.isArray(data.pages)) return undefined;
+    const pages = [...(data.pages as Array<{ id: string; title: string; template?: string; date?: string }>)].sort(
+      (a, b) => (b.date || "").localeCompare(a.date || "") || a.title.localeCompare(b.title),
+    );
+    const names = new Map<string, string>();
+    for (const q of (data.forms ?? []) as Array<{ id?: string; title?: string; name?: string }>) {
+      if (q?.id) names.set(q.id, formTitle(q as any));
+    }
+    for (const [id, title] of Object.entries((data.wikiTemplates ?? {}) as Record<string, string>)) {
+      names.set("wiki:" + id, title);
+    }
+    const rowsHtml = pages
+      .slice(0, 25)
+      .map(
+        (row) =>
+          `<a class="fc-page" href="${esc(pageUrl(row))}">` +
+          `<span></span>` +
+          `<strong>${esc(row.title)}</strong>` +
+          `<span class="fc-kind">${esc(names.get(row.template || "") || "Template unavailable")}</span>` +
+          `<span></span>` +
+          `<time>${esc(row.date || "")}</time>` +
+          `</a>`,
+      )
+      .join("");
+    return {
+      body: wrapPage(
+        deps.logoPath,
+        "forms",
+        `<article class="fm fc-area">` +
+          `<div class="fm-line"><h1>Forms</h1><a class="button primary" href="/pages/new?start=template">New page</a></div>` +
+          `<nav class="fm-tabs" aria-label="Forms">` +
+          `<a aria-current="page" href="/forms?tab=pages">Structured pages</a>` +
+          `<a href="/forms?tab=collections">Collections</a>` +
+          `<a href="/forms?tab=templates">Templates</a>` +
+          `</nav>` +
+          `<div class="fm-line"><span class="muted">${pages.length.toLocaleString()} ${pages.length === 1 ? "page" : "pages"}</span></div>` +
+          `<div class="fc-list">${rowsHtml}</div>` +
+          `</article>`,
+      ),
+      prefetchUrl: "/fhir/Composition/$structured-pages",
+    };
+  }
+
   async function renderBodyForPath(path: string): Promise<SsrRenderResult | undefined> {
     if (path === "/meetings" || path === "/meetings/") return renderMeetingsList();
     const mtgMatch = path.match(/^\/meetings\/([^/]+)\/?$/);
     if (mtgMatch) return renderMeetingDetail(decodeURIComponent(mtgMatch[1]));
     if (path === "/calendar" || path === "/calendar/") return renderCalendar();
     if (path === "/people" || path === "/community" || path === "/directory") return renderPeople();
+    if (path === "/forms" || path === "/forms/") return renderForms();
     const spaceMatch = path.match(/^\/s\/([^/]+)(?:\/pages)?\/?$/);
     if (spaceMatch) return renderSpace(decodeURIComponent(spaceMatch[1]));
     return undefined;
@@ -362,6 +410,8 @@ export function createPublicSsr(deps: SsrDeps) {
       path === "/people" ||
       path === "/community" ||
       path === "/directory" ||
+      path === "/forms" ||
+      path === "/forms/" ||
       /^\/s\/[^/]+(?:\/pages)?\/?$/.test(path);
     if (!isSsrRoute) return fallback(req);
 

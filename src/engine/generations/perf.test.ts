@@ -70,6 +70,8 @@ describe("SQL & Schema Performance Optimizations (Packs #1 & #2)", () => {
       await tx`set local row_security=off`;
       await tx`drop index if exists public.outline_by_space`;
       await tx`create index outline_by_space on public.indexed_term(slot,system) where code='@outline'`;
+      await tx`drop index if exists public.structured_pages_term`;
+      await tx`drop index if exists public.collection_response_term`;
       await tx`drop index if exists public.resource_scope_nonpublic`;
       await tx`drop index if exists public.task_all_modified`;
       await tx`drop index if exists public.task_all_updated`;
@@ -87,6 +89,8 @@ describe("SQL & Schema Performance Optimizations (Packs #1 & #2)", () => {
     const dry = await db.begin("isolation level repeatable read read only", (tx) => upgradePerf(tx, false));
     expect(dry.changed).toBe(false);
     expect(dry.needsOutlineCovering).toBe(true);
+    expect(dry.needsStructuredPagesTerm).toBe(true);
+    expect(dry.needsCollectionResponseTerm).toBe(true);
     expect(dry.needsResourceScopeNonpublic).toBe(true);
     expect(dry.needsTaskAllModified).toBe(true);
     expect(dry.needsTaskUpdatedColumn).toBe(true);
@@ -100,6 +104,8 @@ describe("SQL & Schema Performance Optimizations (Packs #1 & #2)", () => {
     // Second check & install must be clean no-ops.
     const afterCheck = await db.begin("isolation level repeatable read read only", (tx) => upgradePerf(tx, false));
     expect(afterCheck.needsOutlineCovering).toBe(false);
+    expect(afterCheck.needsStructuredPagesTerm).toBe(false);
+    expect(afterCheck.needsCollectionResponseTerm).toBe(false);
     expect(afterCheck.needsResourceScopeNonpublic).toBe(false);
     expect(afterCheck.needsTaskAllModified).toBe(false);
     expect(afterCheck.needsTaskUpdatedColumn).toBe(false);

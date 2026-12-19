@@ -9,6 +9,7 @@ import { createWithHome } from "./unitHome";
 import { workContacts, isSteward } from "./contact";
 import { startEventPath, startConnectathon } from "./connectathon";
 import {collectionOperation,collectionInfo,putCollection} from "./collections";
+import {formsDirectoryOperation,formsDirectory} from "./formsDirectory";
 import { myAgendaPath, putMyAgenda } from "./meetingAgenda";
 import { pageResponse } from "./pageResponse";
 import { issueComment } from "./comments";
@@ -320,6 +321,11 @@ export class ScopedService {
         if(request.method!=="GET"||url.search||request.headers.has("authorization"))throw denied();
         await requireGeneration(this.db);
         const result=await this.db.begin("isolation level repeatable read read only",async tx=>collectionInfo(tx,await viewer(tx,practitioner),formOp));
+        return Response.json(result,{headers});
+      }
+      if(formsDirectoryOperation.test(path)){
+        if(request.method!=="GET"||request.headers.has("authorization"))throw denied();
+        const result=await formsDirectory(this.db,tx=>viewer(tx,practitioner),path,url.searchParams,this.base);
         return Response.json(result,{headers});
       }
       if (path === "Basic/$tracker-rules") {

@@ -1,21 +1,16 @@
 import { FileText } from "lucide-react";
 import { useState } from "react";
-import { formTitle, type Questionnaire } from "../../src/forms/model";
+import { formTitle } from "../../src/forms/model";
 import { pageUrl } from "../../src/wiki/urls";
-import { all } from "../api";
 import { Wait } from "../process/common";
 import { useData } from "../useData";
 import { replaceFilters, useListFilters } from "../useListFilters";
 import { Link, useWorkspace } from "../workspace";
-import { pageRow, pagesQuery, templateFamilies } from "./pageDirectory";
+import { loadStructuredPagesDirectory, templateFamilies } from "./pageDirectory";
 
 export function StructuredPages({
-  forms,
-  error,
   initial,
 }: {
-  forms?: Questionnaire[];
-  error?: string;
   initial?: string;
 }) {
   const { params, text, search } = useListFilters("structured-pages");
@@ -24,30 +19,25 @@ export function StructuredPages({
     sort = params.get("sort") || "";
   const spaces = useWorkspace((s) => s.spaces);
   const [limit, setLimit] = useState(50);
-  const pages = useData("structured-pages", async (signal) => (await all(pagesQuery, signal)).map(pageRow));
-  const wikiIds = Array.from(
-    new Set(pages.data?.flatMap((p) => (p.template?.startsWith("wiki:") ? [p.template.slice(5)] : [])) || []),
-  );
-  const wiki = useData(wikiIds.join(","), (signal) =>
-    all("Composition?_elements=title&_count=500&_id=" + wikiIds.join(","), signal),
-  );
-  if (!pages.data || !forms || (wikiIds.length && !wiki.data))
-    return <Wait error={pages.error || error || wiki.error} />;
+  const directory = useData("structured-pages", loadStructuredPagesDirectory);
+  if (!directory.data)
+    return <Wait error={directory.error} />;
+  const { pages, forms, wikiTemplates } = directory.data;
   const groups = new Map(spaces.map((s) => [s.id, s]));
   const names = new Map<string, string>(forms.map((q) => [q.id!, formTitle(q)]));
-  for (const template of wiki.data ?? []) names.set("wiki:" + template.id, template.title);
+  for (const [id, title] of Object.entries(wikiTemplates)) names.set("wiki:" + id, title);
   const family = templateFamilies(forms);
   const selected = family(requested);
   const kinds = new Set<string>(),
     usedSpaces = new Set<string>();
-  for (const page of pages.data) {
+  for (const page of pages) {
     if (page.template) kinds.add(family(page.template));
     if (page.space) usedSpaces.add(page.space);
   }
   if (selected) kinds.add(selected);
   const name = (id: string) => names.get(id) || "Template unavailable";
   const words = text.trim().toLowerCase().split(/\s+/);
-  const rows = pages.data
+  const rows = pages
     .filter((row) => {
       const group = groups.get(row.space || "");
       if ((key && key !== group?.key) || (selected && selected !== family(row.template || ""))) return false;
@@ -142,7 +132,7 @@ export function StructuredPages({
       </div>
       {!rows.length && (
         <p className="muted">
-          {pages.data.length
+          {pages.length
             ? "No pages match these filters."
             : "Published pages with structured fields will appear here."}
         </p>

@@ -28,6 +28,7 @@ export async function installGenerations(db: SQL) {
   const calendar = await Bun.file(import.meta.dir + "/../search/calendar.sql").text();
   const reference = await Bun.file(import.meta.dir + "/../search/reference.sql").text();
   const outline = await Bun.file(import.meta.dir + "/../search/outline.sql").text();
+  const forms = await Bun.file(import.meta.dir + "/../search/forms.sql").text();
   const search = await Bun.file(import.meta.dir + "/../search/indexed.sql").text();
   await db.begin(async (tx) => {
     await tx.unsafe(sql).simple();
@@ -53,6 +54,7 @@ export async function installGenerations(db: SQL) {
     await tx.unsafe(calendar).simple();
     await tx.unsafe(appointments).simple();
     await tx.unsafe(outline).simple();
+    await tx.unsafe(forms).simple();
     await tx.unsafe(textTerms).simple();
     await tx.unsafe(textListing).simple();
     await tx.unsafe(textMonths).simple();

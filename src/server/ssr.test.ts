@@ -50,6 +50,15 @@ function makeSsr(overrides: Partial<Parameters<typeof createPublicSsr>[0]> = {})
       if (path === "Group/space-1/$outline") {
         return [{ id: "p1", title: "Guide <b>One</b>" }];
       }
+      if (path === "Composition/$structured-pages") {
+        return {
+          pages: [
+            { id: "cf-101", title: "PSS <img src=x> Alpha", space: "space-1", template: "q-pss", date: "2026-05-01" },
+          ],
+          forms: [{ resourceType: "Questionnaire", id: "q-pss", title: "Project Scope Statement" }],
+          wikiTemplates: {},
+        };
+      }
       return { resourceType: "Bundle", entry: [] };
     },
     calendarHandle: async () =>
@@ -142,6 +151,26 @@ describe("createPublicSsr", () => {
     ssr.invalidate();
     const cal2 = await (await ssr.handle(new Request("http://127.0.0.1:8000/calendar", { headers: { accept: "text/html" } }), fallback)).text();
     expect(cal2).toContain("Call v2");
+
+    const formsRes = await ssr.handle(new Request("http://127.0.0.1:8000/forms", { headers: { accept: "text/html" } }), fallback);
+    const formsHtml = await formsRes.text();
+    expect(formsHtml).toContain('data-ssr="1"');
+    expect(formsHtml).toContain("PSS &lt;img src=x&gt; Alpha");
+    expect(formsHtml).toContain("Project Scope Statement");
+    expect(formsHtml).toContain("/fhir/Composition/$structured-pages");
+  });
+
+  test("normalizes underscored Whova meeting event slugs in /meetings/:id SSR lookup", async () => {
+    const seenPaths: string[] = [];
+    const ssr = makeSsr({
+      publicFhirJson: async (path) => {
+        seenPaths.push(path);
+        return { resourceType: "Bundle", entry: [] };
+      },
+    });
+    await ssr.handle(new Request("http://127.0.0.1:8000/meetings/septw_202609", { headers: { accept: "text/html" } }), fallback);
+    expect(seenPaths.some((p) => p.includes("_id=whova-ev-septw-202609"))).toBe(true);
+    expect(seenPaths.some((p) => p.includes("_id=whova-ev-septw_202609"))).toBe(false);
   });
 
   test("does not expand String.replace $-patterns in untrusted SSR content", async () => {

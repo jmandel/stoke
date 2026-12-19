@@ -13,6 +13,7 @@ import { analytics, analyticsRoot, describeAnalytics } from "../analytics/server
 import { restarting, type requestDrain } from "../serverDrain";
 import { startEventPath } from "../engine/service/connectathon";
 import { collectionOperation } from "../engine/service/collections";
+import { formsDirectoryOperation } from "../engine/service/formsDirectory";
 import { isCollection } from "../forms/collection";
 import { isPageSubmission } from "../forms/model";
 import { DocError } from "../live/server/docs";
@@ -492,7 +493,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
     const binaryRead = (req.method === "GET" || req.method === "HEAD") && /^\/fhir\/Binary(?:\/|$)/.test(url.pathname);
     let p: Principal;
     try {
-      if (scoped && (binaryRead || (req.method === "GET" && (scopedGet(url.pathname) || collectionOperation.test(operationPath))))) {
+      if (scoped && (binaryRead || (req.method === "GET" && (scopedGet(url.pathname) || collectionOperation.test(operationPath) || formsDirectoryOperation.test(operationPath))))) {
         if (req.headers.get("x-stoke-time")) return refuse(403, "forbidden", "X-Stoke-Time requires the import credential");
         const claim = d.auth.browserClaim(req);
         return scoped.handle(req, claim && "Practitioner/" + claim.id, claim?.method);
