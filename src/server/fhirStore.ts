@@ -195,11 +195,24 @@ export function nativeFhirStore(db: SQL, engine: Engine, base: string): FhirStor
       }
       const rawLimit = Number((params?.parameter || []).find((x: any) => x?.name === "limit")?.valueInteger ?? 500);
       const limit = Math.max(1, Math.min(5000, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 500));
-      const rawBefore = (params?.parameter || []).find((x: any) => x?.name === "beforeVersion")?.valueInteger;
-      const beforeVersion =
-        rawBefore !== undefined && Number.isInteger(Number(rawBefore)) && Number(rawBefore) > 1
-          ? Number(rawBefore)
-          : undefined;
+      const beforeParam = (params?.parameter || []).find((x: any) => x?.name === "beforeVersion");
+      let beforeVersion: number | undefined;
+      if (beforeParam !== undefined) {
+        const n = Number(beforeParam.valueInteger);
+        if (!Number.isInteger(n) || n < 1) {
+          return Response.json(
+            { resourceType: "OperationOutcome", issue: [{ severity: "error", code: "invalid", diagnostics: "Invalid beforeVersion parameter" }] },
+            { status: 400, headers: FHIR_JSON_HEADERS },
+          );
+        }
+        if (n === 1) {
+          return Response.json(
+            { resourceType: "Parameters", parameter: [{ name: "count", valueInteger: 0 }] },
+            { status: 200, headers: FHIR_JSON_HEADERS },
+          );
+        }
+        beforeVersion = n;
+      }
       const key = `Composition/${m[1]}`;
       try {
         const result = await db.begin(async (tx) => {
@@ -231,7 +244,7 @@ export function nativeFhirStore(db: SQL, engine: Engine, base: string): FhirStor
             where v.key = ${key} and v.version < ${ceiling}
               and not exists (
                 select 1 from term t
-                where t.code = 'target'
+                where t.code = 'entity'
                   and t.key >= 'Provenance/' and t.key < 'Provenance0'
                   and t.value = ${key + "/_history/"} || v.version::text
               )

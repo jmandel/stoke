@@ -43,7 +43,9 @@ export interface ShellBootstrap {
 export interface ShellServiceDeps {
   publicOrigin: string;
   /** Execute a FHIR GET through the full router (with the caller's auth/acting-as headers). */
-  fhirProxy: (req: Request) => Promise<Response>;
+  fhirProxy: (req: Request, clientIp?: string) => Promise<Response>;
+  /** Resolve the outer caller's IP for non-cached shell requests. */
+  clientIp?: (req: Request) => string | undefined;
   /** Cached directory JSON string (all practitioners, public fields only). */
   directoryJson: () => Promise<string>;
   /** Capability headers (same set advertised on Practitioner/$directory). */
@@ -135,16 +137,17 @@ export function createShellService(deps: ShellServiceDeps) {
     anonInflight = undefined;
   };
 
-  async function buildPayload(req: Request, meId?: string): Promise<ShellBootstrap> {
+  async function buildPayload(req: Request, meId?: string, ip?: string): Promise<ShellBootstrap> {
     const headers = forwardAuthHeaders(req);
     const restricted = new Set<string>();
+    const proxy = (subReq: Request) => deps.fhirProxy(subReq, ip);
     const [groups, trackerBasics, dirJson] = await Promise.all([
-      fetchAllEntries(GROUPS_QUERY, deps.publicOrigin, headers, deps.fhirProxy, (entry) => {
+      fetchAllEntries(GROUPS_QUERY, deps.publicOrigin, headers, proxy, (entry) => {
         if (entry.search?.extension?.some((e: any) => e.url === restrictedResult && e.valueBoolean === true)) {
           restricted.add(entry.resource.id);
         }
       }),
-      fetchAllEntries(TRACKER_STUBS_QUERY, deps.publicOrigin, headers, deps.fhirProxy),
+      fetchAllEntries(TRACKER_STUBS_QUERY, deps.publicOrigin, headers, proxy),
       meId ? deps.directoryJson().catch(() => "[]") : Promise.resolve("[]"),
     ]);
 
@@ -178,7 +181,7 @@ export function createShellService(deps: ShellServiceDeps) {
 
   async function buildAnonFile(): Promise<{ file: File; payload: ShellBootstrap }> {
     const syntheticReq = new Request(`${deps.publicOrigin}/api/shell`, { headers: { accept: "application/json" } });
-    const payload = await buildPayload(syntheticReq);
+    const payload = await buildPayload(syntheticReq, undefined, "127.0.0.1");
     const raw = new TextEncoder().encode(JSON.stringify(payload)) as Uint8Array<ArrayBuffer>;
     const hash = new Bun.CryptoHasher("sha256")
       .update(JSON.stringify(deps.features))
@@ -251,7 +254,7 @@ export function createShellService(deps: ShellServiceDeps) {
     // Authenticated or acting-as request: strictly per-caller RLS, never shared cache.
     try {
       const p = await deps.principal(req);
-      const payload = await buildPayload(req, p.practitioner);
+      const payload = await buildPayload(req, p.practitioner, deps.clientIp?.(req));
       const raw = new TextEncoder().encode(JSON.stringify(payload)) as Uint8Array<ArrayBuffer>;
       const hash = new Bun.CryptoHasher("sha256").update(raw).digest("hex").slice(0, 24);
       const headers = new Headers({

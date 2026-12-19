@@ -58,7 +58,22 @@ DROPIN_DIR="/etc/systemd/system/${UNIT}.d"
 DROPIN_FILE="${DROPIN_DIR}/10-stoke-hardening.conf"
 TEMPLATE_FILE="/etc/systemd/system/stoke-engine@.service"
 
+# Unprivileged bwrap (e.g., Ubuntu 24.04 with AppArmor userns) works under
+# NoNewPrivileges=yes, whereas a setuid-root bwrap binary cannot elevate
+# privileges under NoNewPrivileges=yes and would break /analytics/query.
+render_no_new_privileges_line() {
+  local bwrap_bin
+  bwrap_bin="$(command -v bwrap 2>/dev/null || true)"
+  if [[ -n "$bwrap_bin" && -u "$bwrap_bin" ]]; then
+    printf '# NoNewPrivileges omitted: setuid bwrap detected at %s (required by /analytics/query)\n' "$bwrap_bin"
+  else
+    printf 'NoNewPrivileges=yes\n'
+  fi
+}
+
 render_dropin() {
+  local nnp_line
+  nnp_line="$(render_no_new_privileges_line)"
   cat <<EOF
 # Managed by scripts/ops/systemd-harden.sh
 # Headroom budget on 3.8 GiB VM: PG16=2048M, Bun=${MEMORY_MAX} (high=${MEMORY_HIGH}), OS+Caddy=~600M.
@@ -69,7 +84,7 @@ TimeoutStopSec=${TIMEOUT_STOP}
 KillSignal=SIGTERM
 KillMode=mixed
 LimitNOFILE=65536
-NoNewPrivileges=yes
+${nnp_line}
 PrivateTmp=yes
 ProtectControlGroups=yes
 ProtectKernelTunables=yes
@@ -79,6 +94,8 @@ EOF
 }
 
 render_slot_template() {
+  local nnp_line
+  nnp_line="$(render_no_new_privileges_line)"
   cat <<EOF
 # Managed by scripts/ops/systemd-harden.sh
 # Parameterized blue/green slot unit: stoke-engine@8001.service / stoke-engine@8002.service
@@ -105,7 +122,7 @@ TimeoutStopSec=${TIMEOUT_STOP}
 KillSignal=SIGTERM
 KillMode=mixed
 LimitNOFILE=65536
-NoNewPrivileges=yes
+${nnp_line}
 PrivateTmp=yes
 ProtectControlGroups=yes
 ProtectKernelTunables=yes
@@ -120,11 +137,20 @@ EOF
 check_engine_env_warnings() {
   local env_file="${STOKE_ROOT}/engine.env"
   [[ -r "$env_file" ]] || return 0
+  local missing_slot_envs=()
+  local slot
+  for slot in 8001 8002; do
+    [[ -f "${STOKE_ROOT}/slots/${slot}/slot.env" ]] || missing_slot_envs+=("${STOKE_ROOT}/slots/${slot}/slot.env")
+  done
+  local slot_note="per-slot slot.env files take highest precedence (Environment= < engine.env < slots/%i/slot.env)"
+  if (( ${#missing_slot_envs[@]} > 0 )); then
+    slot_note="${slot_note}; missing: ${missing_slot_envs[*]}"
+  fi
   if grep -Eq '^[[:space:]]*PORT=' "$env_file"; then
-    info "WARNING: ${env_file} sets PORT=, which overrides Environment=PORT=%i in systemd slot units. Remove PORT= from ${env_file} before using blue/green slots."
+    info "WARNING: ${env_file} sets PORT=, which overrides Environment=PORT=%i unless overridden by slots/%i/slot.env (${slot_note})."
   fi
   if grep -Eq '^[[:space:]]*STOKE_TRUST_PROXY=0([[:space:]]|$)' "$env_file"; then
-    info "WARNING: ${env_file} sets STOKE_TRUST_PROXY=0, which overrides Environment=STOKE_TRUST_PROXY=1 in systemd slot units."
+    info "WARNING: ${env_file} sets STOKE_TRUST_PROXY=0, which overrides Environment=STOKE_TRUST_PROXY=1 unless overridden by slots/%i/slot.env (${slot_note})."
   fi
 }
 

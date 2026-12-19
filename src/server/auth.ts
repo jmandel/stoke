@@ -161,11 +161,11 @@ export function createAuth(cfg: AuthConfig) {
   }
 
   function readStateCookie(req: Request): string | undefined {
-    return readCookie(req, "__Host-stoke_state") ?? readCookie(req, "stoke_state");
+    return readCookie(req, stateCookieName);
   }
 
   function decodeSession(req: Request): (Session & { exp: number }) | undefined {
-    const raw = readCookie(req, "__Host-stoke_session") ?? readCookie(req, "stoke_session");
+    const raw = readCookie(req, sessionCookieName);
     if (!raw) return;
     const [v, mac] = raw.split(".");
     if (!v || !mac) return;

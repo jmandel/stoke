@@ -514,6 +514,25 @@ export function createFhirRouter(d: FhirRouteDeps) {
     }
 
     const binaryRead = (req.method === "GET" || req.method === "HEAD") && /^\/fhir\/Binary(?:\/|$)/.test(url.pathname);
+    const hasForwardingHeaders =
+      req.headers.has("x-forwarded-for") || req.headers.has("forwarded") || req.headers.has("x-real-ip");
+    const checkAnonGetSearchRate = (): Response | undefined => {
+      if (req.method !== "GET" || binaryRead) return undefined;
+      const isExpensiveSearch =
+        Boolean(url.search) ||
+        /\/\$/.test(url.pathname) ||
+        /\/_history(?:\/|$)/.test(url.pathname) ||
+        /^\/fhir\/[A-Z][A-Za-z]+\/?$/.test(url.pathname);
+      if (!isExpensiveSearch) return undefined;
+      const cost = /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
+      const verdict = searchRateLimit.check(reqIp, cost, { hasForwardingHeaders });
+      if (!verdict.allowed) {
+        const r = refuse(429, "throttled", "Too many search requests; please retry shortly.");
+        if (verdict.retryAfterSec !== undefined) r.headers.set("retry-after", String(verdict.retryAfterSec));
+        return r;
+      }
+      return undefined;
+    };
     let p: Principal;
     try {
       if (scoped && (binaryRead || (req.method === "GET" && (scopedGet(url.pathname) || collectionOperation.test(operationPath) || formsDirectoryOperation.test(operationPath))))) {
@@ -529,17 +548,9 @@ export function createFhirRouter(d: FhirRouteDeps) {
           !req.headers.has("x-stoke-acting-as");
         // Rate-limit ALL unauthenticated GET searches (!claim), regardless of junk
         // stoke_session / X-Stoke-Acting-As headers that fail verification.
-        if (req.method === "GET" && !binaryRead && !claim) {
-          const isExpensiveSearch = Boolean(url.search) || /\/\$/.test(url.pathname);
-          if (isExpensiveSearch) {
-            const cost = /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
-            const verdict = searchRateLimit.check(reqIp, cost);
-            if (!verdict.allowed) {
-              const r = refuse(429, "throttled", "Too many search requests; please retry shortly.");
-              r.headers.set("retry-after", String(verdict.retryAfterSec ?? 1));
-              return r;
-            }
-          }
+        if (!claim) {
+          const limited = checkAnonGetSearchRate();
+          if (limited) return limited;
         }
         if (isAnonPublic && d.cacheOn && !/no-store/i.test(req.headers.get("cache-control") ?? "")) {
           const deps = depsOf(path) ?? (["*"] as const);
@@ -577,6 +588,10 @@ export function createFhirRouter(d: FhirRouteDeps) {
         return scoped.handle(req, claim && "Practitioner/" + claim.id, claim?.method);
       }
       p = await d.auth.principal(req);
+      if (!scoped && !p.practitioner) {
+        const limited = checkAnonGetSearchRate();
+        if (limited) return limited;
+      }
     } catch (e) {
       if (e instanceof Denied) return refuse(e.status, e.code, e.message);
       return refuse(503, "transient", "Could not establish who this request acts as; nothing was done");
@@ -870,17 +885,21 @@ export function createFhirRouter(d: FhirRouteDeps) {
           let totalCost = 0;
           for (const entry of json.entry) {
             const u = typeof entry?.request?.url === "string" ? entry.request.url : "";
+            const [route] = u.split("?", 1);
             const qIdx = u.indexOf("?");
             const qs = qIdx >= 0 ? u.slice(qIdx) : "";
-            if (qs || /\/\$/.test(u)) {
+            if (qs || /\/\$/.test(route) || /^[A-Z][A-Za-z]+$/.test(route)) {
               totalCost += /(?:^|[?&])(?:_content|_text|_filter)=/i.test(qs) ? 2 : 1;
             }
           }
           if (totalCost > 0) {
-            const verdict = searchRateLimit.check(reqIp, totalCost);
+            const verdict = searchRateLimit.check(reqIp, totalCost, { hasForwardingHeaders });
             if (!verdict.allowed) {
+              if (verdict.exceedsBurst) {
+                return refuse(429, "too-costly", "Batch search cost exceeds rate-limit burst; split into smaller requests.");
+              }
               const r = refuse(429, "throttled", "Too many search requests; please retry shortly.");
-              r.headers.set("retry-after", String(verdict.retryAfterSec ?? 1));
+              if (verdict.retryAfterSec !== undefined) r.headers.set("retry-after", String(verdict.retryAfterSec));
               return r;
             }
           }

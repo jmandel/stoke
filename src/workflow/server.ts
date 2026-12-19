@@ -904,11 +904,20 @@ export function workflowServer(d: WfDeps) {
   /** Write rule for a transition form (a Questionnaire with form-workflow): requires workspace/issue administrator authority. */
   async function workflowFormRule(w: any, importer: boolean, who?: string): Promise<boolean> {
     const q = w.resource ?? w.current;
-    const curRef = w.current?.extension?.find((e: any) => e.url === EXT_FORM.workflow)?.valueReference?.reference;
-    const nextRef = w.resource?.extension?.find((e: any) => e.url === EXT_FORM.workflow)?.valueReference?.reference;
-    const refs = [...new Set([curRef, nextRef].filter((x): x is string => typeof x === "string" && x.length > 0))];
-    if (!refs.length) return false;
+    const wfExts = [
+      ...(w.current?.extension ?? []),
+      ...(w.resource?.extension ?? []),
+    ].filter((e: any) => e?.url === EXT_FORM.workflow);
+    if (!wfExts.length) return false;
     if (who !== undefined) await requireAdmin(who, importer);
+    const refs = new Set<string>();
+    for (const e of wfExts) {
+      const ref = e?.valueReference?.reference;
+      if (typeof ref !== "string" || !ref) {
+        throw d.deny(422, "form-workflow extension must include a workflow reference", "invalid");
+      }
+      refs.add(ref);
+    }
     for (const ref of refs) {
       const wf = await workflowById(refId(ref, "Basic") ?? "");
       if (!wf) throw d.deny(422, `form-workflow must point at a workflow (got ${ref})`, "invalid");

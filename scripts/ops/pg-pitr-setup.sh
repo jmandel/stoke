@@ -125,20 +125,64 @@ require_r2_vars() {
   fi
 }
 
+sh_quote() {
+  local val="$1"
+  printf "'%s'" "${val//\'/\'\\\'\'}"
+}
+
 render_walg_env() {
   cat <<EOF
 # Managed by scripts/ops/pg-pitr-setup.sh (owned by ${PG_UID}:${PG_GID}, mode 0400)
-WALG_S3_PREFIX=${WALG_S3_PREFIX:-s3://stoke-pg-pitr/prod}
-AWS_ENDPOINT=${AWS_ENDPOINT:-https://<account-id>.r2.cloudflarestorage.com}
-AWS_REGION=${AWS_REGION:-auto}
-AWS_S3_FORCE_PATH_STYLE=${AWS_S3_FORCE_PATH_STYLE:-true}
-AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-<set-me>}
-AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-<set-me>}
-WALG_COMPRESSION_METHOD=${WALG_COMPRESSION_METHOD:-zstd}
-PGUSER=${PG_USER}
-PGDATABASE=${PG_DB}
-PGHOST=/var/run/postgresql
+WALG_S3_PREFIX=$(sh_quote "${WALG_S3_PREFIX:-s3://stoke-pg-pitr/prod}")
+AWS_ENDPOINT=$(sh_quote "${AWS_ENDPOINT:-https://<account-id>.r2.cloudflarestorage.com}")
+AWS_REGION=$(sh_quote "${AWS_REGION:-auto}")
+AWS_S3_FORCE_PATH_STYLE=$(sh_quote "${AWS_S3_FORCE_PATH_STYLE:-true}")
+AWS_ACCESS_KEY_ID=$(sh_quote "${AWS_ACCESS_KEY_ID:-<set-me>}")
+AWS_SECRET_ACCESS_KEY=$(sh_quote "${AWS_SECRET_ACCESS_KEY:-<set-me>}")
+WALG_COMPRESSION_METHOD=$(sh_quote "${WALG_COMPRESSION_METHOD:-zstd}")
+PGUSER=$(sh_quote "${PG_USER}")
+PGDATABASE=$(sh_quote "${PG_DB}")
+PGHOST='/var/run/postgresql'
 EOF
+}
+
+validate_target_time() {
+  local ts="$1"
+  # 1. Strict lexical ISO-8601 / PostgreSQL timestamp check (prevents config injection).
+  [[ "$ts" =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})(([[:space:]T])([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]+)?(Z|([+-])([0-9]{2})(:?([0-9]{2}))?|[[:space:]]+[A-Za-z_/+0-9-]+)?)?$ ]] \
+    || die "Invalid --target-time format: ${ts} (expected ISO/PostgreSQL timestamp, e.g. '2026-01-15 12:34:56+00')"
+
+  local year="${BASH_REMATCH[1]}"
+  local month="${BASH_REMATCH[2]}"
+  local day="${BASH_REMATCH[3]}"
+  local hour="${BASH_REMATCH[6]:-}"
+  local minute="${BASH_REMATCH[7]:-}"
+  local second="${BASH_REMATCH[8]:-}"
+  local tz_hour="${BASH_REMATCH[12]:-}"
+  local tz_min="${BASH_REMATCH[14]:-}"
+
+  # 2. Numeric range checks (base-10 to avoid octal interpretation on 08/09).
+  (( 10#$month >= 1 && 10#$month <= 12 )) || die "Invalid month in --target-time: ${ts}"
+  (( 10#$day >= 1 && 10#$day <= 31 )) || die "Invalid day in --target-time: ${ts}"
+  if [[ -n "$hour" ]]; then
+    (( 10#$hour >= 0 && 10#$hour <= 23 )) || die "Invalid hour in --target-time: ${ts}"
+    (( 10#$minute >= 0 && 10#$minute <= 59 )) || die "Invalid minute in --target-time: ${ts}"
+    (( 10#$second >= 0 && 10#$second <= 59 )) || die "Invalid second in --target-time: ${ts}"
+  fi
+  if [[ -n "$tz_hour" ]]; then
+    (( 10#$tz_hour >= 0 && 10#$tz_hour <= 14 )) || die "Invalid timezone offset hour in --target-time: ${ts}"
+    if [[ -n "$tz_min" ]]; then
+      (( 10#$tz_min >= 0 && 10#$tz_min <= 59 )) || die "Invalid timezone offset minute in --target-time: ${ts}"
+    fi
+  fi
+
+  # 3. Semantic calendar + full timestamp validation via GNU date.
+  local roundtrip_date
+  roundtrip_date="$(date -u -d "${year}-${month}-${day}" '+%Y-%m-%d' 2>/dev/null || true)"
+  [[ "$roundtrip_date" == "${year}-${month}-${day}" ]] \
+    || die "Impossible calendar date in --target-time: ${ts}"
+  date -u -d "$ts" >/dev/null 2>&1 \
+    || die "Semantically invalid --target-time: ${ts}"
 }
 
 cmd_check() {
@@ -248,13 +292,13 @@ cmd_install() {
     info "[dry-run] 2. Create $(dirname "$WALG_ENV_FILE") (mode 0755) and write ${WALG_ENV_FILE} (owner ${PG_UID}:${PG_GID}, mode 0400)"
     info "[dry-run] 3. Configure PostgreSQL archive settings in ${PG_CONTAINER} via \`docker exec -i\` + verify pg_file_settings:"
     info "             ALTER SYSTEM SET wal_level = 'replica';"
-    info "             ALTER SYSTEM SET archive_mode = 'on';"
     info "             ALTER SYSTEM SET archive_timeout = '${WALG_ARCHIVE_TIMEOUT}s';"
     info "             ALTER SYSTEM SET archive_command = \"${archive_cmd}\";"
+    info "             (ALTER SYSTEM SET archive_mode = 'on' is ONLY persisted once ${PG_CONTAINER} has both WAL-G mounts and container-side R2 connectivity passes.)"
     info "[dry-run] 4. Recreate ${PG_CONTAINER} with bind mounts:"
     info "             -v ${WALG_BIN_HOST}:/usr/local/bin/wal-g:ro"
     info "             -v ${WALG_ENV_FILE}:/etc/stoke/wal-g.env:ro"
-    info "[dry-run]    (One planned PG container restart is required to activate archive_mode=on.)"
+    info "[dry-run]    Then re-run \`install --apply\` (or flip archive_mode='on') and restart ${PG_CONTAINER} once to activate archiving."
     info "[dry-run] 5. Install stoke-pg-pitr-basebackup.timer (daily 02:30 UTC -> base-backup + retain FULL ${WALG_RETAIN_FULL})."
     info "[dry-run] Pass --apply with R2 env vars (and STOKE_WALG_SHA256 if downloading) to perform installation."
     return 0
@@ -327,19 +371,44 @@ cmd_install() {
   rm -f "$tmp_env"
   info "Wrote ${WALG_ENV_FILE} (owner ${PG_UID}:${PG_GID}, mode 0400)"
 
-  # 3. Configure PostgreSQL ALTER SYSTEM (takes effect on next PG restart)
+  # 3. Configure PostgreSQL ALTER SYSTEM (only persist archive_mode=on when WAL-G mounts + R2 access are verified inside the container)
+  local archive_mode_enabled=0
   if docker inspect -f '{{.State.Running}}' "$PG_CONTAINER" 2>/dev/null | grep -qx true; then
-    docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 <<SQL
+    local container_walg_ready=0
+    if docker exec -u postgres "$PG_CONTAINER" sh -ec '
+      test -x /usr/local/bin/wal-g && test -r /etc/stoke/wal-g.env \
+        && set -a && . /etc/stoke/wal-g.env && set +a \
+        && /usr/local/bin/wal-g --version >/dev/null \
+        && /usr/local/bin/wal-g st ls >/dev/null
+    ' >/dev/null 2>&1; then
+      container_walg_ready=1
+    fi
+
+    if [[ "$container_walg_ready" -eq 1 ]]; then
+      docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 <<SQL
 ALTER SYSTEM SET wal_level = 'replica';
 ALTER SYSTEM SET archive_mode = 'on';
 ALTER SYSTEM SET archive_timeout = '${WALG_ARCHIVE_TIMEOUT}s';
 ALTER SYSTEM SET archive_command = \$walg\$${archive_cmd}\$walg\$;
 SQL
-    local configured_count
-    configured_count="$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc \
-      "SELECT count(*) FROM pg_file_settings WHERE sourcefile LIKE '%postgresql.auto.conf' AND error IS NULL AND name IN ('wal_level','archive_mode','archive_timeout','archive_command');")"
-    [[ "$configured_count" == "4" ]] || die "ALTER SYSTEM verification failed: expected 4 valid entries in pg_file_settings, found ${configured_count:-0}"
-    info "Verified 4/4 ALTER SYSTEM settings in postgresql.auto.conf via pg_file_settings:"
+      local configured_count
+      configured_count="$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc \
+        "SELECT count(*) FROM pg_file_settings WHERE sourcefile LIKE '%postgresql.auto.conf' AND error IS NULL AND name IN ('wal_level','archive_mode','archive_timeout','archive_command');")"
+      [[ "$configured_count" == "4" ]] || die "ALTER SYSTEM verification failed: expected 4 valid entries in pg_file_settings, found ${configured_count:-0}"
+      archive_mode_enabled=1
+      info "Verified container-side WAL-G mounts + R2 access and persisted 4/4 ALTER SYSTEM settings (including archive_mode=on):"
+    else
+      docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 <<SQL
+ALTER SYSTEM SET wal_level = 'replica';
+ALTER SYSTEM SET archive_timeout = '${WALG_ARCHIVE_TIMEOUT}s';
+ALTER SYSTEM SET archive_command = \$walg\$${archive_cmd}\$walg\$;
+SQL
+      local configured_count
+      configured_count="$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc \
+        "SELECT count(*) FROM pg_file_settings WHERE sourcefile LIKE '%postgresql.auto.conf' AND error IS NULL AND name IN ('wal_level','archive_timeout','archive_command');")"
+      [[ "$configured_count" == "3" ]] || die "ALTER SYSTEM verification failed: expected 3 valid entries in pg_file_settings, found ${configured_count:-0}"
+      info "WAL-G mounts or container-side R2 check not yet active in ${PG_CONTAINER}; persisted wal_level/archive_timeout/archive_command WITHOUT enabling archive_mode=on (prevents WAL pile-up on unexpected restarts)."
+    fi
     docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc \
       "SELECT '  ' || name || '=' || setting || CASE WHEN pending_restart THEN ' (pending_restart)' ELSE '' END FROM pg_settings WHERE name IN ('wal_level','archive_mode','archive_timeout','archive_command') ORDER BY name;"
   else
@@ -383,9 +452,17 @@ EOF
   run_root systemctl daemon-reload
   run_root systemctl enable --now stoke-pg-pitr-basebackup.timer
 
-  info "WAL-G PITR configured. Next step (during planned maintenance window):"
-  info "  Recreate ${PG_CONTAINER} with -v ${WALG_BIN_HOST}:/usr/local/bin/wal-g:ro -v ${WALG_ENV_FILE}:/etc/stoke/wal-g.env:ro"
-  info "  Then verify container-side WAL-G and run: bash ${script_path} base-backup"
+  if [[ "$archive_mode_enabled" -eq 1 ]]; then
+    info "WAL-G PITR configured with archive_mode=on. Next step:"
+    info "  If archive_mode shows (pending_restart), restart ${PG_CONTAINER} once during a maintenance window, then run:"
+    info "    bash ${script_path} base-backup"
+  else
+    info "WAL-G PITR staged safely (archive_mode NOT yet turned on). Next steps (during planned maintenance window):"
+    info "  1. Recreate ${PG_CONTAINER} with -v ${WALG_BIN_HOST}:/usr/local/bin/wal-g:ro -v ${WALG_ENV_FILE}:/etc/stoke/wal-g.env:ro"
+    info "  2. Re-run \`bash ${script_path} install --apply\` to verify mounts + R2 access and flip archive_mode=on"
+    info "     (or run: docker exec -i ${PG_CONTAINER} psql -U ${PG_USER} -d ${PG_DB} -c \"ALTER SYSTEM SET archive_mode = 'on';\")"
+    info "  3. Restart ${PG_CONTAINER} once to activate archive_mode=on, then run: bash ${script_path} base-backup"
+  fi
 }
 
 cmd_base_backup() {
@@ -440,9 +517,7 @@ cmd_restore_test() {
   done
 
   if [[ -n "$target_time" ]]; then
-    # Strict ISO-8601 / PostgreSQL timestamp validation (prevents config injection in postgresql.auto.conf).
-    [[ "$target_time" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}([[:space:]T][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}(:?[0-9]{2})?|[[:space:]]+[A-Za-z_/+0-9-]+)?)?$ ]] \
-      || die "Invalid --target-time format: ${target_time} (expected ISO/PostgreSQL timestamp, e.g. '2026-01-15 12:34:56+00')"
+    validate_target_time "$target_time"
   fi
 
   local test_name="stoke-pitr-restore-test-$$"

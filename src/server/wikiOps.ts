@@ -115,19 +115,18 @@ export function createWikiOps(d: WikiOpsDeps) {
 
   async function pruneDraftHistory(draft: any) {
     if (!d.store.expunge) return;
+    const publishedDraftVersion = Number(draft.meta?.versionId);
+    if (!Number.isInteger(publishedDraftVersion) || publishedDraftVersion <= 1) return;
     const t0 = performance.now();
     let total = 0;
     try {
-      const publishedDraftVersion = Number(draft.meta?.versionId);
       for (let round = 0; round < 1000; round++) {
         const r = await d.store.expunge(`Composition/${draft.id}/$expunge`, {
           resourceType: "Parameters",
           parameter: [
             { name: "expungePreviousVersions", valueBoolean: true },
             { name: "limit", valueInteger: EXPUNGE_BATCH },
-            ...(Number.isInteger(publishedDraftVersion) && publishedDraftVersion > 1
-              ? [{ name: "beforeVersion", valueInteger: publishedDraftVersion }]
-              : []),
+            { name: "beforeVersion", valueInteger: publishedDraftVersion },
           ],
         });
         const out: any = await r.json().catch(() => undefined);
@@ -202,7 +201,11 @@ export function createWikiOps(d: WikiOpsDeps) {
     );
     if (res.ok) {
       d.getLive().docs.published(`Composition/${draft.id}`);
-      if (process.env.STOKE_KEEP_DRAFT_HISTORY !== "1") void pruneDraftHistory(draft);
+      // On native PG, revisions are append-only for incremental archive advance() unless explicitly opted in.
+      const shouldPrune = d.native
+        ? process.env.STOKE_PRUNE_DRAFT_HISTORY === "1" && process.env.STOKE_KEEP_DRAFT_HISTORY !== "1"
+        : process.env.STOKE_KEEP_DRAFT_HISTORY !== "1";
+      if (shouldPrune) void pruneDraftHistory(draft);
     }
     return res;
   }

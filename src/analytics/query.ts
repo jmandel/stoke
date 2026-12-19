@@ -165,8 +165,13 @@ export async function query(
       }
       return Buffer.concat(chunks).toString();
     }
+    let exited = false;
+    const exitPromise = p.exited.then((code) => {
+      exited = true;
+      return code;
+    });
     try {
-      const [out, err, code] = await Promise.all([read(p.stdout), read(p.stderr), p.exited]);
+      const [out, err, code] = await Promise.all([read(p.stdout), read(p.stderr), exitPromise]);
       if (code !== 0 || err.trim()) {
         const message = /^(?:Parser|Binder|Catalog|Conversion|Invalid Input|Out of Memory|Permission) Error:/.test(err)
           ? err.split("\n")[0].slice(0, 400)
@@ -178,6 +183,12 @@ export async function query(
       return format === "ndjson" ? rows.map((r: any) => JSON.stringify(r) + "\n").join("") : JSON.stringify(rows);
     } finally {
       clearTimeout(timer);
+      if (!exited) {
+        try {
+          p.kill(9);
+        } catch {}
+        await exitPromise.catch(() => {});
+      }
     }
   } finally {
     release();

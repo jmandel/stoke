@@ -393,7 +393,10 @@ export function agentAuth(d: Deps) {
     }
     const limited = await readLimited(req, 10_000);
     if ("refused" in limited) {
-      return err(limited.refused === "busy" ? 503 : 413, "Request body too large");
+      return err(
+        limited.refused === "busy" ? 503 : 413,
+        limited.refused === "busy" ? "Server is busy; retry shortly" : "Request body too large",
+      );
     }
     let body: any = null;
     try {

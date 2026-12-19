@@ -928,7 +928,12 @@ export function docService(d: Deps) {
     const out: any[] = [];
     let s = sessions.get(m.doc);
     const editor = () => {
-      const e = s!.editors.get(m.session) ?? { who, expires: 0, seen: 0 };
+      const existing = s!.editors.get(m.session);
+      const alreadyActive = Boolean(existing && existing.who === who && existing.expires > t);
+      if (!alreadyActive && countUserRooms(who, m.doc) >= maxRoomsPerUser) {
+        throw new DocError(429, "Too many concurrent editing rooms for one account", "throttled");
+      }
+      const e = existing ?? { who, expires: 0, seen: 0 };
       e.who = who; e.expires = t + EDITOR_TTL_MS; e.seen = t;
       s!.editors.set(m.session, e);
       s!.active = t;
@@ -978,21 +983,28 @@ export function docService(d: Deps) {
     } else {
       if (!s) throw new DocError(409, `No one is editing ${m.doc} on this server now (it may have restarted): join first`, "conflict");
       if (s.lineage !== m.lineage) throw new DocError(409, `${m.doc} is being edited from another copy (lineage ${s.lineage}): join again`, "conflict");
-      const e = editor();
-      if (m.code === "update") {
-        apply(s, m.update!);
-        contributed();
-        broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, m.update!));
-        fanOut("update", { update: m.update, base: m.base });
-      } else if (m.code === "awareness") {
+      if (m.code === "awareness") {
         const a = stampAwareness(m.update!, p.method === "token" && p.agent ? `${whoName} via agent (${p.agent.label})` : whoName, who);
-        if (a.left) s.editors.delete(m.session); else e.awareness = a.bytes;
+        if (a.left) {
+          s.editors.delete(m.session);
+        } else {
+          const e = editor();
+          e.awareness = a.bytes;
+        }
         broadcastWs(s, encodeWsAwareness(a.bytes));
         fanOut("awareness", { update: a.bytes });
       } else {
-        s.base = m.base; s.hash = m.hash;
-        broadcastWs(s, encodeWsMeta({ type: "checkpoint", base: m.base!, hash: m.hash }));
-        fanOut("checkpoint", { base: m.base, hash: m.hash });
+        editor();
+        if (m.code === "update") {
+          apply(s, m.update!);
+          contributed();
+          broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, m.update!));
+          fanOut("update", { update: m.update, base: m.base });
+        } else {
+          s.base = m.base; s.hash = m.hash;
+          broadcastWs(s, encodeWsMeta({ type: "checkpoint", base: m.base!, hash: m.hash }));
+          fanOut("checkpoint", { base: m.base, hash: m.hash });
+        }
       }
       out.push({ name: "lineage", valueString: s.lineage });
     }

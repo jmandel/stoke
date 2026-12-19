@@ -96,7 +96,8 @@ reverse_proxy 127.0.0.1:${slot} {
 	# Unbuffered streaming for /live SSE and real-time Yjs WebSocket upgrades.
 	flush_interval -1
 	header_up Host {http.request.host}
-	header_up X-Real-IP {http.request.remote.host}
+	header_up X-Forwarded-For {client_ip}
+	header_up X-Real-IP {client_ip}
 	header_up X-Forwarded-Proto {http.request.scheme}
 	transport http {
 		dial_timeout 5s
@@ -148,21 +149,34 @@ healthcheck_port() {
   local port="$1"
   local timeout="${2:-30}"
   local deadline=$((SECONDS + timeout))
-  local health_body root_code
+  local health_code health_body root_code tmp_body
+  tmp_body="$(mktemp)"
 
   info "Healthchecking http://127.0.0.1:${port} (timeout ${timeout}s)..."
   while (( SECONDS < deadline )); do
-    if health_body="$(curl -fsS --max-time 3 "http://127.0.0.1:${port}/healthz" 2>/dev/null)"; then
+    health_code="$(curl -sS -o "$tmp_body" -w '%{http_code}' --max-time 3 "http://127.0.0.1:${port}/healthz" 2>/dev/null || true)"
+    if [[ "$health_code" == "200" ]]; then
+      health_body="$(cat "$tmp_body" 2>/dev/null || true)"
       if [[ "$health_body" == *'"ok":true'* || "$health_body" == *'"ok": true'* ]]; then
-        root_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:${port}/" 2>/dev/null || echo 000)"
+        root_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:${port}/" 2>/dev/null || true)"
         if [[ "$root_code" == "200" ]]; then
+          rm -f "$tmp_body"
           info "Healthcheck passed on :${port} (/healthz=200, /=200)."
           return 0
         fi
       fi
+    elif [[ "$health_code" == "404" ]]; then
+      # Compatibility fallback for pre-/healthz builds (e.g., first-deploy rollback).
+      root_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:${port}/" 2>/dev/null || true)"
+      if [[ "$root_code" == "200" ]]; then
+        rm -f "$tmp_body"
+        info "Healthcheck passed on :${port} (/healthz=404 legacy fallback, /=200)."
+        return 0
+      fi
     fi
     sleep 1
   done
+  rm -f "$tmp_body"
   echo "error: Healthcheck failed on :${port} after ${timeout}s" >&2
   return 1
 }
@@ -207,11 +221,22 @@ update_build_id() {
 
 set_enabled_slot() {
   local active_slot="$1"
-  local inactive_slot
+  local inactive_slot active_state inactive_state
   inactive_slot="$(other_slot "$active_slot")"
-  run_root systemctl enable "stoke-engine@${active_slot}.service" >/dev/null 2>&1 || true
-  run_root systemctl disable "stoke-engine@${inactive_slot}.service" >/dev/null 2>&1 || true
-  info "Updated boot enablement: enabled stoke-engine@${active_slot}.service, disabled stoke-engine@${inactive_slot}.service"
+  if ! run_root systemctl enable "stoke-engine@${active_slot}.service"; then
+    die "Failed to enable stoke-engine@${active_slot}.service for boot; leaving stoke-engine@${inactive_slot}.service untouched."
+  fi
+  active_state="$(systemctl is-enabled "stoke-engine@${active_slot}.service" 2>/dev/null || true)"
+  [[ "$active_state" == "enabled" ]] \
+    || die "Expected stoke-engine@${active_slot}.service to be enabled after systemctl enable, got: ${active_state:-unknown}"
+  if ! run_root systemctl disable "stoke-engine@${inactive_slot}.service"; then
+    die "Enabled stoke-engine@${active_slot}.service, but failed to disable stoke-engine@${inactive_slot}.service."
+  fi
+  inactive_state="$(systemctl is-enabled "stoke-engine@${inactive_slot}.service" 2>/dev/null || true)"
+  if [[ "$inactive_state" == "enabled" ]]; then
+    die "Expected stoke-engine@${inactive_slot}.service to be disabled, but systemctl is-enabled still reports enabled."
+  fi
+  info "Updated boot enablement: enabled stoke-engine@${active_slot}.service (${active_state}), disabled stoke-engine@${inactive_slot}.service (${inactive_state:-disabled})"
 }
 
 unpack_release_to() {
@@ -243,10 +268,15 @@ unpack_release_to() {
 switch_caddy_upstream() {
   local target_slot="$1"
   local tmp_up tmp_cf
-  tmp_up="$(mktemp)"
-  tmp_cf="$(mktemp)"
-  render_upstream "$target_slot" > "$tmp_up"
-  render_caddyfile "$tmp_up" > "$tmp_cf"
+  # Note: switch_caddy_upstream is called inside `if ! ...`, where Bash suppresses `set -e`.
+  # Every command below is explicitly checked so no filesystem or reload failure can slip through.
+  tmp_up="$(mktemp)" || return 1
+  tmp_cf="$(mktemp)" || { rm -f "$tmp_up"; return 1; }
+  if ! render_upstream "$target_slot" > "$tmp_up" || ! render_caddyfile "$tmp_up" > "$tmp_cf"; then
+    rm -f "$tmp_up" "$tmp_cf"
+    echo "error: Failed to render candidate Caddy config for slot :${target_slot}." >&2
+    return 1
+  fi
 
   # Validate candidate config BEFORE touching live UPSTREAM_CONF.
   if ! run_root caddy validate --config "$tmp_cf" --adapter caddyfile >/dev/null; then
@@ -258,28 +288,63 @@ switch_caddy_upstream() {
 
   local had_backup=0
   if [[ -f "$UPSTREAM_CONF" ]]; then
-    run_root cp -a "$UPSTREAM_CONF" "${UPSTREAM_CONF}.bak"
+    if ! run_root cp -a "$UPSTREAM_CONF" "${UPSTREAM_CONF}.bak"; then
+      rm -f "$tmp_up"
+      echo "error: Failed to back up ${UPSTREAM_CONF} before cutover." >&2
+      return 1
+    fi
     had_backup=1
   fi
 
-  run_root install -m 0644 "$tmp_up" "${UPSTREAM_CONF}.new"
+  if ! run_root install -m 0644 "$tmp_up" "${UPSTREAM_CONF}.new"; then
+    rm -f "$tmp_up"
+    [[ "$had_backup" -eq 1 ]] && run_root rm -f "${UPSTREAM_CONF}.bak" || true
+    echo "error: Failed to install staged upstream config ${UPSTREAM_CONF}.new." >&2
+    return 1
+  fi
   rm -f "$tmp_up"
-  run_root mv -f "${UPSTREAM_CONF}.new" "$UPSTREAM_CONF"
 
-  if ! run_root caddy reload --config "$CADDYFILE" --adapter caddyfile; then
-    echo "error: Caddy reload failed for slot :${target_slot}; restoring previous ${UPSTREAM_CONF}." >&2
+  if ! run_root mv -f "${UPSTREAM_CONF}.new" "$UPSTREAM_CONF"; then
+    run_root rm -f "${UPSTREAM_CONF}.new" || true
+    [[ "$had_backup" -eq 1 ]] && run_root rm -f "${UPSTREAM_CONF}.bak" || true
+    echo "error: Failed to atomically replace ${UPSTREAM_CONF}." >&2
+    return 1
+  fi
+
+  if [[ "$(current_slot)" != "$target_slot" ]]; then
+    echo "error: Verification failed: ${UPSTREAM_CONF} does not select slot :${target_slot} after rename." >&2
     if [[ "$had_backup" -eq 1 ]]; then
-      run_root mv -f "${UPSTREAM_CONF}.bak" "$UPSTREAM_CONF"
-      run_root caddy reload --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 || true
+      run_root mv -f "${UPSTREAM_CONF}.bak" "$UPSTREAM_CONF" || true
     fi
     return 1
   fi
 
-  if [[ "$had_backup" -eq 1 ]]; then
-    run_root rm -f "${UPSTREAM_CONF}.bak"
+  if ! run_root caddy reload --config "$CADDYFILE" --adapter caddyfile; then
+    echo "error: Caddy reload failed for slot :${target_slot}; restoring previous ${UPSTREAM_CONF}." >&2
+    if [[ "$had_backup" -eq 1 ]]; then
+      if run_root mv -f "${UPSTREAM_CONF}.bak" "$UPSTREAM_CONF"; then
+        run_root caddy reload --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 || true
+      else
+        echo "error: Failed to restore ${UPSTREAM_CONF}.bak after reload failure." >&2
+      fi
+    fi
+    return 1
   fi
-  printf '%s\n' "$target_slot" > "$STATE_FILE"
+
+  if [[ "$(current_slot)" != "$target_slot" ]]; then
+    echo "error: Post-reload verification failed: ${UPSTREAM_CONF} does not select slot :${target_slot}." >&2
+    return 1
+  fi
+
+  if [[ "$had_backup" -eq 1 ]]; then
+    run_root rm -f "${UPSTREAM_CONF}.bak" || true
+  fi
+  if ! printf '%s\n' "$target_slot" > "$STATE_FILE"; then
+    echo "error: Failed to persist active slot :${target_slot} to ${STATE_FILE}." >&2
+    return 1
+  fi
   info "Atomically switched Caddy :${PUBLIC_PORT} -> 127.0.0.1:${target_slot}"
+  return 0
 }
 
 cmd_init() {
@@ -347,18 +412,64 @@ cmd_status() {
     info "Active slot: :${active:-unknown}"
     for port in "$BLUE_PORT" "$GREEN_PORT"; do
       local unit_state enabled_state http_code
-      unit_state="$(systemctl is-active "stoke-engine@${port}.service" 2>/dev/null || echo inactive)"
-      enabled_state="$(systemctl is-enabled "stoke-engine@${port}.service" 2>/dev/null || echo disabled)"
-      http_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${port}/healthz" 2>/dev/null || echo down)"
+      unit_state="$(systemctl is-active "stoke-engine@${port}.service" 2>/dev/null || true)"
+      unit_state="${unit_state:-inactive}"
+      enabled_state="$(systemctl is-enabled "stoke-engine@${port}.service" 2>/dev/null || true)"
+      enabled_state="${enabled_state:-disabled}"
+      http_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${port}/healthz" 2>/dev/null || true)"
+      [[ -z "$http_code" || "$http_code" == "000" ]] && http_code="down"
       info "  Slot :${port} -> systemd=${unit_state} (${enabled_state}), /healthz=${http_code}"
     done
   else
     local unit_state http_code
-    unit_state="$(systemctl is-active "$SINGLE_UNIT" 2>/dev/null || echo unknown)"
-    http_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${PUBLIC_PORT}/healthz" 2>/dev/null || echo down)"
+    unit_state="$(systemctl is-active "$SINGLE_UNIT" 2>/dev/null || true)"
+    unit_state="${unit_state:-unknown}"
+    http_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${PUBLIC_PORT}/healthz" 2>/dev/null || true)"
+    [[ -z "$http_code" || "$http_code" == "000" ]] && http_code="down"
     info "Mode: single-slot fallback (${SINGLE_UNIT} on :${PUBLIC_PORT}; Caddy blue/green not active)"
     info "  ${SINGLE_UNIT} -> systemd=${unit_state}, /healthz=${http_code}"
   fi
+}
+
+recover_single_slot_deploy() {
+  local env_backup="${1:-}"
+  local health_timeout="${2:-30}"
+  local rc=0
+  info "Single-slot deploy failed; restoring previous app and environment..."
+  if [[ -d "${STOKE_ROOT}/app-prev" ]]; then
+    rm -rf "${STOKE_ROOT}/app.failed.$$"
+    if [[ -d "${STOKE_ROOT}/app" ]]; then
+      mv "${STOKE_ROOT}/app" "${STOKE_ROOT}/app.failed.$$" || rc=1
+    fi
+    if mv "${STOKE_ROOT}/app-prev" "${STOKE_ROOT}/app"; then
+      rm -rf "${STOKE_ROOT}/app.failed.$$"
+      info "Restored previous ${STOKE_ROOT}/app from ${STOKE_ROOT}/app-prev."
+    else
+      echo "error: Failed to restore ${STOKE_ROOT}/app-prev -> ${STOKE_ROOT}/app." >&2
+      rc=1
+    fi
+  else
+    echo "error: No ${STOKE_ROOT}/app-prev available to restore." >&2
+    rc=1
+  fi
+  if [[ -n "$env_backup" && -f "$env_backup" ]]; then
+    if mv "$env_backup" "${STOKE_ROOT}/engine.env"; then
+      info "Restored previous ${STOKE_ROOT}/engine.env."
+    else
+      echo "error: Failed to restore ${STOKE_ROOT}/engine.env from ${env_backup}." >&2
+      rc=1
+    fi
+  fi
+  if ! run_root systemctl restart "$SINGLE_UNIT"; then
+    echo "error: Failed to restart ${SINGLE_UNIT} during single-slot recovery." >&2
+    rc=1
+  elif ! healthcheck_port "$PUBLIC_PORT" "$health_timeout"; then
+    echo "error: Recovered ${SINGLE_UNIT} failed healthcheck on :${PUBLIC_PORT}." >&2
+    rc=1
+  else
+    info "Recovered previous single-slot release on :${PUBLIC_PORT}."
+  fi
+  return "$rc"
 }
 
 cmd_deploy() {
@@ -431,9 +542,12 @@ cmd_deploy() {
 
     if ! healthcheck_port "$PUBLIC_PORT" 10; then
       info "Public proxy check failed after switch! Rolling back Caddy to :${active}..."
-      [[ -n "$active" ]] && switch_caddy_upstream "$active"
-      run_root systemctl stop "stoke-engine@${next}.service" || true
-      exit 1
+      if [[ -n "$active" ]] && switch_caddy_upstream "$active"; then
+        run_root systemctl stop "stoke-engine@${next}.service" || true
+        die "Public proxy check failed; restored Caddy to :${active} and stopped candidate :${next}."
+      else
+        die "CRITICAL: Public proxy check failed AND restoring Caddy to :${active:-unknown} failed! Leaving both slots running (candidate :${next}) for manual recovery."
+      fi
     fi
 
     set_enabled_slot "$next"
@@ -471,12 +585,8 @@ cmd_deploy() {
     fi
 
     info "Restarting ${SINGLE_UNIT}..."
-    run_root systemctl restart "$SINGLE_UNIT"
-    if ! healthcheck_port "$PUBLIC_PORT" "$health_timeout"; then
-      if [[ -n "$env_backup" && -f "$env_backup" ]]; then
-        mv "$env_backup" "${STOKE_ROOT}/engine.env"
-        info "Restored previous ${STOKE_ROOT}/engine.env after failed healthcheck."
-      fi
+    if ! run_root systemctl restart "$SINGLE_UNIT" || ! healthcheck_port "$PUBLIC_PORT" "$health_timeout"; then
+      recover_single_slot_deploy "$env_backup" "$health_timeout" || true
       exit 1
     fi
     [[ -n "$env_backup" ]] && rm -f "$env_backup"
@@ -522,9 +632,12 @@ cmd_rollback() {
     fi
     if ! healthcheck_port "$PUBLIC_PORT" 10; then
       info "Public proxy check failed after rollback! Restoring Caddy to :${active}..."
-      switch_caddy_upstream "$active" || true
-      run_root systemctl stop "stoke-engine@${prev}.service" || true
-      exit 1
+      if switch_caddy_upstream "$active"; then
+        run_root systemctl stop "stoke-engine@${prev}.service" || true
+        die "Rollback public healthcheck failed; restored Caddy to :${active} and stopped :${prev}."
+      else
+        die "CRITICAL: Rollback public healthcheck failed AND restoring Caddy to :${active} failed! Leaving BOTH :${active} and :${prev} running for manual recovery."
+      fi
     fi
     set_enabled_slot "$prev"
     sleep "$drain_sec"

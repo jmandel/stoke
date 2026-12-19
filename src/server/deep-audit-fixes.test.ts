@@ -10,7 +10,8 @@ import { createWikiOps } from "./wikiOps";
 import { createWritePipeline } from "./writeRules";
 import { agentAuth } from "../agent/server";
 import { plan as planSearch } from "../engine/query";
-import { CS_KIND, SYS_TRACKER_KEY } from "../model";
+import { batchReads } from "../engine/search/batch";
+import { CS_KIND, SYS_FIELD_SET_KEY, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY } from "../model";
 import { EXT_FORM } from "../forms/model";
 import { calendarService } from "../calendar/service";
 import { toAppointment } from "../calendar/model";
@@ -86,7 +87,7 @@ describe("HIGH-1: Recycled GitHub username account takeover prevention", () => {
     const runCallback = async () => {
       const nonce = "st-1";
       const req = new Request(`https://stoke.example/auth/callback?code=abc&state=${encodeURIComponent(`${nonce}|/`)}`, {
-        headers: { cookie: `stoke_state=${nonce}` },
+        headers: { cookie: `${auth.stateCookieName}=${nonce}` },
       });
       return admin.githubCallback(req);
     };
@@ -724,14 +725,16 @@ describe("LOW-2: __Host- session cookies and server-side revocation on logout", 
     expect(httpCookie).toMatch(/^stoke_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000$/);
     expect(httpCookie).not.toContain("Secure");
 
-    // Transition: HTTPS auth accepts BOTH __Host-stoke_session and legacy stoke_session
+    // Strict __Host- mode: HTTPS auth accepts __Host-stoke_session and REJECTS unprefixed stoke_session (prevents subdomain downgrade)
     const hostPair = httpsCookie.split(";")[0];
     const legacyPair = httpCookie.split(";")[0];
     expect(await httpsAuth.principal(new Request("https://stoke.example/fhir/Task", { headers: { cookie: hostPair } }))).toEqual({
       practitioner: "gh-alice",
       method: "github",
     });
-    expect(await httpsAuth.principal(new Request("https://stoke.example/fhir/Task", { headers: { cookie: legacyPair } }))).toEqual({
+    expect(await httpsAuth.principal(new Request("https://stoke.example/fhir/Task", { headers: { cookie: legacyPair } }))).toEqual({});
+    // Plain-HTTP localhost dev mode accepts stoke_session
+    expect(await httpAuth.principal(new Request("http://localhost:8000/fhir/Task", { headers: { cookie: legacyPair } }))).toEqual({
       practitioner: "gh-alice",
       method: "github",
     });
@@ -1249,5 +1252,182 @@ describe("Round 2 Security Audit Fixes (R2-HIGH-1..2, R2-MED-1..7, R2-LOW-1..2,4
       "alice",
     );
     expect(res.status).toBe(413);
+  });
+
+  test("Review fixes: batch Subscription rejection, awareness room-cap bypass, spaceHome 429 non-caching, beforeVersion:1 no-op, filter key squatting, and multi-ext form-workflow", async () => {
+    // 1. batchReads rejects Subscription entries (blocks broad agent token batch leak)
+    await expect(
+      batchReads(
+        new Request("https://stoke.example/fhir", {
+          method: "POST",
+          headers: { "content-type": "application/fhir+json" },
+          body: JSON.stringify({
+            resourceType: "Bundle",
+            type: "batch",
+            entry: [{ request: { method: "GET", url: "Subscription?_count=10" } }],
+          }),
+        }),
+      ),
+    ).rejects.toThrow(/Subscription/);
+    await expect(
+      batchReads(
+        new Request("https://stoke.example/fhir", {
+          method: "POST",
+          headers: { "content-type": "application/fhir+json" },
+          body: JSON.stringify({
+            resourceType: "Bundle",
+            type: "batch",
+            entry: [{ request: { method: "GET", url: "Subscription/sub-1" } }],
+          }),
+        }),
+      ),
+    ).rejects.toThrow(/Subscription/);
+
+    // 2. Awareness leave + re-enter CANNOT bypass maxRoomsPerUser
+    const { Awareness, encodeAwarenessUpdate, removeAwarenessStates } = await import("y-protocols/awareness");
+    const docs = docService({
+      publish: () => {},
+      facts: factsBuilder(async () => undefined),
+      mayWrite: async () => undefined,
+      maxRoomsPerUser: 2,
+    });
+    const emptyUpdate = Y.encodeStateAsUpdate(new Y.Doc());
+    const join = (docId: string) =>
+      docs.process(
+        JSON.stringify(docBundle({ code: "join", doc: `Composition/${docId}-draft`, session: "tab-aaaaaaaa", lineage: "lin-aaaaaaaa", update: emptyUpdate })),
+        { practitioner: "alice", method: "github" },
+      );
+    const sendAwareness = (docId: string, leave: boolean) => {
+      const aw = new Awareness(new Y.Doc());
+      if (leave) removeAwarenessStates(aw, [aw.clientID], "leave");
+      else aw.setLocalState({ user: { name: "Alice" } });
+      const bytes = encodeAwarenessUpdate(aw, [aw.clientID]);
+      aw.destroy();
+      return docs.process(
+        JSON.stringify(docBundle({ code: "awareness", doc: `Composition/${docId}-draft`, session: "tab-aaaaaaaa", lineage: "lin-aaaaaaaa", update: bytes })),
+        { practitioner: "alice", method: "github" },
+      );
+    };
+    try {
+      await join("r1");
+      await sendAwareness("r1", true); // leave r1 so it stops counting
+      await join("r2");
+      await join("r3"); // now active in r2 & r3 (2/2)
+      // Attempting to re-enter r1 via awareness MUST be rejected with 429!
+      await expect(sendAwareness("r1", false)).rejects.toMatchObject({ status: 429 });
+    } finally {
+      docs.stop();
+    }
+
+    // 3. spaceHome propagates 429 and NEVER caches partial/throttled responses
+    let failNext = true;
+    const sh = createSpaceHomeService({
+      publicOrigin: "https://stoke.example",
+      clientIp: () => "198.51.100.77",
+      fhirProxy: async (req) => {
+        if (failNext && req.url.includes("Communication?")) {
+          return new Response("Too Many Requests", { status: 429, headers: { "retry-after": "5" } });
+        }
+        if (req.url.includes("Group?identifier=")) {
+          return Response.json({
+            resourceType: "Bundle",
+            entry: [{ resource: { resourceType: "Group", id: "s1", name: "S1", identifier: [{ system: SYS_SPACE_KEY, value: "S1" }] } }],
+          });
+        }
+        if (req.url.includes("/$outline")) {
+          return Response.json([{ id: "home-1", home: true, title: "Home" }]);
+        }
+        if (req.url.includes("Composition/home-1")) {
+          return Response.json({ resourceType: "Composition", id: "home-1", title: "Home" });
+        }
+        if (req.url.includes("Communication?")) {
+          return Response.json({ resourceType: "Bundle", entry: [{ resource: { resourceType: "Communication", id: "c1" } }] });
+        }
+        return Response.json({ resourceType: "Bundle", entry: [] });
+      },
+    });
+    const throttled = await sh.handle(new Request("https://stoke.example/api/space/S1/home"));
+    expect(throttled.status).toBe(429);
+    expect(throttled.headers.get("retry-after")).toBe("5");
+    // Once rate limit clears, subsequent request succeeds with full comments (was NOT poisoned in cache!)
+    failNext = false;
+    const recovered = await sh.handle(new Request("https://stoke.example/api/space/S1/home"));
+    expect(recovered.status).toBe(200);
+    const recoveredBody = await recovered.json();
+    expect(recoveredBody.comments).toHaveLength(1);
+
+    // 4. nativeFhirStore.expunge treats beforeVersion: 1 as explicit no-op (never falls back to current head)
+    let dbTouched = false;
+    const store = nativeFhirStore({ begin: async () => { dbTouched = true; return { status: 200, count: 0 }; } } as any, {} as any, "https://stoke.example/fhir");
+    const noopRes = await store.expunge!("Composition/foo-draft/$expunge", {
+      resourceType: "Parameters",
+      parameter: [
+        { name: "expungePreviousVersions", valueBoolean: true },
+        { name: "beforeVersion", valueInteger: 1 },
+      ],
+    });
+    expect(noopRes.status).toBe(200);
+    expect(dbTouched).toBe(false);
+
+    // 5. Filter Basics reject SYS_WORKFLOW_KEY and SYS_FIELD_SET_KEY identifiers, and workflowFormRule inspects ALL form-workflow extensions
+    const wf = workflowServer({
+      read: async () => undefined,
+      readCached: async () => undefined,
+      practitionerName: async () => "Alice",
+      deny: (s, m, c) => new Denied(s, m, c),
+      send: async () => Response.json({}),
+      isAdmin: async () => false,
+    });
+    // Second form-workflow extension after an empty first one MUST still trigger admin check (403)
+    await expect(
+      wf.workflowFormRule(
+        {
+          method: "PUT",
+          current: { resourceType: "Questionnaire", id: "q1", url: "https://stoke.example/Questionnaire/q1", status: "active" },
+          resource: {
+            resourceType: "Questionnaire",
+            id: "q1",
+            url: "https://stoke.example/Questionnaire/q1",
+            status: "active",
+            extension: [
+              { url: EXT_FORM.workflow },
+              { url: EXT_FORM.workflow, valueReference: { reference: "Basic/wf-1" } },
+            ],
+          },
+        },
+        false,
+        "alice",
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const pipe = createWritePipeline({
+      store: { native: true, base: "http://127.0.0.1/fhir", fetch: async () => new Response("", { status: 404 }), read: async () => undefined, transaction: async () => Response.json({}), put: async () => Response.json({}), post: async () => Response.json({}) },
+      cache: readCache({ maxBytes: 1_000_000, warm: false }),
+      read: async () => undefined,
+      readCached: async () => undefined,
+      primeCurrent: () => {},
+      updateViews: () => {},
+      fhirResponse: (b, s) => Response.json(b, { status: s }),
+      inTree: (fn) => fn(),
+      stampPage: async (r) => r,
+      getAgents: () => ({ guard: () => {}, checkScope: () => undefined, provenanceAgents: () => [] }) as any,
+      getWorkflows: () => wf,
+      getLive: () => ({ route: async () => undefined, committed: () => {}, docs: { published: () => {} } }) as any,
+      getBinary: () => ({}) as any,
+    });
+    for (const sys of [SYS_WORKFLOW_KEY, SYS_FIELD_SET_KEY]) {
+      await expect(
+        pipe.write(
+          new Request("https://stoke.example/fhir/Basic", { method: "POST", headers: { "content-type": "application/fhir+json" } }),
+          "Basic",
+          {
+            resourceType: "Basic",
+            code: { coding: [{ system: CS_KIND, code: "filter" }] },
+            identifier: [{ system: sys, value: "SQUAT" }],
+          },
+          { practitioner: "alice", method: "github" },
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+    }
   });
 });

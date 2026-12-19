@@ -52,9 +52,9 @@ bash scripts/ops/systemd-harden.sh --status
 
 1. Builds the reproducible release archive locally and computes `STOKE_BUILD_ID` (first 16 hex chars of SHA-256).
 2. Streams the archive to the inactive slot (`:8001` or `:8002`) and symlinks `/home/exedev/stoke/node_modules`.
-3. Starts `stoke-engine@<slot>.service` and healthchecks **both** `GET http://127.0.0.1:<slot>/ops/stats` (HTTP 200 + JSON `"readCache"`) and `GET http://127.0.0.1:<slot>/` (HTTP 200). If healthcheck fails, the candidate slot is stopped and live traffic is untouched.
+3. Starts `stoke-engine@<slot>.service` and healthchecks **both** `GET http://127.0.0.1:<slot>/healthz` (HTTP 200 + JSON `{"ok":true}`, with legacy `/` fallback when rolling back to pre-`/healthz` builds) and `GET http://127.0.0.1:<slot>/` (HTTP 200). If healthcheck fails, the candidate slot is stopped and live traffic is untouched.
 4. Atomically writes `/etc/caddy/stoke-upstream.caddy`, validates the Caddyfile, and runs `caddy reload` (0 ms 502s).
-5. Verifies `http://127.0.0.1:8000/ops/stats` through Caddy, waits `--drain-sec` (default `5s`), and stops the old slot via `SIGTERM` so Yjs flushes cleanly.
+5. Verifies `http://127.0.0.1:8000/healthz` and `/` through Caddy, waits `--drain-sec` (default `5s`), and stops the old slot via `SIGTERM` so Yjs flushes cleanly.
 6. **Automatic single-slot fallback:** If Caddy is not installed or not active yet, `caddy-bluegreen.sh deploy` cleanly swaps `/home/exedev/stoke/app` (preserving `app-prev`) and restarts `stoke-engine-preview.service`.
 
 ```bash
@@ -100,7 +100,7 @@ bash scripts/ops/pg-backup.sh pull-sync stoke-fhir-me.exe.xyz /var/backups/stoke
 
 [`scripts/ops/pg-pitr-setup.sh`](../scripts/ops/pg-pitr-setup.sh) configures continuous WAL archiving (`archive_mode=on`, `archive_timeout=60s`, `wal-g wal-push`) and daily base backups (`wal-g backup-push` + `delete retain FULL 14`) into a Cloudflare R2 bucket.
 
-Required R2 environment variables (in environment or `/etc/stoke/wal-g.env` mode `0640`):
+Required R2 environment variables (in environment or `/etc/stoke/wal-g.env` owned by postgres uid:gid, mode `0400`):
 
 ```bash
 export WALG_S3_PREFIX="s3://stoke-pg-pitr/prod"
@@ -216,10 +216,10 @@ curl -sSI -H 'X-Stoke-Acting-As: admin' "$BASE/api/space/FMG/home" \
   | grep -iE '^(HTTP/|cache-control:|cf-cache-status:)'
 # Expected: cf-cache-status: BYPASS
 
-# 5. Non-GET requests and /ops/stats MUST BYPASS edge cache
+# 5. Non-GET requests and operator-only /ops/stats MUST BYPASS edge cache
 curl -sSI -X POST "$BASE/fhir/Task/_search" | grep -iE '^(HTTP/|cf-cache-status:)'
 curl -sSI "$BASE/ops/stats" | grep -iE '^(HTTP/|cache-control:|cf-cache-status:)'
-# Expected: cf-cache-status: BYPASS, cache-control: no-store
+# Expected: cf-cache-status: BYPASS (and 403/no-store for public operator-only /ops/stats)
 ```
 
 ---
@@ -248,10 +248,10 @@ Execute in order during a low-traffic window (steps 1, 2, and 4 require zero dow
    ssh stoke-fhir-me.exe.xyz '
      cp -a /home/exedev/stoke/app /home/exedev/stoke/slots/8001/app
      sudo systemctl enable --now stoke-engine@8001.service
-     curl -fsS http://127.0.0.1:8001/ops/stats >/dev/null
+     curl -fsS http://127.0.0.1:8001/healthz >/dev/null
      sudo systemctl disable --now stoke-engine-preview.service
      sudo systemctl enable --now caddy
-     curl -fsS http://127.0.0.1:8000/ops/stats >/dev/null
+     curl -fsS http://127.0.0.1:8000/healthz >/dev/null
    '
    # All subsequent releases are zero-downtime:
    bash scripts/engine-release.sh deploy stoke-fhir-me.exe.xyz
@@ -261,6 +261,6 @@ Execute in order during a low-traffic window (steps 1, 2, and 4 require zero dow
    - Switch `stoke.fhir.me` DNS record to Proxied (orange cloud) and run the Section 5.3 `curl` verification suite.
 5. **Activate `< 60 s` RPO WAL-G → Cloudflare R2 PITR (once R2 bucket & API token are created):**
    - Export `WALG_S3_PREFIX`, `AWS_ENDPOINT`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` on `stoke-fhir-me.exe.xyz`.
-   - Run `bash scripts/ops/pg-pitr-setup.sh install --apply`.
+   - Run `bash scripts/ops/pg-pitr-setup.sh install --apply` (stages WAL-G binary, `wal-g.env`, and `wal_level`/`archive_timeout`/`archive_command` without enabling `archive_mode=on` until container mounts are live).
    - During a brief maintenance window, recreate `stoke-pg16` with `-v /usr/local/lib/stoke/wal-g:/usr/local/bin/wal-g:ro -v /etc/stoke/wal-g.env:/etc/stoke/wal-g.env:ro` (preserving `--mount` on `stoke-pg16-data` and `--memory=2048m` + existing PG `-c` flags).
-   - Run `bash scripts/ops/pg-pitr-setup.sh base-backup`, then validate end-to-end with `bash scripts/ops/pg-pitr-setup.sh restore-test`.
+   - Re-run `bash scripts/ops/pg-pitr-setup.sh install --apply` (verifies container mounts + R2 access and sets `archive_mode=on`), restart `stoke-pg16` once to activate archiving, then run `bash scripts/ops/pg-pitr-setup.sh base-backup` and validate end-to-end with `bash scripts/ops/pg-pitr-setup.sh restore-test`.

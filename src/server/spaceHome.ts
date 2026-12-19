@@ -64,6 +64,12 @@ function forwardAuthHeaders(req: Request): Headers {
   return h;
 }
 
+class UpstreamStatusError extends Error {
+  constructor(readonly status: number, readonly retryAfter?: string | null) {
+    super(`Upstream returned HTTP ${status}`);
+  }
+}
+
 async function fhirJson(
   path: string,
   origin: string,
@@ -71,8 +77,11 @@ async function fhirJson(
   fhirProxy: (req: Request, clientIp?: string) => Promise<Response>,
   ip?: string,
 ): Promise<any | undefined> {
-  const res = await fhirProxy(new Request(`${origin}/fhir/${path}`, { headers }), ip).catch(() => undefined);
-  if (!res?.ok) return undefined;
+  const res = await fhirProxy(new Request(`${origin}/fhir/${path}`, { headers }), ip);
+  if (res.status === 429 || res.status >= 500) {
+    throw new UpstreamStatusError(res.status, res.headers.get("retry-after"));
+  }
+  if (!res.ok) return undefined;
   return res.json().catch(() => undefined);
 }
 
@@ -281,39 +290,51 @@ export function createSpaceHomeService(deps: SpaceHomeDeps) {
 
     const ip = deps.clientIp?.(req);
     const anon = isAnonymousRequest(req);
-    if (anon) {
-      const slot = await getAnonSlot(spaceKey, ip);
-      if (!slot) {
+    try {
+      if (anon) {
+        const slot = await getAnonSlot(spaceKey, ip);
+        if (!slot) {
+          return new Response("Not Found", {
+            status: 404,
+            headers: { "cache-control": "private, no-store", vary: VARY_VALUE },
+          });
+        }
+        const headers = new Headers();
+        headers.set("vary", VARY_VALUE);
+        headers.set(
+          "cache-control",
+          slot.payload.restricted ? "private, no-store" : "public, max-age=30, stale-while-revalidate=120",
+        );
+        return serveFile(req, slot.file, headers);
+      }
+
+      const payload = await loadPayload(spaceKey, forwardAuthHeaders(req), false, ip);
+      if (!payload) {
         return new Response("Not Found", {
           status: 404,
           headers: { "cache-control": "private, no-store", vary: VARY_VALUE },
         });
       }
-      const headers = new Headers();
-      headers.set("vary", VARY_VALUE);
-      headers.set(
-        "cache-control",
-        slot.payload.restricted ? "private, no-store" : "public, max-age=30, stale-while-revalidate=120",
-      );
-      return serveFile(req, slot.file, headers);
-    }
-
-    const payload = await loadPayload(spaceKey, forwardAuthHeaders(req), false, ip);
-    if (!payload) {
-      return new Response("Not Found", {
-        status: 404,
-        headers: { "cache-control": "private, no-store", vary: VARY_VALUE },
+      const body = req.method === "HEAD" ? null : JSON.stringify(payload);
+      return new Response(body, {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "private, no-store",
+          vary: VARY_VALUE,
+        },
       });
+    } catch (e) {
+      if (e instanceof UpstreamStatusError) {
+        const headers = new Headers({ "cache-control": "private, no-store", vary: VARY_VALUE });
+        if (e.retryAfter) headers.set("retry-after", e.retryAfter);
+        return new Response(e.status === 429 ? "Too Many Requests" : "Service Unavailable", {
+          status: e.status === 429 ? 429 : 503,
+          headers,
+        });
+      }
+      throw e;
     }
-    const body = req.method === "HEAD" ? null : JSON.stringify(payload);
-    return new Response(body, {
-      status: 200,
-      headers: {
-        "content-type": "application/json; charset=utf-8",
-        "cache-control": "private, no-store",
-        vary: VARY_VALUE,
-      },
-    });
   }
 
   return { handle, getPublicData, invalidate };

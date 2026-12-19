@@ -778,10 +778,17 @@ describe("SEC-7 & Wave 4 SRE: Binary Vary/Cache-Control, Yjs WS revocation/retri
       getLive: () => ({ docs: { published: () => {} } } as any),
     });
 
-    const res = await ops.publish("pg-1", undefined, { practitioner: "alice" }, new Headers());
-    expect(res.status).toBe(200);
-    await Bun.sleep(10);
-    expect(expungeCalls).toEqual(["Composition/pg-1-draft/$expunge"]);
+    const origPrune = process.env.STOKE_PRUNE_DRAFT_HISTORY;
+    process.env.STOKE_PRUNE_DRAFT_HISTORY = "1";
+    try {
+      const res = await ops.publish("pg-1", undefined, { practitioner: "alice" }, new Headers());
+      expect(res.status).toBe(200);
+      await Bun.sleep(10);
+      expect(expungeCalls).toEqual(["Composition/pg-1-draft/$expunge"]);
+    } finally {
+      if (origPrune === undefined) delete process.env.STOKE_PRUNE_DRAFT_HISTORY;
+      else process.env.STOKE_PRUNE_DRAFT_HISTORY = origPrune;
+    }
   });
 
   test("Wave 4 SRE: tightened in-memory caps stay safely below MemoryMax", () => {

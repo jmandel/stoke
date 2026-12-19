@@ -18,6 +18,8 @@ export interface RateLimitOptions {
 export interface RateLimitVerdict {
   allowed: boolean;
   retryAfterSec?: number;
+  /** True when `cost > burst`, meaning retrying the same request later cannot succeed. */
+  exceedsBurst?: boolean;
 }
 
 interface Bucket {
@@ -41,9 +43,14 @@ export function createSearchRateLimiter(opts: RateLimitOptions = {}) {
   const now = opts.now ?? Date.now;
   const buckets = new Map<string, Bucket>();
 
-  function check(ip: string | undefined, cost = 1): RateLimitVerdict {
+  function check(
+    ip: string | undefined,
+    cost = 1,
+    checkOpts?: { hasForwardingHeaders?: boolean },
+  ): RateLimitVerdict {
     if (ratePerSec <= 0 || burst <= 0) return { allowed: true };
-    if (bypassLoopback && isLoopbackIp(ip)) return { allowed: true };
+    if (bypassLoopback && !checkOpts?.hasForwardingHeaders && isLoopbackIp(ip)) return { allowed: true };
+    if (cost > burst) return { allowed: false, exceedsBurst: true };
     const key = (ip ?? "unknown").trim() || "unknown";
     const t = now();
     let b = buckets.get(key);

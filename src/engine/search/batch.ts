@@ -45,7 +45,9 @@ export async function batchReads(req: Request): Promise<BatchRead[]> {
     )
       throw new SearchError("Expected an unconditional relative GET");
     const [route] = path.split("?", 1);
-    if (route.split("/")[0] === "Binary") throw new SearchError("Use a separate request for Binary");
+    const first = route.split("/")[0];
+    if (first === "Binary") throw new SearchError("Use a separate request for Binary");
+    if (first === "Subscription") throw new SearchError("Use a separate request for Subscription");
     const search = /^[A-Z][A-Za-z]+$/.test(route) || route === "Task/$or";
     if (
       !search &&

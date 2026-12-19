@@ -5,7 +5,7 @@ import { operationCoding, autoVersion as AUTO_VERSION, type Operation } from "..
 import { pinsOf, preferenceId, pinResource } from "../preferenceModel";
 import {
   COMMUNITY, CS_ISSUE_TYPE, CS_KIND, CS_RESOLUTION, CS_STATE, EXT, NS,
-  SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, basicToTracker, groupToSpace, isSafeShortcutUrl,
+  SYS_FIELD_SET_KEY, SYS_ISSUE_KEY, SYS_SPACE_KEY, SYS_TRACKER_KEY, SYS_WORKFLOW_KEY, basicToTracker, groupToSpace, isSafeShortcutUrl,
   issueToTask, startState, addInvolved, commentPeople, preserveCommentCredit,
   involvedOf, taskToIssue, taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
 } from "../model";
@@ -754,12 +754,14 @@ export function createWritePipeline(d: WritePipelineDeps) {
         if (kinds.size > 1) throw new Denied(403, "A saved filter cannot become another kind of Basic");
         if (
           r &&
-          ((r.identifier || []).some((i: any) => i?.system === SYS_TRACKER_KEY) ||
+          ((r.identifier || []).some((i: any) =>
+            [SYS_TRACKER_KEY, SYS_WORKFLOW_KEY, SYS_FIELD_SET_KEY].includes(i?.system),
+          ) ||
             (r.extension || []).some((e: any) =>
               [EXT.trackerWorkflow, EXT.trackerFieldSet, EXT.trackerCounter, EXT.trackerSource].includes(e?.url),
             ))
         ) {
-          throw new Denied(403, "A saved filter cannot carry tracker identifiers or extensions");
+          throw new Denied(403, "A saved filter cannot carry tracker, workflow, or field-set identifiers or extensions");
         }
         const author = refId(cur?.author?.reference, "Practitioner");
         if (cur && author !== who) {

@@ -528,7 +528,8 @@ invalidateCommunity = memberDirectory.invalidate;
 
 const shellService = createShellService({
   publicOrigin: PUBLIC_URL,
-  fhirProxy: (req) => router.proxy(req, "127.0.0.1"),
+  fhirProxy: (req, ip) => router.proxy(req, ip),
+  clientIp,
   directoryJson: () => router.directoryJson(),
   features: capabilityFeatures,
   principal: (req) => auth.principal(req),
