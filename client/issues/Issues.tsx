@@ -175,7 +175,7 @@ function usePage(q: string, start: number, count: number, held = false, accurate
   const data = adjacent ?? (loaded?.viewKey === viewKey ? loaded.data : undefined);
   return { data, error, busy: busy || (!data && !error), retrying: busy && retrying, retry: invalid ? undefined : () => renew(n => n + 1), adopt };
 }
-export function IssueRows({ query, space, columns, limit = 8, heading }: { heading?: string; query: string; space?: string; columns?: string[]; limit?: number }) {
+export function IssueRows({ query, space, columns, limit = 8, heading, empty = "No matches." }: { heading?: string; query: string; space?: string; columns?: string[]; limit?: number; empty?: string }) {
   const directory = useDirectory();
   let q = query;
   try {
@@ -208,7 +208,7 @@ export function IssueRows({ query, space, columns, limit = 8, heading }: { headi
           </Link>
         ))
       ) : (
-        <p className="muted">No matches.</p>
+        <p className="muted">{empty}</p>
       )}
       {data.total > 0 && (
         <Link className="iq-more" to={viewPath(q, ids)}>
@@ -836,7 +836,7 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
         </div>
         {!mobile && <>{controls.navigation}{controls.workflow}{controls.pin}{controls.link}</>}
         <div className="iq-head-actions">
-          {!mobile && <>{controls.save}{controls.agent}</>}
+          {!mobile && <>{controls.save}{!selected.length && controls.agent}</>}
           {mobile && <button className="button" aria-expanded={filtersOpen}
             onClick={() => setFiltersOpen(v => !v)}>Filters ({activeFilterCount(clauses.terms, fixedField)})</button>}
           {newIssue && <Link className="button primary" to={newIssue}>

@@ -144,7 +144,7 @@
 :is(.iq-create,.iq-sheet,.iq-form) .input {display:block;width:100%;font-weight:400;resize:vertical;line-height:1.55}
 :is(.iq-create,.iq-sheet,.iq-form) label .input {margin-top:5px}
 .iq-create {margin:auto;padding:32px;max-width:790px}
-.iq-question label>span,:is(.iq-create,.iq-sheet,.iq-form,.iq-desk,.iq-detail) [role=alert] {color:#c83820}
+.iq-question label>span,:is(.iq-create,.iq-sheet,.iq-form,.iq-desk,.iq-detail) [role=alert] {color:var(--danger)}
 .iq-desk>div>[role=alert] {margin-inline:var(--inset)}
 .iq-form .input[aria-invalid=true] {border-color:var(--flame)}
 .iq-form .iq-check {font-weight:425}
@@ -353,7 +353,7 @@
 .iq-proposal h3{display:flex;gap:6px 12px;align-items:baseline;flex-wrap:wrap;color:var(--accent);font-size:13px;margin:0 0 4px}
 .iq-proposal strong{font-size:15px;color:var(--ink)}
 .iq-proposal :is(p,div):last-child{margin-bottom:0}
-.iq-sheet-body,.iq-list,.iq-map,.iq-preview,.iq-sources{scrollbar-gutter:stable}
+.iq-list,.iq-map,.iq-preview,.iq-sources{scrollbar-gutter:stable}
 .iq-workflow>div{height:min(89dvh,800px)}
 .iq-workflow .iq-sheet-body{display:flex;flex:1;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;padding:13px 20px 18px}
 .iq-view-choice,.iq-sources,.iq-map-help{flex:none}
@@ -397,11 +397,15 @@
 }
 .iq-sheet>div>header{flex:none}
 .iq-sheet-body{overscroll-behavior:contain;overflow-anchor:none}
-.iq-form-sheet>div{height:min(89dvh,790px)}
+.iq-form-sheet>div{height:auto;max-height:min(89dvh,790px)}
 .iq-form-sheet .iq-sheet-body,.iq-filter-sheet .iq-sheet-body{flex:1}
 .iq-form-sheet .iq-sheet-body{display:flex;flex-direction:column;scroll-padding-bottom:74px}
 .iq-form-sheet .iq-sheet-body>*{flex:none}
 .iq-form-sheet .iq-sheet-body>.iq-form{display:flex;flex-direction:column;flex:1 0 auto}
+.iq-shared{padding:12px 14px;margin:8px 0 12px;background:var(--wash);border:1px solid var(--line);border-radius:8px}
+.iq-shared h3{margin:0 0 4px}
+.iq-shared .iq-actions{position:static;margin:10px 0 0;padding:0;background:transparent;border:0}
+.iq-needs-input{color:var(--danger);font-weight:550}
 .iq-proposal-buttons,.iq-membership{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;margin:12px 0}
 .iq-proposal-buttons button:disabled,.iq-flow button:disabled{opacity:.8;cursor:not-allowed;color:var(--subtle)}
 .iq-proposal small{display:block;color:var(--subtle);font-size:12.5px}
@@ -466,7 +470,7 @@
 .publication-counts b {font-variant-numeric:tabular-nums;font-size:17px}
 .publication-response {border-top:1px solid var(--line);padding:6px 0}
 .publication summary {color:var(--accent);cursor:pointer}
-.iq-form-sheet .iq-sheet-body>.iq-batch{flex:1;min-height:140px;overflow:auto;scrollbar-gutter:stable}
+.iq-form-sheet .iq-sheet-body>.iq-batch{flex:1 1 auto;min-height:120px}
 .iq-batch section{padding:12px 6px;border-top:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
 .iq-batch details{margin-top:6px}
 .iq-batch summary{cursor:pointer;color:var(--accent)}
@@ -697,8 +701,9 @@
 
 /* Long forms: the body scrolls and the footer sticks to its bottom edge. */
 .iq-form-sheet .iq-sheet-body>.iq-editor{display:flex;flex-direction:column;flex:1 0 auto}
+.iq-form-sheet .iq-sheet-body>.iq-actions,
 .iq-form-sheet .iq-sheet-body>:is(.iq-form,.iq-editor)>.iq-actions,
-.iq-round-form .iq-sheet-body>.iq-actions{position:sticky;bottom:-18px;z-index:1;margin:auto calc(-1*var(--pad)) -18px;padding:12px var(--pad);background:var(--paper)}
+.iq-round-form .iq-sheet-body>.iq-actions{position:sticky;bottom:-18px;z-index:1;margin:auto calc(-1*var(--pad)) -18px;padding:12px var(--pad);background:var(--paper);border-top:1px solid var(--line)}
 .iq-round-form .iq-sheet-body>*{flex:none}
 .iq-round-form .iq-sheet-body>.iq-group-options{flex:1 0 100px}
 

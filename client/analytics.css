@@ -10,13 +10,6 @@
 .an-new{margin-left:auto}
 .an-titlebar{display:flex;align-items:center;margin-bottom:12px}
 .an-titlebar h1{margin:0 auto 0 0;min-width:0;font-size:clamp(22px,3vw,30px);line-height:1.18;overflow-wrap:anywhere;letter-spacing:-.035em}
-.an-icon{display:grid;place-items:center;color:var(--subtle);background:none;border:0;cursor:pointer;border-radius:7px;width:44px;height:44px;flex:none}
-.an-icon:hover,.an-more[open] summary,.an-more :is(a,button):hover{background:var(--wash);color:var(--accent)}
-.an-more{position:relative}
-.an-more summary::-webkit-details-marker{display:none}
-.an-more>div{position:absolute;z-index:5;right:0;top:calc(100% + 4px);background:var(--paper);border:1px solid var(--line);box-shadow:0 8px 24px #0002;border-radius:10px;width:min(270px,85vw);padding:5px}
-.an-more :is(a,button){display:flex;align-items:center;gap:10px;width:100%;background:none;color:var(--ink);padding:0 12px;min-height:44px;cursor:pointer;border:0;font:inherit;font-size:14px;border-radius:6px;text-decoration:none}
-.an-more small{display:block;padding:10px 12px;color:var(--subtle);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .an-heading:not(:empty){margin:0 0 14px}
 @media(max-width:840px){
  .an-top{gap:16px;margin-bottom:7px}

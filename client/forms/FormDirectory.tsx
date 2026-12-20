@@ -218,7 +218,7 @@ export function FormDirectory({ spaceKey }: { spaceKey?: string } = {}) {
             </>
           ) : undefined
         }
-        title={spaceKey ? "Forms & requests" : "Forms & requests"}
+        title="Forms & requests"
         documentTitle={spaceKey && space ? `Forms · ${space.name} · Stoke` : "Forms & requests · Stoke"}
         description="Structured request pages, response collections, and reusable form templates."
         actions={

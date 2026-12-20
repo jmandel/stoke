@@ -68,6 +68,9 @@
 .cycle-bulk input,.cycle-row input[type=checkbox] {width:17px;height:17px;accent-color:var(--accent);margin:0}
 .cycle-bulk button.primary {min-width:108px;font-variant-numeric:tabular-nums}
 .cycle-other {margin-top:18px}
+.cycle-needs-vote {margin-top:8px;color:var(--accent)}
+.cycle-no-seat {display:grid;gap:3px}
+.cycle-no-seat small {line-height:1.4}
 @media(max-width:760px){.cycle-bulk label{gap:11px}}
 @media(max-width:650px){.cycle-bulk strong{width:100%}.cycle-bulk {gap:4px;font-size:13px}.cycle-bulk .button{padding-inline:6px}.cycle-bulk button.primary{min-width:90px}}
 .cycle-row.cycle-detail {grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) auto}

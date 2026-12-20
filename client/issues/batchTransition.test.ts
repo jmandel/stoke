@@ -126,6 +126,9 @@ test("preview is required for every pending draft and revisions invalidate appro
   expect(batchPlan([checked, { draft }]).checked).toBeFalse();
   expect(batchPlan([checked, { draft, conflict: true }]).ready).toBeFalse();
   expect(batchPlan([checked, { error: "Forbidden" }]).ready).toBeFalse();
+  const blankDraft = { resourceType: "QuestionnaireResponse" as const, status: "completed" as const };
+  expect(batchPlan([{ draft: blankDraft, form: { q: q(item) } }]).ready).toBeFalse();
+  expect(batchPlan([{ draft: blankDraft, form: { q: q() } }]).ready).toBeTrue();
 });
 test("nested answers merge by occurrence without copying private values or authority choices", () => {
   const routing: QItem = {

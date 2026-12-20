@@ -12,6 +12,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import type { Filter, Owner, Personal, Preference, Saved } from "../../src/calendar/types";
+import { Dialog } from "../ui/Dialog";
 import { notify, useChrome } from "../workspace";
 
 export function Panel({
@@ -22,6 +23,8 @@ export function Panel({
   actions,
   busy = false,
   kind = "",
+  dirty = false,
+  protectBackdrop = false,
 }: {
   title: string;
   close: () => void;
@@ -30,42 +33,31 @@ export function Panel({
   actions?: React.ReactNode;
   busy?: boolean;
   kind?: string;
+  dirty?: boolean;
+  protectBackdrop?: boolean;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const notice = useChrome((s) => s.notice);
-  useEffect(() => {
-    const el = ref.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
   return (
-    <dialog
+    <Dialog
+      title={title}
+      close={close}
+      footer={footer}
+      actions={actions}
+      busy={busy}
+      dirty={dirty}
+      protectBackdrop={protectBackdrop}
       className={"cal-panel " + kind}
-      aria-label={title}
-      ref={ref}
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) close();
-      }}
-      onClick={(e) => {
-        if (e.target === ref.current && !busy) close();
-      }}
+      bodyClassName="cal-body"
+      overlay={
+        notice ? (
+          <div className="toast" role="status">
+            {notice.message}
+          </div>
+        ) : undefined
+      }
     >
-      <header>
-        <h2>{title}</h2>
-        {actions}
-        <button aria-label="Close" className="icon-button" onClick={close} disabled={busy}>
-          <X size={19} />
-        </button>
-      </header>
-      <div className="cal-body">{children}</div>
-      {footer && <footer>{footer}</footer>}
-      {notice && (
-        <div className="toast" role="status">
-          {notice.message}
-        </div>
-      )}
-    </dialog>
+      {children}
+    </Dialog>
   );
 }
 export function MultiSelect({

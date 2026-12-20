@@ -202,7 +202,8 @@ function LoadedForm({
   const suggestions = useFeedbackOptions(choices?.length ? tracker : undefined, specAnswers);
   const [checking, check] = useState(false),
     [busy, wait] = useState(false),
-    [error, fail] = useState("");
+    [error, fail] = useState(""),
+    [adding, setAdding] = useState<Record<string, boolean>>({});
   const users = useWorkspace((s) => s.users);
   const prefix = useId();
   const env = fillEnv(q, state, context);
@@ -287,6 +288,7 @@ function LoadedForm({
       function save(values: Answer[]) {
         const answers = { ...state.answers, [key]: values };
         if (paired && descriptions.includes(item)) for (const variant of descriptions) answers[variant.linkId] = values;
+        if (adding[key] && values.length > (state.answers[key]?.length ?? 0)) setAdding((m) => ({ ...m, [key]: false }));
         update({ ...state, answers });
       }
       const readonly = item.readOnly || !!itemExpression(item, "calculatedExpression");
@@ -460,16 +462,36 @@ function LoadedForm({
               );
             })
           ) : (
-            Array.from({ length: repeats ? answers.length + 1 : 1 }, (_, i) => (
-              <div key={i} className="iq-control">
-                {editable(answers[i], i)}
-                {repeats && answers[i] && (
-                  <button type="button" className="icon-button" title="Remove answer" onClick={() => save(answers.filter((_, j) => i !== j))}>
-                    <X />
-                  </button>
-                )}
-              </div>
-            ))
+            <>
+              {Array.from({ length: repeats ? Math.max(1, answers.length + (adding[key] ? 1 : 0)) : 1 }, (_, i) => (
+                <div key={i} className="iq-control">
+                  {editable(answers[i], i)}
+                  {repeats && answers[i] && (
+                    <button
+                      type="button"
+                      className="icon-button"
+                      title="Remove answer"
+                      aria-label="Remove answer"
+                      onClick={() => {
+                        setAdding((m) => (m[key] ? { ...m, [key]: false } : m));
+                        save(answers.filter((_, j) => i !== j));
+                      }}
+                    >
+                      <X />
+                    </button>
+                  )}
+                </div>
+              ))}
+              {repeats && answers.length > 0 && !adding[key] && (
+                <button
+                  type="button"
+                  className="button quiet small"
+                  onClick={() => setAdding((m) => ({ ...m, [key]: true }))}
+                >
+                  <Plus size={14} /> Add another
+                </button>
+              )}
+            </>
           )}
           {issue && <small role="alert">{issue.message}</small>}
           {renderQuestions(childItems(item), instancePrefix(key, 0))}

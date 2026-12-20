@@ -156,18 +156,20 @@ function Composer({
         </div>
       )}
       <div className="iq-line">
-        <button
-          type="button"
-          className="button quiet small"
-          disabled={busy || (!editing && !message)}
-          onClick={() => {
-            type("");
-            fail("");
-            done?.();
-          }}
-        >
-          Cancel
-        </button>
+        {(editing || message) && (
+          <button
+            type="button"
+            className="button quiet small"
+            disabled={busy}
+            onClick={() => {
+              type("");
+              fail("");
+              done?.();
+            }}
+          >
+            Cancel
+          </button>
+        )}
         <button type="submit" className="button primary small" disabled={!ready}>
           {editing ? "Save edit" : "Post comment"}
         </button>

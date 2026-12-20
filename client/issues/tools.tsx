@@ -2,8 +2,8 @@ import { useSnapshot } from "../useData";
 import { read } from "../api";
 import { useSearchChoices } from "./feedback";
 import { memo, useId, useLayoutEffect, useMemo, useState, useRef, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import { X, Check, Search, ChevronRight, ChevronLeft, ArrowUp, ArrowDown, Plus, SquareTerminal, ListFilter, BookOpen } from "lucide-react";
+import { Dialog } from "../ui/Dialog";
 import { type Issue } from "../../src/model";
 import { categoryNames, queryFields, type Clause, type Node } from "../../src/query";
 import { filterCodes, issueFields, issueValues, suggest, type Suggestion } from "../../src/querySuggest";
@@ -16,48 +16,32 @@ export function Sheet({
   children,
   width = 490,
   className = "",
+  dirty = false,
+  protectBackdrop,
 }: {
   className?: string;
   title: string;
   close: () => void;
   children: ReactNode;
   width?: number;
+  dirty?: boolean;
+  protectBackdrop?: boolean;
 }) {
-  const el = useRef<HTMLDialogElement>(null);
-  // Close before React detaches the dialog so the browser can return focus
-  // to its opener. React autoFocus alone runs while the dialog is still hidden.
-  useLayoutEffect(() => {
-    const n = el.current!;
-    n.querySelector<HTMLElement>("[data-initial-focus]")?.setAttribute("autofocus", "");
-    n.showModal();
-    return () => n.close();
-  }, []);
-  return createPortal(
-    <dialog
+  const isFormSheet = protectBackdrop ?? /\biq-form-sheet\b/.test(className);
+  return (
+    <Dialog
+      title={title}
+      close={close}
       className={"iq-sheet " + className}
-      aria-label={title}
-      ref={el}
+      bodyClassName="iq-sheet-body"
       style={{ width }}
-      onCancel={(e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        close();
-      }}
-      onClick={(e) => {
-        if (e.target === el.current) close();
-      }}
+      dirty={dirty}
+      protectBackdrop={isFormSheet}
+      portal
+      wrapInner
     >
-      <div>
-        <header>
-          <h2>{title}</h2>
-          <button className="icon-button" aria-label="Close" onClick={close}>
-            <X />
-          </button>
-        </header>
-        <div className="iq-sheet-body">{children}</div>
-      </div>
-    </dialog>,
-    document.body,
+      {children}
+    </Dialog>
   );
 }
 

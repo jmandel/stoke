@@ -1,4 +1,5 @@
 import {pageRoute} from "../src/wiki/urls";
+import {routeStyleKey} from "./ui/routeStyle";
 import React from "react";
 import { create } from "zustand";
 import { all, read, request, write, ApiError, scopedWorkspace, githubEnabled, signedPractitioner, snapshotCapabilities, restoreCapabilities } from "./api";
@@ -13,21 +14,7 @@ function ensureRouteCss(path: string) {
   if (typeof window === "undefined" || typeof document === "undefined") return;
   const map = (globalThis as any).__stokeCss as Record<string, string> | undefined;
   if (!map) return;
-  const key = /^\/meetings(?:\/|$)/.test(path)
-    ? "meetings"
-    : /^\/(?:s\/[^/]+\/)?calendar\/?$/.test(path)
-      ? "calendar"
-      : /^\/(?:community|directory|people)\/?$/.test(path)
-        ? "directory"
-        : /^\/(?:issues|t|browse)(?:\/|$)/.test(path) || /^\/s\/[^/]+\/issues\/?$/.test(path)
-          ? "issues"
-          : /^\/(?:s|pages)\//.test(path)
-            ? "space"
-            : /^\/(?:forms|responses)(?:\/|$)/.test(path)
-              ? "forms"
-              : /^\/(?:guide|help)\/?$/.test(path)
-                ? "guide"
-                : "full";
+  const key = routeStyleKey(path);
   const href = map[key] || map.full;
   if (!href) return;
   if (document.querySelector(`link[rel="stylesheet"][href="${href}"]`)) return;

@@ -3,7 +3,7 @@ import type { Call, Change, ChangeResult, Owner, Rule } from "../../src/calendar
 import { request } from "../api";
 import { inviteKey, inviteLabel, inviteOptions } from "./lists";
 import { Panel } from "./Controls";
-import { add, at, clock, eastWall, localDay, nameOf, utcFromWall, zoneName } from "./date";
+import { add, at, clock, eastWall, eastern, localDay, nameOf, utcFromWall, zone, zoneName } from "./date";
 
 export const repeats = {
   weekly: "Every week",
@@ -37,10 +37,23 @@ export function Manage({
     setError("");
   };
   const [scope, setScope] = useState<Change["scope"]>("one");
-  const [wall, setWall] = useState(eastWall(new Date(call.start)));
+  const initialWall = eastWall(new Date(edit.call.start));
+  const [wall, setWall] = useState(initialWall);
   const [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<ChangeResult>();
+  const isDirty = !!preview || wall !== initialWall || JSON.stringify(call) !== JSON.stringify(edit.call);
+  const liveTime = (() => {
+    try {
+      const start = utcFromWall(wall);
+      const sample = { ...call, start };
+      const eastClock = clock(sample, false, true);
+      if (zone === eastern) return `${eastClock} Eastern`;
+      return `${eastClock} Eastern · ${clock(sample, false, false)} your time (${zoneName})`;
+    } catch {
+      return "";
+    }
+  })();
   const { action } = edit;
   const day = wall.split("T")[0];
   const nextWgm = wgm.filter((d) => d > day && !wgm.includes(add(d, -1))).sort()[0];
@@ -92,6 +105,8 @@ export function Manage({
       title={preview ? "Review changes" : actions[action]}
       close={close}
       busy={busy}
+      dirty={isDirty}
+      protectBackdrop
       kind="cal-tall"
       footer={
         <>
@@ -273,6 +288,7 @@ export function Manage({
                       />
                     </label>
                   </div>
+                  {liveTime && <small className="muted">{liveTime}</small>}
                   <div className="cal-pair">
                     <label>
                       Minutes
