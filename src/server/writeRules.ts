@@ -15,6 +15,7 @@ import { schedulePrefix, scheduleIdOf, sessionsOf, schedule, visitResponse, visi
 import { isArchivedForm } from "../forms/archive";
 import { isCollection, collectionReferenceUrl } from "../forms/collection";
 import { validateResponse } from "../forms/validateResponse";
+import { answerRules, lifecycleProblem } from "../forms/responseLifecycle";
 import { SDC, hasExpressions } from "../forms/sdc";
 import { isPageSubmission, EXT_FORM, canonicalOf, spaceOf, isPublic, ownerOf, versionNumber } from "../forms/model";
 import { extractIssue, readMapping, typeFromAnswer, formIssueRoute, type IssueMapping } from "../forms/extract";
@@ -94,6 +95,9 @@ export interface Extra {
   indexOnly?: Write;
 }
 
+/** Most entries in one Bundle from a client. Each is checked, and most add a Provenance. Imports are not limited. */
+export const MAX_BUNDLE_ENTRIES = 500;
+
 const CS_WIKI_TYPE = `${NS}/CodeSystem/wiki`;
 const MEMBER_ROLES = ["lead"];
 export const kindOf = (b: any) =>
@@ -125,12 +129,6 @@ const withCounter = (b: any, n: number) => ({
 const isTracker = (b: any) => kindOf(b) === "tracker";
 const keyOfTask = (t: any) =>
   t?.identifier?.find((i: any) => i.system === SYS_ISSUE_KEY)?.value as string | undefined;
-
-const STATUS_NEXT: Record<string, string[]> = {
-  "in-progress": ["in-progress", "completed"],
-  completed: ["amended"],
-  amended: ["amended"],
-};
 
 /** New accounts: keep only a display name and an optional GitHub login (for the avatar). */
 export function sanitizePractitioner(body: any) {
@@ -1363,10 +1361,8 @@ export function createWritePipeline(d: WritePipelineDeps) {
         if (role && (r.subject?.reference ?? "") !== (cur.subject?.reference ?? "")) {
           throw new Denied(403, `A ${role} response's subject cannot change (${cur.subject?.reference ?? "none"})`);
         }
-        const next = STATUS_NEXT[cur.status] ?? [];
-        if (!next.includes(r.status)) {
-          throw new Denied(403, `A ${cur.status} response can become ${next.join(" or ") || "nothing else"}, not ${r.status}`);
-        }
+        const problem = lifecycleProblem(form, r, cur);
+        if (problem) throw new Denied(403, problem.message);
         r.author = cur.author;
         r.extension = [
           ...(r.extension || []).filter((e: any) => e.url !== EXT_FORM.responseIssue),
@@ -1374,12 +1370,8 @@ export function createWritePipeline(d: WritePipelineDeps) {
         ];
       } else {
         if (!form) throw new Denied(422, `The form ${r.questionnaire ?? "(no questionnaire)"} does not exist on this server`, "invalid");
-        if (form.status !== "active") {
-          throw new Denied(403, `“${form.title ?? form.name ?? form.id}” is ${form.status}, not open for responses`);
-        }
-        if (!["in-progress", "completed"].includes(r.status)) {
-          throw new Denied(403, `A new response is in-progress or completed, not ${r.status}`);
-        }
+        const problem = lifecycleProblem(form, r, null);
+        if (problem) throw new Denied(403, problem.message);
         if (!who) {
           if (!isPublic(form)) {
             throw new Denied(401, `“${form.title ?? form.id}” is not public; choose an account (X-Stoke-Acting-As) to answer it`, "login");
@@ -1407,14 +1399,14 @@ export function createWritePipeline(d: WritePipelineDeps) {
       const requestOf = (x: any) => x.extension?.find((e: any) => e.url === EXT_FORM.request)?.valueReference?.reference;
       if (cur && requestOf(r) !== requestOf(cur)) throw new Denied(403, "A response cannot switch requests");
       const submitted = r.status === "completed" && (!cur || cur.status === "in-progress");
-      if (submitted && form?.status !== "active") throw new Denied(403, "This form is no longer open for responses.");
-      if (r.status === "completed" || r.status === "amended") {
+      const rules = answerRules(r);
+      if (rules !== "none") {
         if (!form) throw new Denied(422, "Form version unavailable", "invalid");
         const user = who && hasExpressions(form)
           ? await d.readCached("Practitioner/" + who) ?? { resourceType: "Practitioner", id: who }
           : [];
         try {
-          const items = validateResponse(form, r, { user });
+          const items = validateResponse(form, r, { user }, rules === "partial");
           if (items) r.item = items;
           else delete r.item;
         } catch (err) {
@@ -1809,6 +1801,9 @@ export function createWritePipeline(d: WritePipelineDeps) {
     if (!single) {
       if (req.method !== "POST" || json?.resourceType !== "Bundle") {
         throw new Denied(403, `${req.method} to the server base is not allowed`);
+      }
+      if (p.method !== "import" && Array.isArray(json.entry) && json.entry.length > MAX_BUNDLE_ENTRIES) {
+        throw new Denied(413, `A Bundle is limited to ${MAX_BUNDLE_ENTRIES} entries (got ${json.entry.length}); split it into smaller ones`, "too-costly");
       }
       if (json.type !== "transaction") throw new Denied(400, "Only transaction Bundles are accepted", "invalid");
       writes = (json.entry || []).map((e: any) => {

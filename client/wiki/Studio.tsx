@@ -2,7 +2,7 @@ import { StructuredCanvas } from "./StructuredCanvas";
 import { editorModes, type EditorMode } from "./PageTools";
 import { formSave } from "./FormHistory";
 import { readableDocument, restoreAnswers } from "../../src/wiki/structured";
-import { hasStructuredDoc, readableStructuredDoc } from "../../src/wiki/structuredDoc";
+import { hasStructuredDoc, readStructuredDoc, readableStructuredDoc } from "../../src/wiki/structuredDoc";
 import { threeWay } from "../../src/wiki/merge";
 import { applyToText } from "../../src/wiki/coedit";
 import {usePageAddress} from "./usePageAddress";
@@ -25,6 +25,7 @@ import {
 import { Redline } from "../Redline";
 import { CoSession, ReviewChanged, type Publication, type CoState } from "../../src/wiki/coedit";
 import { toText } from "../../src/wiki/draft";
+import type { Questionnaire } from "../../src/forms/model";
 import { compositionToPage, isPageResource, type Page } from "../../src/wiki/model";
 import { pageTarget } from "../../src/agent/targets";
 import { AgentButton } from "../Agent";
@@ -141,6 +142,10 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
       return;
     }
     if (result === "missing") notify("The local copy changed or was removed. Review the available copies again.", "error");
+    if (result === "format") {
+      recoveryFail("This draft now uses a form, so free text can’t be merged into it. Copy the local text instead.");
+      return;
+    }
     if (result === "storage") {
       recoveryFail("This browser could not update recovery storage. Copy the local text before closing.");
       return;
@@ -186,7 +191,8 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
   }
   const [discard, ask] = useState(false);
   const [old, setOld] = useState<Page>();
-  const restored = useMemo(() => old && s.previewRestore(old), [old, s]);
+  const [oldForm, setOldForm] = useState<Questionnaire>();
+  const restored = useMemo(() => old && s.previewRestore(old, oldForm), [old, oldForm, s]);
   const [summary, describe] = useState("");
   usePageAddress(s.page, undefined, true);
   const permalink = pageUrl(s.page);
@@ -249,13 +255,20 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
     if (!restore || !/^[\w.-]+$/.test(restore)) return;
     const c = new AbortController();
     read("Composition/" + s.page.id + "/_history/" + restore, c.signal)
-      .then((raw) => {
+      .then(async (raw) => {
         if (!isPageResource(raw) || raw.status === "preliminary" || raw.id !== s.page.id)
           throw Error("Unavailable version");
         const prior = compositionToPage(raw);
         const target = formSave(prior) && !hasStructuredDoc(s.ydoc) ? restoreAnswers(prior, base) : prior;
+        // The form as the draft uses it, to check the old answers against. Without it fewer can be restored.
+        const draft = readStructuredDoc(s.ydoc)?.data;
+        const form = draft && !draft.schema
+          ? await read<Questionnaire>("Questionnaire/" + draft.form, c.signal).catch(() => undefined)
+          : undefined;
+        if (c.signal.aborted) return;
         // Report a version that no longer fits the form before offering to restore it.
-        s.previewRestore(target);
+        s.previewRestore(target, form);
+        setOldForm(form);
         setOld(target);
       })
       .catch((e) => {
@@ -552,7 +565,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
               className="button primary"
               onClick={() =>
                 perform(async () => {
-                  s.restoreVersion(old, base);
+                  s.restoreVersion(old, base, oldForm);
                   setOld(undefined);
                   notify("Restored in the draft");
                 })

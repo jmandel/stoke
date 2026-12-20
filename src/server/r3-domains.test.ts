@@ -1,3 +1,5 @@
+import { createWritePipeline } from "./writeRules";
+import { createSearchRateLimiter } from "./rateLimit";
 import { describe, expect, test } from "bun:test";
 import { createFhirRouter } from "./fhirRoute";
 import { createSpaceHomeService } from "./spaceHome";
@@ -233,7 +235,101 @@ describe("Round 3 Red-Team & Agent/Native Fixes", () => {
     expect((await validate([name])).map((i) => i.diagnostics)).toEqual(["This form is no longer open for responses."]);
   });
 
-  test("agent tokens limited to part of the workspace are refused on every Subscription route", async () => {
+  test("C3 M2: $validate and saving agree on when a response may be saved", async () => {
+    const author = { reference: "Practitioner/p-1" };
+    const form: any = {
+      resourceType: "Questionnaire", id: "demo", url: "https://example.org/q/demo", version: "2", status: "active",
+      item: [{ linkId: "name", text: "Name", type: "string", required: true }],
+    };
+    let stored: any;
+    const readCached = async (path: string) => (path === "QuestionnaireResponse/r1" ? stored : undefined);
+    const pipeline = createWritePipeline({
+      read: async () => ({ resourceType: "Bundle", total: 1, entry: [{ resource: form }] }),
+      readCached,
+      getAgents: () => ({ guard() {} }),
+      getWorkflows: () => ({ workflowFormRule: () => false }),
+      getLive: () => ({ docs: { contributorsOf: () => [] } }),
+    } as any);
+    const { router } = makeMixedRouter({ readCached, pipeline: { resolveForm: async () => form } as any });
+    const response = (status: string, ok = true) => ({
+      resourceType: "QuestionnaireResponse", questionnaire: form.url + "|2", status,
+      item: [{ linkId: ok ? "name" : "unknown", answer: [{ valueString: "Ada" }] }],
+    });
+    const validate = async (body: any, id = "") => {
+      const res = await router.proxy(new Request("https://stoke.example/fhir/QuestionnaireResponse/" + id + "$validate", {
+        method: "POST",
+        headers: { "content-type": "application/fhir+json", authorization: "Bearer jft_valid.secret" },
+        body: JSON.stringify(body),
+      }));
+      return ((await res.json()) as any).issue.filter((i: any) => i.severity === "error").map((i: any) => i.diagnostics) as string[];
+    };
+    const save = async (body: any) => {
+      const resource = { ...structuredClone(body), ...(stored && { id: "r1", author }) };
+      const w: any = { method: stored ? "PUT" : "POST", type: "QuestionnaireResponse", id: stored?.id, fullUrl: "urn:uuid:1", resource, current: stored };
+      return pipeline.check(w, "p-1", [w], [], undefined).then(() => [], (e: Error) => [e.message]);
+    };
+    for (form.status of ["active", "retired"]) {
+      for (const prior of [undefined, "in-progress", "completed", "amended", "entered-in-error"]) {
+        stored = prior && { ...response(prior), id: "r1", author };
+        for (const status of ["in-progress", "completed", "amended", "stopped"]) {
+          for (const ok of [true, false]) {
+            const body = response(status, ok);
+            const [refused] = await save(body);
+            const problems = await validate(body, stored ? "r1/" : "");
+            expect([form.status, prior, status, ok, problems[0]]).toEqual([form.status, prior, status, ok, refused]);
+          }
+        }
+      }
+    }
+    // Nothing about someone else's response, except that a closed form takes no submission.
+    stored = { ...response("completed"), id: "r1", author: { reference: "Practitioner/other" } };
+    expect(await validate(response("in-progress"), "r1/")).toEqual([]);
+    expect(await validate(response("completed"), "r1/")).toEqual(["This form is no longer open for responses."]);
+  });
+
+  test("C3 H2: reading one file isn't rate limited; Binary searches and history are", async () => {
+    const charged: [string, number][] = [];
+    const { router } = makeMixedRouter({
+      searchRateLimiter: { check: (_ip: any, cost = 1) => { charged.push([path, cost]); return { allowed: false, retryAfterSec: 1 }; } } as any,
+    });
+    let path = "";
+    for (const method of ["GET", "HEAD"]) {
+      for (path of ["Binary", "Binary?_count=1000", "Binary/", "Binary/_history", "Binary/b1/_history", "Binary/b1/_history?_count=1000"]) {
+        charged.length = 0;
+        const res = await router.proxy(new Request("https://stoke.example/fhir/" + path, { method }));
+        expect([method, path, res.status, charged]).toEqual([method, path, 429, [[path, 20]]]);
+      }
+      charged.length = 0;
+      path = "Binary/b1";
+      await router.proxy(new Request("https://stoke.example/fhir/Binary/b1", { method }));
+      expect(charged).toEqual([]);
+    }
+  });
+
+  test("C3 M3: anonymous submissions are rate limited by entry; accounts are not", async () => {
+    let who: string | undefined, written = 0;
+    const { router } = makeMixedRouter({
+      native: undefined,
+      auth: { pickerAllowed: false, browserClaim: () => undefined, principal: async () => (who ? { practitioner: who, method: "picked" } : {}), invalidatePractitioner: () => {} } as any,
+      pipeline: { write: async () => { written++; return new Response("{}"); } } as any,
+      submissionRateLimiter: createSearchRateLimiter({ ratePerSec: 0.001, burst: 5, bypassLoopback: false }),
+    });
+    const post = async (entries: number, ip = "198.51.100.9") => {
+      const one = { resourceType: "QuestionnaireResponse", status: "completed" };
+      const body = entries ? { resourceType: "Bundle", type: "transaction", entry: Array.from({ length: entries }, () => ({ resource: one })) } : one;
+      const headers = { "content-type": "application/fhir+json", "x-test-ip": ip, "x-forwarded-for": ip };
+      return (await router.proxy(new Request("https://stoke.example/fhir" + (entries ? "" : "/QuestionnaireResponse"), { method: "POST", headers, body: JSON.stringify(body) }))).status;
+    };
+    expect(await post(6)).toBe(413);
+    expect(await post(3)).toBe(200);
+    expect([await post(0), await post(0), await post(0)]).toEqual([200, 200, 429]);
+    expect(await post(0, "198.51.100.10")).toBe(200);
+    expect(written).toBe(4);
+    who = "p-1";
+    expect([await post(6), await post(0)]).toEqual([200, 200]);
+  });
+
+  for (const mode of ["mixed", "non-mixed"]) test(`agent tokens limited to part of the workspace are refused on every Subscription route (${mode})`, async () => {
     let scope: any;
     let reached = 0;
     const live = async () => {
@@ -241,6 +337,7 @@ describe("Round 3 Red-Team & Agent/Native Fixes", () => {
       return Response.json({ resourceType: "Subscription" });
     };
     const { router } = makeMixedRouter({
+      ...(mode === "mixed" ? {} : { native: undefined }),
       auth: {
         pickerAllowed: false,
         browserClaim: () => undefined,

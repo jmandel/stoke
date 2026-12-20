@@ -20,6 +20,7 @@ import { transaction } from "../commit";
 import { BinaryFiles, prepareBinaries } from "./index";
 import { nativeResponse } from "./delivery";
 import { digestUrl, pointer } from "./pointer";
+import { bundleBinaryBytes } from "./budget";
 
 const url = process.env.ENGINE_TEST_DB;
 const base = "http://localhost/fhir";
@@ -99,6 +100,39 @@ describe("Immutable Binary files", () => {
     }
     expect((await backupWorkspace(copy, join(dir, "readback"))).digest).toEqual(saved.digest);
   });
+  for (const inline of [true, false])
+    test.skipIf(!url)(`search and history pages cap the total size of ${inline ? "inline" : "stored"} files`, async () => {
+      const db = await fresh();
+      const writer = { actor: "author", scope: "private", ...(inline ? {} : { files }) };
+      const size = 2_500_002;
+      const put = (id: string, bytes: Buffer) =>
+        transaction(db, writer, {
+          resourceType: "Bundle", type: "transaction",
+          entry: [{ request: { method: "PUT", url: "Binary/" + id }, resource: { resourceType: "Binary", id, contentType: "text/plain", data: bytes.toString("base64") } }],
+        });
+      for (let i = 0; i < 6; i++) await put("big" + i, Buffer.alloc(size, i));
+      await put("small", Buffer.from("note"));
+      const engine = new Engine(db, base, inline ? undefined : files);
+      for (const path of ["Binary?_count=1000", "Binary/_history?_count=1000", "_history?_count=1000", "?_type=Binary&_count=1000"]) {
+        const response = await engine.handle(new Request(base + (path[0] === "?" ? "" : "/") + path), reader);
+        const text = await response.text();
+        expect(response.status).toBe(200);
+        expect(text.length).toBeLessThan(bundleBinaryBytes + 64 * 1024);
+        const found = JSON.parse(text).entry.map((e: any) => e.resource);
+        expect(found).toHaveLength(7);
+        expect(found.filter((r: any) => r.id !== "small" && r.data)).toHaveLength(2);
+        expect(found.find((r: any) => r.id === "small").data).toBe(Buffer.from("note").toString("base64"));
+        const cut = found.filter((r: any) => !r.data);
+        expect(cut).toHaveLength(4);
+        for (const r of cut) {
+          expect(r).toMatchObject({ resourceType: "Binary", contentType: "text/plain", meta: { versionId: "1", tag: [{ code: "SUBSETTED" }] } });
+          expect(r.meta.lastUpdated).toBeString();
+          // A direct read is still complete.
+          expect((await engine.read(reader, "Binary/" + r.id)).data.length).toBe(size / 3 * 4);
+        }
+        expect(text).not.toContain(digestUrl);
+      }
+    });
   test.skipIf(!url)("migrates every external revision atomically, including deleted files", async () => {
     const db = await fresh(), copy = await fresh();
     const writer = { actor: "author", scope: "private", files };

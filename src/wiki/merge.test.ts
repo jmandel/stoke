@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { IDLE_MS, MAX_MS, MIN_GAP_MS, applyEdits, checkpointDue, leaderOf, merge3, mergeAnswers, threeWay } from "./merge";
+import { IDLE_MS, MAX_MS, MIN_GAP_MS, applyEdits, checkpointDue, keepsAnswers, keepsChanges, leaderOf, merge3, mergeAnswers, threeWay } from "./merge";
 import { applyToText, mergeStructuredFields, seedDoc, snapshotStructuredFields } from "./coedit";
 import { richFieldUrl, type StructuredData } from "./structured";
-import { seedStructuredDoc } from "./structuredDoc";
+import { fieldAnswers, seedStructuredDoc } from "./structuredDoc";
 
 describe("threeWay", () => {
   test("theirs only: ours becomes theirs", () => {
@@ -174,7 +174,7 @@ test("mergeStructuredFields preserves unsaved prose and scalar edits across serv
   const changed = mergeStructuredFields(serverDoc, baseSnap, serverSnap, localSnap);
   expect(changed).toBe(true);
   expect((serverDoc.getMap("fields").get("summary") as Y.Text).toString()).toBe("Line 1 LOCAL\nLine 2 PEER");
-  expect(serverDoc.getMap("fields").get("status")).toEqual([{ valueString: "reviewed" }]);
+  expect(fieldAnswers(serverDoc, "status")).toEqual([{ valueString: "reviewed" }]);
 });
 
 test("H9: mergeStructuredFields preserves concurrent additions to a repeating typed field", () => {
@@ -208,7 +208,7 @@ test("H9: mergeStructuredFields preserves concurrent additions to a repeating ty
   const serverSnap = snapshotStructuredFields(serverDoc)!;
 
   expect(mergeStructuredFields(serverDoc, baseSnap, serverSnap, localSnap)).toBe(true);
-  expect(serverDoc.getMap("fields").get("tags")).toEqual([
+  expect(fieldAnswers(serverDoc, "tags")).toEqual([
     { valueString: "alpha" },
     { valueString: "peer-tag" },
     { valueString: "local-tag" },
@@ -251,6 +251,20 @@ test("C2 H4: concurrent first additions to an empty field are both kept, unless 
     const server = new Y.Doc();
     seedStructuredDoc(server, data(["A"]), {}, repeats === undefined ? {} : { tags: repeats });
     expect(mergeStructuredFields(server, snap([]), snapshotStructuredFields(server)!, snap(["B"]))).toBe(true);
-    expect(server.getMap("fields").get("tags")).toEqual(merged.map((valueString) => ({ valueString })));
+    expect(fieldAnswers(server, "tags")).toEqual(merged.map((valueString) => ({ valueString })));
   }
+});
+
+test("C3 H3: a snapshot keeps another save's changes only if none was undone or is missing", () => {
+  expect(keepsChanges("a", "a hello", "a hello there")).toBe(true);
+  expect(keepsChanges("a", "a hello", "a")).toBe(false);
+  expect(keepsChanges("a", "a hello", "a help")).toBe(false);
+  expect(keepsChanges("a b c", "a c", "a b c")).toBe(false);
+  expect(keepsChanges("a b c", "a c", "a c d")).toBe(true);
+  expect(keepsChanges("- [ ] x", "- [x] x", "- [ ] x y")).toBe(false);
+  expect(keepsChanges("a", "a", "anything")).toBe(true);
+  const v = (...xs: string[]) => xs.map((valueString) => ({ valueString }));
+  expect(keepsAnswers(v("a"), v("a", "b"), v("b", "c"))).toBe(true);
+  expect(keepsAnswers(v("a"), v("a", "b"), v("a"))).toBe(false);
+  expect(keepsAnswers(v("a", "b"), v("a"), v("a", "b"))).toBe(false);
 });

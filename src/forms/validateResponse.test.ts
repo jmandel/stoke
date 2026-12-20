@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import {
-  applyCalculated, buildItems, emptyState, populateState, prefillState, stateFromResponse,
+  applyCalculated, buildItems, calculate, emptyState, isEnabled, optionsOf, populateState, prefillState, stateFromResponse,
   validateState, type QItem, type QRItem, type Questionnaire, type QuestionnaireResponse,
 } from "./model";
 import { SDC, type ExprKind } from "./sdc";
@@ -82,7 +82,7 @@ test("C9 children round-trip and required validation runs for each repeated answ
 test("C10 calculates through long chains and detects oscillation", () => {
   const q = form({ linkId: "a", type: "integer" }, calc("d", value("c")+" + 1"), calc("c", value("b")+" + 1"), calc("b", value("a")+" + 1"));
   expect(applyCalculated(q, prefillState(q, { a: 7, d: 0 })).answers.d).toEqual([{ valueInteger: 10 }]);
-  expect(() => applyCalculated(form(calc("x", `iif(${value("x")}.exists(), {}, 1)`)), emptyState())).toThrow(/cycle/);
+  expect(() => calculate(form(calc("x", `iif(${value("x")}.exists(), {}, 1)`)), emptyState())).toThrow(/cycle/);
 });
 test("C11 initial and calculated expressions use each row with access to the full resource", () => {
   const q = form({ linkId: "fee", type: "integer" }, { linkId: "lines", type: "group", repeats: true,
@@ -200,5 +200,62 @@ test("responseProblems reports every rule validateResponse enforces, with the qu
     const [problem] = responseProblems(q, response(...bad), {});
     expect(problem.linkId).toBe(bad[0].linkId);
     expect(() => validateResponse(q, response(...bad), {})).toThrow(problem.message);
+  }
+});
+
+test("expressions are charged for the loops and literals they run, not only for the response", () => {
+  const ten = "(1|2|3|4|5|6|7|8|9|10)";
+  const nest = (depth: number, inner: string): string => (depth ? `${ten}.select(${nest(depth - 1, inner)})` : inner);
+  for (const formula of [
+    "(1).repeat($this+1).count()",
+    "(1).`repeat`($this+1).count()",
+    "(1|2).select((1).repeat($this+1)).count()",
+    nest(6, "1") + ".count()",
+    nest(6, "1 + 1") + ".sum()",
+    nest(3, "$this") + ".aggregate($total.combine($total.last() + 1), 1).distinct().count()",
+    ten + ".aggregate($total & $total & $total & $total & $total & $total & $total & $total, 'abcdefgh').length()",
+    nest(2, "1") + ".aggregate($total * $total, 99999999999L).toString().length()",
+    nest(5, "%questionnaire"),
+    `(${nest(3, "$this")} | ${nest(5, "$this")}).count()`,
+  ]) {
+    const { ms } = timed(() => expect(() => validateResponse(form(calc("x", formula)), response(), {})).toThrow(/costly/));
+    expect(ms).toBeLessThan(prompt);
+  }
+  // Ordinary loops over a form's own answers are unaffected.
+  const q = form({ linkId: "g", type: "group", item: [{ linkId: "n", type: "integer" }] },
+    calc("found", "%resource.repeat(item).where(linkId='n').answer.value"), calc("sum", "(1|2|3).select($this * 2).sum()"));
+  const answered = response({ linkId: "g", item: [{ linkId: "n", answer: [{ valueInteger: 4 }] }] });
+  expect(validateResponse(q, answered, {})!.slice(1)).toEqual([
+    { linkId: "found", answer: [{ valueInteger: 4 }] }, { linkId: "sum", answer: [{ valueInteger: 12 }] },
+  ]);
+});
+
+test("a failed calculation is reported by the form instead of thrown while opening or editing it", () => {
+  const cyclic = `iif(${value("go")} = 1 and ${value("x")}.empty(), 1, {})`;
+  const q = form({ linkId: "go", type: "integer" }, { ...calc("x", cyclic), text: "Total" }, calc("double", value("go") + " * 2"));
+  const opened = populateState(q, {});
+  expect(opened.calculationError).toBeUndefined();
+  const edited = applyCalculated(q, { ...opened, answers: { go: [{ valueInteger: 1 }] } });
+  // The edit stays, nothing is half calculated, and the form cannot be submitted.
+  expect(edited.answers).toEqual({ go: [{ valueInteger: 1 }] });
+  expect(validateState(q, edited)).toEqual([{ key: "x", linkId: "x", label: "Total", message: expect.stringMatching(/cycle/) }]);
+  expect(validateState(q, edited, undefined, { partial: true })).toHaveLength(1);
+  // A later edit that settles clears the error.
+  const fixed = applyCalculated(q, { ...edited, answers: { go: [{ valueInteger: 2 }] } });
+  expect(fixed.calculationError).toBeUndefined();
+  expect(fixed.answers.double).toEqual([{ valueInteger: 4 }]);
+  expect(validateState(q, fixed)).toEqual([]);
+
+  for (const formula of ["(1).repeat($this+1).count()", "%missing.id", "1 + * 2"]) {
+    const broken = form(calc("x", formula));
+    expect(populateState(broken, {}).calculationError!.linkId).toBe("x");
+    expect(() => validateResponse(broken, response(), {})).toThrow();
+    const initial = form({ linkId: "x", type: "integer", extension: expr("initialExpression", formula) });
+    expect(populateState(initial, {})).toEqual(emptyState());
+    const item: QItem = { linkId: "c", type: "choice", extension: [...expr("enableWhenExpression", formula), ...expr("answerExpression", formula)] };
+    const conditional = form(item);
+    expect(isEnabled(conditional, item, "c", emptyState())).toBeFalse();
+    expect(optionsOf(conditional, item)).toEqual([]);
+    expect(validateState(conditional, emptyState())).toHaveLength(1);
   }
 });

@@ -56,6 +56,25 @@ test("a failed directory or count read is never cached for other visitors", asyn
   }
 });
 
+test("C3 M5: only a whole answer, or a server without the operation, completes the directory", async () => {
+  const failures: (() => Response)[] = [
+    ...[400, 401, 403, 408, 409, 425, 429].map((status) => () => new Response("", { status })),
+    ...[{}, null, [], { counts: null }, { counts: [] }, { counts: { m1: { sessions: 4 } } }].map((body) => () => Response.json(body)),
+    () => new Response("not JSON"),
+  ];
+  for (const fail of failures) {
+    let broken = true;
+    const svc = service((kind) => (kind === "counts" && broken ? fail() : good(kind)));
+    const first = await svc.get();
+    expect(first.headers.get("cache-control")).toContain("no-store");
+    expect(((await first.json()) as any).counts).toEqual({});
+    broken = false;
+    expect((await svc.getPublicData()).counts).toEqual(counts);
+  }
+  const none = service((kind) => (kind === "counts" ? Response.json({ counts: {} }) : directory()));
+  expect((await none.get()).headers.get("cache-control")).toContain("public");
+});
+
 test("a server without the counts operation still has a cacheable directory", async () => {
   const svc = service((kind) => (kind === "counts" ? new Response("", { status: 404 }) : directory()));
   expect((await svc.get()).headers.get("cache-control")).toContain("public");

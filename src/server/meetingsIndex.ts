@@ -81,6 +81,20 @@ export function compactMeetingEvent(m: MeetingEvent): MeetingEvent {
   };
 }
 
+type Counts = Record<string, { sessions: number; slides: number; videos: number }>;
+/** What a server without `$meeting-counts` answers. Any other failure may be gone on the next read. */
+const NO_OPERATION = new Set([404, 405, 501]);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+/** The counts in a `$meeting-counts` answer, or undefined if it isn't one. */
+function countsOf(body: unknown): Counts | undefined {
+  const counts = isRecord(body) ? body.counts : undefined;
+  if (!isRecord(counts)) return;
+  const whole = Object.values(counts).every(
+    (c) => isRecord(c) && [c.sessions, c.slides, c.videos].every((n) => typeof n === "number"),
+  );
+  return whole ? (counts as Counts) : undefined;
+}
+
 export function createMeetingsIndexService(deps: MeetingsIndexDeps) {
   let gen = 0;
   let anonCache: AnonSlot | undefined;
@@ -118,14 +132,10 @@ export function createMeetingsIndexService(deps: MeetingsIndexDeps) {
       meeting,
       venue: meeting.venueLocationId ? venues.get(meeting.venueLocationId) : undefined,
     }));
-    let counts: Record<string, { sessions: number; slides: number; videos: number }> = {};
-    let complete = countsRes !== undefined && countsRes.status !== 429 && countsRes.status < 500;
-    if (countsRes?.ok) {
-      const parsed = (await countsRes.json().catch(() => undefined)) as { counts?: typeof counts } | undefined;
-      if (parsed?.counts) counts = parsed.counts;
-      else complete = false;
-    }
-    return { payload: { entries, counts }, complete };
+    const counted = countsRes?.ok ? countsOf(await countsRes.json().catch(() => undefined)) : undefined;
+    // Without counts, only a server that doesn't have the operation has nothing more to give.
+    const complete = counted !== undefined || NO_OPERATION.has(countsRes?.status ?? 0);
+    return { payload: { entries, counts: counted ?? {} }, complete };
   }
 
   async function buildAnon(): Promise<AnonSlot> {

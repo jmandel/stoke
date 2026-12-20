@@ -8,9 +8,10 @@ import { stampPage } from "../blocks/stamp";
 import { EXT_ACTION } from "../blocks/checklist";
 import { docService, type Docs } from "../live/server/docs";
 import { EXT_PAGE } from "../wiki/model";
+import { Denied } from "./auth";
 import type { Write } from "./writeRules";
 
-function makeStore(opts: { docs?: () => any; beforeSend?: () => void } = {}) {
+function makeStore(opts: { docs?: () => any; beforeSend?: () => void; openRoom?: boolean; mayWrite?: () => boolean; onRead?: (path: string) => void | Promise<void> } = {}) {
   const resources = new Map<string, any>();
   const history = new Map<string, any>();
   const transforms: { doc: string; changed: boolean }[] = [];
@@ -43,7 +44,9 @@ function makeStore(opts: { docs?: () => any; beforeSend?: () => void } = {}) {
         return { resourceType: "Bundle", entry: hits.map((resource) => ({ resource })) };
       }
       if (path.includes("/_history/")) return structuredClone(history.get(path));
-      return structuredClone(resources.get(path));
+      const found = structuredClone(resources.get(path));
+      await opts.onRead?.(path);
+      return found;
     },
     readCached: async (path: string) => structuredClone(resources.get(path)),
     stampPage: async (c: any, prev?: any) => stampPage(c, { person: (h) => h, links: [], prev }),
@@ -76,13 +79,14 @@ function makeStore(opts: { docs?: () => any; beforeSend?: () => void } = {}) {
           }
           return Response.json(last ?? {}, { status: 200 });
         },
-        check: async () => {},
+        check: async () => { if (opts.mayWrite && !opts.mayWrite()) throw new Denied(403, "Out of this token's scope"); },
       }) as any,
     getLive: () =>
       ({
         docs: opts.docs?.() ?? {
           contributorsOf: () => [],
           published: () => {},
+          session: (doc: string) => (opts.openRoom ? { doc } : undefined),
           transformLiveMarkdown: (doc: string, fn: (md: string) => string) => {
             transforms.push({ doc, changed: fn("- [ ] @alice Check") !== "- [ ] @alice Check" });
             return true;
@@ -426,6 +430,114 @@ describe("wikiOps Cycle 2 regressions", () => {
     draft("- [x] @alice Ship\nhello"); // then a tick by someone else
     const res = await ops.docPersist("Composition/p1-draft", snap);
     expect(res?.mergedMarkdown).toBe("- [x] @alice Ship\nhello there");
+  });
+
+  const stamped = (c: any, lineage: string) => ({ ...c, extension: [...(c.extension ?? []), { url: EXT_PAGE.lineage, valueString: lineage }] });
+  const textPage = (md: string) => ({ ...pageComposition({ space: "g-1", title: "Plan", sections: markdownToSections(md) }), id: "p1" });
+
+  test("C3 H3: an autosave that started before an editor's own newer save doesn't undo it", async () => {
+    const { ops, put, resources } = makeStore();
+    put(form);
+    const page = put(structuredPage(answers()));
+    put(structuredDraft(page, answers({ tags: ["x"] })));
+    put(stamped(structuredDraft(page, answers({ notes: "Notes, checked", tags: ["x", "saved"] }), BEFORE.replace("[ ]", "[x]")), "lin-00001"));
+    const snap = {
+      title: "Minutes", markdown: "", structured: answers({ notes: "Notes", tags: ["x"] }), before: BEFORE, after: AFTER,
+      base: "Composition/m1-draft/_history/1", lineage: "lin-00001", contributors: ["alice"], actor,
+    };
+    // A live room is asked for a newer snapshot, and nothing is written.
+    expect((await ops.docPersist("Composition/m1-draft", { ...snap, seen: null }))?.stale).toBe("Composition/m1-draft/_history/2");
+    expect(resources.get("Composition/m1-draft").meta.versionId).toBe("2");
+    // Without one, its changes are kept.
+    await ops.docPersist("Composition/m1-draft", { ...snap, structured: answers({ tags: ["x", "typed"] }) });
+    const saved = resources.get("Composition/m1-draft");
+    expect(markdownOf(saved)).toContain("- [x] Before box");
+    expect(dataOn(saved)!.qr.item[0].answer).toEqual([{ valueString: "Notes, checked" }]);
+    expect(dataOn(saved)!.qr.item[1].answer.map((a: any) => a.valueString).sort()).toEqual(["saved", "typed", "x"]);
+    // Text removed after that save was seen stays removed.
+    await ops.docPersist("Composition/m1-draft", { ...snap, base: "Composition/m1-draft/_history/1", seen: "Composition/m1-draft/_history/3" });
+    expect(dataOn(resources.get("Composition/m1-draft"))!.qr.item[0].answer).toEqual([{ valueString: "Notes" }]);
+  });
+
+  for (const when of ["before", "during"]) {
+    test(`C3 H3: a live room keeps a checkpoint saved ${when} its write, and later deletions`, async () => {
+      let docs!: Docs, page: any, armed = false;
+      const DOC = "Composition/p1-draft";
+      const checkpoint = () => {
+        if (!armed) return;
+        armed = false;
+        // As the browser does: its typing reaches the room first, then its own save is stored.
+        docs.transformLiveMarkdown(DOC, (md) => md.trimEnd() + " more", actor);
+        store.put(stamped(draftComposition(page, { title: "Plan", sections: markdownToSections("Intro typed more") }), docs.session(DOC)!.lineage));
+      };
+      const store = makeStore({
+        docs: () => docs,
+        onRead: async (path) => { if (when === "before" && path === "Composition/p1") checkpoint(); },
+        beforeSend: () => { if (when === "during") checkpoint(); },
+      });
+      page = store.put(textPage("Intro"));
+      store.put(draftComposition(page, { title: "Plan", sections: markdownToSections("Intro") }));
+      docs = await liveRoom(store, DOC);
+      armed = true;
+      docs.transformLiveMarkdown(DOC, (md) => md.trimEnd() + " typed", actor);
+      await settle(docs, DOC);
+      expect(armed).toBe(false);
+      expect(markdownOf(store.resources.get(DOC))).toBe("Intro typed more");
+      expect(docs.session(DOC)!.text.trim()).toBe("Intro typed more");
+      store.put(stamped(draftComposition(page, { title: "Plan", sections: markdownToSections("Intro typed more") }), docs.session(DOC)!.lineage));
+      docs.transformLiveMarkdown(DOC, (md) => md.replace(" more", ""), actor);
+      await settle(docs, DOC);
+      expect(markdownOf(store.resources.get(DOC))).toBe("Intro typed");
+      await docs.stop();
+    });
+  }
+
+  test("C3 L1: an autosave never undoes a conversion made outside the room; the room reopens as a form", async () => {
+    const closed: number[] = [];
+    let docs!: Docs;
+    const store = makeStore({ docs: () => docs });
+    store.put(form);
+    const page = store.put({ ...textPage("Intro"), id: "m1" });
+    store.put(draftComposition(page, { title: "Plan", sections: markdownToSections("Intro") }));
+    const DOC = "Composition/m1-draft";
+    docs = await liveRoom(store, DOC);
+    docs.ws.handlers.open({ data: { kind: "doc", doc: DOC, session: "tab-00002", principal: actor, whoName: "Alice" }, send() {}, close: (c: number) => closed.push(c) } as any);
+    const form2 = store.put(structuredDraft(page, answers({ notes: "Converted" })));
+    docs.transformLiveMarkdown(DOC, (md) => md + " typed", actor);
+    for (let i = 0; i < 100 && docs.session(DOC); i++) await Bun.sleep(5);
+    expect(docs.session(DOC)).toBeUndefined();
+    expect(closed).toEqual([1012]);
+    expect(store.resources.get(DOC)).toEqual(form2);
+    await docs.stop();
+  });
+
+  test("C3 L1: a conversion made in the room itself still saves over an outside edit", async () => {
+    const { ops, put, resources } = makeStore();
+    put(form);
+    const page = put(structuredPage(answers()));
+    put(structuredDraft(page, answers()));
+    put(structuredDraft(page, answers({ status: "draft" })));
+    await ops.docPersist("Composition/m1-draft", {
+      title: "Minutes", markdown: "Free text", structured: null,
+      base: "Composition/m1-draft/_history/1", seen: null, lineage: "lin-00001", contributors: ["alice"], actor,
+    });
+    expect(dataOn(resources.get("Composition/m1-draft"))).toBeUndefined();
+    expect(markdownOf(resources.get("Composition/m1-draft"))).toBe("Free text");
+  });
+
+  test("C3 M2/L2: $tick and $rename leave an open room alone when the token may not write its draft", async () => {
+    let allowed = false;
+    const { ops, put, transforms } = makeStore({ openRoom: true, mayWrite: () => allowed });
+    put({ ...textPage("- [x] Action alpha"), extension: [{ ...action("Action alpha"), extension: [{ url: "id", valueString: "item-1" }, { url: "text", valueString: "Action alpha" }, { url: "done", valueBoolean: true }] }] });
+    await expect(ops.tickItem("p1", tick("item-1"), actor)).rejects.toThrow("scope");
+    const rename = { resourceType: "Parameters", parameter: [{ name: "title", valueString: "Old plan" }] };
+    put({ ...textPage("See Composition/p1"), id: "p2" });
+    await ops.renamePages("p1", rename, actor);
+    expect(transforms).toEqual([]);
+    allowed = true;
+    await ops.tickItem("p1", tick("item-1"), actor);
+    await ops.renamePages("p1", rename, actor);
+    expect(transforms.map((t) => t.doc)).toEqual(["Composition/p1-draft", "Composition/p2-draft"]);
   });
 
   test("docSeed says which fields repeat", async () => {

@@ -76,26 +76,22 @@ export class Cursors<S extends { kind: string; auth: string }> {
         }
     }
     const full = () => total + cost > cursorBudget || this.live.size - evicted.size >= cursorSlots;
-    // With many clients, take from the visitor holding the most. Any known client
-    // may displace a visitor, but a visitor never displaces a signed-in reader.
-    while (owner && full()) {
-      const weight = (share: { slots: number; cost: number }) =>
-        Math.max(share.slots / cursorSlots, share.cost / cursorBudget);
-      let heaviest: string | undefined;
-      let most = 0;
-      const visitors = new Set<string>();
-      for (const [id, entry] of this.live)
-        if (entry.owner?.public && !evicted.has(id)) visitors.add(entry.owner.id);
-      for (const id of visitors) {
-        const held_ = weight(held.get(id)!);
-        if (held_ > most) [heaviest, most] = [id, held_];
+    // When the pool is full, take the least recently used result set of whichever client
+    // holds the most: visitors first, then signed-in people and agent tokens. No group of
+    // clients can then lock everyone else out, and a light reader is the last to lose a page.
+    const weight = (share: { slots: number; cost: number }) =>
+      Math.max(share.slots / cursorSlots, share.cost / cursorBudget);
+    while (full()) {
+      let victim: { id: string; entry: Entry<S>; visitor: boolean; weight: number } | undefined;
+      const seen = new Set<string>();
+      for (const [id, entry] of this.live) {
+        if (!entry.owner || evicted.has(id) || seen.has(entry.owner.id)) continue;
+        seen.add(entry.owner.id);
+        const candidate = { id, entry, visitor: entry.owner.public, weight: weight(held.get(entry.owner.id)!) };
+        if (!victim || (candidate.visitor === victim.visitor ? candidate.weight > victim.weight : candidate.visitor)) victim = candidate;
       }
-      if (!heaviest) break;
-      for (const [id, entry] of this.live)
-        if (entry.owner?.id === heaviest && !evicted.has(id)) {
-          evict(id, entry);
-          break;
-        }
+      if (!victim) break;
+      evict(victim.id, victim.entry);
     }
     if (full()) throw new SearchError("Cursor capacity reached", 503);
     for (const id of evicted) this.live.delete(id);

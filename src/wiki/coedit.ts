@@ -11,6 +11,8 @@ import {
   WS_SYNC_STEP1, WS_SYNC_STEP2, WS_SYNC_UPDATE,
   decodeWsFrame, encodeWsAwareness, encodeWsSync, hashText,
 } from "../live/doc";
+import { answerText, canonicalOf, type Questionnaire } from "../forms/model";
+import { answersFit } from "../forms/validateResponse";
 import { onNotice, watchObject } from "../live/client";
 import { presenceSession } from "../live/presenceClient";
 import { getPage } from "./api";
@@ -22,7 +24,7 @@ import {
   dataOn, docHash, editorMarkdown as toText, readingMarkdown, richFieldUrl, structuredSurrounding, type StructuredData,
 } from "./structured";
 import {
-  applyToText, fieldRepeats, mergeIntoStructuredDoc, readStructuredDoc, readableStructuredDoc, seedStructuredDoc, structuredDocToContent,
+  answersOf, applyToText, fieldRepeats, mergeIntoStructuredDoc, readStructuredDoc, readableStructuredDoc, seedStructuredDoc, setAnswers, structuredDocToContent,
 } from "./structuredDoc";
 
 const BATCH_MS = 50;
@@ -70,13 +72,13 @@ export function snapshotStructuredFields(ydoc?: Y.Doc): FieldSnapshot | undefine
   if (typeof meta.get("form") !== "string" || !Array.isArray(fieldSpecs)) return undefined;
   const fieldsMap = ydoc.getMap("fields");
   const snap: FieldSnapshot = new Map();
-  for (const f of fieldSpecs as { linkId: string; prose?: boolean }[]) {
+  for (const f of fieldSpecs as { linkId: string; prose?: boolean; repeats?: boolean }[]) {
     const raw = fieldsMap.get(f.linkId);
     if (f.prose) {
       const str = raw instanceof Y.Text ? raw.toString() : typeof raw === "string" ? raw : "";
       snap.set(f.linkId, { prose: true, value: str });
     } else {
-      snap.set(f.linkId, { prose: false, value: Array.isArray(raw) ? structuredClone(raw) : [] });
+      snap.set(f.linkId, { prose: false, value: answersOf(raw, f.repeats) });
     }
   }
   return snap;
@@ -150,7 +152,7 @@ export function mergeStructuredFields(
       const localArr = Array.isArray(localEntry.value) ? localEntry.value : [];
       const merged = mergeAnswers(baseArr, serverArr, localArr, repeats.get(linkId));
       if (JSON.stringify(merged) !== JSON.stringify(serverArr)) {
-        fieldsMap.set(linkId, merged);
+        setAnswers(ydoc, linkId, merged);
         changed = true;
       }
     }
@@ -161,9 +163,13 @@ export function mergeStructuredFields(
 /**
  * The answers a structured draft takes from an earlier version of its page, by linkId. A field the
  * earlier version didn't have yet is left out (the draft keeps its answer). Throws when restoring
- * would lose an answer: another form, or a field that was since removed or changed type.
+ * would lose an answer: another form, or a field that was since removed or no longer takes it.
+ * `form` is the definition the draft uses, where it could be read. Without it, the draft's own
+ * answer is the only evidence of what the field takes, so an empty field accepts nothing.
  */
-export function restorableAnswers(current: StructuredData, prior: Page): Map<string, any[]> {
+export function restorableAnswers(
+  current: StructuredData, prior: Page, form?: Questionnaire, repeats?: Map<string, boolean | undefined>,
+): Map<string, any[]> {
   const old = dataOn(prior.raw);
   if (!old) throw new Error("The selected version is not a structured page.");
   const url = (d: StructuredData) => String(d.qr.questionnaire ?? "").split("|")[0];
@@ -174,17 +180,30 @@ export function restorableAnswers(current: StructuredData, prior: Page): Map<str
   if (old.qr.questionnaire === current.qr.questionnaire) {
     return new Map((old.qr.item ?? []).map((i: any) => [i.linkId, i.answer ?? []]));
   }
+  const definition: Questionnaire | undefined = current.schema ?? (form && canonicalOf(form) === current.qr.questionnaire ? form : undefined);
   const prose = (i: any) => Boolean(i.extension?.some((e: any) => e.url === richFieldUrl));
   const types = (i: any) => new Set<string>((i.answer ?? []).flatMap((a: any) => Object.keys(a)));
   const now = new Map<string, any>((current.qr.item ?? []).map((i: any) => [i.linkId, i]));
+  const fits = (item: any, field: any) => {
+    if (prose(field) !== prose(item)) return false;
+    const asked = definition?.item?.find((d) => d.linkId === item.linkId);
+    if (definition) return Boolean(asked && answersFit(asked, item.answer));
+    if (prose(field)) return true;
+    const is = types(field);
+    const many = repeats?.get(item.linkId) ?? (field.answer?.length ?? 0) > 1;
+    return is.size > 0 && [...types(item)].every((t) => is.has(t)) && (many || item.answer.length === 1);
+  };
   const out = new Map<string, any[]>();
   for (const item of old.qr.item ?? []) {
     const field = now.get(item.linkId);
-    const was = types(item), is = field ? types(field) : was;
-    const fits = field && prose(field) === prose(item) && (!was.size || !is.size || [...was].some((t) => is.has(t)));
-    if (fits) out.set(item.linkId, item.answer ?? []);
-    else if (was.size) {
-      throw new Error(`The form has changed since this version: its answer to “${item.text ?? item.linkId}” no longer fits. Copy it by hand instead.`);
+    if (!item.answer?.length) {
+      if (field && prose(field) === prose(item)) out.set(item.linkId, []);
+    } else if (field && fits(item, field)) out.set(item.linkId, item.answer);
+    else {
+      const name = item.text ?? item.linkId;
+      throw new Error(field && !definition && !field.answer?.length && prose(field) === prose(item)
+        ? `The form has changed since this version, and whether “${name}” still takes its old answer could not be checked. Copy it by hand instead.`
+        : `The form has changed since this version: its answer to “${name}” no longer fits. Copy it by hand instead.`);
     }
   }
   return out;
@@ -197,8 +216,14 @@ const randomId = () => {
 };
 export const colorOf = (who: string) => COLORS[[...who].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
 
+interface RecentSnap { title: string; text: string; fields?: FieldSnapshot }
 interface Base { ref: string; draft?: Page; page?: Page; title?: string; text?: string }
 const refOf = (p: Page) => `Composition/${p.id}/_history/${p.versionId}`;
+/** Whether `ref` names a later version of the same saved draft. */
+const newerThan = (ref: string, p: Page) => {
+  const prefix = `Composition/${p.id}/_history/`;
+  return ref.startsWith(prefix) && Number(ref.slice(prefix.length)) > Number(p.versionId);
+};
 const lineageOf = (p?: Page) => p?.raw?.extension?.find((e: any) => e.url === EXT_PAGE.lineage)?.valueString as string | undefined;
 
 export class ReviewChanged extends Error {}
@@ -255,7 +280,7 @@ export class CoSession {
   private localAt = 0;
   private saved!: { title: string; text: string };
   private savedFields?: FieldSnapshot;
-  private recentSnaps = new Map<string, { title: string; text: string; fields?: FieldSnapshot }>();
+  private recentSnaps = new Map<string, RecentSnap>();
   private closed = false;
   private publishedHash = "";
   private normMemo = { key: "", hash: "" };
@@ -513,6 +538,10 @@ export class CoSession {
             const serverTitle = this.title;
             const serverText = this.text.toString();
             const serverFields = snapshotStructuredFields(this.ydoc);
+            // Text and form answers can't be merged, so offer unsaved work for recovery instead.
+            if (hasLocalEdits && Boolean(serverFields) !== Boolean(localFields)) {
+              this.keepAside({ title: localTitle, text: localText, fields: localFields }, { title: baseTitle, text: baseText, fields: baseFields });
+            }
             this.saved = this.synced = { title: serverTitle, text: serverText };
             this.savedFields = serverFields;
             if (!this.baseHash) this.baseHash = this.currentHash();
@@ -787,6 +816,18 @@ export class CoSession {
     this.base = p.draftOf ? { ref, draft: p, title: p.title, text: txt } : { ref, page: p, title: p.title, text: txt };
   }
 
+  /**
+   * Send all typing to the live room before saving it ourselves. The room takes a save with its
+   * lineage as already part of its document, so one it has not heard of would be overwritten.
+   */
+  private async sendToRoom() {
+    for (let waited = 0; this.serverLineage && !this.joined && !this.closed; waited += BATCH_MS) {
+      if (waited >= JOIN_WAIT_MS) throw new Error("The connection to the shared draft was lost. Your edits are kept in this browser. Try again once it is back.");
+      await new Promise((r) => setTimeout(r, BATCH_MS));
+    }
+    this.flush();
+  }
+
   /** Explicit checkpoint (used before Review/Publish); routine saves are handled server-side. */
   checkpoint(): Promise<void> {
     if (this.savingP) return this.savingP.then(() => (this.isDirty() ? this.checkpoint() : undefined));
@@ -795,18 +836,24 @@ export class CoSession {
       try {
         for (let tries = 0; tries < 4; tries++) {
           await this.ensureBase();
+          await this.sendToRoom();
+          // Everything this save covers, taken before waiting: typing goes on meanwhile, and only
+          // what was sent may become the baseline that recovery compares with.
           const title = this.title, text = this.text.toString(), hash = this.currentHash();
+          const fields = snapshotStructuredFields(this.ydoc), lineage = this.lineage;
           if (hash === this.baseHash) return;
           try {
             const content = readStructuredDoc(this.ydoc)
               ? { ...fromText(this.page, title, text), ...structuredDocToContent(this.ydoc) }
               : fromText(this.page, title, text);
-            const d = await saveDraft(this.page, content, this.base.draft, this.lineage);
+            const d = await saveDraft(this.page, content, this.base.draft, lineage);
             this.counts.checkpoints++;
+            // The room started again, or already reported a later save: compare with that one.
+            if (this.lineage !== lineage || newerThan(this.base.ref, d)) continue;
             this.base = { ref: refOf(d), draft: d, title, text };
             this.baseHash = hash;
             this.saved = { title, text };
-            this.savedFields = snapshotStructuredFields(this.ydoc);
+            this.savedFields = fields;
             this.set({ saveError: undefined });
             if (!this.isDirty()) this.clearCopy();
             return;
@@ -941,10 +988,10 @@ export class CoSession {
   }
 
   /** What restoreVersion would leave in the draft, for review. Throws if it can't be restored. */
-  previewRestore(prior: Page): { title: string; markdown: string } {
+  previewRestore(prior: Page, form?: Questionnaire): { title: string; markdown: string } {
     const cur = readStructuredDoc(this.ydoc);
     if (!cur) return { title: prior.title, markdown: toText(prior) };
-    const answers = restorableAnswers(cur.data, prior);
+    const answers = restorableAnswers(cur.data, prior, form, fieldRepeats(this.ydoc));
     const item = cur.data.qr.item.map((i: any) => {
       const { answer: _a, ...rest } = i;
       const answer = answers.get(i.linkId) ?? i.answer ?? [];
@@ -953,13 +1000,13 @@ export class CoSession {
     return { title: prior.title, markdown: cur.before + readingMarkdown({ ...cur.data, qr: { ...cur.data.qr, item } }) + cur.after };
   }
 
-  restoreVersion(prior: Page, expected: { title: string; markdown: string }) {
+  restoreVersion(prior: Page, expected: { title: string; markdown: string }, form?: Questionnaire) {
     if (prior.id !== this.pageId || expected.title !== this.title || expected.markdown !== this.reviewMarkdown()) {
       throw new Error("The shared draft changed. Reopen the version before restoring.");
     }
     const currentStructured = readStructuredDoc(this.ydoc);
     if (currentStructured) {
-      const answers = restorableAnswers(currentStructured.data, prior);
+      const answers = restorableAnswers(currentStructured.data, prior, form, fieldRepeats(this.ydoc));
       this.ydoc.transact(() => {
         for (const [linkId, answer] of answers) {
           const raw = this.fields.get(linkId);
@@ -967,7 +1014,7 @@ export class CoSession {
             const cur = raw.toString();
             applyToText(raw, threeWay(cur, cur, answer[0]?.valueString ?? ""));
           } else {
-            this.fields.set(linkId, structuredClone(answer));
+            setAnswers(this.ydoc, linkId, answer);
           }
         }
         this.setTitle(prior.title);
@@ -1041,6 +1088,18 @@ export class CoSession {
       return true;
     } catch { this.localAt = now; this.set({ storageFailed: true }); return false; }
   }
+  /** Keep unsaved work that no longer fits the draft as a copy of its own, which the editor offers to restore. */
+  private keepAside(mine: RecentSnap, base: RecentSnap) {
+    const fields = fieldsToRecord(mine.fields), baseFields = fieldsToRecord(base.fields);
+    try {
+      localStorage.setItem(`${this.copyPrefix}:${randomId()}`, JSON.stringify({
+        title: mine.title, text: mine.text, baseTitle: base.title, baseText: base.text,
+        ...(fields ? { fields } : {}), ...(baseFields ? { baseFields } : {}),
+        at: Date.now(),
+      }));
+    } catch { this.set({ storageFailed: true }); }
+    void this.readCopies();
+  }
   private clearCopy() {
     if (this.state.storageFailed) this.set({ storageFailed: false });
     this.localAt = 0;
@@ -1064,17 +1123,30 @@ export class CoSession {
         clone.destroy();
       }
     }
-    const text = this.text.toString();
+    const text = currentFields ? this.reviewMarkdown() : this.text.toString();
+    if (c.fields || currentFields) {
+      // The draft changed between form and free text since. Answers can still be added as text.
+      const before = recordToFields(c.baseFields);
+      const mine = [...recordToFields(c.fields) ?? []]
+        .filter(([id, f]) => JSON.stringify(before?.get(id)?.value) !== JSON.stringify(f.value))
+        .map(([, f]) => (typeof f.value === "string" ? f.value : f.value.map((a) => answerText(a)).join(", ")))
+        .filter(Boolean);
+      const insert = mine.length ? (text ? "\n\n" : "") + mine.join("\n\n") : "";
+      const edits: Edit[] = insert ? [{ from: text.length, to: text.length, insert }] : [];
+      return { copy: c, text, title, edits, merged: c.fields ? applyEdits(text, edits) : c.text, mergedTitle, structured: Boolean(currentFields) };
+    }
     const edits = c.text === text ? [] : threeWay(c.baseText, text, c.text);
     return { copy: c, text, title, edits, merged: applyEdits(text, edits), mergedTitle, structured: false as const };
   }
-  async resolveCopy(keep: boolean, preview: NonNullable<ReturnType<CoSession["previewCopy"]>>): Promise<"done" | "missing" | "changed" | "storage" | "active"> {
+  async resolveCopy(keep: boolean, preview: NonNullable<ReturnType<CoSession["previewCopy"]>>): Promise<"done" | "missing" | "changed" | "storage" | "active" | "format"> {
     return this.applyCopy(keep, preview);
   }
   private applyCopy(keep: boolean, preview: NonNullable<ReturnType<CoSession["previewCopy"]>>) {
     if (this.closed) return "missing";
     const { copy } = preview;
     if (keep && (preview.title !== this.title || preview.text !== this.reviewMarkdown())) return "changed";
+    // A form has no place for free text.
+    if (keep && !copy.fields && readStructuredDoc(this.ydoc)) return "format";
     try {
       const current = JSON.parse(localStorage.getItem(copy.key) ?? "null");
       if (!current || !this.copies.includes(copy) || current.at !== copy.at ||

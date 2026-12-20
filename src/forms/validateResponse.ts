@@ -1,5 +1,5 @@
 import {
-  VALUE_KEY, applyCalculated, buildItems, enabledPath, fillEnv, stateFromResponse,
+  VALUE_KEY, calculate, buildItems, enabledPath, fillEnv, stateFromResponse,
   optionAnswer, sameAnswer, validateState, valueKeyOf, walkItems, type Answer, type QItem, type QRItem, type Questionnaire, type QuestionnaireResponse,
 } from "./model";
 import { itemExpression, type LaunchContext } from "./sdc";
@@ -76,6 +76,18 @@ function cleanItems(defs: QItem[] = [], items: QRItem[] = []): QRItem[] {
   });
 }
 
+/** Whether one question takes these answers: their type, how many there are, and the choices it offers. */
+export function answersFit(d: QItem, answers: Answer[]): boolean {
+  try {
+    cleanItems([d], [{ linkId: d.linkId, answer: answers }]);
+  } catch {
+    return false;
+  }
+  if (itemExpression(d, "answerExpression") || !d.answerOption?.length) return true;
+  const own = (a: Answer) => d.type === "open-choice" && valueKeyOf(a) === "valueString";
+  return answers.every((a) => own(a) || d.answerOption!.some((o) => sameAnswer(a, optionAnswer(o))));
+}
+
 function check(q: Questionnaire, qr: QuestionnaireResponse, ctx: LaunchContext, partial: boolean): { items?: QRItem[]; problems: ResponseProblem[] } {
   const state = stateFromResponse(q, { ...qr, item: cleanItems(q.item, qr.item) });
   const supplied = Object.keys(state.answers);
@@ -83,7 +95,7 @@ function check(q: Questionnaire, qr: QuestionnaireResponse, ctx: LaunchContext, 
   walkItems(q.item, d => { if (itemExpression(d, "calculatedExpression")) calculated.add(d.linkId); });
   // Caller-provided calculations must never seed a dependency or visibility check.
   for (const key of supplied) if (calculated.has(key.split("/").pop()!)) delete state.answers[key];
-  const result = applyCalculated(q, state, ctx);
+  const result = calculate(q, state, ctx);
   const env = fillEnv(q, result, ctx);
   for (const key of supplied) {
     if (!enabledPath(q, key, result, new Set(), env)) {

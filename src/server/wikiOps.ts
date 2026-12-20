@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { EXT, SYS_SPACE_KEY, TRACKERS_QUERY, joinTrackers } from "../model";
 import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, fhirSections, isDraft, isPageResource, markdownToSections, pageTypeOf, publishedFrom, sectionsToMarkdown } from "../wiki/model";
 import { applyData, dataOn, docHash, richFieldUrl, structuredSurrounding, structuredToSections, type StructuredData } from "../wiki/structured";
-import { merge3, mergeAnswers } from "../wiki/merge";
+import { keepsAnswers, keepsChanges, merge3, mergeAnswers } from "../wiki/merge";
 import type { StructuredSnapshot } from "../wiki/structuredDoc";
 import { archivedAs, archiveRoot } from "../wiki/archive";
 import { descendants, transferSummary } from "../wiki/transfer";
@@ -21,7 +21,7 @@ import { depsOf, type ReadCache } from "../readCache";
 import { orSearch } from "../orSearch";
 import type { NativeEngine } from "../engine/proxy";
 import type { Live } from "../live/server";
-import type { DocPrincipal } from "../live/server/docs";
+import type { DocPersist, DocPrincipal, DocSaved } from "../live/server/docs";
 import type { agentAuth } from "../agent/server";
 import { Denied, type Principal } from "./auth";
 import type { FhirStore } from "./fhirStore";
@@ -106,6 +106,30 @@ function mergeStructuredData(
     before: text(base?.before, local.before, existing.before),
     after: text(base?.after, local.after, existing.after),
   };
+}
+
+/** What a live room holds, as it hands it over to be saved. */
+type RoomSnapshot = Parameters<DocPersist>[1];
+
+/** Whether the snapshot has every change that the saved version `later` made to `base`. */
+function hasChangesOf(snap: RoomSnapshot, base: any, later: any): boolean {
+  const was = snapshotOf(base), is = snapshotOf(later);
+  if (Boolean(is) !== Boolean(snap.structured)) return false;
+  if (later.title !== base?.title && snap.title !== later.title) return false;
+  if (!is || !snap.structured) {
+    const text = (c: any) => (c && !dataOn(c) ? sectionsToMarkdown(compositionToPage(c).sections) : "");
+    return keepsChanges(text(base), text(later), sectionsToMarkdown(markdownToSections(snap.markdown)));
+  }
+  const answers = (x?: StructuredData) => new Map<string, any[]>((x?.qr.item ?? []).map((i: any) => [i.linkId, i.answer ?? []]));
+  const b = answers(was?.data), now = answers(snap.structured);
+  return keepsChanges(was?.before ?? "", is.before, snap.before ?? "") &&
+    keepsChanges(was?.after ?? "", is.after, snap.after ?? "") &&
+    (is.data.qr.item ?? []).every((i: any) => {
+      const prior = b.get(i.linkId) ?? [], saved = i.answer ?? [], cur = now.get(i.linkId) ?? [];
+      return i.extension?.some((e: any) => e.url === richFieldUrl)
+        ? keepsChanges(prior[0]?.valueString ?? "", saved[0]?.valueString ?? "", cur[0]?.valueString ?? "")
+        : keepsAnswers(prior, saved, cur);
+    });
 }
 
 const lineageOf = (c: any): string | undefined =>
@@ -704,7 +728,10 @@ export function createWikiOps(d: WikiOpsDeps) {
       // Tick the open co-editing room too, so its next autosave doesn't revert the box. The room can
       // be ahead of the saved draft, so this doesn't depend on what the draft had.
       const texts = [...new Set([draftText, it.text].filter((x) => x !== undefined))];
-      d.getLive().docs.transformLiveMarkdown(
+      // The room changes outside the write pipeline, so check this person or token against it here.
+      const refused = await mayEditRoom(p, pageId);
+      if (refused && !writes.length) throw new Denied(403, refused);
+      if (!refused) d.getLive().docs.transformLiveMarkdown(
         `Composition/${draftIdOf(pageId)}`,
         (md) => {
           for (const text of texts) {
@@ -789,6 +816,8 @@ export function createWikiOps(d: WikiOpsDeps) {
     // Propagate the rename transform into any active live WebSocket co-editing rooms via minimal
     // Yjs diff so connected editors see the update live without losing typing or clobbering PG.
     for (const draftDoc of liveDraftDocs) {
+      // A room can hold unsaved text that no write above covered. Leave it alone unless they may edit it.
+      if (await mayEditRoom(p, draftDoc.slice("Composition/".length).replace(/-draft$/, ""))) continue;
       d.getLive().docs.transformLiveMarkdown(draftDoc, edit, p);
     }
     return d.fhirResponse(
@@ -796,6 +825,12 @@ export function createWikiOps(d: WikiOpsDeps) {
       200,
       new Headers({ "content-type": "application/fhir+json" }),
     );
+  }
+
+  /** Why someone may not change the open co-editing room of a page, or undefined if they may or none is open. */
+  async function mayEditRoom(p: Principal, pageId: string): Promise<string | undefined> {
+    const doc = `Composition/${draftIdOf(pageId)}`;
+    return d.getLive().docs.session(doc) ? mayWriteDoc(p, doc, true) : undefined;
   }
 
   async function mayWriteDoc(p: Principal, doc: string, structuredPages: boolean): Promise<string | undefined> {
@@ -839,20 +874,27 @@ export function createWikiOps(d: WikiOpsDeps) {
   }
 
   /**
-   * The version the room and the saved draft have in common. Usually `base`, the last one the room
-   * heard of. The room's own later saves (stamped with its lineage) count too: an editor's explicit
-   * checkpoint, or an autosave whose answer was lost. Merging those from `base` would repeat their text.
+   * The version the room and the saved draft have in common: usually `base`, the last one the room
+   * heard of. A later version stamped with the room's lineage (an editor's explicit checkpoint, or an
+   * autosave whose answer was lost) may be a closer one, and merging that from `base` would repeat its
+   * text. But the stamp says only where it came from: the snapshot can be older than the version.
+   * It counts when the snapshot was taken after the version was stored (`seen`), or has all its
+   * changes. Otherwise the live room must look again ("stale").
    */
-  async function commonVersion(id: string, existing: any, base: string, lineage: string): Promise<any> {
-    if (lineageOf(existing) === lineage) return existing;
+  async function commonVersion(id: string, existing: any, snap: RoomSnapshot): Promise<any> {
     const prefix = `Composition/${id}/_history/`;
-    const from = base.startsWith(prefix) ? Number(base.slice(prefix.length)) : 0;
-    const last = Number(existing.meta?.versionId);
-    for (let v = last - 1; v > Math.max(from, last - 1 - MAX_LINEAGE_LOOKBACK); v--) {
-      const c = await d.read(prefix + v);
-      if (lineageOf(c) === lineage) return c;
+    const version = (ref?: string | null) => (ref?.startsWith(prefix) ? Number(ref.slice(prefix.length)) : 0);
+    const from = version(snap.base), seen = version(snap.seen), last = Number(existing.meta?.versionId);
+    let base: any;
+    for (let v = last; v > Math.max(from, last - 1 - MAX_LINEAGE_LOOKBACK); v--) {
+      const c = v === last ? existing : await d.read(prefix + v);
+      if (lineageOf(c) !== snap.lineage) continue;
+      if (v <= seen) return c;
+      base ??= await d.read(snap.base!);
+      if (hasChangesOf(snap, base, c)) return c;
+      if (snap.seen !== undefined) return "stale";
     }
-    return d.read(base);
+    return base ?? d.read(snap.base!);
   }
 
   /** Server-side Yjs seed hook (R4): load initial title/markdown/structured/base from draft or page. */
@@ -876,20 +918,7 @@ export function createWikiOps(d: WikiOpsDeps) {
   }
 
   /** Server-side Yjs debounced persistence hook (R4): save draft via the normal write pipeline. */
-  async function docPersist(
-    doc: string,
-    snap: {
-      title: string;
-      markdown: string;
-      structured: StructuredData | null;
-      before?: string;
-      after?: string;
-      base?: string;
-      lineage: string;
-      contributors: string[];
-      actor: DocPrincipal;
-    },
-  ) {
+  async function docPersist(doc: string, snap: RoomSnapshot): Promise<DocSaved | undefined> {
     const id = doc.replace(/^Composition\//, "");
     const pageId = id.replace(/-draft$/, "");
     const page = await d.read(`Composition/${pageId}`);
@@ -915,9 +944,25 @@ export function createWikiOps(d: WikiOpsDeps) {
       if (existing && snap.base && existingRef !== snap.base) {
         // The draft changed outside this room (e.g. $tick or an agent write):
         // 3-way merge the external changes against snap.base instead of silently reverting them.
-        const baseDoc = await commonVersion(id, existing, snap.base, snap.lineage);
+        const baseDoc = await commonVersion(id, existing, snap);
+        if (baseDoc === "stale") return { stale: existingRef!, base: snap.base, hash: "" };
         const existingParsed = compositionToPage(existing);
         const existingStructured = snapshotOf(existing);
+        // Form answers and free text can't be merged. If the saved draft changed kind and this room
+        // didn't, keep the saved one and let the room's editors open it.
+        if (
+          Boolean(existingStructured) !== Boolean(structured) &&
+          (!baseDoc || Boolean(snapshotOf(baseDoc)) !== Boolean(existingStructured))
+        ) {
+          throw Object.assign(
+            new Error(
+              existingStructured
+                ? "This draft now uses a form. Text that was not saved yet is kept in this browser."
+                : "This draft no longer uses a form. Answers that were not saved yet are kept in this browser.",
+            ),
+            { status: 409, reload: true },
+          );
+        }
         if (baseDoc?.title && existingParsed.title !== baseDoc.title && title === baseDoc.title) {
           title = existingParsed.title;
           mergedTitle = title;

@@ -311,7 +311,7 @@ export function restoreAnswers(prior: Page, draft: { title: string; markdown: st
 // ---------- Native Yjs Y.Map("fields") + nested Y.Text structured document ----------
 // Replaces HTML-comment smuggling (<!-- stoke-field {...} -->) for live Yjs co-editing:
 //   - ydoc.getMap("structured"): { form, canonical, schema?, before, after, fields: Field[] }
-//   - ydoc.getMap("fields"): linkId -> Y.Text (for prose fields) | JSON answer[] (for typed fields)
+//   - ydoc.getMap("fields"): linkId -> Y.Text (prose) | Y.Array of answers (typed, can repeat) | JSON answer[] (typed, one answer)
 // Arbitrary prose (including literal "<!-- stoke-field ... -->" strings) round-trips losslessly
 // without regex parsing or delimiter collisions.
 

@@ -117,9 +117,21 @@ test("many visitors filling the pool yield to others and never displace signed-i
   expect(live(issue(person(2)))).toBeTrue();
   expect(live(issue(visitor(99)))).toBeTrue();
 
-  const busy = shared();
-  const kept: string[] = [];
-  for (let p = 0; p < cursorSlots / ownerSlots; p++) for (let i = 0; i < ownerSlots; i++) kept.push(busy.issue(person(p)));
-  expect(() => busy.issue(visitor(1))).toThrow("capacity");
-  expect(kept.every(busy.live)).toBeTrue();
+});
+
+test("signed-in readers filling the pool cannot lock anyone else out", () => {
+  const { issue, live } = shared();
+  const internal = issue();
+  const light = issue(person(99));
+  const kept: string[][] = [];
+  for (let p = 0; p < cursorSlots / ownerSlots; p++) kept.push(Array.from({ length: ownerSlots }, () => issue(person(p))));
+  // A visitor, another reader and the server itself each still get a result set.
+  for (const owner of [visitor(1), person(50), undefined]) expect(live(issue(owner))).toBeTrue();
+  // The heaviest holders gave up their oldest. Light readers and the server's own reads kept theirs.
+  expect([internal, light].map(live)).toEqual([true, true]);
+  expect(kept.every((own) => live(own.at(-1)!))).toBeTrue();
+  // More visitors displace each other, not the readers.
+  const before = kept.flat().filter(live).length;
+  for (let v = 2; v < 300; v++) issue(visitor(v));
+  expect(kept.flat().filter(live).length).toBeGreaterThanOrEqual(before - 1);
 });

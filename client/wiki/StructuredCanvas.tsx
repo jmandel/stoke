@@ -10,10 +10,14 @@ import {
   readableDocument,
 } from "../../src/wiki/structured";
 import {
+  fieldAnswers,
   hasStructuredDoc,
   readStructuredDoc,
   readableStructuredDoc,
+  rowKeys,
+  setAnswers,
 } from "../../src/wiki/structuredDoc";
+import { mergeAnswers } from "../../src/wiki/merge";
 import { isProposalSource } from "../../src/wiki/igProposal";
 import {
   type Answer,
@@ -184,10 +188,19 @@ function Control({
   const [pending, keep] = useState<Answer[]>();
   const acquired = useRef<string | undefined>(undefined);
   const group = useId();
+  const keys = useRef(0);
+  const rows = useRef<{ key: number; json: string }[]>([]);
+  const blank = useRef(0);
   function replace(next: Answer[], expected: string) {
     if (nativeMode) {
-      const currentVal = session.fields.get(f.linkId);
-      const currentRaw = JSON.stringify(Array.isArray(currentVal) ? currentVal : []);
+      const current = fieldAnswers(session.ydoc, f.linkId);
+      const currentRaw = JSON.stringify(current);
+      if (f.repeats) {
+        // Answers merge one by one, so nobody has to choose between two people's lists.
+        const merged = currentRaw === raw ? next : mergeAnswers(answers, current, next, true);
+        if (JSON.stringify(merged) !== currentRaw) setAnswers(session.ydoc, f.linkId, merged);
+        return;
+      }
       if (currentRaw !== expected) {
         keep(next);
         return;
@@ -196,9 +209,7 @@ function Control({
       keep(undefined);
       acquired.current = encoded;
       if (encoded === expected) return;
-      session.ydoc.transact(() => {
-        session.fields.set(f.linkId, structuredClone(next));
-      });
+      setAnswers(session.ydoc, f.linkId, next);
       return;
     }
     const body = session.text.toString();
@@ -229,6 +240,8 @@ function Control({
   );
   const answers = variants[0] ?? [];
   const multiple = f.repeats || answers.length > 1;
+  const lists = Boolean(nativeMode && f.repeats);
+  if (lists) rows.current = rowKeys(rows.current, answers.map((a) => JSON.stringify(a)), () => ++keys.current);
   return (
     <div
       className="sf-control"
@@ -261,10 +274,25 @@ function Control({
             if (answer) updated[index] = { ...value, ...answer };
             else updated.splice(index, 1);
             if (value && answer && valueKeyOf(value) !== valueKeyOf(answer)) delete updated[index][valueKeyOf(value)!];
+            if (lists && answer) {
+              // This input goes on showing the answer being typed, and a new blank one follows it.
+              const json = JSON.stringify(updated[index]);
+              const next = rows.current.slice();
+              if (value) next[index] = { key: next[index].key, json };
+              else {
+                next.push({ key: blank.current, json });
+                blank.current = ++keys.current;
+              }
+              rows.current = next;
+            } else if (lists && index === answers.length - 1) {
+              // Clearing the last answer leaves its own input as the blank one.
+              blank.current = rows.current[index].key;
+              rows.current = rows.current.slice(0, -1);
+            }
             replace(updated, acquired.current ?? raw);
           }
           return (
-            <div className="sf-value" key={index}>
+            <div className="sf-value" key={lists ? (rows.current[index]?.key ?? blank.current) : index}>
               <ValueControl id={group + "-" + index} field={f} label={name} value={value} change={change} />
               {multiple && value && (
                 <button type="button" className="icon-button" aria-label={"Remove " + name} onClick={() => change()}>

@@ -97,6 +97,12 @@ export class BinaryFiles {
     return !!st?.isFile();
   }
 
+  /** Size of a stored file, without reading it. Zero for a Binary that holds its own data. */
+  async sizeOf(binary: any): Promise<number> {
+    const hash = pointer(binary);
+    return hash ? (await lstat(join(this.directory, hash))).size : 0;
+  }
+
   async openNative(binary: any): Promise<NativeBinaryStream | undefined> {
     const hash = pointer(binary);
     if (!hash) return undefined;

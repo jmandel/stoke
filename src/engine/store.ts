@@ -14,6 +14,7 @@ import type { Facet } from "./workbench";
 import { workbenchPlan, orderUnion, facets } from "./workbench";
 import { parseCompartmentPath } from "./search/compartment";
 import type { BinaryFiles } from "./blobs";
+import { boundedBinary, boundedBodies, bundleBinaryBytes, withoutData } from "./blobs/budget";
 import { pointer } from "./blobs/pointer";
 import { hasAttachmentPointer, hydrateDocumentReferences, storeAttachmentBlobs } from "./blobs/attachments";
 import { nativeNotModified, nativeResponse } from "./blobs/delivery";
@@ -391,9 +392,18 @@ export class Engine {
   private async hydrateEntries(entries: { fullUrl?: string; resource?: any }[]) {
     // Only hydrate keys selected under row security. Never follow an
     // untrusted nested Bundle or a contained resource to the object store.
-    for (const entry of entries)
-      if (!entry.fullUrl?.includes("#") && entry.resource?.resourceType === "Binary")
-        entry.resource = await this.hydrate(entry.resource);
+    // Stop adding file contents once they fill the page's budget (see blobs/budget.ts).
+    let bytes = 0;
+    for (const entry of entries) {
+      const r = entry.resource;
+      if (entry.fullUrl?.includes("#") || r?.resourceType !== "Binary") continue;
+      const size = typeof r.data === "string" ? r.data.length : pointer(r) && this.files ? Math.ceil(((await this.files.sizeOf(r)) * 4) / 3) : 0;
+      if (size && bytes + size > bundleBinaryBytes) entry.resource = withoutData(r);
+      else {
+        bytes += size;
+        entry.resource = await this.hydrate(r);
+      }
+    }
   }
   private next(
     snapshot: Snapshot,
@@ -491,13 +501,17 @@ export class Engine {
       const { total, visibility, since } = history;
       const after = page?.after;
       const rows =
-        await tx`select key,version,body,recorded,recorded::text as at from revision
-        where ${range(since)}
-          and (recorded,key,version)<(${after?.at ?? "infinity"}::timestamptz,${
-          after?.key ?? ""
-        }::text collate "C",${after?.version ?? 0}::integer)
-          and pg_visible_in_snapshot(written_by,${visibility}::pg_snapshot)
-        order by recorded desc,key desc,version desc limit ${count}`;
+        await tx`select key,version,${!type || type === "Binary"
+          ? boundedBodies(tx, tx`recorded desc,key desc,version desc`)
+          : tx`v.body`},recorded,recorded::text as at from (
+          select key,version,body,recorded from revision
+          where ${range(since)}
+            and (recorded,key,version)<(${after?.at ?? "infinity"}::timestamptz,${
+            after?.key ?? ""
+          }::text collate "C",${after?.version ?? 0}::integer)
+            and pg_visible_in_snapshot(written_by,${visibility}::pg_snapshot)
+          order by recorded desc,key desc,version desc limit ${count}) v
+        order by recorded desc,key desc,version desc`;
       if (rows.length !== Math.min(count, total - offset))
         throw new SearchError("History expired", 410);
       const link = [{ relation: "self", url: withFormat(url.href, format) }];
@@ -512,7 +526,7 @@ export class Engine {
       }
       const parsedEntries = rows.map((v: any) => ({
         fullUrl: this.base + "/" + v.key,
-        ...(v.body !== null ? { resource: parseRevision(v.body) } : {}),
+        ...(v.body !== null ? { resource: boundedBinary(v) ?? parseRevision(v.body) } : {}),
         request: { method: v.body === null ? "DELETE" : "PUT", url: v.key },
         response: {
           status:
@@ -829,15 +843,23 @@ export class Engine {
       // Communicate visibility on the search entry in the same snapshot as
       // the matched Group. Never accept a resource's claim about its scope.
       const checkRestricted = kind === "Group" || kind === "Questionnaire" || kind === "Resource" || snapshot.containedType === "container";
+      // Only these pages can hold files. Leave the others' plans as they were.
+      const bodies = (keys: { key: string }[]) =>
+        keys.some((k) => k.key.startsWith("Binary/")) ? boundedBodies(tx, tx`v.key,v.version`) : tx`v.body`;
       const rows = !window.length ? [] : checkRestricted
-        ? await tx`select v.key,v.body,v.scope<>'public' as restricted from jsonb_to_recordset(${wanted}::text::jsonb) p(key text,version integer)
+        ? await tx`select v.key,${bodies(window)},v.scope<>'public' as restricted from jsonb_to_recordset(${wanted}::text::jsonb) p(key text,version integer)
           join revision v using(key,version)`
         : useHeaders
         ? await tx`select v.key,v.body,case when ${needText} then v.narrative end as narrative
           from jsonb_to_recordset(${wanted}::text::jsonb) p(key text,version integer)
           join composition_header v using(key,version)`
-        : await tx`select v.key,v.body from jsonb_to_recordset(${wanted}::text::jsonb) p(key text,version integer)
+        : await tx`select v.key,${bodies(window)} from jsonb_to_recordset(${wanted}::text::jsonb) p(key text,version integer)
           join revision v using(key,version)`;
+      const cut = new Map<string, any>();
+      for (const row of rows) {
+        const binary = boundedBinary(row);
+        if (binary) cut.set(row.key, binary);
+      }
       const restricted = checkRestricted
         ? new Set(rows.filter((r:any) => r.restricted && (r.key.startsWith("Group/") || r.key.startsWith("Questionnaire/"))).map((r:any)=>r.key))
         : undefined;
@@ -881,7 +903,7 @@ export class Engine {
             search: { mode: "match" },
           };
         }
-        const resource = verbatim && !key.startsWith("Binary/") && !hasAttachmentPointer(body) ? body : parseRevision(body, encoding);
+        const resource = verbatim && !key.startsWith("Binary/") && !hasAttachmentPointer(body) ? body : cut.get(key) ?? parseRevision(body, encoding);
         const extension: {url: string; valueBoolean?: boolean; valueString?: string}[] = [];
         if (restricted?.has(key)) extension.push({url: restrictedResult, valueBoolean:true});
         // Use only authorized matches at the selected revision, before _elements
@@ -942,7 +964,7 @@ export class Engine {
             keys.push({ key, version, i: keys.length });
           }
           const included =
-            await tx`select v.key,v.body from jsonb_to_recordset(${JSON.stringify(
+            await tx`select v.key,${bodies(keys)} from jsonb_to_recordset(${JSON.stringify(
               keys
             )}::text::jsonb) p(key text,version integer,i integer)
           join revision v using(key,version)
@@ -951,7 +973,7 @@ export class Engine {
             if (!r.body) continue;
             entry.push({
               fullUrl: this.base + "/" + r.key,
-              resource: verbatim && !r.key.startsWith("Binary/") && !hasAttachmentPointer(r.body) ? r.body : parseRevision(r.body),
+              resource: verbatim && !r.key.startsWith("Binary/") && !hasAttachmentPointer(r.body) ? r.body : boundedBinary(r) ?? parseRevision(r.body),
               search: { mode: "include" },
             });
           }

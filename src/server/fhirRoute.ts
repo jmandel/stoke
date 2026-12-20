@@ -19,6 +19,7 @@ import { isCollection } from "../forms/collection";
 import { isPageSubmission } from "../forms/model";
 import { hasExpressions } from "../forms/sdc";
 import { responseProblems } from "../forms/validateResponse";
+import { answerRules, lifecycleProblem } from "../forms/responseLifecycle";
 import { maxSearchParameters } from "../engine/query";
 import { validateResource } from "../engine/wire";
 import { DocError } from "../live/server/docs";
@@ -127,7 +128,11 @@ export interface FhirRouteDeps {
   serveIndex: (req: Request) => Response | Promise<Response>;
   searchRateLimiter?: { check: (ip: string | undefined, cost?: number) => RateLimitVerdict };
   practitionerRateLimiter?: { check: (ip: string | undefined, cost?: number) => RateLimitVerdict };
+  submissionRateLimiter?: { check: (ip: string | undefined, cost?: number) => RateLimitVerdict };
 }
+
+/** Rate-limit cost of a Binary search or history, next to 1 for an ordinary search. */
+const BINARY_LIST_COST = 20;
 
 export function createFhirRouter(d: FhirRouteDeps) {
   const bodies = bodyBudget(Number(process.env.STOKE_BODY_BUDGET ?? 24_000_000));
@@ -139,6 +144,14 @@ export function createFhirRouter(d: FhirRouteDeps) {
       ratePerSec: Number(process.env.STOKE_PRACTITIONER_RATE_PER_SEC ?? 0.2),
       burst: Number(process.env.STOKE_PRACTITIONER_BURST ?? 10),
       bypassLoopback: false,
+    });
+  // Responses to public forms, the one thing anyone can save without an account. The burst
+  // lets a room full of people behind one address answer the same survey.
+  const submissionRateLimit =
+    d.submissionRateLimiter ??
+    createSearchRateLimiter({
+      ratePerSec: Number(process.env.STOKE_SUBMISSION_RATE_PER_SEC ?? 0.5),
+      burst: Number(process.env.STOKE_SUBMISSION_BURST ?? 60),
     });
   const searchStats = {
     unstored: 0,
@@ -550,7 +563,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
     // Subscriptions belong to the token's owner, and the live service authorizes by
     // owner alone. A token limited to some issues, a draft, a form or a space must not
     // reach the owner's other Subscriptions, so refuse it before dispatch.
-    if (scoped && req.headers.has("authorization") && /^Subscription(?:\/|$)/.test(operationPath)) {
+    if (req.headers.has("authorization") && /^Subscription(?:\/|$)/.test(operationPath)) {
       const refused = await subscriptionGrant(req);
       if (refused) return refused;
     }
@@ -571,28 +584,33 @@ export function createFhirRouter(d: FhirRouteDeps) {
       return scoped.handle(req);
     }
 
-    const binaryRead = (req.method === "GET" || req.method === "HEAD") && /^\/fhir\/Binary(?:\/|$)/.test(url.pathname);
+    const reading = req.method === "GET" || req.method === "HEAD";
+    const binaryPath = reading && /^\/fhir\/Binary(?:\/|$)/.test(url.pathname);
+    // A page can show many images, so reading one file is not rate limited. Searches and
+    // history return many files in one response and cost more than other searches.
+    const binaryRead = binaryPath && /^\/fhir\/Binary\/(?!_)[A-Za-z0-9.-]{1,64}$/.test(url.pathname);
+    const binaryList = binaryPath && /^\/fhir\/Binary(?:\/[A-Za-z0-9.-]{1,64})?(?:\/_history)?\/?$/.test(url.pathname);
     const checkAnonGetSearchRate = (): Response | undefined => {
-      if ((req.method !== "GET" && !isReadOnlyPost) || binaryRead) return undefined;
+      if ((!reading && !isReadOnlyPost) || binaryRead) return undefined;
       const isExpensiveSearch =
         Boolean(url.search) ||
         /\/\$/.test(url.pathname) ||
         /\/_history(?:\/|$)/.test(url.pathname) ||
         /^\/fhir\/[A-Z][A-Za-z]+\/?$/.test(url.pathname);
       if (!isExpensiveSearch) return undefined;
-      const cost = pageOp?.[2] === "render" || /\/\$validate$/.test(url.pathname) ? 6 : /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
+      const cost = pageOp?.[2] === "render" || /\/\$validate$/.test(url.pathname) ? 6 : binaryList ? BINARY_LIST_COST : /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
       const verdict = searchRateLimit.check(reqIp, cost, { hasForwardingHeaders });
       return verdict.allowed ? undefined : throttled("Too many search requests; please retry shortly.", verdict.retryAfterSec);
     };
     let p: Principal;
     try {
-      if (scoped && (binaryRead || (req.method === "GET" && (scopedGet(url.pathname) || collectionOperation.test(operationPath) || formsDirectoryOperation.test(operationPath))))) {
+      if (scoped && (binaryPath || (req.method === "GET" && (scopedGet(url.pathname) || collectionOperation.test(operationPath) || formsDirectoryOperation.test(operationPath))))) {
         if (req.headers.get("x-stoke-time")) return refuse(403, "forbidden", "X-Stoke-Time requires the import credential");
         const claim = d.auth.browserClaim(req);
         const cookie = req.headers.get("cookie") ?? "";
         const isAnonPublic =
           req.method === "GET" &&
-          !binaryRead &&
+          !binaryPath &&
           !claim &&
           !cookie.includes("stoke_session=") &&
           !req.headers.has("authorization") &&
@@ -1115,16 +1133,21 @@ export function createFhirRouter(d: FhirRouteDeps) {
                   const user = p.practitioner && hasExpressions(form)
                     ? (await d.readCached("Practitioner/" + p.practitioner)) ?? { resourceType: "Practitioner", id: p.practitioner }
                     : [];
-                  const creating = path.startsWith("QuestionnaireResponse/$validate");
-                  if (creating && target.status === "completed" && form.status !== "active") {
+                  const saved = /^QuestionnaireResponse\/(?!\$)([A-Za-z0-9.-]{1,64})\//.exec(path)?.[1];
+                  const stored = saved && p.practitioner ? await d.readCached("QuestionnaireResponse/" + saved) : undefined;
+                  // Only its author may change a response. Say nothing about anyone else's.
+                  const mine = stored?.author?.reference === "Practitioner/" + p.practitioner;
+                  const problem = lifecycleProblem(form, target, !saved ? null : mine ? stored : "unknown");
+                  if (problem) {
                     issues.push({
                       severity: "error",
                       code: "business-rule",
-                      diagnostics: "This form is no longer open for responses.",
-                      expression: ["QuestionnaireResponse.questionnaire"],
+                      diagnostics: problem.message,
+                      expression: ["QuestionnaireResponse." + problem.at],
                     });
                   }
-                  for (const { linkId, message } of responseProblems(form, target, { user }, target.status === "in-progress")) {
+                  const rules = answerRules(target);
+                  for (const { linkId, message } of rules === "none" ? [] : responseProblems(form, target, { user }, rules === "partial")) {
                     issues.push({
                       severity: "error",
                       code: "invalid",
@@ -1163,6 +1186,12 @@ export function createFhirRouter(d: FhirRouteDeps) {
         invalidateDirectory();
         return fhirResponse(await r.text(), r.status, new Headers({ "content-type": "application/fhir+json" }));
       } else {
+        if (!p.practitioner) {
+          const entries = path ? 1 : Array.isArray(json?.entry) ? Math.max(1, json.entry.length) : 1;
+          const verdict = submissionRateLimit.check(reqIp, entries, { hasForwardingHeaders });
+          if (verdict.exceedsBurst) return refuse(413, "too-costly", "Submit fewer responses at a time, or choose an account");
+          if (!verdict.allowed) return throttled("Too many responses from this network; please retry shortly.", verdict.retryAfterSec);
+        }
         try {
           return await d.pipeline.write(req, path, json, p);
         } catch (e) {
@@ -1274,7 +1303,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
         new Headers({ "content-type": "application/fhir+json" }),
       );
     }
-    if (d.native?.service && req.headers.has("authorization")) {
+    if (req.headers.has("authorization")) {
       const refused = await subscriptionGrant(req, p);
       if (refused) return refused;
     }

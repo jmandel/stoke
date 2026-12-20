@@ -6,7 +6,7 @@ import { attendanceText } from "../wiki/attendance";
 import { responseFor } from "../wiki/attendance-fhir";
 import { SYS_SPACE_KEY } from "../model";
 import { CS_WIKI, EXT_PAGE } from "../wiki/model";
-import { createWritePipeline, type Write } from "./writeRules";
+import { createWritePipeline, MAX_BUNDLE_ENTRIES, type Write } from "./writeRules";
 
 const author = { reference: "Practitioner/alice" };
 const form: Questionnaire = {
@@ -166,4 +166,16 @@ test("H11 editing one of multiple attendance rolls on a draft updates it in plac
   expect(extra).toHaveLength(1);
   expect(extra[0].request.url).toBe(`QuestionnaireResponse/${idA}`);
   expect(extra[0].activity).toBe("UPDATE");
+});
+
+test("C3 M3: a Bundle has a limited number of entries, except in an import", async () => {
+  const pipeline = createWritePipeline({ read: async () => undefined, readCached: async () => undefined } as any);
+  const write = (count: number, method?: string) => pipeline.write(
+    new Request("http://x/fhir", { method: "POST" }), "",
+    { resourceType: "Bundle", type: "batch", entry: Array.from({ length: count }, () => ({})) }, { method } as any,
+  ).then((r) => r.status, (e) => e.status);
+  expect(await write(MAX_BUNDLE_ENTRIES + 1)).toBe(413);
+  // Past the limit check, this pipeline takes only transactions.
+  expect(await write(MAX_BUNDLE_ENTRIES)).toBe(400);
+  expect(await write(MAX_BUNDLE_ENTRIES + 1, "import")).toBe(400);
 });

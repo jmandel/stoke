@@ -90,6 +90,34 @@ export function applyEdits(text: string, edits: Edit[]): string {
   return text;
 }
 
+/** Whether `now` still has every change that `later` made to `base`, so it can replace `later` without losing one. */
+export function keepsChanges(base: string, later: string, now: string): boolean {
+  const since = changesIn(diff(later, now));
+  let shift = 0;
+  return changesIn(diff(base, later)).every((c) => {
+    const from = c.from + shift, to = from + c.insert.length;
+    shift += c.insert.length - (c.to - c.from);
+    const removed = base.slice(c.from, c.to);
+    return !since.some((s) =>
+      (s.to > s.from && s.from < to && s.to > from) || // some of its text is gone
+      (removed && s.from <= to && s.to >= from && s.insert.includes(removed))); // or what it removed is back
+  });
+}
+
+/** The same for one typed field's answers. */
+export function keepsAnswers(base: any[], later: any[], now: any[]): boolean {
+  const count = (xs: any[]) => {
+    const out = new Map<string, number>();
+    for (const x of xs) out.set(JSON.stringify(x), (out.get(JSON.stringify(x)) ?? 0) + 1);
+    return out;
+  };
+  const b = count(base), l = count(later), n = count(now);
+  return [...new Set([...b.keys(), ...l.keys()])].every((k) => {
+    const was = b.get(k) ?? 0, is = l.get(k) ?? 0, has = n.get(k) ?? 0;
+    return is === was || (is > was ? has >= is : has <= is);
+  });
+}
+
 /** Merge `theirs` into `ours` (both changed from `base`): the merged text. */
 export const merge3 = (base: string, ours: string, theirs: string) => applyEdits(ours, threeWay(base, ours, theirs));
 

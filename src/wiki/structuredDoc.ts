@@ -19,6 +19,77 @@ export type FieldSpec = StructuredField & { repeats?: boolean };
 /** A structured page's content at one version: its answers and the Markdown around the form. */
 export interface StructuredSnapshot { data: StructuredData; before: string; after: string }
 
+/**
+ * A typed field's answers, whichever way the doc holds them. A field that can repeat is a Y.Array,
+ * one element per answer, so answers that two people add at the same moment are both kept. A field
+ * with one answer is a plain array replaced whole, so two people's choices never end up side by side.
+ */
+export function answersOf(raw: unknown, repeats?: boolean): any[] {
+  const list = raw instanceof Y.Array ? raw.toArray() : Array.isArray(raw) ? raw : [];
+  // Without the form, a yes/no question still has one answer.
+  const one = repeats === undefined && list.length > 1 && list.every((a) => typeof a?.valueBoolean === "boolean");
+  try {
+    return structuredClone(one ? list.slice(-1) : list);
+  } catch {
+    return [];
+  }
+}
+
+/** A live typed field's answers, by linkId. */
+export const fieldAnswers = (ydoc: Y.Doc, linkId: string): any[] =>
+  answersOf(ydoc.getMap("fields").get(linkId), fieldRepeats(ydoc).get(linkId));
+
+/** Which answers stay when one list becomes another: pairs of [index before, index after]. */
+export function keptAnswers(was: string[], now: string[]): [number, number][] {
+  const length = Array.from({ length: was.length + 1 }, () => new Uint32Array(now.length + 1));
+  for (let i = was.length - 1; i >= 0; i--) {
+    for (let j = now.length - 1; j >= 0; j--) {
+      length[i][j] = was[i] === now[j] ? length[i + 1][j + 1] + 1 : Math.max(length[i + 1][j], length[i][j + 1]);
+    }
+  }
+  const kept: [number, number][] = [];
+  for (let i = 0, j = 0; i < was.length && j < now.length; ) {
+    if (was[i] === now[j]) kept.push([i++, j++]);
+    else if (length[i + 1][j] >= length[i][j + 1]) i++;
+    else j++;
+  }
+  return kept;
+}
+
+/**
+ * Stable row keys for a repeating field's inputs: an answer keeps its key when others are added or
+ * removed around it, so a person goes on typing in the same one.
+ */
+export function rowKeys(was: { key: number; json: string }[], now: string[], fresh: () => number): { key: number; json: string }[] {
+  const kept = new Map(keptAnswers(was.map((r) => r.json), now).map(([a, b]) => [b, was[a].key]));
+  return now.map((json, i) => ({ json, key: kept.get(i) ?? fresh() }));
+}
+
+/**
+ * Set a live typed field's answers. Only the answers that differ are removed or inserted, so this
+ * merges with what someone else adds or removes at the same time.
+ */
+export function setAnswers(ydoc: Y.Doc, linkId: string, next: any[]): void {
+  const fieldsMap = ydoc.getMap("fields");
+  ydoc.transact(() => {
+    const raw = fieldsMap.get(linkId);
+    if (!(raw instanceof Y.Array)) {
+      fieldsMap.set(linkId, fieldRepeats(ydoc).get(linkId) === false ? structuredClone(next) : Y.Array.from(structuredClone(next)));
+      return;
+    }
+    const was = raw.toArray().map((a) => JSON.stringify(a));
+    const now = next.map((a) => JSON.stringify(a));
+    // From the end, so that earlier positions stay valid.
+    let i = was.length, j = now.length;
+    for (const [a, b] of [...keptAnswers(was, now).reverse(), [-1, -1]]) {
+      if (i > a + 1) raw.delete(a + 1, i - a - 1);
+      if (j > b + 1) raw.insert(a + 1, structuredClone(next.slice(b + 1, j)));
+      i = a;
+      j = b;
+    }
+  });
+}
+
 /** Populate a Y.Doc with native Y.Map("fields") + nested Y.Text entries for a structured page. */
 export function seedStructuredDoc(
   ydoc: Y.Doc,
@@ -30,12 +101,14 @@ export function seedStructuredDoc(
     const meta = ydoc.getMap("structured");
     const fieldsMap = ydoc.getMap("fields");
     const fieldSpecs: FieldSpec[] = [];
+    const form = new Map<string, boolean>((data.schema?.item ?? []).map((f: any) => [f.linkId, f.repeats === true]));
     for (const i of data.qr.item ?? []) {
+      const many = repeats[i.linkId] ?? form.get(i.linkId);
       const f: FieldSpec = {
         linkId: i.linkId,
         text: i.text ?? i.linkId,
         prose: Boolean(i.extension?.some((e: any) => e.url === richFieldUrl)),
-        ...(typeof repeats[i.linkId] === "boolean" ? { repeats: repeats[i.linkId] } : {}),
+        ...(typeof many === "boolean" ? { repeats: many } : {}),
       };
       fieldSpecs.push(f);
       if (f.prose) {
@@ -44,7 +117,8 @@ export function seedStructuredDoc(
         if (initial) ytext.insert(0, initial);
         fieldsMap.set(f.linkId, ytext);
       } else {
-        fieldsMap.set(f.linkId, structuredClone(i.answer ?? []));
+        const initial = structuredClone(i.answer ?? []);
+        fieldsMap.set(f.linkId, many === false ? initial : Y.Array.from(initial));
       }
     }
     meta.set("form", data.form);
@@ -92,9 +166,10 @@ export function mergeIntoStructuredDoc(ydoc: Y.Doc, base: StructuredSnapshot, th
       const prior = was.get(linkId) ?? [];
       if (raw instanceof Y.Text) {
         applyToText(raw, threeWay(prior[0]?.valueString ?? "", raw.toString(), answer[0]?.valueString ?? ""));
-      } else if (Array.isArray(raw)) {
-        const merged = mergeAnswers(prior, answer, raw, repeats.get(linkId));
-        if (JSON.stringify(merged) !== JSON.stringify(raw)) fieldsMap.set(linkId, merged);
+      } else if (raw instanceof Y.Array || Array.isArray(raw)) {
+        const ours = answersOf(raw, repeats.get(linkId));
+        const merged = mergeAnswers(prior, answer, ours, repeats.get(linkId));
+        if (JSON.stringify(merged) !== JSON.stringify(ours)) setAnswers(ydoc, linkId, merged);
       }
     }
   }, origin);
@@ -118,7 +193,7 @@ export function setStructuredField(ydoc: Y.Doc, linkId: string, value: string | 
       if (value) ytext.insert(0, value);
       fieldsMap.set(linkId, ytext);
     } else {
-      fieldsMap.set(linkId, structuredClone(value));
+      setAnswers(ydoc, linkId, value);
     }
   });
 }
@@ -136,18 +211,14 @@ export function readStructuredDoc(
   }
   const fieldsMap = ydoc.getMap("fields");
   const items = (fieldSpecs as unknown[])
-    .filter((f): f is StructuredField => Boolean(f && typeof f === "object" && typeof (f as any).linkId === "string" && (f as any).linkId.length > 0))
+    .filter((f): f is FieldSpec => Boolean(f && typeof f === "object" && typeof (f as any).linkId === "string" && (f as any).linkId.length > 0))
     .map((f) => {
       const raw = fieldsMap.get(f.linkId);
       if (f.prose) {
         const str = raw instanceof Y.Text ? raw.toString() : typeof raw === "string" ? raw : "";
         return makeStructuredItem(f, str ? [{ valueString: str }] : []);
       }
-      let ans: any[] = [];
-      if (Array.isArray(raw)) {
-        try { ans = structuredClone(raw); } catch { ans = []; }
-      }
-      return makeStructuredItem(f, ans);
+      return makeStructuredItem(f, answersOf(raw, f.repeats));
     });
   const schema = meta.get("schema");
   let clonedSchema: any;

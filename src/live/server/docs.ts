@@ -46,6 +46,8 @@ export const WS_MAX_PAYLOAD_BYTES = DOC_MAX_BYTES + 4096;
 const MAX_SEED_RETRIES = 4;
 const REPLAY_AWARENESS_MS = 12_000;
 const AUTH_REVERIFY_MS = 60_000;
+/** How often one save starts over because an editor's own newer save appeared meanwhile. */
+const MAX_STALE_RETRIES = 4;
 const NON_RETRYABLE_STATUSES = new Set([401, 403, 404, 422]);
 const MAX_AWARENESS = 4_000, MAX_SOURCE = 100, ALLOW_MS = 30_000;
 const textEncoder = new TextEncoder();
@@ -80,10 +82,16 @@ export type DocPersist = (doc: string, snap: {
   before?: string;
   after?: string;
   base?: string;
+  /** The newest saved version that was already stored when this snapshot was taken (null: none is known). */
+  seen?: string | null;
   lineage: string;
   contributors: string[];
   actor: DocPrincipal;
-}) => Promise<{
+}) => Promise<DocSaved | undefined>;
+
+export interface DocSaved {
+  /** Nothing was saved: an editor of this room saved this newer version, which the snapshot may predate. */
+  stale?: string;
   base: string;
   hash: string;
   mergedTitle?: string;
@@ -91,7 +99,7 @@ export type DocPersist = (doc: string, snap: {
   mergedStructured?: StructuredData;
   mergedBefore?: string;
   mergedAfter?: string;
-} | undefined>;
+}
 
 interface Editor { who: string; expires: number; seen: number; awareness?: Uint8Array; clientId?: number; clock?: number; ws?: ServerWebSocket<DocWsData> }
 interface Session {
@@ -101,6 +109,8 @@ interface Session {
   approx: number;
   base?: string;
   hash?: string;
+  /** The newest saved version known to be older than the document (see DocPersist). */
+  seen?: string;
   editors: Map<string, Editor>;
   sockets: Set<ServerWebSocket<DocWsData>>;
   active: number;
@@ -494,23 +504,38 @@ export function docService(d: Deps) {
     let failed = false;
     const run = (async () => {
       try {
-        const rawTitle = s.ydoc.getMap("meta").get("title");
-        const title = typeof rawTitle === "string" ? rawTitle : "";
-        const markdown = s.ydoc.getText("markdown").toString();
-        const structuredRead = readStructuredDoc(s.ydoc);
-        const structured = structuredRead?.data ?? null;
-        const snapHash = docHash(title, markdown, structuredRead);
-        const res = await d.persist!(s.doc, {
-          title,
-          markdown,
-          structured,
-          before: structuredRead?.before,
-          after: structuredRead?.after,
-          base: s.base,
-          lineage: s.lineage,
-          contributors: contributorsOf(s.doc),
-          actor,
-        });
+        const save = async () => {
+          const rawTitle = s.ydoc.getMap("meta").get("title");
+          const title = typeof rawTitle === "string" ? rawTitle : "";
+          const markdown = s.ydoc.getText("markdown").toString();
+          const structuredRead = readStructuredDoc(s.ydoc);
+          const res = await d.persist!(s.doc, {
+            title,
+            markdown,
+            structured: structuredRead?.data ?? null,
+            before: structuredRead?.before,
+            after: structuredRead?.after,
+            base: s.base,
+            seen: s.seen ?? null,
+            lineage: s.lineage,
+            contributors: contributorsOf(s.doc),
+            actor,
+          });
+          return { title, markdown, structuredRead, snapHash: docHash(title, markdown, structuredRead), res };
+        };
+        let saved = await save();
+        // An editor sends its typing here before it saves a checkpoint itself, so a snapshot taken
+        // after that version appeared has everything in it.
+        for (let tries = 0; saved.res?.stale; tries++) {
+          if (s.discarded || sessions.get(s.doc) !== s) return;
+          if (tries >= MAX_STALE_RETRIES) throw new DocError(503, "The draft is being saved elsewhere; saving again shortly", "transient");
+          s.seen = saved.res.stale;
+          s.savingSeq = s.dirtySeq;
+          s.dirty = false;
+          s.dirtySince = 0;
+          saved = await save();
+        }
+        const { title, markdown, structuredRead, snapHash, res } = saved;
         if (s.discarded || sessions.get(s.doc) !== s) return;
         s.retryAttempts = 0;
         s.persistExhausted = false;
@@ -546,6 +571,10 @@ export function docService(d: Deps) {
         }
       } catch (e: any) {
         if (s.discarded || sessions.get(s.doc) !== s) return;
+        if (e?.reload) {
+          reopen(s, String(e.message));
+          return;
+        }
         failed = true;
         s.dirty = true;
         s.dirtySince ||= now();
@@ -606,6 +635,23 @@ export function docService(d: Deps) {
     })();
     s.saving = run;
     await run;
+  }
+
+  /** Close a room whose saved draft it can no longer write. Its editors reconnect to the saved draft. */
+  function reopen(s: Session, why: string) {
+    s.discarded = true;
+    s.dirty = false;
+    s.dirtySince = 0;
+    if (s.saveTimer) { clearTimeout(s.saveTimer); s.saveTimer = undefined; }
+    sessions.delete(s.doc);
+    broadcastWs(s, encodeWsMeta({ type: "error", status: 409, message: why }));
+    const sockets = [...s.sockets];
+    s.sockets.clear();
+    s.editors.clear();
+    for (const ws of sockets) {
+      try { ws.close(1012, "Draft changed"); } catch {}
+    }
+    s.ydoc.destroy();
   }
 
   function schedulePersist(s: Session, actor: DocPrincipal) {

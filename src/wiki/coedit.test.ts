@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { decodeWsFrame, encodeWsMeta, encodeWsSync, WS_SYNC_STEP1, WS_SYNC_STEP2, WS_SYNC_UPDATE } from "../live/doc";
-import { CoSession, seedDoc, snapshotStructuredFields } from "./coedit";
+import { CoSession, mergeStructuredFields, seedDoc, snapshotStructuredFields } from "./coedit";
 import { compositionToPage, pageComposition } from "./model";
 import { applyData, docHash, richFieldUrl, structuredToSections, type StructuredData } from "./structured";
-import { readableStructuredDoc, seedStructuredDoc } from "./structuredDoc";
+import { fieldAnswers, readableStructuredDoc, seedStructuredDoc, setAnswers } from "./structuredDoc";
 
 function makeStructuredPage(id: string, title: string, summary: string, tags: string[], versionId = "1") {
   const data: StructuredData = {
@@ -143,7 +143,7 @@ describe("CoSession R3 regressions (C4, H3)", () => {
     s.restoreVersion(v1, expected);
     expect(s.title).toBe("Minutes v1");
     expect((s.fields.get("summary") as Y.Text).toString()).toBe("Original notes");
-    expect(s.fields.get("tags")).toEqual([{ valueString: "alpha" }]);
+    expect(fieldAnswers(s.ydoc, "tags")).toEqual([{ valueString: "alpha" }]);
     s.ydoc.destroy();
   });
 });
@@ -312,9 +312,9 @@ describe("CoSession Cycle 2 regressions", () => {
     const old = pageWith(formData("1", [item("tags", { valueString: "then" }), item("cleared")]));
     const preview = s.previewRestore(old);
     s.restoreVersion(old, { title: s.title, markdown: s.reviewMarkdown() });
-    expect(s.fields.get("tags")).toEqual([{ valueString: "then" }]);
-    expect(s.fields.get("cleared")).toEqual([]);
-    expect(s.fields.get("added")).toEqual([{ valueString: "keep me" }]);
+    expect(fieldAnswers(s.ydoc, "tags")).toEqual([{ valueString: "then" }]);
+    expect(fieldAnswers(s.ydoc, "cleared")).toEqual([]);
+    expect(fieldAnswers(s.ydoc, "added")).toEqual([{ valueString: "keep me" }]);
     expect(preview).toEqual({ title: s.title, markdown: s.reviewMarkdown() });
   });
 
@@ -330,7 +330,143 @@ describe("CoSession Cycle 2 regressions", () => {
     refuse({ ...formData("2", [item("tags")]), form: "other" }, /same form/);
     // The same form version always fits, whichever kind of answer an open choice holds.
     s.restoreVersion(pageWith(formData("2", [item("tags", { valueCoding: { code: "c" } })])), { title: s.title, markdown: s.reviewMarkdown() });
-    expect(s.fields.get("tags")).toEqual([{ valueCoding: { code: "c" } }]);
+    expect(fieldAnswers(s.ydoc, "tags")).toEqual([{ valueCoding: { code: "c" } }]);
+  });
+
+  test("C3 M3: an old answer is restored only to a field that takes it", () => {
+    const fieldsOf = (old: any, now: any, definition?: any, how: "page" | "server" = "page") => {
+      const q = definition && {
+        resourceType: "Questionnaire", url: "http://example.org/Questionnaire/wg-minutes", version: "2", status: "active",
+        item: [{ linkId: "x", text: "X", ...definition }],
+      };
+      const s = session("", { ...formData("2", [item("x", ...now)]), ...(how === "page" && q ? { schema: q } : {}) });
+      const form = how === "server" ? q : undefined;
+      const prior = pageWith(formData("1", [item("x", ...old)]));
+      const before = s.currentHash();
+      try {
+        s.restoreVersion(prior, { title: s.title, markdown: s.reviewMarkdown() }, form);
+      } catch (e) {
+        expect(s.currentHash()).toBe(before);
+        expect(() => s.previewRestore(prior, form)).toThrow((e as Error).message);
+        return (e as Error).message.match(/no longer fits|could not be checked/)![0];
+      }
+      return fieldAnswers(s.ydoc, "x");
+    };
+    const seven = { valueInteger: 7 }, a = { valueString: "a" }, b = { valueString: "b" };
+    for (const how of ["page", "server"] as const) {
+      expect(fieldsOf([seven], [], { type: "boolean" }, how)).toBe("no longer fits");
+      expect(fieldsOf([seven], [], { type: "integer" }, how)).toEqual([seven]);
+      expect(fieldsOf([a, b], [a], { type: "string" }, how)).toBe("no longer fits");
+      expect(fieldsOf([a, b], [], { type: "string", repeats: true }, how)).toEqual([a, b]);
+      expect(fieldsOf([a], [], { type: "choice", answerOption: [b] }, how)).toBe("no longer fits");
+      expect(fieldsOf([a], [], { type: "open-choice", answerOption: [b] }, how)).toEqual([a]);
+      expect(fieldsOf([], [seven], { type: "boolean" }, how)).toEqual([]);
+    }
+    // Without the form there is only the draft's own answer to go by.
+    expect(fieldsOf([seven], [])).toBe("could not be checked");
+    expect(fieldsOf([seven], [{ valueInteger: 1 }])).toEqual([seven]);
+    expect(fieldsOf([a, seven], [a])).toBe("no longer fits");
+  });
+
+  describe("C3 H4: an explicit checkpoint", () => {
+    const value = (n: number) => [{ valueInteger: n }];
+    const data = (n: number) => formData("1", [item("x", ...value(n))]);
+    const stored = (d: StructuredData, v: string) =>
+      ({ ...pageWith(d).raw, id: "p1-draft", meta: { versionId: v } });
+    /** A session whose save waits until it is answered. */
+    const saving = () => {
+      const s = session("", data(0));
+      seedStructuredDoc(s.ydoc, data(0), {}, { x: false });
+      s.baseHash = s.currentHash();
+      s.savedFields = snapshotStructuredFields(s.ydoc);
+      s.page = pageWith(data(0));
+      const waiting: ((r: Response) => void)[] = [];
+      (globalThis as any).fetch = () => new Promise<Response>((r) => waiting.push(r));
+      const answer = async (body: any) => {
+        for (let i = 0; i < 100 && !waiting.length; i++) await Bun.sleep(1);
+        waiting.shift()!(Response.json(body));
+      };
+      return { s, waiting, answer };
+    };
+    const set = (s: any, n: number) => setAnswers(s.ydoc, "x", value(n));
+    const x = (fields: any) => fields.get("x").value;
+
+    test("edits made while it saves stay unsaved, and survive a crash", async () => {
+      const { s, waiting, answer } = saving();
+      set(s, 1);
+      const done = s.checkpoint();
+      for (let i = 0; i < 100 && !waiting.length; i++) await Bun.sleep(1);
+      set(s, 2);
+      await answer(stored(data(1), "2"));
+      await done;
+      expect(s.isDirty()).toBe(true);
+      expect(x(s.savedFields)).toEqual(value(1));
+      // Recovery in a new session on what was saved.
+      const next = new Y.Doc();
+      seedStructuredDoc(next, data(1), {}, { x: false });
+      mergeStructuredFields(next, s.savedFields, snapshotStructuredFields(next)!, snapshotStructuredFields(s.ydoc)!);
+      expect(fieldAnswers(next, "x")).toEqual(value(2));
+    });
+
+    test("its answer doesn't replace a later save the room reported meanwhile", async () => {
+      const { s, waiting, answer } = saving();
+      set(s, 1);
+      const done = s.checkpoint();
+      for (let i = 0; i < 100 && !waiting.length; i++) await Bun.sleep(1);
+      set(s, 2);
+      s.base = { ref: "Composition/p1-draft/_history/3", title: "Notes", text: "" };
+      s.baseHash = s.currentHash();
+      s.savedFields = snapshotStructuredFields(s.ydoc);
+      await answer(stored(data(1), "2"));
+      await done;
+      expect(s.base.ref).toBe("Composition/p1-draft/_history/3");
+      expect(x(s.savedFields)).toEqual(value(2));
+      expect(s.isDirty()).toBe(false);
+    });
+
+    test("it sends its typing to the room first, and waits for a lost connection", async () => {
+      const s = session("Base");
+      const { ws } = join(s, "Base");
+      s.page = pageWith(data(0));
+      let atSave: number[] | undefined;
+      (globalThis as any).fetch = async () => {
+        atSave ??= ws.sync().map((f) => f.subtag);
+        return Response.json({ resourceType: "OperationOutcome", issue: [{ diagnostics: "Unavailable" }] }, { status: 422 });
+      };
+      s.text.insert(4, " typed");
+      await s.checkpoint().catch(() => {});
+      expect(atSave).toContain(WS_SYNC_UPDATE);
+      ws.drop();
+      let ended = false;
+      const waiting = s.checkpoint().catch(() => {}).finally(() => { ended = true; });
+      await Bun.sleep(120);
+      expect(ended).toBe(false);
+      s.joined = true;
+      await waiting;
+    });
+  });
+
+  test("C3 L1: unsaved text is offered for recovery when the draft came back as a form", async () => {
+    const kept = new Map<string, string>();
+    const storage = (globalThis as any).localStorage;
+    (globalThis as any).localStorage = {
+      get length() { return kept.size; }, key: (i: number) => [...kept.keys()][i] ?? null,
+      getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v); }, removeItem: (k: string) => { kept.delete(k); },
+    };
+    try {
+      const s = session("Base");
+      const { ws } = join(s, "Base");
+      s.text.insert(4, " unsaved");
+      ws.drop();
+      s.connectSocket();
+      const form = room("", formData("1", [item("tags", { valueString: "t" })]));
+      sockets.at(-1)!.receive(welcome("lin-form", "", 2), step2(form), step1(form));
+      await Bun.sleep(10);
+      const copy = s.previewCopy();
+      expect(copy.copy.text).toBe("Base unsaved");
+      expect(await s.resolveCopy(true, copy)).toBe("format");
+      expect(kept.size).toBe(1);
+    } finally { (globalThis as any).localStorage = storage; }
   });
 
   test("H5: a checkpoint that lost a race merges the other save of a structured draft instead of undoing it", async () => {
@@ -347,8 +483,8 @@ describe("CoSession Cycle 2 regressions", () => {
       Response.json(String(url?.url ?? url).includes("_id=") ? { resourceType: "Bundle", type: "searchset", entry: [] } : now);
     await s.refresh();
     expect(s.ydoc.getMap("structured").get("before")).toBe("- [x] box\n\n");
-    expect(s.fields.get("tags")).toEqual([{ valueString: "b" }]);
-    expect(s.fields.get("other")).toEqual([{ valueString: "typed" }]);
+    expect(fieldAnswers(s.ydoc, "tags")).toEqual([{ valueString: "b" }]);
+    expect(fieldAnswers(s.ydoc, "other")).toEqual([{ valueString: "typed" }]);
     expect(s.isDirty()).toBe(true);
   });
 });

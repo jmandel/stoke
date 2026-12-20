@@ -184,7 +184,11 @@ export function sameAnswer(a: Answer, b: Answer) {
 // "section#0/linkId" inside the first instance of a section, "section#1/linkId" in the
 // second instance of a repeating section. `groups` holds how many instances each
 // repeating section has (absent = 1).
-export interface FillState { answers: Record<string, Answer[]>; groups: Record<string, number> }
+export interface FillState {
+  answers: Record<string, Answer[]>; groups: Record<string, number>;
+  /** Why the calculated answers are out of date. While set, validateState refuses the form. */
+  calculationError?: { linkId: string; message: string };
+}
 export const emptyState = (): FillState => ({ answers: {}, groups: {} });
 export const keyOf = (prefix: string, linkId: string) => (prefix ? `${prefix}/${linkId}` : linkId);
 export const instancePrefix = (key: string, n: number) => `${key}#${n}`;
@@ -326,7 +330,7 @@ function evaluateAt(q: Questionnaire, item: QItem, env: FillEnv, expr: string, r
 }
 
 /** R4 enableWhen / enableBehavior, and SDC enableWhenExpression. Answers to a question that is itself hidden count as no answer. */
-export function isEnabled(q: Questionnaire, item: QItem, key: string, s: FillState, seen = new Set<string>(), env?: FillEnv): boolean {
+function settleEnabled(q: Questionnaire, item: QItem, key: string, s: FillState, seen = new Set<string>(), env?: FillEnv): boolean {
   const expr = itemExpression(item, "enableWhenExpression");
   if (expr) {
     const e = env ?? fillEnv(q, s);
@@ -364,14 +368,25 @@ export function isEnabled(q: Questionnaire, item: QItem, key: string, s: FillSta
   if (work && work.cycles === cycles) work.enabled.set(key, enabled);
   return enabled;
 }
-/** An item is shown only if it and every section around it are enabled. */
+/**
+ * Whether to show an item. A condition that fails or costs too much hides it: rendering must not
+ * throw, and validateState reports the failure and refuses the form.
+ */
+export function isEnabled(...args: Parameters<typeof settleEnabled>): boolean {
+  return orElse(false, () => settleEnabled(...args));
+}
+function orElse<T>(fallback: T, run: () => T): T {
+  try { return run(); }
+  catch (e) { if (e instanceof ExprError) return fallback; throw e; }
+}
+/** An item is shown only if it and every section around it are enabled. Throws when a condition fails. */
 export function enabledPath(q: Questionnaire, key: string, s: FillState, seen = new Set<string>(), env?: FillEnv): boolean {
   const segs = key.split("/");
   for (let n = 1; n <= segs.length; n++) {
     const k = segs.slice(0, n).join("/");
     const linkId = segs[n - 1].split("#")[0];
     const item = lookup(q, linkId, env)?.item;
-    if (item && !isEnabled(q, item, k.replace(/#\d+$/, ""), s, seen, env)) return false;
+    if (item && !settleEnabled(q, item, k.replace(/#\d+$/, ""), s, seen, env)) return false;
   }
   return true;
 }
@@ -402,7 +417,7 @@ function projectItems(q: Questionnaire, s: FillState, env?: FillEnv, all = false
     for (const d of defs || []) {
       if (d.type === "display") continue;
       const key = keyOf(prefix, d.linkId);
-      if (!all && !isEnabled(q, d, key, s, new Set(), e)) continue;
+      if (!all && !settleEnabled(q, d, key, s, new Set(), e)) continue;
       if (d.type === "group") {
         const n = d.repeats ? instanceCount(s, key) : 1;
         for (let k = 0; k < n; k++) {
@@ -437,8 +452,9 @@ const someItem = (q: Questionnaire, test: (i: QItem) => boolean) => { let any = 
 const needsEnv = (q: Questionnaire) => someItem(q, (i) => Boolean(itemExpression(i, "enableWhenExpression")));
 const hasAnswerExpr = (q: Questionnaire) => someItem(q, (i) => Boolean(itemExpression(i, "answerExpression")));
 
-/** A question's choices: its answerOptions, or what its answerExpression gives. */
-export function optionsOf(q: Questionnaire, item: QItem, env?: FillEnv): AnswerOption[] {
+/** A question's choices: its answerOptions, or what its answerExpression gives. None if that fails. */
+export const optionsOf = (q: Questionnaire, item: QItem, env?: FillEnv): AnswerOption[] => orElse([], () => settleOptions(q, item, env));
+function settleOptions(q: Questionnaire, item: QItem, env?: FillEnv): AnswerOption[] {
   const expr = itemExpression(item, "answerExpression");
   if (!expr) return item.answerOption || [];
   const e = env ?? { ctx: {}, qr: { resourceType: "QuestionnaireResponse", status: "in-progress" } as QuestionnaireResponse };
@@ -451,10 +467,26 @@ const expressionAnswers = (q: Questionnaire, env: FillEnv, { item, row }: Instan
   toAnswerValues(item.type, evaluateAt(q, item, env, expr, row));
 
 /**
- * Bring every calculatedExpression up to date. Throws an ExprError, never a partial result, when the
- * calculations do not settle or cost too much for a response of this size.
+ * Bring every calculatedExpression up to date. Calculations that fail, do not settle or cost too much
+ * leave the answers as given, never partly calculated, with `calculationError` set. Opening or editing
+ * a form must not throw, and the form cannot be submitted until the calculations work again.
  */
 export function applyCalculated(q: Questionnaire, s: FillState, ctx: LaunchContext = {}): FillState {
+  const { calculationError: earlier, ...base } = s;
+  try { return calculate(q, earlier ? base : s, ctx); }
+  catch (e) {
+    if (!(e instanceof ExprError)) throw e;
+    let linkId = "";
+    walkItems(q.item, (i) => {
+      const expr = itemExpression(i, "calculatedExpression");
+      if (!linkId && expr && e.expression && expr.startsWith(e.expression)) linkId = i.linkId;
+    });
+    return { ...base, calculationError: { linkId, message: e.message } };
+  }
+}
+
+/** The same, for callers that refuse a response outright: throws an ExprError. */
+export function calculate(q: Questionnaire, s: FillState, ctx: LaunchContext = {}): FillState {
   const calculated = new Map<QItem, string>();
   walkItems(q.item, i => { const expr = itemExpression(i, "calculatedExpression"); if (expr) calculated.set(i, expr); });
   if (!calculated.size) return s;
@@ -520,7 +552,8 @@ export function populateState(q: Questionnaire, ctx: LaunchContext, base: FillSt
     const i = x.item;
     const expr = itemExpression(i, "initialExpression");
     if (!expr) continue;
-    let vals = expressionAnswers(q, env, x, expr);
+    // A starting value is a convenience. Leave the question as it was if it cannot be worked out.
+    let vals = orElse([], () => expressionAnswers(q, env, x, expr));
     if (i.type === "choice" || i.type === "open-choice") vals = vals.map((v) => toAnswer(i, v.valueString ?? v.valueCoding ?? valueOf(v)) ?? v);
     if (vals.length) s.answers[x.key] = i.repeats ? vals : vals.slice(0, 1);
   }
@@ -537,7 +570,7 @@ export function validateState(q: Questionnaire, s: FillState, env?: FillEnv, opt
     for (const d of defs || []) {
       if (d.type === "display") continue;
       const key = keyOf(prefix, d.linkId);
-      if (!isEnabled(q, d, key, s, new Set(), e)) continue;
+      if (!settleEnabled(q, d, key, s, new Set(), e)) continue;
       const label = d.text || d.linkId;
       if (d.type === "group") {
         const n = d.repeats ? instanceCount(s, key) : 1;
@@ -560,7 +593,7 @@ export function validateState(q: Questionnaire, s: FillState, env?: FillEnv, opt
       }
       // A choice answer must be one of the choices (answerOption or answerExpression); "choice or other" also takes text.
       if (d.type === "choice" || d.type === "open-choice") {
-        const opts = optionsOf(q, d, e);
+        const opts = settleOptions(q, d, e);
         if (opts.length || itemExpression(d, "answerExpression")) for (const a of answers) {
           if (d.type === "open-choice" && a.valueString != null) continue;
           const hit = opts.some((o) => sameAnswer(a, optionAnswer(o)));
@@ -574,6 +607,10 @@ export function validateState(q: Questionnaire, s: FillState, env?: FillEnv, opt
     }
     return any;
   };
+  if (s.calculationError) {
+    const { linkId, message } = s.calculationError;
+    errs.push({ key: linkId, linkId, label: (linkId && findItem(q, linkId)?.item.text) || linkId || formTitle(q), message });
+  }
   try { visit(q.item, ""); }
   catch (err) {
     if (!(err instanceof ExprError)) throw err;

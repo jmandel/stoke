@@ -46,12 +46,33 @@ export function appointmentsAt(rows: any[], now: number) {
  */
 export async function appointmentAsOf(row: any, at: number, read: Read) {
   if (!(Date.parse(row.meta?.lastUpdated) > at)) return row;
-  const history = await read("PractitionerRole/" + row.id + "/_history?_count=1000");
-  // A failed read says nothing about the seat. Never take a vote away because of one.
-  if (!history?.entry?.length) throw Error("The voting roster could not be read. Try again.");
-  const revisions = history.entry.map((e: any) => ({ at: Date.parse(e.response?.lastModified), resource: e.resource }));
-  // Newest first. An imported seat may have no revision as old as the cutoff.
-  return (revisions.find((r: any) => r.at <= at) ?? revisions.at(-1)).resource;
+  const visited = new Set<string>();
+  let path: string | undefined = "PractitionerRole/" + row.id + "/_history?_count=1000";
+  let oldest: any;
+  while (path) {
+    const page: any = visited.has(path) ? undefined : await read(path);
+    visited.add(path);
+    // A failed read says nothing about the seat. Never take a vote away because of one.
+    if (!page?.entry?.length) throw Error("The voting roster could not be read. Try again.");
+    for (const e of page.entry) {
+      // Newest first.
+      if (Date.parse(e.response?.lastModified ?? e.resource?.meta?.lastUpdated) <= at) return e.resource;
+      oldest = e;
+    }
+    path = nextPage(page);
+  }
+  // An imported seat may have no revision as old as the cutoff.
+  return oldest.resource;
+}
+/** The path of the next page of a history. Only this server is read, whatever host the link names. */
+function nextPage(page: any): string | undefined {
+  const link = page.link?.find((l: any) => l.relation === "next")?.url;
+  if (!link) return;
+  const url = new URL(link, "http://localhost/fhir/");
+  const path = url.pathname.replace(/^(?:.*\/)?fhir(?:\/|$)/, "").replace(/^\//, "");
+  if (path && !/^PractitionerRole(?:\/[A-Za-z0-9.-]{1,64}\/_history)?$/.test(path))
+    throw Error("The voting roster could not be read. Try again.");
+  return path + url.search;
 }
 export async function appointments(read: Read, now: number) {
   return appointmentsAt(await appointmentRows(read), now);

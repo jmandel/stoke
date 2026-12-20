@@ -139,18 +139,6 @@ export function compiledCacheSize(): number {
   return compiled.size;
 }
 
-/** Evaluate one FHIRPath expression; the result is always a list (FHIRPath collections). */
-export function evaluate(expression: string, resource: any, vars: Record<string, any>): any[] {
-  try {
-    const out = compile(expression)(resource ?? {}, vars);
-    // fhirpath.js wraps FHIR primitives (FP_Type) for dates and quantities; plain JSON keeps answers simple.
-    return (Array.isArray(out) ? out : [out]).map((v: any) => (v && typeof v === "object" && typeof v.toString === "function" && v.constructor?.name?.startsWith("FP_") ? v.toString() : v));
-  } catch (e) {
-    if (e instanceof ExprError) throw e;
-    throw new ExprError(`FHIRPath "${expression}" failed: ${(e as Error).message}`, expression);
-  }
-}
-
 // ---------- bounded evaluation ----------
 // Forms are authored by participants but evaluated on the shared server event loop, including for
 // anonymous $validate callers. Every evaluation is charged an estimate of the nodes it visits.
@@ -163,6 +151,124 @@ export function spend(meter: Meter, cost: number, expression = "") {
   meter.spent += cost;
   if (meter.spent > MAX_EXPRESSION_WORK) {
     throw new ExprError("This form's calculations are too costly for a response of this size", expression.slice(0, 120));
+  }
+}
+
+// ---------- measured work ----------
+// The estimate in evaluateIn cannot see literal collections, or how often an expression loops.
+// The evaluator reports every step it takes, so charge those too, before a long or
+// endless loop can hold the event loop. A step costs its result: one unit per item, plus
+// the text it built.
+const WIDE_INTEGER = 64;
+/** Operations that compare every pair of simple values, so cost grows with the square of their input. */
+const PAIRWISE = /[|~]|\b(?:distinct|isDistinct|union|intersect|exclude|subsetOf|supersetOf)\b/;
+/** Operations that read whole objects to compare them. */
+const COMPARES = /[|~=]|\b(?:distinct|isDistinct|union|intersect|exclude|subsetOf|supersetOf|repeat)\b/;
+const plain = (o: object) => { const p = Object.getPrototypeOf(o); return p === Object.prototype || p === null || Array.isArray(o); };
+
+const weights = new WeakMap<object, number>();
+/** Approximate number of values inside an object, worked out once. */
+function weightOf(v: any): number {
+  if (!v || typeof v !== "object" || !plain(v)) return 1;
+  const known = weights.get(v);
+  if (known !== undefined) return known;
+  let n = 1;
+  for (const k of Object.keys(v)) n += weightOf(v[k]);
+  weights.set(v, n);
+  return n;
+}
+
+/** Charges the steps of one evaluation, beyond the `prepaid` estimate. */
+class StepCharge {
+  private last: unknown;
+  /** Arguments of `repeat`, with the number of simple values each has produced. */
+  private repeats = new Map<object, number>();
+  /** Text inserted once per item or character of the input: `replace` and `join`. */
+  private inserts = new Map<object, number>();
+  private pairwise: boolean;
+  private compares: boolean;
+  /** The refusal, kept because the evaluator may rewrap what a step throws. */
+  refused?: ExprError;
+
+  constructor(private meter: Meter, private prepaid: number, private expression: string) {
+    this.pairwise = PAIRWISE.test(expression);
+    this.compares = COMPARES.test(expression);
+  }
+
+  charge(cost: number) {
+    const covered = Math.min(cost, this.prepaid);
+    this.prepaid -= covered;
+    try {
+      if (cost > covered) spend(this.meter, cost - covered, this.expression);
+    } catch (e) {
+      this.refused = e as ExprError;
+      throw e;
+    }
+  }
+
+  step = (_ctx: unknown, input: unknown, result: unknown, node: any) => {
+    if (node.type === "Functn" && Array.isArray(result)) {
+      const name = [result[0]].flat()[0];
+      const args = result[1]?.children;
+      if (name === "repeat" && args?.[0]) this.repeats.set(args[0], 0);
+      if (name === "replace" && args?.[1]) this.inserts.set(args[1], this.textOf(input));
+      if (name === "join" && args?.[0]) this.inserts.set(args[0], Array.isArray(input) ? input.length : 1);
+      return this.charge(1);
+    }
+    if (!Array.isArray(result)) return this.charge(1);
+    let cost = 1;
+    let simple = 0;
+    // Wrapping nodes (parentheses, terms) pass their child's result on without more work.
+    if (result !== this.last || this.repeats.has(node)) {
+      cost += result.length;
+      for (const item of result) {
+        // The evaluator wraps values read from a resource. Look at the value inside.
+        const v = item && typeof item === "object" && !plain(item) && "data" in item ? item.data : item;
+        if (typeof v === "string") cost += v.length / 16;
+        else if (typeof v === "bigint" && BigInt.asIntN(WIDE_INTEGER, v) !== v) cost += MAX_EXPRESSION_WORK;
+        if (!v || typeof v !== "object" || !plain(v)) simple++;
+        else if (this.compares) cost += weightOf(v) / 8;
+      }
+      if (this.pairwise) cost += result.length ** 2 / (simple ? 16 : 32);
+    }
+    this.last = result;
+    const repeated = this.repeats.get(node);
+    if (repeated !== undefined && simple) {
+      // Each new value is compared with all the earlier ones.
+      this.repeats.set(node, repeated + simple);
+      cost += (repeated * simple) / 4;
+    }
+    const inserted = this.inserts.get(node);
+    if (inserted !== undefined) cost += (inserted * this.textOf(result)) / 16;
+    this.charge(cost);
+  };
+
+  private textOf(values: unknown): number {
+    let n = 0;
+    for (const item of Array.isArray(values) ? values : [values]) {
+      const v = (item as any)?.data ?? item;
+      if (typeof v === "string") n += v.length;
+    }
+    return n;
+  }
+}
+
+/** Evaluate one FHIRPath expression; the result is always a list (FHIRPath collections). */
+export function evaluate(expression: string, resource: any, vars: Record<string, any>, meter: Meter = { nodes: 1, spent: 0 }, prepaid = 0): any[] {
+  const steps = new StepCharge(meter, prepaid, expression);
+  try {
+    const out = compile(expression)(resource ?? {}, vars, { debugger: steps.step });
+    // fhirpath.js wraps FHIR primitives (FP_Type) for dates and quantities; plain JSON keeps answers simple.
+    const values = (Array.isArray(out) ? out : [out]).map((v: any) => (v && typeof v === "object" && typeof v.toString === "function" && v.constructor?.name?.startsWith("FP_") ? v.toString() : v));
+    // Callers write results out as JSON, so a list of large objects costs its full size.
+    let size = 0;
+    for (const v of values) if (v !== resource && v && typeof v === "object") size += weightOf(v);
+    steps.charge(size / 8);
+    return values;
+  } catch (e) {
+    if (steps.refused) throw steps.refused;
+    if (e instanceof ExprError) throw e;
+    throw new ExprError(`FHIRPath "${expression}" failed: ${(e as Error).message}`, expression);
   }
 }
 
@@ -210,7 +316,7 @@ export function evaluateIn(expression: string, focus: any, scope: VarScope, mete
     cost += size * meter.nodes ** depth;
   }
   spend(meter, cost, expression);
-  if (!isRow) return { values: evaluate(expression, focus, scope.vars), local: false };
+  if (!isRow) return { values: evaluate(expression, focus, scope.vars, meter, cost), local: false };
   let local = false;
   const row = new Proxy(focus, {
     // The evaluator reads the type and path marker of every root. Neither differs between rows.
@@ -222,7 +328,7 @@ export function evaluateIn(expression: string, focus: any, scope: VarScope, mete
   const vars = !scope.local.size ? scope.vars : new Proxy(scope.vars, {
     get: (o, k) => { if (scope.local.has(k as string)) local = true; return o[k as string]; },
   });
-  const values = evaluate(expression, row, vars);
+  const values = evaluate(expression, row, vars, meter, cost);
   // Return the row itself rather than its tracking wrapper.
   return { values: values.map((v) => (v === row ? focus : v)), local };
 }
