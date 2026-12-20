@@ -1,3 +1,6 @@
+import { checkGuard } from "../../src/workflow/engine";
+import { pollBlock } from "../../src/workflow/poll";
+import { decisionDenial, workflowRestriction } from "./issueAccess";
 import {
   applyCalculated,
   buildItems,
@@ -14,13 +17,33 @@ import {
   type QuestionnaireResponse,
 } from "../../src/forms/model";
 import { itemExpression, type LaunchContext } from "../../src/forms/sdc";
-import { transitionsFrom, type Issue, type Tracker, type Transition } from "../../src/model";
+import { transitionsFrom, type Issue, type Space, type Tracker, type Transition } from "../../src/model";
 import { proposedAction } from "../../src/workflow/preferred";
 import { changedFields, FIELD_LABEL } from "../../src/issuePatch";
 import type { DecisionForm } from "./workflowDecisions";
 
 export function batchAction(t: Tracker, i: Issue, selected?: Transition) {
   return selected ? transitionsFrom(t, i.status, i.type).find((m) => m.code === selected.code) : proposedAction(t, i);
+}
+
+export async function loadBatchForm(
+  issue: Issue, tracker: Tracker, selected: Transition | undefined, spaces: Space[], me: string,
+  populate: (action: Transition) => Promise<DecisionForm>,
+) {
+  const move = batchAction(tracker, issue, selected);
+  const row = { issue, tracker, move };
+  if (!move) return { ...row, skipped: selected ? "Action unavailable" : "No proposed action" };
+  const blocked = checkGuard(move, issue) || pollBlock(issue, move.code, Date.now()) ||
+    workflowRestriction(spaces, issue, move, me, tracker.key);
+  if (blocked) return { ...row, skipped: blocked };
+  if (!issue.versionId) throw Error("Missing issue revision.");
+  try {
+    return { ...row, form: await populate(move) };
+  } catch (error: any) {
+    const skipped = decisionDenial(error);
+    if (skipped) return { ...row, skipped };
+    throw error;
+  }
 }
 
 function compatible(a: QItem, b: QItem) {

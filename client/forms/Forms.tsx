@@ -1,3 +1,4 @@
+import { ballotLink } from "./ballotLink";
 import {publicFormSpace} from "../wiki/formChoices";
 import {supportsDocument} from "../../src/wiki/structured";
 import { sourcePage } from "./Documents";
@@ -115,7 +116,8 @@ function Route({ context, spaceKey }: { context: string; spaceKey?: string }) {
   if (q?.id?.startsWith("wgm-")) return <Week q={q} params={params} initial={qr?.subject?.reference?.slice(13)} />;
   if (qr) return <Submission key={responseCollection(qr)||qr.meta?.versionId} qr={qr} q={q} openEditor={params.get("edit") === "1"} />;
   if (!q) return <p>Form unavailable</p>;
-  const own = !!me && me === ownerOf(q) && !isArchivedForm(q) && !workflow(q) && !formRoleOf(q);
+  const ballot = ballotLink(q);
+  const own = !ballot && !!me && me === ownerOf(q) && !isArchivedForm(q) && !workflow(q) && !formRoleOf(q);
   if (own && mode === "edit") return <Builder source={q} next={versionNumber(list[0] || q) + 1} />;
   return (
     <>
@@ -199,7 +201,9 @@ function Route({ context, spaceKey }: { context: string; spaceKey?: string }) {
       )}
       {mode === "responses" ? own ? <Results q={q} /> : <p>Choose the owner’s account to browse results.</p> : null}
       <div hidden={mode === "responses"}>
-        {isPageQuestionnaire(q)&&!request||isArchivedForm(q) ? (
+        {ballot ? (
+          <p>This form is managed through its ballot. <Link to={ballot}>View ballot</Link></p>
+        ) : isPageQuestionnaire(q)&&!request||isArchivedForm(q) ? (
           <>
             {isArchivedForm(q)&&<p>This form was imported from Confluence and is closed to new responses.</p>}
             {isPageQuestionnaire(q) && publicFormSpace(q,spaces) && supportsDocument(q) && <Link className="button" to={"/pages/new?questionnaire="+q.id}>Create a structured page</Link>}

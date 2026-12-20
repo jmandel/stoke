@@ -1,3 +1,4 @@
+import { issueRoute } from "./issueRoute";
 import { activeFilterCount, initialQuery, navigatorLayout, trackerColumns } from "./trackerColumns";
 import { filingLink } from "./filing";
 import { isSearchMatch } from "../../src/scan";
@@ -298,11 +299,20 @@ export function Issues({scope}: {scope?:string} = {}) {
   const { path, href, me, loading } = useWorkspace(useShallow(({ path, href, me, loading }) => ({ path, href, me, loading })));
   const group = useWorkspace(s=>scope?s.spaces.find(g=>g.key===scope):undefined);
   const params = new URL(href, location.origin).searchParams;
+  const route = issueRoute(path);
+  useLayoutEffect(() => {
+    if (route && route !== "missing") {
+      const url = new URL(href, location.origin);
+      go(route + url.search + url.hash, true);
+    }
+  }, [route, href]);
   const id = path === "/issues" ? params.get("view") : null;
   const view = useData(id === null ? "" : "filter:" + id, async (signal) => {
     if (!id || !validViewId(id)) throw Error("Invalid saved view link.");
     return requireView(await read("Basic/" + id, signal), id);
   });
+  if (route === "missing") return <div className="iq-empty"><p role="alert">Issue page not found.</p><Link to="/issues">Back to issues</Link></div>;
+  if (route) return null;
   if (id !== null && view.error) return <div className="iq-empty"><p role="alert">{view.error}</p><Link to="/issues">Back to issues</Link></div>;
   if (loading || (id !== null && !view.data)) return <div className="spinner" />;
   const workflow = path.match(/^\/issues\/workflows\/([a-zA-Z0-9.-]{1,64})$/);

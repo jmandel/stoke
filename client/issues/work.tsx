@@ -1,3 +1,4 @@
+import { workflowRestriction, governingSpace, decisionDenial } from "./issueAccess";
 import { DialogCancel } from "../ui/Dialog";
 import {
   ArrowRight,
@@ -29,14 +30,13 @@ import {
   typeName,
   votePerson,
   type Issue,
-  type Space,
   type Tracker,
   type Transition,
 } from "../../src/model";
 import { isLegacyWiki } from "../../src/port/legacyWiki";
 import { issueKeyPattern } from "../../src/wiki/issueMentions";
 import { pageUrl } from "../../src/wiki/urls";
-import { permitted, restriction } from "../../src/workflow/access";
+import { permitted } from "../../src/workflow/access";
 import { checkGuard } from "../../src/workflow/engine";
 import { pollBlock } from "../../src/workflow/poll";
 import { dispositionHeading, proposedAction } from "../../src/workflow/preferred";
@@ -178,7 +178,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
     );
   if (!i) return <div className="spinner" />;
   const tr = d.trackers.find((t) => t.id === i.tracker);
-  const sp = d.spaces.find((s) => s.id === i.space);
+  const sp = governingSpace(d.spaces, i);
   if (!tr) return <p>Tracker unavailable.</p>;
   if (isProjection(i)) {
     if (loaded) return <p role="alert">Could not load the complete issue. Refresh and try again.</p>;
@@ -328,7 +328,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
         <>
           <IssuePage task={i.raw} />
           <ReviewContext issue={i} />
-          <WorkflowBar key={i.id} issue={i} tracker={tr} space={sp} ready={!!loaded && settled}
+          <WorkflowBar key={i.id} issue={i} tracker={tr} ready={!!loaded && settled}
             done={loaded ? remember : undefined}
             openForm={(move, decision) => setMove({ issue: i, move, decision, actor: d.me })} />
           {tr.workflowKey==="fmg"&&i.type==="publication-request"&&<Publication issue={i}/> }
@@ -1157,17 +1157,15 @@ function ProposalActions({ issue: i, tracker: t, actions }: FlowProps & { action
 export function WorkflowBar({
   issue: i,
   tracker: t,
-  space,
   ready,
   done,
   openForm,
 }: FlowProps & {
-  space?: Space;
   ready: boolean;
   done?: (next: Issue) => void;
   openForm: (move: Transition, form: DecisionForm) => void;
 }) {
-  const { me } = useDirectory();
+  const { me, spaces } = useDirectory();
   const [open, show] = useState(false),
     [map, inspect] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
@@ -1197,7 +1195,8 @@ export function WorkflowBar({
   const reason = (move: Transition): string => {
     if (!me) return "Choose an account";
     if (!ready || !i.versionId) return "Waiting for the current revision";
-    return checkGuard(move, i) || pollBlock(i, move.code, Date.now()) || (space && restriction(move, space, me, t.key, i)) || "";
+    if (active?.denied && active.move.code === move.code) return active.error || "Permission denied.";
+    return checkGuard(move, i) || pollBlock(i, move.code, Date.now()) || workflowRestriction(spaces, i, move, me, t.key);
   };
   const form = (move: Transition) => (active?.move.code === move.code ? active.form : undefined);
   const proposed = dispositionHeading(t, i) === "Proposed disposition";
@@ -1243,8 +1242,8 @@ export function WorkflowBar({
     } catch (e: any) {
       if (request.current !== token) return;
       inspect(false);
-      const denied = e instanceof ApiError && e.status === 403;
-      select({ cache, move, error: denied ? "Permission denied. " + e.message : e.message, denied });
+      const denial = decisionDenial(e);
+      select({ cache, move, error: denial || e.message, denied: !!denial });
     }
   }
   function view() {
@@ -1360,9 +1359,9 @@ export function WorkflowBar({
       {active?.error && (
         <p role="alert">
           {active.move.name} · {active.error}
-          <button className="button small" onClick={() => choose(active.move)}>
+          {!active.denied && <button className="button small" onClick={() => choose(active.move)}>
             Retry
-          </button>
+          </button>}
         </p>
       )}
       <Disposition issue={i} tracker={t} actions={actions} />

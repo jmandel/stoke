@@ -3,7 +3,7 @@ import React, { useEffect, useState } from "react";
 import { Link, go, identify, useWorkspace } from "./workspace";
 import { all, read } from "./api";
 import { actionsOf, ownerSystem } from "../src/blocks/checklist";
-import { SYS_ISSUE_KEY } from "../src/model";
+import { issueCount } from "./issues/inboxCount";
 import { Requests } from "./Requests";
 import { Mentions } from "./Mentions";
 import { IssueRows } from "./issues/Issues";
@@ -18,18 +18,6 @@ function assignedActions(pages: any[], me: string) {
 }
 
 type Actions = { items?: ReturnType<typeof assignedActions>; error?: string };
-
-async function issueCount(who: string, followed: string[], signal: AbortSignal) {
-  const path = "Task?owner=" + who + "&status:not=completed,cancelled,rejected";
-  if (!followed.length) return (await read<{ total?: number }>(path + "&_summary=count", signal)).total;
-  // A followed issue can also appear in the assigned section.
-  const assigned = await all(path + "&_elements=id,identifier", signal);
-  const keys = new Set(followed);
-  for (const task of assigned) {
-    keys.add(task.identifier?.find((i: { system: string }) => i.system === SYS_ISSUE_KEY)?.value ?? task.id);
-  }
-  return keys.size;
-}
 
 export function WorkInbox({ me }: { me: string }) {
   const params = new URL(

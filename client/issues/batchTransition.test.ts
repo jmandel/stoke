@@ -1,11 +1,13 @@
+import { decisionDenial, workflowRestriction } from "./issueAccess";
 import { expect, test } from "bun:test";
-import { joinTracker, type Issue } from "../../src/model";
+import { joinTracker, type Issue, type Space } from "../../src/model";
 import { responseFrom, stateFromResponse, type QItem, type Questionnaire } from "../../src/forms/model";
 import { FHIR_FEEDBACK } from "../../src/workflow/hl7";
 import { ApiError } from "../api";
 import { transitionRequest } from "./transition";
 import {
   batchAction,
+  loadBatchForm,
   batchPlan,
   effectiveAnswers,
   failure,
@@ -186,4 +188,34 @@ test("a delayed shared lookup cannot undo withdrawals or changes to eligible row
   const current = [{ ...original[0], withdrawn: true }, { ...original[1], revision: 2 }, original[2]];
   lookup.resolve("motion");
   expect((await result)(current)).toEqual([current[0], current[1], { id: 3, note: "motion" }]);
+});
+
+
+test("WorkflowBar and batch transitions check the responsible unit's official home", async () => {
+  const home: Space = {
+    id: "home", homeUnit: "unit", name: "Group", key: "G", description: "", color: "", trackers: [], members: [],
+    authority: { administrators: ["admin"], terms: [] },
+  };
+  const community = { ...issue, placement: { responsibleUnit: "unit" } };
+  const move = batchAction(tracker, community)!;
+  expect(workflowRestriction([home], community, move, "reader", tracker.key)).toContain("co-chair of Group");
+  expect(workflowRestriction([home], community, move, "admin", tracker.key)).toBe("");
+  const blocked = await loadBatchForm(community, tracker, move, [home], "reader", async () => {
+    throw Error("should not fetch a blocked form");
+  });
+  expect("skipped" in blocked && blocked.skipped).toContain("co-chair of Group");
+  const denied = await loadBatchForm(community, tracker, move, [home], "admin", async () => {
+    throw new ApiError(403, { error: "Restricted" });
+  });
+  expect("skipped" in denied && denied.skipped).toContain("Restricted");
+  expect(batchPlan([denied, blocked]).missing.size).toBe(0);
+});
+
+test("denied forms are skipped while temporary failures remain retryable", () => {
+  for (const error of [new ApiError(403, { error: "Restricted" }), Error("Permission denied")]) {
+    const skipped = decisionDenial(error);
+    expect(skipped).toContain("Permission denied");
+    expect(pending({ skipped })).toBe(false);
+  }
+  expect(decisionDenial(new ApiError(503, {}))).toBeUndefined();
 });
