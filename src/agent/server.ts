@@ -71,19 +71,21 @@ export function provenanceAgents(who: string | undefined, method: AuthMethod | u
   }];
 }
 
+import { allowedOriginsFor } from "../server/csrf";
+
 /** Check strict Origin + Sec-Fetch-Site: same-origin on mutating agent-token requests. */
 function csrfError(req: Request, allowedOrigin?: string): string | undefined {
-  const expected = allowedOrigin ?? new URL(req.url).origin;
+  const allowed = allowedOriginsFor(req, allowedOrigin ? [allowedOrigin] : []);
   const fetchSite = req.headers.get("sec-fetch-site");
   if (fetchSite != null && fetchSite !== "same-origin") {
     return `Cross-origin or same-site request refused (Sec-Fetch-Site: ${fetchSite})`;
   }
   const origin = req.headers.get("origin");
-  if (origin != null && origin !== expected) {
-    return `Origin ${origin} does not match ${expected}`;
+  if (origin != null && !allowed.has(origin)) {
+    return `Origin ${origin} is not allowed`;
   }
   const hasCookie = Boolean(req.headers.get("cookie"));
-  if (hasCookie && (!origin || origin !== expected)) {
+  if (hasCookie && (!origin || !allowed.has(origin))) {
     return "Cookie-authenticated mutation requires a same-origin Origin header";
   }
   if (hasCookie && fetchSite != null && fetchSite !== "same-origin") {

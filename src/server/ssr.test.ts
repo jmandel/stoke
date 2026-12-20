@@ -282,4 +282,23 @@ describe("createPublicSsr", () => {
     expect(calCalls).toBe(1);
     expect(pplCalls).toBe(2);
   });
+
+  test("R3-HIGH-1: negatively caches SSR misses and clears negative cache on invalidate()", async () => {
+    let lookups = 0;
+    const ssr = makeSsr({
+      publicFhirJson: async () => undefined,
+      spaceHomeData: async () => {
+        lookups++;
+        return undefined;
+      },
+    });
+    const req = () => new Request("http://127.0.0.1:8000/s/nonexistent-rand-1", { headers: { accept: "text/html" } });
+    expect((await ssr.handle(req(), fallback)).headers.get("x-fallback")).toBe("1");
+    expect((await ssr.handle(req(), fallback)).headers.get("x-fallback")).toBe("1");
+    expect(lookups).toBe(1);
+
+    ssr.invalidate(["Group"]);
+    expect((await ssr.handle(req(), fallback)).headers.get("x-fallback")).toBe("1");
+    expect(lookups).toBe(2);
+  });
 });

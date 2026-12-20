@@ -2,6 +2,7 @@ import type { SQL, TransactionSQL } from "bun";
 import { createHash } from "node:crypto";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { NS } from "../../model";
+import { SearchError } from "../query";
 
 // Internal primitive extension placed on DocumentReference.content[].attachment._data
 // when the canonical base64 attachment bytes are deduplicated into public.attachment_blob.
@@ -40,6 +41,12 @@ export function dehydrateDocumentReference(resource: any): {
 } {
   if (resource?.resourceType !== "DocumentReference" || !Array.isArray(resource.content)) {
     return { resource, blobs: [], changed: false };
+  }
+  for (const item of resource.content) {
+    const ext = item?.attachment?._data?.extension;
+    if (Array.isArray(ext) && ext.some((e: any) => e?.url === attachmentDigestUrl)) {
+      throw new SearchError("Reserved DocumentReference attachment extension", 400);
+    }
   }
   const blobs: AttachmentBlob[] = [];
   let changed = false;

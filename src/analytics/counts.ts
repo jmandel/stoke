@@ -61,7 +61,7 @@ export function counter(save: (batch: any) => Promise<void>) {
     },
   };
 }
-export function viewEndpoint(root: string, upstream: string) {
+export function viewEndpoint(root: string, upstream: string, save?: (batch: any) => Promise<void>) {
   let allowed = new Set<string>(),
     generation = "";
   async function refresh() {
@@ -70,16 +70,19 @@ export function viewEndpoint(root: string, upstream: string) {
     allowed = new Set((await Bun.file(root + "/" + next + "/targets.txt").text()).trim().split("\n"));
     generation = next;
   }
-  const counts = counter(async (batch) => {
-    const res = await fetch(upstream + "/MeasureReport/" + batch.id, {
-      method: "PUT",
-      headers: { "content-type": "application/fhir+json", prefer: "return=minimal" },
-      body: JSON.stringify(batch),
-      signal: AbortSignal.timeout(15000),
-    });
-    await res.body?.cancel();
-    if (!res.ok) throw Error("MeasureReport write failed");
-  });
+  const counts = counter(
+    save ??
+      (async (batch) => {
+        const res = await fetch(upstream + "/MeasureReport/" + batch.id, {
+          method: "PUT",
+          headers: { "content-type": "application/fhir+json", prefer: "return=minimal" },
+          body: JSON.stringify(batch),
+          signal: AbortSignal.timeout(15000),
+        });
+        await res.body?.cancel();
+        if (!res.ok) throw Error("MeasureReport write failed");
+      }),
+  );
   const update = () => refresh().catch(() => console.warn("View targets unavailable"));
   void update();
   const refreshTimer = setInterval(update, 60000).unref();

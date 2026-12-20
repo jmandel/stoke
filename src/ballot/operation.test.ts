@@ -1,6 +1,6 @@
 import { test, expect, setSystemTime } from "bun:test";
 import { CS_STATE, CS_ISSUE_TYPE, EXT, taskToIssue } from "../model";
-import { authoritySystem } from "./authority";
+import { authoritySystem, designate } from "./authority";
 import { demoCycles } from "./cycles-seed";
 import { response, submission, definition } from "./model";
 import { ballotCommand, ballotAccess, type IO } from "./operation";
@@ -126,7 +126,7 @@ test("bulk revisions commit atomically and stale appointments fail closed", asyn
   expect((await ballotAccess("b", io.read)).eligible).toEqual(["ballot-b"]);
 });
 
-test("live source version, stop and unresolved link are checked before close", async () => {
+test("a source cannot return to no-vote until the follower stops", async () => {
   const { act, row, form } = fixture();
   await act("a", "affirmative");
   await expect(act("b", "follow", [], { follow: "ballot-a", sourceVersion: "1" })).rejects.toThrow("current source");
@@ -136,11 +136,106 @@ test("live source version, stop and unresolved link are checked before close", a
   await act("b", "stop-follow");
   expect(row("b").follows).toBeUndefined();
   await act("b", "follow", [], { follow: "ballot-a", sourceVersion: "2" });
+  await expect(act("a", "no-vote")).rejects.toThrow("following");
+  expect(position(row("a"))).toBe("affirmative");
+  await act("b", "stop-follow");
   await act("a", "no-vote");
-  expect(effectiveSubmission(row("b"), [row("a")])).toBeUndefined();
+  expect(position(row("a"))).toBe("no-vote");
+});
+
+function schedule(form: any, changes: object) {
+  const ext = form.extension.find((e: any) => e.url.endsWith("ballot-schedule"));
+  ext.valueString = JSON.stringify({ ...JSON.parse(ext.valueString), ...changes });
+}
+
+test("leave cannot strand an active follower during signup", async () => {
+  const { act, form, raw } = fixture();
+  await act("a", "affirmative");
+  await act("b", "follow", [], { follow: "ballot-a", sourceVersion: "2" });
+  schedule(form, { cutoff: new Date(Date.now() + 60000).toISOString() });
+  await expect(act("a", "leave")).rejects.toThrow("following");
+  expect(raw("a").status).toBe("completed");
+  await act("b", "leave");
+  await act("a", "leave");
+  expect(raw("a").status).toBe("entered-in-error");
+});
+
+for (const missing of [true, false]) {
+  test("close freezes a legacy link as no-vote when its source " + (missing ? "left" : "returned to no-vote"), async () => {
+    const { act, raw, row, form } = fixture();
+    const original = raw("a");
+    await act("a", "affirmative");
+    await act("b", "follow", [], { follow: "ballot-a", sourceVersion: "2" });
+    if (missing) raw("a").status = "entered-in-error";
+    else raw("a").item = original.item;
+    form.effectivePeriod.end = new Date().toISOString();
+    await act("chair", "close");
+    for (const member of ["b", "b-close"]) {
+      expect(row(member)).toMatchObject({ follows: "ballot-a", explicit: "no-vote", votes: [], returnVersion: "2" });
+      expect(row(member).sourceVersion).toBe(missing ? undefined : "2");
+    }
+  });
+}
+
+test("delayed close checks voter seats at cutoff and coordinator authority at close", async () => {
+  const { act, db, form, row } = fixture();
+  await act("a", "affirmative");
+  const end = Date.now();
+  form.effectivePeriod.end = new Date(end).toISOString();
+  const voter = db.get("PractitionerRole/sim-ballot-a");
+  const chair = db.get("PractitionerRole/sim-ballot-chair");
+  chair.period = { end: new Date(end + 1000).toISOString() };
+  try {
+    setSystemTime(new Date(end + 2000));
+    await expect(act("chair", "close")).rejects.toThrow("coordinator");
+    chair.period = undefined;
+    voter.period = { end: new Date(end - 1000).toISOString() };
+    await expect(act("chair", "close")).rejects.toThrow("appointment");
+    voter.period = { end: new Date(end + 1000).toISOString() };
+    await act("chair", "close");
+    expect(position(row("a-close"))).toBe("affirmative");
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("reassignment preserves the original voter's frozen withdrawal rights", async () => {
+  const { act, db, io, form, row } = fixture();
+  await act("a", "negative", ["x", "y"]);
   form.effectivePeriod.end = new Date().toISOString();
-  await expect(act("chair", "close")).rejects.toThrow("linked submission");
-  await expect(act("a", "affirmative")).rejects.toThrow("closed");
+  await act("chair", "close");
+  const seat = db.get("PractitionerRole/sim-ballot-a");
+  seat.practitioner.reference = "Practitioner/replacement";
+  seat.meta.versionId = "2";
+  db.get("Task/x").businessStatus.coding[0].code = "applied";
+  for (const issue of [true, false])
+    expect((await ballotAccess("a", io.read, issue)).eligible).toContain("ballot-a");
+  await expect(act("replacement", "withdraw", ["x"], { registration: "ballot-a" })).rejects.toMatchObject({ status: 403 });
+  await expect(act("a", "withdraw", ["x"], { submissionVersion: "1" })).rejects.toThrow("changed");
+  await act("a", "withdraw", ["x"]);
+  await act("a", "retract", ["y"]);
+  expect(position(row("a"))).toBe("affirmative");
+  expect(position(row("a-close"))).toBe("negative");
+});
+
+test("cancellation releases a registered seat without requiring leave", async () => {
+  const { db, io, form, act, raw } = fixture();
+  const contact = structuredClone(db.get("PractitionerRole/sim-ballot-chair"));
+  contact.id = "sim-ballot-contact";
+  contact.code[0].coding[0].code = "key-contact";
+  db.set("PractitionerRole/" + contact.id, contact);
+  const release = () => designate("chair", { parameter: [
+    { name: "seat", valueString: "sim-ballot-a" },
+    { name: "version", valueString: "1" },
+    { name: "member", valueString: "" },
+  ] }, io.read, Date.now());
+  expect((await release()).error).toContain("active registration");
+  schedule(form, { state: "postponed" });
+  expect((await release()).error).toContain("active registration");
+  schedule(form, { state: "cancelled" });
+  expect((await release()).write?.id).toBe("sim-ballot-a");
+  await act("a", "leave");
+  expect(raw("a").status).toBe("entered-in-error");
 });
 
 test("close retains the schedule and freezes each participant's original return before independent adjustments", async () => {
@@ -189,7 +284,7 @@ test("postponed and cancelled rounds reject voting and administrative close", as
   }
 });
 
-test("issue context preserves duplicates through a follower's other source and omits unrelated voters", async () => {
+test("a follower with another live source cannot block negatives or copy duplicate items", async () => {
   const { act, db, io, row, form } = fixture();
   await act("a", "affirmative");
   await act("b", "follow", [], {follow:"ballot-a", sourceVersion:"2"});
@@ -205,12 +300,17 @@ test("issue context preserves duplicates through a follower's other source and o
   expect(access.rows?.map(s => s.id).sort()).toEqual(["ballot-a","ballot-b","else-b","else-d"]);
   const feedback = (id: string) => taskToIssue(db.get("Task/" + id));
   const choices = (id: string) => eligibleChoices(definition(form), access.rows!, "a", feedback(id), Date.now());
-  expect(choices("x")).toEqual([]);
+  expect(choices("x")).toContain("negative");
   expect(choices("y")).toEqual(["affirmative","negative"]);
-  await expect(act("a", "negative", ["x"])).rejects.toThrow();
+  await act("a", "negative", ["x", "y"]);
   const asFollower = await ballotAccess("b", io.read, true);
   expect(asFollower.rows?.find(s => s.id === "ballot-a")?.explicit).toBe("affirmative");
   expect(asFollower.eligible).toContain("ballot-a");
+  expect(effectiveSubmission(row("b"), asFollower.rows!)?.votes.map(v => v.issue)).toEqual(["y"]);
+  form.effectivePeriod.end = new Date().toISOString();
+  await act("chair", "close");
+  expect(row("a-close").votes.map(v => v.issue)).toEqual(["x", "y"]);
+  expect(row("b-close").votes.map(v => v.issue)).toEqual(["y"]);
 });
 
 test("empty registration probe skips full scans, but a transport failure is an error", async () => {

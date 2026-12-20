@@ -1,3 +1,8 @@
+import { calendarAccess } from "./current";
+import { administrators, adminGroup } from "../workflow/access";
+import { callScope, fromAppointment } from "../calendar/model";
+import type { Actor } from "../calendar/types";
+import type { ScopedRow } from "../calendar/service";
 import { editIssue } from "../community/issueEdit";
 import { installedSourceRepairs } from "../community/sourceRepair";
 import { installedNavigation } from "../community/profileNavigation";
@@ -11,7 +16,7 @@ import { prepareForm } from "./service/form";
 import { pageReads } from "./service/pages";
 import { arg as workflowArg } from "../workflow/server";
 import { refreshChannel, refreshHub } from "./events/refresh";
-import { executeCommand, transaction } from "./commit";
+import { executeCommand, transaction, type Writer } from "./commit";
 import { bindEvidence } from "./publication";
 import { draftIdOf } from "../wiki/model";
 import { BinaryFiles } from "./blobs";
@@ -291,37 +296,57 @@ export async function nativeEngine(dsn: string) {
   }
 
   async function commitScoped(
-    rows: { resource: any; version: string; scope: string }[],
-    actor: { practitioner?: string },
+    rows: (Omit<ScopedRow, "version"> & { version?: string })[],
+    actor: Actor,
   ): Promise<{ version: string; updated: string }[]> {
+    if (!rows.length) return [];
     const actorRef = actor.practitioner ? "Practitioner/" + actor.practitioner : "synthetic-proxy";
-    const results: { version: string; updated: string }[] = [];
-    for (const row of rows) {
-      const key = `${row.resource.resourceType}/${row.resource.id}`;
-      const res = await transaction(
-        db,
-        { actor: actorRef, scope: row.scope, base: FHIR_BASE },
-        {
-          resourceType: "Bundle",
-          type: "transaction",
-          entry: [
-            {
-              resource: row.resource,
-              request: {
-                method: "PUT",
-                url: key,
-                ...(row.version ? { ifMatch: `W/"${row.version}"` } : { ifNoneMatch: "*" }),
-              },
-            },
-          ],
-        },
-      );
-      const entry = res.entry[0];
-      const v = entry.response.etag?.match(/^W\/"(.*)"$/)?.[1] ?? entry.resource?.meta?.versionId ?? "1";
-      const updated = entry.response.lastModified ?? entry.resource?.meta?.lastUpdated ?? new Date().toISOString();
-      results.push({ version: v, updated });
-    }
-    return results;
+    const scope = rows[0].scope;
+    const calls = rows.every(row => row.resource.resourceType === "Appointment");
+    if (calls && !actor.practitioner)
+      throw new SearchError("Calendar account required", 403);
+    if (!calls && rows.some(row => row.scope !== scope || row.previousScope))
+      throw new SearchError("Invalid scoped batch", 403);
+    const entry = rows.map(({ resource, version }) => ({
+      resource,
+      request: {
+        method: "PUT",
+        url: `${resource.resourceType}/${resource.id}`,
+        ...(version ? { ifMatch: `W/"${version}"` } : { ifNoneMatch: "*" }),
+      },
+    }));
+    const calendar: Writer["calendar"] = calls ? {
+      rows: new Map(entry.map(({ request }, i) => [request.url, rows[i]])),
+      // Recheck chair authority and the locked source host on every retry.
+      async authorizeMoves(tx, hosts) {
+        const grant = await calendarAccess(tx, actor);
+        let admin = false;
+        if (process.env.STOKE_DEMO === "1" && !actor.agent) {
+          const [group] = await tx`select v.body from resource r join revision v
+            on v.key=r.key and v.version=r.current_version
+            where r.key=${"Group/" + adminGroup} and r.scope='public' and not r.deleted`;
+          admin = !!group && administrators(parseResource(group.body)).includes(actor.practitioner!);
+        }
+        const sources = await tx`select r.key, v.body from resource r join revision v
+          on v.key=r.key and v.version=r.current_version where r.key in ${tx([...hosts.keys()])}`;
+        if (sources.length !== hosts.size) throw new SearchError("Calendar changed", 412);
+        for (const source of sources) {
+          const call = fromAppointment(parseResource(source.body));
+          const host = hosts.get(source.key)!;
+          if (!call || callScope({ ...call, audience: "chairs" }) !== host || (!admin && !grant.scopes.includes(host)))
+            throw new SearchError("Calendar move forbidden", 403);
+        }
+      },
+    } : undefined;
+    const res = await transaction(
+      db,
+      { actor: actorRef, scope, base: FHIR_BASE, calendar },
+      { resourceType: "Bundle", type: "transaction", entry },
+    );
+    return res.entry.map(({ resource }: any) => ({
+      version: resource.meta.versionId,
+      updated: resource.meta.lastUpdated,
+    }));
   }
 
   // Keep the verified grant in process. Revalidate on every serializable

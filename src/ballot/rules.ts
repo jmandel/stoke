@@ -62,7 +62,7 @@ export function position(s: Submission): Position {
 }
 // An unresolved live link has no effective position. A copied vote remains
 // independent of its source throughout reconciliation, including after edits.
-export function effectiveSubmission(s: Submission, rows: Submission[]): Submission | undefined {
+function linkedSubmission(s: Submission, rows: Submission[]): Submission | undefined {
   if (!s.follows || s.returnVersion) return s;
   const source = rows.find((t) => t.id === s.follows && t.round === s.round);
   if (
@@ -75,6 +75,22 @@ export function effectiveSubmission(s: Submission, rows: Submission[]): Submissi
   )
     return;
   return { ...s, explicit: source.explicit, votes: source.votes.filter((v) => !v.removed) };
+}
+
+// Direct and frozen votes take precedence over live copies. If two live
+// links acquire the same item, use round id to break ties regardless of
+// scan or close order. Inspect raw links to avoid recursive resolution.
+export function effectiveSubmission(s: Submission, rows: Submission[]): Submission | undefined {
+  const linked = linkedSubmission(s, rows);
+  if (!linked || !s.follows || s.returnVersion) return linked;
+  const conflicts = new Set<string>();
+  for (const other of rows) {
+    if (other.member !== s.member || other.round === s.round) continue;
+    if (other.follows && !other.returnVersion && other.round > s.round) continue;
+    for (const vote of linkedSubmission(other, rows)?.votes ?? [])
+      if (!vote.removed) conflicts.add(vote.issue);
+  }
+  return { ...linked, votes: linked.votes.filter((v) => !conflicts.has(v.issue)) };
 }
 
 function duplicate(submissions: Submission[], row: Submission, issue: string) {
@@ -97,8 +113,6 @@ export function eligibleChoices(
     return [];
   const mine = submissions.filter((s) => s.member === member && s.round === r.id);
   if (mine.length !== 1 || mine[0].follows || duplicate(submissions, mine[0], issue.id)) return [];
-  if (submissions.some((s) => s.round === r.id && s.follows === mine[0].id && duplicate(submissions, s, issue.id)))
-    return [];
   return issue.type === "change-request" ? ["affirmative", "negative"] : ["affirmative"];
 }
 export function removeAction(r: Round, s: Submission, i: Feedback, now: number): Removal | undefined {
@@ -175,6 +189,8 @@ export function revise(
   if (action === "negative") throw Error("A negative position requires a change request.");
   if (action !== "affirmative" && action !== "abstain" && action !== "no-vote")
     throw Error("Choose an overall position.");
+  if (action === "no-vote" && submissions.some((other) => other.round === s.round && other.follows === s.id))
+    throw Error("Another voter is following your submission.");
   return { ...s, follows: undefined, explicit: action };
 }
 
@@ -184,9 +200,10 @@ export function closePositions(r: Round, submissions: Submission[], feedback: Ma
   if (!voting(r, Date.parse(r.opens)) || !(now >= Date.parse(r.ends))) throw Error("The voting period has not ended.");
   const pool = submissions.filter((s) => s.round === r.id);
   return pool.map((s) => {
-    const source = effectiveSubmission(s, pool);
-    if (!source || source.votes.some((v) => !v.removed && duplicate(submissions, s, v.issue)))
-      throw Error("Check the linked submission before closing.");
+    const source = effectiveSubmission(s, submissions);
+    if (!source) return { ...s, explicit: "no-vote" as const, votes: [] };
+    if (!s.follows && source.votes.some((v) => !v.removed && duplicate(submissions, s, v.issue)))
+      throw Error("Resolve duplicate votes across ballots before closing.");
     const votes = source.votes
       .filter((v) => !v.removed)
       .map((v) => {

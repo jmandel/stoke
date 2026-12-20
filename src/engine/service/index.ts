@@ -213,6 +213,7 @@ export class ScopedService {
     const registry = agentAuth({
       upstream: this.base,
       pepper: this.pepper,
+      allowedOrigin: new URL(this.base).origin,
       read,
       practitionerName: async (id) =>
         (await read("Practitioner/" + id))?.name?.[0]?.text ?? id,
@@ -405,28 +406,32 @@ export class ScopedService {
       };
       const event = startEventPath.exec(path);
       if (event) {
-        if (parts || !practitioner || this.csrfReject(request)) throw denied();
+        if (parts) throw new SearchError("Starting a Connectathon event requires a signed-in participant; agent tokens are not supported here", 403);
+        if (!practitioner || this.csrfReject(request)) throw denied();
         if (request.method !== "POST" || url.search) throw new SearchError("POST Parameters to the parent page", 400);
         const ctErr = checkJsonContentType(request);
         if (ctErr) throw new SearchError(ctErr, 415);
         return await startConnectathon(this.db, await writer(), request, event[1]);
       }
       if (myAgendaPath.test(path) && request.method === "PUT") {
-        if (parts || !practitioner || this.csrfReject(request)) throw denied();
+        if (parts) throw new SearchError("Editing a personal meeting agenda requires a signed-in participant; agent tokens are not supported here", 403);
+        if (!practitioner || this.csrfReject(request)) throw denied();
         if (!acceptsJson(request.headers.get("accept"))) throw new SearchError("Only FHIR JSON is supported", 406);
         const ctErr = checkJsonContentType(request);
         if (ctErr) throw new SearchError(ctErr, 415);
         return await putMyAgenda(this.db, await writer(), request, path);
       }
       if(/^Basic\/fc-[A-Za-z0-9.-]{1,61}$/.test(path)&&request.method==="PUT"){
-        if(parts||!practitioner||this.csrfReject(request))throw denied();
+        if (parts) throw new SearchError("Managing form collections requires a signed-in participant; agent tokens are not supported here", 403);
+        if(!practitioner||this.csrfReject(request))throw denied();
         const ctErr = checkJsonContentType(request);
         if (ctErr) throw new SearchError(ctErr, 415);
         return await putCollection(this.db,await writer(),request,path);
       }
       if ((path === "QuestionnaireResponse" && request.method === "POST") ||
           (/^QuestionnaireResponse\/[A-Za-z0-9.-]{1,64}$/.test(path) && request.method === "PUT")) {
-        if (parts || !practitioner || this.csrfReject(request)) throw denied();
+        if (parts) throw new SearchError("Submitting or amending form responses requires a signed-in participant; agent tokens are not supported here", 403);
+        if (!practitioner || this.csrfReject(request)) throw denied();
         if (!acceptsJson(request.headers.get("accept"))) throw new SearchError("Only FHIR JSON is supported", 406);
         const ctErr = checkJsonContentType(request);
         if (ctErr) throw new SearchError(ctErr, 415);

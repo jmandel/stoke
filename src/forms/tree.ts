@@ -1,3 +1,4 @@
+import { itemExpression } from "./sdc";
 // Pure edits on a Questionnaire's item tree, addressed by linkId (unique within a form).
 import { allLinkIds, isQuestion, slug, valueKeyOf, walkItems, type EnableWhen, type QItem, type Questionnaire } from "./model";
 
@@ -138,7 +139,7 @@ export function checkForm(q: Questionnaire): string[] {
     if (!/^[A-Za-z0-9._\-]{1,64}$/.test(i.linkId)) out.push(`${name} has an ID with spaces or symbols (${i.linkId})`);
     const isHelp = i.type === "display" && parents.length > 0 && isQuestion(parents[parents.length - 1]);
     if (!isHelp && !i.text?.trim() && i.type !== "group") out.push(`An item (${i.linkId}) has no text`);
-    if ((i.type === "choice" || i.type === "open-choice") && !i.answerOption?.length && !i.answerValueSet) out.push(`${name} has no answer options`);
+    if ((i.type === "choice" || i.type === "open-choice") && !i.answerOption?.length && !i.answerValueSet && !itemExpression(i, "answerExpression")) out.push(`${name} has no answer options`);
     if (i.type === "group" && !i.item?.length) out.push(`Section ${name} is empty`);
     for (const e of i.enableWhen || []) {
       const t = byId.get(e.question);

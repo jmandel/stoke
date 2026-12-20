@@ -13,7 +13,7 @@ select r.fhir_id, v.res_ver, v.res_updated, r.res_type, v.res_encoding,
    from hfj_res_tag t join hfj_tag_def d using(tag_id) where t.res_id=r.res_id) else '[]' end,
   replace(encode(convert_to(v.res_text_vc,'UTF8'),'base64'),chr(10),'')
 from hfj_resource r left join hfj_res_ver v using(res_id,res_ver)
-where r.res_deleted_at is null and r.res_type in ('Task','Composition','Communication','Provenance','Questionnaire','QuestionnaireResponse','Basic','Group','MeasureReport','List');
+where r.res_deleted_at is null and r.res_type in ('Task','Composition','Communication','Provenance','Questionnaire','QuestionnaireResponse','Basic','Group','Organization','MeasureReport','List');
 select r.fhir_id,v.res_ver,v.res_updated,r.res_type,v.res_encoding,'historical',
   replace(encode(convert_to(v.res_text_vc,'UTF8'),'base64'),chr(10),'')
 from hfj_resource r join hfj_res_ver v using(res_id)

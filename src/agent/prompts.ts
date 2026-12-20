@@ -373,34 +373,40 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
       request(c, "GET", `${f}/Task/${t.id}`, { note: "1. Read the issue (note meta.versionId; description is the summary, note[0].text the Markdown description):" }),
       request(c, "GET", `${f}/Communication?part-of=Task/${t.id}&_sort=sent&_include=Communication:sender`, { note: "2. Read its comments:" }),
       request(c, "GET", `${f}/Task?link-target=Task/${t.id}`, { note: `3. Links: outward links are the ${EXT.link} extensions on the Task; inward links come from:` }),
-      request(c, "POST", `${f}/Communication`, { body: comment, auth: true, note: "4. Post a comment:" }),
+      ...(!c.scopedWorkspace || (c.scope && c.scope !== `issue:${t.id}`)
+        ? [request(c, "POST", `${f}/Communication`, { body: comment, auth: true, note: "4. Post a comment:" })]
+        : ["4. Commenting requires an all-issues or account token; a single-issue token permits workflow transitions only."]),
       `5. Change the status with a transition. From ${tr?.states.find((s) => s.code === column)?.name ?? column ?? "its state"} the workflow offers: ${hereText || "see the workflow"}. First get its form, pre-filled:`,
-      request(c, "GET", `${f}/Task/${t.id}/$populate?transition=${here[0]?.code ?? "<code>"}`, { note: "5a. The form and its pre-filled answers (Parameters: response, questionnaire). Fill in what it asks; leave out items not asked with your answers; show the person and wait for their go-ahead:" }),
+      request(c, "GET", `${f}/Task/${t.id}/$populate?transition=${here[0]?.code ?? "<code>"}`, { auth: Boolean(c.scopedWorkspace), note: "5a. The form and its pre-filled answers (Parameters: response, questionnaire). Fill in what it asks; leave out items not asked with your answers; show the person and wait for their go-ahead:" }),
       request(c, "POST", `${f}/Task/${t.id}/$transition`, { body: { resourceType: "Parameters", parameter: [{ name: "transition", valueCode: here[0]?.code ?? "<code>" }, { name: "questionnaireResponse", resource: { resourceType: "QuestionnaireResponse", questionnaire: "<as in the populated response>", status: "completed", item: ["<the answered items>"] } }] }, auth: true,
-        note: `5b. Make it, with If-Match: W/"${v}" (the version you read). 409: not available from this state, or the issue or form changed (re-read); 403: not for this person; 422: the OperationOutcome names each item to fix:` }),
-      patchRequest(c, `${f}/Task/${t.id}`, [
-        { op: "test", path: "/priority", value: t.priority ?? "<priority as read>" },
-        { op: "replace", path: "/priority", value: PRIORITIES.map((p) => p.id).join(" | ") },
-      ], "6. Change one field, e.g. the priority (stat = Highest, asap = High, urgent = Medium, routine = Low):"),
-      patchRequest(c, `${f}/Task/${t.id}`, t.owner
-        ? [{ op: "test", path: "/owner", value: t.owner }, { op: "replace", path: "/owner", value: { reference: "Practitioner/<id>" } }]
-        : [{ op: "add", path: "/owner", value: { reference: "Practitioner/<id>" } }],
-      `7. Assign it${t.owner ? "" : " (it has no assignee now, so there is nothing to test)"}:`),
-      patchRequest(c, `${f}/Task/${t.id}`, t.note?.[0]?.text != null
-        ? [{ op: "test", path: "/note/0/text", value: "<note[0].text exactly as you read it>" }, { op: "replace", path: "/note/0/text", value: "<the new description, Markdown>" }]
-        : [{ op: "add", path: "/note", value: [{ text: "<the description, Markdown>" }] }],
-      "8. Edit the description (note[0].text):"),
-      patchRequest(c, `${f}/Task/${t.id}`, [
-        { op: "add", path: "/extension/-", value: { url: EXT.label, valueCoding: { system: CS_LABEL, code: "<label>" } } },
-        { op: "add", path: "/extension/-", value: { url: EXT.link, extension: [{ url: "type", valueCode: "<blocks | is blocked by | relates to | duplicates>" }, { url: "target", valueReference: { reference: "<Type>/<id>" } }] } },
-      ], "9. Add a label and a link (sets: no test needed):"),
-      request(c, "PATCH", `${f}/Task/${t.id}`, { body: fpDelete(`Task.extension.where(url = '${EXT.label}' and valueCoding.code = '<label>')`), auth: true, note: "10. Remove a label by value (FHIRPath Patch):" }),
+        note: `5b. Make it, with If-Match: W/"${v}" (the version you read). 409/412: not available from this state, or the issue or form changed (re-read); 403: not for this person; 422: the OperationOutcome names each item to fix:` }),
+      ...(c.scopedWorkspace
+        ? []
+        : [
+            patchRequest(c, `${f}/Task/${t.id}`, [
+              { op: "test", path: "/priority", value: t.priority ?? "<priority as read>" },
+              { op: "replace", path: "/priority", value: PRIORITIES.map((p) => p.id).join(" | ") },
+            ], "6. Change one field, e.g. the priority (stat = Highest, asap = High, urgent = Medium, routine = Low):"),
+            patchRequest(c, `${f}/Task/${t.id}`, t.owner
+              ? [{ op: "test", path: "/owner", value: t.owner }, { op: "replace", path: "/owner", value: { reference: "Practitioner/<id>" } }]
+              : [{ op: "add", path: "/owner", value: { reference: "Practitioner/<id>" } }],
+            `7. Assign it${t.owner ? "" : " (it has no assignee now, so there is nothing to test)"}:`),
+            patchRequest(c, `${f}/Task/${t.id}`, t.note?.[0]?.text != null
+              ? [{ op: "test", path: "/note/0/text", value: "<note[0].text exactly as you read it>" }, { op: "replace", path: "/note/0/text", value: "<the new description, Markdown>" }]
+              : [{ op: "add", path: "/note", value: [{ text: "<the description, Markdown>" }] }],
+            "8. Edit the description (note[0].text):"),
+            patchRequest(c, `${f}/Task/${t.id}`, [
+              { op: "add", path: "/extension/-", value: { url: EXT.label, valueCoding: { system: CS_LABEL, code: "<label>" } } },
+              { op: "add", path: "/extension/-", value: { url: EXT.link, extension: [{ url: "type", valueCode: "<blocks | is blocked by | relates to | duplicates>" }, { url: "target", valueReference: { reference: "<Type>/<id>" } }] } },
+            ], "9. Add a label and a link (sets: no test needed):"),
+            request(c, "PATCH", `${f}/Task/${t.id}`, { body: fpDelete(`Task.extension.where(url = '${EXT.label}' and valueCoding.code = '<label>')`), auth: true, note: "10. Remove a label by value (FHIRPath Patch):" }),
+          ]),
     ],
     rules: [
-      ...PATCH_RULES,
+      ...(c.scopedWorkspace ? [] : PATCH_RULES),
       "The server stamps who changed it (modified-by), and a comment's sender and time; don't send them.",
       "Only a comment's author may edit or delete it.",
-      `To show an image in the description or a comment: POST it as a Binary with securityContext Task/${t.id}, then write ![<alt>](/fhir/Binary/<id>) (${sectionUrl(c.origin, "images")}).`,
+      ...(c.scopedWorkspace ? [] : [`To show an image in the description or a comment: POST it as a Binary with securityContext Task/${t.id}, then write ![<alt>](/fhir/Binary/<id>) (${sectionUrl(c.origin, "images")}).`]),
       `Keep the identifier (${x.key}) and the tracker extension as they are; the space (${EXT.issueSpace}) changes only to move the issue to another space.`,
     ],
     verify: [

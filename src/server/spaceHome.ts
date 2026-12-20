@@ -223,7 +223,7 @@ export function createSpaceHomeService(deps: SpaceHomeDeps) {
   }
 
   async function getPublicData(spaceKey: string): Promise<SpaceHomePayload | undefined> {
-    const slot = await asInternal(() => getAnonSlot(spaceKey));
+    const slot = await getAnonSlot(spaceKey);
     return slot?.payload;
   }
 
