@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { docService, DocError, MAX_STATE, MAX_TOTAL_STATE } from "./server/docs";
-import { docBundle, docParams, fromBase64 } from "./doc";
+import { docService, DocError, MAX_SOCKETS_PER_USER, MAX_STATE, MAX_TOTAL_STATE, MAX_USER_STATE } from "./server/docs";
+import { WS_SYNC_STEP1, WS_SYNC_STEP2, WS_SYNC_UPDATE, decodeWsFrame, docBundle, docParams, encodeWsSync, fromBase64 } from "./doc";
 import { seedDoc } from "../wiki/coedit";
 
 const DOC = "Composition/p1-draft";
@@ -91,7 +91,7 @@ describe("doc sessions on the proxy", () => {
     for (let i = 0; i < 24; i++) {
       const join = msg("join", { doc: `Composition/p${i}-draft`, update, state });
       for (let k = 0; k < 6; k++)
-        await s.process(join, { practitioner: "ann" });
+        await s.process(join, { practitioner: `ann${i >> 3}` });
     }
     expect(s.count()).toBe(24);
   });
@@ -1046,5 +1046,125 @@ describe("native Bun WebSocket /ws/doc + server-side debounced persistence", () 
       svc.stop();
       srv.stop(true);
     }
+  });
+});
+
+describe("C6: what one account can use", () => {
+  const room = (n: number) => `Composition/p${n}-draft`;
+  /** A co-editing server whose drafts hold `size` characters. */
+  function serve(size: number, opts: Partial<Parameters<typeof docService>[0]> = {}) {
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async () => undefined } as any,
+      mayWrite: async () => undefined,
+      seed: async (doc) => ({ title: "T", markdown: "x".repeat(size), base: `${doc.replace("-draft", "")}/_history/1` }),
+      ...opts,
+    });
+    let closed = 0;
+    const srv = Bun.serve({
+      port: 0,
+      fetch: (req, server) => svc.ws.upgrade(req, server, { practitioner: new URL(req.url).searchParams.get("who")!, method: "picked" }),
+      websocket: { ...svc.ws.handlers, close(ws) { closed++; svc.ws.handlers.close(ws); } },
+    });
+    const sockets: WebSocket[] = [];
+    const frames: any[] = [];
+    /** Whether the connection was accepted. */
+    const open = (who: string, n = 1) => new Promise<boolean>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(room(n))}?who=${who}`);
+      ws.binaryType = "arraybuffer";
+      ws.onmessage = (ev) => frames.push(decodeWsFrame(ev.data as ArrayBuffer));
+      ws.onopen = () => { sockets.push(ws); resolve(true); };
+      ws.onerror = () => resolve(false);
+    });
+    const status = async (who: string, n = 1) => (await fetch(`http://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(room(n))}?who=${who}`)).status;
+    const until = async (done: () => boolean) => { for (let i = 0; i < 300 && !done(); i++) await Bun.sleep(10); expect(done()).toBe(true); };
+    return { svc, srv, sockets, frames, open, status, until, closed: () => closed, stop: () => { sockets.forEach((s) => s.close()); svc.stop(); srv.stop(true); } };
+  }
+
+  test("H-1: connections are capped per account, in one room or many and when opened at once, and in total", async () => {
+    const s = serve(5, { maxSockets: 20 });
+    try {
+      const accepted = await Promise.all(Array.from({ length: 30 }, (_, i) => s.open("ann", i % 3)));
+      expect(accepted.filter(Boolean)).toHaveLength(MAX_SOCKETS_PER_USER);
+      expect(await s.status("ann")).toBe(429);
+      for (let i = MAX_SOCKETS_PER_USER; i < 20; i++) expect(await s.open("bob")).toBe(true);
+      expect(await s.status("cat")).toBe(503);
+      s.sockets[0].close();
+      await s.until(() => s.closed() === 1);
+      expect(await s.open("ann")).toBe(true); // a closed connection no longer counts
+    } finally { s.stop(); }
+  });
+
+  test("H-1: asking again and again for a large document is refused; small answers are not", async () => {
+    const ask = encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(new Y.Doc()));
+    for (const [size, answered] of [[1_900_000, 1], [100, 20]]) {
+      const s = serve(size, { now: () => 1_000_000 });
+      try {
+        await s.open("ann");
+        await s.until(() => s.frames.length >= 3); // welcome, document, state vector
+        s.frames.length = 0;
+        for (let i = 0; i < 20; i++) s.sockets[0].send(ask);
+        await s.until(() => s.frames.filter((f) => f.subtag === WS_SYNC_STEP2 || f.meta?.status === 429).length === 20);
+        expect(s.frames.filter((f) => f.subtag === WS_SYNC_STEP2)).toHaveLength(answered);
+      } finally { s.stop(); }
+    }
+  });
+
+  test("H-1: a client that never reads is disconnected", async () => {
+    let t = 1_000_000;
+    const s = serve(1_900_000, { now: () => (t += 10_000) }); // the message allowance never runs out
+    expect(s.svc.ws.handlers.closeOnBackpressureLimit).toBe(true);
+    expect(s.svc.ws.handlers.backpressureLimit).toBeGreaterThan(MAX_STATE);
+    const { connect } = await import("node:net");
+    const client = connect(s.srv.port!, "127.0.0.1");
+    client.on("error", () => {});
+    try {
+      client.pause();
+      client.write(`GET /ws/doc/${encodeURIComponent(DOC)}?who=ann HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`);
+      await s.until(() => s.svc.session(DOC)?.editors === 1);
+      const ask = encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(new Y.Doc()));
+      for (let i = 0; i < 30 && !s.closed(); i++) {
+        client.write(Buffer.from([0x82, 0x80 | ask.length, 0, 0, 0, 0, ...ask])); // a masked binary frame
+        await Bun.sleep(10);
+      }
+      await s.until(() => s.closed() === 1);
+    } finally { client.destroy(); s.stop(); }
+  });
+
+  test("M-2: one account can't fill the shared budget, by opening rooms or leaving them", async () => {
+    const s = serve(1_900_000);
+    try {
+      const accepted = await Promise.all([1, 2, 3, 4, 5, 6, 7].map((n) => s.open("ann", n)));
+      expect(accepted.filter(Boolean)).toHaveLength(Math.floor(MAX_USER_STATE / 1_900_000));
+      expect(await s.status("ann", 8)).toBe(429);
+      // The rooms that nobody joined make way for another person's.
+      for (const n of [11, 12]) expect(await s.open("bob", n)).toBe(true);
+      const y = new Y.Doc();
+      y.getText("markdown").insert(0, "typed");
+      s.sockets.at(-1)!.send(encodeWsSync(WS_SYNC_UPDATE, Y.encodeStateAsUpdate(y)));
+      await s.until(() => s.svc.session(room(12))?.text.includes("typed") === true);
+    } finally { s.stop(); }
+  });
+
+  test("M-2: a room that would pass the shared budget isn't opened", async () => {
+    const s = serve(1_900_000);
+    try {
+      for (let n = 1; n <= 6; n++) expect(await s.open(`p${n >> 1}`, n)).toBe(true);
+      expect(await s.status("zoe", 7)).toBe(503);
+      expect(s.svc.session(room(7))).toBeUndefined();
+      expect(await s.open("zoe", 1)).toBe(true); // one that is already open is fine
+    } finally { s.stop(); }
+  });
+
+  test("M-2: typing past an account's budget is refused without a disconnect", async () => {
+    const s = serve(1_200_000);
+    try {
+      for (const n of [1, 2, 3]) expect(await s.open("ann", n)).toBe(true);
+      const y = new Y.Doc();
+      y.getText("markdown").insert(0, "y".repeat(300_000)); // fits once
+      for (const ws of s.sockets.slice(0, 2)) ws.send(encodeWsSync(WS_SYNC_UPDATE, Y.encodeStateAsUpdate(y)));
+      await s.until(() => s.frames.some((f) => f.meta?.status === 429));
+      expect(s.closed()).toBe(0);
+    } finally { s.stop(); }
   });
 });

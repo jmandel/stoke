@@ -13,7 +13,6 @@ import { calendarService } from "./src/calendar/service";
 import { agentAuth, pgAgentTokenStore } from "./src/agent/server";
 import { basicToToken, isTokenBasic, tokenState } from "./src/agent/model";
 import { liveEvents } from "./src/live/server";
-import { DOC_MAX_BYTES } from "./src/live/doc";
 import { pgSubscriptionHeaderStore } from "./src/live/server/subscriptions";
 import { llmsFull, llmsShort } from "./src/agent/llms";
 import { workflowServer } from "./src/workflow/server";
@@ -632,7 +631,7 @@ const server = Bun.serve({
   ...(demoMode && { hostname: process.env.STOKE_DEMO_BIND || "127.0.0.1" }),
   maxRequestBodySize: Number(process.env.STOKE_MAX_REQUEST_BYTES ?? 24_000_000),
   development: DEV,
-  websocket: { ...docWs.handlers, maxPayloadLength: DOC_MAX_BYTES + 4096 },
+  websocket: docWs.handlers, // with its payload and backpressure limits
   routes: {
     ...shellRoutes,
     "/healthz": () => Response.json({ ok: true }, { headers: { "cache-control": "no-store" } }),

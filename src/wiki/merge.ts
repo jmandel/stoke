@@ -1,10 +1,74 @@
 // Pure helpers for co-editing (src/wiki/coedit.ts): text merges, the save leader and the
 // checkpoint timing. No Yjs here, so they are easy to test (src/wiki/merge.test.ts).
 import diff from "fast-diff";
-import { boundedDiff } from "./boundedDiff";
 
 /** One change to a text: replace [from, to) with `insert`. */
 export interface Edit { from: number; to: number; insert: string }
+
+/** The work one comparison may take, as the product of the lengths: fast-diff needs up to 10 ms for this much. */
+const WORK = 100_000;
+
+/** Gives each distinct token a character (never half a surrogate pair), so that fast-diff compares whole tokens. */
+function alphabet() {
+  const tokens: string[] = [], ids = new Map<string, number>();
+  return {
+    encode: (list: string[]) => list.map((t) => {
+      let id = ids.get(t);
+      if (id === undefined) ids.set(t, (id = tokens.push(t) - 1));
+      return String.fromCharCode(id < 0xd800 ? id : id + 0x800);
+    }).join(""),
+    token: (c: string) => tokens[c.charCodeAt(0) < 0xd800 ? c.charCodeAt(0) : c.charCodeAt(0) - 0x800],
+    full: () => tokens.length > 0xf000,
+  };
+}
+
+/** Cut after some 1 in 7 characters, chosen by the two characters there, so equal passages are cut alike. */
+function chunks(text: string): string[] {
+  const out: string[] = [];
+  let from = 0, at = 0, before = 0;
+  for (const c of text) {
+    const code = c.codePointAt(0)!;
+    at += c.length;
+    if ((before * 31 + code) % 7 === 0) { out.push(text.slice(from, at)); from = at; }
+    before = code;
+  }
+  return from < at ? [...out, text.slice(from)] : out;
+}
+
+/**
+ * fast-diff in bounded time (its own grows with the square of the change, on the server's only thread).
+ * A large change is compared by chunk, then within the chunks that differ while `work` lasts; a stretch
+ * beyond that is replaced whole. Never splits a surrogate pair.
+ */
+export function textDiff(a: string, b: string, work = { left: WORK }, divide = true): diff.Diff[] {
+  const shorter = Math.min(a.length, b.length);
+  let start = 0, end = 0;
+  while (start < shorter && a.charCodeAt(start) === b.charCodeAt(start)) start++;
+  if ((a.charCodeAt(start - 1) & 0xfc00) === 0xd800) start--;
+  while (end < shorter - start && a.charCodeAt(a.length - 1 - end) === b.charCodeAt(b.length - 1 - end)) end++;
+  if ((a.charCodeAt(a.length - end) & 0xfc00) === 0xdc00) end--;
+  const x = a.slice(start, a.length - end), y = b.slice(start, b.length - end);
+  if (x.length * y.length <= work.left) {
+    work.left -= x.length * y.length;
+    return diff(a, b);
+  }
+  const out: diff.Diff[] = [[diff.EQUAL, a.slice(0, start)]];
+  const { encode, token, full } = alphabet();
+  const [p, q] = divide ? [encode(chunks(x)), encode(chunks(y))] : [x, y];
+  if ((p.length + q.length) * 2 <= x.length + y.length && !full()) {
+    let gone = "", added = "";
+    for (const [op, s] of [...textDiff(p, q), [diff.EQUAL, ""] as diff.Diff]) {
+      const text = Array.from(s, token).join("");
+      if (op === diff.DELETE) gone += text;
+      else if (op === diff.INSERT) added += text;
+      else {
+        out.push(...textDiff(gone, added, work, false), [op, text]);
+        gone = added = "";
+      }
+    }
+  } else out.push([diff.DELETE, x], [diff.INSERT, y]);
+  return [...out, [diff.EQUAL, a.slice(a.length - end)] as diff.Diff].filter(([, s]) => s);
+}
 
 /**
  * A 3-way merge as edits to `ours`: what `theirs` changed relative to `base`, moved onto `ours`
@@ -20,7 +84,7 @@ export function threeWay(base: string, ours: string, theirs: string): Edit[] {
   const at = new Int32Array(base.length).fill(-1);
   const gap = new Int32Array(base.length + 1);
   let b = 0, o = 0;
-  const oursDiff = boundedDiff(base, ours);
+  const oursDiff = textDiff(base, ours);
   for (const [op, s] of oursDiff) {
     if (op === diff.INSERT) { o += s.length; continue; }
     for (let k = 0; k < s.length; k++, b++) {
@@ -32,7 +96,7 @@ export function threeWay(base: string, ours: string, theirs: string): Edit[] {
   // Both copies may already contain a broadcast change newer than the
   // durable checkpoint. Replaying it would duplicate text and whole rows.
   const local = new Map(changesIn(oursDiff).map(edit => [edit.from, edit]));
-  const changes = changesIn(boundedDiff(base, theirs));
+  const changes = changesIn(textDiff(base, theirs));
   const insertions = new Set<string>();
   for (const edit of local.values()) {
     if (edit.from === edit.to) insertions.add(insertionKey(base, edit));
@@ -92,7 +156,7 @@ export function applyEdits(text: string, edits: Edit[]): string {
 }
 
 /** Whether `now` still has every change that `later` made to `base`, so it can replace `later` without losing one. */
-export const keepsChanges = (base: string, later: string, now: string) => keeps(base, boundedDiff(base, later), boundedDiff(later, now));
+export const keepsChanges = (base: string, later: string, now: string) => keeps(base, textDiff(base, later), textDiff(later, now));
 
 function keeps(base: string, made: diff.Diff[], after: diff.Diff[]): boolean {
   const since = changesIn(after);
@@ -107,44 +171,55 @@ function keeps(base: string, made: diff.Diff[], after: diff.Diff[]): boolean {
   });
 }
 
+const LETTER = /^[\p{L}\p{N}_]/u;
+
 /**
  * Merge two copies of one live document that both descend from `base`, where nobody can say which typing
  * they already shared: what both hold was typed once (merge3 from `base` would repeat it), what only one
  * of them holds stays, unless it is from `base` and the other removed it. Compares whole words.
  */
 export function mergeCopies(base: string, a: string, b: string): string {
-  const ab = boundedDiff(a, b);
-  if (keeps(base, boundedDiff(base, a), ab)) return b;
-  if (keeps(base, boundedDiff(base, b), ab.map(([op, text]): diff.Diff => [-op as diff.Diff[0], text]))) return a;
-  const ids = new Map<string, number>(), words: string[] = [];
-  // One character per distinct word or space, past the surrogates if need be, so fast-diff compares words.
+  const ab = textDiff(a, b);
+  if (keeps(base, textDiff(base, a), ab)) return b;
+  if (keeps(base, textDiff(base, b), ab.map(([op, text]): diff.Diff => [-op as diff.Diff[0], text]))) return a;
+  const { encode, token, full } = alphabet();
   // Whole code points: halves of two emoji must not be merged into one broken character.
-  const encode = (text: string) => (text.match(/\w+|\s|[^\w\s]/gu) ?? []).map((w) => {
-    let id = ids.get(w);
-    if (id === undefined) { ids.set(w, (id = words.length)); words.push(w); }
-    return String.fromCharCode(id < 0xd800 ? id : id + 0x800);
-  }).join("");
-  const word = (c: string) => words[c.charCodeAt(0) < 0xd800 ? c.charCodeAt(0) : c.charCodeAt(0) - 0x800];
-  const eol = encode("\n");
-  const [x, y, z] = [base, a, b].map(encode);
-  if (words.length > 0xf000) return merge3(base, a, b);
-  // Which base word each word is (-1: none), and which base words are still there.
+  const [x, y, z] = [base, a, b].map((text) => encode(text.match(/\w+|\s|[^\w\s]/gu) ?? []));
+  if (full()) return merge3(base, a, b);
+  // Which base word each word is (-1: none), and where each base word now is (-1: gone).
   const fromBase = (text: string) => {
-    const is = new Int32Array(text.length).fill(-1), kept = new Uint8Array(x.length);
-    let at = 0, p = 0;
-    for (const [op, s] of boundedDiff(x, text, eol)) {
-      if (op === diff.EQUAL) for (let k = 0; k < s.length; k++) { is[at + k] = p + k; kept[p + k] = 1; }
-      if (op !== diff.DELETE) at += s.length;
+    const is = new Int32Array(text.length).fill(-1), at = new Int32Array(x.length).fill(-1);
+    let i = 0, p = 0;
+    for (const [op, s] of textDiff(x, text)) {
+      if (op === diff.EQUAL) for (let k = 0; k < s.length; k++) { is[i + k] = p + k; at[p + k] = i + k; }
+      if (op !== diff.DELETE) i += s.length;
       if (op !== diff.INSERT) p += s.length;
     }
-    return { is, kept };
+    return { is, at };
   };
-  const inA = fromBase(y), inB = fromBase(z);
-  let out = "", i = 0, j = 0;
-  for (const [op, s] of boundedDiff(y, z, eol)) {
+  const inA = fromBase(y), inB = fromBase(z), parts: diff.Diff[] = [], work = { left: WORK };
+  // Large copies are compared between the base words that both still have.
+  let i = 0, j = 0;
+  if (y.length * z.length > WORK) for (let p = 0; p < x.length; p++) {
+    const m = inA.at[p], n = inB.at[p];
+    if (m < 0 || n < 0) continue;
+    parts.push(...textDiff(y.slice(i, m), z.slice(j, n), work), [diff.EQUAL, x[p]]);
+    i = m + 1;
+    j = n + 1;
+  }
+  parts.push(...textDiff(y.slice(i), z.slice(j), work));
+  let out = "", last = "", side = 0;
+  i = j = 0;
+  for (const [op, s] of parts) {
     for (let k = 0; k < s.length; k++) {
       const p = op === diff.DELETE ? inA.is[i + k] : op === diff.INSERT ? inB.is[j + k] : -1;
-      if (p < 0 || (op === diff.DELETE ? inB : inA).kept[p]) out += word(s[k]);
+      if (p < 0 || (op === diff.DELETE ? inB : inA).at[p] >= 0) {
+        const word = token(s[k]);
+        // Words that only the merge brought together stay separate words.
+        if (/^\w/.test(last) && /^\w/.test(word) || side * op < 0 && LETTER.test(last) && LETTER.test(word)) out += " ";
+        out += last = word;
+        side = op;
+      }
     }
     if (op !== diff.INSERT) i += s.length;
     if (op !== diff.DELETE) j += s.length;
@@ -169,7 +244,10 @@ const shared = (xs: string[], ys: string[]) => {
   });
 };
 /** Whether two lists have the answers they share in the same order. */
-const sameOrder = (xs: string[], ys: string[]) => JSON.stringify(shared(xs, ys)) === JSON.stringify(shared(ys, xs));
+const sameOrder = (xs: string[], ys: string[]) => {
+  const other = shared(ys, xs);
+  return shared(xs, ys).every((k, i) => k === other[i]);
+};
 const keysOf = (xs: any[]) => xs.map((x) => JSON.stringify(x));
 
 /** The same as `keepsChanges` for one typed field's answers. Their order counts if `later` changed it. */
@@ -188,7 +266,7 @@ export const merge3 = (base: string, ours: string, theirs: string) => applyEdits
 /**
  * 3-way merge of one typed field's answers (a FHIR answer[]), shared by the browser, the live room
  * and server persistence. A repeating field keeps both sides' additions and removals, in `first`'s
- * order unless only `second` reordered the answers; in a scalar field that both changed, `second` wins.
+ * order with the answers that `second` reordered moved too; in a scalar field that both changed, `second` wins.
  *
  * `repeats` comes from the form. Without it, several answers on any side, or two first answers to
  * an empty field, are taken as repeating (a boolean never is).
@@ -204,23 +282,28 @@ export function mergeAnswers(base: any[], first: any[], second: any[], repeats?:
     (!b.length && ![...first, ...second].some((x) => typeof x?.valueBoolean === "boolean"))
   );
   if (!many) return scalar(second);
-  const count = (xs: string[], k: string) => xs.reduce((n, x) => n + (x === k ? 1 : 0), 0);
-  const left = new Map<string, number>();
-  for (const k of new Set([...f, ...s])) {
-    const n = count(b, k), df = count(f, k) - n, ds = count(s, k) - n;
-    // The same addition (or removal) on both sides is one change; opposite ones add up.
-    left.set(k, n + (df >= 0 && ds >= 0 ? Math.max(df, ds) : df <= 0 && ds <= 0 ? Math.min(df, ds) : df + ds));
-  }
-  const out: any[] = [];
-  const add = (xs: any[], ks: string[]) => ks.forEach((k, i) => {
-    const n = left.get(k)!;
-    if (n > 0) { left.set(k, n - 1); out.push(structuredClone(xs[i])); }
+  // Where each answer is in each list; the nth of several equal ones is matched with the nth elsewhere.
+  const [inB, inF, inS] = [b, f, s].map((keys) => {
+    const seen = new Map<string, number>();
+    return new Map(keys.map((k, i) => {
+      const n = seen.get(k) ?? 0;
+      seen.set(k, n + 1);
+      return [n ? n + k : k, i];
+    }));
   });
-  const reordered = sameOrder(b, f) && !sameOrder(b, s);
-  if (reordered) add(second, s);
-  add(first, f);
-  if (!reordered) add(second, s);
-  return out;
+  // Answers from `b` stay if both sides have them. Where the sides disagree about the order of a pair,
+  // one still has it as in `b`: the other moved it.
+  const merged: string[] = [], slots: number[] = [], moved: [string, number, number, number][] = [];
+  for (const [k, i] of inF) {
+    const was = inB.get(k), other = inS.get(k);
+    if (was !== undefined && other === undefined) continue;
+    if (was !== undefined) { slots.push(merged.length); moved.push([k, was, i, other!]); }
+    merged.push(k);
+  }
+  moved.sort((x, y) => (x[2] < y[2]) === (x[3] < y[3]) ? x[2] - y[2] : y[1] - x[1]);
+  slots.forEach((at, i) => { merged[at] = moved[i][0]; });
+  for (const k of inS.keys()) if (!inB.has(k) && !inF.has(k)) merged.push(k);
+  return JSON.parse(`[${merged.map((k) => k.slice(k.indexOf("{")))}]`);
 }
 
 /** Who saves: the editor with the lowest session id (every editor computes the same answer). */

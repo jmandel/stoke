@@ -40,7 +40,13 @@ export const DEFAULT_SAVE_IDLE_MS = 2_000;
 export const DEFAULT_SAVE_MAX_MS = 4_000;
 export const DEFAULT_RETRY_BASE_MS = 1_000;
 export const DEFAULT_RETRY_MAX_MS = 30_000;
+/** What the rooms that one account has open may hold together. */
+export const MAX_USER_STATE = 4_000_000;
 export const MAX_ROOMS_PER_USER = 20;
+export const MAX_SOCKETS_PER_USER = 16;
+export const MAX_SOCKETS = 1_000;
+/** A sync reply costs the sender one more message for each of these bytes. */
+const SYNC_COST_BYTES = 16_000;
 export const MAX_WS_VIOLATIONS = 5;
 export const WS_MAX_PAYLOAD_BYTES = DOC_MAX_BYTES + 4096;
 const MAX_SEED_RETRIES = 4;
@@ -163,6 +169,8 @@ interface Deps {
   retryBaseMs?: number;
   retryMaxMs?: number;
   maxRoomsPerUser?: number;
+  maxSocketsPerUser?: number;
+  maxSockets?: number;
   maxDocs?: number;
   maxWsViolations?: number;
   now?: () => number;
@@ -177,6 +185,9 @@ function captureUpdate(ydoc: Y.Doc, change: () => void, origin: string): Uint8Ar
   return update;
 }
 
+const USER_BUDGET = "Your account has too much open for editing; close a draft and try again";
+const stateSize = (ydoc: Y.Doc) => Y.encodeStateAsUpdate(ydoc).length;
+
 const randomLineage = () => `l${randomUUID().replace(/-/g, "").slice(0, 24)}`;
 
 export function docService(d: Deps) {
@@ -186,6 +197,8 @@ export function docService(d: Deps) {
   const retryBaseMs = d.retryBaseMs ?? DEFAULT_RETRY_BASE_MS;
   const retryMaxMs = d.retryMaxMs ?? DEFAULT_RETRY_MAX_MS;
   const maxRoomsPerUser = d.maxRoomsPerUser ?? MAX_ROOMS_PER_USER;
+  const maxSocketsPerUser = d.maxSocketsPerUser ?? MAX_SOCKETS_PER_USER;
+  const maxSockets = d.maxSockets ?? MAX_SOCKETS;
   const maxDocs = d.maxDocs ?? MAX_DOCS;
   const maxWsViolations = d.maxWsViolations ?? MAX_WS_VIOLATIONS;
   const sessions = new Map<string, Session>();
@@ -199,7 +212,7 @@ export function docService(d: Deps) {
   const wsViolations = new WeakMap<ServerWebSocket<DocWsData>, number>();
   let stopping = false;
 
-  function take(key: string): boolean {
+  function take(key: string, cost = 1): boolean {
     const t = now();
     const b = buckets.get(key) ?? { tokens: DOC_BURST, at: t };
     b.tokens = Math.min(DOC_BURST, b.tokens + (t - b.at) / DOC_REFILL_MS);
@@ -214,8 +227,8 @@ export function docService(d: Deps) {
         if (buckets.size <= MAX_BUCKETS) break;
       }
     }
-    if (b.tokens < 1) return false;
-    b.tokens -= 1;
+    if (b.tokens < cost) return false;
+    b.tokens -= cost;
     return true;
   }
 
@@ -264,7 +277,7 @@ export function docService(d: Deps) {
     }
   }
 
-  function countUserRooms(practitioner: string, excludeDoc: string): number {
+  function userRooms(practitioner: string, excludeDoc: string): Set<string> {
     const t = now();
     const docsSet = new Set<string>();
     for (const [roomDoc, room] of sessions) {
@@ -292,7 +305,7 @@ export function docService(d: Deps) {
         if (roomDoc !== excludeDoc) docsSet.add(roomDoc);
       }
     }
-    return docsSet.size;
+    return docsSet;
   }
 
   /** Re-verify write/token authorization for open WS connections (called on ACL/policy invalidation or periodic sweep). */
@@ -333,21 +346,34 @@ export function docService(d: Deps) {
     }
   }
 
-  function ensureSessionCapacity() {
-    if (sessions.size < maxDocs) return;
-    sweep();
-    while (sessions.size >= maxDocs) {
+  /** Whether an account's open rooms would hold too much with `doc` at this size. */
+  function overUserBudget(who: string, doc: string, size: number): boolean {
+    for (const other of userRooms(who, doc)) size += sessions.get(other)?.approx ?? 0;
+    return size > MAX_USER_STATE;
+  }
+
+  /** Make room for a new session, or for `bytes` more in `growing`, by closing rooms that nobody uses. */
+  function ensureCapacity(bytes = 0, growing?: Session) {
+    const full = () => {
+      let total = bytes;
+      for (const s of sessions.values()) total += s.approx;
+      return total > MAX_TOTAL_STATE || (!growing && sessions.size >= maxDocs);
+    };
+    if (!full()) return;
+    if (growing) growing.approx = stateSize(growing.ydoc);
+    else sweep();
+    while (full()) {
       let victimDoc: string | undefined;
       let victim: Session | undefined;
       for (const [doc, s] of sessions) {
-        if (s.sockets.size > 0 || s.editors.size > 0 || (s.dirty && !s.persistExhausted) || s.saving) continue;
+        if (s === growing || s.sockets.size > 0 || s.editors.size > 0 || (s.dirty && !s.persistExhausted) || s.saving) continue;
         if (!victim || s.active < victim.active) {
           victimDoc = doc;
           victim = s;
         }
       }
       if (!victimDoc || !victim) {
-        throw new DocError(503, "Too many docs are being edited on this server right now; try again shortly", "transient");
+        throw new DocError(503, "Too much is being edited on this server right now; try again shortly", "transient");
       }
       destroySession(victimDoc, victim);
     }
@@ -452,14 +478,13 @@ export function docService(d: Deps) {
   }
 
   /** Apply a Yjs update to a session (refused if malformed or the doc would grow too large). */
-  function apply(s: Session, u: Uint8Array) {
-    if (s.approx + u.length > MAX_STATE) {
-      s.approx = Y.encodeStateAsUpdate(s.ydoc).length;
-      if (s.approx + u.length > MAX_STATE) throw new DocError(413, `A doc's state is at most ${MAX_STATE} bytes`, "too-costly");
-    }
-    const total = () => { let n = u.length; for (const x of sessions.values()) n += x.approx; return n; };
-    if (total() > MAX_TOTAL_STATE) s.approx = Y.encodeStateAsUpdate(s.ydoc).length;
-    if (total() > MAX_TOTAL_STATE) throw new DocError(503, "Too much is being edited on this server right now; try again shortly", "transient");
+  function apply(s: Session, u: Uint8Array, who: string) {
+    const refused = () => s.approx + u.length > MAX_STATE ? new DocError(413, `A doc's state is at most ${MAX_STATE} bytes`, "too-costly")
+      : overUserBudget(who, s.doc, s.approx + u.length) ? new DocError(429, USER_BUDGET, "throttled") : undefined;
+    if (refused()) s.approx = stateSize(s.ydoc);
+    const why = refused();
+    if (why) throw why;
+    ensureCapacity(u.length, s);
     try { Y.applyUpdate(s.ydoc, u, "remote"); } catch { throw new DocError(422, "update is not a Yjs update"); }
     s.approx += u.length;
   }
@@ -600,11 +625,10 @@ export function docService(d: Deps) {
                 }, "server-merge");
               }
             }, "server-merge");
-            if (update && update.length > 2) {
-              s.approx += update.length;
-              if (!s.outdated) broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, update));
-            }
+            if (update && update.length > 2 && !s.outdated) broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, update));
           }
+          // Adding up updates overstates the size, so measure it again at each save.
+          s.approx = stateSize(s.ydoc);
           s.base = res.base;
           s.hash = res.hash || snapHash;
           if (!s.outdated) broadcastWs(s, encodeWsMeta({ type: "checkpoint", base: res.base, hash: s.hash }));
@@ -730,7 +754,7 @@ export function docService(d: Deps) {
     if (existing && (!existingIdle || !d.seed)) return existing;
     const inflight = seeding.get(doc);
     if (inflight) return inflight.task;
-    if (!existing) ensureSessionCapacity();
+    if (!existing) ensureCapacity();
     // forget() marks a pending seed stale: what it read may be the discarded draft, so read again.
     const entry = { stale: false } as { task: Promise<Session>; stale: boolean };
     entry.task = (async () => {
@@ -747,8 +771,6 @@ export function docService(d: Deps) {
         const stillIdle = current.sockets.size === 0 && current.editors.size === 0 && !current.dirty && !current.saving;
         if (!stillIdle || !seeded || seeded.base === current.base) return current;
         destroySession(doc, current);
-      } else {
-        ensureSessionCapacity();
       }
       const t = now();
       const ydoc = new Y.Doc();
@@ -765,11 +787,13 @@ export function docService(d: Deps) {
         base = seeded.base;
         hash = docHash(seeded.title, seeded.structured ? "" : seeded.markdown, readStructuredDoc(ydoc));
       }
+      const approx = stateSize(ydoc);
+      try { ensureCapacity(approx); } catch (e) { ydoc.destroy(); throw e; }
       const s: Session = {
         doc,
         lineage: randomLineage(),
         ydoc,
-        approx: Y.encodeStateAsUpdate(ydoc).length,
+        approx,
         base,
         hash,
         editors: new Map(),
@@ -814,7 +838,7 @@ export function docService(d: Deps) {
       return Response.json({ error: "Rate limit exceeded" }, { status: 429 });
     }
     // Enforce per-account room cap BEFORE any await (counting sockets, editors, and in-flight upgrades).
-    if (countUserRooms(p.practitioner, doc) >= maxRoomsPerUser) {
+    if (userRooms(p.practitioner, doc).size >= maxRoomsPerUser) {
       return Response.json({ error: "Too many concurrent editing rooms for one account" }, { status: 429 });
     }
     let inflight = pendingUpgrades.get(p.practitioner);
@@ -831,12 +855,19 @@ export function docService(d: Deps) {
         if (why) return Response.json({ error: why }, { status: 403 });
         allowed.set(ak, now() + ALLOW_MS);
       }
+      const whoName = await nameOf(p.practitioner);
       try {
-        await getOrSeedSession(doc);
+        const s = await getOrSeedSession(doc);
+        if (overUserBudget(p.practitioner, doc, s.approx)) throw new DocError(429, USER_BUDGET, "throttled");
       } catch (e: any) {
         return Response.json({ error: e?.message ?? "Unable to open doc session" }, { status: e?.status ?? 503 });
       }
-      const whoName = await nameOf(p.practitioner);
+      // Counted after the last await, so that requests at the same time can't all pass.
+      const open = [...sessions.values()].flatMap((s) => [...s.sockets]);
+      if (open.length >= maxSockets) return Response.json({ error: "Too many editors are connected right now; try again shortly" }, { status: 503 });
+      if (open.filter((ws) => ws.data.principal.practitioner === p.practitioner).length >= maxSocketsPerUser) {
+        return Response.json({ error: "Too many editing connections for one account" }, { status: 429 });
+      }
       const session = url.searchParams.get("session");
       const lineage = url.searchParams.get("lineage");
       const data: DocWsData = {
@@ -868,6 +899,9 @@ export function docService(d: Deps) {
 
   const wsHandlers = {
     maxPayloadLength: WS_MAX_PAYLOAD_BYTES,
+    // Disconnect a client that doesn't read. The limit must exceed a whole document (MAX_STATE).
+    backpressureLimit: 4 * 1024 * 1024,
+    closeOnBackpressureLimit: true,
     open(ws: ServerWebSocket<DocWsData>) {
       const { doc, session, principal } = ws.data;
       const s = sessions.get(doc);
@@ -944,6 +978,11 @@ export function docService(d: Deps) {
         if (frame.subtag === WS_SYNC_STEP1) {
           try {
             const diff = Y.encodeStateAsUpdate(s.ydoc, frame.payload);
+            // A few bytes can ask for the whole document, so the reply counts by its size.
+            if (!take(key, Math.min(DOC_BURST / 2, diff.length / SYNC_COST_BYTES))) {
+              ws.send(encodeWsMeta({ type: "error", status: 429, message: "Rate limit exceeded" }));
+              return;
+            }
             ws.send(encodeWsSync(WS_SYNC_STEP2, diff));
             ws.send(encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(s.ydoc)));
           } catch {
@@ -953,12 +992,12 @@ export function docService(d: Deps) {
         }
         if (frame.subtag === WS_SYNC_STEP2 || frame.subtag === WS_SYNC_UPDATE) {
           try {
-            apply(s, frame.payload);
+            apply(s, frame.payload, principal.practitioner!);
           } catch (e: any) {
             lostTyping.add(ws);
             const status = e?.status ?? 422;
             const message = e?.message ?? "Invalid Yjs update";
-            if (status === 503) ws.send(encodeWsMeta({ type: "error", status, message }));
+            if (status === 503 || status === 429) ws.send(encodeWsMeta({ type: "error", status, message }));
             else recordViolation(ws, status, message, status === 413 ? 1009 : 1008);
             return;
           }
@@ -1076,7 +1115,7 @@ export function docService(d: Deps) {
           encoding.writeVarString(enc, JSON.stringify(state));
           const awarenessBytes = encoding.toUint8Array(enc);
           const send = broadcast(p, { doc, session: "agent-" + id, lineage: s.lineage, source: "Stoke agent" }, name, now());
-          apply(s, update);
+          apply(s, update, p.practitioner);
           contribute(doc, p.practitioner);
           broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, update));
           broadcastWs(s, encodeWsAwareness(awarenessBytes));
@@ -1113,7 +1152,7 @@ export function docService(d: Deps) {
     const editor = () => {
       const existing = s!.editors.get(m.session);
       const alreadyActive = Boolean(existing && existing.who === who && existing.expires > t);
-      if (!alreadyActive && countUserRooms(who, m.doc) >= maxRoomsPerUser) {
+      if (!alreadyActive && userRooms(who, m.doc).size >= maxRoomsPerUser) {
         throw new DocError(429, "Too many concurrent editing rooms for one account", "throttled");
       }
       const e = existing ?? { who, expires: 0, seen: 0 };
@@ -1125,13 +1164,13 @@ export function docService(d: Deps) {
     const contributed = () => contribute(m.doc, who);
 
     if (m.code === "join") {
-      if (countUserRooms(who, m.doc) >= maxRoomsPerUser) {
+      if (userRooms(who, m.doc).size >= maxRoomsPerUser) {
         throw new DocError(429, "Too many concurrent editing rooms for one account", "throttled");
       }
       if (!s) {
-        ensureSessionCapacity();
+        ensureCapacity();
         s = { doc: m.doc, lineage: m.lineage, ydoc: new Y.Doc(), approx: 0, base: m.base, editors: new Map(), sockets: new Set(), held: [], active: t, lastAuthCheck: t, dirty: false, dirtySince: 0, dirtySeq: 0, retryAttempts: 0, persistExhausted: false };
-        apply(s, m.update!);
+        apply(s, m.update!, who);
         sessions.set(m.doc, s);
         editor();
         out.push({ name: "fresh", valueBoolean: true });
@@ -1141,7 +1180,7 @@ export function docService(d: Deps) {
         try { news = Y.diffUpdate(m.update!, before); }
         catch { throw new DocError(422, "update is not a Yjs update"); }
         if (news.length > 2) {
-          apply(s, news);
+          apply(s, news, who);
           broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, news));
           fanOut("update", { update: news });
           contributed();
@@ -1179,7 +1218,7 @@ export function docService(d: Deps) {
       } else {
         editor();
         if (m.code === "update") {
-          apply(s, m.update!);
+          apply(s, m.update!, who);
           contributed();
           broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, m.update!));
           fanOut("update", { update: m.update, base: m.base });

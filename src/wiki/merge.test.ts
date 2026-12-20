@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { IDLE_MS, MAX_MS, MIN_GAP_MS, applyEdits, checkpointDue, keepsAnswers, keepsChanges, leaderOf, merge3, mergeAnswers, threeWay, mergeCopies } from "./merge";
-import { boundedDiff } from "./boundedDiff";
+import { IDLE_MS, MAX_MS, MIN_GAP_MS, applyEdits, checkpointDue, keepsAnswers, keepsChanges, leaderOf, merge3, mergeAnswers, threeWay, mergeCopies, textDiff } from "./merge";
 import { applyToText, mergeStructuredFields, seedDoc, snapshotStructuredFields } from "./coedit";
 import { richFieldUrl, type StructuredData } from "./structured";
 import { fieldAnswers, seedStructuredDoc } from "./structuredDoc";
@@ -331,7 +330,7 @@ test("C5 H-2: a bounded diff always gives back both texts, whole characters only
     const a = text(rnd(3000)), parts = Array.from(a);
     for (let n = rnd(round % 2 ? 8 : 600); n > 0; n--) parts.splice(rnd(parts.length + 1), rnd(3), text(rnd(5)));
     const b = parts.join("");
-    const d = boundedDiff(a, b);
+    const d = textDiff(a, b);
     expect(d.filter(([op]) => op !== 1).map(([, s]) => s).join("")).toBe(a);
     expect(d.filter(([op]) => op !== -1).map(([, s]) => s).join("")).toBe(b);
     expect(d.every(([, s]) => s.isWellFormed())).toBe(true);
@@ -365,4 +364,65 @@ test("C5 H-02: a reorder that a snapshot lacks is not taken for one it has, and 
   expect(mergeAnswers(v("AB"), v("AB"), v("BA"), true)).toEqual(v("BA"));
   expect(mergeAnswers(v("AB"), v("ABC"), v("BA"), true)).toEqual(v("BAC"));
   expect(mergeAnswers(v("AB"), v("BA"), v("ABC"), true)).toEqual(v("BAC"));
+});
+
+test("C6 R-01: independent edits merge exactly on one long line, whatever its length", () => {
+  const separator = " distinct middle passage ";
+  for (const entries of [40, 100, 180, 240, 3000]) {
+    const text = (marks: string) => [...marks].map((mark) => Array.from({ length: entries }, (_, i) => mark + i).join(" ")).join(separator);
+    for (const merge of [merge3, mergeCopies]) {
+      expect(merge(text("abc"), text("dbe"), text("afc"))).toBe(text("dfe"));
+      expect(merge(text("abc"), text("afc"), text("dbe"))).toBe(text("dfe"));
+    }
+  }
+});
+
+test("C6 R-01: large texts of few characters still diff in bounded time", () => {
+  let seed = 5;
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+  for (const letters of ["ab", "u \n", "a"]) {
+    const [base, a, b] = [1, 2, 3].map((n) => Array.from({ length: 50_000 + n }, () => letters[rnd(letters.length)]).join(""));
+    const start = performance.now();
+    merge3(base, a, b);
+    mergeCopies(base, a, b);
+    expect(performance.now() - start).toBeLessThan(1500);
+  }
+});
+
+test("C6 M-02: words added at the same place stay separate words", () => {
+  for (const [base, a, b, want] of [
+    ["Plan", "Plan alpha", "Plan beta", "Plan alpha beta"],
+    ["", "hello", "world", "hello world"],
+    ["Plan", "Plan red team", "Plan blue team", "Plan red blue team"],
+    ["team", "red team", "blue team", "red blue team"],
+    ["Plan", "Plan été", "Plan beta", "Plan été beta"],
+    ["Plan", "Plan.", "Plan!", "Plan.!"],
+    ["Plan", "Plan 😀", "Plan ok", "Plan 😀ok"],
+    ["a b", "a", "a bc", "a bc"],
+    ["Plan", "Plan caf", "Plan café", "Plan café"],
+  ]) expect([base, a, b, mergeCopies(base, a, b)]).toEqual([base, a, b, want]);
+});
+
+test("C6 H-02: independent reorders are both kept", () => {
+  const v = (s: string) => [...s].map((valueString) => ({ valueString }));
+  for (const [base, first, second, want] of [
+    ["ABCD", "ABDC", "BACD", "BADC"],
+    ["ABCD", "BACD", "ABDC", "BADC"],
+    ["ABCDEF", "FABCDE", "ABDCEF", "FABDCE"],    // a long move past the other side's
+    ["ABCD", "BADC", "BACD", "BADC"],            // one side already has the other's reorder
+    ["ABCD", "ABDCX", "BACDY", "BADCXY"],        // with additions
+    ["ABCDE", "ABDC", "BACDE", "BADC"],          // with a removal
+  ] as const) {
+    const merged = mergeAnswers(v(base), v(first), v(second), true).map((x) => x.valueString).join("");
+    expect([base, first, second, merged]).toEqual([base, first, second, want]);
+  }
+});
+
+test("C6 M-1: merging 60,000 answers does not block", () => {
+  const answers = Array.from({ length: 60_000 }, (_, i) => ({ valueString: "answer " + i }));
+  const [x, y, ...rest] = answers;
+  const start = performance.now();
+  const merged = mergeAnswers(answers, [...answers, { valueString: "room" }], [y, x, ...rest, { valueString: "saved" }], true);
+  expect(performance.now() - start).toBeLessThan(1000); // about 80 ms; was 15.9 s
+  expect(merged).toEqual([y, x, ...rest, { valueString: "room" }, { valueString: "saved" }]);
 });

@@ -630,6 +630,20 @@ describe("wikiOps Cycle 2 regressions", () => {
       expect(tags.answer.map((a: any) => a.valueString)).toEqual(["b", "a", "room"]);
     });
 
+    test("C6 H-02: a late save keeps the saved reorder and the room's own", async () => {
+      const { ops, put, resources } = makeStore();
+      put(form);
+      const page = put(structuredPage(answers()));
+      put(structuredDraft(page, answers({ tags: ["a", "b", "c", "d"] })));
+      put(stamped(structuredDraft(page, answers({ tags: ["b", "a", "c", "d"] })), "lin-00001"));
+      await ops.docPersist("Composition/m1-draft", {
+        title: "Minutes", markdown: "", structured: answers({ tags: ["a", "b", "d", "c"] }), before: BEFORE, after: AFTER,
+        base: "Composition/m1-draft/_history/1", seen: null, late: true, lineage: "lin-00001", contributors: ["alice"], actor,
+      });
+      const tags = dataOn(resources.get("Composition/m1-draft"))!.qr.item.find((i: any) => i.linkId === "tags");
+      expect(tags.answer.map((a: any) => a.valueString)).toEqual(["b", "a", "d", "c"]);
+    });
+
     test("a room's own save whose answer was lost doesn't bring back text removed since", async () => {
       const { ops, put, resources } = makeStore();
       const page = put(textPage("Intro"));
