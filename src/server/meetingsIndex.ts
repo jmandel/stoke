@@ -11,6 +11,8 @@ import { brotliCompress, constants } from "node:zlib";
 import { promisify } from "node:util";
 import { serveFile, type File } from "../appBundle";
 import { CS_KIND } from "../model";
+import { asInternal } from "./ingress";
+import type { RateLimitVerdict } from "./rateLimit";
 import {
   fromMeetingBasic,
   fromVenueLocation,
@@ -32,6 +34,24 @@ export interface CompactMeetingsPayload {
 export interface MeetingsIndexDeps {
   publicOrigin: string;
   fhirProxy: (req: Request) => Promise<Response>;
+  /** Charge the current visitor before filling the shared cache. The fill itself runs as the server. */
+  admit?: (cost: number) => RateLimitVerdict;
+}
+
+/** The fill reads the directory and its counts. */
+const FILL_COST = 2;
+class StatusError extends Error {
+  constructor(message: string, readonly status: number, readonly retryAfter?: number) {
+    super(message);
+  }
+}
+interface Loaded {
+  payload: CompactMeetingsPayload;
+  /** False if the counts failed to load, as opposed to not being served here. */
+  complete: boolean;
+}
+interface AnonSlot extends Loaded {
+  file: File;
 }
 
 function isAnonymousRequest(req: Request): boolean {
@@ -62,23 +82,23 @@ export function compactMeetingEvent(m: MeetingEvent): MeetingEvent {
 }
 
 export function createMeetingsIndexService(deps: MeetingsIndexDeps) {
-  let anonCache: { file: File; payload: CompactMeetingsPayload } | undefined;
-  let anonInflight: Promise<{ file: File; payload: CompactMeetingsPayload }> | undefined;
+  let gen = 0;
+  let anonCache: AnonSlot | undefined;
+  let anonInflight: Promise<AnonSlot> | undefined;
 
   const invalidate = () => {
+    gen += 1;
     anonCache = undefined;
     anonInflight = undefined;
   };
 
-  async function loadPayload(headers: Headers): Promise<CompactMeetingsPayload> {
+  async function loadPayload(headers: Headers): Promise<Loaded> {
     const [bundleRes, countsRes] = await Promise.all([
       deps.fhirProxy(new Request(`${deps.publicOrigin}/fhir/${MEETINGS_QUERY}`, { headers })),
       deps.fhirProxy(new Request(`${deps.publicOrigin}/fhir/Basic/$meeting-counts`, { headers })).catch(() => undefined),
     ]);
     if (!bundleRes.ok) {
-      const err: any = new Error(`Meetings query failed (${bundleRes.status})`);
-      err.status = bundleRes.status;
-      throw err;
+      throw new StatusError(`Meetings query failed (${bundleRes.status})`, bundleRes.status);
     }
     const bundle = (await bundleRes.json()) as { entry?: Array<{ resource?: any }> };
     const venues = new Map<string, VenueLocation>();
@@ -99,15 +119,17 @@ export function createMeetingsIndexService(deps: MeetingsIndexDeps) {
       venue: meeting.venueLocationId ? venues.get(meeting.venueLocationId) : undefined,
     }));
     let counts: Record<string, { sessions: number; slides: number; videos: number }> = {};
+    let complete = countsRes !== undefined && countsRes.status !== 429 && countsRes.status < 500;
     if (countsRes?.ok) {
       const parsed = (await countsRes.json().catch(() => undefined)) as { counts?: typeof counts } | undefined;
       if (parsed?.counts) counts = parsed.counts;
+      else complete = false;
     }
-    return { entries, counts };
+    return { payload: { entries, counts }, complete };
   }
 
-  async function buildAnon(): Promise<{ file: File; payload: CompactMeetingsPayload }> {
-    const payload = await loadPayload(new Headers({ accept: "application/fhir+json" }));
+  async function buildAnon(): Promise<AnonSlot> {
+    const { payload, complete } = await loadPayload(new Headers({ accept: "application/fhir+json" }));
     const raw = new TextEncoder().encode(JSON.stringify(payload)) as Uint8Array<ArrayBuffer>;
     const hash = new Bun.CryptoHasher("sha256").update(raw).digest("hex").slice(0, 24);
     const file: File = {
@@ -120,21 +142,38 @@ export function createMeetingsIndexService(deps: MeetingsIndexDeps) {
     file.br = new Uint8Array(
       await brotli(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 6, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }),
     );
-    return { file, payload };
+    return { file, payload, complete };
   }
 
-  async function getPublicData(): Promise<CompactMeetingsPayload | undefined> {
-    try {
-      if (!anonCache) {
-        anonInflight ??= buildAnon().finally(() => {
-          anonInflight = undefined;
-        });
-        anonCache = await anonInflight;
-      }
-      return anonCache.payload;
-    } catch {
-      return undefined;
+  /**
+   * The shared public directory. Only the visitor who starts a fill is charged for it, and the
+   * reads run as the server, so no visitor's rate limit can decide what is cached for others.
+   */
+  async function getAnon(charge: boolean): Promise<AnonSlot> {
+    if (anonCache) return anonCache;
+    if (anonInflight) return anonInflight;
+    const verdict = charge ? deps.admit?.(FILL_COST) : undefined;
+    if (verdict && !verdict.allowed) {
+      throw new StatusError("Too many requests; please retry shortly.", 429, verdict.retryAfterSec ?? 1);
     }
+    const myGen = gen;
+    const started = asInternal(buildAnon)
+      .then((slot) => {
+        if (slot.complete && myGen === gen) anonCache = slot;
+        return slot;
+      })
+      .finally(() => {
+        if (anonInflight === started) anonInflight = undefined;
+      });
+    anonInflight = started;
+    return started;
+  }
+
+  /** For server rendering, whose caller was already charged. Rejects rather than return partial data. */
+  async function getPublicData(): Promise<CompactMeetingsPayload> {
+    const { payload, complete } = await getAnon(false);
+    if (!complete) throw new StatusError("Meeting counts unavailable", 503);
+    return payload;
   }
 
   async function handle(req: Request): Promise<Response> {
@@ -143,17 +182,12 @@ export function createMeetingsIndexService(deps: MeetingsIndexDeps) {
     }
     if (isAnonymousRequest(req)) {
       try {
-        if (!anonCache) {
-          anonInflight ??= buildAnon().finally(() => {
-            anonInflight = undefined;
-          });
-          anonCache = await anonInflight;
-        }
+        const slot = await getAnon(true);
         return serveFile(
           req,
-          anonCache.file,
+          slot.file,
           new Headers({
-            "cache-control": "public, max-age=60, stale-while-revalidate=300",
+            "cache-control": slot.complete ? "public, max-age=60, stale-while-revalidate=300" : "private, no-store",
             vary: "Cookie, Authorization, X-Stoke-Acting-As",
             "x-content-type-options": "nosniff",
           }),
@@ -161,12 +195,15 @@ export function createMeetingsIndexService(deps: MeetingsIndexDeps) {
       } catch (e: any) {
         return Response.json(
           { error: e?.message || "Meetings unavailable" },
-          { status: e?.status || 503, headers: { "cache-control": "no-store" } },
+          {
+            status: e?.status || 503,
+            headers: { "cache-control": "no-store", ...(e?.retryAfter ? { "retry-after": String(e.retryAfter) } : {}) },
+          },
         );
       }
     }
     try {
-      const payload = await loadPayload(forwardAuthHeaders(req));
+      const { payload } = await loadPayload(forwardAuthHeaders(req));
       const raw = new TextEncoder().encode(JSON.stringify(payload)) as Uint8Array<ArrayBuffer>;
       const hash = new Bun.CryptoHasher("sha256").update(raw).digest("hex").slice(0, 24);
       const headers = new Headers({

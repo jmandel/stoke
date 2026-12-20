@@ -40,6 +40,19 @@ export function appointmentsAt(rows: any[], now: number) {
       (r.period?.end === undefined || Date.parse(r.period.end) > now),
   );
 }
+/**
+ * A seat as it stood at an earlier instant. The roster can change between the
+ * cutoff and the close, and that must not alter who could vote.
+ */
+export async function appointmentAsOf(row: any, at: number, read: Read) {
+  if (!(Date.parse(row.meta?.lastUpdated) > at)) return row;
+  const history = await read("PractitionerRole/" + row.id + "/_history?_count=1000");
+  // A failed read says nothing about the seat. Never take a vote away because of one.
+  if (!history?.entry?.length) throw Error("The voting roster could not be read. Try again.");
+  const revisions = history.entry.map((e: any) => ({ at: Date.parse(e.response?.lastModified), resource: e.resource }));
+  // Newest first. An imported seat may have no revision as old as the cutoff.
+  return (revisions.find((r: any) => r.at <= at) ?? revisions.at(-1)).resource;
+}
 export async function appointments(read: Read, now: number) {
   return appointmentsAt(await appointmentRows(read), now);
 }

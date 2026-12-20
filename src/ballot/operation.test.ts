@@ -190,12 +190,75 @@ test("delayed close checks voter seats at cutoff and coordinator authority at cl
     await expect(act("chair", "close")).rejects.toThrow("coordinator");
     chair.period = undefined;
     voter.period = { end: new Date(end - 1000).toISOString() };
-    await expect(act("chair", "close")).rejects.toThrow("appointment");
     voter.period = { end: new Date(end + 1000).toISOString() };
     await act("chair", "close");
     expect(position(row("a-close"))).toBe("affirmative");
+    expect(row("a-close").ineligible).toBeUndefined();
   } finally {
     setSystemTime();
+  }
+});
+
+for (const [name, change] of Object.entries<(seat: any, end: number) => void>({
+  "not in effect": (seat, end) => (seat.period = { end: new Date(end - 1000).toISOString() }),
+  cancelled: (seat) => (seat.active = false),
+  reassigned: (seat) => (seat.practitioner.reference = "Practitioner/c"),
+  "no longer on record": (seat) => (seat.id = "sim-ballot-elsewhere"),
+})) {
+  test(`a seat ${name} at the cutoff closes as an auditable no-vote without blocking others`, async () => {
+    const { act, db, form, row, raw } = fixture();
+    await act("a", "negative", ["x"]);
+    await act("b", "follow", [], { follow: "ballot-a", sourceVersion: "2" });
+    await act("c", "affirmative");
+    const end = Date.now();
+    form.effectivePeriod.end = new Date(end).toISOString();
+    const seat = db.get("PractitionerRole/sim-ballot-a");
+    change(seat, end);
+    // The voter still cannot act, and only the coordinator can close.
+    await expect(act("a", "close")).rejects.toMatchObject({ status: 403 });
+    await act("chair", "close");
+    for (const id of ["a", "a-close"]) {
+      expect(position(row(id))).toBe("no-vote");
+      expect(row(id).votes).toEqual([]);
+      expect(row(id).ineligible).toContain(name);
+      expect(row(id).returnVersion).toBe("2");
+    }
+    // The follower holds a valid seat and keeps the position it copied.
+    expect(position(row("b-close"))).toBe("negative");
+    expect(row("b-close").ineligible).toBeUndefined();
+    expect(position(row("c-close"))).toBe("affirmative");
+    expect(tally(["a-close", "b-close", "c-close"].map(row)).counts["no-vote"]).toBe(1);
+    expect(definition(db.get("Questionnaire/" + form.id)).phase).toBe("reconciling");
+    await expect(act("a", "withdraw", ["x"])).rejects.toMatchObject({ status: 422 });
+    expect(raw("a").meta.versionId).toBe("3");
+  });
+}
+
+test("a seat changed after the cutoff, or edited without changing its holder, still counts", async () => {
+  const { act, db, io, form, row } = fixture();
+  await act("a", "affirmative");
+  await act("b", "affirmative");
+  const end = Date.now();
+  form.effectivePeriod.end = new Date(end).toISOString();
+  const time = (offset: number) => new Date(end + offset).toISOString();
+  const a = db.get("PractitionerRole/sim-ballot-a");
+  const cancelled = { ...a, active: false, meta: { versionId: "2", lastUpdated: time(1000) } };
+  db.set("PractitionerRole/sim-ballot-a", cancelled);
+  db.get("PractitionerRole/sim-ballot-b").meta = { versionId: "2", lastUpdated: time(-1000) };
+  // Failing to read the earlier seat must not cost the voter the vote.
+  await expect(act("chair", "close")).rejects.toMatchObject({ status: 503 });
+  const read = io.read;
+  io.read = async (path) =>
+    path.startsWith("PractitionerRole/sim-ballot-a/_history")
+      ? { resourceType: "Bundle", type: "history", entry: [
+          { resource: cancelled, response: { lastModified: time(1000) } },
+          { resource: a, response: { lastModified: time(-9000) } },
+        ] }
+      : read(path);
+  await act("chair", "close");
+  for (const id of ["a-close", "b-close"]) {
+    expect(position(row(id))).toBe("affirmative");
+    expect(row(id).ineligible).toBeUndefined();
   }
 });
 

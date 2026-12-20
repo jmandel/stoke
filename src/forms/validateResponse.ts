@@ -4,6 +4,12 @@ import {
 } from "./model";
 import { itemExpression, type LaunchContext } from "./sdc";
 
+/** Why a response was refused, with the question at fault where there is one. */
+export interface ResponseProblem { linkId?: string; message: string }
+class ResponseError extends Error {
+  constructor(message: string, readonly linkId?: string) { super(message); }
+}
+
 function validDate(value: unknown, withTime: boolean) {
   if (typeof value !== "string") return false;
   const [day, ...time] = value.split("T");
@@ -24,7 +30,7 @@ function cleanAnswer(d: QItem, a: Answer & { item?: QRItem[] }): Answer {
         (choice && d.answerOption?.some(o => valueKeyOf(o) === key)) ||
         (choice && key === "valueString" && (d.type === "open-choice" || itemExpression(d, "answerExpression"))) ||
         (String(d.type) === "attachment" && key === "valueAttachment"))) {
-    throw Error("Wrong answer type for " + d.linkId);
+    throw new ResponseError("Wrong answer type for " + d.linkId, d.linkId);
   }
   const v = a[key];
   const object = v && typeof v === "object" && !Array.isArray(v);
@@ -40,7 +46,7 @@ function cleanAnswer(d: QItem, a: Answer & { item?: QRItem[] }): Answer {
       default: return typeof v === "string" && v.trim();
     }
   }
-  if (!validValue()) throw Error("Invalid answer for " + d.linkId);
+  if (!validValue()) throw new ResponseError("Invalid answer for " + d.linkId, d.linkId);
   const item = cleanItems(d.item, a.item);
   // Use the form's display and code system for a selected option.
   const option = choice && !itemExpression(d, "answerExpression") && d.answerOption?.find(o => sameAnswer(a, optionAnswer(o)));
@@ -55,23 +61,22 @@ function cleanItems(defs: QItem[] = [], items: QRItem[] = []): QRItem[] {
   const seen = new Set<string>();
   return items.map(i => {
     const d = defs.find(x => x.linkId === i?.linkId);
-    if (!d || d.type === "display") throw Error("Unexpected response item " + i?.linkId);
+    if (!d || d.type === "display") throw new ResponseError("Unexpected response item " + i?.linkId, i?.linkId);
     const linkId = d.linkId;
-    if (seen.has(linkId) && !(d.type === "group" && d.repeats)) throw Error("Duplicate item " + linkId);
+    if (seen.has(linkId) && !(d.type === "group" && d.repeats)) throw new ResponseError("Duplicate item " + linkId, linkId);
     seen.add(linkId);
     if (d.type === "group") {
-      if (i.answer !== undefined) throw Error("Unexpected answer for group " + linkId);
+      if (i.answer !== undefined) throw new ResponseError("Unexpected answer for group " + linkId, linkId);
       return { linkId, item: cleanItems(d.item, i.item) };
     }
-    if (i.item !== undefined) throw Error("Child questions require a parent answer for " + linkId);
+    if (i.item !== undefined) throw new ResponseError("Child questions require a parent answer for " + linkId, linkId);
     const answers = i.answer === undefined ? [] : i.answer;
-    if (!Array.isArray(answers) || (!d.repeats && answers.length > 1)) throw Error("Invalid answer count for " + linkId);
+    if (!Array.isArray(answers) || (!d.repeats && answers.length > 1)) throw new ResponseError("Invalid answer count for " + linkId, linkId);
     return { linkId, answer: answers.map(a => cleanAnswer(d, a)) };
   });
 }
 
-/** Validate a submission and return only the items safe to persist. */
-export function validateResponse(q: Questionnaire, qr: QuestionnaireResponse, ctx: LaunchContext, partial = false) {
+function check(q: Questionnaire, qr: QuestionnaireResponse, ctx: LaunchContext, partial: boolean): { items?: QRItem[]; problems: ResponseProblem[] } {
   const state = stateFromResponse(q, { ...qr, item: cleanItems(q.item, qr.item) });
   const supplied = Object.keys(state.answers);
   const calculated = new Set<string>();
@@ -81,13 +86,31 @@ export function validateResponse(q: Questionnaire, qr: QuestionnaireResponse, ct
   const result = applyCalculated(q, state, ctx);
   const env = fillEnv(q, result, ctx);
   for (const key of supplied) {
-    if (!enabledPath(q, key, result, new Set(), env)) throw Error("Unexpected answer for hidden question " + key);
+    if (!enabledPath(q, key, result, new Set(), env)) {
+      throw new ResponseError("Unexpected answer for hidden question " + key, key.split("/").pop());
+    }
   }
-  const errors = validateState(q, result, env, { partial });
-  if (errors.length) throw Error(errors[0].message);
+  const problems = validateState(q, result, env, { partial });
+  if (problems.length) return { problems };
   const items = buildItems(q, result, env);
   // Expressions can return typed answer objects. Apply the same wire checks to
   // them as to supplied answers, even on optional questions.
   if (calculated.size) cleanItems(q.item, items);
-  return items.length ? items : undefined;
+  return { items: items.length ? items : undefined, problems };
+}
+
+/** Validate a submission and return only the items safe to persist. */
+export function validateResponse(q: Questionnaire, qr: QuestionnaireResponse, ctx: LaunchContext, partial = false) {
+  const { items, problems } = check(q, qr, ctx, partial);
+  if (problems.length) throw Error(problems[0].message);
+  return items;
+}
+
+/** The same rules as `validateResponse`, reporting every problem found instead of throwing the first. */
+export function responseProblems(q: Questionnaire, qr: QuestionnaireResponse, ctx: LaunchContext, partial = false): ResponseProblem[] {
+  try {
+    return check(q, qr, ctx, partial).problems;
+  } catch (e) {
+    return [{ message: (e as Error)?.message ?? "Form validation failed", linkId: e instanceof ResponseError ? e.linkId : undefined }];
+  }
 }

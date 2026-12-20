@@ -29,7 +29,8 @@ import { outlineService } from "./src/wiki/outlineServer";
 import { PUBLIC_URL } from "./src/serverOrigin";
 import { createAuth, Denied, type Principal } from "./src/server/auth";
 import { allowedOriginsFor, checkCsrf, clientIp as resolveClientIp } from "./src/server/csrf";
-import { asInternal, atIngress } from "./src/server/ingress";
+import { atIngress, currentClient } from "./src/server/ingress";
+import { createSearchRateLimiter } from "./src/server/rateLimit";
 import { gzipped } from "./src/server/compression";
 import { httpFhirStore } from "./src/server/fhirStore";
 import { createWritePipeline, type Write } from "./src/server/writeRules";
@@ -37,7 +38,7 @@ import { createWikiOps } from "./src/server/wikiOps";
 import { createFhirRouter, handleRefreshNotification, SCOPED_SEARCH_POST, SEARCH_POST } from "./src/server/fhirRoute";
 import { createAdminRoutes } from "./src/server/adminRoutes";
 import { createOpsHandler } from "./src/server/ops";
-import { createPublicSsr, wrapSsrPage } from "./src/server/ssr";
+import { createPublicSsr, settled, wrapSsrPage } from "./src/server/ssr";
 import { createShellService } from "./src/server/shell";
 import { createMeetingsIndexService } from "./src/server/meetingsIndex";
 import { createSpaceHomeService } from "./src/server/spaceHome";
@@ -393,7 +394,15 @@ const serveIndex = async (req: Request): Promise<Response> => {
   return new Response(await devIndexHtml!(), { headers: { "content-type": "text/html; charset=utf-8" } });
 };
 
+// One bucket per client for searches, whether made directly or by filling a shared page.
+const searchRateLimiter = createSearchRateLimiter();
+const admitVisitor = (cost: number) => {
+  const client = currentClient();
+  return searchRateLimiter.check(client?.ip, cost, { hasForwardingHeaders: client?.forwarded ?? false });
+};
+
 router = createFhirRouter({
+  searchRateLimiter,
   store,
   native,
   auth,
@@ -539,6 +548,7 @@ invalidateShell = shellService.invalidate;
 
 const meetingsIndex = createMeetingsIndexService({
   publicOrigin: PUBLIC_URL,
+  admit: admitVisitor,
   fhirProxy: (req) => router.proxy(req),
 });
 invalidateMeetingsIndex = meetingsIndex.invalidate;
@@ -554,13 +564,11 @@ const publicSsr = shell
       htmlFor: shell.htmlFor,
       logoPath: shell.logoPath,
       publicOrigin: PUBLIC_URL,
-      publicFhirJson: async (path) => {
-        const res = await router.proxy(
-          new Request(`${PUBLIC_URL}/fhir/${path}`, { headers: { accept: "application/fhir+json" } }),
-        );
-        if (!res.ok) return undefined;
-        return res.json().catch(() => undefined);
-      },
+      admit: admitVisitor,
+      publicFhirJson: async (path) =>
+        settled(
+          await router.proxy(new Request(`${PUBLIC_URL}/fhir/${path}`, { headers: { accept: "application/fhir+json" } })),
+        )?.json(),
       publicShellData: () => shellService.getPublicData(),
       renderPublicPage: (pageId) => wikiOps.renderPage(pageId, false, {}),
       meetingsIndexData: () => meetingsIndex.getPublicData(),

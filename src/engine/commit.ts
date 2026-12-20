@@ -454,6 +454,8 @@ function calendarPlan(calendar: NonNullable<Writer["calendar"]>, items: Mutation
 
 // The schema ties all revisions and index generations to the head's scope.
 // Move them together after locking the heads and checking every precondition.
+// Earlier revisions then share the new scope, so reads of them must also
+// apply visibleCallRevision (access/calls.ts).
 async function moveCalls(tx: TransactionSQL, keys: string[], scope: string) {
   await tx`set constraints revision_key_scope_fkey,term_key_scope_fkey deferred`;
   await tx`update resource set scope=${scope} where key in ${tx(keys)}`;

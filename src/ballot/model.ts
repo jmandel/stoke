@@ -36,6 +36,7 @@ const metadata = [
   "sourceVersion",
   "returnVersion",
   "policy",
+  "ineligible",
 ] as const;
 export function ballotForm(r: Definition) {
   const scope = (key: string, values: string[]) =>

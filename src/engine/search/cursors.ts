@@ -8,6 +8,14 @@ import { SearchError } from "../query";
 
 export const cursorBudget = 500000;
 export const cursorSlots = 2048;
+// What one client may hold. A client over its share loses its own oldest result
+// sets, so it cannot use up the pool. One larger result set is allowed by itself.
+export const ownerSlots = 256;
+export const ownerBudget = 125000;
+
+/** Who holds a result set. `public` marks a visitor known only by network address. */
+export type CursorOwner = { id: string; public: boolean };
+type Entry<S> = { snapshot: S; expires: number; cost: number; owner?: CursorOwner };
 
 export type Position = {
   offset: number;
@@ -24,15 +32,76 @@ const expired = () =>
 export class Cursors<S extends { kind: string; auth: string }> {
   private key = randomBytes(32);
   private ids = new WeakMap<S, string>();
-  private live = new Map<
-    string,
-    { snapshot: S; expires: number; cost: number }
-  >();
+  // Least recently used first. Issuing or following a link moves its entry to the end.
+  private live = new Map<string, Entry<S>>();
   constructor(
     private cost: (snapshot: S) => number,
     private now = () => Date.now()
   ) {}
-  issue(snapshot: S, position: Position) {
+  private touch(id: string, entry: Entry<S>) {
+    this.live.delete(id);
+    this.live.set(id, entry);
+  }
+  // Make room for `cost`, or explain why there is none. Nothing is evicted on failure.
+  private reserve(cost: number, owner: CursorOwner | undefined) {
+    const now = this.now();
+    const held = new Map<string, { slots: number; cost: number }>();
+    let total = 0;
+    for (const [id, entry] of this.live) {
+      if (entry.expires <= now) {
+        this.live.delete(id);
+        continue;
+      }
+      total += entry.cost;
+      if (!entry.owner) continue;
+      const share = held.get(entry.owner.id) ?? { slots: 0, cost: 0 };
+      share.slots++;
+      share.cost += entry.cost;
+      held.set(entry.owner.id, share);
+    }
+    const evicted = new Set<string>();
+    const evict = (id: string, entry: Entry<S>) => {
+      evicted.add(id);
+      total -= entry.cost;
+      const share = held.get(entry.owner!.id)!;
+      share.slots--;
+      share.cost -= entry.cost;
+    };
+    if (owner) {
+      const own = held.get(owner.id);
+      if (own)
+        for (const [id, entry] of this.live) {
+          if (own.slots < ownerSlots && own.cost + cost <= ownerBudget) break;
+          if (entry.owner?.id === owner.id) evict(id, entry);
+        }
+    }
+    const full = () => total + cost > cursorBudget || this.live.size - evicted.size >= cursorSlots;
+    // With many clients, take from the visitor holding the most. Any known client
+    // may displace a visitor, but a visitor never displaces a signed-in reader.
+    while (owner && full()) {
+      const weight = (share: { slots: number; cost: number }) =>
+        Math.max(share.slots / cursorSlots, share.cost / cursorBudget);
+      let heaviest: string | undefined;
+      let most = 0;
+      const visitors = new Set<string>();
+      for (const [id, entry] of this.live)
+        if (entry.owner?.public && !evicted.has(id)) visitors.add(entry.owner.id);
+      for (const id of visitors) {
+        const held_ = weight(held.get(id)!);
+        if (held_ > most) [heaviest, most] = [id, held_];
+      }
+      if (!heaviest) break;
+      for (const [id, entry] of this.live)
+        if (entry.owner?.id === heaviest && !evicted.has(id)) {
+          evict(id, entry);
+          break;
+        }
+    }
+    if (full()) throw new SearchError("Cursor capacity reached", 503);
+    for (const id of evicted) this.live.delete(id);
+  }
+  /** Without an owner, as for the server's own reads, a result set is never evicted. */
+  issue(snapshot: S, position: Position, owner?: CursorOwner) {
     const now = this.now(),
       expires = now + 120000;
     let id = this.ids.get(snapshot);
@@ -40,18 +109,13 @@ export class Cursors<S extends { kind: string; auth: string }> {
       const entry = this.live.get(id);
       if (!entry || entry.expires <= now) throw expired();
       entry.expires = expires;
+      this.touch(id, entry);
     } else {
       const cost = this.cost(snapshot);
-      let total = cost;
-      for (const [k, v] of this.live) {
-        if (v.expires <= now) this.live.delete(k);
-        else total += v.cost;
-      }
-      if (total > cursorBudget || this.live.size >= cursorSlots)
-        throw new SearchError("Cursor capacity reached", 503);
+      this.reserve(cost, owner);
       id = randomUUID();
       this.ids.set(snapshot, id);
-      this.live.set(id, { snapshot, expires, cost });
+      this.live.set(id, { snapshot, expires, cost, owner });
     }
     const nonce = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.key, nonce);
@@ -87,7 +151,8 @@ export class Cursors<S extends { kind: string; auth: string }> {
       throw expired();
     }
     const { id, expires, ...position } = ticket;
-    const snapshot = this.live.get(id)?.snapshot;
+    const entry = this.live.get(id);
+    const snapshot = entry?.snapshot;
     if (
       !snapshot ||
       expires <= this.now() ||
@@ -95,6 +160,7 @@ export class Cursors<S extends { kind: string; auth: string }> {
       snapshot.auth !== auth
     )
       throw expired();
+    this.touch(id, entry!);
     return { snapshot, ...position };
   }
 }

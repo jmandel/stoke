@@ -16,7 +16,10 @@ import { startEventPath } from "../engine/service/connectathon";
 import { collectionOperation } from "../engine/service/collections";
 import { formsDirectoryOperation } from "../engine/service/formsDirectory";
 import { isCollection } from "../forms/collection";
-import { applyCalculated, fillEnv, isPageSubmission, stateFromResponse, validateState } from "../forms/model";
+import { isPageSubmission } from "../forms/model";
+import { hasExpressions } from "../forms/sdc";
+import { responseProblems } from "../forms/validateResponse";
+import { maxSearchParameters } from "../engine/query";
 import { validateResource } from "../engine/wire";
 import { DocError } from "../live/server/docs";
 import { editDraft } from "../live/server/draftEdit";
@@ -326,6 +329,13 @@ export function createFhirRouter(d: FhirRouteDeps) {
     }
     const params = new URLSearchParams(url.search);
     for (const [k, v] of new URLSearchParams(read.text)) params.append(k, v);
+    if (params.size > maxSearchParameters) {
+      return fhirResponse(
+        outcome("too-costly", `A search is limited to ${maxSearchParameters} parameters`),
+        422,
+        new Headers({ "content-type": "application/fhir+json" }),
+      );
+    }
     const headers = new Headers();
     for (const h of ["accept", "accept-encoding", "cache-control", "prefer", "authorization", "x-stoke-acting-as", "x-stoke-time", "cookie"]) {
       const v = req.headers.get(h);
@@ -349,6 +359,20 @@ export function createFhirRouter(d: FhirRouteDeps) {
         lease.release();
       }
     });
+  }
+
+  /** Why a bearer credential may not use Subscriptions, or undefined if it may. Fails closed. */
+  async function subscriptionGrant(req: Request, p?: Principal): Promise<Response | undefined> {
+    const refuse = (status: number, code: string, text: string) =>
+      fhirResponse(outcome(code, text), status, new Headers({ "content-type": "application/fhir+json" }));
+    try {
+      const { agent, method } = p ?? (await d.auth.principal(req));
+      if (agent ? agent.scope.kind === "account" : method !== "token") return undefined;
+      return refuse(403, "forbidden", "This agent token is limited to part of the workspace and cannot use Subscriptions");
+    } catch (e) {
+      if (e instanceof Denied) return refuse(e.status, e.code, e.message);
+      return refuse(503, "transient", "Could not establish who this request acts as; nothing was done");
+    }
   }
 
   async function proxyRequest(req: Request, lease?: BodyLease): Promise<Response> {
@@ -523,6 +547,13 @@ export function createFhirRouter(d: FhirRouteDeps) {
     ) {
       return refuse(403, "forbidden", "Subscription resources are private");
     }
+    // Subscriptions belong to the token's owner, and the live service authorizes by
+    // owner alone. A token limited to some issues, a draft, a form or a space must not
+    // reach the owner's other Subscriptions, so refuse it before dispatch.
+    if (scoped && req.headers.has("authorization") && /^Subscription(?:\/|$)/.test(operationPath)) {
+      const refused = await subscriptionGrant(req);
+      if (refused) return refused;
+    }
     const isValidateOp =
       req.method === "POST" && /^[A-Z][A-Za-z]+(\/[A-Za-z0-9.-]{1,64})?\/\$validate(\?|$)/.test(path);
     const isPublicProxyOp =
@@ -549,7 +580,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
         /\/_history(?:\/|$)/.test(url.pathname) ||
         /^\/fhir\/[A-Z][A-Za-z]+\/?$/.test(url.pathname);
       if (!isExpensiveSearch) return undefined;
-      const cost = pageOp?.[2] === "render" ? 6 : /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
+      const cost = pageOp?.[2] === "render" || /\/\$validate$/.test(url.pathname) ? 6 : /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
       const verdict = searchRateLimit.check(reqIp, cost, { hasForwardingHeaders });
       return verdict.allowed ? undefined : throttled("Too many search requests; please retry shortly.", verdict.retryAfterSec);
     };
@@ -1071,12 +1102,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
                   expression: ["QuestionnaireResponse.questionnaire"],
                 });
               } else {
-                const [qUrl, qVer] = canonical.split("|");
-                const query = qVer
-                  ? `Questionnaire?url=${encodeURIComponent(qUrl)}&version=${encodeURIComponent(qVer)}`
-                  : `Questionnaire?url=${encodeURIComponent(qUrl)}`;
-                const bundle = await d.read(query).catch(() => undefined);
-                const form = bundle?.entry?.[0]?.resource;
+                const form = await d.pipeline.resolveForm(canonical);
                 if (!form) {
                   issues.push({
                     severity: "error",
@@ -1085,24 +1111,27 @@ export function createFhirRouter(d: FhirRouteDeps) {
                     expression: ["QuestionnaireResponse.questionnaire"],
                   });
                 } else {
-                  const ctx = p.practitioner ? { user: { resourceType: "Practitioner", id: p.practitioner } } : {};
-                  try {
-                    const state = applyCalculated(form, stateFromResponse(form, target), ctx);
-                    const env = fillEnv(form, state, ctx);
-                    const errs = validateState(form, state, env, { partial: target.status === "in-progress" });
-                    for (const err of errs) {
-                      issues.push({
-                        severity: "error",
-                        code: "invalid",
-                        diagnostics: err.message,
-                        expression: [`QuestionnaireResponse.item.where(linkId = '${err.linkId}')`],
-                      });
-                    }
-                  } catch (e: any) {
+                  // Match what a submission sees: the stored profile, or no user.
+                  const user = p.practitioner && hasExpressions(form)
+                    ? (await d.readCached("Practitioner/" + p.practitioner)) ?? { resourceType: "Practitioner", id: p.practitioner }
+                    : [];
+                  const creating = path.startsWith("QuestionnaireResponse/$validate");
+                  if (creating && target.status === "completed" && form.status !== "active") {
+                    issues.push({
+                      severity: "error",
+                      code: "business-rule",
+                      diagnostics: "This form is no longer open for responses.",
+                      expression: ["QuestionnaireResponse.questionnaire"],
+                    });
+                  }
+                  for (const { linkId, message } of responseProblems(form, target, { user }, target.status === "in-progress")) {
                     issues.push({
                       severity: "error",
                       code: "invalid",
-                      diagnostics: e?.message ?? "Form validation failed",
+                      diagnostics: message,
+                      ...(linkId
+                        ? { expression: [`QuestionnaireResponse.descendants().where(linkId = '${String(linkId).replace(/[\\']/g, "\\$&")}')`] }
+                        : {}),
                     });
                   }
                 }
@@ -1244,6 +1273,10 @@ export function createFhirRouter(d: FhirRouteDeps) {
         e instanceof Denied ? e.status : 503,
         new Headers({ "content-type": "application/fhir+json" }),
       );
+    }
+    if (d.native?.service && req.headers.has("authorization")) {
+      const refused = await subscriptionGrant(req, p);
+      if (refused) return refused;
     }
     if (d.requests.closing) return restarting();
     srv.timeout(req, 0);

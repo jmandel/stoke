@@ -1,67 +1,71 @@
 import { describe, expect, test } from "bun:test";
 import { brotliDecompressSync } from "node:zlib";
-import { createPublicSsr } from "./ssr";
+import { asInternal, atIngress, currentClient } from "./ingress";
+import { createSearchRateLimiter } from "./rateLimit";
+import { createPublicSsr, settled, TransientReadError } from "./ssr";
 import { toMeetingBasic } from "../meetings/model";
 import { CS_WIKI, EXT_PAGE } from "../wiki/model";
 
 const BASE_HTML =
   '<!doctype html><html><head><title>Stoke</title></head><body><div id="root"></div></body></html>';
 
+const meeting = toMeetingBasic({
+  id: "whova-m-s1",
+  eventId: "s1",
+  title: 'HL7 <script>alert(1)</script> WGM',
+  kind: "wgm",
+  mode: "hybrid",
+  startDate: "2026-09-14",
+  endDate: "2026-09-18",
+  timezone: "America/New_York",
+  tracks: [],
+  sessionCount: 4,
+  slideCount: 1,
+  videoCount: 0,
+});
+const readFixture = async (path: string): Promise<any> => {
+  if (path.includes("Basic?code=") && !path.includes("identifier=")) {
+    return { resourceType: "Bundle", entry: [{ resource: meeting }] };
+  }
+  if (path.includes("identifier=") && path.includes("whova.com")) {
+    return { resourceType: "Bundle", entry: [{ resource: meeting }] };
+  }
+  if (path.startsWith("Group?identifier=")) {
+    return {
+      resourceType: "Bundle",
+      entry: [
+        {
+          resource: {
+            resourceType: "Group",
+            id: "space-1",
+            name: "FHIR-I",
+            identifier: [{ system: "https://stoke.exe.xyz/fhir/sid/project-key", value: "FHIRI" }],
+          },
+        },
+      ],
+    };
+  }
+  if (path === "Group/space-1/$outline") {
+    return [{ id: "p1", title: "Guide <b>One</b>" }];
+  }
+  if (path === "Composition/$structured-pages") {
+    return {
+      pages: [
+        { id: "cf-101", title: "PSS <img src=x> Alpha", space: "space-1", template: "q-pss", date: "2026-05-01" },
+      ],
+      forms: [{ resourceType: "Questionnaire", id: "q-pss", title: "Project Scope Statement" }],
+      wikiTemplates: {},
+    };
+  }
+  return { resourceType: "Bundle", entry: [] };
+};
+
 function makeSsr(overrides: Partial<Parameters<typeof createPublicSsr>[0]> = {}) {
-  const meeting = toMeetingBasic({
-    id: "whova-m-s1",
-    eventId: "s1",
-    title: 'HL7 <script>alert(1)</script> WGM',
-    kind: "wgm",
-    mode: "hybrid",
-    startDate: "2026-09-14",
-    endDate: "2026-09-18",
-    timezone: "America/New_York",
-    tracks: [],
-    sessionCount: 4,
-    slideCount: 1,
-    videoCount: 0,
-  });
   return createPublicSsr({
     htmlFor: () => ({ html: BASE_HTML, linkHeader: "</chunk-a.js>; rel=modulepreload" }),
     logoPath: "/logo-test.svg",
     publicOrigin: "http://127.0.0.1:8000",
-    publicFhirJson: async (path) => {
-      if (path.includes("Basic?code=") && !path.includes("identifier=")) {
-        return { resourceType: "Bundle", entry: [{ resource: meeting }] };
-      }
-      if (path.includes("identifier=") && path.includes("whova.com")) {
-        return { resourceType: "Bundle", entry: [{ resource: meeting }] };
-      }
-      if (path.startsWith("Group?identifier=")) {
-        return {
-          resourceType: "Bundle",
-          entry: [
-            {
-              resource: {
-                resourceType: "Group",
-                id: "space-1",
-                name: "FHIR-I",
-                identifier: [{ system: "https://stoke.exe.xyz/fhir/sid/project-key", value: "FHIRI" }],
-              },
-            },
-          ],
-        };
-      }
-      if (path === "Group/space-1/$outline") {
-        return [{ id: "p1", title: "Guide <b>One</b>" }];
-      }
-      if (path === "Composition/$structured-pages") {
-        return {
-          pages: [
-            { id: "cf-101", title: "PSS <img src=x> Alpha", space: "space-1", template: "q-pss", date: "2026-05-01" },
-          ],
-          forms: [{ resourceType: "Questionnaire", id: "q-pss", title: "Project Scope Statement" }],
-          wikiTemplates: {},
-        };
-      }
-      return { resourceType: "Bundle", entry: [] };
-    },
+    publicFhirJson: readFixture,
     calendarHandle: async () =>
       Response.json({ calls: [{ id: "c1", title: "Infra Call", ownerName: "FHIR-I" }] }),
     communityReader: async () =>
@@ -300,5 +304,151 @@ describe("createPublicSsr", () => {
     ssr.invalidate(["Group"]);
     expect((await ssr.handle(req(), fallback)).headers.get("x-fallback")).toBe("1");
     expect(lookups).toBe(2);
+  });
+
+  const page = (path: string) => new Request("http://127.0.0.1:8000" + path, { headers: { accept: "text/html" } });
+  const visit = (ssr: ReturnType<typeof createPublicSsr>, path: string, ip: string) =>
+    atIngress(new Request("http://127.0.0.1:8000" + path, { headers: { "x-forwarded-for": ip } }), () => ip, () =>
+      ssr.handle(page(path), fallback),
+    );
+  function limited(now: () => number = () => 0) {
+    const limiter = createSearchRateLimiter({ ratePerSec: 10, burst: 40, now });
+    return (cost: number) => {
+      const c = currentClient();
+      return limiter.check(c?.ip, cost, { hasForwardingHeaders: c?.forwarded ?? false });
+    };
+  }
+
+  test("a failed read is never cached as a page or as a miss", async () => {
+    const failures: [string, Partial<Parameters<typeof createPublicSsr>[0]>][] = [];
+    for (const status of [429, 500, 503]) {
+      const refused = async () => new Response("", { status });
+      const json = async () => settled(await refused())?.json();
+      failures.push(
+        ["/meetings", { publicFhirJson: json }],
+        ["/meetings/whova-m-s1", { publicFhirJson: json }],
+        ["/calendar", { calendarHandle: refused }],
+        ["/people", { communityReader: refused }],
+        ["/forms", { publicFhirJson: json }],
+        ["/s/FHIRI", { publicFhirJson: json }],
+        ["/s/FHIRI", { spaceHomeData: () => Promise.reject(Object.assign(Error("upstream"), { status })) }],
+        ["/pages/cf-101", { publicFhirJson: json, renderPublicPage: refused }],
+      );
+    }
+    for (const [path, broken] of failures) {
+      // Each dependency recovers after its first use.
+      let failing = true;
+      const working: any = {
+        publicFhirJson: async (p: string) =>
+          p.startsWith("Composition/cf-101")
+            ? { resourceType: "Composition", id: "cf-101", title: "Alpha", status: "final", type: { coding: [{ system: CS_WIKI, code: "wiki-page" }] } }
+            : readFixture(p),
+        calendarHandle: async () => Response.json({ calls: [{ id: "c1", title: "Infra Call", ownerName: "FHIR-I" }] }),
+        communityReader: async () =>
+          Response.json({ resourceType: "Bundle", entry: [{ resource: { resourceType: "Practitioner", id: "p1", name: [{ text: "Ada" }] } }] }),
+        renderPublicPage: async () => new Response("<p>Alpha</p>"),
+        spaceHomeData: async () => undefined,
+      };
+      const overrides: any = {};
+      for (const name of Object.keys(broken))
+        overrides[name] = (...args: any[]) => (failing ? (broken as any)[name](...args) : working[name](...args));
+      const ssr = makeSsr(overrides);
+      const first = await ssr.handle(page(path), fallback);
+      expect([path, first.headers.get("x-fallback")]).toEqual([path, "1"]);
+      failing = false;
+      const second = await ssr.handle(page(path), fallback);
+      expect([path, second.headers.get("x-fallback")]).toEqual([path, null]);
+      expect(await second.text()).toContain('data-ssr="1"');
+    }
+  });
+
+  test("settled separates absent content from a failure", async () => {
+    expect(settled(new Response("x"))?.ok).toBeTrue();
+    for (const status of [401, 403, 404, 410]) expect(settled(new Response("", { status }))).toBeUndefined();
+    for (const status of [429, 500, 502, 503]) expect(() => settled(new Response("", { status }))).toThrow(TransientReadError);
+  });
+
+  test("a page without its shell is served but not cached", async () => {
+    let shell: any;
+    const ssr = makeSsr({ publicShellData: async () => shell });
+    const first = await ssr.handle(page("/calendar"), fallback);
+    expect(first.headers.get("cache-control")).toBe("private, no-store");
+    expect(await first.text()).not.toContain('"shell"');
+    shell = { spaces: [], trackers: [], features: {} };
+    const second = await ssr.handle(page("/calendar"), fallback);
+    expect(second.headers.get("cache-control")).toContain("public");
+    expect(await second.text()).toContain('"shell"');
+  });
+
+  test("a burst from one visitor is limited alone and cannot decide what others see", async () => {
+    const limiter = limited();
+    const seen: (string | undefined)[] = [];
+    const ssr = makeSsr({
+      admit: limiter,
+      calendarHandle: async () => {
+        seen.push(currentClient()?.ip);
+        return Response.json({ calls: [{ id: "c1", title: "Infra Call" }] });
+      },
+      spaceHomeData: async () => undefined,
+      publicFhirJson: async () => undefined,
+    });
+    let last = new Response();
+    for (let i = 0; i < 12; i++) last = await visit(ssr, "/s/NONEXISTENT-" + i, "198.51.100.1");
+    expect(last.status).toBe(429);
+    expect(last.headers.get("retry-after")).toBe("1");
+    expect(last.headers.get("cache-control")).toBe("private, no-store");
+    expect((await visit(ssr, "/calendar", "198.51.100.1")).status).toBe(429);
+    expect(seen).toEqual([]);
+    const other = await visit(ssr, "/calendar", "198.51.100.2");
+    expect(await other.text()).toContain("Infra Call");
+    // The shared fill ran as the server, so no visitor's limit applied to it.
+    expect(seen).toEqual(["127.0.0.1"]);
+    // Cached pages cost nothing, even for the visitor who is over the limit.
+    expect((await visit(ssr, "/calendar", "198.51.100.1")).status).toBe(200);
+    expect((await asInternal(() => ssr.handle(page("/s/NONEXISTENT-x"), fallback))).status).toBe(200);
+  });
+
+  test("floods of one known-missing path and of new missing paths both end in 429", async () => {
+    for (const path of [() => "/meetings/nonexistent-1", (i: number) => "/meetings/nonexistent-" + i, (i: number) => "/s/NONEXISTENT" + i]) {
+      let lookups = 0;
+      const ssr = makeSsr({
+        admit: limited(),
+        publicFhirJson: async () => {
+          lookups++;
+          return undefined;
+        },
+      });
+      const statuses: number[] = [];
+      for (let i = 0; i < 60; i++) statuses.push((await visit(ssr, path(i), "198.51.100.9")).status);
+      expect(statuses[0]).toBe(200);
+      expect(statuses.at(-1)).toBe(429);
+      const before = lookups;
+      expect((await visit(ssr, path(99), "198.51.100.9")).status).toBe(429);
+      expect(lookups).toBe(before);
+    }
+  });
+
+  test("concurrent visitors share one fill, and a write during it prevents caching", async () => {
+    let reads = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const ssr = makeSsr({
+      calendarHandle: async () => {
+        const title = "Call " + ++reads;
+        await gate;
+        return Response.json({ calls: [{ id: "c1", title }] });
+      },
+    });
+    const pending = [1, 2, 3].map(() => ssr.handle(page("/calendar"), fallback));
+    await Bun.sleep(0);
+    expect(reads).toBe(1);
+    ssr.invalidate(["Appointment"]);
+    const later = ssr.handle(page("/calendar"), fallback);
+    await Bun.sleep(0);
+    expect(reads).toBe(2);
+    release();
+    for (const res of await Promise.all(pending)) expect(await res.text()).toContain("Call 1");
+    expect(await (await later).text()).toContain("Call 2");
+    expect(await (await ssr.handle(page("/calendar"), fallback)).text()).toContain("Call 2");
   });
 });

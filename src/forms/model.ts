@@ -15,7 +15,7 @@
 
 import { NS } from "../model";
 import {sessionQuestionnaire, slotErrors} from "../connectathon/schedule";
-import { ExprError, evaluate, itemExpression, optionsFrom, toAnswerValues, truthy, varsFor, type LaunchContext } from "./sdc";
+import { ExprError, evaluateIn, itemExpression, itemScope, optionsFrom, rootScope, spend, toAnswerValues, truthy, type LaunchContext, type Meter, type VarScope } from "./sdc";
 
 // Conditional creates for page responses use their own identifier namespace.
 // The Composition subject identifies the owner. Only the server resolves its audience.
@@ -231,8 +231,7 @@ export function stateFromResponse(q: Questionnaire, qr: QuestionnaireResponse): 
 }
 
 /** Where a question's answers live, as seen from an item at `prefix` (shares the instance numbers of common sections). */
-function questionKey(q: Questionnaire, linkId: string, prefix: string): string | undefined {
-  const found = findItem(q, linkId);
+function questionKey(found: Found | undefined, linkId: string, prefix: string): string | undefined {
   if (!found) return undefined;
   const have = new Map(prefix.split("/").filter(Boolean).map((seg) => { const [id, n] = seg.split("#"); return [id, n ?? "0"] as const; }));
   const parts = found.parents.map((p) => `${p.linkId}#${have.get(p.linkId) ?? "0"}`);
@@ -266,24 +265,93 @@ function compare(a: Answer, ew: EnableWhen): boolean {
  */
 export interface FillEnv { ctx: LaunchContext; qr: QuestionnaireResponse }
 export const fillEnv = (q: Questionnaire, s: FillState, ctx: LaunchContext = {}): FillEnv => ({ ctx, qr: { resourceType: "QuestionnaireResponse", questionnaire: canonicalOf(q), status: "in-progress", item: rawItems(q, s) } });
-/** The variables for an expression on this item (its sections' and its own variables included). */
-const varsAt = (q: Questionnaire, item: QItem, env: FillEnv, focus: QRItem | QuestionnaireResponse = env.qr) =>
-  varsFor(q, env.qr, env.ctx, [...(findItem(q, item.linkId)?.parents ?? []), item], focus);
+type Found = { item: QItem; parents: QItem[] };
+/** What has been worked out for one env. An env describes one state, so none of this changes. */
+interface Evaluation {
+  q: Questionnaire;
+  meter: Meter;
+  items: Map<string, Found>;
+  root?: VarScope;
+  /** Results that are the same for every instance of an item. */
+  shared: Map<string, any[]>;
+  /** Settled enableWhen answers for `state`, and how often a cycle cut one short. */
+  state?: FillState;
+  enabled: Map<string, boolean>;
+  cycles: number;
+}
+const evaluations = new WeakMap<FillEnv, Evaluation>();
+function indexItems(q: Questionnaire) {
+  const items = new Map<string, Found>();
+  walkItems(q.item, (item, parents) => { if (!items.has(item.linkId)) items.set(item.linkId, { item, parents }); });
+  return items;
+}
+function countNodes(items: QRItem[] | undefined): number {
+  let n = 0;
+  for (const i of items || []) {
+    n += 1 + countNodes(i.item);
+    for (const a of i.answer || []) n += 1 + countNodes(a.item);
+  }
+  return n;
+}
+function evaluationOf(q: Questionnaire, env: FillEnv): Evaluation {
+  let found = evaluations.get(env);
+  if (found?.q !== q) {
+    found = { q, meter: { nodes: 1 + countNodes(env.qr.item), spent: 0 }, items: indexItems(q), shared: new Map(), enabled: new Map(), cycles: 0 };
+    evaluations.set(env, found);
+  }
+  return found!;
+}
+const lookup = (q: Questionnaire, linkId: string, env?: FillEnv) => (env ? evaluationOf(q, env).items.get(linkId) : findItem(q, linkId));
+
+function rootOf(q: Questionnaire, env: FillEnv) {
+  const e = evaluationOf(q, env);
+  return (e.root ??= rootScope(q, env.qr, env.ctx, e.meter));
+}
+const sharedKey = (item: QItem, expr: string, row?: QRItem) => `${row ? "row" : "all"}\n${item.linkId}\n${expr}`;
+/** Evaluate an item's expression, once per env unless the result depends on the row it is in. */
+function evaluateAt(q: Questionnaire, item: QItem, env: FillEnv, expr: string, row?: QRItem): any[] {
+  const e = evaluationOf(q, env);
+  // The row matters to the key: without one, the whole response is the focus.
+  const id = sharedKey(item, expr, row);
+  const known = e.shared.get(id);
+  if (known) return known;
+  const root = rootOf(q, env);
+  // A row is the local focus. Keep %resource bound to the full response and supply
+  // the R4 root type so FHIRPath can resolve item.answer.value[x] on the row.
+  const focus = row ? { resourceType: "QuestionnaireResponse" as const, ...row } : env.qr;
+  const scope = itemScope(root, [...(e.items.get(item.linkId)?.parents ?? []), item], focus, e.meter, Boolean(row));
+  const { values, local } = evaluateIn(expr, focus, scope, e.meter, Boolean(row));
+  if (!local) e.shared.set(id, values);
+  return values;
+}
 
 /** R4 enableWhen / enableBehavior, and SDC enableWhenExpression. Answers to a question that is itself hidden count as no answer. */
 export function isEnabled(q: Questionnaire, item: QItem, key: string, s: FillState, seen = new Set<string>(), env?: FillEnv): boolean {
   const expr = itemExpression(item, "enableWhenExpression");
   if (expr) {
     const e = env ?? fillEnv(q, s);
-    if (!truthy(evaluate(expr, e.qr, varsAt(q, item, e)))) return false;
+    if (!truthy(evaluateAt(q, item, e, expr))) return false;
   }
   if (!item.enableWhen?.length) return true;
-  if (seen.has(key)) return true;
+  // Conditions can fan out through earlier conditions, so settle each question once.
+  const work = env && evaluationOf(q, env);
+  if (work) {
+    if (work.state !== s) { work.state = s; work.enabled.clear(); }
+    const known = work.enabled.get(key);
+    if (known !== undefined) return known;
+  }
+  if (seen.has(key)) {
+    if (work) work.cycles++;
+    return true;
+  }
+  if (work) spend(work.meter, item.enableWhen.length);
+  const cycles = work?.cycles;
   seen.add(key);
   const prefix = parentPrefix(key);
   const results = item.enableWhen.map((ew) => {
-    const qk = questionKey(q, ew.question, prefix);
-    const target = qk ? findItem(q, ew.question)?.item : undefined;
+    const found = lookup(q, ew.question, env);
+    const qk = questionKey(found, ew.question, prefix);
+    const target = found?.item;
     const answers = qk && target && enabledPath(q, qk, s, seen, env) ? (s.answers[qk] || []).filter((a) => valueOf(a) !== "" && valueOf(a) != null) : [];
     if (ew.operator === "exists") return ew.answerBoolean ? answers.length > 0 : answers.length === 0;
     // "!=" with no answer at all counts as "not equal" (SDC's reading of R4).
@@ -291,7 +359,10 @@ export function isEnabled(q: Questionnaire, item: QItem, key: string, s: FillSta
     return ew.operator === "!=" ? answers.every((a) => compare(a, ew)) : answers.some((a) => compare(a, ew));
   });
   seen.delete(key);
-  return item.enableBehavior === "any" ? results.some(Boolean) : results.every(Boolean);
+  const enabled = item.enableBehavior === "any" ? results.some(Boolean) : results.every(Boolean);
+  // An answer inside a cycle depends on where the walk started.
+  if (work && work.cycles === cycles) work.enabled.set(key, enabled);
+  return enabled;
 }
 /** An item is shown only if it and every section around it are enabled. */
 export function enabledPath(q: Questionnaire, key: string, s: FillState, seen = new Set<string>(), env?: FillEnv): boolean {
@@ -299,7 +370,7 @@ export function enabledPath(q: Questionnaire, key: string, s: FillState, seen = 
   for (let n = 1; n <= segs.length; n++) {
     const k = segs.slice(0, n).join("/");
     const linkId = segs[n - 1].split("#")[0];
-    const item = findItem(q, linkId)?.item;
+    const item = lookup(q, linkId, env)?.item;
     if (item && !isEnabled(q, item, k.replace(/#\d+$/, ""), s, seen, env)) return false;
   }
   return true;
@@ -371,41 +442,73 @@ export function optionsOf(q: Questionnaire, item: QItem, env?: FillEnv): AnswerO
   const expr = itemExpression(item, "answerExpression");
   if (!expr) return item.answerOption || [];
   const e = env ?? { ctx: {}, qr: { resourceType: "QuestionnaireResponse", status: "in-progress" } as QuestionnaireResponse };
-  return optionsFrom(evaluate(expr, e.qr, varsAt(q, item, e)));
+  return optionsFrom(evaluateAt(q, item, e, expr));
 }
 
-// A row is the local focus. Keep %resource bound to the full response and supply
-// the R4 root type so FHIRPath can resolve item.answer.value[x] on the row.
-function expressionAnswers(q: Questionnaire, env: FillEnv, { item, row }: Instance, expr: string) {
-  const focus = row ? { resourceType: "QuestionnaireResponse" as const, ...row } : env.qr;
-  return toAnswerValues(item.type, evaluate(expr, focus, varsAt(q, item, env, focus)));
-}
+const isShared = (q: Questionnaire, env: FillEnv, { item, row }: Instance, expr: string) =>
+  evaluationOf(q, env).shared.has(sharedKey(item, expr, row));
+const expressionAnswers = (q: Questionnaire, env: FillEnv, { item, row }: Instance, expr: string) =>
+  toAnswerValues(item.type, evaluateAt(q, item, env, expr, row));
 
+/**
+ * Bring every calculatedExpression up to date. Throws an ExprError, never a partial result, when the
+ * calculations do not settle or cost too much for a response of this size.
+ */
 export function applyCalculated(q: Questionnaire, s: FillState, ctx: LaunchContext = {}): FillState {
-  let count = 0;
-  walkItems(q.item, i => { if (itemExpression(i, "calculatedExpression")) count++; });
-  if (!count) return s;
+  const calculated = new Map<QItem, string>();
+  walkItems(q.item, i => { const expr = itemExpression(i, "calculatedExpression"); if (expr) calculated.set(i, expr); });
+  if (!calculated.size) return s;
   const out: FillState = { answers: { ...s.answers }, groups: s.groups };
-  for (let round = 0; round <= count; round++) {
+  const stuck = () => new ExprError("Calculated expressions did not converge (possible cycle)", [...calculated.values()][0]);
+  let spent = 0;
+  // Compare with the state at the last power-of-two round, so that an oscillation
+  // of any period stops soon after it starts repeating, not after `size` rounds.
+  let checkpoint: string | undefined, next = 1;
+  for (let round = 0; round <= calculated.size; round++) {
     const raw = fillEnv(q, out, ctx);
+    const rawMeter = evaluationOf(q, raw).meter;
+    rawMeter.spent = spent;
+    spend(rawMeter, rawMeter.nodes);
     const instances: Instance[] = [];
     const item = projectItems(q, out, raw, false, instances);
     const env = { ctx, qr: { ...raw.qr, item } };
+    const meter = evaluationOf(q, env).meter;
+    meter.spent = rawMeter.spent;
+
+    rootOf(q, env); // charge the form's own variables once, not to the first row
+    const rows = new Map<QItem, number>();
+    for (const { item: i } of instances) if (calculated.has(i)) rows.set(i, (rows.get(i) ?? 0) + 1);
 
     let changed = false;
     for (const x of instances) {
-      const expr = itemExpression(x.item, "calculatedExpression");
+      const expr = calculated.get(x.item);
       if (!expr) continue;
+      const before = meter.spent;
       const vals = expressionAnswers(q, env, x, expr);
-      const next = x.item.repeats ? vals : vals.slice(0, 1);
-      if (JSON.stringify(next) === JSON.stringify(out.answers[x.key] ?? [])) continue;
+      const left = rows.get(x.item);
+      if (left) {
+        // On the first row of an item, refuse at once if the remaining rows
+        // cannot fit, rather than after doing most of the work.
+        const at = meter.spent;
+        if (left > 1 && !isShared(q, env, x, expr)) {
+          spend(meter, (at - before) * (left - 1), expr);
+          meter.spent = at;
+        }
+        rows.delete(x.item);
+      }
+      const value = x.item.repeats ? vals : vals.slice(0, 1);
+      if (JSON.stringify(value) === JSON.stringify(out.answers[x.key] ?? [])) continue;
       changed = true;
-      if (next.length) out.answers[x.key] = next;
+      if (value.length) out.answers[x.key] = value;
       else delete out.answers[x.key];
     }
     if (!changed) return out;
+    spent = meter.spent;
+    const state = JSON.stringify(instances.flatMap((x) => (calculated.has(x.item) ? [[x.key, out.answers[x.key]]] : [])));
+    if (state === checkpoint) throw stuck();
+    if (round + 1 === next) { checkpoint = state; next *= 2; }
   }
-  throw Error("Calculated expressions did not converge (possible cycle)");
+  throw stuck();
 }
 
 export function populateState(q: Questionnaire, ctx: LaunchContext, base: FillState = initialState(q)): FillState {

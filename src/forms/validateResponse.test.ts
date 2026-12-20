@@ -5,7 +5,7 @@ import {
 } from "./model";
 import { SDC, type ExprKind } from "./sdc";
 import { checkForm } from "./tree";
-import { validateResponse } from "./validateResponse";
+import { responseProblems, validateResponse } from "./validateResponse";
 
 const form = (...item: QItem[]): Questionnaire => ({ resourceType: "Questionnaire", status: "active", title: "Test", item });
 const response = (...item: QRItem[]): QuestionnaireResponse => ({ resourceType: "QuestionnaireResponse", status: "completed", item });
@@ -124,4 +124,81 @@ test("H12 builder accepts dynamic options and still rejects missing options", ()
   const item: QItem = { linkId: "x", text: "X", type: "choice" };
   expect(checkForm(form(item))).toHaveLength(1);
   expect(checkForm(form({ ...item, extension: expr("answerExpression", "%user.id") }))).toEqual([]);
+});
+
+const ofLines = "%resource.item.where(linkId='line').item.where(linkId='qty').answer.value";
+const lines = (count: number) => Array.from({ length: count }, (_, i): QRItem =>
+  ({ linkId: "line", item: [{ linkId: "qty", answer: [{ valueInteger: i % 7 }] }] }));
+const perLine = (formula: string, extension?: any[]) => ({
+  ...form({ linkId: "line", type: "group", repeats: true, item: [{ linkId: "qty", type: "integer" }, calc("result", formula)] }),
+  ...(extension ? { extension } : {}),
+});
+function timed<T>(run: () => T) {
+  const start = performance.now();
+  const value = run();
+  return { value, ms: performance.now() - start };
+}
+// These took 18 seconds and more. The bound leaves room for a slow, busy machine.
+const prompt = 1500;
+
+test("a calculation repeated on every row of a 100 KB response runs once, with the right answers", () => {
+  const items = lines(1300);
+  const total = items.reduce((sum, i) => sum + i.item![0].answer![0].valueInteger!, 0);
+  expect(JSON.stringify(items).length).toBeGreaterThan(90_000);
+  const { value, ms } = timed(() => validateResponse(perLine(ofLines + ".sum()"), response(...items), {})!);
+  expect(ms).toBeLessThan(prompt);
+  expect(value).toHaveLength(1300);
+  expect(value.every(i => i.item![1].answer![0].valueInteger === total)).toBeTrue();
+});
+
+test("expressions that read their own row are never shared between rows", () => {
+  const own = "item.where(linkId='qty').answer.value";
+  const results = (q: Questionnaire, count: number) =>
+    validateResponse(q, response(...lines(count)), {})!.map(i => i.item![1].answer![0].valueInteger);
+  const { value, ms } = timed(() => results(perLine(own + " * 2"), 1300));
+  expect(ms).toBeLessThan(prompt);
+  expect(value).toEqual(Array.from({ length: 1300 }, (_, i) => (i % 7) * 2));
+  const count = [{ url: SDC.variable, valueExpression: { name: "count", expression: ofLines + ".count()" } }];
+  expect(results(perLine("%count + " + own, count), 50)).toEqual(Array.from({ length: 50 }, (_, i) => 50 + (i % 7)));
+  expect(results(perLine(`${ofLines}.sum() - ${own}`), 20)).toEqual(
+    Array.from({ length: 20 }, (_, i) => 57 - (i % 7)));
+});
+
+test("calculations that are quadratic or never settle are refused promptly", () => {
+  for (const formula of [
+    `${ofLines}.sum() - item.where(linkId='qty').answer.value`,
+    "%resource.item.where(%resource.item.count() > 1).count()",
+    `iif(${ofLines}.count() > 0 and item.where(linkId='result').exists(), {}, 1)`,
+  ]) {
+    const { ms } = timed(() => expect(() => validateResponse(perLine(formula), response(...lines(1300)), {})).toThrow(/costly|converge/));
+    expect(ms).toBeLessThan(prompt);
+  }
+  // A small oscillating form is affordable but still has no answer.
+  const swap = form(calc("a", "iif(%resource.item.where(linkId='a').exists(), {}, 1)"));
+  expect(() => validateResponse(swap, response(), {})).toThrow("converge");
+});
+
+test("branching visibility conditions are evaluated once per question", () => {
+  const q = form(...Array.from({ length: 400 }, (_, i): QItem => ({
+    linkId: "q" + i, type: "string",
+    ...(i ? { enableBehavior: "any", enableWhen: [1, 2].map(k => ({ question: "q" + (i - 1), operator: "=", answerString: "v" + k })) } : {}),
+  }) as QItem));
+  const all = response(...Array.from({ length: 400 }, (_, i): QRItem => ({ linkId: "q" + i, answer: [{ valueString: "v2" }] })));
+  const { value, ms } = timed(() => validateResponse(q, all, {}));
+  expect(value).toHaveLength(400);
+  expect(ms).toBeLessThan(prompt);
+  const broken = response(...all.item!.map((i, n) => (n === 0 ? { ...i, answer: [{ valueString: "no" }] } : i)));
+  expect(() => validateResponse(q, broken, {})).toThrow("hidden");
+});
+
+test("responseProblems reports every rule validateResponse enforces, with the question at fault", () => {
+  const q = form({ linkId: "one", type: "string", text: "One", required: true }, { linkId: "two", type: "string", text: "Two", required: true });
+  const answered = { linkId: "one", answer: [{ valueString: "x" }] };
+  expect(responseProblems(q, response(), {}).map(p => p.linkId)).toEqual(["one", "two"]);
+  expect(responseProblems(q, response(), {}, true)).toEqual([]);
+  for (const bad of [[{ linkId: "unknown" }], [answered, answered], [{ linkId: "one", answer: [{ valueInteger: 1 }] }]] as QRItem[][]) {
+    const [problem] = responseProblems(q, response(...bad), {});
+    expect(problem.linkId).toBe(bad[0].linkId);
+    expect(() => validateResponse(q, response(...bad), {})).toThrow(problem.message);
+  }
 });

@@ -27,6 +27,8 @@ import { compositionToPage, isPageResource } from "../wiki/model";
 import { compositionMarkdown } from "../blocks/stamp";
 import { formTitle } from "../forms/model";
 import { safeDecodeURIComponent } from "./csrf";
+import { asInternal } from "./ingress";
+import type { RateLimitVerdict } from "./rateLimit";
 import type { SpaceHomePayload } from "./spaceHome";
 
 const brotli = promisify(brotliCompress);
@@ -35,6 +37,29 @@ const MAX_SSR_CACHE = 32;
 const MAX_SSR_CACHE_BYTES = 4_000_000;
 const MAX_NEG_CACHE = 256;
 const NEG_TTL_MS = 15_000;
+// A cold page runs several searches on the visitor's behalf. Repeats of a known miss run none.
+const MISS_COST = 4;
+const KNOWN_MISS_COST = 1;
+
+/** A read that failed without saying whether the content exists. Never cache what depends on it. */
+export class TransientReadError extends Error {
+  constructor(readonly status: number) {
+    super(`Public read failed (${status})`);
+  }
+}
+const ABSENT = new Set([400, 401, 403, 404, 410, 422]);
+/** The response if it succeeded, undefined if the content is absent or not public. Otherwise throws. */
+export function settled(res: Response): Response | undefined {
+  if (res.ok) return res;
+  if (ABSENT.has(res.status)) return undefined;
+  throw new TransientReadError(res.status);
+}
+/** As `settled`, for readers that refuse by throwing an error with an HTTP status. */
+const orAbsent = <T>(read: Promise<T> | undefined): Promise<T | undefined> =>
+  Promise.resolve(read).catch((e) => {
+    if (ABSENT.has(e?.status)) return undefined;
+    throw e;
+  });
 
 function esc(s: string | undefined | null): string {
   if (!s) return "";
@@ -103,7 +128,12 @@ function safeJsonScript(data: unknown): string {
 export interface SsrDeps {
   htmlFor: (pathname: string) => HtmlShellInfo;
   logoPath: string;
-  /** Strictly anonymous/public-scoped FHIR GET (goes through full RLS enforcement). */
+  /** Charge the current visitor before filling a shared cache. The fill itself runs as the server. */
+  admit?: (cost: number) => RateLimitVerdict;
+  /**
+   * Strictly anonymous/public-scoped FHIR GET (goes through full RLS enforcement).
+   * Resolves to undefined only when the content is absent. Any other failure rejects.
+   */
   publicFhirJson: (path: string) => Promise<any>;
   /** Strictly anonymous/public shell payload (embedded in window.__stokeSsr.shell to eliminate post-HTML /api/shell waterfall). */
   publicShellData?: () => Promise<{ spaces: unknown[]; trackers: unknown[]; features?: Record<string, string> } | undefined>;
@@ -141,6 +171,12 @@ const ROUTE_DEPS: Record<SsrRouteKind, ReadonlySet<string>> = {
 // Shell metadata (spaces + trackers) is embedded on every SSR route, so Group/Basic changes invalidate all slots.
 const SHELL_DEPS = new Set(["Group", "Basic"]);
 
+/** A rendered page, and whether every read behind it succeeded. */
+interface Filled {
+  slot: CacheSlot;
+  complete: boolean;
+}
+
 interface CacheSlot {
   file: File;
   bytes: number;
@@ -153,6 +189,7 @@ export function createPublicSsr(deps: SsrDeps) {
   let cacheBytes = 0;
   const cache = new Map<string, CacheSlot>();
   const negCache = new Map<string, number>();
+  const inflight = new Map<string, Promise<Filled | undefined>>();
 
   const deleteSlot = (key: string) => {
     const existing = cache.get(key);
@@ -171,6 +208,7 @@ export function createPublicSsr(deps: SsrDeps) {
   const invalidate = (types?: Iterable<string>) => {
     if (!types) {
       gen += 1;
+      inflight.clear();
       clearCache();
       return;
     }
@@ -180,6 +218,7 @@ export function createPublicSsr(deps: SsrDeps) {
     }
     if (!changed.size) return;
     gen += 1;
+    inflight.clear();
     negCache.clear();
     for (const t of changed) {
       if (SHELL_DEPS.has(t)) {
@@ -285,23 +324,19 @@ export function createPublicSsr(deps: SsrDeps) {
         if (!venue && e?.resource?.resourceType === "Location") venue = fromVenueLocation(e.resource) ?? undefined;
       }
     };
-    const byId = await deps
-      .publicFhirJson(`Basic?_id=${encodeURIComponent(rid)}&_include=Basic:subject&_count=1`)
-      .catch(() => undefined);
+    const byId = await deps.publicFhirJson(`Basic?_id=${encodeURIComponent(rid)}&_include=Basic:subject&_count=1`);
     extract(byId);
     if (!meeting) {
-      const byIdent = await deps
-        .publicFhirJson(`Basic?code=${code}&identifier=${ident}&_include=Basic:subject&_count=10`)
-        .catch(() => undefined);
+      const byIdent = await deps.publicFhirJson(
+        `Basic?code=${code}&identifier=${ident}&_include=Basic:subject&_count=10`,
+      );
       extract(byIdent);
     }
     if (!meeting) return undefined;
     const found: MeetingEvent = meeting;
-    const apptBundle = await deps
-      .publicFhirJson(
-        `Appointment?supporting-info=${encodeURIComponent(`Basic/${found.id}`)}&_sort=date&_count=20`,
-      )
-      .catch(() => undefined);
+    const apptBundle = await deps.publicFhirJson(
+      `Appointment?supporting-info=${encodeURIComponent(`Basic/${found.id}`)}&_sort=date&_count=20`,
+    );
     const sessions = (apptBundle?.entry ?? [])
       .map((e: any) => (e?.resource?.resourceType === "Appointment" ? fromSessionAppointment(e.resource) : null))
       .filter((s: any): s is NonNullable<typeof s> => Boolean(s));
@@ -336,9 +371,9 @@ export function createPublicSsr(deps: SsrDeps) {
     const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
     const to = new Date(from.getTime() + 14 * 86_400_000);
     const url = `${deps.publicOrigin}/api/calendar?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`;
-    const res = await deps.calendarHandle(new Request(url, { headers: { accept: "application/json" } })).catch(() => undefined);
-    if (!res?.ok) return undefined;
-    const data = (await res.json().catch(() => undefined)) as { calls?: { id: string; title: string; ownerName?: string }[] } | undefined;
+    const res = settled(await deps.calendarHandle(new Request(url, { headers: { accept: "application/json" } })));
+    if (!res) return undefined;
+    const data = (await res.json()) as { calls?: { id: string; title: string; ownerName?: string }[] } | undefined;
     const calls = (data?.calls ?? []).slice(0, 15);
     const callsHtml = calls
       .map(
@@ -362,12 +397,14 @@ export function createPublicSsr(deps: SsrDeps) {
   }
 
   async function renderPeople(): Promise<SsrRenderResult | undefined> {
-    const res = await deps
-      .communityReader(new Request(`${deps.publicOrigin}/fhir/Practitioner/$community`, { headers: { accept: "application/fhir+json" } }))
-      .catch(() => undefined);
+    const res = settled(
+      await deps.communityReader(
+        new Request(`${deps.publicOrigin}/fhir/Practitioner/$community`, { headers: { accept: "application/fhir+json" } }),
+      ),
+    );
     let names: string[] = [];
-    if (res?.ok) {
-      const bundle = (await res.json().catch(() => undefined)) as { entry?: { resource?: any }[] } | undefined;
+    if (res) {
+      const bundle = (await res.json()) as { entry?: { resource?: any }[] } | undefined;
       for (const e of bundle?.entry ?? []) {
         const r = e?.resource;
         if (r?.resourceType === "Practitioner") {
@@ -377,7 +414,7 @@ export function createPublicSsr(deps: SsrDeps) {
       }
     }
     if (!names.length) {
-      const bundle = await deps.publicFhirJson("Practitioner?active=true&_count=30").catch(() => undefined);
+      const bundle = await deps.publicFhirJson("Practitioner?active=true&_count=30");
       for (const e of bundle?.entry ?? []) {
         const r = e?.resource;
         const n = r?.name?.[0]?.text || [r?.name?.[0]?.given?.join(" "), r?.name?.[0]?.family].filter(Boolean).join(" ");
@@ -404,7 +441,7 @@ export function createPublicSsr(deps: SsrDeps) {
   }
 
   async function renderSpace(spaceKey: string): Promise<SsrRenderResult | undefined> {
-    const batched = await deps.spaceHomeData?.(spaceKey).catch(() => undefined);
+    const batched = await deps.spaceHomeData?.(spaceKey);
     let spaceId: string;
     let spaceKeyResolved: string;
     let spaceName: string;
@@ -424,7 +461,7 @@ export function createPublicSsr(deps: SsrDeps) {
         .map((r: any) => ({ id: String(r.id), title: String(r.title) }));
     } else {
       const idParam = encodeURIComponent(`${SYS_SPACE_KEY}|${spaceKey}`);
-      const bundle = await deps.publicFhirJson(`Group?identifier=${idParam}&_count=5`).catch(() => undefined);
+      const bundle = await deps.publicFhirJson(`Group?identifier=${idParam}&_count=5`);
       const entry = (bundle?.entry ?? []).find((e: any) => e?.resource?.resourceType === "Group");
       const group = entry?.resource;
       if (!group) return undefined;
@@ -432,7 +469,7 @@ export function createPublicSsr(deps: SsrDeps) {
       spaceId = space.id;
       spaceKeyResolved = space.key;
       spaceName = space.name;
-      const parsed = await deps.publicFhirJson(`Group/${encodeURIComponent(space.id)}/$outline`).catch(() => undefined);
+      const parsed = await deps.publicFhirJson(`Group/${encodeURIComponent(space.id)}/$outline`);
       if (parsed) {
         const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.pages) ? parsed.pages : [];
         if (Array.isArray(parsed)) rawRows = parsed;
@@ -477,7 +514,7 @@ export function createPublicSsr(deps: SsrDeps) {
   }
 
   async function renderForms(): Promise<SsrRenderResult | undefined> {
-    const data = await deps.publicFhirJson("Composition/$structured-pages").catch(() => undefined);
+    const data = await deps.publicFhirJson("Composition/$structured-pages");
     if (!data || !Array.isArray(data.pages)) return undefined;
     const pages = [...(data.pages as Array<{ id: string; title: string; template?: string; date?: string }>)].sort(
       (a, b) => (b.date || "").localeCompare(a.date || "") || a.title.localeCompare(b.title),
@@ -525,11 +562,11 @@ export function createPublicSsr(deps: SsrDeps) {
     if (pageId === "new" || !/^[A-Za-z0-9.-]{1,64}$/.test(pageId)) return undefined;
     // Strictly anonymous/public RLS check: if the page is in a restricted space or missing, returns undefined.
     const [comp, renderedRes] = await Promise.all([
-      deps.publicFhirJson(`Composition/${encodeURIComponent(pageId)}`).catch(() => undefined),
-      deps.renderPublicPage ? deps.renderPublicPage(pageId).catch(() => undefined) : Promise.resolve(undefined),
+      deps.publicFhirJson(`Composition/${encodeURIComponent(pageId)}`),
+      orAbsent(deps.renderPublicPage?.(pageId)),
     ]);
     if (!comp || !isPageResource(comp)) return undefined;
-    if (deps.renderPublicPage && (!renderedRes || !renderedRes.ok)) return undefined;
+    if (deps.renderPublicPage && (!renderedRes || !settled(renderedRes))) return undefined;
     const page = compositionToPage(comp);
     const md = compositionMarkdown(comp) || "";
     const paragraphs = md
@@ -592,6 +629,52 @@ export function createPublicSsr(deps: SsrDeps) {
     return undefined;
   }
 
+  /** Render one path. Undefined means there is nothing public there. Rejects if any read failed. */
+  async function fill(path: string, kind: SsrRouteKind): Promise<Filled | undefined> {
+    const [rendered, shellData] = await Promise.all([
+      renderBodyForPath(path),
+      deps.publicShellData?.().catch(() => undefined),
+    ]);
+    if (!rendered) return undefined;
+    const info = deps.htmlFor(path);
+    let html = info.html;
+    let headInject = "";
+    const mergedBootData =
+      rendered.bootData || shellData
+        ? { ...(rendered.bootData ?? {}), ...(shellData ? { shell: shellData } : {}) }
+        : undefined;
+    if (mergedBootData) {
+      headInject += `<script>window.__stokeSsr=${safeJsonScript(mergedBootData)};</script>`;
+    }
+    if (rendered.prefetchUrl) {
+      headInject += `<meta name="stoke-prefetch" content="${esc(rendered.prefetchUrl)}">`;
+    }
+    if (headInject) {
+      const headTag = `<head>${headInject}`;
+      html = html.replace("<head>", () => headTag);
+    }
+    const rootTag = `<div id="root" data-ssr="1">${rendered.body}</div>`;
+    html = html.replace('<div id="root"></div>', () => rootTag);
+    const raw = new TextEncoder().encode(html) as Uint8Array<ArrayBuffer>;
+    const file: File = {
+      type: "text/html;charset=utf-8",
+      raw,
+      gz: Bun.gzipSync(raw, { level: 9 }),
+      etag: `"${Bun.hash(raw).toString(36)}"`,
+      immutable: false,
+    };
+    // Pre-compute Brotli so cold mobile 4G receives Brotli-compressed HTML.
+    file.br = new Uint8Array(
+      await brotli(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 6, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }),
+    );
+    const bytes = raw.byteLength + file.gz.byteLength + (file.br?.byteLength ?? 0);
+    return {
+      slot: { file, bytes, kind, linkHeader: info.linkHeader },
+      // The page still works without the shell, but must not be kept that way.
+      complete: !deps.publicShellData || shellData !== undefined,
+    };
+  }
+
   async function handle(req: Request, fallback: (req: Request) => Response | Promise<Response>): Promise<Response> {
     if (req.method !== "GET" && req.method !== "HEAD") return fallback(req);
     const accept = req.headers.get("accept") ?? "";
@@ -613,18 +696,45 @@ export function createPublicSsr(deps: SsrDeps) {
     if (!kind) return fallback(req);
 
     let slot = cache.get(path);
+    let complete = true;
     if (!slot) {
       const negExp = negCache.get(path);
-      if (negExp !== undefined) {
-        if (negExp > Date.now()) return fallback(req);
-        negCache.delete(path);
+      const knownMiss = negExp !== undefined && negExp > Date.now();
+      if (negExp !== undefined && !knownMiss) negCache.delete(path);
+      let pending = knownMiss ? undefined : inflight.get(path);
+      // Only the request that starts a fill pays for it. A flood of distinct or
+      // repeated unknown paths runs out of tokens before it reaches the database.
+      const verdict = pending ? undefined : deps.admit?.(knownMiss ? KNOWN_MISS_COST : MISS_COST);
+      if (verdict && !verdict.allowed) {
+        return new Response("Too many requests; please retry shortly.", {
+          status: 429,
+          headers: {
+            "content-type": "text/plain; charset=utf-8",
+            "cache-control": "private, no-store",
+            "retry-after": String(verdict.retryAfterSec ?? 1),
+          },
+        });
       }
+      if (knownMiss) return fallback(req);
       const myGen = gen;
-      const [rendered, shellData] = await Promise.all([
-        renderBodyForPath(path).catch(() => undefined),
-        deps.publicShellData?.().catch(() => undefined),
-      ]);
-      if (!rendered) {
+      if (!pending) {
+        // Run as the server. Charging these reads to whoever arrived first would let
+        // that visitor's empty bucket decide what everyone else sees.
+        const started = asInternal(() => fill(path, kind)).finally(() => {
+          if (inflight.get(path) === started) inflight.delete(path);
+        });
+        pending = started;
+        inflight.set(path, started);
+      }
+      let filled: Filled | undefined;
+      try {
+        filled = await pending;
+      } catch (e) {
+        // Neither a page nor a miss: cache nothing, and let the app load its own data.
+        console.warn("SSR fill failed:", (e as Error)?.message);
+        return fallback(req);
+      }
+      if (!filled) {
         if (myGen === gen) {
           if (negCache.size >= MAX_NEG_CACHE) {
             const oldest = negCache.keys().next().value;
@@ -634,40 +744,9 @@ export function createPublicSsr(deps: SsrDeps) {
         }
         return fallback(req);
       }
-      const info = deps.htmlFor(path);
-      let html = info.html;
-      let headInject = "";
-      const mergedBootData =
-        rendered.bootData || shellData
-          ? { ...(rendered.bootData ?? {}), ...(shellData ? { shell: shellData } : {}) }
-          : undefined;
-      if (mergedBootData) {
-        headInject += `<script>window.__stokeSsr=${safeJsonScript(mergedBootData)};</script>`;
-      }
-      if (rendered.prefetchUrl) {
-        headInject += `<meta name="stoke-prefetch" content="${esc(rendered.prefetchUrl)}">`;
-      }
-      if (headInject) {
-        const headTag = `<head>${headInject}`;
-        html = html.replace("<head>", () => headTag);
-      }
-      const rootTag = `<div id="root" data-ssr="1">${rendered.body}</div>`;
-      html = html.replace('<div id="root"></div>', () => rootTag);
-      const raw = new TextEncoder().encode(html) as Uint8Array<ArrayBuffer>;
-      const file: File = {
-        type: "text/html;charset=utf-8",
-        raw,
-        gz: Bun.gzipSync(raw, { level: 9 }),
-        etag: `"${Bun.hash(raw).toString(36)}"`,
-        immutable: false,
-      };
-      // Pre-compute Brotli so cold mobile 4G receives Brotli-compressed HTML.
-      file.br = new Uint8Array(
-        await brotli(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 6, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }),
-      );
-      const bytes = raw.byteLength + file.gz.byteLength + (file.br?.byteLength ?? 0);
-      slot = { file, bytes, kind, linkHeader: info.linkHeader };
-      if (myGen === gen && bytes <= MAX_SSR_CACHE_BYTES) {
+      ({ slot, complete } = filled);
+      const { bytes } = slot;
+      if (complete && myGen === gen && bytes <= MAX_SSR_CACHE_BYTES) {
         deleteSlot(path);
         while (cache.size >= MAX_SSR_CACHE || (cache.size > 0 && cacheBytes + bytes > MAX_SSR_CACHE_BYTES)) {
           const oldest = cache.keys().next().value;
@@ -680,7 +759,10 @@ export function createPublicSsr(deps: SsrDeps) {
     }
 
     const headers = new Headers();
-    headers.set("cache-control", "public, max-age=0, s-maxage=30, stale-while-revalidate=300");
+    headers.set(
+      "cache-control",
+      complete ? "public, max-age=0, s-maxage=30, stale-while-revalidate=300" : "private, no-store",
+    );
     headers.set("vary", "Cookie, Authorization, X-Stoke-Acting-As");
     if (slot.linkHeader) headers.set("link", slot.linkHeader);
     return serveFile(req, slot.file, headers);

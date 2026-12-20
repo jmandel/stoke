@@ -1,4 +1,4 @@
-import { appointmentRows, appointmentsAt, ballotRoles, appointments, owned } from "./authority";
+import { appointmentAsOf, appointmentRows, appointmentsAt, ballotRoles, appointments, owned, type BallotRole } from "./authority";
 import { enroll } from "./cycles-operation";
 import { taskToIssue } from "../model";
 import { ballotForm, ballotQuery, definition, response, submission } from "./model";
@@ -100,13 +100,29 @@ async function perform(id: string, user: string, params: any, { read, send }: IO
       }
     }
     const rowsAtClose = await appointmentRows(read);
-    const seats = appointmentsAt(rowsAtClose, Date.parse(round.ends));
     if (round.schedule && !owned(appointmentsAt(rowsAtClose, Date.now()), user).some(r => r.code === "coordinator"))
       throw new BallotError(403, "A current ballot coordinator appointment is required.");
-    for (const s of pool) authorized(s, seats);
+    // Neither the voter nor the coordinator can repair a lapsed seat after the
+    // cutoff. Record it instead of refusing to close the ballot for everyone.
+    const cutoff = Date.parse(round.ends);
+    const seats = new Map<string, any>();
+    for (const s of pool) {
+      const row = s.authority && !seats.has(s.authority) && rowsAtClose.find((r: any) => r.id === s.authority);
+      if (!row) continue;
+      try {
+        seats.set(s.authority!, await appointmentAsOf(row, cutoff, read));
+      } catch (e) {
+        throw new BallotError(503, (e as Error).message);
+      }
+    }
+    const ineligible = new Map<string, string>();
+    for (const s of pool) {
+      const reason = round.schedule || s.authority ? seatProblem(s, seats.get(s.authority ?? ""), cutoff) : undefined;
+      if (reason) ineligible.set(s.id, reason);
+    }
     let closed;
     try {
-      closed = closePositions(round, submissions, issues, now);
+      closed = closePositions(round, submissions, issues, now, ineligible);
     } catch (e) {
       throw new BallotError(409, (e as Error).message);
     }
@@ -183,16 +199,22 @@ async function registrations(read: IO["read"]) {
   const raw = await scanAll("QuestionnaireResponse?" + ballotQuery + "&_count=500", read);
   return raw.filter((q) => q.status !== "entered-in-error");
 }
+/** Why a seat gave its voter no vote at the cutoff, or undefined if it did. */
+function seatProblem(s: Submission, seat: any, cutoff: number) {
+  if (!seat) return "The voting appointment is no longer on record.";
+  if (seat.active !== true) return "The voting seat was cancelled before voting closed.";
+  if (!appointmentsAt([seat], cutoff).length) return "The voting appointment was not in effect when voting closed.";
+  // Editing a seat gives it a new version. Only a change of voter, organization
+  // or capacity takes away the vote.
+  if (!owned([seat], s.member).some((r) => holdsSeat(s, r))) return "The voting seat was reassigned before voting closed.";
+}
+const holdsSeat = (s: Submission, r: BallotRole) =>
+  r.code === "voter" &&
+  r.id === s.authority &&
+  (r.organization || undefined) === s.organization &&
+  r.capacity === s.capacity;
 function activeSeat(s: Submission, seats: any[]) {
-  const roles = owned(seats, s.member);
-  return roles.some(
-    (r) =>
-      r.code === "voter" &&
-      r.id === s.authority &&
-      r.version === s.authorityVersion &&
-      (r.organization || undefined) === s.organization &&
-      r.capacity === s.capacity,
-  );
+  return owned(seats, s.member).some((r) => r.version === s.authorityVersion && holdsSeat(s, r));
 }
 // The issue workflow needs my submissions and cross-round duplicate checks.
 // An immediate follower may have voted elsewhere through another source.
