@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { IDLE_MS, MAX_MS, MIN_GAP_MS, applyEdits, checkpointDue, leaderOf, merge3, threeWay } from "./merge";
+import { IDLE_MS, MAX_MS, MIN_GAP_MS, applyEdits, checkpointDue, leaderOf, merge3, mergeAnswers, threeWay } from "./merge";
 import { applyToText, mergeStructuredFields, seedDoc, snapshotStructuredFields } from "./coedit";
 import { richFieldUrl, type StructuredData } from "./structured";
+import { seedStructuredDoc } from "./structuredDoc";
 
 describe("threeWay", () => {
   test("theirs only: ours becomes theirs", () => {
@@ -43,6 +44,26 @@ describe("threeWay", () => {
       const m = merge3(base, ours, theirs);
       expect(m.includes("[O]") && m.includes("[T]")).toBe(true);
       expect(m.length).toBe(base.length + 6);
+    }
+  });
+  test.each([
+    ["", "cat", "at", "catat"],          // theirs is a suffix of ours
+    ["", "cat", "ca", "catca"],          // a prefix
+    ["", "at", "cat", "atcat"],          // ours is a suffix of theirs
+    ["", "ca", "cat", "cacat"],          // a prefix
+    ["", "aa", "a", "aaa"],              // repeated characters
+    ["x\n", "x\n- call Bob\n- done\n", "x\n- done\n", "x\n- call Bob\n- done\n- done\n"],
+    ["", "cat", "cat", "cat"],           // identical: one change
+  ])("independent inserts at one place are both kept: %j, %j, %j", (base, ours, theirs, merged) => {
+    expect(merge3(base, ours, theirs)).toBe(merged);
+  });
+  test("random overlapping inserts at one place keep every character of both", () => {
+    let seed = 11;
+    const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+    const word = () => Array.from({ length: 1 + rnd(4) }, () => "ab"[rnd(2)]).join("");
+    for (let round = 0; round < 500; round++) {
+      const o = word(), t = word();
+      expect(merge3("<>", `<${o}>`, `<${t}>`)).toBe(o === t ? `<${o}>` : `<${o}${t}>`);
     }
   });
   test("applyEdits applies from the end", () => {
@@ -192,4 +213,44 @@ test("H9: mergeStructuredFields preserves concurrent additions to a repeating ty
     { valueString: "peer-tag" },
     { valueString: "local-tag" },
   ]);
+});
+
+describe("mergeAnswers", () => {
+  const v = (...xs: string[]) => xs.map((valueString) => ({ valueString }));
+  test.each([
+    ["first additions to an empty field", [], ["A"], ["B"], ["A", "B"]],
+    ["the same first addition", [], ["A"], ["A"], ["A"]],
+    ["additions to an existing answer", ["x"], ["x", "A"], ["x", "B"], ["x", "A", "B"]],
+    ["a removal and an addition", ["x", "y"], ["y"], ["x", "y", "B"], ["y", "B"]],
+    ["both remove the same answer", ["x", "y"], ["y"], ["y"], ["y"]],
+    ["duplicates one side added", ["x"], ["x", "x"], ["x", "B"], ["x", "x", "B"]],
+    ["only the first changed", ["x"], [], ["x"], []],
+    ["only the second changed", ["x"], ["x"], ["B"], ["B"]],
+  ])("repeating: %s", (_name, base, first, second, merged) => {
+    expect(mergeAnswers(v(...base), v(...first), v(...second), true)).toEqual(v(...merged));
+  });
+  test("a scalar field never ends up with two answers", () => {
+    expect(mergeAnswers([], v("A"), v("B"), false)).toEqual(v("B"));
+    expect(mergeAnswers(v("x"), v("A"), v("B"), false)).toEqual(v("B"));
+    expect(mergeAnswers(v("x"), v("A"), v("x"), false)).toEqual(v("A"));
+    expect(mergeAnswers([], [{ valueBoolean: true }], [{ valueBoolean: false }])).toEqual([{ valueBoolean: false }]);
+  });
+});
+
+test("C2 H4: concurrent first additions to an empty field are both kept, unless the form says it is scalar", () => {
+  const data = (tags: string[]): StructuredData => ({
+    form: "f",
+    qr: { resourceType: "QuestionnaireResponse", questionnaire: "http://example.org/f", item: [{ linkId: "tags", text: "Tags", answer: tags.map((valueString) => ({ valueString })) }] },
+  });
+  const snap = (tags: string[]) => {
+    const d = new Y.Doc();
+    Y.applyUpdate(d, seedDoc("T", "", "lin-1", data(tags)));
+    return snapshotStructuredFields(d)!;
+  };
+  for (const [repeats, merged] of [[undefined, ["A", "B"]], [true, ["A", "B"]], [false, ["B"]]] as const) {
+    const server = new Y.Doc();
+    seedStructuredDoc(server, data(["A"]), {}, repeats === undefined ? {} : { tags: repeats });
+    expect(mergeStructuredFields(server, snap([]), snapshotStructuredFields(server)!, snap(["B"]))).toBe(true);
+    expect(server.getMap("fields").get("tags")).toEqual(merged.map((valueString) => ({ valueString })));
+  }
 });

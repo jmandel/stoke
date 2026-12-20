@@ -16,13 +16,13 @@ import { presenceSession } from "../live/presenceClient";
 import { getPage } from "./api";
 import { discardDraft, fromText, getDraft, publishDraft, saveDraft } from "./draft";
 import { EXT_PAGE, compositionToPage, draftIdOf, markdownToSections, type Page } from "./model";
-import { applyEdits, threeWay, type Edit } from "./merge";
-import { activeSlots, holdSlot, recoveryCopies, type SavedCopy, type SerializedFields } from "./recovery";
+import { applyEdits, mergeAnswers, threeWay, type Edit } from "./merge";
+import { activeSlots, holdSlot, recoveryCopies, validField, type SavedCopy, type SerializedFields } from "./recovery";
 import {
-  dataOn, docHash, editorMarkdown as toText, structuredSurrounding, type StructuredData,
+  dataOn, docHash, editorMarkdown as toText, readingMarkdown, richFieldUrl, structuredSurrounding, type StructuredData,
 } from "./structured";
 import {
-  readStructuredDoc, readableStructuredDoc, seedStructuredDoc, structuredDocToContent,
+  applyToText, fieldRepeats, mergeIntoStructuredDoc, readStructuredDoc, readableStructuredDoc, seedStructuredDoc, structuredDocToContent,
 } from "./structuredDoc";
 
 const BATCH_MS = 50;
@@ -58,13 +58,7 @@ export function seedDoc(
   return Y.encodeStateAsUpdate(d);
 }
 
-/** Apply threeWay's edits to a Y.Text (call inside a transaction). */
-export function applyToText(t: Y.Text, edits: Edit[]) {
-  for (const e of edits) {
-    if (e.to > e.from) t.delete(e.from, e.to - e.from);
-    if (e.insert) t.insert(e.from, e.insert);
-  }
-}
+export { applyToText };
 
 export type FieldSnapshot = Map<string, { prose: boolean; value: string | any[] }>;
 
@@ -116,7 +110,7 @@ export function recordToFields(rec?: SerializedFields): FieldSnapshot | undefine
   if (!rec) return undefined;
   const snap: FieldSnapshot = new Map();
   for (const [k, v] of Object.entries(rec)) {
-    snap.set(k, { prose: Boolean(v.prose), value: v.prose ? String(v.value ?? "") : Array.isArray(v.value) ? structuredClone(v.value) : [] });
+    if (validField(v)) snap.set(k, { prose: v.prose, value: structuredClone(v.value) });
   }
   return snap;
 }
@@ -129,6 +123,7 @@ export function mergeStructuredFields(
   local: FieldSnapshot,
 ): boolean {
   const fieldsMap = ydoc.getMap("fields");
+  const repeats = fieldRepeats(ydoc);
   let changed = false;
   for (const [linkId, localEntry] of local) {
     const baseEntry = base?.get(linkId);
@@ -153,37 +148,46 @@ export function mergeStructuredFields(
       const baseArr = Array.isArray(baseEntry?.value) ? baseEntry.value : [];
       const serverArr = Array.isArray(serverEntry?.value) ? serverEntry.value : [];
       const localArr = Array.isArray(localEntry.value) ? localEntry.value : [];
-      const bJson = JSON.stringify(baseArr);
-      const sJson = JSON.stringify(serverArr);
-      const lJson = JSON.stringify(localArr);
-      if (lJson !== bJson && lJson !== sJson) {
-        // When both peers appended to a repeating field, preserve both additions instead of overwriting.
-        if (sJson !== bJson && (serverArr.length > 1 || localArr.length > 1)) {
-          const baseKeys = baseArr.map((x) => JSON.stringify(x));
-          const serverKeys = serverArr.map((x) => JSON.stringify(x));
-          const localKeys = localArr.map((x) => JSON.stringify(x));
-          const serverKeptBase = baseKeys.every((k) => serverKeys.includes(k));
-          const localKeptBase = baseKeys.every((k) => localKeys.includes(k));
-          if (serverKeptBase && localKeptBase) {
-            const merged = structuredClone(serverArr);
-            const seen = new Set(serverKeys);
-            for (let i = 0; i < localArr.length; i++) {
-              if (!seen.has(localKeys[i])) {
-                merged.push(structuredClone(localArr[i]));
-                seen.add(localKeys[i]);
-              }
-            }
-            fieldsMap.set(linkId, merged);
-            changed = true;
-            continue;
-          }
-        }
-        fieldsMap.set(linkId, structuredClone(localArr));
+      const merged = mergeAnswers(baseArr, serverArr, localArr, repeats.get(linkId));
+      if (JSON.stringify(merged) !== JSON.stringify(serverArr)) {
+        fieldsMap.set(linkId, merged);
         changed = true;
       }
     }
   }
   return changed;
+}
+
+/**
+ * The answers a structured draft takes from an earlier version of its page, by linkId. A field the
+ * earlier version didn't have yet is left out (the draft keeps its answer). Throws when restoring
+ * would lose an answer: another form, or a field that was since removed or changed type.
+ */
+export function restorableAnswers(current: StructuredData, prior: Page): Map<string, any[]> {
+  const old = dataOn(prior.raw);
+  if (!old) throw new Error("The selected version is not a structured page.");
+  const url = (d: StructuredData) => String(d.qr.questionnaire ?? "").split("|")[0];
+  if (old.form !== current.form || url(old) !== url(current)) {
+    throw new Error("This version can only be restored to a draft using the same form.");
+  }
+  // One form version has one set of fields, whatever kinds of answer an open choice happens to hold.
+  if (old.qr.questionnaire === current.qr.questionnaire) {
+    return new Map((old.qr.item ?? []).map((i: any) => [i.linkId, i.answer ?? []]));
+  }
+  const prose = (i: any) => Boolean(i.extension?.some((e: any) => e.url === richFieldUrl));
+  const types = (i: any) => new Set<string>((i.answer ?? []).flatMap((a: any) => Object.keys(a)));
+  const now = new Map<string, any>((current.qr.item ?? []).map((i: any) => [i.linkId, i]));
+  const out = new Map<string, any[]>();
+  for (const item of old.qr.item ?? []) {
+    const field = now.get(item.linkId);
+    const was = types(item), is = field ? types(field) : was;
+    const fits = field && prose(field) === prose(item) && (!was.size || !is.size || [...was].some((t) => is.has(t)));
+    if (fits) out.set(item.linkId, item.answer ?? []);
+    else if (was.size) {
+      throw new Error(`The form has changed since this version: its answer to “${item.text ?? item.linkId}” no longer fits. Copy it by hand instead.`);
+    }
+  }
+  return out;
 }
 
 const randomId = () => {
@@ -239,9 +243,12 @@ export class CoSession {
   private joined = false;
   private serverLineage?: string;
   private expectFreshState = false;
+  /** A welcome whose document (STEP2) hasn't arrived: our copy and baselines are still the old ones. */
+  private welcomed?: { lineage: string; base?: string; hash?: string };
   private welcomeEditors = 1;
   private synced = { title: "", text: "" };
   private lastChange = 0;
+  private snappedAt = 0;
   private savingP?: Promise<void>;
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private tickTimer?: ReturnType<typeof setInterval>;
@@ -371,6 +378,16 @@ export class CoSession {
     return `${proto}//${location.host}/ws/doc/${encodeURIComponent(this.doc)}?${params}`;
   }
 
+  /** Our copy now holds the welcomed document: its lineage and saved version become ours. */
+  private adoptWelcome() {
+    const w = this.welcomed;
+    this.welcomed = undefined;
+    if (!w) return;
+    this.lineage = this.serverLineage = w.lineage;
+    if (w.base && w.base !== this.base.ref) this.base = { ref: w.base };
+    if (w.hash) this.baseHash = w.hash;
+  }
+
   private closeSocket() {
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
@@ -408,18 +425,14 @@ export class CoSession {
         const m = frame.meta;
         if (m.type === "welcome") {
           const sameLineage = this.serverLineage === m.lineage;
-          this.lineage = m.lineage;
-          this.serverLineage = m.lineage;
+          this.welcomed = { lineage: m.lineage, base: m.base, hash: m.hash };
           this.expectFreshState = !sameLineage;
           this.welcomeEditors = Math.max(1, m.editors);
           clearTimeout(this.resyncTimer);
           this.resyncTimer = undefined;
           this.resyncAttempts = 0;
-          if (m.base && m.base !== this.base.ref) {
-            this.base = { ref: m.base };
-          }
-          if (m.hash) this.baseHash = m.hash;
           if (sameLineage) {
+            this.adoptWelcome();
             this.joined = true;
             this.set({ online: true, editors: this.welcomeEditors, error: undefined });
             sock.send(encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(this.ydoc)));
@@ -427,13 +440,21 @@ export class CoSession {
             this.joinedOnce();
           }
         } else if (m.type === "checkpoint") {
+          if (this.expectFreshState) {
+            // The server's document is still on its way; so is everything this save covers.
+            if (this.welcomed) this.welcomed = { ...this.welcomed, base: m.base, hash: m.hash };
+            return;
+          }
           this.base = { ref: m.base };
           this.baseHash = m.hash ?? this.currentHash();
           this.counts.checkpoints++;
-          clearTimeout(this.resyncTimer);
-          this.resyncTimer = undefined;
-          this.resyncAttempts = 0;
           const dirty = this.isDirty();
+          // Only a save of exactly our text proves that a refused update arrived after all.
+          if (m.hash && !dirty) {
+            clearTimeout(this.resyncTimer);
+            this.resyncTimer = undefined;
+            this.resyncAttempts = 0;
+          }
           if (!dirty) {
             this.saved = { title: this.title, text: this.text.toString() };
             this.savedFields = snapshotStructuredFields(this.ydoc);
@@ -459,7 +480,7 @@ export class CoSession {
       }
       if (frame.kind === "sync") {
         if (frame.subtag === WS_SYNC_STEP1) {
-          if (this.expectFreshState) return;
+          if (this.expectFreshState || this.discarding) return;
           const diff = Y.encodeStateAsUpdate(this.ydoc, frame.payload);
           this.pending = [];
           if (diff.length > 2) sock.send(encodeWsSync(WS_SYNC_STEP2, diff));
@@ -472,26 +493,30 @@ export class CoSession {
             const localTitle = hadDoc ? this.title : "";
             const localText = hadDoc ? this.text.toString() : "";
             const localFields = hadDoc ? snapshotStructuredFields(this.ydoc) : undefined;
-            const matchedBase = this.baseHash ? this.recentSnaps.get(this.baseHash) : undefined;
+            const snaps = new Map(this.recentSnaps);
+            const unsent = this.pending.length > 0;
+            this.pending = [];
+            this.makeDoc(frame.payload);
+            this.adoptWelcome();
+            // The common ancestor: the server's own text if we held it once (it may be ahead of the
+            // last save), else the last save.
+            const matchedBase = snaps.get(this.currentHash()) ?? snaps.get(this.baseHash);
             const baseTitle = matchedBase?.title ?? this.saved?.title ?? "";
             const baseText = matchedBase?.text ?? this.saved?.text ?? "";
             const baseFields = matchedBase ? matchedBase.fields : this.savedFields;
             const hasLocalEdits =
               hadDoc &&
-              (this.pending.length > 0 ||
+              (unsent ||
                 localTitle !== baseTitle ||
                 localText !== baseText ||
                 structuredFieldsDiffer(baseFields, localFields));
-
-            this.pending = [];
-            this.makeDoc(frame.payload);
             const serverTitle = this.title;
             const serverText = this.text.toString();
             const serverFields = snapshotStructuredFields(this.ydoc);
             this.saved = this.synced = { title: serverTitle, text: serverText };
             this.savedFields = serverFields;
             if (!this.baseHash) this.baseHash = this.currentHash();
-            this.recordSnap(this.baseHash, serverTitle, serverText, serverFields);
+            this.recordCurrentSnap();
 
             if (hasLocalEdits) {
               let merged = false;
@@ -544,6 +569,7 @@ export class CoSession {
         // Shared draft was discarded: reset lineage and local baselines so reconnect cleanly
         // reseeds from the published page without merging back discarded edits.
         this.serverLineage = undefined;
+        this.welcomed = undefined;
         this.pending = [];
         this.recentSnaps.clear();
         this.saved = { title: this.title, text: this.text.toString() };
@@ -617,7 +643,7 @@ export class CoSession {
         this.localAt = 0;
         this.writeCopy(true, Date.now());
       }
-      if (this.joined && this.ws?.readyState === WebSocket.OPEN && this.pending.length) {
+      if (!this.discarding && this.joined && this.ws?.readyState === WebSocket.OPEN && this.pending.length) {
         try {
           this.ws.send(encodeWsSync(WS_SYNC_UPDATE, Y.mergeUpdates(this.pending)));
           this.pending = [];
@@ -646,15 +672,20 @@ export class CoSession {
     const delay = Math.min(10_000, 500 * 2 ** Math.min(5, this.resyncAttempts++));
     this.resyncTimer = setTimeout(() => {
       this.resyncTimer = undefined;
-      if (this.closed || !this.joined || this.ws?.readyState !== WebSocket.OPEN) return;
-      try {
-        this.ws.send(encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(this.ydoc)));
-      } catch {}
+      this.resync();
     }, delay);
   }
 
+  /** Exchange state vectors: the server answers with its own, and we send what it lacks. */
+  private resync() {
+    if (this.closed || !this.joined || this.ws?.readyState !== WebSocket.OPEN) return;
+    try {
+      this.ws.send(encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(this.ydoc)));
+    } catch {}
+  }
+
   private flush() {
-    if (this.closed || !this.joined || !this.pending.length) return;
+    if (this.closed || this.discarding || !this.joined || !this.pending.length) return;
     if (this.ws?.readyState !== WebSocket.OPEN) return;
     const merged = Y.mergeUpdates(this.pending);
     this.pending = [];
@@ -727,6 +758,8 @@ export class CoSession {
     );
     if (gone.length) removeAwarenessStates(this.awareness, gone, "gone");
     const dirty = this.isDirty();
+    // Remember text that others typed, too: after a restart the server may come back with it.
+    if (this.lastChange > this.snappedAt) { this.snappedAt = this.lastChange; this.recordCurrentSnap(); }
     this.updateEditorCount();
     const changed = this.normHash() !== this.publishedHash;
     this.set({
@@ -844,6 +877,17 @@ export class CoSession {
     const latestStructured = dataOn(latest.raw);
     if (latestStructured) {
       const sur = structuredSurrounding(latest);
+      const ours = draft && lineageOf(draft) === this.lineage;
+      if (!ours && readStructuredDoc(this.ydoc)) {
+        await this.ensureBase();
+        const was = this.base.draft ?? this.base.page;
+        const data = was && dataOn(was.raw);
+        if (data) {
+          mergeIntoStructuredDoc(this.ydoc, { data, ...structuredSurrounding(was) }, { data: latestStructured, ...sur }, "merge");
+          if (latest.title !== was.title && this.title === was.title) this.meta.set("title", latest.title);
+          this.counts.merges++;
+        }
+      }
       this.base = draft ? { ref, draft, title: draft.title, text: "" } : { ref, page, title: page.title, text: "" };
       this.baseHash = docHash(latest.title, "", { data: latestStructured, before: sur.before, after: sur.after });
       return;
@@ -896,28 +940,34 @@ export class CoSession {
     }
   }
 
+  /** What restoreVersion would leave in the draft, for review. Throws if it can't be restored. */
+  previewRestore(prior: Page): { title: string; markdown: string } {
+    const cur = readStructuredDoc(this.ydoc);
+    if (!cur) return { title: prior.title, markdown: toText(prior) };
+    const answers = restorableAnswers(cur.data, prior);
+    const item = cur.data.qr.item.map((i: any) => {
+      const { answer: _a, ...rest } = i;
+      const answer = answers.get(i.linkId) ?? i.answer ?? [];
+      return answer.length ? { ...rest, answer } : rest;
+    });
+    return { title: prior.title, markdown: cur.before + readingMarkdown({ ...cur.data, qr: { ...cur.data.qr, item } }) + cur.after };
+  }
+
   restoreVersion(prior: Page, expected: { title: string; markdown: string }) {
     if (prior.id !== this.pageId || expected.title !== this.title || expected.markdown !== this.reviewMarkdown()) {
       throw new Error("The shared draft changed. Reopen the version before restoring.");
     }
     const currentStructured = readStructuredDoc(this.ydoc);
     if (currentStructured) {
-      const priorData = dataOn(prior.raw);
-      if (!priorData) {
-        throw new Error("The selected version is not a structured page.");
-      }
-      const priorById = new Map<string, any>((priorData.qr.item ?? []).map((i: any) => [i.linkId, i]));
+      const answers = restorableAnswers(currentStructured.data, prior);
       this.ydoc.transact(() => {
-        for (const item of currentStructured.data.qr.item ?? []) {
-          const oldItem = priorById.get(item.linkId);
-          const raw = this.fields.get(item.linkId);
+        for (const [linkId, answer] of answers) {
+          const raw = this.fields.get(linkId);
           if (raw instanceof Y.Text) {
             const cur = raw.toString();
-            const next = oldItem?.answer?.[0]?.valueString ?? "";
-            const edits = threeWay(cur, cur, next);
-            applyToText(raw, edits);
+            applyToText(raw, threeWay(cur, cur, answer[0]?.valueString ?? ""));
           } else {
-            this.fields.set(item.linkId, structuredClone(oldItem?.answer ?? []));
+            this.fields.set(linkId, structuredClone(answer));
           }
         }
         this.setTitle(prior.title);
@@ -936,16 +986,18 @@ export class CoSession {
     this.discarding = true;
     try {
       await this.savingP?.catch(() => {});
-      this.discarded = true;
-      this.pending = [];
+      // Nothing is sent meanwhile (flush), but unsent typing stays queued in case this fails.
       const d = await getDraft(this.pageId);
       if (d) await discardDraft(d);
+      this.discarded = true;
+      this.pending = [];
     } catch (e) {
-      this.discarded = false;
-      throw e;
-    } finally {
       this.discarding = false;
+      this.scheduleFlush();
+      this.resync();
+      throw e;
     }
+    this.discarding = false;
     this.clearCopy();
     await this.leave();
   }
