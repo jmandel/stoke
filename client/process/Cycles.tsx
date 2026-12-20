@@ -235,9 +235,15 @@ export function Cycles() {
         .toLowerCase()
         .includes(text.trim().toLowerCase()),
   );
+  const needsVote = (r: Round) => {
+    const m = mine(r);
+    if (!m || m.follows) return false;
+    return now >= Date.parse(r.opens) && now < Date.parse(r.ends) && position(m) === "no-vote";
+  };
   const picks = rounds.filter((r) => checked.includes(r.id) && !mine(r) && accepting(r, now));
-  const available = visible.filter((r) => accepting(r, now));
-  const other = visible.filter((r) => !accepting(r, now));
+  const toVote = visible.filter((r) => needsVote(r));
+  const available = visible.filter((r) => !needsVote(r) && accepting(r, now));
+  const other = visible.filter((r) => !needsVote(r) && !accepting(r, now));
   const eligible = available.filter((r) => !mine(r));
   const allSelected = eligible.every((r) => checked.includes(r.id));
   const demoVoter = useWorkspace((s) => s.demoPicker && s.users.get("sim-ballot-c"));
@@ -384,13 +390,22 @@ export function Cycles() {
               )}
             </>
           )}
-          {(selected ? [selected] : [...available, ...other]).map((r) => {
+          {(selected ? [selected] : [...toVote, ...available, ...other]).map((r) => {
             const s = r.schedule,
               m = mine(r),
-              canJoin = accepting(r, now);
+              canJoin = accepting(r, now),
+              canVoteNow = needsVote(r);
             const status = periodLabel(r, now);
             return (
               <div key={r.id}>
+                {!selected && r === toVote[0] && (
+                  <div className="cycle-other cycle-needs-vote">
+                    Needs your vote <span className="ui-badge">{toVote.length}</span>
+                  </div>
+                )}
+                {!selected && r === available[0] && toVote.length > 0 && !voters.length && (
+                  <div className="cycle-other">Open for signup</div>
+                )}
                 {!selected && r === other[0] && <div className="cycle-other">Other ballots</div>}
                 <div className={selected ? "cycle-row cycle-detail" : showSelect ? "cycle-row has-select" : "cycle-row"}>
                   {showSelect && <div>
@@ -471,13 +486,23 @@ export function Cycles() {
                         </div>
                       </>
                     )}
-                    {canJoin ? (
+                    {canVoteNow && !selected ? (
+                      <Link className="button primary small" to={cyclePath(r.id)}>
+                        Vote now
+                      </Link>
+                    ) : canJoin ? (
                       m || voters.length ? (
                         <button className="button small" onClick={() => open([{ round: r, mine: m }])}>
                           {m ? "Leave" : "Sign up"}
                         </button>
                       ) : (
-                        <span className="muted">Voting appointment required</span>
+                        <div className="cycle-no-seat">
+                          <span className="muted">Voting appointment required</span>
+                          <small className="muted">
+                            Ask your organization representative for a voting seat, or{" "}
+                            <a href="#organization-seats">check organization seats</a> below.
+                          </small>
+                        </div>
                       )
                     ) : (
                       !selected && <Link to={cyclePath(r.id)}>{m ? "My submission" : "View ballot"} →</Link>
@@ -508,7 +533,9 @@ export function Cycles() {
           )}
         </>
       )}
-      <OrganizationSeats />
+      <div id="organization-seats">
+        <OrganizationSeats />
+      </div>
       <ImportedFeedback />
     </article>
   );

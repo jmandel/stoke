@@ -106,6 +106,21 @@
   border-bottom-color: var(--accent);
   font-weight: 580;
 }
+.ui-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
 .ui-tabs-tail {
   margin-left: auto;
   display: inline-flex;
@@ -169,4 +184,117 @@
 .ui-segments > [aria-current="page"] small {
   color: var(--accent);
   opacity: 0.85;
+}
+@media (max-width: 580px), (pointer: coarse) {
+  .ui-segments > button,
+  .ui-segments > a {
+    min-height: 44px;
+    padding: 8px 12px;
+  }
+  .ui-tabs > a,
+  .ui-tabs > button {
+    min-height: 44px;
+  }
+}
+
+/* Shared ActionMenu / overflow icon popover (used in Calendar, Analytics, Dictionary, etc.). */
+.an-icon {
+  display: grid;
+  place-items: center;
+  color: var(--subtle);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  border-radius: 7px;
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+.an-icon:hover,
+.an-more[open] summary,
+.an-more :is(a, button):hover {
+  background: var(--wash);
+  color: var(--accent);
+}
+.an-more {
+  position: relative;
+}
+.an-more summary {
+  list-style: none;
+}
+.an-more summary::-webkit-details-marker {
+  display: none;
+}
+.an-more > div {
+  position: absolute;
+  z-index: 20;
+  right: 0;
+  top: calc(100% + 4px);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px #0002;
+  border-radius: 10px;
+  width: min(270px, 85vw);
+  padding: 5px;
+}
+.an-more :is(a, button) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 10px;
+  width: 100%;
+  background: none;
+  color: var(--ink);
+  padding: 0 12px;
+  min-height: 44px;
+  cursor: pointer;
+  border: 0;
+  font: inherit;
+  font-size: 14px;
+  border-radius: 6px;
+  text-decoration: none;
+}
+.an-more small {
+  display: block;
+  padding: 10px 12px;
+  color: var(--subtle);
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+/* Inline dirty-state discard confirmation bar inside modal dialogs. */
+.ui-dialog-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 20px;
+  background: var(--tint);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 540;
+  color: var(--ink);
+  flex: none;
+}
+.ui-dialog-confirm-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ui-danger-btn {
+  background: var(--danger);
+  border-color: transparent;
+  color: #fff;
+}
+.ui-danger-btn:hover {
+  filter: brightness(0.92);
+  background: var(--danger);
+  border-color: transparent;
+  color: #fff;
+}
+:root[data-theme="dark"] .ui-danger-btn {
+  color: #111622;
+  font-weight: 600;
 }

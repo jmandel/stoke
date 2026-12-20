@@ -133,9 +133,17 @@ export type Progress = { withdrawn?: boolean; saved?: string; checked?: string; 
 export function pending(r: Progress) {
   return !r.withdrawn && !r.saved && !r.skipped;
 }
-export function batchPlan<T extends Progress & { draft?: QuestionnaireResponse }>(rows: T[]) {
+export function hasAnswers(qr?: QuestionnaireResponse): boolean {
+  return !!qr?.item?.some((i) => (i.answer && i.answer.length > 0) || (i.item && i.item.length > 0));
+}
+export function rowNeedsInput(row: { draft?: QuestionnaireResponse; form?: { q: Questionnaire } }): boolean {
+  if (!row.draft) return true;
+  if (hasAnswers(row.draft)) return false;
+  return row.form ? (row.form.q.item?.length ?? 0) > 0 : true;
+}
+export function batchPlan<T extends Progress & { draft?: QuestionnaireResponse; form?: { q: Questionnaire } }>(rows: T[]) {
   const remaining = rows.filter(pending);
-  const ready = remaining.length > 0 && remaining.every((row) => row.draft && !row.conflict);
+  const ready = remaining.length > 0 && remaining.every((row) => !rowNeedsInput(row) && !row.conflict);
   const checked = ready && remaining.every((row) => row.checked);
   return { remaining, ready, checked };
 }

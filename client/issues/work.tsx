@@ -1256,10 +1256,12 @@ function WorkflowBar({
       <div className={"iq-flow" + (top.length > 1 ? " iq-choices" : "")} aria-busy={!!active && !active.error && !active.form}>
         <div className="iq-workflow-state">
           <State i={i} label={dispositionHeading(t, i) ? stateName(t, i.status) : undefined} />
-          <button className="button quiet small" onClick={view}>
-            <Workflow />
-            View workflow
-          </button>
+          {extra.length === 0 && (
+            <button className="button quiet small" onClick={view}>
+              <Workflow />
+              View workflow
+            </button>
+          )}
         </div>
         {!!top.length && (
           <span className="iq-primary-moves">
@@ -1345,10 +1347,11 @@ function WorkflowBar({
             )}
           </div>
         )}
-        <div className="iq-metadata">
-          {i.type && t.types.length > 1 && <span className="iq-type-badge">{typeName(t, i.type)}</span>}
-          {i.placement && <ResponsibleGroup issue={i} done={done} />}
-        </div>
+        {i.placement && (
+          <div className="iq-metadata">
+            <ResponsibleGroup issue={i} done={done} />
+          </div>
+        )}
         {map && <WorkflowMap issue={i} tracker={t} actions={actions} close={() => inspect(false)} />}
       </div>
 

@@ -243,8 +243,8 @@ function Details({
   const callDay = localDay(c);
   const eastDay = eastWall(new Date(c.start)).slice(0, 10);
   const titleText = callTitle(c);
-  const { existingMinutes, startMinutesUrl } = useMemo(() => {
-    if (!hostSpace) return { existingMinutes: undefined, startMinutesUrl: undefined };
+  const { existingMinutes, candidateMinutes, startMinutesUrl } = useMemo(() => {
+    if (!hostSpace) return { existingMinutes: undefined, candidateMinutes: [], startMinutesUrl: undefined };
     const idx = meetingsIn(spaceTree);
     const wantedKey = seriesKey(titleText);
     const sameDay: { id: string; title: string; series?: string; parent?: string; template?: string }[] = [];
@@ -273,10 +273,9 @@ function Details({
     }
     const existing =
       sameDay.find((m) => m.series && seriesKey(m.series) === wantedKey) ||
-      sameDay.find((m) => m.title.toLowerCase().includes(titleText.toLowerCase())) ||
-      sameDay[0];
-    if (existing) return { existingMinutes: existing, startMinutesUrl: undefined };
-    if (hostSpace.restricted) return { existingMinutes: undefined, startMinutesUrl: undefined };
+      sameDay.find((m) => m.title.toLowerCase().includes(titleText.toLowerCase()));
+    if (existing) return { existingMinutes: existing, candidateMinutes: [], startMinutesUrl: undefined };
+    if (hostSpace.restricted) return { existingMinutes: undefined, candidateMinutes: sameDay, startMinutesUrl: undefined };
     const priorSeries = idx?.bySeries.get(wantedKey)?.[0];
     const qs = new URLSearchParams({
       space: hostSpace.key,
@@ -287,7 +286,7 @@ function Details({
       ...(priorSeries?.template ? { template: priorSeries.template } : {}),
       ...(priorSeries?.parent ? { parent: priorSeries.parent } : {}),
     });
-    return { existingMinutes: undefined, startMinutesUrl: "/pages/new?" + qs.toString() };
+    return { existingMinutes: undefined, candidateMinutes: sameDay, startMinutesUrl: "/pages/new?" + qs.toString() };
   }, [hostSpace, spaceTree, callDay, eastDay, titleText]);
   return (
     <Panel
@@ -374,7 +373,22 @@ function Details({
             <FilePenLine size={15} />
             Start minutes
           </Link>
+        ) : !hostSpace ? (
+          <small className="muted">No linked space for minutes</small>
         ) : null}
+        {candidateMinutes.length > 0 && (
+          <details className="cal-minutes-pick">
+            <summary className="button small">Choose minutes ({candidateMinutes.length})</summary>
+            <div>
+              {candidateMinutes.map((m) => (
+                <Link key={m.id} to={pageUrl(m)} onClick={close}>
+                  <FileText size={14} />
+                  {m.title}
+                </Link>
+              ))}
+            </div>
+          </details>
+        )}
         {c.source && (
           <a
             className="button"
@@ -471,6 +485,8 @@ function Schedule({
   wgm: string[];
 }) {
   const current = today();
+  const spaces = useWorkspace((s) => s.spaces);
+  const spaceKeys = useMemo(() => new Set(spaces.map((s) => s.key)), [spaces]);
   const agenda = view === "agenda",
     month = view === "month";
   return (
@@ -507,7 +523,7 @@ function Schedule({
             {calls.slice(0, month ? 2 : undefined).map((c) => {
               const label = callTitle(c),
                 why = reasons(c, personal);
-              const group = c.space || c.ownerName;
+              const group = (c.space && spaceKeys.has(c.space) ? c.space : c.ownerName) || c.space;
               const guestLabels = [
                 ...new Set(
                   c.invites?.map((i) => {

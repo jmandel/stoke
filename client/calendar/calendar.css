@@ -46,13 +46,13 @@
 .cal-month .cal-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cal-month .cal-event time{font-size:11px;color:var(--subtle)}
 .cal-schedule .cal-event:hover{background:var(--soft);color:var(--accent)}
-.cal-panel{width:min(550px,calc(100vw - 20px));max-width:none;height:min(610px,92dvh);max-height:min(92dvh,calc(100dvh - 24px));overflow:hidden;padding:0;border:1px solid var(--line);border-radius:13px;background:var(--paper);color:var(--ink);box-shadow:var(--elevation)}
-.cal-panel.cal-tall,.cal-panel.cal-detail{height:min(725px,92dvh)}
+.cal-panel{width:min(550px,calc(100vw - 20px));max-width:none;height:auto;max-height:min(92dvh,calc(100dvh - 24px));overflow:hidden;padding:0;border:1px solid var(--line);border-radius:13px;background:var(--paper);color:var(--ink);box-shadow:var(--elevation)}
+.cal-panel.cal-tall,.cal-panel.cal-detail{height:auto;max-height:min(725px,92dvh)}
 .cal-panel::backdrop{background:#07122266}
 .cal-panel[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr)}
 .cal-panel>header,.cal-panel>footer{display:flex;align-items:center;gap:8px;padding:13px 20px;justify-content:space-between;border-bottom:1px solid var(--line)}
 .cal-panel>footer{justify-content:end;flex-wrap:wrap;border-top:1px solid var(--line);border-bottom:0}
-.cal-body{min-height:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-gutter:stable;padding:20px;overflow-wrap:anywhere;font-size:13px}
+.cal-body{min-height:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;padding:20px;overflow-wrap:anywhere;font-size:13px}
 .cal-topic{border-left:4px solid hsl(var(--cal-hue) 60% 48%);padding-left:12px}
 .cal-topic h2{font-size:22px;margin:4px 0}
 .cal-when{display:grid;gap:9px;grid-template-columns:18px 1fr;margin:18px 0}
@@ -69,7 +69,8 @@
 .cal-form,.cal-form label,.cal-pair{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
 .cal-form label{gap:5px;font-weight:540}
 .cal-form :is(input,select,textarea){width:100%;font-weight:400;min-width:0}
-.cal-pair{grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+.cal-form :is(input:not([type=checkbox]):not([type=radio]),select){min-height:36px}
+.cal-pair{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
 .cal-panel .cal-danger{background:#bc371f}
 .cal-preview{border-top:1px solid var(--line);padding:8px 0}
 .cal-multiselect{position:relative;max-width:220px}
@@ -182,3 +183,9 @@ fieldset.cal-form{padding:0;border:0;min-width:0;margin:0}
 .cal-export-options button:is(:hover,:focus-visible){background:var(--soft);color:var(--accent)}
 .cal-export-options button+small{border-top:1px solid var(--line);margin-top:4px;padding-top:9px}
 .cal-export-options button,.cal-panel .an-more>div button{justify-content:flex-start;text-align:left}
+.cal-minutes-pick{position:relative}
+.cal-minutes-pick>summary{list-style:none}
+.cal-minutes-pick>summary::-webkit-details-marker{display:none}
+.cal-minutes-pick>div{margin-top:6px;display:grid;gap:4px;padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--wash)}
+.cal-minutes-pick>div a{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:5px;font-size:13px}
+.cal-minutes-pick>div a:hover{background:var(--paper)}

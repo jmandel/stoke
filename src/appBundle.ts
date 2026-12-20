@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { readFileSync } from "node:fs";
 import { pageRoute } from "./wiki/urls";
+import { routeStyleKey, type RouteStyleKey } from "../client/ui/routeStyle";
 import { browserFhirpathPlugin } from "./forms/browserFhirpathPlugin";
 import { brotliCompress, constants } from "node:zlib";
 import { promisify } from "node:util";
@@ -84,12 +85,12 @@ export function fontAssets(): { path: string; filePath: string }[] {
 
 // Route-specific CSS groups so initial mobile loads never block on unrelated screen stylesheets.
 const ROUTE_CSS_GROUPS: Record<string, string[]> = {
-  core: ["client/design.css", "client/shell.css"],
+  core: ["client/design.css", "client/ui/ui.css", "client/shell.css"],
   meetings: ["client/meetings/meetings.css"],
   calendar: ["client/calendar/calendar.css"],
   directory: ["client/directory.css"],
-  space: ["client/wiki/wiki.css"],
-  issues: ["client/issues/issues.css"],
+  space: ["client/wiki/wiki.css", "client/process/process.css", "client/forms/week.css", "client/analytics.css"],
+  issues: ["client/issues/issues.css", "client/process/process.css", "client/process/ballots.css", "client/forms/forms.css"],
   forms: ["client/forms/forms.css", "client/forms/week.css"],
   guide: ["client/guide.css"],
 };
@@ -115,18 +116,7 @@ async function buildCssGroup(rootDir: string, relPaths: string[], rewriteFonts: 
 // Skips ALL API prefetches on /guide and skips global 390 KB Group/Tracker/$directory fetches.
 const BOOT_PREFETCH_SCRIPT = `<script>(function(){try{var p=location.pathname,s=location.search;if(p==="/guide"||p==="/guide/"||p==="/help"||p==="/help/")return;var u=localStorage.getItem("stoke.person")||"";if(u&&!/^[a-zA-Z0-9.-]{1,64}$/.test(u))u="";var m=window.__stokePrefetch=new Map();var h={"accept":"application/fhir+json"};if(u)h["x-stoke-acting-as"]=u;var go=function(url){var k=u+"\\0"+url;if(!m.has(k))m.set(k,fetch(url,{headers:h,credentials:"same-origin"}).catch(function(){return null}));};var ssr=window.__stokeSsr||{};if(u||!ssr.shell)go("/api/shell");var pm=document.querySelector('meta[name="stoke-prefetch"]');if(pm&&pm.content)go(pm.content);if(/^\\/(issues|t|browse|ballots|reviews)(\\/|$)/.test(p)||/^\\/s\\/[^/]+\\/issues\\/?$/.test(p)){go("/fhir/Basic?code="+encodeURIComponent("https://stoke.exe.xyz/fhir/CodeSystem/kind|tracker,https://stoke.exe.xyz/fhir/CodeSystem/kind|workflow,https://stoke.exe.xyz/fhir/CodeSystem/kind|field-set")+"&_count=500");go("/fhir/Practitioner/$directory");}else if(p==="/people"||p==="/community"||p==="/directory"){go("/fhir/Practitioner/$directory");if(u)go("/fhir/Practitioner/$community");}else if((p==="/meetings"||p==="/meetings/")&&!ssr.meetings){go("/api/meetings");}else if(/^\\/meetings\\/([^/]+)/.test(p)&&!ssr.meetingEvent){var id=decodeURIComponent(p.match(/^\\/meetings\\/([^/]+)/)[1]);var slug=id.trim().toLowerCase().replace(/[^a-z0-9.-]+/g,"-").replace(/^-+|-+$/g,"");var rid=id.indexOf("whova-ev-")===0?id:"whova-ev-"+slug;if(/^[A-Za-z0-9.-]{1,64}$/.test(rid))go("/fhir/Basic?_id="+encodeURIComponent(rid)+"&_include=Basic:subject&_count=1");}else if((p==="/calendar"||p==="/calendar/")&&!s&&!ssr.calendar){var d=new Date(),y=d.getFullYear(),mo=d.getMonth(),da=d.getDate();var f=new Date(y,mo,da),t=new Date(y,mo,da+14);go("/api/calendar?from="+encodeURIComponent(f.toISOString())+"&to="+encodeURIComponent(t.toISOString()));}else if(p==="/forms"||p==="/forms/"){var qp=new URLSearchParams(s),tb=qp.get("tab"),hm=qp.get("home")||"",sp=qp.get("space")||"";if(tb==="templates"||qp.get("mine")==="1"){go("/fhir/Basic/$form-collections?"+(sp||hm?(hm?"home="+encodeURIComponent(hm)+"&":"")+"templates=all":"templates=only"));}else if(tb==="collections"||(!tb&&(qp.has("status")||qp.has("sort")||qp.has("q")))){go("/fhir/Basic/$form-collections?"+(hm?"home="+encodeURIComponent(hm)+"&":"")+"templates=collections");}else if((tb==="pages"||(!tb&&!hm))&&!ssr.structuredPages){go("/fhir/Composition/$structured-pages");}}else{var sm=p.match(/^\\/s\\/([^/]+)\\/?$/);if(sm&&!ssr.spaceHome&&!ssr.spaceOutline){go("/api/space/"+sm[1]+"/home");}}}catch(e){}})();</script>`;
 
-export type RouteStyleKey = "meetings" | "calendar" | "directory" | "space" | "issues" | "forms" | "guide" | "full";
-
-export function routeStyleKey(path: string): RouteStyleKey {
-  if (/^\/meetings(?:\/|$)/.test(path)) return "meetings";
-  if (/^\/(?:s\/[^/]+\/)?calendar\/?$/.test(path)) return "calendar";
-  if (/^\/(?:community|directory|people)\/?$/.test(path)) return "directory";
-  if (/^\/(?:issues|t|browse)(?:\/|$)/.test(path) || /^\/s\/[^/]+\/issues\/?$/.test(path)) return "issues";
-  if (/^\/(?:s|pages)\//.test(path)) return "space";
-  if (/^\/(?:forms|responses)(?:\/|$)/.test(path)) return "forms";
-  if (/^\/(?:guide|help)\/?$/.test(path)) return "guide";
-  return "full";
-}
+export { routeStyleKey, type RouteStyleKey };
 
 function makeFile(raw: Uint8Array, type: string, immutable: boolean): File {
   const bytes = raw as Uint8Array<ArrayBuffer>;

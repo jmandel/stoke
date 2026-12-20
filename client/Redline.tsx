@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import diff from "fast-diff";
 
 // Give fast-diff one UTF-16 unit per token so shared suffixes don't split
@@ -30,14 +30,43 @@ export function wordChanges(before: string, after: string): diff.Diff[] | null {
   return diff(left, right).map(([sign, part]) => [sign, part.replace(/[^]/g, (c) => words[c.charCodeAt(0)])]);
 }
 
+const CONTEXT_LINES = 2;
+
 export function Redline({ before, after }: { before: string; after: string }) {
   const change = useMemo(() => wordChanges(before, after), [before, after]);
+  const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
+  const hasEdits = !!change?.some(([sign]) => sign !== 0);
+
   return (
     <pre className="redline">
       {change ? (
-        change.map(([sign, part], i) =>
-          sign === 1 ? <ins key={i}>{part}</ins> : sign === -1 ? <del key={i}>{part}</del> : part,
-        )
+        change.map(([sign, part], i) => {
+          if (sign === 1) return <ins key={i}>{part}</ins>;
+          if (sign === -1) return <del key={i}>{part}</del>;
+          if (!hasEdits || expanded.has(i)) return part;
+          const lines = part.split("\n");
+          const isFirst = i === 0;
+          const isLast = i === change.length - 1;
+          const keepHead = isFirst ? 0 : CONTEXT_LINES;
+          const keepTail = isLast ? 0 : CONTEXT_LINES;
+          const hiddenCount = lines.length - keepHead - keepTail;
+          if (hiddenCount < 5) return part;
+          const head = keepHead ? lines.slice(0, keepHead).join("\n") + "\n" : "";
+          const tail = keepTail ? "\n" + lines.slice(lines.length - keepTail).join("\n") : "";
+          return (
+            <span key={i}>
+              {head}
+              <button
+                type="button"
+                className="redline-fold"
+                onClick={() => setExpanded((prev) => new Set(prev).add(i))}
+              >
+                Show {hiddenCount} unchanged {hiddenCount === 1 ? "line" : "lines"}
+              </button>
+              {tail}
+            </span>
+          );
+        })
       ) : (
         <>
           <del>{before}</del>

@@ -102,7 +102,7 @@
 /* Editor. Draft title and body share a measure and a single writing axis. */
 .folio-studio {display:flex;flex-direction:column;height:calc(100dvh - var(--topbar));min-height:455px}
 .folio-studio [hidden], .folio-notes[hidden] {display:none}
-.folio-studio [role=alert], .folio-pop [role=alert], .folio [role=alert] {color:var(--brand-text,#b3311b);font-size:14px;padding:7px 12px}
+.folio-studio [role=alert], .folio-pop [role=alert], .folio [role=alert] {color:var(--danger);font-size:14px;padding:7px 12px}
 .folio-saved, .folio-presence {font-size:12px;color:var(--muted);white-space:nowrap;gap:5px;margin-right:7px}
 .folio-presence {color:var(--accent)}
 .folio-desk {display:flex;flex:1;flex-direction:column;min-height:0}
@@ -168,7 +168,7 @@
 .folio-choices button {flex:1;flex-direction:column;align-items:flex-start;padding:16px;border:1px solid var(--line);gap:20px;font-size:13px;min-width:110px}
 .folio-choices button svg.lucide {width:21px;height:21px}
 .folio-choices button:hover {border-color:var(--accent)}
-.folio-pop {--pop:24px;width:min(615px,94vw);margin:5dvh auto 0;scrollbar-gutter:stable;max-height:min(90dvh,calc(100dvh - 24px));padding:var(--pop);scroll-padding-block:64px 76px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:12px;box-shadow:0 24px 70px #09142729;animation:folio-enter .15s ease-out}
+.folio-pop {--pop:24px;width:min(615px,94vw);margin:5dvh auto 0;max-height:min(90dvh,calc(100dvh - 24px));padding:var(--pop);scroll-padding-block:64px 76px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:12px;box-shadow:0 24px 70px #09142729;animation:folio-enter .15s ease-out}
 .folio-pop::backdrop {background:#101c364c}
 .folio-pop label, .folio-new label {display:block;font:540 13px/1.5 var(--sans);min-width:0}
 .folio-pop label {margin-bottom:14px}
@@ -497,8 +497,10 @@
 }
 @media (pointer:coarse), (max-width:670px) {
   .folio-canvas .wr-grid table {font-size:16px}
-  .folio-tools {padding:2px 4px;scrollbar-width:none}
-  .folio-canvas .wr-grid-tools {font-size:13px;scrollbar-width:none}
+  .folio-tools {padding:4px 8px;flex-wrap:wrap;row-gap:4px;overflow-x:visible;scrollbar-width:auto}
+  .folio-tools::before,.folio-tools::after {display:none}
+  .folio-tools button, .folio-tools select {min-height:40px;min-width:40px}
+  .folio-canvas .wr-grid-tools {font-size:13px;scrollbar-width:auto}
 }
 
 .folio-tools :disabled {opacity:.45;cursor:default}

@@ -14,6 +14,7 @@ import {
   batchPlan,
   receipt,
   revisionChanges,
+  rowNeedsInput,
   rowOverrides,
   sharedQuestionnaire,
   type Progress,
@@ -47,10 +48,12 @@ export function BatchTransition({ items, move, close, finish }: Props) {
   function sharedFor(issue: Issue) {
     return shared?.motionKeys && !shared.motionKeys.has(issue.key) ? undefined : shared;
   }
-  const [sharing, editShared] = useState(false);
   const [editing, edit] = useState<Row>();
   const { remaining, ready, checked } = batchPlan(rows);
   const completed = rows.filter((r) => r.saved).length;
+  const withdrawnCount = rows.filter((r) => r.withdrawn).length;
+  const skippedCount = rows.filter((r) => r.skipped).length;
+  const hasUnsaved = Boolean(shared || editing || rows.some((r) => r.overrides || r.withdrawn));
 
   const context = (i: Issue) => ({ issue: i.raw, user: person, space: d.spaces.find((s) => s.id === i.space)?.raw });
   const eligible = remaining.filter((r) => r.form && !r.conflict);
@@ -167,8 +170,17 @@ export function BatchTransition({ items, move, close, finish }: Props) {
   }
   const prior = rows.find((r) => r.issue.id === editing?.issue.id);
   const source = eligible.find((r) => r.form?.q.item?.some((i) => i.linkId === "vote")) ?? eligible[0];
+  const sheetTitle = `${move?.name ?? "Apply each issue’s proposed action"} · ${items.length} ${items.length === 1 ? "issue" : "issues"}`;
+  const statusSummary = [
+    completed && completed + " saved",
+    withdrawnCount && withdrawnCount + " withdrawn",
+    skippedCount && skippedCount + " skipped",
+    remaining.length && remaining.length + " pending",
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <Sheet className="iq-form-sheet" title={move?.name ?? "Apply each issue’s proposed action"} close={leave} width={680}>
+    <Sheet className="iq-form-sheet" title={sheetTitle} close={leave} width={680} dirty={hasUnsaved} protectBackdrop>
       {editing && prior ? (
         <>
           <h3>
@@ -217,63 +229,50 @@ export function BatchTransition({ items, move, close, finish }: Props) {
             }}
           />
         </>
-      ) : sharing ? (
-        <div className="iq-shared">
-          <h3>Shared answers</h3>
-          <p>
-            Answers apply only where the field is available. Blank fields keep each issue’s defaults. Individual edits take precedence.
-          </p>
-          {common.item?.some((i) => i.linkId === "vote") && (
-            <p>Motion lookup uses {source.issue.key}. Withdraw any issues outside the motion first.</p>
-          )}
-          <Form
-            questionnaire={common}
-            response={shared?.qr ?? { resourceType: "QuestionnaireResponse", status: "in-progress" }}
-            tracker={source.tracker}
-            context={context(source.issue)}
-            allowIncomplete
-            submitLabel="Apply shared answers"
-            onCancel={() => editShared(false)}
-            onSubmit={async (qr) => {
-              const note = qr.item?.find((i) => i.linkId === "note")?.answer?.[0]?.valueString ?? "";
-              let motionKeys: Set<string> | undefined;
-              for (const match of note.matchAll(/\[Carried motion\]\((\/pages\/[^)]+)\)/g)) {
-                const { motion } = await loadMotion(match[1], source.issue.key);
-                motionKeys = new Set(eligible.map((r) => r.issue.key));
-                const outside = eligible
-                  .map((r) => r.issue.key)
-                  .filter((key) => motion.withdrawn.includes(key) || !motion.issues.includes(key));
-                if (outside.length)
-                  throw Error("Withdraw issues outside this motion before applying its citation: " + outside.join(", "));
-              }
-              const next = { q: common, qr, motionKeys };
-              setRows(rows.map((r) => (eligible.includes(r) ? stage(r, next) : r)));
-              share(next);
-              editShared(false);
-            }}
-          />
-        </div>
       ) : (
         <>
-          <p role="status">
-            {busy ||
-              [
-                completed + " saved",
-                rows.filter((r) => r.withdrawn).length + " withdrawn",
-                rows.filter((r) => r.skipped).length + " skipped",
-                remaining.length + " pending",
-              ].join(" · ")}
-          </p>
+          {(busy || statusSummary) && <p role="status">{busy || statusSummary}</p>}
           {error && <p role="alert">{error}</p>}
-          {!!common.item?.length && (
-            <button className="button" disabled={!!busy} onClick={() => editShared(true)}>
-              {shared ? "Edit shared answers" : "Fill shared answers"}
-            </button>
+          {!!common.item?.length && source && (
+            <section className="iq-shared">
+              <h3>Shared answers</h3>
+              <p className="muted">
+                Apply answers to all {eligible.length} eligible {eligible.length === 1 ? "issue" : "issues"}. Blank fields keep each issue’s defaults.
+              </p>
+              {common.item.some((i) => i.linkId === "vote") && (
+                <p className="muted">Motion lookup uses {source.issue.key}. Withdraw any issues outside the motion first.</p>
+              )}
+              <Form
+                questionnaire={common}
+                response={shared?.qr ?? { resourceType: "QuestionnaireResponse", status: "in-progress" }}
+                tracker={source.tracker}
+                context={context(source.issue)}
+                allowIncomplete
+                submitLabel={shared ? "Update shared answers" : "Apply shared answers"}
+                onSubmit={async (qr) => {
+                  const note = qr.item?.find((i) => i.linkId === "note")?.answer?.[0]?.valueString ?? "";
+                  let motionKeys: Set<string> | undefined;
+                  for (const match of note.matchAll(/\[Carried motion\]\((\/pages\/[^)]+)\)/g)) {
+                    const { motion } = await loadMotion(match[1], source.issue.key);
+                    motionKeys = new Set(eligible.map((r) => r.issue.key));
+                    const outside = eligible
+                      .map((r) => r.issue.key)
+                      .filter((key) => motion.withdrawn.includes(key) || !motion.issues.includes(key));
+                    if (outside.length)
+                      throw Error("Withdraw issues outside this motion before applying its citation: " + outside.join(", "));
+                  }
+                  const next = { q: common, qr, motionKeys };
+                  setRows(rows.map((r) => (eligible.includes(r) ? stage(r, next) : r)));
+                  share(next);
+                }}
+              />
+            </section>
           )}
           <p className="muted">Each issue saves separately. The server checks revisions and permissions again on submit.</p>
           <div className="iq-batch">
             {rows.map((row) => {
               const i = row.issue;
+              const missingAnswers = !row.saved && !row.skipped && !row.withdrawn && !row.conflict && rowNeedsInput(row);
               return (
                 <section key={i.id}>
                   <div className="iq-line">
@@ -308,9 +307,11 @@ export function BatchTransition({ items, move, close, finish }: Props) {
                     <small>Withdrawn · No change</small>
                   ) : row.checked ? (
                     <p>{row.checked}</p>
+                  ) : missingAnswers ? (
+                    <small className="iq-needs-input">Needs answers</small>
                   ) : null}
                   {row.error && <p role="alert">{row.error}</p>}
-                  {row.draft && (
+                  {row.draft && !missingAnswers && (
                     <details>
                       <summary>Review answers</summary>
                       <Answers response={row.draft} />
