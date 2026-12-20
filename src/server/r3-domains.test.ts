@@ -57,7 +57,21 @@ function makeMixedRouter(overrides: Partial<Parameters<typeof createFhirRouter>[
     outlineJson: async () => "[]",
     cache: { get: async (_k: any, _d: any, fn: any) => ({ value: await fn(), how: "miss" }), wrote: () => {}, clear: () => {} } as any,
     cacheOn: false,
-    pipeline: { write: async () => new Response("ok"), send: async () => ({}) } as any,
+    pipeline: {
+      write: async () => new Response("ok"),
+      send: async () => ({}),
+      resolveForm: async (canonical: string) =>
+        canonical.split("|")[0] === "https://example.org/q/demo"
+          ? {
+              resourceType: "Questionnaire",
+              id: "q-demo",
+              url: "https://example.org/q/demo",
+              version: "1.0",
+              status: "active",
+              item: [{ linkId: "name", text: "Name", type: "string", required: true }],
+            }
+          : undefined,
+    } as any,
     wikiOps: {
       renderPage: async () => {
         renderCalls++;
@@ -168,6 +182,122 @@ describe("Round 3 Red-Team & Agent/Native Fixes", () => {
     expect(okRes.status).toBe(200);
     const okOutcome = await okRes.json();
     expect(okOutcome.issue[0].severity).toBe("information");
+  });
+
+  test("$validate applies the submission rules and the form's latest version", async () => {
+    const forms: string[] = [];
+    const items = [
+      { linkId: "name", text: "Name", type: "string", required: true },
+      { linkId: "why", text: "Why", type: "string", enableWhen: [{ question: "name", operator: "=", answerString: "Ada" }] },
+    ];
+    let status = "active";
+    const { router } = makeMixedRouter({
+      read: async () => {
+        throw Error("The first search hit is not necessarily the latest version");
+      },
+      pipeline: {
+        resolveForm: async (canonical: string) => {
+          forms.push(canonical);
+          return { resourceType: "Questionnaire", url: "https://example.org/q/demo", version: "2.0", status, item: items };
+        },
+      } as any,
+    });
+    const validate = async (item: any[] | undefined, path = "QuestionnaireResponse/$validate") => {
+      const res = await router.proxy(
+        new Request("https://stoke.example/fhir/" + path, {
+          method: "POST",
+          headers: { "content-type": "application/fhir+json" },
+          body: JSON.stringify({ resourceType: "QuestionnaireResponse", questionnaire: "https://example.org/q/demo", status: "completed", item }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      return ((await res.json()) as any).issue as any[];
+    };
+    const answer = (linkId: string, valueString: string) => ({ linkId, answer: [{ valueString }] });
+    const name = answer("name", "Grace");
+    expect((await validate([name]))[0].severity).toBe("information");
+    expect(forms).toEqual(["https://example.org/q/demo"]);
+    for (const [bad, text] of [
+      [[name, answer("it's-unknown", "x")], "Unexpected response item"],
+      [[name, name], "Duplicate item"],
+      [[name, answer("why", "x")], "hidden question"],
+      [[{ linkId: "name", answer: [{ valueInteger: 1 }] }], "Wrong answer type"],
+      [undefined, "required"],
+    ] as [any[] | undefined, string][]) {
+      const [issue] = await validate(bad);
+      expect(issue.severity).toBe("error");
+      expect(issue.diagnostics).toContain(text);
+    }
+    expect((await validate([name, answer("it's-unknown", "x")]))[0].expression[0]).toContain("it\\'s-unknown");
+    status = "retired";
+    expect((await validate([name])).map((i) => i.diagnostics)).toEqual(["This form is no longer open for responses."]);
+  });
+
+  test("agent tokens limited to part of the workspace are refused on every Subscription route", async () => {
+    let scope: any;
+    let reached = 0;
+    const live = async () => {
+      reached++;
+      return Response.json({ resourceType: "Subscription" });
+    };
+    const { router } = makeMixedRouter({
+      auth: {
+        pickerAllowed: false,
+        browserClaim: () => undefined,
+        principal: async () => ({
+          practitioner: "p-1",
+          method: "token",
+          agent: scope && { token: "t1", device: "agent-1", owner: "p-1", label: "Bot", scope },
+        }),
+        invalidatePractitioner: () => {},
+      } as any,
+      live: { route: live, stream: live } as any,
+      requests: { closing: false } as any,
+    });
+    const call = (method: string, path: string) =>
+      router.proxy(
+        new Request("https://stoke.example/fhir/" + path, {
+          method,
+          headers: { authorization: "Bearer jft_valid.secret", "content-type": "application/fhir+json" },
+          ...(method === "GET" || method === "DELETE" ? {} : { body: JSON.stringify({ resourceType: "Subscription", id: "s1" }) }),
+        }),
+      );
+    const routes: [string, string][] = [
+      ["GET", "Subscription"], ["GET", "Subscription?status=active"], ["GET", "Subscription/s1"], ["GET", "Subscription/s1/$status"],
+      ["POST", "Subscription"], ["PUT", "Subscription/s1"], ["DELETE", "Subscription/s1"],
+    ];
+    const limited = [
+      { kind: "issue", id: "i1" }, { kind: "draft", id: "d1" }, { kind: "form", id: "f1" }, { kind: "space", id: "s1" }, { kind: "issues" },
+      undefined,
+    ];
+    for (scope of limited) {
+      for (const [method, path] of routes) {
+        const res = await call(method, path);
+        expect([method, path, scope?.kind, res.status]).toEqual([method, path, scope?.kind, 403]);
+      }
+      const stream = await router.streamRoute(
+        new Request("https://stoke.example/fhir/Subscription/s1/$stream", { headers: { authorization: "Bearer jft_valid.secret" } }),
+        { timeout: () => {} } as any,
+      );
+      expect(stream.status).toBe(403);
+    }
+    expect(reached).toBe(0);
+    scope = { kind: "account" };
+    for (const [method, path] of routes) expect((await call(method, path)).status).toBe(200);
+    expect(reached).toBe(routes.length);
+  });
+
+  test("a POST _search with thousands of parameters is refused as too large", async () => {
+    const { router, getScopedCalls } = makeMixedRouter();
+    const res = await router.proxy(
+      new Request("https://stoke.example/fhir/Task/_search", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: Array.from({ length: 20_000 }, (_, i) => "identifier=" + i).join("&"),
+      }),
+    );
+    expect(res.status).toBe(422);
+    expect(getScopedCalls()).toBe(0);
   });
 
   test("H21: valid bearer token works on $directory, $outline, $render, and $validate in mixed mode", async () => {

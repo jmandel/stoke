@@ -5,7 +5,8 @@ import { acceptsFormat, acceptsJson, issueCode, parseHandlingPreference, prefers
 import { excerptUrl, snippet } from "../searchExcerpt";
 import { restrictedResult } from "../spaceAdmin";
 import { batchReads } from "./search/batch";
-import { scheduleBatch, scheduleSearch, textSearch } from "./search/admission";
+import { visibleCallRevision } from "./access/calls";
+import { scheduleBatch, scheduleHistory, scheduleSearch, textSearch } from "./search/admission";
 import { SearchWindows } from "./search/windows";
 import type { Hit } from "./search/hits";
 import { PackedHits, HitScanner } from "./search/hits";
@@ -24,7 +25,9 @@ import type { SQL, TransactionSQL } from "bun";
 import { headsAt, pinGraph, pinPage, pageReferences, type Edges } from "./search/includes";
 import { instanceAddress } from "./wire/address";
 import { localBasePrefix, type IncludeRule } from "./search/traversal";
-import { Cursors, type Position } from "./search/cursors";
+import { Cursors, type CursorOwner, type Position } from "./search/cursors";
+import { currentClient } from "../server/ingress";
+import { isLoopbackIp } from "../server/rateLimit";
 import { createHash, randomUUID } from "node:crypto";
 import { extract } from "./metadata";
 import { installGenerations, requireGeneration } from "./generations";
@@ -348,6 +351,14 @@ export async function seed(
     if (total >= 64) await foldAndAnalyze(tx);
   });
 }
+// Charge result sets to the person, or to the network address of an anonymous
+// visitor. Internal reads have neither and are bounded only by the shared pool.
+function cursorOwner(grant: Access): CursorOwner | undefined {
+  if (grant.actor !== "anonymous" && grant.actor !== "public") return { id: "person:" + grant.actor, public: false };
+  const client = currentClient();
+  if (!client || (isLoopbackIp(client.ip) && !client.forwarded)) return undefined;
+  return { id: "address:" + (client.ip ?? "unknown"), public: true };
+}
 export class Engine {
   private scanner = new HitScanner();
   private windows = new SearchWindows();
@@ -386,12 +397,13 @@ export class Engine {
   }
   private next(
     snapshot: Snapshot,
-    position: Position
+    position: Position,
+    grant: Access
   ) {
     return (
       (snapshot.kind === "Resource" ? this.base : this.base + "/" + snapshot.kind) +
       "?_cursor=" +
-      this.cursors.issue(snapshot, position)
+      this.cursors.issue(snapshot, position, cursorOwner(grant))
     );
   }
   private fingerprint(access: Access, stamp: string) {
@@ -421,7 +433,9 @@ export class Engine {
         const target = key ? tx`key=${key}` : type
           ? tx`key>=${type + "/"} and key<${type + "0"}`
           : tx`true`;
-        return since === null ? target : tx`${target} and recorded>=${since}::timestamptz`;
+        const bounded = since === null ? target : tx`${target} and recorded>=${since}::timestamptz`;
+        if (type && type !== "Appointment") return bounded;
+        return tx`${bounded} and ${visibleCallRevision(tx, grant.scopes)}`;
       };
       // A generic timestamp plan estimates one third of all revisions.
       // Polls typically cover seconds. Let PostgreSQL see the actual bound.
@@ -493,7 +507,7 @@ export class Engine {
         // repeatable until their own deadlines.
         link.push({
           relation: "next",
-          url: withFormat(this.next(snapshot, { offset: offset + count, after: { at, key, version } }), format),
+          url: withFormat(this.next(snapshot, { offset: offset + count, after: { at, key, version } }, grant), format),
         });
       }
       const parsedEntries = rows.map((v: any) => ({
@@ -537,8 +551,8 @@ export class Engine {
     return page;
   }
   private async readRaw(access: AccessSource, path: string) {
-    return scopedRead(this.db, access, (tx, _grant, _stamp, _visibility, indexes) =>
-      this.readInTx(tx, path, indexes.pageHeaders)
+    return scopedRead(this.db, access, (tx, grant, _stamp, _visibility, indexes) =>
+      this.readInTx(tx, path, indexes.pageHeaders, grant.scopes)
     );
   }
   async read(access: AccessSource, path: string) {
@@ -556,15 +570,16 @@ export class Engine {
     const [, key, version] = parts;
     const type = key.split("/")[0];
     if (type === "Binary" || type === "DocumentReference") return undefined;
-    return scopedRead(this.db, access, async (tx) => {
+    return scopedRead(this.db, access, async (tx, grant) => {
       const [row] = await tx`select v.body, v.version from revision v join resource r using(key)
-        where v.key=${key} and v.version=coalesce(${version ?? null}::int, r.current_version)`;
+        where v.key=${key} and v.version=coalesce(${version ?? null}::int, r.current_version)
+          and (v.version=r.current_version or ${visibleCallRevision(tx, grant.scopes)})`;
       if (!row) throw new SearchError("Unavailable", 404);
       if (row.body === null) throw new SearchError("Deleted", 410);
       return { body: row.body as string, version: Number(row.version) };
     });
   }
-  private async readInTx(tx: TransactionSQL, path: string, pageHeaders: boolean) {
+  private async readInTx(tx: TransactionSQL, path: string, pageHeaders: boolean, scopes: string[]) {
     const split = path.indexOf("?");
     const route = split < 0 ? path : path.slice(0, split);
     const parts = instanceAddress.exec(route);
@@ -589,7 +604,8 @@ export class Engine {
       await tx`select v.body,r.scope from revision v join resource r using(key)
       where v.key=${key} and v.version=coalesce(${
         version ?? null
-      }::int,r.current_version)`;
+      }::int,r.current_version)
+        and (v.version=r.current_version or ${visibleCallRevision(tx, scopes)})`;
     if (!row) throw new SearchError("Unavailable", 404);
     if (row.body === null) throw new SearchError("Deleted", 410);
     let body = parseRevision(row.body);
@@ -929,7 +945,8 @@ export class Engine {
             await tx`select v.key,v.body from jsonb_to_recordset(${JSON.stringify(
               keys
             )}::text::jsonb) p(key text,version integer,i integer)
-          join revision v using(key,version) order by p.i`;
+          join revision v using(key,version)
+          where ${visibleCallRevision(tx, grant.scopes)} order by p.i`;
           for (const r of included) {
             if (!r.body) continue;
             entry.push({
@@ -1011,7 +1028,7 @@ export class Engine {
       if (count && (page?.more ?? (offset + count < hits.length)))
         link.push({
           relation: "next",
-          url: withFormat(this.next(snapshot, {offset: offset + count, lastKey: page?.rows.at(-1)?.key}), format),
+          url: withFormat(this.next(snapshot, {offset: offset + count, lastKey: page?.rows.at(-1)?.key}, grant), format),
         });
       return {
         resourceType: "Bundle",
@@ -1041,7 +1058,7 @@ export class Engine {
           try {
             const body = search
               ? serializeSearchPage(await this.searchPage(snapshot[1], path, true, {snapshotArgs: snapshot, now, handling, portable}))
-              : serializeResource(await this.hydrate(await this.readInTx(snapshot[0], path, snapshot[4].pageHeaders)));
+              : serializeResource(await this.hydrate(await this.readInTx(snapshot[0], path, snapshot[4].pageHeaders, snapshot[1].scopes)));
             results.push(`{"response":{"status":"200 OK"},"resource":${body}}`);
           } catch (e) {
             // Only entry-local reader errors are recoverable. A failed grant
@@ -1184,8 +1201,9 @@ export class Engine {
         path === "metadata"
           ? capability()
           : history
-          ? await this.history(access, url.href, format)
+          ? await scheduleHistory(this.db, path, url.searchParams, request.signal, () => this.history(access, url.href, format))
           : await this.read(access, path + url.search);
+      if (!body) throw new SearchError("Search is busy. Please retry.", 503);
       if (body.resourceType === "Binary" && !formats.length && !projectedBinary) {
         const scope = (body as any)[resourceScope] as string | undefined;
         const native = nativeResponse(request, body, undefined, { scope });

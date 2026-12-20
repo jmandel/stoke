@@ -33,8 +33,9 @@ function priority(kind: string, params: URLSearchParams) {
   if (params.has("_cursor")) return false;
   if (kind === "Resource") return "ordinary";
   // Multi-resource probes can be expensive even on a small result page.
-  for (const key of params.keys())
-    if (key.includes(".") || key.startsWith("_has:") || key.startsWith("_revinclude") || key === "_include:iterate")
+  for (const [key, value] of params)
+    if (key === "_lastUpdated" || key.startsWith("_lastUpdated:") || key === "near" || value.includes("$") ||
+        key.includes(".") || key.startsWith("_has:") || key.startsWith("_revinclude") || key === "_include:iterate")
       return "ordinary";
   const text = textSearch(params);
   if (text && params.has("_elements") && params.get("_total") === "none" && params.has("_maxresults"))
@@ -43,6 +44,15 @@ function priority(kind: string, params: URLSearchParams) {
       params.get("_summary") === "count") return "ordinary";
   if (params.has("_sort") && !(kind === "Communication" && params.has("part-of"))) return "ordinary";
   return false;
+}
+
+// A system or type history reads and counts every matching revision. One
+// resource's history and later pages read a bounded range.
+export function scheduleHistory<T>(
+  db: SQL, path: string, params: URLSearchParams, signal: AbortSignal, read: () => Promise<T>
+) {
+  const broad = !params.has("_cursor") && path.split("/").length < 3;
+  return schedule(db, broad ? "ordinary" : false, signal, read);
 }
 
 export function scheduleSearch<T>(

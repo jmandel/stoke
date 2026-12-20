@@ -35,6 +35,8 @@ export interface Submission {
   sourceVersion?: string;
   returnVersion?: string;
   policy?: string;
+  /** Why this return was not counted at close. `returnVersion` still identifies what was cast. */
+  ineligible?: string;
   explicit: Exclude<Position, "negative">;
   votes: Vote[];
 }
@@ -90,7 +92,11 @@ export function effectiveSubmission(s: Submission, rows: Submission[]): Submissi
     for (const vote of linkedSubmission(other, rows)?.votes ?? [])
       if (!vote.removed) conflicts.add(vote.issue);
   }
-  return { ...linked, votes: linked.votes.filter((v) => !conflicts.has(v.issue)) };
+  const votes = linked.votes.filter((v) => !conflicts.has(v.issue));
+  // The source took part through its comments alone. A follower whose own votes
+  // elsewhere displace all of them still took part, without a position.
+  const explicit = linked.votes.length && !votes.length && linked.explicit === "no-vote" ? "abstain" : linked.explicit;
+  return { ...linked, explicit, votes };
 }
 
 function duplicate(submissions: Submission[], row: Submission, issue: string) {
@@ -196,10 +202,20 @@ export function revise(
 
 // The close snapshot and each subsequent submission are independent copies.
 // Keep the link as evidence of the choice at close, never as a live dependency.
-export function closePositions(r: Round, submissions: Submission[], feedback: Map<string, Feedback>, now: number) {
+// A voter without a valid seat at the cutoff closes as no-vote, with the reason.
+// Followers of that voter hold their own seats and keep the position they copied.
+export function closePositions(
+  r: Round,
+  submissions: Submission[],
+  feedback: Map<string, Feedback>,
+  now: number,
+  ineligible: ReadonlyMap<string, string> = new Map(),
+): Submission[] {
   if (!voting(r, Date.parse(r.opens)) || !(now >= Date.parse(r.ends))) throw Error("The voting period has not ended.");
   const pool = submissions.filter((s) => s.round === r.id);
   return pool.map((s) => {
+    const reason = ineligible.get(s.id);
+    if (reason) return { ...s, explicit: "no-vote" as const, votes: [], ineligible: reason };
     const source = effectiveSubmission(s, submissions);
     if (!source) return { ...s, explicit: "no-vote" as const, votes: [] };
     if (!s.follows && source.votes.some((v) => !v.removed && duplicate(submissions, s, v.issue)))

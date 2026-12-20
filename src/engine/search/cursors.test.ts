@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Cursors } from "./cursors";
+import { cursorSlots, Cursors, ownerBudget, ownerSlots, type CursorOwner } from "./cursors";
 const snapshot = { kind: "Task", auth: "alice" };
 test("one snapshot serves long repeatable scans, binding and renewing each page independently", () => {
   let now = 0;
@@ -62,4 +62,64 @@ test("tiny searches still respect the live snapshot count limit", () => {
   expect(allocate).toThrow("capacity");
   now = 120000;
   expect(allocate).not.toThrow();
+});
+
+const visitor = (n: number): CursorOwner => ({ id: "address:" + n, public: true });
+const person = (n: number): CursorOwner => ({ id: "person:" + n, public: false });
+function shared(cost = 1) {
+  let now = 0;
+  const pool = new Cursors<typeof snapshot>(() => cost, () => now);
+  return {
+    issue: (owner?: CursorOwner) => pool.issue({ ...snapshot }, { offset: 1 }, owner),
+    live: (token: string) => {
+      try {
+        return !!pool.resume(new URLSearchParams({ _cursor: token }), "Task", "alice");
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+test("one client's searches displace only its own oldest results", () => {
+  const { issue, live } = shared();
+  const others = [issue(), issue(person(1)), issue(visitor(1))];
+  const mine = Array.from({ length: ownerSlots }, () => issue(visitor(2)));
+  // Following a link keeps that result set. The least recently used goes first.
+  expect(live(mine[0])).toBeTrue();
+  const next = issue(visitor(2));
+  expect(live(mine[0])).toBeTrue();
+  expect(live(mine[1])).toBeFalse();
+  expect(live(mine[2])).toBeTrue();
+  for (let i = 0; i < 3 * cursorSlots; i++) issue(visitor(2));
+  expect(live(next)).toBeFalse();
+  expect(others.every(live)).toBeTrue();
+});
+
+test("a client's share also limits the size of its results, but allows one large result", () => {
+  const half = shared(ownerBudget / 2);
+  const [a, b, c] = [1, 2, 3].map(() => half.issue(person(1)));
+  expect([a, b, c].map(half.live)).toEqual([false, true, true]);
+  const large = shared(ownerBudget * 2);
+  const first = large.issue(person(1));
+  const second = large.issue(person(1));
+  expect([first, second].map(large.live)).toEqual([false, true]);
+  expect(large.live(large.issue(person(2)))).toBeTrue();
+});
+
+test("many visitors filling the pool yield to others and never displace signed-in readers", () => {
+  const { issue, live } = shared();
+  const internal = issue();
+  const reader = issue(person(1));
+  const small = issue(visitor(0));
+  for (let v = 1; v <= 40; v++) for (let i = 0; i < ownerSlots; i++) issue(visitor(v));
+  expect([internal, reader, small].map(live)).toEqual([true, true, true]);
+  expect(live(issue(person(2)))).toBeTrue();
+  expect(live(issue(visitor(99)))).toBeTrue();
+
+  const busy = shared();
+  const kept: string[] = [];
+  for (let p = 0; p < cursorSlots / ownerSlots; p++) for (let i = 0; i < ownerSlots; i++) kept.push(busy.issue(person(p)));
+  expect(() => busy.issue(visitor(1))).toThrow("capacity");
+  expect(kept.every(busy.live)).toBeTrue();
 });

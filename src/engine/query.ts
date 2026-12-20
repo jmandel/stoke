@@ -1963,11 +1963,21 @@ function isUnknownParameter(kind: string, code: string): boolean {
 // errors. Under Prefer: handling=lenient, also ignore unrecognized top-level
 // parameter names while keeping unsupported modifiers, controls, and invalid
 // values on known parameters as 400 errors.
+/** Limits on one search. A longer list of values belongs in one comma-separated parameter. */
+export const maxSearchParameters = 512;
+export const maxSearchValues = 16384;
+/** Refuse an oversized search before any work that grows with its parameters. */
+export function checkSearchSize(params: URLSearchParams) {
+  if (params.size > maxSearchParameters)
+    throw new SearchError(`A search is limited to ${maxSearchParameters} parameters`, 422);
+}
+
 export function normalizeSearchParamsWithHandling(
   kind: string,
   params: URLSearchParams,
   lenient = false
 ): { params: URLSearchParams; ignored: string[] } {
+  checkSearchSize(params);
   if (kind !== "Resource" && !kinds.has(kind)) throw new SearchError("Unsupported resource type");
   let needsRewrite = false;
   for (const [code, value] of params) {
@@ -2062,7 +2072,12 @@ export function plan(
   const bareReferences: BareReferenceTracker = { groups: new Map(), seen: new Set() };
   const base = localBasePrefix(options?.base);
   let cachedBaseSlot: string | undefined;
-  const bind: Bind = Object.assign((v: string) => "$" + values.push(v), {
+  const bind: Bind = Object.assign((v: string) => {
+    // PostgreSQL itself refuses more than 65,535 values, as a storage error.
+    if (values.length >= maxSearchValues)
+      throw new SearchError(`A search is limited to ${maxSearchValues} values`, 422);
+    return "$" + values.push(v);
+  }, {
     base,
     baseSlot: base ? () => (cachedBaseSlot ??= "$" + values.push(base)) : undefined,
     now: options?.now,

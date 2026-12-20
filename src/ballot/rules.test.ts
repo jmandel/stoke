@@ -8,6 +8,7 @@ import {
   closePositions,
   eligibleChoices,
   removeAction,
+  tally,
 } from "./rules";
 
 const r: Round = {
@@ -131,4 +132,20 @@ test("a follower's direct vote elsewhere takes priority over a later copied nega
   expect(follower.votes).toEqual([]);
   expect(position(follower)).toBe("affirmative");
   expect(closePositions(other, rows, feedback, close)[0].votes).toEqual(rows[3].votes);
+});
+
+test("a follower whose copied comments were all cast elsewhere closes as abstain, not no-vote", () => {
+  const rows = pool();
+  const other = { ...r, id: "z-other" };
+  const registration = { ...rows[1], id: "other-two", round: other.id };
+  rows.push(revise(other, [registration], "two", now, "affirmative", a));
+  rows[1] = revise(r, rows, "two", now, "follow", undefined, (rows[0] = { ...rows[0], explicit: "affirmative" }).id);
+  // This leader takes part only through a comment.
+  rows[0] = { ...rows[0], explicit: "no-vote", votes: [{ issue: a.id, version: "1", choice: "negative" }] };
+  const [leader, follower, absent] = closePositions(r, rows, new Map([[a.id, a]]), close);
+  expect(position(leader)).toBe("negative");
+  expect(follower.votes).toEqual([]);
+  expect(position(follower)).toBe("abstain");
+  expect(position(absent)).toBe("no-vote");
+  expect(tally([leader, follower, absent]).returned).toBe(2);
 });
