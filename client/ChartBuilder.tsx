@@ -5,6 +5,7 @@ import { AgentButton } from "./Agent";
 import type { DataSource } from "../src/agent/analytics";
 import { analyticsTarget } from "../src/agent/analytics";
 import { presets } from "../src/analytics/presets";
+import { toCsvRows } from "../src/csv";
 import React, { useEffect, useState } from "react";
 import { Link, useWorkspace } from "./workspace";
 import { Encoding, starter } from "./Encoding";
@@ -657,10 +658,7 @@ export function Builder({
               className="button small push"
               onClick={() => {
                 const columns = Object.keys(output.rows[0]);
-                const cell = (v: any) => '"' + String(v ?? "").replaceAll('"', '""') + '"';
-                const csv = [columns, ...output.rows.map((r) => columns.map((c) => r[c]))]
-                  .map((r) => r.map(cell).join(","))
-                  .join("\r\n");
+                const csv = toCsvRows([columns, ...output.rows.map((r) => columns.map((c) => r[c]))]);
                 const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
                 download(name + ".csv", url);
                 setTimeout(() => URL.revokeObjectURL(url), 5000);

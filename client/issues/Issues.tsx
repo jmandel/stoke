@@ -1,5 +1,5 @@
 import { issueRoute } from "./issueRoute";
-import { activeFilterCount, initialQuery, navigatorLayout, trackerColumns } from "./trackerColumns";
+import { activeFilterCount, initialQuery, keepsSelection, navigatorLayout, trackerColumns } from "./trackerColumns";
 import { filingLink } from "./filing";
 import { isSearchMatch } from "../../src/scan";
 import { screen } from "../screen";
@@ -539,12 +539,15 @@ function Navigator({ scope, currentView, q, offset, tracker, params }: { scope?:
   useEffect(() => {
     function resize() {
       setMobile(media.matches);
-      exitSelection();
+      // An open batch holds typed answers for the selected issues: rotating a phone must not discard them.
+      // Stay in Select mode, so the rows can still be changed after it closes.
+      if (keepsSelection(panel)) setSelecting(media.matches);
+      else exitSelection();
       show(current => current === "more" ? "" : current);
     }
     media.addEventListener("change", resize);
     return () => media.removeEventListener("change", resize);
-  }, [media]);
+  }, [media, panel]);
   const mark = (i: Issue, n: number, range = false) => {
     if (!layout.showCheckboxes || busy || error) return;
     const items = range && anchor != null ? rows.slice(Math.min(n, anchor), Math.max(n, anchor) + 1) : [i];

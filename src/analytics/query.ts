@@ -1,3 +1,4 @@
+import { plainCsv } from "../csv";
 import { createSearchRateLimiter } from "../server/rateLimit";
 
 // Every query, including named reports, runs in a disposable Linux namespace.
@@ -178,7 +179,7 @@ export async function query(
           : "Query failed or exceeded the worker limits.";
         throw new AnalyticsError(message);
       }
-      if (format === "csv") return out;
+      if (format === "csv") return plainCsv(out);
       const rows = JSON.parse(out.trim() || "[]");
       return format === "ndjson" ? rows.map((r: any) => JSON.stringify(r) + "\n").join("") : JSON.stringify(rows);
     } finally {

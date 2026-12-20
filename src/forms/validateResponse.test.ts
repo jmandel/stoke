@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
-  applyCalculated, buildItems, calculate, emptyState, isEnabled, optionsOf, populateState, prefillState, stateFromResponse,
-  validateState, type QItem, type QRItem, type Questionnaire, type QuestionnaireResponse,
+  answerMoves, applyCalculated, buildItems, calculate, emptyState, isEnabled, optionsOf, populateState, prefillState, sameAnswer, stateFromResponse,
+  validateState, type Answer, type QItem, type QRItem, type Questionnaire, type QuestionnaireResponse,
 } from "./model";
 import { SDC, type ExprKind } from "./sdc";
 import { checkForm } from "./tree";
@@ -350,4 +350,46 @@ test("C4 M2: answers fit a question only within every limit it sets", () => {
   expect(fits({ type: "choice", extension: expr("answerExpression", "%user.name") }, ...text("Ann"))).toBe(true);
   // Conditions on the rest of the form don't matter here.
   expect(fits({ required: true, enableWhen: [{ question: "y", operator: "exists", answerBoolean: true }] }, ...text("a"))).toBe(true);
+});
+
+test("C5 H-1: thousands of calculated answers are matched to thousands of others in linear time", () => {
+  const q = form({ linkId: "s", type: "string", repeats: true }, {
+    linkId: "p", type: "string", repeats: true, item: [{ linkId: "c", type: "string" }],
+    extension: expr("calculatedExpression", "%resource.item.where(linkId='s').answer.value"),
+  });
+  const answers = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => ({ valueString: prefix + i }));
+  const qr = response({ linkId: "s", answer: answers("calculated", 2000) }, { linkId: "p", answer: answers("submitted", 8000) });
+  responseProblems(q, qr, {}); // compile first
+  // This took 3.6 s; now about 25 ms. The limit leaves room for a busy machine.
+  const times = [1, 2, 3].map(() => {
+    const start = performance.now();
+    responseProblems(q, qr, {});
+    return performance.now() - start;
+  });
+  expect(Math.min(...times)).toBeLessThan(200);
+  // Matching alone, where the old cost was: every pair differs, or every answer is the same.
+  for (const [was, now] of [[answers("a", 50_000), answers("b", 50_000)], [Array(50_000).fill({ valueString: "x" }), Array(50_000).fill({ valueString: "x" })]]) {
+    const start = performance.now();
+    expect(answerMoves(was, now).size).toBe(was[0] === was[1] ? 50_000 : 0);
+    expect(performance.now() - start).toBeLessThan(1000);
+  }
+});
+
+test("C5 H-1: answers are matched as sameAnswer compares them, each to its first unused equal", () => {
+  let seed = 9;
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+  const pool: Answer[] = [
+    ...["a", "b"].flatMap((code) => [undefined, "", "x", "y"].map((system) => ({ valueCoding: { code, system, display: code + rnd(9) } }))),
+    { valueString: "a" }, { valueString: "1" }, { valueInteger: 1 }, { valueUri: "a" }, { valueBoolean: false },
+    { valueReference: { reference: "Group/a", display: "A" } }, { valueReference: { reference: "Group/a" } }, { valueReference: { reference: "Group/b" } },
+  ];
+  for (let round = 0; round < 500; round++) {
+    const [was, now] = [0, 1].map(() => Array.from({ length: rnd(12) }, () => pool[rnd(pool.length)]));
+    const want = new Map<number, number>();
+    now.forEach((answer, index) => {
+      const prior = was.findIndex((a, i) => !want.has(i) && sameAnswer(a, answer));
+      if (prior >= 0) want.set(prior, index);
+    });
+    expect([...answerMoves(was, now)]).toEqual([...want]);
+  }
 });

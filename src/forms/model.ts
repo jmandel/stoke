@@ -488,6 +488,15 @@ export function applyCalculated(q: Questionnaire, s: FillState, ctx: LaunchConte
 /** The same, for callers that refuse a response outright: throws an ExprError. */
 export const calculate = (q: Questionnaire, s: FillState, ctx: LaunchContext = {}): FillState => calculateFrom(q, s, ctx).state;
 
+/** Repeating calculated questions with questions under them. Their answers can move, and those below move along. */
+export function calculatedParents(q: Questionnaire): Set<string> {
+  const parents = new Set<string>();
+  walkItems(q.item, (i) => {
+    if (i.repeats && isQuestion(i) && childItems(i).length && itemExpression(i, "calculatedExpression")) parents.add(i.linkId);
+  });
+  return parents;
+}
+
 /**
  * Calculate, and keep the answers under a calculated repeating question with the answer they were given
  * for. Children are indexed by their parent's position, so when the calculated answers are reordered,
@@ -500,10 +509,7 @@ export const calculate = (q: Questionnaire, s: FillState, ctx: LaunchContext = {
 export function calculateFrom(
   q: Questionnaire, s: FillState, ctx: LaunchContext = {}, occurrences: Record<string, Answer[]> = s.answers,
 ): { state: FillState; occurrences: Record<string, Answer[]> } {
-  const parents = new Set<string>();
-  walkItems(q.item, (i) => {
-    if (i.repeats && isQuestion(i) && childItems(i).length && itemExpression(i, "calculatedExpression")) parents.add(i.linkId);
-  });
+  const parents = calculatedParents(q);
   const budget = { spent: 0 };
   let next = settleCalculations(q, s, ctx, budget);
   for (let pass = 0; parents.size; pass++) {
@@ -511,7 +517,9 @@ export function calculateFrom(
     for (const [key, old] of Object.entries(occurrences)) {
       if (!parents.has(key.slice(key.lastIndexOf("/") + 1))) continue;
       const now = next.answers[key] ?? [];
-      if (JSON.stringify(old) !== JSON.stringify(now)) moves.set(key, answerMoves(old, now, budget));
+      if (JSON.stringify(old) === JSON.stringify(now)) continue;
+      spend({ nodes: 1, spent: budget.spent += old.length + now.length }, 0);
+      moves.set(key, answerMoves(old, now));
     }
     if (!moves.size) break;
     if (pass > parents.size) throw new ExprError("Calculated repeating answers did not converge", "");
@@ -547,13 +555,35 @@ export function calculateFrom(
   return { state: next, occurrences };
 }
 
-/** Where each answer of one list is in another: its first unused equal. */
-function answerMoves(was: Answer[], now: Answer[], budget: { spent: number }): Map<number, number> {
-  spend({ nodes: 1, spent: budget.spent += (was.length * now.length) / 32 }, 0);
+/**
+ * Where each answer of one list is in another: its first unused equal, as sameAnswer compares them. A
+ * Coding without a system equals one with any, so each Coding is listed by its code alone and by its
+ * code and system. Every list is read once, so the work grows with the number of answers.
+ */
+export function answerMoves(was: Answer[], now: Answer[]): Map<number, number> {
+  const key = (a: Answer, system?: string) => {
+    const kind = valueKeyOf(a), value = valueOf(a);
+    if (kind === "valueCoding") return JSON.stringify([kind, value.code, system]);
+    return JSON.stringify([kind, kind === "valueReference" ? value.reference ?? value : value]);
+  };
+  const systemOf = (a: Answer): string => a.valueCoding?.system || "";
+  // Positions in `was`, last first, so that the first is popped first.
+  const places = new Map<string, number[]>();
+  const list = (k: string, i: number) => { const at = places.get(k); if (at) at.push(i); else places.set(k, [i]); };
+  for (let i = was.length - 1; i >= 0; i--) {
+    list(key(was[i]), i);
+    if (was[i].valueCoding) list(key(was[i], systemOf(was[i])), i);
+  }
   const moves = new Map<number, number>();
+  const first = (k: string) => {
+    const at = places.get(k);
+    while (at?.length && moves.has(at.at(-1)!)) at.pop();
+    return at?.at(-1) ?? Infinity;
+  };
   now.forEach((answer, index) => {
-    const prior = was.findIndex((a, i) => !moves.has(i) && sameAnswer(a, answer));
-    if (prior >= 0) moves.set(prior, index);
+    const system = systemOf(answer);
+    const prior = system ? Math.min(first(key(answer, system)), first(key(answer, ""))) : first(key(answer));
+    if (prior < Infinity) moves.set(prior, index);
   });
   return moves;
 }

@@ -614,6 +614,22 @@ describe("wikiOps Cycle 2 regressions", () => {
       expect(items[2].answer).toEqual([{ valueString: "final" }]);
     });
 
+    test("C5 H-02: a saved reorder of a form's answers isn't overwritten by a room that lacks it", async () => {
+      const { ops, put, resources } = makeStore();
+      put(form);
+      const page = put(structuredPage(answers()));
+      put(structuredDraft(page, answers({ tags: ["a", "b"] })));
+      put(stamped(structuredDraft(page, answers({ tags: ["b", "a"] })), "lin-00001"));
+      const snap = {
+        title: "Minutes", markdown: "", structured: answers({ tags: ["a", "b", "room"] }), before: BEFORE, after: AFTER,
+        base: "Composition/m1-draft/_history/1", seen: null, lineage: "lin-00001", contributors: ["alice"], actor,
+      };
+      expect((await ops.docPersist("Composition/m1-draft", snap))?.stale).toBe("Composition/m1-draft/_history/2");
+      expect((await ops.docPersist("Composition/m1-draft", { ...snap, late: true }))?.late).toBe(true);
+      const tags = dataOn(resources.get("Composition/m1-draft"))!.qr.item.find((i: any) => i.linkId === "tags");
+      expect(tags.answer.map((a: any) => a.valueString)).toEqual(["b", "a", "room"]);
+    });
+
     test("a room's own save whose answer was lost doesn't bring back text removed since", async () => {
       const { ops, put, resources } = makeStore();
       const page = put(textPage("Intro"));

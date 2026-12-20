@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { IDLE_MS, MAX_MS, MIN_GAP_MS, applyEdits, checkpointDue, keepsAnswers, keepsChanges, leaderOf, merge3, mergeAnswers, threeWay, mergeCopies } from "./merge";
+import { boundedDiff } from "./boundedDiff";
 import { applyToText, mergeStructuredFields, seedDoc, snapshotStructuredFields } from "./coedit";
 import { richFieldUrl, type StructuredData } from "./structured";
 import { fieldAnswers, seedStructuredDoc } from "./structuredDoc";
@@ -282,4 +283,86 @@ test("C4 H3: two copies of one document merge from what they share, so shared ty
     expect([base, a, b, mergeCopies(base, a, b)]).toEqual([base, a, b, want]);
     expect([base, b, a, mergeCopies(base, b, a)]).toEqual([base, b, a, want]);
   }
+});
+
+// Texts with nothing in common, as a page replaced whole on two sides.
+function unrelated(size: number, mark: string): string {
+  let out = "", seed = mark.charCodeAt(0);
+  while (out.length < size) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    out += mark + (seed % 99991).toString(36) + ((seed >> 9) % 12 ? " " : "\n");
+  }
+  return out + mark; // nothing in common at the end either
+}
+
+test("C5 H-2: merging large unrelated texts takes bounded time and loses neither side", () => {
+  // These took 16 s at 23 KB, and grew with the square of the size. Now about 10 to 70 ms: the limit leaves room for a busy machine.
+  for (const size of [23_000, 100_000]) {
+    const [base, a, b] = ["X", "A", "B"].map((mark) => unrelated(size, mark));
+    for (const merge of [merge3, mergeCopies]) {
+      const start = performance.now();
+      const merged = merge(base, a, b);
+      expect(performance.now() - start).toBeLessThan(500);
+      const words = (text: string) => text.match(/[XAB][a-z0-9]+/g)!;
+      const kept = new Set(words(merged));
+      expect([...words(a), ...words(b)].filter((w) => !kept.has(w))).toEqual([]);
+      expect([...kept].filter((w) => w.startsWith("X"))).toEqual([]);
+    }
+  }
+});
+
+test("C5 H-2: edits spread over a long page still merge exactly, with large pastes on both sides", () => {
+  const page = Array.from({ length: 330 }, (_, i) => `Paragraph ${i} has some ordinary words about topic ${i * 7} and people.\n\n`);
+  const ours = [...page], theirs = [...page], want = [...page];
+  for (let i = 0; i < page.length; i += 10) {
+    want[i] = ours[i] = page[i].replace("ordinary", "OURS");
+    want[i + 5] = theirs[i + 5] = page[i + 5].replace("people", "THEIRS 😀");
+  }
+  want[100] = ours[100] += "Pasted by us. ".repeat(100) + "\n\n";
+  want[303] = theirs[303] = "Pasted by them. ".repeat(100) + "\n\n" + theirs[303];
+  for (const merge of [merge3, mergeCopies]) expect(merge(page.join(""), ours.join(""), theirs.join(""))).toBe(want.join(""));
+});
+
+test("C5 H-2: a bounded diff always gives back both texts, whole characters only", () => {
+  let seed = 3;
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+  const text = (n: number) => Array.from({ length: n }, () => ["a", "b", " ", "\n", "😀", "😁"][rnd(6)]).join("");
+  for (let round = 0; round < 200; round++) {
+    const a = text(rnd(3000)), parts = Array.from(a);
+    for (let n = rnd(round % 2 ? 8 : 600); n > 0; n--) parts.splice(rnd(parts.length + 1), rnd(3), text(rnd(5)));
+    const b = parts.join("");
+    const d = boundedDiff(a, b);
+    expect(d.filter(([op]) => op !== 1).map(([, s]) => s).join("")).toBe(a);
+    expect(d.filter(([op]) => op !== -1).map(([, s]) => s).join("")).toBe(b);
+    expect(d.every(([, s]) => s.isWellFormed())).toBe(true);
+  }
+});
+
+test("C5 M-02: concurrent emoji edits never leave half a character", () => {
+  expect(mergeCopies("Plan", "Plan 😀", "Plan 😁")).toBe("Plan 😀😁");
+  const ends = ["", " 😀", " 😁", " 👩‍💻", " 👩‍🔬", " e\u0301", " 𝒳", "😀😁"];
+  for (const base of ["", "Plan", "Plan 😂", "😀 Plan 😁"]) for (const a of ends) for (const b of ends) for (const merge of [merge3, mergeCopies]) {
+    for (const [x, y] of [[base + a, base + b], [a + base, b + base], [a, base + b]]) {
+      const merged = merge(base, x, y);
+      expect([base, x, y, merged, merged.isWellFormed()]).toEqual([base, x, y, merged, true]);
+    }
+  }
+});
+
+test("C5 H-02: a reorder that a snapshot lacks is not taken for one it has, and merging keeps it", () => {
+  const v = (s: string) => [...s].map((valueString) => ({ valueString }));
+  for (const [base, later, now, kept] of [
+    ["AB", "BA", "AB", false],
+    ["AB", "BA", "BA", true],
+    ["AB", "BA", "BCA", true],   // the reorder, and a later addition
+    ["AB", "BA", "ABC", false],  // an independent addition only
+    ["AB", "BA", "B", true],     // the reorder, and a later removal
+    ["AAB", "ABA", "AAB", false],
+    ["AAB", "ABA", "ABA", true],
+    ["AB", "ABC", "BAC", true],  // the room's own reorder; the save only added C
+    ["AB", "AB", "BA", true],
+  ] as const) expect([base, later, now, keepsAnswers(v(base), v(later), v(now))]).toEqual([base, later, now, kept]);
+  expect(mergeAnswers(v("AB"), v("AB"), v("BA"), true)).toEqual(v("BA"));
+  expect(mergeAnswers(v("AB"), v("ABC"), v("BA"), true)).toEqual(v("BAC"));
+  expect(mergeAnswers(v("AB"), v("BA"), v("ABC"), true)).toEqual(v("BAC"));
 });

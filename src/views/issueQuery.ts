@@ -72,9 +72,3 @@ export function changeFacet(terms: string, clause: string, index?: number): stri
   else parts.splice(index, 1, clause);
   return withOrder(parts, order);
 }
-
-export function csvCell(input: unknown): string {
-  const v = String(input ?? "");
-  const safe = /^\s*[=+@-]/.test(v) ? "'" + v : v;
-  return /[",\r\n]/.test(safe) ? '"' + safe.replaceAll('"', '""') + '"' : safe;
-}

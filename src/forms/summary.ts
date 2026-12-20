@@ -5,6 +5,7 @@ import {
   answerText, answersByLinkId, optionAnswer, optionLabel, questions, sameAnswer, valueOf, versionNumber,
   type Answer, type QItem, type Questionnaire, type QuestionnaireResponse,
 } from "./model";
+import { toCsvRows } from "../csv";
 
 export interface Column { linkId: string; label: string; sections: string[]; item: QItem; onlyInVersions?: string[] }
 
@@ -33,12 +34,11 @@ export const rowsFor = (qrs: QuestionnaireResponse[]): Row[] =>
 
 export const cellText = (as?: Answer[]) => (as || []).map(answerText).filter(Boolean).join("; ");
 
-const csvCell = (s: string) => (/[",\r\n]/.test(s) || /^[=+\-@]/.test(s) ? `"${(/^[=+\-@]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"` : s);
 /** CSV with a header row: response id, status, author, authored, form version, then one column per question. */
 export function toCsv(columns: Column[], rows: Row[], authorName: (qr: QuestionnaireResponse) => string = (qr) => qr.author?.display ?? qr.author?.reference ?? "Anonymous"): string {
   const head = ["Response", "Status", "Author", "Authored", "Form version", ...columns.map(columnTitle)];
   const body = rows.map((r) => [r.qr.id ?? "", r.qr.status, authorName(r.qr), r.qr.authored ?? "", r.version ?? "", ...columns.map((c) => cellText(r.cells.get(c.linkId)))]);
-  return [head, ...body].map((l) => l.map((x) => csvCell(String(x))).join(",")).join("\r\n") + "\r\n";
+  return toCsvRows([head, ...body]) + "\r\n";
 }
 
 export type Summary =

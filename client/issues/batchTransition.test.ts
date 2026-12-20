@@ -291,3 +291,80 @@ test("unknown rejections remain retryable and structured denials retain their me
   expect(decisionDenial({ status: 403 })).toBe("Permission denied.");
   expect(decisionDenial({ status: 403, message: "Restricted" })).toBe("Permission denied. Restricted");
 });
+
+test("C5 H-01: a row's edits stay with their calculated parent however shared answers reorder it", () => {
+  const source: QItem = { linkId: "source", type: "string", repeats: true };
+  const local: QItem = { linkId: "local", type: "string", repeats: true };
+  const form = q(source, local, {
+    linkId: "parent", type: "string", repeats: true,
+    extension: calculated("item.where(linkId='source').answer.value | item.where(linkId='local').answer.value"),
+    item: [
+      { linkId: "child", type: "string" },
+      { linkId: "rows", type: "group", repeats: true, item: [{ linkId: "cell", type: "string" }] },
+    ],
+  });
+  type Parent = [name: string, child: string | undefined, ...cells: string[]];
+  const parent = ([valueString, child, ...cells]: Parent) => ({
+    valueString, item: [
+      ...(child ? [{ linkId: "child", answer: [{ valueString: child }] }] : []),
+      ...cells.map((c) => ({ linkId: "rows", item: [{ linkId: "cell", answer: [{ valueString: c }] }] })),
+    ],
+  });
+  const parents = (...list: Parent[]) => list.map(parent);
+  const qr = responseFrom(form, { source: ["A", "B", "C"] });
+  qr.item!.push({ linkId: "parent", answer: parents(["A", "of A", "A1"], ["B", "of B", "B1"], ["C", "of C"]) });
+  const share = (...values: string[]) => ({ q: q(source), qr: responseFrom(q(source), { source: values }) });
+  const answers = (draft: any) => draft.item?.find((i: any) => i.linkId === "parent")?.answer;
+  const edit = (draft: any, list: ReturnType<typeof parents>, own?: string) => ({
+    ...draft, item: [
+      ...draft.item.filter((i: any) => !["parent", "local"].includes(i.linkId)),
+      ...(own ? [{ linkId: "local", answer: [{ valueString: own }] }] : []),
+      { linkId: "parent", answer: list },
+    ],
+  });
+
+  const first = effectiveAnswers({ q: form, qr }, share("B", "A", "C"));
+  expect(answers(first)).toEqual(parents(["B", "of B", "B1"], ["A", "of A", "A1"], ["C", "of C"]));
+  // Edit B, add a group to it, and clear C's answer.
+  const edited = edit(first, parents(["B", "edited B", "B1", "B2"], ["A", "of A", "A1"], ["C", undefined]));
+  const overrides = rowOverrides(form, first, edited);
+  const staged = (...values: string[]) => answers(effectiveAnswers({ q: form, qr }, share(...values), overrides))
+    // An empty group instance is not an answer.
+    .map((a: any) => ({ ...a, item: a.item ?? [] }));
+  const A: Parent = ["A", "of A", "A1"], B: Parent = ["B", "edited B", "B1", "B2"], C: Parent = ["C", undefined];
+  expect(staged("B", "A", "C")).toEqual(parents(B, A, C));
+  expect(staged("A", "B", "C")).toEqual(parents(A, B, C));
+  expect(staged("C", "new", "B", "A")).toEqual(parents(C, ["new", undefined], B, A));
+  // B is gone: its edits go with it, to no other parent. When it returns, so do they.
+  expect(staged("A", "C")).toEqual(parents(A, C));
+  expect(staged("C", "B")).toEqual(parents(C, B));
+
+  // An edit that itself adds a parent.
+  const base = effectiveAnswers({ q: form, qr }, share("A", "B"));
+  const own = rowOverrides(form, base, edit(base, parents(["A", "of A", "A1"], ["B", "of B", "B1"], ["mine", "of mine"]), "mine"));
+  expect(answers(effectiveAnswers({ q: form, qr }, share("B", "A"), own))).toEqual(parents(["B", "of B", "B1"], ["A", "of A", "A1"], ["mine", "of mine"]));
+});
+
+test("C5 H-01: edits follow equal parents in turn, and calculated parents within others", () => {
+  const list = (linkId: string): QItem => ({ linkId, type: "string", repeats: true });
+  const form = q(list("source"), list("inner"), {
+    ...list("parent"), extension: calculated("%resource.item.where(linkId='source').answer.value"),
+    item: [{ ...list("nested"), extension: calculated("%resource.item.where(linkId='inner').answer.value"), item: [{ linkId: "child", type: "string" }] }],
+  });
+  const tree = (outer: string, inner: string, child: (o: number, n: string) => string) => [...outer].map((valueString, o) => ({
+    valueString, item: [{ linkId: "nested", answer: [...inner].map((n) => ({ valueString: n, item: [{ linkId: "child", answer: [{ valueString: child(o, n) }] }] })) }],
+  }));
+  const qr = responseFrom(form, { source: ["A", "A", "B"], inner: ["x", "y"] });
+  qr.item!.push({ linkId: "parent", answer: tree("AAB", "xy", (o, n) => o + n) });
+  const common = q(list("source"), list("inner"));
+  const share = (source: string, inner: string) => ({ q: common, qr: responseFrom(common, { source: [...source], inner: [...inner] }) });
+  const base = effectiveAnswers({ q: form, qr }, share("BAA", "yx"));
+  const edited = structuredClone(base);
+  // Under the second A, under y.
+  (edited.item as any).find((i: any) => i.linkId === "parent").answer[2].item[0].answer[0].item[0].answer = [{ valueString: "edited" }];
+  const overrides = rowOverrides(form, base, edited);
+  const result = effectiveAnswers({ q: form, qr }, share("ABA", "xy"), overrides);
+  expect(result.item?.find((i) => i.linkId === "parent")?.answer).toEqual(
+    tree("ABA", "xy", (o, n) => (o === 2 && n === "y" ? "edited" : [0, 2, 1][o] + n)) as any,
+  );
+});

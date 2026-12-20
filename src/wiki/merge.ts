@@ -1,6 +1,7 @@
 // Pure helpers for co-editing (src/wiki/coedit.ts): text merges, the save leader and the
 // checkpoint timing. No Yjs here, so they are easy to test (src/wiki/merge.test.ts).
 import diff from "fast-diff";
+import { boundedDiff } from "./boundedDiff";
 
 /** One change to a text: replace [from, to) with `insert`. */
 export interface Edit { from: number; to: number; insert: string }
@@ -19,7 +20,7 @@ export function threeWay(base: string, ours: string, theirs: string): Edit[] {
   const at = new Int32Array(base.length).fill(-1);
   const gap = new Int32Array(base.length + 1);
   let b = 0, o = 0;
-  const oursDiff = diff(base, ours);
+  const oursDiff = boundedDiff(base, ours);
   for (const [op, s] of oursDiff) {
     if (op === diff.INSERT) { o += s.length; continue; }
     for (let k = 0; k < s.length; k++, b++) {
@@ -31,7 +32,7 @@ export function threeWay(base: string, ours: string, theirs: string): Edit[] {
   // Both copies may already contain a broadcast change newer than the
   // durable checkpoint. Replaying it would duplicate text and whole rows.
   const local = new Map(changesIn(oursDiff).map(edit => [edit.from, edit]));
-  const changes = changesIn(diff(base, theirs));
+  const changes = changesIn(boundedDiff(base, theirs));
   const insertions = new Set<string>();
   for (const edit of local.values()) {
     if (edit.from === edit.to) insertions.add(insertionKey(base, edit));
@@ -91,10 +92,12 @@ export function applyEdits(text: string, edits: Edit[]): string {
 }
 
 /** Whether `now` still has every change that `later` made to `base`, so it can replace `later` without losing one. */
-export function keepsChanges(base: string, later: string, now: string): boolean {
-  const since = changesIn(diff(later, now));
+export const keepsChanges = (base: string, later: string, now: string) => keeps(base, boundedDiff(base, later), boundedDiff(later, now));
+
+function keeps(base: string, made: diff.Diff[], after: diff.Diff[]): boolean {
+  const since = changesIn(after);
   let shift = 0;
-  return changesIn(diff(base, later)).every((c) => {
+  return changesIn(made).every((c) => {
     const from = c.from + shift, to = from + c.insert.length;
     shift += c.insert.length - (c.to - c.from);
     const removed = base.slice(c.from, c.to);
@@ -110,23 +113,26 @@ export function keepsChanges(base: string, later: string, now: string): boolean 
  * of them holds stays, unless it is from `base` and the other removed it. Compares whole words.
  */
 export function mergeCopies(base: string, a: string, b: string): string {
-  if (keepsChanges(base, a, b)) return b;
-  if (keepsChanges(base, b, a)) return a;
+  const ab = boundedDiff(a, b);
+  if (keeps(base, boundedDiff(base, a), ab)) return b;
+  if (keeps(base, boundedDiff(base, b), ab.map(([op, text]): diff.Diff => [-op as diff.Diff[0], text]))) return a;
   const ids = new Map<string, number>(), words: string[] = [];
   // One character per distinct word or space, past the surrogates if need be, so fast-diff compares words.
-  const encode = (text: string) => (text.match(/\w+|\s|[^\w\s]/g) ?? []).map((w) => {
+  // Whole code points: halves of two emoji must not be merged into one broken character.
+  const encode = (text: string) => (text.match(/\w+|\s|[^\w\s]/gu) ?? []).map((w) => {
     let id = ids.get(w);
     if (id === undefined) { ids.set(w, (id = words.length)); words.push(w); }
     return String.fromCharCode(id < 0xd800 ? id : id + 0x800);
   }).join("");
   const word = (c: string) => words[c.charCodeAt(0) < 0xd800 ? c.charCodeAt(0) : c.charCodeAt(0) - 0x800];
+  const eol = encode("\n");
   const [x, y, z] = [base, a, b].map(encode);
   if (words.length > 0xf000) return merge3(base, a, b);
   // Which base word each word is (-1: none), and which base words are still there.
   const fromBase = (text: string) => {
     const is = new Int32Array(text.length).fill(-1), kept = new Uint8Array(x.length);
     let at = 0, p = 0;
-    for (const [op, s] of diff(x, text)) {
+    for (const [op, s] of boundedDiff(x, text, eol)) {
       if (op === diff.EQUAL) for (let k = 0; k < s.length; k++) { is[at + k] = p + k; kept[p + k] = 1; }
       if (op !== diff.DELETE) at += s.length;
       if (op !== diff.INSERT) p += s.length;
@@ -135,7 +141,7 @@ export function mergeCopies(base: string, a: string, b: string): string {
   };
   const inA = fromBase(y), inB = fromBase(z);
   let out = "", i = 0, j = 0;
-  for (const [op, s] of diff(y, z)) {
+  for (const [op, s] of boundedDiff(y, z, eol)) {
     for (let k = 0; k < s.length; k++) {
       const p = op === diff.DELETE ? inA.is[i + k] : op === diff.INSERT ? inB.is[j + k] : -1;
       if (p < 0 || (op === diff.DELETE ? inB : inA).kept[p]) out += word(s[k]);
@@ -146,18 +152,34 @@ export function mergeCopies(base: string, a: string, b: string): string {
   return out;
 }
 
-/** The same as `keepsChanges` for one typed field's answers. */
-export function keepsAnswers(base: any[], later: any[], now: any[]): boolean {
-  const count = (xs: any[]) => {
-    const out = new Map<string, number>();
-    for (const x of xs) out.set(JSON.stringify(x), (out.get(JSON.stringify(x)) ?? 0) + 1);
-    return out;
-  };
-  const b = count(base), l = count(later), n = count(now);
-  return [...new Set([...b.keys(), ...l.keys()])].every((k) => {
-    const was = b.get(k) ?? 0, is = l.get(k) ?? 0, has = n.get(k) ?? 0;
-    return is === was || (is > was ? has >= is : has <= is);
+/** How often each answer is in a list, by its key. */
+const tally = (keys: string[]) => {
+  const out = new Map<string, number>();
+  for (const k of keys) out.set(k, (out.get(k) ?? 0) + 1);
+  return out;
+};
+
+/** The keys of `xs` that `ys` has too, as often as it has them, in the order of `xs`. */
+const shared = (xs: string[], ys: string[]) => {
+  const left = tally(ys);
+  return xs.filter((k) => {
+    const n = left.get(k) ?? 0;
+    left.set(k, n - 1);
+    return n > 0;
   });
+};
+/** Whether two lists have the answers they share in the same order. */
+const sameOrder = (xs: string[], ys: string[]) => JSON.stringify(shared(xs, ys)) === JSON.stringify(shared(ys, xs));
+const keysOf = (xs: any[]) => xs.map((x) => JSON.stringify(x));
+
+/** The same as `keepsChanges` for one typed field's answers. Their order counts if `later` changed it. */
+export function keepsAnswers(base: any[], later: any[], now: any[]): boolean {
+  const was = keysOf(base), is = keysOf(later), has = keysOf(now);
+  const b = tally(was), l = tally(is), n = tally(has);
+  return [...new Set([...was, ...is])].every((k) => {
+    const x = b.get(k) ?? 0, y = l.get(k) ?? 0, z = n.get(k) ?? 0;
+    return y === x || (y > x ? z >= y : z <= y);
+  }) && (sameOrder(was, is) || sameOrder(is, has));
 }
 
 /** Merge `theirs` into `ours` (both changed from `base`): the merged text. */
@@ -165,15 +187,14 @@ export const merge3 = (base: string, ours: string, theirs: string) => applyEdits
 
 /**
  * 3-way merge of one typed field's answers (a FHIR answer[]), shared by the browser, the live room
- * and server persistence. A repeating field keeps both sides' additions and removals, `first`'s
- * order first; in a scalar field that both changed, `second` wins.
+ * and server persistence. A repeating field keeps both sides' additions and removals, in `first`'s
+ * order unless only `second` reordered the answers; in a scalar field that both changed, `second` wins.
  *
  * `repeats` comes from the form. Without it, several answers on any side, or two first answers to
  * an empty field, are taken as repeating (a boolean never is).
  */
 export function mergeAnswers(base: any[], first: any[], second: any[], repeats?: boolean): any[] {
-  const keys = (xs: any[]) => xs.map((x) => JSON.stringify(x));
-  const b = keys(base), f = keys(first), s = keys(second);
+  const b = keysOf(base), f = keysOf(first), s = keysOf(second);
   const same = (x: string[], y: string[]) => x.length === y.length && x.every((k, i) => k === y[i]);
   const scalar = (xs: any[]) => structuredClone(repeats === false ? xs.slice(-1) : xs);
   if (same(s, b) || same(s, f)) return scalar(first);
@@ -195,8 +216,10 @@ export function mergeAnswers(base: any[], first: any[], second: any[], repeats?:
     const n = left.get(k)!;
     if (n > 0) { left.set(k, n - 1); out.push(structuredClone(xs[i])); }
   });
+  const reordered = sameOrder(b, f) && !sameOrder(b, s);
+  if (reordered) add(second, s);
   add(first, f);
-  add(second, s);
+  if (!reordered) add(second, s);
   return out;
 }
 

@@ -2,6 +2,7 @@
 // page documents (pageResponse.ts) and $validate share these rules, so that a response $validate
 // accepts is not refused on saving for one of these reasons. Who may save it is decided by the writers.
 import { isPageSubmission, type Questionnaire, type QuestionnaireResponse } from "./model";
+import { isPageDocumentTemplate } from "./pageEligibility";
 
 const STATUS_NEXT: Record<string, string[]> = {
   "in-progress": ["in-progress", "completed"],
@@ -50,11 +51,13 @@ export function lifecycleProblem(
     }
   }
   if (page) {
-    // Whatever is saved, only these can replace it. A document keeps its form after that is retired.
+    // Whatever is saved, only these can replace it. A document keeps its form after that is retired,
+    // but a draft form, or one that can't be used on a page, never had documents.
     if (!["in-progress", "amended"].includes(next.status)) {
       return { at: "status", message: `A saved page response can become in-progress or amended, not ${next.status}` };
     }
-    return next.status === "amended" && !open ? closed : undefined;
+    if (next.status === "in-progress") return form && isPageDocumentTemplate(form) ? undefined : closed;
+    return open ? undefined : closed;
   }
   // Only submitting needs an open form. A draft can still be edited, and a submission amended.
   if (next.status === "completed" && !open) return closed;

@@ -32,3 +32,6 @@ export function navigatorLayout(mobile: boolean, selecting: boolean) {
     ] as const : [],
   };
 }
+
+/** Whether the selected issues stay when the window crosses the mobile width: while a batch of them is open. */
+export const keepsSelection = (panel: string) => panel === "bulk";

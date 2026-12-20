@@ -1,5 +1,5 @@
-import { applyCalculated, instancePrefix, questions, sameAnswer, type FillState, type Questionnaire } from "../../src/forms/model";
-import { ExprError, itemExpression, type LaunchContext } from "../../src/forms/sdc";
+import { answerMoves, applyCalculated, calculatedParents, instancePrefix, type Answer, type FillState, type Questionnaire } from "../../src/forms/model";
+import { ExprError, type LaunchContext } from "../../src/forms/sdc";
 
 // Descendants are indexed by their parent's position in the answer array.
 export function withoutOccurrence<T>(entries: Record<string, T>, key: string, index: number) {
@@ -24,9 +24,7 @@ export function removeAnswer(state: FillState, key: string, index: number): Fill
 // Move descendants from the pre-calculation state. Calculated children may
 // already have been evaluated against the wrong occurrence, so evaluate again.
 export function reconcileCalculated(q: Questionnaire, before: FillState, context: LaunchContext, next = applyCalculated(q, before, context)) {
-  const parents = new Set(questions(q).filter(({ item }) =>
-    item.repeats && item.item?.length && itemExpression(item, "calculatedExpression")
-  ).map(({ item }) => item.linkId));
+  const parents = calculatedParents(q);
   if (!parents.size) return next;
   for (let pass = 0; pass <= parents.size; pass++) {
     const moves = new Map<string, Map<number, number>>();
@@ -34,12 +32,7 @@ export function reconcileCalculated(q: Questionnaire, before: FillState, context
       if (!parents.has(key.slice(key.lastIndexOf("/") + 1))) continue;
       const old = before.answers[key], current = next.answers[key] ?? [];
       if (JSON.stringify(old) === JSON.stringify(current)) continue;
-      const indices = new Map<number, number>();
-      current.forEach((answer, index) => {
-        const prior = old.findIndex((a, i) => !indices.has(i) && sameAnswer(a, answer));
-        if (prior >= 0) indices.set(prior, index);
-      });
-      moves.set(key, indices);
+      moves.set(key, answerMoves(old, current));
     }
     if (!moves.size) return next;
     // Only move the outermost changed parent on each path this pass.
@@ -68,6 +61,34 @@ export function reconcileCalculated(q: Questionnaire, before: FillState, context
     next = applyCalculated(q, before, context);
   }
   throw new ExprError("Calculated repeating answers did not converge", "");
+}
+
+const linkIdOf = (key: string) => key.slice(key.lastIndexOf("/") + 1);
+
+/**
+ * Paths of entries under calculated parents, as the parents' answers stand in `now` instead of `was`.
+ * Undefined if the answer an entry belongs to is gone. `depth` is how many such parents a path has.
+ */
+export function followParents(parents: Set<string>, was: Record<string, Answer[]>, now: Record<string, Answer[]>) {
+  const moves = new Map<string, Map<number, number>>();
+  const depth = (path: string) => [...path.matchAll(/#\d+\//g)].filter((m) => parents.has(linkIdOf(path.slice(0, m.index)))).length;
+  const locate = (path: string): string | undefined => {
+    let to = "", end = 0;
+    for (const match of path.matchAll(/#(\d+)(?=\/)/g)) {
+      const key = path.slice(0, match.index);
+      to += path.slice(end, match.index);
+      let index: number | undefined = +match[1];
+      if (parents.has(linkIdOf(key))) {
+        if (!moves.has(key)) moves.set(key, answerMoves(was[key] ?? [], now[to] ?? []));
+        index = moves.get(key)!.get(index);
+        if (index === undefined) return undefined;
+      }
+      to = instancePrefix(to, index);
+      end = match.index + match[0].length;
+    }
+    return to + path.slice(end);
+  };
+  return { depth, locate };
 }
 
 export function tryCalculation(previous: FillState, calculate: () => FillState) {

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { joinTracker, type FieldDef } from "../../src/model";
 import { defaultFields, inSpace, parts, scoped } from "./query";
-import { activeFilterCount, initialQuery, navigatorLayout, trackerColumns } from "./trackerColumns";
+import { activeFilterCount, initialQuery, keepsSelection, navigatorLayout, trackerColumns } from "./trackerColumns";
 
 test("filter count matches chips, excluding order and the fixed space constraint", () => {
   const count = (q: string, fixed?: string) => activeFilterCount(parts(q).terms, fixed);
@@ -52,4 +52,9 @@ test("mobile selection is opt-in and reversible, desktop selection is always ava
       ["pageSize", "count"],
     ]);
   }
+});
+
+test("C5 P2-1: crossing the mobile width keeps the selection only while a batch is open", () => {
+  expect(keepsSelection("bulk")).toBe(true);
+  for (const panel of ["", "more", "columns", "export"]) expect(keepsSelection(panel)).toBe(false);
 });

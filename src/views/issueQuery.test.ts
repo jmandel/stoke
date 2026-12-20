@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { parseQuery } from "../query";
-import { clauses, combine, changeFacet, splitOrder, statusBase, resolvePageQuery, csvCell } from "./issueQuery";
+import { clauses, combine, changeFacet, splitOrder, statusBase, resolvePageQuery } from "./issueQuery";
+import { csvCell } from "../csv";
 
 test("scope and filter both constrain an OR query, including on saved and shared links", () => {
   const input = "status = Triaged OR (status = Submitted AND priority != Low) ORDER BY updated DESC, key";

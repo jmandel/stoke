@@ -17,6 +17,7 @@ import {
   sharedQuestionnaire,
   stageUnchanged,
   type Progress,
+  type RowOverrides,
   type Shared,
 } from "./batchModel";
 import { loadMotion } from "./MotionEvidence";
@@ -34,7 +35,7 @@ type Row = Progress & {
   form?: DecisionForm;
   draft?: QuestionnaireResponse;
   calculationError?: FillState["calculationError"];
-  overrides?: FillState;
+  overrides?: RowOverrides;
 };
 type Props = { items: Issue[]; move?: Transition; close: () => void; finish: () => void };
 
