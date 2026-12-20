@@ -16,13 +16,15 @@ export function Sheet({
   children,
   width = 490,
   className = "",
-  dirty = false,
+  dirty,
+  busy,
   protectBackdrop,
 }: {
   className?: string;
   title: string;
   close: () => void;
   children: ReactNode;
+  busy?: boolean;
   width?: number;
   dirty?: boolean;
   protectBackdrop?: boolean;
@@ -36,6 +38,7 @@ export function Sheet({
       bodyClassName="iq-sheet-body"
       style={{ width }}
       dirty={dirty}
+      busy={busy}
       protectBackdrop={isFormSheet}
       portal
       wrapInner

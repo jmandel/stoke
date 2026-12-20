@@ -6,6 +6,7 @@ import {
   instancePrefix,
   keyOf,
   stateFromResponse,
+  validateState,
   valueOf,
   type FillState,
   type QItem,
@@ -133,19 +134,27 @@ export type Progress = { withdrawn?: boolean; saved?: string; checked?: string; 
 export function pending(r: Progress) {
   return !r.withdrawn && !r.saved && !r.skipped;
 }
-export function hasAnswers(qr?: QuestionnaireResponse): boolean {
-  return !!qr?.item?.some((i) => (i.answer && i.answer.length > 0) || (i.item && i.item.length > 0));
+// Rows are immutable. A revision, withdrawal or preview replaces the object,
+// so a lookup started before that change must not replace the new row.
+export function stageUnchanged<T>(eligible: T[], stage: (row: T) => T) {
+  const staged = new Map(eligible.map((row) => [row, stage(row)]));
+  return (current: T[]) => current.map((row) => staged.get(row) ?? row);
 }
-export function rowNeedsInput(row: { draft?: QuestionnaireResponse; form?: { q: Questionnaire } }): boolean {
+
+type DraftRow = Progress & { draft?: QuestionnaireResponse; form?: { q: Questionnaire } };
+export function rowNeedsInput(row: DraftRow, context: LaunchContext = {}): boolean {
   if (!row.draft) return true;
-  if (hasAnswers(row.draft)) return false;
-  return row.form ? (row.form.q.item?.length ?? 0) > 0 : true;
+  if (!row.form) return false;
+  const { q } = row.form;
+  const state = stateFromResponse(q, row.draft);
+  return validateState(q, state, fillEnv(q, state, context)).length > 0;
 }
-export function batchPlan<T extends Progress & { draft?: QuestionnaireResponse; form?: { q: Questionnaire } }>(rows: T[]) {
+export function batchPlan<T extends DraftRow>(rows: T[], context: (row: T) => LaunchContext = () => ({}), unapplied = false) {
   const remaining = rows.filter(pending);
-  const ready = remaining.length > 0 && remaining.every((row) => !rowNeedsInput(row) && !row.conflict);
+  const missing = new Set(remaining.filter((row) => !row.conflict && rowNeedsInput(row, context(row))));
+  const ready = !unapplied && remaining.length > 0 && !missing.size && !remaining.some((row) => row.conflict);
   const checked = ready && remaining.every((row) => row.checked);
-  return { remaining, ready, checked };
+  return { remaining, ready, checked, missing };
 }
 export function failure(e: Error & { status?: number }): Progress {
   return { checked: undefined, error: e.message, conflict: e.status === 409 || e.status === 412 };

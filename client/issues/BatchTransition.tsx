@@ -1,3 +1,4 @@
+import { DialogCancel } from "../ui/Dialog";
 import { prepareCompiler } from "#sdc-compiler";
 import { useEffect, useState } from "react";
 import type { FillState, QuestionnaireResponse } from "../../src/forms/model";
@@ -14,9 +15,9 @@ import {
   batchPlan,
   receipt,
   revisionChanges,
-  rowNeedsInput,
   rowOverrides,
   sharedQuestionnaire,
+  stageUnchanged,
   type Progress,
   type Shared,
 } from "./batchModel";
@@ -49,13 +50,15 @@ export function BatchTransition({ items, move, close, finish }: Props) {
     return shared?.motionKeys && !shared.motionKeys.has(issue.key) ? undefined : shared;
   }
   const [editing, edit] = useState<Row>();
-  const { remaining, ready, checked } = batchPlan(rows);
+  const [unapplied, setUnapplied] = useState(false);
+  const [reset, setReset] = useState(0);
   const completed = rows.filter((r) => r.saved).length;
   const withdrawnCount = rows.filter((r) => r.withdrawn).length;
   const skippedCount = rows.filter((r) => r.skipped).length;
-  const hasUnsaved = Boolean(shared || editing || rows.some((r) => r.overrides || r.withdrawn));
 
   const context = (i: Issue) => ({ issue: i.raw, user: person, space: d.spaces.find((s) => s.id === i.space)?.raw });
+  const { remaining, ready, checked, missing } = batchPlan(rows, (row) => context(row.issue), unapplied);
+  const hasUnsaved = unapplied || (remaining.length > 0 && !!(shared || rows.some((r) => r.overrides || r.withdrawn)));
   const eligible = remaining.filter((r) => r.form && !r.conflict);
   // Retain previously shared fields if a withdrawal leaves only one
   // applicable row. Newly populated forms must still match the schema.
@@ -180,7 +183,16 @@ export function BatchTransition({ items, move, close, finish }: Props) {
     .filter(Boolean)
     .join(" · ");
   return (
-    <Sheet className="iq-form-sheet" title={sheetTitle} close={leave} width={680} dirty={hasUnsaved} protectBackdrop>
+    <Sheet
+      className="iq-form-sheet"
+      title={sheetTitle}
+      key={editing ? "edit-" + editing.issue.id : "batch"}
+      close={editing ? () => edit(undefined) : leave}
+      width={680}
+      busy={!!busy && !!rows.length}
+      dirty={editing ? undefined : hasUnsaved}
+      protectBackdrop
+    >
       {editing && prior ? (
         <>
           <h3>
@@ -212,7 +224,6 @@ export function BatchTransition({ items, move, close, finish }: Props) {
             move={editing.move!}
             decision={editing.form!}
             done={() => {}}
-            cancel={() => edit(undefined)}
             staged={editing.draft}
             stage={(draft) => {
               const base = effectiveAnswers(editing.form!, sharedFor(editing.issue), undefined, context(editing.issue));
@@ -234,7 +245,7 @@ export function BatchTransition({ items, move, close, finish }: Props) {
           {(busy || statusSummary) && <p role="status">{busy || statusSummary}</p>}
           {error && <p role="alert">{error}</p>}
           {!!common.item?.length && source && (
-            <section className="iq-shared">
+            <section className="iq-shared" inert={!!busy}>
               <h3>Shared answers</h3>
               <p className="muted">
                 Apply answers to all {eligible.length} eligible {eligible.length === 1 ? "issue" : "issues"}. Blank fields keep each issue’s defaults.
@@ -242,7 +253,18 @@ export function BatchTransition({ items, move, close, finish }: Props) {
               {common.item.some((i) => i.linkId === "vote") && (
                 <p className="muted">Motion lookup uses {source.issue.key}. Withdraw any issues outside the motion first.</p>
               )}
+              {unapplied && (
+                <p role="status">
+                  Apply shared answers before changing rows or checking the batch.{" "}
+                  <button className="button small" disabled={!!busy} onClick={() => {
+                    setReset(reset + 1);
+                    setUnapplied(false);
+                  }}>Discard unapplied edits</button>
+                </p>
+              )}
               <Form
+                key={reset}
+                onEdit={() => setUnapplied(true)}
                 questionnaire={common}
                 response={shared?.qr ?? { resourceType: "QuestionnaireResponse", status: "in-progress" }}
                 tracker={source.tracker}
@@ -250,20 +272,27 @@ export function BatchTransition({ items, move, close, finish }: Props) {
                 allowIncomplete
                 submitLabel={shared ? "Update shared answers" : "Apply shared answers"}
                 onSubmit={async (qr) => {
-                  const note = qr.item?.find((i) => i.linkId === "note")?.answer?.[0]?.valueString ?? "";
-                  let motionKeys: Set<string> | undefined;
-                  for (const match of note.matchAll(/\[Carried motion\]\((\/pages\/[^)]+)\)/g)) {
-                    const { motion } = await loadMotion(match[1], source.issue.key);
-                    motionKeys = new Set(eligible.map((r) => r.issue.key));
-                    const outside = eligible
-                      .map((r) => r.issue.key)
-                      .filter((key) => motion.withdrawn.includes(key) || !motion.issues.includes(key));
-                    if (outside.length)
-                      throw Error("Withdraw issues outside this motion before applying its citation: " + outside.join(", "));
+                  if (busy) return;
+                  wait("Applying shared answers…");
+                  try {
+                    const note = qr.item?.find((i) => i.linkId === "note")?.answer?.[0]?.valueString ?? "";
+                    let motionKeys: Set<string> | undefined;
+                    for (const match of note.matchAll(/\[Carried motion\]\((\/pages\/[^)]+)\)/g)) {
+                      const { motion } = await loadMotion(match[1], source.issue.key);
+                      motionKeys = new Set(eligible.map((r) => r.issue.key));
+                      const outside = eligible
+                        .map((r) => r.issue.key)
+                        .filter((key) => motion.withdrawn.includes(key) || !motion.issues.includes(key));
+                      if (outside.length)
+                        throw Error("Withdraw issues outside this motion before applying its citation: " + outside.join(", "));
+                    }
+                    const next = { q: common, qr, motionKeys };
+                    setRows(stageUnchanged(eligible, (row) => stage(row, next)));
+                    share(next);
+                    setUnapplied(false);
+                  } finally {
+                    wait("");
                   }
-                  const next = { q: common, qr, motionKeys };
-                  setRows(rows.map((r) => (eligible.includes(r) ? stage(r, next) : r)));
-                  share(next);
                 }}
               />
             </section>
@@ -272,7 +301,7 @@ export function BatchTransition({ items, move, close, finish }: Props) {
           <div className="iq-batch">
             {rows.map((row) => {
               const i = row.issue;
-              const missingAnswers = !row.saved && !row.skipped && !row.withdrawn && !row.conflict && rowNeedsInput(row);
+              const missingAnswers = missing.has(row);
               return (
                 <section key={i.id}>
                   <div className="iq-line">
@@ -285,13 +314,13 @@ export function BatchTransition({ items, move, close, finish }: Props) {
                       </Link>
                     ) : row.skipped ? null : (
                       <>
-                        <button className="button quiet small" disabled={!!busy} onClick={() => review(row)}>
+                        <button className="button quiet small" disabled={!!busy || unapplied} onClick={() => review(row)}>
                           {row.withdrawn ? "Restore to batch" : row.conflict ? "Review latest" : row.form ? "Revise" : "Retry"}
                         </button>
                         {!row.withdrawn && (
                           <button
                             className="button quiet small"
-                            disabled={!!busy}
+                            disabled={!!busy || unapplied}
                             onClick={() => patch(row, { withdrawn: true, checked: undefined })}
                           >
                             Withdraw
@@ -322,9 +351,7 @@ export function BatchTransition({ items, move, close, finish }: Props) {
             })}
           </div>
           <div className="iq-actions">
-            <button className="button quiet" disabled={!!busy} onClick={leave}>
-              {completed ? "Finish" : "Cancel"}
-            </button>
+            <DialogCancel disabled={!!busy}>{completed ? "Finish" : "Cancel"}</DialogCancel>
             {!!remaining.length && (
               <button className="button primary" disabled={!!busy || !ready} onClick={() => run(!checked)}>
                 {checked ? "Submit " + remaining.length : "Check changes"}

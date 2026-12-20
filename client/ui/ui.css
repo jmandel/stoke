@@ -1,3 +1,5 @@
+@import "./questionnaire.css";
+
 /* Shared composable UI primitives: PageHeader, Tabs, SegmentedControl, and MoreMenu. */
 
 .ui-page-head {
@@ -297,4 +299,12 @@
 :root[data-theme="dark"] .ui-danger-btn {
   color: #111622;
   font-weight: 600;
+}
+
+@media(max-width:780px) {
+  .sa-admin :is(.sa-tools,.sa-row) .button, .sa-editor footer .button {min-height:44px}
+  body .folio-tools :is(button,select), dialog[open] header > .icon-button {
+    min-height:44px;
+    min-width:44px;
+  }
 }

@@ -152,6 +152,7 @@ export function CycleEditor({
       };
     return source;
   });
+  const [initial] = useState(cycle);
   const amend = mode === "amend";
   const [index, pick] = useState(
     Math.max(
@@ -216,9 +217,10 @@ export function CycleEditor({
       title={
         amend ? "Amend schedule" : preview ? "Review publication" : mode === "edit" ? "Edit draft" : "Create cycle"
       }
-      close={() => {
-        if (!busy) close();
-      }}
+      close={close}
+      busy={busy}
+      dirty={cycle !== initial || !!reason}
+      protectBackdrop
     >
       {preview ? (
         <>

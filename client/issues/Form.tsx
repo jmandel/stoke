@@ -1,8 +1,9 @@
+import { removeAnswer, withoutOccurrence } from "./repeatedAnswers";
 import { prepareCompiler } from "#sdc-compiler";
 import {useFeedbackOptions} from "./feedback";
 import { MotionEvidence } from "./MotionEvidence";
 import { taskToIssue, type Tracker } from "../../src/model";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { EXT } from "../../src/model";
 import { targetOf } from "../../src/workflow/engine";
 import { Plus, X } from "lucide-react";
@@ -106,6 +107,7 @@ export interface FormProps {
   onDraft?: (qr: QuestionnaireResponse) => Promise<void>;
   onSubmit: ((qr: QuestionnaireResponse) => Promise<void>) | undefined;
   onCancel?: () => void;
+  onEdit?: () => void;
 }
 
 function PreparedForm(props: FormProps) {
@@ -174,6 +176,7 @@ function LoadedForm({
   onSubmit,
   onDraft,
   onCancel,
+  onEdit,
 }: FormProps) {
   // R4 cannot make "required" conditional. The two mutually exclusive
   // variants edit one Task field. Keep a shared draft, then buildItems
@@ -217,6 +220,7 @@ function LoadedForm({
     if (box && input instanceof HTMLSelectElement) {
       anchor.current = { box, input, top: input.getBoundingClientRect().top };
     }
+    onEdit?.();
     fail("");
     setState(applyCalculated(q, s, context));
   }
@@ -244,9 +248,10 @@ function LoadedForm({
       if (type === "group") {
         const n = repeats ? instanceCount(state, key) : 1;
         function count(next: number) {
-          const active = instancePrefix(key, next) + "/";
-          const answers = Object.fromEntries(Object.entries(state.answers).filter(([k]) => !k.startsWith(active)));
-          update({ groups: { ...state.groups, [key]: next }, answers });
+          const groups = next < n ? withoutOccurrence(state.groups, key, next) : state.groups;
+          const answers = next < n ? withoutOccurrence(state.answers, key, next) : state.answers;
+          if (next < n) setAdding((current) => withoutOccurrence(current, key, next));
+          update({ groups: { ...groups, [key]: next }, answers });
         }
         return (
           <section className="iq-group" key={key}>
@@ -291,12 +296,18 @@ function LoadedForm({
         if (adding[key] && values.length > (state.answers[key]?.length ?? 0)) setAdding((m) => ({ ...m, [key]: false }));
         update({ ...state, answers });
       }
+      function remove(index: number) {
+        setAdding((current) => ({ ...withoutOccurrence(current, key, index), [key]: false }));
+        update(removeAnswer(state, key, index));
+      }
+      const children = (index: number) => renderQuestions(childItems(item), instancePrefix(key, index));
       const readonly = item.readOnly || !!itemExpression(item, "calculatedExpression");
       const issue = errors.find((e) => e.key === key);
       const editable = (a: Answer | undefined, index: number) => {
         const v = a ? valueOf(a) : "";
         function input(b?: Answer) {
           const values = answers.slice();
+          if (!b && repeats && a) return remove(index);
           if (!b) values.splice(index, 1);
           else values[index] = b;
           save(values);
@@ -402,7 +413,7 @@ function LoadedForm({
         if (type === "dateTime" && (!v || (typeof v==="string" && v.includes("T") && Number.isFinite(Date.parse(v))))) {
           const when=new Date(v||0);
           const local=v?new Date(when.getTime()-when.getTimezoneOffset()*60000).toISOString().slice(0,19):"";
-          return <><input {...attrs} type="datetime-local" step="1" defaultValue={local}
+          return <><input {...attrs} type="datetime-local" step="1" value={local}
             onChange={e=>input(e.target.value?toAnswer(item,new Date(e.target.value).toISOString()):undefined)}/>
             <small>{Intl.DateTimeFormat().resolvedOptions().timeZone}</small></>;
         }
@@ -445,42 +456,47 @@ function LoadedForm({
             />
           )}
           {readonly ? (
-            <output>{answers.map(answerText).join(", ") || "—"}</output>
+            repeats && childItems(item)?.length ? answers.map((a, i) => (
+              <Fragment key={i}><output>{answerText(a)}</output>{children(i)}</Fragment>
+            )) : <output>{answers.map(answerText).join(", ") || "—"}</output>
           ) : repeats && (type === "choice" || (type === "reference" && options.length > 0)) ? (
             options.map((o, i) => {
               const answer = optionAnswer(o),
-                has = answers.some((a) => sameAnswer(a, answer));
+                index = answers.findIndex((a) => sameAnswer(a, answer));
               return (
-                <label className="iq-check" key={i}>
-                  <input
-                    type="checkbox"
-                    checked={has}
-                    onChange={() => save(has ? answers.filter((a) => !sameAnswer(a, answer)) : [...answers, answer])}
-                  />
-                  {optionLabel(o)}
-                </label>
+                <Fragment key={i}>
+                  <label className="iq-check">
+                    <input
+                      type="checkbox"
+                      checked={index >= 0}
+                      onChange={() => index >= 0 ? remove(index) : save([...answers, answer])}
+                    />
+                    {optionLabel(o)}
+                  </label>
+                  {index >= 0 && children(index)}
+                </Fragment>
               );
             })
           ) : (
             <>
               {Array.from({ length: repeats ? Math.max(1, answers.length + (adding[key] ? 1 : 0)) : 1 }, (_, i) => (
-                <div key={i} className="iq-control">
-                  {editable(answers[i], i)}
-                  {repeats && answers[i] && (
-                    <button
-                      type="button"
-                      className="icon-button"
-                      title="Remove answer"
-                      aria-label="Remove answer"
-                      onClick={() => {
-                        setAdding((m) => (m[key] ? { ...m, [key]: false } : m));
-                        save(answers.filter((_, j) => i !== j));
-                      }}
-                    >
-                      <X />
-                    </button>
-                  )}
-                </div>
+                <Fragment key={i}>
+                  <div className="iq-control">
+                    {editable(answers[i], i)}
+                    {repeats && answers[i] && (
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title="Remove answer"
+                        aria-label="Remove answer"
+                        onClick={() => remove(i)}
+                      >
+                        <X />
+                      </button>
+                    )}
+                  </div>
+                  {repeats && answers[i] && children(i)}
+                </Fragment>
               ))}
               {repeats && answers.length > 0 && !adding[key] && (
                 <button
@@ -494,7 +510,7 @@ function LoadedForm({
             </>
           )}
           {issue && <small role="alert">{issue.message}</small>}
-          {renderQuestions(childItems(item), instancePrefix(key, 0))}
+          {!repeats && children(0)}
         </div>
       );
     });

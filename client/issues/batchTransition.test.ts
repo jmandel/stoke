@@ -14,6 +14,7 @@ import {
   revisionChanges,
   rowOverrides,
   sharedQuestionnaire,
+  stageUnchanged,
 } from "./batchModel";
 
 const { workflow, fieldSet, forms } = FHIR_FEEDBACK;
@@ -127,7 +128,7 @@ test("preview is required for every pending draft and revisions invalidate appro
   expect(batchPlan([checked, { draft, conflict: true }]).ready).toBeFalse();
   expect(batchPlan([checked, { error: "Forbidden" }]).ready).toBeFalse();
   const blankDraft = { resourceType: "QuestionnaireResponse" as const, status: "completed" as const };
-  expect(batchPlan([{ draft: blankDraft, form: { q: q(item) } }]).ready).toBeFalse();
+  expect(batchPlan([{ draft: blankDraft, form: { q: q({ ...item, required: true }) } }]).ready).toBeFalse();
   expect(batchPlan([{ draft: blankDraft, form: { q: q() } }]).ready).toBeTrue();
 });
 test("nested answers merge by occurrence without copying private values or authority choices", () => {
@@ -162,4 +163,27 @@ test("blank shared answers leave populated defaults intact, including a zero vot
   const shared = { q: questionnaire, qr: responseFrom(questionnaire, { note: "x", against: 0 }) };
   shared.qr.item![0].answer![0].valueString = " ";
   expect(effectiveAnswers(form, shared).item).toEqual(responseFrom(questionnaire, { note: "original", against: 0 }).item);
+});
+
+test("batch checks enabled required answers and protects unapplied shared edits", () => {
+  const required = { ...item, linkId: "reason", required: true };
+  const draft = responseFrom(q(item), {});
+  for (const form of [
+    q(), q(item), q({ linkId: "info", type: "display" }),
+    q(item, { ...required, enableWhen: [{ question: "note", operator: "exists", answerBoolean: true }] }),
+  ]) {
+    expect(batchPlan([{ draft, form: { q: form } }]).ready).toBeTrue();
+  }
+  const partial = responseFrom(q(item, required), { note: "only optional" });
+  expect(batchPlan([{ draft: partial, form: { q: q(item, required) } }]).ready).toBeFalse();
+  expect(batchPlan([{ draft, checked: "OK" }], undefined, true).checked).toBeFalse();
+});
+
+test("a delayed shared lookup cannot undo withdrawals or changes to eligible rows", async () => {
+  const original: { id: number; note?: string }[] = [{ id: 1 }, { id: 2 }, { id: 3 }];
+  const lookup = Promise.withResolvers<string>();
+  const result = lookup.promise.then((note) => stageUnchanged(original, (row) => ({ ...row, note })));
+  const current = [{ ...original[0], withdrawn: true }, { ...original[1], revision: 2 }, original[2]];
+  lookup.resolve("motion");
+  expect((await result)(current)).toEqual([current[0], current[1], { id: 3, note: "motion" }]);
 });

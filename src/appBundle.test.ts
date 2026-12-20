@@ -52,6 +52,11 @@ test("all production routes return the same bytes before and after compression",
     new Request("https://example.org" + path, {headers: {"accept-encoding": encoding}});
   const early = routes.map(([path, respond]) => respond(request(path, "br, gzip")));
   await shell.ready;
+  const core = routes.find(([path]) => path.startsWith("/css-core-"))!;
+  const css = await core[1](request(core[0], "identity")).text();
+  for (const selector of [".iq-form fieldset", ".iq-question", ".iq-control", ".iq-group-fields"]) {
+    expect(css).toContain(selector);
+  }
   for (const [i, [path, respond]] of routes.entries()) {
     const raw = respond(request(path, "identity"));
     const bytes = new Uint8Array(await raw.arrayBuffer());

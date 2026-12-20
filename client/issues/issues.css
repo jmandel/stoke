@@ -2,7 +2,7 @@
 @import "./batch.css";
 /* The workbench is a scrollable register and an optional inspection pane. */
 .iq-desk {display:flex;min-width:0;height:calc(100dvh - var(--topbar));background:var(--paper);font-variant-numeric:tabular-nums}
-:is(.iq-desk,.iq-detail,.iq-form,.iq-sheet,.iq-embed) svg.lucide {width:16px;height:16px;flex:none;stroke-width:1.75}
+:is(.iq-desk,.iq-detail,.iq-sheet,.iq-embed) svg.lucide {width:16px;height:16px;flex:none;stroke-width:1.75}
 .iq-rail {width:244px;flex:none;overflow:auto;padding:19px 12px;background:var(--wash);border-right:1px solid var(--line);scrollbar-width:thin}
 .iq-rail-title,.iq-rail .eyebrow {display:flex;align-items:center;justify-content:space-between}
 .iq-rail-title {font-size:17px;font-weight:670;letter-spacing:-.03em;margin:0 4px 14px 10px}
@@ -15,7 +15,7 @@
 .iq-rail a span,.iq-person span,.iq-value {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .iq-rail>small {display:block;margin:5px 10px}
 .iq-center {min-width:0;flex:1;display:flex;flex-direction:column;container-type:inline-size;position:relative;--inset:clamp(17px,2.25vw,40px)}
-.iq-head,.iq-filter-head,.iq-mode,.iq-chip,.iq-chips,.iq-search,.iq-tools,.iq-page,.iq-state,.iq-keys,.iq-picked,.iq-option,.iq-line,.iq-actions,.iq-control,.iq-preview-bar,.iq-flow,.iq-person,.iq-more,.iq-compact,.iq-priority,.iq-check {display:flex;align-items:center;gap:8px}
+.iq-head,.iq-filter-head,.iq-mode,.iq-chip,.iq-chips,.iq-search,.iq-tools,.iq-page,.iq-state,.iq-keys,.iq-picked,.iq-option,.iq-line,.iq-actions,.iq-preview-bar,.iq-flow,.iq-person,.iq-more,.iq-compact,.iq-priority,.iq-check {display:flex;align-items:center;gap:8px}
 .iq-head,.iq-filter,.iq-tools,.iq-keys,.iq-picked {padding-inline:var(--inset);flex:none}
 .iq-head-actions{display:flex;align-items:center;gap:6px}
 .iq-head {padding-top:23px;padding-bottom:19px;flex-wrap:wrap}
@@ -23,7 +23,7 @@
 .iq-heading h1 {font-size:26px;margin-top:4px;line-height:1.2;letter-spacing:-.044em}
 .iq-heading {min-width:min(230px,100%)}
 .iq-queues {display:flex;flex-wrap:wrap;gap:18px;margin:0 var(--inset) 14px;border-bottom:1px solid var(--line)}
-.iq-queues a {display:flex;align-items:center;min-height:40px;font-size:13px;color:var(--subtle);font-weight:550;border-bottom:2px solid transparent}
+.iq-queues a {display:flex;align-items:center;min-height:44px;font-size:13px;color:var(--subtle);font-weight:550;border-bottom:2px solid transparent}
 .iq-queues a[aria-current],.iq-queues a:hover {color:var(--accent);border-color:currentColor;text-decoration:none}
 .iq-filter {padding-bottom:14px;border-bottom:1px solid var(--line)}
 .iq-filter-head,.iq-chips,.iq-tools,.iq-flow {flex-wrap:wrap}
@@ -123,31 +123,14 @@
 .iq-option:hover,.iq-list .iq-line:hover {background:var(--wash)}
 .iq-option[aria-selected=true],.iq-notes button[aria-pressed=true] {background:var(--soft);color:var(--accent)}
 .iq-actions {justify-content:flex-end;flex-wrap:wrap;gap:6px;margin-top:14px;padding:12px 0 0;border-top:1px solid var(--line)}
-.iq-editor,.iq-form fieldset,.iq-group,.iq-create {display:grid;gap:15px;min-width:0}
-.iq-form fieldset {border:0;padding:0;margin:14px 0}
-.iq-form>.iq-actions {position:sticky;bottom:-1px;background:var(--paper);padding-bottom:8px}
-.iq-group {border-left:2px solid var(--line);padding-left:14px}
-.iq-group-fields {display:grid;gap:14px;min-width:0}
-.iq-group-fields[data-group="vote"] {grid-template-columns:repeat(6,minmax(0,1fr));column-gap:10px}
-.iq-group-fields[data-group="vote"]>* {grid-column:1/-1;min-width:0}
-.iq-group-fields[data-group="vote"]>:is([data-field=votefor],[data-field=voteagainst],[data-field=voteabstain]) {grid-column:span 2}
-@media(min-width:640px){
-  .iq-group-fields[data-group="vote"]>:is([data-field=votemover],[data-field=voteseconder]) {grid-column:span 3}
-}
-.iq-answer-copy {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-block:10px}
-.iq-answer-copy textarea {flex-basis:100%}
-.iq-question {display:grid;gap:6px}
-.iq-control {min-width:0}
-.iq-control .input {flex:1}
+.iq-editor,.iq-create {display:grid;gap:15px;min-width:0}
 .iq-forms,.iq-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-:is(.iq-create,.iq-sheet,.iq-form) label {font-size:13px;font-weight:555}
-:is(.iq-create,.iq-sheet,.iq-form) .input {display:block;width:100%;font-weight:400;resize:vertical;line-height:1.55}
-:is(.iq-create,.iq-sheet,.iq-form) label .input {margin-top:5px}
+:is(.iq-create,.iq-sheet) label {font-size:13px;font-weight:555}
+:is(.iq-create,.iq-sheet) .input {display:block;width:100%;font-weight:400;resize:vertical;line-height:1.55}
+:is(.iq-create,.iq-sheet) label .input {margin-top:5px}
 .iq-create {margin:auto;padding:32px;max-width:790px}
-.iq-question label>span,:is(.iq-create,.iq-sheet,.iq-form,.iq-desk,.iq-detail) [role=alert] {color:var(--danger)}
+:is(.iq-create,.iq-sheet,.iq-desk,.iq-detail) [role=alert] {color:var(--danger)}
 .iq-desk>div>[role=alert] {margin-inline:var(--inset)}
-.iq-form .input[aria-invalid=true] {border-color:var(--flame)}
-.iq-form .iq-check {font-weight:425}
 .iq-saved {margin-top:12px}
 .iq-saved .iq-line {margin-bottom:6px}
 
@@ -161,7 +144,7 @@
 .iq-detail>.iq-flow {gap:8px 12px;padding-block:8px 12px;margin-bottom:14px}
 .iq-workflow-state,.iq-metadata {display:flex;align-items:center;gap:6px 14px;min-width:0}
 .iq-workflow-state .iq-state {min-width:0;white-space:normal}
-.iq-workflow-state .button {flex:none}
+.iq-workflow-state :is(.button,.iq-move-anchor) {flex:none}
 .iq-metadata {flex-basis:100%;flex-wrap:wrap;align-items:baseline}
 .iq-metadata:empty,.iq-proposal-buttons:empty {display:none}
 .iq-proposal[data-disposition]>small {margin-top:8px}
@@ -237,9 +220,9 @@
  .iq-head .iq-heading {flex:1 0 calc(100% - 52px);min-width:0;overflow-wrap:anywhere}
  .iq-head-actions{width:100%;gap:4px}
  .iq-head-actions .primary{margin-left:auto}
- .iq-head-actions .agent-launch{font-size:0;padding:0;gap:0;width:42px;flex:none}
- .iq-head-actions .button{min-height:42px}
- .iq-head .icon-button{width:40px;height:42px;flex:none}
+ .iq-head-actions .agent-launch{font-size:0;padding:0;gap:0;width:44px;flex:none}
+ .iq-head-actions .button{min-height:44px}
+ .iq-head .icon-button{width:44px;height:44px;flex:none}
  .iq-filter-head .iq-search {order:-1;flex-basis:100%}
  .iq-filter-head .iq-mode {margin-right:auto}
  .iq-filter {padding-bottom:8px}
@@ -270,7 +253,7 @@
  .iq-mini,.iq-create {padding:15px 18px}
  .iq-fields {grid-template-columns:1fr}
  .iq-preview-bar {gap:2px;padding:3px 8px}
- .iq-preview-bar .icon-button {width:40px;height:44px;flex:none}
+ .iq-preview-bar .icon-button {width:44px;height:44px;flex:none}
  .iq-preview-bar .button {min-height:44px;padding-inline:6px}
  .iq-preview-bar small {text-align:right}
  .iq-preview {border-left:0}
@@ -410,11 +393,7 @@
 .iq-proposal-buttons button:disabled,.iq-flow button:disabled{opacity:.8;cursor:not-allowed;color:var(--subtle)}
 .iq-proposal small{display:block;color:var(--subtle);font-size:12.5px}
 .iq-proposal .iq-membership{padding-top:8px;border-top:1px solid var(--line)}
-.iq-prior-note {padding:10px 12px;background:var(--wash);border-radius:7px;color:var(--ink);font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 .iq-proposal .iq-prior-note {margin-top:10px;background:var(--paper)}
-.iq-prior-note>div {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:12px;color:var(--subtle)}
-.iq-prior-note b {font-weight:600;color:var(--ink)}
-.iq-prior-note p {margin:6px 0 0;white-space:pre-wrap;max-height:12em;overflow:auto}
 .iq-flow.iq-choices .iq-primary-moves>.button:hover{background:var(--wash);border-color:var(--strong)}
 .iq-create .iq-fields small{display:block;color:var(--subtle);font-weight:400;margin-top:5px}
 .iq-linked {border-bottom:1px solid var(--line);padding-bottom:17px;margin-bottom:18px}
@@ -505,8 +484,8 @@
 @media(max-width:680px){
  .wf-admin .wf-state{grid-template-columns:minmax(0,1fr);gap:8px;padding:14px 0}
  .wf-admin .wf-controls .flex{gap:5px}
- .wf-admin .wf-controls button{padding:0 8px;font-size:12px;min-height:40px}
- .wf-admin .input{min-height:42px}
+ .wf-admin .wf-controls button{padding:0 8px;font-size:12px;min-height:44px}
+ .wf-admin .input{min-height:44px}
 }
 .wf-admin .wf-controls{position:sticky;top:var(--topbar);z-index:4;background:var(--paper)}
 @media(max-width:680px){
@@ -521,7 +500,7 @@
 @media(max-width:620px){
  .iq-detail>header.iq-line{gap:0;margin-inline:-3px;font-size:12px}
  .iq-detail>header.iq-line>a{padding-inline:3px}
- .iq-detail>header.iq-line :is(.icon-button,button.button){min-width:40px;width:40px;height:44px;flex:none;padding:0;gap:0;font-size:0;background:transparent;border:none;box-shadow:none;color:var(--subtle)}
+ .iq-detail>header.iq-line :is(.icon-button,button.button){min-width:44px;width:44px;height:44px;flex:none;padding:0;gap:0;font-size:0;background:transparent;border:none;box-shadow:none;color:var(--subtle)}
  .iq-detail>header.iq-line>.iq-spacer{min-width:0}
  .iq-head-actions .agent-launch{box-shadow:none;border:0;background:transparent}
 }
@@ -595,7 +574,6 @@
   .iq-revision th:first-child {width:auto;grid-column:1/-1}
   .iq-revision thead th:first-child {display:none}
   .iq-revision tbody th {background:var(--wash)}
-  .iq-form .input {font-size:16px;min-height:40px}
 }
 
 /* Embedded activity lists share column widths even when the tracker changes. */
@@ -634,7 +612,7 @@
 .iq-change-group select {width:100%;font-weight:400;text-overflow:ellipsis}
 .iq-change-group :is(small,[role=alert]) {flex-basis:100%}
 @media(max-width:640px){
-  .iq-change-group select {min-height:40px;font-size:16px}
+  .iq-change-group select {min-height:44px;font-size:16px}
 }
 
 .iq-view-choice select{max-width:100%;min-width:0}
@@ -710,10 +688,10 @@
 @media(max-width:580px),(pointer:coarse){
  .iq-sheet{--pad:16px}
  .iq-sheet .input{font-size:16px}
- .iq-sheet .iq-actions .button{min-height:42px}
+ .iq-sheet .iq-actions .button{min-height:44px}
  .iq-sheet .iq-option{min-height:44px}
- .iq-sheet .iq-chips .button{min-height:34px}
- .iq-sheet>div>header .icon-button{width:40px;height:40px;margin-right:-8px}
+ .iq-sheet .iq-chips .button{min-height:44px}
+ .iq-sheet>div>header .icon-button{width:44px;height:44px;margin-right:-8px}
 }
 @media(max-height:640px){
  .iq-sheet header{padding-block:9px}

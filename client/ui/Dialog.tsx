@@ -2,6 +2,21 @@ import React, { useEffect, useLayoutEffect, useRef, useState, type ReactNode } f
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
+const DialogContext = React.createContext<{ requestClose: () => void; markDirty: () => void } | null>(null);
+
+export function useDialog() {
+  return React.useContext(DialogContext);
+}
+
+export function DialogCancel({ children, disabled }: { children: ReactNode; disabled?: boolean }) {
+  const dialog = useDialog();
+  return (
+    <button type="button" className="button quiet" disabled={disabled} onClick={dialog?.requestClose}>
+      {children}
+    </button>
+  );
+}
+
 export interface DialogProps {
   title: string;
   close: () => void;
@@ -10,6 +25,7 @@ export interface DialogProps {
   actions?: ReactNode;
   overlay?: ReactNode;
   busy?: boolean;
+  /** When omitted, protected forms track edits automatically. */
   dirty?: boolean;
   protectBackdrop?: boolean;
   className?: string;
@@ -31,7 +47,7 @@ export function Dialog({
   actions,
   overlay,
   busy = false,
-  dirty = false,
+  dirty,
   protectBackdrop = false,
   className = "",
   bodyClassName = "dialog-body",
@@ -45,7 +61,7 @@ export function Dialog({
   const [autoDirty, setAutoDirty] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
-  const isDirty = dirty || autoDirty;
+  const isDirty = dirty ?? autoDirty;
 
   // Close before React detaches the dialog so the browser returns focus to its opener.
   useLayoutEffect(() => {
@@ -79,7 +95,7 @@ export function Dialog({
   }
 
   function markEdited(e: React.SyntheticEvent) {
-    if (!protectBackdrop) return;
+    if (!protectBackdrop || dirty !== undefined) return;
     const target = e.target as HTMLElement | null;
     if (target && target.matches("input, textarea, select")) {
       setAutoDirty(true);
@@ -88,7 +104,7 @@ export function Dialog({
 
   const content = (
     <>
-      <header>
+      <header inert={confirming}>
         <h2>{title}</h2>
         {actions}
         <button
@@ -116,7 +132,8 @@ export function Dialog({
             <button
               type="button"
               className="button small ui-danger-btn"
-              onClick={close}
+              disabled={busy}
+              onClick={() => { if (!busy) close(); }}
             >
               Discard
             </button>
@@ -125,13 +142,14 @@ export function Dialog({
       )}
       <div
         ref={bodyRef}
+        inert={confirming}
         className={bodyClassName}
         onInput={markEdited}
         onChange={markEdited}
       >
         {children}
       </div>
-      {footer && <footer>{footer}</footer>}
+      {footer && <footer inert={confirming}>{footer}</footer>}
       {overlay}
     </>
   );
@@ -153,7 +171,9 @@ export function Dialog({
         close();
       }}
     >
-      {wrapInner ? <div>{content}</div> : content}
+      <DialogContext.Provider value={{ requestClose, markDirty: () => setAutoDirty(true) }}>
+        {wrapInner ? <div>{content}</div> : content}
+      </DialogContext.Provider>
     </dialog>
   );
 

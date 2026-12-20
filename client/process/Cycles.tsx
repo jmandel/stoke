@@ -1,3 +1,4 @@
+import { groupBallots } from "./groupBallots";
 import { useListFilters } from "../useListFilters";
 import {AgentButton} from "../Agent";
 import {communityTarget} from "../../src/agent/community";
@@ -6,11 +7,11 @@ import { Link, go, selectUser, useWorkspace } from "../workspace";
 import { read, write } from "../api";
 import { useData } from "../useData";
 import { Sheet } from "../issues/tools";
-import { position } from "../../src/ballot/rules";
+import { position, voting } from "../../src/ballot/rules";
 import { BallotTime } from "./BallotTime";
 import { accepting, interests, periodLabel, type Listing } from "../../src/ballot/cycles";
 import type { BallotRole } from "../../src/ballot/authority";
-import { BallotDetail, ImportedFeedback, useRounds, type Round, type Row } from "./Ballots";
+import { active, useAccess, BallotDetail, ImportedFeedback, useRounds, type Round, type Row } from "./Ballots";
 import { OrganizationSeats } from "./OrganizationSeats";
 import { CycleEditor } from "./CyclesEditor";
 import { PageHeader } from "../ui/PageHeader";
@@ -178,6 +179,7 @@ export function Cycles() {
   const href = useWorkspace((s) => s.href);
   const query = new URL(href, location.origin).searchParams;
   const { data, error } = useRounds();
+  const access = useAccess(!query.has("round"));
   const list = useData("cycles", (signal) =>
     read<{ cycles: Listing[]; roles: BallotRole[] }>("Basic/$cycles", signal),
   );
@@ -217,7 +219,7 @@ export function Cycles() {
   const filter = query.get("view") === "mine" ? "My ballots"
     : query.get("view") === "open" ? "Accepting signups" : "All ballots";
   const cyclePath = (round?: string, view = filter) =>
-    route(code, round) + (view === "My ballots" ? "&view=mine" : view === "Accepting signups" ? "&view=open" : "") +
+    route(round ? data?.rounds.find((r) => r.id === round)?.schedule?.cycle ?? "" : code, round) + (view === "My ballots" ? "&view=mine" : view === "Accepting signups" ? "&view=open" : "") +
     (query.get("q") ? "&q=" + encodeURIComponent(query.get("q")!) : "");
   const [checked, select] = useState<string[]>([]);
   const [review, open] = useState<Selection[]>();
@@ -227,7 +229,7 @@ export function Cycles() {
     edit(undefined);
   }, [code, query.get("round"), me]);
   const mine = (r: Round) => data?.rows.find((s) => s.round === r.id && s.member === me);
-  const visible = rounds.filter(
+  const matches = (data?.rounds ?? []).filter(
     (r) =>
       (filter === "All ballots" || (filter === "My ballots" ? mine(r) : accepting(r, now))) &&
       [r.title, r.specification, r.schedule?.code, r.schedule?.scope, r.schedule?.group, r.schedule?.level]
@@ -238,17 +240,48 @@ export function Cycles() {
   const needsVote = (r: Round) => {
     const m = mine(r);
     if (!m || m.follows) return false;
-    return now >= Date.parse(r.opens) && now < Date.parse(r.ends) && position(m) === "no-vote";
+    return voting(r, now) && active(m, r, access.data) && position(m) === "no-vote";
   };
   const picks = rounds.filter((r) => checked.includes(r.id) && !mine(r) && accepting(r, now));
-  const toVote = visible.filter((r) => needsVote(r));
-  const available = visible.filter((r) => !needsVote(r) && accepting(r, now));
-  const other = visible.filter((r) => !needsVote(r) && !accepting(r, now));
+  const { toVote, available, other } = groupBallots(matches, code, now, needsVote);
   const eligible = available.filter((r) => !mine(r));
   const allSelected = eligible.every((r) => checked.includes(r.id));
   const demoVoter = useWorkspace((s) => s.demoPicker && s.users.get("sim-ballot-c"));
   const failed = error || list.error;
   const showSelect = !selected && !!voters.length && eligible.length > 0;
+  const signupControls = (showSelect || picks.length > 0) && (
+    <div className="cycle-bulk">
+      <label>
+        <input
+          type="checkbox"
+          checked={eligible.length > 0 && allSelected}
+          ref={(el) => {
+            if (el)
+              el.indeterminate = !allSelected && eligible.some((r) => checked.includes(r.id));
+          }}
+          disabled={!eligible.length}
+          onChange={(e) =>
+            select(
+              e.target.checked
+                ? [...new Set([...checked, ...eligible.map((r) => r.id)])]
+                : checked.filter((id) => !eligible.some((r) => r.id === id)),
+            )
+          }
+        />
+        {text.trim() ? "Select all shown" : "Select all open"}
+      </label>
+      <button className="button small" disabled={!picks.length} onClick={() => select([])}>
+        Clear
+      </button>
+      <button
+        className="button primary small"
+        disabled={!picks.length}
+        onClick={() => open(picks.map((round) => ({ round })))}
+      >
+        Sign up ({picks.length})
+      </button>
+    </div>
+  );
   return (
     <article className="pc-screen ballot-screen page-frame">
       <PageHeader
@@ -343,45 +376,9 @@ export function Cycles() {
                   placeholder="Find a ballot"
                 />
               </div>
-              {((voters.length ? eligible.length : available.length) > 0 || picks.length > 0) && (
-                <div className="cycle-bulk">
-                  {!voters.length && <strong>Open for signup</strong>}
-                  {!!voters.length && (
-                    <>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={eligible.length > 0 && allSelected}
-                          ref={(el) => {
-                            if (el)
-                              el.indeterminate = !allSelected && eligible.some((r) => checked.includes(r.id));
-                          }}
-                          disabled={!eligible.length}
-                          onChange={(e) =>
-                            select(
-                              e.target.checked
-                                ? [...new Set([...checked, ...eligible.map((r) => r.id)])]
-                                : checked.filter((id) => !eligible.some((r) => r.id === id)),
-                            )
-                          }
-                        />
-                        {text.trim() ? "Select all shown" : "Select all open"}
-                      </label>
-                      <button className="button small" disabled={!picks.length} onClick={() => select([])}>
-                        Clear
-                      </button>
-                      <button
-                        className="button primary small"
-                        disabled={!picks.length}
-                        onClick={() => open(picks.map((round) => ({ round })))}
-                      >
-                        Sign up ({picks.length})
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-              {!visible.length && (
+              {access.error && <p role="alert">Couldn’t check voting appointments. {access.error}</p>}
+              {!available.length && !!picks.length && signupControls}
+              {!available.length && !other.length && !toVote.length && (
                 <p>
                   {cycle && !cycle.published
                     ? cycle.ballots.length + " draft ballots. Edit the draft to review and publish."
@@ -403,8 +400,11 @@ export function Cycles() {
                     Needs your vote <span className="ui-badge">{toVote.length}</span>
                   </div>
                 )}
-                {!selected && r === available[0] && toVote.length > 0 && !voters.length && (
-                  <div className="cycle-other">Open for signup</div>
+                {!selected && r === available[0] && (
+                  <>
+                    <div className="cycle-other">Open for signup</div>
+                    {signupControls}
+                  </>
                 )}
                 {!selected && r === other[0] && <div className="cycle-other">Other ballots</div>}
                 <div className={selected ? "cycle-row cycle-detail" : showSelect ? "cycle-row has-select" : "cycle-row"}>
@@ -425,6 +425,7 @@ export function Cycles() {
                     {s && (
                       <>
                         <div>
+                          {canVoteNow && !selected && <>{cycles.find((c) => c.code === s.cycle)?.name || s.cycle} · </>}
                           {s.level} · {s.version} {s.outOfCycle && " · Out of cycle"}
                         </div>
                         <div className="muted">
