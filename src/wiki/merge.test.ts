@@ -425,25 +425,31 @@ test("C6 M-1: merging 60,000 answers does not block", () => {
   expect(merged).toEqual([y, x, ...rest, { valueString: "room" }, { valueString: "saved" }]);
 });
 
-test("C7-01 & C7-02: repetitive long single lines, contiguous runs, and Unicode/CJK words merge cleanly", () => {
-  const sep = " distinct middle passage ";
-  for (const n of [240, 1000, 3000, 6000]) {
-    const text = (marks: string) => [...marks].map((m) => Array.from({ length: n }, (_, i) => m + (i % 10)).join(" ")).join(sep);
-    const want = text("dfe");
-    for (const merge of [merge3, mergeCopies]) {
-      expect(merge(text("abc"), text("dbe"), text("afc"))).toBe(want);
-      expect(merge(text("abc"), text("afc"), text("dbe"))).toBe(want);
+test("C7-01 & C7-02: repetitive long single lines, contiguous runs, and Unicode/CJK/punctuation words merge cleanly", () => {
+  for (const sep of [" distinct middle passage ", " middle "]) {
+    for (const n of [240, 500, 1000, 3000, 6000]) {
+      const text = (marks: string) => [...marks].map((m) => Array.from({ length: n }, (_, i) => m + (i % 10)).join(" ")).join(sep);
+      const want = text("dfe");
+      for (const merge of [merge3, mergeCopies]) {
+        expect(merge(text("abc"), text("dbe"), text("afc"))).toBe(want);
+        expect(merge(text("abc"), text("afc"), text("dbe"))).toBe(want);
+      }
     }
   }
-  const rep = (ch: string) => ch.repeat(1000);
-  const base = rep("a") + sep + rep("b") + sep + rep("c");
-  const outer = rep("d") + sep + rep("b") + sep + rep("e");
-  const mid = rep("a") + sep + rep("f") + sep + rep("c");
-  const wantR = rep("d") + sep + rep("f") + sep + rep("e");
-  for (const merge of [merge3, mergeCopies]) {
-    expect(merge(base, outer, mid)).toBe(wantR);
-    expect(merge(base, mid, outer)).toBe(wantR);
+  for (const n of [1000, 6000]) {
+    const rep = (ch: string) => ch.repeat(n);
+    const base = rep("a") + rep("b") + rep("c");
+    const outer = rep("d") + rep("b") + rep("e");
+    const mid = rep("a") + rep("f") + rep("c");
+    const wantR = rep("d") + rep("f") + rep("e");
+    for (const merge of [merge3, mergeCopies]) {
+      expect(merge(base, outer, mid)).toBe(wantR);
+      expect(merge(base, mid, outer)).toBe(wantR);
+    }
   }
+  expect(mergeCopies("red.blue", "green.blue", "red.gold")).toBe("green.gold");
+  expect(mergeCopies("red.blue", "red.gold", "green.blue")).toBe("green.gold");
+  expect(mergeCopies("red:blue", "green:blue", "red:gold")).toBe("green:gold");
   expect(mergeCopies("Plan ", "Plan café", "Plan côté")).toBe("Plan café côté");
   expect(mergeCopies("Plan ", "Plan été", "Plan école")).toBe("Plan été école");
   expect(mergeCopies("Plan ", "Plan e\u0301", "Plan beta")).toBe("Plan e\u0301 beta");

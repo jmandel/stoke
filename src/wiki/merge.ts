@@ -30,7 +30,14 @@ function chunks(text: string): string[] {
   for (const c of text) {
     const code = c.codePointAt(0)!;
     const h = Math.imul((prev * 31 + code) ^ 0x9e3779b1, 0x85ebca6b) >>> 0;
-    if (code === prev) run++; else { run = 1; runFrom = at; }
+    if (code === prev) run++;
+    else {
+      if (run >= 4) {
+        if (runFrom > from) out.push(text.slice(from, runFrom));
+        out.push(text.slice(runFrom, at)); from = at;
+      }
+      run = 1; runFrom = at;
+    }
     at += c.length;
     if (run >= 24) {
       if (runFrom > from) { out.push(text.slice(from, runFrom)); from = runFrom; }
@@ -65,7 +72,7 @@ export function textDiff(a: string, b: string, work = { left: WORK }, divide = t
   const out: diff.Diff[] = [[diff.EQUAL, a.slice(0, start)]];
   const { encode, token, full } = alphabet();
   const [p, q] = divide ? [encode(chunks(x)), encode(chunks(y))] : [x, y];
-  if ((p.length + q.length) * 2 <= x.length + y.length && !full()) {
+  if ((p.length + q.length) * 6 <= (x.length + y.length) * 5 && !full()) {
     let gone = "", added = "";
     for (const [op, s] of [...textDiff(p, q), [diff.EQUAL, ""] as diff.Diff]) {
       const text = Array.from(s, token).join("");
@@ -77,7 +84,52 @@ export function textDiff(a: string, b: string, work = { left: WORK }, divide = t
       }
     }
   } else out.push([diff.DELETE, x], [diff.INSERT, y]);
-  return [...out, [diff.EQUAL, a.slice(a.length - end)] as diff.Diff].filter(([, s]) => s);
+  const merged: diff.Diff[] = [];
+  const push = (op: diff.Diff[0], s: string) => {
+    if (!s) return;
+    if (merged.length && merged[merged.length - 1][0] === op) merged[merged.length - 1][1] += s;
+    else merged.push([op, s]);
+  };
+  const common = (u: string, v: string) => {
+    const m = Math.min(u.length, v.length);
+    let p = 0, q = 0;
+    while (p < m && u.charCodeAt(p) === v.charCodeAt(p)) p++;
+    if ((u.charCodeAt(p - 1) & 0xfc00) === 0xd800) p--;
+    while (q < m - p && u.charCodeAt(u.length - 1 - q) === v.charCodeAt(v.length - 1 - q)) q++;
+    if ((u.charCodeAt(u.length - q) & 0xfc00) === 0xdc00) q--;
+    return [p, q] as const;
+  };
+  for (const [op, s] of [...out, [diff.EQUAL, a.slice(a.length - end)] as diff.Diff]) {
+    push(op, s);
+    while (merged.length >= 2) {
+      const n = merged.length;
+      if (n >= 3 && merged[n - 3][0] !== 0 && merged[n - 2][0] === 0 && merged[n - 1][0] === -merged[n - 3][0]) {
+        const [o1, s1] = merged[n - 3], [, eq] = merged[n - 2], [o3, s2] = merged[n - 1];
+        const L = s1 + eq, R = eq + s2, [p, q] = common(L, R);
+        if (p + q > eq.length) {
+          merged.splice(-3, 3);
+          push(diff.EQUAL, L.slice(0, p));
+          push(o1, L.slice(p, L.length - q));
+          push(o3, R.slice(p, R.length - q));
+          push(diff.EQUAL, L.slice(L.length - q));
+          continue;
+        }
+      }
+      if (merged[n - 2][0] !== 0 && merged[n - 1][0] === -merged[n - 2][0]) {
+        const [o1, s1] = merged[n - 2], [o2, s2] = merged[n - 1], [p, q] = common(s1, s2);
+        if (p + q > 0) {
+          merged.splice(-2, 2);
+          push(diff.EQUAL, s1.slice(0, p));
+          push(o1, s1.slice(p, s1.length - q));
+          push(o2, s2.slice(p, s2.length - q));
+          push(diff.EQUAL, s1.slice(s1.length - q));
+          continue;
+        }
+      }
+      break;
+    }
+  }
+  return merged;
 }
 
 /**
@@ -182,7 +234,7 @@ function keeps(base: string, made: diff.Diff[], after: diff.Diff[]): boolean {
 }
 
 const LETTER = /^[\p{L}\p{N}_]/u;
-const WORDS = new Intl.Segmenter("und", { granularity: "word" });
+const TOKEN = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*|\s|\p{Extended_Pictographic}(?:\u200D\p{Extended_Pictographic}|\uFE0F|\p{Emoji_Modifier})*|[^\s]/gu;
 
 /**
  * Merge two copies of one live document that both descend from `base`, where nobody can say which typing
@@ -194,9 +246,9 @@ export function mergeCopies(base: string, a: string, b: string): string {
   if (keeps(base, textDiff(base, a), ab)) return b;
   if (keeps(base, textDiff(base, b), ab.map(([op, text]): diff.Diff => [-op as diff.Diff[0], text]))) return a;
   const { encode, token, full } = alphabet();
-  // Whole Unicode words/graphemes: accented words, combining marks, and compound emoji stay intact.
-  const [x, y, z] = [base, a, b].map((text) => encode(Array.from(WORDS.segment(text), (s) => s.segment)));
-  if (full()) return merge3(base, a, b);
+  // Whole Unicode words/graphemes (splitting punctuation like '.' and ':' cleanly).
+  const [x, y, z] = [base, a, b].map((text) => encode(text.match(TOKEN) ?? []));
+  if (full() || (x.length <= 2 && base.length > 64)) return merge3(base, a, b);
   // Which base word each word is (-1: none), and where each base word now is (-1: gone).
   const fromBase = (text: string) => {
     const is = new Int32Array(text.length).fill(-1), at = new Int32Array(x.length).fill(-1);
