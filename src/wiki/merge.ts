@@ -323,16 +323,21 @@ export function mergeCopies(base: string, a: string, b: string): string {
     if (op === diff.DELETE && next?.[0] === diff.INSERT && s.length === 1 && next[1].length === 1 && inA.is[i] < 0 && inB.is[j] < 0) {
       const p = lastBase + 1;
       if (p < x.length && inA.at[p] < 0 && inB.at[p] < 0 && token(x[p]).length > 48 && token(s).length > 48 && token(next[1]).length > 48) {
-        const merged = merge3(token(x[p]), token(s), token(next[1]));
-        if (gap && SPACED(last) && SPACED(merged)) out += " ";
-        out += last = merged;
-        side = 0;
-        gap = false;
-        lastBase = p;
-        i += 1;
-        j += 1;
-        idx++;
-        continue;
+        const bTok = token(x[p]), aTok = token(s), cTok = token(next[1]);
+        const ea = changesIn(textDiff(bTok, aTok)), eb = changesIn(textDiff(bTok, cTok));
+        const clash = ea.some((u) => eb.some((v) => (u.from < v.to && v.from < u.to) || (u.from === u.to && v.from === v.to && u.from === v.from)));
+        if (!clash) {
+          const merged = merge3(bTok, aTok, cTok);
+          if (gap && SPACED(last) && SPACED(merged)) out += " ";
+          out += last = merged;
+          side = 0;
+          gap = false;
+          lastBase = p;
+          i += 1;
+          j += 1;
+          idx++;
+          continue;
+        }
       }
     }
     for (let k = 0; k < s.length; k++) {

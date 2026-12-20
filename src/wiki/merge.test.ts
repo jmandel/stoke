@@ -452,6 +452,12 @@ test("C7-01 & C7-02: repetitive long single lines, contiguous runs, and Unicode/
   const longWord = "abcdefghij".repeat(10);
   expect(mergeCopies(longWord, "X" + longWord.slice(1), longWord.slice(0, -1) + "Y")).toBe("X" + longWord.slice(1, -1) + "Y");
   expect(mergeCopies(longWord, longWord.slice(0, -1) + "Y", "X" + longWord.slice(1))).toBe("X" + longWord.slice(1, -1) + "Y");
+  for (const len of [48, 49, 50, 100]) {
+    const w = "abcdefghij".repeat(10).slice(0, len);
+    const wa = "X" + w.slice(1), wb = "Y" + w.slice(1);
+    expect(mergeCopies(w, wa, wb)).toBe(`${wa} ${wb}`);
+    expect(mergeCopies(w, wb, wa)).toBe(`${wb} ${wa}`);
+  }
   expect(mergeCopies("red blue green", "black gold green", "red pink white")).toBe("black gold pink white");
   expect(mergeCopies("red blue green", "red pink white", "black gold green")).toBe("black pink gold white");
   expect(mergeCopies("Plan ", "Plan 1000", "Plan 1111")).toBe("Plan 1000 1111");
