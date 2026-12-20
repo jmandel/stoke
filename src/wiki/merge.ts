@@ -99,34 +99,71 @@ export function textDiff(a: string, b: string, work = { left: WORK }, divide = t
     if ((u.charCodeAt(u.length - q) & 0xfc00) === 0xdc00) q--;
     return [p, q] as const;
   };
-  for (const [op, s] of [...out, [diff.EQUAL, a.slice(a.length - end)] as diff.Diff]) {
-    push(op, s);
-    while (merged.length >= 2) {
-      const n = merged.length;
-      if (n >= 3 && merged[n - 3][0] !== 0 && merged[n - 2][0] === 0 && merged[n - 1][0] === -merged[n - 3][0]) {
-        const [o1, s1] = merged[n - 3], [, eq] = merged[n - 2], [o3, s2] = merged[n - 1];
-        const L = s1 + eq, R = eq + s2, [p, q] = common(L, R);
-        if (p + q > eq.length) {
-          merged.splice(-3, 3);
-          push(diff.EQUAL, L.slice(0, p));
-          push(o1, L.slice(p, L.length - q));
-          push(o3, R.slice(p, R.length - q));
-          push(diff.EQUAL, L.slice(L.length - q));
-          continue;
-        }
+  // Normalize each edit run to [DELETE?, INSERT?] and shift any periodic overlap across adjacent EQUALs.
+  const norm = () => {
+    for (let i = 0; i < merged.length - 1; ) {
+      if (merged[i][0] === diff.INSERT && merged[i + 1][0] === diff.DELETE) {
+        const tmp = merged[i]; merged[i] = merged[i + 1]; merged[i + 1] = tmp;
+        if (i > 0 && merged[i - 1][0] === diff.DELETE) { merged[i - 1][1] += merged[i][1]; merged.splice(i, 1); i--; continue; }
       }
-      if (merged[n - 2][0] !== 0 && merged[n - 1][0] === -merged[n - 2][0]) {
-        const [o1, s1] = merged[n - 2], [o2, s2] = merged[n - 1], [p, q] = common(s1, s2);
+      if (merged[i][0] === merged[i + 1][0]) { merged[i][1] += merged[i + 1][1]; merged.splice(i + 1, 1); continue; }
+      if (merged[i][0] === diff.DELETE && merged[i + 1][0] === diff.INSERT) {
+        const [p, q] = common(merged[i][1], merged[i + 1][1]);
         if (p + q > 0) {
-          merged.splice(-2, 2);
-          push(diff.EQUAL, s1.slice(0, p));
-          push(o1, s1.slice(p, s1.length - q));
-          push(o2, s2.slice(p, s2.length - q));
-          push(diff.EQUAL, s1.slice(s1.length - q));
+          const d = merged[i][1], ins = merged[i + 1][1];
+          const rep: diff.Diff[] = [
+            [diff.EQUAL, d.slice(0, p)],
+            [diff.DELETE, d.slice(p, d.length - q)],
+            [diff.INSERT, ins.slice(p, ins.length - q)],
+            [diff.EQUAL, d.slice(d.length - q)],
+          ].filter(([, t]) => t) as diff.Diff[];
+          merged.splice(i, 2, ...rep);
+          i = Math.max(0, i - 1);
           continue;
         }
       }
-      break;
+      i++;
+    }
+  };
+  for (const [op, s] of [...out, [diff.EQUAL, a.slice(a.length - end)] as diff.Diff]) push(op, s);
+  for (let changed = true; changed; ) {
+    norm();
+    changed = false;
+    for (let i = 0; i < merged.length; i++) {
+      if (merged[i][0] !== diff.EQUAL) continue;
+      let l = i; while (l > 0 && merged[l - 1][0] !== diff.EQUAL) l--;
+      let r = i + 1; while (r < merged.length && merged[r][0] !== diff.EQUAL) r++;
+      if (l === i || r === i + 1) continue;
+      let dL = "", iL = "", dR = "", iR = "";
+      for (let k = l; k < i; k++) if (merged[k][0] === diff.DELETE) dL += merged[k][1]; else iL += merged[k][1];
+      for (let k = i + 1; k < r; k++) if (merged[k][0] === diff.DELETE) dR += merged[k][1]; else iR += merged[k][1];
+      const eq = merged[i][1];
+      for (const [o1, s1, s2, remL, remR] of [
+        [diff.DELETE, dL, iR, [diff.INSERT, iL], [diff.DELETE, dR]],
+        [diff.INSERT, iL, dR, [diff.DELETE, dL], [diff.INSERT, iR]],
+      ] as [diff.Diff[0], string, string, diff.Diff, diff.Diff][]) {
+        if (!s1 || !s2) continue;
+        const max = Math.min(s1.length, s2.length, eq.length);
+        const head = eq.slice(0, Math.min(8, max));
+        let k = 0;
+        for (let pos = s1.length, tries = 0; tries < 6 && (pos = s1.lastIndexOf(head, pos - 1)) >= Math.max(0, s1.length - max); tries++) {
+          const cand = s1.length - pos;
+          if (s1.slice(pos) + eq === eq + s2.slice(0, cand)) { k = cand; break; }
+        }
+        if (!k) continue;
+        const x = s1.slice(s1.length - k);
+        const rep: diff.Diff[] = [
+          [o1, s1.slice(0, -k)],
+          remL,
+          [diff.EQUAL, x + eq],
+          [-o1 as diff.Diff[0], s2.slice(k)],
+          remR,
+        ].filter(([, t]) => t) as diff.Diff[];
+        merged.splice(l, r - l, ...rep);
+        changed = true;
+        break;
+      }
+      if (changed) break;
     }
   }
   return merged;
@@ -248,7 +285,7 @@ export function mergeCopies(base: string, a: string, b: string): string {
   const { encode, token, full } = alphabet();
   // Whole Unicode words/graphemes (splitting punctuation like '.' and ':' cleanly).
   const [x, y, z] = [base, a, b].map((text) => encode(text.match(TOKEN) ?? []));
-  if (full() || (x.length <= 2 && base.length > 64)) return merge3(base, a, b);
+  if (full() || (x.length <= 1 && y.length <= 1 && z.length <= 1 && base.length > 64)) return merge3(base, a, b);
   // Which base word each word is (-1: none), and where each base word now is (-1: gone).
   const fromBase = (text: string) => {
     const is = new Int32Array(text.length).fill(-1), at = new Int32Array(x.length).fill(-1);

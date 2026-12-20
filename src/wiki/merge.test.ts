@@ -427,7 +427,7 @@ test("C6 M-1: merging 60,000 answers does not block", () => {
 
 test("C7-01 & C7-02: repetitive long single lines, contiguous runs, and Unicode/CJK/punctuation words merge cleanly", () => {
   for (const sep of [" distinct middle passage ", " middle "]) {
-    for (const n of [240, 500, 1000, 3000, 6000]) {
+    for (const n of [240, 249, 499, 500, 999, 1000, 3000, 6000]) {
       const text = (marks: string) => [...marks].map((m) => Array.from({ length: n }, (_, i) => m + (i % 10)).join(" ")).join(sep);
       const want = text("dfe");
       for (const merge of [merge3, mergeCopies]) {
@@ -447,6 +447,9 @@ test("C7-01 & C7-02: repetitive long single lines, contiguous runs, and Unicode/
       expect(merge(base, mid, outer)).toBe(wantR);
     }
   }
+  const b64 = "a".repeat(64) + " ";
+  expect(mergeCopies(b64, b64 + "common red", b64 + "common blue")).toBe(b64 + "common red blue");
+  expect(mergeCopies(b64, b64 + "café", b64 + "côté")).toBe(b64 + "café côté");
   expect(mergeCopies("red.blue", "green.blue", "red.gold")).toBe("green.gold");
   expect(mergeCopies("red.blue", "red.gold", "green.blue")).toBe("green.gold");
   expect(mergeCopies("red:blue", "green:blue", "red:gold")).toBe("green:gold");
