@@ -2,7 +2,7 @@ import r4 from "./r4.json";
 import summaries from "./summaries.json";
 import modifiers from "./modifiers.json";
 import { maxDepth, numericToken } from "./codec";
-export { cloneResource, parseResource, parseRevision, serializeResource } from "./codec";
+export { cloneResource, parseJson, parseResource, parseRevision, serializeJson, serializeResource } from "./codec";
 
 const resources = new Set<string>(r4.resources);
 export const isResourceType = (name: string) => resources.has(name);

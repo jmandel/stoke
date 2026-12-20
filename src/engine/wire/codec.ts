@@ -75,6 +75,58 @@ export function parseResource(text: string): any {
   return decode(text, false);
 }
 
+/** Lossless JSON parse preserving exact FHIR numeric lexemes (for JSON Patch arrays or FHIR resources). */
+export function parseJson(text: string): any {
+  try {
+    checkKeys(text);
+    return needsTokens.test(text) ? JSON.parse(text, revive) : JSON.parse(text);
+  } catch (e) {
+    if (e instanceof SyntaxError) throw Error("Invalid JSON");
+    throw e;
+  }
+}
+
+/** Copy preserved numeric lexeme metadata onto a newly constructed plain object/array copy. */
+export function copyLexemes(from: any, to: any): void {
+  if (from && typeof from === "object" && from[lexemes] && to && typeof to === "object") {
+    to[lexemes] = Object.assign(Object.create(null), from[lexemes]);
+  }
+}
+
+export function lexemeOf(parent: any, key: string | number): Token | undefined {
+  return parent && typeof parent === "object" ? parent[lexemes]?.[String(key)] : undefined;
+}
+
+export function setLexeme(parent: any, key: string | number, token: Token | undefined): void {
+  if (!parent || typeof parent !== "object") return;
+  const k = String(key);
+  if (token) {
+    (parent[lexemes] ??= Object.create(null))[k] = { ...token };
+  } else if (parent[lexemes] && k in parent[lexemes]) {
+    delete parent[lexemes][k];
+    if (!Object.keys(parent[lexemes]).length) delete parent[lexemes];
+  }
+}
+
+export function shiftArrayLexemes(arr: any[], start: number, delta: number): void {
+  const map = (arr as any)?.[lexemes];
+  if (!map) return;
+  const next: Record<string, Token> = Object.create(null);
+  let hasAny = false;
+  for (const [k, tok] of Object.entries<Token>(map)) {
+    const idx = Number(k);
+    if (!Number.isInteger(idx)) continue;
+    if (delta < 0 && idx >= start + delta && idx < start) continue;
+    const dst = idx >= start ? idx + delta : idx;
+    if (dst >= 0) {
+      next[String(dst)] = tok;
+      hasAny = true;
+    }
+  }
+  if (hasAny) (arr as any)[lexemes] = next;
+  else delete (arr as any)[lexemes];
+}
+
 // Only for committed revision.body values. Ingress, import, verification
 // and restore still check duplicate keys and depth before storage.
 export function parseRevision(text: string, page?: { exactNumbers: boolean }): any {
@@ -96,10 +148,8 @@ function decode(text: string, stored: boolean, page?: { exactNumbers: boolean })
   }
 }
 
-export function serializeResource(resource: any): string {
-  if (!resource || typeof resource.resourceType !== "string" || !resource.resourceType)
-    throw Error("Expected a FHIR JSON resource");
-  return JSON.stringify(resource, function (key, v) {
+export function serializeJson(value: any): string {
+  return JSON.stringify(value, function (key, v) {
     if (typeof v === "number") {
       const token = numericToken(this, key)!;
       if (token !== String(v)) return raw(token);
@@ -108,16 +158,22 @@ export function serializeResource(resource: any): string {
   });
 }
 
+export function serializeResource(resource: any): string {
+  if (!resource || typeof resource.resourceType !== "string" || !resource.resourceType)
+    throw Error("Expected a FHIR JSON resource");
+  return serializeJson(resource);
+}
+
 // Deep-copy a parsed FHIR object while preserving exact numeric lexemes.
 export function cloneResource<T>(value: T): T {
   if (value === null || typeof value !== "object" || value instanceof ExactNumber) return value;
   if (Array.isArray(value)) {
     const out = value.map(cloneResource) as any;
-    if ((value as any)[lexemes]) out[lexemes] = { ...(value as any)[lexemes] };
+    if ((value as any)[lexemes]) out[lexemes] = Object.assign(Object.create(null), (value as any)[lexemes]);
     return out;
   }
   const out: any = {};
   for (const [k, v] of Object.entries(value)) out[k] = cloneResource(v);
-  if ((value as any)[lexemes]) out[lexemes] = { ...(value as any)[lexemes] };
+  if ((value as any)[lexemes]) out[lexemes] = Object.assign(Object.create(null), (value as any)[lexemes]);
   return out;
 }

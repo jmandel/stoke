@@ -449,7 +449,7 @@ describe("Round 3 Red-Team & Agent/Native Fixes", () => {
     expect(mixedGuide).not.toContain("Task/$populate?tracker=<KEY>&space=");
     expect(mixedGuide).toContain("Considered for Future Use");
     expect(mixedGuide).toContain("vote-free paths for Technical Correction");
-    expect(mixedGuide).toContain("bearer tokens cannot PATCH or PUT Tasks directly");
+    expect(mixedGuide).toContain("standard FHIR PATCH");
 
     const prompt = issuePrompt(
       { origin: "https://stoke.example", scopedWorkspace: true, scope: "issue:t-1", token: "jft_abc.xyz" },
@@ -459,8 +459,8 @@ describe("Round 3 Red-Team & Agent/Native Fixes", () => {
         summary: "Fix bug",
       },
     );
-    expect(prompt).not.toContain("PATCH https://stoke.example/fhir/Task/t-1");
-    expect(prompt).toContain("single-issue token permits workflow transitions only");
+    expect(prompt).toContain("PATCH https://stoke.example/fhir/Task/t-1");
+    expect(prompt).toContain("single-issue token permits edits and workflow transitions");
     expect(prompt).toContain("$transition");
   });
 });

@@ -6,7 +6,7 @@ import { read, searchEngine } from "../api";
 import { useData, useSnapshot } from "../useData";
 import { Link, useWorkspace } from "../workspace";
 import { assignedPage, assignedPath, supportsAssignments } from "./assignedQueue";
-import { officialHome } from "./reassignment";
+import { officialHome } from "../officialHome";
 
 export function AssignedIssues({ space }: { space: Space }) {
   const spaces = useWorkspace(s => s.spaces);

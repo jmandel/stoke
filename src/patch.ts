@@ -15,6 +15,16 @@
 //    functions, operators, `$this`-less arithmetic) is refused with a PatchError (422).
 // The proxy refuses conditional and bulk PATCH; this module only patches one resource.
 
+import {
+  cloneResource,
+  lexemeOf,
+  parseJson,
+  serializeJson,
+  setLexeme,
+  shiftArrayLexemes,
+} from "./engine/wire/codec";
+import { EXT } from "./model";
+
 /** A patch that can't be applied (malformed, a path that doesn't resolve): 400/422. */
 export class PatchError extends Error {
   constructor(message: string, public path?: string, public status = 422) { super(message); }
@@ -32,6 +42,44 @@ export type JsonPatchOp =
 export type Patch = { format: "json-patch"; ops: JsonPatchOp[] } | { format: "fhirpath-patch"; parameters: any };
 
 export const JSON_PATCH_TYPE = "application/json-patch+json";
+
+function mediaBase(contentType: string | undefined): string {
+  return (contentType ?? "").split(";", 1)[0].trim().toLowerCase();
+}
+
+export function parsePatch(body: any, contentType: string | undefined, inBundle = false): Patch {
+  const mime = mediaBase(contentType);
+  if (inBundle && body?.resourceType === "Binary") {
+    if (mediaBase(body.contentType) !== JSON_PATCH_TYPE) {
+      throw new PatchError(`A PATCH entry's Binary must have contentType ${JSON_PATCH_TYPE}`, undefined, 415);
+    }
+    let ops: any;
+    try {
+      ops = parseJson(Buffer.from(body.data ?? "", "base64").toString("utf8"));
+    } catch {
+      throw new PatchError("The PATCH entry's Binary.data is not base64 of a JSON Patch array", undefined, 400);
+    }
+    if (!Array.isArray(ops)) throw new PatchError("A JSON Patch is an array of operations", undefined, 400);
+    return { format: "json-patch", ops };
+  }
+  if (Array.isArray(body)) {
+    if (mime && mime !== JSON_PATCH_TYPE && mime !== "application/json") {
+      throw new PatchError(`A JSON Patch needs Content-Type: ${JSON_PATCH_TYPE}`, undefined, 415);
+    }
+    return { format: "json-patch", ops: body };
+  }
+  if (body?.resourceType === "Parameters") {
+    if (mime && mime !== "application/fhir+json" && mime !== "application/json") {
+      throw new PatchError("A FHIRPath Patch needs Content-Type: application/fhir+json", undefined, 415);
+    }
+    return { format: "fhirpath-patch", parameters: body };
+  }
+  throw new PatchError(
+    `PATCH takes a JSON Patch (Content-Type: ${JSON_PATCH_TYPE}, an array of operations) or a FHIRPath Patch (a Parameters resource)${inBundle ? "; in a transaction the JSON Patch is a Binary" : ""}`,
+    undefined,
+    415,
+  );
+}
 
 const MAX_PATCH_DEPTH = 96;
 const MAX_JSON_PATCH_OPS = 256;
@@ -72,20 +120,36 @@ export function deepEqual(a: any, b: any, depth = 0): boolean {
   return ka.length === kb.length && ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k], depth + 1));
 }
 
-const clone = <T>(x: T): T => (x === undefined ? x : JSON.parse(JSON.stringify(x)));
+const clone = <T>(x: T): T => cloneResource(x);
 const show = (v: unknown) => (v === undefined ? "nothing" : JSON.stringify(v)?.slice(0, 200));
 
 /** Drop empty arrays and objects (FHIR JSON never has them), e.g. after removing the last extension. */
 const empty = (p: any) => p === undefined || (Array.isArray(p) && !p.length) || (p && typeof p === "object" && !Array.isArray(p) && !Object.keys(p).length);
 export function prune(x: any, depth = 0): any {
   if (depth > MAX_PATCH_DEPTH) throw new PatchError("Patch value exceeds maximum nesting depth", undefined, 400);
-  if (Array.isArray(x)) return x.map((v) => prune(v, depth + 1)).filter((v) => !empty(v));
-  if (x && typeof x === "object") {
+  if (Array.isArray(x)) {
+    const out: any[] = [];
+    for (let i = 0; i < x.length; i++) {
+      const p = prune(x[i], depth + 1);
+      if (!empty(p)) {
+        const dst = out.length;
+        out.push(p);
+        const tok = lexemeOf(x, i);
+        if (tok) setLexeme(out, dst, tok);
+      }
+    }
+    return out;
+  }
+  if (x && typeof x === "object" && !(x instanceof Number)) {
     const out: any = {};
     for (const [k, v] of Object.entries(x)) {
       safeKey(k);
       const p = prune(v, depth + 1);
-      if (!empty(p)) out[k] = p;
+      if (!empty(p)) {
+        out[k] = p;
+        const tok = lexemeOf(x, k);
+        if (tok) setLexeme(out, k, tok);
+      }
     }
     return out;
   }
@@ -133,18 +197,56 @@ function getAt(doc: any, path: string): any {
   return cur;
 }
 
-function addAt(doc: any, path: string, value: any) {
-  const { parent, key } = locate(doc, path);
-  if (Array.isArray(parent)) parent.splice(arrayIndex(parent, key, path, true), 0, value);
-  else parent[key] = value;
+function getAtWithLexeme(doc: any, path: string): { value: any; lexeme: ReturnType<typeof lexemeOf> } {
+  const toks = pointer(path);
+  if (!toks.length) return { value: doc, lexeme: undefined };
+  let cur = doc;
+  for (const t of toks.slice(0, -1)) {
+    if (Array.isArray(cur)) {
+      if (!/^(0|[1-9]\d*)$/.test(t) || Number(t) >= cur.length) return { value: undefined, lexeme: undefined };
+      cur = cur[Number(t)];
+    } else if (cur && typeof cur === "object" && Object.prototype.hasOwnProperty.call(cur, t)) cur = cur[t];
+    else return { value: undefined, lexeme: undefined };
+  }
+  const last = toks[toks.length - 1];
+  if (Array.isArray(cur)) {
+    if (!/^(0|[1-9]\d*)$/.test(last) || Number(last) >= cur.length) return { value: undefined, lexeme: undefined };
+    const idx = Number(last);
+    return { value: cur[idx], lexeme: lexemeOf(cur, idx) };
+  }
+  if (cur && typeof cur === "object" && Object.prototype.hasOwnProperty.call(cur, last)) {
+    return { value: cur[last], lexeme: lexemeOf(cur, last) };
+  }
+  return { value: undefined, lexeme: undefined };
 }
-function removeAt(doc: any, path: string): any {
+
+function addAt(doc: any, path: string, value: any, lexeme?: ReturnType<typeof lexemeOf>) {
   const { parent, key } = locate(doc, path);
-  if (Array.isArray(parent)) return parent.splice(arrayIndex(parent, key, path, false), 1)[0];
+  if (Array.isArray(parent)) {
+    const idx = arrayIndex(parent, key, path, true);
+    parent.splice(idx, 0, value);
+    shiftArrayLexemes(parent, idx, 1);
+    setLexeme(parent, idx, lexeme);
+  } else {
+    parent[key] = value;
+    setLexeme(parent, key, lexeme);
+  }
+}
+function removeAt(doc: any, path: string): { value: any; lexeme: ReturnType<typeof lexemeOf> } {
+  const { parent, key } = locate(doc, path);
+  if (Array.isArray(parent)) {
+    const idx = arrayIndex(parent, key, path, false);
+    const lexeme = lexemeOf(parent, idx);
+    const value = parent.splice(idx, 1)[0];
+    shiftArrayLexemes(parent, idx + 1, -1);
+    return { value, lexeme };
+  }
   if (!Object.prototype.hasOwnProperty.call(parent, key)) throw new PatchError(`${path}: there is nothing to remove`, path);
-  const v = parent[key];
+  const value = parent[key];
+  const lexeme = lexemeOf(parent, key);
   delete parent[key];
-  return v;
+  setLexeme(parent, key, undefined);
+  return { value, lexeme };
 }
 
 /** Apply an RFC 6902 JSON Patch to a copy of `doc`. Throws PatchConflict on a failed test, PatchError otherwise. */
@@ -164,15 +266,27 @@ export function applyJsonPatch(doc: any, ops: JsonPatchOp[]): any {
         if (!deepEqual(actual, o.value)) throw new PatchConflict(`test failed at ${path}: expected ${show(o.value)}, found ${show(actual)}`, path, o.value, actual);
         break;
       }
-      case "add": if (!("value" in o)) throw new PatchError(`Operation ${k} (add) needs a value`, path, 400); countNodes(o.value, budget); addAt(out, path, clone(o.value)); break;
-      case "remove": removeAt(out, path); break;
+      case "add":
+        if (!("value" in o)) throw new PatchError(`Operation ${k} (add) needs a value`, path, 400);
+        countNodes(o.value, budget);
+        addAt(out, path, clone(o.value), lexemeOf(o, "value"));
+        break;
+      case "remove":
+        removeAt(out, path);
+        break;
       case "replace": {
         if (!("value" in o)) throw new PatchError(`Operation ${k} (replace) needs a value`, path, 400);
         countNodes(o.value, budget);
         const { parent, key } = locate(out, path);
-        if (Array.isArray(parent)) parent[arrayIndex(parent, key, path, false)] = clone(o.value);
-        else if (Object.prototype.hasOwnProperty.call(parent, key)) parent[key] = clone(o.value);
-        else throw new PatchError(`${path}: there is nothing to replace (use add)`, path);
+        const tok = lexemeOf(o, "value");
+        if (Array.isArray(parent)) {
+          const idx = arrayIndex(parent, key, path, false);
+          parent[idx] = clone(o.value);
+          setLexeme(parent, idx, tok);
+        } else if (Object.prototype.hasOwnProperty.call(parent, key)) {
+          parent[key] = clone(o.value);
+          setLexeme(parent, key, tok);
+        } else throw new PatchError(`${path}: there is nothing to replace (use add)`, path);
         break;
       }
       case "move": case "copy": {
@@ -187,14 +301,14 @@ export function applyJsonPatch(doc: any, ops: JsonPatchOp[]): any {
           if (path.startsWith(from + "/")) throw new PatchError(`Cannot move ${from} into itself`, path);
         }
         if (o.op === "copy") {
-          const srcVal = getAt(out, from);
-          if (srcVal === undefined) throw new PatchError(`${from}: there is nothing to copy`, from);
-          countNodes(srcVal, budget);
-          addAt(out, path, clone(srcVal));
+          const src = getAtWithLexeme(out, from);
+          if (src.value === undefined) throw new PatchError(`${from}: there is nothing to copy`, from);
+          countNodes(src.value, budget);
+          addAt(out, path, clone(src.value), src.lexeme);
         } else {
-          const v = removeAt(out, from);
-          if (v === undefined) throw new PatchError(`${from}: there is nothing to move`, from);
-          addAt(out, path, v);
+          const removed = removeAt(out, from);
+          if (removed.value === undefined) throw new PatchError(`${from}: there is nothing to move`, from);
+          addAt(out, path, removed.value, removed.lexeme);
         }
         break;
       }
@@ -401,11 +515,11 @@ function repeatsIn(name: string, parentKey: string | undefined, rootType?: strin
 }
 
 /** The value of a FHIRPath Patch `value` parameter: value[x] (with its type) or an element built from parts. */
-function partValue(p: any, depth = 0, parentKey?: string): { value: any; type?: string } | undefined {
+function partValue(p: any, depth = 0, parentKey?: string): { value: any; type?: string; lexeme?: ReturnType<typeof lexemeOf> } | undefined {
   if (depth > MAX_PATCH_DEPTH) throw new PatchError("Patch parameter exceeds maximum nesting depth", undefined, 400);
   if (!p) return;
   const k = Object.keys(p).find((x) => /^value[A-Z]/.test(x));
-  if (k) return { value: clone(p[k]), type: k.slice(5) };
+  if (k) return { value: clone(p[k]), type: k.slice(5), lexeme: lexemeOf(p, k) };
   if (Array.isArray(p.part)) return { value: partsToElement(p.part, depth + 1, parentKey) };
 }
 function partsToElement(parts: any[], depth = 0, parentKey?: string): any {
@@ -415,15 +529,22 @@ function partsToElement(parts: any[], depth = 0, parentKey?: string): any {
   for (const q of parts) counts.set(q.name, (counts.get(q.name) ?? 0) + 1);
   for (const q of parts) {
     safeKey(q.name);
-    const v = partValue(q, depth + 1, q.name)?.value;
-    if (v === undefined) continue;
-    if (repeatsIn(q.name, parentKey) || (counts.get(q.name) ?? 0) > 1) (out[q.name] ??= []).push(v);
-    else out[q.name] = v;
+    const pv = partValue(q, depth + 1, q.name);
+    if (!pv || pv.value === undefined) continue;
+    if (repeatsIn(q.name, parentKey) || (counts.get(q.name) ?? 0) > 1) {
+      const arr = (out[q.name] ??= []);
+      const idx = arr.length;
+      arr.push(pv.value);
+      if (pv.lexeme) setLexeme(arr, idx, pv.lexeme);
+    } else {
+      out[q.name] = pv.value;
+      if (pv.lexeme) setLexeme(out, q.name, pv.lexeme);
+    }
   }
   return out;
 }
 
-interface FpOp { type: string; path: string; name?: string; value?: { value: any; type?: string }; index?: number; source?: number; destination?: number }
+interface FpOp { type: string; path: string; name?: string; value?: { value: any; type?: string; lexeme?: ReturnType<typeof lexemeOf> }; index?: number; source?: number; destination?: number }
 
 function targetMember(ast: Ast): string | undefined {
   let cur: Ast = ast;
@@ -491,9 +612,19 @@ export function applyFhirPathPatch(resource: any, params: any): any {
         const at = evaluate(ast, [root], root);
         if (at.length !== 1 || !at[0].value || typeof at[0].value !== "object") throw new PatchError(`add: ${op.path} must be exactly one element (found ${at.length})`, op.path);
         const el = at[0].value, name = op.name!;
-        if (Array.isArray(el[name])) el[name].push(op.value!.value);
-        else if (el[name] === undefined) el[name] = repeatsIn(name, at[0].key, out.resourceType) ? [op.value!.value] : op.value!.value;
-        else throw new PatchError(`add: ${op.path}.${name} already has a value (use replace)`, op.path);
+        if (Array.isArray(el[name])) {
+          const idx = el[name].length;
+          el[name].push(op.value!.value);
+          setLexeme(el[name], idx, op.value!.lexeme);
+        } else if (el[name] === undefined) {
+          if (repeatsIn(name, at[0].key, out.resourceType)) {
+            el[name] = [op.value!.value];
+            setLexeme(el[name], 0, op.value!.lexeme);
+          } else {
+            el[name] = op.value!.value;
+            setLexeme(el, name, op.value!.lexeme);
+          }
+        } else throw new PatchError(`add: ${op.path}.${name} already has a value (use replace)`, op.path);
         break;
       }
       case "insert": case "move": {
@@ -503,9 +634,16 @@ export function applyFhirPathPatch(resource: any, params: any): any {
         if (op.type === "insert") {
           if (op.index! < 0 || op.index! > list.length) throw new PatchError(`insert: index ${op.index} is out of range for ${op.path} (${list.length} items)`, op.path);
           list.splice(op.index!, 0, op.value!.value);
+          shiftArrayLexemes(list, op.index!, 1);
+          setLexeme(list, op.index!, op.value!.lexeme);
         } else {
           if (op.source! < 0 || op.source! >= list.length || op.destination! < 0 || op.destination! >= list.length) throw new PatchError(`move: source/destination out of range for ${op.path} (${list.length} items)`, op.path);
-          list.splice(op.destination!, 0, list.splice(op.source!, 1)[0]);
+          const tok = lexemeOf(list, op.source!);
+          const [moved] = list.splice(op.source!, 1);
+          shiftArrayLexemes(list, op.source! + 1, -1);
+          list.splice(op.destination!, 0, moved);
+          shiftArrayLexemes(list, op.destination!, 1);
+          setLexeme(list, op.destination!, tok);
         }
         break;
       }
@@ -515,8 +653,13 @@ export function applyFhirPathPatch(resource: any, params: any): any {
         if (at.length > 1) throw new PatchError(`delete: ${op.path} matches ${at.length} elements; it must match one`, op.path);
         const n = at[0];
         if (!n.parent) throw new PatchError(`delete: ${op.path} is the resource itself`, op.path);
-        if (n.index !== undefined) n.parent[n.key!].splice(n.index, 1);
-        else delete n.parent[n.key!];
+        if (n.index !== undefined) {
+          n.parent[n.key!].splice(n.index, 1);
+          shiftArrayLexemes(n.parent[n.key!], n.index + 1, -1);
+        } else {
+          delete n.parent[n.key!];
+          setLexeme(n.parent, n.key!, undefined);
+        }
         break;
       }
       case "replace": {
@@ -525,12 +668,20 @@ export function applyFhirPathPatch(resource: any, params: any): any {
         const n = at[0];
         if (!n.parent) throw new PatchError(`replace: ${op.path} is the resource itself`, op.path);
         const v = op.value!.value;
-        if (n.index !== undefined) n.parent[n.key!][n.index] = v;
-        else if (n.choiceBase && op.value!.type && n.key !== n.choiceBase + op.value!.type) {
+        if (n.index !== undefined) {
+          n.parent[n.key!][n.index] = v;
+          setLexeme(n.parent[n.key!], n.index, op.value!.lexeme);
+        } else if (n.choiceBase && op.value!.type && n.key !== n.choiceBase + op.value!.type) {
           // A choice element takes the type of the new value (valueDecimal -> valueString).
           delete n.parent[n.key!];
-          n.parent[n.choiceBase + op.value!.type] = v;
-        } else n.parent[n.key!] = v;
+          setLexeme(n.parent, n.key!, undefined);
+          const nextKey = n.choiceBase + op.value!.type;
+          n.parent[nextKey] = v;
+          setLexeme(n.parent, nextKey, op.value!.lexeme);
+        } else {
+          n.parent[n.key!] = v;
+          setLexeme(n.parent, n.key!, op.value!.lexeme);
+        }
         break;
       }
     }
@@ -541,6 +692,36 @@ export function applyFhirPathPatch(resource: any, params: any): any {
 /** Apply either kind of patch. */
 export function applyPatch(resource: any, patch: Patch): any {
   return prune(patch.format === "json-patch" ? applyJsonPatch(resource, patch.ops) : applyFhirPathPatch(resource, patch.parameters));
+}
+
+const MAX_PROVENANCE_PATCH_BYTES = 100_000;
+
+/** Build a valid Provenance patch extension without mid-JSON truncation (falls back to sha256 digest over 100 KB). */
+export function patchProvenanceExt(patch: Patch | undefined) {
+  if (!patch) return [];
+  const doc = serializeJson(patch.format === "json-patch" ? patch.ops : patch.parameters);
+  if (Buffer.byteLength(doc) <= MAX_PROVENANCE_PATCH_BYTES) {
+    return [
+      {
+        url: EXT.patch,
+        extension: [
+          { url: "format", valueCode: patch.format },
+          { url: "document", valueString: doc },
+        ],
+      },
+    ];
+  }
+  const sha256 = new Bun.CryptoHasher("sha256").update(doc).digest("hex");
+  return [
+    {
+      url: EXT.patch,
+      extension: [
+        { url: "format", valueCode: patch.format },
+        { url: "truncated", valueBoolean: true },
+        { url: "sha256", valueString: sha256 },
+      ],
+    },
+  ];
 }
 
 // ---------------- building patches (browser and prompts) ----------------

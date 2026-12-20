@@ -194,19 +194,21 @@ test("a delayed shared lookup cannot undo withdrawals or changes to eligible row
 
 
 test("WorkflowBar and batch transitions check the responsible unit's official home", async () => {
-  const home: Space = {
+  const mkHome = (verifiedByTracker: Record<string, { actions: string[] }>): Space => ({
     id: "home", homeUnit: "unit", name: "Group", key: "G", description: "", color: "", trackers: [], members: [],
-    authority: { administrators: ["admin"], terms: [{ person: "chair", role: "cochair", start: "2020-01-01" }] },
-  };
+    authority: { administrators: ["admin"], terms: [{ person: "chair", role: "cochair", start: "2020-01-01" }], verifiedByTracker },
+  });
   const community = { ...issue, placement: { responsibleUnit: "unit" } };
   const move = batchAction(tracker, community)!;
-  expect(workflowRestriction([home], community, move, "reader", tracker.key)).toContain("co-chair of Group");
-  expect(workflowRestriction([home], community, move, "chair", tracker.key)).toBe("");
-  const blocked = await loadBatchForm(community, tracker, move, [home], "reader", async () => {
+  const readerHome = mkHome({});
+  const chairHome = mkHome({ [tracker.key]: { actions: [move.code] } });
+  expect(workflowRestriction([readerHome], community, move, "reader", tracker.key)).toContain("co-chair of Group");
+  expect(workflowRestriction([chairHome], community, move, "chair", tracker.key)).toBe("");
+  const blocked = await loadBatchForm(community, tracker, move, [readerHome], "reader", async () => {
     throw Error("should not fetch a blocked form");
   });
   expect("skipped" in blocked && blocked.skipped).toContain("co-chair of Group");
-  const denied = await loadBatchForm(community, tracker, move, [home], "chair", async () => {
+  const denied = await loadBatchForm(community, tracker, move, [chairHome], "chair", async () => {
     throw new ApiError(403, { error: "Restricted" });
   });
   expect("skipped" in denied && denied.skipped).toContain("Restricted");
@@ -223,29 +225,34 @@ test("denied forms are skipped while temporary failures remain retryable", () =>
 });
 
 test("FHIR-60151 requires Financial Management decision authority for resolution and proposal edits", async () => {
-  const home: Space = {
-    id: "home", homeUnit: "fm", name: "Financial Management", key: "FM", description: "", color: "", trackers: [], members: [],
+  const mkHome = (verifiedByTracker: Record<string, { actions: string[] }>): Space => ({
+    id: "home", homeUnit: "fm", name: "Financial Management", key: "FM", description: "", color: "", trackers: [], members: ["u-you"],
+    raw: { member: [{ entity: { reference: "Practitioner/u-you" } }] },
     authority: {
       administrators: ["u-you", "preview-admin"],
       terms: [{ person: "fm-chair", role: "cochair", start: "2020-01-01" }],
+      verifiedByTracker,
     },
-  };
+  });
   const community = { ...issue, key: "FHIR-60151", placement: { responsibleUnit: "fm" } };
   const moves = transitionsFrom(tracker, community.status, community.type);
+  const viewerHome = mkHome({});
+  const chairHome = mkHome({ [tracker.key]: { actions: ["resolve-change", "propose"] } });
   for (const code of ["resolve-change", "propose"]) {
     const move = moves.find(m => m.code === code)!;
     expect(move.to === community.status).toBe(code === "propose");
     for (const actor of ["u-you", "preview-admin", "sim-ballot-c"]) {
-      const reason = workflowRestriction([home], community, move, actor, tracker.key);
+      const reason = workflowRestriction([viewerHome], community, move, actor, tracker.key);
       expect(reason).toContain("co-chair of Financial Management");
       expect(reason).not.toContain("issue administrator");
-      const row = await loadBatchForm(community, tracker, move, [home], actor, async () => {
+      const row = await loadBatchForm(community, tracker, move, [viewerHome], actor, async () => {
         throw Error("Blocked actions should not populate");
       });
       expect(row).toMatchObject({ skipped: reason });
     }
-    expect(workflowRestriction([home], community, move, "fm-chair", tracker.key)).toBe("");
-    expect(workflowRestriction([home], { ...issue, space: home.id }, move, "u-you", tracker.key)).toBe("");
+    expect(workflowRestriction([chairHome], community, move, "fm-chair", tracker.key)).toBe("");
+    // Unmanaged standalone space task (no placement, non-governed tracker) evaluates space roles.
+    expect(workflowRestriction([viewerHome], { ...issue, space: viewerHome.id }, move, "u-you", tracker.key)).toBe("");
   }
 });
 

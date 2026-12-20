@@ -3,7 +3,6 @@
 // Pure; pages build one of these and pass it to <AgentMenu target={…} />.
 import { issueSearchPath, type Compiled } from "../query";
 import { taskToIssue, type Tracker } from "../model";
-import { reassignmentPrompt } from "./reassignment";
 import { communitySearchTarget } from "./intake";
 import { nativeScopeSummary, parseScope } from "./model";
 import { EXT_FORM, formTitle, spaceOf, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
@@ -108,27 +107,32 @@ export function responseTarget(x: { response: QuestionnaireResponse; form?: Ques
 /** An issue (also a decision or a form request: pass goalExtra). `spaceId`: its space's Group id. */
 export function issueTarget(x: IssuePromptInput & { spaceId?: string; extraScopes?: TargetScope[] }): AgentTarget {
   const issue = taskToIssue(x.task);
-  if (issue.placement) return {
-    what: `issue ${issue.key}`,
-    title: issue.key,
-    scopes: [{ value: `issue:${issue.id}`, name: `Only issue ${issue.key}` }],
-    suggestions: [
-      { label: "Check responsibility", task: "Check the current responsible group and individual assignee separately." },
-      { label: issue.placement.responsibleUnit ? "Plan a transfer" : "Plan first assignment",
-        task: "Check the available groups for this issue. Ask me which group to use and wait for confirmation before saving." },
-    ],
-    prompt: (c) => reassignmentPrompt(c, issue),
-    curl: (o) => curlFor("GET", `${F(o)}/Task/${issue.id}`, { auth: true }),
-    section: "reassignment",
-  };
   const space = x.spaceKey;
   return {
     what: `issue ${x.key}`, readPath: "Task/" + x.task.id,
     title: x.key,
-    scopes: [{ value: `issue:${x.task.id}`, name: `the issue ${x.key}` }, ...(x.extraScopes ?? []), ...(x.spaceId ? [{ value: `space:${x.spaceId}`, name: `the space ${space ?? x.spaceId}` }] : [])],
+    scopes: [
+      { value: `issue:${x.task.id}`, name: `the issue ${x.key}` },
+      ...(x.extraScopes ?? []),
+      ...(!issue.placement && x.spaceId ? [{ value: `space:${x.spaceId}`, name: `the space ${space ?? x.spaceId}` }] : []),
+    ],
+    ...(issue.placement
+      ? {
+          suggestions: [
+            { label: "Check responsibility", task: "Check the current responsible group and individual assignee separately." },
+            {
+              label: issue.placement.responsibleUnit ? "Plan a transfer" : "Plan first assignment",
+              task: "Review the current responsible group and prepare a PATCH to update responsible-unit. Ask me to confirm before saving.",
+            },
+          ],
+        }
+      : {}),
     prompt: (c) => issuePrompt(c, x),
-    curl: (o) => curlFor("POST", `${F(o)}/Communication`, { auth: true, body: { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${x.task.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] } }),
-    section: "issues",
+    curl: (o) =>
+      issue.placement
+        ? curlFor("GET", `${F(o)}/Task/${issue.id}`, { auth: true })
+        : curlFor("POST", `${F(o)}/Communication`, { auth: true, body: { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${x.task.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] } }),
+    section: issue.placement ? "reassignment" : "issues",
     subscribe: true,
   };
 }

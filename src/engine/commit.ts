@@ -232,6 +232,8 @@ export type Writer = {
   device?: string;
   key?: string;
   dependencies?: Record<string, string>;
+  /** Optional transformer for the persisted idempotency receipt response (e.g. caller-ordered mixed-batch entries). */
+  formatReceipt?: (response: any) => any;
 };
 
 function mutation(e: any) {
@@ -762,9 +764,10 @@ export async function executeCommand(
       type: "transaction-response",
       entry,
     };
+    const receiptBody = writer.formatReceipt ? writer.formatReceipt(response) : response;
     if (operation)
       await tx`insert into receipt(operation,digest,response) values (${operation},${digest},${serializeResource(
-        response
+        receiptBody
       )})`;
     const out = parseResource(serializeResource(response));
     if (items.some((m) => !m.skip && m.kind === "Task")) shouldFoldRef.value = true;

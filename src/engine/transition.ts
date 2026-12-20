@@ -1,5 +1,3 @@
-import { editIssue, editWrites } from "../community/issueEdit";
-import { reassign, reassignmentWrites } from "../community/reassignment";
 import { authorizeDecision } from "../community/authority";
 import { checkCommunityIssue } from "./validation/community";
 import { checkIssue } from "./validation/issue";
@@ -10,6 +8,7 @@ import type { SQL, TransactionSQL } from "bun";
 import { workflowServer } from "../workflow/server";
 import type { Agent } from "../agent/server";
 import { provenanceAgents } from "../agent/server";
+import { EXT } from "../model";
 import { setVia } from "../agent/model";
 import { executeCommand } from "./commit";
 import type { Principal } from "./access";
@@ -55,15 +54,11 @@ type Authority = {
 // Existing clients can continue to submit older transitions without a key.
 export function transitionKey(
   request: Request,
-  code: string,
-  preview: boolean
+  _code?: string,
+  _preview?: boolean
 ) {
   const key = request.headers.get("idempotency-key");
-  if (key === null) {
-    if (!preview && (code === reassign || code === editIssue))
-      throw new SearchError("Expected Idempotency-Key", 400);
-    return crypto.randomUUID();
-  }
+  if (key === null) return crypto.randomUUID();
   if (!key || key.length > 160) throw new SearchError("Invalid operation key");
   return key;
 }
@@ -192,12 +187,13 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
                 and not r.deleted for share of r`;
             return row && parseResource(row.body);
           },
-          authorizeCommunityDecision: async (stored, code) => {
-            if (!auth.communityDecisions || stored.id !== current.id || code !== transition)
+          authorizeCommunityDecision: async (stored, code, spaceRole) => {
+            const isSpaceOwned = stored.extension?.some((e: any) => e?.url === EXT.issueSpace);
+            if ((!isSpaceOwned && (!auth.communityDecisions || code !== transition)) || stored.id !== current.id)
               throw new SearchError("Decision unavailable", 403);
-            if (!input.preview && !auth.explicitKey) throw new SearchError("Expected Idempotency-Key", 400);
-            const choices = await authorizeDecision(tx, actor, stored, code, now, true, delegated);
-            communityDecision = true;
+            if (!isSpaceOwned && !input.preview && !auth.explicitKey) throw new SearchError("Expected Idempotency-Key", 400);
+            const choices = await authorizeDecision(tx, actor, stored, code, now, true, delegated, spaceRole);
+            if (!isSpaceOwned) communityDecision = true;
             return choices;
           },
           read,
@@ -246,17 +242,13 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
           return new Response(null, { status: 204 });
         };
         const qr = parseResource(raw);
-        if (transition === editIssue && !auth.communityDecisions) throw new SearchError("Edit unavailable", 403);
-        const amend = transition === editIssue ? editWrites : transition === reassign ? reassignmentWrites : undefined;
-        const response = amend
-            ? await assemble(await amend(tx, current, scope, actor, qr, now, delegated))
-            : await wf.transition(
-                task.split("/")[1],
-                { transition, questionnaireResponse: qr },
-                { practitioner: who, method, agent, time },
-                ifMatch,
-                assemble
-              );
+        const response = await wf.transition(
+          task.split("/")[1],
+          { transition, questionnaireResponse: qr },
+          { practitioner: who, method, agent, time },
+          ifMatch,
+          assemble
+        );
         if (!response.ok && [400, 409, 422].includes(response.status)) {
           const outcome: any = await response.json();
           if (outcome.resourceType === "OperationOutcome")
@@ -267,11 +259,9 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
             "Workflow rejected the response",
             response.ok ? 422 : response.status
           );
-        if (!amend) {
-          const changed = bundle.entry.find((e: any) => e.request.url === task)?.resource;
-          if (communityDecision) checkCommunityIssue(changed);
-          else checkIssue(changed);
-        }
+        const changed = bundle.entry.find((e: any) => e.request.url === task)?.resource;
+        if (communityDecision) checkCommunityIssue(changed);
+        else checkIssue(changed);
         notify = () => auth.committed?.(bundle, current);
         return bundle;
       };

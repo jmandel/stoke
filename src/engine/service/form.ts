@@ -1,9 +1,7 @@
 import type { SQL, TransactionSQL } from "bun";
 import { taskTrackerId } from "../../model";
-import { editIssue, populateEdit } from "../../community/issueEdit";
-import { reassign, populateReassignment } from "../../community/reassignment";
 import { authorizeDecision } from "../../community/authority";
-import { arg, workflowServer } from "../../workflow/server";
+import { workflowServer } from "../../workflow/server";
 import { requireGeneration } from "../generations";
 import { plan, SearchError } from "../query";
 import type { Access } from "../store";
@@ -31,13 +29,6 @@ export function prepareForm(
      where r.key=${task} and r.kind='Task' and not r.deleted`;
     if (!issue) throw new SearchError("Unavailable", 404);
     const current = parseResource(issue.body);
-    const code = arg(input, "transition");
-    if (code === reassign || code === editIssue) {
-      // The reader policy has admitted this specific Task. Resolve protected
-      // appointments as the host, returning only allowed public destinations.
-      await tx`set local role none`;
-      return (code === editIssue ? populateEdit : populateReassignment)(tx, current, issue.scope, person, delegated);
-    }
     // A delegated reader may use this issue's tracker to select a form.
     // Never expose the tracker resource or authorize a second issue.
     if (access.only) {
@@ -77,13 +68,13 @@ export function prepareForm(
       return row && parseResource(row.body);
     };
     const wf = workflowServer({
-      authorizeCommunityDecision: async (stored, code) => {
+      authorizeCommunityDecision: async (stored, code, spaceRole) => {
         if (!person || stored !== current) throw new SearchError("Decision unavailable", 403);
         // The issue was read with the caller's grant. Elevate only for the
         // authority predicate, never for form or previous answer retrieval.
         await tx`set local role none`;
         const [{ now }] = await tx`select clock_timestamp() as now`;
-        const choices = await authorizeDecision(tx, person, stored, code, now, false, delegated);
+        const choices = await authorizeDecision(tx, person, stored, code, now, false, delegated, spaceRole);
         await tx`set local role engine_reader`;
         return choices;
       },

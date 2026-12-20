@@ -23,7 +23,7 @@ import { State } from "./Issues";
 import { RevisionReview } from "./RevisionReview";
 
 import { SYS_ISSUE_KEY } from "../../src/model";
-import { groupHistory } from "./reassignment";
+import { groupHistory } from "./ResponsibleGroup";
 import { transition } from "./transition";
 
 import { decisionPath, isCorrectionMove, isProposal, type DecisionForm } from "./workflowDecisions";

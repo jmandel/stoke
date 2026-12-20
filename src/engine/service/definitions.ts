@@ -25,7 +25,7 @@ const contracts = {
   },
   populate: {
     description:
-      "GET or POST Parameters. At type level, supply the tracker key and create transition for an authorized filing form. At instance level, supply the action code. Use edit-issue for a change to issue details or reassign-unit for group responsibility.",
+      "GET or POST Parameters. At type level, supply the tracker key and create transition for an authorized filing form. At instance level, supply the workflow transition code.",
     parameter: [
       code,
       { ...tracker, min: 0 },
@@ -177,7 +177,7 @@ export function scopedCapability(trackerIntake = true, contacts = false, cases =
     .filter(op => op.code !== "create")
     .map(op => op.code !== "populate" ? op : {
       ...op, type: false,
-      description: "Load the current form for a workflow action, edit-issue or reassign-unit.",
+      description: "Load the current form for a workflow transition.",
       parameter: op.parameter.filter(p => p.name !== "tracker" && p.name !== "issueType"),
     });
   // The operation contracts travel with metadata. Resolving the canonical
@@ -210,6 +210,11 @@ export function scopedCapability(trackerIntake = true, contacts = false, cases =
     documentation: "Signed-in participants can post a completed text comment on one visible issue. Only its author can edit it, using the current If-Match ETag. Use the same Idempotency-Key and body when retrying a lost response.",
   });
   const task = cs.rest[0].resource.find((r) => r.type === "Task")!;
+  Object.assign(task, {
+    interaction: [...task.interaction, { code: "patch" }, { code: "update" }],
+    documentation:
+      "Edit issue details or responsible-unit with standard FHIR PATCH Task/<id> (JSON Patch or FHIRPath Patch, with If-Match or test ops) or PUT Task/<id> (with If-Match). Workflow state transitions and resolutions use $populate and $transition.",
+  });
   for (const op of task.operation!) {
     const def = definitions.find((d) => d.url === op.definition)!;
     op.definition = "#" + def.id;

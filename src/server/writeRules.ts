@@ -9,7 +9,8 @@ import {
   issueToTask, startState, addInvolved, commentPeople, preserveCommentCredit,
   involvedOf, taskToIssue, taskSpaceId, taskStatusOf, taskTrackerId, type Issue,
 } from "../model";
-import { adminGroup, administrators, authorityFor, permitted } from "../workflow/access";
+import { adminGroup, administrators } from "../workflow/access";
+import { classifyTaskEdit } from "../community/taskDiff";
 import type { workflowServer } from "../workflow/server";
 import { schedulePrefix, scheduleIdOf, sessionsOf, schedule, visitResponse, visitsOf } from "../wiki/quarters";
 import { isArchivedForm } from "../forms/archive";
@@ -31,7 +32,8 @@ import { participationFromPage, trackTemplateId } from "../connectathon/pages";
 import { isAttendanceResponse, attendanceCanonical, responseFor, attendanceOf, rollEntry, pageRolls, replaceRoll } from "../wiki/attendance-fhir";
 import { EXT_PAGE, compositionToPage, draftIdOf, isDraft, isPageResource, pageTypeOf, withNarrative } from "../wiki/model";
 import { LINEAGE_RE } from "../live/doc";
-import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, type Patch } from "../patch";
+import { cloneResource, parseJson } from "../engine/wire";
+import { JSON_PATCH_TYPE, PatchConflict, PatchError, applyPatch, parsePatch, patchProvenanceExt, type Patch } from "../patch";
 import { scanAll } from "../scan";
 import { cacheWrites, type CacheWrite, type ReadCache } from "../readCache";
 import type { binaryProxy } from "../binary/server";
@@ -179,31 +181,14 @@ export function parseWriteUrl(method: string, url: string): Pick<Write, "type" |
 }
 
 function patchOf(body: any, contentType: string | undefined, inBundle = false): Patch {
-  if (inBundle && body?.resourceType === "Binary") {
-    if (!/json-patch/.test(body.contentType ?? "")) {
-      throw new Denied(415, `A PATCH entry's Binary must have contentType ${JSON_PATCH_TYPE}`, "not-supported");
+  try {
+    return parsePatch(body, contentType, inBundle);
+  } catch (e) {
+    if (e instanceof PatchError) {
+      throw new Denied(e.status, e.message, e.status === 415 ? "not-supported" : "invalid");
     }
-    let ops: any;
-    try {
-      ops = JSON.parse(Buffer.from(body.data ?? "", "base64").toString("utf8"));
-    } catch {
-      throw new Denied(400, "The PATCH entry's Binary.data is not base64 of a JSON Patch array", "invalid");
-    }
-    if (!Array.isArray(ops)) throw new Denied(400, "A JSON Patch is an array of operations", "invalid");
-    return { format: "json-patch", ops };
+    throw e;
   }
-  if (Array.isArray(body)) {
-    if (contentType && !/json-patch\+json|application\/json/.test(contentType)) {
-      throw new Denied(415, `A JSON Patch needs Content-Type: ${JSON_PATCH_TYPE}`, "not-supported");
-    }
-    return { format: "json-patch", ops: body };
-  }
-  if (body?.resourceType === "Parameters") return { format: "fhirpath-patch", parameters: body };
-  throw new Denied(
-    415,
-    `PATCH takes a JSON Patch (Content-Type: ${JSON_PATCH_TYPE}, an array of operations) or a FHIRPath Patch (a Parameters resource)${inBundle ? "; in a transaction the JSON Patch is a Binary" : ""}`,
-    "not-supported",
-  );
 }
 
 export interface WritePipelineDeps {
@@ -541,49 +526,53 @@ export function createWritePipeline(d: WritePipelineDeps) {
       const cur = w.current;
       if (w.method === "DELETE" && !cur) return;
       const tr = await trackerFor(cur ?? r);
-      if (cur && (tr.key === "FHIR" || tr.key === "CDA") && !w.importer) {
-        const before = taskToIssue(cur);
-        const after = r && taskToIssue(r);
-        if (after && before.reporter !== after.reporter) {
-          throw new Denied(403, "The original submitter cannot change.");
-        }
-        const typeCodings = (t: any) =>
-          (t?.code?.coding ?? [])
-            .filter((c: any) => c?.system === CS_ISSUE_TYPE)
-            .map((c: any) => String(c?.code ?? ""));
-        const afterTypes = r ? typeCodings(r) : [];
-        if (afterTypes.length > 1) {
-          throw new Denied(422, "An issue may have at most one issue-type coding.", "invalid");
-        }
-        const text =
-          !after ||
-          before.summary !== after.summary ||
-          before.description !== after.description ||
-          JSON.stringify(typeCodings(cur)) !== JSON.stringify(afterTypes);
-        const assignment =
-          after &&
-          (before.space !== after.space ||
-            before.assignee !== after.assignee ||
-            JSON.stringify(before.fields.workgroup) !== JSON.stringify(after.fields.workgroup));
-        if (text || assignment || w.remap) {
-          const access = await authorityFor(before.space, d.read);
-          if (
-            (text && !permitted(access, who, after ? "edit-text" : "delete")) ||
-            (assignment && !permitted(access, who, "assign-group")) ||
-            (w.remap && !permitted(access, who, "transition"))
-          ) {
-            throw new Denied(
-              403,
-              "Only a co-chair of the responsible group or an issue administrator can change the submitted text, assignment or responsible group, move its status or delete this issue.",
-            );
+      if (cur && !w.importer) {
+        const governed = d.native ? await d.native.isGovernedTracker(tr.id) : false;
+        if (w.method === "DELETE") {
+          if (governed || !taskSpaceId(cur)) {
+            throw new Denied(403, "Governed issues cannot be deleted directly.");
           }
+          const sid = taskSpaceId(cur);
+          const group = sid ? await d.read(`Group/${sid}`) : undefined;
+          const sp = group && groupToSpace(group);
+          const isLead = Boolean(
+            who &&
+              sp &&
+              (sp.lead === who ||
+                group.member?.some(
+                  (m: any) =>
+                    m.entity?.reference === `Practitioner/${who}` &&
+                    m.extension?.some((x: any) => x.url === CAT_EXT_GROUP.memberRole && x.valueCode === "lead"),
+                )),
+          );
+          if (!isLead && !(await isWorkspaceAdmin(who))) {
+            throw new Denied(403, "Only a lead of the issue's space or an administrator can delete this issue.");
+          }
+        } else if (r && !w.transition && !w.remap && (governed || !taskSpaceId(cur))) {
+          throw new Denied(403, "Edit governed issues via PATCH/PUT Task/<id> or a Task-only transaction Bundle.");
+        } else if (w.method === "PUT" && !w.ifMatch && !w.restoreFrom && !w.transition && !w.remap) {
+          throw new Denied(428, "PUT Task requires If-Match", "required");
         }
       }
       if (r && cur && !w.importer) {
         await d.getWorkflows().checkSpaceChange(cur, r, who, () => isWorkspaceAdmin(who));
       }
       if (r && cur && !w.transition && !w.remap) {
-        d.getWorkflows().checkDirectEdit(cur, r, tr, Boolean(w.importer));
+        let plan;
+        try {
+          plan = classifyTaskEdit(cur, r, tr, { importer: Boolean(w.importer) });
+        } catch (err: any) {
+          if (err?.status) {
+            throw new Denied(err.status, err.message, err.status === 409 ? "business-rule" : err.status === 403 ? "forbidden" : "invalid");
+          }
+          throw err;
+        }
+        if (!w.importer && plan.ownerChanged && plan.nextOwner) {
+          const ownerDoc = await d.read(plan.nextOwner);
+          if (!ownerDoc || ownerDoc.active === false || Boolean(ownerDoc._active)) {
+            throw new Denied(422, "Assignee must be an active public account.", "invalid");
+          }
+        }
       }
       if (r && !cur && !w.creating) {
         throw new Denied(
@@ -1576,20 +1565,7 @@ export function createWritePipeline(d: WritePipelineDeps) {
 
   function provenance(target: string, activity: Operation, p: Principal, w?: Write, also?: string) {
     const extension = [
-      ...(w?.patch
-        ? [
-            {
-              url: EXT.patch,
-              extension: [
-                { url: "format", valueCode: w.patch.format },
-                {
-                  url: "document",
-                  valueString: JSON.stringify(w.patch.format === "json-patch" ? w.patch.ops : w.patch.parameters).slice(0, 100_000),
-                },
-              ],
-            },
-          ]
-        : []),
+      ...patchProvenanceExt(w?.patch),
       ...(w?.restoreFrom ? [{ url: EXT.restoredFrom, valueUri: `${w.type}/${w.id}/_history/${w.restoreFrom}` }] : []),
     ];
     return {
@@ -1712,7 +1688,7 @@ export function createWritePipeline(d: WritePipelineDeps) {
     let r: Response, res: any, sent: any;
     let checked: Write[] = [];
     for (let tries = 0; ; tries++) {
-      const { tx, bumpsCounter, checked: c } = await buildTransaction(structuredClone(writes), p, tries > 0);
+      const { tx, bumpsCounter, checked: c } = await buildTransaction(cloneResource(writes), p, tries > 0);
       sent = tx;
       checked = c;
       const receipt = single && writes[0].commentReceipt;
@@ -1725,7 +1701,8 @@ export function createWritePipeline(d: WritePipelineDeps) {
               commentReceipt: receipt || undefined,
               ballotOwner: ballotHdrs?.["x-stoke-ballot-owner"],
             });
-      res = await r.json();
+      const resText = await r.text();
+      res = resText ? parseJson(resText) : null;
       const conflict = r.status === 409 || (d.native && r.status === 412);
       if (conflict && (bumpsCounter || writes.some((w) => !w.ifMatch && (w.patch || w.restoreFrom))) && tries < 6) {
         await Bun.sleep(Math.random() * 40 * (tries + 1));

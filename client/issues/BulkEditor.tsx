@@ -1,22 +1,29 @@
-import { workflowRestriction, governingSpace } from "./issueAccess";
 import { useState } from "react";
-import { issueToTask, PRIORITIES, transitionsFrom, type Issue } from "../../src/model";
-import { permitted } from "../../src/workflow/access";
+import { buildTaskPatch } from "../../src/issueJsonPatch";
+import { PRIORITIES, transitionsFrom, type Issue } from "../../src/model";
+import { JSON_PATCH_TYPE } from "../../src/patch";
 import { checkGuard } from "../../src/workflow/engine";
 import { pollBlock } from "../../src/workflow/poll";
 import { read, write } from "../api";
 import { useSnapshot } from "../useData";
 import { notify } from "../workspace";
+import { BatchTransition } from "./BatchTransition";
+import { canEditIssue, governingSpace, workflowRestriction } from "./issueAccess";
+import { completeSelection, isProjection } from "./listing";
+import { PersonInput } from "./PersonInput";
+import { Sheet } from "./tools";
+import { guard } from "./transition";
 import { useDirectory } from "./useDirectory";
 
-import { bulkEditWarning, completeSelection, isProjection } from "./listing";
-import { Sheet } from "./tools";
-
-import { guard } from "./transition";
-
-import { BatchTransition } from "./BatchTransition";
-import { PersonInput } from "./PersonInput";
 type BulkProps = { items: Issue[]; close: () => void; finish: () => void };
+
+function toBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
 export function Bulk(props: BulkProps) {
   const { items, close } = props;
   const projected = items.some(isProjection);
@@ -24,7 +31,9 @@ export function Bulk(props: BulkProps) {
   const { data, error } = useSnapshot(key, (signal) => completeSelection(items, (path) => read(path, signal)));
   const complete = projected ? data : items;
   const trackers = useDirectory().trackers;
-  const warning = complete?.some((i) => !trackers.some((t) => t.id === i.tracker)) ? "A selected tracker is unavailable." : undefined;
+  const warning = complete?.some((i) => !trackers.some((t) => t.id === i.tracker))
+    ? "A selected tracker is unavailable."
+    : undefined;
   if (complete?.length && !warning) return <BulkEditor {...props} items={complete} />;
   return (
     <Sheet title={`Review ${items.length} ${items.length === 1 ? "issue" : "issues"}`} close={close} width={580}>
@@ -35,13 +44,13 @@ export function Bulk(props: BulkProps) {
 
 function BulkEditor({ items, close, finish }: BulkProps) {
   const d = useDirectory();
-  const restricted = !!bulkEditWarning(items);
-  const [mode, choose] = useState(restricted ? "proposed" : "label"),
+  const tracker = (i: Issue) => d.trackers.find((t) => t.id === i.tracker)!;
+  const canEditAll = items.every((i) => canEditIssue(governingSpace(d.spaces, i), tracker(i), d.me, i));
+  const [mode, choose] = useState(canEditAll ? "label" : "proposed"),
     [value, set] = useState(""),
     [busy, wait] = useState(false),
     [error, fail] = useState("");
   const [review, inspect] = useState(false);
-  const tracker = (i: Issue) => d.trackers.find((t) => t.id === i.tracker)!;
   const t = tracker(items[0]);
   const moves = items.every((i) => i.tracker === t.id)
     ? transitionsFrom(t, items[0].status, items[0].type).filter((m) =>
@@ -55,33 +64,41 @@ function BulkEditor({ items, close, finish }: BulkProps) {
     : [];
   const move = moves.find((m) => mode === "tx/" + m.code);
   const batch = move || mode === "proposed";
-  const mayAssign = items.every(
-    (i) =>
-      !["FHIR", "CDA"].includes(tracker(i).key) || permitted(governingSpace(d.spaces, i)?.authority, d.me, "assign-group"),
-  );
-  const blocked = move
-    ? items.filter((i) => workflowRestriction(d.spaces, i, move, d.me, t.key))
-    : [];
+  const blocked = move ? items.filter((i) => workflowRestriction(d.spaces, i, move, d.me, t)) : [];
   const person = value.trim()
     ? d.users.get(value) || [...d.users.values()].find((u) => u.name === value || u.login === value)
     : undefined;
   const ready = mode === "priority" ? !!value : mode === "assignee" ? !value || !!person : !!value.trim();
   async function apply() {
-    if (!["label", "priority", "assignee"].includes(mode) || restricted || batch || !ready || !d.me || busy) return;
+    if (!["label", "priority", "assignee"].includes(mode) || !canEditAll || batch || !ready || !d.me || busy) return;
     wait(true);
     try {
-      const entry = items.map((i) => {
-        const patch =
+      const entry = items.flatMap((i) => {
+        const next: Issue =
           mode === "label"
-            ? { labels: [...new Set([...i.labels, value.trim()])] }
+            ? { ...i, labels: [...new Set([...i.labels, value.trim()])] }
             : mode === "priority"
-              ? { priority: value as Issue["priority"] }
-              : { assignee: person?.id };
-        const resource = issueToTask({ ...i, ...patch, updated: new Date().toISOString(), modifiedBy: d.me }, tracker(i));
-        return { resource, request: { method: "PUT", url: "Task/" + i.id, ifMatch: guard(i)["If-Match"] } };
+              ? { ...i, priority: value as Issue["priority"] }
+              : { ...i, assignee: person?.id };
+        const ops = buildTaskPatch(i, next, tracker(i));
+        if (!ops.length) return [];
+        return [
+          {
+            resource: {
+              resourceType: "Binary",
+              contentType: JSON_PATCH_TYPE,
+              data: toBase64(JSON.stringify(ops)),
+            },
+            request: { method: "PATCH", url: "Task/" + i.id, ifMatch: guard(i)["If-Match"] },
+          },
+        ];
       });
-      await write("POST", "", { resourceType: "Bundle", type: "transaction", entry });
-      notify("Updated " + items.length + " issues");
+      if (entry.length) {
+        await write("POST", "", { resourceType: "Bundle", type: "transaction", entry });
+        notify(`Updated ${entry.length} ${entry.length === 1 ? "issue" : "issues"}`);
+      } else {
+        notify("No changes needed");
+      }
       finish();
     } catch (e: any) {
       fail(e.message);
@@ -91,7 +108,11 @@ function BulkEditor({ items, close, finish }: BulkProps) {
   }
   const operation = mode === "label" ? "Add label" : mode === "priority" ? "Set priority" : "Assign to";
   const preview =
-    mode === "assignee" ? person?.name || "Unassigned" : mode === "priority" ? PRIORITIES.find((p) => p.id === value)?.name : value;
+    mode === "assignee"
+      ? person?.name || "Unassigned"
+      : mode === "priority"
+        ? PRIORITIES.find((p) => p.id === value)?.name
+        : value;
   if (batch && review) return <BatchTransition key={d.me} items={items} move={move} close={() => inspect(false)} finish={finish} />;
   return (
     <Sheet className="iq-filter-sheet" title={`Review ${items.length} ${items.length === 1 ? "issue" : "issues"}`} close={() => !busy && close()} width={580}>
@@ -111,13 +132,11 @@ function BulkEditor({ items, close, finish }: BulkProps) {
                 set("");
               }}
             >
-              {!restricted && (
+              {canEditAll && (
                 <>
                   <option value="label">Add label</option>
                   <option value="priority">Set priority</option>
-                  <option value="assignee" disabled={!mayAssign}>
-                    Assign
-                  </option>
+                  <option value="assignee">Assign</option>
                 </>
               )}
               <option value="proposed">Apply each issue's proposed action</option>
@@ -176,7 +195,11 @@ function BulkEditor({ items, close, finish }: BulkProps) {
               </button>
             </>
           ) : (
-            <button className="button primary" disabled={!d.me || (batch ? blocked.length === items.length : !ready)} onClick={() => inspect(true)}>
+            <button
+              className="button primary"
+              disabled={!d.me || (batch ? blocked.length === items.length : !ready)}
+              onClick={() => inspect(true)}
+            >
               {batch ? "Review forms" : "Preview edit"}
             </button>
           )}

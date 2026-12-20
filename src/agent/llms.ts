@@ -7,7 +7,7 @@ import {quarterGuide} from "../wiki/quarters";
 // parameters, topics and query examples come from the implementation.
 import { ballotQuery } from "../ballot/model";
 import { ballotLinkTag } from "../workflow/ballot-links";
-import { reassignmentGuide, routingNotice } from "./reassignment";
+import { issueWorkflowGuide, routingNotice } from "./prompts";
 import { intakeGuide, triageGuide } from "./intake";
 import { communityGuide } from "./community";
 import { guideBlocks } from "./guideBlocks";
@@ -193,8 +193,8 @@ Embed a named report as a fenced Markdown block with opening fence of three back
 
     mapping: routing + "\n\n" + guideBlocks.mapping,
     reassignment: ctx.native && ctx.mixed
-      ? reassignmentGuide(o, "<id>", "<token>", "issue:<id>, all-issues or account")
-      : "The protected reassign-unit operation requires the scoped native service. Treat Community issues here as read only. Read the complete Task and check responsible-unit for an Organization reference. If the reference is absent, report “No responsible group”. Read the status separately.",
+      ? issueWorkflowGuide(o, "<id>", "<token>", "issue:<id>, all-issues or account")
+      : "Editing or reassigning a Community issue requires the scoped native service. Treat Community issues here as read only. Read the complete Task and check responsible-unit for an Organization reference. If the reference is absent, report “No responsible group”. Read the status separately.",
 
     "write-rules": `${routing}
 
@@ -222,7 +222,7 @@ These Tasks use the issue profile (${f}/StructureDefinition/issue). Each belongs
 - Custom fields: one ${EXT.issueField} extension per value, with parts key (valueCode), value (typed) and index (valueCoding ${NS}/field/<key>|<token>, what the \`field\` search parameter finds).
 ${guideBlocks.issues}
 
-${ctx.mixed ? `- In this scoped workspace, bearer tokens cannot PATCH or PUT Tasks directly; use $populate, $validate-transition, and $transition (section workflows) and POST ${f}/Communication with an all-issues or account token for comments.
+${ctx.mixed ? `- Edit issue details or responsible-unit with standard FHIR PATCH ${f}/Task/<id> (\`Content-Type: application/json-patch+json\` or FHIRPath Patch, with \`If-Match\` or \`test\` ops) or PUT with \`If-Match\`. Status and dispositions change only through \`$populate\`, \`$validate-transition\`, and \`$transition\` (section workflows), and comments via \`POST ${f}/Communication\` with an all-issues or account token.
 - ${filing}` : `- Change fields: PATCH ${f}/Task/<id> with \`Content-Type: application/json-patch+json\` and a JSON Patch: first a \`test\` of each field you change, with the value you read, then the change. Example (priority from Medium to High):
   [{"op": "test", "path": "/priority", "value": "urgent"}, {"op": "replace", "path": "/priority", "value": "asap"}]
   Description: test and replace /note/0/text. Assignee: /owner ({"reference": "Practitioner/<id>"}; \`add\` it when the issue has none).

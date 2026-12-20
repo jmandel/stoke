@@ -18,6 +18,7 @@ import { llmsFull, llmsShort } from "./src/agent/llms";
 import { workflowServer } from "./src/workflow/server";
 import { adminGroup, administrators } from "./src/workflow/access";
 import { depsOf, readCache, type CacheWrite } from "./src/readCache";
+import { parseJson, serializeResource } from "./src/engine/wire";
 import { binaryProxy, uploadLimits, uploadLimitsFromEnv } from "./src/binary/server";
 import { startSweeper } from "./src/binary/sweep";
 import { appBundle, accountResponses, fontAssets } from "./src/appBundle";
@@ -89,7 +90,7 @@ async function readCached(path: string, fresh = false): Promise<any> {
     return { status: r.status, headers: [] as [string, string][], body: await r.text() };
   };
   const value = deps ? (await cache.get(`internal\n${path}`, deps, load)).value : await load();
-  return value.status === 200 && value.body ? JSON.parse(value.body) : undefined;
+  return value.status === 200 && value.body ? parseJson(value.body) : undefined;
 }
 
 const primed = new Map<string, number>();
@@ -101,7 +102,7 @@ function primeCurrent(resource: any) {
   primed.set(ref, v);
   if (primed.size > 20_000) primed.delete(primed.keys().next().value!);
   const deps = depsOf(ref);
-  if (deps) cache.put(`internal\n${ref}`, deps, { status: 200, headers: [], body: JSON.stringify(resource) });
+  if (deps) cache.put(`internal\n${ref}`, deps, { status: 200, headers: [], body: serializeResource(resource) });
 }
 
 // Page outlines (native PG tree projection or external upstream outlineService).
@@ -357,6 +358,11 @@ liveRef = liveEvents({
 // R3: Drive cache & directory invalidation on native PG directly from PG LISTEN/NOTIFY.
 // Private user:<id> / scoped writes do not churn global public caches.
 if (native) {
+  if (native.service) {
+    native.service.onTaskCommitted = () => {
+      cache.wrote(["Task", "Provenance"]);
+    };
+  }
   await native.onRefresh((tag) => {
     handleRefreshNotification(tag, {
       clearCache: () => { cache.clear(); invalidateSsr(); invalidateShell(); invalidateMeetingsIndex(); invalidateSpaceHome(); void liveRef.docs.revalidateAuth(); },
@@ -562,6 +568,7 @@ const shellService = createShellService({
   fhirProxy: (req) => router.proxy(req),
   directoryJson: () => router.directoryJson(),
   directoryUser: (id) => router.directoryUser(id),
+  viewerAuthority: native?.viewerAuthority,
   decisionUnits: native?.decisionUnits,
   features: capabilityFeatures,
   principal: (req) => auth.principal(req),

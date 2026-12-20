@@ -188,8 +188,17 @@ export interface TrackerRecord {
   raw?: any;
 }
 /** A tracker with its workflow and field set joined in: what the app and the proxy work with. */
+export interface TrackerAuthority {
+  governed?: boolean;
+  canEditAll?: boolean;
+  canEditUnassigned?: boolean;
+  canTriageUnassigned?: boolean;
+  canAssignUnassigned?: boolean;
+  reassignUnits?: { reference: string; display: string }[];
+}
 export interface Tracker extends TrackerRecord, Pick<Workflow, "states" | "resolutions" | "types" | "transitions" | "locked" | "requiresPage">, Pick<FieldSet, "fields"> {
   workflowKey: string; workflowName: string; fieldSetName: string;
+  authority?: TrackerAuthority;
 }
 /** A tracker whose workflow or field set is missing joins with nothing in it (the app shows it; the proxy refuses its writes). */
 export function joinTracker(t: TrackerRecord, wf: Workflow | undefined, fs: FieldSet | undefined): Tracker {
@@ -328,8 +337,18 @@ export const fieldKey = (name: string) => name.trim().toLowerCase().replace(/[^a
 /** One custom field value as an issue-field extension: key, the typed value, and the search token. */
 export function fieldExtension(def: Pick<FieldDef, "key" | "type">, value: string): any {
   const v = value.trim();
-  const typed = def.type === "markdown" ? { valueMarkdown: v } : def.type === "date" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? { valueDate: v }
-    : def.type === "number" && v !== "" && Number.isFinite(Number(v)) ? { valueDecimal: Number(v) } : def.type === "link" && /^https?:\/\//.test(v) ? { valueUri: v } : { valueString: v };
+  const typed =
+    def.type === "markdown"
+      ? { valueMarkdown: v }
+      : def.type === "date" && /^\d{4}-\d{2}-\d{2}T/.test(v)
+        ? { valueDateTime: v }
+        : def.type === "date" && /^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(v)
+          ? { valueDate: v }
+          : def.type === "number" && v !== "" && Number.isFinite(Number(v))
+            ? { valueDecimal: Number(v) }
+            : def.type === "link" && /^https?:\/\//.test(v)
+              ? { valueUri: v }
+              : { valueString: v };
   const token = def.type === "markdown" ? "" : def.type === "date" ? v.slice(0, 10) : fieldToken(v);
   return {
     url: EXT.issueField,
@@ -338,7 +357,18 @@ export function fieldExtension(def: Pick<FieldDef, "key" | "type">, value: strin
 }
 const fieldValueText = (e: any): string => {
   const v = part(e, "value") ?? {};
-  return String(v.valueString ?? v.valueMarkdown ?? v.valueDate ?? v.valueDecimal ?? v.valueUri ?? "");
+  return String(
+    v.valueString ??
+      v.valueMarkdown ??
+      v.valueDate ??
+      v.valueDateTime ??
+      v.valueDecimal ??
+      v.valueInteger ??
+      v.valueUri ??
+      v.valueUrl ??
+      v.valueReference?.reference ??
+      "",
+  );
 };
 
 export function votePerson(task:any,key:string,text:string):string|undefined {

@@ -6,6 +6,7 @@ import { decisionPolicy, reassignmentPolicy, verifiedChair } from "../../communi
 import { responseFrom } from "../../forms/model";
 import type { DecisionCode } from "../../community/decisions";
 import { COMMUNITY, EXT, basicToTracker, trackerToBasic, taskToIssue } from "../../model";
+import { JSON_PATCH_TYPE } from "../../patch";
 import { policyResource } from "../access";
 import { transaction } from "../commit";
 import { decisionFixtures } from "../decisions";
@@ -16,13 +17,13 @@ import { ScopedService } from "./index";
 
 const base = "http://localhost/fhir",
   task = "Task/feedback";
-const pop = task + "/$populate?transition=reassign-unit";
 const pc = "Organization/pc",
   oo = "Organization/oo";
-const to = (reference: string) => ({
-  linkId: "responsible-unit",
-  answer: [{ valueReference: { reference, display: "Untrusted display" } }],
-});
+const unitPatch = (currentTask: any, reference: string) => {
+  const idx = (currentTask.extension ?? []).findIndex((e: any) => e?.url === COMMUNITY.responsibleUnit);
+  const value = { url: COMMUNITY.responsibleUnit, valueReference: { reference } };
+  return idx >= 0 ? [{ op: "replace", path: `/extension/${idx}`, value }] : [{ op: "add", path: "/extension/-", value }];
+};
 
 for (const action of ["resolve-change", "resolve-no-change"] as const) test.skipIf(!process.env.ENGINE_TEST_DB)(
   action + " uses the current chair and preserves a restricted issue across competing requests, receipt replay and revocation",
@@ -117,17 +118,10 @@ for (const action of ["resolve-change", "resolve-no-change"] as const) test.skip
             headers: { authorization: headers[actor], ...init.headers },
           })
         );
-      expect((await get(pop)).status).toBe(404);
-      expect((await get(pop, "sam")).status).toBe(200); // Named only when acting directly.
-      expect((await get(pop, "drew")).status).toBe(200);
-      expect((await call("sam", pop)).status).toBe(403);
+      expect((await get(task)).status).toBe(404);
       expect((await call("drew", "PractitionerRole/drew")).status).toBe(404);
-      const response = await call("drew", pop);
-      expect(response.status, await response.clone().text()).toBe(200);
-      const form: any = await response.json();
-      validateResource(form);
-      const [question, answer] = form.parameter.map((p: any) => p.resource);
-      expect(question.item[0].answerOption).toEqual([{ valueReference: { reference: oo, display: "OO" } }]);
+      // Legacy $populate?transition=reassign-unit is retired (fails closed with 403).
+      expect((await get(task + "/$populate?transition=reassign-unit", "drew")).status).toBe(403);
       async function queues(before: number, after: number) {
         for (const [unit, total] of [
           ["pc", before],
@@ -139,51 +133,27 @@ for (const action of ["resolve-change", "resolve-no-change"] as const) test.skip
         }
       }
       await queues(1, 0);
-      const post = (
-        actor: string,
-        version: number,
-        key: string,
-        item: any[] = [to(oo)],
-        preview = false,
-        subject = task
-      ) =>
-        call(actor, task + (preview ? "/$validate-transition" : "/$transition"), {
-          method: "POST",
+      const patchUnit = async (actor: string, version: number, key: string, targetUnit: string, currentBody?: any) => {
+        const cur = currentBody ?? issue;
+        return call(actor, task, {
+          method: "PATCH",
           headers: {
-            "content-type": "application/fhir+json",
+            "content-type": JSON_PATCH_TYPE,
             "if-match": 'W/"' + version + '"',
             ...(key ? { "idempotency-key": key } : {}),
           },
-          body: JSON.stringify({
-            resourceType: "Parameters",
-            parameter: [
-              { name: "transition", valueCode: "reassign-unit" },
-              {
-                name: "questionnaireResponse",
-                resource: {
-                  ...answer,
-                  status: "completed",
-                  subject: { reference: subject },
-                  author: { reference: "Practitioner/sam" },
-                  item,
-                },
-              },
-            ],
-          }),
+          body: JSON.stringify(unitPatch(cur, targetUnit)),
         });
-      expect((await post("sam", 1, "bad")).status).toBe(403);
-      expect((await post("drew", 1, "")).status).toBe(400);
-      expect((await post("drew", 1, "bad", [to(pc)])).status).toBe(403);
-      expect((await post("drew", 1, "bad", [to(oo)], false, "Task/other")).status).toBe(422);
-      expect(
-        (await post("drew", 1, "bad", [to(oo), { linkId: "triage", answer: [{ valueBoolean: true }] }]))
-          .status
-      ).toBe(422);
-      const preview = await post("drew", 1, "", [to(oo)], true);
-      expect(preview.status, await preview.clone().text()).toBe(200);
+      };
+      // Sam is a named editor (direct-only on routing) and chairs oo, not pc -> delegated token cannot reassign from pc.
+      expect((await patchUnit("sam", 1, "bad", oo)).status).toBe(403);
+      // Self-transfer (pc -> pc) is not an allowed reassignment destination (and Drew has no edit-issue policy).
+      expect((await patchUnit("drew", 1, "bad", pc)).status).toBe(403);
+      // Invalid organization reference fails validation (422).
+      expect((await patchUnit("drew", 1, "bad", "Group/invalid")).status).toBe(422);
       expect((await call("drew", task)).headers.get("etag")).toBe('W/"1"');
       const keys = ["left", "right"];
-      const pair = await Promise.all(keys.map((key) => post("drew", 1, key)));
+      const pair = await Promise.all(keys.map((key) => patchUnit("drew", 1, key, oo)));
       expect(pair.map((r) => r.status).sort()).toEqual([200, 412]);
       const winner = pair.findIndex((r) => r.ok);
       const result: any = await pair[winner].json();
@@ -203,33 +173,25 @@ for (const action of ["resolve-change", "resolve-no-change"] as const) test.skip
       expect(placement(result, EXT.issueTracker)).toBe("Basic/tracker-fhir");
       expect(placement(result, COMMUNITY.responsibleUnit)).toBe(oo);
       expect((await get(task)).status).toBe(404);
-      expect((await get(pop, "drew")).status).toBe(403);
-      expect((await get(pop, "sam")).status).toBe(200);
-      expect((await post("drew", 2, "new", [to(pc)])).status).toBe(403);
+      // After transfer to oo, Drew (chair of pc) can no longer reassign it.
+      expect((await patchUnit("drew", 2, "new", pc, result)).status).toBe(403);
       await queues(0, 1);
-      const replay = await post("drew", 1, keys[winner]);
+      // Idempotent replay recovers the committed result; changing body under same key returns 409.
+      const replay = await patchUnit("drew", 1, keys[winner], oo);
       expect(await replay.json()).toEqual(result);
-      expect((await post("drew", 1, keys[winner], [to(pc)])).status).toBe(409);
+      expect((await patchUnit("drew", 1, keys[winner], pc)).status).toBe(409);
       const engine = new Engine(read, base);
       const access = { actor: "reader", epoch: "1", scopes: ["public", "restricted"] };
       const history = await engine.history(access, task + "/_history");
       expect(history.total).toBe(2);
       expect(placement(history.entry[1].resource, COMMUNITY.responsibleUnit)).toBe(pc);
-      const evidence = async (type: string) => {
-        const bundle = await engine.search(access, type);
-        expect(bundle.total).toBe(1);
-        return bundle.entry[0].resource;
-      };
-      const record = await evidence("QuestionnaireResponse"),
-        proof = await evidence("Provenance");
-      expect(record.author.reference).toBe("Practitioner/drew");
-      expect(record.item[0].answer[0].valueReference).toEqual({ reference: oo });
-      expect(proof.recorded).toBe(record.authored);
-      expect(proof.target.map((t: any) => t.reference)).toEqual([
-        task + "/_history/2",
-        "QuestionnaireResponse/" + record.id + "/_history/1",
-      ]);
-      expect((await post("sam", 2, "return", [to(pc)])).status).toBe(200);
+      const proofs = await engine.search(access, "Provenance");
+      expect(proofs.total).toBe(1);
+      const proof = proofs.entry[0].resource;
+      expect(proof.agent.some((a: any) => a.who?.reference === "Practitioner/drew")).toBe(true);
+      expect(proof.target.map((t: any) => t.reference)).toEqual([task + "/_history/2"]);
+      // Sam (chair of oo) transfers back to pc via standard PATCH.
+      expect((await patchUnit("sam", 2, "return", pc, result)).status).toBe(200);
       await queues(1, 0);
       // A transfer policy cannot expose decision forms, previous answers or
       // votes. The tracker must opt in separately for this particular action.
@@ -292,7 +254,7 @@ for (const action of ["resolve-change", "resolve-no-change"] as const) test.skip
       expect((await decide("sam", 3)).status).toBe(403);
       const valid = await decide("drew", 3, true);
       expect(valid.status, await valid.clone().text()).toBe(200);
-      expect((await post("drew", 3, "transfer-before-vote")).status).toBe(200);
+      expect((await patchUnit("drew", 3, "transfer-before-vote", oo)).status).toBe(200);
       expect((await decide("drew", 3)).status).toBe(412);
       expect((await decide("drew", 4)).status).toBe(403);
       expect((await get(resolve + "&previousOnly=true", "drew")).status).toBe(403);
@@ -458,7 +420,8 @@ for (const action of ["resolve-change", "resolve-no-change"] as const) test.skip
         expect((await call("drew", path(action))).status).toBe(403);
       }
       const again = await advance(action, change ? "resolved-change-required" : "resolved-no-change", {
-        resolution: change ? "persuasive" : "considered-question-answered",
+        resolution: change ? "persuasive" : "not-persuasive",
+        ...(change ? {} : { "resolutiondescription-required": "Not persuasive per WG discussion." }),
         vote: { votedate: "2026-11-09", votemover: "Drew", voteseconder: "Sam", votefor: 9, voteagainst: 0, voteabstain: 1 },
       });
       expect(taskToIssue(again).fields.votefor).toEqual(["9"]);
@@ -472,7 +435,7 @@ for (const action of ["resolve-change", "resolve-no-change"] as const) test.skip
         const earlier = await get(task + "/_history/" + suggested.meta.versionId, "sam");
         expect(taskToIssue(await earlier.json()).fields.appliedforversion).toEqual(["R7"]);
       }
-      await indexed("resolution=" + (change ? "persuasive" : "considered-question-answered"), 1);
+      await indexed("resolution=" + (change ? "persuasive" : "not-persuasive"), 1);
       const prior = (await engine.history(access, task + "/_history")).entry.find((e: any) => e.resource.meta.versionId === "5");
       expect(taskToIssue(prior.resource).fields.votefor).toEqual(["7"]);
       expect((await call("sam", path("apply"))).status).toBe(403);
@@ -589,8 +552,8 @@ for (const action of ["resolve-change", "resolve-no-change"] as const) test.skip
         expect(taskToIssue(await original.json()).fields.votefor).toEqual(["9"]);
       }
       await queues(0, 1);
-      // A definition change can invalidate a previously loaded transfer.
-      expect((await get(pop, "sam")).status).toBe(200);
+      // A definition change invalidates subsequent edits against a broken workflow.
+      const latestTask = await (await get(task, "sam")).json();
       const workflow = resources.find((r) => r.extension?.some((e: any) => e.url === EXT.workflowState));
       await transaction(owner, { scope: "public", actor: "fixture" }, {
         resourceType: "Bundle", type: "transaction", entry: [{
@@ -602,8 +565,7 @@ for (const action of ["resolve-change", "resolve-no-change"] as const) test.skip
           },
         }],
       });
-      expect((await get(pop, "sam")).status).toBe(422);
-      expect((await post("sam", version, "invalid-workflow", [to(pc)])).status).toBe(422);
+      expect((await patchUnit("sam", version, "invalid-workflow", pc, latestTask)).status).toBe(422);
       expect((await engine.history(access, task + "/_history")).total).toBe(version);
       await transaction(
         owner,
@@ -620,7 +582,7 @@ for (const action of ["resolve-change", "resolve-no-change"] as const) test.skip
         }
       );
       expect((await call("drew", task)).status).toBe(404);
-      expect((await post("drew", 1, keys[winner])).status).toBe(404);
+      expect((await patchUnit("drew", 1, keys[winner], oo)).status).toBe(404);
     }, 4);
   },
   15000

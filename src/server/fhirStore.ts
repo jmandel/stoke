@@ -5,7 +5,7 @@ import type { SQL } from "bun";
 import type { Engine } from "../engine/store";
 import { workspaceTransaction } from "../engine/publication";
 import { transaction } from "../engine/commit";
-import { parseResource, serializeResource } from "../engine/wire";
+import { parseJson, parseResource, serializeResource } from "../engine/wire";
 import { SearchError } from "../engine/query";
 
 export interface TransactionOpts {
@@ -177,7 +177,9 @@ export function nativeFhirStore(db: SQL, engine: Engine, base: string, scope = "
     fetch: dispatch,
     async read(path: string) {
       const r = await dispatch(path, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
-      return r.ok ? r.json() : undefined;
+      if (!r.ok) return undefined;
+      const body = await r.text();
+      return body ? parseJson(body) : undefined;
     },
     transaction: executeTransaction,
     put: (path, resource, opts) => executeSingleWrite("PUT", path, resource, opts),
@@ -204,7 +206,9 @@ export function httpFhirStore(upstream: string): FhirStore {
       const r = await fetch(urlFor(path), {
         headers: { accept: "application/fhir+json", "cache-control": "no-cache" },
       });
-      return r.ok ? r.json() : undefined;
+      if (!r.ok) return undefined;
+      const body = await r.text();
+      return body ? parseJson(body) : undefined;
     },
     transaction(tx: any, opts?: TransactionOpts) {
       return fetch(normalizedBase, {
@@ -221,7 +225,7 @@ export function httpFhirStore(upstream: string): FhirStore {
               }
             : {}),
         },
-        body: JSON.stringify(tx),
+        body: serializeResource(tx),
       });
     },
     put(path: string, resource: any, opts?: { ifMatch?: string; ifNoneMatch?: string }) {
@@ -233,14 +237,14 @@ export function httpFhirStore(upstream: string): FhirStore {
           ...(opts?.ifMatch ? { "if-match": opts.ifMatch } : {}),
           ...(opts?.ifNoneMatch ? { "if-none-match": opts.ifNoneMatch } : {}),
         },
-        body: JSON.stringify(resource),
+        body: serializeResource(resource),
       });
     },
     post(path: string, resource: any, headers?: Headers) {
       const h = new Headers(headers);
       h.set("content-type", "application/fhir+json");
       h.set("accept", "application/fhir+json");
-      return fetch(urlFor(path), { method: "POST", headers: h, body: JSON.stringify(resource) });
+      return fetch(urlFor(path), { method: "POST", headers: h, body: serializeResource(resource) });
     },
     expunge(path: string, params: any) {
       return fetch(urlFor(path), {

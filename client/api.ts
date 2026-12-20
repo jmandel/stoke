@@ -54,7 +54,7 @@ async function send(method:string,path:string,body?:unknown,headers:Record<strin
     r=await workspaceFetch(url,{method,signal,redirect:"error",headers:{
       accept:path.startsWith("/auth/")?"application/json":"application/fhir+json",
       ...(user?{"x-stoke-acting-as":user}:{}),
-      ...(body!=null?{"content-type":form?"application/x-www-form-urlencoded":path.startsWith("/auth/")?"application/json":"application/fhir+json"}:{}),
+      ...(body!=null?{"content-type":form?"application/x-www-form-urlencoded":method==="PATCH"&&Array.isArray(body)?"application/json-patch+json":path.startsWith("/auth/")?"application/json":"application/fhir+json"}:{}),
       ...headers,
     },body:body==null?undefined:form?body.toString():JSON.stringify(body)}, fetch, onRetry);
   }

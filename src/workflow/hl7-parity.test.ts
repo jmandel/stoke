@@ -5,7 +5,7 @@ import {
   type Issue, type Tracker,
 } from "../model";
 import { responseFrom } from "../forms/model";
-import { applyIssueEdit } from "../community/issueEdit";
+import { classifyTaskEdit } from "../community/taskDiff";
 import { applyTransition, checkResponse } from "./engine";
 import {
   FHIR_FEEDBACK, HTA, HTA_FIELDS, PSS, PSS_FIELDS, SPEC_FEEDBACK_FIELDS, UTG, UTG_FIELDS, VOTE_FIELDS,
@@ -296,26 +296,21 @@ describe("UP & HTA per-issue-type enforcement and Planner replay compatibility",
   });
 });
 
-describe("Community edit-issue & decisions type-safety", () => {
-  test("applyIssueEdit reclassifies type against allowed tracker types and rejects unknown types", () => {
+describe("Unified Task edit & decisions type-safety", () => {
+  test("classifyTaskEdit reclassifies type against allowed tracker types and rejects unknown or incompatible types", () => {
+    const tr = mkTracker("FHIR", FHIR_FEEDBACK);
     const task = {
       resourceType: "Task", id: "feedback", status: "accepted", intent: "order", priority: "urgent",
+      identifier: [{ system: `${NS}/sid/issue-key`, value: "FHIR-10" }],
       code: { coding: [{ system: CS_ISSUE_TYPE, code: "question", display: "Question" }] },
       businessStatus: { coding: [{ system: CS_STATE, code: "triaged", display: "Triaged" }] },
       description: "Clarify element",
-      extension: [{ url: EXT.issueTracker, valueReference: { reference: "Basic/tracker-fhir" } }],
+      extension: [{ url: EXT.issueTracker, valueReference: { reference: "Basic/" + tr.id } }],
     };
-    const qr = (code: string) => ({
-      resourceType: "QuestionnaireResponse",
-      questionnaire: `${NS}/Questionnaire/edit-issue|${COMMUNITY.version}`,
-      status: "completed",
-      subject: { reference: "Task/feedback" },
-      item: [{ linkId: "type", answer: [{ valueCoding: { code } }] }],
-    });
-    const { next } = applyIssueEdit(task, qr("change-request"), FHIR_FEEDBACK.workflow);
-    expect(taskToIssue(next).type).toBe("change-request");
-    expect(next.code.coding[0].display).toBe("Change Request");
-    expect(() => applyIssueEdit(task, qr("pro-forma"), FHIR_FEEDBACK.workflow)).toThrow("valid issue type");
+    const retyped = { ...task, code: { coding: [{ system: CS_ISSUE_TYPE, code: "change-request", display: "Change Request" }] } };
+    expect(classifyTaskEdit(task, retyped, tr).editedDetails).toBe(true);
+    const unknown = { ...task, code: { coding: [{ system: CS_ISSUE_TYPE, code: "pro-forma" }] } };
+    expect(() => classifyTaskEdit(task, unknown, tr)).toThrow(/not one of workflow/i);
 
     // Reclassifying an applied Change Request to Question must be rejected (supportsState guard)
     const appliedTask = {
@@ -324,7 +319,11 @@ describe("Community edit-issue & decisions type-safety", () => {
       code: { coding: [{ system: CS_ISSUE_TYPE, code: "change-request", display: "Change Request" }] },
       businessStatus: { coding: [{ system: CS_STATE, code: "applied", display: "Applied" }] },
     };
-    expect(() => applyIssueEdit(appliedTask, qr("question"), FHIR_FEEDBACK.workflow)).toThrow("does not support the current state");
+    const appliedQuestion = {
+      ...appliedTask,
+      code: { coding: [{ system: CS_ISSUE_TYPE, code: "question", display: "Question" }] },
+    };
+    expect(() => classifyTaskEdit(appliedTask, appliedQuestion, tr)).toThrow(/does not support state/i);
   });
 
   test("supportedTransition checks structural validity; Community triage updates Task.code & answer-question writes statusReason", async () => {

@@ -93,7 +93,7 @@ Publishing an issue key such as `FHIR-52350` in the prose of a page is enough. *
 
 Identify a converted issue by its tracker reference, absent `issue-space` and optional `responsible-unit` Organization on a complete Task. A related space or a directory title gives no authority. The tracker controls visibility. The responsible group can change without moving the issue between trackers. The individual assignee remains in `Task.owner`.
 
-Filing creates a Submitted issue. A responsible group is optional. For FHIR feedback, **Triage** can assign the first group and accept the issue for discussion in one save. The form offers only groups allowed by both the routing and triage policies. If a group is already assigned, triage preserves it. Use `reassign-unit` to route an issue without changing workflow state or to transfer responsibility. Each transition below requires a separate protected tracker policy.
+Filing creates a Submitted issue. A responsible group is optional. For FHIR feedback, **Triage** can assign the first group and accept the issue for discussion in one save. The form offers only groups allowed by both the routing and triage policies. If a group is already assigned, triage preserves it. Use standard FHIR `PATCH Task/<id>` on the `responsible-unit` extension (with `If-Match`) to route an issue without changing workflow state or to transfer responsibility. Each transition below requires a separate protected tracker policy.
 
 In the December 2026 Jira export, 18,949 of 31,742 FHIR changes from Submitted to Triaged also filled a blank Work Group. The corresponding CDA count was 967 of 2,005. These counts use status and Work Group items in the same changelog entry. They describe events, not a requirement on historical issues or other trackers.
 
@@ -143,9 +143,9 @@ All 26 named feedback transitions have scoped implementations, including creatio
 
 #### Edit Community issue details
 
-Open **Edit** on a current issue to change the summary, description, issue type, priority, labels or individual assignee. The server offers the form to a named editor or an eligible current chair under a protected `edit-issue` policy. A policy can explicitly allow any eligible chair to edit an issue before a responsible group is assigned. A chair of the assigned group needs a current appointment. Changing the assignee has no effect on group responsibility.
+Open **Edit** on a current issue to change the summary, description, issue type, priority, labels, due date, links, custom fields, or individual assignee. The server authorizes edits under the tracker's protected `edit-issue` policy (or space membership on standalone unmanaged trackers) inside a serializable transaction. A policy can explicitly allow any eligible chair to edit an issue before a responsible group is assigned. A chair of the assigned group needs a current appointment. Changing the assignee has no effect on group responsibility.
 
-Agents use `GET Task/{id}/$populate?transition=edit-issue`, then the usual `$validate-transition` and `$transition` operations. Send only changed answers, the Task ETag and a fresh idempotency key for each save. To clear a field, use the corresponding boolean question. Clearing a description is unavailable when the first note has additional metadata or another note would take its place. A save records the changes and actor in QuestionnaireResponse and Provenance while keeping the workflow state, visibility and issue key. Reuse the exact request and key if the acknowledgement is lost.
+Clients and agents use standard FHIR `PATCH Task/{id}` (RFC 6902 JSON Patch with `Content-Type: application/json-patch+json`, or FHIRPath Patch) or `PUT Task/{id}` with `If-Match: W/"<version>"` and an optional `Idempotency-Key`. Workflow state fields (`status`, `businessStatus`, `statusReason`, `executionPeriod.end`, locked fields) and immutable identity fields (`key`, `tracker`, `requester`, `authoredOn`) are refused on `PATCH`/`PUT` and must use `$transition`. A save validates invariants and records the diff and actor in `Provenance` atomically.
 
 ### Space-based issues
 

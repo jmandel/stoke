@@ -125,6 +125,11 @@ export const useWorkspace=create<State>((set,get)=>({
       trackersInflight = all(TRACKERS_QUERY)
         .then((definitions) => {
           const joined = joinTrackers(definitions);
+          const prevAuth = new Map(get().trackers.map((t) => [t.id, t.authority]));
+          for (const t of joined.trackers) {
+            const auth = prevAuth.get(t.id);
+            if (auth) t.authority = auth;
+          }
           set({ ...joined, trackersLoaded: true });
         })
         .catch(() => {})
@@ -154,7 +159,14 @@ export const useWorkspace=create<State>((set,get)=>({
         setActingAs(signedIn ? "" : me);
         const nextUsers = new Map(get().users);
         if (boot.me) nextUsers.set(boot.me.id, boot.me);
-        const nextTrackers = get().trackersLoaded ? get().trackers : boot.trackers;
+        const bootAuth = new Map(boot.trackers.map((t) => [t.id, t.authority]));
+        const nextTrackers = get().trackersLoaded
+          ? get().trackers.map((t) => {
+              const authority = bootAuth.get(t.id);
+              const { authority: _old, ...rest } = t;
+              return authority ? { ...rest, authority } : rest;
+            })
+          : boot.trackers;
         set({
           spaces: boot.spaces,
           trackers: nextTrackers,

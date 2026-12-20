@@ -39,10 +39,13 @@ import type { BinaryFiles } from "../blobs";
 
 import { SearchError } from "../query";
 import { Engine, type Access } from "../store";
-import { allowedOriginsFor, checkCsrf, checkJsonContentType } from "../../server/csrf";
+import { allowedOriginsFor, checkCsrf, checkJsonContentType, jsonNestingExceeds } from "../../server/csrf";
+import { parsePatch, PatchError } from "../../patch";
 import { acceptsFormat, acceptsJson, issueCode } from "../wire/http";
 import { tree } from "../../wiki/engineTree";
 import { transition, transitionKey, FormFailure } from "../transition";
+import { editTasks } from "../taskEdit";
+import { parseJson } from "../wire/codec";
 import { parseResource, serializeResource, validateResource } from "../wire";
 import { deliverOne } from "../events";
 import type { Notice } from "../events";
@@ -144,6 +147,7 @@ export async function viewer(tx: TransactionSQL, practitioner?: string) {
 
 export class ScopedService {
   private reader: Engine;
+  onTaskCommitted?: (sent: any, originals: Map<string, any>) => void;
   constructor(
     private db: SQL,
     readonly base: string,
@@ -454,6 +458,90 @@ export class ScopedService {
         const ctErr = checkJsonContentType(request);
         if (ctErr) throw new SearchError(ctErr, 415);
         return await issueComment(this.db, await writer(), request, path);
+      }
+      if (/^Task\/[A-Za-z0-9.-]{1,64}$/.test(path) && (request.method === "PATCH" || request.method === "PUT")) {
+        if (url.search) throw new SearchError("Conditional Task writes are not supported", 400);
+        if (!acceptsJson(request.headers.get("accept"))) throw new SearchError("Only FHIR JSON is supported", 406);
+        if (request.method === "PUT") {
+          const ctErr = checkJsonContentType(request);
+          if (ctErr) throw new SearchError(ctErr, 415);
+        }
+        const rawBody = await request.text();
+        if (Buffer.byteLength(rawBody) > 1024 * 1024) throw new SearchError("Request too large", 413);
+        if (rawBody && jsonNestingExceeds(rawBody)) throw new SearchError("JSON nesting limit exceeded", 400);
+        let body: any;
+        try {
+          body = request.method === "PATCH" ? parseJson(rawBody) : parseResource(rawBody);
+        } catch {
+          throw new SearchError("Invalid JSON body", 400);
+        }
+        let patch;
+        if (request.method === "PATCH") {
+          try { patch = parsePatch(body, request.headers.get("content-type") ?? undefined); }
+          catch (err) {
+            if (err instanceof PatchError) throw new SearchError(err.message, err.status);
+            throw err;
+          }
+        }
+        let scope: string;
+        let actorRef: string;
+        let device: string | undefined;
+        let authenticate: (tx: TransactionSQL) => Promise<any>;
+        if (parts) {
+          const { agent, principal } = await this.db.begin((tx) => session(tx, parts[1], proof, false, path));
+          if (principal.delegation.issue !== path) throw unavailable();
+          scope = principal.delegation.scope;
+          actorRef = principal.practitioner;
+          device = "Device/" + agent.device;
+          authenticate = async (tx) => ({
+            ...(await session(tx, parts[1], proof, true, path)),
+            restrictAccess: restrictAgentAccess,
+          });
+        } else {
+          if (!practitioner) throw denied();
+          const csrfErr = this.csrfReject(request);
+          if (csrfErr) throw new SearchError(csrfErr, 403);
+          const [row] = await this.db`select scope from resource where key=${path} and kind='Task' and not deleted`;
+          if (!row) throw unavailable();
+          scope = row.scope;
+          actorRef = practitioner;
+          authenticate = async () => ({
+            method,
+            principal: { actor: practitioner, practitioner, epoch: method },
+          });
+        }
+        const result = await editTasks(
+          this.db,
+          {
+            scope,
+            base: this.base,
+            practitioner: actorRef,
+            device,
+            key: transitionKey(request),
+            requiredCheck: this.requiredCheck,
+            authenticate,
+            committed: (sent, _committedRes, originals) => {
+              if (scope === "public") this.onTaskCommitted?.(sent, originals);
+            },
+          },
+          [
+            {
+              task: path,
+              method: request.method,
+              ifMatch: request.headers.get("if-match") ?? undefined,
+              patch,
+              resource: request.method === "PUT" ? body : undefined,
+            },
+          ],
+        );
+        const entry = result.entry[0];
+        return new Response(serializeResource(entry.resource), {
+          headers: {
+            ...headers,
+            etag: entry.response.etag,
+            location: this.base + "/" + entry.response.location,
+          },
+        });
       }
       const taskOp =
         /^(Task\/[A-Za-z0-9.-]{1,64})\/\$(populate|transition|validate-transition)$/.exec(

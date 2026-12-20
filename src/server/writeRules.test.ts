@@ -205,12 +205,13 @@ test("C4 M-2: moving an issue to another space needs authority in the space it i
     id: "t1", key: "T-1", tracker: "tr", space, summary: "S", description: "", type: "task", status: "todo", done: false,
     priority: "urgent", labels: [], links: [], fields: {}, created: "2026-01-01", updated: "2026-01-01", reporter: "someone",
   } as any, tracker), id: "t1", meta: { versionId: "1" } });
-  const move = (who: string | undefined, from: string, to: string, method?: string, edit?: (r: any) => void) => {
+  const move = (who: string | undefined, from: string, to: string, method?: string, edit?: (r: any) => void, ifMatch: string | null = 'W/"1"') => {
     const resource = task(to);
     edit?.(resource);
-    const w: any = { method: "PUT", type: "Task", id: "t1", resource, current: task(from), importer: method === "import" };
-    return pipeline.check(w, who, [w], [], undefined).then(() => "ok", (e: any) => (e.status === 403 && /move it to another space/.test(e.message) ? "refused" : String(e.message)));
+    const w: any = { method: "PUT", type: "Task", id: "t1", resource, current: task(from), ifMatch: ifMatch ?? undefined, importer: method === "import" };
+    return pipeline.check(w, who, [w], [], undefined).then(() => "ok", (e: any) => (e.status === 403 && /move it to another space/.test(e.message) ? "refused" : `${e.status}:${e.message}`));
   };
+  expect(await move("lead-b", "b", "a", undefined, undefined, null)).toBe("428:PUT Task requires If-Match");
   for (const who of ["lead-a", "co-a", "member-a", "member-b", "someone"]) expect([who, await move(who, "b", "a")]).toEqual([who, "refused"]);
   for (const who of ["lead-b", "co-b", "admin"]) expect([who, await move(who, "b", "a")]).toEqual([who, "ok"]);
   expect(await move("importer", "b", "a", "import")).toBe("ok");

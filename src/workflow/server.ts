@@ -23,7 +23,8 @@ import { createReceipt } from "./createReceipt";
 import { previousNote } from "./context";
 import { changedReview, hasReviewData, readReviewRequest, reviewIdentifier, reviewInputs, type ReviewRound } from "./review";
 import { EXT_FORM, responseFrom, buildItems, canonicalOf, populateState, versionNumber, type QItem, type QRItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
-import { adminGroup, administrators, authorityFor, chairAction, permitted, restriction } from "./access";
+import { adminGroup, administrators, restriction } from "./access";
+import { classifyTaskEdit } from "../community/taskDiff";
 import { applyTransition, checkGuard, normalizedItems, transitionSummary, allowedFrom, definitionItems, targetOf } from "./engine";
 
 export interface WfPrincipal { practitioner?: string; method?: string; agent?: { label: string; device?: string }; time?: string }
@@ -33,7 +34,7 @@ export interface WfDeps {
   /** The host checks the current actor and protected policy in the Task read's transaction. */
   communityCreate?: { tracker: Tracker };
   readPublicDuplicate?: (key: string) => Promise<any>;
-  authorizeCommunityDecision?: (task: any, transition: string) => Promise<void | UnitChoice[]>;
+  authorizeCommunityDecision?: (task: any, transition: string, spaceRole?: "anyone" | "members" | "leads") => Promise<void | UnitChoice[]>;
   read(path: string): Promise<any>;
   readCached(path: string): Promise<any>;
   deny(status: number, message: string, code?: string, path?: string): Error;
@@ -237,6 +238,10 @@ export function workflowServer(d: WfDeps) {
     }
     const tr = await trackerOfTask(task);
     const t = pickTransition(tr, code, false);
+    if (!placement && d.authorizeCommunityDecision && p.method !== "import") {
+      if (!p.practitioner) throw d.deny(401, "Choose an account before making a transition", "login");
+      await d.authorizeCommunityDecision(task, t.code, t.who);
+    }
     if (placement) {
       if (t.code !== code || !supportedTransition(tr, t))
         throw d.deny(422, "Unsupported Community workflow", "invalid");
@@ -375,10 +380,8 @@ export function workflowServer(d: WfDeps) {
       throw d.deny(409, `${t.name} is not available from ${stateOf(tr, issue.status)?.name ?? issue.status} (it starts from ${t.from.map((s) => stateOf(tr, s)?.name ?? s).join(", ")}); from here: ${here.join(", ") || "no transitions"}`, "business-rule");
     }
     const space = placement ? undefined : await d.readCached(`Group/${issue.space}`);
-    if (!placement && p.method !== "import") {
+    if (!placement && !d.authorizeCommunityDecision && p.method !== "import") {
       const responsible = space && groupToSpace(space);
-      if (responsible && chairAction(tr.key, issue.status, t))
-        responsible.authority = await authorityFor(responsible.id, d.read);
       const no = restriction(t, responsible, who, tr.key, issue);
       if (no) throw d.deny(403, no);
     }
@@ -652,12 +655,6 @@ export function workflowServer(d: WfDeps) {
     if (community) draftAsTask.meta = { profile: [COMMUNITY.issue] };
     const ctx = await launchContext(draftAsTask, who, space);
     const r = applyTransition({ tracker: tr, transition: t, q, qr, draft: base, ctx, who, now, waiveRequired: p.method === "import" });
-    if (r.issue.assignee && !community && p.method !== "import" && (tr.key === "FHIR" || tr.key === "CDA")) {
-      const access = await authorityFor(space.id, d.read);
-      if (!permitted(access, who, "assign-group")) {
-        throw d.deny(403, "Only a co-chair of the responsible group or an issue administrator can assign an issue on creation.");
-      }
-    }
     // A type no form offers (a form request, made by the app) comes from the draft.
     if (draft && draftTask.code && tr.types.some((x) => x.code === draft.type && !x.pickable)) r.issue.type = draft.type;
     if (r.errors.length) return json(outcomeOf(r.errors), r.status);
@@ -766,29 +763,22 @@ export function workflowServer(d: WfDeps) {
     const a = taskToIssue(cur), b = taskToIssue(r);
     if (a.space === b.space) return;
     if (who) {
-      const [group, access] = a.space ? await Promise.all([d.read(`Group/${a.space}`), authorityFor(a.space, d.read)]) : [];
+      const group = a.space ? await d.read(`Group/${a.space}`) : undefined;
       const lead = { name: "Move", who: "leads" } as Transition;
       if (group && !restriction(lead, groupToSpace(group), who, "")) return;
-      if (permitted(access, who, "assign-group") || await isAdmin()) return;
+      if (await isAdmin()) return;
     }
     throw d.deny(403, `Only a lead of the space ${a.key} is in now, or an administrator, can move it to another space.`);
   }
   /** On a direct write of an issue (no transition): state, Task.status, resolution, resolved time and locked fields stay as they are. */
   function checkDirectEdit(cur: any, r: any, tr: Tracker, importer = false) {
-    if(changedReview(cur,r))throw d.deny(409,"The reviewed version, group, question and roster belong to the original request. Start a new review round to change them.","business-rule");
-    const a = taskToIssue(cur), b = taskToIssue(r);
-    const here = tr.transitions.filter((t) => t.from.length && allowedFrom(t, a.status,a.type)).map((t) => `${t.code} (${t.name})`).join(", ");
-    const via = `change it with a transition: POST Task/${cur.id}/$transition (from ${stateOf(tr, a.status)?.name ?? a.status}: ${here || "none"})`;
-    // The evidence and decision on a submitted page belong to its original
-    // question. Reclassifying an approval must never authorize another use.
-    if (tr.requiresPage && a.type!==b.type) throw d.deny(409, "Submit a separate request for a different decision on this page.", "business-rule");
-    if (!importer && a.type!==b.type && !supportsState(tr,b.status,b.type)) throw d.deny(409, `Type ${b.type} does not support state ${b.status}`, "business-rule");
-    if (a.status !== b.status || r.status !== cur.status) throw d.deny(403, `An issue's status changes only through its workflow; ${via}`);
-    if (a.resolution !== b.resolution) throw d.deny(403, `An issue's resolution changes only through its workflow; ${via}`);
-    if ((cur.executionPeriod?.end ?? null) !== (r.executionPeriod?.end ?? null)) throw d.deny(403, `When an issue was resolved is set by its transitions; ${via}`);
-    // The importer sets fields the source set outside its workflow's steps (HL7 Jira: a category on a Not Persuasive issue); never the state or resolution.
-    for (const k of importer ? [] : tr.locked) {
-      if (JSON.stringify(a.fields[k] ?? []) !== JSON.stringify(b.fields[k] ?? [])) throw d.deny(403, `${tr.fields.find((f) => f.key === k)?.name ?? k} is set by ${tr.workflowName}'s transitions, not edited directly; ${via}`);
+    try {
+      classifyTaskEdit(cur, r, tr, { importer });
+    } catch (err: any) {
+      if (err?.status) {
+        throw d.deny(err.status, err.message, err.status === 409 ? "business-rule" : err.status === 403 ? "forbidden" : "invalid");
+      }
+      throw err;
     }
   }
 

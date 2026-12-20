@@ -1,4 +1,4 @@
-import { workflowRestriction, governingSpace, decisionDenial, errorMessage } from "./issueAccess";
+import { canEditIssue, workflowRestriction, governingSpace, decisionDenial, errorMessage } from "./issueAccess";
 import { DialogCancel } from "../ui/Dialog";
 import {
   ArrowRight,
@@ -15,11 +15,10 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { issueTargetFor } from "../../src/agent/targets";
-import { FIELD_LABEL } from "../../src/issuePatch";
+import { buildTaskPatch, canClearDescription } from "../../src/issueJsonPatch";
 import { onNotice, watchObject } from "../../src/live/client";
 import {
   commToComment,
-  issueToTask,
   PRIORITIES,
   resolutionName,
   stateName,
@@ -27,7 +26,6 @@ import {
   supportsState,
   taskToIssue,
   transitionsFrom,
-  typeName,
   votePerson,
   type Issue,
   type Tracker,
@@ -36,12 +34,11 @@ import {
 import { isLegacyWiki } from "../../src/port/legacyWiki";
 import { issueKeyPattern } from "../../src/wiki/issueMentions";
 import { pageUrl } from "../../src/wiki/urls";
-import { permitted } from "../../src/workflow/access";
 import { checkGuard } from "../../src/workflow/engine";
 import { pollBlock } from "../../src/workflow/poll";
 import { dispositionHeading, proposedAction } from "../../src/workflow/preferred";
 import { groupedReviews, reviewOf } from "../../src/workflow/review";
-import { all, ApiError, instanceHistory, read, scopedWorkspace, write } from "../api";
+import { all, ApiError, instanceHistory, read, write } from "../api";
 import { IssuePage } from "../process/PageIssues";
 import { ReadFailure } from "../ReadFailure";
 import { useData, useLiveDetail, useSnapshot } from "../useData";
@@ -68,18 +65,7 @@ import { isProjection } from "./listing";
 import { field, user, viewPath } from "./query";
 import { Sheet } from "./tools";
 
-import {
-  cleared,
-  loadEdit,
-  resolveEdit,
-  reviewEdit,
-  type EditDraft,
-  type EditField,
-  type EditForm,
-  type EditReview,
-} from "./editIssue";
-import { groupHistory } from "./reassignment";
-import { ResponsibleGroup } from "./ResponsibleGroup";
+import { groupHistory, ResponsibleGroup } from "./ResponsibleGroup";
 import { guard } from "./transition";
 
 import { PersonInput } from "./PersonInput";
@@ -302,9 +288,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
         </button>
         {fixed ? <Link className="button small" to={currentPath}>Open current issue</Link> : (
           <>
-            {i.placement && loaded && settled && scopedWorkspace && d.me && i.versionId &&
-              <CommunityEdit key={JSON.stringify([d.me, i.id])} issue={i} done={remember} />}
-            {!i.placement && (
+            {loaded && settled && canEditIssue(sp, tr, d.me, i) && (
               <button className="button small quiet" aria-label="Edit" title="Edit issue" onClick={editable}>
                 <Edit3 /> Edit
               </button>
@@ -369,7 +353,7 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
         </div>
         {!compact && facts}
       </div>
-      {edit && !i.placement && <Edit issue={edit} tracker={tr} close={() => setEdit(undefined)} warning={refreshWarning} />}
+      {edit && <Edit issue={edit} tracker={tr} done={remember} close={() => setEdit(undefined)} warning={refreshWarning} />}
       {move && !fixed && move.issue.id === i.id && move.actor === d.me && (
         <Sheet className="iq-form-sheet" width={630} title={decisionLabel(tr, move.issue, move.move)} close={() => setMove(undefined)}>
           {refreshWarning}
@@ -510,242 +494,47 @@ function Reference({ type, id }: { type: string; id: string }) {
   );
 }
 
-// Keep the opened form independent of later permission probes and live changes.
-// The server still checks the original actor, Task version and authority on save.
-function CommunityEdit({ issue, done }: { issue: Issue; done: (next: Issue) => void }) {
-  const { me, refresh } = useDirectory();
-  const { data, error } = useData(issue.id + "#" + issue.versionId, signal => loadEdit(issue, me, signal));
-  const [form, open] = useState<EditForm>();
-  return <>
-    {data && <button className="button small quiet" aria-label="Edit" title="Edit issue" onClick={() => open(data)}>
-      <Edit3 /> Edit
-    </button>}
-    {error && !form && <button className="button small quiet" title="Couldn’t check edit access" onClick={refresh}>Retry edit check</button>}
-    {form && issue.id === form.issue.id && form.actor === me &&
-      <IssueEditSheet form={form} current={issue} done={done} close={() => open(undefined)} />}
-  </>;
-}
-
-function IssueEditSheet({ form: opened, current, done, close }: {
-  form: EditForm; current: Issue; done: (next: Issue) => void; close: () => void;
+function Edit({
+  issue: i,
+  tracker: t,
+  done,
+  close,
+  warning,
+}: {
+  issue: Issue;
+  tracker: Tracker;
+  done: (next: Issue) => void;
+  close: () => void;
+  warning?: ReactNode;
 }) {
-  const { me, users, refresh } = useDirectory();
-  const [review, update] = useState<EditReview>({ form: opened, draft: opened.initial, conflicts: [] });
-  const { form, draft, conflicts } = review;
-  const [stale, markStale] = useState(false);
-  const [loading, load] = useState(false);
-  const reviewController = useRef<AbortController | null>(null);
-  useEffect(() => () => reviewController.current?.abort(), []);
-  const reviewStatus = useRef<HTMLParagraphElement>(null);
-  const [pending, retain] = useState<ReturnType<EditForm["begin"]>>();
-  const [busy, wait] = useState(false);
-  const [error, fail] = useState("");
-  const alert = useRef<HTMLParagraphElement>(null);
-  const people = useId();
-  const who = draft.assignee;
-  const locked = busy || loading || !!pending || !!conflicts.length;
-  const changed = stale || Number(current.versionId) > Number(form.issue.versionId);
-  const currentActor = () => me === form.actor && me === useWorkspace.getState().me;
-  const patch = (value: Partial<EditDraft>) => {
-    update({ ...review, draft: { ...draft, ...value } });
-    fail("");
-  };
-  const clear = (field: "description" | "assignee" | "labels", text: string) => form.canClear(field) &&
-    <label className="iq-check">
-      <input type="checkbox" checked={!!draft.clear[field]} onChange={e => patch({ clear: { ...draft.clear, [field]: e.target.checked } })}/>
-      {text}
-    </label>;
-  function report(message: string) {
-    fail(message);
-    requestAnimationFrame(() => alert.current?.focus());
-  }
-  async function reviewLatest() {
-    if (locked || !currentActor()) return;
-    const controller = new AbortController();
-    reviewController.current = controller;
-    load(true);
-    fail("");
-    try {
-      const next = await reviewEdit(form, draft, controller.signal);
-      if (!currentActor() || controller.signal.aborted) return;
-      update(next);
-      markStale(false);
-      refresh();
-      requestAnimationFrame(() => reviewStatus.current?.focus());
-    } catch (e) {
-      if (currentActor() && !controller.signal.aborted)
-        report(e instanceof ApiError && [401,403,404].includes(e.status)
-          ? "Edit access is no longer available. Your draft is still here."
-          : e instanceof TypeError ? "Couldn’t load the latest issue. Your draft is still here." : errorMessage(e));
-    } finally { load(false); }
-  }
-  function display(value: EditDraft, field: EditField) {
-    if (cleared(value,field)) return field === "assignee" ? "Unassign" : "Clear " + field;
-    if (field === "type") return form.types.find(t => t.code === value.type)?.name || opened.types.find(t => t.code === value.type)?.name || value.type;
-    if (field === "priority") return PRIORITIES.find(p => p.id === value.priority)?.name || value.priority;
-    if (field === "assignee" && users.has(value.assignee)) return users.get(value.assignee)?.name + " · " + value.assignee;
-    return value[field] || "Empty";
-  }
-  async function save() {
-    if (busy || loading || conflicts.length || (changed && !pending) || !currentActor()) return;
-    let submit = pending;
-    if (!submit) {
-      if (!draft.clear.assignee && who && who !== form.initial.assignee && !users.has(who))
-        return report("Select an account ID from the directory.");
-      try { submit = form.begin(draft); }
-      catch (e) { return report(errorMessage(e)); }
-    }
-    wait(true);
-    fail("");
-    try {
-      const next = await submit();
-      if (!currentActor()) return;
-      if (!next) throw Error("Unconfirmed edit");
-      done(next);
-      close();
-      refresh();
-      notify("Saved " + next.key);
-    } catch (e) {
-      if (!currentActor()) return;
-      if (!(e instanceof ApiError) || e.status >= 500 || [408,429].includes(e.status)) {
-        retain(() => submit);
-        report("Couldn’t confirm the save. Retry the same changes or check the issue history.");
-      } else {
-        retain(undefined);
-        if ([409,412].includes(e.status)) markStale(true);
-        else report([401,403,404].includes(e.status) ? "You no longer have access to edit this issue. Your draft is still here." : e.message);
-      }
-    } finally { wait(false); }
-  }
-  function dismiss() {
-    if (busy) return;
-    if (pending) refresh();
-    close();
-  }
-  return (
-    <Sheet className="iq-form-sheet" title={"Edit " + form.issue.key} width={670} close={dismiss} busy={busy}>
-      <form className="iq-form" onSubmit={e => { e.preventDefault(); void save(); }}>
-        {form !== opened && (
-          <section className="iq-reviewed-scope">
-            <p role="status" tabIndex={-1} ref={reviewStatus}>
-              Reviewing version {form.issue.versionId}. {conflicts.length
-                ? "Choose a value for each field that changed in both drafts."
-                : "Your edits are here alongside the latest changes. Nothing has been saved yet."}
-            </p>
-            {conflicts.map(field => {
-              const label = field === "labels" ? "Labels" : field === "type" ? "Type" : FIELD_LABEL[field];
-              const blocked = field === "type" && !form.types.some(t => t.code === draft.type)
-                ? "This type is no longer available for the issue’s current state."
-                : field === "description" && draft.clear.description && !form.canClear(field)
-                  ? "The new description has other notes or metadata. It can no longer be cleared."
-                  : "";
-              return <fieldset key={field} aria-label={label + " conflict"}>
-                <legend><strong>{label}</strong></legend>
-                <div className="iq-fields">
-                  <div>
-                    <small>Your draft</small>
-                    <p>{display(draft, field)}</p>
-                    <button type="button" className="button small" disabled={!!blocked}
-                      onClick={() => update(resolveEdit(review, field, "mine"))}>Keep mine</button>
-                    {blocked && <p>{blocked}</p>}
-                  </div>
-                  <div>
-                    <small>Latest</small>
-                    <p>{display(form.initial, field)}</p>
-                    <button type="button" className="button small"
-                      onClick={() => update(resolveEdit(review, field, "latest"))}>Use latest</button>
-                  </div>
-                </div>
-              </fieldset>;
-            })}
-          </section>
-        )}
-        <fieldset className="iq-editor" disabled={locked}>
-          <label>
-            Summary
-            <input data-initial-focus className="input" required value={draft.summary} onChange={e => patch({summary:e.target.value})}/>
-          </label>
-          <div>
-            <label>
-              Description
-              <textarea className="input" rows={6} disabled={draft.clear.description} value={draft.description}
-                onChange={e => patch({description:e.target.value})}/>
-            </label>
-            {clear("description","Clear description")}
-          </div>
-          <div className="iq-fields">
-            <div>
-              <label>
-                Assignee
-                <input className="input" type="search" list={people} value={who} placeholder="Unassigned"
-                  disabled={draft.clear.assignee} onChange={e => patch({assignee:e.target.value})}/>
-              </label>
-              <datalist id={people}>{[...users.values()]
-                .filter(u => [u.id,u.name,u.login].some(s => s?.toLowerCase().includes(who.toLowerCase())))
-                .slice(0,70).map(u => <option key={u.id} value={u.id}>{u.name}</option>)}</datalist>
-              {users.has(who) && !draft.clear.assignee && <small>{users.get(who)?.name}</small>}
-              {clear("assignee","Unassign")}
-            </div>
-            {form.types.length > 1 && <label>
-              Type
-              <select className="input" value={draft.type} onChange={e => patch({type:e.target.value})}>
-                {form.types.map(t => <option key={t.code} value={t.code}>{t.name}</option>)}
-              </select>
-            </label>}
-            <label>
-              Priority
-              <select className="input" value={draft.priority} onChange={e => patch({priority:e.target.value})}>
-                {PRIORITIES.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            </label>
-          </div>
-          <div>
-            <label>
-              Labels
-              <textarea className="input" rows={2} disabled={draft.clear.labels} placeholder="One label per line"
-                value={draft.labels} onChange={e => patch({labels:e.target.value})}/>
-            </label>
-            {clear("labels","Clear labels")}
-          </div>
-        </fieldset>
-        {error && <p tabIndex={-1} ref={alert} role="alert">{error}</p>}
-        <div className="iq-actions">
-          {changed && !pending && !busy && !conflicts.length && <>
-            <span role="alert" className="iq-spacer">This issue changed. Your draft is still here.</span>
-            <button className="button" type="button" disabled={loading} onClick={reviewLatest}>
-              {loading ? "Checking…" : "Review latest"}
-            </button>
-          </>}
-          <DialogCancel disabled={busy}>{pending ? "Check issue" : "Cancel"}</DialogCancel>
-          <button className="button primary" type="submit" disabled={busy || loading || !!conflicts.length || (changed && !pending)}>{busy ? "Saving…" : pending ? "Retry save" : "Save"}</button>
-        </div>
-      </form>
-    </Sheet>
-  );
-}
-
-function Edit({ issue: i, tracker: t, close, warning }: { issue: Issue; tracker: Tracker; close: () => void; warning?: ReactNode }) {
   const d = useDirectory();
-  const editableFields = t.fields.filter(f => f.key !== "workgroup" && !t.locked.includes(f.key));
-  const authority=d.spaces.find(space=>space.id===i.space)?.authority;
-  const text=!["FHIR","CDA"].includes(t.key)||permitted(authority,d.me,"edit-text");
-  const assign=!["FHIR","CDA"].includes(t.key)||permitted(authority,d.me,"assign-group");
+  const editableFields = t.fields.filter((f) => f.key !== "workgroup" && !t.locked.includes(f.key));
   const [current, update] = useState(i),
     [assignee, set] = useState(i.assignee || ""),
     [busy, wait] = useState(false),
-    [error, fail] = useState("");
+    [error, fail] = useState(""),
+    [retryKey, setRetryKey] = useState<string>();
   const [link, connect] = useState(""),
     [labels, tag] = useState(i.labels.join(", "));
-  const patch = (p: Partial<Issue>) => update({ ...current, ...p });
+  const patch = (p: Partial<Issue>) => {
+    setRetryKey(undefined);
+    update({ ...current, ...p });
+  };
   async function save() {
     if (busy) return;
+    if (d.me !== useWorkspace.getState().me) return fail("Account changed. Reopen the editor.");
     wait(true);
+    fail("");
+    const key = retryKey ?? crypto.randomUUID();
     try {
       const owner = assignee.trim()
         ? d.users.get(assignee) || [...d.users.values()].find((u) => u.name === assignee || u.login === assignee)
         : undefined;
       if (assignee.trim() && !owner) throw Error("Select a person from the directory or leave assignee blank.");
-      const next = {
+      if (i.description && !current.description.trim() && !canClearDescription(i.raw)) {
+        throw Error("This issue has additional notes or metadata, so its description cannot be cleared completely.");
+      }
+      const next: Issue = {
         ...current,
         assignee: owner?.id,
         labels: [
@@ -756,20 +545,40 @@ function Edit({ issue: i, tracker: t, close, warning }: { issue: Issue; tracker:
               .filter(Boolean),
           ),
         ],
-        modifiedBy: d.me,
-        updated: new Date().toISOString(),
       };
       if (link.trim()) {
         const target = await issueByKey(link.trim().toUpperCase());
         if (target.id === i.id) throw Error("Choose a different issue.");
-        next.links = [...next.links, { target: target.id, type: "relates to" }];
+        if (!next.links.some((l) => l.type === "relates to" && l.target === target.id)) {
+          next.links = [...next.links, { target: target.id, type: "relates to" }];
+        }
       }
-      await write("PUT", "Task/" + i.id, issueToTask(next, t), guard(i));
+      const ops = buildTaskPatch(i, next, t);
+      if (!ops.length) {
+        close();
+        return;
+      }
+      const saved = await write("PATCH", "Task/" + i.id, ops, { ...guard(i), "Idempotency-Key": key });
+      if (d.me !== useWorkspace.getState().me) return;
+      if (saved?.resourceType !== "Task" || saved.id !== i.id) {
+        setRetryKey(key);
+        throw Error("Couldn’t confirm the save. Retry the same changes or check the issue history.");
+      }
+      done(taskToIssue(saved));
       notify("Saved " + i.key);
       close();
       d.refresh();
     } catch (e) {
-      fail(errorMessage(e));
+      if (!(e instanceof ApiError) || e.status >= 500 || e.status === 408) {
+        setRetryKey(key);
+      } else {
+        setRetryKey(undefined);
+      }
+      fail(
+        e instanceof ApiError && [409, 412].includes(e.status)
+          ? "This issue changed since you opened it. Close and refresh before saving."
+          : errorMessage(e),
+      );
     } finally {
       wait(false);
     }
@@ -781,33 +590,34 @@ function Edit({ issue: i, tracker: t, close, warning }: { issue: Issue; tracker:
         className="iq-editor"
         onSubmit={(e) => {
           e.preventDefault();
-          save();
+          void save();
         }}
       >
-        {!text && <small>Only a co-chair of the responsible group or an issue administrator can edit the submitted text and assignment.</small>}
         <label>
           Summary
-          <input className="input" readOnly={!text} required value={current.summary} onChange={(e) => patch({ summary: e.target.value })} />
+          <input data-initial-focus className="input" required value={current.summary} onChange={(e) => patch({ summary: e.target.value })} />
         </label>
         <label>
           Description
-          <textarea rows={6} readOnly={!text} className="input" value={current.description} onChange={(e) => patch({ description: e.target.value })} />
+          <textarea rows={6} className="input" value={current.description} onChange={(e) => patch({ description: e.target.value })} />
         </label>
         <div className="iq-fields">
           <label>
             Assignee
-            {assign ? <PersonInput value={assignee} set={set} /> : <input className="input" readOnly value={d.users.get(assignee)?.name||assignee||"Unassigned"} />}
+            <PersonInput value={assignee} set={(v) => { setRetryKey(undefined); set(v); }} />
           </label>
-          <label>
-            Responsible space
-            <select className="input" disabled={!assign} value={current.space} onChange={(e) => patch({ space: e.target.value })}>
-              {d.spaces.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          {!i.placement && (
+            <label>
+              Responsible space
+              <select className="input" value={current.space} onChange={(e) => patch({ space: e.target.value })}>
+                {d.spaces.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {!t.requiresPage && t.types.some((x) => x.pickable && x.code === current.type) && (
             <label>
               Type
@@ -838,17 +648,19 @@ function Edit({ issue: i, tracker: t, close, warning }: { issue: Issue; tracker:
           </label>
           <label>
             Labels, separated by commas
-            <input className="input" value={labels} onChange={(e) => tag(e.target.value)} />
+            <input className="input" value={labels} onChange={(e) => { setRetryKey(undefined); tag(e.target.value); }} />
           </label>
           <label>
             Link related issue
-            <input placeholder="Issue key" className="input" value={link} onChange={(e) => connect(e.target.value)} />
+            <input placeholder="Issue key" className="input" value={link} onChange={(e) => { setRetryKey(undefined); connect(e.target.value); }} />
           </label>
         </div>
-        {!!editableFields.length && <details>
-          <summary>Tracker fields</summary>
-          {editableFields.map((f) => {
-              const setValues = (v: string) => patch({ fields: { ...current.fields, [f.key]: v.split("\n") } });
+        {!!editableFields.length && (
+          <details>
+            <summary>Tracker fields</summary>
+            {editableFields.map((f) => {
+              const setValues = (v: string) =>
+                patch({ fields: { ...current.fields, [f.key]: f.multiple ? v.split("\n") : v ? [v] : [] } });
               const v = current.fields[f.key]?.join("\n") || "";
               return (
                 <label key={f.key}>
@@ -861,23 +673,31 @@ function Edit({ issue: i, tracker: t, close, warning }: { issue: Issue; tracker:
                         <option key={o}>{o}</option>
                       ))}
                     </select>
-                  ) : (
+                  ) : f.multiple || f.type === "markdown" ? (
                     <textarea
                       className="input"
                       value={v}
-                      rows={f.multiple || f.type === "markdown" ? 3 : 1}
+                      rows={3}
+                      onChange={(e) => setValues(e.target.value)}
+                    />
+                  ) : (
+                    <input
+                      className="input"
+                      type={f.type === "date" ? "date" : f.type === "number" ? "number" : "text"}
+                      value={v}
                       onChange={(e) => setValues(e.target.value)}
                     />
                   )}
                 </label>
               );
             })}
-        </details>}
+          </details>
+        )}
         {error && <p role="alert">{error}</p>}
         <div className="iq-actions">
           <DialogCancel disabled={busy}>Cancel</DialogCancel>
           <button className="button primary" disabled={busy}>
-            Save changes
+            {busy ? "Saving…" : retryKey ? "Retry save" : "Save changes"}
           </button>
         </div>
       </form>
@@ -1196,7 +1016,7 @@ export function WorkflowBar({
     if (!me) return "Choose an account";
     if (!ready || !i.versionId) return "Waiting for the current revision";
     if (active?.denied && active.move.code === move.code) return active.error || "Permission denied.";
-    return checkGuard(move, i) || pollBlock(i, move.code, Date.now()) || workflowRestriction(spaces, i, move, me, t.key);
+    return checkGuard(move, i) || pollBlock(i, move.code, Date.now()) || workflowRestriction(spaces, i, move, me, t);
   };
   const form = (move: Transition) => (active?.move.code === move.code ? active.form : undefined);
   const proposed = dispositionHeading(t, i) === "Proposed disposition";

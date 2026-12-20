@@ -80,9 +80,3 @@ export async function completeSelection(
   }
   return result;
 }
-
-// Check complete Tasks only. Projected rows can omit the assignment.
-export function bulkEditWarning(issues: Issue[]) {
-  if (issues.some(i => i.placement))
-    return "Bulk editing is unavailable for issues with group routing. Open each issue to review its available actions, or remove it from the selection.";
-}

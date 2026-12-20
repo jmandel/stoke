@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { stateName } from "../../src/model";
 import type { Issue, Tracker } from "../../src/model";
-import { groupHistory } from "./reassignment";
+import { groupHistory } from "./ResponsibleGroup";
 import { useDirectory } from "./useDirectory";
 import { FIELD_LABEL } from "../../src/issuePatch";
 

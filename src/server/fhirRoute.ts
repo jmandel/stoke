@@ -21,7 +21,8 @@ import { hasExpressions } from "../forms/sdc";
 import { responseProblems } from "../forms/validateResponse";
 import { answerRules, lifecycleProblem } from "../forms/responseLifecycle";
 import { maxSearchParameters } from "../engine/query";
-import { validateResource } from "../engine/wire";
+import { serializeResource, validateResource } from "../engine/wire";
+import { parseJson } from "../engine/wire/codec";
 import { DocError } from "../live/server/docs";
 import { editDraft } from "../live/server/draftEdit";
 import { coordination, designate } from "../ballot/authority";
@@ -177,7 +178,14 @@ export function createFhirRouter(d: FhirRouteDeps) {
     out.set("access-control-allow-origin", "*");
     out.set("access-control-expose-headers", "etag, location, content-location, last-modified");
     out.set("x-content-type-options", "nosniff");
-    const text = body == null ? "" : typeof body === "string" ? body : JSON.stringify(body);
+    const text =
+      body == null
+        ? ""
+        : typeof body === "string"
+          ? body
+          : typeof body === "object" && typeof body.resourceType === "string"
+            ? serializeResource(body)
+            : JSON.stringify(body);
     const outText = needRewrite && text.includes(d.store.base) ? text.replaceAll(d.store.base, targetBase) : text;
     return new Response(outText, { status, headers: out });
   }
@@ -911,7 +919,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
       }
       let json: any;
       try {
-        json = text ? JSON.parse(text) : undefined;
+        json = text ? parseJson(text) : undefined;
       } catch {
         return fhirResponse(outcome("structure", "The request body is not valid JSON"), 400, new Headers({ "content-type": "application/fhir+json" }));
       }
@@ -1214,9 +1222,72 @@ export function createFhirRouter(d: FhirRouteDeps) {
           if (!verdict.allowed) return throttled("Too many responses from this network; please retry shortly.", verdict.retryAfterSec);
         }
         try {
+          if (d.native && p.method !== "import" && !req.headers.has("x-stoke-restore-from")) {
+            const singleTaskEdit =
+              (req.method === "PATCH" || req.method === "PUT") && /^Task\/([A-Za-z0-9.-]{1,64})$/.exec(path);
+            if (singleTaskEdit) {
+              const { res, change } = await d.native.editTask(req, singleTaskEdit[1], json, p);
+              if (change) {
+                const changes = cacheWrites(change.sent, change.res, [{ type: "Task", id: singleTaskEdit[1], current: change.current }]);
+                d.cache.wroteResources(changes);
+                d.updateViews(changes);
+                d.live.committed(change.sent, change.res, p);
+                d.primeCurrent(res.entry[0].resource);
+              }
+              const { resource, response } = res.entry[0];
+              return fhirResponse(
+                resource,
+                200,
+                new Headers({
+                  "content-type": "application/fhir+json",
+                  etag: response.etag,
+                  location: d.store.base + "/" + response.location,
+                  "last-modified": new Date(response.lastModified).toUTCString(),
+                }),
+              );
+            }
+            const isTaskBatch =
+              !path &&
+              req.method === "POST" &&
+              json?.resourceType === "Bundle" &&
+              json.type === "transaction" &&
+              Array.isArray(json.entry) &&
+              json.entry.length > 0 &&
+              json.entry.every(
+                (e: any) =>
+                  (e?.request?.method === "PATCH" || e?.request?.method === "PUT") &&
+                  /^Task\/[A-Za-z0-9.-]{1,64}$/.test(String(e?.request?.url ?? "")),
+              );
+            if (isTaskBatch) {
+              const { res, change } = await d.native.editTaskBatch(req, json, p);
+              if (change) {
+                const checked = [...change.originals.entries()].map(([k, current]) => ({
+                  type: "Task",
+                  id: k.slice("Task/".length),
+                  current,
+                }));
+                const changes = cacheWrites(change.sent, change.res, checked);
+                d.cache.wroteResources(changes);
+                d.updateViews(changes);
+                d.live.committed(change.sent, change.res, p);
+              }
+              return fhirResponse(
+                res,
+                200,
+                new Headers({ "content-type": "application/fhir+json" }),
+              );
+            }
+          }
           return await d.pipeline.write(req, path, json, p);
         } catch (e) {
           if (e instanceof Denied) return refuse(e.status, e.code, e.message, e.path);
+          if (d.native && e instanceof d.native.SearchError) {
+            return refuse(
+              e.status,
+              e.status === 409 || e.status === 412 ? "conflict" : e.status === 403 ? "forbidden" : e.status === 401 ? "login" : "invalid",
+              e.message,
+            );
+          }
           console.error("write refused after an error:", (e as Error)?.message);
           if (upstreamDown(e)) {
             const r = refuse(503, "transient", "The FHIR server did not answer while the write was checked; nothing was saved; try again in a few seconds");

@@ -131,15 +131,15 @@ test("a same-state entry keeps its own source provenance without inventing an ac
     sim.resources.some((x) => x.questionnaire?.includes("definition-801"))
   ).toBe(false);
 });
-test("CDA uses the shared specification workflow and author policy", () => {
+test("CDA uses the shared specification workflow and governed decision policy", () => {
   expect(jiraTemplates.CDA).toBe(jiraTemplates.FHIR);
   expect(
     restriction(
       jiraTemplates.CDA.workflow.transitions.find((t) => t.code === "triage")!,
-      { name: "group" } as any,
+      { name: "group", authority: { terms: [], administrators: [], verifiedByTracker: {} } } as any,
       "user",
       "CDA",
-      { status: "submitted" } as any
+      { status: "submitted", placement: { responsibleUnit: "u1" } } as any
     )
   ).toContain("co-chair");
 });

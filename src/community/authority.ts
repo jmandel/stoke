@@ -3,9 +3,11 @@
 import { isTransitionAction, type DecisionCode } from "./decisions";
 import type { TransactionSQL } from "bun";
 import { isDeepStrictEqual as same } from "node:util";
-import { CS_KIND, NS } from "../model";
+import { CS_KIND, NS, groupToSpace, taskSpaceId, taskTrackerId } from "../model";
+import { CAT_EXT_GROUP } from "../connectathon/model";
 import { protectedIntake } from "./intake";
 import { isIdentityScope } from "./account";
+import { operator } from "../engine/access/admin";
 import { authorityScope, isUserScope, person } from "../engine/access/policy";
 import { SearchError } from "../engine/query";
 import { checkCommunityIssue } from "../engine/validation/community";
@@ -291,13 +293,29 @@ async function factsFor(tx: TransactionSQL, actor: string, task: any, at: Date, 
   );
   const current = head(stored);
   allow(understood(current) && same(task, current));
-  let placement: ReturnType<typeof checkCommunityIssue>;
-  try {
-    placement = checkCommunityIssue(current);
-  } catch {
-    allow(false);
+  const spaceId = taskSpaceId(current) || undefined;
+  let tracker: string;
+  let source: string | undefined;
+  let assignee: string | undefined;
+  let isCommunity = true;
+  if (spaceId) {
+    const trackerId = taskTrackerId(current);
+    allow(trackerId && /^[a-zA-Z0-9.-]{1,64}$/.test(trackerId));
+    tracker = "Basic/" + trackerId;
+    source = undefined;
+    assignee = typeof current.owner?.reference === "string" ? current.owner.reference : undefined;
+    isCommunity = false;
+  } else {
+    let placement: ReturnType<typeof checkCommunityIssue>;
+    try {
+      placement = checkCommunityIssue(current);
+    } catch {
+      allow(false);
+    }
+    tracker = placement.tracker;
+    source = placement.responsibleUnit;
+    assignee = placement.assignee;
   }
-  const { tracker, responsibleUnit: source } = placement;
 
   // Use the active reference postings only to locate current protected heads.
   // Public directory listings, nominal offices, space groups and assignees
@@ -317,12 +335,66 @@ async function factsFor(tx: TransactionSQL, actor: string, task: any, at: Date, 
   return {
     tracker,
     source,
-    assignee: placement.assignee,
+    assignee,
+    spaceId,
+    isCommunity,
     scope: stored.scope,
     day,
     policies: bodies("Basic"),
     roles: bodies("PractitionerRole"),
   };
+}
+
+/**
+ * Fallback authorization for unmanaged space-owned trackers (those with NO protected
+ * `authority`-scope policies and an explicit `issue-space` Group). Governed trackers
+ * and space-free Community issues NEVER enter this path.
+ */
+async function authorizeSpaceRole(
+  tx: TransactionSQL,
+  actor: string,
+  context: Awaited<ReturnType<typeof factsFor>>,
+  role: "anyone" | "members" | "leads",
+  write: boolean,
+) {
+  allow(!context.isCommunity && context.spaceId && context.policies.length === 0);
+  const groupKey = "Group/" + context.spaceId;
+  const rows = await tx.unsafe(
+    `select r.key, r.current_version, r.scope, v.body from resource r
+     join revision v on v.key=r.key and v.version=r.current_version
+     where r.key in (select jsonb_array_elements_text($1::text::jsonb)) and not r.deleted
+       and (r.scope='public' or r.scope=$2)
+     order by r.key ${write ? "for share of r" : ""}`,
+    [JSON.stringify([actor, context.tracker, groupKey]), context.scope],
+  );
+  const records = new Map<string, any>();
+  for (const row of rows) {
+    if (row.key === context.tracker) allow(row.scope === context.scope || row.scope === "public");
+    records.set(row.key, head(row));
+  }
+  const actorRec = records.get(actor);
+  allow(actorRec && actorRec.active !== false && !actorRec._active && understood(actorRec));
+  const board = records.get(context.tracker);
+  allow(
+    board &&
+      understood(board) &&
+      same(
+        board.code?.coding?.filter((c: any) => c.system === CS_KIND).map((c: any) => c.code),
+        ["tracker"],
+      ),
+  );
+  const group = records.get(groupKey);
+  allow(group);
+  if (role === "anyone") return;
+  const who = actor.slice("Practitioner/".length);
+  const space = groupToSpace(group);
+  const member = group.member?.find((m: any) => m.entity?.reference === actor);
+  const isLead =
+    space.lead === who ||
+    Boolean(member?.extension?.some((x: any) => x.url === CAT_EXT_GROUP.memberRole && x.valueCode === "lead"));
+  if (isLead || (role === "members" && Boolean(member))) return;
+  if (role === "leads" && (await operator(tx, who))) return;
+  allow(false);
 }
 
 async function activeEndpoints(
@@ -378,12 +450,17 @@ async function authorizeChair(
 
 // The host checks read access and permitted fields separately. A named editor
 // has tracker-wide editing rights. Only the chair path depends on assignment.
+// Unmanaged space-owned trackers (no protected policies) fall back to space access.
 export async function authorizeEdit(
   tx: TransactionSQL, actor: string, task: any, now: Date, write: boolean, delegated = false
 ): Promise<void> {
   try {
     allow(typeof write === "boolean");
     const context = await factsFor(tx, actor, task, now, write, true);
+    if (!context.isCommunity && context.policies.length === 0) {
+      await authorizeSpaceRole(tx, actor, context, "anyone", write);
+      return;
+    }
     const policy = protectedPolicy(context.policies, context.tracker, "edit-issue");
     if ((!delegated || !policy.directOnly) && policy.editors.includes(actor)) {
       await activeEndpoints(tx, actor, context, [], write);
@@ -393,6 +470,59 @@ export async function authorizeEdit(
   } catch (error) {
     if (error instanceof SearchError && error.status === 403)
       throw new SearchError("Edit unavailable", 403);
+    throw error;
+  }
+}
+
+export async function hasProtectedPolicies(
+  db: Pick<TransactionSQL, "unsafe"> & ((strings: TemplateStringsArray, ...values: unknown[]) => Promise<any[]>),
+  trackerId: string,
+): Promise<boolean> {
+  if (!trackerId || !/^[a-zA-Z0-9.-]{1,64}$/.test(trackerId)) return false;
+  const trackerRef = "Basic/" + trackerId;
+  const [row] = await db`
+    select exists(
+      select 1 from term t join resource r on r.key = t.key
+      where r.scope = ${authorityScope} and t.scope = ${authorityScope}
+        and r.kind = 'Basic' and not r.deleted
+        and t.code = 'subject' and split_part(t.value, '/_history/', 1) = ${trackerRef}
+    ) as found`;
+  return Boolean(row?.found);
+}
+
+export async function authorizeSpaceMove(
+  tx: TransactionSQL,
+  actor: string,
+  task: any,
+  nextSpaceId: string,
+  now: Date,
+  write: boolean,
+): Promise<void> {
+  try {
+    allow(typeof write === "boolean" && /^[a-zA-Z0-9.-]{1,64}$/.test(nextSpaceId));
+    const context = await factsFor(tx, actor, task, now, write);
+    await authorizeSpaceRole(tx, actor, context, "leads", write);
+    const [dest] = await tx.unsafe(
+      `select r.key, r.current_version, r.scope, v.body from resource r
+       join revision v on v.key=r.key and v.version=r.current_version
+       where r.key=$1 and r.scope in ('public', $2) and not r.deleted ${write ? "for share of r" : ""}`,
+      ["Group/" + nextSpaceId, context.scope],
+    );
+    allow(dest);
+    const destGroup = head(dest);
+    const destSpace = groupToSpace(destGroup);
+    allow(destGroup?.resourceType === "Group" && Boolean(destSpace.key));
+    // If the destination space is restricted (non-public scope), require actor membership/lead or operator.
+    if (dest.scope !== "public") {
+      const who = actor.slice("Practitioner/".length);
+      const isMember =
+        destSpace.lead === who ||
+        Boolean(destGroup.member?.some((m: any) => m.entity?.reference === actor));
+      if (!isMember && !(await operator(tx, who))) allow(false);
+    }
+  } catch (error) {
+    if (error instanceof SearchError && error.status === 403)
+      throw new SearchError("Only a lead of the current space or an administrator can move this issue to another space.", 403);
     throw error;
   }
 }
@@ -421,11 +551,17 @@ export async function authorizeDecision(
   transition: string,
   now: Date,
   write: boolean,
-  delegated = false
+  delegated = false,
+  spaceRole?: "anyone" | "members" | "leads",
 ): Promise<void | UnitChoice[]> {
   try {
-    allow(isTransitionAction(transition) && typeof write === "boolean");
+    allow(typeof write === "boolean");
     const context = await factsFor(tx, actor, task, now, write);
+    if (!context.isCommunity && context.policies.length === 0) {
+      await authorizeSpaceRole(tx, actor, context, spaceRole ?? "leads", write);
+      return;
+    }
+    allow(isTransitionAction(transition));
     const { source, tracker, policies } = context;
     const policy = protectedPolicy(policies, tracker, transition);
     if (!source && transition === "triage") {
@@ -615,23 +751,47 @@ export async function checkAppointmentReplacement(tx: TransactionSQL, actor: str
   allow(!other.length);
 }
 
-export type UnitDecisionGrant = Record<string, { actions: string[]; assigneeInput: boolean }>;
+export type UnitDecisionGrant = Record<
+  string,
+  {
+    actions: string[];
+    assigneeInput: boolean;
+    canEdit: boolean;
+    canReassign: boolean;
+    canClearUnit: boolean;
+  }
+>;
+
+export type TrackerViewerGrant = {
+  governed: boolean;
+  canEditAll: boolean;
+  canEditUnassigned: boolean;
+  canTriageUnassigned: boolean;
+  canAssignUnassigned: boolean;
+  reassignUnits: UnitChoice[];
+};
+
+export type ViewerAuthority = {
+  byUnit: Map<string, UnitDecisionGrant>;
+  byTracker: Map<string, TrackerViewerGrant>;
+};
 
 /**
- * Per-unit (`Organization/<id>`) and per-tracker (`Basic/<trackerId>`) action grants for `practitionerId`,
- * evaluated from the exact same `authority` scope `PractitionerRole` and `Basic` decision policies
- * (via `protectedPolicy`) as `authorizeDecision`, so client workflow UI matches server authorization
- * per tracker, action, and policy mode without cross-tracker leakage.
+ * Per-unit (`Organization/<id>`) and per-tracker (`Basic/<trackerId>`) action, edit, and
+ * reassignment grants for `practitionerId`, evaluated from the exact same `authority`-scope
+ * `PractitionerRole` and `Basic` policies (via `protectedPolicy`) as `authorizeDecision`,
+ * `authorizeEdit`, and `authorizeReassignment`.
  */
-export async function viewerDecisionUnits(
+export async function viewerAuthority(
   db: Pick<TransactionSQL, "unsafe"> & ((strings: TemplateStringsArray, ...values: unknown[]) => Promise<any[]>),
   practitionerId: string,
   now = new Date(),
-): Promise<Map<string, UnitDecisionGrant>> {
+): Promise<ViewerAuthority> {
+  const empty: ViewerAuthority = { byUnit: new Map(), byTracker: new Map() };
   const actor = "Practitioner/" + practitionerId;
-  if (!person.test(actor) || !Number.isFinite(now.getTime())) return new Map();
+  if (!person.test(actor) || !Number.isFinite(now.getTime())) return empty;
   const day = now.toISOString().slice(0, 10);
-  if (!validDay(day)) return new Map();
+  if (!validDay(day)) return empty;
   const rows = await db`
     select r.kind, r.key, r.current_version, v.body
     from resource r join revision v on v.key = r.key and v.version = r.current_version
@@ -647,9 +807,10 @@ export async function viewerDecisionUnits(
     try { body = head(row); } catch { continue; }
     if (row.kind === "PractitionerRole") roles.push(body);
     else if (row.kind === "Basic" && typeof body.subject?.reference === "string") {
-      const list = basicsByTracker.get(body.subject.reference) ?? [];
+      const ref = body.subject.reference.split("/_history/")[0];
+      const list = basicsByTracker.get(ref) ?? [];
       list.push(body);
-      basicsByTracker.set(body.subject.reference, list);
+      basicsByTracker.set(ref, list);
     }
   }
   const heldUnits = new Set<string>();
@@ -669,43 +830,147 @@ export async function viewerDecisionUnits(
       heldUnits.add(org);
     }
   }
-  const grants = new Map<string, Map<string, { actions: Set<string>; assigneeInput: boolean }>>();
+  // Resolve active public organizations referenced by any routing/triage policy in one query.
+  const candidateOrgs = new Set<string>();
+  for (const basics of basicsByTracker.values()) {
+    for (const b of basics) {
+      for (const e of b.extension ?? []) {
+        const ref = e?.valueReference?.reference;
+        if (typeof ref === "string" && unit.test(ref)) candidateOrgs.add(ref);
+      }
+    }
+  }
+  const activeOrgs = new Map<string, string>();
+  if (candidateOrgs.size) {
+    const orgRows = await db`
+      select r.key, r.current_version, v.body
+      from resource r join revision v on v.key = r.key and v.version = r.current_version
+      where r.key in (select jsonb_array_elements_text(${JSON.stringify([...candidateOrgs])}::text::jsonb))
+        and r.scope = 'public' and not r.deleted`;
+    for (const row of orgRows) {
+      try {
+        const body = head(row);
+        if (active(body)) activeOrgs.set(row.key, (typeof body.name === "string" && body.name) || row.key);
+      } catch {
+        // skip malformed
+      }
+    }
+  }
+
+  const grants = new Map<
+    string,
+    Map<string, { actions: Set<string>; assigneeInput: boolean; canEdit: boolean; canReassign: boolean; canClearUnit: boolean }>
+  >();
   const touch = (org: string, trackerRef: string) => {
     let byTracker = grants.get(org);
     if (!byTracker) grants.set(org, (byTracker = new Map()));
     let g = byTracker.get(trackerRef);
-    if (!g) byTracker.set(trackerRef, (g = { actions: new Set(), assigneeInput: false }));
+    if (!g) byTracker.set(trackerRef, (g = { actions: new Set(), assigneeInput: false, canEdit: false, canReassign: false, canClearUnit: false }));
     return g;
   };
+  const byTracker = new Map<string, TrackerViewerGrant>();
+
   for (const [tracker, basics] of basicsByTracker) {
+    const exactBasics = basics.filter((b) => b.subject?.reference === tracker);
+    const trackerGrant: TrackerViewerGrant = {
+      governed: true,
+      canEditAll: false,
+      canEditUnassigned: false,
+      canTriageUnassigned: false,
+      canAssignUnassigned: false,
+      reassignUnits: [],
+    };
     const actions = new Set<string>();
-    for (const b of basics) {
+    for (const b of exactBasics) {
       const code = b.code?.coding?.[0]?.code;
       if (isTransitionAction(code)) actions.add(code);
     }
     for (const action of actions) {
       let policy: ReturnType<typeof protectedPolicy>;
-      try {
-        policy = protectedPolicy(basics, tracker, action);
-      } catch {
-        continue;
-      }
+      try { policy = protectedPolicy(exactBasics, tracker, action); } catch { continue; }
       const isEditor = policy.editors.includes(actor);
-      const anyChair = policy.mode === "any-eligible-chair" && policy.eligible.some((u) => heldUnits.has(u));
+      const anyChair = policy.mode === "any-eligible-chair" && policy.eligible.some((u) => heldUnits.has(u) && activeOrgs.has(u));
       for (const org of policy.eligible) {
+        if (!activeOrgs.has(org)) continue;
         const g = touch(org, tracker);
         if (isEditor || anyChair || heldUnits.has(org)) g.actions.add(action);
         if (policy.allowAssignee && action === "provide-input") g.assigneeInput = true;
       }
     }
-  }
-  const out = new Map<string, UnitDecisionGrant>();
-  for (const [org, byTracker] of grants) {
-    const rec: UnitDecisionGrant = {};
-    for (const [trackerRef, g] of byTracker) {
-      rec[trackerRef] = { actions: [...g.actions], assigneeInput: g.assigneeInput };
+    // Edit policy (pinned subjects compete, matching authorizeEdit).
+    try {
+      const editPol = protectedPolicy(basics, tracker, "edit-issue");
+      const isEditor = editPol.editors.includes(actor);
+      const anyChair = editPol.mode === "any-eligible-chair" && editPol.eligible.some((u) => heldUnits.has(u) && activeOrgs.has(u));
+      if (isEditor) trackerGrant.canEditAll = true;
+      if (isEditor || anyChair) trackerGrant.canEditUnassigned = true;
+      for (const org of editPol.eligible) {
+        if (!activeOrgs.has(org)) continue;
+        if (isEditor || anyChair || heldUnits.has(org)) touch(org, tracker).canEdit = true;
+      }
+    } catch {
+      // edit policy unavailable or disabled
     }
-    out.set(org, rec);
+    // Reassignment policy.
+    let routing: Policy | undefined;
+    try { routing = policyFor(exactBasics, tracker); } catch {}
+    if (routing) {
+      const activeEligible = routing.eligible.filter((u) => activeOrgs.has(u));
+      const isRouter = routing.editors.includes(actor);
+      const anyChair = routing.mode === "any-eligible-chair" && activeEligible.some((u) => heldUnits.has(u));
+      const canTriageClear = routing.triage && (isRouter || routing.mode === "any-eligible-chair");
+      let viewerCanRouteAny = false;
+      if (canTriageClear && (isRouter || anyChair)) {
+        trackerGrant.canAssignUnassigned = activeEligible.length > 0;
+        viewerCanRouteAny = true;
+      }
+      for (const org of activeEligible) {
+        if (isRouter || anyChair || heldUnits.has(org)) {
+          const g = touch(org, tracker);
+          g.canReassign = activeEligible.length > 1 || canTriageClear;
+          g.canClearUnit = canTriageClear;
+          viewerCanRouteAny = true;
+        }
+      }
+      if (viewerCanRouteAny) {
+        trackerGrant.reassignUnits = activeEligible
+          .map((reference) => ({ reference, display: activeOrgs.get(reference) || reference }))
+          .sort((a, b) => a.display.localeCompare(b.display) || a.reference.localeCompare(b.reference));
+      }
+      // First triage (requires both routing + triage decision policy).
+      try {
+        const triagePol = protectedPolicy(exactBasics, tracker, "triage");
+        const activeSet = new Set([...activeEligible, ...triagePol.eligible.filter((u) => activeOrgs.has(u))]);
+        firstDestinations({ roles, day }, actor, routing, triagePol, activeSet, false);
+        trackerGrant.canTriageUnassigned = true;
+      } catch {
+        // cannot first-triage unassigned
+      }
+    }
+    byTracker.set(tracker, trackerGrant);
   }
-  return out;
+
+  const byUnit = new Map<string, UnitDecisionGrant>();
+  for (const [org, trackerMap] of grants) {
+    const rec: UnitDecisionGrant = {};
+    for (const [trackerRef, g] of trackerMap) {
+      rec[trackerRef] = {
+        actions: [...g.actions],
+        assigneeInput: g.assigneeInput,
+        canEdit: g.canEdit,
+        canReassign: g.canReassign,
+        canClearUnit: g.canClearUnit,
+      };
+    }
+    byUnit.set(org, rec);
+  }
+  return { byUnit, byTracker };
+}
+
+export async function viewerDecisionUnits(
+  db: Pick<TransactionSQL, "unsafe"> & ((strings: TemplateStringsArray, ...values: unknown[]) => Promise<any[]>),
+  practitionerId: string,
+  now = new Date(),
+): Promise<Map<string, UnitDecisionGrant>> {
+  return (await viewerAuthority(db, practitionerId, now)).byUnit;
 }

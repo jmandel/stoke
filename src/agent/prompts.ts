@@ -11,8 +11,7 @@ import {quarterGuide,schedulePrefix} from "../wiki/quarters";
 //   real resource)  4. Rules that apply  5. Auth  6. How to verify.
 // No invented example values: every value is from the object, or an <angle-bracket> slot that
 // names what goes there.
-import { reassignmentPrompt, routingNotice } from "./reassignment";
-import { homeUnitOf, taskToIssue, transitionsFrom, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION, CS_STATE, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, type Tracker } from "../model";
+import { homeUnitOf, taskToIssue, transitionsFrom, COMMUNITY, CS_ISSUE_TYPE, CS_LABEL, CS_RESOLUTION, CS_STATE, EXT, PRIORITIES, SYS_ISSUE_KEY, SYS_SPACE_KEY, type Tracker } from "../model";
 import { EXT_FORM, VALUE_KEY, canonicalOf, findItem, formTitle, isPublic, optionLabel, walkItems, type QItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
 import { conditionText } from "../forms/tree";
 import { responseCollection } from "../forms/collection";
@@ -339,27 +338,52 @@ export interface IssuePromptInput {
   tracker?: Tracker;
   spaceKey?: string;
 }
+export function routingNotice(origin: string) {
+  return `On a complete issue Task, issue-tracker identifies the tracker and responsible-unit (or issue-space on standalone spaces) identifies ownership. Task.owner is the individual assignee. Edit details or responsible-unit with standard FHIR PATCH Task/<id> (with If-Match or test ops) and move workflow states with $populate + $transition. See ${sectionUrl(origin, "reassignment")}.`;
+}
+
+/** Unified issue guide for agents: standard FHIR PATCH Task/<id> for details/reassignment, $populate+$transition for workflow moves. */
+export function issueWorkflowGuide(origin: string, id = "<id>", token = "<token>", scope = "issue:" + id) {
+  const task = "Task/" + id;
+  const url = origin + "/fhir/" + task;
+  return `An issue belongs to its tracker (${EXT.issueTracker}). A Community issue has no issue-space; its responsible group (${COMMUNITY.responsibleUnit}) is an optional Organization reference (its absence means "No responsible group"). Task.owner is the individual assignee.
+
+Use the ${scope} token in the Authorization: Bearer ${token} header on each FHIR request below. Never put this token in a URL, echo it or send it elsewhere. The server checks current access, protected tracker policies and the acting user inside a serializable transaction on every write. Stop on denial. Never impersonate someone or seek broader access.
+
+1. GET ${url} and save the ETag (If-Match: W/"<version>"). Confirm the issue key, workflow state, responsible-unit, and assignee on the complete Task.
+2. Edit issue details (summary, description, issue type, priority, labels, links, individual assignee) or change the responsible group (${COMMUNITY.responsibleUnit}) using standard FHIR PATCH ${url} with Content-Type: application/json-patch+json (RFC 6902 JSON Patch) or FHIRPath Patch (Parameters), sending If-Match: W/"<version>" and an optional Idempotency-Key. PUT ${url} with If-Match is also supported and runs through the exact same policy and diff checks.
+   - Example (update priority or summary): [{"op":"test","path":"/priority","value":"urgent"},{"op":"replace","path":"/priority","value":"asap"}]
+   - Example (assign or transfer responsible-unit): [{"op":"add","path":"/extension/-","value":{"url":"${COMMUNITY.responsibleUnit}","valueReference":{"reference":"Organization/<id>"}}}] (or replace/remove the existing responsible-unit extension index).
+   - Workflow state fields (status, businessStatus, statusReason, executionPeriod.end, locked fields) and immutable identity fields (key, tracker, requester, authoredOn) are refused on PATCH/PUT (403); use $transition for workflow moves.
+3. For workflow state transitions and dispositions (triage, propose, resolve-change, resolve-no-change, defer, request-input, provide-input, apply, publish, reopen, withdraw, duplicate, corrections):
+   - GET ${url}/$populate?transition=<action> to load the versioned Questionnaire and pre-filled QuestionnaireResponse.
+   - POST ${url}/$validate-transition with If-Match: W/"<version>" and Parameters (transition, completed questionnaireResponse) to preview without saving.
+   - Show the exact diff and wait for explicit user confirmation.
+   - POST ${url}/$transition with the identical Parameters, If-Match, and a fresh Idempotency-Key.
+4. Re-read GET ${url} and check History/Provenance to verify the new version and intended change.`;
+}
+
 export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
   const issue = taskToIssue(x.task);
-  if (issue.placement) return reassignmentPrompt(c, issue);
   const t = x.task, f = fhirBase(c), v = t.meta?.versionId;
   const column = t.businessStatus?.coding?.[0]?.code;
   const tr = x.tracker;
-  // The transitions its workflow offers from the issue's state (each a form: $populate, then $transition).
-  const here = tr ? transitionsFrom(tr,column,t.code?.coding?.find((x:any)=>x.system===CS_ISSUE_TYPE)?.code) : [];
-  const hereText = here.map((x) => `${x.code} (${x.name} → ${tr?.states.find((s) => s.code === x.to)?.name ?? x.to}; ${requiredRole(tr!.key,column,x)})`).join(", ");
+  const unit = issue.placement?.responsibleUnit;
+  const here = tr ? transitionsFrom(tr, column, t.code?.coding?.find((x: any) => x.system === CS_ISSUE_TYPE)?.code) : [];
+  const hereText = here.map((x) => `${x.code} (${x.name} → ${tr?.states.find((s) => s.code === x.to)?.name ?? x.to}; ${requiredRole(tr!.key, column, x, issue.placement)})`).join(", ");
   const comment = { resourceType: "Communication", status: "completed", partOf: [{ reference: `Task/${t.id}` }], payload: [{ contentString: "<your comment, Markdown>" }] };
   return assemble(c, {
     section: "issues", writes: true,
-    about: `The issue ${x.key}, “${x.summary}”${tr ? ` in the tracker ${tr.name} (${tr.key}, workflow ${tr.workflowName})` : ""}${x.spaceKey ? `, owned by the space ${x.spaceKey}` : ""}. Issues are Tasks; their comments are Communications with partOf → the Task. Its status changes only by a transition of its workflow, each a form.${tr?.source ? ` ${tr.key} is mirrored from ${tr.source}; it is an ordinary issue here.` : ""}`,
+    about: `The issue ${x.key}, “${x.summary}”${tr ? ` in the tracker ${tr.name} (${tr.key}, workflow ${tr.workflowName})` : ""}${unit ? `, responsible group Organization/${unit}` : x.spaceKey ? `, owned by the space ${x.spaceKey}` : ", currently with no responsible group"}. Issues are Tasks; comments are Communications with partOf → the Task. Details and responsible-unit update via standard FHIR PATCH; status and dispositions change only through workflow transitions ($populate + $transition).`,
     state: [
       `State ${column ?? "?"} (Task.status ${t.status ?? "?"}), priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"}, version ${v}`,
+      ...(issue.placement ? [`Responsible group ${unit ? "Organization/" + unit : "No responsible group"}`] : []),
       `Assignee ${t.owner?.reference ?? "none"}; reporter ${t.requester?.reference ?? "unknown"}`,
       ...(t.lastModified ? [`Last changed ${t.lastModified}`] : []),
     ],
     subscribe: { topic: "object-activity", filters: [`focus=Task/${t.id}`], what: `the issue ${x.key} or its comments` },
     here: `Task/${t.id}`,
-    goal: `Work on the issue ${x.key}: “${x.summary}”. Read it with its comments and links, do what I ask, post progress as a comment, and update its status as the work moves.${x.goalExtra ? ` ${x.goalExtra}` : ""}`,
+    goal: `Work on the issue ${x.key}: “${x.summary}”. Read it with its comments and links, do what I ask, edit details via PATCH or post comments, and move its workflow state via $transition.${x.goalExtra ? ` ${x.goalExtra}` : ""}`,
     pointers: [
       `The issue: ${f}/Task/${t.id} (key ${x.key}, version ${v}, state ${column ?? "?"}, priority ${PRIORITIES.find((p) => p.id === t.priority)?.name ?? t.priority ?? "?"})`,
       ...(tr ? [`Its tracker: ${f}/Basic/${tr.id}; its workflow (states, transitions and their forms): ${f}/Basic/${tr.workflow}; workflows guide: ${sectionUrl(c.origin, "workflows")}`] : []),
@@ -375,39 +399,38 @@ export function issuePrompt(c: PromptContext, x: IssuePromptInput): string {
       request(c, "GET", `${f}/Task?link-target=Task/${t.id}`, { note: `3. Links: outward links are the ${EXT.link} extensions on the Task; inward links come from:` }),
       ...(!c.scopedWorkspace || (c.scope && c.scope !== `issue:${t.id}`)
         ? [request(c, "POST", `${f}/Communication`, { body: comment, auth: true, note: "4. Post a comment:" })]
-        : ["4. Commenting requires an all-issues or account token; a single-issue token permits workflow transitions only."]),
+        : ["4. Commenting requires an all-issues or account token; a single-issue token permits edits and workflow transitions on this issue."]),
       `5. Change the status with a transition. From ${tr?.states.find((s) => s.code === column)?.name ?? column ?? "its state"} the workflow offers: ${hereText || "see the workflow"}. First get its form, pre-filled:`,
       request(c, "GET", `${f}/Task/${t.id}/$populate?transition=${here[0]?.code ?? "<code>"}`, { auth: Boolean(c.scopedWorkspace), note: "5a. The form and its pre-filled answers (Parameters: response, questionnaire). Fill in what it asks; leave out items not asked with your answers; show the person and wait for their go-ahead:" }),
-      request(c, "POST", `${f}/Task/${t.id}/$transition`, { body: { resourceType: "Parameters", parameter: [{ name: "transition", valueCode: here[0]?.code ?? "<code>" }, { name: "questionnaireResponse", resource: { resourceType: "QuestionnaireResponse", questionnaire: "<as in the populated response>", status: "completed", item: ["<the answered items>"] } }] }, auth: true,
-        note: `5b. Make it, with If-Match: W/"${v}" (the version you read). 409/412: not available from this state, or the issue or form changed (re-read); 403: not for this person; 422: the OperationOutcome names each item to fix:` }),
-      ...(c.scopedWorkspace
-        ? []
-        : [
-            patchRequest(c, `${f}/Task/${t.id}`, [
-              { op: "test", path: "/priority", value: t.priority ?? "<priority as read>" },
-              { op: "replace", path: "/priority", value: PRIORITIES.map((p) => p.id).join(" | ") },
-            ], "6. Change one field, e.g. the priority (stat = Highest, asap = High, urgent = Medium, routine = Low):"),
-            patchRequest(c, `${f}/Task/${t.id}`, t.owner
-              ? [{ op: "test", path: "/owner", value: t.owner }, { op: "replace", path: "/owner", value: { reference: "Practitioner/<id>" } }]
-              : [{ op: "add", path: "/owner", value: { reference: "Practitioner/<id>" } }],
-            `7. Assign it${t.owner ? "" : " (it has no assignee now, so there is nothing to test)"}:`),
-            patchRequest(c, `${f}/Task/${t.id}`, t.note?.[0]?.text != null
-              ? [{ op: "test", path: "/note/0/text", value: "<note[0].text exactly as you read it>" }, { op: "replace", path: "/note/0/text", value: "<the new description, Markdown>" }]
-              : [{ op: "add", path: "/note", value: [{ text: "<the description, Markdown>" }] }],
-            "8. Edit the description (note[0].text):"),
-            patchRequest(c, `${f}/Task/${t.id}`, [
-              { op: "add", path: "/extension/-", value: { url: EXT.label, valueCoding: { system: CS_LABEL, code: "<label>" } } },
-              { op: "add", path: "/extension/-", value: { url: EXT.link, extension: [{ url: "type", valueCode: "<blocks | is blocked by | relates to | duplicates>" }, { url: "target", valueReference: { reference: "<Type>/<id>" } }] } },
-            ], "9. Add a label and a link (sets: no test needed):"),
-            request(c, "PATCH", `${f}/Task/${t.id}`, { body: fpDelete(`Task.extension.where(url = '${EXT.label}' and valueCoding.code = '<label>')`), auth: true, note: "10. Remove a label by value (FHIRPath Patch):" }),
-          ]),
+      request(c, "POST", `${f}/Task/${t.id}/$transition`, { body: { resourceType: "Parameters", parameter: [{ name: "transition", valueCode: here[0]?.code ?? "<code>" }, { name: "questionnaireResponse", resource: { resourceType: "QuestionnaireResponse", questionnaire: "<as in the populated response>", status: "completed", subject: { reference: `Task/${t.id}` }, item: ["<the answered items>"] } }] }, auth: true, ifMatch: `W/"${v ?? "<version>"}"`,
+        note: `5b. Make it, with If-Match: W/"${v}" (the version you read) and a fresh Idempotency-Key. 409/412: not available from this state, or the issue or form changed (re-read); 403: not authorized; 422: the OperationOutcome names each item to fix:` }),
+      patchRequest(c, `${f}/Task/${t.id}`, [
+        { op: "test", path: "/priority", value: t.priority ?? "<priority as read>" },
+        { op: "replace", path: "/priority", value: PRIORITIES.map((p) => p.id).join(" | ") },
+      ], "6. Edit a field with PATCH (JSON Patch; server enforces the tracker's edit policy inside a serializable transaction):"),
+      patchRequest(c, `${f}/Task/${t.id}`, t.owner
+        ? [{ op: "test", path: "/owner", value: t.owner }, { op: "replace", path: "/owner", value: { reference: "Practitioner/<id>" } }]
+        : [{ op: "add", path: "/owner", value: { reference: "Practitioner/<id>" } }],
+      `7. Assign it${t.owner ? "" : " (it has no assignee now, so there is nothing to test)"}:`),
+      patchRequest(c, `${f}/Task/${t.id}`, t.note?.[0]?.text != null
+        ? [{ op: "test", path: "/note/0/text", value: "<note[0].text exactly as you read it>" }, { op: "replace", path: "/note/0/text", value: "<the new description, Markdown>" }]
+        : [{ op: "add", path: "/note", value: [{ text: "<the description, Markdown>" }] }],
+      "8. Edit the description (note[0].text):"),
+      patchRequest(c, `${f}/Task/${t.id}`, [
+        { op: "add", path: "/extension/-", value: { url: EXT.label, valueCoding: { system: CS_LABEL, code: "<label>" } } },
+        { op: "add", path: "/extension/-", value: { url: EXT.link, extension: [{ url: "type", valueCode: "<blocks | is blocked by | relates to | duplicates>" }, { url: "target", valueReference: { reference: "<Type>/<id>" } }] } },
+      ], "9. Add a label or link (sets: no test needed):"),
+      ...(issue.placement
+        ? [patchRequest(c, `${f}/Task/${t.id}`, [{ op: "add", path: "/extension/-", value: { url: COMMUNITY.responsibleUnit, valueReference: { reference: "Organization/<id>" } } }],
+            "10. Change responsible-unit (or replace/remove the existing responsible-unit extension index; enforced by the tracker's reassignment policy):")]
+        : [request(c, "PATCH", `${f}/Task/${t.id}`, { body: fpDelete(`Task.extension.where(url = '${EXT.label}' and valueCoding.code = '<label>')`), auth: true, note: "10. Remove a label by value (FHIRPath Patch):" })]),
     ],
     rules: [
-      ...(c.scopedWorkspace ? [] : PATCH_RULES),
+      ...PATCH_RULES,
       "The server stamps who changed it (modified-by), and a comment's sender and time; don't send them.",
       "Only a comment's author may edit or delete it.",
       ...(c.scopedWorkspace ? [] : [`To show an image in the description or a comment: POST it as a Binary with securityContext Task/${t.id}, then write ![<alt>](/fhir/Binary/<id>) (${sectionUrl(c.origin, "images")}).`]),
-      `Keep the identifier (${x.key}) and the tracker extension as they are; the space (${EXT.issueSpace}) changes only to move the issue to another space.`,
+      `Keep the identifier (${x.key}) and the tracker extension as they are.${issue.placement ? ` Change ${COMMUNITY.responsibleUnit} only when authorized by the tracker's reassignment policy.` : ` Change ${EXT.issueSpace} only to move the issue to another space.`}`,
     ],
     verify: [
       `GET ${f}/Task/${t.id}: the version went up and has your changes.`,

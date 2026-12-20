@@ -3,15 +3,13 @@ import { administrators, adminGroup } from "../workflow/access";
 import { callScope, fromAppointment } from "../calendar/model";
 import type { Actor } from "../calendar/types";
 import type { ScopedRow } from "../calendar/service";
-import { editIssue } from "../community/issueEdit";
-import { viewerDecisionUnits } from "../community/authority";
+import { hasProtectedPolicies, viewerAuthority, viewerDecisionUnits } from "../community/authority";
 import { installedSourceRepairs } from "../community/sourceRepair";
 import { installedNavigation } from "../community/profileNavigation";
 import { isIdentityScope } from "../community/account";
 import { isUserScope, subscriptionScope } from "./access/policy";
 import { identityBindings } from "./service/contact";
 import { FHIR_BASE } from "../serverOrigin";
-import { reassign } from "../community/reassignment";
 import { operator, spaceAdministration } from "./access/admin";
 import { prepareForm } from "./service/form";
 import { pageReads } from "./service/pages";
@@ -31,6 +29,9 @@ import { basicToToken, isTokenBasic, tokenState, type TokenRecord } from "../age
 import { rowToTokenRecord } from "../agent/pgStore";
 import type { Agent } from "../agent/server";
 import { transition, transitionKey } from "./transition";
+import { editTasks, type TaskEditInput } from "./taskEdit";
+import { restrictAgentAccess } from "./service";
+import { parsePatch, PatchError } from "../patch";
 import { isResourceType, parseResource, serializeResource } from "./wire";
 import { SearchError } from "./query";
 
@@ -126,6 +127,69 @@ export async function nativeEngine(dsn: string) {
     }));
   }
 
+  async function authenticateTaskActor(
+    tx: any,
+    who: string,
+    method: "picked" | "github" | "token",
+    agent: Agent | undefined,
+    scope: string,
+    singleTask?: string,
+    allowMulti = false,
+  ) {
+    const practitioner = "Practitioner/" + who;
+    if (method === "token") {
+      if (!agent) return null;
+      let live: TokenRecord | undefined;
+      const [hasTbl] = await tx`select to_regclass('public.agent_tokens') is not null as exists`;
+      if (hasTbl?.exists) {
+        const [pgRow] = await tx`select id, device, owner, label, scope, secret_hash, created_at, expires_at, last_used_at, revoked_at
+          from public.agent_tokens where id=${agent.token} for share`;
+        if (pgRow) live = rowToTokenRecord(pgRow);
+      }
+      if (!live) {
+        const [row] = await tx`select v.body from resource r join revision v on r.key=v.key and r.current_version=v.version
+          where r.key=${"Basic/" + agent.token} and not r.deleted and r.scope='public' for share of r`;
+        if (!row) return null;
+        const credential = parseResource(row.body);
+        if (!isTokenBasic(credential)) return null;
+        live = basicToToken(credential);
+      }
+      if (
+        live.owner !== who ||
+        live.device !== agent.device ||
+        !Number.isFinite(Date.parse(live.expires)) ||
+        tokenState(live) !== "active"
+      )
+        return null;
+      const isSingle = Boolean(singleTask && live.scope === "issue:" + singleTask.slice("Task/".length));
+      const isBroad = allowMulti && (live.scope === "all-issues" || live.scope === "account");
+      const isMulti = allowMulti && (live.scope.startsWith("issues:") || live.scope.startsWith("space:"));
+      if (!isSingle && !isBroad && !isMulti) {
+        throw new SearchError("Outside delegated issue", 403);
+      }
+      return {
+        method,
+        agent,
+        restrictAccess: restrictAgentAccess,
+        principal: {
+          actor: "Basic/" + agent.token,
+          practitioner,
+          epoch: live.versionId ?? agent.token,
+          ...(singleTask ? { delegation: { scope, issue: singleTask } } : {}),
+        },
+      };
+    }
+    return {
+      method,
+      agent: undefined,
+      principal: {
+        actor: practitioner,
+        practitioner,
+        epoch: method,
+      },
+    };
+  }
+
   async function decide(
     req: Request,
     id: string,
@@ -143,9 +207,6 @@ export async function nativeEngine(dsn: string) {
     const preview = new URL(req.url).pathname.endsWith("/$validate-transition");
     const code = workflowArg(body, "transition");
     const interactive = method === "picked" || method === "github";
-    if ((code === reassign || code === editIssue) && (!mixed || !interactive || agent)) {
-      throw new SearchError("Use the scoped workflow service", 403);
-    }
     const key = transitionKey(req, code, preview);
     const ifMatch = req.headers.get("if-match");
     if (!ifMatch) throw new SearchError("A decision requires If-Match", 428);
@@ -165,57 +226,7 @@ export async function nativeEngine(dsn: string) {
         explicitKey: req.headers.has("idempotency-key"),
         practitioner,
         device: agent ? "Device/" + agent.device : undefined,
-        authenticate: async (tx) => {
-          if (method === "token") {
-            if (!agent) return null;
-            let live: TokenRecord | undefined;
-            const [hasTbl] = await tx`select to_regclass('public.agent_tokens') is not null as exists`;
-            if (hasTbl?.exists) {
-              const [pgRow] = await tx`select id, device, owner, label, scope, secret_hash, created_at, expires_at, last_used_at, revoked_at
-                from public.agent_tokens where id=${agent.token} for share`;
-              if (pgRow) live = rowToTokenRecord(pgRow);
-            }
-            if (!live) {
-              const [row] = await tx`select v.body from resource r join revision v on r.key=v.key and r.current_version=v.version
-                where r.key=${"Basic/" + agent.token} and not r.deleted and r.scope='public' for share of r`;
-              if (!row) return null;
-              const credential = parseResource(row.body);
-              if (!isTokenBasic(credential)) return null;
-              live = basicToToken(credential);
-            }
-            if (
-              live.owner !== who ||
-              live.device !== agent.device ||
-              !Number.isFinite(Date.parse(live.expires)) ||
-              tokenState(live) !== "active"
-            )
-              return null;
-            if (live.scope !== "issue:" + id) {
-              throw new SearchError("Outside delegated issue", 403);
-            }
-            // Security #7: pass token-scoped Principal with actor "Basic/<token>" and delegation,
-            // never an ownSession principal that inherits user:<id> or workspaceAdmin.
-            return {
-              method,
-              agent,
-              principal: {
-                actor: "Basic/" + agent.token,
-                practitioner,
-                epoch: agent.token,
-                delegation: { scope, issue: task },
-              },
-            };
-          }
-          return {
-            method,
-            agent: undefined,
-            principal: {
-              actor: practitioner,
-              practitioner,
-              epoch: method,
-            },
-          };
-        },
+        authenticate: (tx) => authenticateTaskActor(tx, who, method, agent, scope, task, false),
         committed: (sent, current) => {
           if (scope === "public") change = { sent, current };
         },
@@ -228,6 +239,138 @@ export async function nativeEngine(dsn: string) {
         transition: code,
         questionnaireResponse: workflowArg(body, "questionnaireResponse"),
       },
+    );
+    return { res, change };
+  }
+
+  async function editTask(
+    req: Request,
+    id: string,
+    body: any,
+    p: { practitioner?: string; method?: string; agent?: Agent },
+  ) {
+    const who = p.practitioner;
+    if (!who) throw new SearchError("Choose an account before making changes", 401);
+    const { method, agent } = p;
+    if (method !== "picked" && method !== "github" && method !== "token") {
+      throw new SearchError("Unsupported identity for Task edit", 403);
+    }
+    const task = "Task/" + id;
+    let patch;
+    if (req.method === "PATCH") {
+      try {
+        patch = parsePatch(body, req.headers.get("content-type") ?? undefined);
+      } catch (err) {
+        if (err instanceof PatchError) throw new SearchError(err.message, err.status);
+        throw err;
+      }
+    }
+    const scope = mixed
+      ? (await db`select scope from resource where key=${task} and kind='Task' and not deleted`)[0]?.scope
+      : "public";
+    if (!scope || scope === "authority" || scope === subscriptionScope || isIdentityScope(scope) || isUserScope(scope) || (agent && scope !== "public")) {
+      throw new SearchError("Unavailable", 404);
+    }
+    let change: { sent: any; res: any; current: any } | undefined;
+    const res = await editTasks(
+      db,
+      {
+        scope,
+        base: service?.base ?? FHIR_BASE,
+        practitioner: "Practitioner/" + who,
+        device: agent ? "Device/" + agent.device : undefined,
+        key: transitionKey(req),
+        authenticate: (tx) => authenticateTaskActor(tx, who, method, agent, scope, task, true),
+        committed: (sent, committedRes, originals) => {
+          if (scope === "public") change = { sent, res: committedRes, current: originals.get(task) };
+        },
+      },
+      [
+        {
+          task,
+          method: req.method as "PATCH" | "PUT",
+          ifMatch: req.headers.get("if-match") ?? undefined,
+          patch,
+          resource: req.method === "PUT" ? body : undefined,
+        },
+      ],
+    );
+    return { res, change };
+  }
+
+  async function editTaskBatch(
+    req: Request,
+    bundle: any,
+    p: { practitioner?: string; method?: string; agent?: Agent },
+  ) {
+    const who = p.practitioner;
+    if (!who) throw new SearchError("Choose an account before making changes", 401);
+    const { method, agent } = p;
+    if (method !== "picked" && method !== "github" && method !== "token") {
+      throw new SearchError("Unsupported identity for Task edit", 403);
+    }
+    const entries: any[] = Array.isArray(bundle?.entry) ? bundle.entry : [];
+    if (!entries.length) throw new SearchError("Transaction Bundle has no entries", 400);
+    if (entries.length > 500) throw new SearchError("A Bundle is limited to 500 entries", 413);
+    const edits: TaskEditInput[] = entries.map((e) => {
+      const m = e?.request?.method;
+      const url = String(e?.request?.url ?? "");
+      if ((m !== "PATCH" && m !== "PUT") || !/^Task\/[A-Za-z0-9.-]{1,64}$/.test(url)) {
+        throw new SearchError("Expected PATCH or PUT Task/<id> entries", 400);
+      }
+      for (const bad of ["ifNoneMatch", "ifModifiedSince", "ifNoneExist"]) {
+        if (e.request[bad] !== undefined) {
+          throw new SearchError(`Unsupported precondition ${bad} on Task ${m}`, 400);
+        }
+      }
+      let patch;
+      if (m === "PATCH") {
+        try {
+          patch = parsePatch(
+            e.resource,
+            e.resource?.resourceType === "Binary" ? e.resource.contentType : undefined,
+            true,
+          );
+        } catch (err) {
+          if (err instanceof PatchError) throw new SearchError(err.message, err.status);
+          throw err;
+        }
+      }
+      return {
+        task: url,
+        method: m,
+        ifMatch: e.request.ifMatch,
+        patch,
+        resource: m === "PUT" ? e.resource : undefined,
+      };
+    });
+    const keys = edits.map((e) => e.task);
+    const rows = await db`
+      select key, scope from resource
+      where key in (select jsonb_array_elements_text(${JSON.stringify(keys)}::text::jsonb))
+        and kind = 'Task' and not deleted`;
+    if (rows.length !== keys.length) throw new SearchError("Unavailable", 404);
+    const scopes = new Set<string>(rows.map((r: any) => r.scope));
+    if (scopes.size !== 1) throw new SearchError("All Tasks in a batch edit must belong to the same scope", 403);
+    const [scope] = scopes;
+    if (!scope || scope === "authority" || scope === subscriptionScope || isIdentityScope(scope) || isUserScope(scope) || (agent && scope !== "public")) {
+      throw new SearchError("Unavailable", 404);
+    }
+    let change: { sent: any; res: any; originals: Map<string, any> } | undefined;
+    const res = await editTasks(
+      db,
+      {
+        scope,
+        base: service?.base ?? FHIR_BASE,
+        practitioner: "Practitioner/" + who,
+        device: agent ? "Device/" + agent.device : undefined,
+        key: transitionKey(req),
+        authenticate: (tx) => authenticateTaskActor(tx, who, method, agent, scope, edits.length === 1 ? edits[0].task : undefined, true),
+        committed: (sent, committedRes, originals) => {
+          if (scope === "public") change = { sent, res: committedRes, originals };
+        },
+      },
+      edits,
     );
     return { res, change };
   }
@@ -404,6 +547,8 @@ export async function nativeEngine(dsn: string) {
     coordinateBallot,
     ballotHeaders,
     decide,
+    editTask,
+    editTaskBatch,
     populate,
     service,
     SearchError,
@@ -414,7 +559,11 @@ export async function nativeEngine(dsn: string) {
     commitScoped,
     publicOutline,
     sharedReads,
-    decisionUnits: (practitionerId: string) => viewerDecisionUnits(db, practitionerId),
+    decisionUnits: (practitionerId: string) =>
+      db.begin("isolation level repeatable read read only", (tx) => viewerDecisionUnits(tx, practitionerId)),
+    viewerAuthority: (practitionerId: string) =>
+      db.begin("isolation level repeatable read read only", (tx) => viewerAuthority(tx, practitionerId)),
+    isGovernedTracker: (trackerId: string) => hasProtectedPolicies(db, trackerId),
     administerSpaces,
     close,
   };
