@@ -880,8 +880,13 @@ describe("Co-Editing Lifecycle & Race Fuzzer (3-4 Browsers)", () => {
       await a.page.waitForFunction(
         () => (document.querySelector('[data-field="points"] input') as HTMLInputElement)?.value === "9",
       );
-      // While still focused (acquired.current === '[{"valueInteger":3}]'), A explicitly reverts back to "3"
+      // While still focused (acquired.current === '[{"valueInteger":3}]'), A explicitly reverts back to "3".
+      // H9 conflict guard prompts "Two people changed this field. Choose the value to keep." so concurrent
+      // typed-field edits never silently overwrite each other; choosing "3" commits the revert.
       await a.page.locator('[data-field="points"] input').fill("3");
+      const resolve3 = a.page.locator('[data-field="points"] .sf-resolve button', { hasText: /^3$/ });
+      await resolve3.waitFor({ timeout: 5_000 });
+      await resolve3.click();
       await b.page.waitForFunction(
         () => (document.querySelector('[data-field="points"] input') as HTMLInputElement)?.value === "3",
         undefined,

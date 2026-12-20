@@ -303,7 +303,7 @@ export function createWikiOps(d: WikiOpsDeps) {
   };
 
   async function renderPage(pageId: string, draft: boolean, p: Principal): Promise<Response> {
-    const scoped = d.native?.service && d.native.pageReads(d.native.service, p.practitioner);
+    const scoped = d.native?.service && d.native.pageReads(d.native.service, p.agent ? undefined : p.practitioner);
     const io = scoped?.io ?? renderIO;
     const catalog = scoped?.all ?? renderIO.get;
     const c = await io.get(`Composition/${draft ? draftIdOf(pageId) : pageId}`).catch(() => undefined);
@@ -875,8 +875,8 @@ export function createWikiOps(d: WikiOpsDeps) {
             structured = m.merged;
             mergedStructured = m.merged;
           }
-        } else if (!structured && !existingStructured) {
-          const baseMd = baseDoc ? sectionsToMarkdown(compositionToPage(baseDoc).sections) : "";
+        } else if (!structured && !existingStructured && baseDoc) {
+          const baseMd = sectionsToMarkdown(compositionToPage(baseDoc).sections);
           const existingMd = sectionsToMarkdown(existingParsed.sections);
           const edits = threeWay(baseMd, markdown, existingMd);
           if (edits.length) {

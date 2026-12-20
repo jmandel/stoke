@@ -350,8 +350,11 @@ export function createPublicSsr(deps: SsrDeps) {
       body: wrapPage(
         deps.logoPath,
         "calendar",
-        `<div class="cal-page">` +
-          `<header class="cal-top"><h1>Calendar</h1></header>` +
+        `<div class="cal-page page-frame">` +
+          `<header class="ui-page-head"><div class="ui-page-head-row"><div class="ui-page-head-main">` +
+          `<h1 class="ui-page-head-title">Calls</h1>` +
+          `<p class="ui-page-head-desc">HL7 work group conference calls, agendas, and minutes.</p>` +
+          `</div></div></header>` +
           `<div class="cal-list">${callsHtml}</div>` +
           `</div>`,
       ),
@@ -390,7 +393,10 @@ export function createPublicSsr(deps: SsrDeps) {
         deps.logoPath,
         "community",
         `<article class="member-dir page-frame community">` +
-          `<h1>Community</h1>` +
+          `<header class="ui-page-head"><div class="ui-page-head-row"><div class="ui-page-head-main">` +
+          `<h1 class="ui-page-head-title">Community</h1>` +
+          `<p class="ui-page-head-desc">HL7 participants, member organizations, and work group leadership.</p>` +
+          `</div></div></header>` +
           `<div class="md-list">${rowsHtml}</div>` +
           `</article>`,
       ),

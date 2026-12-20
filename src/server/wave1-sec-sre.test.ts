@@ -677,17 +677,22 @@ describe("SEC-7 & Wave 4 SRE: Binary Vary/Cache-Control, Yjs WS revocation/retri
 
       // 1. Fresh connection receives WS_SYNC_STEP2 + WS_SYNC_STEP1
       const firstFrames: number[] = [];
+      let lineage = "";
       const ws1 = new WebSocket(url);
       ws1.binaryType = "arraybuffer";
       await new Promise<void>((resolve) => {
         ws1.onmessage = (ev) => {
           const f = decodeWsFrame(ev.data as ArrayBuffer);
+          if (f?.kind === "meta" && f.meta.type === "welcome") {
+            lineage = f.meta.lineage;
+          }
           if (f?.kind === "sync") {
             firstFrames.push(f.subtag);
             if (f.subtag === WS_SYNC_STEP1) resolve();
           }
         };
       });
+      expect(lineage).toBeTruthy();
       expect(firstFrames).toContain(WS_SYNC_STEP2);
       expect(firstFrames).toContain(WS_SYNC_STEP1);
       ws1.close();
@@ -695,7 +700,7 @@ describe("SEC-7 & Wave 4 SRE: Binary Vary/Cache-Control, Yjs WS revocation/retri
 
       // 2. Reconnect with SAME session on SAME lineage skips full WS_SYNC_STEP2 (sends only WS_SYNC_STEP1)!
       const reconnectFrames: number[] = [];
-      const ws2 = new WebSocket(url);
+      const ws2 = new WebSocket(`${url}&lineage=${encodeURIComponent(lineage)}`);
       ws2.binaryType = "arraybuffer";
       await new Promise<void>((resolve) => {
         ws2.onmessage = (ev) => {

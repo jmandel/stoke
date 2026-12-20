@@ -730,7 +730,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
     if (outlineOp) {
       if (scoped) {
         try {
-          const json = await scoped.outlineJson(outlineOp[1], p.practitioner && "Practitioner/" + p.practitioner);
+          const json = await scoped.outlineJson(outlineOp[1], p.agent ? undefined : p.practitioner && "Practitioner/" + p.practitioner);
           const etag = 'W/"' + new Bun.CryptoHasher("sha256").update(json).digest("hex").slice(0, 24) + '"';
           const isAnon = !p.practitioner && !(req.headers.get("cookie") ?? "").includes("stoke_session=") && !req.headers.has("authorization") && !req.headers.has("x-stoke-acting-as");
           const headers = {

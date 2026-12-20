@@ -29,10 +29,15 @@ export function threeWay(base: string, ours: string, theirs: string): Edit[] {
   // Both copies may already contain a broadcast change newer than the
   // durable checkpoint. Replaying it would duplicate text and whole rows.
   const local = new Map(changesIn(oursDiff).map(edit => [edit.from, edit]));
+  const localRight = new Map<number, string>();
   const changes = changesIn(diff(base, theirs));
   const insertions = new Set<string>();
   for (const edit of local.values()) {
-    if (edit.from === edit.to) insertions.add(insertionKey(base, edit));
+    if (edit.from === edit.to) {
+      insertions.add(insertionKey(base, edit));
+      const r = normRight(base, edit);
+      localRight.set(r.from, r.insert);
+    }
   }
   // Onto ours: delete the characters of each changed range that ours still has, insert at its start.
   const out: (Edit & { k: number })[] = [];
@@ -40,6 +45,17 @@ export function threeWay(base: string, ours: string, theirs: string): Edit[] {
     const existing = local.get(c.from);
     if (existing && existing.to === c.to && existing.insert === c.insert) return;
     if (c.from === c.to && insertions.has(insertionKey(base,c))) return;
+    if (c.from === c.to) {
+      const rc = normRight(base, c);
+      const re = localRight.get(rc.from);
+      if (re !== undefined) {
+        if (re.startsWith(rc.insert) || re.endsWith(rc.insert)) return;
+        if (rc.insert.startsWith(re)) {
+          out.push({ from: gap[rc.from], to: gap[rc.from], insert: rc.insert.slice(re.length), k });
+          return;
+        }
+      }
+    }
     let run: Edit | undefined;
     for (let i = c.from; i < c.to; i++) {
       if (at[i] < 0) { run = undefined; continue; }
@@ -64,6 +80,16 @@ function insertionKey(base:string, edit:Edit) {
     start = (start || s.length)-1;
   }
   return pos + ":" + s.slice(start) + s.slice(0,start);
+}
+
+function normRight(base: string, edit: Edit): { from: number; insert: string } {
+  let pos = edit.from;
+  let s = edit.insert;
+  while (pos < base.length && s.length > 0 && base[pos] === s[0]) {
+    pos++;
+    s = s.slice(1) + s[0];
+  }
+  return { from: pos, insert: s };
 }
 
 function changesIn(parts: ReturnType<typeof diff>): Edit[] {

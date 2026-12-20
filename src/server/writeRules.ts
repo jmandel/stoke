@@ -442,12 +442,33 @@ export function createWritePipeline(d: WritePipelineDeps) {
     ) {
       throw new Denied(428, "Use If-Match when changing attendance.", "required");
     }
-    for (const a of after) {
+    const matched: { prev: (typeof before)[number] | undefined; same: boolean }[] = after.map((a, i) => {
+      if (w.fromRoll) {
+        const prev = before[i];
+        remaining.delete(prev);
+        return { prev, same: false };
+      }
       const same = [...remaining].find((b) => b.text === a.text);
-      const prev = w.fromRoll
-        ? before[after.indexOf(a)]
-        : same ?? (draft && before.length === 1 && after.length === 1 ? [...remaining][0] : undefined);
-      remaining.delete(prev);
+      if (same) {
+        remaining.delete(same);
+        return { prev: same, same: true };
+      }
+      return { prev: undefined, same: false };
+    });
+    if (!w.fromRoll && draft && before.length === after.length) {
+      for (let i = 0; i < after.length; i++) {
+        if (matched[i].prev) continue;
+        const pos = before[i];
+        const prev = pos && remaining.has(pos) ? pos : [...remaining][0];
+        if (prev) {
+          remaining.delete(prev);
+          matched[i] = { prev, same: false };
+        }
+      }
+    }
+    for (let i = 0; i < after.length; i++) {
+      const a = after[i];
+      const { prev, same } = matched[i];
       const id = prev ? prev.ref.split("/")[1] : "roll-" + crypto.randomUUID();
       const url = "QuestionnaireResponse/" + id;
       (a.section.entry ??= []).push({ reference: url });
